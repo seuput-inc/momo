@@ -4,7 +4,7 @@
 //!   it has lasted a day, saying for how many days.
 //! - `verifying` (runners have not judged it): a hold this computer has seen for 6 hours is told, then every 24 hours.
 //!
-//! The `untested-major` hold of the default passes is said in Settings alone. What was told survives a relaunch (the
+//! The `untested` and `untested-major` holds of the default passes are said in Settings alone. What was told survives a relaunch (the
 //! pref `ompHoldTold`); when this computer first saw a version held is the pref `ompHeldSeen`.
 
 use serde::Serialize;
@@ -23,7 +23,7 @@ const HOUR_MS: f64 = 60.0 * 60.0 * 1000.0;
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Hold {
     pub version: String,
-    /// `verifying`, `failed` or `untested-major`.
+    /// `verifying`, `failed`, `untested` (newer than the tested omp, same major) or `untested-major` (a major above it).
     pub reason: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub since: Option<String>,

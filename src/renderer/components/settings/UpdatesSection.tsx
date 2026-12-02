@@ -1,10 +1,17 @@
 /**
  * Settings › Updates: one honest overview (checking / up to date / update
  * available / could not verify) over the momo desktop app, the optional
- * GitHub token for its release feed, and the system omp CLI — each with
- * its current state and its action — then diagnostics (stock
- * `omp plugin doctor`, plus a way to this computer's setup check) and About
- * (the repository and its star).
+ * GitHub token for its release feed, and a paired host's omp CLI while
+ * Settings show that host — each with its current state and its action —
+ * then diagnostics (stock `omp plugin doctor`, plus a way to this computer's
+ * setup check) and About (the repository and its star).
+ *
+ * Each fact is scoped to the device it describes: the app is this device's;
+ * the omp check is the shown host's, read through that host's tab and
+ * dropped the moment Settings show another device. This computer's omp is
+ * its own updater's (machine setup's omp row below), never a tab's check, so
+ * a tab that runs no omp (another runtime, or one still starting) is no
+ * failure here.
  */
 
 import {
@@ -35,7 +42,7 @@ import { useLang, useT } from "../../lib/i18n";
 import { useTabRpc } from "../../lib/tab-rpc";
 import { useSecondsUntil } from "../../lib/use-seconds-until";
 import { useInstalledReleaseSummary } from "../../lib/whats-new";
-import { useFocusedHost, useHostView } from "../../stores/remote";
+import { type FocusedHost, useFocusedHost, useHostView } from "../../stores/remote";
 import { useSessionStore } from "../../stores/session";
 import { toast, toastError } from "../../stores/toast";
 import { runUpdaterAction, useUpdaterStore } from "../../stores/updater";
@@ -99,17 +106,26 @@ function UpToDateBadge({ status }: { status: Extract<UpdateStatus, { state: "not
 	);
 }
 
-/** Derive the honest aggregate state shown by the updates header. */
-export function updateOverviewState(
-	status: UpdateStatus,
-	core: RpcOmpUpdateResult | undefined,
-	coreError: string | undefined,
-	checking: boolean,
-): UpdateOverviewState {
-	if (checking || status.state === "idle" || status.state === "checking") return "checking";
-	if (status.state === "error" || coreError) return "error";
-	if (!core) return "checking";
-	if (status.state === "auth-required" || appUpdateAvailable(status) || core.updateAvailable) return "attention";
+/**
+ * The shown host's omp, as `omp update --check` on that host says it. `device` names the host the facts are about:
+ * a result never outlives a switch to another device.
+ */
+export interface HostOmpCheck {
+	device: string;
+	core?: RpcOmpUpdateResult;
+	error?: InlineFailure;
+	checking: boolean;
+}
+
+/**
+ * Derive the honest aggregate state shown by the updates header: this device's app, and the shown host's omp check
+ * (none while Settings show this computer, whose omp has its own row). A host check that has not run (its tab is
+ * still starting) is not a failure.
+ */
+export function updateOverviewState(status: UpdateStatus, omp: HostOmpCheck | null): UpdateOverviewState {
+	if (omp?.checking || status.state === "idle" || status.state === "checking") return "checking";
+	if (status.state === "error" || omp?.error) return "error";
+	if (status.state === "auth-required" || appUpdateAvailable(status) || omp?.core?.updateAvailable) return "attention";
 	return "healthy";
 }
 
@@ -120,9 +136,12 @@ export function updateOverviewState(
 export function UpdateFailureLines({
 	app,
 	core,
+	coreLabel = "omp",
 }: {
 	app: Extract<UpdateStatus, { state: "error" }> | null;
 	core: InlineFailure | undefined;
+	/** Whose omp failed: the host's name goes with it, so the line never reads as this device's. */
+	coreLabel?: string;
 }) {
 	return (
 		<>
@@ -134,7 +153,9 @@ export function UpdateFailureLines({
 			)}
 			{core && (
 				<>
-					<span className="mt-0.5 block">omp: {core.message}</span>
+					<span className="mt-0.5 block">
+						{coreLabel}: {core.message}
+					</span>
 					{core.cause !== undefined && <ErrorDetail error={core.cause} />}
 				</>
 			)}
@@ -157,19 +178,61 @@ export function UpdateProgress({ percent, label }: { percent?: number; label: st
 	);
 }
 
-export function UpdatesSection() {
+/**
+ * `omp update --check` on the shown host, through its focused tab; nothing while Settings show this computer. The
+ * facts are the host's alone: they are dropped when Settings show another device, and an answer that arrives after
+ * that switch (or after a newer check) is ignored. A tab whose session is not ready yet is waited for, not a
+ * failure: the check runs once it is.
+ */
+function useHostOmpCheck(host: FocusedHost | undefined): {
+	omp: HostOmpCheck | null;
+	checkCore: () => Promise<void>;
+} {
+	const t = useT();
 	const tabRpc = useTabRpc();
+	const sidecarReady = useSessionStore(state => state.status) === "ready";
+	const device = host?.deviceId;
+	const [omp, setOmp] = useState<HostOmpCheck | null>(null);
+	const latest = useRef(0);
+
+	const checkCore = useCallback(async () => {
+		const ask = ++latest.current;
+		const settle = (next: HostOmpCheck | null) => {
+			if (ask === latest.current) setOmp(next);
+		};
+		if (device === undefined || !sidecarReady) {
+			settle(device === undefined ? null : { device, checking: false });
+			return;
+		}
+		setOmp(previous => ({ device, checking: true, ...(previous?.device === device ? { core: previous.core } : {}) }));
+		const fallback = t("updates.core.checkFailed");
+		try {
+			const response = await tabRpc.getOmpUpdate();
+			settle(
+				response.success
+					? { device, checking: false, core: response.data as RpcOmpUpdateResult }
+					: { device, checking: false, error: inlineFailure(response, fallback) },
+			);
+		} catch (error) {
+			settle({ device, checking: false, error: inlineFailure(error, fallback) });
+		}
+	}, [device, sidecarReady, t, tabRpc.getOmpUpdate]);
+
+	// Another device's facts never show, not even for the render before the check above runs again.
+	const shown = omp && omp.device === device ? omp : device === undefined ? null : { device, checking: false };
+	return { omp: shown, checkCore };
+}
+
+export function UpdatesSection() {
 	const t = useT();
 	const host = useFocusedHost();
-	const sidecarReady = useSessionStore(state => state.status) === "ready";
 	const status = useUpdaterStore(state => state.status);
 	const setStatus = useUpdaterStore(state => state.setStatus);
 	const [guiVersion, setGuiVersion] = useState<string>();
 	const { lang } = useLang();
 	const installedSummary = useInstalledReleaseSummary(guiVersion, lang);
-	const [core, setCore] = useState<RpcOmpUpdateResult>();
-	const [checking, setChecking] = useState(false);
-	const [coreError, setCoreError] = useState<InlineFailure>();
+	const { omp, checkCore } = useHostOmpCheck(host);
+	const checking = omp?.checking ?? false;
 
 	// The app check and the omp check settle independently: `omp update
 	// --check` can take up to a minute on a slow network, and the app's own
@@ -181,35 +244,23 @@ export function UpdatesSection() {
 			setStatus({ state: "error", message: error instanceof Error ? error.message : String(error) });
 		}
 	}, [setStatus]);
-	const checkCore = useCallback(async () => {
-		setChecking(true);
-		setCoreError(undefined);
-		const fallback = t("updates.core.checkFailed");
-		try {
-			if (!sidecarReady) {
-				setCoreError({ message: t("common.notConnected") });
-				return;
-			}
-			const response = await tabRpc.getOmpUpdate();
-			if (response.success) setCore(response.data as RpcOmpUpdateResult);
-			else setCoreError(inlineFailure(response, fallback));
-		} catch (error) {
-			setCoreError(inlineFailure(error, fallback));
-		} finally {
-			setChecking(false);
-		}
-	}, [sidecarReady, t, tabRpc.getOmpUpdate]);
 	const check = useCallback(async () => {
 		await Promise.all([checkApp(), checkCore()]);
 	}, [checkApp, checkCore]);
 
 	useEffect(() => {
 		void window.omp.updater.version().then(setGuiVersion, () => undefined);
-		void check();
-	}, [check]);
+		void checkApp();
+	}, [checkApp]);
+	// The shown host's omp is checked when Settings show it and again when its tab is ready; this computer has none.
+	useEffect(() => {
+		void checkCore();
+	}, [checkCore]);
 
-	const overview = updateOverviewState(status, core, coreError?.message, checking);
+	const overview = updateOverviewState(status, omp);
 	const appError = status.state === "error" ? status : null;
+	const coreError = omp?.error;
+	const hostLabel = host ? `omp (${host.name ?? t("remote.tab.unknownDevice")})` : "omp";
 
 	return (
 		<SettingsSection>
@@ -232,7 +283,7 @@ export function UpdatesSection() {
 			{overview !== "healthy" && (
 				<Banner className="my-3" live title={t(OVERVIEW_TITLE[overview])} variant={OVERVIEW_BANNER[overview]}>
 					{overview === "error" && (appError || coreError) ? (
-						<UpdateFailureLines app={appError} core={coreError} />
+						<UpdateFailureLines app={appError} core={coreError} coreLabel={hostLabel} />
 					) : status.state === "auth-required" ? (
 						t(ACCESS_MESSAGE[status.reason])
 					) : undefined}
@@ -316,9 +367,10 @@ export function UpdatesSection() {
 				<HostScoped>
 					<HostOmpUpdateRow
 						checking={checking}
-						core={core}
+						core={omp?.core}
 						coreError={coreError}
 						deviceId={host.deviceId}
+						key={host.deviceId}
 						onSettled={checkCore}
 					/>
 				</HostScoped>
@@ -393,7 +445,9 @@ function AutoInstallNotice({
  * omp on the paired host the focused tab runs on: what `omp update --check` says there, and an update
  * run by that host's own OmpUpdater (helpers released and resumed, the setup supervisor, its tabs moved
  * to the new omp, one run at a time with its scheduled one). Its state is the one the host's own row shows:
- * read once, then followed through the host's pushes.
+ * read once, then followed through the host's pushes. Until the check has answered (the host's tab is still
+ * starting) the row says what the host's updater last saw. The held line asks for the Update button only
+ * while the row shows one, and never shows once the check finds the installed omp current.
  */
 export function HostOmpUpdateRow({
 	deviceId,
@@ -456,38 +510,44 @@ export function HostOmpUpdateRow({
 		}
 	};
 
+	// The check's answer when there is one, else what the host's updater saw last (a held omp is a newer one).
+	const current = core?.currentVersion ?? state?.installed ?? null;
+	const latest = core?.latestVersion ?? state?.latest ?? null;
+	const updatable = core ? core.updateAvailable : Boolean(state?.held);
+	const knownCurrent = !core && state !== undefined && state.installed !== null && state.latest === state.installed;
+	// What the row shows in place of a button decides whether the held line may ask for one.
+	const control = coreError ? (
+		<Badge variant="error">{t("updates.checkFailed")}</Badge>
+	) : busy ? (
+		<UpdateProgress label={t(state.phase === "updating" ? "updates.core.updating" : "ompUpdate.status.checking")} />
+	) : checking || (!core && state === undefined) ? (
+		<Spinner label={t("updates.checking")} size="sm" />
+	) : updatable ? (
+		<Button icon={<Download />} onClick={() => void update()} size="sm">
+			{t("updates.core.update")}
+		</Button>
+	) : core?.updateAvailable === false || knownCurrent ? (
+		<Badge variant="success">{t("updates.upToDate")}</Badge>
+	) : undefined;
+	const actionable = !coreError && !busy && !checking && updatable;
+	// The live check found the installed omp current: a hold an older host still reports is not news.
+	const heldShown = state !== undefined && (core ? core.updateAvailable : true);
+
 	return (
 		<SettingsRow
 			id="setting-host-omp"
 			badge={<DeviceChip deviceId={deviceId} />}
-			control={
-				coreError ? (
-					<Badge variant="error">{t("updates.checkFailed")}</Badge>
-				) : busy ? (
-					<UpdateProgress
-						label={t(state.phase === "updating" ? "updates.core.updating" : "ompUpdate.status.checking")}
-					/>
-				) : !core || checking ? (
-					<Spinner label={t("updates.checking")} size="sm" />
-				) : core.updateAvailable ? (
-					<Button icon={<Download />} onClick={() => void update()} size="sm">
-						{t("updates.core.update")}
-					</Button>
-				) : (
-					<Badge variant="success">{t("updates.upToDate")}</Badge>
-				)
-			}
+			control={control}
 			description={t("updates.core.hostDescription", { device: hostName })}
 			tipOnly
 			footer={
 				<>
-					<p className="mt-1 text-sc-xs text-(--sc-text-muted)">
-						{t("updates.current")}{" "}
-						<span className="font-mono text-(--sc-text)">{core?.currentVersion ?? "—"}</span>
+					<p className="mt-1 text-sc-xs text-(--sc-text-muted)" data-host-omp-versions>
+						{t("updates.current")} <span className="font-mono text-(--sc-text)">{current ?? "—"}</span>
 						{" · "}
-						{t("updates.latest")} <span className="font-mono text-(--sc-text)">{core?.latestVersion ?? "—"}</span>
+						{t("updates.latest")} <span className="font-mono text-(--sc-text)">{latest ?? "—"}</span>
 					</p>
-					{state && <OmpHeldNote className="mt-1" state={state} />}
+					{state && heldShown && <OmpHeldNote actionable={actionable} className="mt-1" state={state} />}
 					{state && <OmpTestedNote className="mt-1" state={state} />}
 					{state && <OmpUpdateFailureNotice state={state} />}
 				</>

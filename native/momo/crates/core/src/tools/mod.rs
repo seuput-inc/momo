@@ -78,7 +78,7 @@ mod cli;
 mod clock;
 mod ext;
 pub(crate) mod ipc;
-mod omp;
+pub(crate) mod omp;
 mod queue;
 mod runner;
 mod setup;

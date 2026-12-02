@@ -588,7 +588,7 @@ fn a_canary_of_the_installed_release_is_not_newer_and_a_newer_canary_installs_on
         assert_eq!(newer.count("update"), 0);
         assert_eq!(
             held_of(&newer.state()),
-            Some(held("18.9.0-canary.3", "untested-major"))
+            Some(held("18.9.0-canary.3", "untested"))
         );
         newer.update_now().await.unwrap();
         let calls = newer.calls();
@@ -967,7 +967,8 @@ fn an_untested_minor_in_the_same_major_is_held_and_not_installed_unasked() {
         h.advance(0).await;
         assert_eq!(h.calls(), ["fetch"]);
         let state = h.state();
-        assert_eq!(held_of(&state), Some(held("18.10.0", "untested-major")));
+        // The tested major's own minor: held as untested, never said to be another major.
+        assert_eq!(held_of(&state), Some(held("18.10.0", "untested")));
         assert!(state.get("verified").is_none(), "{state}");
         h.advance(CHECK_INTERVAL_MS).await;
         assert_eq!(h.count("update"), 0);
@@ -1020,6 +1021,94 @@ fn an_untested_major_is_held_while_bringing_older_installs_up_to_exact_tested() 
 }
 
 #[test]
+fn the_hold_reason_names_a_major_only_when_the_major_is_above_the_tested_one() {
+    // The owner's report (Settings › Updates on a paired Mac): omp 19.4.1 held against the tested 19.2.0 was said to
+    // be another major.
+    assert_eq!(super::untested_reason("19.4.1", "19.2.0"), "untested");
+    assert_eq!(super::untested_reason("19.2.1", "19.2.0"), "untested");
+    assert_eq!(
+        super::untested_reason("19.4.1-canary.2", "19.2.0"),
+        "untested"
+    );
+    assert_eq!(super::untested_reason("20.0.0", "19.2.0"), "untested-major");
+    assert_eq!(
+        super::untested_reason("v20.1.0", "19.2.0"),
+        "untested-major"
+    );
+    assert_eq!(super::untested_reason("nightly-3f2a", "19.2.0"), "untested");
+    assert_eq!(super::untested_reason("20.0.0", "unknown"), "untested");
+}
+
+#[test]
+fn a_minor_and_a_major_above_the_tested_omp_are_held_with_their_own_reasons() {
+    run(|| async {
+        let minor = harness(Opt {
+            installed: Some(TESTED),
+            ..Opt::default()
+        });
+        minor.set(|s| s.latest = "18.11.2".into());
+        minor.start();
+        minor.advance(0).await;
+        assert_eq!(held_of(&minor.state()), Some(held("18.11.2", "untested")));
+        let held_line = minor
+            .logs()
+            .into_iter()
+            .find(|(step, _)| step == "held")
+            .unwrap()
+            .1;
+        assert_eq!(held_line["reason"], "untested");
+
+        let major = harness(Opt {
+            installed: Some(TESTED),
+            ..Opt::default()
+        });
+        major.set(|s| s.latest = "19.0.0".into());
+        major.start();
+        major.advance(0).await;
+        assert_eq!(
+            held_of(&major.state()),
+            Some(held("19.0.0", "untested-major"))
+        );
+        assert_eq!(minor.count("update") + major.count("update"), 0);
+    });
+}
+
+#[test]
+fn an_omp_already_at_or_past_the_held_version_has_nothing_held() {
+    // The owner's report: "current 19.4.1 · latest 19.4.1" beside "a new omp 19.4.1 is out": the hold the last check
+    // saw outlived an omp installed outside the pass (an `omp update` in a terminal, setup's install).
+    run(|| async {
+        let h = harness(Opt {
+            installed: Some(TESTED),
+            ..Opt::default()
+        });
+        h.set(|s| s.latest = "18.10.0".into());
+        h.start();
+        h.advance(0).await;
+        assert_eq!(held_of(&h.state()), Some(held("18.10.0", "untested")));
+        // omp moved to the held version without a pass: the state holds nothing, and no line says otherwise.
+        h.set(|s| s.installed = Some("18.10.0".into()));
+        let state = h.state();
+        assert_eq!(state["installed"], "18.10.0");
+        assert_eq!(state["held"], Value::Null);
+        // Past it, too.
+        h.set(|s| s.installed = Some("18.10.1".into()));
+        assert_eq!(h.state()["held"], Value::Null);
+        // The next check agrees: the installed omp is the newest, nothing is held or installed.
+        h.set(|s| s.installed = Some("18.10.0".into()));
+        h.clear();
+        h.advance(CHECK_INTERVAL_MS).await;
+        assert_eq!(h.calls(), ["fetch"]);
+        assert_eq!(h.state()["held"], Value::Null);
+        assert!(
+            h.states().iter().all(|state| state["held"].is_null()),
+            "{:?}",
+            h.states()
+        );
+    });
+}
+
+#[test]
 fn never_steps_down_nor_installs_unreadable_release_unasked() {
     run(|| async {
         let h = harness(Opt {
@@ -1038,10 +1127,8 @@ fn never_steps_down_nor_installs_unreadable_release_unasked() {
         h.set(|s| s.latest = "nightly-3f2a".into());
         h.advance(CHECK_INTERVAL_MS).await;
         assert_eq!(h.count("update"), 0);
-        assert_eq!(
-            held_of(&h.state()),
-            Some(held("nightly-3f2a", "untested-major"))
-        );
+        // A version whose major cannot be read is untested, never called another major.
+        assert_eq!(held_of(&h.state()), Some(held("nightly-3f2a", "untested")));
     });
 }
 
@@ -1108,7 +1195,7 @@ fn the_repair_pass_respects_pref_schedule_and_exact_tested_pin() {
         h.set(|s| s.latest = "18.10.0".into());
         h.repair().await.unwrap();
         assert_eq!(h.count("update"), 0);
-        assert_eq!(held_of(&h.state()), Some(held("18.10.0", "untested-major")));
+        assert_eq!(held_of(&h.state()), Some(held("18.10.0", "untested")));
     });
 }
 
@@ -1272,6 +1359,15 @@ fn a_hold_is_written_as_main_sends_it_whichever_the_reason() {
         json!(hold("untested-major", None)),
         json!({"version": "19.0.0", "reason": "untested-major"})
     );
+    assert_eq!(
+        json!(hold("untested", None)),
+        json!({"version": "19.0.0", "reason": "untested"})
+    );
+    // Neither untested hold is a notification: Settings says them.
+    for reason in ["untested", "untested-major"] {
+        let (notice, told) = hold::notice(Some(&hold(reason, Some(SINCE))), None, T0 as f64);
+        assert_eq!((notice, told), (None, None), "{reason}");
+    }
 }
 
 // ---- The hold notice (omp-hold-notice.test.ts) --------------------------------------------------------------------

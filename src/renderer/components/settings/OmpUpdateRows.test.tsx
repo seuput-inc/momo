@@ -16,6 +16,12 @@ import { OmpUpdateNowButton, OmpUpdateRows, OmpUpdateStatus } from "./OmpUpdateR
 
 const HOUR = 60 * 60 * 1000;
 
+/** A held line on this computer's omp row, where "Update now" always stands: the reason, then the ask to press it. */
+function heldLine(reason: string, params: Record<string, string | number>): string {
+	const hint = reason.startsWith("verifying") ? "ompUpdate.held.hintNow" : "ompUpdate.held.hintAnyway";
+	return `${translate(`ompUpdate.held.${reason}`, params)} ${translate(hint)}`;
+}
+
 const { document, window, Event, HTMLElement, Element, Node } = parseHTML("<html><body></body></html>");
 Object.assign(globalThis as Record<string, unknown>, {
 	document,
@@ -162,7 +168,7 @@ describe("OmpUpdateRows", () => {
 		const held = { version: "19.0.0", reason: "verifying" } as const;
 		const heldNote = () => document.body.querySelector("[data-testid='omp-update-held']")?.textContent;
 		await mount(ompUpdateState({ installed: "18.22.2", latest: "19.0.0", tested: "18.22.2", verified: [], held }));
-		expect(heldNote()).toBe(translate("ompUpdate.held.verifying", { latest: "19.0.0" }));
+		expect(heldNote()).toBe(heldLine("verifying", { latest: "19.0.0" }));
 		expect(heldNote()).toContain("19.0.0");
 		// One line says it: no "is available" beside it.
 		expect(status()).toBeUndefined();
@@ -195,7 +201,7 @@ describe("OmpUpdateRows", () => {
 		const held = { version: "19.0.1", reason: "verifying" } as const;
 		await push(ompUpdateState({ ...unverified, latest: "19.0.1", held }));
 		expect(document.body.querySelector("[data-testid='omp-update-held']")?.textContent).toBe(
-			translate("ompUpdate.held.verifying", { latest: "19.0.1" }),
+			heldLine("verifying", { latest: "19.0.1" }),
 		);
 		expect(testedNote()).toBe(translate("ompUpdate.unverified", { version: "19.0.0", tested: "18.22.2" }));
 		expect(status()).toBeUndefined();
@@ -206,7 +212,7 @@ describe("OmpUpdateRows", () => {
 		const held = { version: "19.0.1", reason: "untested-major" } as const;
 		await mount(ompUpdateState({ ...onNewerMajor, latest: "19.0.1", held }));
 		expect(document.body.querySelector("[data-testid='omp-update-held']")?.textContent).toBe(
-			translate("ompUpdate.held.untested-major", { latest: "19.0.1", tested: "18.22.2" }),
+			heldLine("untested-major", { latest: "19.0.1", tested: "18.22.2" }),
 		);
 		expect(testedNote()).toBe(translate("ompUpdate.unverified", { version: "19.0.0", tested: "18.22.2" }));
 		// Inside the tested major the line stays the plain fact.
@@ -214,18 +220,40 @@ describe("OmpUpdateRows", () => {
 		expect(testedNote()).toBe(translate("ompUpdate.tested", { version: "18.22.2" }));
 	});
 
+	it("says a newer minor of the tested major is untested, never another major, in English and Korean", async () => {
+		await mount(
+			ompUpdateState({
+				installed: "19.2.0",
+				latest: "19.4.1",
+				tested: "19.2.0",
+				held: { version: "19.4.1", reason: "untested" },
+			}),
+		);
+		const line = document.body.querySelector("[data-testid='omp-update-held']")?.textContent;
+		expect(line).toBe(heldLine("untested", { latest: "19.4.1", tested: "19.2.0" }));
+		expect(line).not.toContain("major");
+		expect(nowButton().disabled).toBe(false);
+		expect(ko["ompUpdate.held.untested"]).not.toContain("주 버전");
+		expect(ko["ompUpdate.held.untested-major"]).toContain("주 버전이 달라서");
+		// The ask to press the button is no longer part of any reason: only a row with the button adds it.
+		for (const key of Object.keys(ko).filter(key => key.startsWith("ompUpdate.held.") && !key.includes("hint"))) {
+			expect(ko[key as keyof typeof ko], key).not.toContain("버튼");
+			expect(translate(key, { latest: "1", installed: "1", tested: "1", days: 1, hours: 1 }), key).not.toContain(
+				"button",
+			);
+		}
+	});
+
 	it("says an omp the checks failed stays held, and for how many days", async () => {
 		const heldNote = () => document.body.querySelector("[data-testid='omp-update-held']")?.textContent;
 		const state = { installed: "18.22.2", latest: "19.0.0", tested: "18.22.2", verified: [] };
 		const since = new Date(Date.now() - 3 * 24 * 60 * 60 * 1000 - 60_000).toISOString();
 		await mount(ompUpdateState({ ...state, held: { version: "19.0.0", reason: "failed", since } }));
-		expect(heldNote()).toBe(
-			translate("ompUpdate.held.failedDays", { latest: "19.0.0", installed: "18.22.2", days: 3 }),
-		);
+		expect(heldNote()).toBe(heldLine("failedDays", { latest: "19.0.0", installed: "18.22.2", days: 3 }));
 		await push(
 			ompUpdateState({ ...state, held: { version: "19.0.0", reason: "failed", since: new Date().toISOString() } }),
 		);
-		expect(heldNote()).toBe(translate("ompUpdate.held.failed", { latest: "19.0.0", installed: "18.22.2" }));
+		expect(heldNote()).toBe(heldLine("failed", { latest: "19.0.0", installed: "18.22.2" }));
 	});
 
 	it("says how long a newer omp has waited for the checks once that is overdue (6 h), in hours and then days", async () => {
@@ -234,11 +262,11 @@ describe("OmpUpdateRows", () => {
 		const ago = (ms: number) => new Date(Date.now() - ms - 60_000).toISOString();
 		const params = { latest: "19.0.0", installed: "18.22.2", tested: "18.22.2" };
 		await mount(ompUpdateState({ ...state, held: { version: "19.0.0", reason: "verifying", since: ago(HOUR) } }));
-		expect(heldNote()).toBe(translate("ompUpdate.held.verifying", params));
+		expect(heldNote()).toBe(heldLine("verifying", params));
 		await push(ompUpdateState({ ...state, held: { version: "19.0.0", reason: "verifying", since: ago(7 * HOUR) } }));
-		expect(heldNote()).toBe(translate("ompUpdate.held.verifyingHours", { ...params, hours: 7 }));
+		expect(heldNote()).toBe(heldLine("verifyingHours", { ...params, hours: 7 }));
 		await push(ompUpdateState({ ...state, held: { version: "19.0.0", reason: "verifying", since: ago(50 * HOUR) } }));
-		expect(heldNote()).toBe(translate("ompUpdate.held.verifyingDays", { ...params, days: 2 }));
+		expect(heldNote()).toBe(heldLine("verifyingDays", { ...params, days: 2 }));
 	});
 
 	it("says omp's own auto-update is off only while Momo holds it", async () => {

@@ -169,7 +169,7 @@ import {
 } from "../../shared/ipc-types";
 import type { LocalEngineDetectState } from "../../shared/local-engines";
 import type { ModelSetupStatus } from "../../shared/model-setup";
-import { OMP_UPDATE_FAILURE_REASONS, type OmpUpdateState } from "../../shared/omp-update";
+import { OMP_UPDATE_FAILURE_REASONS, OMP_UPDATE_HOLD_REASONS, type OmpUpdateState } from "../../shared/omp-update";
 import { BLOCKING_UI_METHODS, type ExtensionUIRequest, type WorktreeWaitFrame } from "../../shared/rpc-types";
 import {
 	type ScheduleCreated,
@@ -953,7 +953,7 @@ export const OmpUpdateStateSchema: z.ZodType<OmpUpdateState> = z.object({
 	held: z
 		.object({
 			version: z.string(),
-			reason: z.enum(["verifying", "failed", "untested-major"]),
+			reason: z.enum(OMP_UPDATE_HOLD_REASONS),
 			since: z.string().optional(),
 		})
 		.nullable()

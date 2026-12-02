@@ -59,15 +59,17 @@ Object.assign(window as unknown as Record<string, unknown>, { omp: { hostOmpUpda
 let root: Root | null = null;
 const onSettled = vi.fn();
 
-async function mount(): Promise<void> {
+async function mount(
+	props: { core?: RpcOmpUpdateResult; coreError?: { message: string }; checking?: boolean } = { core: CORE },
+): Promise<void> {
 	root = createRoot(document.body as unknown as globalThis.Element);
 	await act(async () => {
 		root?.render(
 			<I18nProvider>
 				<HostOmpUpdateRow
-					checking={false}
-					core={CORE}
-					coreError={undefined}
+					checking={props.checking ?? false}
+					core={props.core}
+					coreError={props.coreError}
 					deviceId="dev-studio"
 					onSettled={onSettled}
 				/>
@@ -84,6 +86,8 @@ async function push(device: string, state: OmpUpdateState): Promise<void> {
 		listener?.({ device, state });
 	});
 }
+
+const heldNote = () => document.body.querySelector("[data-testid='omp-update-held']")?.textContent ?? undefined;
 
 function button(label: string): HTMLButtonElement | undefined {
 	return (Array.from(document.body.querySelectorAll("button")) as HTMLButtonElement[]).find(
@@ -150,11 +154,80 @@ describe("HostOmpUpdateRow", () => {
 			tested: "18.22.2",
 			held: { version: "19.0.0", reason: "untested-major" },
 		});
-		await mount();
-		expect(document.body.querySelector("[data-testid='omp-update-held']")?.textContent).toBe(
-			translate("ompUpdate.held.untested-major", { latest: "19.0.0", tested: "18.22.2" }),
+		await mount({ core: { ...CORE, currentVersion: "18.22.2", latestVersion: "19.0.0" } });
+		expect(heldNote()).toBe(
+			`${translate("ompUpdate.held.untested-major", { latest: "19.0.0", tested: "18.22.2" })} ${translate("ompUpdate.held.hintAnyway")}`,
 		);
+		expect(button(translate("updates.core.update"))).toBeDefined();
 		expect(document.body.querySelector("[data-testid='omp-tested']")).toBeNull();
+	});
+
+	it("says a newer minor of the tested major is untested, never another major, with the button it asks for", async () => {
+		current = hostState({
+			installed: "19.2.0",
+			latest: "19.4.1",
+			tested: "19.2.0",
+			held: { version: "19.4.1", reason: "untested" },
+		});
+		await mount({ core: { ...CORE, currentVersion: "19.2.0", latestVersion: "19.4.1" } });
+		expect(heldNote()).toBe(
+			`${translate("ompUpdate.held.untested", { latest: "19.4.1", tested: "19.2.0" })} ${translate("ompUpdate.held.hintAnyway")}`,
+		);
+		expect(heldNote()).not.toContain("major");
+		expect(button(translate("updates.core.update"))).toBeDefined();
+	});
+
+	it("never says a new omp is out once the host's omp is the latest, even from a host that still reports a hold", async () => {
+		// The owner's report: "current 19.4.1 · latest 19.4.1" beside "a new omp 19.4.1 is out … press the update
+		// button", with no button and a "check failed" badge.
+		current = hostState({
+			installed: "19.2.0",
+			latest: "19.4.1",
+			tested: "19.2.0",
+			held: { version: "19.4.1", reason: "untested-major" },
+		});
+		await mount({ core: { ...CORE, currentVersion: "19.4.1", latestVersion: "19.4.1", updateAvailable: false } });
+		expect(heldNote()).toBeUndefined();
+		expect(button(translate("updates.core.update"))).toBeUndefined();
+		expect(document.body.textContent).toContain(translate("updates.upToDate"));
+		expect(document.body.textContent).not.toContain(translate("updates.checkFailed"));
+		expect(document.body.textContent).not.toContain(translate("ompUpdate.held.hintAnyway"));
+	});
+
+	it("asks for no button the row does not show: a failed check keeps the reason alone", async () => {
+		current = hostState({
+			installed: "19.2.0",
+			latest: "20.0.0",
+			tested: "19.2.0",
+			held: { version: "20.0.0", reason: "untested-major" },
+		});
+		await mount({ core: undefined, coreError: { message: "omp update --check exited 1" } });
+		expect(document.body.textContent).toContain(translate("updates.checkFailed"));
+		expect(button(translate("updates.core.update"))).toBeUndefined();
+		expect(heldNote()).toBe(translate("ompUpdate.held.untested-major", { latest: "20.0.0", tested: "19.2.0" }));
+	});
+
+	it("says what the host's updater saw while its tab still starts: no spinner without end, no failure", async () => {
+		current = hostState({
+			installed: "19.2.0",
+			latest: "20.0.0",
+			tested: "19.2.0",
+			held: { version: "20.0.0", reason: "untested-major" },
+		});
+		await mount({ core: undefined });
+		expect(document.body.querySelector("[data-host-omp-versions]")?.textContent).toContain("19.2.0");
+		expect(document.body.querySelector("[data-host-omp-versions]")?.textContent).toContain("20.0.0");
+		expect(document.body.querySelector('[role="status"]')).toBeNull();
+		expect(document.body.textContent).not.toContain(translate("updates.checkFailed"));
+		expect(button(translate("updates.core.update"))).toBeDefined();
+		expect(heldNote()).toBe(
+			`${translate("ompUpdate.held.untested-major", { latest: "20.0.0", tested: "19.2.0" })} ${translate("ompUpdate.held.hintAnyway")}`,
+		);
+
+		await push("dev-studio", hostState({ installed: "20.0.0", latest: "20.0.0", tested: "19.2.0", held: null }));
+		expect(button(translate("updates.core.update"))).toBeUndefined();
+		expect(heldNote()).toBeUndefined();
+		expect(document.body.textContent).toContain(translate("updates.upToDate"));
 	});
 
 	it("shows why the host's update failed and does not toast a success", async () => {

@@ -1,10 +1,8 @@
 /**
  * omp keeps itself current (the core's `crates/core/src/tools/omp`): while Momo runs it
  * asks stock `omp update --check` for the newest omp and installs, on its own,
- * only an omp it may: by default one within the major it was tested with; with
- * the hidden pref `ompFollowVerified`, only one runners verified against this
- * Momo release or the omp it
- * was tested with. A newer one waits (`held`), or for a person's "Update now".
+ * only the exact omp this Momo release was tested with. A newer one waits
+ * (`held`) for a person's "Update now".
  * Each computer, a paired host included, updates its own omp under its own
  * pref, always through its own updater: a client only asks the host to run it
  * (`host.ompUpdate.now`) and follows the state the host pushes; it never runs
@@ -19,12 +17,15 @@
 export type OmpUpdateTrigger = "launch" | "scheduled" | "repair" | "manual";
 
 /**
- * Why a newer omp is not installed on its own:
- * - `untested-major`: its major is above the tested omp's (the default, `ompFollowVerified` off).
+ * Why a newer omp is not installed on its own (always newer than the installed one: an omp at or past it holds nothing):
+ * - `untested`: it is not the omp this release was tested with, in the tested major (a minor or patch above it), or
+ *   its major cannot be read.
+ * - `untested-major`: its major is above the tested omp's.
  * - `verifying`: runners have not verified it against this Momo release yet; it installs once they have.
  * - `failed`: runners found it breaks this Momo release; it stays held until a fixed Momo release verifies it.
  */
-export type OmpUpdateHoldReason = "verifying" | "failed" | "untested-major";
+export const OMP_UPDATE_HOLD_REASONS = ["verifying", "failed", "untested", "untested-major"] as const;
+export type OmpUpdateHoldReason = (typeof OMP_UPDATE_HOLD_REASONS)[number];
 
 /** A newer omp Momo does not install on its own. */
 export interface OmpUpdateHold {

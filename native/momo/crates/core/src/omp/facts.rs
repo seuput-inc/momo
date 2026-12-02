@@ -163,6 +163,12 @@ struct UpdateReport<'a> {
     install_strategy: &'static str,
 }
 
+/// Only a latest newer than the omp that runs is an update: an omp at or past it (a canary, a build ahead of the
+/// registry) offers no Update button that would install nothing.
+fn update_available(versions: &Versions<'_>) -> bool {
+    crate::tools::omp::is_newer(versions.latest_version, versions.current_version)
+}
+
 pub(super) async fn check_update(call: Call) -> Result<Reply, Fault> {
     let launch = call.params()?;
     let output = cli::run(&launch, ["update", "--check"], call.scope, TIMEOUT).await?;
@@ -170,7 +176,7 @@ pub(super) async fn check_update(call: Call) -> Result<Reply, Fault> {
         let text = String::from_utf8_lossy(&output.stdout);
         if let Some(versions) = versions(&text) {
             return Reply::json(&UpdateReport {
-                update_available: versions.current_version != versions.latest_version,
+                update_available: update_available(&versions),
                 versions,
                 checked_at: iso_now(),
                 distribution: "system",
@@ -214,6 +220,21 @@ mod tests {
             Some(vec![json!({"name":"","status":"error","message":""})])
         );
         assert_eq!(doctor_checks(b"null"), None);
+    }
+
+    #[test]
+    fn an_update_is_available_only_when_the_latest_is_newer_than_the_omp_that_runs() {
+        let available = |current_version, latest_version| {
+            update_available(&Versions {
+                current_version,
+                latest_version,
+            })
+        };
+        assert!(!available("19.4.1", "19.4.1"));
+        assert!(available("19.2.0", "19.4.1"));
+        assert!(available("19.2.0", "20.0.0"));
+        assert!(!available("19.5.0-canary.1", "19.4.1"));
+        assert!(!available("19.4.2", "19.4.1"));
     }
 
     #[test]

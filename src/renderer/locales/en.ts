@@ -8535,18 +8535,22 @@ export const en: Record<string, string> = {
 	"ompUpdate.status.checking": "Checking npm for a newer omp…",
 	"ompUpdate.status.updating": "Updating omp…",
 	"ompUpdate.status.available": "omp {latest} is available. Installed: {version}.",
+	"ompUpdate.held.untested":
+		"omp {latest} is available, but this Momo was tested with omp {tested}, so it isn't installed automatically.",
 	"ompUpdate.held.untested-major":
-		"omp {latest} is available, but this Momo was tested with omp {tested}, so it isn't installed automatically. Press the update button to install it anyway.",
+		"omp {latest} is available, but this Momo was tested with omp {tested}, a different major version, so it isn't installed automatically.",
+	"ompUpdate.held.hintAnyway": "Press the update button to install it anyway.",
+	"ompUpdate.held.hintNow": "Press the update button to install it now anyway.",
 	"ompUpdate.held.verifying":
-		"omp {latest} is out. Momo installs it by itself once it passes Momo's checks, usually within the hour. Press the update button to install it now anyway.",
+		"omp {latest} is out. Momo installs it by itself once it passes Momo's checks, usually within the hour.",
 	"ompUpdate.held.failed":
-		"omp {latest} failed Momo's checks, so omp {installed} stays. It installs by itself once a fixed Momo is out. Press the update button to install it anyway.",
+		"omp {latest} failed Momo's checks, so omp {installed} stays. It installs by itself once a fixed Momo is out.",
 	"ompUpdate.held.failedDays":
-		"omp {latest} failed Momo's checks {days} day(s) ago, so omp {installed} stays. It installs by itself once a fixed Momo is out. Press the update button to install it anyway.",
+		"omp {latest} failed Momo's checks {days} day(s) ago, so omp {installed} stays. It installs by itself once a fixed Momo is out.",
 	"ompUpdate.held.verifyingHours":
-		"omp {latest} has waited {hours} hours for Momo's checks, which usually take under an hour, so omp {installed} stays. Press the update button to install it now anyway.",
+		"omp {latest} has waited {hours} hours for Momo's checks, which usually take under an hour, so omp {installed} stays.",
 	"ompUpdate.held.verifyingDays":
-		"omp {latest} has waited {days} day(s) for Momo's checks, which usually take under an hour, so omp {installed} stays. Press the update button to install it now anyway.",
+		"omp {latest} has waited {days} day(s) for Momo's checks, which usually take under an hour, so omp {installed} stays.",
 	"ompUpdate.unverified":
 		"omp {version} hasn't passed Momo's checks for this release (tested with omp {tested}). Some features may not work.",
 	"ompUpdate.stockAutoTaken":

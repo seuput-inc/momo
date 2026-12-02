@@ -55,7 +55,8 @@ export function OmpUpdateFailureNotice({ state }: { state: OmpUpdateState }) {
 
 /**
  * What a held omp's line says: why nothing installed it, for how long when that matters (a failed release from its
- * first day on; one still waiting for runners once it is overdue), and that "Update now" installs it.
+ * first day on; one still waiting for runners once it is overdue). That the Update button installs it anyway is the
+ * caller's to add (`heldHint`), only where that button is shown.
  */
 function heldText(t: Translate, state: OmpUpdateState, held: OmpUpdateHold): string {
 	const params = { latest: held.version, installed: state.installed ?? "", tested: state.tested ?? "" };
@@ -73,17 +74,32 @@ function heldText(t: Translate, state: OmpUpdateState, held: OmpUpdateHold): str
 	return t(`ompUpdate.held.${held.reason}`, params);
 }
 
+/** The ask that follows a held line where an Update button installs it: now, for one runners will pass; else anyway. */
+function heldHint(t: Translate, held: OmpUpdateHold): string {
+	return t(held.reason === "verifying" ? "ompUpdate.held.hintNow" : "ompUpdate.held.hintAnyway");
+}
+
 /**
- * A newer omp Momo leaves alone: runners have not verified it against this release yet, or found it breaks it
- * (a host on an older Momo says its major was above the tested one). Nothing while a check or an update runs (the
- * status line speaks then).
+ * A newer omp Momo leaves alone: it is not the omp this release was tested with (`untested`, or `untested-major` when
+ * its major is above the tested one), runners have not verified it against this release yet, or they found it breaks
+ * it. Nothing while a check or an update runs (the status line speaks then). `actionable`: the row shows an Update
+ * button that installs it now, so the line says to press it; never otherwise.
  */
-export function OmpHeldNote({ state, className = "" }: { state: OmpUpdateState; className?: string }) {
+export function OmpHeldNote({
+	state,
+	actionable,
+	className = "",
+}: {
+	state: OmpUpdateState;
+	actionable: boolean;
+	className?: string;
+}) {
 	const t = useT();
 	if (!state.held || state.phase !== "idle") return null;
+	const text = heldText(t, state, state.held);
 	return (
 		<p className={`${className} text-sc-xs break-words text-(--sc-text-muted)`} data-testid="omp-update-held">
-			{heldText(t, state, state.held)}
+			{actionable ? `${text} ${heldHint(t, state.held)}` : text}
 		</p>
 	);
 }
@@ -146,7 +162,8 @@ export function OmpUpdateStatus() {
 					{text}
 				</p>
 			)}
-			<OmpHeldNote className="ps-6" state={state} />
+			{/* omp's "Update now" sits on this row whenever this line does (MachineSetupSection). */}
+			<OmpHeldNote actionable className="ps-6" state={state} />
 			<OmpTestedNote className="ps-6" state={state} />
 			<OmpUpdateFailureNotice state={state} />
 		</>

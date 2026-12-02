@@ -7,9 +7,11 @@
 //! **Nothing here installs an untested omp unasked** (the owner's rule, 19 Nov 2026). A pass nobody asked for (`launch`,
 //! `scheduled`, `repair`) runs only under `toolsAutoUpdate`, installs only by name, and moves omp only to the exact
 //! omp this release was tested with (`pinned_target`: never a step down, never past the registry's latest; R2-P1-15
-//! retired the verified list and the same-major drift). Any newer release, a minor of the tested major included, is
-//! held `untested-major`, whatever the hidden pref `ompFollowVerified` says (it only decides whether stock's own
-//! `update.auto` is taken, `takeover.rs`). A person's "Update now" installs the newest whatever is held.
+//! retired the verified list and the same-major drift). A newer release is held whatever the hidden pref
+//! `ompFollowVerified` says (it only decides whether stock's own `update.auto` is taken, `takeover.rs`):
+//! `untested-major` when its major is above the tested omp's, `untested` otherwise (a minor or patch of the tested
+//! major, or a version whose major cannot be read). A held omp is always newer than the one installed: one already
+//! installed is never held (`state`). A person's "Update now" installs the newest whatever is held.
 //!
 //! A pass is one step of kind `OmpPass` on the one queue, so a second one asked meanwhile joins it (one pass, one
 //! answer); a click before the pass chose its version makes the pass the person's (`asked`). The step is bound like
@@ -43,8 +45,9 @@ fn is_exact(version: &str) -> bool {
         })
 }
 
-/// `isNewer(latest, installed)`: an order when both are versions, else any difference.
-fn is_newer(latest: &str, installed: &str) -> bool {
+/// `isNewer(latest, installed)`: an order when both are versions, else any difference. Also what `omp.checkUpdate`
+/// calls an available update.
+pub(crate) fn is_newer(latest: &str, installed: &str) -> bool {
     match crate::tailscale::compare_versions(latest, installed) {
         Some(order) => order.is_gt(),
         None => crate::fs::order::js_trim(latest) != crate::fs::order::js_trim(installed),
@@ -57,6 +60,16 @@ fn pinned_target(installed: &str, latest: &str, tested: &str) -> Option<String> 
         .then(|| tested.to_owned())
 }
 use hold::Hold;
+
+/// Why `latest`, newer than the installed omp and not the tested one, waits for a person's "Update now":
+/// `untested-major` only when both majors are known and `latest`'s is above the tested omp's.
+fn untested_reason(latest: &str, tested: &str) -> &'static str {
+    use super::setup::paths::major_of;
+    match (major_of(latest), major_of(tested)) {
+        (Some(latest), Some(tested)) if latest > tested => "untested-major",
+        _ => "untested",
+    }
+}
 
 /// What the part reads of setup and the network; the real ones go to setup's part (`tools/setup.rs`),
 /// a test hands in its own.
@@ -197,6 +210,13 @@ pub fn state(tools: &Tools) -> Value {
     let installed = Rc::clone(&tools.omp.borrow().deps).installed(tools);
     let stock_auto_taken = takeover::taken(tools);
     let part = tools.omp.borrow();
+    // The hold is what the last check saw; omp may have moved since (an `omp update` in a terminal, setup's install).
+    // An omp already at or past the held version has nothing held.
+    let held = part.held.as_ref().filter(|held| {
+        installed
+            .as_deref()
+            .is_none_or(|installed| is_newer(&held.version, installed))
+    });
     let mut state = json!({
         "enabled": tools.auto_update(),
         "scheduled": tools.opts.scheduled.omp,
@@ -207,7 +227,7 @@ pub fn state(tools: &Tools) -> Value {
         "updatedTo": part.updated_to,
         "failure": part.failure,
         "tested": tools.opts.tested_omp,
-        "held": part.held,
+        "held": held,
     });
     if let Some(verified) = &part.verified {
         state["verified"] = json!(verified);
@@ -423,7 +443,7 @@ async fn check(tools: &Rc<Tools>, ctx: &Ctx, trigger: Trigger, released: &Rc<Cel
     let held =
         (is_newer(&latest, &installed) && pinned.as_deref() != Some(&latest)).then(|| Hold {
             version: latest.clone(),
-            reason: "untested-major",
+            reason: untested_reason(&latest, &tested),
             since: None,
         });
     set(tools, |part| {

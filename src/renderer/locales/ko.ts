@@ -8501,18 +8501,21 @@ export const ko: Record<string, string> = {
 	"ompUpdate.status.checking": "npm에서 새 omp를 확인하는 중이에요…",
 	"ompUpdate.status.updating": "omp를 업데이트하는 중이에요…",
 	"ompUpdate.status.available": "새 omp를 받을 수 있어요 ({latest}). 설치된 버전: {version}.",
+	"ompUpdate.held.untested":
+		"새 omp {latest} 버전이 나왔지만 이 Momo는 omp {tested}에서 검증했어요. 검증한 버전이 아니라서 자동으로 올리지 않아요.",
 	"ompUpdate.held.untested-major":
-		"새 omp {latest} 버전이 나왔지만 이 Momo는 omp {tested}에서 검증했어요. 주 버전이 달라서 자동으로 올리지 않아요. 그래도 올리려면 업데이트 버튼을 눌러 주세요.",
-	"ompUpdate.held.verifying":
-		"새 omp {latest} 판이 나왔어요. Momo 검사를 통과하면 저절로 올라가요(보통 한 시간 안). 지금 올리려면 업데이트 버튼을 눌러 주세요.",
+		"새 omp {latest} 버전이 나왔지만 이 Momo는 omp {tested}에서 검증했어요. 주 버전이 달라서 자동으로 올리지 않아요.",
+	"ompUpdate.held.hintAnyway": "그래도 올리려면 업데이트 버튼을 눌러 주세요.",
+	"ompUpdate.held.hintNow": "지금 올리려면 업데이트 버튼을 눌러 주세요.",
+	"ompUpdate.held.verifying": "새 omp {latest} 판이 나왔어요. Momo 검사를 통과하면 저절로 올라가요(보통 한 시간 안).",
 	"ompUpdate.held.failed":
-		"omp {latest} 판이 Momo 검사를 통과하지 못해서 지금 쓰는 omp {installed} 판을 그대로 써요. 고친 Momo가 나오면 저절로 올라가요. 그래도 올리려면 업데이트 버튼을 눌러 주세요.",
+		"omp {latest} 판이 Momo 검사를 통과하지 못해서 지금 쓰는 omp {installed} 판을 그대로 써요. 고친 Momo가 나오면 저절로 올라가요.",
 	"ompUpdate.held.failedDays":
-		"omp {latest} 판이 {days}일 전 Momo 검사를 통과하지 못해서 지금 쓰는 omp {installed} 판을 그대로 써요. 고친 Momo가 나오면 저절로 올라가요. 그래도 올리려면 업데이트 버튼을 눌러 주세요.",
+		"omp {latest} 판이 {days}일 전 Momo 검사를 통과하지 못해서 지금 쓰는 omp {installed} 판을 그대로 써요. 고친 Momo가 나오면 저절로 올라가요.",
 	"ompUpdate.held.verifyingHours":
-		"omp {latest} 판이 {hours}시간째 Momo 검사를 기다리고 있어요(보통 한 시간 안에 끝나요). 그래서 지금 쓰는 omp {installed} 판을 그대로 써요. 지금 올리려면 업데이트 버튼을 눌러 주세요.",
+		"omp {latest} 판이 {hours}시간째 Momo 검사를 기다리고 있어요(보통 한 시간 안에 끝나요). 그래서 지금 쓰는 omp {installed} 판을 그대로 써요.",
 	"ompUpdate.held.verifyingDays":
-		"omp {latest} 판이 {days}일째 Momo 검사를 기다리고 있어요(보통 한 시간 안에 끝나요). 그래서 지금 쓰는 omp {installed} 판을 그대로 써요. 지금 올리려면 업데이트 버튼을 눌러 주세요.",
+		"omp {latest} 판이 {days}일째 Momo 검사를 기다리고 있어요(보통 한 시간 안에 끝나요). 그래서 지금 쓰는 omp {installed} 판을 그대로 써요.",
 	"ompUpdate.unverified":
 		"지금 쓰는 omp {version} 판은 이 Momo에서 아직 검사를 통과하지 않았어요(omp {tested}에서 검증됨). 일부 기능이 동작하지 않을 수 있어요.",
 	"ompUpdate.stockAutoTaken":
