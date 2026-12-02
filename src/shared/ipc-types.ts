@@ -119,6 +119,7 @@ import type { TerminalApi } from "./terminal-types";
 import type { TrackersApi } from "./trackers";
 import type { TranscriptionTargetApi } from "./transcription-target";
 import type { UiLanguage } from "./ui-language";
+import type { UsageHistory, UsageOverview, UsageSort } from "./usage-overview";
 
 // ============================================================================
 // IPC Channels (main → renderer events)
@@ -3670,5 +3671,10 @@ export interface OmpApi {
 		update(request: OrchestrationUpdateRequest): Promise<OrchestrationUpdateResponse>;
 		/** Cross-window sync push when orchestration config changes in any window. */
 		onChanged?(callback: (payload: OrchestrationGetResponse) => void): () => void;
+	};
+	/** The registered accounts' usage, served by the core (`crates/core/src/usage`). */
+	usage: {
+		overview(sort?: UsageSort): Promise<UsageOverview>;
+		history(request?: { key?: string; sinceMs?: number }): Promise<UsageHistory>;
 	};
 }

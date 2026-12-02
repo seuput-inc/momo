@@ -1091,6 +1091,14 @@ const OWNED: &[Owned] = &[
         handler: updater::ipc_postpone,
     },
     Owned {
+        channel: "usage:history",
+        handler: crate::usage::ipc::ipc_usage_history,
+    },
+    Owned {
+        channel: "usage:overview",
+        handler: crate::usage::ipc::ipc_usage_overview,
+    },
+    Owned {
         channel: "web-push:test",
         handler: crate::web::ipc::ipc_web_push_test,
     },

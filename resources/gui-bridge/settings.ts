@@ -533,6 +533,8 @@ interface WireUsageReport {
 	planSpentUntil?: number;
 	credits?: AccountCredits;
 	notes?: string[];
+	/** The account's paid plan ("Max 20x"), when stock resolved one (`metadata.subscriptionPlan`). */
+	plan?: string;
 	account?: string;
 	credentialId?: number;
 	active?: boolean;
@@ -584,10 +586,14 @@ async function reportShaper() {
 			rawCredits(report.provider, report.raw) ??
 			(account ? lastFetchedCredits(report.provider, account.credentialId) : undefined) ??
 			undefined;
+		// Stock's `usageSubscriptionPlan` reads the same field; its module (`@oh-my-pi/pi-ai` `usage.ts`) is the package
+		// root's, which the bridge reaches only through a bundled path, so the one string is read here.
+		const plan = typeof report.metadata?.subscriptionPlan === "string" ? report.metadata.subscriptionPlan.trim() : "";
 		return {
 			provider: report.provider,
 			fetchedAt: report.fetchedAt,
 			limits: report.limits.map(limit => shapeLimit(limit, credits)),
+			...(plan ? { plan } : {}),
 			// When every exhausted window has reset (stock's own rule, every row): what a wait for a limit reads.
 			resetAt: usageResetAtMs(report.limits, now),
 			...standing,

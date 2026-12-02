@@ -2724,6 +2724,8 @@ export interface UsageReport {
 	planSpentUntil?: number;
 	/** What the account has left to spend beyond its plan, while above zero (ChatGPT's from the last fetch). */
 	credits?: AccountCredits;
+	/** The account's paid plan ("Max 20x"), when stock resolved one. */
+	plan?: string;
 	account?: string;
 	/** Stored credential the report belongs to, when its identity names one. */
 	credentialId?: number;

@@ -1,0 +1,683 @@
+use serde_json::{Value, json};
+
+use super::book::{
+    HISTORY_CAP, HISTORY_KEEP_MS, UsageBook, book_for_dir, omp_key, sort_entries, trim,
+};
+use super::ipc::ingest_stock;
+use super::model::*;
+use super::normalize::{
+    claude_rate_limit_window, codex_reading, parse_plan, stock_readings, window_kind,
+};
+use crate::accounts::types::{AddOmpRequest, OmpAddMode};
+use crate::accounts::{
+    AccountIdentity, AccountRegistry, AccountRuntimeKind, AccountStatus, AccountStorageSummary,
+    RegisteredAccount,
+};
+use crate::agent::types::{BackendId, DirectApiProvider, ProviderCliKind};
+
+const HOUR: u64 = 60 * 60 * 1000;
+const DAY: u64 = 24 * HOUR;
+const NOW: u64 = 1_800_000_000_000;
+
+fn account(id: &str, backend: BackendId, label: &str) -> RegisteredAccount {
+    let kind = match backend {
+        BackendId::ProviderCli(_) => AccountRuntimeKind::ProviderCli,
+        BackendId::DirectApi(_) => AccountRuntimeKind::DirectApi,
+        BackendId::Omp => AccountRuntimeKind::Omp,
+    };
+    RegisteredAccount {
+        id: id.to_owned(),
+        kind,
+        backend,
+        label: label.to_owned(),
+        enabled: true,
+        identity: AccountIdentity::default(),
+        storage: AccountStorageSummary::EncryptedSecret,
+        custom_base_url: None,
+        cached_models: Vec::new(),
+        status: AccountStatus::Ready,
+        created_at_ms: 1,
+        updated_at_ms: 1,
+        last_verified_at_ms: None,
+    }
+}
+
+const CLAUDE: BackendId = BackendId::ProviderCli(ProviderCliKind::ClaudeCode);
+const CODEX: BackendId = BackendId::ProviderCli(ProviderCliKind::Codex);
+
+fn fresh_book() -> (tempfile::TempDir, std::sync::Arc<UsageBook>) {
+    let dir = tempfile::tempdir().unwrap();
+    let book = book_for_dir(dir.path());
+    (dir, book)
+}
+
+fn claude_report(account: &str, week: f64, fable: f64, five: Option<f64>) -> Value {
+    let mut limits = vec![
+        json!({"id": "anthropic:7d", "label": "7 day", "windowId": "7d", "usedFraction": week, "resetsAt": NOW + 142 * HOUR}),
+        json!({"id": "anthropic:7d:fable", "label": "Claude 7 Day (Fable)", "windowId": "7d", "usedFraction": fable, "resetsAt": NOW + 142 * HOUR}),
+    ];
+    if let Some(five) = five {
+        limits.push(json!({"id": "anthropic:5h", "label": "5 hour", "windowId": "5h", "usedFraction": five, "resetsAt": NOW + 2 * HOUR}));
+    }
+    json!({"provider": "anthropic", "fetchedAt": NOW - 1000, "account": account, "credentialId": 1, "plan": "Max 20x", "limits": limits})
+}
+
+fn sort(key: SortKey, order: SortOrder) -> UsageSort {
+    UsageSort { key, order }
+}
+
+#[test]
+fn plan_names_map_to_tiers() {
+    let tier = |raw: &str| parse_plan(raw).map(|plan| (plan.tier, plan.label));
+    assert_eq!(tier("claude_max"), Some((PlanTier::Max, "Max".into())));
+    assert_eq!(tier("Max 20x"), Some((PlanTier::Max, "Max 20x".into())));
+    assert_eq!(tier("pro"), Some((PlanTier::Pro, "Pro".into())));
+    assert_eq!(tier("plus"), Some((PlanTier::Plus, "Plus".into())));
+    assert_eq!(tier("free"), Some((PlanTier::Free, "Free".into())));
+    assert_eq!(
+        tier("Google AI Ultra"),
+        Some((PlanTier::Ultra, "Google AI Ultra".into()))
+    );
+    assert_eq!(
+        tier("enterprise"),
+        Some((PlanTier::Enterprise, "Enterprise".into()))
+    );
+    assert_eq!(tier("Hobby"), Some((PlanTier::Other, "Hobby".into())));
+    assert_eq!(tier("  "), None);
+}
+
+#[test]
+fn window_ids_name_their_kind_and_length() {
+    assert_eq!(window_kind("5h"), (WindowKind::FiveHour, Some(5 * HOUR)));
+    assert_eq!(window_kind("7d"), (WindowKind::Weekly, Some(7 * DAY)));
+    assert_eq!(window_kind("weekly"), (WindowKind::Weekly, Some(7 * DAY)));
+    assert_eq!(window_kind("24h"), (WindowKind::Daily, Some(DAY)));
+    assert_eq!(
+        window_kind("monthly"),
+        (WindowKind::Monthly, Some(30 * DAY))
+    );
+    assert_eq!(window_kind("30d"), (WindowKind::Monthly, Some(30 * DAY)));
+    assert_eq!(window_kind("2h"), (WindowKind::Other, Some(2 * HOUR)));
+    assert_eq!(window_kind("burst"), (WindowKind::Other, None));
+}
+
+#[test]
+fn stock_reports_become_windows_with_model_caps_and_credits_aside() {
+    let reports = vec![
+        claude_report("avery@example.com", 0.51, 0.14, Some(0.2)),
+        json!({
+            "provider": "openai-codex",
+            "fetchedAt": NOW,
+            "account": "sam@example.com",
+            "active": true,
+            "credits": {"kind": "balance", "limitId": "openai-codex:credits", "remaining": 12, "unit": "credits"},
+            "limits": [
+                {"id": "openai-codex:5h", "label": "5h", "windowId": "5h", "used": 30, "unit": "percent"},
+                {"id": "openai-codex:7d", "label": "Week", "windowId": "7d", "remainingFraction": 0.75},
+                {"id": "openai-codex:credits", "label": "Credits", "used": 3, "limit": 10},
+                {"id": "openai-codex:nothing", "label": "Nothing"}
+            ]
+        }),
+        json!({"provider": "", "limits": []}),
+    ];
+    let readings = stock_readings(&reports);
+    assert_eq!(
+        readings.len(),
+        2,
+        "a report without a provider is no reading"
+    );
+    let claude = &readings[0];
+    assert_eq!(
+        claude.plan.as_ref().map(|plan| plan.tier),
+        Some(PlanTier::Max)
+    );
+    assert_eq!(claude.credential.as_deref(), Some("avery@example.com"));
+    let fable = claude.windows.iter().find(|w| w.id == "7d:fable").unwrap();
+    assert_eq!(
+        (fable.kind, fable.label.as_str(), fable.used),
+        (WindowKind::Model, "Fable", Some(0.14))
+    );
+    assert_eq!(fable.resets_at_ms, Some(NOW + 142 * HOUR));
+    let codex = &readings[1];
+    let ids: Vec<&str> = codex.windows.iter().map(|w| w.id.as_str()).collect();
+    assert_eq!(
+        ids,
+        ["5h", "7d"],
+        "the balance and an unmeasured limit are not windows"
+    );
+    assert!((codex.windows[0].used.unwrap() - 0.30).abs() < 1e-9);
+    assert!((codex.windows[1].used.unwrap() - 0.25).abs() < 1e-9);
+    assert_eq!(
+        codex.credits.as_ref().and_then(|c| c.get("remaining")),
+        Some(&json!(12)),
+        "the balance rides the reading as credits"
+    );
+    assert_eq!(claude.credits, None);
+    assert!(
+        codex.active && !claude.active,
+        "the sign-in its omp runs on is marked"
+    );
+}
+
+#[test]
+fn claude_rate_limit_events_read_as_windows() {
+    let line = json!({"type": "rate_limit_event", "rate_limit_info": {"status": "allowed", "rateLimitType": "seven_day", "utilization": 0.51, "resetsAt": (NOW / 1000) + 3600}});
+    let window = claude_rate_limit_window(&line).unwrap();
+    assert_eq!(
+        (window.id.as_str(), window.kind, window.used),
+        ("7d", WindowKind::Weekly, Some(0.51))
+    );
+    assert_eq!(window.resets_at_ms, Some(NOW + HOUR), "seconds become ms");
+
+    let percent = json!({"type": "rate_limit_event", "rate_limit_info": {"status": "allowed_warning", "rateLimitType": "seven_day_opus", "utilization": 82}});
+    let window = claude_rate_limit_window(&percent).unwrap();
+    assert_eq!(
+        (window.id.as_str(), window.label.as_str()),
+        ("7d:opus", "Opus")
+    );
+    assert_eq!(
+        (window.kind, window.status),
+        (WindowKind::Model, WindowStatus::Warning)
+    );
+    assert!((window.used.unwrap() - 0.82).abs() < 1e-9);
+
+    let rejected = json!({"type": "rate_limit_event", "rate_limit_info": {"status": "rejected", "rateLimitType": "five_hour"}});
+    let window = claude_rate_limit_window(&rejected).unwrap();
+    assert_eq!(
+        (window.used, window.status),
+        (Some(1.0), WindowStatus::Exhausted)
+    );
+
+    let overage =
+        json!({"type": "rate_limit_event", "rate_limit_info": {"rateLimitType": "overage"}});
+    assert!(claude_rate_limit_window(&overage).is_none());
+    assert!(claude_rate_limit_window(&json!({"type": "assistant"})).is_none());
+}
+
+#[test]
+fn codex_snapshots_read_as_a_reading() {
+    let params = json!({"rateLimits": {
+        "planType": "free",
+        "primary": {"usedPercent": 6.0, "windowDurationMins": 300, "resetsAt": (NOW / 1000) + 3600},
+        "secondary": {"used_percent": 40.0, "window_minutes": 10080}
+    }});
+    let reading = codex_reading(&params, NOW).unwrap();
+    assert_eq!(reading.source, UsageSource::CodexRateLimits);
+    assert_eq!(
+        reading.plan.as_ref().map(|plan| plan.tier),
+        Some(PlanTier::Free)
+    );
+    let kinds: Vec<WindowKind> = reading.windows.iter().map(|w| w.kind).collect();
+    assert_eq!(kinds, [WindowKind::FiveHour, WindowKind::Weekly]);
+    assert!((reading.windows[0].used.unwrap() - 0.06).abs() < 1e-9);
+    assert!(codex_reading(&json!({"rateLimits": {}}), NOW).is_none());
+}
+
+#[test]
+fn overview_shows_only_enabled_registered_accounts() {
+    let (_dir, book) = fresh_book();
+    let omp = account("acc_omp", BackendId::Omp, "Main omp");
+    let mut disabled = account("acc_off", CLAUDE, "Old Claude");
+    disabled.enabled = false;
+    book.ingest_stock(
+        "acc_omp",
+        stock_readings(&[claude_report("a@example.com", 0.5, 0.1, None)]),
+        NOW,
+    );
+    book.ingest_stock(
+        "acc_gone",
+        stock_readings(&[claude_report("b@example.com", 0.9, 0.1, None)]),
+        NOW,
+    );
+    book.ingest_stock(
+        "acc_off",
+        stock_readings(&[claude_report("c@example.com", 0.9, 0.1, None)]),
+        NOW,
+    );
+
+    let overview = book.overview(&[omp.clone(), disabled.clone()], UsageSort::default(), NOW);
+    assert_eq!(overview.account_count, 1);
+    let keys: Vec<&str> = overview.entries.iter().map(|e| e.key.as_str()).collect();
+    assert_eq!(
+        keys,
+        [omp_key("acc_omp", "anthropic", Some("a@example.com"))]
+    );
+    // The reading of the account that is gone left the book; the disabled one's stays for when it comes back.
+    let again = book.overview(&[omp, disabled], UsageSort::default(), NOW);
+    assert_eq!(again.entries.len(), 1);
+    assert!(
+        book.history(None, 0)
+            .samples
+            .iter()
+            .all(|s| !s.key.starts_with("acc_gone"))
+    );
+}
+
+#[test]
+fn zero_accounts_is_an_empty_overview() {
+    let (_dir, book) = fresh_book();
+    let overview = book.overview(&[], UsageSort::default(), NOW);
+    assert_eq!((overview.account_count, overview.entries.len()), (0, 0));
+}
+
+#[test]
+fn states_follow_the_account_and_its_last_read() {
+    let (_dir, book) = fresh_book();
+    let mut expired = account("acc_cursor", CLAUDE, "Cursor-ish");
+    expired.status = AccountStatus::NeedsAuth;
+    let mut broken = account("acc_broken", CODEX, "Codex");
+    broken.status = AccountStatus::Error {
+        message: "boom".into(),
+    };
+    let api = account(
+        "acc_api",
+        BackendId::DirectApi(DirectApiProvider::Anthropic),
+        "Key",
+    );
+    let fresh = account("acc_new", CODEX, "Codex new");
+    let failed = account("acc_failed", BackendId::Omp, "omp");
+    book.record_failure("acc_failed", "HTTP 500", false, NOW);
+    let auth = account("acc_auth", BackendId::Omp, "omp 2");
+    book.record_failure("acc_auth", "401", true, NOW);
+
+    let overview = book.overview(
+        &[expired, broken, api, fresh, failed, auth],
+        UsageSort::default(),
+        NOW,
+    );
+    let state = |id: &str| {
+        overview
+            .entries
+            .iter()
+            .find(|entry| entry.account_id == id)
+            .map(|entry| entry.state.clone())
+            .unwrap()
+    };
+    assert_eq!(state("acc_cursor"), UsageState::AuthExpired);
+    assert_eq!(
+        state("acc_broken"),
+        UsageState::RefreshFailed {
+            message: "boom".into()
+        }
+    );
+    assert_eq!(state("acc_api"), UsageState::Unsupported);
+    assert_eq!(state("acc_new"), UsageState::NoData);
+    assert_eq!(
+        state("acc_failed"),
+        UsageState::RefreshFailed {
+            message: "HTTP 500".into()
+        }
+    );
+    assert_eq!(state("acc_auth"), UsageState::AuthExpired);
+    // The unmeasured CLI names its backend's provider.
+    let fresh = overview
+        .entries
+        .iter()
+        .find(|e| e.account_id == "acc_new")
+        .unwrap();
+    assert_eq!(fresh.provider, "codex");
+
+    // A read that lands clears the failure.
+    book.ingest_stock(
+        "acc_failed",
+        stock_readings(&[claude_report("x@example.com", 0.2, 0.0, None)]),
+        NOW,
+    );
+    let failed = account("acc_failed", BackendId::Omp, "omp");
+    let overview = book.overview(&[failed], UsageSort::default(), NOW);
+    assert_eq!(overview.entries[0].state, UsageState::Ok);
+}
+
+#[test]
+fn one_omp_account_lists_each_sign_in_and_drops_one_it_stops_reporting() {
+    let (_dir, book) = fresh_book();
+    let omp = account("acc_omp", BackendId::Omp, "omp");
+    book.ingest_stock(
+        "acc_omp",
+        stock_readings(&[
+            claude_report("avery@example.com", 0.51, 0.14, Some(0.1)),
+            claude_report("morgan@example.com", 0.2, 0.05, None),
+        ]),
+        NOW,
+    );
+    assert_eq!(
+        book.overview(std::slice::from_ref(&omp), UsageSort::default(), NOW)
+            .entries
+            .len(),
+        2
+    );
+    book.ingest_stock(
+        "acc_omp",
+        stock_readings(&[claude_report("avery@example.com", 0.6, 0.2, None)]),
+        NOW + 1,
+    );
+    let overview = book.overview(std::slice::from_ref(&omp), UsageSort::default(), NOW + 1);
+    assert_eq!(overview.entries.len(), 1);
+    assert_eq!(
+        overview.entries[0].credential.as_deref(),
+        Some("avery@example.com")
+    );
+    // An empty read (the bridge's fetch failed) keeps what is known.
+    book.ingest_stock("acc_omp", Vec::new(), NOW + 2);
+    assert_eq!(
+        book.overview(&[omp], UsageSort::default(), NOW + 2)
+            .entries
+            .len(),
+        1
+    );
+}
+
+#[test]
+fn primary_window_peak_and_next_reset() {
+    let (_dir, book) = fresh_book();
+    let omp = account("acc_omp", BackendId::Omp, "omp");
+    book.ingest_stock(
+        "acc_omp",
+        stock_readings(&[claude_report("a@example.com", 0.51, 0.74, Some(0.2))]),
+        NOW,
+    );
+    let entry = &book.overview(&[omp], UsageSort::default(), NOW).entries[0];
+    let ids: Vec<&str> = entry.windows.iter().map(|w| w.id.as_str()).collect();
+    assert_eq!(
+        ids,
+        ["5h", "7d", "7d:fable"],
+        "whole-account windows shortest first, then model caps"
+    );
+    // The model cap is the tightest, but the row leads with the tightest whole-account window.
+    assert_eq!(entry.peak, Some(0.74));
+    assert_eq!(entry.primary.as_deref(), Some("7d"));
+    assert_eq!(entry.next_reset_ms, Some(NOW + 142 * HOUR));
+    assert_eq!(
+        entry.plan.as_ref().map(|p| p.label.as_str()),
+        Some("Max 20x")
+    );
+}
+
+#[test]
+fn a_passed_reset_reads_zero_until_the_next_reading() {
+    let (_dir, book) = fresh_book();
+    let omp = account("acc_omp", BackendId::Omp, "omp");
+    book.ingest_stock(
+        "acc_omp",
+        stock_readings(&[claude_report("a@example.com", 0.9, 0.1, Some(1.0))]),
+        NOW,
+    );
+    let later = NOW + 3 * HOUR;
+    let entry = &book.overview(&[omp], UsageSort::default(), later).entries[0];
+    let five = entry.windows.iter().find(|w| w.id == "5h").unwrap();
+    assert_eq!(
+        (five.used, five.status, five.resets_at_ms),
+        (Some(0.0), WindowStatus::Ok, None)
+    );
+    assert_eq!(entry.primary.as_deref(), Some("7d"));
+}
+
+#[test]
+fn claude_stream_windows_merge_into_one_reading() {
+    let (_dir, book) = fresh_book();
+    let claude = account("acc_claude", CLAUDE, "Claude work");
+    let event = |kind: &str, used: Value| {
+        claude_rate_limit_window(&json!({"type": "rate_limit_event", "rate_limit_info": {"rateLimitType": kind, "utilization": used, "status": "allowed"}})).unwrap()
+    };
+    book.record_window(
+        "acc_claude",
+        "claude_code",
+        UsageSource::ClaudeStream,
+        event("five_hour", json!(0.3)),
+        NOW,
+    );
+    book.record_window(
+        "acc_claude",
+        "claude_code",
+        UsageSource::ClaudeStream,
+        event("seven_day", json!(0.5)),
+        NOW + 1,
+    );
+    // A status-only line keeps the measured share.
+    book.record_window(
+        "acc_claude",
+        "claude_code",
+        UsageSource::ClaudeStream,
+        event("five_hour", Value::Null),
+        NOW + 2,
+    );
+    let entry = &book
+        .overview(&[claude], UsageSort::default(), NOW + 2)
+        .entries[0];
+    assert_eq!(entry.windows.len(), 2);
+    assert_eq!(entry.windows[0].used, Some(0.3));
+    assert_eq!(entry.source, Some(UsageSource::ClaudeStream));
+    assert_eq!(entry.key, "acc_claude");
+}
+
+#[test]
+fn codex_reading_keeps_the_last_known_plan() {
+    let (_dir, book) = fresh_book();
+    let codex = account("acc_codex", CODEX, "Codex");
+    let with_plan = codex_reading(&json!({"rateLimits": {"planType": "pro", "primary": {"usedPercent": 10.0, "windowDurationMins": 300}}}), NOW).unwrap();
+    book.record_reading("acc_codex", with_plan, NOW);
+    let without = codex_reading(
+        &json!({"rateLimits": {"primary": {"usedPercent": 12.0, "windowDurationMins": 300}}}),
+        NOW + 1,
+    )
+    .unwrap();
+    book.record_reading("acc_codex", without, NOW + 1);
+    let entry = &book
+        .overview(&[codex], UsageSort::default(), NOW + 1)
+        .entries[0];
+    assert_eq!(entry.plan.as_ref().map(|p| p.tier), Some(PlanTier::Pro));
+    assert_eq!(entry.peak, Some(0.12));
+}
+
+fn sortable(key: &str, provider: &str, peak: Option<f64>, state: UsageState) -> UsageEntry {
+    UsageEntry {
+        key: key.into(),
+        account_id: key.into(),
+        account_label: key.into(),
+        backend: CLAUDE,
+        provider: provider.into(),
+        credential: None,
+        plan: None,
+        windows: Vec::new(),
+        state,
+        fetched_at_ms: None,
+        peak,
+        primary: None,
+        next_reset_ms: None,
+        source: None,
+        credits: None,
+        active: false,
+    }
+}
+
+#[test]
+fn sorting_by_usage_or_name_keeps_failures_and_unmeasured_last() {
+    let mut entries = vec![
+        sortable("cursor", "cursor", None, UsageState::AuthExpired),
+        sortable("codex", "codex", Some(0.06), UsageState::Ok),
+        sortable("api", "anthropic", None, UsageState::Unsupported),
+        sortable("claude", "claude_code", Some(0.51), UsageState::Ok),
+        sortable(
+            "opencode",
+            "opencode-go",
+            None,
+            UsageState::RefreshFailed {
+                message: "x".into(),
+            },
+        ),
+    ];
+    let order = |entries: &[UsageEntry]| entries.iter().map(|e| e.key.clone()).collect::<Vec<_>>();
+    sort_entries(&mut entries, sort(SortKey::Usage, SortOrder::Desc));
+    assert_eq!(
+        order(&entries),
+        ["claude", "codex", "cursor", "opencode", "api"]
+    );
+    sort_entries(&mut entries, sort(SortKey::Usage, SortOrder::Asc));
+    assert_eq!(
+        order(&entries),
+        ["codex", "claude", "cursor", "opencode", "api"]
+    );
+    sort_entries(&mut entries, sort(SortKey::Name, SortOrder::Asc));
+    assert_eq!(
+        order(&entries),
+        ["claude", "codex", "cursor", "opencode", "api"]
+    );
+    sort_entries(&mut entries, sort(SortKey::Name, SortOrder::Desc));
+    assert_eq!(
+        order(&entries),
+        ["codex", "claude", "opencode", "cursor", "api"]
+    );
+}
+
+#[test]
+fn history_samples_changes_and_trims_old_ones() {
+    let (dir, book) = fresh_book();
+    let claude = account("acc_claude", CLAUDE, "Claude");
+    let window = |used: f64| UsageWindow {
+        id: "5h".into(),
+        kind: WindowKind::FiveHour,
+        label: String::new(),
+        used: Some(used),
+        resets_at_ms: None,
+        duration_ms: Some(5 * HOUR),
+        status: WindowStatus::Ok,
+    };
+    book.record_window(
+        "acc_claude",
+        "claude_code",
+        UsageSource::ClaudeStream,
+        window(0.1),
+        NOW,
+    );
+    book.record_window(
+        "acc_claude",
+        "claude_code",
+        UsageSource::ClaudeStream,
+        window(0.101),
+        NOW + 1000,
+    );
+    book.record_window(
+        "acc_claude",
+        "claude_code",
+        UsageSource::ClaudeStream,
+        window(0.2),
+        NOW + 2000,
+    );
+    book.record_window(
+        "acc_claude",
+        "claude_code",
+        UsageSource::ClaudeStream,
+        window(0.2),
+        NOW + 20 * 60 * 1000,
+    );
+    let history = book.history(Some("acc_claude"), 0);
+    let shares: Vec<f64> = history.samples.iter().map(|s| s.used).collect();
+    assert_eq!(
+        shares,
+        [0.1, 0.2, 0.2],
+        "a tiny move is no sample; 15 minutes later is one"
+    );
+    assert_eq!(book.history(Some("acc_other"), 0).samples.len(), 0);
+    assert_eq!(book.history(None, NOW + 2000).samples.len(), 2);
+
+    // The book survives a restart of the core (a fresh book on the same file).
+    let reread = UsageBookProbe::reopen(dir.path());
+    assert_eq!(reread.history(None, 0).samples.len(), 3);
+    assert_eq!(
+        reread
+            .overview(&[claude], UsageSort::default(), NOW)
+            .entries[0]
+            .peak,
+        Some(0.2)
+    );
+
+    // Samples older than the keep window go with the next write.
+    book.record_window(
+        "acc_claude",
+        "claude_code",
+        UsageSource::ClaudeStream,
+        window(0.5),
+        NOW + HISTORY_KEEP_MS + DAY,
+    );
+    assert_eq!(book.history(None, 0).samples.len(), 1);
+}
+
+#[test]
+fn history_is_capped() {
+    let mut samples: Vec<UsageSample> = (0..(HISTORY_CAP + 10))
+        .map(|step| UsageSample {
+            at_ms: NOW + step as u64,
+            key: "acc".into(),
+            window: "5h".into(),
+            used: 0.5,
+        })
+        .collect();
+    trim(&mut samples, NOW + HISTORY_CAP as u64 + 10);
+    assert_eq!(samples.len(), HISTORY_CAP);
+    assert_eq!(samples[0].at_ms, NOW + 10, "the oldest went first");
+}
+
+/// A book read from disk again, as a restarted core would (the process-wide one is kept per directory).
+struct UsageBookProbe;
+
+impl UsageBookProbe {
+    fn reopen(dir: &std::path::Path) -> std::sync::Arc<UsageBook> {
+        let copy = tempfile::tempdir().unwrap().keep();
+        std::fs::copy(
+            dir.join(super::book::BOOK_FILE),
+            copy.join(super::book::BOOK_FILE),
+        )
+        .unwrap();
+        book_for_dir(&copy)
+    }
+}
+
+#[test]
+fn stock_reports_are_taken_only_for_a_registered_omp_account() {
+    let profile = tempfile::tempdir().unwrap();
+    let registry = AccountRegistry::new(profile.path());
+    let added = registry.add_omp(AddOmpRequest {
+        label: "omp".into(),
+        mode: OmpAddMode::ExistingHost,
+    });
+    let omp_id = added.account.expect("omp account").id;
+    let book = book_for_dir(profile.path());
+    let reports = json!([claude_report("a@example.com", 0.4, 0.1, None)]);
+    assert!(ingest_stock(
+        &registry,
+        &book,
+        &json!({"accountId": omp_id, "reports": reports})
+    ));
+    assert!(!ingest_stock(
+        &registry,
+        &book,
+        &json!({"accountId": "acc_unknown", "reports": reports})
+    ));
+    assert!(!ingest_stock(
+        &registry,
+        &book,
+        &json!({"reports": reports})
+    ));
+    let accounts = registry.list().unwrap().accounts;
+    let overview = book.overview(&accounts, UsageSort::default(), NOW);
+    assert_eq!(overview.entries.len(), 1);
+    assert_eq!(overview.entries[0].account_id, omp_id);
+}
+
+#[test]
+fn wire_shape_is_camel_case_with_tagged_state() {
+    let (_dir, book) = fresh_book();
+    let mut expired = account("acc_x", CLAUDE, "Claude");
+    expired.status = AccountStatus::NeedsAuth;
+    let value = serde_json::to_value(book.overview(&[expired], UsageSort::default(), NOW)).unwrap();
+    assert_eq!(value["accountCount"], 1);
+    assert_eq!(value["sort"], json!({"key": "usage", "order": "desc"}));
+    let entry = &value["entries"][0];
+    assert_eq!(entry["state"], json!({"state": "auth_expired"}));
+    assert_eq!(
+        entry["backend"],
+        json!({"kind": "provider_cli", "provider": "claude_code"})
+    );
+    assert_eq!(entry["accountLabel"], "Claude");
+    assert!(entry.get("peak").is_none());
+}

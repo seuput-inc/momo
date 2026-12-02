@@ -1304,6 +1304,13 @@ impl CodexSessionRuntime {
                         self.note_turn(&turn);
                     }
                 }
+                // The account's rate-limit windows (`usage` unit), sent after a turn spends from them.
+                None if method == "account/rateLimits/updated" => {
+                    crate::usage::observe_codex_rate_limits(
+                        self.spec.account_id.as_deref(),
+                        obj.get("params"),
+                    );
+                }
                 None if method == "turn/completed" => {
                     let mut active = self
                         .active_turn

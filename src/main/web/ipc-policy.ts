@@ -86,6 +86,7 @@ import {
 } from "../../shared/ssh-tools";
 import { TRACKERS_ACCOUNTS, TRACKERS_COMMAND } from "../../shared/tracker-channels";
 import { TRANSCRIPTION_TARGET_COMMAND } from "../../shared/transcription-target";
+import { USAGE_HISTORY, USAGE_OVERVIEW } from "../../shared/usage-overview";
 import type { WebPermission } from "../../shared/web-protocol";
 
 /** Every channel between a page and main. */
@@ -171,7 +172,9 @@ export type IpcChannel =
 	| typeof ORCHESTRATION_UPDATE
 	| typeof TABS_SET_SELECTION
 	| typeof ACCOUNTS_CHANGED
-	| typeof ORCHESTRATION_CHANGED;
+	| typeof ORCHESTRATION_CHANGED
+	| typeof USAGE_OVERVIEW
+	| typeof USAGE_HISTORY;
 
 type RequestDirection = "invoke" | "send";
 
@@ -779,6 +782,9 @@ export const IPC_POLICY: Record<IpcChannel, ChannelPolicy> = {
 	// Same workspace authorization as `accounts:list` / `orchestration:get` so unauthorized web pages never receive account or orchestration snapshots.
 	[ACCOUNTS_CHANGED]: { dir: "push", permission: "workspace", mode: "pass" },
 	[ORCHESTRATION_CHANGED]: { dir: "push", permission: "workspace", mode: "pass" },
+	// The registered accounts' usage (core `usage/ipc.rs`): read with the same authorization as `accounts:list`.
+	[USAGE_OVERVIEW]: { dir: "invoke", permission: "workspace", mode: "pass" },
+	[USAGE_HISTORY]: { dir: "invoke", permission: "workspace", mode: "pass" },
 };
 
 /**

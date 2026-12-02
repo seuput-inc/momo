@@ -270,6 +270,7 @@ import {
 import { TRACKERS_ACCOUNTS, TRACKERS_COMMAND } from "./tracker-channels";
 import type { TrackersApi } from "./trackers";
 import { TRANSCRIPTION_TARGET_COMMAND, type TranscriptionTargetApi } from "./transcription-target";
+import { USAGE_HISTORY, USAGE_OVERVIEW, type UsageHistory, type UsageOverview, type UsageSort } from "./usage-overview";
 
 /** How `window.omp` reaches main: Electron's `ipcRenderer`, or a web device's socket. */
 export interface OmpTransport {
@@ -1140,6 +1141,14 @@ export function createOmpApi(transport: OmpTransport, native?: OmpApi["windowChr
 				transport.invoke(ORCHESTRATION_UPDATE, request) as Promise<OrchestrationUpdateResponse>,
 			onChanged: (callback: (payload: OrchestrationGetResponse) => void) =>
 				subscribe<OrchestrationGetResponse>(ORCHESTRATION_CHANGED, callback),
+		},
+
+		/** The registered accounts' usage, served by the core (`crates/core/src/usage`). */
+		usage: {
+			overview: (sort?: UsageSort) =>
+				transport.invoke(USAGE_OVERVIEW, sort ? { sort } : {}) as Promise<UsageOverview>,
+			history: (request?: { key?: string; sinceMs?: number }) =>
+				transport.invoke(USAGE_HISTORY, request ?? {}) as Promise<UsageHistory>,
 		},
 	};
 }

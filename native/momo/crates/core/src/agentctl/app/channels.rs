@@ -470,4 +470,6 @@ pub static CHANNELS: &[(&str, Risk)] = &[
     ("orchestration:update", Risk::Never(ACCOUNTS)),
     ("orchestration:changed", Risk::Never(PUSH)),
     ("tabs:set-selection", Risk::Never(ACCOUNTS)),
+    ("usage:overview", Risk::Never(DENY)),
+    ("usage:history", Risk::Never(DENY)),
 ];

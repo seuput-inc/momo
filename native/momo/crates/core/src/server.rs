@@ -288,6 +288,7 @@ pub fn registry() -> Registry {
     crate::stock::register(&mut registry);
     crate::update_feed::register(&mut registry);
     crate::upkeep::register(&mut registry);
+    crate::usage::register(&mut registry);
     crate::care::register(&mut registry);
     crate::sidecar::register(&mut registry);
     crate::ipc::register(&mut registry);

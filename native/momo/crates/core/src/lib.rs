@@ -73,6 +73,7 @@ mod tools;
 mod turn_edits;
 mod update_feed;
 pub mod upkeep;
+pub mod usage;
 #[cfg(windows)]
 mod user_app;
 mod visuals;

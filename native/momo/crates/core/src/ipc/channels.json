@@ -242,6 +242,8 @@
 		"updater:installMode",
 		"updater:localBuild",
 		"updater:postpone",
+		"usage:history",
+		"usage:overview",
 		"web-push:test",
 		"worktree-lifecycle:answer",
 		"worktree-lifecycle:prompts-get",

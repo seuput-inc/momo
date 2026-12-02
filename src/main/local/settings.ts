@@ -24,6 +24,7 @@ import { extendClaudeKeyModels } from "../models-config";
 import { withDeadline } from "../preview/preview-check";
 import { loopbackCallback } from "../sign-in-callback";
 import { stockHelperRequest } from "../stock-helper";
+import { readUsageIntoBook } from "../usage-book";
 import { LocalCommandError, type LocalHandler } from "./types";
 
 /** Stock `get_logout_accounts` row (`LogoutAccount`). */
@@ -385,7 +386,10 @@ export const handlers: Record<string, LocalHandler> = {
 			credentialId: z.number().int().parse(command.credentialId),
 			creditId: z.string().min(1).optional().parse(command.creditId),
 		}),
-	get_usage: (command, ctx) => ctx.bridge.request("usage", { refresh: command.refresh === true }),
+	// Also feeds the core's usage book (src/main/usage-book.ts) before the page sees the answer, so a re-read of the
+	// overview after it lands has it.
+	get_usage: (command, ctx) =>
+		readUsageIntoBook(ctx.accountId, () => ctx.bridge.request("usage", { refresh: command.refresh === true })),
 	get_model_roles: (command, ctx) => ctx.bridge.request("model_roles", { compact: command.compact === true }),
 	set_model_role: (command, ctx) =>
 		ctx.bridge.request("model_role_set", { role: command.role, modelId: command.modelId ?? null }),

@@ -1,0 +1,519 @@
+//! The usage book of one `<userData>`: the last reading of every measured account, the accounts whose last read
+//! failed, and a bounded history of window shares (`usage-book.json`, written through `write_kept`). The overview joins
+//! it with the account registry, so only accounts the person registered and left enabled are shown, and a reading of an
+//! account that is gone is dropped (Account-First, #58).
+
+use std::collections::{BTreeMap, HashMap};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, RwLock};
+
+use serde::{Deserialize, Serialize};
+
+use super::model::{
+    Reading, SortKey, SortOrder, UsageEntry, UsageHistory, UsageOverview, UsageSample, UsageSort,
+    UsageSource, UsageState, UsageWindow, WindowKind, WindowStatus,
+};
+use crate::accounts::{AccountRuntimeKind, AccountStatus, RegisteredAccount};
+
+pub const BOOK_FILE: &str = "usage-book.json";
+/// History older than this goes.
+pub const HISTORY_KEEP_MS: u64 = 30 * 24 * 60 * 60 * 1000;
+/// At most this many samples, the oldest going first.
+pub const HISTORY_CAP: usize = 4000;
+/// A share that moved less than this since the window's last sample is not a new sample...
+const SAMPLE_STEP: f64 = 0.005;
+/// ...unless this long has passed since it.
+const SAMPLE_EVERY_MS: u64 = 15 * 60 * 1000;
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Stored {
+    account_id: String,
+    reading: Reading,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Failure {
+    message: String,
+    auth: bool,
+    at_ms: u64,
+}
+
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct BookDoc {
+    #[serde(default)]
+    readings: BTreeMap<String, Stored>,
+    #[serde(default)]
+    failures: BTreeMap<String, Failure>,
+    #[serde(default)]
+    samples: Vec<UsageSample>,
+}
+
+pub struct UsageBook {
+    file: PathBuf,
+    doc: Mutex<Option<BookDoc>>,
+}
+
+static BOOKS: LazyLock<RwLock<HashMap<PathBuf, Arc<UsageBook>>>> =
+    LazyLock::new(|| RwLock::new(HashMap::new()));
+
+/// The book of `<userData>`, one per directory however many callers hold it.
+pub fn book_for_dir(user_data: &Path) -> Arc<UsageBook> {
+    if let Some(book) = BOOKS
+        .read()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .get(user_data)
+    {
+        return Arc::clone(book);
+    }
+    // Kept for the process: the passive feeders (a CLI's stream) find it by directory at any time.
+    Arc::clone(
+        BOOKS
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .entry(user_data.to_path_buf())
+            .or_insert_with(|| {
+                Arc::new(UsageBook {
+                    file: user_data.join(BOOK_FILE),
+                    doc: Mutex::new(None),
+                })
+            }),
+    )
+}
+
+/// The key of an OMP account's provider sign-in.
+pub fn omp_key(account_id: &str, provider: &str, credential: Option<&str>) -> String {
+    format!("{account_id}/{provider}/{}", credential.unwrap_or("-"))
+}
+
+impl UsageBook {
+    fn lock(&self) -> MutexGuard<'_, Option<BookDoc>> {
+        let mut guard = self
+            .doc
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if guard.is_none() {
+            // A missing or unreadable book starts empty: it only holds what the next reads measure again.
+            *guard = Some(
+                std::fs::read(&self.file)
+                    .ok()
+                    .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+                    .unwrap_or_default(),
+            );
+        }
+        guard
+    }
+
+    fn save(&self, doc: &BookDoc) {
+        if let Ok(bytes) = serde_json::to_vec(doc) {
+            // A full disk keeps the book in memory and retries (`write_kept`); nothing here waits on it.
+            let _ = crate::disk::saves::write_kept(&self.file, &bytes, Some(0o600), 0o700);
+        }
+    }
+
+    fn mutate<R>(&self, apply: impl FnOnce(&mut BookDoc) -> R) -> R {
+        let mut guard = self.lock();
+        let doc = guard.get_or_insert_with(BookDoc::default);
+        let out = apply(doc);
+        self.save(doc);
+        out
+    }
+
+    /// Stock omp's reports read through a tab of an OMP account: they replace that account's sign-ins, so one the omp
+    /// no longer reports goes. An empty read (the bridge answers none while its fetch fails) changes nothing.
+    pub fn ingest_stock(&self, account_id: &str, readings: Vec<Reading>, now_ms: u64) {
+        if readings.is_empty() {
+            return;
+        }
+        self.mutate(|doc| {
+            let prefix = format!("{account_id}/");
+            doc.readings.retain(|key, _| !key.starts_with(&prefix));
+            doc.failures.remove(account_id);
+            for reading in readings {
+                let key = omp_key(account_id, &reading.provider, reading.credential.as_deref());
+                sample(
+                    &mut doc.samples,
+                    &key,
+                    &reading.windows,
+                    reading.fetched_at_ms.max(1),
+                );
+                doc.readings.insert(
+                    key,
+                    Stored {
+                        account_id: account_id.to_owned(),
+                        reading,
+                    },
+                );
+            }
+            trim(&mut doc.samples, now_ms);
+        });
+    }
+
+    /// One window a provider CLI reported while it ran (Claude Code's `rate_limit_event`): merged into the account's
+    /// reading, its other windows kept.
+    pub fn record_window(
+        &self,
+        account_id: &str,
+        provider: &str,
+        source: UsageSource,
+        window: UsageWindow,
+        now_ms: u64,
+    ) {
+        self.mutate(|doc| {
+            let stored = doc
+                .readings
+                .entry(account_id.to_owned())
+                .or_insert_with(|| Stored {
+                    account_id: account_id.to_owned(),
+                    reading: Reading {
+                        provider: provider.to_owned(),
+                        credential: None,
+                        plan: None,
+                        windows: Vec::new(),
+                        fetched_at_ms: now_ms,
+                        source,
+                        credits: None,
+                        active: false,
+                    },
+                });
+            match stored
+                .reading
+                .windows
+                .iter_mut()
+                .find(|known| known.id == window.id)
+            {
+                // A status-only line keeps the share the last one measured.
+                Some(known) => {
+                    let used = window.used.or(known.used);
+                    *known = UsageWindow { used, ..window };
+                }
+                None => stored.reading.windows.push(window),
+            }
+            stored.reading.fetched_at_ms = now_ms;
+            stored.reading.source = source;
+            let windows = stored.reading.windows.clone();
+            doc.failures.remove(account_id);
+            sample(&mut doc.samples, account_id, &windows, now_ms);
+            trim(&mut doc.samples, now_ms);
+        });
+    }
+
+    /// A whole reading of a single-provider account (a Codex rate-limit snapshot). A reading without a plan keeps the
+    /// plan the last one named.
+    pub fn record_reading(&self, account_id: &str, mut reading: Reading, now_ms: u64) {
+        self.mutate(|doc| {
+            if reading.plan.is_none() {
+                reading.plan = doc
+                    .readings
+                    .get(account_id)
+                    .and_then(|stored| stored.reading.plan.clone());
+            }
+            sample(&mut doc.samples, account_id, &reading.windows, now_ms);
+            doc.failures.remove(account_id);
+            doc.readings.insert(
+                account_id.to_owned(),
+                Stored {
+                    account_id: account_id.to_owned(),
+                    reading,
+                },
+            );
+            trim(&mut doc.samples, now_ms);
+        });
+    }
+
+    /// The account's last read failed; `auth` when the provider refused its sign-in.
+    pub fn record_failure(&self, account_id: &str, message: &str, auth: bool, now_ms: u64) {
+        self.mutate(|doc| {
+            doc.failures.insert(
+                account_id.to_owned(),
+                Failure {
+                    message: message.to_owned(),
+                    auth,
+                    at_ms: now_ms,
+                },
+            );
+        });
+    }
+
+    /// Every enabled registered account, measured or not, in `sort` order. Readings of accounts no longer registered
+    /// are dropped from the book.
+    pub fn overview(
+        &self,
+        accounts: &[RegisteredAccount],
+        sort: UsageSort,
+        now_ms: u64,
+    ) -> UsageOverview {
+        let mut guard = self.lock();
+        let doc = guard.get_or_insert_with(BookDoc::default);
+        let registered: HashMap<&str, &RegisteredAccount> = accounts
+            .iter()
+            .map(|account| (account.id.as_str(), account))
+            .collect();
+        let before = (doc.readings.len(), doc.failures.len());
+        doc.readings
+            .retain(|_, stored| registered.contains_key(stored.account_id.as_str()));
+        doc.failures
+            .retain(|account, _| registered.contains_key(account.as_str()));
+        if (doc.readings.len(), doc.failures.len()) != before {
+            doc.samples.retain(|sample| {
+                let account = sample.key.split('/').next().unwrap_or_default();
+                registered.contains_key(account)
+            });
+            self.save(doc);
+        }
+        let mut entries = Vec::new();
+        let enabled: Vec<&RegisteredAccount> =
+            accounts.iter().filter(|account| account.enabled).collect();
+        for account in &enabled {
+            let failure = doc.failures.get(&account.id);
+            let mut own: Vec<(&String, &Stored)> = doc
+                .readings
+                .iter()
+                .filter(|(_, stored)| stored.account_id == account.id)
+                .collect();
+            own.sort_by(|a, b| a.0.cmp(b.0));
+            if own.is_empty() {
+                entries.push(entry(account, &account.id, None, failure, now_ms));
+            }
+            for (key, stored) in own {
+                entries.push(entry(account, key, Some(&stored.reading), failure, now_ms));
+            }
+        }
+        sort_entries(&mut entries, sort);
+        UsageOverview {
+            entries,
+            account_count: enabled.len(),
+            generated_at_ms: now_ms,
+            sort,
+        }
+    }
+
+    /// Samples since `since_ms`, of one entry or all, oldest first.
+    pub fn history(&self, key: Option<&str>, since_ms: u64) -> UsageHistory {
+        let guard = self.lock();
+        let samples = guard
+            .as_ref()
+            .map(|doc| {
+                doc.samples
+                    .iter()
+                    .filter(|sample| sample.at_ms >= since_ms)
+                    .filter(|sample| key.is_none_or(|key| sample.key == key))
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default();
+        UsageHistory { samples, since_ms }
+    }
+}
+
+fn sample(samples: &mut Vec<UsageSample>, key: &str, windows: &[UsageWindow], at_ms: u64) {
+    for window in windows {
+        let Some(used) = window.used else { continue };
+        let last = samples
+            .iter()
+            .rev()
+            .find(|sample| sample.key == key && sample.window == window.id);
+        let due = last.is_none_or(|last| {
+            (last.used - used).abs() >= SAMPLE_STEP
+                || at_ms.saturating_sub(last.at_ms) >= SAMPLE_EVERY_MS
+        });
+        if due && last.is_none_or(|last| at_ms >= last.at_ms) {
+            samples.push(UsageSample {
+                at_ms,
+                key: key.to_owned(),
+                window: window.id.clone(),
+                used,
+            });
+        }
+    }
+}
+
+pub(crate) fn trim(samples: &mut Vec<UsageSample>, now_ms: u64) {
+    let floor = now_ms.saturating_sub(HISTORY_KEEP_MS);
+    samples.retain(|sample| sample.at_ms >= floor);
+    if samples.len() > HISTORY_CAP {
+        let excess = samples.len() - HISTORY_CAP;
+        samples.drain(..excess);
+    }
+}
+
+/// The share a window reads now: one whose reset has passed gave its quota back and reads 0 until the next reading.
+fn current(window: &UsageWindow, now_ms: u64) -> UsageWindow {
+    let mut out = window.clone();
+    if window.resets_at_ms.is_some_and(|at| at <= now_ms) {
+        out.used = window.used.map(|_| 0.0);
+        out.status = WindowStatus::Ok;
+        out.resets_at_ms = None;
+    }
+    out
+}
+
+fn state_of(
+    account: &RegisteredAccount,
+    reading: Option<&Reading>,
+    failure: Option<&Failure>,
+) -> UsageState {
+    match &account.status {
+        AccountStatus::NeedsAuth => return UsageState::AuthExpired,
+        AccountStatus::Error { message } => {
+            return UsageState::RefreshFailed {
+                message: message.clone(),
+            };
+        }
+        AccountStatus::BinaryMissing => {
+            return UsageState::RefreshFailed {
+                message: "binary_missing".to_owned(),
+            };
+        }
+        AccountStatus::Ready => {}
+    }
+    if let Some(failure) = failure {
+        return if failure.auth {
+            UsageState::AuthExpired
+        } else {
+            UsageState::RefreshFailed {
+                message: failure.message.clone(),
+            }
+        };
+    }
+    match reading {
+        Some(reading) if !reading.windows.is_empty() => UsageState::Ok,
+        _ if account.kind == AccountRuntimeKind::DirectApi => UsageState::Unsupported,
+        _ => UsageState::NoData,
+    }
+}
+
+/// The most used of `candidates`, the longer window on a tie.
+fn tightest(candidates: Vec<&UsageWindow>) -> Option<&UsageWindow> {
+    candidates.into_iter().max_by(|a, b| {
+        a.used
+            .unwrap_or(0.0)
+            .total_cmp(&b.used.unwrap_or(0.0))
+            .then(a.duration_ms.cmp(&b.duration_ms))
+    })
+}
+
+fn entry(
+    account: &RegisteredAccount,
+    key: &str,
+    reading: Option<&Reading>,
+    failure: Option<&Failure>,
+    now_ms: u64,
+) -> UsageEntry {
+    let mut windows: Vec<UsageWindow> = reading
+        .map(|reading| {
+            reading
+                .windows
+                .iter()
+                .map(|window| current(window, now_ms))
+                .collect()
+        })
+        .unwrap_or_default();
+    windows.sort_by(|a, b| {
+        a.kind
+            .rank()
+            .cmp(&b.kind.rank())
+            .then(a.duration_ms.cmp(&b.duration_ms))
+            .then(a.id.cmp(&b.id))
+    });
+    let measured = |window: &&UsageWindow| window.used.is_some();
+    let peak = windows
+        .iter()
+        .filter_map(|window| window.used)
+        .fold(None, |best: Option<f64>, used| {
+            Some(best.map_or(used, |best| best.max(used)))
+        });
+    let whole: Vec<&UsageWindow> = windows
+        .iter()
+        .filter(measured)
+        .filter(|window| window.kind != WindowKind::Model)
+        .collect();
+    let primary = if whole.is_empty() {
+        tightest(windows.iter().filter(measured).collect())
+    } else {
+        tightest(whole)
+    };
+    let next_reset_ms = primary
+        .and_then(|window| window.resets_at_ms)
+        .filter(|at| *at > now_ms)
+        .or_else(|| {
+            windows
+                .iter()
+                .filter_map(|window| window.resets_at_ms)
+                .filter(|at| *at > now_ms)
+                .min()
+        });
+    let primary = primary.map(|window| window.id.clone());
+    let provider = reading.map_or_else(|| backend_provider(account), |r| r.provider.clone());
+    UsageEntry {
+        key: key.to_owned(),
+        account_id: account.id.clone(),
+        account_label: account.label.clone(),
+        backend: account.backend,
+        provider,
+        credential: reading.and_then(|reading| reading.credential.clone()),
+        plan: reading.and_then(|reading| reading.plan.clone()),
+        state: state_of(account, reading, failure),
+        fetched_at_ms: reading
+            .map(|reading| reading.fetched_at_ms)
+            .filter(|at| *at > 0),
+        peak,
+        primary,
+        next_reset_ms,
+        source: reading.map(|reading| reading.source),
+        credits: reading.and_then(|reading| reading.credits.clone()),
+        active: reading.is_some_and(|reading| reading.active),
+        windows,
+    }
+}
+
+/// The provider an unmeasured account stands for: its backend's (`claude_code`, `codex`, `anthropic`, `omp`).
+fn backend_provider(account: &RegisteredAccount) -> String {
+    use crate::agent::types::BackendId;
+    match account.backend {
+        BackendId::ProviderCli(cli) => cli.to_string(),
+        BackendId::DirectApi(api) => api.to_string(),
+        BackendId::Omp => "omp".to_owned(),
+    }
+}
+
+/// Measured entries first (by share, or name), then the ones that need the person (sign-in, failed read), then the
+/// rest; inside each band ties go by name, so the order never jumps between reads.
+pub fn sort_entries(entries: &mut [UsageEntry], sort: UsageSort) {
+    let band = |entry: &UsageEntry| match (&entry.state, entry.peak) {
+        (UsageState::Ok, Some(_)) => 0,
+        (UsageState::RefreshFailed { .. } | UsageState::AuthExpired, Some(_)) => 0,
+        (UsageState::RefreshFailed { .. } | UsageState::AuthExpired, None) => 1,
+        _ => 2,
+    };
+    let name = |entry: &UsageEntry| {
+        format!(
+            "{}\u{0}{}\u{0}{}",
+            entry.provider.to_lowercase(),
+            entry.account_label.to_lowercase(),
+            entry
+                .credential
+                .as_deref()
+                .unwrap_or_default()
+                .to_lowercase()
+        )
+    };
+    entries.sort_by(|a, b| {
+        let by_band = band(a).cmp(&band(b));
+        let by_key = match sort.key {
+            SortKey::Usage => b.peak.unwrap_or(-1.0).total_cmp(&a.peak.unwrap_or(-1.0)),
+            SortKey::Name => name(a).cmp(&name(b)),
+        };
+        let by_key = match sort.order {
+            SortOrder::Desc if sort.key == SortKey::Name => by_key.reverse(),
+            SortOrder::Asc if sort.key == SortKey::Usage => by_key.reverse(),
+            _ => by_key,
+        };
+        by_band
+            .then(by_key)
+            .then_with(|| name(a).cmp(&name(b)))
+            .then_with(|| a.key.cmp(&b.key))
+    });
+}

@@ -35,6 +35,8 @@ export const DEVICE_LOCAL_PREF_KEYS: readonly string[] = [
 	"sidebarFamilies",
 	"sidebar.sessionSort",
 	"sidebar.hideSleeping",
+	// The usage popover's Detailed / Compact mode and order.
+	"usagePopover",
 	"gui.panelWidth",
 	"panelSide",
 	"defaultPanelTab",
