@@ -951,6 +951,23 @@ export function createHarnessTransport(prefs: Record<string, unknown>): { transp
 					updatedAtMs: nowMs - 600_000,
 					lastVerifiedAtMs: nowMs - 600_000,
 				},
+				// The host's own omp (Settings › Accounts' "existing host"), which every harness tab runs on: its
+				// providers, custom endpoints, model setup and the first run's provider step show for it.
+				{
+					id: "acct_omp_host",
+					kind: "omp",
+					backend: { kind: "omp" },
+					label: "OMP",
+					enabled: true,
+					identity: {},
+					storage: { kind: "omp_profile", isolated: false },
+					customBaseUrl: null,
+					cachedModels: [],
+					status: { state: "ready" },
+					createdAtMs: nowMs - 172_800_000,
+					updatedAtMs: nowMs - 600_000,
+					lastVerifiedAtMs: nowMs - 600_000,
+				},
 			];
 	let orchestrationRevision = 1;
 	let fixtureOrchestration: OrchestrationConfig = emptyAccountsParam
