@@ -333,6 +333,50 @@ describe("model chip", () => {
 		expect(chip().querySelector(".sr-only")?.textContent).not.toContain("GPT-6.1 SOL");
 	});
 
+	it("says in the tooltip, too, that a fallback answers for the account's model", async () => {
+		const prevOmp = (window as unknown as { omp: Record<string, unknown> }).omp;
+		const fable = { provider: "anthropic", id: "claude-fable-5-2", name: "Claude Fable 5.2" };
+		const sol = { provider: "openai-codex", id: "gpt-6.1-sol", name: "GPT-6.1 SOL" };
+		const omp = {
+			id: "acct_omp",
+			kind: "omp" as const,
+			backend: { kind: "omp" as const },
+			label: "OMP",
+			enabled: true,
+			identity: {},
+			storage: { kind: "omp_profile" as const, isolated: false },
+			customBaseUrl: null,
+			cachedModels: [fable],
+			status: { state: "ready" as const },
+			createdAtMs: 1,
+			updatedAtMs: 1,
+			lastVerifiedAtMs: 1,
+		};
+		Reflect.set(window, "omp", {
+			...prevOmp,
+			accounts: { list: vi.fn(async () => ({ accounts: [omp], revision: 1 })) },
+			orchestration: { get: vi.fn(async () => ({ config: useOrchestrationStore.getState().config, revision: 1 })) },
+		});
+		useAccountsStore.getState().reset();
+		useOrchestrationStore.getState().reset();
+		useModelStore.setState({ model: sol, chosenModel: fable, availableThinkingLevels: [] });
+		try {
+			await render();
+			await act(async () => {});
+			const chip = container.querySelector("button[data-model-chip]") as unknown as HTMLElement;
+			// The OMP account's mark is Momo's own, so the name stays whole.
+			expect(chip.querySelector(".omp-composer-model-label")?.textContent).toBe("Claude Fable 5.2");
+			expect(chip.hasAttribute("data-model-standin")).toBe(true);
+			const stood = translate("input.modelStoodIn", { model: "GPT-6.1 SOL", chosen: "Claude Fable 5.2" });
+			expect(chip.querySelector(".sr-only")?.textContent).toContain(stood);
+			expect(await tooltipOf(chip)).toContain(stood);
+		} finally {
+			Reflect.set(window, "omp", prevOmp);
+			useAccountsStore.getState().reset();
+			useOrchestrationStore.getState().reset();
+		}
+	});
+
 	it("does not flash stale host/OMP models while accounts are loading and shows model name first when disambiguating 1:N accounts", async () => {
 		const prevOmp = (window as unknown as { omp: Record<string, unknown> }).omp;
 		let resolveList: ((value: { accounts: unknown[]; revision: number }) => void) | null = null;

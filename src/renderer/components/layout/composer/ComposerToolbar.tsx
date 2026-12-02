@@ -329,13 +329,18 @@ export const ComposerToolbar = memo(function ComposerToolbar({
 		: noRegisteredAccounts
 			? t("accounts.empty.description")
 			: activeCoordinator
-				? supportsThinking
-					? t("input.modelTooltipThinking", {
-							name: routeLabel,
-							id: activeCoordinator.model?.id ?? activeCoordinator.account.id,
-							level: thinkingName,
-						})
-					: routeLabel
+				? [
+						supportsThinking
+							? t("input.modelTooltipThinking", {
+									name: routeLabel,
+									id: activeCoordinator.model?.id ?? activeCoordinator.account.id,
+									level: thinkingName,
+								})
+							: routeLabel,
+						standInLine,
+					]
+						.filter(Boolean)
+						.join(" · ")
 				: model && !accountsApi
 					? settingUp
 						? t("input.modelTooltip", { id: model.id })
