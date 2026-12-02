@@ -19,7 +19,7 @@ use shell_core::notify_spec::ToastSpec;
 use tauri::webview::NewWindowResponse;
 use tauri::{WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 
-use super::{Action, CARD_HEIGHT, Card, Host, READY_MS, Route, Stack, WIDTH};
+use super::{Action, CARD_HEIGHT, Card, Host, Pointer, READY_MS, Route, Stack, WIDTH};
 use crate::labels::{Lang, fill, text};
 use crate::log::log;
 use crate::native_chrome::notification::{self, emit};
@@ -43,6 +43,8 @@ struct State {
     /// A test run's popup: never on screen, no sound, no countdown.
     hidden: bool,
     stack: Stack,
+    /// Whether the pointer holds the countdown.
+    pointer: Pointer,
     /// Cards that arrived before the page was ready, with when.
     early: Vec<(ToastSpec, Instant)>,
     ticking: bool,
@@ -164,7 +166,11 @@ fn close(id: u64) -> bool {
 }
 
 fn admit(spec: &ToastSpec) {
+    let at = pointer();
     let hidden = with(|state| {
+        if state.stack.is_empty() {
+            state.pointer.appeared(at);
+        }
         state
             .stack
             .push(Card::new(spec.id, &spec.title, &spec.body));
@@ -544,7 +550,7 @@ fn primary() -> Option<usize> {
         .position(|monitor| monitor.position() == primary.position())
 }
 
-#[cfg(windows)]
+/// The pointer on the screen, in physical pixels.
 fn pointer() -> Option<(f64, f64)> {
     crate::runtime()
         .app
@@ -572,15 +578,15 @@ fn tick() {
         return;
     };
     let over = hovered(&window);
-    // An idle time the system cannot read counts down as active input does.
-    let idle = system::idle_seconds().unwrap_or(0);
+    let at = pointer();
     let (expired, more) = with(|state| {
         let now = Instant::now();
         let elapsed = state
             .last_tick
             .map_or(0, |at| now.duration_since(at).as_millis() as u64);
         state.last_tick = Some(now);
-        let expired = state.stack.tick(elapsed, over, idle);
+        let held = state.pointer.holds(over, at);
+        let expired = state.stack.tick(elapsed, held);
         state.ticking = !state.stack.is_empty();
         (expired, state.ticking)
     });

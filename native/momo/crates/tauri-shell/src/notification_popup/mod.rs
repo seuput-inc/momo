@@ -19,10 +19,10 @@ pub const MENU_HEIGHT: f64 = 104.0;
 pub const MARGIN: f64 = 12.0;
 /// Cards on screen at once; the rest wait behind "+N more".
 pub const VISIBLE: usize = 3;
-/// Time a card stays on screen while it counts down.
+/// Time a card stays on screen while it counts down. It counts down whether or not the person is at the computer and
+/// whatever Momo's windows do, as an OS banner does: what finished stays on the tab and in the sidebar (the owner's
+/// report on v0.3.0, "momo 열기전까지 안사라짐": a pause while the person was idle pinned the card until Momo opened).
 pub const SHOWN_MS: u64 = 6_000;
-/// Input older than this pauses the countdown: a person who is away still finds the card when they return.
-pub const AWAY_IDLE_SECONDS: u64 = 30;
 /// A card whose page is not ready by then goes to the OS banner.
 pub const READY_MS: u64 = 3_000;
 /// The longest mute the page may ask for ("until tomorrow" 08:00 is at most 32 h away).
@@ -168,10 +168,10 @@ impl Stack {
         self.menu = !self.menu && !self.is_empty();
     }
 
-    /// `elapsed_ms` passed. The on-screen cards count down unless the pointer is over the stack, the menu is open or
-    /// the person has been idle `AWAY_IDLE_SECONDS`. Returns the cards whose time ran out, now gone.
-    pub fn tick(&mut self, elapsed_ms: u64, hovered: bool, idle_seconds: u64) -> Vec<u64> {
-        if hovered || self.menu || idle_seconds >= AWAY_IDLE_SECONDS {
+    /// `elapsed_ms` passed. The on-screen cards count down unless the pointer holds them (`Pointer::holds`): nothing
+    /// else, neither an idle person nor a menu left open, keeps a card up. Returns the cards whose time ran out, now gone.
+    pub fn tick(&mut self, elapsed_ms: u64, held: bool) -> Vec<u64> {
+        if held {
             return Vec::new();
         }
         let mut expired = Vec::new();
@@ -213,6 +213,30 @@ impl Stack {
             "more": self.waiting.len(),
             "menu": self.menu,
         })
+    }
+}
+
+/// Whether the pointer holds the countdown: it is over the stack and has moved since the stack appeared. A pointer
+/// that rests where a card came up under it (a corner the person last clicked) is nobody reading the card, and would
+/// otherwise keep it up until the person moved the mouse.
+#[derive(Debug, Default)]
+pub struct Pointer {
+    /// Where the pointer was when the stack appeared, until it moves.
+    parked: Option<(f64, f64)>,
+}
+
+impl Pointer {
+    /// The stack appeared on an empty screen with the pointer at `at`.
+    pub fn appeared(&mut self, at: Option<(f64, f64)>) {
+        self.parked = at;
+    }
+
+    /// `over`: the pointer is over the stack now, at `at`.
+    pub fn holds(&mut self, over: bool, at: Option<(f64, f64)>) -> bool {
+        if self.parked.is_some() && at != self.parked {
+            self.parked = None;
+        }
+        over && self.parked.is_none()
     }
 }
 
@@ -378,7 +402,7 @@ mod tests {
     }
 
     #[test]
-    fn the_menu_grows_the_stack_holds_the_countdown_and_goes_with_the_last_card() {
+    fn the_menu_grows_the_stack_and_goes_with_the_last_card() {
         let mut stack = Stack::default();
         stack.toggle_menu();
         assert_eq!(stack.view()["menu"], false, "no menu without a card");
@@ -386,7 +410,6 @@ mod tests {
         stack.toggle_menu();
         assert_eq!(stack.view()["menu"], true);
         assert_eq!(stack.size(), (WIDTH, CARD_HEIGHT + MENU_HEIGHT));
-        assert!(stack.tick(SHOWN_MS, false, 0).is_empty());
         stack.toggle_menu();
         assert_eq!(stack.size(), (WIDTH, CARD_HEIGHT));
         stack.toggle_menu();
@@ -396,21 +419,68 @@ mod tests {
     }
 
     #[test]
-    fn cards_count_down_only_on_screen_and_not_while_hovered_or_idle() {
+    fn a_menu_left_open_with_the_pointer_away_does_not_keep_the_card_up() {
+        let mut stack = Stack::default();
+        stack.push(card(1));
+        stack.toggle_menu();
+        assert_eq!(stack.tick(SHOWN_MS, false), [1]);
+        assert!(stack.is_empty());
+        assert_eq!(
+            stack.view()["menu"],
+            false,
+            "the menu goes with the last card"
+        );
+    }
+
+    #[test]
+    fn cards_count_down_only_on_screen_and_not_while_held() {
         let mut stack = Stack::default();
         for id in 1..=4 {
             stack.push(card(id));
         }
-        assert!(stack.tick(SHOWN_MS, true, 0).is_empty());
-        assert!(stack.tick(SHOWN_MS, false, AWAY_IDLE_SECONDS).is_empty());
-        assert!(stack.tick(SHOWN_MS - 1, false, 0).is_empty());
-        assert_eq!(stack.tick(1, false, AWAY_IDLE_SECONDS - 1), [1, 2, 3]);
+        assert!(stack.tick(SHOWN_MS, true).is_empty());
+        assert!(stack.tick(SHOWN_MS - 1, false).is_empty());
+        assert_eq!(stack.tick(1, false), [1, 2, 3]);
         // The waiting card got its slot with a full countdown of its own.
         assert_eq!(ids(&stack), [4]);
-        assert!(stack.tick(SHOWN_MS - 1, false, 0).is_empty());
-        assert_eq!(stack.tick(1, false, 0), [4]);
+        assert!(stack.tick(SHOWN_MS - 1, false).is_empty());
+        assert_eq!(stack.tick(1, false), [4]);
         assert!(stack.is_empty());
         assert_eq!(stack.size(), (WIDTH, 0.0));
+    }
+
+    /// The owner's v0.3.0 report: a card that came while the person read or watched without touching the computer
+    /// stayed until Momo was opened. Only the pointer on the card holds it; ticks every 500 ms as the shell runs them.
+    #[test]
+    fn a_card_times_out_while_nobody_touches_the_computer() {
+        let mut stack = Stack::default();
+        stack.push(card(1));
+        let mut pointer = Pointer::default();
+        pointer.appeared(Some((10.0, 10.0)));
+        let mut expired = Vec::new();
+        for _ in 0..(SHOWN_MS / 500) {
+            let held = pointer.holds(false, Some((10.0, 10.0)));
+            expired.extend(stack.tick(500, held));
+        }
+        assert_eq!(expired, [1]);
+        assert!(stack.is_empty());
+    }
+
+    #[test]
+    fn a_pointer_holds_the_card_only_once_it_moved_since_the_stack_appeared() {
+        let mut pointer = Pointer::default();
+        // A card came up under a resting pointer: it counts down.
+        pointer.appeared(Some((100.0, 100.0)));
+        assert!(!pointer.holds(true, Some((100.0, 100.0))));
+        assert!(!pointer.holds(true, Some((100.0, 100.0))));
+        // The person moved onto it: reading, held; moved off: counts down.
+        assert!(pointer.holds(true, Some((101.0, 100.0))));
+        assert!(pointer.holds(true, Some((101.0, 100.0))));
+        assert!(!pointer.holds(false, Some((500.0, 500.0))));
+        // A new stack under a pointer that cannot be read: hover alone decides.
+        pointer.appeared(None);
+        assert!(pointer.holds(true, None));
+        assert!(!pointer.holds(false, None));
     }
 
     const LEFT: Screen = Screen {
