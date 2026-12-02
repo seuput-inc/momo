@@ -1541,10 +1541,27 @@ mod tests {
                 use std::os::windows::process::CommandExt;
                 command.creation_flags(CREATE_NO_WINDOW);
             }
-            let child = command.spawn().unwrap();
+            let child = self.launch(&mut command);
             let pid = child.id();
             self.children.push(child);
             pid
+        }
+
+        fn launch(&self, command: &mut Command) -> Child {
+            // macOS can hide a system binary's environment. Register its group like a real session.
+            #[cfg(target_os = "macos")]
+            crate::sys::own_group(command);
+            let child = command.spawn().unwrap();
+            #[cfg(target_os = "macos")]
+            if let Some(tag) = command.get_envs().find_map(|(key, value)| {
+                (key == self.env.as_str())
+                    .then_some(value)
+                    .flatten()?
+                    .to_str()
+            }) {
+                hidden::started_leader(&self.env, child.id(), tag);
+            }
+            child
         }
 
         fn child(&mut self, pid: u32) -> &mut Child {
@@ -1845,7 +1862,7 @@ mod tests {
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
-        let mut child = command.spawn().unwrap();
+        let mut child = started.launch(&mut command);
         let out = child.stdout.take().unwrap();
         let pid = child.id();
         started.children.push(child);
@@ -1935,11 +1952,8 @@ mod tests {
         command.stdout(Stdio::from(std::os::fd::OwnedFd::from(
             end.try_clone().unwrap(),
         )));
-        let child = command
-            .stdin(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap();
+        command.stdin(Stdio::null()).stderr(Stdio::null());
+        let child = started.launch(&mut command);
         let pid = child.id();
         started.children.push(child);
         let detailed = || ListParams {
