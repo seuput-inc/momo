@@ -2055,19 +2055,37 @@ async fn omp_ipc(
                         None => None,
                     };
                     let caller = ipc_router::Caller::Page(identity);
-                    let pending =
-                        ipc_router::start_core_call(&caller, dir, channel, &value["args"]);
+                    #[cfg(windows)]
+                    let args = {
+                        let mut args = value["args"].clone();
+                        preview::media::page_args(channel, &mut args)
+                            .map_err(|error| json!({"code":error.code,"message":error.message}))?;
+                        args
+                    };
+                    #[cfg(windows)]
+                    let args = &args;
+                    #[cfg(not(windows))]
+                    let args = &value["args"];
+                    let pending = ipc_router::start_core_call(&caller, dir, channel, args);
                     drop(turn);
                     let answer = tauri::async_runtime::spawn_blocking(move || pending.wait())
                         .await
                         .map_err(|e| json!({"code":"failed","message":e.to_string()}))?;
                     ensure_current(identity)?;
                     let answer = answer?;
-                    return Ok(if kind == "invoke" {
-                        ipc_router::wrap_answer(answer)
-                    } else {
-                        json!({})
-                    });
+                    if kind != "invoke" {
+                        return Ok(json!({}));
+                    }
+                    #[cfg_attr(not(windows), allow(unused_mut))]
+                    let mut answer = ipc_router::wrap_answer(answer);
+                    // momo-core serves the media channels too (it asks main's MediaStreams): WebView2 loads the scheme
+                    // only from its Windows origin.
+                    #[cfg(windows)]
+                    {
+                        preview::media::page_answer(channel, &mut answer)
+                            .map_err(|error| json!({"code":error.code,"message":error.message}))?;
+                    }
+                    return Ok(answer);
                 }
                 ipc_router::Route::Main => {
                     drop(order);
@@ -2076,14 +2094,8 @@ async fn omp_ipc(
             #[cfg(windows)]
             let args = {
                 let mut args = value["args"].clone();
-                if channel == "fs:media-release"
-                    && let Some(mapped) = args[0].as_str()
-                {
-                    args[0] = json!(
-                        preview::media::original(mapped)
-                            .map_err(|error| json!({"code":error.code,"message":error.message}))?
-                    );
-                }
+                preview::media::page_args(channel, &mut args)
+                    .map_err(|error| json!({"code":error.code,"message":error.message}))?;
                 args
             };
             #[cfg(not(windows))]
@@ -2118,10 +2130,8 @@ async fn omp_ipc(
             #[cfg(windows)]
             let answer = {
                 let mut answer = answer;
-                if channel == "fs:media-stream" {
-                    preview::media::map_stream_answer(&mut answer)
-                        .map_err(|error| json!({"code":error.code,"message":error.message}))?;
-                }
+                preview::media::page_answer(channel, &mut answer)
+                    .map_err(|error| json!({"code":error.code,"message":error.message}))?;
                 answer
             };
             Ok(answer)

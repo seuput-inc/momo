@@ -26,6 +26,25 @@ pub(crate) fn map_stream_answer(answer: &mut serde_json::Value) -> Result<(), Wi
     result["url"] = serde_json::Value::String(for_webview(original)?);
     Ok(())
 }
+/// A page's call of a media channel as main's `MediaStreams` takes it, whichever owner serves the channel (main, or
+/// momo-core, which asks main): a release names the original `momo-media://` stream, not the Windows origin.
+#[cfg(any(windows, test))]
+pub(crate) fn page_args(channel: &str, args: &mut serde_json::Value) -> Result<(), WireError> {
+    if channel == "fs:media-release"
+        && let Some(mapped) = args[0].as_str()
+    {
+        args[0] = serde_json::Value::String(original(mapped)?);
+    }
+    Ok(())
+}
+/// A media channel's answer as the page's WebView2 can load it, whichever owner served it (see `page_args`).
+#[cfg(any(windows, test))]
+pub(crate) fn page_answer(channel: &str, answer: &mut serde_json::Value) -> Result<(), WireError> {
+    if channel == "fs:media-stream" {
+        map_stream_answer(answer)?;
+    }
+    Ok(())
+}
 pub(crate) fn original(mapped: &str) -> Result<String, WireError> {
     let token = mapped
         .strip_prefix(WINDOWS)
@@ -182,6 +201,34 @@ mod tests {
             map_stream_answer(&mut without_url).unwrap_err().code,
             "invalid"
         );
+    }
+    #[test]
+    fn a_media_call_is_mapped_whichever_owner_serves_it() {
+        // momo-core owns both channels (it asks main's MediaStreams): its route skipped the mapping main's had, so a
+        // Windows player got `momo-media://` and could not load it.
+        for (dir, channel) in [
+            (crate::ipc_router::Dir::Invoke, "fs:media-stream"),
+            (crate::ipc_router::Dir::Send, "fs:media-release"),
+        ] {
+            assert!(matches!(
+                crate::ipc_router::route(dir, channel),
+                crate::ipc_router::Route::Core
+            ));
+        }
+        let mut answer =
+            serde_json::json!({"value": {"ok": true, "url": "momo-media://stream/tok"}});
+        page_answer("fs:media-stream", &mut answer).unwrap();
+        assert_eq!(
+            answer["value"]["url"],
+            "http://momo-media.localhost/stream/tok"
+        );
+        let mut args = serde_json::json!(["http://momo-media.localhost/stream/tok"]);
+        page_args("fs:media-release", &mut args).unwrap();
+        assert_eq!(args, serde_json::json!(["momo-media://stream/tok"]));
+        let mut other =
+            serde_json::json!({"value": {"ok": true, "url": "momo-media://stream/tok"}});
+        page_answer("fs:read", &mut other).unwrap();
+        assert_eq!(other["value"]["url"], "momo-media://stream/tok");
     }
     #[test]
     fn windows_player_and_release_preserve_the_original_capability() {
