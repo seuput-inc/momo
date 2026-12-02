@@ -3265,17 +3265,20 @@ fn legacy_host_omp_account_from_v1_store_is_dropped_with_its_roles_and_host_omp_
             account_id: "acc_legacy_host".into(),
             model_id: "claude-opus-4-6".into(),
             sub_provider: Some("anthropic".into()),
+            speed: Default::default(),
         }),
         worker: Some(AccountModelRef {
             account_id: isolated.id.clone(),
             model_id: isolated.cached_models[0].id.clone(),
             sub_provider: isolated.cached_models[0].sub_provider.clone(),
+            speed: Default::default(),
         }),
         fallback: FallbackConfig {
             default_chain: vec![AccountModelRef {
                 account_id: "acc_legacy_host".into(),
                 model_id: "ompdesk-host-only".into(),
                 sub_provider: None,
+                speed: Default::default(),
             }],
             ..FallbackConfig::default()
         },

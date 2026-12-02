@@ -87,7 +87,10 @@ async function openSheet(options: { openAdvanced?: boolean } = {}): Promise<Elem
 		const advanced = Array.from(document.querySelectorAll("button")).find(
 			button => button.textContent?.trim() === translate("input.runSettings.advanced"),
 		) as HTMLElement | undefined;
-		if (advanced?.getAttribute("aria-expanded") !== "true") await act(async () => advanced?.click());
+		if (advanced?.getAttribute("aria-expanded") !== "true") {
+			await act(async () => advanced?.click());
+			await act(() => vi.dynamicImportSettled());
+		}
 	}
 	// The Context rows read the settings first.
 	await act(async () => {

@@ -24,8 +24,9 @@ import {
 	Turtle,
 	Zap,
 } from "lucide-react";
-import { useState } from "react";
+import { Suspense, useState } from "react";
 import type { RpcResponse, RpcSessionState } from "../../../../shared/rpc-types";
+import { lazyChunk } from "../../../lib/chunk-load";
 import { cx } from "../../../lib/format";
 import { useT } from "../../../lib/i18n";
 import { useTabRpc } from "../../../lib/tab-rpc";
@@ -36,8 +37,9 @@ import { type SettingsStore, useSettingsStore } from "../../../stores/settings";
 import { toastError } from "../../../stores/toast";
 import { useUiStore } from "../../../stores/ui";
 import { Button, SwitchTile } from "../../common";
-import { ContextSizeField } from "./ContextSizeField";
 import { useThinkingSelector } from "./ThinkingControl";
+
+const ContextSizeField = lazyChunk(() => import("./ContextSizeField").then(m => ({ default: m.ContextSizeField })));
 
 type ToggleKind = "settings" | "prewalk";
 
@@ -222,7 +224,9 @@ export function AdvancedAndRoles({ onClose }: { onClose: () => void }) {
 							label={t("input.more.autoCompact")}
 							onCheckedChange={next => void run(() => rpc.setAutoCompaction(next))}
 						/>
-						<ContextSizeField />
+						<Suspense fallback={null}>
+							<ContextSizeField />
+						</Suspense>
 						<SwitchTile
 							infoEnd
 							checked={autoRetry}
