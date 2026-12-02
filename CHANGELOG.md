@@ -1,5 +1,55 @@
 # Changelog
 
+## [0.3.0] - 2026-12-02
+
+이번 업데이트는 파일 트리의 다중 선택·이동과 충돌에도 안전한 자동 저장, 저장공간·리소스 관리, 봇 하네스 개선, 터미널 설정·키맵, 집중 모드 알림과 시각 효과 줄이기를 담습니다.
+
+### 추가
+
+- **파일 트리 다중 선택과 이동**: 여러 파일과 폴더를 함께 골라 다른 폴더로 옮기고, 토스트의 되돌리기로 그 이동만 되돌릴 수 있습니다. 되돌리기는 옮긴 항목만 제자리로 돌리고, 그 이름을 차지한 다른 파일은 건드리지 않습니다.
+- **충돌에도 안전한 자동 저장**: 편집 중 자동 저장이 다른 프로그램의 동시 쓰기와 부딪히면 양쪽 내용을 모두 지킵니다. 저장하지 못한 초안은 창을 닫거나 새로고침해도 돌아오며, 저장은 파일 속성·인코딩·줄바꿈을 조용히 바꾸지 않습니다.
+- **setup 스크립트 승인**: 워크트리의 setup 스크립트가 승인한 내용과 다르면 실행하지 않고 다시 묻습니다. 승인은 호스트 컴퓨터의 사람만 할 수 있고, 승인 창에 보여 준 바로 그 내용만 실행합니다.
+- **저장공간·리소스 관리**: 상태 표시줄의 리소스 팝오버에서 작업공간별 메모리와 디스크 사용량을 보고, 정리 목록에서 오래된 작업공간 제거, 작업공간 재우기, 남은 프로세스 끝내기를 할 수 있습니다. 자동 정리 규칙과 터미널 기록·임시 파일 정리도 더했습니다.
+- **봇 메모리 관리**: 봇 메모리의 각 줄이 어디서 왔는지 기록하고, 정리는 기록만 남기며 되돌릴 수 있습니다. 비밀값은 이력에서 가립니다.
+- **터미널 설정과 키맵**: 터미널 글자 크기와 색을 정하고 Ghostty·Kitty·Warp 설정을 가져올 수 있으며, 키맵 파일로 단축키를 바꿀 수 있습니다. 분할한 터미널은 어느 칸이든 다시 나눌 수 있습니다.
+- **집중 모드 알림과 시각 효과 줄이기**: 집중 모드 중에는 앱 알림음을 건너뛰고, 알림음으로 내 소리 파일을 고를 수 있으며, 시각 효과 줄이기로 애니메이션을 줄일 수 있습니다.
+
+### 변경
+
+- **작업공간 삭제는 실제 삭제**: 작업공간을 지우면 백업 사본을 만들지 않고 실제로 지웁니다. 대신 저장하지 않은 변경, 기본 브랜치에 들어가지 않은 커밋, 실행 중인 프로세스가 있으면 작업공간을 남기고, 지우기 전에 두 번째 확인을 받습니다.
+- **모든 백엔드에서 유휴 탭 재우기**: 오래 쓰지 않은 탭을 재워 메모리를 아끼는 동작이 모든 에이전트 백엔드에서 같게 동작합니다.
+
+### 수정
+
+- **봇 지침 전달**: omp가 아닌 백엔드와 Windows에서도 봇 지침이 그대로 전달되고, 재시작 뒤 다시 온 워커 보고가 결과를 두 번 쓰지 않습니다.
+- **사용 한도 대기**: 한도에 걸린 턴은 리셋 시각을 기억해 재시작 뒤에도 그 시각까지 재시도를 미루고, 일찍 풀리면 바로 이어 갑니다.
+- **원격 탭의 설정 파일**: 키맵·터미널 설정·알림음 파일을 원격 탭이 아닌 이 컴퓨터에서 읽고, 파일이 바뀌면 알아챕니다.
+
+<!-- en -->
+
+This update brings multi-select and move in the file tree, conflict-safe autosave, storage and resource management, bot harness improvements, terminal settings and keymaps, and focus-mode notifications with reduced visual effects.
+
+### Added
+
+- **Multi-select and move in the file tree**: select several files and folders, move them into another folder, and undo exactly that move from its toast. Undo puts back only what was moved and never moves another file that took its name.
+- **Conflict-safe autosave**: when autosave meets a concurrent write from another program, both versions are kept. A draft that could not be saved comes back after closing the window or reloading, and saving never silently changes file attributes, encoding or line endings.
+- **Setup script approval**: a worktree setup script that differs from what you approved is not run until you are asked again. Only a person on the host computer can approve, and exactly the content shown in the approval dialog is run.
+- **Storage and resource management**: the status bar's resource popover shows memory and disk use per workspace, and its cleanup list removes old workspaces, puts workspaces to sleep and ends leftover processes. Automatic cleanup rules and cleanup of terminal history and temporary files are new too.
+- **Bot memory management**: each line of a bot's memory records where it came from, cleanup only leaves a record and can be undone, and secrets are masked in its history.
+- **Terminal settings and keymaps**: set the terminal font size and colors, import Ghostty, Kitty or Warp settings, and change shortcuts with a keymap file. Any pane of a split terminal can be split again.
+- **Focus-mode notifications and reduced visual effects**: app notification sounds are skipped during focus mode, you can choose your own sound file, and Reduce visual effects tones down animations.
+
+### Changed
+
+- **Deleting a workspace really deletes it**: deleting a workspace no longer makes a backup copy. Instead a workspace with unsaved changes, commits not in the default branch or running processes is kept, and a second confirmation comes before deletion.
+- **Idle tab sleep on every backend**: putting long-unused tabs to sleep to save memory now works the same on every agent backend.
+
+### Fixed
+
+- **Bot instructions**: bot instructions now reach non-omp backends and Windows intact, and a worker report that arrives again after a restart no longer writes its result twice.
+- **Usage limit waits**: a turn held by a usage limit remembers its reset time, keeps waiting until then after a restart, and resumes as soon as the limit lifts early.
+- **Settings files with remote tabs**: keymap, terminal settings and notification sound files are read from this computer rather than a remote tab, and changes to them are picked up.
+
 ## [0.2.0] - 2026-12-02
 
 이번 업데이트는 여러 계정을 직접 추가해 나눠 쓰는 계정 관리, 역할별 모델을 정하는 설정 → 오케스트레이션 메뉴, 그리고 Orca 방식으로 새로 만든 채팅 화면을 담습니다.
