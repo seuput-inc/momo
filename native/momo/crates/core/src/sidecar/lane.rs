@@ -839,7 +839,7 @@ pub struct Lane {
     /// Whether an OMP turn (`agent_start` .. `agent_end`) is currently active on this lane.
     omp_turn_active: bool,
     /// Optional per-lane account registry override (when `accountsDir` was passed to `sidecar.open`).
-    accounts_override: Option<Arc<crate::accounts::AccountRegistry>>,
+
     /// Multi-backend runtime state (defaults to `BackendId::Omp` for legacy sidecar path).
     agent: AgentBackend,
 }
@@ -977,23 +977,20 @@ impl Lane {
             ready: None,
             stream: Stream::default(),
             omp_turn_active: false,
-            accounts_override: params
-                .accounts_dir
-                .as_deref()
-                .map(std::path::Path::new)
-                .map(crate::accounts::registry_for_dir),
             agent: {
                 let mut agent = AgentBackend::new(
                     backend,
                     params.model,
                     params.direct_api,
                     params.resume_handle,
-                )
-                .with_account(
-                    params.account_id,
-                    params.sub_provider,
-                    params.isolated_env,
                 );
+                agent.accounts_override = params
+                    .accounts_dir
+                    .as_deref()
+                    .map(std::path::Path::new)
+                    .map(crate::accounts::registry_for_dir);
+                agent =
+                    agent.with_account(params.account_id, params.sub_provider, params.isolated_env);
                 if let Some(speed) = params.speed {
                     agent = agent.with_speed(speed);
                 }
@@ -1649,6 +1646,9 @@ impl Lane {
             }
             return;
         }
+        if !self.agent.is_omp() {
+            self.emit_model_changed();
+        }
         if switched {
             self.set_status("asleep", Detail::default());
         }
@@ -1991,13 +1991,13 @@ impl Lane {
         }
         #[cfg(test)]
         {
-            self.accounts_override.is_some()
+            self.agent.accounts_override.is_some()
         }
     }
 
     fn resolve_omp_account_isolation(&self) -> Result<Option<BTreeMap<String, String>>, Detail> {
         if let Some(account_id) = self.agent.account_id.as_deref() {
-            let resolved = if let Some(reg) = &self.accounts_override {
+            let resolved = if let Some(reg) = &self.agent.accounts_override {
                 reg.resolve_session(account_id)
             } else {
                 crate::accounts::resolve_session_isolation(account_id)
@@ -2187,7 +2187,7 @@ impl Lane {
                 // start AND re-verify the target account is still enabled before attaching; on
                 // rejection, reply `Err("account_disabled")` directly to `set_model`!
                 if let Some(sw) = started.committed_switch {
-                    let account_still_enabled = match &self.accounts_override {
+                    let account_still_enabled = match &self.agent.accounts_override {
                         Some(reg) => reg.resolve_session(&sw.account_id).is_ok(),
                         None => {
                             !crate::accounts::is_profile_configured()
@@ -2238,7 +2238,7 @@ impl Lane {
                     self.agent.clamp_speed();
                     self.agent.transcript.reset();
                 } else if let Some(acct) = self.agent.account_id.clone() {
-                    let account_still_enabled = match &self.accounts_override {
+                    let account_still_enabled = match &self.agent.accounts_override {
                         Some(reg) => reg.resolve_session(&acct).is_ok(),
                         None => {
                             !crate::accounts::is_profile_configured()
@@ -2353,6 +2353,7 @@ impl Lane {
                         "kind": backend.kind(),
                         "pid": pid,
                         "capabilities": capabilities,
+                        "speed": self.agent.speed,
                         "accountId": self.agent.account_id,
                         "model": self.agent.model,
                         "subProvider": self.agent.sub_provider,
@@ -2361,6 +2362,7 @@ impl Lane {
                 self.set_status("ready", Detail::default());
                 // R9 P1-2: Reply `success` to `set_model` ONLY AFTER final attachment has committed!
                 if let Some(sr) = switch_reply {
+                    self.emit_model_changed();
                     self.on_agent_command_done(
                         generation,
                         sr.seq,
@@ -2414,6 +2416,10 @@ impl Lane {
     fn stop_agent(&mut self) {
         let withdrawn = self.agent.stop();
         self.emit_agent_frames(&withdrawn);
+    }
+
+    fn emit_model_changed(&mut self) {
+        self.emit_frame(value_frame(&json!({"type": "model_changed"})), None);
     }
 
     fn emit_agent_frames(&mut self, frames: &[Value]) {
@@ -3356,6 +3362,15 @@ impl Lane {
                 &mut reply,
             ) {
                 Ok(DispatchOutcome::Immediate(response)) => {
+                    if response["command"] == "set_model" {
+                        self.emit_model_changed();
+                    }
+                    if matches!(
+                        response["command"].as_str(),
+                        Some("set_model" | "set_fast_mode" | "set_ultrafast_mode")
+                    ) {
+                        self.emit("sidecar.speed", json!({"speed":self.agent.speed}));
+                    }
                     // A speed change (or a model change that reset it) rewrote the handle: the pool saves it.
                     if let Some(handle) = self.agent.take_changed_handle() {
                         self.emit("sidecar.resumeHandle", json!({ "resumeHandle": handle }));
@@ -5043,7 +5058,7 @@ mod codex_r10_lane_tests {
             ready: None,
             stream: Stream::default(),
             omp_turn_active: false,
-            accounts_override: None,
+
             agent,
         }
     }

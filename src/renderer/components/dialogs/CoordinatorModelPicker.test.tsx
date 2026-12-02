@@ -5,9 +5,13 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { RegisteredAccount } from "../../../shared/accounts";
 import { emptyOrchestrationConfig } from "../../../shared/orchestration";
 import { I18nProvider } from "../../lib/i18n";
+import { FocusedRuntimeProvider } from "../../lib/tab-runtime-provider";
 import { useAccountsStore } from "../../stores/accounts";
+import { useModelStore } from "../../stores/model";
 import { useOrchestrationStore } from "../../stores/orchestration";
 import { useSessionStore } from "../../stores/session";
+import { setFocusedSessionRuntime } from "../../stores/session-runtime-context";
+import { ensureTabRuntime } from "../../stores/tab-runtime";
 import { useTabsStore } from "../../stores/tabs";
 import { useUiStore } from "../../stores/ui";
 import { CoordinatorModelPicker } from "./CoordinatorModelPicker";
@@ -41,14 +45,16 @@ afterEach(async () => {
 	useSessionStore.setState({ isStreaming: false });
 });
 
-function mount() {
+function mount(tabId: string | null = null) {
 	container = document.createElement("div");
 	document.body.appendChild(container);
 	root = createRoot(container);
 	return act(async () => {
 		root?.render(
 			<I18nProvider>
-				<CoordinatorModelPicker />
+				<FocusedRuntimeProvider tabId={tabId}>
+					<CoordinatorModelPicker />
+				</FocusedRuntimeProvider>
 			</I18nProvider>,
 		);
 	});
@@ -235,5 +241,46 @@ describe("CoordinatorModelPicker", () => {
 		expect(options[0]?.id).not.toBe(options[1]?.id);
 		expect(options[0]?.getAttribute("aria-selected")).toBe("false");
 		expect(options[1]?.getAttribute("aria-selected")).toBe("true");
+	});
+	it.each([true, false])("refreshes the selected tab's speed when the old model supports Fast = %s", async oldFast => {
+		const tab = "speed-tab";
+		useTabsStore.setState({ activeTabId: tab });
+		ensureTabRuntime(tab);
+		setFocusedSessionRuntime(tab);
+		try {
+			useModelStore.setState({ fastModeSupported: oldFast, fastModeEnabled: oldFast, fastModeActive: oldFast });
+			useUiStore.setState({ modelPickerOpen: true });
+			const account = { ...ACCOUNTS[0], cachedModels: [ACCOUNTS[0].cachedModels[0], ACCOUNTS[1].cachedModels[0]] };
+			const next = account.cachedModels[oldFast ? 0 : 1];
+			useAccountsStore.getState().recordTabSelection(tab, {
+				accountId: account.id,
+				modelId: account.cachedModels[oldFast ? 1 : 0].id,
+				subProvider: null,
+			});
+			Reflect.set(window, "omp", {
+				accounts: { list: async () => ({ accounts: [account], revision: 1 }) },
+				orchestration: { get: async () => ({ config: emptyOrchestrationConfig(), revision: 1 }) },
+				tabs: { setSelection: async () => ({ ok: true }) },
+				rpc: {
+					commandForTab: async () => ({
+						success: true,
+						data: { model: next, fastModeSupported: !oldFast, fastModeEnabled: false, fastModeActive: false },
+					}),
+				},
+			});
+			await mount(tab);
+			const options = document.querySelectorAll<HTMLButtonElement>("[data-model-option]");
+			await act(async () => options[oldFast ? 0 : 1].click());
+			expect(useModelStore.getState()).toMatchObject({
+				model: { id: next.id },
+				fastModeSupported: !oldFast,
+				fastModeActive: false,
+				fastModeEnabled: false,
+			});
+			await act(async () => useUiStore.setState({ modelPickerOpen: true }));
+			expect(Boolean(document.querySelector("[data-model-picker-speed]"))).toBe(!oldFast);
+		} finally {
+			setFocusedSessionRuntime(null);
+		}
 	});
 });

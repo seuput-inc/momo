@@ -20,6 +20,7 @@ import {
 	useState,
 } from "react";
 import type { ModelInfo, ModelReleaseDatesResult } from "../../../shared/rpc-types";
+import { refreshModelState } from "../../hooks/session-hydration";
 import { applyModelInfo, hydrateSession } from "../../hooks/use-rpc-events";
 import { compactionPointValue, useCompactionPoints } from "../../lib/compaction-limits";
 import { type InlineFailure, inlineFailure } from "../../lib/error-detail";
@@ -523,6 +524,7 @@ function LegacyOmpModelPicker({ remoteDevice }: { remoteDevice?: string }) {
 			// Compaction rewrote the transcript — rehydrate so the chat and the
 			// context bar reflect the compacted session, not just the new model.
 			if (overContext) await hydrateSession();
+			else if (tabId) await refreshModelState(tabId);
 			close();
 		} catch (cause) {
 			toastError({ title: t("modelPicker.failed"), error: cause });

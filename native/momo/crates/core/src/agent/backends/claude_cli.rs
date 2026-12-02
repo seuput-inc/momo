@@ -866,6 +866,8 @@ mod tests {
                 "sess-999",
                 "--model",
                 "claude-opus-4-6",
+                "--fast-mode",
+                "off",
                 "--permission-mode",
                 "acceptEdits",
                 "--append-system-prompt-file",

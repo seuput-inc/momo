@@ -7,7 +7,7 @@
 //!
 //! | Backend | Fast | Ultrafast | Wire |
 //! | :-- | :-- | :-- | :-- |
-//! | Claude Code CLI | Claude models Claude Code itself enables Fast on (`opus-4-8`, `opus-5*`) | never | `--fast-mode on` / `off` |
+//! | Claude Code CLI | Claude models enabled by its catalog or fallback | never | `--fast-mode on` / `off` |
 //! | Codex CLI | tiers not reported, or reported with `priority` | reported with `ultrafast` | `serviceTier` on `thread/start`, `thread/resume`, `turn/start`; `-c service_tier=` for `exec` |
 //! | Antigravity (`agy`) | never (no speed flag) | never | none |
 //! | Direct Anthropic | as Claude Code | never | `speed: "fast"` + `anthropic-beta: fast-mode-2026-02-01` |
@@ -117,11 +117,12 @@ impl SpeedSupport {
     }
 }
 
-/// Claude models Claude Code enables Fast mode on when its catalog says nothing (Claude Code 2.1.334's
-/// own fallback); the Anthropic API serves `speed: "fast"` on the same models.
+/// Claude Code 2.1.334's explicit Fast models and model-id fallback; the Anthropic API serves `speed: "fast"` on the same models.
 pub fn claude_model_offers_fast(model_id: &str) -> bool {
     let id = model_id.to_ascii_lowercase();
-    id.contains("opus-4-8") || id.contains("opus-5")
+    matches!(id.as_str(), "claude-opus-4-6" | "claude-fable-5-2")
+        || id.contains("opus-4-8")
+        || id.contains("opus-5")
 }
 
 /// The tier ids a provider reported for a model (Codex `serviceTiers[].id`, an OpenAI-compatible `/models` row's
@@ -255,7 +256,19 @@ mod tests {
                 }
             );
             assert!(speed_support(backend, "claude-opus-4-8", None, None).fast);
-            assert!(!speed_support(backend, "claude-opus-4-6", None, None).fast);
+            for id in [
+                "claude-opus-4-6",
+                "claude-opus-4-8",
+                "claude-opus-5",
+                "claude-opus-5-5",
+            ] {
+                assert!(
+                    crate::accounts::curated_models_for(backend)
+                        .iter()
+                        .any(|model| model.id == id && speed_support(backend, id, None, None).fast),
+                    "{backend} {id}"
+                );
+            }
             assert!(!speed_support(backend, "claude-sonnet-5-5", None, None).any());
             assert!(!speed_support(backend, "claude-haiku-4-5", None, None).any());
         }

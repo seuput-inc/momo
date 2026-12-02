@@ -974,6 +974,7 @@ impl TurnGenState {
 
 /// Per-lane multi-backend state held alongside the legacy OMP fields.
 pub(super) struct AgentBackend {
+    pub(super) accounts_override: Option<Arc<crate::accounts::AccountRegistry>>,
     pub backend: BackendId,
     pub account_id: Option<String>,
     pub model: Option<String>,
@@ -1023,7 +1024,8 @@ impl AgentBackend {
             .as_ref()
             .and_then(speed::speed_of_handle)
             .unwrap_or_default();
-        let mut agent = Self {
+        Self {
+            accounts_override: None,
             backend,
             account_id: None,
             model,
@@ -1044,10 +1046,7 @@ impl AgentBackend {
             bot: None,
             speed: saved_speed,
             handle_changed: false,
-        };
-        agent.clamp_speed();
-        agent.handle_changed = false;
-        agent
+        }
     }
 
     pub(super) fn current_start_epoch(&self) -> u64 {
@@ -1089,29 +1088,49 @@ impl AgentBackend {
     /// The tiers the current model offers. Stock omp answers for an OMP tab itself; a provider-reported tier list
     /// on the account's model (`AccountModelDescriptor.service_tiers`) refines the backend's rule.
     pub(super) fn speed_support(&self) -> SpeedSupport {
-        if self.is_omp() {
-            return SpeedSupport::NONE;
-        }
-        let Some(model_id) = self
-            .model
-            .as_deref()
-            .map(str::trim)
-            .filter(|m| !m.is_empty())
-        else {
-            return SpeedSupport::NONE;
-        };
-        let tiers = self
-            .account_id
-            .as_deref()
-            .and_then(crate::accounts::get_registered_account)
-            .and_then(|acct| acct.cached_models.into_iter().find(|m| m.id == model_id))
-            .and_then(|descriptor| descriptor.service_tiers);
-        speed::speed_support(
-            self.backend,
-            model_id,
+        self.speed_support_for(
+            self.account_id.as_deref(),
+            self.model.as_deref().unwrap_or_default(),
             self.sub_provider.as_deref(),
-            tiers.as_deref(),
         )
+    }
+
+    fn accounts(&self) -> Arc<crate::accounts::AccountRegistry> {
+        self.accounts_override
+            .clone()
+            .unwrap_or_else(crate::accounts::shared_registry)
+    }
+
+    fn descriptor(
+        &self,
+        account_id: Option<&str>,
+        model_id: &str,
+        sub_provider: Option<&str>,
+    ) -> Option<crate::accounts::AccountModelDescriptor> {
+        let account_id = account_id?;
+        self.accounts()
+            .get_account(account_id)
+            .filter(|account| account.enabled)?
+            .cached_models
+            .into_iter()
+            .find(|m| {
+                m.id == model_id
+                    && (m.sub_provider.is_none()
+                        || sub_provider.is_none()
+                        || m.sub_provider.as_deref() == sub_provider)
+            })
+    }
+
+    fn speed_support_for(
+        &self,
+        account_id: Option<&str>,
+        model_id: &str,
+        sub_provider: Option<&str>,
+    ) -> SpeedSupport {
+        let tiers = self
+            .descriptor(account_id, model_id, sub_provider)
+            .and_then(|m| m.service_tiers);
+        speed::speed_support(self.backend, model_id, sub_provider, tiers.as_deref())
     }
 
     /// What a turn says about speed: the chat's speed on a model that has tiers, nothing on one that has none.
@@ -1232,9 +1251,7 @@ impl AgentBackend {
         model_id: &str,
         sub_provider: Option<&str>,
     ) -> Value {
-        let descriptor = account_id
-            .and_then(crate::accounts::get_registered_account)
-            .and_then(|acct| acct.cached_models.into_iter().find(|m| m.id == model_id));
+        let descriptor = self.descriptor(account_id, model_id, sub_provider);
         let provider = sub_provider
             .or_else(|| descriptor.as_ref().map(|d| d.provider.as_str()))
             .unwrap_or_else(|| backend.canonical_name());
@@ -1553,7 +1570,7 @@ impl AgentBackend {
         if !self.isolated_env.is_empty() {
             spec.isolated_env = self.isolated_env.clone();
         } else if let Some(account_id) = self.account_id.as_deref()
-            && let Ok(resolved) = crate::accounts::resolve_session_isolation(account_id)
+            && let Ok(resolved) = self.accounts().resolve_session(account_id)
         {
             spec.isolated_env = resolved.isolated_env;
         }
@@ -1562,7 +1579,7 @@ impl AgentBackend {
                 let base_url = self
                     .account_id
                     .as_deref()
-                    .and_then(|id| crate::accounts::resolve_session_isolation(id).ok())
+                    .and_then(|id| self.accounts().resolve_session(id).ok())
                     .and_then(|resolved| resolved.custom_base_url);
                 base_url.map(|url| DirectApiConfig {
                     provider,
@@ -1762,7 +1779,11 @@ impl AgentBackend {
                     .filter(|s| !s.is_empty())
                     && self.account_id.as_deref() != Some(req_acct)
                 {
-                    let resolved = crate::accounts::resolve_session_isolation(req_acct)
+                    let accounts = self.accounts();
+                    let check_account = self.accounts_override.is_some()
+                        || crate::accounts::is_profile_configured();
+                    let resolved = accounts
+                        .resolve_session(req_acct)
                         .map_err(|err| Fault::new("invalid_account", err))?;
                     if resolved.backend != self.backend {
                         return Err(Fault::new(
@@ -1798,6 +1819,9 @@ impl AgentBackend {
                     spec.account_id = Some(target_account_id.clone());
                     spec.model = Some(model_id.clone());
                     spec.sub_provider = next_sub_provider.clone();
+                    spec.speed = self
+                        .speed_support_for(Some(req_acct), &model_id, next_sub_provider.as_deref())
+                        .clamp(self.speed);
                     spec.isolated_env = resolved.isolated_env.clone();
                     spec.api_config = target_direct_api.clone();
                     spec.resume = None;
@@ -1868,8 +1892,8 @@ impl AgentBackend {
                             }
                             // R8 P1-11: Re-validate that target account is STILL registered &
                             // enabled right after start finishes (guards against disable-in-flight).
-                            if crate::accounts::is_profile_configured()
-                                && crate::accounts::resolve_session_isolation(&target_account_id)
+                            if check_account
+                                && accounts.resolve_session(&target_account_id)
                                     .is_err()
                             {
                                 let _ = adapter.stop(&mut session).await;
@@ -4552,15 +4576,31 @@ mod tests {
             Some("claude-opus-5-5".into()),
             None,
             Some(saved.clone()),
-        );
+        )
+        .with_account(None, None, BTreeMap::new());
         assert_eq!(restored.speed, SpeedMode::Fast);
         let clamped = AgentBackend::new(
             backend_id,
             Some("claude-sonnet-4-6".into()),
             None,
             Some(saved),
-        );
+        )
+        .with_account(None, None, BTreeMap::new());
         assert_eq!(clamped.speed, SpeedMode::Standard);
+        // An unprefixed OpenRouter model gets its family only when its account is attached.
+        let router = BackendId::DirectApi(DirectApiProvider::OpenRouter);
+        let mut handle = ResumeHandle::new(router, "direct:router");
+        speed::stamp_handle(&mut handle, SpeedMode::Fast);
+        let router_tab = AgentBackend::new(router, Some("gpt-5.4".into()), None, Some(handle))
+            .with_account(None, Some("openai".into()), BTreeMap::new());
+        assert_eq!(router_tab.turn_speed(), Some(SpeedMode::Fast));
+        assert_eq!(
+            router_tab
+                .resume_handle
+                .as_ref()
+                .and_then(speed::speed_of_handle),
+            Some(SpeedMode::Fast)
+        );
         // A role's speed (`sidecar.open {speed}`) is clamped the same way.
         assert_eq!(
             AgentBackend::new(backend_id, Some("claude-opus-5-5".into()), None, None)
@@ -5000,8 +5040,9 @@ mod tests {
             .unwrap();
         crate::accounts::set_shared_registry_for_test(Some(Arc::clone(&accounts)));
 
+        type AccountStart = (Option<String>, SpeedMode);
         struct SwitchTrackingAdapter {
-            seen_accounts: Arc<StdMutex<Vec<Option<String>>>>,
+            seen_accounts: Arc<StdMutex<Vec<AccountStart>>>,
             seen_models: Arc<StdMutex<Vec<Option<String>>>>,
         }
 
@@ -5025,7 +5066,10 @@ mod tests {
                 let id = self.id();
                 let caps = self.capabilities();
                 Box::pin(async move {
-                    seen_accounts.lock().unwrap().push(spec.account_id.clone());
+                    seen_accounts
+                        .lock()
+                        .unwrap()
+                        .push((spec.account_id.clone(), spec.speed));
                     let (_tx, rx) = mpsc::channel(8);
                     Ok(
                         AgentSession::new(spec.session_id, id, caps, rx).with_resume_handle(
@@ -5075,11 +5119,12 @@ mod tests {
 
         let mut backend = AgentBackend::new(
             BackendId::DirectApi(DirectApiProvider::Anthropic),
-            Some("claude-sonnet-4-6".into()),
+            Some("claude-opus-5-5".into()),
             None,
             None,
         )
-        .with_account(Some(acct_a.id.clone()), None, BTreeMap::new());
+        .with_account(Some(acct_a.id.clone()), None, BTreeMap::new())
+        .with_speed(SpeedMode::Fast);
         backend.registry = Some(Arc::new(reg));
 
         let (inbox, mut rx) = mpsc::unbounded_channel();
@@ -5104,7 +5149,7 @@ mod tests {
             "type": "set_model",
             "id": "m-switch",
             "provider": "anthropic",
-            "modelId": "claude-opus-4-6",
+            "modelId": "claude-opus-5-5",
             "accountId": acct_b.id,
         })
         .to_string();
@@ -5175,7 +5220,7 @@ mod tests {
         let done_val = pending_reply.response_payload;
         assert_eq!(done_val["success"], true);
         assert_eq!(done_val["data"]["accountId"], acct_b.id);
-        assert_eq!(done_val["data"]["model"]["id"], "claude-opus-4-6");
+        assert_eq!(done_val["data"]["model"]["id"], "claude-opus-5-5");
         // No premature separate `Msg::AgentCommandDone` should have been queued!
         assert!(
             rx.try_recv().is_err(),
@@ -5228,13 +5273,17 @@ mod tests {
         ));
         assert_eq!(
             *seen_accounts.lock().unwrap(),
-            vec![Some(acct_a.id), Some(acct_b.id.clone()), Some(acct_b.id)]
+            vec![
+                (Some(acct_a.id), SpeedMode::Fast),
+                (Some(acct_b.id.clone()), SpeedMode::Fast),
+                (Some(acct_b.id), SpeedMode::Fast)
+            ]
         );
         assert_eq!(
             *seen_models.lock().unwrap(),
             vec![
-                Some("claude-opus-4-6".to_owned()),
-                Some("claude-opus-4-6".to_owned()),
+                Some("claude-opus-5-5".to_owned()),
+                Some("claude-opus-5-5".to_owned()),
             ]
         );
     }

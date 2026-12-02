@@ -7,7 +7,8 @@ use super::types::AccountModelDescriptor;
 /// Returns curated models for `backend` so newly added accounts immediately expose selectable models.
 pub fn curated_models_for(backend: BackendId) -> Vec<AccountModelDescriptor> {
     match backend {
-        BackendId::ProviderCli(ProviderCliKind::ClaudeCode) => vec![
+        BackendId::ProviderCli(ProviderCliKind::ClaudeCode)
+        | BackendId::DirectApi(DirectApiProvider::Anthropic) => vec![
             model(
                 "claude-opus-4-6",
                 "Claude Opus 4.6",
@@ -15,6 +16,38 @@ pub fn curated_models_for(backend: BackendId) -> Vec<AccountModelDescriptor> {
                 None,
                 true,
                 Some(1_000_000),
+            ),
+            model(
+                "claude-opus-5-5",
+                "Claude Opus 5.5",
+                "anthropic",
+                None,
+                true,
+                None,
+            ),
+            model(
+                "claude-opus-5",
+                "Claude Opus 5",
+                "anthropic",
+                None,
+                true,
+                None,
+            ),
+            model(
+                "claude-opus-4-8",
+                "Claude Opus 4.8",
+                "anthropic",
+                None,
+                true,
+                None,
+            ),
+            model(
+                "claude-fable-5-2",
+                "Claude Fable 5.2",
+                "anthropic",
+                None,
+                true,
+                None,
             ),
             model(
                 "claude-sonnet-4-6",
@@ -34,6 +67,28 @@ pub fn curated_models_for(backend: BackendId) -> Vec<AccountModelDescriptor> {
             ),
         ],
         BackendId::ProviderCli(ProviderCliKind::Codex) => vec![
+            AccountModelDescriptor {
+                service_tiers: Some(vec!["priority".into()]),
+                ..model(
+                    "gpt-6.2-sol",
+                    "GPT-6.2 Sol",
+                    "openai-codex",
+                    None,
+                    true,
+                    Some(500_000),
+                )
+            },
+            AccountModelDescriptor {
+                service_tiers: Some(vec!["priority".into()]),
+                ..model(
+                    "gpt-6.2-astra",
+                    "GPT-6.2 Astra",
+                    "openai-codex",
+                    None,
+                    true,
+                    Some(272_000),
+                )
+            },
             model(
                 "gpt-5.4",
                 "GPT-5.4",
@@ -71,32 +126,6 @@ pub fn curated_models_for(backend: BackendId) -> Vec<AccountModelDescriptor> {
             ),
         ],
         BackendId::ProviderCli(ProviderCliKind::GenericPty) => Vec::new(),
-        BackendId::DirectApi(DirectApiProvider::Anthropic) => vec![
-            model(
-                "claude-opus-4-6",
-                "Claude Opus 4.6",
-                "anthropic",
-                None,
-                true,
-                Some(1_000_000),
-            ),
-            model(
-                "claude-sonnet-4-6",
-                "Claude Sonnet 4.6",
-                "anthropic",
-                None,
-                true,
-                Some(1_000_000),
-            ),
-            model(
-                "claude-haiku-4-5",
-                "Claude Haiku 4.5",
-                "anthropic",
-                None,
-                true,
-                Some(200_000),
-            ),
-        ],
         BackendId::DirectApi(DirectApiProvider::OpenAi) => vec![
             model("gpt-5.4", "GPT-5.4", "openai", None, true, Some(272_000)),
             model("gpt-4.1", "GPT-4.1", "openai", None, false, Some(1_047_576)),
@@ -218,4 +247,54 @@ fn model(
         service_tiers: None,
         speed_modes: Vec::new(),
     }
+}
+
+/// Codex writes the account's server catalog in its managed CODEX_HOME. Hidden models do not
+/// become picker rows and reasoning effort ("ultra") never implies a serving tier.
+pub(super) fn codex_cache_models(file: std::fs::File) -> Option<Vec<AccountModelDescriptor>> {
+    use serde::Deserialize;
+    use std::io::{BufReader, Read};
+    #[derive(Deserialize)]
+    struct Catalog {
+        models: Vec<Row>,
+    }
+    #[derive(Deserialize)]
+    struct Row {
+        slug: String,
+        display_name: String,
+        visibility: String,
+        context_window: Option<u64>,
+        #[serde(default)]
+        supported_reasoning_levels: Vec<serde::de::IgnoredAny>,
+        service_tiers: Option<Vec<Tier>>,
+    }
+    #[derive(Deserialize)]
+    struct Tier {
+        id: String,
+    }
+    const MAX_BYTES: u64 = 8 * 1024 * 1024;
+    let metadata = file.metadata().ok()?;
+    if !metadata.is_file() || metadata.len() > MAX_BYTES {
+        return None;
+    }
+    let catalog: Catalog = serde_json::from_reader(BufReader::new(file.take(MAX_BYTES))).ok()?;
+    let rows: Vec<_> = catalog
+        .models
+        .into_iter()
+        .filter(|m| m.visibility == "list" && !m.slug.trim().is_empty())
+        .map(|m| AccountModelDescriptor {
+            service_tiers: m
+                .service_tiers
+                .map(|tiers| tiers.into_iter().map(|tier| tier.id).collect()),
+            ..model(
+                &m.slug,
+                &m.display_name,
+                "openai-codex",
+                None,
+                !m.supported_reasoning_levels.is_empty(),
+                m.context_window,
+            )
+        })
+        .collect();
+    (!rows.is_empty()).then_some(rows)
 }

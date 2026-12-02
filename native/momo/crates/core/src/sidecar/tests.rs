@@ -3139,3 +3139,51 @@ async fn codex_r16_a_switch_after_a_slash_turn_keeps_a_and_the_slash_turn() {
     );
     finish(rig).await;
 }
+
+#[tokio::test]
+async fn reopened_speed_uses_lane_accounts_and_notifies_viewers_on_model_switch() {
+    use crate::accounts::{AccountRegistry, AddApiRequest};
+    use crate::agent::types::{BackendId, DirectApiProvider, ResumeHandle};
+    let profile = tempfile::tempdir().unwrap();
+    let reg = AccountRegistry::new(profile.path());
+    let backend = BackendId::DirectApi(DirectApiProvider::OpenAi);
+    let account = reg
+        .add_api(AddApiRequest {
+            backend,
+            label: "Speed".into(),
+            api_key: "test-only".into(),
+            custom_base_url: None,
+        })
+        .account
+        .unwrap();
+    let file = reg.accounts_file();
+    let mut doc: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    doc["accounts"][0]["cachedModels"][0]["serviceTiers"] = json!(["priority", "ultrafast"]);
+    std::fs::write(file, serde_json::to_vec(&doc).unwrap()).unwrap();
+    let mut rig = Rig::new("restored-speed", "ok").await;
+    let seq = rig.seq();
+    let mut params = rig.open_params(seq, no_queue());
+    let mut handle = ResumeHandle::new(backend, "direct:test");
+    handle.metadata.insert("speed".into(), "ultrafast".into());
+    params["accountsDir"] = json!(profile.path());
+    params["backend"] = json!(backend);
+    params["accountId"] = json!(account.id);
+    params["model"] = json!(account.cached_models[0].id);
+    params["resumeHandle"] = json!(handle);
+    let _open = rig.post("sidecar.open", params);
+    let state = rig
+        .tab_call("sidecar.command", json!({"command":{"type":"get_state"}}))
+        .await
+        .unwrap();
+    assert_eq!(state["response"]["data"]["ultrafastSupported"], true);
+    assert_eq!(state["response"]["data"]["ultrafastEnabled"], true);
+    rig.tab_call(
+        "sidecar.command",
+        json!({"command":{"type":"set_model","modelId":"gpt-4.1"}}),
+    )
+    .await
+    .unwrap();
+    rig.drain();
+    assert!(frames(&rig).iter().any(|f| f["type"] == "model_changed"));
+    finish(rig).await;
+}

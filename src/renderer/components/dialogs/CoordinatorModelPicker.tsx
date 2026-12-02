@@ -25,6 +25,7 @@ import {
 	enabledAccounts,
 	type RegisteredAccount,
 } from "../../../shared/accounts";
+import { refreshModelState } from "../../hooks/session-hydration";
 import { cx, formatTokens } from "../../lib/format";
 import { useT } from "../../lib/i18n";
 import { isImeKeyEvent } from "../../lib/ime";
@@ -227,15 +228,7 @@ export function CoordinatorModelPicker() {
 					modelId: option.model.id,
 					subProvider: option.model.subProvider ?? null,
 				});
-				useModelStore.setState({
-					model: {
-						id: option.model.id,
-						name: option.model.name,
-						provider: option.model.subProvider ?? option.model.provider,
-						contextWindow: option.model.contextWindow ?? undefined,
-					},
-					chosenModel: null,
-				});
+				await refreshModelState(effectiveTabId);
 				close();
 			} catch (cause) {
 				toastError({ title: t("modelPicker.failed"), error: cause });

@@ -701,6 +701,7 @@ const LANE_EVENTS = [
 	"slowReport",
 	"agentEvent",
 	"agentBackend",
+	"speed",
 	"resumeHandle",
 	"disposed",
 ] as const;
@@ -1827,17 +1828,24 @@ export class SidecarManager extends EventEmitter {
 			case "agentEvent":
 				if (!this.#disposed && !this.#staleOmp(data.cmd)) this.emit("agentEvent", data);
 				return;
+			case "speed": {
+				if (!this.#disposed && !this.#staleOmp(data.cmd))
+					this.#options.speed = (data as LaneEvent & { speed: SpeedMode }).speed;
+				return;
+			}
 			case "agentBackend": {
 				if (this.#disposed || this.#staleOmp(data.cmd)) return;
 				// R7 P1-10: Sync host Main's `#accountId`/`#subProvider`/`#options` whenever the
 				// Rust lane commits a backend/account switch (e.g. remote native `set_model`) so
 				// disabling or removing the new account invalidates this tab immediately!
 				const info = data as LaneEvent & {
+					speed?: SpeedMode;
 					backend?: IpcAgentBackendId;
 					accountId?: string | null;
 					model?: string | null;
 					subProvider?: string | null;
 				};
+				if (info.speed) this.#options.speed = info.speed;
 				if (typeof info.accountId === "string" && info.accountId) {
 					this.#accountId = info.accountId;
 					this.#options = { ...this.#options, accountId: info.accountId };

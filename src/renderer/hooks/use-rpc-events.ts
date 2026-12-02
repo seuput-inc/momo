@@ -884,7 +884,11 @@ export function useRpcEvents(heartbeatMs = 15_000): void {
 				}
 				withSessionRuntime(statusTabId, () => useSessionStore.getState().clearSidecarError());
 			}
-			withSessionRuntime(statusTabId, () => useSessionStore.getState().setStatus(payload.status, payload.cwd));
+			withSessionRuntime(statusTabId, () => {
+				if (payload.needsAccount || (payload.status === "waiting" && payload.message === "needs_account"))
+					useModelStore.getState().reset();
+				useSessionStore.getState().setStatus(payload.status, payload.cwd);
+			});
 
 			if (payload.status === "ready" && reattaching.delete(statusTabId)) {
 				// The same omp, still running on the host: one merge of what changed meanwhile (state, transcript tail,

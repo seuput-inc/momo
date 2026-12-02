@@ -883,6 +883,21 @@ impl AccountRegistry {
         cleaned
     }
 
+    fn codex_models(&self, account: &StoredAccount) -> Option<Vec<AccountModelDescriptor>> {
+        if account.backend != BackendId::ProviderCli(ProviderCliKind::Codex) {
+            return None;
+        }
+        let dir =
+            resolve_isolated_dir_verified(&self.user_data, account.storage_spec.relative_dir()?)
+                .ok()?;
+        let cache =
+            verify_no_symlink_escape(&self.user_data, &dir.join("models_cache.json")).ok()?;
+        if !fs::symlink_metadata(&cache).ok()?.is_file() {
+            return None;
+        }
+        super::models::codex_cache_models(fs::File::open(cache).ok()?)
+    }
+
     fn ensure_accounts_loaded(&self, guard: &mut RegistryState) -> Result<(), String> {
         if guard.accounts_loaded {
             // Retry pending disk sanitization if an earlier write failed transiently.
@@ -904,8 +919,31 @@ impl AccountRegistry {
         }
         // Backfill curated OMP models for any existing OMP account persisted with an empty list.
         for acct in &mut doc.accounts {
-            if acct.backend == BackendId::Omp && acct.cached_models.is_empty() {
+            if let Some(models) = self.codex_models(acct) {
+                acct.cached_models = models;
+            } else if acct.backend == BackendId::Omp && acct.cached_models.is_empty() {
                 acct.cached_models = curated_models_for(BackendId::Omp);
+            } else if matches!(
+                acct.backend,
+                BackendId::ProviderCli(ProviderCliKind::Codex | ProviderCliKind::ClaudeCode)
+                    | BackendId::DirectApi(DirectApiProvider::Anthropic)
+            ) {
+                // Only upgrade the original seed. Keep discovered or customized account catalogs intact.
+                let legacy = match acct.backend {
+                    BackendId::ProviderCli(ProviderCliKind::Codex) => {
+                        ["gpt-5.4", "gpt-5.3-codex", "o3"]
+                    }
+                    _ => ["claude-opus-4-6", "claude-sonnet-4-6", "claude-haiku-4-5"],
+                };
+                if acct.cached_models.iter().all(|m| m.service_tiers.is_none())
+                    && acct.cached_models.iter().map(|m| m.id.as_str()).eq(legacy)
+                {
+                    for model in curated_models_for(acct.backend) {
+                        if !acct.cached_models.iter().any(|m| m.id == model.id) {
+                            acct.cached_models.push(model);
+                        }
+                    }
+                }
             }
         }
         // Item 14/18: If legacy `customBaseUrl` userinfo/query/fragment tokens were stripped on load,
@@ -1023,7 +1061,25 @@ impl AccountRegistry {
             .state
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let already_loaded = guard.accounts_loaded;
         self.ensure_accounts_loaded(&mut guard)?;
+        // A picker refresh also sees tiers reported since this core started. The Codex cache
+        // belongs to its account and a read of the account list must not write to disk.
+        if already_loaded {
+            let mut changed = false;
+            for account in &mut guard.accounts_doc.accounts {
+                if account.enabled
+                    && let Some(models) = self.codex_models(account)
+                    && account.cached_models != models
+                {
+                    account.cached_models = models;
+                    changed = true;
+                }
+            }
+            if changed {
+                guard.accounts_doc.revision = guard.accounts_doc.revision.saturating_add(1);
+            }
+        }
         Ok(AccountsListResponse {
             accounts: guard
                 .accounts_doc
@@ -2821,6 +2877,9 @@ impl AccountRegistry {
             }
         };
 
+        if let Some(models) = self.codex_models(&acct) {
+            acct.cached_models = models;
+        }
         acct.status = new_status.clone();
         acct.updated_at_ms = now;
         acct.last_verified_at_ms = Some(now);

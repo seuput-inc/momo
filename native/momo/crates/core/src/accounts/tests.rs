@@ -322,6 +322,27 @@ async fn multi_account_1_to_n_isolation_and_explicit_host_import() {
     let iso_codex = reg.resolve_session(&codex_acct.id).unwrap();
     let codex_home = iso_codex.isolated_env.get("CODEX_HOME").unwrap();
     assert!(PathBuf::from(codex_home).join("auth.json").is_file());
+    let sol = codex_acct
+        .cached_models
+        .iter()
+        .find(|m| m.id == "gpt-6.2-sol")
+        .unwrap();
+    assert_eq!(sol.speed_modes, [crate::agent::speed::SpeedMode::Fast]);
+    fs::write(PathBuf::from(codex_home).join("models_cache.json"), r#"{"models":[{"slug":"gpt-6.2-sol","display_name":"Sol","visibility":"list","service_tiers":[{"id":"priority"},{"id":"ultrafast"}]}]}"#).unwrap();
+    let refreshed = reg
+        .list()
+        .unwrap()
+        .accounts
+        .into_iter()
+        .find(|account| account.id == codex_acct.id)
+        .unwrap();
+    assert_eq!(
+        refreshed.cached_models[0].speed_modes,
+        [
+            crate::agent::speed::SpeedMode::Fast,
+            crate::agent::speed::SpeedMode::Ultrafast
+        ]
+    );
 
     let agy = reg
         .add_cli_start(AddCliStartRequest {
