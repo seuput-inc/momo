@@ -202,12 +202,16 @@ describe("the usage popover", () => {
 		overview = screenshot();
 		await openPopover();
 		const sort = () => panel()?.querySelector("[data-usage-sort]");
+		const icon = () => sort()?.querySelector("svg")?.getAttribute("class") ?? "";
 		expect(sort()?.getAttribute("data-usage-sort")).toBe("usage:desc");
+		expect(icon()).toContain("arrow-down-wide-narrow");
 		await click(sort());
 		expect(sort()?.getAttribute("data-usage-sort")).toBe("usage:asc");
+		expect(icon()).toContain("arrow-up-narrow-wide");
 		expect(overviewCall).toHaveBeenLastCalledWith({ key: "usage", order: "asc" });
 		await click(sort());
 		expect(sort()?.getAttribute("data-usage-sort")).toBe("name:asc");
+		expect(icon()).toContain("arrow-down-a-z");
 		expect(prefsSet).toHaveBeenLastCalledWith("usagePopover", {
 			mode: "detailed",
 			sort: { key: "name", order: "asc" },
@@ -285,6 +289,21 @@ describe("the usage popover", () => {
 		expect(side?.querySelector("[data-account-credits]")?.textContent).toContain("18.75");
 		expect(work?.getAttribute("data-usage-credential")).toBe("work@example.com");
 	});
+
+	it("shows the whole address when two sign-ins of one provider share its local part", async () => {
+		overview = overviewOf([
+			ompEntry("anthropic", "dev@a.example", [usageWindow("5h", 0.4)]),
+			ompEntry("anthropic", "dev@b.example", [usageWindow("5h", 0.2)]),
+			ompEntry("openai-codex", "sam@example.com", [usageWindow("5h", 0.1)]),
+			ompEntry("openai-codex", "kim@example.com", [usageWindow("5h", 0.05)]),
+		]);
+		await openPopover();
+		const text = rows().map(row => row.textContent ?? "");
+		expect(text[0]).toContain("dev@a.example");
+		expect(text[1]).toContain("dev@b.example");
+		expect(text[2]).toContain("sam");
+		expect(text[2]).not.toContain("sam@example.com");
+	});
 });
 
 describe("Insights › Usage", () => {
@@ -316,6 +335,28 @@ describe("Insights › Usage", () => {
 		expect(useUsageOverviewStore.getState().focusKey).toBe("acct_codex");
 		expect(container.querySelectorAll("[data-usage-card]")).toHaveLength(1);
 		expect(historyCall).toHaveBeenLastCalledWith(expect.objectContaining({ key: "acct_codex" }));
+	});
+
+	it("never shows the history of an account the overview does not list, nor its internal key", async () => {
+		overview = screenshot();
+		const now = Date.now();
+		history = {
+			sinceMs: now - 7 * DAY,
+			samples: [
+				{ atMs: now - 3 * HOUR, key: "acct_removed", window: "5h", used: 0.9 },
+				{ atMs: now - 2 * HOUR, key: "acct_off/anthropic/old@example.com", window: "7d", used: 0.8 },
+				{ atMs: now - HOUR, key: "acct_claude", window: "7d", used: 0.51 },
+			],
+		};
+		await mount(<UsageDetails />);
+		const view = container.querySelector("[data-usage-details-view]");
+		const log = [...(view?.querySelectorAll("[data-usage-log] tbody tr") ?? [])];
+		expect(log).toHaveLength(1);
+		expect(log[0]?.textContent).toContain("Claude Code");
+		expect(view?.textContent).not.toMatch(/acct_removed|acct_off|old@example\.com/);
+		expect(view?.querySelectorAll("[data-usage-series]")).toHaveLength(1);
+		// One sample draws a dot where a line needs two.
+		expect(view?.querySelector('[data-usage-point="acct_claude"]')?.tagName.toLowerCase()).toBe("circle");
 	});
 
 	it("keeps what an OMP sign-in's own report adds: amounts in their unit and note-only figures", async () => {

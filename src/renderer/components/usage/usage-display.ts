@@ -48,19 +48,31 @@ export function entryIdentity(entry: UsageEntry, providers: readonly ProviderInf
 }
 
 /**
- * The words that tell entries of the same provider apart (1:N accounts): the OMP sign-in's address, else the
- * account's label; nothing for a provider shown once.
+ * The words that tell entries of the same provider apart (1:N accounts): the OMP sign-in's address (its local part, or
+ * the whole address when another sign-in of that provider shares the local part), else the account's label; nothing
+ * for a provider shown once.
  */
-export function entryDistinction(entry: UsageEntry, name: string, names: Map<string, number>): string | null {
-	if ((names.get(name) ?? 0) < 2) return null;
-	if (entry.credential) return shortCredential(entry.credential);
+export function entryDistinction(entry: UsageEntry, name: string, counts: Map<string, number>): string | null {
+	if ((counts.get(name) ?? 0) < 2) return null;
+	if (entry.credential) {
+		const local = shortCredential(entry.credential);
+		return (counts.get(localKey(name, local)) ?? 0) > 1 ? entry.credential : local;
+	}
 	return entry.accountLabel !== name ? entry.accountLabel : null;
 }
 
-/** How many entries go by each name. */
-export function nameCounts(names: readonly string[]): Map<string, number> {
+function localKey(name: string, local: string): string {
+	return `${name}\n${local}`;
+}
+
+/** How many entries go by each name, and by each name and sign-in local part (what `entryDistinction` reads). */
+export function nameCounts(entries: readonly { name: string; credential?: string | undefined }[]): Map<string, number> {
 	const counts = new Map<string, number>();
-	for (const name of names) counts.set(name, (counts.get(name) ?? 0) + 1);
+	const add = (key: string) => counts.set(key, (counts.get(key) ?? 0) + 1);
+	for (const { name, credential } of entries) {
+		add(name);
+		if (credential) add(localKey(name, shortCredential(credential)));
+	}
 	return counts;
 }
 
@@ -107,12 +119,4 @@ export function resetText(resetsAt: number | undefined, now: number, t: Translat
 export function resetCompact(resetsAt: number | undefined, now: number): string | null {
 	if (!resetsAt || resetsAt <= now) return null;
 	return formatSpanCompact(resetsAt - now);
-}
-
-/** The fill a share is drawn in: calm, then warning, then danger (ProgressBar's meter thresholds). */
-export function shareTone(used: number | undefined): "ok" | "warning" | "danger" {
-	if (used === undefined) return "ok";
-	if (used >= 0.9) return "danger";
-	if (used >= 0.75) return "warning";
-	return "ok";
 }

@@ -72,14 +72,16 @@ pub(crate) fn ipc_usage_overview(ctx: IpcContext, args: Vec<Value>) -> Handled {
     })
 }
 
-/// The window shares the book kept, of one entry or all.
+/// The window shares the book kept, of one entry or all, of enabled registered accounts only.
 pub(crate) fn ipc_usage_history(ctx: IpcContext, args: Vec<Value>) -> Handled {
     Box::pin(async move {
         let opts: HistoryArgs = first_arg(&args)?;
         let since = opts
             .since_ms
             .unwrap_or_else(|| crate::clock::now_ms().saturating_sub(DEFAULT_HISTORY_MS));
-        let history = book(ctx.user_data.as_deref()).history(opts.key.as_deref(), since);
+        let user_data = ctx.user_data.as_deref();
+        let accounts = accounts(&registry(user_data))?;
+        let history = book(user_data).history(&accounts, opts.key.as_deref(), since);
         serde_json::to_value(history)
             .map(Some)
             .map_err(|err| Fault::new("internal", err.to_string()))

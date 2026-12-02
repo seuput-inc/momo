@@ -82,10 +82,10 @@ pub fn window_kind(id: &str) -> (WindowKind, Option<u64>) {
         return (WindowKind::Other, None);
     };
     let ms = match unit {
-        "m" | "min" => count * MINUTE_MS,
-        "h" => count * HOUR_MS,
-        "d" => count * DAY_MS,
-        "w" => count * 7 * DAY_MS,
+        "m" | "min" => count.saturating_mul(MINUTE_MS),
+        "h" => count.saturating_mul(HOUR_MS),
+        "d" => count.saturating_mul(DAY_MS),
+        "w" => count.saturating_mul(7 * DAY_MS),
         _ => return (WindowKind::Other, None),
     };
     (kind_of_length(ms), Some(ms))
@@ -312,14 +312,9 @@ pub fn claude_rate_limit_window(line: &Value) -> Option<UsageWindow> {
         Some("allowed_warning") => WindowStatus::Warning,
         _ => WindowStatus::Ok,
     };
-    // A fraction; a figure above 1 that is not a rejection is a percentage.
-    let mut used = num(info, &["utilization"]).map(|value| {
-        if value > 1.0 && status != WindowStatus::Exhausted {
-            value / 100.0
-        } else {
-            value
-        }
-    });
+    // A fraction; a figure above 1 is a percentage (a rejection's `100` is a full window, not 100 of them).
+    let mut used =
+        num(info, &["utilization"]).map(|value| if value > 1.0 { value / 100.0 } else { value });
     if status == WindowStatus::Exhausted {
         used = Some(used.unwrap_or(1.0).max(1.0));
     }
@@ -343,7 +338,7 @@ fn codex_window(value: &Value) -> Option<UsageWindow> {
     )
     .filter(|mins| *mins > 0.0)
     .map(|mins| mins.round() as u64);
-    let length = minutes.map(|mins| mins * MINUTE_MS);
+    let length = minutes.map(|mins| mins.saturating_mul(MINUTE_MS));
     let kind = length.map_or(WindowKind::Other, kind_of_length);
     let resets = num(obj, &["resetsAt", "resets_at"]).and_then(epoch_ms);
     let used = (percent / 100.0).max(0.0);

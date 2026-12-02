@@ -9,7 +9,15 @@
  * read failed reads again. The footer opens Insights › Usage and Settings › Accounts. No registered account is a
  * quiet prompt to add one, never an error.
  */
-import { AlertTriangle, ArrowDownUp, ChevronRight, RefreshCw } from "lucide-react";
+import {
+	AlertTriangle,
+	ArrowDownAZ,
+	ArrowDownWideNarrow,
+	ArrowDownZA,
+	ArrowUpNarrowWide,
+	ChevronRight,
+	RefreshCw,
+} from "lucide-react";
 import { useMemo } from "react";
 import type { ProviderInfo } from "../../../shared/rpc-types";
 import {
@@ -175,13 +183,23 @@ function EntryRow({
 export function useEntryIdentities(entries: readonly UsageEntry[], providers: readonly ProviderInfo[]) {
 	return useMemo(() => {
 		const identities = entries.map(entry => entryIdentity(entry, providers));
-		const counts = nameCounts(identities.map(identity => identity.name));
+		const counts = nameCounts(
+			identities.map((identity, index) => ({ name: identity.name, credential: entries[index]?.credential })),
+		);
 		return entries.map((entry, index) => {
 			const identity = identities[index] as ReturnType<typeof entryIdentity>;
 			return { entry, identity, distinction: entryDistinction(entry, identity.name, counts) };
 		});
 	}, [entries, providers]);
 }
+
+/** The order's direction at a glance: most or least used first, A→Z or Z→A. */
+const SORT_ICON: Record<string, typeof ArrowDownWideNarrow> = {
+	"usage:desc": ArrowDownWideNarrow,
+	"usage:asc": ArrowUpNarrowWide,
+	"name:asc": ArrowDownAZ,
+	"name:desc": ArrowDownZA,
+};
 
 const SORT_KEY: Record<string, string> = {
 	"usage:desc": "usageView.sort.mostUsed",
@@ -243,6 +261,7 @@ export function UsagePanel({
 	};
 	const empty = overview !== null && overview.accountCount === 0;
 	const sortName = t(SORT_KEY[`${sort.key}:${sort.order}`] ?? "usageView.sort.mostUsed");
+	const SortIcon = SORT_ICON[`${sort.key}:${sort.order}`] ?? ArrowDownWideNarrow;
 	return (
 		<div
 			className={cx("omp-usage-panel flex min-w-0 flex-col", variant === "popover" && "w-full")}
@@ -268,7 +287,7 @@ export function UsagePanel({
 					variant="ghost"
 				>
 					{t(sort.key === "name" ? "usageView.sort.name" : "usageView.sort.usage")}
-					<ArrowDownUp aria-hidden className="size-(--sc-icon-sm)" />
+					<SortIcon aria-hidden className="size-(--sc-icon-sm)" />
 				</Button>
 			</div>
 			{!empty && (

@@ -248,6 +248,25 @@ function HistoryChart({ series, since, now, t }: { series: Series[]; since: numb
 						vectorEffect="non-scaling-stroke"
 					/>
 				))}
+				{series
+					.filter(line => line.points.length === 1)
+					.map(line => {
+						const [point] = line.points as [UsageSample];
+						// One sample draws no line: a dot, kept round while the chart stretches (its stroke does not scale).
+						return (
+							<circle
+								cx={x(point.atMs)}
+								cy={y(point.used)}
+								data-usage-point={line.id}
+								fill={line.color}
+								key={line.id}
+								r={0.5}
+								stroke={line.color}
+								strokeWidth={6}
+								vectorEffect="non-scaling-stroke"
+							/>
+						);
+					})}
 			</svg>
 			<figcaption className="flex flex-wrap gap-x-4 gap-y-1 text-sc-xs text-(--sc-text-secondary)">
 				{series.map(line => (
@@ -337,7 +356,15 @@ export default function UsageDetails() {
 				})),
 		)
 		.sort((a, b) => a.at - b.at);
-	const log = (history?.samples ?? []).slice(-LOG_ROWS).reverse();
+	// Only samples of an account the overview lists (the core already keeps to enabled registered ones): an entry key is
+	// an internal id and is never shown.
+	const log = (history?.samples ?? [])
+		.flatMap(sample => {
+			const name = names.get(sample.key);
+			return name ? [{ ...sample, name }] : [];
+		})
+		.slice(-LOG_ROWS)
+		.reverse();
 	const windowNames = new Map(
 		rows.flatMap(row => row.entry.windows.map(window => [`${row.entry.key}\n${window.id}`, windowLabel(window, t)])),
 	);
@@ -449,9 +476,7 @@ export default function UsageDetails() {
 												<td className="py-1 pr-3 whitespace-nowrap tabular-nums text-(--sc-text-secondary)">
 													{formatClock(sample.atMs)}
 												</td>
-												<td className="max-w-48 truncate py-1 pr-3 text-(--sc-text)">
-													{names.get(sample.key) ?? sample.key}
-												</td>
+												<td className="max-w-48 truncate py-1 pr-3 text-(--sc-text)">{sample.name}</td>
 												<td className={cx("py-1 pr-3 text-(--sc-text-secondary)")}>
 													{windowNames.get(`${sample.key}\n${sample.window}`) ?? sample.window}
 												</td>

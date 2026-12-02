@@ -3,7 +3,7 @@
 //! it with the account registry, so only accounts the person registered and left enabled are shown, and a reading of an
 //! account that is gone is dropped (Account-First, #58).
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, RwLock};
 
@@ -83,6 +83,11 @@ pub fn book_for_dir(user_data: &Path) -> Arc<UsageBook> {
     )
 }
 
+/// The account an entry key belongs to: the key itself, or the part before an OMP sign-in's `/provider/credential`.
+fn account_of(key: &str) -> &str {
+    key.split('/').next().unwrap_or_default()
+}
+
 /// The key of an OMP account's provider sign-in.
 pub fn omp_key(account_id: &str, provider: &str, credential: Option<&str>) -> String {
     format!("{account_id}/{provider}/{}", credential.unwrap_or("-"))
@@ -128,16 +133,20 @@ impl UsageBook {
             return;
         }
         self.mutate(|doc| {
-            let prefix = format!("{account_id}/");
-            doc.readings.retain(|key, _| !key.starts_with(&prefix));
+            doc.readings
+                .retain(|_, stored| stored.account_id != account_id);
             doc.failures.remove(account_id);
-            for reading in readings {
+            for mut reading in readings {
+                // A report without its read time (`fetchedAt` 0 or missing) was read now.
+                if reading.fetched_at_ms == 0 {
+                    reading.fetched_at_ms = now_ms;
+                }
                 let key = omp_key(account_id, &reading.provider, reading.credential.as_deref());
                 sample(
                     &mut doc.samples,
                     &key,
                     &reading.windows,
-                    reading.fetched_at_ms.max(1),
+                    reading.fetched_at_ms,
                 );
                 doc.readings.insert(
                     key,
@@ -257,10 +266,8 @@ impl UsageBook {
         doc.failures
             .retain(|account, _| registered.contains_key(account.as_str()));
         if (doc.readings.len(), doc.failures.len()) != before {
-            doc.samples.retain(|sample| {
-                let account = sample.key.split('/').next().unwrap_or_default();
-                registered.contains_key(account)
-            });
+            doc.samples
+                .retain(|sample| registered.contains_key(account_of(&sample.key)));
             self.save(doc);
         }
         let mut entries = Vec::new();
@@ -290,14 +297,26 @@ impl UsageBook {
         }
     }
 
-    /// Samples since `since_ms`, of one entry or all, oldest first.
-    pub fn history(&self, key: Option<&str>, since_ms: u64) -> UsageHistory {
+    /// Samples since `since_ms`, of one entry or all, oldest first: only those of an account the person registered and
+    /// left enabled, as the overview lists them (a disabled or removed account's shares never leave the core).
+    pub fn history(
+        &self,
+        accounts: &[RegisteredAccount],
+        key: Option<&str>,
+        since_ms: u64,
+    ) -> UsageHistory {
+        let enabled: HashSet<&str> = accounts
+            .iter()
+            .filter(|account| account.enabled)
+            .map(|account| account.id.as_str())
+            .collect();
         let guard = self.lock();
         let samples = guard
             .as_ref()
             .map(|doc| {
                 doc.samples
                     .iter()
+                    .filter(|sample| enabled.contains(account_of(&sample.key)))
                     .filter(|sample| sample.at_ms >= since_ms)
                     .filter(|sample| key.is_none_or(|key| sample.key == key))
                     .cloned()

@@ -245,12 +245,9 @@ fn overview_shows_only_enabled_registered_accounts() {
     // The reading of the account that is gone left the book; the disabled one's stays for when it comes back.
     let again = book.overview(&[omp, disabled], UsageSort::default(), NOW);
     assert_eq!(again.entries.len(), 1);
-    assert!(
-        book.history(None, 0)
-            .samples
-            .iter()
-            .all(|s| !s.key.starts_with("acc_gone"))
-    );
+    // Its samples left with it: registering the same id again finds none.
+    let back = account("acc_gone", BackendId::Omp, "Back");
+    assert!(book.history(&[back], None, 0).samples.is_empty());
 }
 
 #[test]
@@ -570,19 +567,23 @@ fn history_samples_changes_and_trims_old_ones() {
         window(0.2),
         NOW + 20 * 60 * 1000,
     );
-    let history = book.history(Some("acc_claude"), 0);
+    let accounts = [claude.clone()];
+    let history = book.history(&accounts, Some("acc_claude"), 0);
     let shares: Vec<f64> = history.samples.iter().map(|s| s.used).collect();
     assert_eq!(
         shares,
         [0.1, 0.2, 0.2],
         "a tiny move is no sample; 15 minutes later is one"
     );
-    assert_eq!(book.history(Some("acc_other"), 0).samples.len(), 0);
-    assert_eq!(book.history(None, NOW + 2000).samples.len(), 2);
+    assert_eq!(
+        book.history(&accounts, Some("acc_other"), 0).samples.len(),
+        0
+    );
+    assert_eq!(book.history(&accounts, None, NOW + 2000).samples.len(), 2);
 
     // The book survives a restart of the core (a fresh book on the same file).
     let reread = UsageBookProbe::reopen(dir.path());
-    assert_eq!(reread.history(None, 0).samples.len(), 3);
+    assert_eq!(reread.history(&accounts, None, 0).samples.len(), 3);
     assert_eq!(
         reread
             .overview(&[claude], UsageSort::default(), NOW)
@@ -599,7 +600,184 @@ fn history_samples_changes_and_trims_old_ones() {
         window(0.5),
         NOW + HISTORY_KEEP_MS + DAY,
     );
-    assert_eq!(book.history(None, 0).samples.len(), 1);
+    assert_eq!(book.history(&accounts, None, 0).samples.len(), 1);
+}
+
+#[test]
+fn history_lists_only_enabled_registered_accounts() {
+    let (_dir, book) = fresh_book();
+    let omp = account("acc_omp", BackendId::Omp, "Main omp");
+    let claude = account("acc_claude", CLAUDE, "Claude");
+    let mut off = account("acc_off", CLAUDE, "Old Claude");
+    off.enabled = false;
+    for id in ["acc_omp", "acc_off", "acc_gone"] {
+        book.ingest_stock(
+            id,
+            stock_readings(&[claude_report("a@example.com", 0.5, 0.1, None)]),
+            NOW,
+        );
+    }
+    book.record_reading(
+        "acc_claude",
+        codex_reading(
+            &json!({"rateLimits": {"primary": {"usedPercent": 30.0, "windowDurationMins": 300}}}),
+            NOW,
+        )
+        .unwrap(),
+        NOW,
+    );
+    let accounts = [omp, claude, off];
+    let keys = |key: Option<&str>| -> Vec<String> {
+        let mut keys: Vec<String> = book
+            .history(&accounts, key, 0)
+            .samples
+            .into_iter()
+            .map(|sample| sample.key)
+            .collect();
+        keys.dedup();
+        keys
+    };
+    let omp_sign_in = omp_key("acc_omp", "anthropic", Some("a@example.com"));
+    let all = keys(None);
+    assert!(
+        all.iter()
+            .all(|key| key == &omp_sign_in || key == "acc_claude"),
+        "{all:?}"
+    );
+    assert!(all.contains(&omp_sign_in) && all.iter().any(|key| key == "acc_claude"));
+    // Asking for a disabled or removed account's key by name answers nothing either.
+    let off_key = omp_key("acc_off", "anthropic", Some("a@example.com"));
+    let gone_key = omp_key("acc_gone", "anthropic", Some("a@example.com"));
+    assert!(keys(Some(&off_key)).is_empty());
+    assert!(keys(Some(&gone_key)).is_empty());
+    assert!(
+        book.history(&[], None, 0).samples.is_empty(),
+        "no account, no history"
+    );
+}
+
+#[tokio::test]
+async fn usage_history_ipc_answers_only_enabled_registered_accounts() {
+    let profile = tempfile::tempdir().unwrap();
+    let registry = crate::accounts::registry_for_dir(profile.path());
+    let omp_id = registry
+        .add_omp(AddOmpRequest {
+            label: "omp".into(),
+            mode: OmpAddMode::ExistingHost,
+        })
+        .account
+        .expect("omp account")
+        .id;
+    let book = book_for_dir(profile.path());
+    let reports = json!([claude_report("a@example.com", 0.4, 0.1, None)]);
+    assert!(ingest_stock(
+        &registry,
+        &book,
+        &json!({"accountId": omp_id, "reports": reports})
+    ));
+    // A reading left by an account removed since (its id still in the file).
+    book.ingest_stock(
+        "acct_removed",
+        stock_readings(&[claude_report("b@example.com", 0.9, 0.1, None)]),
+        NOW,
+    );
+    let ctx = crate::ipc::IpcContext {
+        caller: crate::ipc::Caller {
+            key: "w1".into(),
+            window: Some(1),
+            conn_id: None,
+            device_id: None,
+            schedule_reservation_id: None,
+            native_window: None,
+        },
+        user_data: Some(profile.path().to_path_buf()),
+    };
+    let keys = |answer: Value| -> Vec<String> {
+        answer["samples"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|sample| sample["key"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let all = super::ipc::ipc_usage_history(ctx.clone(), vec![json!({"sinceMs": 0})])
+        .await
+        .unwrap()
+        .unwrap();
+    let all = keys(all);
+    assert!(!all.is_empty());
+    assert!(
+        all.iter().all(|key| key.starts_with(&format!("{omp_id}/"))),
+        "{all:?}"
+    );
+    let removed = super::ipc::ipc_usage_history(
+        ctx.clone(),
+        vec![json!({"sinceMs": 0, "key": omp_key("acct_removed", "anthropic", Some("b@example.com"))})],
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert!(keys(removed).is_empty());
+
+    let updated = registry.update(crate::accounts::types::UpdateAccountRequest {
+        id: omp_id,
+        label: None,
+        enabled: Some(false),
+        custom_base_url: None,
+    });
+    assert!(updated.account.is_some_and(|account| !account.enabled));
+    let disabled = super::ipc::ipc_usage_history(ctx, vec![json!({"sinceMs": 0})])
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        keys(disabled).is_empty(),
+        "a disabled account's history stays in the core"
+    );
+}
+
+#[test]
+fn a_stock_report_without_its_read_time_was_read_now() {
+    let (_dir, book) = fresh_book();
+    let omp = account("acc_omp", BackendId::Omp, "Main omp");
+    let mut report = claude_report("a@example.com", 0.5, 0.1, None);
+    report["fetchedAt"] = json!(0);
+    let mut missing = claude_report("b@example.com", 0.4, 0.1, None);
+    missing.as_object_mut().unwrap().remove("fetchedAt");
+    book.ingest_stock("acc_omp", stock_readings(&[report, missing]), NOW);
+    let overview = book.overview(std::slice::from_ref(&omp), UsageSort::default(), NOW);
+    assert_eq!(overview.entries.len(), 2);
+    assert!(
+        overview
+            .entries
+            .iter()
+            .all(|entry| entry.fetched_at_ms == Some(NOW))
+    );
+    let history = book.history(&[omp], None, 0);
+    assert!(!history.samples.is_empty());
+    assert!(history.samples.iter().all(|sample| sample.at_ms == NOW));
+}
+
+#[test]
+fn a_rejected_percentage_reads_as_one_full_window() {
+    let line = json!({"type": "rate_limit_event", "rate_limit_info": {"status": "rejected", "rateLimitType": "five_hour", "utilization": 100}});
+    let window = claude_rate_limit_window(&line).unwrap();
+    assert_eq!(
+        (window.used, window.status),
+        (Some(1.0), WindowStatus::Exhausted)
+    );
+}
+
+#[test]
+fn huge_window_lengths_saturate() {
+    assert_eq!(
+        window_kind("99999999999999999d"),
+        (WindowKind::Other, Some(u64::MAX))
+    );
+    let params =
+        json!({"rateLimits": {"primary": {"usedPercent": 6.0, "windowDurationMins": 1e30}}});
+    let reading = codex_reading(&params, NOW).unwrap();
+    assert_eq!(reading.windows[0].duration_ms, Some(u64::MAX));
 }
 
 #[test]
