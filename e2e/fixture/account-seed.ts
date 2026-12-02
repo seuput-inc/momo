@@ -24,7 +24,7 @@ export async function seedOmpAccount(desktop: string): Promise<void> {
 	await writeFile(
 		accounts,
 		JSON.stringify({
-			version: 1,
+			version: 2,
 			revision: 1,
 			accounts: [
 				{
