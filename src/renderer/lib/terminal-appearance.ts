@@ -1,8 +1,8 @@
 /**
  * The Terminal panel's look on this device (unit 12, Orca's terminal appearance): its text size and the colors a
- * person imported from Ghostty, Kitty or a Warp theme. Both are the device's own, kept in this page's storage beside
- * each other (a phone's size is not the desktop's), and every open panel and the settings preview follow a change at
- * once. No palette means the app theme's (`--omp-ansi-*`); an imported one only ever holds colors that passed the
+ * person imported from Ghostty, Kitty or a Warp theme, and whether it may draw with the GPU (unit 14). All are the
+ * device's own, kept in this page's storage beside each other (a phone's size is not the desktop's), and every open
+ * panel and the settings preview follow a change at once. No palette means the app theme's (`--omp-ansi-*`); an imported one only ever holds colors that passed the
  * contrast floor when it was imported (terminal-import.ts).
  */
 import type { ITheme } from "@xterm/xterm";
@@ -10,6 +10,8 @@ import { clampFontScale, FONT_SCALE_DEFAULT } from "./terminal-keys";
 
 export const FONT_SCALE_KEY = "omp.terminalFontScale";
 export const PALETTE_KEY = "omp.terminalPalette";
+/** `off` when the person turned the GPU renderer off; nothing stored is on (terminal-gpu.ts decides where it can run). */
+export const GPU_KEY = "omp.terminalGpu";
 
 /** xterm's sixteen ANSI colors in order: the eight normal ones, then the bright row. */
 export const TERMINAL_ANSI_KEYS = [
@@ -80,6 +82,7 @@ function write(key: string, value: string | null): void {
 
 let fontScale: number | undefined;
 let palette: TerminalPalette | null | undefined;
+let gpu: boolean | undefined;
 const listeners = new Set<() => void>();
 
 export function terminalFontScale(): number {
@@ -101,6 +104,12 @@ export function terminalPalette(): TerminalPalette | null {
 	return palette;
 }
 
+/** Whether terminals may draw with the GPU here (on unless turned off; terminal-gpu.ts keeps a software GPU off). */
+export function terminalGpuEnabled(): boolean {
+	gpu ??= read(GPU_KEY) !== "off";
+	return gpu;
+}
+
 function changed(): void {
 	for (const listener of listeners) listener();
 }
@@ -120,13 +129,22 @@ export function setTerminalPalette(next: TerminalPalette | null): void {
 	changed();
 }
 
+export function setTerminalGpu(on: boolean): void {
+	if (on === terminalGpuEnabled()) return;
+	gpu = on;
+	write(GPU_KEY, on ? null : "off");
+	changed();
+}
+
 /** Calls `listener` on every change here or in another window of this page's origin. */
 export function subscribeTerminalAppearance(listener: () => void): () => void {
 	listeners.add(listener);
 	const onStorage = (event: StorageEvent) => {
-		if (event.key !== null && event.key !== FONT_SCALE_KEY && event.key !== PALETTE_KEY) return;
+		if (event.key !== null && event.key !== FONT_SCALE_KEY && event.key !== PALETTE_KEY && event.key !== GPU_KEY)
+			return;
 		fontScale = undefined;
 		palette = undefined;
+		gpu = undefined;
 		listener();
 	};
 	window.addEventListener("storage", onStorage);

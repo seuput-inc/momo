@@ -459,6 +459,12 @@ export const GUI_SEARCH_ITEMS: readonly GuiSearchItem[] = [
 		aliases: "terminal colors palette theme import ghostty kitty warp yaml ansi 터미널 색 색상 테마 가져오기 팔레트",
 	},
 	{
+		id: "terminalGpu",
+		section: "appearance",
+		labelKey: "settings.terminal.gpu",
+		aliases: "terminal gpu webgl renderer hardware acceleration 터미널 GPU 그래픽 가속 렌더러",
+	},
+	{
 		id: "reduceVisualEffects",
 		section: "appearance",
 		labelKey: "settings.gui.reduceVisualEffects",

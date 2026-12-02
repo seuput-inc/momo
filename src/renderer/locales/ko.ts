@@ -2730,6 +2730,9 @@ export const ko: Record<string, string> = {
 	"settings.terminal.title": "터미널",
 	"settings.terminal.fontScale": "터미널 글자 크기",
 	"settings.terminal.colors": "터미널 색",
+	"settings.terminal.gpu": "GPU로 터미널 그리기",
+	"settings.terminal.gpuDesc":
+		"CPU를 덜 쓰고 더 부드럽게 스크롤해요. GPU가 없거나 소프트웨어로만 그리면 저절로 꺼져요.",
 	"settings.terminal.colorsApp": "앱 테마의 색을 써요. Ghostty, Kitty, Warp 테마에서 가져올 수도 있어요.",
 	"settings.terminal.colorsFrom": "가져온 색: {name}",
 	"settings.terminal.import": "가져오기",

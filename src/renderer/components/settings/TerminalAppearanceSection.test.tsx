@@ -1,7 +1,8 @@
 /**
  * Settings › Appearance › Terminal: a Ghostty config this computer has is offered by name, its import shows the
  * size, the colors and what it could not take before anything applies, and applying it changes the panel's size and
- * colors on this device; the app theme's colors come back from the same menu.
+ * colors on this device; the app theme's colors come back from the same menu. The GPU switch (unit 14) is on until
+ * turned off, and only "off" is stored.
  */
 import { parseHTML } from "linkedom";
 import { act } from "react";
@@ -10,9 +11,12 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { I18nProvider } from "../../lib/i18n";
 import { THIS_COMPUTER_TAB } from "../../lib/local-files";
 import {
+	GPU_KEY,
 	setTerminalFontScale,
+	setTerminalGpu,
 	setTerminalPalette,
 	terminalFontScale,
+	terminalGpuEnabled,
 	terminalPalette,
 } from "../../lib/terminal-appearance";
 import { TerminalAppearanceSection } from "./TerminalAppearanceSection";
@@ -94,6 +98,7 @@ afterEach(async () => {
 	document.body.innerHTML = "";
 	setTerminalPalette(null);
 	setTerminalFontScale(100);
+	setTerminalGpu(true);
 });
 
 describe("TerminalAppearanceSection", () => {
@@ -128,5 +133,31 @@ describe("TerminalAppearanceSection", () => {
 		// This computer's configs, even while the window shows a paired computer's tab.
 		expect(read.mock.calls.length).toBeGreaterThan(0);
 		expect(read.mock.calls.every(call => (call as unknown[])[2] === THIS_COMPUTER_TAB)).toBe(true);
+	});
+
+	it("turns the GPU renderer off and on again for this device", async () => {
+		const storage = new Map<string, string>();
+		Object.assign(window as unknown as Record<string, unknown>, {
+			localStorage: {
+				getItem: (key: string) => storage.get(key) ?? null,
+				setItem: (key: string, value: string) => storage.set(key, value),
+				removeItem: (key: string) => storage.delete(key),
+			},
+		});
+		await mount();
+		const toggle = () =>
+			document.body.querySelector<HTMLButtonElement>('#setting-gui-terminalGpu [role="switch"]') ??
+			(() => {
+				throw new Error("no GPU switch");
+			})();
+		expect(terminalGpuEnabled()).toBe(true);
+		expect(toggle().getAttribute("aria-checked")).toBe("true");
+		await act(async () => toggle().dispatchEvent(new Event("click", { bubbles: true })));
+		expect(terminalGpuEnabled()).toBe(false);
+		expect(storage.get(GPU_KEY)).toBe("off");
+		expect(toggle().getAttribute("aria-checked")).toBe("false");
+		await act(async () => toggle().dispatchEvent(new Event("click", { bubbles: true })));
+		expect(terminalGpuEnabled()).toBe(true);
+		expect(storage.has(GPU_KEY)).toBe(false);
 	});
 });

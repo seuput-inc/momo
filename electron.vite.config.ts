@@ -140,6 +140,9 @@ const VENDOR_CHUNK_RULES: ReadonlyArray<readonly [RegExp, string]> = [
 	],
 	// chart.js + react-chartjs-2.
 	[/[\\/]node_modules[\\/](chart\.js|react-chartjs-2|@kurkle)[\\/]/, "charts"],
+	// xterm's WebGL renderer, imported lazily by lib/terminal-gpu.ts only where a terminal draws with a hardware GPU:
+	// named above xterm's rule, which would otherwise make every terminal load it.
+	[/[\\/]node_modules[\\/]@xterm[\\/]addon-webgl[\\/]/, "xterm-webgl"],
 	// xterm terminal.
 	[/[\\/]node_modules[\\/]@xterm[\\/]/, "xterm"],
 	// CodeMirror editor.

@@ -2741,6 +2741,9 @@ export const en: Record<string, string> = {
 	"settings.terminal.title": "Terminal",
 	"settings.terminal.fontScale": "Terminal text size",
 	"settings.terminal.colors": "Terminal colors",
+	"settings.terminal.gpu": "Draw terminals with the GPU",
+	"settings.terminal.gpuDesc":
+		"Smoother scrolling with less CPU. Turns itself off where the GPU is missing or software-only.",
 	"settings.terminal.colorsApp": "The app theme's colors. Import others from Ghostty, Kitty or a Warp theme.",
 	"settings.terminal.colorsFrom": "Colors from {name}",
 	"settings.terminal.import": "Import",

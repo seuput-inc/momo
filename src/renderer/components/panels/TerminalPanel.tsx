@@ -66,6 +66,7 @@ import {
 	withPalette,
 } from "../../lib/terminal-appearance";
 import { markTabOnBell } from "../../lib/terminal-bell";
+import { trackTerminalGpu } from "../../lib/terminal-gpu";
 import {
 	applyModifiers,
 	FONT_SCALE_DEFAULT,
@@ -228,6 +229,8 @@ export async function mountTerminal(element: HTMLElement): Promise<TerminalMount
 	const mount: TerminalMount = { terminal, fit: () => fit.fit(), search };
 	terminal.loadAddon(new WebLinksAddon((event, uri) => mount.onUrl?.(event, uri)));
 	terminal.open(element);
+	// The GPU renderer where this computer has one (its own chunk; released with the terminal, terminal-gpu.ts).
+	trackTerminalGpu(terminal);
 	return mount;
 }
 

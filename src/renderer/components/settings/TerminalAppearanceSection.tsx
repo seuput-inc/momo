@@ -1,23 +1,26 @@
 /**
  * Settings › Appearance › Terminal (unit 12, Orca's T06 `TerminalSettingsPreview.tsx`, C01 and X02, MIT, adapted):
- * the Terminal panel's text size and colors on this device, with a sample screen that shows them as they change.
+ * the Terminal panel's text size and colors on this device, with a sample screen that shows them as they change, and
+ * whether it draws with the GPU (unit 14, lib/terminal-gpu.ts).
  * Colors come from another terminal: a Ghostty or Kitty config this computer already has, or a file the person
  * picks (one of those, or a Warp theme). An import shows its result in the sample, what moved to stay readable and
  * what it could not take before anything applies (lib/terminal-import.ts); the panel's font face and cursor are the
  * app's own (FT20), so the file's are among the latter.
  */
-import { FileUp, Palette, RotateCcw, Type } from "lucide-react";
+import { FileUp, Gpu, Palette, RotateCcw, Type } from "lucide-react";
 import { type CSSProperties, useEffect, useId, useState, useSyncExternalStore } from "react";
 import { useT } from "../../lib/i18n";
 import { THIS_COMPUTER_TAB } from "../../lib/local-files";
 import {
 	setTerminalFontScale,
+	setTerminalGpu,
 	setTerminalPalette,
 	subscribeTerminalAppearance,
 	TERMINAL_ANSI_KEYS,
 	type TerminalAnsiKey,
 	type TerminalPalette,
 	terminalFontScale,
+	terminalGpuEnabled,
 	terminalPalette,
 } from "../../lib/terminal-appearance";
 import {
@@ -29,7 +32,7 @@ import {
 import { FONT_SCALE_MAX, FONT_SCALE_MIN, FONT_SCALE_STEP, fontSizeFor } from "../../lib/terminal-keys";
 import { toast, toastError } from "../../stores/toast";
 import { Button, type ContextMenuItem, MenuButton, Modal, Select } from "../common";
-import { SettingsRow, SettingsSection } from "./SettingsLayout";
+import { SettingsRow, SettingsSection, SettingsSwitchRow } from "./SettingsLayout";
 
 /** A config is a few kilobytes; a theme file at most tens. */
 const IMPORT_MAX_BYTES = 1024 * 1024;
@@ -106,6 +109,7 @@ export function TerminalAppearanceSection() {
 	const sizeId = useId();
 	const scale = useSyncExternalStore(subscribeTerminalAppearance, terminalFontScale, terminalFontScale);
 	const palette = useSyncExternalStore(subscribeTerminalAppearance, terminalPalette, terminalPalette);
+	const gpu = useSyncExternalStore(subscribeTerminalAppearance, terminalGpuEnabled, terminalGpuEnabled);
 	const [found, setFound] = useState<Array<{ source: TerminalImportSource; path: string }>>([]);
 	const [pending, setPending] = useState<Pending | null>(null);
 
@@ -224,6 +228,15 @@ export function TerminalAppearanceSection() {
 				icon={<Palette />}
 				id="setting-gui-terminalColors"
 				label={t("settings.terminal.colors")}
+			/>
+			{/* Unit 14: where people differ is a driver whose glyphs look wrong; a software GPU is kept off by itself. */}
+			<SettingsSwitchRow
+				checked={gpu}
+				description={t("settings.terminal.gpuDesc")}
+				icon={<Gpu />}
+				id="setting-gui-terminalGpu"
+				label={t("settings.terminal.gpu")}
+				onCheckedChange={setTerminalGpu}
 			/>
 			<Modal
 				description={pending?.file}

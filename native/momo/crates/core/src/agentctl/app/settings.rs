@@ -537,6 +537,12 @@ pub static ROW_NOT_WRITTEN: &[(&str, Decision)] = &[
         ),
     ),
     (
+        "terminalGpu",
+        Decision::Never(
+            "whether this device's terminals draw with its GPU is the person's call about their own screen and driver",
+        ),
+    ),
+    (
         "reduceVisualEffects",
         Decision::Never(
             "how much blur and glass this device draws is the person's comfort and their screen's",
