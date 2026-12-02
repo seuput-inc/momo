@@ -15,18 +15,6 @@ pub(crate) fn spawn_low_priority(
     command: &mut tokio::process::Command,
     #[cfg_attr(not(windows), allow(unused_variables))] windows_flags: u32,
 ) -> std::io::Result<(tokio::process::Child, Option<std::io::Error>)> {
-    // Respect an explicit child override/removal and an inherited Cargo configuration.
-    if std::env::var_os("CARGO_BUILD_JOBS").is_none()
-        && !command
-            .as_std()
-            .get_envs()
-            .any(|(k, _)| k.eq_ignore_ascii_case("CARGO_BUILD_JOBS"))
-    {
-        command.env(
-            "CARGO_BUILD_JOBS",
-            momo_checks::heavy::build_jobs().to_string(),
-        );
-    }
     #[cfg(windows)]
     {
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -3843,6 +3831,38 @@ mod priority_tests {
         };
         assert_ne!(class, 0);
         class as i32
+    }
+
+    #[tokio::test]
+    async fn managed_shell_inherits_the_callers_cargo_jobs() {
+        #[cfg(unix)]
+        let mut command = {
+            let mut shell = Command::new("sh");
+            shell.args(["-c", r#"printf %s "${CARGO_BUILD_JOBS-}""#]);
+            super::own_group(shell.as_std_mut());
+            shell
+        };
+        #[cfg(windows)]
+        let mut command = {
+            let mut shell = Command::new("powershell.exe");
+            shell.args([
+                "-NoProfile",
+                "-Command",
+                "[Console]::Write($env:CARGO_BUILD_JOBS)",
+            ]);
+            shell
+        };
+        command.stdout(Stdio::piped());
+        let (child, mut tree) =
+            crate::agent::backends::detect::spawn_managed_child(&mut command, "test shell")
+                .unwrap();
+        let output = child.wait_with_output().await.unwrap();
+        tree.mark_reaped();
+        assert!(output.status.success());
+        assert_eq!(
+            String::from_utf8(output.stdout).unwrap(),
+            std::env::var("CARGO_BUILD_JOBS").unwrap_or_default()
+        );
     }
 
     #[tokio::test]

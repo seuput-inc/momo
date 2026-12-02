@@ -41,20 +41,14 @@ const POLL: Duration = Duration::from_millis(250);
 /// waiter that died in between.
 const TMP_STALE: Duration = Duration::from_secs(60);
 
-/// Use the available fraction of logical CPU capacity. Split it between concurrent
-/// commands and their own worker threads to avoid multiplying those two limits.
+/// Logical CPU capacity backed by currently available memory.
 pub(crate) fn jobs_for_memory(available: u64, total: u64, cores: usize) -> usize {
     let share = (available.min(total) as u128 * cores as u128) / u128::from(total.max(1));
-    (share.isqrt() as usize).max(1)
+    (share as usize).max(1)
 }
 
 pub(crate) fn cores() -> usize {
     std::thread::available_parallelism().map_or(1, |n| n.get())
-}
-
-/// A new agent's build subprocesses inherit this default. Missing telemetry is conservative.
-pub fn build_jobs() -> usize {
-    crate::sys::pressure(false).map_or(1, |p| if p.warning || p.critical { 1 } else { p.jobs })
 }
 
 /// The pool's folder: `MOMO_HEAVY_DIR`, else `~/.cache/momo/heavy` (`$XDG_CACHE_HOME` when set) on macOS and
@@ -170,6 +164,10 @@ impl WaitReason {
 }
 
 impl Pressure {
+    fn build_jobs(self) -> usize {
+        if self.critical { 1 } else { self.jobs }
+    }
+
     fn hold(self, before: Self, competing_work: bool) -> Option<WaitReason> {
         #[cfg(unix)]
         let busy = self.cpu;
@@ -985,7 +983,7 @@ impl Pool {
                 now.hold(before, self.volumes.wait_for_host_load && live.occupied > 0);
             if self.adaptive
                 && live.occupied > 0
-                && live.occupied.saturating_add(want) > now.jobs
+                && live.occupied.saturating_add(want) > now.build_jobs()
                 && pressure.is_none()
             {
                 pressure = Some(WaitReason::Slots);
@@ -1145,7 +1143,7 @@ impl Pool {
         Status {
             dir: self.dir.display().to_string(),
             size: if self.adaptive {
-                (self.volumes.pressure)(false).map_or(1, |p| p.jobs.min(self.size))
+                (self.volumes.pressure)(false).map_or(1, |p| p.build_jobs().min(self.size))
             } else {
                 self.size
             },
@@ -1275,9 +1273,9 @@ mod tests {
     }
 
     #[test]
-    fn splits_cpu_capacity_between_parallel_builds_and_their_workers() {
-        assert_eq!(jobs_for_memory(100, 100, 16), 4);
-        assert_eq!(jobs_for_memory(25, 100, 16), 2);
+    fn shares_logical_cpus_in_proportion_to_available_memory() {
+        assert_eq!(jobs_for_memory(100, 100, 16), 16);
+        assert_eq!(jobs_for_memory(25, 100, 16), 4);
         assert_eq!(jobs_for_memory(0, 100, 16), 1);
         assert_eq!(jobs_for_memory(100, 0, 16), 1);
     }
@@ -1698,6 +1696,15 @@ mod tests {
             warning: true,
             swap: 9,
         };
+        assert_eq!(base.build_jobs(), base.jobs);
+        assert_eq!(
+            Pressure {
+                critical: true,
+                ..base
+            }
+            .build_jobs(),
+            1
+        );
         assert_eq!(base.hold(base, true), None);
         assert_eq!(
             Pressure { swap: 10, ..base }.hold(base, false),

@@ -172,6 +172,8 @@ The shipped app is the Tauri 2 host (`native/momo/crates/tauri-shell`; WKWebView
 - Never drive the app with synthetic OS input (osascript keystrokes etc.); use Playwright on the Tauri test host (Windows; Playwright cannot attach to WKWebView) or the test build's WebDriver (`scripts/tauri-native-smoke.ts`).
 - `bun run gate` (`scripts/gate.ts`) is the full local check (static checks and full vitest, then the full Playwright suite on that build). It is optional: the release gate is release.yml (see CI).
 
+- Give parallel agents disjoint slices. Commit verified hunks locally as you go and leave the full gate to CI.
+
 ### Dev rules
 
 - Never reinstall `/Applications/Momo.app` from inside the app (you may be running *inside* Momo; quitting it kills this session). `scripts/reinstall-mac.sh` (`bun run package:mac -- --publish never && bash scripts/reinstall-mac.sh`) runs **only when the user explicitly asks for a local reinstall**. **Never** schedule a swap with `launchctl submit` (launchd keeps submitted jobs alive and reruns them, so the app quits and relaunches forever) or any `KeepAlive` job.
