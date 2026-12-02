@@ -1,5 +1,25 @@
 # Changelog
 
+## [0.7.0] - 2026-12-03
+
+연결한 컴퓨터의 AI 계정을 설정에서 관리하고, 사용 한도에 도달하면 잔여 한도가 있는 계정으로 전환할 수 있습니다.
+
+- 설정 상단에서 컴퓨터를 선택해 해당 기기의 계정을 추가하거나 다시 로그인하세요. 계정 카드에는 공급자가 제공한 이메일과 구독 등급, 사용 한도와 초기화 시간이 표시됩니다.
+- CLI와 API 계정의 모델 목록을 직접 갱신할 수 있습니다. 같은 공급자의 계정을 여러 개 등록하면 사용 한도에 따른 자동 전환을 설정할 수 있습니다.
+- 새 봇은 코디네이터의 계정을 상속합니다. 세션 파일이 사라졌거나 원격 워커가 오프라인인 경우에도 봇 삭제를 마칠 수 있습니다.
+- 왼쪽 탐색 레일의 더보기 메뉴에서 사이드바를 맞춤 설정하세요. 하단 리소스 창에서 프로세스별 실제 사용량을 확인하고 PTY 터미널을 관리할 수 있습니다. 작업 병렬도는 컴퓨터의 가용 메모리에 맞춰 조정됩니다.
+- 메모리 서비스가 이전 V84 마이그레이션 이력을 복구하고 시작 실패 원인을 표시합니다. 계정 연결 대기 표시, 모델 속도 전환, 시작 시 콘텐츠 보안 정책 오류, 페어링 세션 모델 선택기의 컴퓨터 이름 표시도 수정했습니다.
+
+<!-- en -->
+
+Manage AI accounts on a paired computer and switch to an account with available quota when a usage limit is reached.
+
+- Select a computer in Settings to add an account or sign in again on that device. Account cards show the email, subscription tier, usage limits and reset times supplied by the provider.
+- Refresh the model catalog for CLI and API accounts. When several accounts share a backend, you can enable automatic switching on usage limits.
+- New bots inherit the coordinator’s account. Bot deletion now completes when a session file is missing or a remote worker is offline.
+- Customize the sidebar from the left rail’s More menu. The Resources popover shows measured process usage and lets you manage PTY terminals. Task concurrency adapts to available memory.
+- The memory service repairs legacy V84 migration records and reports startup failures. This release also fixes the account connection waiting state, model speed switching, a startup content security policy violation and the computer name in paired model pickers.
+
 ## [0.6.0] - 2026-12-02
 
 봇 아이템 질문에 오른쪽 패널에서 답하고, 지원되는 모델과 계정의 응답 속도를 선택할 수 있습니다.
