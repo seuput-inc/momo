@@ -2,7 +2,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { expect, it } from "vitest";
-import { checkCompilerInputs, sourceSha256 } from "./build-native";
+import { checkCompilerInputs, readBuildRecord, sourceSha256 } from "./build-native";
 
 it("reuses the native release build for integration-test and shell changes, not for inputs to either binary", () => {
 	const root = fs.mkdtempSync(path.join(os.tmpdir(), "native-build-inputs-"));
@@ -66,6 +66,17 @@ it("refuses to stage either binary if Cargo reports a source outside the fingerp
 			expect(() => checkCompilerInputs(root)).toThrow(`${bin} compiled native/momo/crates/cli/tests/admission.rs`);
 			fs.writeFileSync(file, deps);
 		}
+	} finally {
+		fs.rmSync(root, { recursive: true, force: true });
+	}
+});
+
+it("treats an interrupted legacy build record as a cache miss", () => {
+	const root = fs.mkdtempSync(path.join(os.tmpdir(), "native-build-record-"));
+	try {
+		const manifest = path.join(root, "momo.build.json");
+		fs.writeFileSync(manifest, "{");
+		expect(readBuildRecord(manifest)).toBeNull();
 	} finally {
 		fs.rmSync(root, { recursive: true, force: true });
 	}

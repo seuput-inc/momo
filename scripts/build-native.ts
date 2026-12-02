@@ -22,6 +22,7 @@ import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
+import { writeFileAtomicSync } from "../src/main/atomic-file";
 import { cargoEnv, cargoPath, rustcPath } from "./cargo";
 
 export const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -117,12 +118,22 @@ export function checkCompilerInputs(root = REPO_ROOT): void {
 
 const sha256 = (file: string): string => createHash("sha256").update(fs.readFileSync(file)).digest("hex");
 
+/** A truncated record from an interrupted older build must be regenerated. */
+export function readBuildRecord(file: string): NativeBuildRecord | null {
+	try {
+		return JSON.parse(fs.readFileSync(file, "utf8")) as NativeBuildRecord;
+	} catch (error) {
+		if (error instanceof SyntaxError || (error as NodeJS.ErrnoException).code === "ENOENT") return null;
+		throw error;
+	}
+}
+
 /** Holds the staged binaries to their record and the record to this checkout's sources. */
 export function checkNative(): NativeBuildRecord {
 	const target = stagedDir();
 	const manifest = path.join(target, BUILD_MANIFEST);
-	if (!fs.existsSync(manifest)) throw new BuildError(`${path.relative(REPO_ROOT, manifest)} is missing.`);
-	const record = JSON.parse(fs.readFileSync(manifest, "utf8")) as NativeBuildRecord;
+	const record = readBuildRecord(manifest);
+	if (!record) throw new BuildError(`${path.relative(REPO_ROOT, manifest)} is missing or incomplete.`);
 	if (record.platform !== process.platform || record.arch !== process.arch)
 		throw new BuildError(
 			`the build record is for ${record.platform}-${record.arch}, not ${process.platform}-${process.arch}.`,
@@ -195,14 +206,12 @@ export function buildNative(options: { quiet?: boolean } = {}): string {
 		buildSeconds: Math.round((Date.now() - started) / 1000),
 	};
 	const manifest = path.join(target, BUILD_MANIFEST);
-	const previous = fs.existsSync(manifest)
-		? (JSON.parse(fs.readFileSync(manifest, "utf8")) as NativeBuildRecord)
-		: null;
+	const previous = readBuildRecord(manifest);
 	const same =
 		previous !== null &&
 		previous.sourceSha256 === record.sourceSha256 &&
 		JSON.stringify(previous.binaries) === JSON.stringify(record.binaries);
-	if (!same) fs.writeFileSync(manifest, `${JSON.stringify(record, null, "\t")}\n`);
+	if (!same) writeFileAtomicSync(manifest, `${JSON.stringify(record, null, "\t")}\n`);
 	return target;
 }
 
