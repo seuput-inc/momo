@@ -707,6 +707,10 @@ const OWNED: &[Owned] = &[
         handler: crate::git::project::ipc_project_origin_get,
     },
     Owned {
+        channel: "remote:accounts",
+        handler: crate::remote::ipc_accounts,
+    },
+    Owned {
         channel: "remote:block-peer",
         handler: crate::remote::ipc_block_peer,
     },

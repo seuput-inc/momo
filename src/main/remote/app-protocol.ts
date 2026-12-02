@@ -45,6 +45,7 @@
  *   (`sha256` on the read from offset 0 only; `artifact_denied`, `artifact_missing` otherwise; `item-work.ts`)
  * - `host.artifacts.read {id}` → `{artifact, dataBase64}`: an artifact the host shared with this device
  *   (`artifact_denied` when not shared, `artifact_revoked` once revoked); an older host answers `unsupported`
+ * - `host.accounts {channel, args}` → account or orchestration reply from this host’s core; sign-in sessions are scoped to the authenticated requesting device.
  * - Settings, Usage and Stats of a remote tab read the host's own machine
  *   (machine-services.ts): `host.models.list {}` → CustomProvidersConfig (providers + stock options),
  *   `host.models.upsert {input: CustomProviderInput}`, `host.models.delete {id}`,

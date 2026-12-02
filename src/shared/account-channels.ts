@@ -43,6 +43,25 @@ export const ACCOUNT_IPC_CHANNELS = [
 	TABS_SET_SELECTION,
 ] as const;
 
+export const REMOTE_ACCOUNTS = "remote:accounts";
+
+/** A peer cannot invoke tab operations, resolve secrets, or redirect an existing key to a new endpoint. */
+export function pairedAccountRequest(raw: unknown): { channel: string; args: unknown[] } {
+	if (
+		!raw ||
+		typeof raw !== "object" ||
+		!("channel" in raw) ||
+		!("args" in raw) ||
+		!ACCOUNT_IPC_CHANNELS.some(c => c !== TABS_SET_SELECTION && c === raw.channel) ||
+		typeof raw.channel !== "string" ||
+		!Array.isArray(raw.args) ||
+		raw.args.length > 1 ||
+		(raw.channel === ACCOUNTS_UPDATE && raw.args[0] && "customBaseUrl" in Object(raw.args[0]))
+	)
+		throw new Error("Invalid paired account operation");
+	return { channel: raw.channel, args: raw.args };
+}
+
 export const ACCOUNT_IPC_EVENTS = [ACCOUNTS_CHANGED, ORCHESTRATION_CHANGED] as const;
 
 export type AccountRuntimeKind = "provider_cli" | "direct_api" | "omp";

@@ -13,10 +13,11 @@
 import { ArrowLeft, Cpu, Download, ExternalLink, KeyRound, ShieldCheck, Terminal } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { type AccountRuntimeKind, ipcBackendDisplayName, ipcBackendsEqual } from "../../../../shared/account-channels";
-import type { AccountsProbeHostResponse } from "../../../../shared/accounts";
+import type { AccountsProbeHostResponse, RegisteredAccount } from "../../../../shared/accounts";
 import type { BackendId } from "../../../../shared/agent-backends";
+import { copyText } from "../../../lib/format";
 import { useT } from "../../../lib/i18n";
-import { useAccountsStore } from "../../../stores/accounts";
+import { useAccountsStore as localAccountsStore } from "../../../stores/accounts";
 import { toast } from "../../../stores/toast";
 import { BackendMark } from "../../agent-backends/BackendMark";
 import { Badge, Banner, Button, Card, Input, ListRow, Modal, Spinner } from "../../common";
@@ -24,6 +25,7 @@ import { Badge, Banner, Button, Card, Input, ListRow, Modal, Spinner } from "../
 interface PendingCliLoginState {
 	loginId: string;
 	authUrl: string | null;
+	deviceCode?: string | null;
 	label: string;
 	backend: BackendId;
 	/** Account id already created in `needs_auth` state by Rust Core `add-cli-start`, when present. */
@@ -32,6 +34,9 @@ interface PendingCliLoginState {
 }
 
 export interface AddAccountModalProps {
+	accountsStore?: typeof localAccountsStore;
+	deviceName?: string;
+	renew?: RegisteredAccount | null;
 	open: boolean;
 	onClose: () => void;
 	onAdded?: (accountId: string) => void;
@@ -51,7 +56,14 @@ const API_BACKENDS: readonly BackendId[] = [
 	{ kind: "direct_api", provider: "open_ai_compatible" },
 ];
 
-export function AddAccountModal({ open, onClose, onAdded }: AddAccountModalProps) {
+export function AddAccountModal({
+	open,
+	onClose,
+	onAdded,
+	accountsStore: useAccountsStore = localAccountsStore,
+	deviceName,
+	renew,
+}: AddAccountModalProps) {
 	const t = useT();
 	const accounts = useAccountsStore(state => state.accounts);
 	const loadAccounts = useAccountsStore(state => state.load);
@@ -59,6 +71,7 @@ export function AddAccountModal({ open, onClose, onAdded }: AddAccountModalProps
 	const addCliStart = useAccountsStore(state => state.addCliStart);
 	const addCliCancel = useAccountsStore(state => state.addCliCancel);
 	const cliLoginStatus = useAccountsStore(state => state.cliLoginStatus);
+	const updateAccount = useAccountsStore(state => state.updateAccount);
 	const addApi = useAccountsStore(state => state.addApi);
 	const addOmp = useAccountsStore(state => state.addOmp);
 
@@ -77,15 +90,31 @@ export function AddAccountModal({ open, onClose, onAdded }: AddAccountModalProps
 	const [submitting, setSubmitting] = useState(false);
 	const [error, setError] = useState<string | null>(null);
 
+	const activeFlow = useRef<{ loginId?: string } | null>(null);
+	useEffect(() => {
+		if (!open) return;
+		const flow: { loginId?: string } = {};
+		activeFlow.current = flow;
+		return () => {
+			activeFlow.current = null;
+			if (flow.loginId) void addCliCancel(flow.loginId).catch(() => {});
+		};
+	}, [open, addCliCancel]);
+
 	useEffect(() => {
 		if (!open) return;
 		setAnswered(false);
-		setStep("category");
+		setStep(renew ? "configure" : "category");
+		if (renew) {
+			setCategory(renew.kind);
+			setSelectedBackend(renew.backend);
+		}
 		setError(null);
-		setLabel("");
+		setLabel(renew?.label ?? "");
 		setApiKey("");
-		setCustomBaseUrl("");
+		setCustomBaseUrl(renew?.customBaseUrl ?? "");
 		setOmpMode("isolated");
+		if (activeFlow.current) activeFlow.current.loginId = undefined;
 		setPendingLogin(null);
 		setCancellingLogin(false);
 		let cancelled = false;
@@ -97,9 +126,9 @@ export function AddAccountModal({ open, onClose, onAdded }: AddAccountModalProps
 		return () => {
 			cancelled = true;
 		};
-	}, [open, probeHost]);
+	}, [open, probeHost, renew]);
 
-	// While an interactive CLI sign-in is pending, watch the store AND poll the local-desktop-only
+	// While an interactive CLI sign-in is pending, watch its target store and poll the initiator-only
 	// `accounts:cli-login-status` channel for late OAuth URLs (>1.2s) and terminal error/completion.
 	useEffect(() => {
 		if (!open || !pendingLogin) return;
@@ -111,14 +140,16 @@ export function AddAccountModal({ open, onClose, onAdded }: AddAccountModalProps
 						ipcBackendsEqual(account.backend, pendingLogin.backend) &&
 						account.label === pendingLogin.label,
 				);
-		if (matched?.status.state === "ready") {
+		if (!renew && matched?.status.state === "ready") {
+			if (activeFlow.current) activeFlow.current.loginId = undefined;
 			setPendingLogin(null);
 			toast({ variant: "success", message: t("accounts.wizard.added", { label: matched.label }) });
 			onAdded?.(matched.id);
 			onClose();
 			return;
 		}
-		if (matched?.status.state === "error") {
+		if (!renew && matched?.status.state === "error") {
+			if (activeFlow.current) activeFlow.current.loginId = undefined;
 			setPendingLogin(null);
 			setError(matched.status.message || t("accounts.wizard.addFailed"));
 			setStep("configure");
@@ -131,10 +162,18 @@ export function AddAccountModal({ open, onClose, onAdded }: AddAccountModalProps
 			try {
 				const st = await cliLoginStatus(pendingLogin.loginId);
 				if (cancelled || cancellingLogin || !st) return;
-				if (st.authUrl && st.authUrl !== pendingLogin.authUrl) {
-					setPendingLogin(prev => (prev ? { ...prev, authUrl: st.authUrl ?? prev.authUrl } : prev));
+				if (
+					(st.authUrl && st.authUrl !== pendingLogin.authUrl) ||
+					(st.deviceCode && st.deviceCode !== pendingLogin.deviceCode)
+				) {
+					setPendingLogin(prev =>
+						prev
+							? { ...prev, authUrl: st.authUrl ?? prev.authUrl, deviceCode: st.deviceCode ?? prev.deviceCode }
+							: prev,
+					);
 				}
 				if (st.status === "error" || st.status === "not_found") {
+					if (activeFlow.current) activeFlow.current.loginId = undefined;
 					setPendingLogin(null);
 					setError(
 						st.status === "not_found"
@@ -145,7 +184,13 @@ export function AddAccountModal({ open, onClose, onAdded }: AddAccountModalProps
 					return;
 				}
 				if (st.status === "completed") {
-					await loadAccounts(true);
+					void loadAccounts(true);
+					if (renew) {
+						if (activeFlow.current) activeFlow.current.loginId = undefined;
+						setPendingLogin(null);
+						onAdded?.(renew.id);
+						onClose();
+					}
 					return;
 				}
 			} catch {
@@ -160,7 +205,7 @@ export function AddAccountModal({ open, onClose, onAdded }: AddAccountModalProps
 			cancelled = true;
 			clearInterval(timer);
 		};
-	}, [accounts, cancellingLogin, cliLoginStatus, loadAccounts, onAdded, onClose, open, pendingLogin, t]);
+	}, [accounts, cancellingLogin, cliLoginStatus, loadAccounts, onAdded, onClose, open, pendingLogin, renew, t]);
 
 	const cancelPendingLogin = useCallback(
 		async (closeAfter: boolean) => {
@@ -177,6 +222,7 @@ export function AddAccountModal({ open, onClose, onAdded }: AddAccountModalProps
 					// If the backend login session is already gone (e.g. after core restart), clear the
 					// stale `loginId` cleanly so the modal can always exit/close instead of trapping the user.
 					if (/not\s*found/i.test(res.error ?? "")) {
+						if (activeFlow.current) activeFlow.current.loginId = undefined;
 						setPendingLogin(null);
 						if (closeAfter) {
 							onClose();
@@ -190,6 +236,7 @@ export function AddAccountModal({ open, onClose, onAdded }: AddAccountModalProps
 					setError(res.error || t("accounts.wizard.addFailed"));
 					return;
 				}
+				if (activeFlow.current) activeFlow.current.loginId = undefined;
 				setPendingLogin(null);
 				if (closeAfter) {
 					onClose();
@@ -241,12 +288,22 @@ export function AddAccountModal({ open, onClose, onAdded }: AddAccountModalProps
 		const resolvedLabel = label.trim() || ipcBackendDisplayName(selectedBackend);
 		const knownAccountIds = new Set(useAccountsStore.getState().accounts.map(account => account.id));
 		try {
-			const res = await addCliStart({
-				backend: selectedBackend,
-				label: resolvedLabel,
-				mode,
-			});
+			const flow = activeFlow.current;
+			const res = await addCliStart(
+				renew
+					? { mode: "reauthenticate", id: renew.id }
+					: {
+							backend: selectedBackend,
+							label: resolvedLabel,
+							mode,
+						},
+			);
+			if (!flow || activeFlow.current !== flow) {
+				if (res.status === "pending" && res.loginId) await addCliCancel(res.loginId);
+				return;
+			}
 			if (res.status === "pending") {
+				flow.loginId = res.loginId ?? undefined;
 				setPendingLogin({
 					loginId: res.loginId ?? "",
 					authUrl: res.authUrl ?? null,
@@ -304,12 +361,14 @@ export function AddAccountModal({ open, onClose, onAdded }: AddAccountModalProps
 		setSubmitting(true);
 		setError(null);
 		try {
-			const res = await addApi({
-				backend: selectedBackend,
-				label: label.trim() || ipcBackendDisplayName(selectedBackend),
-				apiKey: apiKey.trim(),
-				customBaseUrl: customBaseUrl.trim() || null,
-			});
+			const res = renew
+				? await updateAccount({ id: renew.id, apiKey: apiKey.trim() })
+				: await addApi({
+						backend: selectedBackend,
+						label: label.trim() || ipcBackendDisplayName(selectedBackend),
+						apiKey: apiKey.trim(),
+						customBaseUrl: customBaseUrl.trim() || null,
+					});
 			if (!res.ok || !res.account) {
 				setError(res.error ?? t("accounts.wizard.addFailed"));
 				return;
@@ -361,7 +420,7 @@ export function AddAccountModal({ open, onClose, onAdded }: AddAccountModalProps
 				) : step === "configure" ? (
 					<>
 						<Button
-							disabled={submitting}
+							disabled={submitting || !!renew}
 							icon={<ArrowLeft />}
 							onClick={() => {
 								setStep("category");
@@ -382,7 +441,7 @@ export function AddAccountModal({ open, onClose, onAdded }: AddAccountModalProps
 								onClick={() => void submitCli("fresh_login")}
 								variant="primary"
 							>
-								{t("accounts.wizard.cliFreshLogin")}
+								{t(renew ? "accounts.reauthenticate" : "accounts.wizard.cliFreshLogin")}
 							</Button>
 						) : category === "direct_api" ? (
 							<Button
@@ -414,7 +473,13 @@ export function AddAccountModal({ open, onClose, onAdded }: AddAccountModalProps
 			onClose={handleClose}
 			open={open}
 			size="md"
-			title={t("accounts.wizard.title")}
+			title={
+				renew
+					? [t("accounts.reauthenticate"), renew.label, deviceName].filter(Boolean).join(" · ")
+					: deviceName
+						? t("accounts.remote.add", { name: deviceName })
+						: t("accounts.wizard.title")
+			}
 		>
 			{step === "pending" && pendingLogin ? (
 				<div
@@ -451,6 +516,20 @@ export function AddAccountModal({ open, onClose, onAdded }: AddAccountModalProps
 								>
 									{pendingLogin.authUrl}
 								</code>
+							</div>
+						)}
+						{pendingLogin.deviceCode && (
+							<div className="flex items-center gap-2">
+								<code data-device-code>{pendingLogin.deviceCode}</code>
+								<Button
+									size="sm"
+									onClick={async () => {
+										if (pendingLogin.deviceCode && !(await copyText(pendingLogin.deviceCode)))
+											setError(t("accounts.remote.copyFailed"));
+									}}
+								>
+									{t("common.copy")}
+								</Button>
 							</div>
 						)}
 						{pendingLogin.backend.kind === "provider_cli" &&
@@ -541,7 +620,7 @@ export function AddAccountModal({ open, onClose, onAdded }: AddAccountModalProps
 						</Banner>
 					)}
 
-					{category === "provider_cli" && (
+					{category === "provider_cli" && !renew && (
 						<>
 							<div className="flex flex-col gap-1.5">
 								<span className="text-sc-xs font-medium text-(--sc-text-secondary)">
@@ -628,46 +707,51 @@ export function AddAccountModal({ open, onClose, onAdded }: AddAccountModalProps
 
 					{category === "direct_api" && (
 						<>
-							<div className="flex flex-col gap-1.5">
-								<span className="text-sc-xs font-medium text-(--sc-text-secondary)">
-									{t("accounts.wizard.selectProvider")}
-								</span>
-								<Card className="divide-y divide-(--sc-divider)" padding="none" radius="md">
-									{API_BACKENDS.map(backend => {
-										const selected = ipcBackendsEqual(selectedBackend, backend);
-										const name = ipcBackendDisplayName(backend);
-										return (
-											<ListRow
-												buttonProps={{
-													"data-wizard-backend":
-														backend.kind === "direct_api" ? backend.provider : backend.kind,
-												}}
-												key={name}
-												leading={<BackendMark backend={backend} className="size-4" />}
-												onClick={() => setSelectedBackend(backend)}
-												selected={selected}
-												size="sm"
-												title={name}
-											/>
-										);
-									})}
-								</Card>
-							</div>
-
-							<div className="flex flex-col gap-1.5">
-								<label className="text-sc-xs font-medium text-(--sc-text-secondary)" htmlFor="wizard-api-label">
-									{t("accounts.field.label")}
-								</label>
-								<Input
-									id="wizard-api-label"
-									onChange={event => setLabel(event.target.value)}
-									placeholder={t("accounts.wizard.apiLabelPlaceholder", {
-										name: ipcBackendDisplayName(selectedBackend),
-									})}
-									value={label}
-								/>
-							</div>
-
+							{!renew && (
+								<>
+									<div className="flex flex-col gap-1.5">
+										<span className="text-sc-xs font-medium text-(--sc-text-secondary)">
+											{t("accounts.wizard.selectProvider")}
+										</span>
+										<Card className="divide-y divide-(--sc-divider)" padding="none" radius="md">
+											{API_BACKENDS.map(backend => {
+												const selected = ipcBackendsEqual(selectedBackend, backend);
+												const name = ipcBackendDisplayName(backend);
+												return (
+													<ListRow
+														buttonProps={{
+															"data-wizard-backend":
+																backend.kind === "direct_api" ? backend.provider : backend.kind,
+														}}
+														key={name}
+														leading={<BackendMark backend={backend} className="size-4" />}
+														onClick={() => setSelectedBackend(backend)}
+														selected={selected}
+														size="sm"
+														title={name}
+													/>
+												);
+											})}
+										</Card>
+									</div>
+									<div className="flex flex-col gap-1.5">
+										<label
+											className="text-sc-xs font-medium text-(--sc-text-secondary)"
+											htmlFor="wizard-api-label"
+										>
+											{t("accounts.field.label")}
+										</label>
+										<Input
+											id="wizard-api-label"
+											onChange={event => setLabel(event.target.value)}
+											placeholder={t("accounts.wizard.apiLabelPlaceholder", {
+												name: ipcBackendDisplayName(selectedBackend),
+											})}
+											value={label}
+										/>
+									</div>
+								</>
+							)}
 							<div className="flex flex-col gap-1.5">
 								<label className="text-sc-xs font-medium text-(--sc-text-secondary)" htmlFor="wizard-api-key">
 									{t("accounts.field.apiKey")}
@@ -682,17 +766,22 @@ export function AddAccountModal({ open, onClose, onAdded }: AddAccountModalProps
 								/>
 							</div>
 
-							<div className="flex flex-col gap-1.5">
-								<label className="text-sc-xs font-medium text-(--sc-text-secondary)" htmlFor="wizard-api-url">
-									{needsBaseUrl ? t("accounts.field.baseUrlRequired") : t("accounts.field.baseUrlOptional")}
-								</label>
-								<Input
-									id="wizard-api-url"
-									onChange={event => setCustomBaseUrl(event.target.value)}
-									placeholder="https://api.example.com/v1"
-									value={customBaseUrl}
-								/>
-							</div>
+							{!renew && (
+								<div className="flex flex-col gap-1.5">
+									<label
+										className="text-sc-xs font-medium text-(--sc-text-secondary)"
+										htmlFor="wizard-api-url"
+									>
+										{needsBaseUrl ? t("accounts.field.baseUrlRequired") : t("accounts.field.baseUrlOptional")}
+									</label>
+									<Input
+										id="wizard-api-url"
+										onChange={event => setCustomBaseUrl(event.target.value)}
+										placeholder="https://api.example.com/v1"
+										value={customBaseUrl}
+									/>
+								</div>
+							)}
 						</>
 					)}
 

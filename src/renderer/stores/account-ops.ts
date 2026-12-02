@@ -38,6 +38,7 @@ type OrchestrationSet = (
 ) => void;
 
 export interface AccountsOpCtx {
+	getApi: typeof accountsApi;
 	set: AccountsSet;
 	get: () => AccountsStoreState;
 	ensureSync: () => void;
@@ -50,6 +51,7 @@ export interface AccountsOpCtx {
 }
 
 export interface OrchestrationOpCtx {
+	getApi: typeof orchestrationApi;
 	set: OrchestrationSet;
 	get: () => OrchestrationStoreState;
 	ensureSync: () => void;
@@ -60,8 +62,7 @@ export interface OrchestrationOpCtx {
 const accountsApi = () => (typeof window !== "undefined" ? window.omp?.accounts : undefined);
 const orchestrationApi = () => (typeof window !== "undefined" ? window.omp?.orchestration : undefined);
 
-export async function probeHostAction(): Promise<AccountsProbeHostResponse | null> {
-	const api = accountsApi();
+export async function probeHostAction(api: ReturnType<typeof accountsApi>): Promise<AccountsProbeHostResponse | null> {
 	return api ? api.probeHost() : null;
 }
 
@@ -69,7 +70,7 @@ export async function addCliStartAction(
 	ctx: AccountsOpCtx,
 	request: AccountsAddCliStartRequest,
 ): Promise<AccountsAddCliStartResponse> {
-	const api = accountsApi();
+	const api = ctx.getApi();
 	if (!api) return { loginId: "", status: "error", error: "Accounts API unavailable" };
 	ctx.ensureSync();
 	const response = await api.addCliStart(request);
@@ -77,14 +78,18 @@ export async function addCliStartAction(
 	return response;
 }
 
-export async function addCliCancelAction(loginId: string): Promise<AccountsAddCliCancelResponse> {
-	const api = accountsApi();
+export async function addCliCancelAction(
+	loginId: string,
+	api: ReturnType<typeof accountsApi>,
+): Promise<AccountsAddCliCancelResponse> {
 	if (!api) return { ok: false, error: "Accounts API unavailable" };
 	return api.addCliCancel({ loginId });
 }
 
-export async function cliLoginStatusAction(loginId: string): Promise<AccountsCliLoginStatusResponse | null> {
-	const api = accountsApi();
+export async function cliLoginStatusAction(
+	loginId: string,
+	api: ReturnType<typeof accountsApi>,
+): Promise<AccountsCliLoginStatusResponse | null> {
 	if (!api || typeof api.cliLoginStatus !== "function") return null;
 	return api.cliLoginStatus({ loginId });
 }
@@ -93,7 +98,7 @@ export async function addApiAction(
 	ctx: AccountsOpCtx,
 	request: AccountsAddApiRequest,
 ): Promise<AccountMutationResponse> {
-	const api = accountsApi();
+	const api = ctx.getApi();
 	if (!api) return { ok: false, error: "Accounts API unavailable" };
 	ctx.ensureSync();
 	const response = await api.addApi(request);
@@ -105,7 +110,7 @@ export async function addOmpAction(
 	ctx: AccountsOpCtx,
 	request: AccountsAddOmpRequest,
 ): Promise<AccountMutationResponse> {
-	const api = accountsApi();
+	const api = ctx.getApi();
 	if (!api) return { ok: false, error: "Accounts API unavailable" };
 	ctx.ensureSync();
 	const response = await api.addOmp(request);
@@ -117,13 +122,15 @@ export async function updateAccountAction(
 	ctx: AccountsOpCtx,
 	request: AccountsUpdateRequest,
 ): Promise<AccountMutationResponse> {
-	const api = accountsApi();
+	const api = ctx.getApi();
 	if (!api) return { ok: false, error: "Accounts API unavailable" };
 	ctx.ensureSync();
 	const revBefore = ctx.get().revision;
 	const instanceBefore = ctx.get().coreInstanceId;
 	const epochBefore = ctx.getCoreInstanceEpoch();
 	const response = await api.update(request);
+	// Key storage leaves the document revision unchanged. Verification updates its readiness and revision.
+	if (request.apiKey !== undefined && response.ok) return ctx.get().verifyAccount(request.id);
 	if (response.ok && response.account) {
 		const updated = response.account;
 		ctx.set(state => {
@@ -148,7 +155,7 @@ export async function updateAccountAction(
 }
 
 export async function verifyAccountAction(ctx: AccountsOpCtx, id: string): Promise<AccountMutationResponse> {
-	const api = accountsApi();
+	const api = ctx.getApi();
 	if (!api) return { ok: false, error: "Accounts API unavailable" };
 	ctx.ensureSync();
 	const revBefore = ctx.get().revision;
@@ -176,7 +183,7 @@ export async function verifyAccountAction(ctx: AccountsOpCtx, id: string): Promi
 }
 
 export async function removeAccountAction(ctx: AccountsOpCtx, id: string): Promise<AccountsRemoveResponse> {
-	const api = accountsApi();
+	const api = ctx.getApi();
 	if (!api) return { ok: false, error: "Accounts API unavailable" };
 	ctx.ensureSync();
 	const revBefore = ctx.get().revision;
@@ -205,20 +212,21 @@ export async function removeAccountAction(ctx: AccountsOpCtx, id: string): Promi
 }
 
 /** The latest `saveOrchestrationAction`: only it settles `saving` / `error` (R11 P2-11). */
-let latestOrchestrationSave = 0;
+const orchestrationSaves = new WeakMap<OrchestrationSet, number>();
 
 export async function saveOrchestrationAction(
 	ctx: OrchestrationOpCtx,
 	nextConfig: OrchestrationConfig,
 ): Promise<OrchestrationUpdateResponse> {
-	const api = orchestrationApi();
+	const api = ctx.getApi();
 	if (!api) return { ok: false, error: "Orchestration API unavailable" };
 	ctx.ensureSync();
 	const expectedRevision = ctx.get().loaded ? ctx.get().revision : undefined;
 	const epochBefore = ctx.getCoreInstanceEpoch();
-	const save = ++latestOrchestrationSave;
+	const save = (orchestrationSaves.get(ctx.set) ?? 0) + 1;
+	orchestrationSaves.set(ctx.set, save);
 	const settle = (patch: Partial<OrchestrationStoreState>) => {
-		if (save === latestOrchestrationSave) ctx.set(patch);
+		if (save === orchestrationSaves.get(ctx.set)) ctx.set(patch);
 	};
 	ctx.set({ saving: true, error: null });
 	try {
@@ -247,7 +255,7 @@ export async function saveOrchestrationAction(
 		}
 		// R12 P2-7: A newer save owns the store's state: an older save's answer (even a same-revision success, whose
 		// snapshot would clear the newer save's error) only goes back to its caller.
-		if (save !== latestOrchestrationSave) return res;
+		if (save !== orchestrationSaves.get(ctx.set)) return res;
 		// R11 P2-10: Only a revisioned snapshot is applied (and `applySnapshot` drops one older than the latest
 		// observed): a response without a revision never outranks what the store already saw.
 		const apply = (config: OrchestrationConfig) => {

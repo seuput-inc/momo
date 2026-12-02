@@ -249,6 +249,9 @@ pub(crate) fn ipc_accounts_probe_host(ctx: IpcContext, args: Vec<Value>) -> Hand
 }
 
 fn caller_login_owner(caller: &crate::ipc::Caller) -> String {
+    if caller.key.starts_with("paired-account:") && caller.device_id.is_some() {
+        return caller.key.clone();
+    }
     if let Some(device_id) = caller.device_id.as_deref().filter(|s| !s.is_empty()) {
         return format!("device:{device_id}");
     }
@@ -263,6 +266,15 @@ async fn cli_sign_in(
     request: Value,
     owner: &str,
 ) -> Result<super::AddCliStartResponse, Fault> {
+    if request["mode"] == "reauthenticate" {
+        let id = request["id"]
+            .as_str()
+            .ok_or_else(|| Fault::new("invalid_params", "Missing account ID."))?;
+        return reg
+            .reauthenticate(id, owner)
+            .await
+            .map_err(|err| Fault::new("invalid_params", err));
+    }
     if request["mode"] == "submit_code" {
         let id = request["loginId"]
             .as_str()
@@ -308,6 +320,8 @@ pub(crate) fn ipc_accounts_add_cli_cancel(ctx: IpcContext, args: Vec<Value>) -> 
     Box::pin(async move {
         let req: AddCliCancelRequest = parse_required_arg(&args, "accounts:add-cli-cancel")?;
         let reg = registry_for(ctx.user_data.as_deref());
+        reg.cli_login_status_for_caller(&req.login_id, &caller_login_owner(&ctx.caller))
+            .map_err(|msg| Fault::new("forbidden", msg))?;
         let response = reg.add_cli_cancel(&req.login_id).await;
         if response.ok {
             notify_accounts_changed(&reg, None, None);
@@ -344,6 +358,19 @@ pub(crate) fn ipc_accounts_add_omp(ctx: IpcContext, args: Vec<Value>) -> Handled
 
 pub(crate) fn ipc_accounts_update(ctx: IpcContext, args: Vec<Value>) -> Handled {
     Box::pin(async move {
+        if let Some(raw) = args.first().filter(|raw| raw.get("apiKey").is_some()) {
+            let invalid = || Fault::new("invalid_params", "Invalid API key replacement.");
+            let id = raw["id"].as_str().ok_or_else(invalid)?;
+            let key = raw["apiKey"].as_str().ok_or_else(invalid)?;
+            if raw.as_object().map(|o| o.len()) != Some(2) {
+                return Err(invalid());
+            }
+            let reg = registry_for(ctx.user_data.as_deref());
+            let result = reg
+                .replace_api_key(id, key)
+                .map_err(|msg| Fault::new("invalid_params", msg))?;
+            return to_ipc_value(&result);
+        }
         let req: UpdateAccountRequest = parse_required_arg(&args, "accounts:update")?;
         let disabled_id = (req.enabled == Some(false)).then(|| req.id.clone());
         let reg = registry_for(ctx.user_data.as_deref());

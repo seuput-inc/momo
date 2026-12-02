@@ -690,6 +690,7 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 
 	registerTerminalIpc(bindCorePort, callerFromPort, deps.sidecarPool, deps.remoteDevices);
 	registerSshToolsIpc();
+
 	// All 12 `accounts:*`, `orchestration:*`, and `tabs:set-selection` channels are owned directly
 	// by Rust `momo-core` (`crates/core/src/ipc/channels.json`, Route::Core). Main only fans out
 	// Core's `accounts.changed` / `orchestration.changed` push events and serves `tabs.ipcPort.setSelection`.
@@ -4220,6 +4221,7 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 	}
 	const argOf = (call: RemotePortCall): unknown => (call.hasArg ? call.arg : undefined);
 	bindCorePort("remote.ipcPort", {
+		accounts: (call: RemotePortCall) => remoteDevices.pairedAccounts(argOf(call)),
 		getState: () => remoteDevices.state(),
 		setDeviceSectionOrder: (call: RemotePortCall) => remoteDevices.setDeviceSectionOrder(argOf(call)),
 		setHostEnabled: (call: RemotePortCall) => remoteDevices.setHostEnabled(argOf(call) === true),

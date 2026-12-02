@@ -603,6 +603,9 @@ function vendoredSections(): string {
 			"Antigravity ACP session discovery and Codex pagination in accounts/live.rs reference commit",
 			"8d71246c6cf974cccb06cc73fea9b121cea8b4fe: src/main/antigravity/antigravity-acp-launch-spec.ts,",
 			"src/main/codex/structured/catalog/codex-structured-model-catalog.ts.",
+			"Paired sign-in adapts the prompt checks in commit 0f56430a6491cafaba0fb5b8683f25318506727b,",
+			"src/main/codex-accounts/login/codex-device-auth-prompt.ts and",
+			"src/main/claude-accounts/sign-in/claude-pasted-code-login.ts.",
 			"Copyright (c) 2026 Lovecast Inc. The full license is in LICENSES/MIT-orca.txt and below.",
 		].join("\n"),
 		[

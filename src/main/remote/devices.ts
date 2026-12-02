@@ -21,6 +21,7 @@ import { createHash } from "node:crypto";
 import { hostname } from "node:os";
 import path from "node:path";
 import { z } from "zod";
+import { pairedAccountRequest } from "../../shared/account-channels";
 import type { ItemChangeRequest, ItemChangeResult, SharedBotsDelta } from "../../shared/bots";
 import { KEEP_AWAKE_WORKING_PREF } from "../../shared/desktop-prefs";
 import { codedError, type IpcErrorCode, ipcErrorCode, isIpcErrorCode } from "../../shared/ipc-error-codes";
@@ -686,11 +687,18 @@ export class RemoteDevices {
 		});
 	}
 
+	pairedAccounts(raw: unknown): Promise<unknown> {
+		if (!raw || typeof raw !== "object" || !("device" in raw) || typeof raw.device !== "string" || !raw.device)
+			throw new Error("Missing target device");
+		return this.request(raw.device, "host.accounts", pairedAccountRequest(raw), 120_000);
+	}
+
 	/**
 	 * One host-level request on a known host. Failures surface as coded errors: `remote_offline` while the link
 	 * is down, `remote_timeout` when the host did not answer in time (it may still have done it), `remote_unknown_device`
 	 * for a host this device does not know, and the host's own code otherwise.
 	 */
+
 	async request<T>(deviceId: string, method: string, params: unknown, timeoutMs?: number): Promise<T> {
 		const link = this.#links.get(deviceId);
 		if (!link) throw codedError("remote_unknown_device", "The device is not paired");

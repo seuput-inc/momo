@@ -343,13 +343,23 @@ export function SettingsPage() {
 			case "accounts":
 				return (
 					<Suspense fallback={null}>
-						<LazyAccountsSection sub={sub} />
+						<LazyAccountsSection
+							key={host?.deviceId ?? "local"}
+							device={host?.deviceId}
+							deviceName={host?.name}
+							sub={sub}
+						/>
 					</Suspense>
 				);
 			case "orchestration":
 				return (
 					<Suspense fallback={null}>
-						<LazyOrchestrationSection sub={sub} />
+						<LazyOrchestrationSection
+							key={host?.deviceId ?? "local"}
+							device={host?.deviceId}
+							deviceName={host?.name}
+							sub={sub}
+						/>
 					</Suspense>
 				);
 			case "permissions":

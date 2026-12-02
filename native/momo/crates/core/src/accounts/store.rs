@@ -1,7 +1,7 @@
 //! Core account registry, per-account isolation, CLI login/import management,
 //! and orchestration configuration store.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex as StdMutex};
@@ -97,6 +97,7 @@ struct PendingCliLogin {
     login_input: Option<tokio::process::ChildStdin>,
     cancel_tx: Option<oneshot::Sender<()>>,
     exit_rx: watch::Receiver<bool>,
+    device_code: Arc<StdMutex<Option<String>>>,
     auth_url: Arc<StdMutex<Option<String>>>,
     cancelling: bool,
 }
@@ -462,7 +463,24 @@ const CATALOG_CHANGED: &str = "Account changed during model discovery.";
 
 type CatalogJob = watch::Receiver<Option<Result<(), String>>>;
 
+struct Reauthentication {
+    registry: Arc<AccountRegistry>,
+    account: StoredAccount,
+}
+
+impl Drop for Reauthentication {
+    fn drop(&mut self) {
+        self.registry
+            .state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .reauthenticating
+            .remove(&self.account.id);
+    }
+}
+
 struct RegistryState {
+    reauthenticating: HashSet<String>,
     accounts_doc: AccountsDocument,
     orchestration_doc: OrchestrationDocument,
     accounts_loaded: bool,
@@ -478,6 +496,7 @@ impl AccountRegistry {
             user_data,
             vault,
             state: StdMutex::new(RegistryState {
+                reauthenticating: HashSet::new(),
                 accounts_doc: AccountsDocument::default(),
                 orchestration_doc: OrchestrationDocument::default(),
                 accounts_loaded: false,
@@ -1502,6 +1521,7 @@ impl AccountRegistry {
     pub fn cli_login_status(&self, login_id: &str) -> CliLoginStatusResponse {
         self.cli_login_status_for_caller(login_id, "local")
             .unwrap_or_else(|_| CliLoginStatusResponse {
+                device_code: None,
                 login_id: login_id.to_owned(),
                 account_id: None,
                 auth_url: None,
@@ -1533,6 +1553,11 @@ impl AccountRegistry {
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
                 .clone();
             return Ok(CliLoginStatusResponse {
+                device_code: entry
+                    .device_code
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .clone(),
                 login_id: login_id.to_owned(),
                 account_id: Some(entry.account_id.clone()),
                 auth_url,
@@ -1553,6 +1578,7 @@ impl AccountRegistry {
             return Ok(terminal.response);
         }
         Ok(CliLoginStatusResponse {
+            device_code: None,
             login_id: login_id.to_owned(),
             account_id: None,
             auth_url: None,
@@ -1867,6 +1893,7 @@ impl AccountRegistry {
                     login_input: None,
                     cancel_tx: Some(cancel_tx),
                     exit_rx,
+                    device_code: Default::default(),
                     auth_url: Arc::clone(&auth_url),
                     cancelling: false,
                 },
@@ -1901,6 +1928,54 @@ impl AccountRegistry {
         req: AddCliStartRequest,
         owner_key: &str,
     ) -> AddCliStartResponse {
+        self.start_login(req, owner_key, None).await
+    }
+
+    pub(crate) async fn reauthenticate(
+        self: &Arc<Self>,
+        id: &str,
+        owner: &str,
+    ) -> Result<AddCliStartResponse, String> {
+        let lease = {
+            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            self.ensure_accounts_loaded(&mut state)?;
+            let account = state
+                .accounts_doc
+                .accounts
+                .iter()
+                .find(|a| a.id == id && matches!(a.backend, BackendId::ProviderCli(_)))
+                .cloned()
+                .ok_or("CLI account not found.")?;
+            if self
+                .pending_logins
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .values()
+                .any(|p| p.account_id == id)
+                || !state.reauthenticating.insert(id.into())
+            {
+                return Err("A login is already pending for this account.".into());
+            }
+            Reauthentication {
+                registry: self.clone(),
+                account,
+            }
+        };
+        let request = AddCliStartRequest {
+            backend: lease.account.backend,
+            label: lease.account.label.clone(),
+            mode: CliAddMode::FreshLogin,
+        };
+        Ok(self.start_login(request, owner, Some(lease)).await)
+    }
+
+    async fn start_login(
+        self: &Arc<Self>,
+        req: AddCliStartRequest,
+        owner_key: &str,
+        reauth: Option<Reauthentication>,
+    ) -> AddCliStartResponse {
+        let fresh = reauth.is_none();
         let owner_key = owner_key.to_owned();
         let login_id = generate_id("login").unwrap_or_else(|_| format!("login_{}", now_unix_ms()));
         if let Err(err) = self.verify_accounts_store_readable() {
@@ -1946,7 +2021,11 @@ impl AccountRegistry {
             }
         };
 
-        let account_id = match generate_id("acc") {
+        let account_id = match reauth
+            .as_ref()
+            .map(|r| Ok(r.account.id.clone()))
+            .unwrap_or_else(|| generate_id("acc"))
+        {
             Ok(id) => id,
             Err(err) => {
                 return AddCliStartResponse {
@@ -1959,7 +2038,11 @@ impl AccountRegistry {
             }
         };
         let provider_dir = cli_kind.to_string();
-        let relative_dir = format!("{provider_dir}/{account_id}");
+        let relative_dir = reauth
+            .as_ref()
+            .and_then(|r| r.account.storage_spec.relative_dir())
+            .map(str::to_owned)
+            .unwrap_or_else(|| format!("{provider_dir}/{account_id}"));
         let isolated_dir = match resolve_isolated_dir_verified(&self.user_data, &relative_dir) {
             Ok(dir) => dir,
             Err(err) => {
@@ -1999,7 +2082,9 @@ impl AccountRegistry {
                 probe_agy_version(bin, env.is_windows, &agy_env(&isolated_dir)).await,
             )
         {
-            let _ = fs::remove_dir(&isolated_dir);
+            if fresh {
+                let _ = fs::remove_dir(&isolated_dir);
+            }
             return AddCliStartResponse {
                 login_id: Some(login_id),
                 account: None,
@@ -2011,7 +2096,13 @@ impl AccountRegistry {
         let now = now_unix_ms();
 
         let secret_ref = if cli_kind == ProviderCliKind::Antigravity {
-            Some(account_id.clone())
+            Some(
+                reauth
+                    .as_ref()
+                    .and_then(|lease| lease.account.storage_spec.secret_ref())
+                    .unwrap_or(&account_id)
+                    .to_owned(),
+            )
         } else {
             None
         };
@@ -2030,7 +2121,8 @@ impl AccountRegistry {
                 ) {
                     Ok(imported) => imported,
                     Err(err) => {
-                        if verify_no_symlink_escape(&self.user_data, &isolated_dir).is_ok() {
+                        if fresh && verify_no_symlink_escape(&self.user_data, &isolated_dir).is_ok()
+                        {
                             let _ = fs::remove_dir_all(&isolated_dir);
                         }
                         return AddCliStartResponse {
@@ -2091,7 +2183,7 @@ impl AccountRegistry {
                     last_verified_at_ms: (status == AccountStatus::Ready).then_some(now),
                 };
 
-                if let Err(err) = self.insert_account(stored.clone()) {
+                if fresh && let Err(err) = self.insert_account(stored.clone()) {
                     if verify_no_symlink_escape(&self.user_data, &isolated_dir).is_ok() {
                         let _ = fs::remove_dir_all(&isolated_dir);
                     }
@@ -2130,10 +2222,14 @@ impl AccountRegistry {
             CliAddMode::FreshLogin => {
                 // For Codex, stage fresh login in `.reauth-login` so cancellation never corrupts
                 // committed credentials in `isolated_dir`.
-                let staging_dir = if cli_kind == ProviderCliKind::Codex {
-                    let stage = isolated_dir.join(REAUTH_STAGING_DIR);
+                let staging_dir = if cli_kind == ProviderCliKind::Codex
+                    || (!fresh && cli_kind == ProviderCliKind::Antigravity)
+                {
+                    let stage =
+                        isolated_dir.join(if fresh { REAUTH_STAGING_DIR } else { &login_id });
                     if let Err(err) = create_owner_dir(&stage) {
-                        if verify_no_symlink_escape(&self.user_data, &isolated_dir).is_ok() {
+                        if fresh && verify_no_symlink_escape(&self.user_data, &isolated_dir).is_ok()
+                        {
                             let _ = fs::remove_dir_all(&isolated_dir);
                         }
                         return AddCliStartResponse {
@@ -2177,7 +2273,7 @@ impl AccountRegistry {
                     last_verified_at_ms: None,
                 };
 
-                if let Err(err) = self.insert_account(stored.clone()) {
+                if fresh && let Err(err) = self.insert_account(stored.clone()) {
                     if verify_no_symlink_escape(&self.user_data, &isolated_dir).is_ok() {
                         let _ = fs::remove_dir_all(&isolated_dir);
                     }
@@ -2209,7 +2305,9 @@ impl AccountRegistry {
                 let login_home = staging_dir.as_deref().unwrap_or(&isolated_dir);
                 let login_home_str = login_home.to_string_lossy().into_owned();
                 if let Err(err) = validate_isolated_env_entry(env_var, &login_home_str) {
-                    let _ = self.remove(&account_id);
+                    if fresh {
+                        let _ = self.remove(&account_id);
+                    }
                     return AddCliStartResponse {
                         login_id: Some(login_id),
                         account: None,
@@ -2225,8 +2323,32 @@ impl AccountRegistry {
                 }
                 crate::agent::backends::detect::with_login_shell_path(&mut child_env).await;
 
+                let paired = owner_key.starts_with("paired-account:");
+                if paired {
+                    #[cfg(windows)]
+                    {
+                        // Use an actual executable path (including spaces) as the browser.
+                        let Ok(exe) = std::env::current_exe() else {
+                            return AddCliStartResponse {
+                                login_id: Some(login_id),
+                                account: Some(stored.to_wire()),
+                                auth_url: None,
+                                status: "error".into(),
+                                error: Some("Could not configure unattended sign-in.".into()),
+                            };
+                        };
+                        child_env.insert("BROWSER".into(), exe.to_string_lossy().into_owned());
+                        child_env.insert("MOMO_NO_LOGIN_BROWSER".into(), "1".into());
+                    }
+                    #[cfg(not(windows))]
+                    child_env.insert("BROWSER".into(), "/usr/bin/true".into());
+                    child_env.insert("NO_COLOR".into(), "1".into());
+                }
                 let login_args: Vec<String> = match cli_kind {
                     ProviderCliKind::ClaudeCode => vec!["auth".into(), "login".into()],
+                    ProviderCliKind::Codex if paired => {
+                        vec!["login".into(), "--device-auth".into()]
+                    }
                     ProviderCliKind::Codex => vec!["login".to_owned()],
                     ProviderCliKind::Antigravity => vec!["acp".into(), "--login".into()],
                     ProviderCliKind::GenericPty => Vec::new(),
@@ -2260,6 +2382,7 @@ impl AccountRegistry {
                 let (cancel_tx, mut cancel_rx) = oneshot::channel::<()>();
                 let (url_tx, url_rx) = oneshot::channel::<Option<String>>();
                 let (exit_tx, exit_rx) = watch::channel(false);
+                let device_code: Arc<StdMutex<Option<String>>> = Default::default();
                 let auth_url_slot = Arc::new(StdMutex::new(None::<String>));
 
                 {
@@ -2272,7 +2395,7 @@ impl AccountRegistry {
                         PendingCliLogin {
                             account_id: account_id.clone(),
                             owner_key: owner_key.clone(),
-                            fresh_account: true,
+                            fresh_account: fresh,
                             staging_dir: staging_dir.clone(),
                             account_dir: isolated_dir.clone(),
                             login_input: if matches!(
@@ -2285,6 +2408,7 @@ impl AccountRegistry {
                             },
                             cancel_tx: Some(cancel_tx),
                             exit_rx,
+                            device_code: device_code.clone(),
                             auth_url: Arc::clone(&auth_url_slot),
                             cancelling: false,
                         },
@@ -2299,26 +2423,36 @@ impl AccountRegistry {
                 let bg_owner_key = owner_key.clone();
                 let bg_staging = staging_dir.clone();
                 let bg_dir = isolated_dir.clone();
+                let agy_login_dir = login_home.to_path_buf();
                 let bg_secret_ref = secret_ref.clone();
                 let bg_auth_url = Arc::clone(&auth_url_slot);
 
                 tokio::spawn(async move {
+                    let _reauth = reauth;
                     let (found_tx, mut found_rx) = tokio::sync::mpsc::channel::<String>(4);
                     if let Some(out) = stdout {
                         let ftx = found_tx.clone();
+                        let code = device_code.clone();
                         tokio::spawn(async move {
-                            scan_stream_for_url(out, ftx, cli_kind).await;
+                            scan_stream_for_url(out, ftx, cli_kind, paired, code).await;
                         });
                     }
                     if let Some(err) = stderr {
                         let ftx = found_tx.clone();
+                        let code = device_code.clone();
                         tokio::spawn(async move {
-                            scan_stream_for_url(err, ftx, cli_kind).await;
+                            scan_stream_for_url(err, ftx, cli_kind, paired, code).await;
                         });
                     }
                     drop(found_tx);
 
-                    let deadline = tokio::time::sleep(Duration::from_secs(600));
+                    let deadline = tokio::time::sleep(Duration::from_secs(
+                        if paired && cli_kind == ProviderCliKind::Codex {
+                            900
+                        } else {
+                            600
+                        },
+                    ));
                     tokio::pin!(deadline);
                     let mut url_sender = Some(url_tx);
                     let mut url_stream_open = true;
@@ -2351,7 +2485,7 @@ impl AccountRegistry {
                                     }
                                 }
                             }
-                            _ = &mut deadline, if cli_kind != ProviderCliKind::Codex => { tree.terminate_and_wait(&mut child).await; break; }
+                            _ = &mut deadline, if paired || cli_kind != ProviderCliKind::Codex => { tree.terminate_and_wait(&mut child).await; break; }
                             _ = &mut cancel_rx => {
                                 cancelled = true;
                                 tree.terminate_and_wait(&mut child).await;
@@ -2369,7 +2503,7 @@ impl AccountRegistry {
                     }
 
                     if cli_kind == ProviderCliKind::Antigravity && !succeeded {
-                        let token = bg_dir.join(".gemini").join(AGY_TOKEN);
+                        let token = agy_login_dir.join(".gemini").join(AGY_TOKEN);
                         if verify_no_symlink_escape(&registry.user_data, &token).is_ok() {
                             let _ = fs::remove_file(token);
                         }
@@ -2395,7 +2529,8 @@ impl AccountRegistry {
                         // unauthenticated account record and any residual isolated directory /
                         // tombstone before dropping `bg_login_id`.
                         {
-                            if let Some(acct) = registry.get_account(&bg_account_id)
+                            if fresh
+                                && let Some(acct) = registry.get_account(&bg_account_id)
                                 && acct.last_verified_at_ms.is_none()
                                 && acct.status != AccountStatus::Ready
                             {
@@ -2429,6 +2564,7 @@ impl AccountRegistry {
                             registry.record_terminal_login(
                                 bg_owner_key.clone(),
                                 CliLoginStatusResponse {
+                                    device_code: None,
                                     login_id: bg_login_id.clone(),
                                     account_id: Some(bg_account_id.clone()),
                                     auth_url: captured_url,
@@ -2444,8 +2580,10 @@ impl AccountRegistry {
                             verify_no_symlink_escape(&registry.user_data, &bg_dir).is_ok();
                         let mut identity = None;
                         if auth_verified
+                            && cli_kind == ProviderCliKind::Codex
                             && let Some(stage) = &bg_staging
                             && (verify_no_symlink_escape(&registry.user_data, stage).is_err()
+                                || !codex_auth_file_has_auth_proof(&stage.join("auth.json"))
                                 || promote_reauth_staging(stage, &bg_dir).is_err())
                         {
                             auth_verified = false;
@@ -2454,27 +2592,33 @@ impl AccountRegistry {
                             if let Some(sref) = &bg_secret_ref
                                 && verify_no_symlink_escape(
                                     &registry.user_data,
-                                    &bg_dir.join(".gemini").join(AGY_TOKEN),
+                                    &agy_login_dir.join(".gemini").join(AGY_TOKEN),
                                 )
                                 .is_ok()
                             {
                                 identity = cli_profile_identity(
                                     cli_kind,
                                     &binary_path,
-                                    &bg_dir,
+                                    &agy_login_dir,
                                     env.is_windows,
                                 )
                                 .await;
-                                let token = bg_dir.join(".gemini").join(AGY_TOKEN);
+                                let token = agy_login_dir.join(".gemini").join(AGY_TOKEN);
                                 if verify_no_symlink_escape(&registry.user_data, &token).is_err() {
                                     auth_verified = false;
                                 } else if identity.is_some() {
-                                    auth_verified = encrypt_antigravity_dir_credentials(
-                                        &bg_dir,
-                                        sref,
-                                        &registry.vault,
-                                    )
-                                    .is_ok();
+                                    auth_verified =
+                                        crate::agent::backends::antigravity::with_inactive_profile(
+                                            &bg_dir,
+                                            || {
+                                                encrypt_antigravity_dir_credentials(
+                                                    &agy_login_dir,
+                                                    sref,
+                                                    &registry.vault,
+                                                )
+                                            },
+                                        )
+                                        .is_ok();
                                 } else {
                                     let _ = fs::remove_file(token);
                                     auth_verified = false;
@@ -2492,10 +2636,16 @@ impl AccountRegistry {
                             .await;
                             auth_verified = identity.is_some();
                         }
+                        if let Some(stage) = &bg_staging
+                            && verify_no_symlink_escape(&registry.user_data, stage).is_ok()
+                        {
+                            let _ = fs::remove_dir_all(stage);
+                        }
                         if auth_verified {
                             registry.record_terminal_login(
                                 bg_owner_key.clone(),
                                 CliLoginStatusResponse {
+                                    device_code: None,
                                     login_id: bg_login_id.clone(),
                                     account_id: Some(bg_account_id.clone()),
                                     auth_url: captured_url,
@@ -2513,6 +2663,7 @@ impl AccountRegistry {
                             registry.record_terminal_login(
                                 bg_owner_key.clone(),
                                 CliLoginStatusResponse {
+                                    device_code: None,
                                     login_id: bg_login_id.clone(),
                                     account_id: Some(bg_account_id.clone()),
                                     auth_url: captured_url,
@@ -2520,11 +2671,13 @@ impl AccountRegistry {
                                     error: Some(message.clone()),
                                 },
                             );
-                            registry.mark_account_status(
-                                &bg_account_id,
-                                AccountStatus::Error { message },
-                                None,
-                            );
+                            if fresh {
+                                registry.mark_account_status(
+                                    &bg_account_id,
+                                    AccountStatus::Error { message },
+                                    None,
+                                );
+                            }
                         }
                     } else {
                         if let Some(stage) = &bg_staging
@@ -2539,6 +2692,7 @@ impl AccountRegistry {
                         registry.record_terminal_login(
                             bg_owner_key.clone(),
                             CliLoginStatusResponse {
+                                device_code: None,
                                 login_id: bg_login_id.clone(),
                                 account_id: Some(bg_account_id.clone()),
                                 auth_url: captured_url,
@@ -2546,11 +2700,13 @@ impl AccountRegistry {
                                 error: Some(message.clone()),
                             },
                         );
-                        registry.mark_account_status(
-                            &bg_account_id,
-                            AccountStatus::Error { message },
-                            None,
-                        );
+                        if fresh {
+                            registry.mark_account_status(
+                                &bg_account_id,
+                                AccountStatus::Error { message },
+                                None,
+                            );
+                        }
                     }
 
                     let _ = exit_tx.send(true);
@@ -2594,33 +2750,17 @@ impl AccountRegistry {
                 let current = self
                     .get_account(&account_id)
                     .unwrap_or_else(|| stored.to_wire());
-                let terminal_error = self
-                    .terminal_logins
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner())
-                    .get(&login_id)
-                    .and_then(|entry| {
-                        (entry.response.status == "error").then(|| {
-                            entry
-                                .response
-                                .error
-                                .clone()
-                                .unwrap_or_else(|| "CLI sign-in failed.".to_owned())
-                        })
-                    });
-                let (status_label, initial_error) = match &current.status {
-                    AccountStatus::Ready => ("completed", None),
-                    AccountStatus::Error { message } => ("error", Some(message.clone())),
-                    _ if terminal_error.is_some() => ("error", terminal_error),
-                    _ => ("pending", None),
+                let (status, error) = match self.cli_login_status_for_caller(&login_id, &owner_key)
+                {
+                    Ok(result) => (result.status, result.error),
+                    Err(error) => ("error".into(), Some(error)),
                 };
-
                 AddCliStartResponse {
                     login_id: Some(login_id),
                     account: Some(current),
                     auth_url,
-                    status: status_label.to_owned(),
-                    error: initial_error,
+                    status,
+                    error,
                 }
             }
         }
@@ -2790,6 +2930,7 @@ impl AccountRegistry {
             self.record_terminal_login(
                 entry.owner_key,
                 CliLoginStatusResponse {
+                    device_code: None,
                     login_id: login_id.to_owned(),
                     account_id: Some(account_id),
                     auth_url: captured_url,
@@ -3031,6 +3172,36 @@ impl AccountRegistry {
     }
 
     /// Updates mutable metadata (`label`, `enabled`, `customBaseUrl`) on a registered account.
+    pub(crate) fn replace_api_key(
+        &self,
+        id: &str,
+        key: &str,
+    ) -> Result<AccountMutationResponse, String> {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        self.ensure_accounts_loaded(&mut state)?;
+        let account = state
+            .accounts_doc
+            .accounts
+            .iter()
+            .find(|a| a.id == id)
+            .ok_or("Account not found.")?;
+        let AccountStorageSpec::EncryptedSecret { secret_ref } = &account.storage_spec else {
+            return Err("Select a direct API account.".into());
+        };
+        if key.trim().is_empty() {
+            return Err("Enter an API key.".into());
+        }
+        if let Some(url) = &account.custom_base_url {
+            validate_account_custom_base_url(url, true)?;
+        }
+        self.vault.store(secret_ref, key.trim())?;
+        Ok(AccountMutationResponse {
+            ok: true,
+            account: Some(account.to_wire()),
+            error: None,
+        })
+    }
+
     pub fn update(&self, req: UpdateAccountRequest) -> AccountMutationResponse {
         let mut guard = self
             .state
@@ -3296,6 +3467,13 @@ impl AccountRegistry {
             .state
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if guard.reauthenticating.contains(id) {
+            return RemoveAccountResponse {
+                ok: false,
+                cleared_roles: vec![],
+                error: Some("Cancel the pending login first.".into()),
+            };
+        }
         if let Err(err) = self.ensure_accounts_loaded(&mut guard) {
             return RemoveAccountResponse {
                 ok: false,
@@ -4120,26 +4298,84 @@ async fn scan_stream_for_url<R: tokio::io::AsyncRead + Unpin>(
     reader: R,
     tx: tokio::sync::mpsc::Sender<String>,
     kind: ProviderCliKind,
+    paired: bool,
+    code: Arc<StdMutex<Option<String>>>,
 ) {
+    let mut after_marker = false;
     let mut buf_reader = BufReader::new(reader);
     let mut line = String::new();
     while let Ok(read) = buf_reader.read_line(&mut line).await {
         if read == 0 {
             break;
         }
-        if let Some(url) = extract_https_url(&line)
-            && (kind != ProviderCliKind::Antigravity
-                || url::Url::parse(&url).is_ok_and(|u| {
-                    u.origin().ascii_serialization() == "https://accounts.google.com"
-                        && matches!(u.path(), "/o/oauth2/auth" | "/o/oauth2/v2/auth")
-                }))
+        if paired && kind == ProviderCliKind::Codex {
+            if after_marker && let Some(value) = codex_device_code(&line) {
+                *code.lock().unwrap_or_else(|p| p.into_inner()) = Some(value.to_owned());
+                after_marker = false;
+            } else if line.to_ascii_lowercase().contains("one-time code") {
+                after_marker = true;
+            }
+        }
+        if let Some(link) = extract_https_url(&line)
+            && ((kind != ProviderCliKind::Antigravity && !paired)
+                || allowed_login_link(&link, kind))
         {
-            let _ = tx.send(url).await;
-            // agy still writes progress after it reads the code. Closing its pipe now can abort sign-in.
-            let _ = tokio::io::copy(&mut buf_reader, &mut tokio::io::sink()).await;
-            break;
+            let _ = tx.send(link).await;
+            if !(paired && kind == ProviderCliKind::Codex) {
+                let _ = tokio::io::copy(&mut buf_reader, &mut tokio::io::sink()).await;
+                break;
+            }
         }
         line.clear();
+    }
+}
+
+// A full line following Codex's prompt, optionally wrapped in terminal color.
+pub(super) fn codex_device_code(line: &str) -> Option<&str> {
+    let text = line.trim();
+    let text = text
+        .strip_prefix("\x1b[")
+        .and_then(|s| s.split_once('m'))
+        .map_or(text, |(_, code)| code);
+    let text = text.split('\x1b').next()?;
+    let (left, right) = text.split_once('-')?;
+    [left, right]
+        .iter()
+        .all(|part| {
+            (4..=8).contains(&part.len())
+                && part
+                    .bytes()
+                    .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
+        })
+        .then_some(text)
+}
+
+fn allowed_login_link(raw: &str, kind: ProviderCliKind) -> bool {
+    let Ok(url) = url::Url::parse(raw) else {
+        return false;
+    };
+    if url.port().is_some() || !url.username().is_empty() || url.password().is_some() {
+        return false;
+    }
+    match kind {
+        ProviderCliKind::Codex => {
+            url.origin().ascii_serialization() == "https://auth.openai.com"
+                && url.path() == "/codex/device"
+        }
+        ProviderCliKind::Antigravity => {
+            url.origin().ascii_serialization() == "https://accounts.google.com"
+                && matches!(url.path(), "/o/oauth2/auth" | "/o/oauth2/v2/auth")
+        }
+        ProviderCliKind::ClaudeCode => {
+            matches!(
+                url.origin().ascii_serialization().as_str(),
+                "https://claude.ai" | "https://claude.com"
+            ) && matches!(url.path(), "/oauth/authorize" | "/cai/oauth/authorize")
+                && !url
+                    .query_pairs()
+                    .any(|(k, v)| k == "redirect_uri" && !v.starts_with("https://"))
+        }
+        ProviderCliKind::GenericPty => false,
     }
 }
 
@@ -4147,7 +4383,9 @@ fn extract_https_url(line: &str) -> Option<String> {
     let start = line.find("https://")?;
     let rest = &line[start..];
     let end = rest
-        .find(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | ')' | ']' | '>' | ','))
+        .find(|c: char| {
+            c.is_whitespace() || c.is_control() || matches!(c, '"' | '\'' | ')' | ']' | '>' | ',')
+        })
         .unwrap_or(rest.len());
     let candidate = &rest[..end];
     if candidate.len() > "https://".len() {

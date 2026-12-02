@@ -63,6 +63,80 @@ function mount(node: React.ReactNode) {
 }
 
 describe("AccountsSection", () => {
+	it("refuses changes on an older host without falling back to local accounts", async () => {
+		const list = vi.fn();
+		Reflect.set(window, "omp", {
+			accounts: { list },
+			accountTarget: () => ({
+				accounts: {
+					list: async () => {
+						throw new Error("[unsupported] Unknown method host.accounts");
+					},
+				},
+				orchestration: {},
+			}),
+		});
+		await mount(<AccountsSection device="mini" deviceName="Mac mini" sub="add" />);
+		expect(container?.textContent).toContain("Update Momo on Mac mini");
+		expect(container?.querySelector("[data-add-account-button]")).toBeNull();
+		expect(document.querySelector("[data-add-account-step]")).toBeNull();
+		expect(list).not.toHaveBeenCalled();
+	});
+
+	it("opens a paired account wizard against only the selected host", async () => {
+		const list = vi.fn(async () => ({ accounts: [], revision: 0 }));
+		const remoteList = vi.fn(async () => ({ accounts: [], revision: 0 }));
+		const probe = vi.fn(async () => ({ clis: [], ompInstalled: false }));
+		const accountTarget = vi.fn(() => ({ accounts: { list: remoteList, probeHost: probe }, orchestration: {} }));
+		Reflect.set(window, "omp", { accounts: { list }, accountTarget });
+		await mount(<AccountsSection device="mini" deviceName="Mac mini" sub="add" />);
+		expect(accountTarget).toHaveBeenCalledWith("mini");
+		expect(remoteList).toHaveBeenCalled();
+		expect(probe).toHaveBeenCalled();
+		expect(list).not.toHaveBeenCalled();
+		expect(document.body.textContent).toContain("Mac mini");
+	});
+
+	it.each(["ko", "en"] as const)("opens the Codex URL locally and shows its code in %s", async lang => {
+		await loadLocale(lang);
+		setLanguageOverride(lang);
+		const url = "https://auth.openai.com/codex/device";
+		const openExternal = vi.fn(async () => {});
+		const remote = {
+			list: async () => ({ accounts: [], revision: 0 }),
+			probeHost: async () => ({ clis: [] }),
+			addCliStart: vi.fn(async () => ({ status: "pending", loginId: "l", authUrl: url })),
+			addCliCancel: vi.fn(async () => ({ ok: true })),
+			cliLoginStatus: async () => ({ status: "pending", loginId: "l", authUrl: url, deviceCode: "DEMO-CODE" }),
+		};
+		const local = vi.fn();
+		Reflect.set(window, "omp", {
+			accounts: { list: local },
+			system: { openExternal },
+			accountTarget: () => ({ accounts: remote, orchestration: {} }),
+		});
+		try {
+			await mount(<AccountsSection device="mini" deviceName="맥미니" sub="add" />);
+			const click = (selector: string) =>
+				act(async () => {
+					document.querySelector<HTMLButtonElement>(selector)!.click();
+				});
+			expect(document.body.textContent).toContain(lang === "ko" ? "맥미니에 계정 추가" : "Add an account on 맥미니");
+			await click('[data-wizard-category="provider_cli"]');
+			await click('[data-wizard-backend="codex"]');
+			await click("[data-wizard-submit-cli-fresh]");
+			await click("[data-wizard-open-auth-url]");
+			expect(openExternal).toHaveBeenCalledWith(url);
+			await act(async () => {
+				await new Promise(resolve => setTimeout(resolve, 1350));
+			});
+			expect(document.querySelector("[data-device-code]")?.textContent).toBe("DEMO-CODE");
+			expect(local).not.toHaveBeenCalled();
+		} finally {
+			await act(async () => setLanguageOverride(null));
+		}
+	});
+
 	it("shows omp's providers for an OMP account under the one settings-models-accounts anchor", async () => {
 		const omp: RegisteredAccount = {
 			id: "acct_omp",

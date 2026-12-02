@@ -9,6 +9,15 @@
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
+    // On Windows a paired CLI uses this executable as its inert BROWSER.
+    #[cfg(windows)]
+    if std::env::var_os("MOMO_NO_LOGIN_BROWSER").is_some()
+        && std::env::args_os()
+            .nth(1)
+            .is_some_and(|url| url.to_string_lossy().starts_with("https://"))
+    {
+        return ExitCode::SUCCESS;
+    }
     // Main starts this binary beside every supervised command; it joins no job of its own, because a command's
     // descendant may be meant to outlive it.
     if std::env::args_os()

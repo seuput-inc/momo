@@ -2,7 +2,7 @@
  * Single registered account row/card for `Settings › Accounts` (Orca-inspired 1:N layout).
  */
 
-import { Pencil, RefreshCw, ShieldCheck, Trash2 } from "lucide-react";
+import { LogIn, Pencil, RefreshCw, ShieldCheck, Trash2 } from "lucide-react";
 import { useState } from "react";
 import { ipcBackendDisplayName } from "../../../../shared/account-channels";
 import { accountIdentitySubtitle, type RegisteredAccount } from "../../../../shared/accounts";
@@ -17,8 +17,10 @@ export interface AccountCardProps {
 	account: RegisteredAccount;
 	disambiguate: boolean;
 	busy?: boolean;
+	localUsage?: boolean;
 	onToggleEnabled: (account: RegisteredAccount, enabled: boolean) => Promise<void>;
 	onRename: (account: RegisteredAccount, label: string) => Promise<void>;
+	onReauthenticate?: (account: RegisteredAccount) => void;
 	onVerify: (account: RegisteredAccount) => Promise<void>;
 	onRemove: (account: RegisteredAccount) => Promise<void>;
 }
@@ -46,8 +48,10 @@ export function AccountCard({
 	account,
 	disambiguate,
 	busy = false,
+	localUsage = true,
 	onToggleEnabled,
 	onRename,
+	onReauthenticate,
 	onVerify,
 	onRemove,
 }: AccountCardProps) {
@@ -114,7 +118,7 @@ export function AccountCard({
 							</Badge>
 						)}
 						<Badge variant={status.variant}>{status.label}</Badge>
-						{account.enabled && <AccountUsageLimits accountId={account.id} />}
+						{account.enabled && localUsage && <AccountUsageLimits accountId={account.id} />}
 						{account.storage.kind !== "encrypted_secret" && account.storage.isolated && (
 							<Badge variant="default">
 								<ShieldCheck aria-hidden className="mr-0.5 inline size-3" />
@@ -148,6 +152,16 @@ export function AccountCard({
 						size="sm"
 						variant="ghost"
 					/>
+					{onReauthenticate && account.kind !== "omp" && (
+						<IconButton
+							disabled={busy}
+							icon={<LogIn />}
+							label={t("accounts.reauthenticate")}
+							onClick={() => onReauthenticate(account)}
+							size="sm"
+							variant="ghost"
+						/>
+					)}
 					<IconButton
 						disabled={busy || verifying}
 						icon={<RefreshCw />}

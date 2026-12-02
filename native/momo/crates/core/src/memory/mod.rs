@@ -331,7 +331,7 @@ pub(crate) async fn reading(timeout_ms: u64, scope: Scope) -> Result<Option<Read
 }
 
 #[cfg(windows)]
-async fn reading(_timeout_ms: u64, _scope: Scope) -> Result<Option<Reading>, Fault> {
+pub(crate) async fn reading(_timeout_ms: u64, _scope: Scope) -> Result<Option<Reading>, Fault> {
     blocking(|| {
         let (total_kb, free_kb, machine) = physical()?;
         if total_kb == 0 {

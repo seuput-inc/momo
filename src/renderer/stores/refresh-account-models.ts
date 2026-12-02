@@ -1,14 +1,16 @@
 import { translate } from "../lib/i18n";
 import { useAccountsStore } from "./accounts";
 
-export async function refreshAccountModels(): Promise<void> {
-	const store = useAccountsStore.getState();
+export async function refreshAccountModels(
+	store = useAccountsStore.getState(),
+	api = window.omp.accounts,
+): Promise<void> {
 	const errors = await Promise.all(
 		store.accounts
 			.filter(a => a.enabled && !(a.storage.kind === "omp_profile" && !a.storage.isolated))
 			.map(async account => {
 				try {
-					const result = await window.omp.accounts.verify({ id: account.id, modelsOnly: true });
+					const result = await api.verify({ id: account.id, modelsOnly: true });
 					if (result.ok) return null;
 					return `${account.label} — ${result.error ?? translate("modelPicker.refreshFailed")}`;
 				} catch (error) {

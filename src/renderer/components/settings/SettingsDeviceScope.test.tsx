@@ -146,8 +146,8 @@ describe("Settings for a tab on a paired host", () => {
 			true,
 			true,
 			true,
-			true,
-			true,
+			false,
+			false,
 		]);
 		// The narrow nav keeps its labels whole: the tag there is the device icon, named for screen readers.
 		expect(query('[data-settings-nav="appearance"] [data-this-device-tag]')?.getAttribute("aria-label")).toBe(
@@ -156,12 +156,20 @@ describe("Settings for a tab on a paired host", () => {
 		expect(["agent", "tools", "permissions", "workspace", "connections", "updates", "advanced"].some(navTag)).toBe(
 			false,
 		);
-		expect(query('[data-settings-nav="accounts"]')?.getAttribute("data-settings-scope")).toBe("app");
-		expect(query('[data-settings-nav="orchestration"]')?.getAttribute("data-settings-scope")).toBe("app");
+		expect(query('[data-settings-nav="accounts"]')?.getAttribute("data-settings-scope")).toBe("host");
+		expect(query('[data-settings-nav="orchestration"]')?.getAttribute("data-settings-scope")).toBe("host");
 		// The section header says whose settings these are only while a paired host's tab is focused.
 		expect(query("[data-settings-section-scope]")?.getAttribute("data-settings-section-scope")).toBe("app");
 		// An app section renders as usual, with no offline notice.
 		expect(query("[data-host-offline]")).toBeNull();
+	});
+
+	it.each(["accounts", "orchestration"])("prevents changes to offline %s on the selected host", async section => {
+		focusTab(HOST_ID, "offline");
+		await openSettings(section);
+		expect(query("[data-settings-section-scope=host]")?.textContent).toContain("Studio");
+		expect(query("[data-host-offline]")?.textContent).toContain("Studio is offline");
+		expect(query("[data-accounts-section], [data-orchestration-section], [data-add-account-button]")).toBeNull();
 	});
 
 	it("shows an offline notice in place of the host's sections, without the omp connection banner", async () => {

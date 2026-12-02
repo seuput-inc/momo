@@ -148,6 +148,7 @@
 		"preview:stream-poll",
 		"preview:visuals",
 		"project-origin:get",
+		"remote:accounts",
 		"remote:block-peer",
 		"remote:connect",
 		"remote:dismiss-forgotten",

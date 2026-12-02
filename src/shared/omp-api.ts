@@ -19,6 +19,7 @@ import {
 	ORCHESTRATION_CHANGED,
 	ORCHESTRATION_GET,
 	ORCHESTRATION_UPDATE,
+	REMOTE_ACCOUNTS,
 	TABS_SET_SELECTION,
 } from "./account-channels";
 import type { AccountRotationMode, AccountRotationState } from "./account-rotation";
@@ -336,6 +337,50 @@ export function createOmpApi(transport: OmpTransport, native?: OmpApi["windowChr
 
 	function subscribeTab<T>(channel: string, callback: (data: T, tabId: string) => void): () => void {
 		return subscribe<IpcActiveTabEnvelope<T>>(channel, envelope => callback(envelope.payload, envelope.tabId));
+	}
+
+	function accountTarget(device?: string): Pick<OmpApi, "accounts" | "orchestration"> {
+		const invoke = (channel: string, ...args: unknown[]) =>
+			device === undefined
+				? transport.invoke(channel, ...args)
+				: transport.invoke(REMOTE_ACCOUNTS, { device, channel, args });
+		return {
+			accounts: {
+				list: (revalidateModels?: boolean) =>
+					invoke(ACCOUNTS_LIST, revalidateModels ?? false) as Promise<AccountsListResponse>,
+				probeHost: () => invoke(ACCOUNTS_PROBE_HOST) as Promise<AccountsProbeHostResponse>,
+				addCliStart: (request: AccountsAddCliStartRequest) =>
+					invoke(ACCOUNTS_ADD_CLI_START, request) as Promise<AccountsAddCliStartResponse>,
+				addCliCancel: (request: AccountsAddCliCancelRequest) =>
+					invoke(ACCOUNTS_ADD_CLI_CANCEL, request) as Promise<AccountsAddCliCancelResponse>,
+				cliLoginStatus: (request: AccountsCliLoginStatusRequest) =>
+					invoke(ACCOUNTS_CLI_LOGIN_STATUS, request) as Promise<AccountsCliLoginStatusResponse>,
+				addApi: (request: AccountsAddApiRequest) =>
+					invoke(ACCOUNTS_ADD_API, request) as Promise<AccountMutationResponse>,
+				addOmp: (request: AccountsAddOmpRequest) =>
+					invoke(ACCOUNTS_ADD_OMP, request) as Promise<AccountMutationResponse>,
+				update: (request: AccountsUpdateRequest) =>
+					invoke(ACCOUNTS_UPDATE, request) as Promise<AccountMutationResponse>,
+				verify: (request: AccountsVerifyRequest) =>
+					invoke(ACCOUNTS_VERIFY, request) as Promise<AccountMutationResponse>,
+				remove: (request: AccountsRemoveRequest) =>
+					invoke(ACCOUNTS_REMOVE, request) as Promise<AccountsRemoveResponse>,
+				onChanged: device
+					? undefined
+					: (callback: (payload: AccountsListResponse) => void) =>
+							subscribe<AccountsListResponse>(ACCOUNTS_CHANGED, callback),
+			},
+
+			orchestration: {
+				get: () => invoke(ORCHESTRATION_GET) as Promise<OrchestrationGetResponse>,
+				update: (request: OrchestrationUpdateRequest) =>
+					invoke(ORCHESTRATION_UPDATE, request) as Promise<OrchestrationUpdateResponse>,
+				onChanged: device
+					? undefined
+					: (callback: (payload: OrchestrationGetResponse) => void) =>
+							subscribe<OrchestrationGetResponse>(ORCHESTRATION_CHANGED, callback),
+			},
+		};
 	}
 
 	return {
@@ -1112,38 +1157,8 @@ export function createOmpApi(transport: OmpTransport, native?: OmpApi["windowChr
 				transport.invoke(AGENT_HEALTH_CHECK, backend) as Promise<HealthCheckResponse>,
 		},
 
-		accounts: {
-			list: (revalidateModels?: boolean) =>
-				transport.invoke(ACCOUNTS_LIST, revalidateModels ?? false) as Promise<AccountsListResponse>,
-			probeHost: () => transport.invoke(ACCOUNTS_PROBE_HOST) as Promise<AccountsProbeHostResponse>,
-			addCliStart: (request: AccountsAddCliStartRequest) =>
-				transport.invoke(ACCOUNTS_ADD_CLI_START, request) as Promise<AccountsAddCliStartResponse>,
-			addCliCancel: (request: AccountsAddCliCancelRequest) =>
-				transport.invoke(ACCOUNTS_ADD_CLI_CANCEL, request) as Promise<AccountsAddCliCancelResponse>,
-			cliLoginStatus: (request: AccountsCliLoginStatusRequest) =>
-				transport.invoke(ACCOUNTS_CLI_LOGIN_STATUS, request) as Promise<AccountsCliLoginStatusResponse>,
-			addApi: (request: AccountsAddApiRequest) =>
-				transport.invoke(ACCOUNTS_ADD_API, request) as Promise<AccountMutationResponse>,
-			addOmp: (request: AccountsAddOmpRequest) =>
-				transport.invoke(ACCOUNTS_ADD_OMP, request) as Promise<AccountMutationResponse>,
-			update: (request: AccountsUpdateRequest) =>
-				transport.invoke(ACCOUNTS_UPDATE, request) as Promise<AccountMutationResponse>,
-			verify: (request: AccountsVerifyRequest) =>
-				transport.invoke(ACCOUNTS_VERIFY, request) as Promise<AccountMutationResponse>,
-			remove: (request: AccountsRemoveRequest) =>
-				transport.invoke(ACCOUNTS_REMOVE, request) as Promise<AccountsRemoveResponse>,
-			onChanged: (callback: (payload: AccountsListResponse) => void) =>
-				subscribe<AccountsListResponse>(ACCOUNTS_CHANGED, callback),
-		},
-
-		orchestration: {
-			get: () => transport.invoke(ORCHESTRATION_GET) as Promise<OrchestrationGetResponse>,
-			update: (request: OrchestrationUpdateRequest) =>
-				transport.invoke(ORCHESTRATION_UPDATE, request) as Promise<OrchestrationUpdateResponse>,
-			onChanged: (callback: (payload: OrchestrationGetResponse) => void) =>
-				subscribe<OrchestrationGetResponse>(ORCHESTRATION_CHANGED, callback),
-		},
-
+		...accountTarget(),
+		accountTarget,
 		/** The registered accounts' usage, served by the core (`crates/core/src/usage`). */
 		usage: {
 			overview: (sort?: UsageSort) =>

@@ -231,6 +231,18 @@ pub(crate) fn ipc_get_state(ctx: IpcContext, args: Vec<Value>) -> Handled {
     ipc_value("getState", ctx, args)
 }
 
+/// The desktop controlling the paired computer is the only permitted origin.
+pub(crate) fn ipc_accounts(ctx: IpcContext, args: Vec<Value>) -> Handled {
+    if ctx.caller.window.is_none()
+        || ctx.caller.conn_id.is_some()
+        || ctx.caller.device_id.is_some()
+        || ctx.caller.native_window == Some(false)
+    {
+        return Box::pin(async { Err(Fault::new("forbidden", "Desktop window required")) });
+    }
+    ipc_value("accounts", ctx, args)
+}
+
 pub(crate) fn ipc_set_device_section_order(ctx: IpcContext, args: Vec<Value>) -> Handled {
     Box::pin(async move {
         let _ = ask_ipc("setDeviceSectionOrder", ctx, args).await?;

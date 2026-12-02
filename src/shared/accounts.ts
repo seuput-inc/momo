@@ -100,6 +100,7 @@ export const AccountsProbeHostResponseSchema = z.object({
 export type AccountsProbeHostResponse = z.infer<typeof AccountsProbeHostResponseSchema>;
 
 export type AccountsAddCliStartRequest =
+	| { mode: "reauthenticate"; id: string }
 	| { mode: "submit_code"; loginId: string; code: string }
 	| {
 			backend: BackendId;
@@ -124,6 +125,7 @@ export interface AccountsCliLoginStatusResponse {
 	loginId: string;
 	accountId?: string | null;
 	authUrl?: string | null;
+	deviceCode?: string | null;
 	status: "pending" | "completed" | "error" | "not_found";
 	error?: string | null;
 }
@@ -150,6 +152,7 @@ export interface AccountsAddOmpRequest {
 }
 
 export interface AccountsUpdateRequest {
+	apiKey?: string;
 	id: string;
 	label?: string;
 	enabled?: boolean;

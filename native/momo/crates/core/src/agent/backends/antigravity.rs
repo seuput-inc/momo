@@ -1444,6 +1444,18 @@ impl AntigravitySessionRuntime {
 static ACTIVE_LOGINS: std::sync::LazyLock<StdMutex<HashMap<PathBuf, (usize, String)>>> =
     std::sync::LazyLock::new(|| StdMutex::new(HashMap::new()));
 
+/// An active session may still flush a refreshed token when it exits.
+pub(crate) fn with_inactive_profile(
+    dir: &std::path::Path,
+    replace: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
+    let active = ACTIVE_LOGINS.lock().unwrap_or_else(|e| e.into_inner());
+    if active.contains_key(&dir.join(".gemini").join(crate::accounts::store::AGY_TOKEN)) {
+        return Err("Close active Antigravity sessions before signing in again.".into());
+    }
+    replace()
+}
+
 pub(crate) struct EphemeralAntigravityAuth {
     pub(crate) auth_path: PathBuf,
     registry: Arc<crate::accounts::AccountRegistry>,

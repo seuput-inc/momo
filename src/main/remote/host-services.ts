@@ -50,6 +50,7 @@ import {
 	canonicalLocalPath,
 	resolveSessionPathWithinRoot,
 } from "../../../resources/gui-bridge/stock-helper/session-path";
+import { pairedAccountRequest } from "../../shared/account-channels";
 import { ACCOUNT_ROTATION_MODES } from "../../shared/account-rotation";
 import { AGENT_CARD_PREFIX, type AgentReviewResult, reviewUnmerged } from "../../shared/agent-control";
 import { BOT_CREATE_REFUSED, type SharedBotsDelta } from "../../shared/bots";
@@ -351,6 +352,22 @@ export interface HostMemory {
 	conclusionsPush(peerId: string, params: MemoryConclusionPushParams): Promise<MemoryConclusionPushReply>;
 	/** The device may still use this computer: paired, its node not blocked. */
 	allows(peerId: string): boolean;
+}
+
+/** The link supplies the caller identity. Only the receiving core selects its store. */
+export async function servePairedAccounts(deviceId: string, params: unknown, client = core()) {
+	const { channel, args } = pairedAccountRequest(params);
+	const { result } = await client.call<{ value: unknown }>(
+		"ipc.call",
+		{
+			caller: { key: `paired-account:${deviceId}`, deviceId: deviceId, nativeWindow: false },
+			channel,
+			dir: "invoke",
+			args,
+		},
+		{ timeoutMs: 120_000 },
+	);
+	return result.value;
 }
 
 export interface HostServicesDeps {
@@ -2026,6 +2043,8 @@ export class LocalHostServices implements HostServices {
 				return this.#deps.machine.setModelSetupResearchPick(
 					parse(ModelSetupResearchPickSchema, method, params).pick,
 				);
+			case "host.accounts":
+				return servePairedAccounts(peer.deviceId, params);
 			case "host.accountRotation.get":
 				return this.#deps.machine.accountRotation();
 			case "host.accountRotation.set":

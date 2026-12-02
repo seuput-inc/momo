@@ -1056,6 +1056,10 @@ export function createHarnessTransport(prefs: Record<string, unknown>): { transp
 			case ACCOUNTS_ADD_CLI_START: {
 				const req = payload as AccountsAddCliStartRequest;
 				if (req.mode === "submit_code") return { loginId: req.loginId, status: "pending" };
+				if (req.mode === "reauthenticate") {
+					const account = fixtureAccounts.find(row => row.id === req.id);
+					return { account, status: account ? "completed" : "error" };
+				}
 				const ts = Date.now();
 				const account: RegisteredAccount = {
 					id: `acct_cli_${ts}`,

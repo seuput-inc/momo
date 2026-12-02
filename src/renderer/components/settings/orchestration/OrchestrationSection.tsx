@@ -11,11 +11,12 @@ import { useEffect, useId, useState } from "react";
 import { cx } from "../../../lib/format";
 import { useT } from "../../../lib/i18n";
 import * as accountOps from "../../../stores/account-ops";
-import { hasAccountsApi, registerAccountOps, useAccountsStore } from "../../../stores/accounts";
-import { registerOrchestrationOps, useOrchestrationStore } from "../../../stores/orchestration";
+import { hasAccountsApi, registerAccountOps } from "../../../stores/accounts";
+import { registerOrchestrationOps } from "../../../stores/orchestration";
 import { toastError } from "../../../stores/toast";
 import { useUiStore } from "../../../stores/ui";
 import { Banner, Button, SkeletonRows } from "../../common";
+import { AccountTargetNotice, type AccountTargetProps, useAccountTarget } from "../accounts/account-target";
 import { FallbackModelsSection } from "../FallbackModelsSection";
 import { ModelCompareSection } from "../ModelCompareSection";
 import { ModelRolesSection } from "../ModelRolesSection";
@@ -30,9 +31,12 @@ registerOrchestrationOps(accountOps);
 
 const DEFAULT_PATHS = ["defaultThinkingLevel"] as const;
 
-export function OrchestrationSection({ sub }: { sub?: string }) {
+export function OrchestrationSection({ sub, device, deviceName }: AccountTargetProps) {
+	const { accountsStore: useAccountsStore, orchestrationStore: useOrchestrationStore } = useAccountTarget(device);
 	const t = useT();
 	const accountsApiAvailable = hasAccountsApi();
+	const accountsLoaded = useAccountsStore(state => state.loaded);
+	const accountsError = useAccountsStore(state => state.error);
 	const accounts = useAccountsStore(state => state.accounts);
 	const loadAccounts = useAccountsStore(state => state.load);
 	const config = useOrchestrationStore(state => state.config);
@@ -62,7 +66,7 @@ export function OrchestrationSection({ sub }: { sub?: string }) {
 	}, [sub]);
 
 	const hasOmpAccount = accounts.some(account => account.kind === "omp");
-	const showOmpAdvanced = !accountsApiAvailable || hasOmpAccount;
+	const showOmpAdvanced = !device && (!accountsApiAvailable || hasOmpAccount);
 
 	const runSave = async (action: Promise<{ ok: boolean; error?: string | null }>) => {
 		const res = await action;
@@ -70,6 +74,18 @@ export function OrchestrationSection({ sub }: { sub?: string }) {
 			toastError({ title: t("orchestration.error.saveFailed"), error: res.error ?? "" });
 		}
 	};
+
+	if (device && (!window.omp.accountTarget || error || accountsError || !loaded || !accountsLoaded))
+		return (
+			<AccountTargetNotice
+				name={deviceName ?? device}
+				error={error || accountsError}
+				retry={() => {
+					void loadAccounts(true);
+					void loadOrchestration(true);
+				}}
+			/>
+		);
 
 	return (
 		<div className="flex flex-col gap-6" data-orchestration-section="true" id="settings-orchestration">

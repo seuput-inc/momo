@@ -3492,17 +3492,17 @@ async fn agy_sign_in_requires_the_initiators_code_and_authenticated_acp_session_
                 label: "Agy".into(),
                 mode: CliAddMode::FreshLogin,
             },
-            "device:a",
+            "paired-account:a",
         )
         .await;
     let id = result.login_id.unwrap();
     assert_eq!(result.status, "pending");
     assert!(
-        reg.answer_cli_login(&id, "device:b", "fixture-code")
+        reg.answer_cli_login(&id, "paired-account:b", "fixture-code")
             .await
             .is_err()
     );
-    reg.answer_cli_login(&id, "device:a", "fixture-code")
+    reg.answer_cli_login(&id, "paired-account:a", "fixture-code")
         .await
         .unwrap();
     let account = result.account.unwrap();
@@ -3991,4 +3991,115 @@ async fn catalog_forced_join_retries_a_changed_account() {
         registry.get_account(&account.id).unwrap().cached_models[0].id,
         "current"
     );
+}
+
+#[test]
+fn paired_codex_reads_only_the_printed_device_code() {
+    assert_eq!(
+        super::store::codex_device_code("\x1b[94mABCD-12345\x1b[0m"),
+        Some("ABCD-12345")
+    );
+    assert_eq!(super::store::codex_device_code("a token ABCD-12345"), None);
+}
+
+#[tokio::test]
+async fn paired_cli_sign_in_uses_device_auth_or_manual_code_and_separates_owners() {
+    let profile = tempfile::tempdir().unwrap();
+    let bin = tempfile::tempdir().unwrap();
+    #[cfg(unix)]
+    let scripts = [
+        (
+            "codex",
+            r#"#!/bin/sh
+test "$*" = "--version" && { echo "1.2.3"; exit 0; }
+test -n "$BROWSER" && test "$*" = "login --device-auth" || exit 1
+echo 'https://auth.openai.com/codex/device'
+echo 'Enter this one-time code'
+echo 'DEMO-CODE'
+sleep 30
+"#,
+        ),
+        (
+            "claude",
+            r#"#!/bin/sh
+test "$*" = "auth status --json" && { echo '{"loggedIn":true}'; exit 0; }
+test "$*" = "--version" && { echo "2.1.330"; exit 0; }
+test -n "$BROWSER" && test "$*" = "auth login" || exit 1
+echo 'https://claude.ai/oauth/authorize'
+read -r code && test "$code" = "fixture"
+"#,
+        ),
+    ];
+    #[cfg(windows)]
+    let scripts = [
+        (
+            "codex",
+            "@echo off\r\nif \"%*\"==\"--version\" (echo 1.2.3& exit /b 0)\r\nif not \"%*\"==\"login --device-auth\" exit /b 1\r\nif \"%BROWSER%\"==\"\" exit /b 1\r\necho https://auth.openai.com/codex/device\r\necho Enter this one-time code\r\necho DEMO-CODE\r\nping -n 30 127.0.0.1 >nul\r\n",
+        ),
+        (
+            "claude",
+            "@echo off\r\nif \"%*\"==\"--version\" (echo 2.1.330& exit /b 0)\r\nif \"%*\"==\"auth status --json\" (echo {\"loggedIn\":true}& exit /b 0)\r\nif \"%BROWSER%\"==\"\" exit /b 1\r\necho https://claude.ai/oauth/authorize\r\nset /p code=\r\nif \"%code%\"==\"fixture\" exit /b 0\r\nexit /b 1\r\n",
+        ),
+    ];
+    for (name, script) in scripts {
+        create_fake_cli_bin(bin.path(), name, script);
+    }
+    let mut env = empty_discovery_env();
+    env.path_dirs.push(bin.path().into());
+    let reg = Arc::new(isolated_registry(profile.path()).with_discovery_env(env));
+    let owner = "paired-account:mini";
+    for kind in [ProviderCliKind::Codex, ProviderCliKind::ClaudeCode] {
+        let res = reg
+            .add_cli_start_for_caller(
+                AddCliStartRequest {
+                    label: "Remote".into(),
+                    mode: CliAddMode::FreshLogin,
+                    backend: BackendId::ProviderCli(kind),
+                },
+                owner,
+            )
+            .await;
+        let id = res.login_id.unwrap();
+        assert_eq!(res.status, "pending");
+        assert!(reg.cli_login_status_for_caller(&id, "local").is_err());
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            loop {
+                let st = reg.cli_login_status_for_caller(&id, owner).unwrap();
+                if st.auth_url.is_some()
+                    && (kind != ProviderCliKind::Codex
+                        || st.device_code.as_deref() == Some("DEMO-CODE"))
+                {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .unwrap();
+        if kind == ProviderCliKind::Codex {
+            assert!(reg.add_cli_cancel(&id).await.ok);
+        } else {
+            reg.answer_cli_login(&id, owner, "fixture").await.unwrap();
+            tokio::time::timeout(std::time::Duration::from_secs(10), async {
+                while reg.cli_login_status_for_caller(&id, owner).unwrap().status == "pending" {
+                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                }
+            })
+            .await
+            .unwrap();
+            assert_eq!(
+                reg.cli_login_status_for_caller(&id, owner).unwrap().status,
+                "completed"
+            );
+            let account_id = res.account.unwrap().id;
+            let renewed = reg.reauthenticate(&account_id, owner).await.unwrap();
+            assert_eq!(renewed.account.unwrap().id, account_id);
+            assert!(reg.reauthenticate(&account_id, owner).await.is_err());
+            assert!(reg.add_cli_cancel(&renewed.login_id.unwrap()).await.ok);
+            assert_eq!(
+                reg.get_account(&account_id).unwrap().status,
+                AccountStatus::Ready
+            );
+        }
+    }
 }

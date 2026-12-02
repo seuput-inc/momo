@@ -147,6 +147,7 @@ describe("IPC channel policy", () => {
 		expect(boundary.map(([channel]) => channel).sort()).toEqual(
 			[
 				...expected,
+				accountChannels.REMOTE_ACCOUNTS,
 				IPC_COMMANDS.OPEN_BOT_CHAT,
 				preview.PREVIEW_PROFILES,
 				PROFILES_COMMAND,

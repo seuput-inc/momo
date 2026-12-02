@@ -24,6 +24,7 @@ import {
 	ORCHESTRATION_CHANGED,
 	ORCHESTRATION_GET,
 	ORCHESTRATION_UPDATE,
+	REMOTE_ACCOUNTS,
 	TABS_SET_SELECTION,
 } from "../../shared/account-channels";
 import {
@@ -163,6 +164,7 @@ export type IpcChannel =
 	| typeof ACCOUNTS_ADD_CLI_START
 	| typeof ACCOUNTS_ADD_CLI_CANCEL
 	| typeof ACCOUNTS_CLI_LOGIN_STATUS
+	| typeof REMOTE_ACCOUNTS
 	| typeof ACCOUNTS_ADD_API
 	| typeof ACCOUNTS_ADD_OMP
 	| typeof ACCOUNTS_UPDATE
@@ -764,6 +766,7 @@ export const IPC_POLICY: Record<IpcChannel, ChannelPolicy> = {
 	[AGENT_RESOLVE_BACKEND]: { dir: "invoke", permission: "workspace", mode: "pass" },
 	[AGENT_HEALTH_CHECK]: { dir: "invoke", permission: "workspace", mode: "pass" },
 	// Account-First multi-account registry, orchestration, and atomic per-tab selection.
+	[REMOTE_ACCOUNTS]: { dir: "invoke", permission: "accounts-admin", mode: "boundary" },
 	[ACCOUNTS_LIST]: { dir: "invoke", permission: "workspace", mode: "pass" },
 	[ACCOUNTS_PROBE_HOST]: { dir: "invoke", permission: "workspace", mode: "pass" },
 	[ACCOUNTS_ADD_CLI_START]: { dir: "invoke", permission: "accounts-admin", mode: "pass" },

@@ -19,11 +19,12 @@ import {
 import { useUsageOverviewFeed } from "../../../hooks/use-usage-overview";
 import { useT } from "../../../lib/i18n";
 import * as accountOps from "../../../stores/account-ops";
-import { hasAccountsApi, registerAccountOps, useAccountsStore } from "../../../stores/accounts";
-import { registerOrchestrationOps, useOrchestrationStore } from "../../../stores/orchestration";
+import { hasAccountsApi, registerAccountOps } from "../../../stores/accounts";
+import { registerOrchestrationOps } from "../../../stores/orchestration";
 import { refreshAccountModels } from "../../../stores/refresh-account-models";
 import { toast, toastError } from "../../../stores/toast";
 import { Banner, Button, Card, EmptyState, IconButton, SkeletonRows, Switch } from "../../common";
+import { AccountTargetNotice, type AccountTargetProps, useAccountTarget } from "../accounts/account-target";
 import { OwnedSchemaSettings } from "../OwnedSchemaSettings";
 import { ProvidersSection } from "../providers/ProvidersSection";
 import { SettingsSection } from "../SettingsLayout";
@@ -39,7 +40,8 @@ const KIND_TITLE_KEY = {
 	omp: "accounts.kind.omp",
 } as const;
 
-export function AccountsSection({ sub }: { sub?: string }) {
+export function AccountsSection({ sub, device, deviceName }: AccountTargetProps) {
+	const { accountsStore: useAccountsStore, orchestrationStore: useOrchestrationStore } = useAccountTarget(device);
 	const t = useT();
 	const accountsApiAvailable = hasAccountsApi();
 	const accounts = useAccountsStore(state => state.accounts);
@@ -54,9 +56,10 @@ export function AccountsSection({ sub }: { sub?: string }) {
 	const config = useOrchestrationStore(state => state.config);
 	const save = useOrchestrationStore(state => state.save);
 	const canSave = useOrchestrationStore(state => state.loaded && !state.saving);
-	useUsageOverviewFeed(accounts.length > 0 && Boolean(window.omp?.usage?.overview));
+	useUsageOverviewFeed(!device && accounts.length > 0 && Boolean(window.omp?.usage?.overview));
 
 	const [refreshing, setRefreshing] = useState(false);
+	const [renew, setRenew] = useState<RegisteredAccount | null>(null);
 	const [wizardOpen, setWizardOpen] = useState(sub === "add");
 	const [busyId, setBusyId] = useState<string | null>(null);
 
@@ -76,6 +79,8 @@ export function AccountsSection({ sub }: { sub?: string }) {
 		try {
 			const res = await updateAccount({ id: account.id, enabled });
 			if (!res.ok) toastError({ title: t("accounts.error.updateFailed"), error: res.error ?? "" });
+		} catch (error) {
+			toastError({ title: t("accounts.error.updateFailed"), error });
 		} finally {
 			setBusyId(null);
 		}
@@ -86,6 +91,8 @@ export function AccountsSection({ sub }: { sub?: string }) {
 		try {
 			const res = await updateAccount({ id: account.id, label });
 			if (!res.ok) toastError({ title: t("accounts.error.updateFailed"), error: res.error ?? "" });
+		} catch (error) {
+			toastError({ title: t("accounts.error.updateFailed"), error });
 		} finally {
 			setBusyId(null);
 		}
@@ -100,6 +107,8 @@ export function AccountsSection({ sub }: { sub?: string }) {
 			} else {
 				toastError({ title: t("accounts.error.verifyFailed"), error: res.error ?? "" });
 			}
+		} catch (error) {
+			toastError({ title: t("accounts.error.verifyFailed"), error });
 		} finally {
 			setBusyId(null);
 		}
@@ -123,6 +132,8 @@ export function AccountsSection({ sub }: { sub?: string }) {
 			} else {
 				toastError({ title: t("accounts.error.removeFailed"), error: res.error ?? "" });
 			}
+		} catch (error) {
+			toastError({ title: t("accounts.error.removeFailed"), error });
 		} finally {
 			setBusyId(null);
 		}
@@ -131,7 +142,10 @@ export function AccountsSection({ sub }: { sub?: string }) {
 	const grouped = groupAccountsByRuntimeKind(accounts).filter(group => group.accounts.length > 0);
 	const hasOmpAccount = accounts.some(account => account.kind === "omp");
 	// In legacy OMP-only test harnesses where `window.omp.accounts` is absent, show the OMP ProvidersSection directly.
-	const showOmpProviders = !accountsApiAvailable || hasOmpAccount;
+	const showOmpProviders = !device && (!accountsApiAvailable || hasOmpAccount);
+
+	if (device && (!window.omp.accountTarget || error || !loaded))
+		return <AccountTargetNotice name={deviceName ?? device} error={error} retry={() => void load(true)} />;
 
 	return (
 		<div className="flex flex-col gap-6" data-accounts-section="true" id="settings-accounts">
@@ -146,7 +160,10 @@ export function AccountsSection({ sub }: { sub?: string }) {
 									loading={refreshing}
 									onClick={() => {
 										setRefreshing(true);
-										void refreshAccountModels()
+										void refreshAccountModels(
+											useAccountsStore.getState(),
+											device ? window.omp.accountTarget(device).accounts : window.omp.accounts,
+										)
 											.catch(error => toastError({ title: t("modelPicker.refresh"), error }))
 											.finally(() => setRefreshing(false));
 									}}
@@ -230,12 +247,17 @@ export function AccountsSection({ sub }: { sub?: string }) {
 										{group.accounts.map(account => (
 											<AccountCard
 												account={account}
+												localUsage={!device}
 												busy={busyId === account.id}
 												disambiguate={hasMultipleAccountsForBackend(accounts, account.backend)}
 												key={account.id}
 												onRemove={handleRemove}
 												onRename={handleRename}
 												onToggleEnabled={handleToggleEnabled}
+												onReauthenticate={account => {
+													setRenew(account);
+													setWizardOpen(true);
+												}}
 												onVerify={handleVerify}
 											/>
 										))}
@@ -263,10 +285,16 @@ export function AccountsSection({ sub }: { sub?: string }) {
 			)}
 
 			<AddAccountModal
+				accountsStore={useAccountsStore}
+				renew={renew}
+				deviceName={device ? (deviceName ?? device) : undefined}
 				onAdded={() => {
 					void reloadOrchestration(true);
 				}}
-				onClose={() => setWizardOpen(false)}
+				onClose={() => {
+					setWizardOpen(false);
+					setRenew(null);
+				}}
 				open={wizardOpen}
 			/>
 		</div>
