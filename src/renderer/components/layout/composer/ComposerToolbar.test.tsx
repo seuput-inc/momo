@@ -307,6 +307,29 @@ describe("model chip", () => {
 		expect(tip).toContain(resolved);
 	});
 
+	it("marks a Fast or Ultrafast chat on the chip and says so in its name and tooltip", async () => {
+		useModelStore.setState({
+			model: { provider: "acme", id: "gpt-5-5", name: "GPT 5.5" },
+			availableThinkingLevels: [],
+			fastModeSupported: true,
+			ultrafastSupported: true,
+		});
+		await render();
+		const chip = () => container.querySelector("button[data-model-chip]") as unknown as HTMLElement;
+		// Standard: no glyph, nothing said.
+		expect(chip().querySelector("[data-model-speed]")).toBeNull();
+		expect(chip().querySelector(".sr-only")?.textContent).not.toContain(translate("input.fast.on"));
+
+		await act(async () => useModelStore.setState({ fastModeEnabled: true }));
+		expect(chip().querySelector("[data-model-speed]")?.getAttribute("data-model-speed")).toBe("fast");
+		expect(chip().querySelector(".sr-only")?.textContent).toContain(translate("input.fast.on"));
+		expect(await tooltipOf(chip())).toContain(translate("input.fast.on"));
+
+		await act(async () => useModelStore.setState({ ultrafastEnabled: true }));
+		expect(chip().querySelector("[data-model-speed]")?.getAttribute("data-model-speed")).toBe("ultrafast");
+		expect(chip().querySelector(".sr-only")?.textContent).toContain(translate("input.ultrafast.on"));
+	});
+
 	it("keeps the person's model while a fallback answers, and says the turn runs on the stand-in", async () => {
 		const fable = { provider: "anthropic", id: "claude-fable-5-2", name: "Claude Fable 5.2" };
 		const sol = { provider: "openai-codex", id: "gpt-6.1-sol", name: "GPT-6.1 SOL" };

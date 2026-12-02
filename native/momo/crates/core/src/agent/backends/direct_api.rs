@@ -33,6 +33,7 @@ use crate::agent::journal::{
     now_unix_ms, parse_direct_journal_id, sanitize_journal_id,
 };
 use crate::agent::parsers::direct_sse::DirectSseParser;
+use crate::agent::speed::SpeedMode;
 use crate::agent::types::{
     AgentCapabilities, AgentError, AgentEvent, ApprovalDecision, ApprovalKind, ApprovalMode,
     BackendId, DirectApiProvider, InstalledBackend, ResumeHandle, SessionLifecycleState,
@@ -511,25 +512,39 @@ pub fn build_http_request_with_sub_provider(
             if let Some(key) = clean_key {
                 auth_headers.push(SecretHeader::new("x-api-key", key));
             }
-            build_anthropic_body(
+            let mut body = build_anthropic_body(
                 model,
                 spec.system_prompt.as_deref(),
                 messages,
                 tools,
                 max_tokens.unwrap_or(DEFAULT_ANTHROPIC_MAX_TOKENS),
-            )
+            );
+            // Fast mode: `speed: "fast"` behind its beta, on the Claude models that serve it (`agent::speed`).
+            if spec.speed == SpeedMode::Fast
+                && crate::agent::speed::claude_model_offers_fast(model)
+                && let Some(obj) = body.as_object_mut()
+            {
+                headers.push((
+                    "anthropic-beta".to_owned(),
+                    ANTHROPIC_FAST_MODE_BETA.to_owned(),
+                ));
+                obj.insert("speed".to_owned(), json!("fast"));
+            }
+            body
         }
         DirectApiProvider::OpenAi => {
             if let Some(key) = clean_key {
                 auth_headers.push(SecretHeader::new("authorization", format!("Bearer {key}")));
             }
-            build_openai_responses_body(
+            let mut body = build_openai_responses_body(
                 model,
                 spec.system_prompt.as_deref(),
                 messages,
                 tools,
                 max_tokens,
-            )
+            );
+            insert_service_tier(&mut body, spec.speed.openai_service_tier());
+            body
         }
         DirectApiProvider::Google
         | DirectApiProvider::OpenRouter
@@ -559,6 +574,22 @@ pub fn build_http_request_with_sub_provider(
             {
                 obj.insert("provider".to_owned(), json!({ "order": [sub] }));
             }
+            // OpenRouter passes `service_tier` to its OpenAI- and Google-family upstreams, priority only; a relay
+            // takes the OpenAI tiers it reported; Gemini's OpenAI-compatible endpoint has no tier field.
+            let tier = match provider {
+                DirectApiProvider::OpenRouter => (spec.speed == SpeedMode::Fast
+                    && crate::agent::speed::speed_support(
+                        backend,
+                        model,
+                        effective_sub_provider,
+                        None,
+                    )
+                    .fast)
+                    .then_some("priority"),
+                DirectApiProvider::OpenAiCompatible => spec.speed.openai_service_tier(),
+                _ => None,
+            };
+            insert_service_tier(&mut body, tier);
             body
         }
     };
@@ -571,6 +602,18 @@ pub fn build_http_request_with_sub_provider(
     };
     validate_direct_api_url(&request.url, request.carries_credentials())?;
     Ok(request)
+}
+
+/// Anthropic's Fast mode beta (`speed: "fast"`), as stock omp's `pi-ai` sends it.
+const ANTHROPIC_FAST_MODE_BETA: &str = "fast-mode-2026-02-01";
+
+/// Adds an OpenAI-family `service_tier` to a request body.
+fn insert_service_tier(body: &mut Value, tier: Option<&str>) {
+    if let Some(tier) = tier
+        && let Some(obj) = body.as_object_mut()
+    {
+        obj.insert("service_tier".to_owned(), json!(tier));
+    }
 }
 
 fn is_supported_text_mime(mime: &str) -> bool {
@@ -1890,13 +1933,13 @@ impl AgentAdapter for DirectApiAdapter {
                     .map(str::to_owned),
             };
             // This turn's standing instructions go in the request's own system field, never into the history.
-            let turn_spec = std::sync::Arc::new(match input.system_prompt.as_deref() {
-                Some(system) => {
-                    let mut spec = runtime.spec.clone();
+            let turn_spec = std::sync::Arc::new({
+                let mut spec = runtime.spec.clone();
+                if let Some(system) = input.system_prompt.as_deref() {
                     spec.system_prompt = Some(system.to_owned());
-                    spec
                 }
-                None => runtime.spec.clone(),
+                spec.speed = runtime.spec.effective_speed(Some(&input));
+                spec
             });
             let initial_req = build_http_request_with_sub_provider(
                 provider,
@@ -2588,6 +2631,87 @@ mod tests {
         )
         .unwrap_err();
         assert_eq!(missing.code(), "not_installed");
+    }
+
+    #[test]
+    fn speed_reaches_each_direct_api_in_its_own_field() {
+        use crate::agent::speed::SpeedMode;
+        let messages = [ConversationMessage::user("hi")];
+        let request = |provider, speed, model: &str| {
+            let mut spec = SessionSpec::new("tab-api", "/repo");
+            spec.speed = speed;
+            build_http_request(
+                provider,
+                &spec,
+                &messages,
+                &[],
+                Some("sk-test"),
+                Some(model),
+            )
+            .unwrap()
+        };
+        let beta = |req: &DirectApiHttpRequest| {
+            req.headers
+                .iter()
+                .find(|(name, _)| name == "anthropic-beta")
+                .map(|(_, value)| value.clone())
+        };
+
+        let fast = request(
+            DirectApiProvider::Anthropic,
+            SpeedMode::Fast,
+            "claude-opus-5-5",
+        );
+        assert_eq!(fast.body["speed"], "fast");
+        assert_eq!(beta(&fast).as_deref(), Some("fast-mode-2026-02-01"));
+        for (speed, model) in [
+            (SpeedMode::Standard, "claude-opus-5-5"),
+            (SpeedMode::Fast, "claude-sonnet-4-6"),
+        ] {
+            let req = request(DirectApiProvider::Anthropic, speed, model);
+            assert!(req.body.get("speed").is_none());
+            assert_eq!(beta(&req), None);
+        }
+
+        let tier = |provider, speed, model: &str| {
+            request(provider, speed, model)
+                .body
+                .get("service_tier")
+                .cloned()
+        };
+        assert_eq!(
+            tier(DirectApiProvider::OpenAi, SpeedMode::Fast, "gpt-5.4"),
+            Some(json!("priority"))
+        );
+        assert_eq!(
+            tier(DirectApiProvider::OpenAi, SpeedMode::Ultrafast, "gpt-5.4"),
+            Some(json!("ultrafast"))
+        );
+        assert_eq!(
+            tier(DirectApiProvider::OpenAi, SpeedMode::Standard, "gpt-5.4"),
+            None
+        );
+        assert_eq!(
+            tier(
+                DirectApiProvider::OpenRouter,
+                SpeedMode::Fast,
+                "openai/gpt-5.4"
+            ),
+            Some(json!("priority"))
+        );
+        // OpenRouter never forwards Ultrafast, and Gemini's OpenAI-compatible endpoint has no tier field.
+        assert_eq!(
+            tier(
+                DirectApiProvider::OpenRouter,
+                SpeedMode::Ultrafast,
+                "openai/gpt-5.4"
+            ),
+            None
+        );
+        assert_eq!(
+            tier(DirectApiProvider::Google, SpeedMode::Fast, "gemini-2.5-pro"),
+            None
+        );
     }
 
     #[tokio::test]

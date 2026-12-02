@@ -2006,6 +2006,8 @@ export interface RpcSessionState {
 	sessionName?: string | null;
 	fastModeEnabled: boolean;
 	fastModeActive: boolean;
+	/** Stock `/fast` realizes a faster service tier on the active model (priority / Claude fast mode). */
+	fastModeSupported?: boolean;
 	/** Stock `/fast ultra` applies to the active model (OpenAI's ultrafast tier). */
 	ultrafastSupported?: boolean;
 	/** The active model runs on the ultrafast tier (implies `fastModeEnabled`). */

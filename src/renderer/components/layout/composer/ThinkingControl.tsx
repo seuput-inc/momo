@@ -8,14 +8,21 @@
  * through `set_thinking_level`, which the agent resolves/clamps per model. The
  * receipt is authoritative and is applied directly, but only to the tab and
  * session that asked.
+ *
+ * Speed tier field beside it (`SpeedModeField`): Standard, Fast and Ultrafast as one explicit choice, offered only where
+ * the active model has a faster tier (`fastModeSupported` / `ultrafastSupported`, from get_state — stock's own
+ * preconditions on OMP, Rust `agent::speed` on agent lanes). A model with no faster tier shows no row: no fake modes.
+ * Selection goes through the model store's `setSpeedMode`, whose receipt is authoritative. Both fields live in this
+ * first-screen module because the model picker and the lazily loaded account picker share them: a module only the
+ * pickers import would make the dialogs' chunk export it and lose its facade (`scripts/pwa-plugin.ts`).
  */
 
-import { Brain } from "lucide-react";
-import { useId } from "react";
+import { Brain, Gauge, Zap } from "lucide-react";
+import { useId, useState } from "react";
 import { type RpcThinkingLevelState, THINKING_LEVEL_VALUES, type ThinkingLevel } from "../../../../shared/rpc-types";
 import { useT } from "../../../lib/i18n";
 import { useTabRpc } from "../../../lib/tab-rpc";
-import { type ModelStore, useModelStore } from "../../../stores/model";
+import { type ModelStore, type SpeedMode, speedModeOf, speedModeOptions, useModelStore } from "../../../stores/model";
 import { useSessionStore } from "../../../stores/session";
 import { sessionRuntimeStore, useRuntimeTabId } from "../../../stores/session-runtime-context";
 import { useTabsStore } from "../../../stores/tabs";
@@ -130,5 +137,58 @@ export function ThinkingLevelField({ variant = "row" }: { variant?: "row" | "seg
 			selectOnArrow
 			value={current}
 		/>
+	);
+}
+
+/** The Run sheet's glyphs for the same tiers; Standard has none. */
+const ICONS = { standard: undefined, fast: Zap, ultrafast: Gauge } as const;
+
+/** The tiers the active model offers; empty when it has none faster than Standard. */
+export function useSpeedModeOptions(): SpeedMode[] {
+	const fastModeSupported = useModelStore(s => s.fastModeSupported);
+	const ultrafastSupported = useModelStore(s => s.ultrafastSupported);
+	const options = speedModeOptions({ fastModeSupported, ultrafastSupported });
+	return options.length > 1 ? options : [];
+}
+
+export function SpeedModeField() {
+	const t = useT();
+	const labelId = useId();
+	const options = useSpeedModeOptions();
+	const fastModeEnabled = useModelStore(s => s.fastModeEnabled);
+	const fastModeActive = useModelStore(s => s.fastModeActive);
+	const ultrafastEnabled = useModelStore(s => s.ultrafastEnabled);
+	const setSpeedMode = useModelStore(s => s.setSpeedMode);
+	const [pending, setPending] = useState(false);
+	if (options.length === 0) return null;
+
+	const current = speedModeOf({ fastModeEnabled, ultrafastEnabled });
+	const select = (mode: SpeedMode) => {
+		if (pending || mode === current) return;
+		setPending(true);
+		void setSpeedMode(mode).finally(() => setPending(false));
+	};
+	const idle = current !== "standard" && !fastModeActive;
+	return (
+		<div className="flex flex-col gap-1.5" data-speed-mode={current}>
+			<span className="text-sc-sm font-medium text-(--sc-text)" id={labelId}>
+				{t("input.speed.label")}
+			</span>
+			<SegmentedChoice
+				aria-busy={pending}
+				aria-labelledby={labelId}
+				className="w-full"
+				fit="equal"
+				onChange={select}
+				optionAttr="data-speed-option"
+				options={options.map(mode => ({ value: mode, label: t(`input.speed.name.${mode}`), icon: ICONS[mode] }))}
+				value={current}
+			/>
+			<span className="text-sc-xs text-(--sc-text-muted)">
+				{idle
+					? `${t(`input.speed.desc.${current}`)} ${t("input.runSettings.fastInactive")}`
+					: t(`input.speed.desc.${current}`)}
+			</span>
+		</div>
 	);
 }

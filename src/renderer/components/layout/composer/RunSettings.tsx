@@ -115,6 +115,7 @@ const TILE_COLUMNS = "grid-cols-[minmax(0,1.1fr)_minmax(0,1fr)]";
  */
 export function SpeedFields() {
 	const t = useT();
+	const fastSupported = useModelStore(s => s.fastModeSupported);
 	const fastEnabled = useModelStore(s => s.fastModeEnabled);
 	const fastActive = useModelStore(s => s.fastModeActive);
 	const toggleFastMode = useModelStore(s => s.toggleFastMode);
@@ -126,6 +127,7 @@ export function SpeedFields() {
 	const slowScope = useModelStore(s => s.slowModeScope);
 	const toggleSlowMode = useModelStore(s => s.toggleSlowMode);
 	const fastIdle = fastEnabled && !fastActive;
+	if (!fastSupported && !fastEnabled && !slowSupported && !ultrafastSupported) return null;
 	return (
 		// Tiles pair up; a tile left alone on its row (Fast without Slow, Ultrafast after the pair) takes the whole row,
 		// so its switch lines up at the right edge with the rows above instead of stopping mid-sheet.
@@ -133,19 +135,22 @@ export function SpeedFields() {
 			className={cx("-mx-1.5 grid gap-x-1 [&>:last-child:nth-child(odd)]:col-span-2", TILE_COLUMNS)}
 			data-switch-grid
 		>
-			<SwitchTile
-				infoEnd
-				checked={fastEnabled}
-				data-fast-mode
-				description={
-					fastIdle
-						? `${t("input.runSettings.fastDesc")} ${t("input.runSettings.fastInactive")}`
-						: t("input.runSettings.fastDesc")
-				}
-				icon={<Zap className={cx(fastIdle && "opacity-50")} />}
-				label={t("input.runSettings.fast")}
-				onCheckedChange={() => void toggleFastMode()}
-			/>
+			{/* Offered only where the model has a faster tier; a tier left on elsewhere stays visible to turn off. */}
+			{(fastSupported || fastEnabled) && (
+				<SwitchTile
+					infoEnd
+					checked={fastEnabled}
+					data-fast-mode
+					description={
+						fastIdle
+							? `${t("input.runSettings.fastDesc")} ${t("input.runSettings.fastInactive")}`
+							: t("input.runSettings.fastDesc")
+					}
+					icon={<Zap className={cx(fastIdle && "opacity-50")} />}
+					label={t("input.runSettings.fast")}
+					onCheckedChange={() => void toggleFastMode()}
+				/>
+			)}
 			{slowSupported && (
 				<SwitchTile
 					infoEnd

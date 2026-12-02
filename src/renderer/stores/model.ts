@@ -29,6 +29,8 @@ export interface ModelStore {
 	thinkingAutoResolved: ThinkingLevel | undefined;
 	/** Levels the active model supports; empty = model does not reason. */
 	availableThinkingLevels: ThinkingLevel[];
+	/** A faster service tier exists for the active model (priority / Claude fast mode); off = no Fast choice. */
+	fastModeSupported: boolean;
 	fastModeEnabled: boolean;
 	fastModeActive: boolean;
 	/** Stock `/fast ultra` applies to the active model (OpenAI's ultrafast tier). */
@@ -67,6 +69,8 @@ export interface ModelStore {
 	toggleSlowMode: () => Promise<void>;
 	/** Stock `/fast ultra` (on) or back to off; applies the returned fast state. */
 	toggleUltrafastMode: () => Promise<void>;
+	/** Pick one speed tier: Standard is `/fast off` (it clears Ultrafast too), Fast `/fast on`, Ultrafast `/fast ultra`. */
+	setSpeedMode: (mode: SpeedMode) => Promise<void>;
 	reset: () => void;
 }
 
@@ -78,6 +82,7 @@ const SELECTION_KEYS = [
 	"thinkingLevel",
 	"thinkingConfigured",
 	"availableThinkingLevels",
+	"fastModeSupported",
 	"fastModeEnabled",
 	"fastModeActive",
 	"ultrafastSupported",
@@ -89,6 +94,23 @@ const SELECTION_KEYS = [
 
 export type ModelSelection = Pick<ModelStore, (typeof SELECTION_KEYS)[number]>;
 
+/** One speed tier per chat (Rust `agent::speed::SpeedMode`). */
+export type SpeedMode = "standard" | "fast" | "ultrafast";
+
+/** The tier the chat runs on: Ultrafast implies fast mode is on too. */
+export function speedModeOf(state: Pick<ModelStore, "fastModeEnabled" | "ultrafastEnabled">): SpeedMode {
+	if (state.ultrafastEnabled) return "ultrafast";
+	return state.fastModeEnabled ? "fast" : "standard";
+}
+
+/** The tiers the active model offers, Standard first; just Standard when it has no faster tier. */
+export function speedModeOptions(state: Pick<ModelStore, "fastModeSupported" | "ultrafastSupported">): SpeedMode[] {
+	const modes: SpeedMode[] = ["standard"];
+	if (state.fastModeSupported) modes.push("fast");
+	if (state.ultrafastSupported) modes.push("ultrafast");
+	return modes;
+}
+
 /** The selection half of a `get_state` snapshot. */
 export function snapshotModelSelection(state: RpcSessionState): ModelSelection {
 	return {
@@ -98,6 +120,7 @@ export function snapshotModelSelection(state: RpcSessionState): ModelSelection {
 		thinkingLevel: state.thinkingLevel,
 		thinkingConfigured: state.thinkingConfigured,
 		availableThinkingLevels: state.availableThinkingLevels ?? [],
+		fastModeSupported: state.fastModeSupported ?? false,
 		fastModeEnabled: state.fastModeEnabled,
 		fastModeActive: state.fastModeActive,
 		ultrafastSupported: state.ultrafastSupported ?? false,
@@ -136,6 +159,7 @@ const initialState = {
 	thinkingConfigured: undefined as ThinkingLevel | "auto" | undefined,
 	thinkingAutoResolved: undefined as ThinkingLevel | undefined,
 	availableThinkingLevels: [] as ThinkingLevel[],
+	fastModeSupported: false,
 	fastModeEnabled: false,
 	fastModeActive: false,
 	ultrafastSupported: false,
@@ -229,20 +253,7 @@ export const createModelStore = (command: TabCommand = activeTabCommand) =>
 					refreshPending: update.refreshPending,
 					generation: update.generation,
 				}),
-			toggleFastMode: async () => {
-				const res = await command({ type: "set_fast_mode", enabled: !get().fastModeEnabled });
-				if (res.success) {
-					const data = res.data as { enabled?: boolean; active?: boolean } | undefined;
-					// Stock's on is the priority tier and its off clears ultrafast too.
-					set({
-						fastModeEnabled: data?.enabled ?? false,
-						fastModeActive: data?.active ?? false,
-						ultrafastEnabled: false,
-					});
-				} else {
-					toastError({ title: translate("model.fastMode"), error: res });
-				}
-			},
+			toggleFastMode: () => get().setSpeedMode(get().fastModeEnabled ? "standard" : "fast"),
 			toggleSlowMode: async () => {
 				const res = await command({ type: "set_slow_mode", enabled: !get().slowModeEnabled });
 				if (res.success) {
@@ -252,17 +263,26 @@ export const createModelStore = (command: TabCommand = activeTabCommand) =>
 					toastError({ title: translate("input.runSettings.slow"), error: res });
 				}
 			},
-			toggleUltrafastMode: async () => {
-				const res = await command({ type: "set_ultrafast_mode", enabled: !get().ultrafastEnabled });
+			toggleUltrafastMode: () => get().setSpeedMode(get().ultrafastEnabled ? "standard" : "ultrafast"),
+			setSpeedMode: async mode => {
+				const res = await command(
+					mode === "ultrafast"
+						? { type: "set_ultrafast_mode", enabled: true }
+						: { type: "set_fast_mode", enabled: mode === "fast" },
+				);
 				if (res.success) {
 					const data = res.data as { enabled?: boolean; active?: boolean; ultrafast?: boolean } | undefined;
+					// Stock's `/fast on` is the priority tier and its off clears ultrafast too.
 					set({
 						fastModeEnabled: data?.enabled ?? false,
 						fastModeActive: data?.active ?? false,
 						ultrafastEnabled: data?.ultrafast ?? false,
 					});
 				} else {
-					toastError({ title: translate("input.runSettings.ultrafast"), error: res });
+					toastError({
+						title: translate(mode === "ultrafast" ? "input.runSettings.ultrafast" : "model.fastMode"),
+						error: res,
+					});
 				}
 			},
 			reset: () => set(initialState),

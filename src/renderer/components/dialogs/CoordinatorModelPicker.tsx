@@ -53,7 +53,7 @@ import {
 	SkeletonRows,
 	Spinner,
 } from "../common";
-import { ThinkingLevelField } from "../layout/composer/ThinkingControl";
+import { SpeedModeField, ThinkingLevelField, useSpeedModeOptions } from "../layout/composer/ThinkingControl";
 import { ProviderMark } from "../settings/providers/ProviderMark";
 
 const DESKTOP_FLEX_BODY =
@@ -99,6 +99,7 @@ export function CoordinatorModelPicker() {
 	const loadOrchestration = useOrchestrationStore(state => state.load);
 	const isStreaming = useSessionStore(state => state.isStreaming);
 	const supportsThinking = useModelStore(state => state.availableThinkingLevels.length > 0);
+	const hasSpeedModes = useSpeedModeOptions().length > 0;
 
 	const [query, setQuery] = useState("");
 	const [activeIndex, setActiveIndex] = useState(0);
@@ -462,6 +463,12 @@ export function CoordinatorModelPicker() {
 				{supportsThinking && activeAccounts.length > 0 && (
 					<div className="shrink-0 border-t border-(--sc-divider) px-3 py-2" data-model-picker-thinking>
 						<ThinkingLevelField variant="segmented" />
+					</div>
+				)}
+				{/* Speed beside effort: only where the model in use has a faster tier (no row otherwise). */}
+				{hasSpeedModes && activeAccounts.length > 0 && (
+					<div className="shrink-0 border-t border-(--sc-divider) px-3 py-2" data-model-picker-speed>
+						<SpeedModeField />
 					</div>
 				)}
 

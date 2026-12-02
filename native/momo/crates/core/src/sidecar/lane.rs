@@ -511,6 +511,9 @@ pub struct OpenParams {
     /// older lane and opens a replacement lane on a new account/backend.
     #[serde(default)]
     pub initial_history: Vec<crate::agent::types::HistoryMessage>,
+    /// A fresh tab's serving speed from its orchestration role (`agent::speed`); a restored tab's handle keeps its own.
+    #[serde(default)]
+    pub speed: Option<crate::agent::SpeedMode>,
 }
 
 #[derive(Clone, Default, PartialEq, Debug)]
@@ -991,6 +994,9 @@ impl Lane {
                     params.sub_provider,
                     params.isolated_env,
                 );
+                if let Some(speed) = params.speed {
+                    agent = agent.with_speed(speed);
+                }
                 if !is_omp && !params.initial_history.is_empty() {
                     agent.handoff_history = params.initial_history.clone();
                 }
@@ -1549,6 +1555,9 @@ impl Lane {
                 return;
             }
         };
+        if let Some(handle) = self.agent.take_changed_handle() {
+            self.emit("sidecar.resumeHandle", json!({ "resumeHandle": handle }));
+        }
         if switched && was_omp && self.running.is_some() {
             self.stop_child(None);
         } else if !switched && self.agent.is_omp() && self.running.is_some() {
@@ -2226,6 +2235,7 @@ impl Lane {
                     if sw.clear_resume_handle {
                         self.agent.resume_handle = None;
                     }
+                    self.agent.clamp_speed();
                     self.agent.transcript.reset();
                 } else if let Some(acct) = self.agent.account_id.clone() {
                     let account_still_enabled = match &self.accounts_override {
@@ -2269,7 +2279,7 @@ impl Lane {
                         handle.set_account_id(acct.clone());
                     }
                     let native_id = handle.native_id.clone();
-                    self.agent.resume_handle = Some(handle.clone());
+                    let handle = self.agent.adopt_handle(handle);
                     self.set_tab_session(Some(native_id), false);
                     // R16 B3: The session's journal exists from its start (a switch seeds it with the prior conversation):
                     // the pool saves its handle now, so a quit before the first turn reopens this journal, not a new one.
@@ -2431,7 +2441,7 @@ impl Lane {
                         .store(true, std::sync::atomic::Ordering::Relaxed);
                     if let Some(handle) = resume_handle.as_deref().cloned() {
                         let native_id = handle.native_id.clone();
-                        self.agent.resume_handle = Some(handle.clone());
+                        let handle = self.agent.adopt_handle(handle);
                         self.set_tab_session(Some(native_id), false);
                         self.emit("sidecar.resumeHandle", json!({ "resumeHandle": handle }));
                     }
@@ -2442,7 +2452,7 @@ impl Lane {
                         .store(false, std::sync::atomic::Ordering::Relaxed);
                     if let Some(handle) = resume_handle.as_deref().cloned() {
                         let native_id = handle.native_id.clone();
-                        self.agent.resume_handle = Some(handle.clone());
+                        let handle = self.agent.adopt_handle(handle);
                         self.set_tab_session(Some(native_id), false);
                         self.emit("sidecar.resumeHandle", json!({ "resumeHandle": handle }));
                     }
@@ -2484,7 +2494,7 @@ impl Lane {
                 self.agent.active = None;
                 if let Some(handle) = hibernated.handle {
                     let native_id = handle.native_id.clone();
-                    self.agent.resume_handle = Some(handle.clone());
+                    let handle = self.agent.adopt_handle(handle);
                     self.set_tab_session(Some(native_id), false);
                     self.emit("sidecar.resumeHandle", json!({ "resumeHandle": handle }));
                 }
@@ -3346,6 +3356,10 @@ impl Lane {
                 &mut reply,
             ) {
                 Ok(DispatchOutcome::Immediate(response)) => {
+                    // A speed change (or a model change that reset it) rewrote the handle: the pool saves it.
+                    if let Some(handle) = self.agent.take_changed_handle() {
+                        self.emit("sidecar.resumeHandle", json!({ "resumeHandle": handle }));
+                    }
                     self.answer_event(seq, Some(response.to_string().into_bytes()));
                     if let Some(reply) = reply {
                         let _ = reply.send(Ok(()));

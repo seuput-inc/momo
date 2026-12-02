@@ -147,7 +147,15 @@ Once active branches `#12` (`sidecar/lane`, `memory`, `pool`, `procs`), `#11` (`
 | **MCP bridge (`mcp_hub`)** | Yes (`--mcp-config` pointing at loopback `mcp_hub`) | Yes (`-c mcp_servers.*` / `app-server` MCP config) | Yes (ACP MCP servers) | No | Yes (native `gui-bridge` + stock MCP extensions) | Yes (Rust tool loop translates `mcp_hub` tools into native tool schemas) |
 | **Installed-CLI detection** | `PATH` + login-shell + known install paths (`claude --version`) | `PATH` + login-shell + WSL guest-native filter (`codex --version`) | `PATH` (`agy --version`; per-mode minimum checked at session start: Ask and Read only 1.5.8, Auto approve 1.3.5 or 1.4.4 on Windows, Full access 1.1.15) | Configured command path check | `omp-runtime` package check + `MIN_OMP_VERSION` + Bun floor | Zero CLI needed (detects configured API key / local base URL reachability) |
 | **Spawn `PATH`** | Main's login-shell `PATH` (`tools::ipc::spawn_path`, put on the session's `env` by the lane and on the sign-in child by `accounts.addCliStart`) with the CLI's own folder first (`build_tokio_command`): a Finder-launched core inherits launchd's bare `PATH`, under which an npm-installed `codex` (`#!/usr/bin/env node`) exits 127 | same | same | same | Main's own (`ompPathEnv`) | n/a |
+| **Speed tiers (Fast / Ultrafast)** | Fast on Opus 4.8 / Opus 5 ids only (Claude Code's own gate), `--fast-mode on\|off`; no Ultrafast | Fast (`priority`) unless the reported tiers omit it, Ultrafast only when reported; `serviceTier` on `thread/start`/`thread/resume`/`turn/start`, `-c service_tier=` for `exec` | None (`agy` has no flag) | None | Stock decides live (`/fast`, bridge `composer.state.fastModeSupported`/`ultrafastSupported`); Rust offers none itself | Anthropic: Fast on the same Claude ids (`speed:"fast"` + `anthropic-beta: fast-mode-2026-02-01`); OpenAI: `service_tier` priority, Ultrafast when reported; OpenRouter: priority for OpenAI/Google upstreams; Compat: reported tiers only; Google: none |
 | **Child process footprint** | 1 CLI process (+ tool children) | 1 `app-server` process (shareable) or 1 `exec` process | 1 `agy` process | 1 PTY + shell | 1 Bun/`omp` process + `gui-bridge` socket | **0 child processes** (in-core Rust task; ephemeral tool children only) |
+
+Speed tiers have one owner, `crates/core/src/agent/speed.rs` (`SpeedMode`, `speed_support`): the agent lane answers
+`fastModeSupported`/`ultrafastSupported` in `get_state` from it, refuses `set_fast_mode`/`set_ultrafast_mode` where the
+model has no such tier, clamps the chat back to Standard when a model or account switch lands on one without it, and
+keeps the chat's tier on its resume handle (`metadata.speed`, saved by the pool like any handle). Orchestration roles keep
+theirs on `AccountModelRef.speed`, clamped on save (`accounts::store`), and reach a new lane as `sidecar.open {speed}`
+only while it has no handle of its own. Accounts report the tiers per model as `AccountModelDescriptor.speedModes`.
 
 ---
 

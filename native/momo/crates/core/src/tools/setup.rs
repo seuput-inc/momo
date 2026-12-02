@@ -208,6 +208,7 @@ mod backend_readiness_tests {
                 account_id: "acc-direct".into(),
                 model_id: "claude-sonnet-4-6".into(),
                 sub_provider: None,
+                speed: Default::default(),
             }),
             ..OrchestrationConfig::default()
         };

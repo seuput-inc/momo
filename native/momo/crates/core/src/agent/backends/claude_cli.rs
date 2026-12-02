@@ -125,6 +125,13 @@ pub fn build_claude_command(
     if let Some(model) = effective_model {
         args.push("--model".to_owned());
         args.push(model.to_owned());
+        // Claude Code's own Fast mode switch, stated both ways on a model that has it so a fast mode saved in the
+        // account's Claude Code settings never runs unseen; a model without it gets no flag (`agent::speed`).
+        if crate::agent::speed::claude_model_offers_fast(model) {
+            let fast = spec.effective_speed(turn) == crate::agent::speed::SpeedMode::Fast;
+            args.push("--fast-mode".to_owned());
+            args.push(if fast { "on" } else { "off" }.to_owned());
+        }
     }
 
     args.push("--permission-mode".to_owned());
@@ -867,6 +874,63 @@ mod tests {
                 "12",
             ]
         );
+    }
+
+    #[test]
+    fn fast_mode_rides_claude_codes_own_flag_only_on_models_that_offer_it() {
+        use crate::agent::speed::SpeedMode;
+        let fast_flag = |args: &[String]| {
+            args.iter()
+                .position(|arg| arg == "--fast-mode")
+                .map(|at| args[at + 1].clone())
+        };
+        let mut spec = SessionSpec::new("tab-claude", "/repo");
+        spec.model = Some("claude-opus-5-5".to_owned());
+        let mut turn = TurnInput::text("hi");
+        turn.speed = Some(SpeedMode::Fast);
+        let cmd = build_claude_command(
+            PathBuf::from("claude"),
+            &spec,
+            Some(&turn),
+            None,
+            false,
+            None,
+        );
+        assert_eq!(fast_flag(&cmd.args).as_deref(), Some("on"));
+        // Standard on a Fast-capable model says so, so a fast mode Claude Code saved earlier never runs unseen.
+        turn.speed = Some(SpeedMode::Standard);
+        let cmd = build_claude_command(
+            PathBuf::from("claude"),
+            &spec,
+            Some(&turn),
+            None,
+            false,
+            None,
+        );
+        assert_eq!(fast_flag(&cmd.args).as_deref(), Some("off"));
+        // The session's speed applies to a turn that names none.
+        spec.speed = SpeedMode::Fast;
+        let cmd = build_claude_command(
+            PathBuf::from("claude"),
+            &spec,
+            Some(&TurnInput::text("hi")),
+            None,
+            false,
+            None,
+        );
+        assert_eq!(fast_flag(&cmd.args).as_deref(), Some("on"));
+        // A model without Fast mode gets no flag at all (an older Claude Code would refuse an unknown one).
+        turn.speed = Some(SpeedMode::Fast);
+        turn.model_override = Some("claude-sonnet-4-6".to_owned());
+        let cmd = build_claude_command(
+            PathBuf::from("claude"),
+            &spec,
+            Some(&turn),
+            None,
+            false,
+            None,
+        );
+        assert_eq!(fast_flag(&cmd.args), None);
     }
 
     #[test]

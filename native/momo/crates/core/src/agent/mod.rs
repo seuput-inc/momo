@@ -17,6 +17,7 @@ pub mod omp_contract;
 pub mod parsers;
 pub mod registry;
 pub mod service;
+pub mod speed;
 pub mod tools;
 pub mod types;
 
@@ -54,6 +55,7 @@ pub use service::{
     ResolveBackendRequest, ResolveBackendResponse, SkipReasonDto, SkippedBackendReport,
     backend_display_name, redact_secrets,
 };
+pub use speed::{SpeedMode, SpeedSupport, speed_support};
 pub use tools::{LocalToolExecutor, LocalToolPolicy, builtin_tool_schemas, resolve_confined_path};
 pub use types::{
     AgentCapabilities, AgentError, AgentEvent, ApprovalDecision, ApprovalKind, ApprovalMode,

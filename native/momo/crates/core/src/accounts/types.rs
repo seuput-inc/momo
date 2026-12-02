@@ -77,6 +77,14 @@ pub struct AccountModelDescriptor {
     pub reasoning: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context_window: Option<u64>,
+    /// Service-tier ids the provider reported for this model (Codex `serviceTiers[].id`, an OpenAI-compatible
+    /// `/models` row's `service_tiers`); `None` when it reported none. Refines [`crate::agent::speed::speed_support`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub service_tiers: Option<Vec<String>>,
+    /// Speed tiers beyond Standard this model offers on its account (`fast`, `ultrafast`): computed for the wire
+    /// ([`StoredAccount::to_wire`]), never trusted from a stored file.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub speed_modes: Vec<crate::agent::speed::SpeedMode>,
 }
 
 /// Wire-safe summary describing how an account stores its credentials/profile.
@@ -248,7 +256,21 @@ impl StoredAccount {
                 .custom_base_url
                 .as_deref()
                 .and_then(super::store::sanitize_stored_custom_base_url),
-            cached_models: self.cached_models.clone(),
+            cached_models: self
+                .cached_models
+                .iter()
+                .map(|model| {
+                    let mut model = model.clone();
+                    model.speed_modes = crate::agent::speed::speed_support(
+                        self.backend,
+                        &model.id,
+                        model.sub_provider.as_deref(),
+                        model.service_tiers.as_deref(),
+                    )
+                    .modes();
+                    model
+                })
+                .collect(),
             status: self.status.clone(),
             created_at_ms: self.created_at_ms,
             updated_at_ms: self.updated_at_ms,
@@ -265,6 +287,13 @@ pub struct AccountModelRef {
     pub model_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sub_provider: Option<String>,
+    /// The role's serving speed (`agent::speed`); kept only while the model offers it
+    /// (`store::clamp_orchestration_speeds`).
+    #[serde(
+        default,
+        skip_serializing_if = "crate::agent::speed::SpeedMode::is_standard"
+    )]
+    pub speed: crate::agent::speed::SpeedMode,
 }
 
 /// Failure classes that may trigger orchestration fallback chains.

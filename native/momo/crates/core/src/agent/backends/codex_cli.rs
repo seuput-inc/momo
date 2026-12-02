@@ -247,6 +247,11 @@ pub fn build_codex_exec_command(
         args.push(profile.name().to_owned());
     }
     args.extend(policy.parent.iter().map(|s| (*s).to_owned()));
+    // Codex's own `service_tier` setting (`priority` = Fast, `ultrafast`), a parent option like the sandbox's `-c`.
+    if let Some(tier) = spec.effective_speed(Some(turn)).openai_service_tier() {
+        args.push("-c".to_owned());
+        args.push(format!("service_tier={}", toml_basic_string(tier)));
+    }
     if effective_resume.is_some() {
         args.push("resume".to_owned());
     }
@@ -508,6 +513,8 @@ pub struct AppServerThread<'a> {
     pub developer_instructions: Option<&'a str>,
     /// A thread Codex keeps no rollout of (the sandbox check at start).
     pub ephemeral: bool,
+    /// The thread's `serviceTier` (`priority` = Fast, `ultrafast`); `None` leaves Codex's standard speed.
+    pub service_tier: Option<&'a str>,
 }
 
 impl AppServerThread<'_> {
@@ -545,6 +552,9 @@ impl AppServerThread<'_> {
         if self.ephemeral {
             params.insert("ephemeral".to_owned(), json!(true));
         }
+        if let Some(tier) = self.service_tier {
+            params.insert("serviceTier".to_owned(), json!(tier));
+        }
         params
     }
 }
@@ -576,16 +586,36 @@ pub fn app_server_thread_resume_frame(
     })
 }
 
-/// JSON-RPC 2.0 `turn/start` frame submitting one user prompt to an open `app-server` thread.
-pub fn app_server_turn_start_frame(request_id: u64, thread_id: &str, prompt: &str) -> Value {
+/// JSON-RPC 2.0 `turn/start` frame submitting one user prompt to an open `app-server` thread. `model` and `speed`
+/// apply to this turn and the ones after (`turn/start`'s `model` / `serviceTier`); a turn at Standard says `default`,
+/// Codex's id for standard speed, so a thread that ran Fast goes back.
+pub fn app_server_turn_start_frame(
+    request_id: u64,
+    thread_id: &str,
+    prompt: &str,
+    model: Option<&str>,
+    speed: Option<crate::agent::speed::SpeedMode>,
+) -> Value {
+    let mut params = serde_json::Map::new();
+    params.insert("threadId".to_owned(), json!(thread_id));
+    params.insert(
+        "input".to_owned(),
+        json!([{ "type": "text", "text": prompt }]),
+    );
+    if let Some(model) = model.filter(|m| !m.is_empty()) {
+        params.insert("model".to_owned(), json!(model));
+    }
+    if let Some(speed) = speed {
+        params.insert(
+            "serviceTier".to_owned(),
+            json!(speed.openai_service_tier().unwrap_or("default")),
+        );
+    }
     json!({
         "jsonrpc": "2.0",
         "id": request_id,
         "method": "turn/start",
-        "params": {
-            "threadId": thread_id,
-            "input": [{ "type": "text", "text": prompt }],
-        }
+        "params": Value::Object(params),
     })
 }
 
@@ -1501,6 +1531,7 @@ impl CodexSessionRuntime {
             policy,
             developer_instructions: None,
             ephemeral: false,
+            service_tier: self.spec.speed.openai_service_tier(),
         };
         let frame = match self.spec.resume.as_ref() {
             Some(handle) => {
@@ -1544,6 +1575,7 @@ impl CodexSessionRuntime {
             policy,
             developer_instructions: None,
             ephemeral: true,
+            service_tier: None,
         };
         let result = self
             .app_server_request(app_server_thread_start_frame(self.next_id(), &thread))
@@ -2239,7 +2271,13 @@ impl AgentAdapter for CodexCliAdapter {
                     });
                 };
                 let rpc_id = runtime.next_id();
-                let frame = app_server_turn_start_frame(rpc_id, &thread_id, &effective_prompt);
+                let frame = app_server_turn_start_frame(
+                    rpc_id,
+                    &thread_id,
+                    &effective_prompt,
+                    input.model_override.as_deref(),
+                    input.speed,
+                );
                 runtime.enqueue_app_server_turn(rpc_id, my_gen, input.turn_id.clone());
                 if let Err(err) = runtime.send_app_server_frame(&frame) {
                     runtime.cancel_app_server_turn(rpc_id);
@@ -2777,6 +2815,85 @@ mod tests {
         .map(|built| built.args)
     }
 
+    /// Fast and Ultrafast reach Codex as its own `service_tier` (`priority` / `ultrafast`): `-c` on the parent
+    /// `exec` (before `resume`, which takes it nowhere else), `serviceTier` on the app-server requests. Standard sends
+    /// nothing on `exec` and on a thread's start, and `default` on `turn/start` so a thread that ran fast goes back.
+    #[test]
+    fn speed_reaches_codex_as_its_service_tier() {
+        use crate::agent::speed::SpeedMode;
+        let exec = |speed: SpeedMode, resume: Option<&str>| {
+            let mut spec = SessionSpec::new("tab-codex", "/repo/project");
+            spec.model = Some("gpt-6.2-sol".to_owned());
+            spec.approval_mode = ApprovalMode::FullAccess;
+            let mut turn = TurnInput::text("hi");
+            turn.speed = Some(speed);
+            build_codex_exec_command(PathBuf::from("codex"), &spec, &turn, resume, false, None)
+                .unwrap()
+                .args
+        };
+        for resume in [None, Some("thr-1")] {
+            let fast = exec(SpeedMode::Fast, resume);
+            let at = fast
+                .iter()
+                .position(|arg| arg == "service_tier=\"priority\"")
+                .unwrap();
+            assert_eq!(fast[at - 1], "-c");
+            if let Some(resume_at) = fast.iter().position(|arg| arg == "resume") {
+                assert!(at < resume_at, "-c must precede `resume`: {fast:?}");
+            }
+            assert!(
+                exec(SpeedMode::Ultrafast, resume)
+                    .contains(&"service_tier=\"ultrafast\"".to_owned())
+            );
+            assert!(
+                !exec(SpeedMode::Standard, resume)
+                    .iter()
+                    .any(|arg| arg.starts_with("service_tier"))
+            );
+        }
+
+        let thread = AppServerThread {
+            cwd: Path::new("/repo"),
+            model: Some("gpt-6.2-sol"),
+            policy: codex_thread_policy(ApprovalMode::Ask),
+            developer_instructions: None,
+            ephemeral: false,
+            service_tier: SpeedMode::Fast.openai_service_tier(),
+        };
+        assert_eq!(
+            app_server_thread_start_frame(2, &thread)["params"]["serviceTier"],
+            "priority"
+        );
+        assert_eq!(
+            app_server_thread_resume_frame(2, "thr-1", &thread)["params"]["serviceTier"],
+            "priority"
+        );
+        let standard = AppServerThread {
+            service_tier: None,
+            ..thread
+        };
+        assert!(
+            app_server_thread_start_frame(2, &standard)["params"]
+                .get("serviceTier")
+                .is_none()
+        );
+
+        let turn = app_server_turn_start_frame(
+            7,
+            "thr-1",
+            "hi",
+            Some("gpt-6.2-sol"),
+            Some(SpeedMode::Ultrafast),
+        );
+        assert_eq!(turn["params"]["serviceTier"], "ultrafast");
+        assert_eq!(turn["params"]["model"], "gpt-6.2-sol");
+        let back = app_server_turn_start_frame(8, "thr-1", "hi", None, Some(SpeedMode::Standard));
+        assert_eq!(back["params"]["serviceTier"], "default");
+        assert!(back["params"].get("model").is_none());
+        let untouched = app_server_turn_start_frame(9, "thr-1", "hi", None, None);
+        assert!(untouched["params"].get("serviceTier").is_none());
+    }
+
     /// Every mode on its first turn and on resume: the flag sits where Codex CLI 0.171/0.172
     /// accepts it (`--sandbox` only on the parent `exec`), and Ask never reaches `exec`.
     #[test]
@@ -2906,6 +3023,7 @@ mod tests {
             policy: codex_thread_policy(ApprovalMode::Ask),
             developer_instructions: None,
             ephemeral: false,
+            service_tier: None,
         };
         let start = app_server_thread_start_frame(2, &thread);
         let resume = app_server_thread_resume_frame(2, "thr-1", &thread);

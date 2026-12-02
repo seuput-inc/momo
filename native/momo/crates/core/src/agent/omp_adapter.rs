@@ -56,6 +56,13 @@ pub fn build_omp_command(
         args.push(model.to_owned());
     }
 
+    // Stock omp's own launch flag (`--service-tier`, its OpenAI-family tier); a live tab changes speed through
+    // stock `set_fast_mode` and the bridge's `composer.set_ultrafast` instead.
+    if let Some(tier) = spec.speed.openai_service_tier() {
+        args.push("--service-tier".to_owned());
+        args.push(tier.to_owned());
+    }
+
     args.extend(spec.extra_args.iter().cloned());
     CliCommandSpec::new(binary, args, is_windows)
 }
@@ -518,6 +525,28 @@ mod tests {
                 "--no-title",
             ]
         );
+    }
+
+    #[test]
+    fn speed_rides_stock_omps_own_service_tier_flag() {
+        use crate::agent::speed::SpeedMode;
+        let argv = |speed| {
+            let mut spec = SessionSpec::new("tab-omp-1", PathBuf::from("/workspace"));
+            spec.model = Some("openai/gpt-5.4".to_owned());
+            spec.speed = speed;
+            build_omp_command(PathBuf::from("omp"), &spec, None, None, false).args
+        };
+        let tier = |args: Vec<String>| {
+            args.iter()
+                .position(|arg| arg == "--service-tier")
+                .map(|at| args[at + 1].clone())
+        };
+        assert_eq!(tier(argv(SpeedMode::Fast)).as_deref(), Some("priority"));
+        assert_eq!(
+            tier(argv(SpeedMode::Ultrafast)).as_deref(),
+            Some("ultrafast")
+        );
+        assert_eq!(tier(argv(SpeedMode::Standard)), None);
     }
 
     #[tokio::test]

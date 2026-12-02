@@ -625,6 +625,8 @@ impl AccountRegistry {
                 m.id = clean_id;
                 m.provider = prov;
                 m.sub_provider = sub;
+                // Computed for the wire only (`StoredAccount::to_wire`).
+                m.speed_modes.clear();
                 Some(m)
             })
             .collect();
@@ -3063,7 +3065,7 @@ impl AccountRegistry {
     /// authoritative `config` + `revision` so concurrent windows never silently clobber each other.
     pub fn orchestration_update_checked(
         &self,
-        config: OrchestrationConfig,
+        mut config: OrchestrationConfig,
         expected_revision: Option<u64>,
     ) -> OrchestrationUpdateResponse {
         let cid = Some(super::ipc::core_instance_id().to_owned());
@@ -3111,6 +3113,7 @@ impl AccountRegistry {
                 error: Some(err),
             };
         }
+        clamp_orchestration_speeds(&mut config, &guard.accounts_doc.accounts);
 
         let mut next_doc = guard.orchestration_doc.clone();
         next_doc.config = config.clone();
@@ -3742,6 +3745,53 @@ fn validate_orchestration_refs(
         }
     }
     Ok(())
+}
+
+/// Keeps a role's speed only while its model offers it on its account (`agent::speed`): a role saved as Fast on a
+/// model without Fast is saved Standard, never left to fail at its first turn.
+pub(crate) fn clamp_model_ref_speed(model_ref: &mut AccountModelRef, accounts: &[StoredAccount]) {
+    if model_ref.speed.is_standard() {
+        return;
+    }
+    let support = accounts
+        .iter()
+        .find(|acct| acct.id == model_ref.account_id)
+        .map_or(crate::agent::speed::SpeedSupport::NONE, |acct| {
+            let descriptor = acct
+                .cached_models
+                .iter()
+                .find(|model| model.id == model_ref.model_id);
+            crate::agent::speed::speed_support(
+                acct.backend,
+                &model_ref.model_id,
+                model_ref
+                    .sub_provider
+                    .as_deref()
+                    .or_else(|| descriptor.and_then(|d| d.sub_provider.as_deref())),
+                descriptor.and_then(|d| d.service_tiers.as_deref()),
+            )
+        });
+    model_ref.speed = support.clamp(model_ref.speed);
+}
+
+fn clamp_orchestration_speeds(config: &mut OrchestrationConfig, accounts: &[StoredAccount]) {
+    let roles = [
+        &mut config.default_coordinator,
+        &mut config.worker,
+        &mut config.review,
+        &mut config.fast_helper,
+    ];
+    for model_ref in roles.into_iter().flatten() {
+        clamp_model_ref_speed(model_ref, accounts);
+    }
+    for model_ref in config
+        .fallback
+        .default_chain
+        .iter_mut()
+        .chain(config.fallback.role_chains.values_mut().flatten())
+    {
+        clamp_model_ref_speed(model_ref, accounts);
+    }
 }
 
 fn clear_dangling_account_refs(config: &mut OrchestrationConfig, account_id: &str) -> Vec<String> {

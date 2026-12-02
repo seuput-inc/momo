@@ -21,6 +21,7 @@ import type { AccountRotationMode } from "../shared/account-rotation";
 import type { AgentBrowser } from "../shared/default-browser";
 import type { IpcAgentBackendId } from "../shared/ipc-types";
 import { parseModelRestoreFailure } from "../shared/model-restore";
+import type { SpeedMode } from "../shared/orchestration";
 import type {
 	AgentSessionEvent,
 	RpcCommand,
@@ -343,6 +344,8 @@ export interface SidecarOptions {
 	resumeHandle?: unknown;
 	/** Optional model identifier for non-OMP backends. */
 	model?: string;
+	/** The orchestration role's speed tier for a lane that has no resume handle yet (the handle keeps the chat's own). */
+	speed?: SpeedMode;
 	/** Optional prior conversation history handed off on account/backend switch (`sidecar.open`). */
 	initialHistory?: Array<{ role: string; content: string }>;
 	/** Optional Direct LLM API configuration when `backend` is `direct_api`. */
@@ -1574,6 +1577,7 @@ export class SidecarManager extends EventEmitter {
 					...(this.#accountId ? { accountId: this.#accountId } : {}),
 					...(options.resumeHandle ? { resumeHandle: options.resumeHandle } : {}),
 					...(options.model ? { model: options.model } : {}),
+					...(options.speed && !options.resumeHandle ? { speed: options.speed } : {}),
 					...(initialHistory && initialHistory.length > 0 ? { initialHistory } : {}),
 					...(this.#subProvider ? { subProvider: this.#subProvider } : {}),
 					...(this.#accountEnv && Object.keys(this.#accountEnv).length > 0

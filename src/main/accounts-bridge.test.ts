@@ -393,6 +393,33 @@ describe("AccountsCoreBridge (Rust Core single source of truth)", () => {
 		expect(bridge.resolveFallbackChain("review", "overloaded").map(c => c.accountId)).toEqual(["acc_coord"]);
 		expect(bridge.resolveFallbackChain("worker", "auth_error")).toEqual([]);
 	});
+
+	it("carries a role's saved speed tier to its selection, and none for a Standard role or a saved tab", () => {
+		const dir = makeTempDir();
+		const coord = sampleAccount("acc_coord", { kind: "direct_api", provider: "anthropic" });
+		const worker = sampleAccount("acc_worker", { kind: "direct_api", provider: "open_ai" }, { modelId: "gpt-5.4" });
+		const bridge = new AccountsCoreBridge(dir);
+		bridge.applySnapshotForTest(
+			{ accounts: [coord, worker], revision: 1 },
+			{
+				config: {
+					defaultCoordinator: { accountId: "acc_coord", modelId: "claude-opus-5", speed: "fast" },
+					worker: { accountId: "acc_worker", modelId: "gpt-5.4", speed: "standard" },
+					review: { accountId: "acc_worker", modelId: "gpt-5.4", speed: "ultrafast" },
+					fastHelper: null,
+					fallback: { enabled: false, triggers: [], defaultChain: [], roleChains: {} },
+				},
+				revision: 1,
+			},
+		);
+		expect(bridge.defaultCoordinatorSelection()?.speed).toBe("fast");
+		expect(bridge.resolveRoleSelection("worker")).not.toHaveProperty("speed");
+		expect(bridge.resolveRoleSelection("review")?.speed).toBe("ultrafast");
+		// A saved tab's account resolves without a role, so its own handle keeps its tier.
+		expect(bridge.resolveAccountSelection({ accountId: "acc_coord", modelId: "claude-opus-5" })).not.toHaveProperty(
+			"speed",
+		);
+	});
 });
 
 describe("applyTabAccountSelection (Rust Core tabs.ipcPort.setSelection)", () => {

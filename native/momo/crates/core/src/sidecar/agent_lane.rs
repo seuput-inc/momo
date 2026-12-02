@@ -14,6 +14,7 @@ use std::sync::{Arc, Mutex as StdMutex};
 use serde_json::{Value, json};
 use tokio::sync::{Mutex as AsyncMutex, mpsc};
 
+use crate::agent::speed::{self, SpeedMode, SpeedSupport};
 use crate::agent::{
     AdapterRegistry, AgentAdapter, AgentCapabilities, AgentError, AgentEvent, AgentEventStream,
     AgentSession, ApprovalDecision, ApprovalMode, BackendId, DirectApiConfig, ResumeHandle,
@@ -1004,6 +1005,11 @@ pub(super) struct AgentBackend {
     /// The bot this chat belongs to (`agent_control_bot`), whose section rides each turn's instruction channel
     /// (`bot_rules`).
     pub bot: Option<super::bot_rules::BotRules>,
+    /// The chat's serving speed (`agent::speed`), always one the current model offers. Saved on the resume handle
+    /// (`metadata.speed`), so the pool keeps it with the tab across restarts, sleeps and reopens.
+    pub speed: SpeedMode,
+    /// The resume handle changed under a speed change and the pool has not heard it yet ([`Self::take_changed_handle`]).
+    handle_changed: bool,
 }
 
 impl AgentBackend {
@@ -1013,7 +1019,11 @@ impl AgentBackend {
         direct_api: Option<DirectApiConfig>,
         resume_handle: Option<ResumeHandle>,
     ) -> Self {
-        Self {
+        let saved_speed = resume_handle
+            .as_ref()
+            .and_then(speed::speed_of_handle)
+            .unwrap_or_default();
+        let mut agent = Self {
             backend,
             account_id: None,
             model,
@@ -1032,7 +1042,12 @@ impl AgentBackend {
             start_in_flight: false,
             handoff_history: Vec::new(),
             bot: None,
-        }
+            speed: saved_speed,
+            handle_changed: false,
+        };
+        agent.clamp_speed();
+        agent.handle_changed = false;
+        agent
     }
 
     pub(super) fn current_start_epoch(&self) -> u64 {
@@ -1058,7 +1073,141 @@ impl AgentBackend {
         self.account_id = account_id;
         self.sub_provider = sub_provider;
         self.isolated_env = isolated_env;
+        self.clamp_speed();
+        self.handle_changed = false;
         self
+    }
+
+    /// A fresh tab's speed from its orchestration role (`sidecar.open {speed}`), clamped to the model.
+    pub(super) fn with_speed(mut self, speed: SpeedMode) -> Self {
+        self.speed = speed;
+        self.clamp_speed();
+        self.handle_changed = false;
+        self
+    }
+
+    /// The tiers the current model offers. Stock omp answers for an OMP tab itself; a provider-reported tier list
+    /// on the account's model (`AccountModelDescriptor.service_tiers`) refines the backend's rule.
+    pub(super) fn speed_support(&self) -> SpeedSupport {
+        if self.is_omp() {
+            return SpeedSupport::NONE;
+        }
+        let Some(model_id) = self
+            .model
+            .as_deref()
+            .map(str::trim)
+            .filter(|m| !m.is_empty())
+        else {
+            return SpeedSupport::NONE;
+        };
+        let tiers = self
+            .account_id
+            .as_deref()
+            .and_then(crate::accounts::get_registered_account)
+            .and_then(|acct| acct.cached_models.into_iter().find(|m| m.id == model_id))
+            .and_then(|descriptor| descriptor.service_tiers);
+        speed::speed_support(
+            self.backend,
+            model_id,
+            self.sub_provider.as_deref(),
+            tiers.as_deref(),
+        )
+    }
+
+    /// What a turn says about speed: the chat's speed on a model that has tiers, nothing on one that has none.
+    pub(super) fn turn_speed(&self) -> Option<SpeedMode> {
+        self.speed_support().any().then_some(self.speed)
+    }
+
+    /// Back to Standard when the model (or account) no longer offers the chosen tier.
+    pub(super) fn clamp_speed(&mut self) {
+        let clamped = self.speed_support().clamp(self.speed);
+        if clamped != self.speed {
+            self.speed = clamped;
+            self.stamp_speed();
+        }
+    }
+
+    fn set_speed(&mut self, mode: SpeedMode) {
+        if self.speed != mode {
+            self.speed = mode;
+            self.stamp_speed();
+        }
+    }
+
+    fn stamp_speed(&mut self) {
+        if let Some(handle) = self.resume_handle.as_mut() {
+            let before = speed::speed_of_handle(handle);
+            speed::stamp_handle(handle, self.speed);
+            if speed::speed_of_handle(handle) != before {
+                self.handle_changed = true;
+            }
+        }
+    }
+
+    /// Takes a new resume handle from the backend, carrying the chat's speed on it.
+    pub(super) fn adopt_handle(&mut self, mut handle: ResumeHandle) -> ResumeHandle {
+        speed::stamp_handle(&mut handle, self.speed);
+        self.resume_handle = Some(handle.clone());
+        self.handle_changed = false;
+        handle
+    }
+
+    /// The resume handle once after a speed change rewrote it, for the pool to save.
+    pub(super) fn take_changed_handle(&mut self) -> Option<ResumeHandle> {
+        if !std::mem::take(&mut self.handle_changed) {
+            return None;
+        }
+        self.resume_handle.clone()
+    }
+
+    /// `get_state`'s speed fields, named as stock omp's (`fastModeEnabled`, `ultrafastEnabled`, …).
+    fn speed_state(&self) -> Value {
+        let support = self.speed_support();
+        json!({
+            "fastModeSupported": support.fast,
+            "ultrafastSupported": support.ultrafast,
+            "fastModeEnabled": !self.speed.is_standard(),
+            "fastModeActive": !self.speed.is_standard(),
+            "ultrafastEnabled": self.speed == SpeedMode::Ultrafast,
+        })
+    }
+
+    /// Stock's `set_fast_mode` / Momo's `set_ultrafast_mode` on an agent tab: on refuses a tier the model lacks,
+    /// off always succeeds (fast off clears Ultrafast too, as stock's does).
+    fn speed_command(&mut self, ultrafast: bool, parsed: &Value) -> Result<Value, Fault> {
+        let enabled = parsed
+            .get("enabled")
+            .and_then(Value::as_bool)
+            .ok_or_else(|| {
+                Fault::new("invalid_params", "speed commands require boolean `enabled`")
+            })?;
+        let tier = if ultrafast {
+            SpeedMode::Ultrafast
+        } else {
+            SpeedMode::Fast
+        };
+        if enabled {
+            if !self.speed_support().offers(tier) {
+                return Err(Fault::new(
+                    "unsupported",
+                    if ultrafast {
+                        "Ultrafast is unavailable for the current model."
+                    } else {
+                        "Fast mode is unavailable for the current model."
+                    },
+                ));
+            }
+            self.set_speed(tier);
+        } else if !ultrafast || self.speed == SpeedMode::Ultrafast {
+            self.set_speed(SpeedMode::Standard);
+        }
+        let on = !self.speed.is_standard();
+        Ok(if ultrafast {
+            json!({ "enabled": on, "active": on, "ultrafast": self.speed == SpeedMode::Ultrafast })
+        } else {
+            json!({ "enabled": on, "active": on })
+        })
     }
 
     /// Builds a structured `ModelInfo` JSON object for `get_state` / `set_model` responses.
@@ -1138,6 +1287,7 @@ impl AgentBackend {
             if !isolated_env.is_empty() {
                 self.isolated_env = isolated_env;
             }
+            self.clamp_speed();
             return Ok(false);
         }
 
@@ -1165,6 +1315,7 @@ impl AgentBackend {
         };
         self.resume_handle = None;
         self.transcript.reset();
+        self.clamp_speed();
         Ok(true)
     }
 
@@ -1388,6 +1539,7 @@ impl AgentBackend {
             .clone()
             .filter(|h| h.compatible_with_account(self.account_id.as_deref()));
         spec.approval_mode = self.approval_mode;
+        spec.speed = self.turn_speed().unwrap_or_default();
         if spec.resume.is_none() {
             let history = if !self.handoff_history.is_empty() {
                 self.handoff_history.clone()
@@ -1531,23 +1683,41 @@ impl AgentBackend {
             .map_or_else(|| format!("gui-{seq}"), str::to_owned);
 
         match command {
-            "get_state" => Ok(DispatchOutcome::Immediate(json!({
-                "id": req_id,
-                "type": "response",
-                "command": "get_state",
-                "success": true,
-                "data": {
-                    "sessionId": self.resume_handle.as_ref().map(|h| h.native_id.as_str()).unwrap_or(tab),
-                    "sessionFile": self.resume_handle.as_ref().map(|h| h.native_id.as_str()),
-                    "cwd": cwd,
-                    "backend": self.backend,
-                    "accountId": self.account_id,
-                    "pid": self.pid(),
-                    "capabilities": self.active.as_ref().map(|a| &a.capabilities),
-                    "isStreaming": self.is_streaming(),
-                    "model": self.structured_model_info(),
-                }
-            }))),
+            "get_state" => {
+                let speed_state = self.speed_state();
+                Ok(DispatchOutcome::Immediate(json!({
+                    "id": req_id,
+                    "type": "response",
+                    "command": "get_state",
+                    "success": true,
+                    "data": {
+                        "sessionId": self.resume_handle.as_ref().map(|h| h.native_id.as_str()).unwrap_or(tab),
+                        "sessionFile": self.resume_handle.as_ref().map(|h| h.native_id.as_str()),
+                        "cwd": cwd,
+                        "backend": self.backend,
+                        "accountId": self.account_id,
+                        "pid": self.pid(),
+                        "capabilities": self.active.as_ref().map(|a| &a.capabilities),
+                        "isStreaming": self.is_streaming(),
+                        "model": self.structured_model_info(),
+                        "fastModeSupported": speed_state["fastModeSupported"],
+                        "ultrafastSupported": speed_state["ultrafastSupported"],
+                        "fastModeEnabled": speed_state["fastModeEnabled"],
+                        "fastModeActive": speed_state["fastModeActive"],
+                        "ultrafastEnabled": speed_state["ultrafastEnabled"],
+                    }
+                })))
+            }
+            "set_fast_mode" | "set_ultrafast_mode" => {
+                let data = self.speed_command(command == "set_ultrafast_mode", &parsed)?;
+                Ok(DispatchOutcome::Immediate(json!({
+                    "id": req_id,
+                    "type": "response",
+                    "command": command,
+                    "success": true,
+                    "data": data,
+                })))
+            }
             "set_model" => {
                 if self.is_streaming() {
                     return Err(Fault::new(
@@ -1758,6 +1928,7 @@ impl AgentBackend {
                     if parsed.get("subProvider").is_some() {
                         self.sub_provider = next_sub_provider;
                     }
+                    self.clamp_speed();
                 }
                 Ok(DispatchOutcome::Immediate(json!({
                     "id": req_id,
@@ -1894,6 +2065,7 @@ impl AgentBackend {
                 };
                 input.sub_provider = effective_sub_provider.clone();
                 input.sub_provider_override = Some(effective_sub_provider);
+                input.speed = self.turn_speed();
                 let reply = reply.take();
                 tokio::spawn(async move {
                     let send_result = if let Some((adapter, session, _)) = active_triple {
@@ -2056,6 +2228,7 @@ impl AgentBackend {
                 };
                 input.sub_provider = effective_sub_provider.clone();
                 input.sub_provider_override = Some(effective_sub_provider);
+                input.speed = self.turn_speed();
                 let turn_state = Arc::clone(&self.turn_state);
                 let expected_turn_gen = self.current_turn_gen();
                 let preallocated_fallback = if !supports_mid_turn_steer {
@@ -4302,6 +4475,236 @@ mod tests {
             }
         }
         assert_eq!(accepted_texts, vec!["reply: first steer".to_owned()]);
+    }
+
+    #[tokio::test]
+    async fn speed_is_gated_per_model_rides_each_turn_and_resets_on_a_model_without_it() {
+        use crate::agent::speed::{RESUME_SPEED_KEY, SpeedMode};
+
+        struct CaptureSpeedAdapter {
+            seen: Arc<StdMutex<Vec<Option<SpeedMode>>>>,
+        }
+
+        impl AgentAdapter for CaptureSpeedAdapter {
+            fn id(&self) -> BackendId {
+                BackendId::DirectApi(DirectApiProvider::Anthropic)
+            }
+            fn capabilities(&self) -> AgentCapabilities {
+                AgentCapabilities::direct_api()
+            }
+            fn detect_installed(&self) -> BoxFuture<'_, InstalledBackend> {
+                Box::pin(async {
+                    InstalledBackend::available(self.id(), DiscoverySource::EnvironmentCredentials)
+                })
+            }
+            fn start(&self, spec: SessionSpec) -> BoxFuture<'_, Result<AgentSession, AgentError>> {
+                let id = self.id();
+                let caps = self.capabilities();
+                Box::pin(async move {
+                    let (_tx, rx) = mpsc::channel(8);
+                    Ok(AgentSession::new(spec.session_id, id, caps, rx)
+                        .with_resume_handle(ResumeHandle::new(id, "direct:speed-1")))
+                })
+            }
+            fn send_turn<'a>(
+                &'a self,
+                _session: &'a AgentSession,
+                input: TurnInput,
+            ) -> BoxFuture<'a, Result<(), AgentError>> {
+                let seen = Arc::clone(&self.seen);
+                Box::pin(async move {
+                    seen.lock().unwrap().push(input.speed);
+                    Ok(())
+                })
+            }
+            fn steer<'a>(
+                &'a self,
+                _session: &'a AgentSession,
+                _input: TurnInput,
+            ) -> BoxFuture<'a, Result<(), AgentError>> {
+                Box::pin(async { Ok(()) })
+            }
+            fn interrupt<'a>(
+                &'a self,
+                _session: &'a AgentSession,
+            ) -> BoxFuture<'a, Result<(), AgentError>> {
+                Box::pin(async { Ok(()) })
+            }
+            fn stop<'a>(
+                &'a self,
+                session: &'a mut AgentSession,
+            ) -> BoxFuture<'a, Result<(), AgentError>> {
+                Box::pin(async move {
+                    session.set_state(SessionLifecycleState::Stopped);
+                    Ok(())
+                })
+            }
+        }
+
+        // A restored handle's speed comes back only on a model that still offers it.
+        let backend_id = BackendId::DirectApi(DirectApiProvider::Anthropic);
+        let mut saved = ResumeHandle::new(backend_id, "direct:speed-0");
+        saved
+            .metadata
+            .insert(RESUME_SPEED_KEY.to_owned(), "fast".to_owned());
+        let restored = AgentBackend::new(
+            backend_id,
+            Some("claude-opus-5-5".into()),
+            None,
+            Some(saved.clone()),
+        );
+        assert_eq!(restored.speed, SpeedMode::Fast);
+        let clamped = AgentBackend::new(
+            backend_id,
+            Some("claude-sonnet-4-6".into()),
+            None,
+            Some(saved),
+        );
+        assert_eq!(clamped.speed, SpeedMode::Standard);
+        // A role's speed (`sidecar.open {speed}`) is clamped the same way.
+        assert_eq!(
+            AgentBackend::new(backend_id, Some("claude-opus-5-5".into()), None, None)
+                .with_speed(SpeedMode::Ultrafast)
+                .speed,
+            SpeedMode::Standard
+        );
+
+        let seen = Arc::new(StdMutex::new(Vec::new()));
+        let mut reg = AdapterRegistry::new();
+        reg.register(Arc::new(CaptureSpeedAdapter {
+            seen: Arc::clone(&seen),
+        }) as Arc<dyn AgentAdapter>);
+        let mut backend = AgentBackend::new(backend_id, Some("claude-opus-5-5".into()), None, None);
+        backend.registry = Some(Arc::new(reg));
+        let (inbox, mut rx) = mpsc::unbounded_channel();
+        backend.spawn_start("tab-speed".into(), "/repo".into(), 1, inbox.clone());
+        let super::super::lane::Msg::AgentStarted { result, .. } = rx.recv().await.unwrap() else {
+            panic!("expected AgentStarted");
+        };
+        let started = result.unwrap();
+        backend.start_in_flight = false;
+        backend.resume_handle = started.session.resume_handle().cloned();
+        backend.active = Some(ActiveAgent {
+            adapter: started.adapter,
+            session: Arc::new(AsyncMutex::new(started.session)),
+            pid: None,
+            capabilities: AgentCapabilities::direct_api(),
+            streaming: Arc::new(AtomicBool::new(false)),
+            session_id: String::new(),
+        });
+
+        let mut seq = 0;
+        let mut send = |backend: &mut AgentBackend, raw: &str| {
+            seq += 1;
+            let mut no_reply = None;
+            backend.dispatch_command(
+                raw,
+                "tab-speed",
+                "/repo",
+                seq,
+                1,
+                1000 + seq,
+                inbox.clone(),
+                &mut no_reply,
+            )
+        };
+        let immediate = |outcome: Result<DispatchOutcome, Fault>| match outcome {
+            Ok(DispatchOutcome::Immediate(value)) => value,
+            Ok(DispatchOutcome::Deferred) => panic!("expected an immediate answer"),
+            Err(fault) => panic!("unexpected fault {fault:?}"),
+        };
+
+        let state = immediate(send(&mut backend, r#"{"type":"get_state","id":"s-1"}"#));
+        assert_eq!(state["data"]["fastModeSupported"], true);
+        assert_eq!(state["data"]["ultrafastSupported"], false);
+        assert_eq!(state["data"]["fastModeEnabled"], false);
+        assert_eq!(state["data"]["fastModeActive"], false);
+
+        // Ultrafast is not a Claude tier: refused, nothing changes.
+        let refused = send(
+            &mut backend,
+            r#"{"type":"set_ultrafast_mode","id":"u-1","enabled":true}"#,
+        )
+        .unwrap_err();
+        assert_eq!(refused.code, "unsupported");
+        assert_eq!(backend.speed, SpeedMode::Standard);
+
+        let on = immediate(send(
+            &mut backend,
+            r#"{"type":"set_fast_mode","id":"f-1","enabled":true}"#,
+        ));
+        assert_eq!(on["success"], true);
+        assert_eq!(on["data"], json!({ "enabled": true, "active": true }));
+        // Saved on the tab's handle (the pool persists it) and announced once.
+        assert_eq!(
+            backend
+                .resume_handle
+                .as_ref()
+                .unwrap()
+                .metadata
+                .get(RESUME_SPEED_KEY)
+                .map(String::as_str),
+            Some("fast")
+        );
+        assert!(backend.take_changed_handle().is_some());
+        assert!(backend.take_changed_handle().is_none());
+
+        send(
+            &mut backend,
+            r#"{"type":"prompt","id":"p-1","message":"go"}"#,
+        )
+        .unwrap();
+        let _ = rx.recv().await.unwrap();
+        assert_eq!(
+            seen.lock().unwrap().last().copied(),
+            Some(Some(SpeedMode::Fast))
+        );
+        // The turn ends (the capture adapter emits no terminal event).
+        backend
+            .active
+            .as_ref()
+            .unwrap()
+            .streaming
+            .store(false, Ordering::Relaxed);
+
+        // A model without Fast mode resets the chat to Standard and says so in get_state.
+        immediate(send(
+            &mut backend,
+            r#"{"type":"set_model","id":"m-1","modelId":"claude-sonnet-4-6"}"#,
+        ));
+        assert_eq!(backend.speed, SpeedMode::Standard);
+        assert!(
+            !backend
+                .resume_handle
+                .as_ref()
+                .unwrap()
+                .metadata
+                .contains_key(RESUME_SPEED_KEY)
+        );
+        let state = immediate(send(&mut backend, r#"{"type":"get_state","id":"s-2"}"#));
+        assert_eq!(state["data"]["fastModeSupported"], false);
+        assert_eq!(state["data"]["fastModeEnabled"], false);
+        let refused = send(
+            &mut backend,
+            r#"{"type":"set_fast_mode","id":"f-2","enabled":true}"#,
+        )
+        .unwrap_err();
+        assert_eq!(refused.code, "unsupported");
+        send(
+            &mut backend,
+            r#"{"type":"prompt","id":"p-2","message":"go"}"#,
+        )
+        .unwrap();
+        let _ = rx.recv().await.unwrap();
+        // A model with no tiers hears nothing about speed (no flag, no field on its wire).
+        assert_eq!(seen.lock().unwrap().last().copied(), Some(None));
+
+        // Turning it off is always accepted.
+        let off = immediate(send(
+            &mut backend,
+            r#"{"type":"set_fast_mode","id":"f-3","enabled":false}"#,
+        ));
+        assert_eq!(off["data"], json!({ "enabled": false, "active": false }));
     }
 
     #[tokio::test]

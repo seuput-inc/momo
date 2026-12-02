@@ -23,6 +23,7 @@ import { ACCOUNTS_CHANGED, ipcBackendsEqual, ORCHESTRATION_CHANGED } from "../sh
 import type { AccountsListResponse, RegisteredAccount } from "../shared/accounts";
 import type { IpcAgentBackendId } from "../shared/ipc-types";
 import {
+	type AccountModelRef,
 	emptyOrchestrationConfig,
 	type FallbackTrigger,
 	type OrchestrationConfig,
@@ -79,6 +80,11 @@ export function classifyFallbackTrigger(code?: string, message?: string): Fallba
 	if (/overload|529|capacity/.test(text)) return "overloaded";
 	if (/unavailable|503|502|504|service unavailable|bad gateway/.test(text)) return "unavailable";
 	return undefined;
+}
+
+/** A role's saved speed tier rides its selection to `sidecar.open`; Rust clamps it to what the model offers. */
+function withRoleSpeed(selection: ResolvedAccountSelection, ref: AccountModelRef): ResolvedAccountSelection {
+	return ref.speed && ref.speed !== "standard" ? { ...selection, speed: ref.speed } : selection;
 }
 
 export class AccountsCoreBridge {
@@ -609,7 +615,7 @@ export class AccountsCoreBridge {
 		const coordRef = this.#orchestration.defaultCoordinator;
 		if (coordRef) {
 			const resolved = this.resolveAccountSelection(coordRef);
-			if (resolved) return resolved;
+			if (resolved) return withRoleSpeed(resolved, coordRef);
 		}
 		const first = this.#accounts.find(account => account.enabled);
 		const firstModel = first?.cachedModels[0];
@@ -660,7 +666,7 @@ export class AccountsCoreBridge {
 		const explicit = this.#orchestration[role];
 		if (explicit) {
 			const resolved = this.resolveAccountSelection(explicit);
-			if (resolved) return resolved;
+			if (resolved) return withRoleSpeed(resolved, explicit);
 		}
 		if (role === "worker" || role === "review" || role === "defaultCoordinator") {
 			return this.defaultCoordinatorSelection();

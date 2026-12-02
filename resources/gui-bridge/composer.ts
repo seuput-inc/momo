@@ -272,11 +272,10 @@ export const methods: BridgeMethods = {
 		/** The get_state fields stock omits. */
 		"composer.state": async (_params, env) => {
 			const session = env.session() as Session;
-			const [{ agentPauseGate }, { serviceTierFamily, shouldSendServiceTier }] = await Promise.all([
-				import("./omp/pi-agent-core"),
-				import("./omp/pi-ai"),
-			]);
+			const [{ agentPauseGate }, { realizesPriorityServiceTier, serviceTierFamily, shouldSendServiceTier }] =
+				await Promise.all([import("./omp/pi-agent-core"), import("./omp/pi-ai")]);
 			const model = session.model;
+			const family = model === undefined ? undefined : serviceTierFamily(model);
 			const pin = activePins.get(session);
 			return {
 				cwd: session.sessionManager.getCwd(),
@@ -286,11 +285,15 @@ export const methods: BridgeMethods = {
 				prewalkArmed: session.getPrewalkState?.() !== undefined,
 				agentsPaused: agentPauseGate?.paused === true,
 				agentsPausedAt: agentPauseGate?.pausedAt,
-				// Stock `setUltrafastMode`'s own precondition (`/fast ultra`).
-				ultrafastSupported:
+				// Stock `setFastMode`'s own precondition (`/fast on`), narrowed to models whose priority tier is
+				// realized on the wire: no Fast switch that would change nothing.
+				fastModeSupported:
 					model !== undefined &&
-					serviceTierFamily(model) === "openai" &&
-					shouldSendServiceTier("ultrafast", model),
+					family !== undefined &&
+					(family !== "openai" || shouldSendServiceTier("priority", model)) &&
+					realizesPriorityServiceTier("priority", model),
+				// Stock `setUltrafastMode`'s own precondition (`/fast ultra`).
+				ultrafastSupported: model !== undefined && family === "openai" && shouldSendServiceTier("ultrafast", model),
 				ultrafastEnabled: session.isUltrafastModeEnabled(),
 			};
 		},

@@ -5,10 +5,17 @@
 
 import { z } from "zod/mini";
 
+/** One speed tier (Rust `agent::speed::SpeedMode`): Standard, the provider's Fast/priority tier, OpenAI's Ultrafast. */
+export const SPEED_MODES = ["standard", "fast", "ultrafast"] as const;
+export const SpeedModeSchema = z.enum(SPEED_MODES);
+export type SpeedMode = z.infer<typeof SpeedModeSchema>;
+
 export const AccountModelRefSchema = z.object({
 	accountId: z.string(),
 	modelId: z.string(),
 	subProvider: z.optional(z.nullable(z.string())),
+	/** The role's speed tier; absent = Standard. Rust keeps it only where the model offers it (`accounts::store`). */
+	speed: z.optional(SpeedModeSchema),
 });
 export type AccountModelRef = z.infer<typeof AccountModelRefSchema>;
 

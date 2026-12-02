@@ -689,6 +689,44 @@ async fn direct_api_adapter_never_falls_back_to_ambient_env_and_uses_account_vau
 }
 
 #[test]
+fn orchestration_role_speed_is_kept_only_where_the_model_offers_it() {
+    let profile = tempfile::tempdir().unwrap();
+    let reg = AccountRegistry::new(profile.path());
+    let acct = reg
+        .add_api(AddApiRequest {
+            backend: BackendId::DirectApi(DirectApiProvider::Anthropic),
+            label: "Speed".into(),
+            api_key: "sk-ant-orch-speed-123456".into(),
+            custom_base_url: None,
+        })
+        .account
+        .unwrap();
+    let role = |model: &str| AccountModelRef {
+        account_id: acct.id.clone(),
+        model_id: model.into(),
+        sub_provider: None,
+        speed: crate::agent::SpeedMode::Fast,
+    };
+    let saved = reg.orchestration_update(OrchestrationConfig {
+        default_coordinator: Some(role("claude-opus-5")),
+        worker: Some(role("claude-sonnet-4-6")),
+        fallback: FallbackConfig {
+            default_chain: vec![role("claude-sonnet-4-6")],
+            ..FallbackConfig::default()
+        },
+        ..OrchestrationConfig::default()
+    });
+    assert!(saved.ok, "{:?}", saved.error);
+    let config = reg.orchestration_get().unwrap().config;
+    assert_eq!(
+        config.default_coordinator.unwrap().speed,
+        crate::agent::SpeedMode::Fast
+    );
+    assert!(config.worker.unwrap().speed.is_standard());
+    assert!(config.fallback.default_chain[0].speed.is_standard());
+}
+
+#[test]
 fn orchestration_crud_validates_accounts_and_remove_clears_dangling_refs() {
     let profile = tempfile::tempdir().unwrap();
     let reg = isolated_registry(profile.path());
@@ -704,6 +742,7 @@ fn orchestration_crud_validates_accounts_and_remove_clears_dangling_refs() {
             account_id: "acc_nonexistent".into(),
             model_id: "claude-sonnet-4-6".into(),
             sub_provider: None,
+            speed: Default::default(),
         }),
         ..OrchestrationConfig::default()
     });
@@ -738,11 +777,13 @@ fn orchestration_crud_validates_accounts_and_remove_clears_dangling_refs() {
                 account_id: a1.id.clone(),
                 model_id: "claude-opus-4-6".into(),
                 sub_provider: None,
+                speed: Default::default(),
             },
             AccountModelRef {
                 account_id: a2.id.clone(),
                 model_id: "gemini-2.5-pro".into(),
                 sub_provider: None,
+                speed: Default::default(),
             },
         ],
     );
@@ -751,21 +792,25 @@ fn orchestration_crud_validates_accounts_and_remove_clears_dangling_refs() {
             account_id: a1.id.clone(),
             model_id: "claude-sonnet-4-6".into(),
             sub_provider: None,
+            speed: Default::default(),
         }),
         worker: Some(AccountModelRef {
             account_id: a2.id.clone(),
             model_id: "gemini-2.5-flash".into(),
             sub_provider: None,
+            speed: Default::default(),
         }),
         review: Some(AccountModelRef {
             account_id: a1.id.clone(),
             model_id: "claude-opus-4-6".into(),
             sub_provider: None,
+            speed: Default::default(),
         }),
         fast_helper: Some(AccountModelRef {
             account_id: a2.id.clone(),
             model_id: "gemini-2.5-flash-lite".into(),
             sub_provider: None,
+            speed: Default::default(),
         }),
         fallback: FallbackConfig {
             enabled: true,
@@ -779,11 +824,13 @@ fn orchestration_crud_validates_accounts_and_remove_clears_dangling_refs() {
                     account_id: a1.id.clone(),
                     model_id: "claude-sonnet-4-6".into(),
                     sub_provider: None,
+                    speed: Default::default(),
                 },
                 AccountModelRef {
                     account_id: a2.id.clone(),
                     model_id: "gemini-2.5-pro".into(),
                     sub_provider: None,
+                    speed: Default::default(),
                 },
             ],
             role_chains,
@@ -2040,6 +2087,7 @@ async fn codex_r3_omp_catalog_orchestration_revision_conflict_and_strict_isolate
                 account_id: omp_acct.id.clone(),
                 model_id: omp_acct.cached_models[0].id.clone(),
                 sub_provider: omp_acct.cached_models[0].sub_provider.clone(),
+                speed: Default::default(),
             }),
             ..OrchestrationConfig::default()
         },
@@ -2231,6 +2279,8 @@ async fn codex_r4_omp_raw_ids_case_insensitive_azure_scrub_cleanup_tombstone_and
                 sub_provider: None,
                 reasoning: false,
                 context_window: None,
+                service_tiers: None,
+                speed_modes: Vec::new(),
             },
             AccountModelDescriptor {
                 id: "anthropic/claude-sonnet-4-6".to_owned(),
@@ -2239,6 +2289,8 @@ async fn codex_r4_omp_raw_ids_case_insensitive_azure_scrub_cleanup_tombstone_and
                 sub_provider: Some("anthropic".to_owned()),
                 reasoning: true,
                 context_window: Some(200_000),
+                service_tiers: None,
+                speed_modes: Vec::new(),
             },
         ])
         .unwrap()
@@ -2376,6 +2428,8 @@ async fn codex_r5_scoped_omp_sync_expanded_scrub_pre_commit_tombstone_and_cancel
                 sub_provider: Some("anthropic".to_owned()),
                 reasoning: true,
                 context_window: Some(200_000),
+                service_tiers: None,
+                speed_modes: Vec::new(),
             }]
         )
         .unwrap()
@@ -2610,6 +2664,8 @@ fn codex_r6_utf8_env_scrub_safe_tombstone_vs_active_account_and_openrouter_auto(
                     sub_provider: Some("openrouter".to_owned()),
                     reasoning: false,
                     context_window: Some(128_000),
+                    service_tiers: None,
+                    speed_modes: Vec::new(),
                 },
                 AccountModelDescriptor {
                     id: "anthropic/claude-sonnet-4-6".to_owned(),
@@ -2618,6 +2674,8 @@ fn codex_r6_utf8_env_scrub_safe_tombstone_vs_active_account_and_openrouter_auto(
                     sub_provider: Some("anthropic".to_owned()),
                     reasoning: true,
                     context_window: Some(200_000),
+                    service_tiers: None,
+                    speed_modes: Vec::new(),
                 },
             ],
         )
@@ -2938,6 +2996,8 @@ async fn codex_r9_aws_sso_isolation_sync_omp_ok_and_cancel_residual_cleanup() {
                 sub_provider: Some("anthropic".to_owned()),
                 reasoning: true,
                 context_window: Some(200_000),
+                service_tiers: None,
+                speed_modes: Vec::new(),
             }],
         )
         .unwrap();
@@ -2952,6 +3012,8 @@ async fn codex_r9_aws_sso_isolation_sync_omp_ok_and_cancel_residual_cleanup() {
                 sub_provider: Some("anthropic".to_owned()),
                 reasoning: true,
                 context_window: Some(200_000),
+                service_tiers: None,
+                speed_modes: Vec::new(),
             }],
         )
         .unwrap();

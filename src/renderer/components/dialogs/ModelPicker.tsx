@@ -57,7 +57,7 @@ import {
 	Tabs,
 } from "../common";
 import { KeyQueryFailure } from "../common/KeyQueryFailure";
-import { ThinkingLevelField } from "../layout/composer/ThinkingControl";
+import { SpeedModeField, ThinkingLevelField, useSpeedModeOptions } from "../layout/composer/ThinkingControl";
 import { ProviderMark } from "../settings/providers/ProviderMark";
 import { MIN_SERVING_CONTEXT, modelDisplayName } from "../settings/providers/provider-catalog";
 import { compactModelLabels, groupModelsByProvider } from "../settings/providers/provider-marks";
@@ -145,6 +145,7 @@ function LegacyOmpModelPicker({ remoteDevice }: { remoteDevice?: string }) {
 	const current = useModelStore(chosenModelOf);
 	const autoRoute = useModelStore(state => state.claudeApiRoute);
 	const supportsThinking = useModelStore(state => state.availableThinkingLevels.length > 0);
+	const hasSpeedModes = useSpeedModeOptions().length > 0;
 	const refreshProviders = useModelStore(state => state.refreshProviders);
 	// Live session usage: models whose window is smaller render with an
 	// over-context warning and compact-first on pick (TUI markOverContext parity).
@@ -869,6 +870,12 @@ function LegacyOmpModelPicker({ remoteDevice }: { remoteDevice?: string }) {
 				{supportsThinking && (
 					<div className="border-t border-(--sc-divider) px-3 py-2" data-model-picker-thinking>
 						<ThinkingLevelField variant="segmented" />
+					</div>
+				)}
+				{/* Speed beside effort: only where the model in use has a faster tier (no row otherwise). */}
+				{hasSpeedModes && (
+					<div className="border-t border-(--sc-divider) px-3 py-2" data-model-picker-speed>
+						<SpeedModeField />
 					</div>
 				)}
 				<KeyHints

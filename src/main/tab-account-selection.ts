@@ -10,6 +10,7 @@ import { ipcBackendsEqual } from "../shared/account-channels";
 import type { AccountsTabSelectionRequest, AccountsTabSelectionResponse } from "../shared/accounts";
 import { parseIpcAgentBackendId } from "../shared/agent-backend-channels";
 import type { IpcAgentBackendId } from "../shared/ipc-types";
+import type { SpeedMode } from "../shared/orchestration";
 import type { SidecarPool } from "./sidecar-pool";
 import type { ClientWindow } from "./web/client-window";
 import type { IpcCaller } from "./web/ipc-registry";
@@ -29,6 +30,8 @@ export interface ResolvedAccountSelection {
 	modelSpec: string;
 	/** Isolated per-account environment variables (never leaked over IPC). */
 	env: Record<string, string>;
+	/** An orchestration role's speed tier (`AccountModelRef.speed`); absent = Standard. */
+	speed?: SpeedMode;
 }
 
 /** Payload forwarded by Rust Core's `tabs.ipcPort.setSelection` (`crates/core/src/accounts/ipc.rs`). */

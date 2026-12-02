@@ -45,6 +45,7 @@ describe("get_state", () => {
 					prewalkArmed: true,
 					agentsPaused: true,
 					agentsPausedAt: 42,
+					fastModeSupported: true,
 					ultrafastSupported: true,
 					ultrafastEnabled: true,
 				},
@@ -59,6 +60,7 @@ describe("get_state", () => {
 			prewalkArmed: true,
 			agentsPaused: true,
 			agentsPausedAt: 42,
+			fastModeSupported: true,
 			ultrafastSupported: true,
 			ultrafastEnabled: true,
 		});

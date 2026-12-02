@@ -44,6 +44,7 @@ interface StateExtras {
 	prewalkArmed: boolean;
 	agentsPaused: boolean;
 	agentsPausedAt?: number;
+	fastModeSupported: boolean;
 	ultrafastSupported: boolean;
 	ultrafastEnabled: boolean;
 }
@@ -139,6 +140,7 @@ export const handlers: Record<string, LocalHandler> = {
 			availableThinkingLevels: reasoningLevels(levels?.levels),
 			prewalkArmed: extras?.prewalkArmed ?? false,
 			agentsPaused: extras?.agentsPaused ?? false,
+			fastModeSupported: extras?.fastModeSupported ?? false,
 			ultrafastSupported: extras?.ultrafastSupported ?? false,
 			ultrafastEnabled: extras?.ultrafastEnabled ?? false,
 		};

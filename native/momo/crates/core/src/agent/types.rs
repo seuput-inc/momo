@@ -7,6 +7,8 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use super::speed::SpeedMode;
+
 /// Top-level execution backend family.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -507,6 +509,9 @@ pub struct SessionSpec {
     /// clears a profile-private native resume handle.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub initial_history: Vec<HistoryMessage>,
+    /// Serving speed the session starts on (`agent::speed`); each turn may carry its own.
+    #[serde(default, skip_serializing_if = "SpeedMode::is_standard")]
+    pub speed: SpeedMode,
 }
 
 impl SessionSpec {
@@ -527,7 +532,13 @@ impl SessionSpec {
             extra_args: Vec::new(),
             api_config: None,
             initial_history: Vec::new(),
+            speed: SpeedMode::Standard,
         }
+    }
+
+    /// The speed a turn runs at: its own when it names one, else the session's.
+    pub fn effective_speed(&self, turn: Option<&TurnInput>) -> SpeedMode {
+        turn.and_then(|input| input.speed).unwrap_or(self.speed)
     }
 }
 
@@ -568,6 +579,10 @@ pub struct TurnInput {
     /// `<momo-bot>` section (`sidecar/bot_rules.rs`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub system_prompt: Option<String>,
+    /// This turn's serving speed (`agent::speed`), already clamped to what the model offers; `None` inherits
+    /// `SessionSpec.speed`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speed: Option<SpeedMode>,
 }
 
 impl TurnInput {
@@ -581,6 +596,7 @@ impl TurnInput {
             sub_provider: None,
             sub_provider_override: None,
             system_prompt: None,
+            speed: None,
         }
     }
 }

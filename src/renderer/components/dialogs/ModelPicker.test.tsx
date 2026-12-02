@@ -487,6 +487,28 @@ describe("ModelPicker thinking row", () => {
 	});
 });
 
+describe("ModelPicker speed row", () => {
+	const radios = () => Array.from(document.querySelectorAll("[data-model-picker-speed] [role=radio]"));
+
+	it("offers the model's speed tiers beside effort and switches the chat's tier in place", async () => {
+		useModelStore.setState({ availableThinkingLevels: [], fastModeSupported: true, ultrafastSupported: false });
+		command.mockImplementationOnce(async () => ok({ enabled: true, active: true }));
+		await mount();
+		expect(radios().map(radio => radio.textContent)).toEqual(["Standard", "Fast"]);
+		await act(async () => (radios()[1] as unknown as { click(): void }).click());
+		expect(command).toHaveBeenCalledWith({ type: "set_fast_mode", enabled: true }, undefined);
+		expect(useModelStore.getState()).toMatchObject({ fastModeEnabled: true, fastModeActive: true });
+		// A speed pick is not a model pick: the dialog stays and no model switched.
+		expect(setModel).not.toHaveBeenCalled();
+	});
+
+	it("leaves the row out for a model without a faster tier", async () => {
+		useModelStore.setState({ fastModeSupported: false, ultrafastSupported: false });
+		await mount();
+		expect(document.querySelector("[data-model-picker-speed]")).toBeNull();
+	});
+});
+
 describe("ModelPicker OpenRouter group", () => {
 	const routerModels: ModelInfo[] = [
 		{ provider: "openrouter", id: "unknown-a", name: "Unknown A" },

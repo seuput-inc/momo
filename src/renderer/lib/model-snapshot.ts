@@ -24,6 +24,7 @@ const SELECTION_FIELDS = [
 	"thinkingLevel",
 	"thinkingConfigured",
 	"availableThinkingLevels",
+	"fastModeSupported",
 	"fastModeEnabled",
 	"fastModeActive",
 	"ultrafastSupported",

@@ -215,5 +215,7 @@ fn model(
         sub_provider: sub_provider.map(str::to_owned),
         reasoning,
         context_window,
+        service_tiers: None,
+        speed_modes: Vec::new(),
     }
 }

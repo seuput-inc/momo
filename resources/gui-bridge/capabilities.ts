@@ -587,7 +587,7 @@ export const REQUIREMENTS: Readonly<Record<FeatureId, FeatureRequirement>> = {
 		],
 		modules: {
 			"@oh-my-pi/pi-agent-core": ["agentPauseGate.paused", "agentPauseGate.pausedAt"],
-			"@oh-my-pi/pi-ai": ["serviceTierFamily()", "shouldSendServiceTier()"],
+			"@oh-my-pi/pi-ai": ["realizesPriorityServiceTier()", "serviceTierFamily()", "shouldSendServiceTier()"],
 		},
 	},
 	ultrafast: {

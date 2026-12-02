@@ -112,6 +112,33 @@ describe("SidecarManager multi-backend wiring", () => {
 		sidecar.dispose();
 	});
 
+	it("sends a role's speed tier to sidecar.open only while the lane has no resume handle of its own", () => {
+		const fresh = new SidecarManager({
+			omp: async () => ({ ok: false, error: "omp not needed" }),
+			cwd: "/repo",
+			fresh: true,
+			backend: DIRECT_ANTHROPIC,
+			speed: "fast",
+		});
+		fresh.start();
+		expect(coreState.calls.find(c => c.method === "sidecar.open")?.params.speed).toBe("fast");
+		fresh.dispose();
+		coreState.mockCore.reset();
+
+		// A saved tab's handle carries the tier the person left it on: the role's never overrides it.
+		const saved = new SidecarManager({
+			omp: async () => ({ ok: false, error: "omp not needed" }),
+			cwd: "/repo",
+			fresh: false,
+			backend: CODEX_BACKEND,
+			resumeHandle: { backend: CODEX_BACKEND, nativeId: "thread-7", cwd: "/repo" },
+			speed: "fast",
+		});
+		saved.start();
+		expect(coreState.calls.find(c => c.method === "sidecar.open")?.params).not.toHaveProperty("speed");
+		saved.dispose();
+	});
+
 	it("delivers non-OMP translated transcript frames and agentEvent to live subscribers", async () => {
 		const sidecar = new SidecarManager({
 			omp: async () => ({ ok: false, error: "omp not needed" }),

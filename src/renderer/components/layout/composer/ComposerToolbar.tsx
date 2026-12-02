@@ -29,6 +29,7 @@ import {
 	Plus,
 	Sparkles,
 	Square,
+	Zap,
 } from "lucide-react";
 import {
 	type ChangeEvent,
@@ -295,6 +296,12 @@ export const ComposerToolbar = memo(function ComposerToolbar({
 	const hasActiveModel = Boolean(!accountsPending && (activeCoordinator || (model && !settingUp && !accountsApi)));
 	const thinking = useThinkingSelector();
 	const chipThinking = thinking === "auto" && supportsThinking ? t("input.thinking.name.auto") : thinkingName;
+	// The chat's speed tier rides the chip as a glyph and in its tooltip and name: Fast outline, Ultrafast filled.
+	const fastModeEnabled = useModelStore(s => s.fastModeEnabled);
+	const ultrafastEnabled = useModelStore(s => s.ultrafastEnabled);
+	const chipSpeed =
+		hasActiveModel && !noRegisteredAccounts && fastModeEnabled ? (ultrafastEnabled ? "ultrafast" : "fast") : null;
+	const speedLine = chipSpeed ? t(chipSpeed === "ultrafast" ? "input.ultrafast.on" : "input.fast.on") : null;
 	const chipIcon: ReactNode | null = accountsPending ? (
 		<Cpu aria-hidden className="size-(--sc-icon-md)" />
 	) : noRegisteredAccounts ? (
@@ -572,7 +579,7 @@ export const ComposerToolbar = memo(function ComposerToolbar({
 
 			<div className="omp-composer-send-cluster flex shrink-0 items-center gap-1">
 				<Tooltip
-					content={modelTooltipContent}
+					content={speedLine ? `${modelTooltipContent} · ${speedLine}` : modelTooltipContent}
 					shortcut={noRegisteredAccounts ? undefined : actionKbd("model.select", keymapOverrides)}
 				>
 					<Button
@@ -602,6 +609,14 @@ export const ComposerToolbar = memo(function ComposerToolbar({
 								· {chipThinking}
 							</span>
 						)}
+						{chipSpeed && (
+							<Zap
+								aria-hidden
+								className="omp-composer-speed size-(--sc-icon-sm) shrink-0 text-(--sc-accent)"
+								data-model-speed={chipSpeed}
+								fill={chipSpeed === "ultrafast" ? "currentColor" : "none"}
+							/>
+						)}
 						<span className="sr-only">
 							{noRegisteredAccounts
 								? t("input.connectAccount")
@@ -611,6 +626,7 @@ export const ComposerToolbar = memo(function ComposerToolbar({
 												? t("input.modelLabelThinking", { model: routeLabel, level: thinkingName })
 												: t("input.modelLabel", { model: routeLabel }),
 											standInLine,
+											speedLine,
 										]
 											.filter(Boolean)
 											.join(". ")

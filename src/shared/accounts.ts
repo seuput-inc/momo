@@ -11,6 +11,7 @@
 import { z } from "zod/mini";
 import { type AccountRuntimeKind, ipcBackendKey } from "./account-channels";
 import { type BackendId, BackendIdSchema } from "./agent-backends";
+import { SpeedModeSchema } from "./orchestration";
 
 export type { AccountRuntimeKind } from "./account-channels";
 
@@ -40,6 +41,10 @@ export const AccountModelDescriptorSchema = z.object({
 	subProvider: z.optional(z.nullable(z.string())),
 	reasoning: z.optional(z.boolean()),
 	contextWindow: z.optional(z.nullable(z.number())),
+	/** Service tiers the provider's catalog reports for the model (Codex `serviceTiers`); absent = not reported. */
+	serviceTiers: z.optional(z.nullable(z.array(z.string()))),
+	/** The faster tiers Rust offers for the model on its account (`speed_support`); absent/empty = Standard only. */
+	speedModes: z.optional(z.array(SpeedModeSchema)),
 });
 export type AccountModelDescriptor = z.infer<typeof AccountModelDescriptorSchema>;
 

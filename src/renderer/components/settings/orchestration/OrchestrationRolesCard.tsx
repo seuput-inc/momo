@@ -11,6 +11,7 @@ import { useT } from "../../../lib/i18n";
 import { Banner, Button, Card, Collapse, DisclosureButton } from "../../common";
 import { AccountModelSelect } from "../accounts/AccountModelSelect";
 import { useSettingsNavigate } from "../settings-navigation";
+import { RoleSpeedChoice } from "./RoleSpeedChoice";
 
 export interface OrchestrationRolesCardProps {
 	accounts: readonly RegisteredAccount[];
@@ -102,6 +103,13 @@ export function OrchestrationRolesCard({
 								placeholder={t("orchestration.role.chooseModel")}
 								value={config[role.key] ?? null}
 							/>
+							<RoleSpeedChoice
+								accounts={activeAccounts}
+								disabled={saving}
+								label={t(role.titleKey)}
+								onChange={ref => void onChangeRole(role.key, ref)}
+								value={config[role.key] ?? null}
+							/>
 						</div>
 					</div>
 				))}
@@ -140,6 +148,13 @@ export function OrchestrationRolesCard({
 									emptyLabel={t("orchestration.role.inheritCoordinator")}
 									onChange={ref => void onChangeRole("fastHelper", ref)}
 									placeholder={t("orchestration.role.chooseModel")}
+									value={config.fastHelper ?? null}
+								/>
+								<RoleSpeedChoice
+									accounts={activeAccounts}
+									disabled={saving}
+									label={t("orchestration.role.fastHelper.title")}
+									onChange={ref => void onChangeRole("fastHelper", ref)}
 									value={config.fastHelper ?? null}
 								/>
 							</div>

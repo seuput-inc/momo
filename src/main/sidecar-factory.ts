@@ -20,6 +20,7 @@ import { creditSpendEnabled } from "../shared/credit-spend";
 import { parseDefaultBrowser, resolveAgentBrowser } from "../shared/default-browser";
 import { eccEnabled } from "../shared/ecc";
 import type { IpcAgentBackendId } from "../shared/ipc-types";
+import type { SpeedMode } from "../shared/orchestration";
 import { pstackEnabled } from "../shared/pstack";
 import { deviceLanguageTag, replyLanguageName, resolveReplyLanguage } from "../shared/reply-language";
 import type { SetupPlatform } from "../shared/setup";
@@ -144,6 +145,7 @@ export interface LocalSidecarDeps {
 				modelSpec: string;
 				subProvider: string | null;
 				env: Record<string, string>;
+				speed?: SpeedMode;
 		  }
 		| undefined;
 	/**
@@ -157,6 +159,7 @@ export interface LocalSidecarDeps {
 				modelSpec: string;
 				subProvider: string | null;
 				env: Record<string, string>;
+				speed?: SpeedMode;
 		  }
 		| undefined;
 	/**
@@ -170,6 +173,7 @@ export interface LocalSidecarDeps {
 				modelSpec: string;
 				subProvider: string | null;
 				env: Record<string, string>;
+				speed?: SpeedMode;
 		  }
 		| undefined;
 	/**
@@ -183,6 +187,7 @@ export interface LocalSidecarDeps {
 				modelSpec: string;
 				subProvider: string | null;
 				env: Record<string, string>;
+				speed?: SpeedMode;
 		  }
 		| undefined;
 	/**
@@ -406,6 +411,9 @@ export function localSidecarFactory(deps: LocalSidecarDeps): LocalSidecarFactory
 			...(!deferUntilAccount && effectiveModel ? { model: effectiveModel } : {}),
 			...(!deferUntilAccount && effectiveSubProvider !== undefined ? { subProvider: effectiveSubProvider } : {}),
 			...(!deferUntilAccount && activeSelection?.env ? { accountEnv: activeSelection.env } : {}),
+			// A role's speed tier (Coordinator for a new chat, Worker/Review/Fast helper for theirs); a saved tab keeps the
+			// tier on its own resume handle.
+			...(!deferUntilAccount && activeSelection?.speed ? { speed: activeSelection.speed } : {}),
 			orchestrationRole: requestedRole,
 			...(resolveInitialBackend ? { resolveInitialBackend } : {}),
 			...(resumeHandle !== undefined ? { resumeHandle } : {}),
