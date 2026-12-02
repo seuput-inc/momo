@@ -203,6 +203,17 @@ describe("UpdatesSection device scope", () => {
 		expect(document.body.querySelector("[data-testid='omp-update-held']")).toBeNull();
 	});
 
+	it("asks nothing of an offline host", async () => {
+		const getOmpUpdate = vi.fn(async () => core("19.4.1", "19.4.1"));
+		shown.value = { host: { ...MINI, online: false }, status: "ready", getOmpUpdate };
+		await mount();
+		expect(getOmpUpdate).not.toHaveBeenCalled();
+		expect(banner()).toBe(false);
+		await act(async () => setShown({ host: MINI }));
+		await settle();
+		expect(getOmpUpdate).toHaveBeenCalledTimes(1);
+	});
+
 	it("names the host in the banner when its omp check really failed", async () => {
 		const getOmpUpdate = vi.fn(
 			async () =>

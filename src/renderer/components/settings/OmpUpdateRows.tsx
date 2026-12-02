@@ -58,6 +58,17 @@ export function OmpUpdateFailureNotice({ state }: { state: OmpUpdateState }) {
  * first day on; one still waiting for runners once it is overdue). That the Update button installs it anyway is the
  * caller's to add (`heldHint`), only where that button is shown.
  */
+/**
+ * The reason a held line is said with. A host on Momo 0.3.0 sends `untested-major` for every untested release, its
+ * own major's minor too: that one is read as `untested`, so the line never says the major differs when it does not.
+ */
+function heldReason(state: OmpUpdateState, held: OmpUpdateHold): OmpUpdateHold["reason"] {
+	if (held.reason !== "untested-major" || !state.tested) return held.reason;
+	const heldMajor = majorOf(held.version);
+	const testedMajor = majorOf(state.tested);
+	return heldMajor !== null && testedMajor !== null && heldMajor <= testedMajor ? "untested" : held.reason;
+}
+
 function heldText(t: Translate, state: OmpUpdateState, held: OmpUpdateHold): string {
 	const params = { latest: held.version, installed: state.installed ?? "", tested: state.tested ?? "" };
 	const since = held.since ? Date.parse(held.since) : Number.NaN;
@@ -71,7 +82,7 @@ function heldText(t: Translate, state: OmpUpdateState, held: OmpUpdateHold): str
 			? t("ompUpdate.held.verifyingDays", { ...params, days })
 			: t("ompUpdate.held.verifyingHours", { ...params, hours: Math.floor(age / HOUR_MS) });
 	}
-	return t(`ompUpdate.held.${held.reason}`, params);
+	return t(`ompUpdate.held.${heldReason(state, held)}`, params);
 }
 
 /** The ask that follows a held line where an Update button installs it: now, for one runners will pass; else anyway. */

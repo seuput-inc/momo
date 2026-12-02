@@ -194,6 +194,36 @@ describe("HostOmpUpdateRow", () => {
 		expect(document.body.textContent).not.toContain(translate("ompUpdate.held.hintAnyway"));
 	});
 
+	it("reads a Momo 0.3.0 host's stale hold against its own installed omp before its tab's check answers", async () => {
+		// Rolling upgrade: the host still runs the Momo that keeps a hold after its omp reached that version.
+		current = hostState({
+			installed: "19.4.1",
+			latest: "19.4.1",
+			tested: "19.2.0",
+			held: { version: "19.4.1", reason: "untested-major" },
+		});
+		await mount({ core: undefined });
+		expect(heldNote()).toBeUndefined();
+		expect(button(translate("updates.core.update"))).toBeUndefined();
+		expect(document.body.textContent).toContain(translate("updates.upToDate"));
+		expect(document.body.querySelector("[data-host-omp-versions]")?.textContent).toContain("19.4.1");
+	});
+
+	it("says a Momo 0.3.0 host's same-major hold as untested, not another major", async () => {
+		// Rolling upgrade: that Momo sends `untested-major` for every untested release.
+		current = hostState({
+			installed: "19.2.0",
+			latest: "19.4.1",
+			tested: "19.2.0",
+			held: { version: "19.4.1", reason: "untested-major" },
+		});
+		await mount({ core: { ...CORE, currentVersion: "19.2.0", latestVersion: "19.4.1" } });
+		expect(heldNote()).toBe(
+			`${translate("ompUpdate.held.untested", { latest: "19.4.1", tested: "19.2.0" })} ${translate("ompUpdate.held.hintAnyway")}`,
+		);
+		expect(heldNote()).not.toContain("major");
+	});
+
 	it("asks for no button the row does not show: a failed check keeps the reason alone", async () => {
 		current = hostState({
 			installed: "19.2.0",

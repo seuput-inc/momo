@@ -37,6 +37,7 @@ import type {
 import { KEYCHAIN_WOULD_ASK } from "../../../shared/keychain";
 import type { OmpUpdateState } from "../../../shared/omp-update";
 import type { RpcDoctorCheck, RpcOmpUpdateResult, RpcPluginDoctorResult } from "../../../shared/rpc-types";
+import { isNewer } from "../../../shared/version";
 import { type InlineFailure, inlineFailure } from "../../lib/error-detail";
 import { useLang, useT } from "../../lib/i18n";
 import { useTabRpc } from "../../lib/tab-rpc";
@@ -192,15 +193,24 @@ function useHostOmpCheck(host: FocusedHost | undefined): {
 	const tabRpc = useTabRpc();
 	const sidecarReady = useSessionStore(state => state.status) === "ready";
 	const device = host?.deviceId;
+	const online = host?.online ?? false;
 	const [omp, setOmp] = useState<HostOmpCheck | null>(null);
 	const latest = useRef(0);
+	// An answer that lands after Settings closed is nobody's.
+	useEffect(
+		() => () => {
+			latest.current++;
+		},
+		[],
+	);
 
 	const checkCore = useCallback(async () => {
 		const ask = ++latest.current;
 		const settle = (next: HostOmpCheck | null) => {
 			if (ask === latest.current) setOmp(next);
 		};
-		if (device === undefined || !sidecarReady) {
+		// An offline host shows its offline notice (HostScoped): nothing is asked of it until it is back.
+		if (device === undefined || !online || !sidecarReady) {
 			settle(device === undefined ? null : { device, checking: false });
 			return;
 		}
@@ -216,7 +226,7 @@ function useHostOmpCheck(host: FocusedHost | undefined): {
 		} catch (error) {
 			settle({ device, checking: false, error: inlineFailure(error, fallback) });
 		}
-	}, [device, sidecarReady, t, tabRpc.getOmpUpdate]);
+	}, [device, online, sidecarReady, t, tabRpc.getOmpUpdate]);
 
 	// Another device's facts never show, not even for the render before the check above runs again.
 	const shown = omp && omp.device === device ? omp : device === undefined ? null : { device, checking: false };
@@ -510,11 +520,19 @@ export function HostOmpUpdateRow({
 		}
 	};
 
+	// A host on Momo 0.3.0 keeps the hold its last check saw after its omp reached that version: the row reads
+	// the host's own installed version against it at once, without waiting for this tab's check.
+	const stale = state?.held != null && state.installed !== null && !isNewer(state.held.version, state.installed);
+	const shownState = state && stale ? { ...state, held: null } : state;
 	// The check's answer when there is one, else what the host's updater saw last (a held omp is a newer one).
-	const current = core?.currentVersion ?? state?.installed ?? null;
-	const latest = core?.latestVersion ?? state?.latest ?? null;
-	const updatable = core ? core.updateAvailable : Boolean(state?.held);
-	const knownCurrent = !core && state !== undefined && state.installed !== null && state.latest === state.installed;
+	const current = core?.currentVersion ?? shownState?.installed ?? null;
+	const latest = core?.latestVersion ?? shownState?.latest ?? null;
+	const updatable = core ? core.updateAvailable : Boolean(shownState?.held);
+	const knownCurrent =
+		!core &&
+		shownState !== undefined &&
+		shownState.installed !== null &&
+		(shownState.latest === null ? stale : !isNewer(shownState.latest, shownState.installed));
 	// What the row shows in place of a button decides whether the held line may ask for one.
 	const control = coreError ? (
 		<Badge variant="error">{t("updates.checkFailed")}</Badge>
@@ -531,7 +549,7 @@ export function HostOmpUpdateRow({
 	) : undefined;
 	const actionable = !coreError && !busy && !checking && updatable;
 	// The live check found the installed omp current: a hold an older host still reports is not news.
-	const heldShown = state !== undefined && (core ? core.updateAvailable : true);
+	const heldShown = shownState !== undefined && (core ? core.updateAvailable : true);
 
 	return (
 		<SettingsRow
@@ -547,8 +565,8 @@ export function HostOmpUpdateRow({
 						{" · "}
 						{t("updates.latest")} <span className="font-mono text-(--sc-text)">{latest ?? "—"}</span>
 					</p>
-					{state && heldShown && <OmpHeldNote actionable={actionable} className="mt-1" state={state} />}
-					{state && <OmpTestedNote className="mt-1" state={state} />}
+					{shownState && heldShown && <OmpHeldNote actionable={actionable} className="mt-1" state={shownState} />}
+					{shownState && <OmpTestedNote className="mt-1" state={shownState} />}
 					{state && <OmpUpdateFailureNotice state={state} />}
 				</>
 			}

@@ -265,6 +265,7 @@ fn hold_of(value: &Value) -> Option<Hold> {
     let reason = match value["reason"].as_str()? {
         "verifying" => "verifying",
         "failed" => "failed",
+        "untested" => "untested",
         "untested-major" => "untested-major",
         _ => return None,
     };

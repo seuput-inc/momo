@@ -1363,6 +1363,11 @@ fn a_hold_is_written_as_main_sends_it_whichever_the_reason() {
         json!(hold("untested", None)),
         json!({"version": "19.0.0", "reason": "untested"})
     );
+    // Every reason main is sent reads back as itself (`hold_of`, what the notice reads).
+    for reason in ["verifying", "failed", "untested", "untested-major"] {
+        let read = super::hold_of(&json!(hold(reason, None))).unwrap();
+        assert_eq!(read.reason, reason);
+    }
     // Neither untested hold is a notification: Settings says them.
     for reason in ["untested", "untested-major"] {
         let (notice, told) = hold::notice(Some(&hold(reason, Some(SINCE))), None, T0 as f64);

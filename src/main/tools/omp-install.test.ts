@@ -215,7 +215,7 @@ describe.skipIf(bun === null)("omp update through the tools instance with a real
 				failure: null,
 				installed: newer.version,
 				latest: tested.version,
-				held: { version: tested.version, reason: "untested-major" },
+				held: { version: tested.version, reason: "untested" },
 			});
 			expect(installedVersion(ownBun)).toBe(newer.version);
 		} finally {

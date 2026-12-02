@@ -244,6 +244,29 @@ describe("OmpUpdateRows", () => {
 		}
 	});
 
+	it("says an older Momo's untested-major hold within the tested major as untested, in Korean too", async () => {
+		await mount(
+			ompUpdateState({
+				installed: "19.2.0",
+				latest: "19.4.1",
+				tested: "19.2.0",
+				held: { version: "19.4.1", reason: "untested-major" },
+			}),
+		);
+		const line = () => document.body.querySelector("[data-testid='omp-update-held']")?.textContent;
+		expect(line()).toBe(heldLine("untested", { latest: "19.4.1", tested: "19.2.0" }));
+		// A real major above the tested one keeps its own line.
+		await push(
+			ompUpdateState({
+				installed: "19.2.0",
+				latest: "20.0.0",
+				tested: "19.2.0",
+				held: { version: "20.0.0", reason: "untested-major" },
+			}),
+		);
+		expect(line()).toBe(heldLine("untested-major", { latest: "20.0.0", tested: "19.2.0" }));
+	});
+
 	it("says an omp the checks failed stays held, and for how many days", async () => {
 		const heldNote = () => document.body.querySelector("[data-testid='omp-update-held']")?.textContent;
 		const state = { installed: "18.22.2", latest: "19.0.0", tested: "18.22.2", verified: [] };
