@@ -84,11 +84,7 @@ fn redirect_query(head: &str) -> HashMap<String, String> {
 /// The e-mail an ID token names (its payload's `email`), read without its signature: it came straight from Google's
 /// token endpoint over TLS, as a response to this computer's own request.
 fn email_of(id_token: &str) -> Option<String> {
-    let payload = id_token.split('.').nth(1)?;
-    let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
-        .decode(payload.trim_end_matches('='))
-        .ok()?;
-    let claims: Value = serde_json::from_slice(&bytes).ok()?;
+    let claims = crate::accounts::identity::token_claims(id_token)?;
     claims.get("email")?.as_str().map(str::to_owned)
 }
 

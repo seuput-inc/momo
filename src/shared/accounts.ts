@@ -28,6 +28,7 @@ export type AccountStatus = z.infer<typeof AccountStatusSchema>;
 
 export const AccountIdentitySchema = z.object({
 	email: z.optional(z.nullable(z.string())),
+	planTier: z.optional(z.nullable(z.string())),
 	orgName: z.optional(z.nullable(z.string())),
 	orgId: z.optional(z.nullable(z.string())),
 	subject: z.optional(z.nullable(z.string())),

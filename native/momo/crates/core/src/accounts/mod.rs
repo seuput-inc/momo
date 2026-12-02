@@ -1,6 +1,7 @@
 //! Account-First 1:N Multi-Account registry, encrypted secret vault, per-account CLI isolation,
 //! passive host probing, and orchestration configuration.
 
+pub(crate) mod identity;
 pub mod ipc;
 pub mod models;
 pub mod secrets;

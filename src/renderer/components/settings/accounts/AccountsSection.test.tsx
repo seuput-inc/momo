@@ -3,7 +3,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { RegisteredAccount } from "../../../../shared/accounts";
-import { I18nProvider } from "../../../lib/i18n";
+import { I18nProvider, loadLocale, setLanguageOverride } from "../../../lib/i18n";
 import { useAccountsStore } from "../../../stores/accounts";
 import { useOrchestrationStore } from "../../../stores/orchestration";
 import { SettingsNavigationProvider } from "../settings-navigation";
@@ -37,6 +37,7 @@ afterEach(async () => {
 	container = null;
 	document.body.innerHTML = "";
 	Reflect.deleteProperty(window, "omp");
+	setLanguageOverride(null);
 	useAccountsStore.getState().reset();
 	useOrchestrationStore.getState().reset();
 });
@@ -146,7 +147,9 @@ describe("AccountsSection", () => {
 		expect(document.body.querySelector('[data-add-account-step="category"]')).not.toBeNull();
 	});
 
-	it("groups 1:N registered accounts by runtime kind and disambiguates duplicate backends", async () => {
+	it.each(["en", "ko"] as const)("shows connected account identities in %s", async lang => {
+		await loadLocale(lang);
+		setLanguageOverride(lang);
 		const sample: RegisteredAccount[] = [
 			{
 				id: "acct_1",
@@ -154,7 +157,7 @@ describe("AccountsSection", () => {
 				backend: { kind: "provider_cli", provider: "claude_code" },
 				label: "Claude Personal",
 				enabled: true,
-				identity: { email: "personal@example.com" },
+				identity: { email: "personal@example.com", planTier: "Max" },
 				storage: { kind: "managed_cli_home", isolated: true },
 				customBaseUrl: null,
 				cachedModels: [{ id: "claude-sonnet-4-6", name: "Claude Sonnet 4.6", provider: "anthropic" }],
@@ -210,7 +213,10 @@ describe("AccountsSection", () => {
 		expect(container?.querySelectorAll("[data-account-card]").length).toBe(3);
 		expect(container?.querySelector('[data-account-group="provider_cli"]')).not.toBeNull();
 		expect(container?.querySelector('[data-account-group="direct_api"]')).not.toBeNull();
-		expect(container?.textContent).toContain("Claude Personal");
+		expect(container?.querySelector('[data-account-card="acct_1"] [data-account-plan]')?.textContent).toBe("Max");
+		expect(container?.querySelector('[data-account-card="acct_1"]')?.textContent).toContain("personal@example.com");
+		expect(container?.querySelector('[data-account-card="acct_3"] [data-account-plan]')).toBeNull();
+		expect(container?.textContent).toContain(lang === "ko" ? "연결된 계정" : "Connected accounts");
 		expect(container?.textContent).toContain("Claude Work");
 		expect(container?.textContent).toContain("Gemini API");
 	});

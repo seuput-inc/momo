@@ -68,6 +68,19 @@ fn tier_word(tier: PlanTier) -> &'static str {
     }
 }
 
+/// A short subscription badge. An unrecognized billing method or opaque provider value stays private.
+pub(crate) fn account_tier(plan: &UsagePlan) -> Option<String> {
+    let word = match plan.label.to_ascii_lowercase().as_str() {
+        "go" => "Go",
+        "prolite" => "Pro Lite",
+        "promax" => "Pro Max",
+        "ent26" => "Enterprise",
+        "sci" => "Sci",
+        _ => tier_word(plan.tier),
+    };
+    (!word.is_empty()).then(|| word.to_owned())
+}
+
 /// The kind and length of a window from a canonical id (`5h`, `7d`, `weekly`, `monthly`).
 pub fn window_kind(id: &str) -> (WindowKind, Option<u64>) {
     let id = id.trim().to_ascii_lowercase();

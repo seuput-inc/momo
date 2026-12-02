@@ -3378,7 +3378,7 @@ async fn claude_login_uses_account_keychain_status_and_rejects_expired_import() 
     let script = r#"#!/bin/sh
 case "$*" in
 "auth login") touch "$CLAUDE_CONFIG_DIR/login";;
-"auth status --json") echo '{"loggedIn":true}';;
+"auth status --json") echo '{"loggedIn":true,"email":"claude@example.invalid","subscriptionType":"max"}';;
 *) test -f "$CLAUDE_CONFIG_DIR/login" || exit 1
 cat >/dev/null
 echo '{"type":"assistant","message":{"content":[{"type":"text","text":"isolated reply"}]}}'
@@ -3386,13 +3386,13 @@ echo '{"type":"result","subtype":"success","session_id":"fixture"}';;
 esac
 "#;
     #[cfg(windows)]
-    let script = "@echo off\r\nif \"%*\"==\"auth login\" (type nul > \"%CLAUDE_CONFIG_DIR%\\login\" & exit /b 0)\r\nif \"%*\"==\"auth status --json\" (echo {\"loggedIn\":true}& exit /b 0)\r\nif not exist \"%CLAUDE_CONFIG_DIR%\\login\" exit /b 1\r\necho {\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"isolated reply\"}]}}\r\necho {\"type\":\"result\",\"subtype\":\"success\",\"session_id\":\"fixture\"}\r\n";
+    let script = "@echo off\r\nif \"%*\"==\"auth login\" (type nul > \"%CLAUDE_CONFIG_DIR%\\login\" & exit /b 0)\r\nif \"%*\"==\"auth status --json\" (echo {\"loggedIn\":true,\"email\":\"claude@example.invalid\",\"subscriptionType\":\"max\"}& exit /b 0)\r\nif not exist \"%CLAUDE_CONFIG_DIR%\\login\" exit /b 1\r\necho {\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"isolated reply\"}]}}\r\necho {\"type\":\"result\",\"subtype\":\"success\",\"session_id\":\"fixture\"}\r\n";
     let binary = create_fake_cli_bin(bin.path(), "claude", script);
     let mut env = empty_discovery_env();
     env.path_dirs.push(bin.path().into());
     let reg = Arc::new(
         isolated_registry(profile.path())
-            .with_discovery_env(env)
+            .with_discovery_env(env.clone())
             .with_host_home(host.path()),
     );
     let request = |mode| AddCliStartRequest {
@@ -3410,7 +3410,38 @@ esac
         PathBuf::from(&reg.resolve_session(&account.id).unwrap().isolated_env["CLAUDE_CONFIG_DIR"]);
     assert!(dir.join("login").exists());
     assert!(!dir.join(".credentials.json").exists());
-    assert!(reg.verify(&account.id).await.ok);
+    assert_eq!(
+        account.identity.email.as_deref(),
+        Some("claude@example.invalid")
+    );
+    let verified = reg.verify(&account.id).await.account.unwrap();
+    assert_eq!(
+        serde_json::to_value(verified.identity).unwrap()["planTier"],
+        "Max"
+    );
+    // Simulate a pre-metadata v2 registry. The first list can paint immediately;
+    // the existing isolated login supplies the missing fields without opening an auth flow.
+    let mut doc: serde_json::Value =
+        serde_json::from_slice(&fs::read(reg.accounts_file()).unwrap()).unwrap();
+    doc["accounts"][0]["identity"] = json!({});
+    fs::write(reg.accounts_file(), doc.to_string()).unwrap();
+    let reopened = Arc::new(isolated_registry(profile.path()).with_discovery_env(env));
+    reopened.backfill_claude(&reopened.list().unwrap());
+    tokio::time::timeout(std::time::Duration::from_secs(15), async {
+        while reopened
+            .get_account(&account.id)
+            .unwrap()
+            .identity
+            .plan_tier
+            .as_deref()
+            != Some("Max")
+        {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+
     assert_fixture_reply(
         &reg,
         &account,
@@ -3546,4 +3577,100 @@ async fn assert_fixture_reply(
     .unwrap();
     adapter.stop(&mut session).await.unwrap();
     assert_eq!(text, "isolated reply");
+}
+
+#[test]
+fn v2_identity_backfill_uses_only_each_ready_accounts_profile() {
+    use base64::Engine;
+    let profile = tempfile::tempdir().unwrap();
+    let reg = isolated_registry(profile.path());
+    let jwt = |claims: serde_json::Value| {
+        format!(
+            "e30.{}.fixture",
+            base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(claims.to_string())
+        )
+    };
+    let codex = jwt(
+        json!({"email":"codex@example.invalid","https://api.openai.com/auth":{"chatgpt_plan_type":"plus"}}),
+    );
+    let google = jwt(json!({"email":"agy@example.invalid"}));
+    let mut accounts = Vec::new();
+    for (id, provider, file) in [
+        ("one", "codex", Some(codex.as_str())),
+        ("two", "codex", Some("bad")),
+        ("three", "antigravity", None),
+    ] {
+        let rel = format!("{provider}/{id}");
+        let dir = profile.path().join("accounts").join(&rel);
+        fs::create_dir_all(&dir).unwrap();
+        let mut storage = json!({"kind":"managed_cli_home","isolated":true,"relative_dir":rel,"env_var":"CODEX_HOME"});
+        if let Some(token) = file {
+            fs::write(
+                dir.join("auth.json"),
+                json!({"tokens":{"id_token":token}}).to_string(),
+            )
+            .unwrap();
+        } else {
+            storage["secret_ref"] = json!(id);
+            storage["env_var"] = json!("ANTIGRAVITY_GEMINI_DIR");
+            SecretVault::in_user_data(profile.path())
+                .store(
+                    id,
+                    &json!({"token":{"access_token":"fixture"},"id_token":google}).to_string(),
+                )
+                .unwrap();
+        }
+        accounts.push(json!({"id":id,"kind":"provider_cli","backend":{"kind":"provider_cli","provider":provider},"label":id,"enabled":true,"storageSpec":storage,"status":{"state":"ready"},"createdAtMs":1,"updatedAtMs":1}));
+    }
+    // The synthetic host has a valid login. A missing managed auth file still yields no identity.
+    let host = profile.path().join("fixture-host/.codex");
+    fs::create_dir_all(&host).unwrap();
+    fs::copy(
+        profile.path().join("accounts/codex/one/auth.json"),
+        host.join("auth.json"),
+    )
+    .unwrap();
+    let mut wrong_dir = accounts[0].clone();
+    wrong_dir["id"] = json!("four");
+    accounts.push(wrong_dir);
+    let mut missing = accounts[0].clone();
+    missing["id"] = json!("five");
+    missing["storageSpec"]["relative_dir"] = json!("codex/five");
+    accounts.push(missing);
+    fs::write(
+        reg.accounts_file(),
+        json!({"version":2,"revision":7,"accounts":accounts}).to_string(),
+    )
+    .unwrap();
+    let list = reg.list().unwrap();
+    assert_eq!(
+        list.accounts[0].identity.email.as_deref(),
+        Some("codex@example.invalid")
+    );
+    assert_eq!(list.accounts[1].identity, super::AccountIdentity::default());
+    assert_eq!(
+        list.accounts[2].identity.email.as_deref(),
+        Some("agy@example.invalid")
+    );
+    let result =
+        json!({"account":{"type":"chatgpt","email":"codex@example.invalid","planType":"pro"}});
+    assert_eq!(list.accounts[3].identity, super::AccountIdentity::default());
+    assert_eq!(list.accounts[4].identity, super::AccountIdentity::default());
+    let managed = profile.path().join("accounts/codex/one");
+    reg.codex_account_read("one", &managed.with_file_name("two"), &result);
+    assert_eq!(
+        reg.get_account("one")
+            .unwrap()
+            .identity
+            .plan_tier
+            .as_deref(),
+        Some("Plus")
+    );
+    reg.codex_account_read("one", &managed, &result);
+    reg.codex_account_read("one", &managed, &json!({"account":{"type":"apiKey"}}));
+    let disk = fs::read_to_string(reg.accounts_file()).unwrap();
+    assert!(!disk.contains(&codex) && !disk.contains(&google));
+    let doc: serde_json::Value = serde_json::from_str(&disk).unwrap();
+    assert_eq!(doc["accounts"][0]["identity"]["planTier"], "Pro");
+    assert!(doc["accounts"][2]["identity"]["planTier"].is_null());
 }

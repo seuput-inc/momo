@@ -111,6 +111,17 @@ impl UsageBook {
         guard
     }
 
+    /// Only single-provider readings use the registered account ID as their key.
+    pub(crate) fn account_plan_tier(&self, account_id: &str) -> Option<String> {
+        let guard = self.lock();
+        let stored = guard.as_ref()?.readings.get(account_id)?;
+        if stored.account_id != account_id || stored.reading.source != UsageSource::CodexRateLimits
+        {
+            return None;
+        }
+        super::normalize::account_tier(stored.reading.plan.as_ref()?)
+    }
+
     fn save(&self, doc: &BookDoc) {
         if let Ok(bytes) = serde_json::to_vec(doc) {
             // A full disk keeps the book in memory and retries (`write_kept`); nothing here waits on it.

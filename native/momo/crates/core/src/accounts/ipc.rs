@@ -229,6 +229,7 @@ pub(crate) fn ipc_accounts_list(ctx: IpcContext, _args: Vec<Value>) -> Handled {
         let list = reg
             .list()
             .map_err(|err| Fault::new("corrupt_accounts_store", err))?;
+        reg.backfill_claude(&list);
         to_ipc_value(&list)
     })
 }
@@ -603,9 +604,11 @@ pub async fn apply_tab_selection(
 
 fn rpc_accounts_list(_call: Call) -> Answer {
     Box::pin(async move {
-        let list = super::shared_registry()
+        let reg = super::shared_registry();
+        let list = reg
             .list()
             .map_err(|err| Fault::new("corrupt_accounts_store", err))?;
+        reg.backfill_claude(&list);
         Reply::json(&list)
     })
 }
@@ -797,7 +800,10 @@ fn rpc_accounts_subscribe(call: Call) -> Answer {
             None => super::shared_registry(),
         };
         let (accounts, accounts_error) = match reg.list() {
-            Ok(list) => (list, None),
+            Ok(list) => {
+                reg.backfill_claude(&list);
+                (list, None)
+            }
             Err(err) => (
                 super::types::AccountsListResponse {
                     accounts: Vec::new(),

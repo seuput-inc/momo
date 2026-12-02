@@ -855,7 +855,7 @@ export function createHarnessTransport(prefs: Record<string, unknown>): { transp
 					backend: { kind: "provider_cli", provider: "claude_code" },
 					label: "Claude Code (개인)",
 					enabled: true,
-					identity: { email: "personal@example.com" },
+					identity: { email: "personal@example.com", planTier: "Max" },
 					storage: { kind: "managed_cli_home", isolated: true },
 					customBaseUrl: null,
 					cachedModels: [
@@ -885,7 +885,7 @@ export function createHarnessTransport(prefs: Record<string, unknown>): { transp
 					backend: { kind: "provider_cli", provider: "claude_code" },
 					label: "Claude Code (회사)",
 					enabled: true,
-					identity: { email: "work@example.com", orgName: "Acme Corp" },
+					identity: { email: "work@example.com", orgName: "Acme Corp", planTier: "Team" },
 					storage: { kind: "managed_cli_home", isolated: true },
 					customBaseUrl: null,
 					cachedModels: [

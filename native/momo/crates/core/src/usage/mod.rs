@@ -54,12 +54,28 @@ pub fn observe_claude_line(account_id: Option<&str>, line: &str) {
 }
 
 /// A Codex app-server `account/rateLimits/updated` notification of a session of `account_id`.
-pub fn observe_codex_rate_limits(account_id: Option<&str>, params: Option<&Value>) {
+pub fn observe_codex_rate_limits(
+    account_id: Option<&str>,
+    home: Option<&str>,
+    params: Option<&Value>,
+) {
     let (Some(account), Some(params)) = (account_id, params) else {
         return;
     };
     let now = crate::clock::now_ms();
     if let Some(reading) = normalize::codex_reading(params, now) {
-        shared_book().record_reading(account, reading, now);
+        let reg = crate::accounts::shared_registry();
+        if let Some(plan_tier) = reading.plan.as_ref().and_then(normalize::account_tier) {
+            reg.merge_identity(
+                account,
+                crate::agent::types::ProviderCliKind::Codex,
+                crate::accounts::AccountIdentity {
+                    plan_tier: Some(plan_tier),
+                    ..Default::default()
+                },
+                |_, dir| home.map(std::path::Path::new) == Some(dir),
+            );
+        }
+        book_for_dir(reg.user_data()).record_reading(account, reading, now);
     }
 }

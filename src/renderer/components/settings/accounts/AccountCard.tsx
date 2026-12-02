@@ -57,6 +57,7 @@ export function AccountCard({
 	const [verifying, setVerifying] = useState(false);
 	const [savingRename, setSavingRename] = useState(false);
 
+	const plan = account.identity?.planTier?.trim();
 	const status = statusBadgeMeta(account, t);
 	const backendName = ipcBackendDisplayName(account.backend);
 	const identity = accountIdentitySubtitle(account);
@@ -72,8 +73,8 @@ export function AccountCard({
 				: t("accounts.storage.encryptedKey");
 
 	const subtitleParts = [
-		disambiguate || account.label !== backendName ? backendName : null,
 		identity,
+		disambiguate || account.label !== backendName ? backendName : null,
 		storageText,
 		account.cachedModels.length > 0 ? t("accounts.modelCount", { count: account.cachedModels.length }) : null,
 	].filter(Boolean);
@@ -106,6 +107,11 @@ export function AccountCard({
 				<div className="min-w-0 flex-1">
 					<div className="flex flex-wrap items-center gap-1.5">
 						<span className="truncate text-sc-md font-medium text-(--sc-text)">{account.label}</span>
+						{plan && (
+							<Badge data-account-plan title={plan} truncate variant="accent">
+								{plan}
+							</Badge>
+						)}
 						<Badge variant={status.variant}>{status.label}</Badge>
 						{account.storage.kind !== "encrypted_secret" && account.storage.isolated && (
 							<Badge variant="default">
@@ -114,7 +120,9 @@ export function AccountCard({
 							</Badge>
 						)}
 					</div>
-					<p className="mt-0.5 truncate text-sc-xs text-(--sc-text-muted)">{subtitleParts.join(" · ")}</p>
+					<p className="mt-0.5 truncate text-sc-xs text-(--sc-text-muted)" title={identity ?? undefined}>
+						{subtitleParts.join(" · ")}
+					</p>
 					{account.status.state === "error" && account.status.message && (
 						<p className="mt-0.5 text-sc-xs text-(--sc-danger)">{account.status.message}</p>
 					)}

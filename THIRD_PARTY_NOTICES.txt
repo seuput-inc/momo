@@ -6611,6 +6611,8 @@ Adapted from the MIT-licensed sign-in and authenticated ACP probe in https://git
 at 89066b3a6a01b6f07f77336de4ce2f222dd5dc29: src/main/antigravity/antigravity-chat-sign-in.ts,
 antigravity-sign-in-url.ts, antigravity-host-acp.ts and native-credential-codec.ts in the same directory,
 and src/main/claude-accounts/sign-in/claude-login-session.ts and claude-pasted-code-login.ts.
+Account display metadata also references Orca commit 8d71246c6cf974cccb06cc73fea9b121cea8b4fe,
+src/main/codex-accounts/credentials/codex-auth-identity.ts and src/main/antigravity/native-credential-codec.ts.
 Copyright (c) 2026 Lovecast Inc. The full license is in LICENSES/MIT-orca.txt and below.
 
 ------------------------------------------------------------------------------

@@ -1165,6 +1165,8 @@ struct PendingServerRequest {
 
 type RpcWaiter = oneshot::Sender<Result<Value, AgentError>>;
 
+const ACCOUNT_READ_ID: &str = "momo-account-read";
+
 struct CodexSessionRuntime {
     spec: SessionSpec,
     binary: PathBuf,
@@ -1322,6 +1324,20 @@ impl CodexSessionRuntime {
         let Some(obj) = value.as_object() else {
             return Vec::new();
         };
+        if obj.get("id").and_then(Value::as_str) == Some(ACCOUNT_READ_ID) {
+            if let (Some(id), Some(home), Some(result)) = (
+                &self.spec.account_id,
+                self.spec.env.get("CODEX_HOME"),
+                obj.get("result"),
+            ) {
+                crate::accounts::shared_registry().codex_account_read(
+                    id,
+                    std::path::Path::new(home),
+                    result,
+                );
+            }
+            return Vec::new();
+        }
         if let Some(method) = obj.get("method").and_then(Value::as_str) {
             match obj.get("id").filter(|id| id.is_string() || id.is_number()) {
                 Some(id) => self.on_server_request(id, method, obj.get("params")),
@@ -1338,6 +1354,7 @@ impl CodexSessionRuntime {
                 None if method == "account/rateLimits/updated" => {
                     crate::usage::observe_codex_rate_limits(
                         self.spec.account_id.as_deref(),
+                        self.spec.env.get("CODEX_HOME").map(String::as_str),
                         obj.get("params"),
                     );
                 }
@@ -1514,7 +1531,19 @@ impl CodexSessionRuntime {
     async fn initialize_app_server(&self) -> Result<(), AgentError> {
         self.app_server_request(app_server_initialize_frame(self.next_id()))
             .await?;
-        self.send_app_server_frame(&app_server_initialized_frame())
+        self.send_app_server_frame(&app_server_initialized_frame())?;
+        if self.spec.env.contains_key("CODEX_HOME")
+            && let Some(id) = &self.spec.account_id
+            && crate::accounts::shared_registry()
+                .get_account(id)
+                .is_some_and(|a| a.identity.email.is_none() || a.identity.plan_tier.is_none())
+        {
+            // Display-only. A delayed or unsupported account/read never holds up a turn.
+            let _ = self.send_app_server_frame(&serde_json::json!({
+                "id": ACCOUNT_READ_ID, "method": "account/read", "params": {"refreshToken": false}
+            }));
+        }
+        Ok(())
     }
 
     /// `initialize`, then `thread/start` or `thread/resume` under the session's policy, checked
