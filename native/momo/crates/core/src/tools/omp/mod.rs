@@ -5,11 +5,11 @@
 //! stopped before the installer and brought back after it (asks `releaseHelpers`, `resume`).
 //!
 //! **Nothing here installs an untested omp unasked** (the owner's rule, 19 Nov 2026). A pass nobody asked for (`launch`,
-//! `scheduled`, `repair`) runs only under `toolsAutoUpdate`, installs only by name, and picks its target one of two
-//! ways (the hidden pref `ompFollowVerified`, default off): off, the registry's newest while its major is at most the
-//! tested omp's, else held `untested-major` and the newest release of the tested major instead; on, only the tested
-//! omp or one runners verified for this release, a newer one held `verifying` or `failed`. A person's
-//! "Update now" installs the newest whatever is held.
+//! `scheduled`, `repair`) runs only under `toolsAutoUpdate`, installs only by name, and moves omp only to the exact
+//! omp this release was tested with (`pinned_target`: never a step down, never past the registry's latest; R2-P1-15
+//! retired the verified list and the same-major drift). Any newer release, a minor of the tested major included, is
+//! held `untested-major`, whatever the hidden pref `ompFollowVerified` says (it only decides whether stock's own
+//! `update.auto` is taken, `takeover.rs`). A person's "Update now" installs the newest whatever is held.
 //!
 //! A pass is one step of kind `OmpPass` on the one queue, so a second one asked meanwhile joins it (one pass, one
 //! answer); a click before the pass chose its version makes the pass the person's (`asked`). The step is bound like
