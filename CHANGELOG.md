@@ -1,5 +1,55 @@
 # Changelog
 
+## [0.5.0] - 2026-12-02
+
+이번 업데이트는 미리보기 DevTools 도크·검색 엔진·영속 프로필과 확장, 받아쓰기 서비스 선택, Markdown 서식 보기, 기기 화면 스트림, 로컬 프로필과 프로젝트 이전, 플러그인 화면, 임시 VM, 로컬 빌드 전환, 터미널 GPU 렌더링, 여러 계정의 사용량 표시를 담습니다.
+
+### 추가
+
+- **미리보기 DevTools와 검색**: 미리보기 페이지마다 그 페이지에만 붙는 DevTools 도크를 열 수 있습니다. 새 탭의 홈 페이지와 주소창 검색 엔진(Google, DuckDuckGo, Bing, 직접 입력한 주소)을 설정에서 고릅니다.
+- **영속 미리보기 프로필과 확장**: 이름 붙인 프로필을 만들면 그 프로필의 탭은 다시 시작해도 로그인을 유지합니다. 프로필마다 쿠키·저장소·확장이 따로이며, 다른 프로필이나 기본 임시 탭과 섞이지 않습니다. 프로필을 지우면 그 탭을 닫고 남긴 것을 모두 지웁니다. 이 컴퓨터의 Momo 창에서만 관리할 수 있습니다.
+- **받아쓰기 처리 위치**: 받아쓰기를 이 컴퓨터에서 처리할지, 직접 설정한 OpenAI 호환 서비스로 보낼지 고를 수 있습니다. API 키는 이 컴퓨터에 암호화해 저장하고 다시 보여 주지 않습니다. 서비스 요청은 시간 제한이 있고 취소·다시 시도할 수 있습니다.
+- **Markdown 서식 보기와 서식 정리**: 파일 편집기에서 Markdown을 서식이 적용된 모습으로 보고 고친 뒤 원문 그대로 저장할 수 있습니다. 저장소의 서식 정리 명령은 작업 공간을 신뢰한 뒤에만 실행합니다.
+- **기기 화면 스트림**: 미리보기가 iOS 시뮬레이터와 Android 에뮬레이터 화면을 연속 스트림으로 보여 주고, iOS 시뮬레이터에 글자를 입력할 수 있습니다.
+- **로컬 프로필과 프로젝트 이전**: 한 컴퓨터 안에서 프로필마다 프로젝트·세션을 따로 두고, 프로젝트를 다른 프로필로 안전하게 옮길 수 있습니다. 작업 공간 선택과 작업 보드도 활성 프로필의 프로젝트만 보여 줍니다.
+- **플러그인 화면**: 플러그인이 더하는 패널과 파일 편집기는 소유자가 승인한 뒤에만 뜨고, 업데이트로 권한이 늘면 다시 승인받습니다. 플러그인 편집기는 격리된 틀에서 돕니다.
+- **임시 VM 작업 공간**: 설정에서 이 컴퓨터의 레시피로 임시 VM을 만들고, 멈추고, 다시 켜고, 지울 수 있습니다. 클라우드 계정 연결은 필요 없습니다.
+- **로컬 빌드 전환**: 설정 › 업데이트에서 직접 만든 Momo 빌드를 골라 호환성을 확인한 뒤 전환하고, 첫 실행이 실패하면 이전 판으로 되돌아갑니다.
+- **터미널 GPU 렌더링**: 하드웨어 GPU가 있으면 터미널을 WebGL로 그려 더 매끄럽게 표시합니다.
+- **사용량 표시**: 상태 표시줄의 사용량 막대가 등록한 여러 계정의 한도를 함께 보여 줍니다. 팝오버에서 자세히·간단히 보기, 정렬, 초기화까지 남은 시간, 오류와 만료 상태를 보고, Insights › 사용량에서 활성 계정의 최근 30일 기록과 차트를 볼 수 있습니다.
+
+### 수정
+
+- **봇 채팅 위치**: 봇 채팅이 그 봇이 있는 기기의 프로젝트·채팅 목록에 섞이지 않고 봇 섹션에만 보입니다.
+- **업데이트 및 정보의 omp 상태**: omp 업데이트 상태를 기기별로 나눠 보여 주고, 같은 주 버전의 새 omp를 "다른 주 버전"이라고 잘못 말하지 않습니다. 업데이트 버튼이 없는 행에서는 버튼을 누르라는 안내를 하지 않습니다.
+- **데스크톱 알림**: 알림 팝업이 Momo를 열지 않아도 6초 뒤 사라집니다.
+- **안정성**: 첫 실행 연결 단계가 OMP 계정의 제공자 로그인을 보여 주고, 계정 모델 칩 툴팁이 대체 모델의 응답을 알려 줍니다. 응답 동작 줄이 본문과 겹치지 않고, 세션 이름을 Enter로 마치면 메뉴가 다시 열리지 않으며, Windows에서 미디어 채널이 올바르게 연결됩니다.
+
+<!-- en -->
+
+This update brings a Preview DevTools dock, search engine and persistent profiles with extensions, a choice of dictation service, a formatted Markdown view, device screen streams, local profiles with project transfer, plugin panels, ephemeral VMs, a local build switch, GPU terminal rendering and usage across several accounts.
+
+### Added
+
+- **Preview DevTools and search**: open a DevTools dock attached to just one Preview page. Choose the new-tab home page and the address bar's search engine (Google, DuckDuckGo, Bing or your own address) in Settings.
+- **Persistent Preview profiles and extensions**: tabs in a named profile keep their sign-ins across restarts. Each profile has its own cookies, storage and extensions, shared with no other profile and no default ephemeral tab. Deleting a profile closes its tabs and removes everything it kept. Only this computer's Momo window manages them.
+- **Dictation target**: transcribe dictation on this computer or send it to an OpenAI-compatible service you set up. The API key is stored encrypted on this computer and never shown again. Service requests have a deadline and can be cancelled and retried.
+- **Formatted Markdown view and formatter**: view and edit Markdown formatted in the file editor and save it back as source. A repository's format command runs only once you trust the workspace.
+- **Device screen streams**: the Preview shows iOS Simulator and Android emulator screens as a live stream and can type into the iOS Simulator.
+- **Local profiles and project transfer**: keep separate projects and sessions per profile on one computer and move a project to another profile safely. The workspace picker and the work board show only the active profile's projects.
+- **Plugin panels**: panels and file editors a plugin adds appear only after the owner approves them, and an update that widens a plugin's permissions asks again. Plugin editors run in an isolated frame.
+- **Ephemeral VM workspaces**: create, stop, resume and destroy ephemeral VMs from this computer's recipes in Settings. No cloud account is needed.
+- **Local build switch**: in Settings › Updates, pick a Momo build you made, switch to it after a compatibility check, and fall back to the previous version if its first launch fails.
+- **GPU terminal rendering**: with a hardware GPU, terminals draw with WebGL for smoother output.
+- **Usage display**: the status bar's usage strip shows the limits of several registered accounts together. Its popover offers detailed and compact views, sorting, time to reset, and error and expired states, and Insights › Usage shows the last 30 days of history and charts for active accounts.
+
+### Fixed
+
+- **Bot chats**: a bot's chats no longer mix into its computer's project and chat lists; they appear only in the Bots section.
+- **omp status in Updates & info**: omp update status is shown per device, a newer omp in the same major is no longer called "another major", and rows without an Update button no longer ask you to press one.
+- **Desktop notifications**: notification popups disappear after 6 seconds even when Momo is not opened.
+- **Stability**: first-run setup shows the provider sign-in of an OMP account, the account model chip's tooltip says when a fallback model answered, the reply action row no longer overlaps the message, finishing a session rename with Enter no longer reopens its menu, and media channels connect correctly on Windows.
+
 ## [0.4.0] - 2026-12-02
 
 이번 업데이트는 노트북 셀 실행, GitLab·Gitea·Bitbucket·Azure DevOps PR 읽기와 서브모듈 변경 펼치기, 제한 없는 데스크톱 분할 레이아웃, 봇별 MCP 범위와 GitHub Actions 실행 대기 같은 에이전트 하네스 개선을 담습니다.
