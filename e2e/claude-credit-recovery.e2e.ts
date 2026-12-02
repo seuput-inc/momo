@@ -22,6 +22,13 @@ const refusals = {
 	transient: { status: 429, error: { type: "rate_limit_error", message: "Too many requests" } },
 };
 
+/** The turn card's title for each refusal (src/renderer/lib/messages.ts `describeTurnError`). */
+const expectedTitle = {
+	lowCredit: "turnError.lowCredit.title",
+	monthly: "turnError.spendLimit.title",
+	transient: "turnError.rateLimit.title",
+} as const;
+
 for (const scenario of ["lowCredit", "monthly", "transient", "lost response"] as const) {
 	test(`${scenario}: restarting and choosing another Claude key never resends the first turn`, async () => {
 		test.skip(
@@ -51,27 +58,28 @@ for (const scenario of ["lowCredit", "monthly", "transient", "lost response"] as
 				await expect.poll(() => fake.guards.size).toBe(1);
 				const chip = page.locator("[data-model-chip]:visible").first();
 				await expect(chip).toContainText(shared);
-				await chip.click();
-				const auto = page.locator('[data-model-group="claude-api-auto"]');
-				await auto.getByRole("option").filter({ hasText: shared }).click();
-				await expect(auto).toBeHidden();
-				const state = () => page.evaluate(async () => (await window.omp.rpc.getState()).data as RpcSessionState);
+				// #58: the coordinator picker names each Claude key's copy of the shared model (no automatic key group).
 				const providers = ["anthropic-api-key", "anthropic-api-key-2"];
-				const route = (await state()).claudeApiRoute?.provider;
-				expect(providers).toContain(route);
-				const selected = providers.indexOf(route ?? "");
-				const other = 1 - selected;
+				const keyRow = (provider: string) =>
+					page.locator(`[data-model-option][data-model-sub-provider="${provider}"]`).filter({ hasText: shared });
+				const [selected, other] = [0, 1];
+				const route = providers[selected];
+				await chip.click();
+				await keyRow(providers[selected] as string).click();
+				await expect(keyRow(providers[selected] as string)).toBeHidden();
+				const state = () => page.evaluate(async () => (await window.omp.rpc.getState()).data as RpcSessionState);
+				await expect.poll(state).toMatchObject({ model: { provider: route, id: shared } });
 				const first = { prompt: "test-key-turn-1", account: selected };
 				const input = page.locator(".omp-composer-input:visible").first();
 				await input.fill(first.prompt);
 				await input.press("Enter");
 				await expect.poll(() => fake.turns, { timeout: 60_000 }).toEqual([first]);
 				if (scenario !== "lost response") {
-					const notice = page.locator("[data-claude-refusal]");
-					await expect(notice).toContainText(en[`chat.claudeApi.refusal.${scenario}`].split("{key}")[0]);
-					await expect(notice).toContainText(
-						en[scenario === "lowCredit" ? "chat.claudeApi.sharedBalance" : "chat.claudeApi.sharedLimit"],
-					);
+					// An explicitly picked key's refusal is the turn's own error card (the shared-balance wording belongs to
+					// the automatic key route).
+					const notice = page.locator(".omp-message-error").last();
+					await expect(notice).toBeVisible({ timeout: 60_000 });
+					await expect(notice).toContainText(en[expectedTitle[scenario]]);
 				}
 				const idle = { isSettled: true, queuedMessageCount: 0 };
 				await expect.poll(state, { timeout: 60_000 }).toMatchObject(idle);
@@ -85,10 +93,7 @@ for (const scenario of ["lowCredit", "monthly", "transient", "lost response"] as
 				await ready(page);
 				await expect.poll(state).toMatchObject({ ...idle, sessionId, sessionFile, model: { provider: route } });
 				await chip.click();
-				const explicit = page
-					.locator(`[data-model-group="${providers[other]}"]`)
-					.getByRole("option")
-					.filter({ hasText: shared });
+				const explicit = keyRow(providers[other] as string);
 				await expect(explicit).toBeVisible();
 				await page.keyboard.press("Escape");
 				await expect(explicit).toBeHidden();

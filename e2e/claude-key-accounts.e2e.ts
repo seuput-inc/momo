@@ -6,6 +6,8 @@ import type { RpcSessionState, RpcSkillsResult } from "../src/shared/rpc-types";
 import { guardProvider, keys, offered, profile, provider, ready, seedKeyModels, shared } from "./claude-key-fixture";
 import { exitApp, pressShortcutUntilVisible } from "./harness";
 
+const keyProviders = ["anthropic-api-key", "anthropic-api-key-2"];
+
 test("two Claude keys share the subscription heading, list their own models and show the billing fallback", async () => {
 	test.setTimeout(150_000);
 	const { options, project } = await profile(false);
@@ -60,7 +62,10 @@ test("two Claude keys share the subscription heading, list their own models and 
 	}
 });
 
-test("new auto picks on a shared model pin different keys and show the key that actually answered", async () => {
+// #58: a local tab's model chip opens the coordinator picker, which lists the OMP account's catalog per provider; each
+// Claude key's copy of a shared model is its own row (`data-model-sub-provider`). The automatic key choice
+// (`claude-api-auto`) is left only to a paired host's tab (LegacyOmpModelPicker).
+test("picking the shared model under each Claude key sends that session's turn with the key it names", async () => {
 	test.setTimeout(240_000);
 	const { options, agent, project } = await profile(true);
 	const fake = await provider();
@@ -81,25 +86,22 @@ test("new auto picks on a shared model pin different keys and show the key that 
 			await expect.poll(() => fake.guards.size).toBe(n);
 			const chip = page.locator("[data-model-chip]:visible").first();
 			await expect(chip).toContainText(shared);
+			const key = keyProviders[n - 1] as string;
 			await chip.click();
-			const auto = page.locator('[data-model-group="claude-api-auto"]');
-			await auto.getByRole("option").filter({ hasText: shared }).click();
-			await expect(auto).toBeHidden();
-			const state = await page.evaluate(async () => (await window.omp.rpc.getState()).data as RpcSessionState);
-			expect(state.claudeApiRoute?.provider).toBe(state.model?.provider);
-			expect(state.model?.id).toBe(shared);
+			const row = page.locator(`[data-model-option][data-model-sub-provider="${key}"]`).filter({ hasText: shared });
+			await expect(page.locator("[data-model-option]").filter({ hasText: shared })).toHaveCount(2);
+			await row.click();
+			await expect(row).toBeHidden();
+			const state = () => page.evaluate(async () => (await window.omp.rpc.getState()).data as RpcSessionState);
+			await expect.poll(state).toMatchObject({ model: { provider: key, id: shared } });
 			await input.fill(`test-key-turn-${n}`);
 			await input.press("Enter");
 			await expect(page.getByText(`Local answer ${n}`, { exact: true }).first()).toBeVisible({ timeout: 60_000 });
-			const account = fake.turns.find(turn => turn.prompt === `test-key-turn-${n}`)?.account;
-			expect(account).toBeDefined();
-			const actualProvider = account === 0 ? "anthropic-api-key" : "anthropic-api-key-2";
-			expect(state.claudeApiRoute?.provider).toBe(actualProvider);
-			await expect(page.locator("[data-claude-key-used]").last()).toHaveAttribute(
-				"data-claude-key-used",
-				actualProvider,
+			expect(fake.turns.find(turn => turn.prompt === `test-key-turn-${n}`)?.account, "The picked key sent it").toBe(
+				n - 1,
 			);
-			await expect(page.locator("[data-claude-key-used]").last()).toContainText(`API key ${Number(account) + 1}`);
+			await expect(page.locator("[data-claude-key-used]").last()).toHaveAttribute("data-claude-key-used", key);
+			await expect(page.locator("[data-claude-key-used]").last()).toContainText(`API key ${n}`);
 			await page
 				.locator("[data-claude-key-used]")
 				.last()
@@ -122,7 +124,7 @@ test("new auto picks on a shared model pin different keys and show the key that 
 			expect(hint).toMatchObject({ account: 0, model: shared });
 			expect(`/guard/${hint.process}`, "Warm session sends no compression requests").toBe(coldProcess);
 		}
-		expect(new Set(fake.turns.map(turn => turn.account)), "Eligible keys actually sent a fresh session").toEqual(
+		expect(new Set(fake.turns.map(turn => turn.account)), "Each picked key sent its session's turn").toEqual(
 			new Set([0, 1]),
 		);
 	} finally {
