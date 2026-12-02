@@ -1,5 +1,25 @@
 # Changelog
 
+## [0.6.0] - 2026-12-02
+
+봇 아이템 질문에 오른쪽 패널에서 답하고, 지원되는 모델과 계정의 응답 속도를 선택할 수 있습니다.
+
+- 채팅의 한 줄 질문을 누르면 오른쪽 패널의 ‘확인 필요’에서 답할 수 있습니다. 진행 중인 도구 요청과 권한 승인은 입력창에서 처리합니다.
+- 계정 저장소를 v2로 올리고 기존 ompdesk 호스트 계정의 자동 가져오기를 제거했습니다. 계정 목록에는 직접 추가한 계정만 표시됩니다.
+- 모델 선택기에서 Claude, Codex, OpenAI, Anthropic, OpenRouter, OMP 어댑터가 지원하는 모델과 계정에 ‘빠름’과 ‘초고속’을 선택할 수 있습니다. 사용 중에는 번개 배지가 표시되며, 오케스트레이션 역할별로도 속도를 지정할 수 있습니다.
+- Codex CLI가 로그인 셸의 PATH와 CLI 폴더를 사용해 실행됩니다. Claude CLI의 로그인과 상태 확인을 고쳤고 만료된 인증 정보 가져오기를 차단했습니다. Antigravity(`agy`)의 ACP 로그인과 인증 정보는 계정별로 분리됩니다.
+- 봇 탭과 복원한 탭이 등록된 활성 CLI, API 또는 OMP 계정을 사용합니다. 계정이 없으면 계정 설정으로 안내합니다.
+
+<!-- en -->
+
+You can answer bot item questions in the right sidebar and choose a response speed for supported models and accounts.
+
+- Click the one-line question in chat to answer it under **Needs you** in the right sidebar. Live tool and permission prompts stay in the composer.
+- The v2 account store lists only accounts you explicitly add. Automatic migration of legacy ompdesk host accounts has been removed.
+- Choose Fast or Ultrafast in the model selector for models and accounts that support them across the Claude, Codex, OpenAI, Anthropic, OpenRouter and OMP adapters. A lightning badge shows when a speed mode is active. You can also choose a speed for each orchestration role.
+- Codex CLI now uses your login shell’s PATH and the CLI’s own directory. Claude CLI now uses `auth login` and `auth status` and rejects expired credentials on import. Antigravity (`agy`) keeps ACP login and credentials separate for each account.
+- Bot and restored tabs use the active registered CLI, API or OMP account. When no account is available, a message in your language guides you to Account Settings.
+
 ## [0.5.0] - 2026-12-02
 
 이번 업데이트는 미리보기 DevTools 도크·검색 엔진·영속 프로필과 확장, 받아쓰기 서비스 선택, Markdown 서식 보기, 기기 화면 스트림, 로컬 프로필과 프로젝트 이전, 플러그인 화면, 임시 VM, 로컬 빌드 전환, 터미널 GPU 렌더링, 여러 계정의 사용량 표시를 담습니다.
