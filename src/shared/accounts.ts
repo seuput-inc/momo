@@ -89,11 +89,13 @@ export const AccountsProbeHostResponseSchema = z.object({
 });
 export type AccountsProbeHostResponse = z.infer<typeof AccountsProbeHostResponseSchema>;
 
-export interface AccountsAddCliStartRequest {
-	backend: BackendId;
-	label: string;
-	mode: "fresh_login" | "import_host";
-}
+export type AccountsAddCliStartRequest =
+	| { mode: "submit_code"; loginId: string; code: string }
+	| {
+			backend: BackendId;
+			label: string;
+			mode: "fresh_login" | "import_host";
+	  };
 
 export const AccountsAddCliStartResponseSchema = z.object({
 	loginId: z.optional(z.nullable(z.string())),

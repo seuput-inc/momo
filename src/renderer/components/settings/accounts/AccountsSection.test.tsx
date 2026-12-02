@@ -232,7 +232,7 @@ describe("AccountsSection", () => {
 				probeHost: vi.fn(async () => ({
 					clis: [
 						{
-							backend: { kind: "provider_cli" as const, provider: "claude_code" as const },
+							backend: { kind: "provider_cli" as const, provider: "antigravity" as const },
 							installed: true,
 							version: "2.0.0",
 							hasExistingHostLogin: false,
@@ -255,6 +255,8 @@ describe("AccountsSection", () => {
 		await act(async () => {});
 		(document.body.querySelector('[data-wizard-category="provider_cli"]') as HTMLButtonElement | null)?.click();
 		await act(async () => {});
+		(document.body.querySelector('[data-wizard-backend="antigravity"]') as HTMLButtonElement).click();
+		await act(async () => {});
 		(document.body.querySelector("[data-wizard-submit-cli-fresh]") as HTMLButtonElement | null)?.click();
 		await act(async () => {});
 
@@ -270,6 +272,20 @@ describe("AccountsSection", () => {
 		(document.body.querySelector("[data-wizard-open-auth-url]") as HTMLButtonElement | null)?.click();
 		await act(async () => {});
 		expect(openExternal).toHaveBeenCalledWith("https://example.invalid/oauth/start");
+
+		const code = pendingEl?.querySelector<HTMLInputElement>('input[type="password"]');
+		expect(code).toBeTruthy();
+		if (code) code.value = "fixture-code";
+		document.body
+			.querySelector("[data-wizard-send-code]")
+			?.closest("form")
+			?.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+		await act(async () => {});
+		expect(addCliStart).toHaveBeenCalledWith({
+			mode: "submit_code",
+			loginId: "login_pending_42",
+			code: "fixture-code",
+		});
 
 		// Item 16: If cancel returns `{ ok: false, error }`, keep `pendingLogin` (`loginId`) intact
 		// and surface the error so the user can retry cancellation!

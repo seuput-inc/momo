@@ -1055,6 +1055,7 @@ export function createHarnessTransport(prefs: Record<string, unknown>): { transp
 				};
 			case ACCOUNTS_ADD_CLI_START: {
 				const req = payload as AccountsAddCliStartRequest;
+				if (req.mode === "submit_code") return { loginId: req.loginId, status: "pending" };
 				const ts = Date.now();
 				const account: RegisteredAccount = {
 					id: `acct_cli_${ts}`,

@@ -395,22 +395,12 @@ pub fn has_existing_host_cli_login(cli: ProviderCliKind, home: Option<&Path>) ->
         return false;
     };
     match cli {
-        ProviderCliKind::ClaudeCode => {
-            home.join(".claude").join(".credentials.json").is_file()
-                || home.join(".claude").join("credentials.json").is_file()
-                || home.join(".claude.json").is_file()
-        }
+        ProviderCliKind::ClaudeCode => home.join(".claude").join(".credentials.json").is_file(),
         ProviderCliKind::Codex => home.join(".codex").join("auth.json").is_file(),
-        ProviderCliKind::Antigravity => {
-            home.join(".antigravity").join("auth.json").is_file()
-                || home.join(".antigravity").join("credentials.json").is_file()
-                || home.join(".config").join("agy").join("auth.json").is_file()
-                || home
-                    .join(".config")
-                    .join("agy")
-                    .join("credentials.json")
-                    .is_file()
-        }
+        ProviderCliKind::Antigravity => home
+            .join(".gemini")
+            .join(crate::accounts::store::AGY_TOKEN)
+            .is_file(),
         ProviderCliKind::GenericPty => false,
     }
 }
@@ -662,15 +652,23 @@ pub const AMBIENT_AUTH_ENV_VARS: &[&str] = &[
     "ZENMUX_API_KEY",
     "ZHIPU_API_KEY",
     "CLAUDE_CODE_OAUTH_TOKEN",
+    "CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR",
+    "CLAUDE_CODE_API_KEY_FILE_DESCRIPTOR",
+    "CLAUDE_CODE_USE_BEDROCK",
+    "CLAUDE_CODE_USE_VERTEX",
+    "CLAUDE_CODE_USE_FOUNDRY",
     "CLAUDE_CONFIG_DIR",
     "CODEX_HOME",
-    "ANTIGRAVITY_HOME",
+    "ANTIGRAVITY_GEMINI_DIR",
     "OMP_AGENT_DIR",
     "PI_CODING_AGENT_DIR",
 ];
 
 /// Case-insensitive uppercase prefixes for provider ambient auth env vars (UTF-8 safe).
 const AMBIENT_AUTH_ENV_PREFIXES: &[&str] = &[
+    "AGY_",
+    "ANTIGRAVITY_",
+    "JETSKI_",
     "VERTEX_",
     "BEDROCK_",
     "AZURE_OPENAI_",
@@ -740,7 +738,7 @@ fn has_isolation_home_key(env: &BTreeMap<String, String>) -> bool {
     env.keys().any(|k| {
         k.eq_ignore_ascii_case("CLAUDE_CONFIG_DIR")
             || k.eq_ignore_ascii_case("CODEX_HOME")
-            || k.eq_ignore_ascii_case("ANTIGRAVITY_HOME")
+            || k.eq_ignore_ascii_case("ANTIGRAVITY_GEMINI_DIR")
             || k.eq_ignore_ascii_case("OMP_AGENT_DIR")
             || k.eq_ignore_ascii_case("PI_CODING_AGENT_DIR")
     })
@@ -752,7 +750,7 @@ fn has_isolation_home_key(env: &BTreeMap<String, String>) -> bool {
 ///   when `spec.isolated_env` is already populated!).
 /// - NEVER allows unisolated Provider CLI / OMP launches without an explicit registered `account_id`
 ///   in production builds (both before and after profile init).
-/// - NEVER drops an invalid `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `ANTIGRAVITY_HOME`, or other
+/// - NEVER drops an invalid `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `ANTIGRAVITY_GEMINI_DIR`, or other
 ///   isolated env variable to silently fall back to the host user's ambient CLI home.
 pub fn resolve_effective_cli_env(
     backend: BackendId,
@@ -805,6 +803,13 @@ pub(crate) fn resolve_effective_cli_env_with_policy(
         // Reject any caller attempt to override the authoritative isolation path OR smuggle
         // extra keys through `spec.isolated_env`!
         for (key, supplied) in &spec.isolated_env {
+            // Pre-file-store lane snapshots named the managed root ANTIGRAVITY_HOME.
+            if backend == BackendId::ProviderCli(ProviderCliKind::Antigravity)
+                && key == "ANTIGRAVITY_HOME"
+                && resolved.isolated_env.get("HOME") == Some(supplied)
+            {
+                continue;
+            }
             match resolved.isolated_env.get(key) {
                 Some(expected_val) if supplied == expected_val => {}
                 Some(_) => {
@@ -874,13 +879,14 @@ pub(crate) fn resolve_effective_cli_env_with_policy(
                 }
             }
             BackendId::ProviderCli(ProviderCliKind::Antigravity) => {
-                let has_iso = authoritative_isolated.contains_key("ANTIGRAVITY_HOME")
-                    || authoritative_isolated.contains_key("XDG_CONFIG_HOME")
-                    || authoritative_isolated.contains_key("GOOGLE_APPLICATION_CREDENTIALS");
+                let has_iso = authoritative_isolated.contains_key("ANTIGRAVITY_GEMINI_DIR")
+                    && authoritative_isolated
+                        .get("AGY_CLI_FORCE_FILE_TOKEN_STORAGE")
+                        .is_some_and(|v| v == "true");
                 if !has_iso {
                     return Err(AgentError::InvalidSpec {
                         message: format!(
-                            "account `{account_id}` requires a valid isolated ANTIGRAVITY_HOME"
+                            "account `{account_id}` requires a valid isolated ANTIGRAVITY_GEMINI_DIR"
                         ),
                     });
                 }
@@ -889,6 +895,12 @@ pub(crate) fn resolve_effective_cli_env_with_policy(
         }
     }
 
+    // Windows folds environment names: a caller's differently cased home must not override a registered one.
+    env.retain(|key, _| {
+        !authoritative_isolated
+            .keys()
+            .any(|isolated| isolated.eq_ignore_ascii_case(key))
+    });
     for (key, value) in authoritative_isolated {
         env.insert(key, value);
     }

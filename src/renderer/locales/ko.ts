@@ -2954,6 +2954,8 @@ export const ko: Record<string, string> = {
 	"extDialog.oauthPaste.titleUnknown": "로그인: 코드 붙여 넣기",
 	"extDialog.oauthPaste.hint":
 		"로그인한 뒤 브라우저가 여기로 돌아오지 못할 때만 필요해요. 브라우저에 보이는 코드나 멈춘 페이지의 전체 주소를 붙여 넣어 주세요.",
+	"accounts.wizard.systemLogin":
+		"시스템 자격 증명 저장소에 로그인이 보관된 경우, 여기에서 다시 로그인해 계정을 연결하세요.",
 	"extDialog.oauthPaste.field": "인증 코드 또는 리디렉션 주소",
 	"extDialog.editor.hintSubmit": "제출",
 	"extDialog.editor.hintNewline": "줄바꿈",

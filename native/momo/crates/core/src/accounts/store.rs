@@ -8,9 +8,12 @@ use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
-use tokio::io::{AsyncBufReadExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::{oneshot, watch};
 
+use crate::agent::backends::antigravity::{
+    materialize_antigravity_auth, probe_agy_version, require_file_storage,
+};
 use crate::agent::backends::detect::{
     AMBIENT_AUTH_ENV_VARS, CliCommandSpec, DiscoveryEnv, build_tokio_command, detect_cli_in,
     probe_host_environment_in, spawn_managed_child,
@@ -90,6 +93,7 @@ struct PendingCliLogin {
     staging_dir: Option<PathBuf>,
     account_dir: PathBuf,
     fresh_account: bool,
+    login_input: Option<tokio::process::ChildStdin>,
     cancel_tx: Option<oneshot::Sender<()>>,
     exit_rx: watch::Receiver<bool>,
     auth_url: Arc<StdMutex<Option<String>>>,
@@ -280,7 +284,7 @@ pub fn is_path_isolation_env_key(key: &str) -> bool {
         key,
         "CLAUDE_CONFIG_DIR"
             | "CODEX_HOME"
-            | "ANTIGRAVITY_HOME"
+            | "ANTIGRAVITY_GEMINI_DIR"
             | "OMP_AGENT_DIR"
             | "PI_CODING_AGENT_DIR"
             | "HOME"
@@ -400,11 +404,14 @@ pub fn validate_isolated_env_entry(key: &str, value: &str) -> Result<(), String>
     {
         return Err(format!("invalid isolated env var key `{key}`"));
     }
-    if key == "AWS_EC2_METADATA_DISABLED" {
+    if matches!(
+        key,
+        "AWS_EC2_METADATA_DISABLED" | "AGY_CLI_FORCE_FILE_TOKEN_STORAGE"
+    ) {
         if value == "true" {
             return Ok(());
         }
-        return Err("isolated env var `AWS_EC2_METADATA_DISABLED` must be `true`".to_owned());
+        return Err(format!("isolated env var `{key}` must be `true`"));
     }
     if !is_path_isolation_env_key(key) {
         return Err(format!("unexpected non-isolation env var key `{key}`"));
@@ -431,7 +438,7 @@ pub const fn cli_isolation_env_var(cli: ProviderCliKind) -> Option<&'static str>
     match cli {
         ProviderCliKind::ClaudeCode => Some("CLAUDE_CONFIG_DIR"),
         ProviderCliKind::Codex => Some("CODEX_HOME"),
-        ProviderCliKind::Antigravity => Some("ANTIGRAVITY_HOME"),
+        ProviderCliKind::Antigravity => Some("ANTIGRAVITY_GEMINI_DIR"),
         ProviderCliKind::GenericPty => None,
     }
 }
@@ -1152,6 +1159,29 @@ impl AccountRegistry {
         })
     }
 
+    pub async fn answer_cli_login(
+        &self,
+        login_id: &str,
+        owner: &str,
+        code: &str,
+    ) -> Result<(), String> {
+        if code.is_empty() || code.len() > 4096 || !code.bytes().all(|b| b.is_ascii_graphic()) {
+            return Err("Enter the code from the sign-in page.".into());
+        }
+        let mut input = self
+            .pending_logins
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get_mut(login_id)
+            .filter(|p| p.owner_key == owner && !p.cancelling)
+            .and_then(|p| p.login_input.take())
+            .ok_or("No pending authorization code for this login.")?;
+        input
+            .write_all(format!("{code}\n").as_bytes())
+            .await
+            .map_err(|_| "Sign-in has ended.".to_owned())
+    }
+
     fn record_terminal_login(&self, owner_key: String, response: CliLoginStatusResponse) {
         let mut map = self
             .terminal_logins
@@ -1247,6 +1277,22 @@ impl AccountRegistry {
         self.resolve_api_key_for(account_id, expected, None)
     }
 
+    pub(crate) fn save_agy_refresh(&self, id: &str, text: &str) -> Result<(), String> {
+        let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if state
+            .accounts_doc
+            .accounts
+            .iter()
+            .any(|a| a.id == id && a.storage_spec.secret_ref() == Some(id))
+        {
+            if self.vault.load(id)?.as_deref() == Some(text) {
+                return Ok(());
+            }
+            self.vault.store(id, text)?;
+        }
+        Ok(())
+    }
+
     /// Resolves isolation environment and custom base URL for launching a session on `account_id`.
     ///
     /// Fails closed if the store is corrupt, the account is unknown/disabled, or its isolation dir
@@ -1314,8 +1360,12 @@ impl AccountRegistry {
                     })?;
                     let dir = resolve_isolated_dir_verified(&self.user_data, rel)?;
                     let dir_str = dir.to_string_lossy().into_owned();
-                    validate_isolated_env_entry(env_var, &dir_str)?;
-                    isolated_env.insert(env_var.clone(), dir_str);
+                    if stored.backend == BackendId::ProviderCli(ProviderCliKind::Antigravity) {
+                        isolated_env.extend(agy_env(&dir));
+                    } else {
+                        validate_isolated_env_entry(env_var, &dir_str)?;
+                        isolated_env.insert(env_var.clone(), dir_str);
+                    }
                     pin_isolated_aws(&mut isolated_env, &dir)?;
                 }
             }
@@ -1407,6 +1457,7 @@ impl AccountRegistry {
                     fresh_account: true,
                     account_dir,
                     staging_dir,
+                    login_input: None,
                     cancel_tx: Some(cancel_tx),
                     exit_rx,
                     auth_url: Arc::clone(&auth_url),
@@ -1535,6 +1586,21 @@ impl AccountRegistry {
 
         let env = self.effective_discovery_env();
         let cli_info = detect_cli_in(req.backend, &env);
+        if cli_kind == ProviderCliKind::Antigravity
+            && let Some(bin) = cli_info.binary_path.as_deref()
+            && let Err(error) = require_file_storage(
+                probe_agy_version(bin, env.is_windows, &agy_env(&isolated_dir)).await,
+            )
+        {
+            let _ = fs::remove_dir(&isolated_dir);
+            return AddCliStartResponse {
+                login_id: Some(login_id),
+                account: None,
+                auth_url: None,
+                status: "error".into(),
+                error: Some(error.to_string()),
+            };
+        }
         let now = now_unix_ms();
 
         let secret_ref = if cli_kind == ProviderCliKind::Antigravity {
@@ -1571,11 +1637,28 @@ impl AccountRegistry {
                 };
                 let status = if !cli_info.is_available() {
                     AccountStatus::BinaryMissing
-                } else if imported {
+                } else if imported
+                    && self
+                        .import_ready(
+                            cli_kind,
+                            cli_info.binary_path.as_deref(),
+                            &isolated_dir,
+                            secret_ref.as_deref(),
+                            env.is_windows,
+                        )
+                        .await
+                {
                     AccountStatus::Ready
                 } else {
                     AccountStatus::NeedsAuth
                 };
+
+                if imported
+                    && status == AccountStatus::NeedsAuth
+                    && let Some(key) = &secret_ref
+                {
+                    let _ = self.vault.remove(key);
+                }
 
                 let stored = StoredAccount {
                     id: account_id,
@@ -1622,7 +1705,7 @@ impl AccountRegistry {
                     ),
                     AccountStatus::NeedsAuth => (
                         "error",
-                        Some("no existing host login credentials found to import".to_owned()),
+                        Some("No usable login file could be imported. Choose fresh sign-in for this account.".to_owned()),
                     ),
                     AccountStatus::Error { ref message } => ("error", Some(message.clone())),
                 };
@@ -1726,19 +1809,23 @@ impl AccountRegistry {
                 }
                 let mut child_env = BTreeMap::new();
                 child_env.insert(env_var.to_owned(), login_home_str);
+                if cli_kind == ProviderCliKind::Antigravity {
+                    child_env.extend(agy_env(login_home));
+                }
                 crate::agent::backends::detect::with_login_shell_path(&mut child_env).await;
 
                 let login_args: Vec<String> = match cli_kind {
-                    ProviderCliKind::ClaudeCode => vec!["setup-token".to_owned()],
+                    ProviderCliKind::ClaudeCode => vec!["auth".into(), "login".into()],
                     ProviderCliKind::Codex => vec!["login".to_owned()],
-                    ProviderCliKind::Antigravity => vec!["login".to_owned()],
+                    ProviderCliKind::Antigravity => vec!["acp".into(), "--login".into()],
                     ProviderCliKind::GenericPty => Vec::new(),
                 };
                 let mut env_remove = Vec::with_capacity(AMBIENT_AUTH_ENV_VARS.len() + 1);
                 env_remove.push("CLAUDECODE");
                 env_remove.extend_from_slice(AMBIENT_AUTH_ENV_VARS);
-                let cmd_spec = CliCommandSpec::new(binary_path, login_args, env.is_windows);
-                let mut cmd = build_tokio_command(&cmd_spec, None, &child_env, &env_remove);
+                let cmd_spec = CliCommandSpec::new(binary_path.clone(), login_args, env.is_windows);
+                let mut cmd =
+                    build_tokio_command(&cmd_spec, Some(login_home), &child_env, &env_remove);
 
                 let spawned = spawn_managed_child(&mut cmd, cli_kind.to_string().as_str());
                 let (mut child, mut tree) = match spawned {
@@ -1777,6 +1864,14 @@ impl AccountRegistry {
                             fresh_account: true,
                             staging_dir: staging_dir.clone(),
                             account_dir: isolated_dir.clone(),
+                            login_input: if matches!(
+                                cli_kind,
+                                ProviderCliKind::ClaudeCode | ProviderCliKind::Antigravity
+                            ) {
+                                child.stdin.take()
+                            } else {
+                                None
+                            },
                             cancel_tx: Some(cancel_tx),
                             exit_rx,
                             auth_url: Arc::clone(&auth_url_slot),
@@ -1801,17 +1896,19 @@ impl AccountRegistry {
                     if let Some(out) = stdout {
                         let ftx = found_tx.clone();
                         tokio::spawn(async move {
-                            scan_stream_for_url(out, ftx).await;
+                            scan_stream_for_url(out, ftx, cli_kind).await;
                         });
                     }
                     if let Some(err) = stderr {
                         let ftx = found_tx.clone();
                         tokio::spawn(async move {
-                            scan_stream_for_url(err, ftx).await;
+                            scan_stream_for_url(err, ftx, cli_kind).await;
                         });
                     }
                     drop(found_tx);
 
+                    let deadline = tokio::time::sleep(Duration::from_secs(600));
+                    tokio::pin!(deadline);
                     let mut url_sender = Some(url_tx);
                     let mut url_stream_open = true;
                     let mut cancelled = false;
@@ -1843,6 +1940,7 @@ impl AccountRegistry {
                                     }
                                 }
                             }
+                            _ = &mut deadline, if cli_kind != ProviderCliKind::Codex => { tree.terminate_and_wait(&mut child).await; break; }
                             _ = &mut cancel_rx => {
                                 cancelled = true;
                                 tree.terminate_and_wait(&mut child).await;
@@ -1859,6 +1957,12 @@ impl AccountRegistry {
                         }
                     }
 
+                    if cli_kind == ProviderCliKind::Antigravity && !succeeded {
+                        let token = bg_dir.join(".gemini").join(AGY_TOKEN);
+                        if verify_no_symlink_escape(&registry.user_data, &token).is_ok() {
+                            let _ = fs::remove_file(token);
+                        }
+                    }
                     let captured_url = bg_auth_url
                         .lock()
                         .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -1934,21 +2038,45 @@ impl AccountRegistry {
                             auth_verified = false;
                         }
                         if cli_kind == ProviderCliKind::Antigravity {
-                            if let Some(sref) = &bg_secret_ref {
-                                if encrypt_antigravity_dir_credentials(
-                                    &bg_dir,
-                                    sref,
-                                    &registry.vault,
+                            if let Some(sref) = &bg_secret_ref
+                                && verify_no_symlink_escape(
+                                    &registry.user_data,
+                                    &bg_dir.join(".gemini").join(AGY_TOKEN),
                                 )
-                                .is_err()
-                                    || !registry.vault.has_secret(sref)
-                                {
+                                .is_ok()
+                            {
+                                let valid = cli_profile_ready(
+                                    cli_kind,
+                                    &binary_path,
+                                    &bg_dir,
+                                    env.is_windows,
+                                )
+                                .await;
+                                let token = bg_dir.join(".gemini").join(AGY_TOKEN);
+                                if verify_no_symlink_escape(&registry.user_data, &token).is_err() {
+                                    auth_verified = false;
+                                } else if valid {
+                                    auth_verified = encrypt_antigravity_dir_credentials(
+                                        &bg_dir,
+                                        sref,
+                                        &registry.vault,
+                                    )
+                                    .is_ok();
+                                } else {
+                                    let _ = fs::remove_file(token);
                                     auth_verified = false;
                                 }
                             } else {
                                 auth_verified = false;
                             }
-                        } else if !has_cli_auth_artifacts(cli_kind, &bg_dir) {
+                        } else if !cli_profile_ready(
+                            cli_kind,
+                            &binary_path,
+                            &bg_dir,
+                            env.is_windows,
+                        )
+                        .await
+                        {
                             auth_verified = false;
                         }
                         if auth_verified {
@@ -2564,30 +2692,66 @@ impl AccountRegistry {
         }
     }
 
-    /// Re-verifies a registered account's binary, isolation dir, and encrypted credentials.
-    pub fn verify(&self, id: &str) -> AccountMutationResponse {
-        let env = self.effective_discovery_env();
-        let mut guard = self
-            .state
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if let Err(err) = self.ensure_accounts_loaded(&mut guard) {
-            return AccountMutationResponse {
-                ok: false,
-                account: None,
-                error: Some(redact_secrets(&err)),
-            };
+    async fn import_ready(
+        &self,
+        kind: ProviderCliKind,
+        binary: Option<&Path>,
+        dir: &Path,
+        secret: Option<&str>,
+        windows: bool,
+    ) -> bool {
+        let Some(binary) = binary else { return false };
+        if kind != ProviderCliKind::Antigravity {
+            return cli_profile_ready(kind, binary, dir, windows).await;
         }
-
-        let Some(pos) = guard.accounts_doc.accounts.iter().position(|a| a.id == id) else {
-            return AccountMutationResponse {
-                ok: false,
-                account: None,
-                error: Some(format!("account `{id}` not found")),
-            };
+        let Some(text) = secret.and_then(|key| self.vault.load(key).ok().flatten()) else {
+            return false;
         };
+        let Ok(temp) = tempfile::tempdir_in(dir) else {
+            return false;
+        };
+        let file = temp.path().join(".gemini").join(AGY_TOKEN);
+        if write_atomic_if(&file, text.as_bytes(), Some(0o600), 0o700, &|| true).is_err() {
+            return false;
+        }
+        if !cli_profile_ready(kind, binary, temp.path(), windows).await {
+            return false;
+        }
+        match (secret, read_agy_token(&file)) {
+            (Some(key), Some(refreshed)) => {
+                refreshed == text || self.vault.store(key, &refreshed).is_ok()
+            }
+            _ => false,
+        }
+    }
 
-        let mut acct = guard.accounts_doc.accounts[pos].clone();
+    /// Re-verifies a registered account's binary, isolation dir, and encrypted credentials.
+    pub async fn verify(self: &Arc<Self>, id: &str) -> AccountMutationResponse {
+        let env = self.effective_discovery_env();
+        let snapshot = {
+            let mut guard = self
+                .state
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if let Err(err) = self.ensure_accounts_loaded(&mut guard) {
+                return AccountMutationResponse {
+                    ok: false,
+                    account: None,
+                    error: Some(redact_secrets(&err)),
+                };
+            }
+
+            let Some(pos) = guard.accounts_doc.accounts.iter().position(|a| a.id == id) else {
+                return AccountMutationResponse {
+                    ok: false,
+                    account: None,
+                    error: Some(format!("account `{id}` not found")),
+                };
+            };
+
+            guard.accounts_doc.accounts[pos].clone()
+        };
+        let mut acct = snapshot.clone();
         let now = now_unix_ms();
         let new_status = match acct.backend {
             BackendId::DirectApi(provider) => {
@@ -2612,27 +2776,38 @@ impl AccountRegistry {
                 }
             }
             BackendId::ProviderCli(cli_kind) => {
-                if !detect_cli_in(acct.backend, &env).is_available() {
+                let info = detect_cli_in(acct.backend, &env);
+                if !info.is_available() {
                     AccountStatus::BinaryMissing
-                } else {
-                    let dir_ok = acct
-                        .storage_spec
+                } else if let (Some(dir), Some(bin)) = (
+                    acct.storage_spec
                         .relative_dir()
-                        .and_then(|rel| resolve_isolated_dir_verified(&self.user_data, rel).ok())
-                        .is_some_and(|dir| {
-                            if cli_kind == ProviderCliKind::Antigravity {
-                                acct.storage_spec
-                                    .secret_ref()
-                                    .is_some_and(|sref| self.vault.has_secret(sref))
-                            } else {
-                                has_cli_auth_artifacts(cli_kind, &dir)
-                            }
-                        });
-                    if dir_ok {
+                        .and_then(|rel| resolve_isolated_dir_verified(&self.user_data, rel).ok()),
+                    info.binary_path.as_deref(),
+                ) {
+                    let ready = if cli_kind == ProviderCliKind::Antigravity {
+                        let isolated = agy_env(&dir);
+                        if require_file_storage(
+                            probe_agy_version(bin, env.is_windows, &isolated).await,
+                        )
+                        .is_ok()
+                            && let Ok(_lease) =
+                                materialize_antigravity_auth(Arc::clone(self), id, &isolated)
+                        {
+                            cli_profile_ready(cli_kind, bin, &dir, env.is_windows).await
+                        } else {
+                            false
+                        }
+                    } else {
+                        cli_profile_ready(cli_kind, bin, &dir, env.is_windows).await
+                    };
+                    if ready {
                         AccountStatus::Ready
                     } else {
                         AccountStatus::NeedsAuth
                     }
+                } else {
+                    AccountStatus::NeedsAuth
                 }
             }
             BackendId::Omp => {
@@ -2648,6 +2823,19 @@ impl AccountRegistry {
         acct.updated_at_ms = now;
         acct.last_verified_at_ms = Some(now);
 
+        let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(pos) = guard
+            .accounts_doc
+            .accounts
+            .iter()
+            .position(|a| a == &snapshot)
+        else {
+            return AccountMutationResponse {
+                ok: false,
+                account: None,
+                error: Some("Account changed during verification.".into()),
+            };
+        };
         let mut next_doc = guard.accounts_doc.clone();
         next_doc.accounts[pos] = acct.clone();
         next_doc.revision = next_doc.revision.saturating_add(1);
@@ -3200,32 +3388,13 @@ fn import_host_cli_credentials(
     };
     match cli {
         ProviderCliKind::ClaudeCode => {
-            let mut imported_auth = false;
-            let host_claude = home.join(".claude");
-            // Copy optional non-auth settings without counting as auth proof.
-            let settings_src = host_claude.join("settings.json");
-            if settings_src.is_file() {
-                let _ = copy_file_0600(&settings_src, &isolated_dir.join("settings.json"));
+            let source = home.join(".claude/.credentials.json");
+            if !claude_file_current(&source) {
+                return Ok(false);
             }
-            for name in [".credentials.json", "credentials.json"] {
-                let src = host_claude.join(name);
-                let dst = isolated_dir.join(name);
-                if src.is_file()
-                    && copy_file_0600(&src, &dst).is_ok()
-                    && claude_credentials_file_has_auth_proof(&dst)
-                {
-                    imported_auth = true;
-                }
-            }
-            let legacy = home.join(".claude.json");
-            let legacy_dst = isolated_dir.join(".claude.json");
-            if legacy.is_file()
-                && copy_file_0600(&legacy, &legacy_dst).is_ok()
-                && claude_json_has_auth_proof(&legacy_dst)
-            {
-                imported_auth = true;
-            }
-            Ok(imported_auth)
+            copy_file_0600(&source, &isolated_dir.join(".credentials.json"))
+                .map_err(|e| e.to_string())?;
+            Ok(true)
         }
         ProviderCliKind::Codex => {
             let mut imported_auth = false;
@@ -3246,26 +3415,15 @@ fn import_host_cli_credentials(
             Ok(imported_auth)
         }
         ProviderCliKind::Antigravity => {
-            let candidates = [
-                home.join(".antigravity").join("auth.json"),
-                home.join(".antigravity").join("credentials.json"),
-                home.join(".config").join("agy").join("auth.json"),
-                home.join(".config").join("agy").join("credentials.json"),
-            ];
-            for src in candidates {
-                if src.is_file()
-                    && let Ok(text) = fs::read_to_string(&src)
-                    && !text.trim().is_empty()
-                {
-                    let sref = secret_ref.ok_or_else(|| {
-                        "missing vault secret_ref for Antigravity credential import".to_owned()
-                    })?;
-                    // Fail closed if vault encryption fails — NEVER fall back to plaintext copy!
-                    vault.store(sref, &text)?;
-                    return Ok(true);
-                }
-            }
-            Ok(false)
+            let file = home.join(".gemini").join(AGY_TOKEN);
+            let Some(text) = read_agy_token(&file) else {
+                return Ok(false);
+            };
+            vault.store(
+                secret_ref.ok_or("missing Antigravity vault reference")?,
+                &text,
+            )?;
+            Ok(true)
         }
         ProviderCliKind::GenericPty => Ok(false),
     }
@@ -3277,31 +3435,130 @@ fn non_empty_str_field(val: &serde_json::Value, key: &str) -> bool {
         .is_some_and(|s| !s.trim().is_empty())
 }
 
-/// Checks whether a Claude Code `.credentials.json` / `credentials.json` / `.claude.json` file
-/// contains an actual non-empty auth token or credential (NEVER marking `Ready` from profile
-/// metadata like email/UUID or config-only fields alone).
-fn claude_credentials_file_has_auth_proof(path: &Path) -> bool {
+fn claude_file_current(path: &Path) -> bool {
+    if !fs::symlink_metadata(path).is_ok_and(|m| m.is_file() && m.len() <= 65536) {
+        return false;
+    }
     let Ok(bytes) = fs::read(path) else {
         return false;
     };
-    let Ok(val) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
+    let Ok(value) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
         return false;
     };
-    if let Some(oauth) = val.get("claudeAiOauth")
-        && (non_empty_str_field(oauth, "accessToken") || non_empty_str_field(oauth, "refreshToken"))
-    {
-        return true;
-    }
-    non_empty_str_field(&val, "accessToken")
-        || non_empty_str_field(&val, "refreshToken")
-        || non_empty_str_field(&val, "sessionKey")
-        || non_empty_str_field(&val, "apiKey")
-        || non_empty_str_field(&val, "primaryApiKey")
+    let oauth = &value["claudeAiOauth"];
+    non_empty_str_field(oauth, "accessToken")
+        && oauth
+            .get("expiresAt")
+            .is_none_or(|v| v.as_u64().is_some_and(|t| t > now_unix_ms()))
 }
 
-/// Checks whether `.claude.json` carries actual auth/session tokens (never config or email/UUID alone).
-fn claude_json_has_auth_proof(path: &Path) -> bool {
-    claude_credentials_file_has_auth_proof(path)
+pub(crate) const AGY_TOKEN: &str = "antigravity-cli/antigravity-oauth-token";
+
+pub(crate) fn agy_env(dir: &Path) -> BTreeMap<String, String> {
+    let path = dir.to_string_lossy().into_owned();
+    BTreeMap::from([
+        ("HOME".into(), path.clone()),
+        ("USERPROFILE".into(), path.clone()),
+        (
+            "ANTIGRAVITY_GEMINI_DIR".into(),
+            dir.join(".gemini").to_string_lossy().into_owned(),
+        ),
+        ("AGY_CLI_FORCE_FILE_TOKEN_STORAGE".into(), "true".into()),
+    ])
+}
+
+pub(crate) fn read_agy_token(path: &Path) -> Option<String> {
+    let meta = fs::symlink_metadata(path).ok()?;
+    if !meta.is_file() || meta.len() > 65536 {
+        return None;
+    }
+    let text = fs::read_to_string(path).ok()?;
+    let json: serde_json::Value = serde_json::from_str(&text).ok()?;
+    let token = json.get("token").unwrap_or(&json);
+    non_empty_str_field(token, "access_token").then_some(text)
+}
+
+async fn cli_profile_ready(
+    kind: ProviderCliKind,
+    binary: &Path,
+    dir: &Path,
+    windows: bool,
+) -> bool {
+    if kind == ProviderCliKind::Codex {
+        return codex_auth_file_has_auth_proof(&dir.join("auth.json"));
+    }
+    let (args, mut env) = match kind {
+        ProviderCliKind::ClaudeCode => (
+            vec!["auth", "status", "--json"],
+            BTreeMap::from([(
+                "CLAUDE_CONFIG_DIR".into(),
+                dir.to_string_lossy().into_owned(),
+            )]),
+        ),
+        ProviderCliKind::Antigravity => (vec!["acp"], agy_env(dir)),
+        _ => return false,
+    };
+    crate::agent::backends::detect::with_login_shell_path(&mut env).await;
+    let spec = CliCommandSpec::new(
+        binary.into(),
+        args.into_iter().map(String::from).collect(),
+        windows,
+    );
+    let mut cmd = build_tokio_command(&spec, Some(dir), &env, &["CLAUDECODE"]);
+    cmd.stderr(std::process::Stdio::null());
+    if kind == ProviderCliKind::ClaudeCode {
+        let file = dir.join(".credentials.json");
+        if file.exists() && !claude_file_current(&file) {
+            return false;
+        }
+        let Ok(Ok(out)) = tokio::time::timeout(Duration::from_secs(12), cmd.output()).await else {
+            return false;
+        };
+        return out.status.success()
+            && serde_json::from_slice::<serde_json::Value>(&out.stdout)
+                .is_ok_and(|v| v["loggedIn"] == true);
+    }
+    // ACP initialization alone succeeds while signed out. session/list requires a login and never starts a turn.
+    let Ok((mut child, mut tree)) = spawn_managed_child(&mut cmd, "agy auth check") else {
+        return false;
+    };
+    let ready = tokio::time::timeout(Duration::from_secs(15), async {
+        let mut input = child.stdin.take()?;
+        let mut lines = BufReader::new(child.stdout.take()?).lines();
+        for (id, method, params) in [
+            (
+                1,
+                "initialize",
+                serde_json::json!({"protocolVersion":1,"clientCapabilities":{}}),
+            ),
+            (2, "session/list", serde_json::json!({"cwd":dir})),
+        ] {
+            let request =
+                serde_json::json!({"jsonrpc":"2.0","id":id,"method":method,"params":params});
+            input
+                .write_all(format!("{request}\n").as_bytes())
+                .await
+                .ok()?;
+            loop {
+                let reply: serde_json::Value =
+                    serde_json::from_str(&lines.next_line().await.ok()??).ok()?;
+                if reply["id"] != id {
+                    continue;
+                }
+                if !reply["result"].is_object()
+                    || (id == 2 && !reply["result"]["sessions"].is_array())
+                {
+                    return None;
+                }
+                break;
+            }
+        }
+        Some(())
+    })
+    .await
+    .is_ok_and(|value| value.is_some());
+    tree.terminate_and_wait(&mut child).await;
+    ready
 }
 
 /// Checks whether a Codex `auth.json` file contains an actual non-empty API key or OAuth token
@@ -3330,21 +3587,6 @@ fn codex_auth_file_has_auth_proof(path: &Path) -> bool {
         || non_empty_str_field(&val, "refresh_token")
         || non_empty_str_field(&val, "refreshToken")
         || non_empty_str_field(&val, "id_token")
-}
-
-fn has_cli_auth_artifacts(cli: ProviderCliKind, dir: &Path) -> bool {
-    match cli {
-        ProviderCliKind::ClaudeCode => {
-            claude_credentials_file_has_auth_proof(&dir.join(".credentials.json"))
-                || claude_credentials_file_has_auth_proof(&dir.join("credentials.json"))
-                || claude_json_has_auth_proof(&dir.join(".claude.json"))
-        }
-        ProviderCliKind::Codex => codex_auth_file_has_auth_proof(&dir.join("auth.json")),
-        ProviderCliKind::Antigravity => {
-            dir.join("auth.json").is_file() || dir.join("credentials.json").is_file()
-        }
-        ProviderCliKind::GenericPty => false,
-    }
 }
 
 /// Promotes completed `.reauth-login` artifacts into the committed isolated account dir
@@ -3406,23 +3648,18 @@ fn encrypt_antigravity_dir_credentials(
     secret_ref: &str,
     vault: &SecretVault,
 ) -> Result<(), String> {
-    for name in ["auth.json", "credentials.json"] {
-        let candidate = dir.join(name);
-        if candidate.is_file()
-            && let Ok(text) = fs::read_to_string(&candidate)
-            && !text.trim().is_empty()
-        {
-            vault.store(secret_ref, &text)?;
-            let _ = fs::remove_file(&candidate);
-            return Ok(());
-        }
-    }
-    Ok(())
+    let file = dir.join(".gemini").join(AGY_TOKEN);
+    let result = read_agy_token(&file)
+        .ok_or_else(|| "Antigravity login did not produce a credential.".to_owned())
+        .and_then(|text| vault.store(secret_ref, &text));
+    fs::remove_file(file).map_err(|e| e.to_string())?;
+    result
 }
 
 async fn scan_stream_for_url<R: tokio::io::AsyncRead + Unpin>(
     reader: R,
     tx: tokio::sync::mpsc::Sender<String>,
+    kind: ProviderCliKind,
 ) {
     let mut buf_reader = BufReader::new(reader);
     let mut line = String::new();
@@ -3430,8 +3667,16 @@ async fn scan_stream_for_url<R: tokio::io::AsyncRead + Unpin>(
         if read == 0 {
             break;
         }
-        if let Some(url) = extract_https_url(&line) {
+        if let Some(url) = extract_https_url(&line)
+            && (kind != ProviderCliKind::Antigravity
+                || url::Url::parse(&url).is_ok_and(|u| {
+                    u.origin().ascii_serialization() == "https://accounts.google.com"
+                        && matches!(u.path(), "/o/oauth2/auth" | "/o/oauth2/v2/auth")
+                }))
+        {
             let _ = tx.send(url).await;
+            // agy still writes progress after it reads the code. Closing its pipe now can abort sign-in.
+            let _ = tokio::io::copy(&mut buf_reader, &mut tokio::io::sink()).await;
             break;
         }
         line.clear();

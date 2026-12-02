@@ -254,15 +254,47 @@ fn caller_login_owner(caller: &crate::ipc::Caller) -> String {
     "local".to_owned()
 }
 
+async fn cli_sign_in(
+    reg: Arc<AccountRegistry>,
+    request: Value,
+    owner: &str,
+) -> Result<super::AddCliStartResponse, Fault> {
+    if request["mode"] == "submit_code" {
+        let id = request["loginId"]
+            .as_str()
+            .ok_or_else(|| Fault::new("invalid_params", "Missing login ID."))?;
+        let code = request["code"]
+            .as_str()
+            .ok_or_else(|| Fault::new("invalid_params", "Missing authorization code."))?;
+        reg.answer_cli_login(id, owner, code)
+            .await
+            .map_err(|err| Fault::new("invalid_params", err))?;
+        return Ok(super::AddCliStartResponse {
+            login_id: Some(id.to_owned()),
+            account: None,
+            auth_url: None,
+            status: "pending".into(),
+            error: None,
+        });
+    }
+    let request: AddCliStartRequest = serde_json::from_value(request)
+        .map_err(|_| Fault::new("invalid_params", "Invalid CLI sign-in request."))?;
+    let response = reg.add_cli_start_for_caller(request, owner).await;
+    if response.account.is_some() {
+        notify_accounts_changed(&reg, None, None);
+    }
+    Ok(response)
+}
+
 pub(crate) fn ipc_accounts_add_cli_start(ctx: IpcContext, args: Vec<Value>) -> Handled {
     Box::pin(async move {
-        let req: AddCliStartRequest = parse_required_arg(&args, "accounts:add-cli-start")?;
-        let reg = registry_for(ctx.user_data.as_deref());
-        let owner = caller_login_owner(&ctx.caller);
-        let response = reg.add_cli_start_for_caller(req, &owner).await;
-        if response.account.is_some() {
-            notify_accounts_changed(&reg, None, None);
-        }
+        let request = parse_required_arg(&args, "accounts:add-cli-start")?;
+        let response = cli_sign_in(
+            registry_for(ctx.user_data.as_deref()),
+            request,
+            &caller_login_owner(&ctx.caller),
+        )
+        .await?;
         to_ipc_value(&response)
     })
 }
@@ -320,7 +352,7 @@ pub(crate) fn ipc_accounts_verify(ctx: IpcContext, args: Vec<Value>) -> Handled 
     Box::pin(async move {
         let req: AccountIdRequest = parse_required_arg(&args, "accounts:verify")?;
         let reg = registry_for(ctx.user_data.as_deref());
-        let response = reg.verify(&req.id);
+        let response = reg.verify(&req.id).await;
         if response.account.is_some() {
             notify_accounts_changed(&reg, None, None);
         }
@@ -592,17 +624,13 @@ fn rpc_accounts_probe_host(call: Call) -> Answer {
 }
 
 fn rpc_accounts_add_cli_start(call: Call) -> Answer {
-    let req: AddCliStartRequest = match call.params() {
-        Ok(req) => req,
+    let request = match call.params() {
+        Ok(request) => request,
         Err(fault) => return Box::pin(async move { Err(fault) }),
     };
     Box::pin(async move {
-        let reg = super::shared_registry();
-        let res = reg.add_cli_start(req).await;
-        if res.account.is_some() {
-            notify_accounts_changed(&reg, None, None);
-        }
-        Reply::json(&res)
+        let response = cli_sign_in(super::shared_registry(), request, "local").await?;
+        Reply::json(&response)
     })
 }
 
@@ -674,7 +702,7 @@ fn rpc_accounts_verify(call: Call) -> Answer {
     };
     Box::pin(async move {
         let reg = super::shared_registry();
-        let res = reg.verify(&req.id);
+        let res = reg.verify(&req.id).await;
         if res.account.is_some() {
             notify_accounts_changed(&reg, None, None);
         }

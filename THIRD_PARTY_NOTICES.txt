@@ -6606,6 +6606,15 @@ SOFTWARE.
 
 ------------------------------------------------------------------------------
 
+CLI account sign-in and verification in native/momo/crates/core/src/accounts/ and the Add Account dialog.
+Adapted from the MIT-licensed sign-in and authenticated ACP probe in https://github.com/stablyai/orca
+at 89066b3a6a01b6f07f77336de4ce2f222dd5dc29: src/main/antigravity/antigravity-chat-sign-in.ts,
+antigravity-sign-in-url.ts, antigravity-host-acp.ts and native-credential-codec.ts in the same directory,
+and src/main/claude-accounts/sign-in/claude-login-session.ts and claude-pasted-code-login.ts.
+Copyright (c) 2026 Lovecast Inc. The full license is in LICENSES/MIT-orca.txt and below.
+
+------------------------------------------------------------------------------
+
 Theme palettes (src/renderer/lib/theme-palettes.ts)
 The Solarized, Gruvbox and GitHub themes (each a light and a dark one), and the near-monochrome
 Momo Light and Dark themes, start from the

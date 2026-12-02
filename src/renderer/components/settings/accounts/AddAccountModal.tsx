@@ -11,7 +11,7 @@
  */
 
 import { ArrowLeft, Cpu, Download, ExternalLink, KeyRound, ShieldCheck, Terminal } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { type AccountRuntimeKind, ipcBackendDisplayName, ipcBackendsEqual } from "../../../../shared/account-channels";
 import type { AccountsProbeHostResponse } from "../../../../shared/accounts";
 import type { BackendId } from "../../../../shared/agent-backends";
@@ -62,6 +62,8 @@ export function AddAccountModal({ open, onClose, onAdded }: AddAccountModalProps
 	const addApi = useAccountsStore(state => state.addApi);
 	const addOmp = useAccountsStore(state => state.addOmp);
 
+	const codeInput = useRef<HTMLInputElement>(null);
+	const [answered, setAnswered] = useState(false);
 	const [step, setStep] = useState<"category" | "configure" | "pending">("category");
 	const [category, setCategory] = useState<AccountRuntimeKind>("provider_cli");
 	const [selectedBackend, setSelectedBackend] = useState<BackendId>(CLI_BACKENDS[0]);
@@ -77,6 +79,7 @@ export function AddAccountModal({ open, onClose, onAdded }: AddAccountModalProps
 
 	useEffect(() => {
 		if (!open) return;
+		setAnswered(false);
 		setStep("category");
 		setError(null);
 		setLabel("");
@@ -233,6 +236,7 @@ export function AddAccountModal({ open, onClose, onAdded }: AddAccountModalProps
 
 	const submitCli = async (mode: "fresh_login" | "import_host") => {
 		setSubmitting(true);
+		setAnswered(false);
 		setError(null);
 		const resolvedLabel = label.trim() || ipcBackendDisplayName(selectedBackend);
 		const knownAccountIds = new Set(useAccountsStore.getState().accounts.map(account => account.id));
@@ -449,6 +453,47 @@ export function AddAccountModal({ open, onClose, onAdded }: AddAccountModalProps
 								</code>
 							</div>
 						)}
+						{pendingLogin.backend.kind === "provider_cli" &&
+							pendingLogin.backend.provider !== "codex" &&
+							pendingLogin.authUrl &&
+							!answered && (
+								<form
+									className="flex w-full gap-2"
+									onSubmit={async event => {
+										event.preventDefault();
+										const code = codeInput.current?.value.trim();
+										if (!code || submitting) return;
+										setSubmitting(true);
+										setError(null);
+										try {
+											const result = await addCliStart({
+												mode: "submit_code",
+												loginId: pendingLogin.loginId,
+												code,
+											});
+											if (result.status === "error")
+												setError(result.error ?? t("accounts.wizard.addFailed"));
+											else setAnswered(true);
+										} catch {
+											setError(t("accounts.wizard.addFailed"));
+										} finally {
+											setSubmitting(false);
+										}
+									}}
+								>
+									<Input
+										ref={codeInput}
+										type="password"
+										required
+										autoComplete="off"
+										aria-label={t("extDialog.oauthPaste.field")}
+										placeholder={t("extDialog.oauthPaste.field")}
+									/>
+									<Button type="submit" disabled={submitting} data-wizard-send-code>
+										{t("providerList.login.submit")}
+									</Button>
+								</form>
+							)}
 					</Card>
 					{error && (
 						<Banner live variant="danger">
@@ -554,6 +599,12 @@ export function AddAccountModal({ open, onClose, onAdded }: AddAccountModalProps
 									<span>{t("accounts.wizard.isolatedNoteTitle")}</span>
 								</div>
 								<p className="text-sc-xs text-(--sc-text-muted)">{t("accounts.wizard.isolatedNoteDesc")}</p>
+								{activeCliProbe?.installed &&
+									!activeCliProbe.hasExistingHostLogin &&
+									selectedBackend.kind === "provider_cli" &&
+									selectedBackend.provider !== "codex" && (
+										<p className="text-sc-xs text-(--sc-text-muted)">{t("accounts.wizard.systemLogin")}</p>
+									)}
 								{activeCliProbe?.hasExistingHostLogin && (
 									<div className="mt-1 flex items-center justify-between gap-2 border-t border-(--sc-divider) pt-2">
 										<span className="text-sc-xs text-(--sc-text-secondary)">

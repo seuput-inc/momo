@@ -2966,6 +2966,8 @@ export const en: Record<string, string> = {
 	"extDialog.oauthPaste.titleUnknown": "Sign-in: paste the code",
 	"extDialog.oauthPaste.hint":
 		"Only needed if the browser can't get back here after you sign in. Paste the code it shows, or the full address of the page it ended on.",
+	"accounts.wizard.systemLogin":
+		"If your login is in the system credential store, sign in here to connect this account.",
 	"extDialog.oauthPaste.field": "Authorization code or redirect address",
 	"extDialog.editor.hintSubmit": "Submit",
 	"extDialog.editor.hintNewline": "New line",

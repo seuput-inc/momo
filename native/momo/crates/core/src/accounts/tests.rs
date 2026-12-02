@@ -53,6 +53,8 @@ fn create_fake_cli_bin(dir: &std::path::Path, stem: &str, body: &str) -> PathBuf
     #[cfg(not(windows))]
     let path = dir.join(stem);
 
+    #[cfg(windows)]
+    let body = body.replace("\r\n", "\n").replace('\n', "\r\n");
     fs::write(&path, body).expect("write fake cli");
     #[cfg(unix)]
     {
@@ -60,6 +62,77 @@ fn create_fake_cli_bin(dir: &std::path::Path, stem: &str, body: &str) -> PathBuf
         fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
     }
     path
+}
+
+fn fake_signed_in_clis(bin: &std::path::Path) {
+    #[cfg(unix)]
+    {
+        create_fake_cli_bin(
+            bin,
+            "claude",
+            r#"#!/bin/sh
+test "$*" = "auth status --json" && echo '{"loggedIn":true}'
+"#,
+        );
+        create_fake_cli_bin(
+            bin,
+            "agy",
+            r#"#!/bin/sh
+if [ "$*" = "--version" ]; then echo 1.5.21; exit 0; fi
+test "$AGY_CLI_FORCE_FILE_TOKEN_STORAGE" = true || exit 1
+test "$USERPROFILE" = "$HOME" || exit 1
+test "$ANTIGRAVITY_GEMINI_DIR" = "$HOME/.gemini" || exit 1
+file="$ANTIGRAVITY_GEMINI_DIR/antigravity-cli/antigravity-oauth-token"
+if [ "$*" = "acp --login" ]; then
+    echo 'https://accounts.google.com/o/oauth2/v2/auth'
+    read -r code && [ "$code" = fixture-code ] || exit 1
+    mkdir -p "$(dirname "$file")"
+    echo '{"token":{"access_token":"fixture"}}' > "$file"
+    exit 0
+fi
+test -f "$file" || exit 1
+if [ "$*" != acp ]; then
+    echo '{"event":"init","conversation_id":"fixture","init":{"permission_mode":"strict"}}'
+    read -r req || exit 1
+    echo '{"event":"result","result":{"conversation_id":"fixture","status":"SUCCESS","response":"isolated reply"}}'
+    exit 0
+fi
+read -r line && echo '{"id":1,"result":{"protocolVersion":1}}'
+read -r line && echo '{"id":2,"result":{"sessions":[]}}'
+"#,
+        );
+    }
+    #[cfg(windows)]
+    {
+        create_fake_cli_bin(bin, "claude", "@echo off\r\necho {\"loggedIn\":true}\r\n");
+        create_fake_cli_bin(
+            bin,
+            "agy",
+            r#"@echo off
+if "%*"=="--version" (echo 1.5.21& exit /b 0)
+if not "%AGY_CLI_FORCE_FILE_TOKEN_STORAGE%"=="true" exit /b 1
+if "%*"=="acp --login" goto login
+if not exist "%ANTIGRAVITY_GEMINI_DIR%\antigravity-cli\antigravity-oauth-token" exit /b 1
+if not "%*"=="acp" goto chat
+set /p req=
+echo {"id":1,"result":{"protocolVersion":1}}
+set /p req=
+echo {"id":2,"result":{"sessions":[]}}
+exit /b 0
+:chat
+echo {"event":"init","conversation_id":"fixture","init":{"permission_mode":"strict"}}
+set /p req=
+echo {"event":"result","result":{"conversation_id":"fixture","status":"SUCCESS","response":"isolated reply"}}
+exit /b 0
+:login
+echo https://accounts.google.com/o/oauth2/v2/auth
+set /p code=
+if not "%code%"=="fixture-code" exit /b 1
+mkdir "%ANTIGRAVITY_GEMINI_DIR%\antigravity-cli"
+echo {"token":{"access_token":"fixture"}} > "%ANTIGRAVITY_GEMINI_DIR%\antigravity-cli\antigravity-oauth-token"
+"#,
+        );
+    }
 }
 
 fn empty_discovery_env() -> DiscoveryEnv {
@@ -74,6 +147,14 @@ fn empty_discovery_env() -> DiscoveryEnv {
         },
         is_windows: cfg!(windows),
     }
+}
+
+// Import tests must never discover a developer's actual CLI or look for credentials in their home.
+fn isolated_registry(profile: impl AsRef<std::path::Path>) -> AccountRegistry {
+    let profile = profile.as_ref();
+    AccountRegistry::new(profile)
+        .with_discovery_env(empty_discovery_env())
+        .with_host_home(profile.join("fixture-host"))
 }
 
 #[tokio::test]
@@ -108,7 +189,7 @@ async fn fresh_install_returns_zero_accounts_and_probe_host_never_auto_registers
     let mut env = empty_discovery_env();
     env.path_dirs.push(bin_dir.path().to_path_buf());
 
-    let reg = AccountRegistry::new(profile.path())
+    let reg = isolated_registry(profile.path())
         .with_discovery_env(env)
         .with_host_home(host_home.path());
 
@@ -172,18 +253,21 @@ async fn multi_account_1_to_n_isolation_and_explicit_host_import() {
         r#"{"access_token":"host-codex"}"#,
     )
     .unwrap();
-    fs::create_dir_all(host_home.path().join(".antigravity")).unwrap();
+    fs::create_dir_all(host_home.path().join(".gemini/antigravity-cli")).unwrap();
     fs::write(
-        host_home.path().join(".antigravity").join("auth.json"),
-        r#"{"access_token":"host-agy-secret"}"#,
+        host_home
+            .path()
+            .join(".gemini/antigravity-cli/antigravity-oauth-token"),
+        r#"{"token":{"access_token":"fixture","refresh_token":"fixture-refresh"}}"#,
     )
     .unwrap();
 
+    fake_signed_in_clis(bin_dir.path());
     let mut env = empty_discovery_env();
     env.path_dirs.push(bin_dir.path().to_path_buf());
 
     let reg = Arc::new(
-        AccountRegistry::new(profile.path())
+        isolated_registry(profile.path())
             .with_discovery_env(env)
             .with_host_home(host_home.path()),
     );
@@ -292,7 +376,7 @@ async fn codex_fresh_login_cancel_cleans_up_reauth_staging_without_corrupting_st
 
     let mut env = empty_discovery_env();
     env.path_dirs.push(bin_dir.path().to_path_buf());
-    let reg = Arc::new(AccountRegistry::new(profile.path()).with_discovery_env(env));
+    let reg = Arc::new(isolated_registry(profile.path()).with_discovery_env(env));
 
     let started = reg
         .add_cli_start(AddCliStartRequest {
@@ -440,7 +524,7 @@ async fn cli_adapters_fail_closed_on_invalid_isolated_env_at_start() {
 #[test]
 fn direct_api_secret_vault_never_leaks_to_accounts_json_and_supports_google_direct_api() {
     let profile = tempfile::tempdir().unwrap();
-    let reg = AccountRegistry::new(profile.path());
+    let reg = isolated_registry(profile.path());
     let canary_anthropic = "sk-ant-canary-secret-never-write-plaintext-123456";
     let canary_google = "AIzaSyCanaryGoogleGeminiKey9876543210";
 
@@ -568,7 +652,7 @@ fn direct_api_secret_vault_never_leaks_to_accounts_json_and_supports_google_dire
 #[tokio::test]
 async fn direct_api_adapter_never_falls_back_to_ambient_env_and_uses_account_vault() {
     let profile = tempfile::tempdir().unwrap();
-    let reg = Arc::new(AccountRegistry::new(profile.path()));
+    let reg = Arc::new(isolated_registry(profile.path()));
 
     let adapter = DirectApiAdapter::new(DirectApiProvider::Anthropic, Arc::new(NoopToolExecutor));
     // With 0 registered accounts in the shared profile, detect_installed MUST be Unauthenticated.
@@ -607,7 +691,7 @@ async fn direct_api_adapter_never_falls_back_to_ambient_env_and_uses_account_vau
 #[test]
 fn orchestration_crud_validates_accounts_and_remove_clears_dangling_refs() {
     let profile = tempfile::tempdir().unwrap();
-    let reg = AccountRegistry::new(profile.path());
+    let reg = isolated_registry(profile.path());
 
     // Initial orchestration state is empty with revision 0.
     let init = reg.orchestration_get().unwrap();
@@ -712,7 +796,7 @@ fn orchestration_crud_validates_accounts_and_remove_clears_dangling_refs() {
     assert!(reg.orchestration_file().exists());
 
     // Reload from disk in a brand-new registry instance to prove atomic persistence.
-    let reg_reloaded = AccountRegistry::new(profile.path());
+    let reg_reloaded = isolated_registry(profile.path());
     assert_eq!(reg_reloaded.orchestration_get().unwrap().config, cfg);
 
     // Removing `a1` deletes its vault secret and cleans EVERY dangling ref across roles & fallback chains!
@@ -911,7 +995,7 @@ async fn all_12_ipc_handlers_round_trip_wire_contract() {
 #[tokio::test]
 async fn corrupt_accounts_and_orchestration_json_fail_closed_without_overwriting() {
     let profile = tempfile::tempdir().unwrap();
-    let reg = Arc::new(AccountRegistry::new(profile.path()));
+    let reg = Arc::new(isolated_registry(profile.path()));
     let ctx = || test_ctx(profile.path().to_path_buf());
 
     // 1. Corrupt `accounts.json`: MUST fail closed on read AND on every write, leaving the exact
@@ -962,7 +1046,7 @@ async fn corrupt_accounts_and_orchestration_json_fail_closed_without_overwriting
     });
     assert!(!update_res.ok);
 
-    let verify_res = reg.verify("acc_any");
+    let verify_res = reg.verify("acc_any").await;
     assert!(!verify_res.ok);
 
     let remove_res = reg.remove("acc_any");
@@ -976,7 +1060,7 @@ async fn corrupt_accounts_and_orchestration_json_fail_closed_without_overwriting
 
     // 2. Corrupt `orchestration.json` (with valid `accounts.json`): MUST fail closed without overwriting.
     fs::remove_file(reg.accounts_file()).unwrap();
-    let reg2 = Arc::new(AccountRegistry::new(profile.path()));
+    let reg2 = Arc::new(isolated_registry(profile.path()));
     let added = reg2.add_api(AddApiRequest {
         backend: BackendId::DirectApi(DirectApiProvider::Google),
         label: "Valid Account".into(),
@@ -989,7 +1073,7 @@ async fn corrupt_accounts_and_orchestration_json_fail_closed_without_overwriting
     let corrupt_orch = b"{ \"version\": 1, \"config\": { BROKEN";
     fs::write(reg2.orchestration_file(), corrupt_orch).unwrap();
 
-    let reg3 = AccountRegistry::new(profile.path());
+    let reg3 = isolated_registry(profile.path());
     let orch_err = reg3.orchestration_get().unwrap_err();
     assert!(orch_err.contains("corrupt orchestration.json"));
     let ipc_orch_err = ipc_orchestration_get(ctx(), vec![]).await.unwrap_err();
@@ -1034,7 +1118,7 @@ fn vault_master_key_is_exclusive_and_never_regenerates_corrupt_key() {
 #[test]
 fn custom_base_url_rejects_query_userinfo_fragment_and_redacts_debug() {
     let profile = tempfile::tempdir().unwrap();
-    let reg = AccountRegistry::new(profile.path());
+    let reg = isolated_registry(profile.path());
 
     // Query string, fragment, and embedded userinfo MUST be rejected on add_api.
     for bad_url in [
@@ -1181,6 +1265,8 @@ async fn import_host_requires_auth_proof_and_antigravity_fails_closed_on_vault_e
     create_fake_cli_bin(bin_dir.path(), "codex", script);
     create_fake_cli_bin(bin_dir.path(), "agy", script);
 
+    fake_signed_in_clis(bin_dir.path());
+
     // Place ONLY config files (no auth credentials) in host ~/.claude and ~/.codex.
     fs::create_dir_all(host_home.path().join(".claude")).unwrap();
     fs::write(
@@ -1198,7 +1284,7 @@ async fn import_host_requires_auth_proof_and_antigravity_fails_closed_on_vault_e
     let mut env = empty_discovery_env();
     env.path_dirs.push(bin_dir.path().to_path_buf());
     let reg = Arc::new(
-        AccountRegistry::new(profile.path())
+        isolated_registry(profile.path())
             .with_discovery_env(env)
             .with_host_home(host_home.path()),
     );
@@ -1228,10 +1314,12 @@ async fn import_host_requires_auth_proof_and_antigravity_fails_closed_on_vault_e
 
     // Antigravity import with a corrupt vault master key MUST fail closed and NEVER fall back to
     // plaintext copy!
-    fs::create_dir_all(host_home.path().join(".antigravity")).unwrap();
-    let canary_agy = r#"{"accessToken":"agy-secret-token-must-not-be-plaintext"}"#;
+    fs::create_dir_all(host_home.path().join(".gemini/antigravity-cli")).unwrap();
+    let canary_agy = r#"{"token":{"access_token":"fixture","refresh_token":"fixture-refresh"}}"#;
     fs::write(
-        host_home.path().join(".antigravity").join("auth.json"),
+        host_home
+            .path()
+            .join(".gemini/antigravity-cli/antigravity-oauth-token"),
         canary_agy,
     )
     .unwrap();
@@ -1269,7 +1357,7 @@ async fn resolve_effective_cli_env_verifies_registered_account_even_when_isolate
     let _lock = crate::ipc::TEST_LOCK.lock().await;
     let _reset = SharedReset;
     let profile = tempfile::tempdir().unwrap();
-    let reg = Arc::new(AccountRegistry::new(profile.path()));
+    let reg = Arc::new(isolated_registry(profile.path()));
     let added = reg.add_omp(AddOmpRequest {
         label: "OMP ISO".into(),
         mode: OmpAddMode::Isolated,
@@ -1582,7 +1670,7 @@ async fn codex_r2_detect_fails_closed_before_profile_init_and_unregistered_accou
     let _lock = crate::ipc::TEST_LOCK.lock().await;
     let _cleanup = Cleanup;
     let profile = tempfile::tempdir().unwrap();
-    let reg = Arc::new(AccountRegistry::new(profile.path()));
+    let reg = Arc::new(isolated_registry(profile.path()));
     super::set_shared_registry_for_test(Some(reg));
 
     // Item 2: Unregistered account_id MUST fail closed even when caller supplies a valid isolated_env
@@ -1646,7 +1734,7 @@ fn codex_r2_vault_atomic_publish_and_remove_preserves_secret_on_metadata_save_fa
 
     // Item 5: If persisting `accounts.json` fails during `remove()`, the account's vault secret
     // MUST remain intact (metadata persisted BEFORE destroying credentials/profile dir).
-    let reg = AccountRegistry::new(profile.path());
+    let reg = isolated_registry(profile.path());
     let added = reg.add_api(AddApiRequest {
         backend: BackendId::DirectApi(DirectApiProvider::OpenAi),
         label: "Keep Secret On Failure".into(),
@@ -1725,10 +1813,11 @@ echo 2.0.0
 ";
     create_fake_cli_bin(bin_dir.path(), "claude", script);
     create_fake_cli_bin(bin_dir.path(), "codex", script);
+    fake_signed_in_clis(bin_dir.path());
     let mut env = empty_discovery_env();
     env.path_dirs.push(bin_dir.path().to_path_buf());
     let reg = Arc::new(
-        AccountRegistry::new(profile.path())
+        isolated_registry(profile.path())
             .with_discovery_env(env.clone())
             .with_host_home(host_home.path().to_path_buf()),
     );
@@ -1851,7 +1940,7 @@ echo 2.0.0
     fs::create_dir_all(strict_home.path().join(".codex")).unwrap();
     fs::write(strict_home.path().join(".codex").join("auth.json"), "{}").unwrap();
     let strict_reg = Arc::new(
-        AccountRegistry::new(profile.path())
+        isolated_registry(profile.path())
             .with_discovery_env(env)
             .with_host_home(strict_home.path().to_path_buf()),
     );
@@ -1904,7 +1993,7 @@ echo 2.0.0
         serde_json::to_vec_pretty(&legacy_json).unwrap(),
     )
     .unwrap();
-    let legacy_reg = AccountRegistry::new(legacy_dir.path());
+    let legacy_reg = isolated_registry(legacy_dir.path());
     let legacy_list = legacy_reg.list().unwrap();
     assert_eq!(
         legacy_list.accounts[0].custom_base_url.as_deref(),
@@ -1929,7 +2018,7 @@ async fn codex_r3_omp_catalog_orchestration_revision_conflict_and_strict_isolate
     let _lock = crate::ipc::TEST_LOCK.lock().await;
     let _cleanup = Cleanup;
     let profile = tempfile::tempdir().unwrap();
-    let reg = Arc::new(AccountRegistry::new(profile.path()));
+    let reg = Arc::new(isolated_registry(profile.path()));
 
     // Item 6: Registered OMP account immediately receives curated selectable models!
     let omp_acct = reg
@@ -2012,8 +2101,6 @@ async fn codex_r3_omp_catalog_orchestration_revision_conflict_and_strict_isolate
 
 #[tokio::test]
 async fn codex_r2_concurrent_antigravity_turns_isolate_auth_and_openrouter_clears_sub_provider() {
-    use std::collections::BTreeMap;
-
     struct Cleanup;
     impl Drop for Cleanup {
         fn drop(&mut self) {
@@ -2025,15 +2112,23 @@ async fn codex_r2_concurrent_antigravity_turns_isolate_auth_and_openrouter_clear
     let _cleanup = Cleanup;
     let profile = tempfile::tempdir().unwrap();
     let host_home = tempfile::tempdir().unwrap();
-    fs::create_dir_all(host_home.path().join(".antigravity")).unwrap();
+    fs::create_dir_all(host_home.path().join(".gemini/antigravity-cli")).unwrap();
     fs::write(
-        host_home.path().join(".antigravity").join("auth.json"),
-        r#"{"token":"agy-concurrent-secret"}"#,
+        host_home
+            .path()
+            .join(".gemini/antigravity-cli/antigravity-oauth-token"),
+        r#"{"token":{"access_token":"fixture","refresh_token":"fixture-refresh"}}"#,
     )
     .unwrap();
 
+    let bin = tempfile::tempdir().unwrap();
+    fake_signed_in_clis(bin.path());
+    let mut env = empty_discovery_env();
+    env.path_dirs.push(bin.path().into());
     let reg = Arc::new(
-        AccountRegistry::new(profile.path()).with_host_home(host_home.path().to_path_buf()),
+        isolated_registry(profile.path())
+            .with_discovery_env(env)
+            .with_host_home(host_home.path()),
     );
     let agy = reg
         .add_cli_start(AddCliStartRequest {
@@ -2046,44 +2141,31 @@ async fn codex_r2_concurrent_antigravity_turns_isolate_auth_and_openrouter_clear
         .unwrap();
     super::set_shared_registry_for_test(Some(Arc::clone(&reg)));
     let resolved = reg.resolve_session(&agy.id).unwrap();
-    let base_home = PathBuf::from(&resolved.isolated_env["ANTIGRAVITY_HOME"]);
-
-    // Item 10: Two concurrent turns on the SAME Antigravity account get distinct ephemeral dirs;
-    // dropping Turn A NEVER deletes Turn B's auth file, and orphan sweep cleans only orphans.
-    let mut env_a: BTreeMap<String, String> = resolved.isolated_env.clone();
-    let mut env_b: BTreeMap<String, String> = resolved.isolated_env.clone();
-    let turn_a =
-        crate::agent::backends::antigravity::materialize_antigravity_auth(&agy.id, &mut env_a)
-            .unwrap()
-            .unwrap();
-    let turn_b =
-        crate::agent::backends::antigravity::materialize_antigravity_auth(&agy.id, &mut env_b)
-            .unwrap()
-            .unwrap();
-
-    assert_ne!(turn_a.turn_dir, turn_b.turn_dir);
-    assert_ne!(turn_a.auth_path, turn_b.auth_path);
-    assert!(turn_a.auth_path.is_file());
-    assert!(turn_b.auth_path.is_file());
-
-    // Simulate an orphan directory from a crashed run.
-    let orphan_dir = base_home.join(".turns").join("acc_orphan-deadbeef");
-    fs::create_dir_all(&orphan_dir).unwrap();
-    fs::write(orphan_dir.join("auth.json"), "stale").unwrap();
-    crate::agent::backends::antigravity::sweep_orphan_antigravity_turn_dirs(&base_home);
-    assert!(!orphan_dir.exists(), "orphan turn dir should be swept");
-    assert!(turn_a.auth_path.is_file(), "live turn A must stay intact");
-    assert!(turn_b.auth_path.is_file(), "live turn B must stay intact");
-
-    // Dropping Turn A removes ONLY Turn A's dir/file; Turn B remains intact!
-    let turn_a_dir = turn_a.turn_dir.clone();
-    drop(turn_a);
-    assert!(!turn_a_dir.exists());
-    assert!(turn_b.auth_path.is_file());
-
-    let turn_b_dir = turn_b.turn_dir.clone();
-    drop(turn_b);
-    assert!(!turn_b_dir.exists());
+    let env = &resolved.isolated_env;
+    assert_eq!(env["AGY_CLI_FORCE_FILE_TOKEN_STORAGE"], "true");
+    let acquire = || {
+        crate::agent::backends::antigravity::materialize_antigravity_auth(
+            Arc::clone(&reg),
+            &agy.id,
+            env,
+        )
+        .unwrap()
+    };
+    let a = acquire();
+    let b = acquire();
+    let path = PathBuf::from(&env["HOME"]).join(".gemini/antigravity-cli/antigravity-oauth-token");
+    assert_eq!(a.auth_path, path);
+    assert_eq!(b.auth_path, path);
+    drop(a);
+    assert!(path.is_file());
+    let refreshed = r#"{"token":{"access_token":"fresh-fixture"}}"#;
+    fs::write(&path, refreshed).unwrap();
+    drop(b);
+    assert!(!path.exists());
+    assert_eq!(
+        reg.resolve_antigravity_secret(&agy.id).unwrap().as_deref(),
+        Some(refreshed)
+    );
 
     // Item 9: OpenRouter explicit `subProvider` clear (`Some(None)`) MUST NOT fall back to
     // `SessionSpec.sub_provider`!
@@ -2122,7 +2204,7 @@ async fn codex_r4_omp_raw_ids_case_insensitive_azure_scrub_cleanup_tombstone_and
     use super::types::{AccountModelDescriptor, OmpAddMode};
 
     let profile = tempfile::tempdir().unwrap();
-    let reg = Arc::new(AccountRegistry::new(profile.path()));
+    let reg = Arc::new(isolated_registry(profile.path()));
 
     // P1-3: OMP curated models carry raw IDs (no `@default`, no `anthropic/` prefix) and
     // `sync_omp_models` normalizes provider-prefixed IDs and strips `@default`.
@@ -2241,7 +2323,7 @@ async fn codex_r4_omp_raw_ids_case_insensitive_azure_scrub_cleanup_tombstone_and
             Vec::new()
         },
     };
-    let reg_fast = Arc::new(AccountRegistry::new(profile.path()).with_discovery_env(fast_fail_env));
+    let reg_fast = Arc::new(isolated_registry(profile.path()).with_discovery_env(fast_fail_env));
     let _ = fail_script;
     let start_res = reg_fast
         .add_cli_start(AddCliStartRequest {
@@ -2266,7 +2348,7 @@ async fn codex_r5_scoped_omp_sync_expanded_scrub_pre_commit_tombstone_and_cancel
     use super::types::{AccountModelDescriptor, OmpAddMode};
 
     let profile = tempfile::tempdir().unwrap();
-    let reg = Arc::new(AccountRegistry::new(profile.path()));
+    let reg = Arc::new(isolated_registry(profile.path()));
 
     // P1-3: Syncing isolated OMP Account A updates ONLY Account A's `cached_models`, NEVER Account B!
     let omp_a = reg
@@ -2405,7 +2487,7 @@ fn codex_r6_utf8_env_scrub_safe_tombstone_vs_active_account_and_openrouter_auto(
     use super::types::{AccountModelDescriptor, OmpAddMode};
 
     let profile = tempfile::tempdir().unwrap();
-    let reg = AccountRegistry::new(profile.path());
+    let reg = isolated_registry(profile.path());
 
     // P1-7 & P2-15: UTF-8 multi-byte env var names crossing byte index 7 must NEVER panic,
     // non-auth UTF-8 vars stay intact, and newly added provider auth vars/prefixes are scrubbed.
@@ -2493,7 +2575,7 @@ fn codex_r6_utf8_env_scrub_safe_tombstone_vs_active_account_and_openrouter_auto(
     .unwrap();
 
     // Fresh registry instance triggers startup sweep during load.
-    let reg2 = AccountRegistry::new(profile.path());
+    let reg2 = isolated_registry(profile.path());
     assert_eq!(reg2.list().unwrap().accounts.len(), 2);
     assert_eq!(
         reg2.resolve_api_key_for(
@@ -2558,7 +2640,7 @@ fn codex_r7_sweep_defers_on_read_error_unified_omp_env_scrub_and_cli_resume_acco
     use crate::agent::ResumeHandle;
 
     let profile = tempfile::tempdir().unwrap();
-    let reg = AccountRegistry::new(profile.path());
+    let reg = isolated_registry(profile.path());
 
     // P1-6: If `accounts.json` cannot be read (e.g. corrupt JSON), `sweep_pending_cleanups()`
     // MUST defer (return 0) and NEVER treat a read error as an empty active set!
@@ -2652,7 +2734,7 @@ fn codex_r7_sweep_defers_on_read_error_unified_omp_env_scrub_and_cli_resume_acco
 #[tokio::test]
 async fn codex_r8_aws_bedrock_isolation_core_instance_id_and_cancel_cleanup_retry() {
     let profile = tempfile::tempdir().unwrap();
-    let reg = AccountRegistry::new(profile.path());
+    let reg = isolated_registry(profile.path());
 
     // R8 P1-7: Isolated OMP accounts pin AWS_SHARED_CREDENTIALS_FILE, AWS_CONFIG_FILE, and
     // AWS_EC2_METADATA_DISABLED=true inside the account's isolated directory so AWS Bedrock
@@ -2727,7 +2809,7 @@ async fn codex_r8_aws_bedrock_isolation_core_instance_id_and_cancel_cleanup_retr
     }
     let saved_bytes = serde_json::to_vec_pretty(&doc_json).unwrap();
     fs::write(&accounts_file, &saved_bytes).unwrap();
-    let reg_reloaded = AccountRegistry::new(profile.path());
+    let reg_reloaded = isolated_registry(profile.path());
     let unverified_dir = profile
         .path()
         .join("accounts")
@@ -2776,7 +2858,7 @@ async fn codex_r8_aws_bedrock_isolation_core_instance_id_and_cancel_cleanup_retr
 #[tokio::test]
 async fn codex_r9_aws_sso_isolation_sync_omp_ok_and_cancel_residual_cleanup() {
     let dir = tempfile::tempdir().unwrap();
-    let reg = AccountRegistry::new(dir.path());
+    let reg = isolated_registry(dir.path());
 
     // 1. Create an isolated OMP account.
     let added = reg.add_omp(AddOmpRequest {
@@ -2944,7 +3026,7 @@ fn codex_r16_b2a_removing_an_isolated_omp_account_keeps_an_open_tabs_saved_sessi
     // R16 B2a: A restored background tab (never started) belongs to an isolated OMP account. Removing the account deletes
     // its profile, session files included, before main asks for the tab's saved conversation: it must still read it.
     let profile = tempfile::tempdir().unwrap();
-    let reg = AccountRegistry::new(profile.path());
+    let reg = isolated_registry(profile.path());
     let added = reg.add_omp(AddOmpRequest {
         label: "OMP Isolated B2a".into(),
         mode: OmpAddMode::Isolated,
@@ -2989,7 +3071,7 @@ fn codex_r16_b2a_b5_removing_an_isolated_omp_account_keeps_the_mail_its_tab_answ
     // top-level `custom_message` `momo.mail` row). After the account's profile is deleted, the saved conversation
     // `agent.persistedHistory` reads still holds that mail, not only the reply.
     let profile = tempfile::tempdir().unwrap();
-    let reg = AccountRegistry::new(profile.path());
+    let reg = isolated_registry(profile.path());
     let added = reg.add_omp(AddOmpRequest {
         label: "OMP Isolated B2a B5".into(),
         mode: OmpAddMode::Isolated,
@@ -3199,4 +3281,181 @@ fn existing_host_omp_account_chosen_in_v2_store_survives_relaunch() {
     assert_eq!(listed.accounts.len(), 1);
     assert_eq!(listed.accounts[0].id, chosen.id);
     assert!(relaunched.has_enabled_account_for(BackendId::Omp));
+}
+
+#[tokio::test]
+async fn claude_login_uses_account_keychain_status_and_rejects_expired_import() {
+    let profile = tempfile::tempdir().unwrap();
+    let bin = tempfile::tempdir().unwrap();
+    let host = tempfile::tempdir().unwrap();
+    #[cfg(unix)]
+    let script = r#"#!/bin/sh
+case "$*" in
+"auth login") touch "$CLAUDE_CONFIG_DIR/login";;
+"auth status --json") echo '{"loggedIn":true}';;
+*) test -f "$CLAUDE_CONFIG_DIR/login" || exit 1
+cat >/dev/null
+echo '{"type":"assistant","message":{"content":[{"type":"text","text":"isolated reply"}]}}'
+echo '{"type":"result","subtype":"success","session_id":"fixture"}';;
+esac
+"#;
+    #[cfg(windows)]
+    let script = "@echo off\r\nif \"%*\"==\"auth login\" (type nul > \"%CLAUDE_CONFIG_DIR%\\login\" & exit /b 0)\r\nif \"%*\"==\"auth status --json\" (echo {\"loggedIn\":true}& exit /b 0)\r\nif not exist \"%CLAUDE_CONFIG_DIR%\\login\" exit /b 1\r\necho {\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"isolated reply\"}]}}\r\necho {\"type\":\"result\",\"subtype\":\"success\",\"session_id\":\"fixture\"}\r\n";
+    let binary = create_fake_cli_bin(bin.path(), "claude", script);
+    let mut env = empty_discovery_env();
+    env.path_dirs.push(bin.path().into());
+    let reg = Arc::new(
+        isolated_registry(profile.path())
+            .with_discovery_env(env)
+            .with_host_home(host.path()),
+    );
+    let request = |mode| AddCliStartRequest {
+        backend: BackendId::ProviderCli(ProviderCliKind::ClaudeCode),
+        label: "Isolated".into(),
+        mode,
+    };
+    let result = reg.add_cli_start(request(CliAddMode::FreshLogin)).await;
+    let account = result.account.unwrap();
+    assert_eq!(
+        reg.get_account(&account.id).unwrap().status,
+        AccountStatus::Ready
+    );
+    let dir =
+        PathBuf::from(&reg.resolve_session(&account.id).unwrap().isolated_env["CLAUDE_CONFIG_DIR"]);
+    assert!(dir.join("login").exists());
+    assert!(!dir.join(".credentials.json").exists());
+    assert!(reg.verify(&account.id).await.ok);
+    assert_fixture_reply(
+        &reg,
+        &account,
+        &ClaudeCliAdapter::with_binary(binary),
+        profile.path(),
+    )
+    .await;
+    fs::create_dir(host.path().join(".claude")).unwrap();
+    fs::write(
+        host.path().join(".claude/.credentials.json"),
+        r#"{"claudeAiOauth":{"accessToken":"fixture","expiresAt":1}}"#,
+    )
+    .unwrap();
+    let result = reg.add_cli_start(request(CliAddMode::ImportHost)).await;
+    assert_eq!(result.account.unwrap().status, AccountStatus::NeedsAuth);
+}
+
+#[tokio::test]
+async fn agy_sign_in_requires_the_initiators_code_and_authenticated_acp_session_list() {
+    let profile = tempfile::tempdir().unwrap();
+    let bin = tempfile::tempdir().unwrap();
+    fake_signed_in_clis(bin.path());
+    let mut env = empty_discovery_env();
+    env.path_dirs.push(bin.path().into());
+    let reg = Arc::new(
+        isolated_registry(profile.path())
+            .with_discovery_env(env)
+            .with_host_home(profile.path()),
+    );
+    let result = reg
+        .add_cli_start_for_caller(
+            AddCliStartRequest {
+                backend: BackendId::ProviderCli(ProviderCliKind::Antigravity),
+                label: "Agy".into(),
+                mode: CliAddMode::FreshLogin,
+            },
+            "device:a",
+        )
+        .await;
+    let id = result.login_id.unwrap();
+    assert_eq!(result.status, "pending");
+    assert!(
+        reg.answer_cli_login(&id, "device:b", "fixture-code")
+            .await
+            .is_err()
+    );
+    reg.answer_cli_login(&id, "device:a", "fixture-code")
+        .await
+        .unwrap();
+    let account = result.account.unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while reg.get_account(&account.id).unwrap().status != AccountStatus::Ready {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(reg.verify(&account.id).await.ok);
+    let binary = bin
+        .path()
+        .join(if cfg!(windows) { "agy.cmd" } else { "agy" });
+    assert_fixture_reply(
+        &reg,
+        &account,
+        &AntigravityCliAdapter::with_binary(binary),
+        profile.path(),
+    )
+    .await;
+    // The vault still has a well-formed token, but agy now refuses authenticated requests.
+    #[cfg(unix)]
+    let refused = r#"#!/bin/sh
+if [ "$*" = "--version" ]; then echo 1.5.21; exit 0; fi
+read -r line && echo '{"id":1,"result":{"protocolVersion":1}}'
+read -r line && echo '{"id":2,"error":{"code":-32000,"message":"Authentication required"}}'
+"#;
+    #[cfg(windows)]
+    let refused = r#"@echo off
+if "%*"=="--version" (echo 1.5.21& exit /b 0)
+set /p req=
+echo {"id":1,"result":{"protocolVersion":1}}
+set /p req=
+echo {"id":2,"error":{"code":-32000,"message":"Authentication required"}}
+"#;
+    create_fake_cli_bin(bin.path(), "agy", refused);
+    assert!(reg.vault().has_secret(&account.id));
+    assert_eq!(
+        reg.verify(&account.id).await.account.unwrap().status,
+        AccountStatus::NeedsAuth
+    );
+}
+
+async fn assert_fixture_reply(
+    reg: &Arc<AccountRegistry>,
+    account: &super::RegisteredAccount,
+    adapter: &dyn AgentAdapter,
+    cwd: &std::path::Path,
+) {
+    use crate::agent::types::{AgentEvent, TurnFinishReason, TurnInput};
+    let _lock = crate::ipc::TEST_LOCK.lock().await;
+    struct Restore;
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            super::set_shared_registry_for_test(None);
+        }
+    }
+    let _restore = Restore;
+    super::set_shared_registry_for_test(Some(Arc::clone(reg)));
+    let mut spec = SessionSpec::new("fixture-tab", cwd);
+    spec.account_id = Some(account.id.clone());
+    let mut session = adapter.start(spec).await.unwrap();
+    let mut events = session.take_events().unwrap();
+    adapter
+        .send_turn(&session, TurnInput::text("hello"))
+        .await
+        .unwrap();
+    let text = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        let mut text = String::new();
+        while let Some(event) = events.recv().await {
+            match event {
+                AgentEvent::TextDelta { text: part, .. } => text.push_str(&part),
+                AgentEvent::TurnFinished { reason, .. } => {
+                    assert_eq!(reason, TurnFinishReason::Completed);
+                    break;
+                }
+                _ => {}
+            }
+        }
+        text
+    })
+    .await
+    .unwrap();
+    adapter.stop(&mut session).await.unwrap();
+    assert_eq!(text, "isolated reply");
 }
