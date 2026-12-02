@@ -139,6 +139,25 @@ async function openHarness(surface: Surface, theme: "light" | "dark", lang: "en"
 	return page;
 }
 
+/** Where a session row's branch head sits: on its line (and cut or whole), or out of it (`data-head-out`). */
+function placeHead(element: Element) {
+	const line = element.closest<HTMLElement>(".omp-session-row-give");
+	const name = element.querySelector<HTMLElement>(".truncate");
+	return {
+		out: line?.hasAttribute("data-head-out") ?? false,
+		shown: getComputedStyle(element).display !== "none",
+		line: line?.clientWidth ?? 0,
+		floor: Number.parseFloat(getComputedStyle(element).minWidth) || 0,
+		cut: name ? name.scrollWidth > name.clientWidth : false,
+	};
+}
+
+/** A head left out because its line is narrower than its floor: hidden, never a sliver under the ⋯. */
+function expectHeadOut(placed: ReturnType<typeof placeHead>): void {
+	expect(placed, JSON.stringify(placed)).toMatchObject({ out: true, shown: false });
+	expect(placed.line, JSON.stringify(placed)).toBeLessThan(placed.floor + 1);
+}
+
 async function checkRows(page: Page, surface: Surface): Promise<void> {
 	const list = sidebar(page);
 	// The host's just-written session at work beside its chip ("Ship the release").
@@ -174,31 +193,43 @@ async function checkRows(page: Page, surface: Surface): Promise<void> {
 	await expect(website.locator('[data-project-artwork="letter"]')).toHaveText("W");
 	await expect(website.locator('[data-session-head="detached"]')).toContainText("9f3c2a1");
 	await expect(local.locator('[data-session-head="branch"]')).toHaveText("main");
-	// The long branch gives way to an ellipsis; its whole name is its title.
+	// The long branch gives way to an ellipsis; its whole name is its title. Where its line is narrower than the
+	// branch's floor (its glyph and first letters), the head leaves the line whole instead of a sliver under the ⋯
+	// (session-row-target.tsx `data-head-out`): the 220 px list leaves 69 px beside a 74 px floor.
 	const long = rowFor(list, sessionFile(PROJECT, "sess-2")).locator('[data-session-head="branch"]');
 	await expect(long).toHaveAttribute("title", new RegExp(LONG_BRANCH));
-	const cut = await long.locator(".truncate").evaluate(text => text.scrollWidth > text.clientWidth);
-	expect(cut).toBe(true);
+	const placed = await long.evaluate(placeHead);
+	if (surface.name === "narrow") expectHeadOut(placed);
+	else expect(placed, JSON.stringify(placed)).toMatchObject({ out: false, shown: true, cut: true });
 	// Two agent branches that differ only at their end read apart: past the shared `omp/agent/` only `…/` shows, the
-	// middle gives way and the last segment stays; the whole name stays the title. In the 220 px sidebar both are cut.
-	const twins = [];
-	for (const file of [sessionFile(PROJECT, "sess-row-2"), sessionFile(PROJECT, "sess-row-4")]) {
-		const head = rowFor(list, file).locator('[data-session-head="branch"]');
-		await head.scrollIntoViewIfNeeded();
-		twins.push(await head.evaluate(readHeadIn));
+	// middle gives way and the last segment stays; the whole name stays the title. In the 220 px sidebar their floor
+	// (`…/` and the last segment) does not fit either, so both leave their lines the same way.
+	const twinHeads = [sessionFile(PROJECT, "sess-row-2"), sessionFile(PROJECT, "sess-row-4")].map(file =>
+		rowFor(list, file).locator('[data-session-head="branch"]'),
+	);
+	if (surface.name === "narrow") {
+		for (const head of twinHeads) {
+			await expect(head).toHaveAttribute("title", /omp\/agent\/settings-panel-(light|dark)/);
+			expectHeadOut(await head.evaluate(placeHead));
+		}
+	} else {
+		const twins = [];
+		for (const head of twinHeads) {
+			await head.scrollIntoViewIfNeeded();
+			twins.push(await head.evaluate(readHeadIn));
+		}
+		for (const [head, tail] of [
+			[twins[0], "-light"],
+			[twins[1], "-dark"],
+		] as const) {
+			expect(head?.title).toContain(`omp/agent/settings-panel${tail}`);
+			expect(head?.onLine, head?.title).toBe(true);
+			expect(head?.visible.startsWith("…/"), head?.title).toBe(true);
+			expect(head?.visible.endsWith(tail), head?.title).toBe(true);
+			expect(head?.visible.length, head?.title).toBeGreaterThanOrEqual(8);
+		}
+		expect(twins[0]?.visible).not.toBe(twins[1]?.visible);
 	}
-	for (const [head, tail] of [
-		[twins[0], "-light"],
-		[twins[1], "-dark"],
-	] as const) {
-		expect(head?.title).toContain(`omp/agent/settings-panel${tail}`);
-		expect(head?.onLine, head?.title).toBe(true);
-		expect(head?.visible.startsWith("…/"), head?.title).toBe(true);
-		expect(head?.visible.endsWith(tail), head?.title).toBe(true);
-		expect(head?.visible.length, head?.title).toBeGreaterThanOrEqual(8);
-		if (surface.name === "narrow") expect(head?.cut, head?.title).toBe(true);
-	}
-	expect(twins[0]?.visible).not.toBe(twins[1]?.visible);
 
 	// The owner's order on a short line, on every row: the age gives way whole before the branch loses a letter, the
 	// branch keeps at least eight characters or goes with its mark (never the mark alone), a working arc stays whole in

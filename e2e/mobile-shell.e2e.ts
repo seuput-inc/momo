@@ -375,11 +375,14 @@ for (const { engine, device } of variants(
 			}
 			// Every other shell's pane cannot dock the board, so it shows the strip: never nothing.
 			await expect(chip).toBeVisible();
-			// The strip sits right under the header (≤ 28 px + margins), says the plan's progress, and the dock's
-			// todo card is hidden beside it; the composer rests right above the bottom safe area.
+			// The strip sits right under the header, says the plan's progress, and the dock's todo card is hidden beside
+			// it; the composer rests right above the bottom safe area. A phone's strip says a line per running thing (up to
+			// what the height leaves, `data-lines`): one line is ≤ 36 px, two ≤ 44 px (42.4 measured), each line whole.
 			const stripBox = await chip.boundingBox();
 			const headerBox = await page.locator("header.omp-topbar").boundingBox();
-			expect(stripBox?.height).toBeLessThanOrEqual(36);
+			const lines = Number((await chip.getAttribute("data-lines")) ?? "1");
+			expect(stripBox?.height).toBeLessThanOrEqual(lines > 1 ? 44 : 36);
+			expect(await chip.evaluate(element => element.scrollHeight - element.clientHeight)).toBeLessThanOrEqual(0);
 			expect((stripBox?.y ?? 99) - ((headerBox?.y ?? 0) + (headerBox?.height ?? 0))).toBeLessThanOrEqual(8);
 			await expect(chip).toContainText("1/3");
 			await expect(page.locator('[data-dock-card="todo"]:visible')).toHaveCount(0);

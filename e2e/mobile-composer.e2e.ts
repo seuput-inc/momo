@@ -28,8 +28,13 @@ import { closeBrowser, hitSizes, launchBrowser, variants } from "./harness";
  */
 
 const captures = process.env.OMP_GUI_PHONE_COMPOSER;
-/** The idle chrome (header, work strip, composer) at 390x844 without suggestions: measured, plus one point. */
-const PHONE_CHROME_MAX = 0.194;
+/**
+ * The idle chrome (header 36 px, the work strip's two lines, the composer) at 390x844 without suggestions: measured
+ * (20.9 % since the phone strip says a line per running thing), plus one point.
+ */
+const PHONE_CHROME_MAX = 0.219;
+/** The transcript left above a 336 px keyboard under the same chrome: measured (295.5 px), less a few. */
+const KEYBOARD_TRANSCRIPT_MIN = 290;
 
 test.describe.configure({ retries: 1 });
 
@@ -191,6 +196,20 @@ const called = (page: Page, command: string): Promise<boolean> =>
 			),
 		command,
 	);
+/** The work strip shows its lines whole: none cut at the chip's bottom (the chrome's budget counts them all). */
+async function expectStripUnclipped(page: Page): Promise<void> {
+	const chip = page.locator("[data-work-strip] [data-work-chip]");
+	await expect(chip).toBeVisible();
+	const fit = await chip.evaluate(element => element.scrollHeight - element.clientHeight);
+	expect(fit, "work strip lines cut").toBeLessThanOrEqual(0);
+}
+
+/** The last account and model the page set for a tab (`tabs:set-selection`), or null. */
+const selection = (page: Page): Promise<unknown> =>
+	page.evaluate(
+		() =>
+			(window.__harness?.calls ?? []).filter(call => call.channel === "tabs:set-selection").at(-1)?.args[0] ?? null,
+	);
 const focusedIsField = (page: Page): Promise<boolean> =>
 	page.evaluate(() => document.activeElement?.matches("textarea[data-composer-input]") === true);
 
@@ -341,6 +360,7 @@ for (const engine of ENGINES) {
 						const { share, chrome } = await chromePx(idle);
 						console.log(`idle chrome ${engine.name} ${lang}: ${(share * 100).toFixed(1)} % (${chrome}px)`);
 						expect(share, `chrome ${chrome}px`).toBeLessThanOrEqual(PHONE_CHROME_MAX);
+						await expectStripUnclipped(idle);
 						await capture(idle, "idle", engine, theme, lang);
 					} finally {
 						await idle.context().close();
@@ -427,9 +447,14 @@ for (const engine of ENGINES) {
 						await expect(dialog).toBeVisible();
 						const options = dialog.locator("[data-model-option]");
 						await expect(options.first()).toBeVisible({ timeout: 15_000 });
-						await options.last().tap();
-						// The harness answers set_model (the picked model's chip), so it is a call, not an unhandled one.
-						await expect.poll(() => called(page, "set_model")).toBe(true);
+						const picked = options.last();
+						const accountId = await picked.getAttribute("data-model-account-id");
+						expect(accountId).toBeTruthy();
+						await picked.tap();
+						// Since #58 a pick sets the tab's account and model (`tabs:set-selection`), not an rpc set_model.
+						await expect
+							.poll(() => selection(page))
+							.toMatchObject({ tabId: expect.any(String), accountId, modelId: expect.any(String) });
 						await expect(dialog).toHaveCount(0);
 						// Approval: the Run chip, then a row (a stricter one applies at once).
 						await openRun(page);
@@ -547,7 +572,8 @@ for (const engine of ENGINES) {
 						await keyboardUp(page);
 						const { transcript, visible } = await chromePx(page);
 						expect(visible).toBe(508);
-						expect(transcript, "keyboard-up transcript px").toBeGreaterThanOrEqual(300);
+						expect(transcript, "keyboard-up transcript px").toBeGreaterThanOrEqual(KEYBOARD_TRANSCRIPT_MIN);
+						await expectStripUnclipped(page);
 						await expect(runChip(page)).toBeVisible();
 						await capture(page, "keyboard-up", engine, theme, lang);
 						await plus(page).tap();

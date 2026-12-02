@@ -105,12 +105,24 @@ for (const language of variants(["en", "ko"] as const))
 				await expect(picker).toHaveCount(0);
 				await expect(input).toHaveValue("/skill:caveman-commit ");
 
-				// The / menu keeps one line per skill and a tooltip with the full text.
+				// The / menu gives a skill Orca's two-line row (#69: its name, then its description under it), each one
+				// line cut with an ellipsis, and a tooltip with the full text.
 				await input.fill("/skill:a");
 				const slashRow = page.getByRole("option", { name: /skill:agent-reach/ });
 				await expect(slashRow).toBeVisible();
 				const slashHeight = await slashRow.evaluate(node => node.getBoundingClientRect().height);
-				expect(slashHeight).toBeLessThanOrEqual(40);
+				expect(slashHeight).toBeLessThanOrEqual(48);
+				const rowLines = await slashRow.evaluate(node =>
+					[...node.querySelectorAll<HTMLElement>(".block.truncate")].map(line => ({
+						height: line.getBoundingClientRect().height,
+						// "normal" has no number: a font's normal line is well under 1.6 of its size.
+						lineHeight:
+							Number.parseFloat(getComputedStyle(line).lineHeight) ||
+							Number.parseFloat(getComputedStyle(line).fontSize) * 1.6,
+					})),
+				);
+				expect(rowLines).toHaveLength(2);
+				for (const line of rowLines) expect(line.height).toBeLessThanOrEqual(line.lineHeight + 1);
 				await expect(slashRow).toHaveAttribute("title", /Supports many platforms/);
 				await capture(page, `${language}-${theme}-slash-skills`);
 				expect(errors).toEqual([]);
