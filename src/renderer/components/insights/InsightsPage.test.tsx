@@ -326,7 +326,7 @@ describe("InsightsPage", () => {
 		useSessionStore.getState().setStatus("ready", "/repo");
 		useUiStore.getState().openInsights("usage");
 		await mount();
-		for (let i = 0; i < 5 && !document.querySelector("[data-usage-details-view]"); i++) await flush();
+		for (let i = 0; i < 200 && !document.querySelector("[data-usage-details-view]"); i++) await flush();
 		expect(omp.getUsage).toHaveBeenLastCalledWith(false);
 		const card = (credential: string) =>
 			document.querySelector(

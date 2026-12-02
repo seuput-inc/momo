@@ -164,8 +164,8 @@ export class SidebarProjects {
 	}
 
 	state(): SidebarProjectsState {
-		const foreign = this.#foreign.length > 0 ? { foreign: this.#foreign } : {};
-		return this.#layout ? { ...this.#state, ...foreign, layout: this.#layout } : { ...this.#state, ...foreign };
+		const state = this.#foreign.length > 0 ? { ...this.#state, foreign: this.#foreign } : this.#state;
+		return this.#layout ? { ...state, layout: this.#layout } : state;
 	}
 
 	/** The active profile changed or a project moved between profiles: read the view again and tell every window. */

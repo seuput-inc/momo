@@ -147,6 +147,12 @@ async function click(selector: string): Promise<void> {
 	await settle();
 }
 
+/** Opens the Rich view, whose editor is its own lazy chunk: a cold import can outlast `settle`, so wait for it. */
+async function showRich(): Promise<void> {
+	await click('[data-editor-view="rich"]');
+	for (let i = 0; i < 200 && !container.querySelector("[data-rich-markdown]"); i++) await settle();
+}
+
 function button(label: string): HTMLElement {
 	const found = [...container.querySelectorAll("button")].find(each => each.textContent?.includes(label));
 	if (!found) throw new Error(`no button ${label}`);
@@ -178,14 +184,14 @@ describe("the Files editor's Rich view", () => {
 	it("switches between Source and Rich without changing a byte", async () => {
 		const fs = install(notConfigured);
 		const { onDirty } = await mount();
-		await click('[data-editor-view="rich"]');
+		await showRich();
 		expect(container.querySelector("[data-rich-markdown]")).not.toBeNull();
 		expect(container.querySelectorAll("[data-rich-block=table]").length).toBe(1);
 		expect(
 			container.querySelectorAll('[data-rich-block] [contenteditable="true"], [data-rich-run]').length,
 		).toBeGreaterThan(3);
 		await click('[data-editor-view="source"]');
-		await click('[data-editor-view="rich"]');
+		await showRich();
 		expect(status()).toBe("Saved");
 		expect(onDirty).not.toHaveBeenCalledWith(true);
 		expect(fs.mutate).not.toHaveBeenCalled();
@@ -194,7 +200,7 @@ describe("the Files editor's Rich view", () => {
 	it("saves a Rich edit through the one write with the time the editor loaded", async () => {
 		const fs = install(notConfigured);
 		await mount();
-		await click('[data-editor-view="rich"]');
+		await showRich();
 		const box = container.querySelector('[data-rich-item] input[type="checkbox"]') as HTMLInputElement;
 		await act(async () => {
 			box.dispatchEvent(new Event("click", { bubbles: true }));
@@ -243,7 +249,7 @@ describe("the Files editor's formatter", () => {
 			};
 		});
 		await mount();
-		await click('[data-editor-view="rich"]');
+		await showRich();
 		await click("[data-editor-format]");
 		expect(asked.map(each => each.action)).toEqual(["inspect"]);
 		expect(find("[data-format-command]").textContent).toBe("prettier {file}");
@@ -299,7 +305,7 @@ describe("the Files editor's formatter", () => {
 				: { ok: false, code: "timeout", error: "fmt did not finish in 10 s" },
 		);
 		await mount();
-		await click('[data-editor-view="rich"]');
+		await showRich();
 		const box = container.querySelector('[data-rich-item] input[type="checkbox"]') as HTMLInputElement;
 		await act(async () => {
 			box.dispatchEvent(new Event("click", { bubbles: true }));

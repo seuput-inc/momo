@@ -265,7 +265,7 @@ describe("a plugin editor in the Files viewer", () => {
 	it("mounts only in a script-only sandbox under the no-network policy and keeps to the bridge", async () => {
 		install(() => [contribution()]);
 		await mount(<FileViewer onInfo={() => {}} path="data/sales.csvx" tabId={undefined} />);
-		await flush(6);
+		await until(() => container?.querySelector("iframe[data-plugin-frame]") != null);
 		const frame = container?.querySelector("iframe[data-plugin-frame]");
 		if (!frame) throw new Error("no plugin frame");
 		expect(frame.getAttribute("sandbox")).toBe("allow-scripts");
@@ -313,7 +313,7 @@ describe("a plugin editor in the Files viewer", () => {
 		const write = Promise.withResolvers<{ ok: true; mtimeMs: number }>();
 		rpc.mutate.mockImplementationOnce(() => write.promise);
 		await mount(<FileViewer onInfo={() => {}} path="data/sales.csvx" tabId={undefined} />);
-		await flush(6);
+		await until(() => container?.querySelector("iframe[data-plugin-frame]") != null);
 		const frame = container?.querySelector("iframe[data-plugin-frame]");
 		if (!frame) throw new Error("no plugin frame");
 		const frameWindow = { postMessage: () => {} };
@@ -340,7 +340,7 @@ describe("a plugin editor in the Files viewer", () => {
 			let listing: PluginUiContribution[] = [contribution()];
 			const rpc = install(() => listing);
 			await mount(<FileViewer onInfo={() => {}} path="data/sales.csvx" tabId={undefined} />);
-			await flush(6);
+			await until(() => container?.querySelector("iframe[data-plugin-frame]") != null);
 			const frame = container?.querySelector("iframe[data-plugin-frame]");
 			if (!frame) throw new Error("no plugin frame");
 			const frameWindow = { postMessage: () => {} };
@@ -374,7 +374,7 @@ describe("a plugin editor in the Files viewer", () => {
 		const listing = [contribution()];
 		const rpc = install(() => listing);
 		await mount(<FileViewer onInfo={() => {}} path="data/sales.csvx" tabId={undefined} />);
-		await flush(6);
+		await until(() => container?.querySelector("iframe[data-plugin-frame]") != null);
 		await click(button("Momo's view"));
 		await flush();
 		expect(container?.querySelector("iframe")).toBeNull();
