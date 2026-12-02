@@ -522,6 +522,74 @@ describe("localSidecarFactory", () => {
 		expect(created.at(-1)?.accountId).toBe("acc_claude");
 	});
 
+	it("a bot's chat binds the account of its own backend, never the Coordinator's, and keeps a saved one", () => {
+		const ompSel = {
+			accountId: "acc_omp",
+			backend: { kind: "omp" as const },
+			modelSpec: "",
+			subProvider: null,
+			env: {},
+		};
+		const direct = { kind: "direct_api" as const, provider: "anthropic" as const };
+		const create = localSidecarFactory({
+			bridgeDir: "/bridge",
+			builtinDir: "/builtin",
+			proxyEnv: async () => ({}),
+			bridgeHealth: new BridgeHealth(() => {}),
+			sessionKinds: new SessionKindStore(path.join(os.tmpdir(), "omp-gui-factory-bot-account.json")),
+			replyLanguagePref: () => undefined,
+			userProfilePref: () => undefined,
+			nextPromptPrefs: () => ({ suggestions: true, inline: true }),
+			autoTitlePrefs: () => ({ enabled: true, evolve: true, suppressed: false }),
+			judgeAssistPref: () => true,
+			delegationPref: () => undefined,
+			accountRotationPref: () => undefined,
+			accountRotationLedger: "/ledger.json",
+			launchFlags: () => [],
+			hasRegisteredAccounts: () => true,
+			defaultCoordinatorSelection: () => ({
+				accountId: "acc_claude",
+				backend: { kind: "provider_cli" as const, provider: "claude_code" as const },
+				modelSpec: "claude-sonnet-4-6",
+				subProvider: null,
+				env: {},
+			}),
+			defaultSelectionFor: backend =>
+				backend.kind === "omp"
+					? ompSel
+					: { accountId: "acc_direct", backend, modelSpec: "claude-sonnet-4-6", subProvider: null, env: {} },
+			resolveAccountSelection: ref => ({ ...ompSel, accountId: ref.accountId }),
+		});
+		const launch = { botChatId: "bot", botChatPort: 8, botChatSessionPath: "/s/home" };
+		for (const fresh of [true, false]) {
+			create("/w/bot", "agent", fresh, undefined, false, launch);
+			const chat = created.at(-1);
+			expect(chat?.accountId).toBe("acc_omp");
+			// The bot keeps its own model, and runs on omp.
+			expect(chat?.model).toBeUndefined();
+			expect(chat?.backend).toBeUndefined();
+			expect(chat?.deferUntilAccount).toBeUndefined();
+		}
+		create("/w/bot", "agent", false, undefined, false, launch, undefined, undefined, undefined, direct);
+		expect(created.at(-1)?.accountId).toBe("acc_direct");
+		const saved = { accountId: "acc_saved" };
+		create(
+			"/w/bot",
+			"agent",
+			false,
+			undefined,
+			false,
+			launch,
+			undefined,
+			undefined,
+			undefined,
+			undefined,
+			undefined,
+			saved,
+		);
+		expect(created.at(-1)?.accountId).toBe("acc_saved");
+	});
+
 	it("R16 B4: a saved non-OMP tab from before accounts (backend and resume handle, no account) binds an account of its backend", () => {
 		const direct = { kind: "direct_api" as const, provider: "anthropic" as const };
 		const asked: unknown[] = [];

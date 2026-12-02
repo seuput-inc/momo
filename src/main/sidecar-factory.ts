@@ -320,9 +320,12 @@ export function localSidecarFactory(deps: LocalSidecarDeps): LocalSidecarFactory
 		// account (coordinator/worker) so they start cleanly whenever the host has enabled accounts!
 		// R16 B4: A non-OMP tab saved before accounts existed (v0.1.2: `backend` and `resumeHandle`, no account) runs under
 		// an account of its own backend, so it reopens on its own session instead of stopping at "No account configured".
+		// A bot's chat runs on no role (never the Coordinator's model): like a stored conversation it binds the account of
+		// its own backend (OMP unless it names one), whose OMP account names no model, so the bot keeps its own. Without
+		// one the core holds the chat at "No account configured" and its composer cannot send.
 		const savedBackendSelection =
-			!deferUntilAccount && !botChat && backend && !restoredAccount?.accountId && !explicitRoleSelection
-				? deps.defaultSelectionFor?.(backend)
+			!deferUntilAccount && (botChat || backend) && !restoredAccount?.accountId && !explicitRoleSelection
+				? deps.defaultSelectionFor?.(backend ?? { kind: "omp" })
 				: undefined;
 		const roleSelection =
 			deferUntilAccount || restoredSelection || explicitRoleSelection || botChat || backend
