@@ -406,7 +406,9 @@ describe("WebSessionBar", () => {
 				return handler;
 			};
 			await act(async () => inputHandler("onChange")({ target: { value: "Mid-run title" } }));
-			await act(async () => inputHandler("onKeyDown")({ key: "Enter", nativeEvent: { isComposing: false } }));
+			await act(async () =>
+				inputHandler("onKeyDown")({ key: "Enter", nativeEvent: { isComposing: false }, preventDefault: () => {} }),
+			);
 			await act(async () => Promise.resolve());
 
 			expect(setSessionName).toHaveBeenCalledWith("Mid-run title");
@@ -774,6 +776,30 @@ describe("DesktopSessionTabs", () => {
 			await click(auto);
 			expect(useSessionStore.getState().sessionName).toBe("Generated");
 			expect(setSessionName).not.toHaveBeenCalled();
+		} finally {
+			Reflect.deleteProperty(HTMLElement.prototype, "select");
+		}
+	});
+
+	it("commits a typed name on Enter without that Enter pressing the actions button it hands focus back to", async () => {
+		await start();
+		Reflect.defineProperty(HTMLElement.prototype, "select", { configurable: true, value: () => {} });
+		try {
+			await click(document.querySelector("[data-session-tab-menu]"));
+			const rename = Array.from(document.querySelectorAll('[role="menuitem"]')).find(
+				item => item.textContent === translate("titlebar.rename"),
+			);
+			await click(rename);
+			const field = document.querySelector('[role="dialog"] input') as HTMLInputElement;
+			const press = new Event("keydown", { bubbles: true, cancelable: true });
+			Object.defineProperties(press, { key: { value: "Enter" } });
+			await act(async () => {
+				field.dispatchEvent(press);
+			});
+			// A browser presses a focused button on Enter's keypress: unprevented, the menu reopened after a rename.
+			expect(press.defaultPrevented).toBe(true);
+			expect(document.querySelector('[role="dialog"] input')).toBeNull();
+			expect(document.querySelector('[role="menu"]')).toBeNull();
 		} finally {
 			Reflect.deleteProperty(HTMLElement.prototype, "select");
 		}

@@ -154,7 +154,12 @@ export function SessionRename({ onDone }: { onDone: () => void }) {
 				}}
 				onKeyDown={event => {
 					if (isImeKeyEvent(event)) return;
-					if (event.key === "Enter") commitName();
+					if (event.key === "Enter") {
+						// Committing closes the editor and focus goes back to its trigger (the Session actions button):
+						// the same Enter, unprevented, would then press that button and open its menu again.
+						event.preventDefault();
+						commitName();
+					}
 					onEscape(event, end);
 				}}
 				readOnly={autoTitle.pending}
