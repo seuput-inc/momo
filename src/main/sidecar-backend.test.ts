@@ -30,7 +30,7 @@ const coreState = vi.hoisted(() => {
 		},
 		call: vi.fn((method: string, params: Record<string, unknown>) => {
 			calls.push({ method, params });
-			if (method === "sidecar.open") {
+			if (method === "sidecar.open" || method === "sidecar.openBot") {
 				return new Promise<void>(resolve => {
 					openResolvers.push(resolve);
 				});
@@ -1351,6 +1351,36 @@ describe("SidecarManager multi-backend wiring", () => {
 		});
 		await expect(selected).resolves.toEqual({ ok: true, error: null });
 		sidecar.dispose();
+	});
+
+	it("holds the pinned bot opener until a registered account is selected", () => {
+		const path = "/bot/session.jsonl";
+		const sidecar = new SidecarManager({
+			cwd: "/bot",
+			fresh: false,
+			omp: async () => ({ ok: false, error: "unused" }),
+			bridgeDir: "/bridge",
+			botChatId: "bot",
+			botChatPort: 8,
+			botChatSessionPath: path,
+			deferUntilAccount: true,
+		});
+		try {
+			sidecar.restart(undefined, path);
+			expect(sidecar.statusPayload).toMatchObject({ status: "waiting", needsAccount: true });
+			expect(coreState.calls.some(c => c.method.startsWith("sidecar.open"))).toBe(false);
+			expect(sidecar.applyAccountSelection({ accountId: "registered", backend: CODEX_BACKEND })).toBe(true);
+			expect(coreState.calls.find(c => c.method === "sidecar.openBot")?.params).toMatchObject({
+				accountId: "registered",
+				backend: CODEX_BACKEND,
+				botId: "bot",
+				botChatPort: 8,
+				sessionPath: path,
+			});
+			expect(sidecar.needsAccount).toBe(false);
+		} finally {
+			sidecar.dispose();
+		}
 	});
 
 	it("R16 B4: a saved Direct API tab from before accounts, held at needs_account, resumes its own journal under the picked account", async () => {

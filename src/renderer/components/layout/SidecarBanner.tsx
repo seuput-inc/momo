@@ -8,11 +8,13 @@
 
 import { RefreshCw } from "lucide-react";
 import { useT } from "../../lib/i18n";
+import { useAccountsStore } from "../../stores/accounts";
 import { useHostView } from "../../stores/remote";
 import { useSessionStore } from "../../stores/session";
 import { useRuntimeTabId } from "../../stores/session-runtime-context";
 import { useTabsStore } from "../../stores/tabs";
 import { toastError } from "../../stores/toast";
+import { useUiStore } from "../../stores/ui";
 import { Banner, Button } from "../common";
 
 export function SidecarBanner() {
@@ -32,16 +34,46 @@ export function SidecarBanner() {
 	const device = useTabsStore(s => s.tabs.find(tab => tab.id === tabId)?.device);
 	const host = useHostView(device);
 
+	const needsAccount = useSessionStore(s => s.sidecarNeedsAccount);
+	const hasAccount = useAccountsStore(state => state.accounts.some(account => account.enabled));
 	const local = device === undefined;
 	const restarting = status === "restarting";
 	// Show banner when the sidecar is down, respawning itself, or a health check
 	// failed on a nominally "ready" process.
-	const show = restarting || status === "error" || status === "exited" || sidecarError !== null;
+	const show = needsAccount || restarting || status === "error" || status === "exited" || sidecarError !== null;
 
 	// A remote tab whose link is down is reconnecting, not broken: its pane's
 	// RemoteTabBanner says so, and a restart here could not reach the host.
 	if (!local && host?.state !== "online") return null;
 	if (!show || sidecarDismissed) return null;
+
+	if (needsAccount) {
+		return (
+			<Banner
+				live
+				variant="neutral"
+				className="rounded-none border-x-0 border-t-0 px-4"
+				title={t(hasAccount && local ? "sidecar.chooseAccount" : "sidecar.noAccount")}
+				actions={
+					local && (
+						<Button
+							size="sm"
+							variant="secondary"
+							onClick={() => {
+								const ui = useUiStore.getState();
+								if (hasAccount) ui.openModelPicker();
+								else ui.openAccounts();
+							}}
+						>
+							{t(hasAccount ? "input.chooseModel" : "sidecar.accountSettings")}
+						</Button>
+					)
+				}
+			>
+				{!local ? t("sidecar.hostAccount") : !hasAccount && t("sidecar.addAccount")}
+			</Banner>
+		);
+	}
 
 	const progress =
 		sidecarRestart === null

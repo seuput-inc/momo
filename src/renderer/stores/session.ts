@@ -47,6 +47,7 @@ export interface SessionStore {
 	sidecarHeld: boolean;
 	/** The omp is still starting past `START_SLOW_MS`, waited for; `sidecarError` is its stderr tail ("" when none). */
 	sidecarSlow: boolean;
+	sidecarNeedsAccount: boolean;
 	/** The banner was dismissed by the user. A new diagnostic — or the sidecar
 	 * coming back — clears it; the one that was closed stays hidden. */
 	sidecarDismissed: boolean;
@@ -106,6 +107,7 @@ export interface SessionStore {
 		restart?: SidecarRestartProgress | null,
 		held?: boolean,
 		slow?: boolean,
+		needsAccount?: boolean,
 	) => void;
 	clearSidecarError: () => void;
 	dismissSidecarBanner: () => void;
@@ -127,6 +129,7 @@ const initialState = {
 	sidecarRestart: null as SidecarRestartProgress | null,
 	sidecarHeld: false,
 	sidecarSlow: false,
+	sidecarNeedsAccount: false,
 	sidecarDismissed: false,
 	isStreaming: false,
 	isCompacting: false,
@@ -168,12 +171,13 @@ export function snapshotModeState(
 export const createSessionStore = () =>
 	createStore<SessionStore>()((set, get) => ({
 		...initialState,
-		setSidecarError: (error, restart = null, held = false, slow = false) =>
+		setSidecarError: (error, restart = null, held = false, slow = false, needsAccount = false) =>
 			set({
 				sidecarError: error,
 				sidecarRestart: restart,
 				sidecarHeld: held,
 				sidecarSlow: slow,
+				sidecarNeedsAccount: needsAccount,
 				sidecarDismissed: false,
 			}),
 		clearSidecarError: () =>
@@ -182,6 +186,7 @@ export const createSessionStore = () =>
 				sidecarRestart: null,
 				sidecarHeld: false,
 				sidecarSlow: false,
+				sidecarNeedsAccount: false,
 				sidecarDismissed: false,
 			}),
 		dismissSidecarBanner: () => set({ sidecarDismissed: true }),

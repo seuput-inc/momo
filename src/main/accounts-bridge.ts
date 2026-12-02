@@ -578,7 +578,7 @@ export class AccountsCoreBridge {
 		const account = this.#accounts.find(item => item.id === ref.accountId && item.enabled);
 		if (!account) return undefined;
 		const resolvedModelId = ref.modelId?.trim() || account.cachedModels[0]?.id || "";
-		if (!resolvedModelId) return undefined;
+
 		const matchedModel =
 			account.cachedModels.find(
 				model =>
@@ -618,13 +618,7 @@ export class AccountsCoreBridge {
 			if (resolved) return withRoleSpeed(resolved, coordRef);
 		}
 		const first = this.#accounts.find(account => account.enabled);
-		const firstModel = first?.cachedModels[0];
-		if (!first || !firstModel) return undefined;
-		return this.resolveAccountSelection({
-			accountId: first.id,
-			modelId: firstModel.id,
-			subProvider: firstModel.subProvider ?? null,
-		});
+		return first ? this.resolveAccountSelection({ accountId: first.id }) : undefined;
 	}
 
 	/**

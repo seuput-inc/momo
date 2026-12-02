@@ -1597,6 +1597,24 @@ async fn set_tab_selection_validates_account_enforces_busy_guard_and_supports_fa
 }
 
 #[tokio::test]
+async fn saved_omp_tab_keeps_the_account_and_backend_resolved_at_spawn() {
+    let mut main = Main::start(json!({})).await;
+    let cli = json!({"kind": "provider_cli", "provider": "codex"});
+    let backend = cli.clone();
+    main.answer = Box::new(move |q, item| match q {
+        "spawn" => json!({"status":"asleep", "backend":backend,"accountId":"current"}),
+        _ => default_answer(q, item),
+    });
+    main.call("acquire", json!({"cwd":"/work","kind":"agent","win":1,"tab":"legacy",
+        "backend":{"kind":"omp"},"accountId":"removed","modelId":"old","subProvider":"old-provider"})).await;
+    let layout = main.call("tabLayoutForWindow", json!({"win":1})).await;
+    let tab = &layout["tabs"][0];
+    assert_eq!(tab["backend"], cli);
+    assert_eq!(tab["accountId"], "current");
+    assert!(tab["modelId"].is_null() && tab["subProvider"].is_null());
+}
+
+#[tokio::test]
 async fn zero_accounts_never_auto_spawns_stock_omp_and_emits_needs_account() {
     let profile = tempfile::tempdir().unwrap();
     let empty_reg = crate::accounts::registry_for_dir(profile.path());

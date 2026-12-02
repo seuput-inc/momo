@@ -340,6 +340,8 @@ export interface SidecarOptions {
 	 * against the host environment; hold in `waiting` (`needs_account`) until an account is bound.
 	 */
 	deferUntilAccount?: boolean;
+	/** Import a legacy stock session into its replacement backend on first open. */
+	restoreStockHistory?: boolean;
 	/** Backend-neutral resume handle persisted across hibernation and restarts. */
 	resumeHandle?: unknown;
 	/** Optional model identifier for non-OMP backends. */
@@ -1117,7 +1119,10 @@ export class SidecarManager extends EventEmitter {
 				preserveSession: canPreserveSession,
 				preserveAccount: true,
 			});
-			if (!this.#opened) this.start();
+			if (!this.#opened) {
+				if (wasDeferred && this.#botLaunch?.path) this.restart(undefined, this.#botLaunch.path);
+				else this.start();
+			}
 			return true;
 		}
 		return false;
@@ -1358,7 +1363,7 @@ export class SidecarManager extends EventEmitter {
 					})
 				: undefined;
 		}
-		this.#setStatus("waiting", { message: "needs_account" });
+		this.#setStatus("waiting", { needsAccount: true });
 		return true;
 	}
 
@@ -1472,7 +1477,7 @@ export class SidecarManager extends EventEmitter {
 		if (this.#disposed) return;
 		if (this.#deferUntilAccount) {
 			// Strict clean-slate gate: 0 registered accounts must NEVER open a lane or spawn stock OMP.
-			this.#setStatus("waiting", { message: "needs_account" });
+			this.#setStatus("waiting", { needsAccount: true });
 			return;
 		}
 		if (this.#resolvingDefaultBackend) return;
@@ -1547,6 +1552,8 @@ export class SidecarManager extends EventEmitter {
 		const openedTab = this.#tab;
 		const options = this.#options;
 		const initialHistory = options.initialHistory;
+		const stockHistoryPath = options.restoreStockHistory ? this.#savedSessionFile : null;
+		if (options.restoreStockHistory) this.#options = { ...this.#options, restoreStockHistory: false };
 		if ((initialHistory?.length ?? 0) > 0) this.#heldConversation = true;
 		if (initialHistory) {
 			this.#options = { ...this.#options, initialHistory: undefined };
@@ -1580,6 +1587,7 @@ export class SidecarManager extends EventEmitter {
 					...(options.model ? { model: options.model } : {}),
 					...(options.speed && !options.resumeHandle ? { speed: options.speed } : {}),
 					...(initialHistory && initialHistory.length > 0 ? { initialHistory } : {}),
+					...(stockHistoryPath ? { stockHistoryPath } : {}),
 					...(this.#subProvider ? { subProvider: this.#subProvider } : {}),
 					...(this.#accountEnv && Object.keys(this.#accountEnv).length > 0
 						? { isolatedEnv: this.#accountEnv }
@@ -3047,6 +3055,10 @@ export class SidecarManager extends EventEmitter {
 			this.#botLaunch?.path === resumeSessionPath
 		) {
 			// The pool's first open of a saved file is normally spelled restart(undefined, file).
+			if (this.#deferUntilAccount) {
+				this.#setStatus("waiting", { needsAccount: true });
+				return;
+			}
 			this.#ensureOpen(resumeSessionPath);
 			this.start();
 			return;
@@ -3059,7 +3071,7 @@ export class SidecarManager extends EventEmitter {
 		}
 		if (this.#deferUntilAccount) {
 			// Strict 0-account deferral applies to restored tabs too: never spawn OMP without a registered account.
-			this.#setStatus("waiting", { message: "needs_account" });
+			this.#setStatus("waiting", { needsAccount: true });
 			return;
 		}
 		this.#pendingDefaultBackend = false;
@@ -3130,7 +3142,7 @@ export class SidecarManager extends EventEmitter {
 	async wake(): Promise<{ woke: boolean; status: SidecarStatus; sessionPath?: string; cwd: string } | null> {
 		if (this.#disposed) return null;
 		if (this.#deferUntilAccount) {
-			this.#setStatus("waiting", { message: "needs_account" });
+			this.#setStatus("waiting", { needsAccount: true });
 			return { woke: false, status: "waiting", cwd: this.#options.cwd };
 		}
 		this.#ensureOpen();

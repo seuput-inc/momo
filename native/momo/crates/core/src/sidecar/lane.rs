@@ -480,6 +480,8 @@ pub struct OpenParams {
     pub tuning: Option<Tuning>,
     /// A re-open after a lost core: the session the tab was on.
     pub session_path: Option<String>,
+    /// Legacy stock journal to hand off when there is no enabled OMP account.
+    pub stock_history_path: Option<String>,
     pub is_new: Option<bool>,
     wsl_project: Option<wsl_lane::Project>,
     /// Execution backend for this tab; defaults to `BackendId::Omp` for legacy callers.
@@ -1005,6 +1007,20 @@ impl Lane {
             lane.handoff.stage(params.initial_history);
         }
         tokio::spawn(async move {
+            // A reopened stock chat keeps its transcript when the user's only account runs another
+            // backend. Hydrate before processing the queued start, outside the global lane lock.
+            if !is_omp
+                && lane.agent.resume_handle.is_none()
+                && lane.agent.handoff_history.is_empty()
+                && let Some(file) = params.stock_history_path.filter(|p| p.ends_with(".jsonl"))
+                && let Ok(messages) = tokio::task::spawn_blocking(move || {
+                    crate::agent::ipc::saved_session_messages(&file)
+                })
+                .await
+            {
+                lane.agent.transcript.hydrate_history(&lane.tab, messages);
+                lane.agent.handoff_history = lane.agent.transcript.extract_history_messages();
+            }
             while let Some(message) = messages.recv().await {
                 if lane.handle(message) {
                     break;

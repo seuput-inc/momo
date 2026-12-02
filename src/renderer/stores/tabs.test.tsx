@@ -1624,6 +1624,15 @@ describe("tabs store close", () => {
 		expect(banner()?.sidecarError).toBeNull();
 	});
 
+	it("clears the account guidance when the selected account starts the waiting tab", () => {
+		seedTabs("t0");
+		const banner = () => sessionRuntimeStore<SessionStore>("t1", "session")?.getState();
+		useTabsStore.getState().applyTabStatus({ ...tabInfo("t1", "/beta", "waiting"), needsAccount: true });
+		expect(banner()).toMatchObject({ sidecarError: null, sidecarNeedsAccount: true });
+		useTabsStore.getState().applyTabStatus(tabInfo("t1", "/beta", "ready"));
+		expect(banner()?.sidecarNeedsAccount).toBe(false);
+	});
+
 	it("shows a slow start's stderr tail on its banner as a wait, follows the tail, and drops it once the omp answers", () => {
 		seedTabs("t0");
 		const banner = () => sessionRuntimeStore<SessionStore>("t1", "session")?.getState();

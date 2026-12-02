@@ -2207,6 +2207,8 @@ export interface IpcTabInfo {
 	 * omp lets go. A wait, never shown as a failure (sidebar row, pane header, an opener's child row).
 	 */
 	sessionHeld?: true;
+	/** The tab needs an enabled account before its session can start. */
+	needsAccount?: true;
 	/**
 	 * With `status` `error`, `exited` or `restarting`: why, as the tab's omp (or its paired host) said it, and the restart
 	 * attempts so far; with `slow`, the omp's stderr tail. Every window's banner for the tab reads them from here.

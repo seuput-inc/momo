@@ -5127,6 +5127,11 @@ export const ko: Record<string, string> = {
 	"diff.showMore": "{count}줄 더 보기",
 
 	// Sidecar status banner
+	"sidecar.hostAccount": "이 채팅을 실행하는 컴퓨터의 설정 › 계정에서 계정을 추가하세요.",
+	"sidecar.noAccount": "연결된 계정이 없어요",
+	"sidecar.addAccount": "설정 › 계정에서 계정을 추가하면 채팅을 시작할 수 있어요.",
+	"sidecar.accountSettings": "계정 설정 열기",
+	"sidecar.chooseAccount": "이 채팅에 사용할 계정과 모델을 선택하세요",
 	"sidecar.title": "omp를 사용할 수 없어요",
 	"sidecar.failedStart": "omp를 시작하지 못했어요. 다시 시작하고, 계속 실패하면 로그 패널을 확인하세요.",
 	"sidecar.exited": "omp가 예기치 않게 종료됐어요. 계속하려면 다시 시작하세요.",

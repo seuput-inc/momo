@@ -357,54 +357,31 @@ impl Ctx {
                 let at = self.new_acquire_entry(tab.clone(), args.win, args.kind, status);
                 self.with(|pool| {
                     let entry = &mut pool.entries[at];
-                    if let Some(backend) = effective_backend.or_else(|| {
-                        spawned
-                            .get("backend")
-                            .filter(|v| !v.is_null())
-                            .and_then(|v| {
-                                serde_json::from_value::<crate::agent::BackendId>(v.clone()).ok()
-                            })
-                    }) {
-                        entry.backend = Some(backend);
+                    // Main resolved this local lane against the current account registry. The saved
+                    // binding may name a removed account or a backend the user no longer has.
+                    if args.device.is_none() && spawned.get("accountId").is_some() {
+                        entry.backend = serde_json::from_value(spawned["backend"].clone())
+                            .ok()
+                            .or(effective_backend);
+                        entry.account_id = spawned["accountId"].as_str().map(str::to_owned);
+                        entry.model_id = spawned["modelId"].as_str().map(str::to_owned);
+                        entry.sub_provider = spawned["subProvider"].as_str().map(str::to_owned);
+                    } else {
+                        entry.backend = effective_backend
+                            .or_else(|| serde_json::from_value(spawned["backend"].clone()).ok());
+                        entry.account_id = effective_account_id;
+                        entry.model_id = effective_model_id;
+                        entry.sub_provider = effective_sub_provider;
                     }
-                    if let Some(account_id) = effective_account_id.or_else(|| {
-                        spawned
-                            .get("accountId")
-                            .and_then(Value::as_str)
-                            .filter(|s| !s.is_empty())
-                            .map(str::to_owned)
-                    }) {
-                        entry.account_id = Some(account_id);
-                    }
-                    if let Some(model_id) = effective_model_id.or_else(|| {
-                        spawned
-                            .get("modelId")
-                            .or_else(|| spawned.get("model"))
-                            .and_then(Value::as_str)
-                            .filter(|s| !s.is_empty())
-                            .map(str::to_owned)
-                    }) {
-                        entry.model_id = Some(model_id);
-                    }
-                    if let Some(sub_provider) = effective_sub_provider.or_else(|| {
-                        spawned
-                            .get("subProvider")
-                            .and_then(Value::as_str)
-                            .filter(|s| !s.is_empty())
-                            .map(str::to_owned)
-                    }) {
-                        entry.sub_provider = Some(sub_provider);
-                    }
-                    if let Some(handle) = effective_resume_handle.or_else(|| {
-                        spawned
-                            .get("resumeHandle")
-                            .filter(|v| !v.is_null())
-                            .and_then(|v| {
-                                serde_json::from_value::<crate::agent::ResumeHandle>(v.clone()).ok()
-                            })
-                    }) {
-                        entry.resume_handle = Some(handle);
-                    }
+                    entry.resume_handle = effective_resume_handle
+                        .filter(|handle| {
+                            entry
+                                .backend
+                                .is_none_or(|backend| handle.backend == backend)
+                                && (entry.account_id.is_none()
+                                    || handle.compatible_with_account(entry.account_id.as_deref()))
+                        })
+                        .or_else(|| serde_json::from_value(spawned["resumeHandle"].clone()).ok());
                 });
                 at
             }

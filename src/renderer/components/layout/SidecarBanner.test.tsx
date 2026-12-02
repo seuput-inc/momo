@@ -9,6 +9,7 @@ import { act, type ReactElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { I18nProvider, translate } from "../../lib/i18n";
+import { useAccountsStore } from "../../stores/accounts";
 import { type SessionStore, useSessionStore } from "../../stores/session";
 import {
 	SessionRuntimeProvider,
@@ -17,6 +18,7 @@ import {
 } from "../../stores/session-runtime-context";
 import { ensureTabRuntime } from "../../stores/tab-runtime";
 import { useTabsStore } from "../../stores/tabs";
+import { useUiStore } from "../../stores/ui";
 import { SidecarBanner } from "./SidecarBanner";
 
 const { document, window, HTMLElement, Element, Node } = parseHTML("<html><body></body></html>");
@@ -62,6 +64,8 @@ afterEach(async () => {
 	container.remove();
 	useSessionStore.getState().reset();
 	useTabsStore.getState().reset();
+	useAccountsStore.getState().reset();
+	useUiStore.setState({ modelPickerOpen: false, destination: "session", settingsTab: "general" });
 	restart.mockClear();
 });
 
@@ -97,6 +101,45 @@ describe("SidecarBanner", () => {
 		expect(b.getState().sidecarDismissed).toBe(false);
 		await act(async () => container.querySelector('[data-pane="b"]')?.querySelectorAll("button")[0]?.click());
 		expect(restart).toHaveBeenCalledWith({ tabId: "pane-b" });
+	});
+
+	it("opens Accounts from the no-account state and clears the guidance on recovery", async () => {
+		useSessionStore.getState().setStatus("error", "/project");
+		useSessionStore.getState().setSidecarError(null, null, false, false, true);
+		await mount(<SidecarBanner />);
+		expect(container.textContent).toContain("No account connected");
+		expect(container.textContent).not.toContain("needs_account");
+		expect(container.textContent).not.toContain(translate("sidecar.restart"));
+		await click(0);
+		expect(useUiStore.getState().settingsTab).toBe("accounts");
+		expect(restart).not.toHaveBeenCalled();
+		await act(async () =>
+			useAccountsStore.getState().applySnapshot({
+				revision: 1,
+				accounts: [
+					{
+						id: "new",
+						label: "Claude",
+						kind: "provider_cli",
+						backend: { kind: "provider_cli", provider: "claude_code" },
+						enabled: true,
+						cachedModels: [],
+						storage: { kind: "managed_cli_home", isolated: true },
+						createdAtMs: 1,
+						updatedAtMs: 1,
+						status: { state: "ready" },
+					},
+				],
+			}),
+		);
+		expect(container.textContent).toContain(translate("input.chooseModel"));
+		await click(0);
+		expect(useUiStore.getState().modelPickerOpen).toBe(true);
+		await act(async () => {
+			useSessionStore.getState().setStatus("ready", "/project");
+			useSessionStore.getState().clearSidecarError();
+		});
+		expect(container.textContent).toBe("");
 	});
 
 	it("reports an in-progress restart attempt instead of hiding it", async () => {

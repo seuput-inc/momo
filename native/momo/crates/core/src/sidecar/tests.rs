@@ -914,7 +914,7 @@ fn no_queue() -> Value {
 const BOT: &str = "bot-aaaaaaaaaaaa";
 static BOT_PORT: AtomicU64 = AtomicU64::new(6_900_000);
 
-async fn bot_rig(name: &str, mode: &str, pinned: bool, dedicated: bool) -> (Rig, u64) {
+async fn prepare_bot_open(name: &str, mode: &str, pinned: bool) -> (Rig, u64, Value) {
     let mut rig = Rig::new(name, mode).await;
     let port = BOT_PORT.fetch_add(1, Ordering::Relaxed);
     let file = rig.dir.join("session.jsonl");
@@ -956,6 +956,11 @@ async fn bot_rig(name: &str, mode: &str, pinned: bool, dedicated: bool) -> (Rig,
     open["botId"] = json!(BOT);
     open["botChatPort"] = launch["botChatPort"].clone();
     open["sessionPath"] = json!(path);
+    (rig, port, open)
+}
+
+async fn bot_rig(name: &str, mode: &str, pinned: bool, dedicated: bool) -> (Rig, u64) {
+    let (mut rig, port, open) = prepare_bot_open(name, mode, pinned).await;
     let method = if dedicated {
         "sidecar.openBot"
     } else {
@@ -2437,6 +2442,84 @@ async fn isolated_omp_account_injects_agent_dirs_and_same_account_set_model_does
     assert!(!disconnected_res.ok);
     assert_eq!(disconnected_res.error.as_deref(), Some("tabs_disconnected"));
 
+    finish(rig).await;
+}
+
+#[tokio::test]
+async fn explicit_host_omp_account_starts_a_lane() {
+    let profile = tempfile::tempdir().unwrap();
+    let reg = crate::accounts::registry_for_dir(profile.path());
+    let account = reg
+        .add_omp(crate::accounts::AddOmpRequest {
+            label: "Selected OMP".into(),
+            mode: crate::accounts::OmpAddMode::ExistingHost,
+        })
+        .account
+        .unwrap();
+    let mut rig = Rig::new("host-omp-bound", "ok").await;
+    let seq = rig.seq();
+    let mut params = rig.open_params(seq, no_queue());
+    params["accountsDir"] = json!(profile.path());
+    params["accountId"] = json!(account.id);
+    let _open = rig.post("sidecar.open", params);
+    rig.tab_call("sidecar.start", json!({})).await.unwrap();
+    rig.status("ready").await;
+    assert!(rig.spawn_id() > 0);
+    finish(rig).await;
+}
+
+#[tokio::test]
+async fn pinned_stock_bot_starts_on_its_registered_direct_account_with_history() {
+    let profile = tempfile::tempdir().unwrap();
+    let account = crate::accounts::registry_for_dir(profile.path())
+        .add_api(crate::accounts::AddApiRequest {
+            backend: crate::agent::BackendId::DirectApi(crate::agent::DirectApiProvider::Google),
+            label: "Local test".into(),
+            api_key: "local-test-credential".into(),
+            custom_base_url: None,
+        })
+        .account
+        .unwrap();
+    let (mut rig, port, mut params) = prepare_bot_open("saved-omp-direct", "ok+bridge", true).await;
+    let file = rig.dir.join("session.jsonl");
+    let mut journal = std::fs::OpenOptions::new()
+        .append(true)
+        .open(&file)
+        .unwrap();
+    std::io::Write::write_all(
+        &mut journal,
+        br#"
+{"type":"message","message":{"role":"user","content":"earlier question"}}
+"#,
+    )
+    .unwrap();
+    params["accountsDir"] = json!(profile.path());
+    params["accountId"] = json!(account.id);
+    params["backend"] = json!(account.backend);
+    params["stockHistoryPath"] = json!(file);
+    let _open = rig.post("sidecar.openBot", params);
+    rig.tab_call("sidecar.start", json!({})).await.unwrap();
+    rig.status("ready").await;
+    let history = rig
+        .tab_call(
+            "sidecar.command",
+            json!({"command":{"type":"get_messages"}}),
+        )
+        .await
+        .unwrap();
+    assert!(
+        history.to_string().contains("earlier question"),
+        "{history}"
+    );
+    assert_eq!(
+        rig.tab_call("sidecar.currentBotChat", json!({}))
+            .await
+            .unwrap(),
+        BOT
+    );
+    rig.call("agentControl.close", json!({"port":port}))
+        .await
+        .unwrap();
     finish(rig).await;
 }
 

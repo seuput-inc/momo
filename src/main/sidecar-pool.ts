@@ -887,7 +887,7 @@ export class SidecarPool {
 				return {
 					status,
 					...(sidecar.backend ? { backend: sidecar.backend } : {}),
-					...(!device && sidecar.accountId ? { accountId: sidecar.accountId } : {}),
+					...(!device && "accountId" in sidecar ? { accountId: sidecar.accountId ?? null } : {}),
 					...(!device && sidecar.model ? { modelId: sidecar.model } : {}),
 					...(!device && sidecar.subProvider ? { subProvider: sidecar.subProvider } : {}),
 				};
@@ -1162,7 +1162,7 @@ export class SidecarPool {
 				queued: payload.queued,
 				message: payload.message,
 				sessionEnded: payload.sessionEnded,
-				failure: failureOf(payload) ?? null,
+				failure: payload.needsAccount ? { code: "needs_account" } : (failureOf(payload) ?? null),
 			});
 		});
 		// R7 P1-10: Keep Rust pool entry's `(accountId, backend, modelId, subProvider)` in sync

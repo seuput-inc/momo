@@ -5143,6 +5143,11 @@ export const en: Record<string, string> = {
 	"diff.showMore": "Show {count} more lines",
 
 	// Sidecar status banner
+	"sidecar.hostAccount": "Add an account in Settings › Accounts on the computer running this chat.",
+	"sidecar.noAccount": "No account connected",
+	"sidecar.addAccount": "Add an account in Settings › Accounts to start chatting.",
+	"sidecar.accountSettings": "Open Account Settings",
+	"sidecar.chooseAccount": "Choose an account and model for this chat",
 	"sidecar.title": "omp unavailable",
 	"sidecar.failedStart": "omp failed to start. Restart it, or check the Logs panel if it keeps failing.",
 	"sidecar.exited": "omp exited unexpectedly. Restart it to continue.",

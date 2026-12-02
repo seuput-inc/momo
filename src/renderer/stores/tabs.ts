@@ -403,14 +403,21 @@ function applyTabFailure(session: { getState(): SessionStore }, info: IpcTabInfo
 	const state = session.getState();
 	const failure = failureOf(info);
 	const slow = info.status === "starting" && info.slow === true;
-	if (!failure && !slow) {
-		if ((previous !== undefined && failureOf({ status: previous })) || state.sidecarSlow) state.clearSidecarError();
+	const needsAccount = info.needsAccount || info.message === "needs_account";
+	if (!failure && !slow && !needsAccount) {
+		if ((previous !== undefined && failureOf({ status: previous })) || state.sidecarSlow || state.sidecarNeedsAccount)
+			state.clearSidecarError();
 		return;
 	}
-	const reason = slow ? (info.message ?? "") : (failure?.message ?? translate("events.sidecarProcessFailed"));
+	const reason = needsAccount
+		? null
+		: slow
+			? (info.message ?? "")
+			: (failure?.message ?? translate("events.sidecarProcessFailed"));
 	const restart = failure?.restart ?? null;
 	const held = isSessionHeld(info);
 	if (
+		state.sidecarNeedsAccount === needsAccount &&
 		state.sidecarError === reason &&
 		state.sidecarHeld === held &&
 		state.sidecarSlow === slow &&
@@ -418,7 +425,7 @@ function applyTabFailure(session: { getState(): SessionStore }, info: IpcTabInfo
 		state.sidecarRestart?.maxAttempts === restart?.maxAttempts
 	)
 		return;
-	state.setSidecarError(reason, restart, held, slow);
+	state.setSidecarError(reason, restart, held, slow, needsAccount);
 }
 
 /** The tab's automatic title: what a push says (null clears), else the previous one while the same session keeps its title. */

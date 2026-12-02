@@ -14,6 +14,7 @@ import { MEMORY_ENV } from "../../resources/gui-bridge/modes/memory-recall-contr
 import type { NextPromptSettings } from "../../resources/gui-bridge/modes/next-prompt-contracts";
 import { normalizeUserProfile } from "../../resources/gui-bridge/modes/user-profile-contracts";
 import type { PromptOriginEnv } from "../../resources/gui-bridge/prompt-origin-contracts";
+import { ipcBackendsEqual } from "../shared/account-channels";
 import { parseAccountRotationPref } from "../shared/account-rotation";
 import { agentControlEnabled } from "../shared/agent-control";
 import { creditSpendEnabled } from "../shared/credit-spend";
@@ -264,7 +265,6 @@ export function resolveEffectiveBackend(
 		savedDefault?: IpcAgentBackendId;
 		detectedDefault?: IpcAgentBackendId;
 		hasRegisteredAccounts?: boolean;
-		hasActiveSelection?: boolean;
 	},
 ): IpcAgentBackendId | undefined {
 	// R8 P1-9: Strict 0-account gate for ALL tabs (including paired-device new tabs when host has 0 accounts):
@@ -272,10 +272,6 @@ export function resolveEffectiveBackend(
 	if (opts.hasRegisteredAccounts === false) return undefined;
 	if (explicit) return explicit;
 	if (opts.botChat) return undefined;
-	// R9 P1-8: Any tab with an active resolved coordinator/role selection (including phone `web`
-	// tabs and paired `origin` tabs) MUST preserve its non-OMP coordinator backend instead of
-	// falling back to stock OMP!
-	if (opts.hasActiveSelection && opts.savedDefault) return opts.savedDefault;
 	if (opts.origin || !opts.fresh || opts.web) return undefined;
 	return opts.savedDefault ?? opts.detectedDefault;
 }
@@ -299,50 +295,39 @@ export function localSidecarFactory(deps: LocalSidecarDeps): LocalSidecarFactory
 	) => {
 		if (botChat && (origin || web || kind !== "agent")) throw new Error("Bot chats require a local agent tab");
 		const hasRegisteredAccounts = deps.hasRegisteredAccounts?.();
-		// R8 P1-9: Block paired-device new tabs too when the host truly has 0 enabled accounts.
-		const deferUntilAccount = hasRegisteredAccounts === false;
-		const restoredSelection =
-			!deferUntilAccount && restoredAccount?.accountId
-				? deps.resolveAccountSelection?.({
-						accountId: restoredAccount.accountId,
-						modelId: restoredAccount.model,
-						subProvider: restoredAccount.subProvider ?? null,
-					})
-				: undefined;
-		// R8 P1-3: Never infer worker role from `itemWorkerTab` (which carries every normal user
-		// tab's `tabId` from `index.ts`); only an explicit `"worker"` role or parent ownership
-		// selects the worker account — normal new user chats MUST use `defaultCoordinator`!
+		const savedBackend = backend ?? { kind: "omp" };
 		const isWorkerTab = restoredAccount?.role === "worker" || Boolean(parent);
 		const requestedRole = restoredAccount?.role ?? (isWorkerTab ? "worker" : "defaultCoordinator");
-		// R6 P1-3: When an explicit specialist role (`review` / `fastHelper` / `worker`) is requested
-		// on a fresh role spawn, resolve its live configured `(accountId, backend, model, env)` so
-		// switching `review`/`fastHelper` from Account A to Account B runs under Account B's auth!
-		const explicitRoleSelection =
-			!deferUntilAccount && !botChat && restoredAccount?.role && !restoredSelection
-				? deps.resolveRoleSelection?.(restoredAccount.role)
-				: undefined;
-		// R8 P1-9: Paired-device new tabs (`origin` set) also bind an allowed registered host
-		// account (coordinator/worker) so they start cleanly whenever the host has enabled accounts!
-		// R16 B4: A non-OMP tab saved before accounts existed (v0.1.2: `backend` and `resumeHandle`, no account) runs under
-		// an account of its own backend, so it reopens on its own session instead of stopping at "No account configured".
-		// A bot's chat runs on no role (never the Coordinator's model): like a stored conversation it binds the account of
-		// its own backend (OMP unless it names one), whose OMP account names no model, so the bot keeps its own. Without
-		// one the core holds the chat at "No account configured" and its composer cannot send.
-		const savedBackendSelection =
-			!deferUntilAccount && (botChat || backend) && !restoredAccount?.accountId && !explicitRoleSelection
-				? deps.defaultSelectionFor?.(backend ?? { kind: "omp" })
-				: undefined;
-		const roleSelection =
-			deferUntilAccount || restoredSelection || explicitRoleSelection || botChat || backend
-				? savedBackendSelection
-				: isWorkerTab
-					? (deps.resolveRoleSelection?.("worker") ?? deps.defaultCoordinatorSelection?.())
-					: fresh || web || origin
-						? deps.defaultCoordinatorSelection?.()
-						: // R15: An existing conversation or a folder opened in a window is an OMP tab too: without an
-							// account the core holds it at "No account configured" although accounts exist.
-							deps.defaultSelectionFor?.({ kind: "omp" });
-		const activeSelection = restoredSelection ?? explicitRoleSelection ?? roleSelection;
+		const existingChat = Boolean(botChat || backend || (!fresh && !web && !origin && !isWorkerTab));
+		const selectAccount = () => {
+			if (hasRegisteredAccounts === false) return undefined;
+			if (restoredAccount?.accountId) {
+				const saved = deps.resolveAccountSelection?.({
+					accountId: restoredAccount.accountId,
+					modelId: restoredAccount.model,
+					subProvider: restoredAccount.subProvider ?? null,
+				});
+				if (saved) return saved;
+				// A CLI thread may be private to the removed account. Wait for an explicit switch.
+				if (savedBackend.kind !== "omp") return undefined;
+			}
+			if (!botChat && restoredAccount?.role) {
+				const role = deps.resolveRoleSelection?.(restoredAccount.role);
+				if (role) return role;
+			}
+			if (existingChat) {
+				// Keep a stock conversation's own model when OMP is registered. Without OMP,
+				// use the enabled Coordinator and hand it the saved conversation.
+				const sameBackend = deps.defaultSelectionFor?.(savedBackend);
+				if (sameBackend || savedBackend.kind !== "omp") return sameBackend;
+			} else if (isWorkerTab) {
+				const worker = deps.resolveRoleSelection?.("worker");
+				if (worker) return worker;
+			}
+			return deps.defaultCoordinatorSelection?.();
+		};
+		const activeSelection = selectAccount();
+		const deferUntilAccount = hasRegisteredAccounts !== undefined && !activeSelection;
 		const savedDefault = activeSelection?.backend ?? deps.defaultBackend?.();
 		const detectedDefault = deferUntilAccount
 			? undefined
@@ -351,7 +336,7 @@ export function localSidecarFactory(deps: LocalSidecarDeps): LocalSidecarFactory
 		// continues its own session (`resumeHandle`) when it is of that backend; nothing starts until one is picked.
 		const effectiveBackend = deferUntilAccount
 			? backend
-			: resolveEffectiveBackend(backend ?? restoredSelection?.backend, {
+			: resolveEffectiveBackend(activeSelection?.backend ?? backend, {
 					fresh,
 					origin,
 					web,
@@ -359,7 +344,6 @@ export function localSidecarFactory(deps: LocalSidecarDeps): LocalSidecarFactory
 					savedDefault,
 					detectedDefault,
 					hasRegisteredAccounts,
-					hasActiveSelection: Boolean(activeSelection),
 				});
 		const resolveInitialBackend =
 			!deferUntilAccount &&
@@ -400,11 +384,13 @@ export function localSidecarFactory(deps: LocalSidecarDeps): LocalSidecarFactory
 					return (await deps.botSessionFree?.(path).catch(() => "owned" as const)) ?? "owned";
 				}
 			: deps.sessionFree;
-		const effectiveAccountId = activeSelection?.accountId ?? restoredAccount?.accountId;
-		const effectiveModel = activeSelection?.modelSpec ?? restoredAccount?.model;
-		const effectiveSubProvider =
-			activeSelection !== undefined ? activeSelection.subProvider : (restoredAccount?.subProvider ?? undefined);
+		const effectiveAccountId = activeSelection?.accountId;
+		const effectiveModel = activeSelection?.modelSpec;
+		const effectiveSubProvider = activeSelection?.subProvider;
 		const sc: SidecarManager = new SidecarManager({
+			...(existingChat && savedBackend.kind === "omp" && activeSelection && activeSelection.backend.kind !== "omp"
+				? { restoreStockHistory: true }
+				: {}),
 			...(effectiveBackend ? { backend: effectiveBackend } : {}),
 			...(deferUntilAccount ? { deferUntilAccount: true } : {}),
 			...(!deferUntilAccount && effectiveAccountId ? { accountId: effectiveAccountId } : {}),
@@ -416,7 +402,10 @@ export function localSidecarFactory(deps: LocalSidecarDeps): LocalSidecarFactory
 			...(!deferUntilAccount && activeSelection?.speed ? { speed: activeSelection.speed } : {}),
 			orchestrationRole: requestedRole,
 			...(resolveInitialBackend ? { resolveInitialBackend } : {}),
-			...(resumeHandle !== undefined ? { resumeHandle } : {}),
+			...(resumeHandle !== undefined &&
+			(!activeSelection || !backend || ipcBackendsEqual(backend, activeSelection.backend))
+				? { resumeHandle }
+				: {}),
 			itemWorkerTab,
 			itemWorkerPeer: origin?.deviceId,
 			itemsFile: deps.itemsFile,
