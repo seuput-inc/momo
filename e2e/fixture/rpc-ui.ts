@@ -1916,7 +1916,8 @@ export function runRpcUi(): void {
 			return undefined;
 		},
 		"agent_control.note": () => ({}),
-		"agent_control.worker": () => ({}),
+		// gui-bridge agent-control.ts: a managed worker (an item's) answers with the item fence the core requires.
+		"agent_control.worker": params => (params.managed === true ? { itemFence: 1 } : {}),
 		// gui-bridge modes/bots.ts `agent_control.bot`: the bot chat's context, and what its branch says for the core's
 		// first run (bots-core.ts `chatFacts`, over the entries viewed in stock's shape as `agent_control.mail` does).
 		[BOT_HOME_OBSERVATION]: params => ({

@@ -23,7 +23,7 @@ import { createServer } from "node:net";
 import * as path from "node:path";
 import { type TestInfo, test } from "@playwright/test";
 import { type Browser, type BrowserContext, type CDPSession, chromium, type Page } from "playwright-core";
-import { seedOmpAccount } from "./account-seed";
+import type * as AccountSeed from "./account-seed";
 
 /** How long a running main process gets to act on a quit before it is killed. */
 export const EXIT_GRACE_MS = 10_000;
@@ -34,6 +34,11 @@ const LAUNCH_TIMEOUT_MS = 60_000;
  * cannot resolve an extensionless TypeScript import, and never reaches a place that needs them.
  */
 const processTree = () => import("../process-tree");
+/**
+ * `seedOmpAccount`, which every launch reaches, so under plain Node too: loaded by its file name, since plain Node
+ * resolves a TypeScript file only by its extension and `tsc` refuses one in an import specifier.
+ */
+const accountSeed = () => import(new URL("./account-seed.ts", import.meta.url).href) as Promise<typeof AccountSeed>;
 const REPO_ROOT = path.resolve(import.meta.dirname, "../..");
 const diagnostics = new WeakMap<ChildProcess, { userData: string; output: string; hostOutput: () => string }>();
 
@@ -674,7 +679,7 @@ export async function launchShell(options: ShellLaunchOptions = {}): Promise<She
 	if (!userData)
 		throw new Error("launchShell: pass --user-data-dir=<private dir>; the shell would use the real profile");
 	// Every test profile has an account its tabs start under (`seedOmpAccount`), whichever launcher made it.
-	await seedOmpAccount(userData);
+	await (await accountSeed()).seedOmpAccount(userData);
 	env.OMP_GUI_TEST_NODE_INSPECT = "1";
 	// The person is at the computer (shell-calls.ts `desktopAway`) unless a spec says otherwise: a runner has no input
 	// and reads away, which would show the banners a focused window keeps quiet.
