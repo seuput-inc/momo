@@ -3,9 +3,11 @@ import { act, type ReactElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { fixtureProviderOptions } from "../../../../e2e/models-config-fixture";
+import type { RegisteredAccount } from "../../../shared/accounts";
 import type { CustomProvidersConfig, CustomProviderView } from "../../../shared/ipc-types";
 import type { ModelInfo, ProviderInfo, ProvidersResult, RpcResponse } from "../../../shared/rpc-types";
 import { I18nProvider, translate } from "../../lib/i18n";
+import { useAccountsStore } from "../../stores/accounts";
 import { FIRST_RUN_STEP_PREF, useFirstRunStore } from "../../stores/first-run";
 import { useMachineSetupStore } from "../../stores/machine-setup";
 import { useModelStore } from "../../stores/model";
@@ -492,6 +494,28 @@ describe("FirstRunSetup connect step", () => {
 		await act(async () => button(translate("providers.featured.subscription"))?.click());
 		await settle();
 	}
+
+	it("with accounts, signs the enabled OMP account in to a provider, and asks for an account only without one", async () => {
+		const omp = window.omp as unknown as Record<string, unknown>;
+		omp.accounts = {};
+		const account = (kind: "omp" | "provider_cli", enabled = true) =>
+			({ id: `acc_${kind}`, kind, enabled }) as unknown as RegisteredAccount;
+		try {
+			// The gate opens the step for exactly this: an enabled OMP account that no provider serves yet.
+			useAccountsStore.setState({ accounts: [account("provider_cli"), account("omp")] });
+			await openConnectStep();
+			expect(document.querySelector('[data-provider-connect="anthropic"]')).not.toBeNull();
+			expect(document.querySelector("[data-first-run-accounts]")).toBeNull();
+			for (const accounts of [[account("provider_cli")], [account("omp", false)]]) {
+				await act(async () => useAccountsStore.setState({ accounts }));
+				expect(document.querySelector("[data-first-run-accounts]")).not.toBeNull();
+				expect(document.querySelector('[data-provider-connect="anthropic"]')).toBeNull();
+			}
+		} finally {
+			delete omp.accounts;
+			useAccountsStore.getState().reset();
+		}
+	});
 
 	it("offers both Claude methods and returns to the provider step on Cancel without signing in", async () => {
 		await openConnectStep();

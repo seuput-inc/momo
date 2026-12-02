@@ -123,7 +123,12 @@ function AccountFirstConnectStep() {
 }
 
 function ConnectStep() {
-	if (hasAccountsApi()) {
+	// The gate opens this step for an enabled OMP account no provider serves yet (FirstRunGate): signing that omp in to
+	// a provider is the step. Without one (the step reopened on purpose) the account comes first.
+	const ompAccount = useAccountsStore(state =>
+		state.accounts.some(account => account.enabled && account.kind === "omp"),
+	);
+	if (hasAccountsApi() && !ompAccount) {
 		return <AccountFirstConnectStep />;
 	}
 	return <LegacyOmpConnectStep />;
