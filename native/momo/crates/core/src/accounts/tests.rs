@@ -3031,3 +3031,172 @@ fn codex_r16_b2a_b5_removing_an_isolated_omp_account_keeps_the_mail_its_tab_answ
         "the mail and its reply must survive the removal"
     );
 }
+
+/// Writes a v1 `accounts.json` holding `extra` beside the registry's own accounts, as Momo up to v0.4.0 did.
+fn write_v1_accounts_with(reg: &AccountRegistry, extra: serde_json::Value) {
+    let mut doc: serde_json::Value =
+        serde_json::from_slice(&fs::read(reg.accounts_file()).unwrap()).unwrap();
+    doc["version"] = json!(1);
+    doc["accounts"].as_array_mut().unwrap().push(extra);
+    fs::write(
+        reg.accounts_file(),
+        serde_json::to_vec_pretty(&doc).unwrap(),
+    )
+    .unwrap();
+}
+
+/// The "OMP" account the removed v0.1 upgrade migration registered on its own (`existing_host`).
+fn legacy_host_omp_account(id: &str) -> serde_json::Value {
+    json!({
+        "id": id,
+        "kind": "omp",
+        "backend": {"kind": "omp"},
+        "label": "OMP",
+        "enabled": true,
+        "identity": {},
+        "storageSpec": {"kind": "omp_profile", "isolated": false},
+        "cachedModels": [
+            {"id": "claude-opus-4-6", "name": "Claude Opus 4.6", "provider": "anthropic", "subProvider": "anthropic", "reasoning": true},
+            {"id": "ompdesk-host-only", "name": "Host only", "provider": "openai-codex", "subProvider": "openai-codex", "reasoning": true}
+        ],
+        "status": {"state": "ready"},
+        "createdAtMs": 1_796_152_398_246_u64,
+        "updatedAtMs": 1_796_152_398_246_u64
+    })
+}
+
+#[test]
+fn legacy_host_omp_account_from_v1_store_is_dropped_with_its_roles_and_host_omp_untouched() {
+    // #58: a populated host `~/.omp` (legacy ompdesk logins) and the v1 store the old migration left behind.
+    let profile = tempfile::tempdir().unwrap();
+    let host_home = tempfile::tempdir().unwrap();
+    let agent_dir = host_home.path().join(".omp").join("agent");
+    fs::create_dir_all(&agent_dir).unwrap();
+    let host_files = [
+        (
+            "auth.json",
+            r#"{"anthropic":{"type":"oauth","access":"host-only"}}"#,
+        ),
+        ("agent.db", "SQLite format 3\0legacy credentials"),
+        ("models.json", r#"{"providers":{"openrouter":{}}}"#),
+    ];
+    for (name, body) in host_files {
+        fs::write(agent_dir.join(name), body).unwrap();
+    }
+
+    let reg = AccountRegistry::new(profile.path())
+        .with_discovery_env(empty_discovery_env())
+        .with_host_home(host_home.path());
+    let isolated = reg
+        .add_omp(AddOmpRequest {
+            label: "Work OMP".into(),
+            mode: OmpAddMode::Isolated,
+        })
+        .account
+        .unwrap();
+    write_v1_accounts_with(&reg, legacy_host_omp_account("acc_legacy_host"));
+    let orchestration = OrchestrationConfig {
+        default_coordinator: Some(AccountModelRef {
+            account_id: "acc_legacy_host".into(),
+            model_id: "claude-opus-4-6".into(),
+            sub_provider: Some("anthropic".into()),
+        }),
+        worker: Some(AccountModelRef {
+            account_id: isolated.id.clone(),
+            model_id: isolated.cached_models[0].id.clone(),
+            sub_provider: isolated.cached_models[0].sub_provider.clone(),
+        }),
+        fallback: FallbackConfig {
+            default_chain: vec![AccountModelRef {
+                account_id: "acc_legacy_host".into(),
+                model_id: "ompdesk-host-only".into(),
+                sub_provider: None,
+            }],
+            ..FallbackConfig::default()
+        },
+        ..OrchestrationConfig::default()
+    };
+    fs::write(
+        reg.orchestration_file(),
+        serde_json::to_vec(&json!({"version": 1, "revision": 3, "config": orchestration})).unwrap(),
+    )
+    .unwrap();
+
+    // What every reader sees without loading the registry (machine setup) already leaves it out.
+    let readonly = AccountRegistry::load_accounts_readonly(profile.path());
+    assert_eq!(
+        readonly.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(),
+        [isolated.id.as_str()]
+    );
+
+    // A launch of the fixed core: only the account the person added stays.
+    let relaunched = AccountRegistry::new(profile.path())
+        .with_discovery_env(empty_discovery_env())
+        .with_host_home(host_home.path());
+    let listed = relaunched.list().unwrap();
+    assert_eq!(listed.accounts.len(), 1);
+    assert_eq!(listed.accounts[0].id, isolated.id);
+    assert!(relaunched.get_account("acc_legacy_host").is_none());
+    assert!(relaunched.resolve_session("acc_legacy_host").is_err());
+    assert!(relaunched.resolve_session(&isolated.id).is_ok());
+    let models: Vec<_> = listed
+        .accounts
+        .iter()
+        .flat_map(|a| a.cached_models.iter().map(|m| m.id.as_str()))
+        .collect();
+    assert!(
+        !models.contains(&"ompdesk-host-only"),
+        "host ~/.omp models stay hidden: {models:?}"
+    );
+
+    // Roles that named the dropped account are cleared; the person's own role stays.
+    let orch = relaunched.orchestration_get().unwrap();
+    assert!(orch.config.default_coordinator.is_none());
+    assert!(orch.config.fallback.default_chain.is_empty());
+    assert_eq!(orch.config.worker.unwrap().account_id, isolated.id);
+
+    // The store is rewritten once as v2, and the host's ~/.omp is byte-for-byte what it was.
+    let disk: serde_json::Value =
+        serde_json::from_slice(&fs::read(relaunched.accounts_file()).unwrap()).unwrap();
+    assert_eq!(disk["version"], json!(2));
+    assert_eq!(disk["accounts"].as_array().unwrap().len(), 1);
+    for (name, body) in host_files {
+        assert_eq!(fs::read(agent_dir.join(name)).unwrap(), body.as_bytes());
+    }
+}
+
+#[test]
+fn only_legacy_host_omp_account_leaves_zero_accounts_and_no_omp_backend() {
+    let profile = tempfile::tempdir().unwrap();
+    let reg = AccountRegistry::new(profile.path()).with_discovery_env(empty_discovery_env());
+    reg.ensure_initialized().unwrap();
+    write_v1_accounts_with(&reg, legacy_host_omp_account("acc_legacy_only"));
+
+    let relaunched = AccountRegistry::new(profile.path()).with_discovery_env(empty_discovery_env());
+    assert!(relaunched.list().unwrap().accounts.is_empty());
+    assert!(!relaunched.has_any_enabled_account());
+    assert!(!relaunched.has_enabled_account_for(BackendId::Omp));
+}
+
+#[test]
+fn existing_host_omp_account_chosen_in_v2_store_survives_relaunch() {
+    // Choosing "existing host" in Settings › Accounts stays the person's explicit opt-in.
+    let profile = tempfile::tempdir().unwrap();
+    let reg = AccountRegistry::new(profile.path()).with_discovery_env(empty_discovery_env());
+    let chosen = reg
+        .add_omp(AddOmpRequest {
+            label: "My host OMP".into(),
+            mode: OmpAddMode::ExistingHost,
+        })
+        .account
+        .unwrap();
+    let disk: serde_json::Value =
+        serde_json::from_slice(&fs::read(reg.accounts_file()).unwrap()).unwrap();
+    assert_eq!(disk["version"], json!(2));
+
+    let relaunched = AccountRegistry::new(profile.path()).with_discovery_env(empty_discovery_env());
+    let listed = relaunched.list().unwrap();
+    assert_eq!(listed.accounts.len(), 1);
+    assert_eq!(listed.accounts[0].id, chosen.id);
+    assert!(relaunched.has_enabled_account_for(BackendId::Omp));
+}

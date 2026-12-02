@@ -1191,11 +1191,6 @@ const appStartup = app.whenReady().then(async () => {
 	});
 	await accountsBridge.connect(core(), {
 		userDataDir: app.getPath("userData"),
-		legacyPrefs: () => ({
-			[ACCOUNTS_INITIALIZED_PREF]: prefsStore().get(ACCOUNTS_INITIALIZED_PREF),
-			[DEFAULT_AGENT_BACKEND_PREF]: prefsStore().get(DEFAULT_AGENT_BACKEND_PREF),
-			lastSeenVersion: prefsStore().get("lastSeenVersion"),
-		}),
 		markInitialized: () => {
 			if (prefsStore().get(ACCOUNTS_INITIALIZED_PREF) !== true) {
 				prefsStore().set(ACCOUNTS_INITIALIZED_PREF, true);

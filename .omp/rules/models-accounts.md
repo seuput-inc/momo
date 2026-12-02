@@ -11,8 +11,17 @@ globs:
   - "src/renderer/components/settings/model-setup/**"
   - "src/shared/role-plan.ts"
   - "resources/gui-bridge/prompt-sections.ts"
+  - "src/main/accounts-bridge*"
+  - "src/renderer/components/settings/accounts/**"
+  - "native/momo/crates/core/src/accounts/**"
 ---
 ## Models, accounts and held stock defaults
+
+### Momo's own accounts, never the host's (the owner's rule, #58)
+- Momo starts with **0 accounts** and shows, in Settings › Accounts, the model picker, Settings › Orchestration, the usage block and first run, only accounts the person added in Settings › Accounts. Nothing registers one on its own: not the host's `~/.omp` (`agent.db`, `auth.json`, `models.yml`, legacy ompdesk logins), not a signed-in CLI, not an API key in the environment. `~/.omp` is never changed or deleted by Momo; an OMP account either has its own folder (`<userData>/omp/<id>`, `isolated`) or shares `~/.omp` because the person picked "existing host" in the add dialog.
+- Main's start (`AccountsCoreBridge.connect`) only creates the empty `accounts.json` (`accounts.ensureInitialized`) and sets `accountsInitialized`. The v0.1 upgrade migration it once ran registered an "existing host" OMP account for any profile with a `defaultAgentBackend` pref and no `accounts.json` (its `lastSeenVersion` gate was never written by anything), which is how the owner's old ompdesk logins showed up connected (Dec 2026).
+- `accounts.json` v2 (`ACCOUNTS_SCHEMA_VERSION`, `crates/core/src/accounts/store.rs`): loading a v1 file drops every OMP account that shares `~/.omp` (it may be that migration's) and clears the orchestration roles and fallback entries naming it, then rewrites the file as v2 once; isolated OMP, CLI and API accounts stay. A v2 "existing host" account is the person's choice and stays. On this computer, with no OMP account, the usage block also drops the last run's reports (`hooks/use-usage-reports.ts`). Pinned by the `legacy_host_omp_account_*`/`existing_host_omp_account_chosen_in_v2_store_*` tests in `accounts/tests.rs`, the #58 case in `accounts-bridge.test.ts` and `use-usage-reports.test.tsx`.
+
 
 ### Desktop slot
 - One session at a time drives the desktop. Files: contract `resources/gui-bridge/desktop-slot-contracts.ts`; bridge `desktop-slot.ts` + `desktop-slot-core.ts`; main `src/main/desktop-slot.ts` + `desktop-slot-host.ts` + `local/desktop-slot.ts`; renderer `stores/desktop-slot.ts`, `DesktopSlotIndicator.tsx`, the waiting line in `ToolCard.tsx`; capability `desktopSlot`.

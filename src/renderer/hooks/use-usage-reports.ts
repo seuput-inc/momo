@@ -3,6 +3,7 @@ import type { UsageReport } from "../../shared/rpc-types";
 import { snapshotNs, snapshots } from "../lib/snapshot-cache";
 import { type TabRpc, useTabRpc } from "../lib/tab-rpc";
 import { readUsageReports, type UsageRead, watchUsage } from "../lib/usage-reports";
+import { useAccountsStore } from "../stores/accounts";
 import { useSessionStore } from "../stores/session";
 import { useTabsStore } from "../stores/tabs";
 import { TabPoll, useTabPoll, useTabPollKey } from "./use-tab-poll";
@@ -78,15 +79,23 @@ export function useUsage<S>(select: (feed: UsageFeed) => S, active = true): S {
 	const device = useTabsStore(state => state.tabs.find(tab => tab.id === key)?.device);
 	// Until the first read of this run lands, the last run's reports stand in (their age is in `windows`' reset
 	// times, which `resetText` reads against now); the read replaces them in place.
-	const seed = useMemo(() => lastKnownUsage(device), [device]);
+	// This computer's usage is an OMP account's: with none added in Settings › Accounts, the last run's reports (once
+	// the shared ~/.omp's logins, #58) are dropped instead of painted.
+	const noLocalOmpAccount = useAccountsStore(
+		state => device === undefined && state.loaded && !state.accounts.some(a => a.enabled && a.kind === "omp"),
+	);
+	const seed = useMemo(() => (noLocalOmpAccount ? null : lastKnownUsage(device)), [device, noLocalOmpAccount]);
+	useEffect(() => {
+		if (noLocalOmpAccount) forgetUsage(device);
+	}, [noLocalOmpAccount, device]);
 	const shown = useTabPoll(usagePoll, ready && active, feed =>
 		select(feed.reports === null && seed ? seededFeed(feed, seed) : feed),
 	);
 	// The reports themselves, for the snapshot write below.
 	const live = useTabPoll(usagePoll, false, feed => feed.reports);
 	useEffect(() => {
-		if (live) rememberUsage(device, live);
-	}, [live, device]);
+		if (live && !noLocalOmpAccount) rememberUsage(device, live);
+	}, [live, device, noLocalOmpAccount]);
 	return shown;
 }
 
@@ -96,6 +105,13 @@ const writeTimers = new Map<string, ReturnType<typeof setTimeout>>();
 function lastKnownUsage(device: string | undefined): UsageReport[] | null {
 	const hit = snapshots().read<UsageReport[]>("usage", snapshotNs(device), "reports");
 	return hit && Array.isArray(hit.value) ? hit.value : null;
+}
+
+function forgetUsage(device: string | undefined): void {
+	const ns = snapshotNs(device);
+	clearTimeout(writeTimers.get(ns));
+	writeTimers.delete(ns);
+	snapshots().remove("usage", ns, "reports");
 }
 
 /** One quiet write per device, however many surfaces show the same reports. */

@@ -34,7 +34,15 @@ use super::types::{
 
 const ACCOUNTS_FILE_NAME: &str = "accounts.json";
 const ORCHESTRATION_FILE_NAME: &str = "orchestration.json";
-const ACCOUNTS_SCHEMA_VERSION: u32 = 1;
+/// v2 (Dec 2026): from this version on, an OMP account sharing the host's `~/.omp`
+/// (`OmpProfile { isolated: false }`) exists only because the person picked "existing host" in
+/// Settings › Accounts. A v1 file's host-`~/.omp` OMP account may instead come from the removed
+/// v0.1 upgrade migration (`accounts-bridge.ts`), which registered one on its own whenever the
+/// profile had a `defaultAgentBackend` pref and no `accounts.json`, and so exposed every legacy
+/// (ompdesk-era) credential in `~/.omp` as a connected Momo account. Loading a v1 file drops those
+/// accounts ([`drop_unconsented_host_omp_accounts`]); they own no Momo-side folder or secret, so
+/// nothing outside `accounts.json` and `orchestration.json` changes and `~/.omp` is never touched.
+const ACCOUNTS_SCHEMA_VERSION: u32 = 2;
 const ORCHESTRATION_SCHEMA_VERSION: u32 = 1;
 const REAUTH_STAGING_DIR: &str = ".reauth-login";
 const MAX_LABEL_LEN: usize = 120;
@@ -501,7 +509,14 @@ impl AccountRegistry {
     /// (never mutating disk).
     pub fn load_accounts_readonly(user_data: &Path) -> Vec<RegisteredAccount> {
         read_accounts_doc(&user_data.join(ACCOUNTS_FILE_NAME))
-            .map(|(doc, _)| doc.accounts.iter().map(StoredAccount::to_wire).collect())
+            .map(|loaded| {
+                loaded
+                    .doc
+                    .accounts
+                    .iter()
+                    .map(StoredAccount::to_wire)
+                    .collect()
+            })
             .unwrap_or_default()
     }
 
@@ -738,10 +753,10 @@ impl AccountRegistry {
             .state
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let Ok((doc, _)) = read_accounts_doc(&self.accounts_file()) else {
+        let Ok(loaded) = read_accounts_doc(&self.accounts_file()) else {
             return 0;
         };
-        self.sweep_pending_cleanups_with_active(&doc.accounts)
+        self.sweep_pending_cleanups_with_active(&loaded.doc.accounts)
     }
 
     /// Returns `true` if `accounts-pending-cleanup.json` still holds an unfinished cleanup
@@ -870,7 +885,14 @@ impl AccountRegistry {
             }
             return Ok(());
         }
-        let (mut doc, sanitized) = read_accounts_doc(&self.accounts_file())?;
+        let LoadedAccounts {
+            mut doc,
+            sanitized,
+            dropped,
+        } = read_accounts_doc(&self.accounts_file())?;
+        if !dropped.is_empty() {
+            self.clear_dropped_account_refs(guard, &dropped);
+        }
         // Backfill curated OMP models for any existing OMP account persisted with an empty list.
         for acct in &mut doc.accounts {
             if acct.backend == BackendId::Omp && acct.cached_models.is_empty() {
@@ -914,6 +936,40 @@ impl AccountRegistry {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         self.ensure_accounts_loaded(&mut guard)
+    }
+
+    /// Clears the orchestration roles and fallback entries that named accounts a load dropped
+    /// ([`drop_unconsented_host_omp_accounts`]), before the trimmed `accounts.json` is written, so no
+    /// role keeps pointing at an account that no longer exists. A corrupt or unwritable
+    /// `orchestration.json` is left as it is (its refs then name no account and resolve to nothing).
+    fn clear_dropped_account_refs(&self, guard: &mut RegistryState, dropped: &[String]) {
+        eprintln!(
+            "[accounts] removed {} OMP account(s) that shared the host ~/.omp without being chosen in Settings › Accounts",
+            dropped.len()
+        );
+        if let Err(err) = self.ensure_orchestration_loaded(guard) {
+            eprintln!(
+                "[accounts] warning: could not clear roles of removed accounts: {}",
+                redact_secrets(&err)
+            );
+            return;
+        }
+        let mut next = guard.orchestration_doc.clone();
+        let mut changed = false;
+        for id in dropped {
+            changed |= !clear_dangling_account_refs(&mut next.config, id).is_empty();
+        }
+        if !changed {
+            return;
+        }
+        next.revision = next.revision.saturating_add(1);
+        match self.persist_orchestration(&next) {
+            Ok(()) => guard.orchestration_doc = next,
+            Err(err) => eprintln!(
+                "[accounts] warning: could not clear roles of removed accounts: {}",
+                redact_secrets(&err)
+            ),
+        }
     }
 
     fn persist_accounts(&self, doc: &AccountsDocument) -> Result<(), String> {
@@ -2956,7 +3012,16 @@ pub fn sanitize_stored_custom_base_url(raw: &str) -> Option<String> {
     Some(cleaned.trim_end_matches('/').to_owned())
 }
 
-fn read_accounts_doc(path: &Path) -> Result<(AccountsDocument, bool), String> {
+/// `accounts.json` as loaded: `sanitized` when the loaded document differs from the file (a
+/// stripped `customBaseUrl`, a schema upgrade) and must be written back; `dropped` names the
+/// host-`~/.omp` OMP accounts a v1 file held without the person's choice.
+struct LoadedAccounts {
+    doc: AccountsDocument,
+    sanitized: bool,
+    dropped: Vec<String>,
+}
+
+fn read_accounts_doc(path: &Path) -> Result<LoadedAccounts, String> {
     match fs::read(path) {
         Ok(bytes) => {
             let mut doc: AccountsDocument = serde_json::from_slice(&bytes)
@@ -2972,15 +3037,54 @@ fn read_accounts_doc(path: &Path) -> Result<(AccountsDocument, bool), String> {
                     sanitized = true;
                 }
             }
-            Ok((doc, sanitized))
+            let dropped = drop_unconsented_host_omp_accounts(&mut doc);
+            if doc.version < ACCOUNTS_SCHEMA_VERSION {
+                doc.version = ACCOUNTS_SCHEMA_VERSION;
+                sanitized = true;
+            }
+            Ok(LoadedAccounts {
+                doc,
+                sanitized,
+                dropped,
+            })
         }
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-            Ok((AccountsDocument::default(), false))
-        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(LoadedAccounts {
+            doc: AccountsDocument::default(),
+            sanitized: false,
+            dropped: Vec::new(),
+        }),
         Err(err) => Err(format!(
             "failed to read accounts.json (refusing to overwrite): {err}"
         )),
     }
+}
+
+/// Removes, from a pre-v2 document, every OMP account that runs on the host's shared `~/.omp`
+/// (see [`ACCOUNTS_SCHEMA_VERSION`]) and returns their ids. Isolated OMP accounts, CLI accounts and
+/// API accounts stay as they are; a v2 document is never changed.
+fn drop_unconsented_host_omp_accounts(doc: &mut AccountsDocument) -> Vec<String> {
+    if doc.version >= ACCOUNTS_SCHEMA_VERSION {
+        return Vec::new();
+    }
+    let mut dropped = Vec::new();
+    doc.accounts.retain(|acct| {
+        let host_omp = acct.backend == BackendId::Omp
+            && matches!(
+                acct.storage_spec,
+                AccountStorageSpec::OmpProfile {
+                    isolated: false,
+                    ..
+                }
+            );
+        if host_omp {
+            dropped.push(acct.id.clone());
+        }
+        !host_omp
+    });
+    if !dropped.is_empty() {
+        doc.revision = doc.revision.saturating_add(1);
+    }
+    dropped
 }
 
 fn read_orchestration_doc(path: &Path) -> Result<OrchestrationDocument, String> {

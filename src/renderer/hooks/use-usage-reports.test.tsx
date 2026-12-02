@@ -2,7 +2,10 @@ import { parseHTML } from "linkedom";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { RegisteredAccount } from "../../shared/accounts";
+import { resetSnapshotsForTest, snapshots } from "../lib/snapshot-cache";
 import { USAGE_POLL_MS, type UsageRead } from "../lib/usage-reports";
+import { useAccountsStore } from "../stores/accounts";
 import { useSessionStore } from "../stores/session";
 import { useTabsStore } from "../stores/tabs";
 import { type UsageFeed, useUsage, useUsageRead, useUsageReports } from "./use-usage-reports";
@@ -110,5 +113,56 @@ describe("useUsageReports", () => {
 		});
 		expect(getUsage).toHaveBeenLastCalledWith(true);
 		expect(feed).toEqual({ reports: [later], error: null, polls: 1 });
+	});
+});
+
+describe("useUsageReports without an OMP account (#58)", () => {
+	class Memory {
+		readonly map = new Map<string, string>();
+		get length() {
+			return this.map.size;
+		}
+		key(i: number) {
+			return [...this.map.keys()][i] ?? null;
+		}
+		getItem(k: string) {
+			return this.map.get(k) ?? null;
+		}
+		setItem(k: string, v: string) {
+			this.map.set(k, v);
+		}
+		removeItem(k: string) {
+			this.map.delete(k);
+		}
+	}
+	// The last run's reports came from the shared ~/.omp's logins (legacy ompdesk accounts).
+	const legacy = { provider: "openai-codex", account: "old@example.com", limits: [] };
+	const ompAccount = { id: "acc_omp", kind: "omp", enabled: true } as RegisteredAccount;
+
+	beforeEach(() => {
+		Object.defineProperty(globalThis, "localStorage", { configurable: true, value: new Memory() });
+		resetSnapshotsForTest();
+		snapshots().write("usage", "local", "reports", [legacy]);
+		// No account: the tab's omp never starts, so nothing reads usage.
+		useSessionStore.setState({ status: "error" });
+	});
+	afterEach(() => {
+		useAccountsStore.getState().reset();
+		Reflect.deleteProperty(globalThis, "localStorage");
+		resetSnapshotsForTest();
+	});
+
+	it("drops the last run's reports once the accounts list has no OMP account", async () => {
+		useAccountsStore.setState({ loaded: true, accounts: [] });
+		await render(["sidebar"]);
+		expect(seen.sidebar).toBeNull();
+		expect(getUsage).not.toHaveBeenCalled();
+		expect(snapshots().read("usage", "local", "reports")).toBeNull();
+	});
+
+	it("still paints them for an OMP account the person added", async () => {
+		useAccountsStore.setState({ loaded: true, accounts: [ompAccount] });
+		await render(["sidebar"]);
+		expect(seen.sidebar).toEqual([legacy]);
 	});
 });

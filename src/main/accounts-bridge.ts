@@ -19,14 +19,8 @@
 
 import * as fs from "node:fs";
 import path from "node:path";
-import {
-	ACCOUNTS_CHANGED,
-	ipcBackendDisplayName,
-	ipcBackendsEqual,
-	ORCHESTRATION_CHANGED,
-} from "../shared/account-channels";
+import { ACCOUNTS_CHANGED, ipcBackendsEqual, ORCHESTRATION_CHANGED } from "../shared/account-channels";
 import type { AccountsListResponse, RegisteredAccount } from "../shared/accounts";
-import { DEFAULT_AGENT_BACKEND_PREF, parseIpcAgentBackendId } from "../shared/agent-backend-channels";
 import type { IpcAgentBackendId } from "../shared/ipc-types";
 import {
 	emptyOrchestrationConfig,
@@ -70,24 +64,10 @@ interface OrchestrationChangedEvent {
 
 export const ACCOUNTS_INITIALIZED_PREF = "accountsInitialized";
 
-export interface LegacyMigrationOptions {
+export interface AccountsStoreInitOptions {
 	userDataDir: string;
-	legacyPrefs?: () => Record<string, unknown>;
-	/** Persists `accountsInitialized = true` on fresh boot so a 2nd launch NEVER triggers migration. */
+	/** Persists `accountsInitialized = true` once the profile's accounts store exists. */
 	markInitialized?: () => void;
-}
-
-/**
- * Returns `true` strictly for explicit pre-Account-First versions (`0.0.x` or `0.1.x`, i.e. `< 0.2.0`).
- * Never returns `true` for `0.2.0+` or missing/unparseable versions.
- */
-export function isLegacyPreV02Version(version: unknown): boolean {
-	if (typeof version !== "string") return false;
-	const match = /^\s*v?(\d+)\.(\d+)\.(\d+)/.exec(version);
-	if (!match) return false;
-	const major = Number(match[1]);
-	const minor = Number(match[2]);
-	return major === 0 && minor < 2;
 }
 
 /** Classifies a provider/sidecar error into an `OrchestrationConfig.fallback` trigger when applicable. */
@@ -116,7 +96,7 @@ export class AccountsCoreBridge {
 	#orchestrationCoreInstanceId?: string;
 	#lastLiveAccountsEpoch = -1;
 	#lastLiveOrchestrationEpoch = -1;
-	#migrationChecked = false;
+	#initChecked = false;
 	#momoRolesFile?: string;
 	#hadExplicitReview = false;
 	#hadExplicitFastHelper = false;
@@ -340,9 +320,9 @@ export class AccountsCoreBridge {
 
 	/**
 	 * Connects to Rust `momo-core`, subscribes to live `accounts.changed` / `orchestration.changed`
-	 * events, performs the initial snapshot sync, and optionally runs upgrade-only v0.1.0 migration.
+	 * events, performs the initial snapshot sync, and creates an empty accounts store on first boot.
 	 */
-	async connect(coreClient: CoreAccountsClient, migration?: LegacyMigrationOptions): Promise<void> {
+	async connect(coreClient: CoreAccountsClient, init?: AccountsStoreInitOptions): Promise<void> {
 		this.dispose();
 		const initialEpoch = ++this.#coreEpoch;
 		this.#offs.push(
@@ -413,9 +393,9 @@ export class AccountsCoreBridge {
 		// Initial connect enforces monotonic revision guard (`allowRevisionReset = false`) so a late
 		// initial `accounts.subscribe` response can NEVER overwrite a newer live `accounts.changed`!
 		await this.syncFromCore(coreClient, false, initialEpoch);
-		if (migration && !this.#migrationChecked) {
-			this.#migrationChecked = true;
-			await this.#maybeMigrateLegacyV010(coreClient, migration);
+		if (init && !this.#initChecked) {
+			this.#initChecked = true;
+			await this.#initializeAccountsStore(coreClient, init);
 		}
 	}
 
@@ -520,81 +500,19 @@ export class AccountsCoreBridge {
 	}
 
 	/**
-	 * Upgrade-only migration strictly for genuine pre-Account-First `v0.1.x` users:
-	 * - NEVER runs on fresh installs (even on 2nd launch after saving tab layouts!).
-	 * - NEVER runs when `accounts.json` exists on disk (including corrupt files) or when
-	 *   `accountsInitialized` is already true in prefs.
-	 * - Explicitly initializes `accounts.json` (`[]`) and marks `accountsInitialized = true` on
-	 *   first boot BEFORE layout persistence can ever run.
-	 * - Writes exclusively through Rust Core RPCs so Rust remains the single authoritative writer.
+	 * Creates the profile's empty `accounts.json` on first boot and marks the profile initialized.
+	 * Never registers an account (the owner's rule, #58): Momo starts with 0 accounts and shows only
+	 * accounts the person adds in Settings › Accounts, never the host's `~/.omp` logins, signed-in
+	 * CLIs or API keys from the environment. The v0.1 upgrade migration that once registered an
+	 * "existing host" OMP account here is gone, and the core drops the accounts it left behind
+	 * (`ACCOUNTS_SCHEMA_VERSION` in `crates/core/src/accounts/store.rs`).
 	 */
-	async #maybeMigrateLegacyV010(coreClient: CoreAccountsClient, opts: LegacyMigrationOptions): Promise<void> {
+	async #initializeAccountsStore(coreClient: CoreAccountsClient, opts: AccountsStoreInitOptions): Promise<void> {
 		if (this.#accountsError || this.#accounts.length > 0) return;
-		const accountsFile = path.join(opts.userDataDir, "accounts.json");
-		if (fs.existsSync(accountsFile)) {
-			opts.markInitialized?.();
-			return;
-		}
-
-		const legacyPrefs = opts.legacyPrefs?.();
-		if (legacyPrefs?.[ACCOUNTS_INITIALIZED_PREF] === true) {
+		if (!fs.existsSync(path.join(opts.userDataDir, "accounts.json"))) {
 			await coreClient.call("accounts.ensureInitialized", { userData: this.#userDataDir }).catch(() => undefined);
-			return;
 		}
-
-		const lastSeenVersion = legacyPrefs?.lastSeenVersion;
-		const hasLegacyVersion = isLegacyPreV02Version(lastSeenVersion);
-		const explicitBackend = parseIpcAgentBackendId(legacyPrefs?.[DEFAULT_AGENT_BACKEND_PREF]);
-		const hasLegacyBackendWithoutNewVersion =
-			explicitBackend !== undefined &&
-			(typeof lastSeenVersion !== "string" || lastSeenVersion.trim().length === 0 || hasLegacyVersion);
-
-		// Mark initialized BEFORE any layout save so a fresh 0-account install NEVER migrates on launch #2.
 		opts.markInitialized?.();
-
-		if (!hasLegacyVersion && !hasLegacyBackendWithoutNewVersion) {
-			await coreClient.call("accounts.ensureInitialized", { userData: this.#userDataDir }).catch(() => undefined);
-			return;
-		}
-
-		const targetBackend: IpcAgentBackendId = explicitBackend ?? { kind: "omp" };
-		try {
-			let created: RegisteredAccount | null = null;
-			if (targetBackend.kind === "omp") {
-				const { result } = await coreClient.call<{ ok: boolean; account?: RegisteredAccount | null }>(
-					"accounts.addOmp",
-					{ label: "OMP", mode: "existing_host" },
-				);
-				if (result?.ok && result.account) created = result.account;
-			} else if (targetBackend.kind === "provider_cli") {
-				const { result } = await coreClient.call<{ account?: RegisteredAccount | null }>("accounts.addCliStart", {
-					backend: targetBackend,
-					label: ipcBackendDisplayName(targetBackend),
-					mode: "import_host",
-				});
-				if (result?.account) created = result.account;
-			}
-			if (created) {
-				const firstModel = created.cachedModels[0];
-				if (firstModel && !this.#orchestration.defaultCoordinator) {
-					await coreClient.call("orchestration.update", {
-						config: {
-							...this.#orchestration,
-							defaultCoordinator: {
-								accountId: created.id,
-								modelId: firstModel.id,
-								subProvider: firstModel.subProvider ?? null,
-							},
-						},
-					});
-				}
-				await this.syncFromCore(coreClient, true);
-			} else {
-				await coreClient.call("accounts.ensureInitialized", { userData: this.#userDataDir }).catch(() => undefined);
-			}
-		} catch {
-			// Migration is strictly best-effort and never blocks app startup.
-		}
 	}
 
 	/** Apply an in-memory snapshot directly (used by unit tests without spawning a full core process). */

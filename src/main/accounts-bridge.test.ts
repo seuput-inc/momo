@@ -190,7 +190,6 @@ describe("AccountsCoreBridge (Rust Core single source of truth)", () => {
 		// 1st launch: fresh install -> initializes marker + accounts.json ([]), registers 0 accounts.
 		await bridge1.connect(fake1.client, {
 			userDataDir: dir,
-			legacyPrefs: () => ({ ...prefs }),
 			markInitialized: () => {
 				prefs[ACCOUNTS_INITIALIZED_PREF] = true;
 			},
@@ -212,7 +211,6 @@ describe("AccountsCoreBridge (Rust Core single source of truth)", () => {
 		const bridge2 = new AccountsCoreBridge(dir);
 		await bridge2.connect(fake2.client, {
 			userDataDir: dir,
-			legacyPrefs: () => ({ ...prefs }),
 			markInitialized: () => {
 				prefs[ACCOUNTS_INITIALIZED_PREF] = true;
 			},
@@ -221,36 +219,27 @@ describe("AccountsCoreBridge (Rust Core single source of truth)", () => {
 		expect(fake2.calls.some(c => c.method === "accounts.addOmp" || c.method === "accounts.addCliStart")).toBe(false);
 	});
 
-	it("runs upgrade-only v0.1.x migration exclusively through Rust Core RPCs when pre-v0.2 version exists", async () => {
+	it("#58: never registers an account on start, whatever the profile's prefs or the host ~/.omp hold", async () => {
+		// The owner's machine: a profile carried over from ompdesk with `defaultAgentBackend: omp`, no
+		// `lastSeenVersion` (nothing ever wrote it) and no accounts.json. The removed v0.1 migration took that for
+		// an upgrade and registered an "existing host" OMP account, so every ~/.omp login showed as connected.
 		const dir = makeTempDir();
 		const fake = makeFakeCore();
 		const bridge = new AccountsCoreBridge(dir);
-		let marked = false;
-
+		const prefs: Record<string, unknown> = { [DEFAULT_AGENT_BACKEND_PREF]: { kind: "omp" } };
 		await bridge.connect(fake.client, {
 			userDataDir: dir,
-			legacyPrefs: () => ({
-				[DEFAULT_AGENT_BACKEND_PREF]: { kind: "provider_cli", provider: "codex" },
-				lastSeenVersion: "0.1.1",
-			}),
 			markInitialized: () => {
-				marked = true;
+				prefs[ACCOUNTS_INITIALIZED_PREF] = true;
 			},
 		});
-
-		expect(marked).toBe(true);
-		expect(fake.calls.map(c => c.method)).toEqual([
-			"accounts.subscribe",
-			"accounts.addCliStart",
-			"orchestration.update",
-			"accounts.subscribe",
-		]);
-		expect(bridge.hasEnabledAccounts()).toBe(true);
-		expect(bridge.defaultCoordinatorSelection()?.accountId).toBe("acc_migrated_codex");
-		expect(bridge.defaultCoordinatorSelection()?.modelId).toBe("gpt-5.4");
+		expect(fake.calls.map(c => c.method)).toEqual(["accounts.subscribe", "accounts.ensureInitialized"]);
+		expect(bridge.hasRegisteredAccounts()).toBe(false);
+		expect(bridge.defaultCoordinatorSelection()).toBeUndefined();
+		expect(prefs[ACCOUNTS_INITIALIZED_PREF]).toBe(true);
 	});
 
-	it("never migrates when accounts.json already exists on disk (including corrupt files)", async () => {
+	it("leaves a corrupt accounts.json alone and registers nothing", async () => {
 		const dir = makeTempDir();
 		fs.writeFileSync(path.join(dir, "accounts.json"), "{ CORRUPT", "utf8");
 		const fake = makeFakeCore({ accountsError: "corrupt accounts.json" });
@@ -258,7 +247,6 @@ describe("AccountsCoreBridge (Rust Core single source of truth)", () => {
 
 		await bridge.connect(fake.client, {
 			userDataDir: dir,
-			legacyPrefs: () => ({ lastSeenVersion: "0.1.0" }),
 		});
 
 		expect(bridge.accountsError).toContain("corrupt");
