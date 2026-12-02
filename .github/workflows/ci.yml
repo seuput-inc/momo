@@ -318,7 +318,8 @@ jobs:
     needs: [gate, win-native-bin]
     if: "!cancelled() && needs.win-native-bin.result == 'success' && ((github.event_name == 'push' && (github.ref != 'refs/heads/main' || !startsWith(github.event.head_commit.message, 'release: v'))) || (github.event_name == 'workflow_dispatch' && (inputs.win_platform || inputs.batch)))"
     runs-on: windows-latest
-    timeout-minutes: 20
+    # During a runner image rollout a shard can miss the producer cache and spend 17 min building before Vitest.
+    timeout-minutes: 40
     permissions:
       contents: read
       actions: read # the failure report reads this run's jobs

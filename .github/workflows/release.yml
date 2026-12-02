@@ -246,7 +246,7 @@ jobs:
     needs: prepare
     if: needs.prepare.outputs.release == 'true' && needs.prepare.outputs.ci_verified != 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: ${{ startsWith(matrix.args, '--project=node') && 25 || 15 }}
     permissions:
       contents: read
       actions: read # the failure report reads this run's jobs
@@ -285,7 +285,8 @@ jobs:
     needs: prepare
     if: needs.prepare.outputs.release == 'true'
     runs-on: macos-latest
-    timeout-minutes: 35
+    # Cold native inputs took 31 min on the candidate runner before packaging, signing and smoke checks.
+    timeout-minutes: 60
     permissions:
       contents: read
       actions: read # lists this run's artifacts and jobs while `build` runs; the failure report reads the jobs
@@ -561,8 +562,8 @@ jobs:
     needs: prepare
     if: needs.prepare.outputs.release == 'true' && needs.prepare.outputs.ci_verified != 'true'
     runs-on: windows-latest
-    # A cold native build took nearly 15 min; leave time for Vitest and post-job cleanup.
-    timeout-minutes: 25
+    # As in ci.yml, a shard on a new runner image builds the native binaries before Vitest.
+    timeout-minutes: 40
     permissions:
       contents: read
       actions: read # the failure report reads this run's jobs
