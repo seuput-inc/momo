@@ -465,6 +465,7 @@ pub static CHANNELS: &[(&str, Risk)] = &[
     ("accounts:update", Risk::Never(ACCOUNTS)),
     ("accounts:verify", Risk::Never(ACCOUNTS)),
     ("accounts:remove", Risk::Never(ACCOUNTS)),
+    ("remote:accounts", Risk::Never(ACCOUNTS)),
     ("accounts:changed", Risk::Never(PUSH)),
     ("orchestration:get", Risk::Never(ACCOUNTS)),
     ("orchestration:update", Risk::Never(ACCOUNTS)),

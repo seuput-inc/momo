@@ -77,6 +77,7 @@ describe("agent channel risk table", () => {
 			"rpc:command-for-tab",
 			"rpc:command",
 			"github-auth:logout",
+			"remote:accounts",
 		]) {
 			const risk = catalog.channels[channel];
 			expect(risk && "never" in risk, channel).toBe(true);
