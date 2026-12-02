@@ -961,11 +961,73 @@ pub(crate) fn build_tokio_command(
     if !env.is_empty() {
         cmd.envs(env);
     }
+    let base_path = env
+        .iter()
+        .find(|(key, _)| is_path_key(key))
+        .map(|(_, value)| std::ffi::OsString::from(value))
+        .or_else(|| std::env::var_os("PATH"));
+    cmd.env("PATH", path_with_program_dir(&spec.program, base_path));
     cmd.stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
     cmd
+}
+
+fn is_path_key(key: &str) -> bool {
+    if cfg!(windows) {
+        key.eq_ignore_ascii_case("PATH")
+    } else {
+        key == "PATH"
+    }
+}
+
+/// `base` with the CLI's own folder first when it is not on it already. A provider CLI installed by npm
+/// (`/opt/homebrew/bin/codex`, an nvm `bin/codex`) is a `#!/usr/bin/env node` script whose `node` sits in that same
+/// folder, while a Finder-launched Momo's core runs with launchd's bare `PATH` (`/usr/bin:/bin:/usr/sbin:/sbin`):
+/// found by its absolute path, it would still exit 127 (`env: node: No such file or directory`). Main puts omp's own
+/// folder first on its `PATH` for the same reason (`ompPathEnv`).
+pub(crate) fn path_with_program_dir(
+    program: &Path,
+    base: Option<std::ffi::OsString>,
+) -> std::ffi::OsString {
+    let base = base.unwrap_or_default();
+    let Some(dir) = program
+        .parent()
+        .filter(|dir| dir.is_absolute() && !dir.as_os_str().is_empty())
+    else {
+        return base;
+    };
+    let mut dirs: Vec<PathBuf> = std::env::split_paths(&base)
+        .filter(|entry| !entry.as_os_str().is_empty())
+        .collect();
+    if dirs.iter().any(|entry| entry == dir) {
+        return base;
+    }
+    dirs.insert(0, dir.to_path_buf());
+    std::env::join_paths(dirs).unwrap_or(base)
+}
+
+/// Main's login-shell `PATH` (`tools::ipc::spawn_path`) for a provider CLI the core starts: the core inherits
+/// launchd's bare `PATH` when Momo is opened from Finder, which leaves the CLI's interpreter and every tool the agent
+/// runs (`git`, `bun`, `cargo`, `gh`) unfound. Bounded, so a main that never answers cannot hold a start; then the
+/// core's own `PATH` is used.
+pub(crate) async fn login_shell_path() -> Option<String> {
+    let path = tokio::time::timeout(Duration::from_secs(6), crate::tools::ipc::spawn_path())
+        .await
+        .ok()
+        .or_else(|| std::env::var("PATH").ok())?;
+    (!path.is_empty()).then_some(path)
+}
+
+/// Puts [`login_shell_path`] on `env` unless it already names a `PATH`.
+pub(crate) async fn with_login_shell_path(env: &mut BTreeMap<String, String>) {
+    if env.keys().any(|key| is_path_key(key)) {
+        return;
+    }
+    if let Some(path) = login_shell_path().await {
+        env.insert("PATH".to_owned(), path);
+    }
 }
 
 /// Bounded stderr capture cap (64 KiB) retained per CLI process to prevent pipe buffer deadlocks
@@ -1644,6 +1706,80 @@ mod tests {
         #[cfg(not(unix))]
         let _ = executable;
         path
+    }
+
+    /// A Homebrew/npm `codex` is `#!/usr/bin/env node` beside its `node`; a Finder-launched core's `PATH` is launchd's
+    /// bare one. Before the CLI's folder went first on its `PATH`, this spawn exited 127 (`env: node: No such file`).
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn npm_cli_whose_interpreter_sits_beside_it_runs_under_bare_launchd_path() {
+        use std::os::unix::fs::PermissionsExt;
+        let bin = tempfile::tempdir().unwrap();
+        let interpreter = bin.path().join("momo-fake-node");
+        fs::write(
+            &interpreter,
+            b"#!/bin/sh\necho ran-by-sibling-interpreter\n",
+        )
+        .unwrap();
+        fs::set_permissions(&interpreter, fs::Permissions::from_mode(0o755)).unwrap();
+        let cli = bin.path().join("codex");
+        fs::write(&cli, b"#!/usr/bin/env momo-fake-node\n").unwrap();
+        fs::set_permissions(&cli, fs::Permissions::from_mode(0o755)).unwrap();
+
+        let spec = CliCommandSpec::new(cli, vec!["--version".to_owned()], false);
+        let env = BTreeMap::from([(
+            "PATH".to_owned(),
+            "/usr/bin:/bin:/usr/sbin:/sbin".to_owned(),
+        )]);
+        let output = build_tokio_command(&spec, None, &env, &[])
+            .stdin(Stdio::null())
+            .output()
+            .await
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "status {:?}, stderr {}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout).trim(),
+            "ran-by-sibling-interpreter"
+        );
+    }
+
+    #[test]
+    fn program_dir_goes_first_once_and_relative_programs_leave_path_alone() {
+        let joined = |dirs: &[&str]| std::env::join_paths(dirs).unwrap();
+        #[cfg(unix)]
+        let (bin, other) = ("/opt/homebrew/bin", "/usr/bin");
+        #[cfg(windows)]
+        let (bin, other) = (r"C:\npm", r"C:\Windows");
+        let program = Path::new(bin).join("codex");
+        assert_eq!(
+            path_with_program_dir(&program, Some(joined(&[other]))),
+            joined(&[bin, other])
+        );
+        assert_eq!(
+            path_with_program_dir(&program, Some(joined(&[other, bin]))),
+            joined(&[other, bin])
+        );
+        assert_eq!(
+            path_with_program_dir(Path::new("codex"), Some(joined(&[other]))),
+            joined(&[other])
+        );
+        assert_eq!(path_with_program_dir(&program, None), joined(&[bin]));
+    }
+
+    #[tokio::test]
+    async fn login_shell_path_fills_an_unset_path_and_keeps_a_given_one() {
+        let mut given = BTreeMap::from([("PATH".to_owned(), "/given".to_owned())]);
+        with_login_shell_path(&mut given).await;
+        assert_eq!(given.get("PATH").map(String::as_str), Some("/given"));
+
+        let mut unset = BTreeMap::from([("CODEX_HOME".to_owned(), "/iso".to_owned())]);
+        with_login_shell_path(&mut unset).await;
+        assert_eq!(unset.get("PATH"), std::env::var("PATH").ok().as_ref());
     }
 
     #[test]

@@ -1726,6 +1726,7 @@ impl AccountRegistry {
                 }
                 let mut child_env = BTreeMap::new();
                 child_env.insert(env_var.to_owned(), login_home_str);
+                crate::agent::backends::detect::with_login_shell_path(&mut child_env).await;
 
                 let login_args: Vec<String> = match cli_kind {
                     ProviderCliKind::ClaudeCode => vec!["setup-token".to_owned()],

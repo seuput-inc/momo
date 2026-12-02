@@ -1462,6 +1462,8 @@ impl AgentBackend {
                         format!("Agent backend `{backend}` is not registered"),
                     ));
                 };
+                let mut spec = spec;
+                crate::agent::backends::detect::with_login_shell_path(&mut spec.env).await;
                 let mut session = match resume_handle {
                     Some(handle) if handle.backend == backend => adapter.resume(handle, spec).await,
                     _ => adapter.start(spec).await,
@@ -1680,6 +1682,9 @@ impl AgentBackend {
                                     format!("Agent backend `{target_backend}` is not registered"),
                                 ));
                             };
+                            let mut spec = spec;
+                            crate::agent::backends::detect::with_login_shell_path(&mut spec.env)
+                                .await;
                             let mut session = adapter
                                 .start(spec)
                                 .await
@@ -1904,6 +1909,9 @@ impl AgentBackend {
                                     .to_owned(),
                             })
                         } else {
+                            let mut spec = spec;
+                            crate::agent::backends::detect::with_login_shell_path(&mut spec.env)
+                                .await;
                             match adapter.start(spec).await {
                                 Ok(mut session) => {
                                     if latest_epoch.load(Ordering::SeqCst) != my_epoch {
