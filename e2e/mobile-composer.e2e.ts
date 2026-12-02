@@ -428,7 +428,8 @@ for (const engine of ENGINES) {
 						const options = dialog.locator("[data-model-option]");
 						await expect(options.first()).toBeVisible({ timeout: 15_000 });
 						await options.last().tap();
-						await expect.poll(() => unhandled(page)).toContain("rpc:set_model");
+						// The harness answers set_model (the picked model's chip), so it is a call, not an unhandled one.
+						await expect.poll(() => called(page, "set_model")).toBe(true);
 						await expect(dialog).toHaveCount(0);
 						// Approval: the Run chip, then a row (a stricter one applies at once).
 						await openRun(page);
