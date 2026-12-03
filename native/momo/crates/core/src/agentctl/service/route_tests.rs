@@ -83,8 +83,10 @@ fn main_replies(method: &str, args: &Value) -> Result<Value, String> {
             Some("get_state") => Ok(json!({ "success": true, "data": { "isStreaming": false } })),
             _ => Ok(json!({ "success": true, "data": {} })),
         },
-        "mail" | "answer" | "markAnswered" | "bots.cleanupSession" => Ok(Value::Null),
-        "stored" => Ok(json!([])),
+        "mail" | "answer" | "markAnswered" | "bots.cleanupSession" | "bots.forgetProject" => {
+            Ok(Value::Null)
+        }
+        "stored" | "bots.hostedTabs" => Ok(json!([])),
         "escalateAsk" => Ok(json!(true)),
         other => Err(format!("fake main has no {other}")),
     }
