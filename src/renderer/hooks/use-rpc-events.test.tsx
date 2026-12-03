@@ -41,7 +41,7 @@ import { type SubagentsStore, useSubagentsStore } from "../stores/subagents";
 import { ensureTabRuntime, replaceTabRuntime } from "../stores/tab-runtime";
 import { useTabsStore } from "../stores/tabs";
 import { useToastStore } from "../stores/toast";
-import { selectTodoCardVisible, useTodoStore } from "../stores/todo";
+import { selectTodoCardVisible, type TodoStore, useTodoStore } from "../stores/todo";
 import { type ToolsStore, useToolsStore } from "../stores/tools";
 import { useUiStore } from "../stores/ui";
 import { loadOlderTranscript, recoverTabSession } from "./session-hydration";
@@ -2149,6 +2149,45 @@ describe("hydrateSession streaming reconcile (F-HYDRATE)", () => {
 		subagents.resolve(success({ subagents: [] }));
 		goal.resolve(success({ enabled: false }));
 		await hydration;
+	});
+
+	it.each([
+		["with an empty todo list", { todoPhases: [] }],
+		["without the todo field (an older host)", {}],
+	])("commits a CLI tab's hydration end to end %s", async (_case, phases) => {
+		const { commandForTab } = installTabRoutedMockOmp();
+		const session = seedReadyTab("t-cli");
+		const messages = sessionRuntimeStore<MessagesStore>("t-cli", "messages")!;
+		messages.setState({ streamingMessage: assistantMessage, streamingText: "left over" });
+		const reply: AgentMessage = { role: "assistant", content: [{ type: "text", text: "from codex" }], timestamp: 2 };
+		const original = commandForTab.getMockImplementation()!;
+		commandForTab.mockImplementation(async (tabId, command) => {
+			if (command.type === "get_state")
+				return success({
+					sessionId: "s1",
+					cwd: "/alpha",
+					backend: { kind: "provider_cli", provider: "codex" },
+					isStreaming: false,
+					isCompacting: false,
+					fastModeEnabled: false,
+					fastModeActive: false,
+					messageCount: 1,
+					queuedMessageCount: 0,
+					...phases,
+				});
+			if (command.type === "get_transcript_page") return success({ messages: [reply], totalMessages: 1 });
+			return original(tabId, command);
+		});
+
+		await hydrateTabSession("t-cli");
+
+		expect(messages.getState().messages).toEqual([reply]);
+		expect(messages.getState().streamingMessage).toBeNull();
+		expect(messages.getState().streamingText).toBe("");
+		expect(session.getState().messageCount).toBe(1);
+		expect(sessionRuntimeStore<TodoStore>("t-cli", "todo")?.getState().phases).toEqual([]);
+		expect(commandForTab.mock.calls.some(([, command]) => command.type === "set_subagent_subscription")).toBe(true);
+		expect(commandForTab.mock.calls.some(([, command]) => command.type === "get_queue")).toBe(true);
 	});
 
 	it("hydrates a tab transcript through paginated RPC pages", async () => {
