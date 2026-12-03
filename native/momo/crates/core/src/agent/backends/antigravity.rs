@@ -563,12 +563,21 @@ pub fn acp_permission_response_frame(
 
 /// Returns `true` when a `toolPermission` / `permissionMode` / `agentMode` value is NOT a
 /// guaranteed strict/ask policy under Momo's `Ask` or `ReadOnly` modes (fail-closed allowlist so
-/// official auto-allow variants such as `auto-in-sandbox`, `accept-edits`, `always-proceed`,
-/// `auto`, `yolo`, or `turbo` are all rejected).
+/// official auto-allow variants such as `auto-in-sandbox`, `proceed-in-sandbox`, `accept-edits`,
+/// `always-proceed`, `auto`, `yolo`, or `turbo` are all rejected, while Google's official
+/// `request-review` review policy is accepted).
 fn is_permissive_policy_value(value: &str) -> bool {
     !matches!(
         value.trim().to_ascii_lowercase().as_str(),
-        "" | "strict" | "ask" | "default" | "review" | "prompt" | "interactive" | "plan"
+        "" | "strict"
+            | "ask"
+            | "default"
+            | "review"
+            | "request-review"
+            | "request_review"
+            | "prompt"
+            | "interactive"
+            | "plan"
     )
 }
 
@@ -1878,6 +1887,7 @@ impl Drop for ReplayingHistoryGuard {
 type AcpRpcWaiter = oneshot::Sender<Result<Value, AcpRpcFailure>>;
 
 struct AcpPendingPermission {
+    child_gen: u64,
     id: AcpRequestId,
     params: Value,
 }
@@ -2012,7 +2022,7 @@ struct AntigravitySessionRuntime {
     acp: tokio::sync::Mutex<Option<AcpSessionHandle>>,
     next_rpc_id: AtomicU64,
     next_child_gen: AtomicU64,
-    rpc_waiters: Arc<StdMutex<HashMap<u64, AcpRpcWaiter>>>,
+    rpc_waiters: Arc<StdMutex<HashMap<u64, (u64, AcpRpcWaiter)>>>,
     pending_permissions: Arc<StdMutex<HashMap<String, AcpPendingPermission>>>,
     active_turn_gen: Arc<StdMutex<Option<u64>>>,
     /// Child generation that currently owns `active_turn_gen`; late notifications from older
@@ -2090,9 +2100,17 @@ impl AntigravitySessionRuntime {
         let Some(pending) = pending else {
             return Ok(());
         };
-        let Some(tx) = self.current_stdin_tx() else {
+        let Some((active_gen, tx)) = self
+            .active_acp_stdin
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+        else {
             return Ok(());
         };
+        if active_gen != pending.child_gen {
+            return Ok(());
+        }
         // Re-check current active policy at response time (B3) so a stale card can never apply
         // a disallowed session grant or a mutating approval after a downgrade.
         let current_mode = self.current_approval_mode();
@@ -2139,6 +2157,7 @@ impl AntigravitySessionRuntime {
 
     fn start_rpc_call(
         &self,
+        child_gen: u64,
         stdin_tx: &mpsc::UnboundedSender<String>,
         frame: &Value,
     ) -> Result<(u64, oneshot::Receiver<Result<Value, AcpRpcFailure>>), AcpRpcFailure> {
@@ -2151,7 +2170,7 @@ impl AntigravitySessionRuntime {
         self.rpc_waiters
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .insert(id, tx);
+            .insert(id, (child_gen, tx));
         if let Err(err) = send_acp_frame(stdin_tx, frame) {
             self.rpc_waiters
                 .lock()
@@ -2164,12 +2183,13 @@ impl AntigravitySessionRuntime {
 
     async fn rpc_call_timed(
         &self,
+        child_gen: u64,
         stdin_tx: &mpsc::UnboundedSender<String>,
         frame: Value,
         timeout: std::time::Duration,
     ) -> Result<Value, AcpRpcFailure> {
         let method = frame["method"].as_str().unwrap_or("request").to_owned();
-        let (id, rx) = self.start_rpc_call(stdin_tx, &frame)?;
+        let (id, rx) = self.start_rpc_call(child_gen, stdin_tx, &frame)?;
         match tokio::time::timeout(timeout, rx).await {
             Ok(Ok(answer)) => answer,
             Ok(Err(_)) => Err(AcpRpcFailure::Agent(AgentError::Transport {
@@ -2322,6 +2342,7 @@ async fn apply_acp_mode(
     }
     let response = match runtime
         .rpc_call_timed(
+            handle.child_gen,
             &handle.stdin_tx,
             acp_session_set_mode_frame(runtime.next_id(), &handle.session_id, mode_id),
             AGY_ACP_HANDSHAKE_TIMEOUT,
@@ -2335,6 +2356,7 @@ async fn apply_acp_mode(
                 .unwrap_or("mode");
             match runtime
                 .rpc_call_timed(
+                    handle.child_gen,
                     &handle.stdin_tx,
                     acp_session_set_config_option_frame(
                         runtime.next_id(),
@@ -2416,12 +2438,18 @@ async fn verify_strict_acp_permission_policy(
         if let Some(target) = perm_opt
             .allowed_values
             .iter()
-            .find(|v| matches!(v.as_str(), "strict" | "ask" | "default"))
+            .find(|v| {
+                matches!(
+                    v.as_str(),
+                    "strict" | "ask" | "request-review" | "request_review" | "default"
+                )
+            })
             .cloned()
             && perm_opt.current_value.as_deref() != Some(target.as_str())
         {
             let res = runtime
                 .rpc_call_timed(
+                    handle.child_gen,
                     &handle.stdin_tx,
                     acp_session_set_config_option_frame(
                         runtime.next_id(),
@@ -2477,6 +2505,7 @@ async fn apply_acp_model(
     let rpc_result = if prefer_config_option {
         match runtime
             .rpc_call_timed(
+                handle.child_gen,
                 &handle.stdin_tx,
                 acp_session_set_config_option_frame(
                     runtime.next_id(),
@@ -2491,6 +2520,7 @@ async fn apply_acp_model(
             Ok(res) => Ok(res),
             Err(err) if err.is_method_not_found() || err.is_invalid_params() => runtime
                 .rpc_call_timed(
+                    handle.child_gen,
                     &handle.stdin_tx,
                     acp_session_set_model_frame(runtime.next_id(), &handle.session_id, model),
                     AGY_ACP_HANDSHAKE_TIMEOUT,
@@ -2502,6 +2532,7 @@ async fn apply_acp_model(
     } else {
         match runtime
             .rpc_call_timed(
+                handle.child_gen,
                 &handle.stdin_tx,
                 acp_session_set_model_frame(runtime.next_id(), &handle.session_id, model),
                 AGY_ACP_HANDSHAKE_TIMEOUT,
@@ -2511,6 +2542,7 @@ async fn apply_acp_model(
             Ok(res) => Ok(res),
             Err(err) if err.is_method_not_found() || err.is_invalid_params() => runtime
                 .rpc_call_timed(
+                    handle.child_gen,
                     &handle.stdin_tx,
                     acp_session_set_config_option_frame(
                         runtime.next_id(),
@@ -2585,6 +2617,7 @@ async fn apply_acp_effort(
         }
         let res = match runtime
             .rpc_call_timed(
+                handle.child_gen,
                 &handle.stdin_tx,
                 acp_session_set_config_option_frame(
                     runtime.next_id(),
@@ -2627,6 +2660,7 @@ async fn apply_acp_effort(
     // first, falling back to `thinking_level` only on invalid params. Never cache on error.
     let res = match runtime
         .rpc_call_timed(
+            handle.child_gen,
             &handle.stdin_tx,
             acp_session_set_config_option_frame(
                 runtime.next_id(),
@@ -2641,6 +2675,7 @@ async fn apply_acp_effort(
         Ok(res) => res,
         Err(err) if err.is_invalid_params() => match runtime
             .rpc_call_timed(
+                handle.child_gen,
                 &handle.stdin_tx,
                 acp_session_set_config_option_frame(
                     runtime.next_id(),
@@ -2791,23 +2826,33 @@ async fn ensure_acp_session(
                 let has_method = non_empty_str(obj, "method").is_some();
                 let id_val = obj.get("id").filter(|id| !id.is_null());
 
-                // 1. JSON-RPC response to a Momo request (`id` without `method`).
+                // 1. JSON-RPC response to a Momo request (`id` without `method`), fenced by `child_gen`.
                 if !has_method && let Some(id) = id_val {
-                    if let Some(num_id) = id.as_u64()
-                        && let Some(waiter) = runtime_sup
-                            .rpc_waiters
-                            .lock()
-                            .unwrap_or_else(|poisoned| poisoned.into_inner())
-                            .remove(&num_id)
-                    {
-                        let answer = match obj.get("error") {
-                            Some(err) if !err.is_null() => {
-                                let (code, message) = parse_acp_jsonrpc_error(err);
-                                Err(AcpRpcFailure::JsonRpc { code, message })
+                    if let Some(num_id) = id.as_u64() {
+                        let waiter = {
+                            let mut map = runtime_sup
+                                .rpc_waiters
+                                .lock()
+                                .unwrap_or_else(|poisoned| poisoned.into_inner());
+                            if map
+                                .get(&num_id)
+                                .is_some_and(|(owner_gen, _)| *owner_gen == child_gen)
+                            {
+                                map.remove(&num_id).map(|(_, w)| w)
+                            } else {
+                                None
                             }
-                            _ => Ok(obj.get("result").cloned().unwrap_or(Value::Null)),
                         };
-                        let _ = waiter.send(answer);
+                        if let Some(waiter) = waiter {
+                            let answer = match obj.get("error") {
+                                Some(err) if !err.is_null() => {
+                                    let (code, message) = parse_acp_jsonrpc_error(err);
+                                    Err(AcpRpcFailure::JsonRpc { code, message })
+                                }
+                                _ => Ok(obj.get("result").cloned().unwrap_or(Value::Null)),
+                            };
+                            let _ = waiter.send(answer);
+                        }
                     }
                     continue;
                 }
@@ -2862,6 +2907,7 @@ async fn ensure_acp_session(
                             .insert(
                                 key,
                                 AcpPendingPermission {
+                                    child_gen,
                                     id: typed_id,
                                     params,
                                 },
@@ -2999,7 +3045,7 @@ async fn ensure_acp_session(
                 .pending_permissions
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .clear();
+                .retain(|_, pending| pending.child_gen != child_gen);
 
             let exit_msg = match exit_status {
                 Some(status) if !status.success() => {
@@ -3008,13 +3054,24 @@ async fn ensure_acp_session(
                 _ if !stderr_tail.is_empty() => format!("agy acp exited: {stderr_tail}"),
                 _ => "agy acp process exited".to_owned(),
             };
-            let waiters: Vec<AcpRpcWaiter> = runtime_sup
-                .rpc_waiters
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .drain()
-                .map(|(_, w)| w)
-                .collect();
+            // Fence waiter draining by `child_gen` so an abandoned initial-connect supervisor
+            // exiting after cancellation can NEVER wipe a replacement child's `initialize` waiter.
+            let mut waiters: Vec<AcpRpcWaiter> = Vec::new();
+            {
+                let mut map = runtime_sup
+                    .rpc_waiters
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                let owned_ids: Vec<u64> = map
+                    .iter()
+                    .filter_map(|(&id, (owner_gen, _))| (*owner_gen == child_gen).then_some(id))
+                    .collect();
+                for id in owned_ids {
+                    if let Some((_, w)) = map.remove(&id) {
+                        waiters.push(w);
+                    }
+                }
+            }
             for waiter in waiters {
                 let _ = waiter.send(Err(AcpRpcFailure::Agent(AgentError::Transport {
                     message: exit_msg.clone(),
@@ -3050,6 +3107,7 @@ async fn ensure_acp_session(
         let handshake: Result<(String, Value), AgentError> = async {
             runtime
                 .rpc_call_timed(
+                    child_gen,
                     &stdin_tx,
                     acp_initialize_frame(runtime.next_id()),
                     AGY_ACP_HANDSHAKE_TIMEOUT,
@@ -3069,6 +3127,7 @@ async fn ensure_acp_session(
             let session_result = if let Some(resume_id) = existing_resume.as_deref() {
                 match runtime
                     .rpc_call_timed(
+                        child_gen,
                         &stdin_tx,
                         acp_session_resume_frame(runtime.next_id(), resume_id, &runtime.spec.cwd),
                         AGY_ACP_HANDSHAKE_TIMEOUT,
@@ -3081,6 +3140,7 @@ async fn ensure_acp_session(
                             ReplayingHistoryGuard::enter(&runtime.replaying_history);
                         match runtime
                             .rpc_call_timed(
+                                child_gen,
                                 &stdin_tx,
                                 acp_session_load_frame(
                                     runtime.next_id(),
@@ -3118,6 +3178,7 @@ async fn ensure_acp_session(
             } else {
                 runtime
                     .rpc_call_timed(
+                        child_gen,
                         &stdin_tx,
                         acp_session_new_frame(runtime.next_id(), &runtime.spec.cwd, system_prompt),
                         AGY_ACP_HANDSHAKE_TIMEOUT,
@@ -3671,30 +3732,33 @@ impl AgentAdapter for AntigravityCliAdapter {
                     &acp_session_id,
                     &effective_prompt,
                 );
-                let (prompt_id, mut prompt_rx) = match runtime_bg
-                    .start_rpc_call(&stdin_tx, &prompt_frame)
-                {
-                    Ok(pair) => pair,
-                    Err(err) => {
-                        *runtime_bg
-                            .active_turn_child
-                            .lock()
-                            .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
-                        let msg = err.into_agent_error().to_string();
-                        let _ = send_tagged(
-                            &tx,
-                            my_gen,
-                            &runtime_bg,
-                            failure("antigravity_error", msg),
-                        )
-                        .await;
-                        let _ =
-                            send_tagged(&tx, my_gen, &runtime_bg, finish(TurnFinishReason::Error))
-                                .await;
-                        runtime_bg.active_cancel.finish(turn_gen);
-                        return;
-                    }
-                };
+                let (prompt_id, mut prompt_rx) =
+                    match runtime_bg.start_rpc_call(child_gen, &stdin_tx, &prompt_frame) {
+                        Ok(pair) => pair,
+                        Err(err) => {
+                            *runtime_bg
+                                .active_turn_child
+                                .lock()
+                                .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+                            let msg = err.into_agent_error().to_string();
+                            let _ = send_tagged(
+                                &tx,
+                                my_gen,
+                                &runtime_bg,
+                                failure("antigravity_error", msg),
+                            )
+                            .await;
+                            let _ = send_tagged(
+                                &tx,
+                                my_gen,
+                                &runtime_bg,
+                                finish(TurnFinishReason::Error),
+                            )
+                            .await;
+                            runtime_bg.active_cancel.finish(turn_gen);
+                            return;
+                        }
+                    };
 
                 let mut closing: Vec<AgentEvent> = Vec::new();
                 tokio::select! {
@@ -6235,6 +6299,158 @@ done"#;
         }
         assert!(t1_interrupted, "Turn 1 must finish as Interrupted");
         assert_eq!(texts.concat(), "REPLACED");
+        adapter.stop(&mut session).await.unwrap();
+    }
+
+    #[test]
+    fn strict_policy_accepts_request_review_and_rejects_permissive_variants() {
+        assert!(!is_permissive_policy_value(""));
+        assert!(!is_permissive_policy_value("strict"));
+        assert!(!is_permissive_policy_value("request-review"));
+        assert!(!is_permissive_policy_value("request_review"));
+        assert!(!is_permissive_policy_value("Request-Review"));
+
+        for permissive in [
+            "proceed-in-sandbox",
+            "auto-in-sandbox",
+            "auto",
+            "yolo",
+            "proceed",
+            "always-proceed",
+            "accept-edits",
+            "dangerously-skip-permissions",
+        ] {
+            assert!(
+                is_permissive_policy_value(permissive),
+                "expected `{permissive}` to be rejected as permissive"
+            );
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let settings = dir.path().join("settings.json");
+
+        std::fs::write(&settings, r#"{"toolPermission":"request-review"}"#).unwrap();
+        inspect_agy_settings_file(&settings, ApprovalMode::Ask)
+            .expect("Google's official `request-review` policy must be accepted in Ask mode");
+
+        std::fs::write(&settings, r#"{"toolPermission":"request_review"}"#).unwrap();
+        inspect_agy_settings_file(&settings, ApprovalMode::Ask)
+            .expect("`request_review` policy must be accepted in Ask mode");
+
+        for permissive in ["proceed-in-sandbox", "auto"] {
+            std::fs::write(&settings, format!(r#"{{"toolPermission":"{permissive}"}}"#)).unwrap();
+            assert!(
+                inspect_agy_settings_file(&settings, ApprovalMode::Ask).is_err(),
+                "`{permissive}` must still be rejected in Ask mode"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn acp_cancelled_initial_connect_supervisor_exit_does_not_wipe_replacement_initialize_waiter()
+     {
+        // Cancel Turn 1 while its `ensure_acp_session` initial `initialize` is still pending and
+        // its abandoned supervisor takes ~350ms to finish reaping child #1. Immediately start
+        // Turn 2 whose child #2 answers `initialize` after ~750ms (after child #1's supervisor
+        // exits). Generation-fenced `rpc_waiters` ensure child #1's exit NEVER wipes child #2's
+        // `initialize` waiter, so Turn 2 completes cleanly.
+        let dir = tempfile::tempdir().unwrap();
+        let spawn_count = dir.path().join("spawn.count");
+        let child1_started = dir.path().join("child1.started");
+        let body = format!(
+            r#"count=$(cat "{spawn_count}" 2>/dev/null || echo 0)
+count=$((count + 1))
+echo "$count" > "{spawn_count}"
+if [ "$count" -eq 1 ]; then
+  trap 'sleep 0.35; exit 0' TERM
+  IFS= read -r _init_line
+  echo "started" > "{child1_started}"
+  sleep 10 &
+  wait $!
+  exit 0
+fi
+while IFS= read -r line; do
+  id=$(printf '%s\n' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*)
+      sleep 0.75
+      echo "{{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{{\"protocolVersion\":1}}}}"
+      ;;
+    *'"method":"session/new"'*|*'"method":"session/resume"'*)
+      echo "{{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{{\"sessionId\":\"conv-init-fence\",\"modes\":{{\"currentModeId\":\"default\"}}}}}}"
+      ;;
+    *'"method":"session/prompt"'*)
+      echo '{{"jsonrpc":"2.0","method":"session/update","params":{{"sessionId":"conv-init-fence","update":{{"sessionUpdate":"agent_message_chunk","content":{{"type":"text","text":"REPLACED_INIT_OK"}}}}}}}}'
+      echo "{{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{{\"stopReason\":\"end_turn\"}}}}"
+      ;;
+  esac
+done"#,
+            spawn_count = spawn_count.display(),
+            child1_started = child1_started.display(),
+        );
+        let adapter = AntigravityCliAdapter::with_binary(fake_agy(dir.path(), "1.5.23", &body));
+        let mut spec = SessionSpec::new("tab-init-fence", dir.path());
+        spec.approval_mode = ApprovalMode::FullAccess;
+        let mut session = adapter.start(spec).await.unwrap();
+        let mut events = session.take_events().unwrap();
+
+        let mut t1 = TurnInput::text("initial connect");
+        t1.turn_id = Some("t1".to_owned());
+        t1.turn_gen = Some(1);
+        adapter.send_turn(&session, t1).await.unwrap();
+
+        for _ in 0..80 {
+            if child1_started.exists() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        assert!(
+            child1_started.exists(),
+            "child #1 never received initialize"
+        );
+
+        // Cancel Turn 1 mid-handshake and immediately send Turn 2 so child #2's `initialize`
+        // waiter overlaps with child #1's delayed supervisor exit.
+        adapter.interrupt(&session).await.unwrap();
+        let mut t2 = TurnInput::text("replacement after cancelled init");
+        t2.turn_id = Some("t2".to_owned());
+        t2.turn_gen = Some(2);
+        adapter.send_turn(&session, t2).await.unwrap();
+
+        let mut t1_interrupted = false;
+        let mut t2_completed = false;
+        let mut texts = Vec::new();
+        while !t2_completed {
+            let ev = tokio::time::timeout(std::time::Duration::from_secs(15), events.recv())
+                .await
+                .expect("timed out waiting for replacement turn after cancelled initial connect")
+                .expect("event stream closed");
+            match ev {
+                AgentEvent::TextDelta { text, .. } => texts.push(text),
+                AgentEvent::TurnFinished {
+                    turn_id: Some(ref id),
+                    reason: TurnFinishReason::Interrupted,
+                    ..
+                } if id == "t1" => t1_interrupted = true,
+                AgentEvent::TurnFinished {
+                    turn_id: Some(ref id),
+                    reason,
+                    ..
+                } if id == "t2" => {
+                    assert_eq!(
+                        reason,
+                        TurnFinishReason::Completed,
+                        "replacement turn must succeed even when cancelled initial-connect supervisor exits"
+                    );
+                    t2_completed = true;
+                }
+                _ => {}
+            }
+        }
+        assert!(t1_interrupted, "Turn 1 must finish as Interrupted");
+        assert_eq!(texts.concat(), "REPLACED_INIT_OK");
         adapter.stop(&mut session).await.unwrap();
     }
 }

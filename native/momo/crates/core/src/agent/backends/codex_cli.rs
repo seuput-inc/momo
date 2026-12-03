@@ -1069,6 +1069,43 @@ impl AppServerTurnTracker {
             .flatten()
             .or_else(|| self.pending_turns.back().and_then(|item| item.turn_gen))
     }
+
+    /// Drains any in-flight or queued `app-server` turns that did not emit `TurnFinished` before
+    /// the server exited or was torn down, returning `(turn_gen, turn_id)` pairs in FIFO order
+    /// and resetting all tracker state so a replacement `app-server` starts clean.
+    fn drain_unfinished(
+        &mut self,
+        active_turn_id: Option<String>,
+    ) -> Vec<(Option<u64>, Option<String>)> {
+        let mut unfinished = Vec::new();
+        if let Some(in_flight_gen) = self.in_flight.take() {
+            let tid = active_turn_id
+                .as_ref()
+                .filter(|tid| self.by_turn_id.get(*tid).copied() == Some(in_flight_gen))
+                .cloned()
+                .or_else(|| {
+                    self.by_turn_id
+                        .iter()
+                        .find(|(_, gen_id)| **gen_id == in_flight_gen)
+                        .map(|(tid, _)| tid.clone())
+                })
+                .or(active_turn_id);
+            if let Some(ref id) = tid {
+                self.by_turn_id.remove(id);
+            }
+            unfinished.push((in_flight_gen, tid));
+        } else if let Some(tid) = active_turn_id
+            && let Some(turn_gen) = self.by_turn_id.remove(&tid)
+        {
+            unfinished.push((turn_gen, Some(tid)));
+        }
+        for item in self.pending_turns.drain(..) {
+            unfinished.push((item.turn_gen, item.turn_id));
+        }
+        self.pending_rpcs.clear();
+        self.by_turn_id.clear();
+        unfinished
+    }
 }
 
 async fn pump_codex_stream_inner<R: AsyncBufRead + Unpin>(
@@ -1571,10 +1608,15 @@ impl CodexSessionRuntime {
 
     /// The process ended: nothing it asked can be answered and none of Momo's requests will be.
     /// Generation-fenced so an exiting old `app-server` task can never wipe a newly attached
-    /// server's waiters or pending approval requests (#5).
-    fn on_app_server_exit(&self, server_gen: u64, why: &AgentError) {
+    /// server's waiters, pending approval requests, or active turn state (#5). Returns any
+    /// unfinished turns `(turn_gen, turn_id)` that still need a terminal `TurnFinished` event.
+    fn on_app_server_exit(
+        &self,
+        server_gen: u64,
+        why: &AgentError,
+    ) -> Vec<(Option<u64>, Option<String>)> {
         if self.app_server_gen.load(Ordering::SeqCst) != server_gen {
-            return;
+            return Vec::new();
         }
         self.server_requests
             .lock()
@@ -1590,12 +1632,24 @@ impl CodexSessionRuntime {
         for waiter in waiters {
             let _ = waiter.send(Err(why.clone()));
         }
+        let active_turn_id = self
+            .active_turn
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take();
+        self.interrupt_pending.store(false, Ordering::SeqCst);
+        self.app_server_turns
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .drain_unfinished(active_turn_id)
     }
 
     async fn shutdown_app_server_and_wait(&self) {
         self.decline_server_requests();
-        self.close_app_server_stdin();
+        // Cancel before closing stdin so `attach_app_server` observes explicit cancellation even
+        // if closing stdin causes the child to exit immediately on EOF.
         let _ = self.cancel_active_process();
+        self.close_app_server_stdin();
         *self
             .thread_id
             .lock()
@@ -2212,7 +2266,8 @@ fn attach_app_server<R, W>(
                 stream_cancelled = true;
             }
         }
-        let exit_event = match process {
+        stream_cancelled = stream_cancelled || cancel_rx.try_recv().is_ok();
+        let (was_cancelled, exit_event) = match process {
             Some(mut process) => {
                 let (cancelled, exit_status, stderr_tail) = finish_cli_child(
                     &mut process.child,
@@ -2222,13 +2277,15 @@ fn attach_app_server<R, W>(
                     stream_cancelled,
                 )
                 .await;
-                (!cancelled)
+                let was_cancelled = cancelled || cancel_rx.try_recv().is_ok();
+                let event = (!was_cancelled)
                     .then_some(exit_status)
                     .flatten()
                     .filter(|status| !status.success())
-                    .map(|status| runtime_bg.exit_error("codex app-server", status, &stderr_tail))
+                    .map(|status| runtime_bg.exit_error("codex app-server", status, &stderr_tail));
+                (was_cancelled, event)
             }
-            None => None,
+            None => (stream_cancelled, None),
         };
         let why = match &exit_event {
             Some(AgentEvent::Error { message, .. }) => AgentError::Provider {
@@ -2240,13 +2297,14 @@ fn attach_app_server<R, W>(
                 message: "codex app-server ended".to_owned(),
             },
         };
-        runtime_bg.on_app_server_exit(my_server_gen, &why);
+        let exit_gen = runtime_bg.exit_app_server_turn_gen();
+        let aborted_turns = runtime_bg.on_app_server_exit(my_server_gen, &why);
         if let Some(handle) = parser.resume_handle()
             && let Err(error) = runtime_bg.set_resume_handle(handle)
         {
             let _ = tx_bg
                 .send((
-                    runtime_bg.exit_app_server_turn_gen(),
+                    exit_gen,
                     AgentEvent::Error {
                         code: error.code().to_owned(),
                         message: error.to_string(),
@@ -2256,9 +2314,31 @@ fn attach_app_server<R, W>(
                 .await;
         }
         if let Some(event) = exit_event {
-            let _ = tx_bg
-                .send((runtime_bg.exit_app_server_turn_gen(), event))
-                .await;
+            let _ = tx_bg.send((exit_gen, event)).await;
+        }
+        for (aborted_gen, aborted_turn_id) in aborted_turns {
+            let ev = AgentEvent::TurnFinished {
+                turn_id: aborted_turn_id,
+                reason: if was_cancelled {
+                    TurnFinishReason::Interrupted
+                } else {
+                    TurnFinishReason::Error
+                },
+                resume_handle: runtime_bg.current_resume_handle().map(Box::new),
+            };
+            if let Err(error) = runtime_bg.observe_event(&ev) {
+                let _ = tx_bg
+                    .send((
+                        aborted_gen,
+                        AgentEvent::Error {
+                            code: error.code().to_owned(),
+                            message: error.to_string(),
+                            retryable: false,
+                        },
+                    ))
+                    .await;
+            }
+            let _ = tx_bg.send((aborted_gen, ev)).await;
         }
         runtime_bg.active_cancel.finish(turn_gen);
     });
@@ -5506,6 +5586,127 @@ done"#,
             .lines()
             .count();
         assert_eq!(spawn_count, 2, "expected clean app-server swap");
+        adapter.stop(&mut session).await.unwrap();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn codex_app_server_mid_turn_policy_downgrade_emits_interrupted_and_allows_next_turn() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let bin = dir.path().join("codex");
+        let spawns_log = dir.path().join("spawns.log");
+        let script = format!(
+            r#"#!/bin/sh
+if [ "$1" = "--version" ]; then echo "codex-cli 0.172.0"; exit 0; fi
+echo $$ >> "{spawns}"
+while IFS= read -r line; do
+  id=$(printf '%s\n' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*)
+      echo "{{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{{\"userAgent\":\"codex-test\"}}}}"
+      ;;
+    *'"method":"thread/start"'*|*'"method":"thread/resume"'*)
+      echo "{{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{{\"thread\":{{\"id\":\"thr-mid-1\"}},\"approvalPolicy\":\"untrusted\",\"approvalsReviewer\":\"user\",\"sandbox\":{{\"type\":\"workspaceWrite\",\"writableRoots\":[],\"networkAccess\":false,\"excludeTmpdirEnvVar\":true,\"excludeSlashTmp\":true}}}}}}"
+      ;;
+    *'"method":"turn/start"'*)
+      case "$line" in
+        *'"hang-turn-1"'*)
+          echo "{{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{{\"turn\":{{\"id\":\"turn-mid-1\"}}}}}}"
+          echo '{{"jsonrpc":"2.0","method":"turn/started","params":{{"turn":{{"id":"turn-mid-1"}}}}}}'
+          echo '{{"jsonrpc":"2.0","method":"item/agentMessage/delta","params":{{"delta":"partial-mid"}}}}'
+          sleep 30
+          ;;
+        *)
+          echo "{{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{{\"turn\":{{\"id\":\"turn-mid-2\"}}}}}}"
+          echo '{{"jsonrpc":"2.0","method":"turn/started","params":{{"turn":{{"id":"turn-mid-2"}}}}}}'
+          echo '{{"jsonrpc":"2.0","method":"item/agentMessage/delta","params":{{"delta":"after-downgrade"}}}}'
+          echo '{{"jsonrpc":"2.0","method":"turn/completed","params":{{"turn":{{"id":"turn-mid-2","status":"completed"}}}}}}'
+          ;;
+      esac
+      ;;
+  esac
+done"#,
+            spawns = spawns_log.display()
+        );
+        std::fs::write(&bin, script).unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let adapter = CodexCliAdapter::with_binary(bin);
+        let mut spec = SessionSpec::new("tab-codex-mid-downgrade", dir.path());
+        spec.approval_mode = ApprovalMode::Ask;
+        spec.allow_session_grants = true;
+        let mut session = adapter.start(spec).await.unwrap();
+        let mut events = session.take_events().unwrap();
+
+        let mut t1 = TurnInput::text("hang-turn-1");
+        t1.turn_id = Some("turn-mid-1".to_owned());
+        t1.turn_gen = Some(1);
+        adapter.send_turn(&session, t1).await.unwrap();
+
+        // Wait until Turn 1 is actively streaming on `app-server`.
+        while let Some(ev) = tokio::time::timeout(std::time::Duration::from_secs(10), events.recv())
+            .await
+            .expect("timed out waiting for Turn 1 streaming delta")
+        {
+            if matches!(ev, AgentEvent::TextDelta { ref text, .. } if text == "partial-mid") {
+                break;
+            }
+        }
+
+        // Downgrade `AskAndRemember -> Ask` (`allow_session_grants: true -> false`) MID-TURN.
+        adapter
+            .set_approval_policy(&session, ApprovalMode::Ask, false)
+            .await
+            .unwrap();
+
+        // The aborted in-flight turn MUST emit `TurnFinished(Interrupted)` so the lane never stays
+        // stuck in "working".
+        let mut saw_interrupted = false;
+        while let Some(ev) = tokio::time::timeout(std::time::Duration::from_secs(10), events.recv())
+            .await
+            .expect("timed out waiting for TurnFinished(Interrupted) on mid-turn policy swap")
+        {
+            if let AgentEvent::TurnFinished {
+                turn_id, reason, ..
+            } = ev
+            {
+                assert_eq!(reason, TurnFinishReason::Interrupted);
+                assert_eq!(turn_id.as_deref(), Some("turn-mid-1"));
+                saw_interrupted = true;
+                break;
+            }
+        }
+        assert!(
+            saw_interrupted,
+            "expected TurnFinished(Interrupted) when mid-turn policy swap replaces app-server"
+        );
+
+        // Subsequent turn MUST succeed cleanly on the replacement `app-server`.
+        let mut t2 = TurnInput::text("turn-2");
+        t2.turn_id = Some("turn-mid-2".to_owned());
+        t2.turn_gen = Some(2);
+        adapter.send_turn(&session, t2).await.unwrap();
+        let mut reply = String::new();
+        while let Some(ev) = tokio::time::timeout(std::time::Duration::from_secs(10), events.recv())
+            .await
+            .expect("timed out waiting for subsequent turn after mid-turn policy swap")
+        {
+            match ev {
+                AgentEvent::TextDelta { text, .. } => reply.push_str(&text),
+                AgentEvent::TurnFinished { reason, .. } => {
+                    assert_eq!(reason, TurnFinishReason::Completed);
+                    break;
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(reply, "after-downgrade");
+        let spawn_count = std::fs::read_to_string(&spawns_log)
+            .unwrap()
+            .lines()
+            .count();
+        assert_eq!(spawn_count, 2, "expected clean app-server replacement");
         adapter.stop(&mut session).await.unwrap();
     }
 }
