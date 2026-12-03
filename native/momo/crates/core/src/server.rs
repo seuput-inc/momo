@@ -244,6 +244,7 @@ pub fn registry() -> Registry {
     registry.add("core.echo", |call| Box::pin(echo(call)));
     crate::accounts::register(&mut registry);
     crate::agent::ipc::register(&mut registry);
+    crate::agent::cli_manager::ipc::register(&mut registry);
     crate::aimemory::register(&mut registry);
     crate::archive::register(&mut registry);
     crate::browsers::register(&mut registry);

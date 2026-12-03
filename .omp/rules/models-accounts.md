@@ -24,6 +24,8 @@ globs:
 
 - Settings › Accounts shows the registered account’s email and reported subscription tier when available. The Rust registry fills legacy v2 rows from their isolated Claude status, Codex ID token or single-account usage reading, or the Antigravity account’s vault record. The open Codex app-server can supply missing metadata. An OMP profile can contain several subscriptions, so its provider sign-ins keep their own tiers.
 
+- A CLI account's CLI (`claude`, `codex`, `agy`) that is not installed is installed by Momo when its sign-in, model refresh or session needs it (`agent/cli_manager`, see machine-setup-updates.md › Provider CLIs of Momo's CLI accounts); Settings › Accounts shows them in its CLI tools block.
+
 ### Registered account model catalogs
 - The composer reads the focused session host's registered accounts. A paired tab lists and refreshes through `remote:accounts`, and sends its account and model together through the paired tab command. Manage accounts follows that tab into Settings. An older paired host that lacks account RPC shows the host-update guidance (#127).
 - Rust core replaces an account’s cached picker rows after its provider returns a complete, nonempty catalog. Startup, account setup and the picker/settings read this through the account registry. The cached snapshot paints immediately. A 15-minute expiry, changed CLI executable or fallback snapshot schedules discovery. Manual refresh joins the active probe for that account. A failed probe preserves the last successful catalog.

@@ -2228,6 +2228,7 @@ impl AgentAdapter for CodexCliAdapter {
 
     fn start(&self, mut spec: SessionSpec) -> BoxFuture<'_, Result<AgentSession, AgentError>> {
         let resolved = self.resolve_binary();
+        let injected = self.binary_override.is_some() || self.discovery_env.is_some();
         let backend = self.id();
         let mode = self.transport_for(spec.approval_mode);
         let caps = Self::capabilities_for(mode);
@@ -2235,7 +2236,9 @@ impl AgentAdapter for CodexCliAdapter {
         let journal_store = self.journal_store.clone();
         let app_server = self.app_server.clone();
         Box::pin(async move {
-            let (binary, is_windows) = resolved?;
+            // A CLI that is missing is installed now (a new chat, a resumed one, a bot or a worker alike).
+            let (binary, is_windows) =
+                crate::agent::cli_manager::resolve_or_install(backend, resolved, injected).await?;
             if let Some(resume) = &spec.resume
                 && resume.backend != backend
             {

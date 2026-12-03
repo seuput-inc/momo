@@ -100,14 +100,46 @@ pub struct DiscoveryEnv {
     pub path_dirs: Vec<PathBuf>,
     pub extra_dirs: Vec<PathBuf>,
     pub managed_dirs: Vec<PathBuf>,
+    /// Binaries whose managed copy outranks the person's (their copy is outdated and Momo could not update it;
+    /// `cli_manager`).
+    pub managed_first: Vec<String>,
     pub pathext: Vec<String>,
     pub is_windows: bool,
 }
 
 impl DiscoveryEnv {
-    /// Captures the live host environment (`PATH`, `PATHEXT`, and well-known user bin locations).
+    /// Captures the live host environment plus Momo's managed CLI copies (`cli_manager`'s overlay), which is what every
+    /// adapter, sign-in and catalog lookup resolves through, so a CLI Momo just installed is found at once.
     pub fn from_host() -> Self {
+        let mut env = Self::from_host_system();
+        let overlay = crate::agent::cli_manager::host_overlay();
+        env.managed_dirs.extend(overlay.managed_dirs);
+        env.managed_first.extend(overlay.managed_first);
+        env
+    }
+
+    /// The live host environment alone (`PATH`, `PATHEXT`, and well-known user bin locations).
+    ///
+    /// `OMP_GUI_TEST_CLI_DIRS` (a PATH-style list, empty for none), which a test launch sets, replaces both, so the
+    /// developer's own `claude`/`codex`/`agy` never answer it (as `OMP_GUI_TEST_BREW_DIRS` does for Homebrew).
+    pub fn from_host_system() -> Self {
         let is_windows = cfg!(windows);
+        if let Some(test) = std::env::var_os("OMP_GUI_TEST_CLI_DIRS") {
+            return Self {
+                path_dirs: std::env::split_paths(&test)
+                    .filter(|dir| !dir.as_os_str().is_empty())
+                    .collect(),
+                extra_dirs: Vec::new(),
+                managed_dirs: Vec::new(),
+                managed_first: Vec::new(),
+                pathext: if is_windows {
+                    parse_windows_pathext(std::env::var_os("PATHEXT").as_deref())
+                } else {
+                    Vec::new()
+                },
+                is_windows,
+            };
+        }
         let path_dirs = std::env::var_os("PATH")
             .map(|raw| std::env::split_paths(&raw).collect())
             .unwrap_or_default();
@@ -131,6 +163,7 @@ impl DiscoveryEnv {
             path_dirs,
             extra_dirs,
             managed_dirs: Vec::new(),
+            managed_first: Vec::new(),
             pathext,
             is_windows,
         }
@@ -203,14 +236,24 @@ pub fn detect_cli_in(backend: BackendId, env: &DiscoveryEnv) -> InstalledBackend
     };
 
     let candidate_names = candidate_filenames(desc.binary_name, env);
-    let user_hit = find_in_dirs(&env.path_dirs, &candidate_names, env.is_windows)
-        .or_else(|| find_in_dirs(&env.extra_dirs, &candidate_names, env.is_windows));
-    let found = user_hit
-        .map(|path| (path, DiscoverySource::UserInstall))
-        .or_else(|| {
-            find_in_dirs(&env.managed_dirs, &candidate_names, env.is_windows)
-                .map(|path| (path, DiscoverySource::ManagedCopy))
-        });
+    let user_hit = || {
+        find_in_dirs(&env.path_dirs, &candidate_names, env.is_windows)
+            .or_else(|| find_in_dirs(&env.extra_dirs, &candidate_names, env.is_windows))
+            .map(|path| (path, DiscoverySource::UserInstall))
+    };
+    let managed_hit = || {
+        find_in_dirs(&env.managed_dirs, &candidate_names, env.is_windows)
+            .map(|path| (path, DiscoverySource::ManagedCopy))
+    };
+    let found = if env
+        .managed_first
+        .iter()
+        .any(|name| name == desc.binary_name)
+    {
+        managed_hit().or_else(user_hit)
+    } else {
+        user_hit().or_else(managed_hit)
+    };
 
     match found {
         Some((path, source)) => {
@@ -1303,6 +1346,9 @@ impl Drop for UnixParentDeathWatchdog {
 /// `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` attached while suspended; Unix process-group kill via
 /// `signal_group` + owner PGID registry + parent-death pipe watchdog).
 pub(crate) struct ChildProcessTree {
+    /// Counts a provider CLI as running while its tree lives, so an update never replaces files under it
+    /// (`cli_manager::track_process`).
+    _active: Option<crate::agent::cli_manager::ActiveUse>,
     #[cfg(windows)]
     tree: crate::sys::ProcessTree,
     #[cfg(unix)]
@@ -1323,6 +1369,7 @@ pub(crate) fn spawn_managed_child(
     cmd: &mut Command,
     cli_name: &str,
 ) -> Result<(Child, ChildProcessTree), AgentError> {
+    let active = crate::agent::cli_manager::track_process(Path::new(cmd.as_std().get_program()));
     #[cfg(windows)]
     {
         const CREATE_SUSPENDED: u32 = 0x0000_0004;
@@ -1333,7 +1380,13 @@ pub(crate) fn spawn_managed_child(
                 }
             })?;
         match attach_and_resume_windows(&child) {
-            Ok(tree) => Ok((child, ChildProcessTree { tree })),
+            Ok(tree) => Ok((
+                child,
+                ChildProcessTree {
+                    _active: active,
+                    tree,
+                },
+            )),
             Err(error) => {
                 let _ = child.start_kill();
                 tokio::spawn(async move {
@@ -1359,6 +1412,7 @@ pub(crate) fn spawn_managed_child(
         Ok((
             child,
             ChildProcessTree {
+                _active: active,
                 pgid,
                 reaped: false,
                 watchdog,
@@ -1370,7 +1424,7 @@ pub(crate) fn spawn_managed_child(
         let child = cmd.spawn().map_err(|error| AgentError::SpawnFailed {
             message: format!("failed to spawn {cli_name}: {error}"),
         })?;
-        Ok((child, ChildProcessTree {}))
+        Ok((child, ChildProcessTree { _active: active }))
     }
 }
 
@@ -1882,6 +1936,7 @@ mod tests {
             path_dirs: vec![dir.path().to_path_buf()],
             extra_dirs: Vec::new(),
             managed_dirs: Vec::new(),
+            managed_first: Vec::new(),
             pathext: vec![".exe".to_owned(), ".cmd".to_owned()],
             is_windows: true,
         };
@@ -1921,6 +1976,7 @@ mod tests {
             path_dirs: vec![user_dir.path().to_path_buf()],
             extra_dirs: Vec::new(),
             managed_dirs: vec![managed_dir.path().to_path_buf()],
+            managed_first: Vec::new(),
             pathext: Vec::new(),
             is_windows: false,
         };

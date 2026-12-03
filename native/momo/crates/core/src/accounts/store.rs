@@ -1169,6 +1169,14 @@ impl AccountRegistry {
                 {
                     discovery.path_dirs = std::env::split_paths(path).collect();
                 }
+                if self.discovery_env_override.is_none()
+                    && let BackendId::ProviderCli(kind) = backend
+                {
+                    crate::agent::cli_manager::ensure_cli_available(kind).await?;
+                    let installed = self.effective_discovery_env();
+                    discovery.managed_dirs = installed.managed_dirs;
+                    discovery.managed_first = installed.managed_first;
+                }
                 let binary = detect_cli_in(backend, &discovery)
                     .binary_path
                     .ok_or("Provider CLI is missing.")?;
@@ -2083,6 +2091,22 @@ impl AccountRegistry {
             };
         }
 
+        // A missing CLI is installed first (its progress shows in Settings › Accounts), then the sign-in carries on.
+        // An injected discovery environment (a test's) is looked at as it is.
+        if self.discovery_env_override.is_none()
+            && let Err(error) = crate::agent::cli_manager::ensure_cli_available(cli_kind).await
+        {
+            if fresh {
+                let _ = fs::remove_dir(&isolated_dir);
+            }
+            return AddCliStartResponse {
+                login_id: Some(login_id),
+                account: None,
+                auth_url: None,
+                status: "error".into(),
+                error: Some(redact_secrets(&error)),
+            };
+        }
         let env = self.effective_discovery_env();
         let cli_info = detect_cli_in(req.backend, &env);
         if cli_kind == ProviderCliKind::Antigravity

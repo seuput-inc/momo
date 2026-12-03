@@ -1636,12 +1636,15 @@ impl AgentAdapter for AntigravityCliAdapter {
 
     fn start(&self, mut spec: SessionSpec) -> BoxFuture<'_, Result<AgentSession, AgentError>> {
         let resolved = self.resolve_binary();
+        let injected = self.binary_override.is_some() || self.discovery_env.is_some();
         let backend = self.id();
         let caps = self.capabilities();
         let sessions = Arc::clone(&self.sessions);
         let journal_store = self.journal_store.clone();
         Box::pin(async move {
-            let (binary, is_windows) = resolved?;
+            // A CLI that is missing is installed now (a new chat, a resumed one, a bot or a worker alike).
+            let (binary, is_windows) =
+                crate::agent::cli_manager::resolve_or_install(backend, resolved, injected).await?;
             if let Some(resume) = &spec.resume
                 && resume.backend != backend
             {
@@ -2432,6 +2435,7 @@ mod tests {
             path_dirs: Vec::new(),
             extra_dirs: Vec::new(),
             managed_dirs: Vec::new(),
+            managed_first: Vec::new(),
             pathext: vec![".exe".to_owned(), ".cmd".to_owned()],
             is_windows: cfg!(windows),
         };

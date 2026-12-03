@@ -141,6 +141,7 @@ fn empty_discovery_env() -> DiscoveryEnv {
         path_dirs: Vec::new(),
         extra_dirs: Vec::new(),
         managed_dirs: Vec::new(),
+        managed_first: Vec::new(),
         pathext: if cfg!(windows) {
             vec![".cmd".into(), ".exe".into(), ".bat".into()]
         } else {
@@ -2461,6 +2462,7 @@ async fn codex_r4_omp_raw_ids_case_insensitive_azure_scrub_cleanup_tombstone_and
         path_dirs: vec![bin_dir.path().to_path_buf()],
         extra_dirs: Vec::new(),
         managed_dirs: Vec::new(),
+        managed_first: Vec::new(),
         is_windows: cfg!(windows),
         pathext: if cfg!(windows) {
             vec![".CMD".to_owned(), ".EXE".to_owned()]

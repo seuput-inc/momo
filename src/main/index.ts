@@ -128,6 +128,7 @@ import type { Autopilot } from "./autopilot";
 import { askBackgroundWork } from "./background-work";
 import { ItemFeedViewers, onBotsState } from "./bots";
 import { type BridgeConnectResult, BridgeHealth } from "./bridge-health";
+import { connectCliTools } from "./cli-tools";
 import { answersWithin, ConnectivityMonitor, PROBE_TIMEOUT_MS, probeTarget, reaches } from "./connectivity";
 import { ConnectorAccounts } from "./connector-accounts";
 import { CONSOLE_POLL_MS, ConsoleWindowWatch, listConsoleWindows } from "./console-window-watch";
@@ -2123,6 +2124,18 @@ const appStartup = app.whenReady().then(async () => {
 		},
 	});
 	tools = toolsClient;
+	// The provider CLIs of CLI accounts (claude, codex, agy): installed when a sign-in or session needs one, checked in
+	// the background under "Keep tools up to date" in a launch that checks on its own (a test launch only with
+	// OMP_GUI_TEST_CLI_TOOLS=1).
+	connectCliTools(core(), {
+		userData: app.getPath("userData"),
+		scheduled: scheduledUpdates("OMP_GUI_TEST_CLI_TOOLS"),
+		push: state => {
+			for (const win of BrowserWindow.getAllWindows()) {
+				if (!win.isDestroyed()) win.webContents.send(IPC_EVENTS.CLI_TOOLS_STATE, state);
+			}
+		},
+	});
 	const diagnostics: DiagnosticsDeps = {
 		system: () => ({
 			appVersion: appVersion(),

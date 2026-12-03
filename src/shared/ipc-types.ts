@@ -54,6 +54,7 @@ import type {
 import type { AutoCleanupAction, AutoCleanupReport } from "./auto-cleanup";
 import type { BotConnectorsApi } from "./bot-connectors";
 import type { BotsApi } from "./bots";
+import type { CliToolKind, CliToolsState } from "./cli-tools";
 import type { CliToolId, CliUpdateState } from "./cli-update";
 import type { CreditSpendState } from "./credit-spend";
 import type { AgentBrowserStatus, ChromiumBrowserId } from "./default-browser";
@@ -253,6 +254,8 @@ export const IPC_EVENTS = {
 	HOST_SCHEDULES_STATE: "host-schedules:state",
 	/** The tool CLIs' automatic updates changed (the core's `tools/cli`); payload is the whole CliUpdateState. */
 	CLI_UPDATE_STATE: "cli-update:state",
+	/** The provider CLIs' install and update state changed (the core's `agent/cli_manager`); payload is a CliToolsState. */
+	CLI_TOOLS_STATE: "cli-tools:state",
 	/** ai-memory's state changed (src/main/ai-memory/); payload is the whole AiMemoryState. */
 	AI_MEMORY_STATE: "ai-memory:state",
 	/** The extensions' automatic updates changed (the core's `tools/ext.rs`); payload is the whole ExtensionUpdateState. */
@@ -561,6 +564,14 @@ export const IPC_COMMANDS = {
 	CLI_UPDATE_GET_STATE: "cli-update:get-state",
 	/** Check and update one tool (a CliToolId) or all now, whatever the pref says (runs in the background) */
 	CLI_UPDATE_NOW: "cli-update:now",
+	/** The provider CLIs (the core's `agent/cli_manager`): whole CliToolsState snapshot */
+	CLI_TOOLS_GET_STATE: "cli-tools:get-state",
+	/** Install one CLI (a CliToolKind) when it is missing; progress arrives through CLI_TOOLS_STATE */
+	CLI_TOOLS_INSTALL: "cli-tools:install",
+	/** Check one CLI (or all) for a newer version now, without applying it */
+	CLI_TOOLS_CHECK: "cli-tools:check",
+	/** Check and update one CLI now (waits for its running sessions when its own updater would replace files) */
+	CLI_TOOLS_UPDATE: "cli-tools:update",
 	/** ai-memory (src/main/ai-memory/): whole AiMemoryState snapshot */
 	AI_MEMORY_GET_STATE: "ai-memory:get-state",
 	AI_MEMORY_RETRY: "ai-memory:retry",
@@ -3290,6 +3301,15 @@ export interface OmpApi {
 		/** Check and update `tool` (or every listed tool) now, whatever the pref says; progress arrives through `onState`. */
 		now(tool?: CliToolId): Promise<void>;
 		onState(callback: (state: CliUpdateState) => void): () => void;
+	};
+	/** The provider CLIs Momo's CLI accounts run: installed when missing, kept current (the core's `agent/cli_manager`). */
+	cliTools: {
+		getState(): Promise<CliToolsState>;
+		/** Each answers the state at once; the work runs on and reports through `onState`. */
+		install(cli: CliToolKind): Promise<CliToolsState>;
+		check(cli?: CliToolKind): Promise<CliToolsState>;
+		update(cli: CliToolKind): Promise<CliToolsState>;
+		onState(callback: (state: CliToolsState) => void): () => void;
 	};
 	/** ai-memory, Momo's memory (src/main/ai-memory/): state and read-only browsing of what it holds. Always on: no switch. */
 	aiMemory: {

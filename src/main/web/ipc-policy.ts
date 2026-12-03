@@ -580,6 +580,10 @@ export const IPC_POLICY: Record<IpcChannel, ChannelPolicy> = {
 	[C.HOST_DESKTOP_UPDATE]: { dir: "invoke", permission: "host-admin", mode: "pass" },
 	[C.CLI_UPDATE_GET_STATE]: { dir: "invoke", permission: "workspace", mode: "pass" },
 	[C.CLI_UPDATE_NOW]: { dir: "invoke", permission: "host-admin", mode: "pass" },
+	[C.CLI_TOOLS_GET_STATE]: { dir: "invoke", permission: "workspace", mode: "pass" },
+	[C.CLI_TOOLS_INSTALL]: { dir: "invoke", permission: "host-admin", mode: "pass" },
+	[C.CLI_TOOLS_CHECK]: { dir: "invoke", permission: "host-admin", mode: "pass" },
+	[C.CLI_TOOLS_UPDATE]: { dir: "invoke", permission: "host-admin", mode: "pass" },
 	[C.AI_MEMORY_GET_STATE]: { dir: "invoke", permission: "workspace", mode: "pass" },
 	[C.AI_MEMORY_RETRY]: { dir: "invoke", permission: "host-admin", mode: "pass" },
 	[C.AI_MEMORY_PURGE]: { dir: "invoke", permission: "host-admin", mode: "pass" },
@@ -738,6 +742,7 @@ export const IPC_POLICY: Record<IpcChannel, ChannelPolicy> = {
 	// Sent to desktop windows only: a paired page has no VM channel to act on.
 	[VMS_CHANGED]: { dir: "push", mode: "pass" },
 	[E.CLI_UPDATE_STATE]: { dir: "push", mode: "pass" },
+	[E.CLI_TOOLS_STATE]: { dir: "push", mode: "pass" },
 	[E.AI_MEMORY_STATE]: { dir: "push", mode: "pass" },
 	[E.EXTENSION_UPDATE_STATE]: { dir: "push", mode: "pass" },
 	[E.GITHUB_AUTH_STATE]: { dir: "push", mode: "pass" },

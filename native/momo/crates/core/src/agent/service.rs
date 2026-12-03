@@ -948,6 +948,7 @@ mod tests {
             path_dirs: vec![user_dir.path().to_path_buf()],
             extra_dirs: Vec::new(),
             managed_dirs: vec![managed_dir.path().to_path_buf()],
+            managed_first: Vec::new(),
             pathext: vec![".exe".to_owned(), ".cmd".to_owned()],
             is_windows: cfg!(windows),
         };

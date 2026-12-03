@@ -141,6 +141,7 @@ import {
 	familyEdits,
 } from "./fixture-board";
 import { WAVE_C_WEB_PEEKS } from "./fixture-chat-wave";
+import { createCliToolsFixture } from "./fixture-cli-tools";
 import { JOB_TREE_SUBAGENTS, jobTreeRows } from "./fixture-jobs";
 import { MCP_SERVERS } from "./fixture-mcp";
 import { memoryAnswer } from "./fixture-memory";
@@ -570,6 +571,7 @@ export function createHarnessTransport(prefs: Record<string, unknown>): { transp
 		if (channel === ITEMS_V2_CHANGED) itemVersion++;
 		for (const listener of listeners.get(channel) ?? []) listener(data);
 	};
+	const cliTools = createCliToolsFixture(emit);
 	const summaries = createHarnessSummaries({
 		subagentsOf: tabId => (tabId === "tab-1" ? openSessionSubagents() : []),
 		onChange: change => emit(IPC_EVENTS.SESSION_SUMMARIES_CHANGED, change),
@@ -1081,6 +1083,8 @@ export function createHarnessTransport(prefs: Record<string, unknown>): { transp
 		const payload: unknown = args[0];
 		const memory = memoryAnswer(channel, args);
 		if (memory) return memory.value;
+		const cli = cliTools.answer(channel, args);
+		if (cli) return cli.value;
 		switch (channel) {
 			case IPC_COMMANDS.GET_TABS:
 				return tabsFixture();

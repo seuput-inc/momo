@@ -10,6 +10,7 @@
 
 pub mod adapter;
 pub mod backends;
+pub mod cli_manager;
 pub mod ipc;
 pub mod journal;
 pub mod omp_adapter;

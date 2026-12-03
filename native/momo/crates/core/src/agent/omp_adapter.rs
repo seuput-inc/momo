@@ -591,6 +591,7 @@ mod tests {
             path_dirs: Vec::new(),
             extra_dirs: Vec::new(),
             managed_dirs: Vec::new(),
+            managed_first: Vec::new(),
             pathext: vec![".exe".to_owned()],
             is_windows: false,
         });

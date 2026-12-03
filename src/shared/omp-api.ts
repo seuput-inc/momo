@@ -95,6 +95,7 @@ import {
 	ITEMS_V2_CHANGED,
 	ITEMS_V2_QUERY,
 } from "./bots";
+import type { CliToolKind, CliToolsState } from "./cli-tools";
 import type { CliToolId, CliUpdateState } from "./cli-update";
 import type { CreditSpendState } from "./credit-spend";
 import type { DiagnosticBundleRequest, DiagnosticBundleResult } from "./diagnostic-bundle";
@@ -700,6 +701,15 @@ export function createOmpApi(transport: OmpTransport, native?: OmpApi["windowChr
 			now: (tool?: CliToolId) => transport.invoke(IPC_COMMANDS.CLI_UPDATE_NOW, tool) as Promise<void>,
 			onState: (callback: (state: CliUpdateState) => void) =>
 				subscribe<CliUpdateState>(IPC_EVENTS.CLI_UPDATE_STATE, callback),
+		},
+
+		cliTools: {
+			getState: () => transport.invoke(IPC_COMMANDS.CLI_TOOLS_GET_STATE) as Promise<CliToolsState>,
+			install: (cli: CliToolKind) => transport.invoke(IPC_COMMANDS.CLI_TOOLS_INSTALL, cli) as Promise<CliToolsState>,
+			check: (cli?: CliToolKind) => transport.invoke(IPC_COMMANDS.CLI_TOOLS_CHECK, cli) as Promise<CliToolsState>,
+			update: (cli: CliToolKind) => transport.invoke(IPC_COMMANDS.CLI_TOOLS_UPDATE, cli) as Promise<CliToolsState>,
+			onState: (callback: (state: CliToolsState) => void) =>
+				subscribe<CliToolsState>(IPC_EVENTS.CLI_TOOLS_STATE, callback),
 		},
 
 		aiMemory: {

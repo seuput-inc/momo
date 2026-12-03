@@ -335,6 +335,22 @@ const OWNED: &[Owned] = &[
         handler: crate::tools::ipc::ipc_cli_update_now,
     },
     Owned {
+        channel: "cli-tools:check",
+        handler: crate::agent::cli_manager::ipc::ipc_check,
+    },
+    Owned {
+        channel: "cli-tools:get-state",
+        handler: crate::agent::cli_manager::ipc::ipc_get_state,
+    },
+    Owned {
+        channel: "cli-tools:install",
+        handler: crate::agent::cli_manager::ipc::ipc_install,
+    },
+    Owned {
+        channel: "cli-tools:update",
+        handler: crate::agent::cli_manager::ipc::ipc_update,
+    },
+    Owned {
         channel: "connectivity:report",
         handler: crate::resume::ipc_connectivity_report,
     },
@@ -1286,6 +1302,7 @@ fn start(call: &Call) -> Result<Reply, Fault> {
     {
         crate::agent::ipc::configure_profile_dir(&dir);
         crate::accounts::configure_profile_dir(&dir);
+        crate::agent::cli_manager::configure_profile_dir(&dir);
         // Local VMs a previous run left in flight are resolved now (cleanup, status), not at the page's first look.
         crate::vms::ipc::resume_at_start(&dir);
         guard.user_data = Some(dir);

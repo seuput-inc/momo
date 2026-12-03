@@ -98,6 +98,7 @@ fn main() -> ExitCode {
         let dir = std::path::Path::new(&dir);
         momo_core::agent::ipc::configure_profile_dir(dir);
         momo_core::accounts::configure_profile_dir(dir);
+        momo_core::agent::cli_manager::configure_profile_dir(dir);
     }
     let served = runtime.block_on(async {
         // Main's synchronous calls (the pool, turn resume) come over their own connection.

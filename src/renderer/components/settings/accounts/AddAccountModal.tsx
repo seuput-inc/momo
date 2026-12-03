@@ -15,12 +15,14 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { type AccountRuntimeKind, ipcBackendDisplayName, ipcBackendsEqual } from "../../../../shared/account-channels";
 import type { AccountsProbeHostResponse, RegisteredAccount } from "../../../../shared/accounts";
 import type { BackendId } from "../../../../shared/agent-backends";
+import { cliToolForBackend } from "../../../../shared/cli-tools";
 import { copyText } from "../../../lib/format";
 import { useT } from "../../../lib/i18n";
 import { useAccountsStore as localAccountsStore } from "../../../stores/accounts";
 import { toast } from "../../../stores/toast";
 import { BackendMark } from "../../agent-backends/BackendMark";
 import { Badge, Banner, Button, Card, Input, ListRow, Modal, Spinner } from "../../common";
+import { CliInstallInline } from "./CliToolsBlock";
 
 interface PendingCliLoginState {
 	loginId: string;
@@ -278,6 +280,7 @@ export function AddAccountModal({
 		setStep("configure");
 	};
 
+	const inlineCli = cliToolForBackend(renew?.backend ?? selectedBackend);
 	const activeCliProbe = probe?.clis.find(item => ipcBackendsEqual(item.backend, selectedBackend));
 	const needsBaseUrl = selectedBackend.kind === "direct_api" && selectedBackend.provider === "open_ai_compatible";
 
@@ -619,6 +622,8 @@ export function AddAccountModal({
 							{error}
 						</Banner>
 					)}
+					{/* A missing CLI installs before its sign-in starts (on the host for a paired computer's page). */}
+					{submitting && !deviceName && inlineCli && <CliInstallInline cli={inlineCli} />}
 
 					{category === "provider_cli" && !renew && (
 						<>
