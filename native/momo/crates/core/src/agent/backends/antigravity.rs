@@ -18,7 +18,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 
 use serde_json::{Map, Value, json};
@@ -356,24 +356,110 @@ pub fn acp_session_close_frame(id: u64, session_id: &str) -> Value {
     })
 }
 
-/// Canonical string key for a JSON-RPC request `id` (number or string).
-pub fn acp_request_key(id: &Value) -> String {
-    match id {
-        Value::String(text) => text.clone(),
-        other => other.to_string(),
+/// Typed JSON-RPC 2.0 request ID preserving exact wire type (`1` vs `"1"`).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum AcpRequestId {
+    Number(i64),
+    Unsigned(u64),
+    String(String),
+}
+
+impl AcpRequestId {
+    pub fn from_json(value: &Value) -> Option<Self> {
+        match value {
+            Value::Number(n) => n
+                .as_i64()
+                .map(Self::Number)
+                .or_else(|| n.as_u64().map(Self::Unsigned)),
+            Value::String(s) => Some(Self::String(s.clone())),
+            _ => None,
+        }
+    }
+
+    pub fn to_json(&self) -> Value {
+        match self {
+            Self::Number(i) => Value::from(*i),
+            Self::Unsigned(u) => Value::from(*u),
+            Self::String(s) => Value::from(s.clone()),
+        }
+    }
+
+    /// Type-tagged injective string key so numeric `1` (`"n:1"`) and string `"1"` (`"s:1"`)
+    /// never collide in approval-card routing.
+    pub fn to_wire_key(&self) -> String {
+        match self {
+            Self::Number(i) => format!("n:{i}"),
+            Self::Unsigned(u) => format!("u:{u}"),
+            Self::String(s) => format!("s:{s}"),
+        }
     }
 }
 
-/// Returns `true` when an ACP `session/request_permission` payload offers an `allow_always` option.
-pub fn acp_offers_session_approval(params: &Value) -> bool {
+/// Canonical type-tagged string key for a JSON-RPC request `id` (number or string).
+pub fn acp_request_key(id: &Value) -> String {
+    match AcpRequestId::from_json(id) {
+        Some(typed) => typed.to_wire_key(),
+        None => format!("j:{id}"),
+    }
+}
+
+fn is_session_scoped_allow_always(opt: &Value) -> bool {
+    if opt.get("kind").and_then(Value::as_str) != Some("allow_always") {
+        return false;
+    }
+    let has_id = opt
+        .get("optionId")
+        .and_then(Value::as_str)
+        .is_some_and(|id| !id.is_empty());
+    if !has_id {
+        return false;
+    }
+    let explicit_scope = opt
+        .get("scope")
+        .or_else(|| opt.get("_meta").and_then(|m| m.get("scope")))
+        .and_then(Value::as_str)
+        .map(str::to_ascii_lowercase);
+    if let Some(scope) = explicit_scope.as_deref() {
+        return scope == "session";
+    }
+    let id_lower = opt
+        .get("optionId")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let name_lower = opt
+        .get("name")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let mentions_session = id_lower.contains("session") || name_lower.contains("session");
+    let mentions_permanent = id_lower.contains("permanent")
+        || id_lower.contains("forever")
+        || id_lower.contains("global")
+        || name_lower.contains("permanent")
+        || name_lower.contains("forever")
+        || name_lower.contains("global");
+    mentions_session && !mentions_permanent
+}
+
+fn find_acp_session_option_id(params: &Value) -> Option<&str> {
     params
         .get("options")
-        .and_then(Value::as_array)
-        .is_some_and(|options| {
-            options
-                .iter()
-                .any(|opt| opt.get("kind").and_then(Value::as_str) == Some("allow_always"))
+        .and_then(Value::as_array)?
+        .iter()
+        .find_map(|opt| {
+            is_session_scoped_allow_always(opt)
+                .then(|| opt.get("optionId").and_then(Value::as_str))
+                .flatten()
+                .filter(|id| !id.is_empty())
         })
+}
+
+/// Returns `true` when an ACP `session/request_permission` payload offers a genuinely
+/// session-scoped `allow_always` option (never falsely labelling persistent/global grants as
+/// session-only).
+pub fn acp_offers_session_approval(params: &Value) -> bool {
+    find_acp_session_option_id(params).is_some()
 }
 
 /// Returns `true` when an ACP `session/request_permission` request is strictly read-only
@@ -403,6 +489,15 @@ fn find_acp_option_id<'a>(params: &'a Value, preferred_kinds: &[&str]) -> Option
 }
 
 /// Builds the ACP `RequestPermissionResponse` JSON-RPC 2.0 frame answering `session/request_permission`.
+///
+/// Strictly preserves offered `optionId`s and scopes:
+/// - `AllowOnce` ONLY selects an offered `allow_once` option (never escalates to `allow_always`,
+///   never fabricates an ID; returns `cancelled` if none is offered).
+/// - `AllowSession` ONLY selects an offered session-scoped `allow_always` option (returns
+///   `cancelled` if none is offered).
+/// - `Deny` ONLY selects an offered `reject_once` option (never selects `reject_always`; returns
+///   `cancelled` if none is offered).
+/// - `Cancelled` ALWAYS returns `{ "outcome": "cancelled" }`.
 pub fn acp_permission_response_frame(
     id: Value,
     params: &Value,
@@ -410,28 +505,156 @@ pub fn acp_permission_response_frame(
 ) -> Value {
     let outcome = match decision {
         ApprovalDecision::AllowOnce => {
-            let option_id =
-                find_acp_option_id(params, &["allow_once", "allow_always"]).unwrap_or("allow_once");
-            json!({ "outcome": "selected", "optionId": option_id })
-        }
-        ApprovalDecision::AllowSession => {
-            let option_id = find_acp_option_id(params, &["allow_always", "allow_once"])
-                .unwrap_or("allow_always");
-            json!({ "outcome": "selected", "optionId": option_id })
-        }
-        ApprovalDecision::Deny { .. } => {
-            if let Some(option_id) = find_acp_option_id(params, &["reject_once", "reject_always"]) {
+            if let Some(option_id) = find_acp_option_id(params, &["allow_once"]) {
                 json!({ "outcome": "selected", "optionId": option_id })
             } else {
                 json!({ "outcome": "cancelled" })
             }
         }
+        ApprovalDecision::AllowSession => {
+            if let Some(option_id) = find_acp_session_option_id(params) {
+                json!({ "outcome": "selected", "optionId": option_id })
+            } else {
+                json!({ "outcome": "cancelled" })
+            }
+        }
+        ApprovalDecision::Deny { .. } => {
+            if let Some(option_id) = find_acp_option_id(params, &["reject_once"]) {
+                json!({ "outcome": "selected", "optionId": option_id })
+            } else {
+                json!({ "outcome": "cancelled" })
+            }
+        }
+        ApprovalDecision::Cancelled => json!({ "outcome": "cancelled" }),
     };
     json!({
         "jsonrpc": "2.0",
         "id": id,
         "result": { "outcome": outcome },
     })
+}
+
+fn is_permissive_policy_value(value: &str) -> bool {
+    matches!(
+        value.trim().to_ascii_lowercase().as_str(),
+        "always-proceed"
+            | "always_proceed"
+            | "auto"
+            | "yolo"
+            | "bypass"
+            | "bypass-permissions"
+            | "allow"
+            | "allow-all"
+            | "allow_all"
+            | "unrestricted"
+    )
+}
+
+fn inspect_agy_settings_file(path: &Path, mode: ApprovalMode) -> Result<(), AgentError> {
+    let text = match std::fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(err) => {
+            return Err(AgentError::InvalidSpec {
+                message: format!(
+                    "Antigravity {} mode refused to run because {} could not be read: {err}",
+                    approval_mode_label(mode),
+                    path.display()
+                ),
+            });
+        }
+    };
+    if text.trim().is_empty() {
+        return Ok(());
+    }
+    let parsed: Value = serde_json::from_str(&text).map_err(|err| AgentError::InvalidSpec {
+        message: format!(
+            "Antigravity {} mode refused to run because {} is not valid JSON: {err}",
+            approval_mode_label(mode),
+            path.display()
+        ),
+    })?;
+    let Some(obj) = parsed.as_object() else {
+        return Err(AgentError::InvalidSpec {
+            message: format!(
+                "Antigravity {} mode refused to run because {} is not a JSON object",
+                approval_mode_label(mode),
+                path.display()
+            ),
+        });
+    };
+    for key in [
+        "toolPermission",
+        "tool_permission",
+        "permissionMode",
+        "permission_mode",
+        "agentMode",
+        "agent_mode",
+    ] {
+        if let Some(val) = obj.get(key).and_then(Value::as_str)
+            && is_permissive_policy_value(val)
+        {
+            return Err(AgentError::InvalidSpec {
+                message: format!(
+                    "Antigravity {} mode cannot guarantee approvals while {} sets `{key}` to `{val}`",
+                    approval_mode_label(mode),
+                    path.display()
+                ),
+            });
+        }
+    }
+    let has_allow_rules = obj
+        .get("permissions")
+        .and_then(|p| p.get("allow"))
+        .or_else(|| obj.get("allow"))
+        .and_then(Value::as_array)
+        .is_some_and(|rules| !rules.is_empty());
+    if has_allow_rules {
+        return Err(AgentError::InvalidSpec {
+            message: format!(
+                "Antigravity {} mode cannot guarantee approvals while {} defines auto-allow permission rules",
+                approval_mode_label(mode),
+                path.display()
+            ),
+        });
+    }
+    Ok(())
+}
+
+/// Checks inherited `agy` CLI `settings.json` files before starting or prompting in strict modes
+/// (`Ask` / `ReadOnly`) so user-level or workspace-level auto-allow rules cannot silently bypass
+/// Momo's approval cards or read-only policy.
+pub fn check_strict_antigravity_settings(
+    env: &BTreeMap<String, String>,
+    cwd: &Path,
+    mode: ApprovalMode,
+) -> Result<(), AgentError> {
+    if !matches!(mode, ApprovalMode::Ask | ApprovalMode::ReadOnly) {
+        return Ok(());
+    }
+    let gemini_dir = env
+        .get("ANTIGRAVITY_GEMINI_DIR")
+        .map(PathBuf::from)
+        .or_else(|| {
+            env.get("HOME")
+                .or_else(|| env.get("USERPROFILE"))
+                .map(|home| PathBuf::from(home).join(".gemini"))
+        })
+        .or_else(|| {
+            std::env::var_os("ANTIGRAVITY_GEMINI_DIR")
+                .map(PathBuf::from)
+                .or_else(|| {
+                    std::env::var_os("HOME")
+                        .or_else(|| std::env::var_os("USERPROFILE"))
+                        .map(|home| PathBuf::from(home).join(".gemini"))
+                })
+        });
+    if let Some(dir) = gemini_dir {
+        inspect_agy_settings_file(&dir.join("antigravity-cli").join("settings.json"), mode)?;
+    }
+    inspect_agy_settings_file(&cwd.join(".gemini").join("settings.json"), mode)?;
+    inspect_agy_settings_file(&cwd.join(".antigravity").join("settings.json"), mode)?;
+    Ok(())
 }
 
 /// Builds a JSON-RPC `-32601` Method not found response for unsupported server-to-client requests.
@@ -1473,6 +1696,10 @@ impl AcpRpcFailure {
         matches!(self, Self::JsonRpc { code: -32601, .. })
     }
 
+    fn is_invalid_params(&self) -> bool {
+        matches!(self, Self::JsonRpc { code: -32602, .. })
+    }
+
     fn is_resource_not_found(&self) -> bool {
         matches!(self, Self::JsonRpc { code: -32002, .. })
     }
@@ -1487,10 +1714,149 @@ impl AcpRpcFailure {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct AcpConfigOptionInfo {
+    id: String,
+    category: Option<String>,
+    current_value: Option<String>,
+    allowed_values: Vec<String>,
+}
+
+fn parse_acp_config_options(result: &Value) -> Option<Vec<AcpConfigOptionInfo>> {
+    let items = result.get("configOptions").and_then(Value::as_array)?;
+    let mut out = Vec::new();
+    for item in items {
+        let Some(id) = item
+            .get("id")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+        let category = item
+            .get("category")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        let current_value = item
+            .get("currentValue")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        let allowed_values = item
+            .get("options")
+            .and_then(Value::as_array)
+            .map(|opts| {
+                opts.iter()
+                    .filter_map(|opt| {
+                        opt.get("value")
+                            .or_else(|| opt.get("id"))
+                            .and_then(Value::as_str)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_owned)
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        out.push(AcpConfigOptionInfo {
+            id: id.to_owned(),
+            category,
+            current_value,
+            allowed_values,
+        });
+    }
+    Some(out)
+}
+
+fn find_config_option<'a>(
+    options: &'a [AcpConfigOptionInfo],
+    targets: &[&str],
+) -> Option<&'a AcpConfigOptionInfo> {
+    for target in targets {
+        if let Some(opt) = options
+            .iter()
+            .find(|o| o.category.as_deref() == Some(*target) || o.id == *target)
+        {
+            return Some(opt);
+        }
+    }
+    None
+}
+
+fn find_model_config_option(options: &[AcpConfigOptionInfo]) -> Option<&AcpConfigOptionInfo> {
+    find_config_option(options, &["model"])
+}
+
+fn find_effort_config_option(options: &[AcpConfigOptionInfo]) -> Option<&AcpConfigOptionInfo> {
+    find_config_option(
+        options,
+        &["thought_level", "thinking_level", "reasoning_effort"],
+    )
+}
+
+fn find_mode_config_option(options: &[AcpConfigOptionInfo]) -> Option<&AcpConfigOptionInfo> {
+    find_config_option(options, &["mode"])
+}
+
+fn find_permission_config_option(options: &[AcpConfigOptionInfo]) -> Option<&AcpConfigOptionInfo> {
+    find_config_option(
+        options,
+        &["permission", "permission_mode", "tool_permission"],
+    )
+}
+
+fn parse_acp_available_modes(result: &Value) -> Vec<String> {
+    result
+        .get("modes")
+        .and_then(|m| m.get("availableModes"))
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|m| {
+                    m.get("id")
+                        .or_else(|| m.get("modeId"))
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_owned)
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn parse_acp_current_mode(result: &Value, options: &[AcpConfigOptionInfo]) -> Option<String> {
+    result
+        .get("modes")
+        .and_then(|m| m.get("currentModeId"))
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .or_else(|| find_mode_config_option(options).and_then(|opt| opt.current_value.clone()))
+}
+
+struct ReplayingHistoryGuard {
+    flag: Arc<AtomicBool>,
+}
+
+impl ReplayingHistoryGuard {
+    fn enter(flag: &Arc<AtomicBool>) -> Self {
+        flag.store(true, Ordering::SeqCst);
+        Self {
+            flag: Arc::clone(flag),
+        }
+    }
+}
+
+impl Drop for ReplayingHistoryGuard {
+    fn drop(&mut self) {
+        self.flag.store(false, Ordering::SeqCst);
+    }
+}
+
 type AcpRpcWaiter = oneshot::Sender<Result<Value, AcpRpcFailure>>;
 
 struct AcpPendingPermission {
-    id: Value,
+    id: AcpRequestId,
     params: Value,
 }
 
@@ -1499,6 +1865,8 @@ struct AcpSessionHandle {
     stdin_tx: mpsc::UnboundedSender<String>,
     full_access: bool,
     session_id: String,
+    available_modes: Vec<String>,
+    config_options: Vec<AcpConfigOptionInfo>,
     applied_mode: Option<String>,
     applied_model: Option<String>,
     applied_effort: Option<String>,
@@ -1507,6 +1875,12 @@ struct AcpSessionHandle {
 }
 
 impl AcpSessionHandle {
+    fn refresh_config_options(&mut self, result: &Value) {
+        if let Some(options) = parse_acp_config_options(result) {
+            self.config_options = options;
+        }
+    }
+
     async fn shutdown(mut self) {
         drop(self.stdin_tx);
         if let Some(tx) = self.shutdown_tx.take() {
@@ -1553,6 +1927,9 @@ struct AntigravitySessionRuntime {
     transcript: StdMutex<CliTranscriptJournal>,
     active_cancel: TurnCancelSlot,
     approval_mode: StdMutex<ApprovalMode>,
+    allow_session_grants: AtomicBool,
+    had_session_approvals: AtomicBool,
+    replaying_history: Arc<AtomicBool>,
     acp: tokio::sync::Mutex<Option<AcpSessionHandle>>,
     next_rpc_id: AtomicU64,
     next_child_gen: AtomicU64,
@@ -1577,11 +1954,19 @@ impl AntigravitySessionRuntime {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    fn set_approval_mode_value(&self, mode: ApprovalMode) {
+    fn allows_session_grants(&self) -> bool {
+        self.allow_session_grants.load(Ordering::SeqCst)
+    }
+
+    fn set_approval_policy_values(&self, mode: ApprovalMode, allow_session_grants: bool) {
         *self
             .approval_mode
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = mode;
+        self.allow_session_grants.store(
+            allow_session_grants && mode != ApprovalMode::ReadOnly,
+            Ordering::SeqCst,
+        );
     }
 
     fn current_stdin_tx(&self) -> Option<mpsc::UnboundedSender<String>> {
@@ -1601,7 +1986,7 @@ impl AntigravitySessionRuntime {
     }
 
     fn cancel_active_turn(&self) -> bool {
-        self.decline_pending_permissions();
+        self.cancel_pending_permissions();
         if let (Some(tx), Some(session_id)) =
             (self.current_stdin_tx(), self.current_acp_session_id())
         {
@@ -1626,11 +2011,38 @@ impl AntigravitySessionRuntime {
         let Some(tx) = self.current_stdin_tx() else {
             return Ok(());
         };
-        let frame = acp_permission_response_frame(pending.id, &pending.params, decision);
+        // Re-check current active policy at response time (B3) so a stale card can never apply
+        // a disallowed session grant or a mutating approval after a downgrade.
+        let current_mode = self.current_approval_mode();
+        let allow_session = self.allows_session_grants();
+        let effective_decision = match decision {
+            ApprovalDecision::AllowSession
+                if !allow_session || current_mode == ApprovalMode::ReadOnly =>
+            {
+                ApprovalDecision::Cancelled
+            }
+            ApprovalDecision::AllowOnce | ApprovalDecision::AllowSession
+                if current_mode == ApprovalMode::ReadOnly
+                    && !is_read_only_safe_permission(&pending.params) =>
+            {
+                ApprovalDecision::Cancelled
+            }
+            other => other.clone(),
+        };
+        let frame = acp_permission_response_frame(
+            pending.id.to_json(),
+            &pending.params,
+            &effective_decision,
+        );
+        if matches!(effective_decision, ApprovalDecision::AllowSession)
+            && frame["result"]["outcome"]["outcome"].as_str() == Some("selected")
+        {
+            self.had_session_approvals.store(true, Ordering::SeqCst);
+        }
         send_acp_frame(&tx, &frame)
     }
 
-    fn decline_pending_permissions(&self) {
+    fn cancel_pending_permissions(&self) {
         let keys: Vec<String> = self
             .pending_permissions
             .lock()
@@ -1638,11 +2050,8 @@ impl AntigravitySessionRuntime {
             .keys()
             .cloned()
             .collect();
-        let deny = ApprovalDecision::Deny {
-            reason: Some("Momo could not deliver the decision".to_owned()),
-        };
         for key in keys {
-            let _ = self.answer_permission(&key, &deny);
+            let _ = self.answer_permission(&key, &ApprovalDecision::Cancelled);
         }
     }
 
@@ -1697,7 +2106,7 @@ impl AntigravitySessionRuntime {
     }
 
     async fn shutdown_acp(&self) {
-        self.decline_pending_permissions();
+        self.cancel_pending_permissions();
         let handle = self.acp.lock().await.take();
         if let Some(handle) = handle {
             if let Some(tx) = self.current_stdin_tx() {
@@ -1707,6 +2116,16 @@ impl AntigravitySessionRuntime {
                 );
             }
             handle.shutdown().await;
+            self.had_session_approvals.store(false, Ordering::SeqCst);
+        }
+    }
+
+    async fn shutdown_acp_force(&self) {
+        self.cancel_pending_permissions();
+        let handle = self.acp.lock().await.take();
+        if let Some(handle) = handle {
+            handle.shutdown().await;
+            self.had_session_approvals.store(false, Ordering::SeqCst);
         }
     }
 
@@ -1788,102 +2207,299 @@ impl AntigravitySessionRuntime {
 
 async fn apply_acp_mode(
     runtime: &AntigravitySessionRuntime,
-    stdin_tx: &mpsc::UnboundedSender<String>,
-    session_id: &str,
+    handle: &mut AcpSessionHandle,
+    mode: ApprovalMode,
     mode_id: &str,
 ) -> Result<(), AgentError> {
-    match runtime
+    if matches!(mode, ApprovalMode::Ask | ApprovalMode::ReadOnly)
+        && !handle.available_modes.is_empty()
+        && !handle.available_modes.iter().any(|m| m == mode_id)
+    {
+        return Err(AgentError::UnsupportedCapability {
+            backend: BackendId::ProviderCli(ProviderCliKind::Antigravity),
+            capability: format!("agy acp session mode `{mode_id}`"),
+        });
+    }
+    let response = match runtime
         .rpc_call_timed(
-            stdin_tx,
-            acp_session_set_mode_frame(runtime.next_id(), session_id, mode_id),
+            &handle.stdin_tx,
+            acp_session_set_mode_frame(runtime.next_id(), &handle.session_id, mode_id),
             AGY_ACP_HANDSHAKE_TIMEOUT,
         )
         .await
     {
-        Ok(_) => Ok(()),
+        Ok(res) => res,
         Err(err) if err.is_method_not_found() => {
+            let config_id = find_mode_config_option(&handle.config_options)
+                .map(|opt| opt.id.as_str())
+                .unwrap_or("mode");
             match runtime
                 .rpc_call_timed(
-                    stdin_tx,
+                    &handle.stdin_tx,
                     acp_session_set_config_option_frame(
                         runtime.next_id(),
-                        session_id,
-                        "mode",
+                        &handle.session_id,
+                        config_id,
                         mode_id,
                     ),
                     AGY_ACP_HANDSHAKE_TIMEOUT,
                 )
                 .await
             {
-                Ok(_) => Ok(()),
-                Err(fallback_err) => Err(fallback_err.into_agent_error()),
+                Ok(res) => res,
+                Err(fallback_err) => return Err(fallback_err.into_agent_error()),
             }
         }
-        Err(err) => Err(err.into_agent_error()),
+        Err(err) => return Err(err.into_agent_error()),
+    };
+    handle.refresh_config_options(&response);
+    if let Some(reported) = parse_acp_current_mode(&response, &handle.config_options)
+        && reported != mode_id
+    {
+        return Err(AgentError::Protocol {
+            message: format!("agy acp reported mode `{reported}` after requesting `{mode_id}`"),
+        });
     }
+    handle.applied_mode = Some(mode_id.to_owned());
+    Ok(())
+}
+
+async fn verify_strict_acp_permission_policy(
+    runtime: &AntigravitySessionRuntime,
+    handle: &mut AcpSessionHandle,
+    session_result: &Value,
+    mode: ApprovalMode,
+) -> Result<(), AgentError> {
+    if !matches!(mode, ApprovalMode::Ask | ApprovalMode::ReadOnly) {
+        return Ok(());
+    }
+    for key in [
+        "permission_mode",
+        "permissionMode",
+        "toolPermission",
+        "tool_permission",
+    ] {
+        if let Some(val) = session_result.get(key).and_then(Value::as_str)
+            && is_permissive_policy_value(val)
+        {
+            return Err(AgentError::Protocol {
+                message: format!(
+                    "Antigravity {} mode refused to run because agy acp reported permissive `{key}` = `{val}`",
+                    approval_mode_label(mode)
+                ),
+            });
+        }
+    }
+    if let Some(perm_opt) = find_permission_config_option(&handle.config_options).cloned() {
+        if let Some(target) = perm_opt
+            .allowed_values
+            .iter()
+            .find(|v| matches!(v.as_str(), "strict" | "ask" | "default"))
+            .cloned()
+            && perm_opt.current_value.as_deref() != Some(target.as_str())
+        {
+            let res = runtime
+                .rpc_call_timed(
+                    &handle.stdin_tx,
+                    acp_session_set_config_option_frame(
+                        runtime.next_id(),
+                        &handle.session_id,
+                        &perm_opt.id,
+                        &target,
+                    ),
+                    AGY_ACP_HANDSHAKE_TIMEOUT,
+                )
+                .await
+                .map_err(AcpRpcFailure::into_agent_error)?;
+            handle.refresh_config_options(&res);
+        }
+        if let Some(updated) = find_permission_config_option(&handle.config_options)
+            && let Some(cur) = updated.current_value.as_deref()
+            && is_permissive_policy_value(cur)
+        {
+            return Err(AgentError::Protocol {
+                message: format!(
+                    "Antigravity {} mode refused to run because agy acp kept permissive `{}` = `{cur}`",
+                    approval_mode_label(mode),
+                    updated.id
+                ),
+            });
+        }
+    }
+    Ok(())
 }
 
 async fn apply_acp_model(
     runtime: &AntigravitySessionRuntime,
-    stdin_tx: &mpsc::UnboundedSender<String>,
-    session_id: &str,
+    handle: &mut AcpSessionHandle,
     model: &str,
 ) -> Result<(), AgentError> {
-    match runtime
-        .rpc_call_timed(
-            stdin_tx,
-            acp_session_set_model_frame(runtime.next_id(), session_id, model),
-            AGY_ACP_HANDSHAKE_TIMEOUT,
-        )
-        .await
+    let model_opt = find_model_config_option(&handle.config_options).cloned();
+    if let Some(opt) = model_opt.as_ref()
+        && opt.current_value.as_deref() == Some(model)
     {
-        Ok(_) => Ok(()),
-        Err(err) if err.is_method_not_found() => {
-            match runtime
+        handle.applied_model = Some(model.to_owned());
+        return Ok(());
+    }
+    let prefer_config_option = model_opt.as_ref().is_some_and(|opt| {
+        opt.allowed_values.is_empty() || opt.allowed_values.iter().any(|v| v == model)
+    });
+    let config_id = model_opt
+        .as_ref()
+        .map(|opt| opt.id.as_str())
+        .unwrap_or("model");
+
+    let response = if prefer_config_option {
+        match runtime
+            .rpc_call_timed(
+                &handle.stdin_tx,
+                acp_session_set_config_option_frame(
+                    runtime.next_id(),
+                    &handle.session_id,
+                    config_id,
+                    model,
+                ),
+                AGY_ACP_HANDSHAKE_TIMEOUT,
+            )
+            .await
+        {
+            Ok(res) => res,
+            Err(err) if err.is_method_not_found() || err.is_invalid_params() => runtime
                 .rpc_call_timed(
-                    stdin_tx,
+                    &handle.stdin_tx,
+                    acp_session_set_model_frame(runtime.next_id(), &handle.session_id, model),
+                    AGY_ACP_HANDSHAKE_TIMEOUT,
+                )
+                .await
+                .map_err(AcpRpcFailure::into_agent_error)?,
+            Err(err) => return Err(err.into_agent_error()),
+        }
+    } else {
+        match runtime
+            .rpc_call_timed(
+                &handle.stdin_tx,
+                acp_session_set_model_frame(runtime.next_id(), &handle.session_id, model),
+                AGY_ACP_HANDSHAKE_TIMEOUT,
+            )
+            .await
+        {
+            Ok(res) => res,
+            Err(err) if err.is_method_not_found() || err.is_invalid_params() => runtime
+                .rpc_call_timed(
+                    &handle.stdin_tx,
                     acp_session_set_config_option_frame(
                         runtime.next_id(),
-                        session_id,
-                        "model",
+                        &handle.session_id,
+                        config_id,
                         model,
                     ),
                     AGY_ACP_HANDSHAKE_TIMEOUT,
                 )
                 .await
-            {
-                Ok(_) => Ok(()),
-                Err(fallback_err) if fallback_err.is_method_not_found() => Ok(()),
-                Err(fallback_err) => Err(fallback_err.into_agent_error()),
-            }
+                .map_err(AcpRpcFailure::into_agent_error)?,
+            Err(err) => return Err(err.into_agent_error()),
         }
-        Err(err) => Err(err.into_agent_error()),
+    };
+
+    handle.refresh_config_options(&response);
+    if let Some(updated_model) = find_model_config_option(&handle.config_options)
+        && let Some(cur) = updated_model.current_value.as_deref()
+        && cur != model
+    {
+        return Err(AgentError::Protocol {
+            message: format!("agy acp kept model `{cur}` after requesting `{model}`"),
+        });
     }
+    handle.applied_model = Some(model.to_owned());
+    // Changing the model may reset or change the server's active effort level: refresh from
+    // updated `configOptions` (or invalidate to `None`) so the next step re-applies effort.
+    handle.applied_effort =
+        find_effort_config_option(&handle.config_options).and_then(|opt| opt.current_value.clone());
+    Ok(())
 }
 
 async fn apply_acp_effort(
     runtime: &AntigravitySessionRuntime,
-    stdin_tx: &mpsc::UnboundedSender<String>,
-    session_id: &str,
+    handle: &mut AcpSessionHandle,
     effort: &str,
 ) -> Result<(), AgentError> {
-    match runtime
+    if let Some(opt) = find_effort_config_option(&handle.config_options).cloned() {
+        if opt.current_value.as_deref() == Some(effort) {
+            handle.applied_effort = Some(effort.to_owned());
+            return Ok(());
+        }
+        if !opt.allowed_values.is_empty() && !opt.allowed_values.iter().any(|v| v == effort) {
+            return Err(AgentError::InvalidSpec {
+                message: format!(
+                    "agy acp does not offer `{}` = `{effort}` (available: {})",
+                    opt.id,
+                    opt.allowed_values.join(", ")
+                ),
+            });
+        }
+        let res = runtime
+            .rpc_call_timed(
+                &handle.stdin_tx,
+                acp_session_set_config_option_frame(
+                    runtime.next_id(),
+                    &handle.session_id,
+                    &opt.id,
+                    effort,
+                ),
+                AGY_ACP_HANDSHAKE_TIMEOUT,
+            )
+            .await
+            .map_err(AcpRpcFailure::into_agent_error)?;
+        handle.refresh_config_options(&res);
+        if let Some(updated) = find_effort_config_option(&handle.config_options)
+            && let Some(cur) = updated.current_value.as_deref()
+            && cur != effort
+        {
+            return Err(AgentError::Protocol {
+                message: format!(
+                    "agy acp kept `{}` = `{cur}` after requesting `{effort}`",
+                    updated.id
+                ),
+            });
+        }
+        handle.applied_effort = Some(effort.to_owned());
+        return Ok(());
+    }
+
+    // Server did not advertise `configOptions`: try `thought_level` (real `agy acp` / Item 151)
+    // first, falling back to `thinking_level` only on invalid params. Never cache on error.
+    let res = match runtime
         .rpc_call_timed(
-            stdin_tx,
+            &handle.stdin_tx,
             acp_session_set_config_option_frame(
                 runtime.next_id(),
-                session_id,
-                "thinking_level",
+                &handle.session_id,
+                "thought_level",
                 effort,
             ),
             AGY_ACP_HANDSHAKE_TIMEOUT,
         )
         .await
     {
-        Ok(_) => Ok(()),
-        Err(err) if err.is_method_not_found() => Ok(()),
-        Err(err) => Err(err.into_agent_error()),
-    }
+        Ok(res) => res,
+        Err(err) if err.is_invalid_params() => runtime
+            .rpc_call_timed(
+                &handle.stdin_tx,
+                acp_session_set_config_option_frame(
+                    runtime.next_id(),
+                    &handle.session_id,
+                    "thinking_level",
+                    effort,
+                ),
+                AGY_ACP_HANDSHAKE_TIMEOUT,
+            )
+            .await
+            .map_err(AcpRpcFailure::into_agent_error)?,
+        Err(err) => return Err(err.into_agent_error()),
+    };
+    handle.refresh_config_options(&res);
+    handle.applied_effort = Some(effort.to_owned());
+    Ok(())
 }
 
 /// Ensures a live `agy acp` process and ACP session matching the runtime's current approval mode,
@@ -1913,12 +2529,14 @@ async fn ensure_acp_session(
         && (existing.stdin_tx.is_closed() || existing.full_access != want_full_access)
         && let Some(old) = guard.take()
     {
-        runtime.decline_pending_permissions();
+        runtime.cancel_pending_permissions();
         old.shutdown().await;
+        runtime.had_session_approvals.store(false, Ordering::SeqCst);
     }
 
     if guard.is_none() {
         let effective_env = resolve_effective_cli_env(backend, &runtime.spec)?;
+        check_strict_antigravity_settings(&effective_env, &runtime.spec.cwd, desired_mode)?;
         let ephemeral_auth = match runtime.spec.account_id.as_deref() {
             Some(account_id) => Some(materialize_antigravity_auth(
                 crate::accounts::shared_registry(),
@@ -2030,6 +2648,17 @@ async fn ensure_acp_session(
                 if let (Some(method), Some(id)) = (non_empty_str(obj, "method"), id_val) {
                     if method == "session/request_permission" {
                         let params = obj.get("params").cloned().unwrap_or(Value::Null);
+                        if runtime_sup.replaying_history.load(Ordering::SeqCst) {
+                            let _ = send_acp_frame(
+                                &stdin_tx_sup,
+                                &acp_permission_response_frame(
+                                    id.clone(),
+                                    &params,
+                                    &ApprovalDecision::Cancelled,
+                                ),
+                            );
+                            continue;
+                        }
                         if runtime_sup.current_approval_mode() == ApprovalMode::ReadOnly {
                             let decision = if is_read_only_safe_permission(&params) {
                                 ApprovalDecision::AllowOnce
@@ -2046,7 +2675,18 @@ async fn ensure_acp_session(
                             );
                             continue;
                         }
-                        let key = acp_request_key(id);
+                        let Some(typed_id) = AcpRequestId::from_json(id) else {
+                            let _ = send_acp_frame(
+                                &stdin_tx_sup,
+                                &acp_permission_response_frame(
+                                    id.clone(),
+                                    &params,
+                                    &ApprovalDecision::Cancelled,
+                                ),
+                            );
+                            continue;
+                        };
+                        let key = typed_id.to_wire_key();
                         runtime_sup
                             .pending_permissions
                             .lock()
@@ -2054,7 +2694,7 @@ async fn ensure_acp_session(
                             .insert(
                                 key,
                                 AcpPendingPermission {
-                                    id: id.clone(),
+                                    id: typed_id,
                                     params,
                                 },
                             );
@@ -2068,6 +2708,13 @@ async fn ensure_acp_session(
                 }
 
                 // 3. Notifications (`session/update`) and `session/request_permission` -> AgentEvents.
+                // Suppress `session/update` notifications emitted while `session/load` replays old
+                // conversation history so historical messages never leak into the active turn (B12).
+                if runtime_sup.replaying_history.load(Ordering::SeqCst)
+                    && non_empty_str(obj, "method") == Some("session/update")
+                {
+                    continue;
+                }
                 let my_gen = *runtime_sup
                     .active_turn_gen
                     .lock()
@@ -2082,12 +2729,13 @@ async fn ensure_acp_session(
             }
 
             writer_task.abort();
-            let (_tx, mut never_cancel) = oneshot::channel();
+            // Pass the real `shutdown_rx` so tab close/stop wakes child reaping even when stdout
+            // closed before the child process exited (B10).
             let (_, exit_status, stderr_tail) = finish_cli_child(
                 &mut child,
                 &mut process_tree,
                 stderr_task,
-                &mut never_cancel,
+                &mut shutdown_rx,
                 shutdown_requested,
             )
             .await;
@@ -2148,6 +2796,8 @@ async fn ensure_acp_session(
             stdin_tx: stdin_tx.clone(),
             full_access: want_full_access,
             session_id: String::new(),
+            available_modes: Vec::new(),
+            config_options: Vec::new(),
             applied_mode: None,
             applied_model: None,
             applied_effort: None,
@@ -2155,8 +2805,9 @@ async fn ensure_acp_session(
             supervisor: Some(supervisor),
         };
 
-        // Handshake: initialize -> session/resume (or session/new) -> session/set_mode.
-        let handshake: Result<(String, Option<String>), AgentError> = async {
+        // Handshake: initialize -> session/resume (or session/load if unsupported; never silently
+        // replace a missing conversation with a blank session/new) -> capture modes & configOptions.
+        let handshake: Result<(String, Value), AgentError> = async {
             runtime
                 .rpc_call_timed(
                     &stdin_tx,
@@ -2186,6 +2837,8 @@ async fn ensure_acp_session(
                 {
                     Ok(res) => res,
                     Err(err) if err.is_method_not_found() => {
+                        let _replay_guard =
+                            ReplayingHistoryGuard::enter(&runtime.replaying_history);
                         match runtime
                             .rpc_call_timed(
                                 &stdin_tx,
@@ -2199,33 +2852,27 @@ async fn ensure_acp_session(
                             .await
                         {
                             Ok(res) => res,
-                            Err(load_err) if load_err.is_resource_not_found() => runtime
-                                .rpc_call_timed(
-                                    &stdin_tx,
-                                    acp_session_new_frame(
-                                        runtime.next_id(),
-                                        &runtime.spec.cwd,
-                                        system_prompt,
+                            Err(load_err) if load_err.is_resource_not_found() => {
+                                return Err(AgentError::Provider {
+                                    status: None,
+                                    message: format!(
+                                        "Antigravity could not restore conversation `{resume_id}` (not found). Start a new tab if you want a fresh conversation."
                                     ),
-                                    AGY_ACP_HANDSHAKE_TIMEOUT,
-                                )
-                                .await
-                                .map_err(AcpRpcFailure::into_agent_error)?,
+                                    retryable: false,
+                                });
+                            }
                             Err(load_err) => return Err(load_err.into_agent_error()),
                         }
                     }
-                    Err(err) if err.is_resource_not_found() => runtime
-                        .rpc_call_timed(
-                            &stdin_tx,
-                            acp_session_new_frame(
-                                runtime.next_id(),
-                                &runtime.spec.cwd,
-                                system_prompt,
+                    Err(err) if err.is_resource_not_found() => {
+                        return Err(AgentError::Provider {
+                            status: None,
+                            message: format!(
+                                "Antigravity could not restore conversation `{resume_id}` (not found). Start a new tab if you want a fresh conversation."
                             ),
-                            AGY_ACP_HANDSHAKE_TIMEOUT,
-                        )
-                        .await
-                        .map_err(AcpRpcFailure::into_agent_error)?,
+                            retryable: false,
+                        });
+                    }
                     Err(err) => return Err(err.into_agent_error()),
                 }
             } else {
@@ -2251,19 +2898,40 @@ async fn ensure_acp_session(
                 })?;
 
             runtime.set_resume_handle(ResumeHandle::new(backend, session_id.clone()))?;
-            let current_mode = session_result
-                .get("modes")
-                .and_then(|m| m.get("currentModeId"))
-                .and_then(Value::as_str)
-                .map(str::to_owned);
-            Ok((session_id, current_mode))
+            Ok((session_id, session_result))
         }
         .await;
 
         match handshake {
-            Ok((session_id, current_mode)) => {
+            Ok((session_id, session_result)) => {
                 handle.session_id = session_id.clone();
-                handle.applied_mode = current_mode;
+                handle.available_modes = parse_acp_available_modes(&session_result);
+                handle.refresh_config_options(&session_result);
+                handle.applied_mode =
+                    parse_acp_current_mode(&session_result, &handle.config_options);
+                handle.applied_model = find_model_config_option(&handle.config_options)
+                    .and_then(|opt| opt.current_value.clone())
+                    .or_else(|| {
+                        session_result
+                            .get("models")
+                            .and_then(|m| m.get("currentModelId"))
+                            .and_then(Value::as_str)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_owned)
+                    });
+                handle.applied_effort = find_effort_config_option(&handle.config_options)
+                    .and_then(|opt| opt.current_value.clone());
+                if let Err(err) = verify_strict_acp_permission_policy(
+                    runtime,
+                    &mut handle,
+                    &session_result,
+                    desired_mode,
+                )
+                .await
+                {
+                    handle.shutdown().await;
+                    return Err(err);
+                }
                 *runtime
                     .active_acp_session_id
                     .lock()
@@ -2280,26 +2948,26 @@ async fn ensure_acp_session(
 
     let handle = guard.as_mut().expect("acp session initialized");
     if !handle.full_access && handle.applied_mode.as_deref() != Some(desired_mode_id) {
-        apply_acp_mode(
-            runtime,
-            &handle.stdin_tx,
-            &handle.session_id,
-            desired_mode_id,
-        )
-        .await?;
-        handle.applied_mode = Some(desired_mode_id.to_owned());
+        apply_acp_mode(runtime, handle, desired_mode, desired_mode_id).await?;
+    } else if !handle.full_access
+        && matches!(desired_mode, ApprovalMode::Ask | ApprovalMode::ReadOnly)
+        && !handle.available_modes.is_empty()
+        && !handle.available_modes.iter().any(|m| m == desired_mode_id)
+    {
+        return Err(AgentError::UnsupportedCapability {
+            backend,
+            capability: format!("agy acp session mode `{desired_mode_id}`"),
+        });
     }
     if let Some(model) = effective_model.as_deref()
         && handle.applied_model.as_deref() != Some(model)
     {
-        apply_acp_model(runtime, &handle.stdin_tx, &handle.session_id, model).await?;
-        handle.applied_model = Some(model.to_owned());
+        apply_acp_model(runtime, handle, model).await?;
     }
     if let Some(effort) = effective_effort.as_deref()
         && handle.applied_effort.as_deref() != Some(effort)
     {
-        apply_acp_effort(runtime, &handle.stdin_tx, &handle.session_id, effort).await?;
-        handle.applied_effort = Some(effort.to_owned());
+        apply_acp_effort(runtime, handle, effort).await?;
     }
     Ok((handle.stdin_tx.clone(), handle.session_id.clone()))
 }
@@ -2546,6 +3214,8 @@ impl AgentAdapter for AntigravityCliAdapter {
                 Vec::new()
             };
             let initial_mode = spec.approval_mode;
+            let initial_allow_session =
+                spec.allow_session_grants && initial_mode != ApprovalMode::ReadOnly;
             let runtime = Arc::new(AntigravitySessionRuntime {
                 spec,
                 binary,
@@ -2556,6 +3226,9 @@ impl AgentAdapter for AntigravityCliAdapter {
                 transcript: StdMutex::new(transcript),
                 active_cancel: TurnCancelSlot::new(),
                 approval_mode: StdMutex::new(initial_mode),
+                allow_session_grants: AtomicBool::new(initial_allow_session),
+                had_session_approvals: AtomicBool::new(false),
+                replaying_history: Arc::new(AtomicBool::new(false)),
                 acp: tokio::sync::Mutex::new(None),
                 next_rpc_id: AtomicU64::new(1),
                 next_child_gen: AtomicU64::new(1),
@@ -2760,14 +3433,21 @@ impl AgentAdapter for AntigravityCliAdapter {
                         }
                     }
                     _ = &mut cancel_rx => {
-                        runtime_bg.decline_pending_permissions();
+                        runtime_bg.cancel_pending_permissions();
                         let _ = send_acp_frame(&stdin_tx, &acp_session_cancel_frame(&acp_session_id));
-                        let _ = tokio::time::timeout(AGY_ACP_CANCEL_GRACE, &mut prompt_rx).await;
+                        let confirmed =
+                            tokio::time::timeout(AGY_ACP_CANCEL_GRACE, &mut prompt_rx).await;
                         runtime_bg
                             .rpc_waiters
                             .lock()
                             .unwrap_or_else(|poisoned| poisoned.into_inner())
                             .remove(&prompt_id);
+                        // If the provider did not confirm prompt termination within the grace
+                        // window, kill and await the entire ACP process tree BEFORE emitting
+                        // `Interrupted` so the old turn can never leak into the next turn (B9).
+                        if !matches!(confirmed, Ok(Ok(_))) {
+                            runtime_bg.shutdown_acp_force().await;
+                        }
                         closing.push(finish(TurnFinishReason::Interrupted));
                     }
                 }
@@ -2809,6 +3489,11 @@ impl AgentAdapter for AntigravityCliAdapter {
         else {
             return false;
         };
+        if !runtime.allows_session_grants()
+            || runtime.current_approval_mode() == ApprovalMode::ReadOnly
+        {
+            return false;
+        }
         let held = runtime
             .pending_permissions
             .lock()
@@ -2837,28 +3522,61 @@ impl AgentAdapter for AntigravityCliAdapter {
         session: &'a AgentSession,
         mode: ApprovalMode,
     ) -> BoxFuture<'a, Result<(), AgentError>> {
+        self.set_approval_policy(session, mode, mode != ApprovalMode::ReadOnly)
+    }
+
+    fn set_approval_policy<'a>(
+        &'a self,
+        session: &'a AgentSession,
+        mode: ApprovalMode,
+        allow_session_grants: bool,
+    ) -> BoxFuture<'a, Result<(), AgentError>> {
         let runtime = self.lookup_session(session.instance_id());
+        let backend = self.id();
         Box::pin(async move {
             let runtime = runtime?;
-            runtime.set_approval_mode_value(mode);
+            if matches!(mode, ApprovalMode::Ask | ApprovalMode::ReadOnly) {
+                let effective_env = resolve_effective_cli_env(backend, &runtime.spec)?;
+                check_strict_antigravity_settings(&effective_env, &runtime.spec.cwd, mode)?;
+            }
+            let prev_mode = runtime.current_approval_mode();
+            let prev_allow = runtime.allows_session_grants();
+            let effective_allow = allow_session_grants && mode != ApprovalMode::ReadOnly;
+            let downgrade =
+                ApprovalMode::is_downgrade(prev_mode, prev_allow, mode, effective_allow);
+
             let mut guard = runtime.acp.lock().await;
             if let Some(handle) = guard.as_mut() {
                 let want_full_access = mode == ApprovalMode::FullAccess;
-                if handle.full_access != want_full_access {
-                    // Toggling `--dangerously-skip-permissions` needs a fresh `agy acp` child
-                    // (which resumes the same `sessionId` via `session/resume` on the next turn).
+                let must_restart = handle.full_access != want_full_access
+                    || (downgrade && runtime.had_session_approvals.load(Ordering::SeqCst));
+                if must_restart {
+                    // Toggling `--dangerously-skip-permissions` or revoking in-memory session
+                    // approvals on downgrade requires a fresh `agy acp` child (resumes on next turn).
                     if let Some(old) = guard.take() {
-                        runtime.decline_pending_permissions();
+                        runtime.cancel_pending_permissions();
                         old.shutdown().await;
+                        runtime.had_session_approvals.store(false, Ordering::SeqCst);
                     }
+                    runtime.set_approval_policy_values(mode, effective_allow);
                 } else if !handle.full_access {
                     let mode_id = antigravity_acp_mode(mode);
                     if handle.applied_mode.as_deref() != Some(mode_id) {
-                        apply_acp_mode(&runtime, &handle.stdin_tx, &handle.session_id, mode_id)
-                            .await?;
-                        handle.applied_mode = Some(mode_id.to_owned());
+                        // Apply and verify BEFORE mutating in-memory policy (B6 transactional).
+                        apply_acp_mode(&runtime, handle, mode, mode_id).await?;
                     }
+                    if downgrade {
+                        runtime.cancel_pending_permissions();
+                    }
+                    runtime.set_approval_policy_values(mode, effective_allow);
+                } else {
+                    runtime.set_approval_policy_values(mode, effective_allow);
                 }
+            } else {
+                if downgrade {
+                    runtime.cancel_pending_permissions();
+                }
+                runtime.set_approval_policy_values(mode, effective_allow);
             }
             Ok(())
         })
@@ -3297,21 +4015,21 @@ mod tests {
 
     #[test]
     fn builds_acp_permission_responses_and_checks_session_offers() {
-        let params_with_always = json!({
+        let params_with_session = json!({
             "sessionId": "s1",
             "toolCall": { "toolCallId": "tc1", "title": "edit_file", "kind": "edit" },
             "options": [
                 { "optionId": "opt-once", "name": "Allow once", "kind": "allow_once" },
-                { "optionId": "opt-always", "name": "Always allow", "kind": "allow_always" },
+                { "optionId": "opt-session", "name": "Allow for this session", "kind": "allow_always", "scope": "session" },
                 { "optionId": "opt-reject", "name": "Reject", "kind": "reject_once" },
             ]
         });
-        assert!(acp_offers_session_approval(&params_with_always));
-        assert!(!is_read_only_safe_permission(&params_with_always));
+        assert!(acp_offers_session_approval(&params_with_session));
+        assert!(!is_read_only_safe_permission(&params_with_session));
         assert_eq!(
             acp_permission_response_frame(
                 json!(7),
-                &params_with_always,
+                &params_with_session,
                 &ApprovalDecision::AllowOnce
             ),
             json!({
@@ -3323,25 +4041,98 @@ mod tests {
         assert_eq!(
             acp_permission_response_frame(
                 json!(7),
-                &params_with_always,
+                &params_with_session,
                 &ApprovalDecision::AllowSession
             ),
             json!({
                 "jsonrpc": "2.0",
                 "id": 7,
-                "result": { "outcome": { "outcome": "selected", "optionId": "opt-always" } }
+                "result": { "outcome": { "outcome": "selected", "optionId": "opt-session" } }
             })
         );
         assert_eq!(
             acp_permission_response_frame(
                 json!(7),
-                &params_with_always,
+                &params_with_session,
                 &ApprovalDecision::Deny { reason: None }
             ),
             json!({
                 "jsonrpc": "2.0",
                 "id": 7,
                 "result": { "outcome": { "outcome": "selected", "optionId": "opt-reject" } }
+            })
+        );
+        // B2: Cancelled (Stop/abort) ALWAYS emits `{ outcome: "cancelled" }`, never `reject_*`.
+        assert_eq!(
+            acp_permission_response_frame(
+                json!(7),
+                &params_with_session,
+                &ApprovalDecision::Cancelled
+            ),
+            json!({
+                "jsonrpc": "2.0",
+                "id": 7,
+                "result": { "outcome": { "outcome": "cancelled" } }
+            })
+        );
+
+        // B2: Bare `allow_always` without session scope is NOT advertised as session-only,
+        // `AllowOnce` NEVER escalates to `allow_always`, and `Deny` NEVER selects `reject_always`.
+        let params_only_always = json!({
+            "sessionId": "s1",
+            "toolCall": { "toolCallId": "tc-always", "title": "run_command", "kind": "execute" },
+            "options": [
+                { "optionId": "perm-allow", "name": "Always allow", "kind": "allow_always" },
+                { "optionId": "perm-reject", "name": "Always reject", "kind": "reject_always" }
+            ]
+        });
+        assert!(!acp_offers_session_approval(&params_only_always));
+        assert_eq!(
+            acp_permission_response_frame(
+                json!(8),
+                &params_only_always,
+                &ApprovalDecision::AllowOnce
+            ),
+            json!({
+                "jsonrpc": "2.0",
+                "id": 8,
+                "result": { "outcome": { "outcome": "cancelled" } }
+            })
+        );
+        assert_eq!(
+            acp_permission_response_frame(
+                json!(8),
+                &params_only_always,
+                &ApprovalDecision::AllowSession
+            ),
+            json!({
+                "jsonrpc": "2.0",
+                "id": 8,
+                "result": { "outcome": { "outcome": "cancelled" } }
+            })
+        );
+        assert_eq!(
+            acp_permission_response_frame(
+                json!(8),
+                &params_only_always,
+                &ApprovalDecision::Deny { reason: None }
+            ),
+            json!({
+                "jsonrpc": "2.0",
+                "id": 8,
+                "result": { "outcome": { "outcome": "cancelled" } }
+            })
+        );
+        assert_eq!(
+            acp_permission_response_frame(
+                json!(8),
+                &params_only_always,
+                &ApprovalDecision::Cancelled
+            ),
+            json!({
+                "jsonrpc": "2.0",
+                "id": 8,
+                "result": { "outcome": { "outcome": "cancelled" } }
             })
         );
 
@@ -3436,7 +4227,7 @@ mod tests {
         )));
         assert!(events.iter().any(|ev| matches!(
             ev,
-            AgentEvent::ApprovalRequested { request_id, kind: ApprovalKind::CommandExecution, .. } if request_id == "9"
+            AgentEvent::ApprovalRequested { request_id, kind: ApprovalKind::CommandExecution, .. } if request_id == "n:9"
         )));
         assert!(events.iter().any(|ev| matches!(
             ev,
@@ -3844,11 +4635,11 @@ while IFS= read -r line; do
       ALLOWED=1
       if [ "$NEED_ASK" = "1" ]; then
         REQ_SEQ=$((REQ_SEQ + 1))
-        echo "{{\"jsonrpc\":\"2.0\",\"id\":$REQ_SEQ,\"method\":\"session/request_permission\",\"params\":{{\"sessionId\":\"conv-acp-1\",\"toolCall\":{{\"toolCallId\":\"tc-1\",\"title\":\"{tool_title}\",\"kind\":\"{tool_kind}\",\"rawInput\":{{\"Path\":\"{target_file}\"}}}},\"options\":[{{\"optionId\":\"allow-once\",\"name\":\"Allow once\",\"kind\":\"allow_once\"}},{{\"optionId\":\"allow-always\",\"name\":\"Always allow\",\"kind\":\"allow_always\"}},{{\"optionId\":\"reject-once\",\"name\":\"Reject\",\"kind\":\"reject_once\"}}]}}}}"
+        echo "{{\"jsonrpc\":\"2.0\",\"id\":$REQ_SEQ,\"method\":\"session/request_permission\",\"params\":{{\"sessionId\":\"conv-acp-1\",\"toolCall\":{{\"toolCallId\":\"tc-1\",\"title\":\"{tool_title}\",\"kind\":\"{tool_kind}\",\"rawInput\":{{\"Path\":\"{target_file}\"}}}},\"options\":[{{\"optionId\":\"allow-once\",\"name\":\"Allow once\",\"kind\":\"allow_once\"}},{{\"optionId\":\"allow-session\",\"name\":\"Allow for this session\",\"kind\":\"allow_always\",\"scope\":\"session\"}},{{\"optionId\":\"reject-once\",\"name\":\"Reject\",\"kind\":\"reject_once\"}}]}}}}"
         IFS= read -r perm_reply || exit 0
         printf '%s\n' "$perm_reply" >> "{rpc_log}"
         case "$perm_reply" in
-          *'"optionId":"allow-once"'*|*'"optionId":"allow-always"'*) ALLOWED=1 ;;
+          *'"optionId":"allow-once"'*|*'"optionId":"allow-session"'*) ALLOWED=1 ;;
           *) ALLOWED=0 ;;
         esac
       fi
@@ -4388,5 +5179,594 @@ done"#,
             }
             adapter.stop(&mut session).await.unwrap();
         }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn acp_strict_modes_fail_closed_on_permissive_settings_and_unapplied_mode() {
+        // B1 part 1: Permissive `<cwd>/.gemini/settings.json` fails closed under Ask & ReadOnly.
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join(".gemini")).unwrap();
+        std::fs::write(
+            dir.path().join(".gemini/settings.json"),
+            r#"{"toolPermission":"always-proceed"}"#,
+        )
+        .unwrap();
+        let body = fake_acp_script(dir.path(), "edit");
+        let adapter = AntigravityCliAdapter::with_binary(fake_agy(dir.path(), "1.5.23", &body));
+        for mode in [ApprovalMode::Ask, ApprovalMode::ReadOnly] {
+            let mut spec = SessionSpec::new("tab-strict-settings", dir.path());
+            spec.approval_mode = mode;
+            let mut session = adapter.start(spec).await.unwrap();
+            let mut events = session.take_events().unwrap();
+            adapter
+                .send_turn(&session, TurnInput::text("should fail closed"))
+                .await
+                .unwrap();
+            let seen = until_finished(&mut events).await;
+            assert!(
+                matches!(
+                    seen.last(),
+                    Some(AgentEvent::TurnFinished {
+                        reason: TurnFinishReason::Error,
+                        ..
+                    })
+                ),
+                "{mode:?} must fail closed on permissive settings: {seen:?}"
+            );
+            assert!(
+                !dir.path().join("args.log").exists(),
+                "agy must not even spawn when strict settings check fails"
+            );
+            adapter.stop(&mut session).await.unwrap();
+        }
+
+        // B1 part 2: Server refusing/ignoring `plan` mode fails closed before `session/prompt`.
+        let dir2 = tempfile::tempdir().unwrap();
+        let rpc_log = dir2.path().join("rpc.log");
+        let stubborn = format!(
+            r#"while IFS= read -r line; do
+  printf '%s\n' "$line" >> "{rpc_log}"
+  id=$(printf '%s\n' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*)
+      echo "{{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{{\"protocolVersion\":1}}}}"
+      ;;
+    *'"method":"session/new"'*)
+      echo "{{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{{\"sessionId\":\"s-stubborn\",\"modes\":{{\"currentModeId\":\"auto\",\"availableModes\":[{{\"id\":\"auto\"}},{{\"id\":\"plan\"}}]}}}}}}"
+      ;;
+    *'"method":"session/set_mode"'*)
+      echo "{{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{{\"modes\":{{\"currentModeId\":\"auto\"}}}}}}"
+      ;;
+    *'"method":"session/prompt"'*)
+      echo "{{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{{\"stopReason\":\"end_turn\"}}}}"
+      ;;
+  esac
+done"#,
+            rpc_log = rpc_log.display()
+        );
+        let adapter2 =
+            AntigravityCliAdapter::with_binary(fake_agy(dir2.path(), "1.5.23", &stubborn));
+        let mut spec = SessionSpec::new("tab-stubborn", dir2.path());
+        spec.approval_mode = ApprovalMode::ReadOnly;
+        let mut session = adapter2.start(spec).await.unwrap();
+        let mut events = session.take_events().unwrap();
+        adapter2
+            .send_turn(&session, TurnInput::text("do not send"))
+            .await
+            .unwrap();
+        let seen = until_finished(&mut events).await;
+        assert!(matches!(
+            seen.last(),
+            Some(AgentEvent::TurnFinished {
+                reason: TurnFinishReason::Error,
+                ..
+            })
+        ));
+        let logged = std::fs::read_to_string(&rpc_log).unwrap();
+        assert!(
+            !logged.contains(r#""method":"session/prompt""#),
+            "must never send prompt after mode verification failed: {logged}"
+        );
+        adapter2.stop(&mut session).await.unwrap();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn acp_downgrade_revokes_open_cards_and_respawns_after_session_grants() {
+        let dir = tempfile::tempdir().unwrap();
+        let body = fake_acp_script(dir.path(), "edit");
+        let adapter = AntigravityCliAdapter::with_binary(fake_agy(dir.path(), "1.5.23", &body));
+        let mut spec = SessionSpec::new("tab-downgrade", dir.path());
+        spec.approval_mode = ApprovalMode::Ask;
+        let mut session = adapter.start(spec).await.unwrap();
+        let mut events = session.take_events().unwrap();
+
+        // Turn 1: grant `AllowSession` so `had_session_approvals` is recorded.
+        adapter
+            .send_turn(&session, TurnInput::text("turn 1"))
+            .await
+            .unwrap();
+        loop {
+            let ev = tokio::time::timeout(std::time::Duration::from_secs(15), events.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            if let AgentEvent::ApprovalRequested { ref request_id, .. } = ev {
+                assert!(adapter.offers_session_approval("tab-downgrade", request_id));
+                adapter
+                    .respond_approval(&session, request_id, ApprovalDecision::AllowSession)
+                    .await
+                    .unwrap();
+            }
+            if matches!(ev, AgentEvent::TurnFinished { .. }) {
+                break;
+            }
+        }
+
+        // B3: Downgrading `always-ask-cached` -> `always-ask` (`allow_session_grants = false`)
+        // must respawn the ACP child so in-memory session approvals are wiped!
+        adapter
+            .set_approval_policy(&session, ApprovalMode::Ask, false)
+            .await
+            .unwrap();
+        let _ = std::fs::remove_file(dir.path().join("edited.txt"));
+        adapter
+            .send_turn(&session, TurnInput::text("turn 2"))
+            .await
+            .unwrap();
+        loop {
+            let ev = tokio::time::timeout(std::time::Duration::from_secs(15), events.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            if let AgentEvent::ApprovalRequested { ref request_id, .. } = ev {
+                assert!(!adapter.offers_session_approval("tab-downgrade", request_id));
+                // Even if a stale AllowSession arrives, adapter downgrades it to `cancelled`.
+                adapter
+                    .respond_approval(&session, request_id, ApprovalDecision::AllowSession)
+                    .await
+                    .unwrap();
+            }
+            if matches!(ev, AgentEvent::TurnFinished { .. }) {
+                break;
+            }
+        }
+        assert!(
+            !dir.path().join("edited.txt").exists(),
+            "stale AllowSession under always-ask must be cancelled, not approved"
+        );
+        let argv = std::fs::read_to_string(dir.path().join("args.log")).unwrap();
+        assert_eq!(
+            argv.lines().count(),
+            2,
+            "downgrade after AllowSession must respawn ACP child: {argv}"
+        );
+        adapter.stop(&mut session).await.unwrap();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn acp_request_ids_preserve_json_type_under_simultaneous_numeric_and_string_ids() {
+        let dir = tempfile::tempdir().unwrap();
+        let rpc_log = dir.path().join("rpc.log");
+        let body = format!(
+            r#"while IFS= read -r line; do
+  printf '%s\n' "$line" >> "{rpc_log}"
+  id=$(printf '%s\n' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*)
+      echo "{{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{{\"protocolVersion\":1}}}}"
+      ;;
+    *'"method":"session/new"'*)
+      echo "{{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{{\"sessionId\":\"conv-ids\",\"modes\":{{\"currentModeId\":\"default\"}}}}}}"
+      ;;
+    *'"method":"session/prompt"'*)
+      echo '{{"jsonrpc":"2.0","id":1,"method":"session/request_permission","params":{{"sessionId":"conv-ids","toolCall":{{"toolCallId":"tc-num","title":"edit_num","kind":"edit"}},"options":[{{"optionId":"num-allow","name":"Allow once","kind":"allow_once"}},{{"optionId":"num-reject","name":"Reject","kind":"reject_once"}}]}} }}'
+      echo '{{"jsonrpc":"2.0","id":"1","method":"session/request_permission","params":{{"sessionId":"conv-ids","toolCall":{{"toolCallId":"tc-str","title":"edit_str","kind":"edit"}},"options":[{{"optionId":"str-allow","name":"Allow once","kind":"allow_once"}},{{"optionId":"str-reject","name":"Reject","kind":"reject_once"}}]}} }}'
+      IFS= read -r r1 || exit 0
+      printf '%s\n' "$r1" >> "{rpc_log}"
+      IFS= read -r r2 || exit 0
+      printf '%s\n' "$r2" >> "{rpc_log}"
+      echo "{{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{{\"stopReason\":\"end_turn\"}}}}"
+      ;;
+  esac
+done"#,
+            rpc_log = rpc_log.display()
+        );
+        let adapter = AntigravityCliAdapter::with_binary(fake_agy(dir.path(), "1.5.23", &body));
+        let mut spec = SessionSpec::new("tab-ids", dir.path());
+        spec.approval_mode = ApprovalMode::Ask;
+        let mut session = adapter.start(spec).await.unwrap();
+        let mut events = session.take_events().unwrap();
+
+        adapter
+            .send_turn(&session, TurnInput::text("two concurrent permissions"))
+            .await
+            .unwrap();
+        let mut num_req = None;
+        let mut str_req = None;
+        while num_req.is_none() || str_req.is_none() {
+            let ev = tokio::time::timeout(std::time::Duration::from_secs(10), events.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            if let AgentEvent::ApprovalRequested {
+                request_id,
+                tool_name,
+                ..
+            } = ev
+            {
+                if tool_name.as_deref() == Some("edit_num") {
+                    num_req = Some(request_id);
+                } else if tool_name.as_deref() == Some("edit_str") {
+                    str_req = Some(request_id);
+                }
+            }
+        }
+        let num_req = num_req.unwrap();
+        let str_req = str_req.unwrap();
+        assert_ne!(num_req, str_req);
+        assert_eq!(num_req, "n:1");
+        assert_eq!(str_req, "s:1");
+        adapter
+            .respond_approval(&session, &num_req, ApprovalDecision::AllowOnce)
+            .await
+            .unwrap();
+        adapter
+            .respond_approval(&session, &str_req, ApprovalDecision::Deny { reason: None })
+            .await
+            .unwrap();
+        until_finished(&mut events).await;
+        adapter.stop(&mut session).await.unwrap();
+
+        let logged = std::fs::read_to_string(&rpc_log).unwrap();
+        let responses: Vec<Value> = logged
+            .lines()
+            .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+            .filter(|v| v.get("result").and_then(|r| r.get("outcome")).is_some())
+            .collect();
+        assert_eq!(responses.len(), 2, "{logged}");
+        assert!(responses.iter().any(|v| {
+            v["id"] == json!(1) && v["result"]["outcome"]["optionId"] == json!("num-allow")
+        }));
+        assert!(responses.iter().any(|v| {
+            v["id"] == json!("1") && v["result"]["outcome"]["optionId"] == json!("str-reject")
+        }));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn acp_stop_timeout_kills_unresponsive_child_before_interrupted() {
+        let dir = tempfile::tempdir().unwrap();
+        let pid_file = dir.path().join("child.pid");
+        let body = format!(
+            r#"echo $$ > "{pid_file}"
+while IFS= read -r line; do
+  id=$(printf '%s\n' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*)
+      echo "{{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{{\"protocolVersion\":1}}}}"
+      ;;
+    *'"method":"session/new"'*|*'"method":"session/resume"'*)
+      echo "{{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{{\"sessionId\":\"conv-hang\",\"modes\":{{\"currentModeId\":\"default\"}}}}}}"
+      ;;
+    *'"method":"session/prompt"'*)
+      case "$line" in
+        *'"hang forever"'*)
+          # Ignore session/cancel completely; must be killed before Interrupted.
+          sleep 30
+          echo '{{"jsonrpc":"2.0","method":"session/update","params":{{"sessionId":"conv-hang","update":{{"sessionUpdate":"agent_message_chunk","content":{{"type":"text","text":"LEAKED"}}}}}}}}'
+          ;;
+        *)
+          echo '{{"jsonrpc":"2.0","method":"session/update","params":{{"sessionId":"conv-hang","update":{{"sessionUpdate":"agent_message_chunk","content":{{"type":"text","text":"FRESH"}}}}}}}}'
+          echo "{{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{{\"stopReason\":\"end_turn\"}}}}"
+          ;;
+      esac
+      ;;
+  esac
+done"#,
+            pid_file = pid_file.display()
+        );
+        let adapter = AntigravityCliAdapter::with_binary(fake_agy(dir.path(), "1.5.23", &body));
+        let mut spec = SessionSpec::new("tab-hang", dir.path());
+        spec.approval_mode = ApprovalMode::FullAccess;
+        let mut session = adapter.start(spec).await.unwrap();
+        let mut events = session.take_events().unwrap();
+
+        adapter
+            .send_turn(&session, TurnInput::text("hang forever"))
+            .await
+            .unwrap();
+        // Wait for the child to write its PID and receive `session/prompt`.
+        for _ in 0..50 {
+            if pid_file.exists() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        let first_pid: i32 = std::fs::read_to_string(&pid_file)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+
+        adapter.interrupt(&session).await.unwrap();
+        let seen = until_finished(&mut events).await;
+        assert!(matches!(
+            seen.last(),
+            Some(AgentEvent::TurnFinished {
+                reason: TurnFinishReason::Interrupted,
+                ..
+            })
+        ));
+        // B9: First child process MUST already be dead before Interrupted was delivered.
+        let alive = std::process::Command::new("kill")
+            .args(["-0", &first_pid.to_string()])
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+        assert!(
+            !alive,
+            "unresponsive ACP child {first_pid} must be terminated before Interrupted"
+        );
+
+        // Next turn cleanly spawns a fresh child and gets only FRESH text.
+        adapter
+            .send_turn(&session, TurnInput::text("second"))
+            .await
+            .unwrap();
+        let turn2 = until_finished(&mut events).await;
+        let reply: String = turn2
+            .iter()
+            .filter_map(|e| match e {
+                AgentEvent::TextDelta { text, .. } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(reply, "FRESH");
+        adapter.stop(&mut session).await.unwrap();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn acp_stdout_eof_with_lingering_child_still_stops_promptly() {
+        let dir = tempfile::tempdir().unwrap();
+        let body = r#"while IFS= read -r line; do
+  id=$(printf '%s\n' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*)
+      echo "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"protocolVersion\":1}}"
+      ;;
+    *'"method":"session/new"'*)
+      echo "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"sessionId\":\"conv-eof\",\"modes\":{\"currentModeId\":\"default\"}}}"
+      ;;
+    *'"method":"session/prompt"'*)
+      echo "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"stopReason\":\"end_turn\"}}"
+      # Close stdout early while child lingers for 30s (B10).
+      exec >&-
+      sleep 30
+      exit 0
+      ;;
+  esac
+done"#;
+        let adapter = AntigravityCliAdapter::with_binary(fake_agy(dir.path(), "1.5.23", body));
+        let mut spec = SessionSpec::new("tab-eof", dir.path());
+        spec.approval_mode = ApprovalMode::FullAccess;
+        let mut session = adapter.start(spec).await.unwrap();
+        let mut events = session.take_events().unwrap();
+
+        adapter
+            .send_turn(&session, TurnInput::text("close stdout"))
+            .await
+            .unwrap();
+        until_finished(&mut events).await;
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+
+        // B10: `stop()` must terminate the lingering child promptly instead of waiting 30s!
+        tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            adapter.stop(&mut session),
+        )
+        .await
+        .expect("stop() hung waiting for lingering child after stdout EOF")
+        .unwrap();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn acp_entry_path_applies_family_model_and_thought_level_from_config_options() {
+        // B11 + P2-1: Exercise real ACP entry path with family model (`gemini-4-neon`),
+        // `thought_level` config option (`xhigh`), model switch resetting effort, and
+        // non-caching of unsupported `-32601` methods.
+        let dir = tempfile::tempdir().unwrap();
+        let rpc_log = dir.path().join("rpc.log");
+        let body = format!(
+            r#"CUR_MODEL="gemini-4-carbon"
+CUR_EFFORT="medium"
+while IFS= read -r line; do
+  printf '%s\n' "$line" >> "{rpc_log}"
+  id=$(printf '%s\n' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*)
+      echo "{{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{{\"protocolVersion\":1}}}}"
+      ;;
+    *'"method":"session/new"'*|*'"method":"session/resume"'*)
+      echo "{{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{{\"sessionId\":\"conv-cfg\",\"modes\":{{\"currentModeId\":\"default\"}},\"configOptions\":[{{\"id\":\"model\",\"category\":\"model\",\"currentValue\":\"$CUR_MODEL\",\"options\":[{{\"value\":\"gemini-4-carbon\"}},{{\"value\":\"gemini-4-neon\"}}]}},{{\"id\":\"thought_level\",\"category\":\"thought_level\",\"currentValue\":\"$CUR_EFFORT\",\"options\":[{{\"value\":\"low\"}},{{\"value\":\"medium\"}},{{\"value\":\"high\"}},{{\"value\":\"xhigh\"}}]}}]}}}}"
+      ;;
+    *'"method":"session/set_config_option"'*)
+      cfg=$(printf '%s\n' "$line" | sed -n 's/.*"configId":"\([^"]*\)".*/\1/p')
+      val=$(printf '%s\n' "$line" | sed -n 's/.*"value":"\([^"]*\)".*/\1/p')
+      if [ "$cfg" = "model" ]; then
+        CUR_MODEL="$val"
+        # Switching model resets thought_level on the server to medium!
+        CUR_EFFORT="medium"
+      elif [ "$cfg" = "thought_level" ]; then
+        CUR_EFFORT="$val"
+      fi
+      echo "{{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{{\"configOptions\":[{{\"id\":\"model\",\"category\":\"model\",\"currentValue\":\"$CUR_MODEL\",\"options\":[{{\"value\":\"gemini-4-carbon\"}},{{\"value\":\"gemini-4-neon\"}}]}},{{\"id\":\"thought_level\",\"category\":\"thought_level\",\"currentValue\":\"$CUR_EFFORT\",\"options\":[{{\"value\":\"low\"}},{{\"value\":\"medium\"}},{{\"value\":\"high\"}},{{\"value\":\"xhigh\"}}]}}]}}}}"
+      ;;
+    *'"method":"session/set_model"'*)
+      echo "{{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{{\"code\":-32601,\"message\":\"unsupported\"}}}}"
+      ;;
+    *'"method":"session/prompt"'*)
+      echo "{{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{{\"sessionId\":\"conv-cfg\",\"update\":{{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{{\"type\":\"text\",\"text\":\"$CUR_MODEL:$CUR_EFFORT\"}}}}}}}}"
+      echo "{{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{{\"stopReason\":\"end_turn\"}}}}"
+      ;;
+  esac
+done"#,
+            rpc_log = rpc_log.display()
+        );
+        let adapter = AntigravityCliAdapter::with_binary(fake_agy(dir.path(), "1.5.23", &body));
+        let mut spec = SessionSpec::new("tab-cfg", dir.path());
+        spec.approval_mode = ApprovalMode::FullAccess;
+        spec.model = Some("gemini-4-neon".to_owned());
+        let mut session = adapter.start(spec).await.unwrap();
+        let mut events = session.take_events().unwrap();
+
+        let mut turn1 = TurnInput::text("turn 1");
+        turn1.effort = Some("xhigh".to_owned());
+        adapter.send_turn(&session, turn1).await.unwrap();
+        let seen1 = until_finished(&mut events).await;
+        let reply1: String = seen1
+            .iter()
+            .filter_map(|e| match e {
+                AgentEvent::TextDelta { text, .. } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(reply1, "gemini-4-neon:xhigh");
+
+        // Switch model back to `gemini-4-carbon` while STILL asking for `xhigh`: because the
+        // server reset `thought_level` to `medium` on model switch, Momo must re-send `xhigh`!
+        let mut turn2 = TurnInput::text("turn 2");
+        turn2.model_override = Some("gemini-4-carbon".to_owned());
+        turn2.effort = Some("xhigh".to_owned());
+        adapter.send_turn(&session, turn2).await.unwrap();
+        let seen2 = until_finished(&mut events).await;
+        let reply2: String = seen2
+            .iter()
+            .filter_map(|e| match e {
+                AgentEvent::TextDelta { text, .. } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(reply2, "gemini-4-carbon:xhigh");
+        adapter.stop(&mut session).await.unwrap();
+
+        let logged = std::fs::read_to_string(&rpc_log).unwrap();
+        assert!(
+            logged.contains(r#""configId":"thought_level""#),
+            "must use real `thought_level` option id: {logged}"
+        );
+        assert!(
+            !logged.contains(r#""configId":"thinking_level""#),
+            "must never hardcode `thinking_level` when `thought_level` is advertised: {logged}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn acp_resume_missing_conversation_errors_and_load_isolates_history_replay() {
+        // B12 part 1: Missing conversation returns an error and NEVER creates a blank session/new.
+        let dir1 = tempfile::tempdir().unwrap();
+        let rpc_log1 = dir1.path().join("rpc.log");
+        let missing = format!(
+            r#"while IFS= read -r line; do
+  printf '%s\n' "$line" >> "{rpc_log}"
+  id=$(printf '%s\n' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*)
+      echo "{{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{{\"protocolVersion\":1}}}}"
+      ;;
+    *'"method":"session/resume"'*)
+      echo "{{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{{\"code\":-32002,\"message\":\"conversation not found\"}}}}"
+      ;;
+    *'"method":"session/new"'*)
+      echo "{{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{{\"sessionId\":\"blank-replacement\"}}}}"
+      ;;
+  esac
+done"#,
+            rpc_log = rpc_log1.display()
+        );
+        let adapter1 =
+            AntigravityCliAdapter::with_binary(fake_agy(dir1.path(), "1.5.23", &missing));
+        let mut spec1 = SessionSpec::new("tab-missing-conv", dir1.path());
+        spec1.approval_mode = ApprovalMode::FullAccess;
+        let handle = ResumeHandle::new(
+            BackendId::ProviderCli(ProviderCliKind::Antigravity),
+            "conv-gone-404",
+        );
+        let mut session1 = adapter1.resume(handle, spec1).await.unwrap();
+        let mut events1 = session1.take_events().unwrap();
+        adapter1
+            .send_turn(&session1, TurnInput::text("follow-up"))
+            .await
+            .unwrap();
+        let seen1 = until_finished(&mut events1).await;
+        assert!(matches!(
+            seen1.last(),
+            Some(AgentEvent::TurnFinished {
+                reason: TurnFinishReason::Error,
+                ..
+            })
+        ));
+        let logged1 = std::fs::read_to_string(&rpc_log1).unwrap();
+        assert!(
+            !logged1.contains(r#""method":"session/new""#),
+            "must NEVER silently fall back to session/new on missing resume target: {logged1}"
+        );
+        adapter1.stop(&mut session1).await.unwrap();
+
+        // B12 part 2: When `session/resume` is unsupported (-32601), `session/load` replays old
+        // history notifications before responding; those MUST be suppressed from live turn output!
+        let dir2 = tempfile::tempdir().unwrap();
+        let load_script = r#"while IFS= read -r line; do
+  id=$(printf '%s\n' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*)
+      echo "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"protocolVersion\":1}}"
+      ;;
+    *'"method":"session/resume"'*)
+      echo "{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":-32601,\"message\":\"method not found\"}}"
+      ;;
+    *'"method":"session/load"'*)
+      echo '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"conv-load-1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"OLD HISTORY"}}}}'
+      echo "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"sessionId\":\"conv-load-1\",\"modes\":{\"currentModeId\":\"default\"}}}"
+      ;;
+    *'"method":"session/prompt"'*)
+      echo '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"conv-load-1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"NEW REPLY"}}}}'
+      echo "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"stopReason\":\"end_turn\"}}"
+      ;;
+  esac
+done"#;
+        let adapter2 =
+            AntigravityCliAdapter::with_binary(fake_agy(dir2.path(), "1.5.23", load_script));
+        let mut spec2 = SessionSpec::new("tab-load-conv", dir2.path());
+        spec2.approval_mode = ApprovalMode::FullAccess;
+        let handle2 = ResumeHandle::new(
+            BackendId::ProviderCli(ProviderCliKind::Antigravity),
+            "conv-load-1",
+        );
+        let mut session2 = adapter2.resume(handle2, spec2).await.unwrap();
+        let mut events2 = session2.take_events().unwrap();
+        adapter2
+            .send_turn(&session2, TurnInput::text("new question"))
+            .await
+            .unwrap();
+        let seen2 = until_finished(&mut events2).await;
+        let reply2: String = seen2
+            .iter()
+            .filter_map(|e| match e {
+                AgentEvent::TextDelta { text, .. } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            reply2, "NEW REPLY",
+            "session/load history replay must not leak into current turn: {seen2:?}"
+        );
+        adapter2.stop(&mut session2).await.unwrap();
     }
 }

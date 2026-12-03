@@ -445,6 +445,14 @@ pub enum Msg {
         reply: Option<StockReply>,
         result: Result<Value, Fault>,
     },
+    AgentApprovalModeDone {
+        generation: u64,
+        seq: u64,
+        reply: Option<StockReply>,
+        next_mode: crate::agent::ApprovalMode,
+        canonical: String,
+        result: Result<Value, Fault>,
+    },
     SetSelection {
         account_id: String,
         backend: BackendId,
@@ -1027,10 +1035,16 @@ impl Lane {
                     agent.agent_dir = Some(std::path::PathBuf::from(dir));
                 }
                 if let Some(raw) = params.approval_mode.as_deref() {
-                    let _ = agent.set_approval_setting(raw);
+                    let _ = agent.set_open_approval_mode(raw);
                 } else if !is_omp && let Some(dir) = agent.agent_dir.as_deref() {
-                    let configured = crate::prefs::powers::read_approval_mode(dir)
-                        .unwrap_or_else(|| "yolo".to_owned());
+                    let configured = match crate::prefs::powers::read_approval_mode(dir) {
+                        crate::prefs::powers::ApprovalModeConfig::Set(val) => val,
+                        crate::prefs::powers::ApprovalModeConfig::Unset => "yolo".to_owned(),
+                        // Fail closed on unreadable/corrupt/unrecognized config (B5).
+                        crate::prefs::powers::ApprovalModeConfig::Invalid(_) => {
+                            "always-ask".to_owned()
+                        }
+                    };
                     let _ = agent.set_approval_setting(&configured);
                 }
                 if !is_omp && !params.initial_history.is_empty() {
@@ -1534,6 +1548,15 @@ impl Lane {
                 reply,
                 result,
             } => self.on_agent_command_done(generation, seq, reply, result),
+            Msg::AgentApprovalModeDone {
+                generation,
+                seq,
+                reply,
+                next_mode,
+                canonical,
+                result,
+            } => self
+                .on_agent_approval_mode_done(generation, seq, reply, next_mode, canonical, result),
             Msg::SetSelection {
                 account_id,
                 backend,
@@ -2548,6 +2571,38 @@ impl Lane {
         });
         self.answer_event(seq, Some(response.to_string().into_bytes()));
         let _ = reply.send(Ok(()));
+    }
+
+    fn on_agent_approval_mode_done(
+        &mut self,
+        generation: u64,
+        seq: u64,
+        reply: Option<StockReply>,
+        next_mode: crate::agent::ApprovalMode,
+        canonical: String,
+        result: Result<Value, Fault>,
+    ) {
+        if !self.is_live(generation) {
+            if let Some(reply) = reply {
+                let _ = reply.send(Err(disconnected()));
+            }
+            return;
+        }
+        match result {
+            Ok(response) => {
+                let withdrawn = self.agent.commit_approval_setting(next_mode, &canonical);
+                self.emit_agent_frames(&withdrawn);
+                if let Some(reply) = reply {
+                    self.answer_event(seq, Some(response.to_string().into_bytes()));
+                    let _ = reply.send(Ok(()));
+                }
+            }
+            Err(fault) => {
+                if let Some(reply) = reply {
+                    let _ = reply.send(Err(fault));
+                }
+            }
+        }
     }
 
     /// Stops the tab's non-OMP session; the approval cards it still held close.

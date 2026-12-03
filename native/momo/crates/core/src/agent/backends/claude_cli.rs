@@ -275,11 +275,26 @@ struct ClaudeSessionRuntime {
     resume_handle: StdMutex<Option<ResumeHandle>>,
     transcript: StdMutex<CliTranscriptJournal>,
     active_cancel: TurnCancelSlot,
+    approval_mode: StdMutex<ApprovalMode>,
     /// R8 P1-6: Prior conversation history handed off on fresh thread after account switch.
     pending_handoff_history: StdMutex<Vec<crate::agent::types::HistoryMessage>>,
 }
 
 impl ClaudeSessionRuntime {
+    fn current_approval_mode(&self) -> ApprovalMode {
+        *self
+            .approval_mode
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn set_approval_mode_value(&self, mode: ApprovalMode) {
+        *self
+            .approval_mode
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = mode;
+    }
+
     fn cancel_active_turn(&self) -> bool {
         self.active_cancel.cancel()
     }
@@ -495,6 +510,7 @@ impl AgentAdapter for ClaudeCliAdapter {
             } else {
                 Vec::new()
             };
+            let initial_mode = spec.approval_mode;
             let runtime = Arc::new(ClaudeSessionRuntime {
                 spec,
                 binary,
@@ -504,6 +520,7 @@ impl AgentAdapter for ClaudeCliAdapter {
                 resume_handle: StdMutex::new(initial_resume.clone()),
                 transcript: StdMutex::new(transcript),
                 active_cancel: TurnCancelSlot::new(),
+                approval_mode: StdMutex::new(initial_mode),
                 pending_handoff_history: StdMutex::new(handoff_history),
             });
             let mut session = AgentSession::new_tagged(session_id, backend, caps, rx);
@@ -552,9 +569,11 @@ impl AgentAdapter for ClaudeCliAdapter {
             let instructions = claude_instructions(&runtime.spec, Some(&input))
                 .map(InstructionsFile::write)
                 .transpose()?;
+            let mut turn_spec = runtime.spec.clone();
+            turn_spec.approval_mode = runtime.current_approval_mode();
             let cmd_spec = build_claude_command(
                 runtime.binary.clone(),
-                &runtime.spec,
+                &turn_spec,
                 Some(&input),
                 resume_id.as_deref(),
                 runtime.is_windows,
@@ -736,6 +755,19 @@ impl AgentAdapter for ClaudeCliAdapter {
         Box::pin(async move {
             let runtime = runtime?;
             let _ = runtime.cancel_active_turn();
+            Ok(())
+        })
+    }
+
+    fn set_approval_mode<'a>(
+        &'a self,
+        session: &'a AgentSession,
+        mode: ApprovalMode,
+    ) -> BoxFuture<'a, Result<(), AgentError>> {
+        let runtime = self.lookup_session(session.instance_id());
+        Box::pin(async move {
+            let runtime = runtime?;
+            runtime.set_approval_mode_value(mode);
             Ok(())
         })
     }
@@ -1324,6 +1356,7 @@ mod tests {
                 None,
             )),
             active_cancel: TurnCancelSlot::new(),
+            approval_mode: StdMutex::new(ApprovalMode::Ask),
             pending_handoff_history: StdMutex::new(Vec::new()),
         });
 
@@ -1385,5 +1418,81 @@ mod tests {
                 "cl-before-eof-1",
             ))
         );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn set_approval_mode_updates_permission_flag_on_next_turn() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let argv_log = dir.path().join("claude-args.log");
+        let bin = dir.path().join("claude");
+        let script = format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"{}\"\ncat >/dev/null\necho '{{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"cl-perm-1\"}}'\necho '{{\"type\":\"assistant\",\"message\":{{\"content\":[{{\"type\":\"text\",\"text\":\"ok\"}}]}}}}'\necho '{{\"type\":\"result\",\"subtype\":\"success\",\"session_id\":\"cl-perm-1\"}}'\n",
+            argv_log.display()
+        );
+        std::fs::write(&bin, script).unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let adapter = ClaudeCliAdapter::with_binary(bin);
+        let mut spec = SessionSpec::new("tab-claude-perm", dir.path());
+        spec.approval_mode = ApprovalMode::FullAccess;
+        let mut session = adapter.start(spec).await.unwrap();
+        let mut events = session.take_events().unwrap();
+
+        let mut turn1 = TurnInput::text("turn 1");
+        turn1.turn_gen = Some(1);
+        adapter.send_turn(&session, turn1).await.unwrap();
+        while let Some(ev) = tokio::time::timeout(std::time::Duration::from_secs(10), events.recv())
+            .await
+            .unwrap()
+        {
+            if matches!(
+                ev,
+                AgentEvent::TurnFinished {
+                    reason: TurnFinishReason::Completed,
+                    ..
+                }
+            ) {
+                break;
+            }
+        }
+        // Let Turn 1's child reap before starting Turn 2 so `TurnCancelSlot::begin()` does not
+        // interrupt Turn 1's tail.
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+
+        // B4: Downgrade live session from FullAccess -> Ask and verify next turn uses `default`.
+        adapter
+            .set_approval_mode(&session, ApprovalMode::Ask)
+            .await
+            .unwrap();
+        let mut turn2 = TurnInput::text("turn 2");
+        turn2.turn_gen = Some(2);
+        adapter.send_turn(&session, turn2).await.unwrap();
+        while let Some(ev) = tokio::time::timeout(std::time::Duration::from_secs(10), events.recv())
+            .await
+            .unwrap()
+        {
+            if matches!(
+                ev,
+                AgentEvent::TurnFinished {
+                    reason: TurnFinishReason::Completed,
+                    ..
+                }
+            ) {
+                break;
+            }
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        adapter.stop(&mut session).await.unwrap();
+
+        let logged = std::fs::read_to_string(&argv_log).unwrap();
+        let lines: Vec<&str> = logged.lines().collect();
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert!(
+            lines[0].contains("--permission-mode bypassPermissions"),
+            "{lines:?}"
+        );
+        assert!(lines[1].contains("--permission-mode default"), "{lines:?}");
     }
 }

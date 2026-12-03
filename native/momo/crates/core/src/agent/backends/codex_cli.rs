@@ -661,7 +661,7 @@ pub fn app_server_approval_response_frame(
     let result = match request {
         CodexServerRequest::PermissionsApproval => {
             let (permissions, scope) = match decision {
-                ApprovalDecision::Deny { .. } => (json!({}), "turn"),
+                ApprovalDecision::Deny { .. } | ApprovalDecision::Cancelled => (json!({}), "turn"),
                 ApprovalDecision::AllowOnce => (granted_permissions(params), "turn"),
                 ApprovalDecision::AllowSession => (granted_permissions(params), "session"),
             };
@@ -674,6 +674,9 @@ pub fn app_server_approval_response_frame(
                 ApprovalDecision::Deny { reason } => json!({
                     "decision": { "denied": { "rejection": reason.as_deref().unwrap_or("Declined in Momo") } }
                 }),
+                ApprovalDecision::Cancelled => json!({
+                    "decision": { "denied": { "rejection": "Cancelled in Momo" } }
+                }),
             }
         }
         _ => match decision {
@@ -685,7 +688,9 @@ pub fn app_server_approval_response_frame(
                 json!({ "decision": "accept" })
             }
             ApprovalDecision::AllowSession => json!({ "decision": "acceptForSession" }),
-            ApprovalDecision::Deny { .. } => json!({ "decision": "decline" }),
+            ApprovalDecision::Deny { .. } | ApprovalDecision::Cancelled => {
+                json!({ "decision": "decline" })
+            }
         },
     };
     json!({
@@ -1185,7 +1190,9 @@ struct CodexSessionRuntime {
     /// Keeps the managed version folder `binary` is in while this session can still run it (`cli_manager`).
     cli_hold: StdMutex<Option<crate::agent::cli_manager::ActiveUse>>,
     is_windows: bool,
-    mode: CodexTransportMode,
+    mode: StdMutex<CodexTransportMode>,
+    approval_mode: StdMutex<ApprovalMode>,
+    allow_session_grants: std::sync::atomic::AtomicBool,
     /// The installed CLI's version, read when the session started (`None` when unreadable).
     cli_version: Option<String>,
     event_tx: mpsc::Sender<(Option<u64>, AgentEvent)>,
@@ -1235,12 +1242,17 @@ impl CodexSessionRuntime {
         } else {
             Vec::new()
         };
+        let initial_mode = spec.approval_mode;
+        let initial_allow_session =
+            spec.allow_session_grants && initial_mode != ApprovalMode::ReadOnly;
         Self {
             spec,
             binary,
             cli_hold: StdMutex::new(None),
             is_windows,
-            mode,
+            mode: StdMutex::new(mode),
+            approval_mode: StdMutex::new(initial_mode),
+            allow_session_grants: std::sync::atomic::AtomicBool::new(initial_allow_session),
             cli_version,
             event_tx,
             thread_id: StdMutex::new(resume.as_ref().map(|handle| handle.native_id.clone())),
@@ -1258,6 +1270,44 @@ impl CodexSessionRuntime {
             next_rpc_id: AtomicU64::new(1),
             pending_handoff_history: StdMutex::new(handoff_history),
         }
+    }
+
+    fn current_transport_mode(&self) -> CodexTransportMode {
+        *self
+            .mode
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn current_approval_mode(&self) -> ApprovalMode {
+        *self
+            .approval_mode
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn allows_session_grants(&self) -> bool {
+        self.allow_session_grants.load(Ordering::SeqCst)
+    }
+
+    fn set_policy_state(
+        &self,
+        approval_mode: ApprovalMode,
+        transport_mode: CodexTransportMode,
+        allow_session_grants: bool,
+    ) {
+        *self
+            .approval_mode
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = approval_mode;
+        *self
+            .mode
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = transport_mode;
+        self.allow_session_grants.store(
+            allow_session_grants && approval_mode != ApprovalMode::ReadOnly,
+            Ordering::SeqCst,
+        );
     }
 
     /// The handed-off history a failed first turn did not deliver: staged again for the next one.
@@ -1474,11 +1524,25 @@ impl CodexSessionRuntime {
         let Some(pending) = pending else {
             return Ok(());
         };
+        let effective_decision = match decision {
+            ApprovalDecision::AllowSession
+                if !self.allows_session_grants()
+                    || self.current_approval_mode() == ApprovalMode::ReadOnly =>
+            {
+                ApprovalDecision::Cancelled
+            }
+            ApprovalDecision::AllowOnce
+                if self.current_approval_mode() == ApprovalMode::ReadOnly =>
+            {
+                ApprovalDecision::Cancelled
+            }
+            other => other.clone(),
+        };
         self.send_app_server_frame(&app_server_approval_response_frame(
             pending.id,
             pending.request,
             &pending.params,
-            decision,
+            &effective_decision,
         ))
     }
 
@@ -1577,12 +1641,15 @@ impl CodexSessionRuntime {
         &self,
     ) -> Result<(Option<ResumeHandle>, SandboxFit), AgentError> {
         self.initialize_app_server().await?;
-        let policy = codex_thread_policy(self.spec.approval_mode);
+        let policy = codex_thread_policy(self.current_approval_mode());
         let instructions = self
             .spec
             .system_prompt
             .as_deref()
             .filter(|text| !text.is_empty());
+        let existing_resume = self
+            .current_resume_handle()
+            .or_else(|| self.spec.resume.clone());
         let thread = AppServerThread {
             cwd: &self.spec.cwd,
             model: self.spec.model.as_deref(),
@@ -1591,7 +1658,7 @@ impl CodexSessionRuntime {
             ephemeral: false,
             service_tier: self.spec.speed.openai_service_tier(),
         };
-        let frame = match self.spec.resume.as_ref() {
+        let frame = match existing_resume.as_ref() {
             Some(handle) => {
                 app_server_thread_resume_frame(self.next_id(), &handle.native_id, &thread)
             }
@@ -1599,7 +1666,7 @@ impl CodexSessionRuntime {
         };
         let result = self.app_server_request(frame).await?;
         let (thread_id, fit) = verify_thread_policy(&result, policy)?;
-        if let Some(handle) = self.spec.resume.as_ref()
+        if let Some(handle) = existing_resume.as_ref()
             && handle.native_id != thread_id
         {
             return Err(AgentError::Protocol {
@@ -1619,9 +1686,9 @@ impl CodexSessionRuntime {
             .thread_instructions
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = instructions
-            .filter(|_| self.spec.resume.is_none())
+            .filter(|_| existing_resume.is_none())
             .map(str::to_owned);
-        let handle = self.spec.resume.clone();
+        let handle = existing_resume;
         if let Some(handle) = &handle {
             self.set_resume_handle(handle.clone())?;
         }
@@ -1645,7 +1712,7 @@ impl CodexSessionRuntime {
         if self.current_resume_handle().is_some() {
             return Ok(Some(text.to_owned()));
         }
-        let policy = codex_thread_policy(self.spec.approval_mode);
+        let policy = codex_thread_policy(self.current_approval_mode());
         let thread = AppServerThread {
             cwd: &self.spec.cwd,
             model: self.spec.model.as_deref(),
@@ -2385,6 +2452,7 @@ impl AgentAdapter for CodexCliAdapter {
                 });
             }
             let runtime = runtime?;
+            let transport_mode = runtime.current_transport_mode();
             // A thread of `app-server` takes its instructions when it is opened, none per turn: a new thread is opened
             // with this turn's first, and a resumed one gets them ahead of this turn's message
             // (`instruct_app_server_thread`). Never run without them.
@@ -2393,7 +2461,7 @@ impl AgentAdapter for CodexCliAdapter {
                 .as_deref()
                 .filter(|text| !text.is_empty())
             {
-                Some(text) if runtime.mode == CodexTransportMode::AppServer => {
+                Some(text) if transport_mode == CodexTransportMode::AppServer => {
                     runtime.instruct_app_server_thread(text).await?
                 }
                 _ => None,
@@ -2408,7 +2476,7 @@ impl AgentAdapter for CodexCliAdapter {
             );
             let effective_prompt =
                 crate::agent::types::format_history_handoff_prompt(&handoff, &input.prompt);
-            if runtime.mode == CodexTransportMode::AppServer {
+            if transport_mode == CodexTransportMode::AppServer {
                 let Some(thread_id) = runtime.thread_id() else {
                     runtime.restore_handoff(handoff);
                     return Err(AgentError::SessionNotReady {
@@ -2459,9 +2527,11 @@ impl AgentAdapter for CodexCliAdapter {
                 ),
                 None => None,
             };
+            let mut turn_spec = runtime.spec.clone();
+            turn_spec.approval_mode = runtime.current_approval_mode();
             let cmd_spec = build_codex_exec_command(
                 runtime.binary.clone(),
-                &runtime.spec,
+                &turn_spec,
                 &input,
                 resume_id.as_deref(),
                 runtime.is_windows,
@@ -2638,7 +2708,7 @@ impl AgentAdapter for CodexCliAdapter {
         let runtime = self.lookup_session(session.instance_id());
         Box::pin(async move {
             let runtime = runtime?;
-            if runtime.mode == CodexTransportMode::AppServer {
+            if runtime.current_transport_mode() == CodexTransportMode::AppServer {
                 runtime.interrupt_app_server_turn();
                 return Ok(());
             }
@@ -2664,6 +2734,11 @@ impl AgentAdapter for CodexCliAdapter {
         else {
             return false;
         };
+        if !runtime.allows_session_grants()
+            || runtime.current_approval_mode() == ApprovalMode::ReadOnly
+        {
+            return false;
+        }
         let held = runtime
             .server_requests
             .lock()
@@ -2690,6 +2765,91 @@ impl AgentAdapter for CodexCliAdapter {
                 Some(runtime) => runtime.answer_server_request(request_id, &decision),
                 None => Ok(()),
             }
+        })
+    }
+
+    fn set_approval_mode<'a>(
+        &'a self,
+        session: &'a AgentSession,
+        mode: ApprovalMode,
+    ) -> BoxFuture<'a, Result<(), AgentError>> {
+        self.set_approval_policy(session, mode, mode != ApprovalMode::ReadOnly)
+    }
+
+    fn set_approval_policy<'a>(
+        &'a self,
+        session: &'a AgentSession,
+        mode: ApprovalMode,
+        allow_session_grants: bool,
+    ) -> BoxFuture<'a, Result<(), AgentError>> {
+        let runtime = self.lookup_session(session.instance_id());
+        let next_transport = self.transport_for(mode);
+        let app_server = self.app_server.clone();
+        Box::pin(async move {
+            let runtime = runtime?;
+            let prev_mode = runtime.current_approval_mode();
+            let prev_transport = runtime.current_transport_mode();
+            let prev_allow = runtime.allows_session_grants();
+            let effective_allow = allow_session_grants && mode != ApprovalMode::ReadOnly;
+            let downgrade =
+                ApprovalMode::is_downgrade(prev_mode, prev_allow, mode, effective_allow);
+
+            if mode == ApprovalMode::AutoApprove && prev_mode != ApprovalMode::AutoApprove {
+                check_auto_approve_sandbox(&runtime, &app_server).await?;
+            }
+
+            if prev_transport == CodexTransportMode::AppServer
+                || next_transport == CodexTransportMode::AppServer
+            {
+                let needs_rebind =
+                    prev_transport != next_transport || prev_mode != mode || downgrade;
+                if needs_rebind {
+                    if prev_transport == CodexTransportMode::AppServer {
+                        runtime.decline_server_requests();
+                        runtime.close_app_server_stdin();
+                        let _ = runtime.cancel_active_process();
+                        *runtime
+                            .thread_id
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+                    }
+                    runtime.set_policy_state(mode, next_transport, effective_allow);
+                    if next_transport == CodexTransportMode::AppServer {
+                        if let Err(err) = app_server.open(&runtime) {
+                            runtime.set_policy_state(prev_mode, prev_transport, prev_allow);
+                            return Err(err);
+                        }
+                        let opened = match runtime.open_app_server_thread().await {
+                            Ok((opened, SandboxFit::Narrower(_))) if mode != ApprovalMode::Ask => {
+                                let _ = opened;
+                                Err(AgentError::Provider {
+                                    status: None,
+                                    message: format!(
+                                        "Codex CLI {} runs this tab's sandbox narrower than its mode on this computer; Momo will not run it with a different sandbox.",
+                                        runtime
+                                            .cli_version
+                                            .as_deref()
+                                            .unwrap_or("(version unknown)")
+                                    ),
+                                    retryable: false,
+                                })
+                            }
+                            other => other,
+                        };
+                        if let Err(err) = opened {
+                            runtime.close_app_server_stdin();
+                            let _ = runtime.cancel_active_process();
+                            runtime.set_policy_state(prev_mode, prev_transport, prev_allow);
+                            return Err(err);
+                        }
+                    }
+                } else {
+                    runtime.set_policy_state(mode, next_transport, effective_allow);
+                }
+            } else {
+                runtime.set_policy_state(mode, next_transport, effective_allow);
+            }
+            Ok(())
         })
     }
 
@@ -5136,5 +5296,84 @@ after restart"
         assert!(asked >= 1, "Codex asked nothing: {seen:?}");
         assert!(created, "approved mkdir did not run: {seen:?}");
         adapter.stop(&mut session).await.unwrap();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn set_approval_mode_updates_codex_exec_flags_on_next_turn() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let argv_log = dir.path().join("codex-args.log");
+        let bin = dir.path().join("codex");
+        let script = format!(
+            "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo \"codex-cli 0.172.0\"; exit 0; fi\nprintf '%s\\n' \"$*\" >> \"{}\"\ncat >/dev/null\necho '{{\"type\":\"thread.started\",\"thread_id\":\"thr-perm-1\"}}'\necho '{{\"type\":\"item.completed\",\"item\":{{\"id\":\"m1\",\"type\":\"agent_message\",\"text\":\"ok\"}}}}'\necho '{{\"type\":\"turn.completed\"}}'\n",
+            argv_log.display()
+        );
+        std::fs::write(&bin, script).unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let adapter = CodexCliAdapter::with_binary(bin);
+        let mut spec = SessionSpec::new("tab-codex-perm", dir.path());
+        spec.approval_mode = ApprovalMode::FullAccess;
+        let mut session = adapter.start(spec).await.unwrap();
+        let mut events = session.take_events().unwrap();
+
+        let mut turn1 = TurnInput::text("turn 1");
+        turn1.turn_gen = Some(1);
+        adapter.send_turn(&session, turn1).await.unwrap();
+        while let Some(ev) = tokio::time::timeout(std::time::Duration::from_secs(10), events.recv())
+            .await
+            .unwrap()
+        {
+            if matches!(
+                ev,
+                AgentEvent::TurnFinished {
+                    reason: TurnFinishReason::Completed,
+                    ..
+                }
+            ) {
+                break;
+            }
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+
+        // B4: Switch live Codex session from FullAccess -> ReadOnly and verify next turn uses
+        // `--sandbox read-only` instead of `--dangerously-bypass-approvals-and-sandbox`.
+        adapter
+            .set_approval_mode(&session, ApprovalMode::ReadOnly)
+            .await
+            .unwrap();
+        let mut turn2 = TurnInput::text("turn 2");
+        turn2.turn_gen = Some(2);
+        adapter.send_turn(&session, turn2).await.unwrap();
+        while let Some(ev) = tokio::time::timeout(std::time::Duration::from_secs(10), events.recv())
+            .await
+            .unwrap()
+        {
+            if matches!(
+                ev,
+                AgentEvent::TurnFinished {
+                    reason: TurnFinishReason::Completed,
+                    ..
+                }
+            ) {
+                break;
+            }
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        adapter.stop(&mut session).await.unwrap();
+
+        let logged = std::fs::read_to_string(&argv_log).unwrap();
+        let lines: Vec<&str> = logged.lines().collect();
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert!(
+            lines[0].contains("--dangerously-bypass-approvals-and-sandbox"),
+            "{lines:?}"
+        );
+        assert!(lines[1].contains("--sandbox read-only"), "{lines:?}");
+        assert!(
+            !lines[1].contains("--dangerously-bypass-approvals-and-sandbox"),
+            "{lines:?}"
+        );
     }
 }

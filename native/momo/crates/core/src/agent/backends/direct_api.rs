@@ -1447,6 +1447,8 @@ struct DirectSessionRuntime {
     total_usage: StdMutex<TokenUsage>,
     resume_handle: StdMutex<ResumeHandle>,
     active_cancel: TurnCancelSlot,
+    approval_mode: StdMutex<ApprovalMode>,
+    allow_session_grants: AtomicBool,
     session_approved: AtomicBool,
     journal_store: Option<Arc<JournalStore>>,
     journal_id: String,
@@ -1454,6 +1456,30 @@ struct DirectSessionRuntime {
 }
 
 impl DirectSessionRuntime {
+    fn current_approval_mode(&self) -> ApprovalMode {
+        *self
+            .approval_mode
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn set_approval_policy_values(&self, mode: ApprovalMode, allow_session_grants: bool) {
+        let prev_mode = self.current_approval_mode();
+        let prev_allow = self.allow_session_grants.load(Ordering::SeqCst);
+        let effective_allow = allow_session_grants && mode != ApprovalMode::ReadOnly;
+        *self
+            .approval_mode
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = mode;
+        self.allow_session_grants
+            .store(effective_allow, Ordering::SeqCst);
+        if ApprovalMode::is_downgrade(prev_mode, prev_allow, mode, effective_allow)
+            || !effective_allow
+        {
+            self.session_approved.store(false, Ordering::SeqCst);
+        }
+    }
+
     fn next_journal_seq(&self) -> u64 {
         self.next_seq.fetch_add(1, Ordering::Relaxed)
     }
@@ -1879,6 +1905,9 @@ impl AgentAdapter for DirectApiAdapter {
                 }
             }
 
+            let initial_mode = spec.approval_mode;
+            let initial_allow_session =
+                spec.allow_session_grants && initial_mode != ApprovalMode::ReadOnly;
             let runtime = Arc::new(DirectSessionRuntime {
                 spec,
                 event_tx: tx.clone(),
@@ -1886,6 +1915,8 @@ impl AgentAdapter for DirectApiAdapter {
                 total_usage: StdMutex::new(initial_usage),
                 resume_handle: StdMutex::new(handle.clone()),
                 active_cancel: TurnCancelSlot::new(),
+                approval_mode: StdMutex::new(initial_mode),
+                allow_session_grants: AtomicBool::new(initial_allow_session),
                 session_approved: AtomicBool::new(false),
                 journal_store,
                 journal_id,
@@ -2168,7 +2199,7 @@ impl AgentAdapter for DirectApiAdapter {
                         let policy_denial: Option<String> = if is_read_only_tool(&call.name) {
                             None
                         } else {
-                            match runtime_bg.spec.approval_mode {
+                            match runtime_bg.current_approval_mode() {
                                 ApprovalMode::FullAccess | ApprovalMode::AutoApprove => None,
                                 ApprovalMode::ReadOnly => Some(policy_denied_tool_result(
                                     "read_only",
@@ -2180,7 +2211,9 @@ impl AgentAdapter for DirectApiAdapter {
                                     ),
                                 )),
                                 ApprovalMode::Ask => {
-                                    if runtime_bg.session_approved.load(Ordering::Relaxed) {
+                                    if runtime_bg.allow_session_grants.load(Ordering::SeqCst)
+                                        && runtime_bg.session_approved.load(Ordering::SeqCst)
+                                    {
                                         None
                                     } else {
                                         let _ = tx
@@ -2204,10 +2237,25 @@ impl AgentAdapter for DirectApiAdapter {
                                         match approval_callback.as_ref().map(|cb| cb(&invocation)) {
                                             Some(ApprovalDecision::AllowOnce) => None,
                                             Some(ApprovalDecision::AllowSession) => {
-                                                runtime_bg
-                                                    .session_approved
-                                                    .store(true, Ordering::Relaxed);
-                                                None
+                                                if runtime_bg
+                                                    .allow_session_grants
+                                                    .load(Ordering::SeqCst)
+                                                {
+                                                    runtime_bg
+                                                        .session_approved
+                                                        .store(true, Ordering::SeqCst);
+                                                    None
+                                                } else {
+                                                    Some(policy_denied_tool_result(
+                                                        "ask",
+                                                        "approval_denied",
+                                                        &call.name,
+                                                        format!(
+                                                            "Session approval for `{}` is not permitted under always-ask policy",
+                                                            call.name
+                                                        ),
+                                                    ))
+                                                }
                                             }
                                             Some(ApprovalDecision::Deny { reason }) => {
                                                 Some(policy_denied_tool_result(
@@ -2220,6 +2268,17 @@ impl AgentAdapter for DirectApiAdapter {
                                                             call.name
                                                         )
                                                     }),
+                                                ))
+                                            }
+                                            Some(ApprovalDecision::Cancelled) => {
+                                                Some(policy_denied_tool_result(
+                                                    "ask",
+                                                    "approval_cancelled",
+                                                    &call.name,
+                                                    format!(
+                                                        "Approval for `{}` was cancelled",
+                                                        call.name
+                                                    ),
                                                 ))
                                             }
                                             None => Some(policy_denied_tool_result(
@@ -2377,6 +2436,28 @@ impl AgentAdapter for DirectApiAdapter {
             session.set_state(SessionLifecycleState::Hibernated);
             session.set_resume_handle(handle.clone());
             Ok(handle)
+        })
+    }
+
+    fn set_approval_mode<'a>(
+        &'a self,
+        session: &'a AgentSession,
+        mode: ApprovalMode,
+    ) -> BoxFuture<'a, Result<(), AgentError>> {
+        self.set_approval_policy(session, mode, mode != ApprovalMode::ReadOnly)
+    }
+
+    fn set_approval_policy<'a>(
+        &'a self,
+        session: &'a AgentSession,
+        mode: ApprovalMode,
+        allow_session_grants: bool,
+    ) -> BoxFuture<'a, Result<(), AgentError>> {
+        let runtime = self.lookup_session(session.instance_id());
+        Box::pin(async move {
+            let runtime = runtime?;
+            runtime.set_approval_policy_values(mode, allow_session_grants);
+            Ok(())
         })
     }
 

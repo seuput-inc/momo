@@ -88,6 +88,8 @@ struct OpenApproval {
     request_id: String,
     /// The card's "for this session" option, when the backend offers one for this request.
     session_option: Option<String>,
+    /// The action kind requested, re-checked against active policy at response time (B3).
+    kind: crate::agent::ApprovalKind,
 }
 
 /// Card ids unique across lanes and lane restarts of this process, and across app restarts (the
@@ -109,11 +111,9 @@ const APPROVAL_TITLE_PREFIX: &str = "Allow tool: ";
 const APPROVE_ONCE: &str = "Approve";
 const APPROVE_DENY: &str = "Deny";
 
-/// The decision for a request whose answer can no longer reach the backend.
+/// The decision for a request whose answer can no longer reach the backend (withdrawn/cancelled).
 fn undeliverable() -> ApprovalDecision {
-    ApprovalDecision::Deny {
-        reason: Some("Momo could not deliver the decision".to_owned()),
-    }
+    ApprovalDecision::Cancelled
 }
 
 #[derive(Debug, Clone)]
@@ -1792,9 +1792,10 @@ impl AgentBackend {
                 request_id,
                 tool_name,
                 summary,
+                kind,
                 ..
             } if self.answers_approvals() => {
-                let allow_session = self.approval_setting.as_deref() != Some("always-ask");
+                let allow_session = self.allows_session_grants();
                 let session_option = allow_session
                     && self.active.as_ref().is_some_and(|active| {
                         active
@@ -1814,6 +1815,7 @@ impl AgentBackend {
                     request_id,
                     tool_name.as_deref(),
                     summary,
+                    *kind,
                     session_option,
                 ));
                 return frames;
@@ -1836,16 +1838,52 @@ impl AgentBackend {
             .translate(self.backend, event, turn_gen, session_id, now_ms)
     }
 
-    /// Applies a Momo `tools.approvalMode` string (or serialized [`ApprovalMode`]) to this lane.
+    /// Whether the lane's current policy permits session-scoped approval grants.
+    pub(super) fn allows_session_grants(&self) -> bool {
+        self.approval_mode != ApprovalMode::ReadOnly
+            && self.approval_setting.as_deref() != Some("always-ask")
+    }
+
+    /// Applies a validated stock `tools.approvalMode` string to this lane (used on open/tests).
     pub(super) fn set_approval_setting(&mut self, raw: &str) -> Option<ApprovalMode> {
-        let mode = ApprovalMode::from_setting_value(raw)?;
         let canonical = ApprovalMode::normalize_setting_value(raw)?;
+        let mode = ApprovalMode::from_setting_value(canonical)?;
         self.approval_mode = mode;
         self.approval_setting = Some(canonical.to_owned());
         Some(mode)
     }
 
-    /// Current `tools.approvalMode` setting string for this lane.
+    /// Applies an explicit `OpenParams.approval_mode` value (including internal `read-only`).
+    pub(super) fn set_open_approval_mode(&mut self, raw: &str) -> Option<ApprovalMode> {
+        if let Some(mode) = self.set_approval_setting(raw) {
+            return Some(mode);
+        }
+        let mode = ApprovalMode::from_open_param(raw)?;
+        self.approval_mode = mode;
+        self.approval_setting = None;
+        Some(mode)
+    }
+
+    /// Commits a verified stock `tools.approvalMode` update and withdraws open cards on downgrade.
+    pub(super) fn commit_approval_setting(
+        &mut self,
+        next_mode: ApprovalMode,
+        canonical: &str,
+    ) -> Vec<Value> {
+        let prev_mode = self.approval_mode;
+        let prev_allow = self.allows_session_grants();
+        let next_allow = next_mode != ApprovalMode::ReadOnly && canonical != "always-ask";
+        let downgrade = ApprovalMode::is_downgrade(prev_mode, prev_allow, next_mode, next_allow);
+        self.approval_mode = next_mode;
+        self.approval_setting = Some(canonical.to_owned());
+        if downgrade {
+            self.withdraw_approvals()
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// Current stock `tools.approvalMode` setting string for this lane.
     pub(super) fn approval_setting_value(&self) -> &str {
         self.approval_setting
             .as_deref()
@@ -1869,6 +1907,7 @@ impl AgentBackend {
         request_id: &str,
         tool_name: Option<&str>,
         summary: &str,
+        kind: crate::agent::ApprovalKind,
         offers_session: bool,
     ) -> Value {
         let card_id = next_card_id(session_id);
@@ -1900,15 +1939,17 @@ impl AgentBackend {
             OpenApproval {
                 request_id: request_id.to_owned(),
                 session_option,
+                kind,
             },
         );
         frame
     }
 
     /// An `extension_ui_response` for one of this lane's cards: the person's answer goes back to
-    /// the backend under the request's original id. "Approve" allows this action, the session
-    /// option allows it for the session, and anything else (Deny, a dismissed or timed-out card)
-    /// declines. Returns `false` for an id that is no open card of this lane.
+    /// the backend under the request's original id, re-checked against the CURRENT approval policy
+    /// (B3) so a stale card can never apply a disallowed session grant or mutating approval after a
+    /// downgrade. Explicit "Deny" sends `Deny`; dismissed/cancelled/timed-out/disallowed answers
+    /// send `Cancelled`. Returns `false` for an id that is no open card of this lane.
     pub(super) fn answer_approval(&mut self, frame: &Value) -> bool {
         let Some(card) = frame["id"]
             .as_str()
@@ -1916,12 +1957,25 @@ impl AgentBackend {
         else {
             return false;
         };
+        let read_only_blocks = self.approval_mode == ApprovalMode::ReadOnly
+            && matches!(
+                card.kind,
+                crate::agent::ApprovalKind::FileEdit
+                    | crate::agent::ApprovalKind::CommandExecution
+                    | crate::agent::ApprovalKind::Generic
+            );
         let decision = match frame["value"].as_str() {
+            Some(APPROVE_ONCE) if read_only_blocks => ApprovalDecision::Cancelled,
             Some(APPROVE_ONCE) => ApprovalDecision::AllowOnce,
             Some(value) if card.session_option.as_deref() == Some(value) => {
-                ApprovalDecision::AllowSession
+                if !self.allows_session_grants() || read_only_blocks {
+                    ApprovalDecision::Cancelled
+                } else {
+                    ApprovalDecision::AllowSession
+                }
             }
-            _ => ApprovalDecision::Deny { reason: None },
+            Some(APPROVE_DENY) => ApprovalDecision::Deny { reason: None },
+            _ => ApprovalDecision::Cancelled,
         };
         self.deliver(vec![(card.request_id, decision)]);
         true
@@ -1999,6 +2053,7 @@ impl AgentBackend {
             .clone()
             .filter(|h| h.compatible_with_account(self.account_id.as_deref()));
         spec.approval_mode = self.approval_mode;
+        spec.allow_session_grants = self.allows_session_grants();
         spec.speed = self.turn_speed().unwrap_or_default();
         if spec.resume.is_none() {
             let history = if !self.handoff_history.is_empty() {
@@ -3045,18 +3100,25 @@ impl AgentBackend {
                         "`tools.approvalMode` requires a string value",
                     )
                 })?;
-                let next_mode = self.set_approval_setting(raw).ok_or_else(|| {
+                // Strictly accept only the 4 stock/UI values (B7) and validate before any mutation
+                // so failed disk persistence or backend apply never leaves stale in-memory state (B6).
+                let canonical = ApprovalMode::normalize_setting_value(raw)
+                    .ok_or_else(|| {
+                        Fault::new(
+                            "invalid_params",
+                            format!("Unsupported approval mode `{raw}`"),
+                        )
+                    })?
+                    .to_owned();
+                let next_mode = ApprovalMode::from_setting_value(&canonical).ok_or_else(|| {
                     Fault::new(
                         "invalid_params",
                         format!("Unsupported approval mode `{raw}`"),
                     )
                 })?;
-                let canonical = self.approval_setting_value().to_owned();
-                if let Some(dir) = self.agent_dir.as_deref()
-                    && let Err(err) = crate::prefs::powers::write_approval_mode(dir, &canonical)
-                {
-                    return Err(Fault::new("io", err));
-                }
+                let next_allow_session = canonical != "always-ask";
+                let prev_mode = self.approval_mode;
+                let prev_allow_session = self.allows_session_grants();
                 let response = json!({
                     "id": req_id,
                     "type": "response",
@@ -3070,23 +3132,50 @@ impl AgentBackend {
                 if let Some(active) = self.active.as_ref() {
                     let adapter = Arc::clone(&active.adapter);
                     let session = Arc::clone(&active.session);
+                    let agent_dir = self.agent_dir.clone();
+                    let canonical_bg = canonical.clone();
                     let reply = reply.take();
                     tokio::spawn(async move {
                         let guard = session.lock().await;
-                        let result = adapter
-                            .set_approval_mode(&guard, next_mode)
+                        let result = match adapter
+                            .set_approval_policy(&guard, next_mode, next_allow_session)
                             .await
-                            .map(|()| response)
-                            .map_err(|error| Fault::new(error.code(), error.to_string()));
-                        let _ = inbox.send(super::lane::Msg::AgentCommandDone {
+                        {
+                            Ok(()) => {
+                                if let Some(dir) = agent_dir.as_deref()
+                                    && let Err(err) = crate::prefs::powers::write_approval_mode(
+                                        dir,
+                                        &canonical_bg,
+                                    )
+                                {
+                                    // Roll back runtime policy when persistence fails (B6).
+                                    let _ = adapter
+                                        .set_approval_policy(&guard, prev_mode, prev_allow_session)
+                                        .await;
+                                    Err(Fault::new("io", err))
+                                } else {
+                                    Ok(response)
+                                }
+                            }
+                            Err(error) => Err(Fault::new(error.code(), error.to_string())),
+                        };
+                        let _ = inbox.send(super::lane::Msg::AgentApprovalModeDone {
                             generation,
                             seq,
                             reply,
+                            next_mode,
+                            canonical: canonical_bg,
                             result,
                         });
                     });
                     return Ok(DispatchOutcome::Deferred);
                 }
+                if let Some(dir) = self.agent_dir.as_deref()
+                    && let Err(err) = crate::prefs::powers::write_approval_mode(dir, &canonical)
+                {
+                    return Err(Fault::new("io", err));
+                }
+                let _ = self.commit_approval_setting(next_mode, &canonical);
                 Ok(DispatchOutcome::Immediate(response))
             }
             other => Err(Fault::new(
@@ -7660,7 +7749,7 @@ the task"
             let decision = match decision {
                 ApprovalDecision::AllowOnce => "allow_once",
                 ApprovalDecision::AllowSession => "allow_session",
-                ApprovalDecision::Deny { .. } => "deny",
+                ApprovalDecision::Deny { .. } | ApprovalDecision::Cancelled => "deny",
             };
             let _ = self.log.send(format!("{request_id}:{decision}"));
             Box::pin(async { Ok(()) })
@@ -7970,9 +8059,32 @@ the task"
         assert_eq!(resp["data"]["value"], "yolo");
         assert_eq!(backend.approval_mode, ApprovalMode::FullAccess);
         assert_eq!(
-            crate::prefs::powers::read_approval_mode(dir.path()).as_deref(),
-            Some("yolo")
+            crate::prefs::powers::read_approval_mode(dir.path()),
+            crate::prefs::powers::ApprovalModeConfig::Set("yolo".to_owned())
         );
+
+        // B7: Non-stock "read-only" is rejected on `set_setting("tools.approvalMode")` and leaves
+        // both in-memory state and `config.yml` untouched.
+        let ro_err = backend
+            .dispatch_command(
+                &json!({
+                    "id": "s-ro",
+                    "type": "set_setting",
+                    "path": "tools.approvalMode",
+                    "value": "read-only",
+                })
+                .to_string(),
+                "tab-agy",
+                "/repo",
+                1,
+                2,
+                0,
+                inbox.clone(),
+                &mut no_reply,
+            )
+            .unwrap_err();
+        assert_eq!(ro_err.code, "invalid_params");
+        assert_eq!(backend.approval_setting_value(), "yolo");
 
         // get_settings(["tools.approvalMode"]) reflects the live value.
         let outcome = backend
@@ -7997,8 +8109,34 @@ the task"
         };
         assert_eq!(get_resp["data"]["values"]["tools.approvalMode"], "yolo");
 
+        // B6: Failed disk persistence leaves in-memory state unchanged (transactional).
+        let bad_dir = dir.path().join("not-a-dir");
+        std::fs::write(&bad_dir, "blocking file").unwrap();
+        backend.agent_dir = Some(bad_dir);
+        let io_err = backend
+            .dispatch_command(
+                &json!({
+                    "id": "s-fail-io",
+                    "type": "set_setting",
+                    "path": "tools.approvalMode",
+                    "value": "always-ask",
+                })
+                .to_string(),
+                "tab-agy",
+                "/repo",
+                3,
+                1,
+                0,
+                inbox.clone(),
+                &mut no_reply,
+            )
+            .unwrap_err();
+        assert_eq!(io_err.code, "io");
+        assert_eq!(backend.approval_setting_value(), "yolo");
+        assert_eq!(backend.approval_mode, ApprovalMode::FullAccess);
+
         // "always-ask" hides the session grant option while "always-ask-cached" keeps it.
-        let (mut approval_lane, _log) = approval_backend(true);
+        let (mut approval_lane, mut log) = approval_backend(true);
         approval_lane.set_approval_setting("always-ask");
         let card_ask = approval_lane.translate_event(&approval_requested("req-ask"), "s-ask", 0);
         assert_eq!(card_ask[0]["options"], json!(["Approve", "Deny"]));
@@ -8008,6 +8146,92 @@ the task"
         assert_eq!(
             card_cached[0]["options"],
             json!(["Approve", "Approve command for this session", "Deny"])
+        );
+
+        // B3: Downgrading `always-ask-cached -> always-ask` while a card is open refuses stale
+        // `AllowSession` at answer time AND `commit_approval_setting` withdraws open cards.
+        approval_lane.set_approval_setting("always-ask");
+        answer(
+            &mut approval_lane,
+            json!({
+                "type": "extension_ui_response",
+                "id": card_cached[0]["id"],
+                "value": "Approve command for this session",
+            }),
+        );
+        assert_eq!(
+            log.recv().await.unwrap(),
+            "req-cached:deny",
+            "stale session option must not apply after downgrading to always-ask"
+        );
+
+        // B3: Downgrading `Ask -> ReadOnly` while a mutating card is open refuses stale `AllowOnce`.
+        approval_lane.set_approval_setting("always-ask-cached");
+        let card_mut = approval_lane.translate_event(&approval_requested("req-mut"), "s-ask", 0);
+        approval_lane.set_open_approval_mode("read-only");
+        answer(
+            &mut approval_lane,
+            json!({
+                "type": "extension_ui_response",
+                "id": card_mut[0]["id"],
+                "value": "Approve",
+            }),
+        );
+        assert_eq!(
+            log.recv().await.unwrap(),
+            "req-mut:deny",
+            "stale mutating AllowOnce must not apply after downgrading to ReadOnly"
+        );
+
+        // B3: `commit_approval_setting` on downgrade emits cancel frames for open cards.
+        let _ = approval_lane.withdraw_approvals();
+        assert_eq!(log.recv().await.unwrap(), "req-ask:deny");
+        approval_lane.set_approval_setting("always-ask-cached");
+        let open_card =
+            approval_lane.translate_event(&approval_requested("req-withdraw"), "s-ask", 0);
+        let withdrawn = approval_lane.commit_approval_setting(ApprovalMode::Ask, "always-ask");
+        assert_eq!(withdrawn.len(), 1);
+        assert_eq!(withdrawn[0]["method"], "cancel");
+        assert_eq!(withdrawn[0]["targetId"], open_card[0]["id"]);
+        assert_eq!(log.recv().await.unwrap(), "req-withdraw:deny");
+
+        // B6: Active backend failure during `set_setting` does NOT mutate lane state or config.yml.
+        let active_dir = tempfile::tempdir().unwrap();
+        crate::prefs::powers::write_approval_mode(active_dir.path(), "yolo").unwrap();
+        let (mut failing_lane, _flog) = approval_backend(true);
+        failing_lane.agent_dir = Some(active_dir.path().to_path_buf());
+        failing_lane.set_approval_setting("yolo");
+        // MockApprovalAdapter uses default `set_approval_mode` -> Err(unsupported_capability).
+        let (finbox, mut frx) = mpsc::unbounded_channel();
+        let outcome = failing_lane
+            .dispatch_command(
+                &json!({
+                    "id": "s-fail-backend",
+                    "type": "set_setting",
+                    "path": "tools.approvalMode",
+                    "value": "always-ask",
+                })
+                .to_string(),
+                "tab-ask",
+                "/repo",
+                10,
+                1,
+                0,
+                finbox,
+                &mut no_reply,
+            )
+            .unwrap();
+        assert!(matches!(outcome, DispatchOutcome::Deferred));
+        let super::super::lane::Msg::AgentApprovalModeDone { result, .. } =
+            frx.recv().await.unwrap()
+        else {
+            panic!("expected AgentApprovalModeDone");
+        };
+        assert!(result.is_err(), "unsupported adapter must fail set_setting");
+        assert_eq!(failing_lane.approval_setting_value(), "yolo");
+        assert_eq!(
+            crate::prefs::powers::read_approval_mode(active_dir.path()),
+            crate::prefs::powers::ApprovalModeConfig::Set("yolo".to_owned())
         );
 
         // Non-OMP error notices carry their backend so the renderer never labels them "omp notice".

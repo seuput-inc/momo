@@ -283,14 +283,31 @@ pub trait AgentAdapter: Send + Sync {
 
     /// Applies a runtime [`ApprovalMode`] change to an already-started session.
     ///
-    /// Persistent-process adapters (such as Antigravity ACP) update or re-apply the mode live;
-    /// stateless adapters record it for subsequent turns.
+    /// Backends MUST implement this (updating live policy or rebinding on the next turn) rather
+    /// than silently returning `Ok(())` while keeping a stale approval policy.
     fn set_approval_mode<'a>(
         &'a self,
         _session: &'a AgentSession,
         _mode: ApprovalMode,
     ) -> BoxFuture<'a, Result<(), AgentError>> {
-        Box::pin(async { Ok(()) })
+        let backend = self.id();
+        Box::pin(async move {
+            Err(AgentError::UnsupportedCapability {
+                backend,
+                capability: "set_approval_mode".to_owned(),
+            })
+        })
+    }
+
+    /// Applies both [`ApprovalMode`] and whether session-scoped approval grants (`always-ask-cached`
+    /// vs `always-ask`) are permitted on an already-started session.
+    fn set_approval_policy<'a>(
+        &'a self,
+        session: &'a AgentSession,
+        mode: ApprovalMode,
+        _allow_session_grants: bool,
+    ) -> BoxFuture<'a, Result<(), AgentError>> {
+        self.set_approval_mode(session, mode)
     }
 
     /// Flushes session state, persists an opaque [`ResumeHandle`], and releases runtime resources.

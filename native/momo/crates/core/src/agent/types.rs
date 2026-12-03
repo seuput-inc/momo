@@ -350,37 +350,76 @@ pub enum ApprovalMode {
 }
 
 impl ApprovalMode {
-    /// Maps a Momo/stock `tools.approvalMode` setting string or serialized [`ApprovalMode`]
-    /// variant onto the backend-neutral [`ApprovalMode`].
+    /// Strictness rank (`FullAccess < AutoApprove < Ask < ReadOnly`).
+    pub const fn strictness(self) -> u8 {
+        match self {
+            Self::FullAccess => 0,
+            Self::AutoApprove => 1,
+            Self::Ask => 2,
+            Self::ReadOnly => 3,
+        }
+    }
+
+    /// Returns `true` when transitioning from `(prev_mode, prev_allow_session)` to
+    /// `(next_mode, next_allow_session)` narrows permissions or disables session grants.
+    pub const fn is_downgrade(
+        prev_mode: Self,
+        prev_allow_session: bool,
+        next_mode: Self,
+        next_allow_session: bool,
+    ) -> bool {
+        next_mode.strictness() > prev_mode.strictness()
+            || (next_mode.strictness() == prev_mode.strictness()
+                && prev_allow_session
+                && !next_allow_session)
+    }
+
+    /// Maps one of Momo/stock's 4 UI `tools.approvalMode` values (`yolo`, `write`,
+    /// `always-ask-cached`, `always-ask`) onto [`ApprovalMode`].
+    ///
+    /// Rejects non-stock values such as `read-only` so shared `config.yml` and the Run Settings UI
+    /// stay 100% aligned with `src/shared/tool-approval.ts`.
     pub fn from_setting_value(value: &str) -> Option<Self> {
         match value.trim() {
-            "yolo" | "full_access" => Some(Self::FullAccess),
-            "write" | "auto_approve" => Some(Self::AutoApprove),
-            "always-ask" | "always-ask-cached" | "ask" => Some(Self::Ask),
-            "read-only" | "read_only" => Some(Self::ReadOnly),
+            "yolo" => Some(Self::FullAccess),
+            "write" => Some(Self::AutoApprove),
+            "always-ask" | "always-ask-cached" => Some(Self::Ask),
             _ => None,
         }
     }
 
-    /// Canonical `tools.approvalMode` setting string for this mode when no explicit raw setting
-    /// (such as `"always-ask"` vs `"always-ask-cached"`) was stored alongside it.
+    /// Maps either a stock `tools.approvalMode` setting string or an internal serialized
+    /// [`ApprovalMode`] variant (including `read_only` / `read-only` for headless/bot tabs)
+    /// when opening a lane.
+    pub fn from_open_param(value: &str) -> Option<Self> {
+        Self::from_setting_value(value).or_else(|| match value.trim() {
+            "full_access" => Some(Self::FullAccess),
+            "auto_approve" => Some(Self::AutoApprove),
+            "ask" => Some(Self::Ask),
+            "read-only" | "read_only" => Some(Self::ReadOnly),
+            _ => None,
+        })
+    }
+
+    /// Canonical stock `tools.approvalMode` setting string for this mode when no explicit raw
+    /// setting (`"always-ask"` vs `"always-ask-cached"`) was stored alongside it.
     pub const fn default_setting_value(self) -> &'static str {
         match self {
             Self::FullAccess => "yolo",
             Self::AutoApprove => "write",
             Self::Ask => "always-ask-cached",
-            Self::ReadOnly => "read-only",
+            Self::ReadOnly => "always-ask",
         }
     }
 
-    /// Normalizes a setting string to its canonical `tools.approvalMode` form when recognized.
+    /// Normalizes a stock `tools.approvalMode` setting string to its canonical form when recognized.
+    /// Accepts only the 4 stock values shared with OMP and `src/shared/tool-approval.ts`.
     pub fn normalize_setting_value(value: &str) -> Option<&'static str> {
         match value.trim() {
-            "yolo" | "full_access" => Some("yolo"),
-            "write" | "auto_approve" => Some("write"),
+            "yolo" => Some("yolo"),
+            "write" => Some("write"),
             "always-ask" => Some("always-ask"),
-            "always-ask-cached" | "ask" => Some("always-ask-cached"),
-            "read-only" | "read_only" => Some("read-only"),
+            "always-ask-cached" => Some("always-ask-cached"),
             _ => None,
         }
     }
@@ -513,6 +552,14 @@ pub fn format_history_handoff_prompt(history: &[HistoryMessage], user_prompt: &s
 }
 
 /// Backend-neutral parameters required to launch or resume an agent session.
+fn default_true() -> bool {
+    true
+}
+
+fn is_true(v: &bool) -> bool {
+    *v
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionSpec {
@@ -532,6 +579,10 @@ pub struct SessionSpec {
     pub resume: Option<ResumeHandle>,
     #[serde(default)]
     pub approval_mode: ApprovalMode,
+    /// Whether session-scoped approval grants (`always-ask-cached`) are permitted for this session.
+    /// `false` under `always-ask` and `ReadOnly`.
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    pub allow_session_grants: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub mcp_endpoints: Vec<McpEndpointSpec>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -565,6 +616,7 @@ impl SessionSpec {
             system_prompt: None,
             resume: None,
             approval_mode: ApprovalMode::Ask,
+            allow_session_grants: true,
             mcp_endpoints: Vec::new(),
             env: BTreeMap::new(),
             isolated_env: BTreeMap::new(),
@@ -701,6 +753,8 @@ pub enum ApprovalDecision {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reason: Option<String>,
     },
+    /// The approval card or turn was cancelled/withdrawn before a user decision was applied.
+    Cancelled,
 }
 
 /// Token accounting and optional cost reported for a turn or step.

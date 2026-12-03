@@ -129,18 +129,63 @@ fn reset_stock_powers(file: &Path) -> Result<Vec<String>, String> {
     Ok(removed)
 }
 
-/// Reads the configured `tools.approvalMode` string from `<agent_dir>/config.yml`, returning `None`
-/// when absent, unreadable, or unrecognized.
-pub(crate) fn read_approval_mode(agent_dir: &Path) -> Option<String> {
-    let text = std::fs::read_to_string(agent_dir.join("config.yml")).ok()?;
-    let doc = yaml::parse(&text).ok()?;
-    let YamlNode::Mapping(tools) = doc.as_mapping()?.get("tools")? else {
-        return None;
+/// Result of reading `tools.approvalMode` from `<agent_dir>/config.yml`.
+///
+/// Explicitly distinguishes a missing config/key (`Unset` -> product default `yolo`) from an I/O
+/// read failure, malformed YAML, or unrecognized value (`Invalid` -> callers MUST fail closed to
+/// `always-ask` / `ApprovalMode::Ask` instead of silently elevating to `FullAccess`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ApprovalModeConfig {
+    Unset,
+    Set(String),
+    Invalid(String),
+}
+
+/// Reads the configured stock `tools.approvalMode` string from `<agent_dir>/config.yml`.
+pub(crate) fn read_approval_mode(agent_dir: &Path) -> ApprovalModeConfig {
+    let file = agent_dir.join("config.yml");
+    let text = match std::fs::read_to_string(&file) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return ApprovalModeConfig::Unset;
+        }
+        Err(error) => {
+            return ApprovalModeConfig::Invalid(format!("{}: {error}", file.display()));
+        }
     };
-    let YamlNode::Scalar(scalar) = tools.get("approvalMode")? else {
-        return None;
+    if text.trim().is_empty() {
+        return ApprovalModeConfig::Unset;
+    }
+    let doc = match yaml::parse(&text) {
+        Ok(doc) => doc,
+        Err(error) => {
+            return ApprovalModeConfig::Invalid(format!("config.yml is not valid YAML: {error}"));
+        }
     };
-    crate::agent::ApprovalMode::normalize_setting_value(&scalar.as_string()).map(str::to_owned)
+    let Some(root) = doc.as_mapping() else {
+        return ApprovalModeConfig::Invalid("config.yml root is not a mapping".to_owned());
+    };
+    let Some(tools_node) = root.get("tools") else {
+        return ApprovalModeConfig::Unset;
+    };
+    let YamlNode::Mapping(tools) = tools_node else {
+        return ApprovalModeConfig::Invalid("config.yml `tools` is not a mapping".to_owned());
+    };
+    let Some(mode_node) = tools.get("approvalMode") else {
+        return ApprovalModeConfig::Unset;
+    };
+    let YamlNode::Scalar(scalar) = mode_node else {
+        return ApprovalModeConfig::Invalid(
+            "config.yml `tools.approvalMode` is not a string".to_owned(),
+        );
+    };
+    let raw = scalar.as_string();
+    match crate::agent::ApprovalMode::normalize_setting_value(&raw) {
+        Some(canonical) => ApprovalModeConfig::Set(canonical.to_owned()),
+        None => ApprovalModeConfig::Invalid(format!(
+            "config.yml `tools.approvalMode` has unrecognized value `{raw}`"
+        )),
+    }
 }
 
 /// Persists `tools.approvalMode` in `<agent_dir>/config.yml`, preserving comments and other keys.
@@ -329,9 +374,12 @@ mod tests {
     #[test]
     fn approval_mode_round_trips_in_config_yml_preserving_comments() {
         let dir = folder("approval-mode");
-        assert_eq!(read_approval_mode(&dir), None);
+        assert_eq!(read_approval_mode(&dir), ApprovalModeConfig::Unset);
         write_approval_mode(&dir, "write").unwrap();
-        assert_eq!(read_approval_mode(&dir).as_deref(), Some("write"));
+        assert_eq!(
+            read_approval_mode(&dir),
+            ApprovalModeConfig::Set("write".to_owned())
+        );
 
         let file = dir.join("config.yml");
         std::fs::write(
@@ -339,12 +387,37 @@ mod tests {
             "theme: dark # keep comment\ntools:\n  approvalMode: always-ask\n",
         )
         .unwrap();
-        assert_eq!(read_approval_mode(&dir).as_deref(), Some("always-ask"));
+        assert_eq!(
+            read_approval_mode(&dir),
+            ApprovalModeConfig::Set("always-ask".to_owned())
+        );
         write_approval_mode(&dir, "yolo").unwrap();
-        assert_eq!(read_approval_mode(&dir).as_deref(), Some("yolo"));
+        assert_eq!(
+            read_approval_mode(&dir),
+            ApprovalModeConfig::Set("yolo".to_owned())
+        );
         let after = std::fs::read_to_string(&file).unwrap();
         assert!(after.contains("# keep comment"), "{after}");
         assert!(after.contains("theme: dark"), "{after}");
+
+        // B5: Malformed YAML and unrecognized values fail closed (`Invalid`), never `Unset`.
+        std::fs::write(&file, "tools: [unclosed\n").unwrap();
+        assert!(matches!(
+            read_approval_mode(&dir),
+            ApprovalModeConfig::Invalid(_)
+        ));
+        std::fs::write(&file, "tools:\n  approvalMode: unknown-mode\n").unwrap();
+        assert!(matches!(
+            read_approval_mode(&dir),
+            ApprovalModeConfig::Invalid(_)
+        ));
+        // B7: Non-stock `"read-only"` is rejected from shared `config.yml`.
+        std::fs::write(&file, "tools:\n  approvalMode: read-only\n").unwrap();
+        assert!(matches!(
+            read_approval_mode(&dir),
+            ApprovalModeConfig::Invalid(_)
+        ));
+        assert!(write_approval_mode(&dir, "read-only").is_err());
         assert!(write_approval_mode(&dir, "invalid-mode").is_err());
     }
 }
