@@ -17,6 +17,7 @@ import type { SecurityScanTool } from "@oh-my-pi/pi-coding-agent/tools/security-
 import { guard } from "./health";
 import { ompPrompt } from "./modes/shared";
 import { asRecord, requiredString } from "./params";
+import { projectFinding, projectScan } from "./security-core";
 import type { BridgeMethods } from "./types";
 
 type SecurityScanParams = Parameters<SecurityScanTool["execute"]>[1];
@@ -105,47 +106,6 @@ async function startOperation(session: AgentSession, target: SecurityTargetReque
 	const key = coordinatorKey(session);
 	startedOperations.set(key, [...(startedOperations.get(key) ?? []), operation.operationId]);
 	return operation;
-}
-
-function projectFinding(finding: SecurityFinding) {
-	const location = finding.occurrences[0]?.locations[0] ?? finding.evidence.find(item => item.location)?.location;
-	return {
-		id: finding.id,
-		scanId: finding.scanId,
-		title: finding.title,
-		summary: finding.summary,
-		severity: finding.severity.level,
-		confidence: finding.confidence.level,
-		...(location ? { path: location.path, line: location.startLine } : {}),
-		disposition: finding.disposition.status,
-		validation: finding.validation.status,
-		...(finding.remediation ? { remediation: finding.remediation } : {}),
-		evidence: finding.evidence.map(item => ({
-			label: item.label,
-			explanation: item.explanation,
-			...(item.excerpt ? { excerpt: item.excerpt } : {}),
-			...(item.location ? { path: item.location.path, line: item.location.startLine } : {}),
-		})),
-	};
-}
-
-function projectScan(bundle: SecurityScanBundle) {
-	const { scan } = bundle;
-	return {
-		id: scan.id,
-		status: scan.status,
-		createdAt: scan.createdAt,
-		...(scan.completedAt ? { completedAt: scan.completedAt } : {}),
-		producer: scan.producer.name,
-		findingCount: bundle.findings.length,
-		target: {
-			kind: scan.target.kind,
-			displayName: scan.target.displayName,
-			...(scan.target.revision ? { revision: scan.target.revision } : {}),
-			...(scan.target.baseRevision ? { baseRevision: scan.target.baseRevision } : {}),
-			...(scan.target.headRevision ? { headRevision: scan.target.headRevision } : {}),
-		},
-	};
 }
 
 function projectOperation(operation: SecurityOperationSnapshot) {

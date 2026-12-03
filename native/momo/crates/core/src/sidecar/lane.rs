@@ -2500,7 +2500,6 @@ impl Lane {
         }
     }
 
-    /// Stops the tab's non-OMP session; the approval cards it still held close.
     /// `new_session` (⌘N) on a tab of another backend: the backend starts again on a fresh conversation in the tab's own
     /// folder (`AgentBackend::begin_new_session`), and main hydrates the empty tab from the answer, as after omp's.
     fn agent_new_session(&mut self, seq: u64, request: &Value, reply: StockReply) {
@@ -2509,6 +2508,10 @@ impl Lane {
             return;
         }
         self.set_tab_session(None, true);
+        // The old conversation's handle goes from main and the pool too, before anything starts: a backend whose new
+        // conversation has no handle until its first prompt (Antigravity) would otherwise reopen the old one after a
+        // restart.
+        self.emit("sidecar.resumeHandle", json!({ "resumeHandle": null }));
         self.start_agent_backend();
         let id = request["id"]
             .as_str()
@@ -2524,6 +2527,7 @@ impl Lane {
         let _ = reply.send(Ok(()));
     }
 
+    /// Stops the tab's non-OMP session; the approval cards it still held close.
     fn stop_agent(&mut self) {
         let withdrawn = self.agent.stop();
         self.emit_agent_frames(&withdrawn);

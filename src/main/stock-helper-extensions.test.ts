@@ -198,6 +198,7 @@ export const loadSkills = async options => { log("loadSkills", options.cwd, opti
 `,
 		discovery: `${prelude}
 export const initializeWithSettings = () => { log("hold"); return () => log("release"); };
+export const reset = () => {};
 export const loadCapability = async (id, options) => ({ items: cfg().mcpItems.filter(item => !options.filter || options.filter(item)) });
 `,
 		"mcp/config": `${prelude}

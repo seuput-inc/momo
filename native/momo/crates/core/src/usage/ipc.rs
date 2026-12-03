@@ -1,5 +1,6 @@
-//! `usage:overview` and `usage:history`, the page's reads (served by the core, `ipc/mod.rs` `OWNED`), and main's
-//! `usage.ingestStock` / `usage.recordFailure`, through which a tab's stock usage read reaches the book.
+//! `usage:overview` and `usage:history`, the page's reads (served by the core, `ipc/mod.rs` `OWNED`), main's
+//! `usage.ingestStock` / `usage.recordFailure`, through which a tab's stock usage read reaches the book, and
+//! `usage.reports`, the book read back as `get_usage` reports for a computer where no omp tab can read them.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -8,7 +9,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use super::book::{UsageBook, book_for_dir};
-use super::model::UsageSort;
+use super::model::{UsageOverview, UsageSort, UsageState, WindowStatus};
 use super::normalize::stock_readings;
 use crate::accounts::{AccountRegistry, AccountRuntimeKind, RegisteredAccount};
 use crate::ipc::{Handled, IpcContext};
@@ -158,8 +159,80 @@ fn rpc_record_failure(call: Call) -> Answer {
     })
 }
 
-/// Registers main's feeders (`usage.ingestStock`, `usage.recordFailure`).
+/// The book's figures as `get_usage` answers them (the bridge's `WireUsageReport`): one report per measured entry,
+/// what `usage.read` and the usage pages read on a computer whose tabs run other backends and no omp. An entry with no
+/// figures yet is no report, as stock lists none for an account it could not read.
+pub(crate) fn ledger_reports(overview: &UsageOverview) -> Value {
+    let reports: Vec<Value> = overview
+        .entries
+        .iter()
+        .filter(|entry| {
+            !entry.windows.is_empty()
+                && matches!(
+                    entry.state,
+                    UsageState::Ok | UsageState::RefreshFailed { .. }
+                )
+        })
+        .map(|entry| {
+            let limits: Vec<Value> = entry
+                .windows
+                .iter()
+                .map(|window| {
+                    let mut limit = serde_json::json!({
+                        "id": format!("{}:{}", entry.provider, window.id),
+                        "label": if window.label.is_empty() { window.id.as_str() } else { window.label.as_str() },
+                        "windowId": window.id,
+                        "status": match window.status {
+                            WindowStatus::Ok => "ok",
+                            WindowStatus::Warning => "warning",
+                            WindowStatus::Exhausted => "exhausted",
+                        },
+                    });
+                    if let Some(used) = window.used {
+                        limit["usedFraction"] = serde_json::json!(used);
+                    }
+                    if let Some(at) = window.resets_at_ms {
+                        limit["resetsAt"] = serde_json::json!(at);
+                    }
+                    limit
+                })
+                .collect();
+            let mut report = serde_json::json!({
+                "provider": entry.provider,
+                "account": entry.credential.clone().unwrap_or_else(|| entry.account_label.clone()),
+                "accountId": entry.account_id,
+                "limits": limits,
+            });
+            if let Some(at) = entry.fetched_at_ms {
+                report["fetchedAt"] = serde_json::json!(at);
+            }
+            if let Some(plan) = &entry.plan {
+                report["plan"] = serde_json::json!(plan.label);
+            }
+            if let Some(credits) = &entry.credits {
+                report["credits"] = credits.clone();
+            }
+            if entry.active {
+                report["active"] = Value::Bool(true);
+            }
+            report
+        })
+        .collect();
+    serde_json::json!({ "reports": reports, "source": "ledger" })
+}
+
+fn rpc_reports(_call: Call) -> Answer {
+    Box::pin(async move {
+        let accounts = accounts(&crate::accounts::shared_registry())?;
+        let overview =
+            super::shared_book().overview(&accounts, UsageSort::default(), crate::clock::now_ms());
+        Reply::json(&ledger_reports(&overview))
+    })
+}
+
+/// Registers main's feeders (`usage.ingestStock`, `usage.recordFailure`) and the ledger read (`usage.reports`).
 pub fn register(registry: &mut Registry) {
+    registry.add("usage.reports", rpc_reports);
     registry.add("usage.rotation", super::rotation::rpc);
     registry.add("usage.ingestStock", rpc_ingest_stock);
     registry.add("usage.recordFailure", rpc_record_failure);

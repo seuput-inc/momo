@@ -3367,9 +3367,22 @@ async fn new_session_on_another_backend_starts_a_fresh_conversation_in_the_same_
         .unwrap();
     assert_eq!(answer["response"]["success"], true, "{answer}");
     assert_eq!(answer["response"]["data"]["cancelled"], false);
+    // The old handle goes first (main and the pool forget it: a backend whose new conversation has no handle until
+    // its first prompt, as Antigravity's, would otherwise reopen the old one after a restart), then the new one comes.
+    let cleared = rig
+        .until("the old conversation's handle cleared", |event| {
+            event.name == "sidecar.resumeHandle"
+        })
+        .await;
+    assert_eq!(
+        cleared.data["resumeHandle"],
+        Value::Null,
+        "{:?}",
+        cleared.data
+    );
     let fresh = rig
         .until("the new conversation's handle", |event| {
-            event.name == "sidecar.resumeHandle"
+            event.name == "sidecar.resumeHandle" && !event.data["resumeHandle"].is_null()
         })
         .await;
     let fresh_id = fresh.data["resumeHandle"]["nativeId"].clone();

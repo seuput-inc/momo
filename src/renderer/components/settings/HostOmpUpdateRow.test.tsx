@@ -120,6 +120,19 @@ describe("HostOmpUpdateRow", () => {
 		expect(document.body.querySelector("[data-host-omp-versions]")?.textContent).toContain("—");
 	});
 
+	it("shows no versions the host's updater saw before its omp went, beside the not-installed badge", async () => {
+		// The updater's cached state still names the omp the host ran before it was removed.
+		current = hostState({ installed: "18.8.7", latest: "18.9.0" });
+		await mount({
+			core: { ...CORE, installed: false, currentVersion: "", latestVersion: "", updateAvailable: false },
+		});
+		expect(document.body.textContent).toContain(translate("updates.core.notInstalled"));
+		const versions = document.body.querySelector("[data-host-omp-versions]")?.textContent ?? "";
+		expect(versions).not.toContain("18.8.7");
+		expect(versions).not.toContain("18.9.0");
+		expect(heldNote()).toBeUndefined();
+	});
+
 	it("starts the update on the host's own OmpUpdater and follows its pushed state to the end", async () => {
 		await mount();
 		expect(hostOmpUpdate.get).toHaveBeenCalledWith("dev-studio");

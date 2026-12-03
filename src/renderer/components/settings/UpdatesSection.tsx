@@ -674,9 +674,10 @@ export function HostOmpUpdateRow({
 	const stale = state?.held != null && state.installed !== null && !isNewer(state.held.version, state.installed);
 	const shownState = state && stale ? { ...state, held: null } : state;
 	// The check's answer when there is one, else what the host's updater saw last (a held omp is a newer one).
-	// A host without omp answers empty versions: the row shows none.
-	const current = core?.currentVersion || shownState?.installed || null;
-	const latest = core?.latestVersion || shownState?.latest || null;
+	// A host without omp answers empty versions: the row shows none, not what its updater saw before omp went.
+	const missing = core?.installed === false;
+	const current = missing ? null : core?.currentVersion || shownState?.installed || null;
+	const latest = missing ? null : core?.latestVersion || shownState?.latest || null;
 	const updatable = core ? core.updateAvailable : Boolean(shownState?.held);
 	const knownCurrent =
 		!core &&
@@ -723,7 +724,7 @@ export function HostOmpUpdateRow({
 							{t("updates.latest")}{" "}
 							<span className="font-mono text-(--sc-text)">{latest ? `v${latest}` : "—"}</span>
 						</span>
-						{shownState && testedKind === "tested" && (
+						{shownState && !missing && testedKind === "tested" && (
 							<>
 								<span aria-hidden>·</span>
 								<OmpTestedNote inline state={shownState} />
@@ -731,7 +732,7 @@ export function HostOmpUpdateRow({
 						)}
 					</p>
 					{shownState && heldShown && <OmpHeldNote actionable={actionable} className="mt-1" state={shownState} />}
-					{shownState && testedKind === "unverified" && <OmpTestedNote className="mt-1" state={shownState} />}
+					{shownState && !missing && testedKind === "unverified" && <OmpTestedNote className="mt-1" state={shownState} />}
 					{state && <OmpUpdateFailureNotice state={state} />}
 				</>
 			}

@@ -64,6 +64,7 @@ import type { SessionProcesses, SessionProcessHandle } from "./session-processes
 import type { DesktopSlotProcess } from "./sidecar-types";
 import { tookStep } from "./slow-steps";
 import { needsShell, spawnArgs, spawnCommand } from "./spawn";
+import { stockHelperRequest } from "./stock-helper";
 import { TERMINAL_READ_DEFINITION } from "./terminal/agent-tool";
 
 /** `ctx.send` from GUI-side handlers: stock commands such as `get_entries` on a long session. */
@@ -1893,7 +1894,13 @@ export class SidecarManager extends EventEmitter {
 			case "resumeHandle": {
 				if (this.#disposed || this.#staleOmp(data.cmd)) return;
 				const handle = (data as LaneEvent & { resumeHandle?: unknown }).resumeHandle;
-				if (handle !== undefined) {
+				// `null`: the tab started a new conversation (⌘N) that has no handle yet; the old one must not come back
+				// on a respawn or after a restart, so main and the pool forget it.
+				if (handle === null) {
+					this.#options = { ...this.#options, resumeHandle: undefined };
+					this.#savedSessionFile = null;
+					this.emit("resumeHandle", null);
+				} else if (handle !== undefined) {
 					this.#options = { ...this.#options, resumeHandle: handle };
 					this.emit("resumeHandle", handle);
 				}
@@ -1984,13 +1991,6 @@ export class SidecarManager extends EventEmitter {
 				if (event.executionHost === "agent") {
 					const host = agentHostCommand(command, this.#agentHost(), timeoutMs);
 					if (host) return host;
-					if (command.type === "get_providers")
-						return Promise.resolve<RpcResponse>({
-							type: "response",
-							command: command.type,
-							success: true,
-							data: { providers: [], models: [] },
-						});
 					if (command.type === "set_model") {
 						const switched = switchAccountForModel(command, this.#selectionContext());
 						if (switched)
@@ -2042,6 +2042,8 @@ export class SidecarManager extends EventEmitter {
 					resolution => (resolution.ok ? resolution.runtime : null),
 					() => null,
 				),
+			stock: (method, params) => stockHelperRequest(method, params),
+			core: async (method, params) => (await core().call(method, params)).result as never,
 		};
 	}
 

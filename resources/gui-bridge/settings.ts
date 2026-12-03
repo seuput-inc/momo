@@ -33,13 +33,20 @@ import { asRecord, requiredString } from "./params";
 import { type ResetPasses, shapeResetPasses } from "./reset-passes-core";
 import { effectiveMomoRole, effectiveRole, type RoleStock } from "./role-effective";
 import { shownRoleValue, storedRoleValue } from "./role-values";
-import { settingText } from "./settings-core";
+import {
+	byPath,
+	provenanceReader,
+	type SettingsLayers,
+	type StockSettingHandle,
+	type StockSettingsCatalog,
+	settingsSchemaOf,
+	settingValuesOf,
+} from "./settings-core";
 import { heldDefaultNotes, releaseThinkingDefaultFor, syncThinkingDefault } from "./thinking-default";
 import type { BridgeEnv, BridgeMethods } from "./types";
 import { usageStanding } from "./usage-standing";
 
 type Rec = Record<string, unknown>;
-type Layer = "global" | "project" | "overlay" | "runtime";
 
 // ============================================================================
 // Settings
@@ -153,19 +160,8 @@ export async function refreshImageGeneration(session: AgentSession): Promise<voi
 	if (credentials.generation === before) await syncImageGeneration(session);
 }
 
-interface SettingsLike {
-	getProvenance?(setting: unknown): string;
-	overlayLayers?(): { global: Rec; overrides: Rec };
+interface SettingsLike extends SettingsLayers {
 	flush?(): Promise<void>;
-}
-
-function byPath(root: Rec | undefined, segments: readonly string[]): unknown {
-	let cursor: unknown = root;
-	for (const segment of segments) {
-		if (typeof cursor !== "object" || cursor === null) return undefined;
-		cursor = (cursor as Rec)[segment];
-	}
-	return cursor;
 }
 
 async function globalConfigPath(): Promise<string> {
@@ -173,27 +169,6 @@ async function globalConfigPath(): Promise<string> {
 	const dir = getAgentDir();
 	const files = MAIN_CONFIG_FILENAMES.map(name => path.join(dir, name));
 	return files.find(file => fs.existsSync(file)) ?? files[0];
-}
-
-/**
- * Stock omp only reports the winning layer (`getProvenance`), so the full
- * layer list is rebuilt from the instance's own global/runtime layers
- * (`overlayLayers`) plus the winning project/overlay layer.
- */
-function provenanceReader(settings: SettingsLike, globalPath: string) {
-	const own = typeof settings.overlayLayers === "function" ? settings.overlayLayers() : undefined;
-	return (setting: SettingLike) => {
-		const present = new Set<Layer>();
-		const globalValue = byPath(own?.global, setting.segments);
-		if (globalValue !== undefined && globalValue !== null) present.add("global");
-		if (byPath(own?.overrides, setting.segments) !== undefined) present.add("runtime");
-		const winner = settings.getProvenance?.(setting);
-		if (winner === "global" || winner === "project" || winner === "overlay" || winner === "runtime") {
-			present.add(winner);
-		}
-		const layers = (["global", "project", "overlay", "runtime"] as const).filter(layer => present.has(layer));
-		return present.has("global") ? { layers, globalValue, globalPath } : { layers };
-	};
 }
 
 async function settingsSchema(session: AgentSession) {
@@ -204,33 +179,8 @@ async function settingsSchema(session: AgentSession) {
 		import("./omp/pi-coding-agent/ui/overlays/settings/pages"),
 		globalConfigPath(),
 	]);
-	const provenance = provenanceReader(session.settings as unknown as SettingsLike, globalPath);
-	const entries = (orderedSettings() as unknown as SettingLike[]).map(setting => {
-		const ui = setting.ui;
-		const definition = setting.definition ?? {};
-		return {
-			path: setting.id,
-			type: setting.type,
-			value: setting.get(session.settings),
-			provenance: provenance(setting),
-			default: setting.default,
-			...settingText(setting),
-			secret: setting.isCredential === true,
-			advanced: !ui,
-			condition: typeof ui?.condition === "string" ? ui.condition : undefined,
-			ordered: ui?.ordered === true ? true : undefined,
-			tuiOnly: definition.tuiOnly === true ? true : undefined,
-			restartRequired: definition.restartRequired === true ? true : undefined,
-			// Momo would hold a default here but this omp cannot serve it (thinking-default.ts).
-			note: heldDefaultNotes()[setting.id],
-		};
-	});
-	const tabs = SETTING_TABS.map(tab => ({
-		id: tab,
-		label: SETTINGS_PAGES[tab].label,
-		groups: [...TAB_GROUPS[tab]],
-	}));
-	return { entries, tabs };
+	const catalog = { orderedSettings, SETTING_TABS, TAB_GROUPS, SETTINGS_PAGES } as unknown as StockSettingsCatalog;
+	return settingsSchemaOf(catalog, session.settings as unknown as SettingsLike, globalPath, heldDefaultNotes());
 }
 
 function advisorState(session: AgentSession): { advisorEnabled?: boolean; advisorActive?: boolean } {
@@ -247,16 +197,15 @@ async function getSettings(session: AgentSession, paths: string[] | undefined) {
 	// Stock's whole list only when the caller names no path.
 	const ids =
 		paths ?? (await import("./omp/pi-coding-agent/config/all-settings")).orderedSettings().map(setting => setting.id);
-	const provenance = provenanceReader(session.settings as unknown as SettingsLike, await globalConfigPath());
-	const values: Rec = {};
-	const provenances: Rec = {};
-	for (const id of ids) {
-		const setting = lookup(id) as unknown as SettingLike | undefined;
-		if (!setting) continue;
-		values[id] = setting.get(session.settings);
-		provenances[id] = provenance(setting);
-	}
-	return { values, provenance: provenances, ...advisorState(session) };
+	return {
+		...settingValuesOf(
+			ids,
+			id => lookup(id) as unknown as StockSettingHandle | undefined,
+			session.settings as unknown as SettingsLike,
+			await globalConfigPath(),
+		),
+		...advisorState(session),
+	};
 }
 
 async function setSetting(env: BridgeEnv, session: AgentSession, id: string, value: unknown) {

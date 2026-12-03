@@ -1143,6 +1143,12 @@ impl TurnGenState {
     }
 }
 
+/// The resume handle's mark of a worker chat (`agent_control_worker`).
+const WORKER_KEY: &str = "worker";
+/// The resume handle's mark of a worker contract a backend without an instruction channel has not had yet.
+const WORKER_CONTRACT_KEY: &str = "workerContract";
+const PENDING: &str = "pending";
+
 /// Per-lane multi-backend state held alongside the legacy OMP fields.
 pub(super) struct AgentBackend {
     pub(super) accounts_override: Option<Arc<crate::accounts::AccountRegistry>>,
@@ -1178,8 +1184,12 @@ pub(super) struct AgentBackend {
     /// (`bot_rules`).
     pub bot: Option<super::bot_rules::BotRules>,
     /// Another session's agent opened this chat (`agent_control_worker`, `momo open`): the worker contract rides each
-    /// turn's instruction channel, as omp's bridge registers it as a prompt section. A new session drops it.
+    /// turn's instruction channel, as omp's bridge registers it as a prompt section. A new session drops it. Kept on
+    /// the resume handle (`metadata.worker`), as omp journals it, so a restart or reopen keeps the contract.
     pub worker: bool,
+    /// A worker on a backend with no instruction channel (Antigravity) whose conversation does not hold the contract
+    /// yet: the next prompt carries it ahead of the message. Kept on the handle (`metadata.workerContract`).
+    worker_contract_pending: bool,
     /// The chat's serving speed (`agent::speed`), always one the current model offers. Saved on the resume handle
     /// (`metadata.speed`), so the pool keeps it with the tab across restarts, sleeps and reopens.
     pub speed: SpeedMode,
@@ -1210,6 +1220,12 @@ impl AgentBackend {
             effort: resume_handle
                 .as_ref()
                 .and_then(|h| h.metadata.get("effort").cloned()),
+            worker: resume_handle
+                .as_ref()
+                .is_some_and(|h| h.metadata.contains_key(WORKER_KEY)),
+            worker_contract_pending: resume_handle.as_ref().is_some_and(|h| {
+                h.metadata.get(WORKER_CONTRACT_KEY).map(String::as_str) == Some(PENDING)
+            }),
             resume_handle,
             active: None,
             registry: None,
@@ -1222,7 +1238,6 @@ impl AgentBackend {
             start_in_flight: false,
             handoff_history: Vec::new(),
             bot: None,
-            worker: false,
             speed: saved_speed,
             handle_changed: false,
         }
@@ -1372,7 +1387,7 @@ impl AgentBackend {
         }
     }
 
-    /// Takes a new resume handle from the backend, carrying the chat's speed on it.
+    /// Takes a new resume handle from the backend, carrying the chat's speed, effort and worker mark on it.
     pub(super) fn adopt_handle(&mut self, mut handle: ResumeHandle) -> ResumeHandle {
         speed::stamp_handle(&mut handle, self.speed);
         if let Some(level) = &self.effort {
@@ -1380,9 +1395,65 @@ impl AgentBackend {
         } else {
             handle.metadata.remove("effort");
         }
+        self.stamp_worker_on(&mut handle);
         self.resume_handle = Some(handle.clone());
         self.handle_changed = false;
         handle
+    }
+
+    /// The worker mark on `handle`: a worker's, and whether its contract still waits for the next prompt.
+    fn stamp_worker_on(&self, handle: &mut ResumeHandle) {
+        if self.worker {
+            handle.metadata.insert(WORKER_KEY.into(), "1".into());
+        } else {
+            handle.metadata.remove(WORKER_KEY);
+        }
+        if self.worker && self.worker_contract_pending {
+            handle
+                .metadata
+                .insert(WORKER_CONTRACT_KEY.into(), PENDING.into());
+        } else {
+            handle.metadata.remove(WORKER_CONTRACT_KEY);
+        }
+    }
+
+    /// The worker mark changed: the handle the pool saves says so.
+    fn restamp_worker(&mut self) {
+        let Some(mut handle) = self.resume_handle.take() else {
+            return;
+        };
+        let before = handle.metadata.clone();
+        self.stamp_worker_on(&mut handle);
+        if handle.metadata != before {
+            self.handle_changed = true;
+        }
+        self.resume_handle = Some(handle);
+    }
+
+    /// Marks the chat a worker (`agent_control_worker`). A backend without an instruction channel gets the contract
+    /// ahead of its next prompt, once: its conversation keeps it from there on.
+    pub(super) fn mark_worker(&mut self) {
+        if !self.worker {
+            self.worker = true;
+            self.worker_contract_pending = !super::bot_rules::takes_instructions(self.backend);
+        }
+        self.restamp_worker();
+    }
+
+    /// The message a prompt sends: a pending worker contract goes ahead of it on a backend without an instruction
+    /// channel, and is then in that conversation.
+    fn prompt_text(&mut self, text: String) -> String {
+        if !(self.worker && self.worker_contract_pending) {
+            return text;
+        }
+        self.worker_contract_pending = false;
+        self.restamp_worker();
+        format!(
+            "{}
+
+{text}",
+            super::bot_rules::worker_contract()
+        )
     }
 
     /// The resume handle once after a speed change rewrote it, for the pool to save.
@@ -2370,7 +2441,7 @@ impl AgentBackend {
                 if let Some((_, _, streaming)) = &active_triple {
                     streaming.store(true, Ordering::Relaxed);
                 }
-                let mut input = TurnInput::text(text);
+                let mut input = TurnInput::text(self.prompt_text(text));
                 // A bot's chat: its section goes through the backend's instruction channel every turn, so the owner's
                 // words stay theirs and the provider's stored conversation never holds the rules as a user message.
                 input.system_prompt = self.standing_instructions();
@@ -2807,7 +2878,7 @@ impl AgentBackend {
                         ),
                     ));
                 }
-                self.worker = true;
+                self.mark_worker();
                 Ok(DispatchOutcome::Immediate(json!({
                     "id": req_id,
                     "type": "response",
@@ -2827,8 +2898,8 @@ impl AgentBackend {
     }
 
     /// What a turn gets through the backend's instruction channel: a bot chat's section, and the worker contract of a
-    /// chat another session's agent opened. A backend without the channel (Antigravity) gets neither: a bot chat
-    /// there is refused at `prompt`, and a worker there works from its first message alone.
+    /// chat another session's agent opened. A backend without the channel (Antigravity) gets neither here: a bot chat
+    /// there is refused at `prompt`, and a worker's contract goes ahead of its first prompt (`prompt_text`).
     fn standing_instructions(&self) -> Option<String> {
         let backend = crate::agent::backend_display_name(self.backend);
         let parts: Vec<String> = [
@@ -2858,6 +2929,7 @@ impl AgentBackend {
         self.handoff_history.clear();
         self.transcript.reset();
         self.worker = false;
+        self.worker_contract_pending = false;
         Ok(())
     }
 
@@ -3711,6 +3783,123 @@ mod tests {
                 .expect_err("a worker names its opener");
             assert_eq!(nameless.code, "invalid_params");
         }
+    }
+
+    fn mark_as_worker(
+        backend: &mut AgentBackend,
+        inbox: &mpsc::UnboundedSender<super::super::lane::Msg>,
+    ) {
+        let mut none = None;
+        let marked = backend
+            .dispatch_command(
+                &worker_command(json!({})),
+                "tab-bot",
+                "/repo",
+                1,
+                1,
+                0,
+                inbox.clone(),
+                &mut none,
+            )
+            .expect("a worker is marked");
+        assert!(matches!(marked, DispatchOutcome::Immediate(ref r) if r["success"] == true));
+    }
+
+    /// Antigravity has no instruction channel: a worker's first prompt carries the contract ahead of the message
+    /// (never a silent success that drops it), once; the conversation holds it from there on.
+    #[tokio::test]
+    async fn an_antigravity_workers_first_prompt_carries_the_worker_contract_once() {
+        let adapter = Arc::new(MockDirectAdapter::new(DirectApiProvider::Anthropic));
+        let (mut backend, inbox, mut rx) = started_lane(&adapter, None).await;
+        // The mock answers for agy here: what the lane hands the backend is what is checked.
+        backend.backend = BackendId::ProviderCli(crate::agent::ProviderCliKind::Antigravity);
+        mark_as_worker(&mut backend, &inbox);
+        assert_eq!(backend.standing_instructions(), None);
+        let handle = backend.resume_handle.clone().unwrap();
+        assert_eq!(handle.metadata.get("worker").map(String::as_str), Some("1"));
+        assert_eq!(
+            handle.metadata.get("workerContract").map(String::as_str),
+            Some("pending")
+        );
+
+        let (said, system) = owner_says(&mut backend, &adapter, &inbox, &mut rx, "the task").await;
+        assert_eq!(system, None);
+        let contract = super::super::bot_rules::worker_contract();
+        assert_eq!(
+            said,
+            format!(
+                "{contract}
+
+the task"
+            )
+        );
+        assert!(said.starts_with("<momo-worker>") && said.contains("Result: ok"));
+        // The owner's words are what the transcript shows; the contract is the backend's only.
+        let handle = backend.resume_handle.clone().unwrap();
+        assert_eq!(handle.metadata.get("worker").map(String::as_str), Some("1"));
+        assert!(!handle.metadata.contains_key("workerContract"));
+
+        backend
+            .active
+            .as_ref()
+            .unwrap()
+            .streaming
+            .store(false, Ordering::Relaxed);
+        let (said, _) = owner_says(&mut backend, &adapter, &inbox, &mut rx, "and then").await;
+        assert_eq!(said, "and then", "the contract goes once");
+    }
+
+    /// A restart keeps the worker contract: the mark rides the resume handle the pool saves, so the chat restored
+    /// from it is still a worker (Claude Code, Codex: the instruction channel; Antigravity: a contract it has not had
+    /// yet still goes ahead of its next prompt).
+    #[tokio::test]
+    async fn a_restored_worker_keeps_its_contract_after_a_restart() {
+        let adapter = Arc::new(MockDirectAdapter::new(DirectApiProvider::Anthropic));
+        let (mut backend, inbox, _rx) = started_lane(&adapter, None).await;
+        mark_as_worker(&mut backend, &inbox);
+        // The pool hears the marked handle.
+        let saved = backend
+            .take_changed_handle()
+            .expect("the marked handle is saved");
+        assert_eq!(saved.metadata.get("worker").map(String::as_str), Some("1"));
+        // A handle the backend hands later (a turn's end) keeps the mark.
+        let later = backend.adopt_handle(ResumeHandle::new(backend.backend, "direct:mock-2"));
+        assert_eq!(later.metadata.get("worker").map(String::as_str), Some("1"));
+
+        for cli in [
+            crate::agent::ProviderCliKind::ClaudeCode,
+            crate::agent::ProviderCliKind::Codex,
+        ] {
+            let id = BackendId::ProviderCli(cli);
+            let mut handle = later.clone();
+            handle.backend = id;
+            let restored = AgentBackend::new(id, None, None, Some(handle));
+            assert!(restored.worker, "{cli:?}");
+            assert_eq!(
+                restored.standing_instructions().as_deref(),
+                Some(super::super::bot_rules::worker_contract()),
+                "{cli:?}"
+            );
+        }
+
+        let agy = BackendId::ProviderCli(crate::agent::ProviderCliKind::Antigravity);
+        let mut pending = ResumeHandle::new(agy, "momo-pending-1");
+        pending.metadata.insert("worker".into(), "1".into());
+        pending
+            .metadata
+            .insert("workerContract".into(), "pending".into());
+        let mut restored = AgentBackend::new(agy, None, None, Some(pending));
+        assert!(restored.worker);
+        assert!(
+            restored
+                .prompt_text("go".into())
+                .starts_with("<momo-worker>")
+        );
+        assert_eq!(restored.prompt_text("again".into()), "again");
+
+        // A chat nobody opened stays an ordinary one.
+        let plain = AgentBackend::new(agy, None, None, Some(ResumeHandle::new(agy, "x")));
+        assert!(!plain.worker);
     }
 
     #[test]

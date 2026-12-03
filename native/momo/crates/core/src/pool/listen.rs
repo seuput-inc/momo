@@ -88,6 +88,20 @@ impl Ctx {
     }
 
     async fn feed_resume_handle(&self, tab: &str, payload: &Value) -> R<()> {
+        // A new conversation (⌘N on another backend): the old handle and its journal go, so neither the saved layout
+        // nor Reopen Closed Tab brings the old conversation back before the new one has a handle of its own.
+        if payload.is_null() {
+            let owner_win = self.with(|pool| {
+                let entry = pool.entry_mut(tab)?;
+                entry.resume_handle = None;
+                Some(entry.win_id)
+            });
+            let Some(win) = owner_win else {
+                return Ok(());
+            };
+            self.unregister_session_file(tab).await?;
+            return self.notify_window_tabs_changed(win).await;
+        }
         let Ok(handle) = serde_json::from_value::<crate::agent::ResumeHandle>(payload.clone())
         else {
             return Ok(());

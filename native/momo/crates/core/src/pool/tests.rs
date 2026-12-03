@@ -1248,6 +1248,60 @@ async fn a_closed_antigravity_tab_lists_its_resume_handle_and_reopens_on_its_bac
     assert_eq!(spawn.1["fresh"], false);
 }
 
+/// ⌘N on an Antigravity tab before its first prompt: the new conversation has no handle (`resumeHandle: None` until agy
+/// answers), so the lane's `null` handle must make the pool forget the old handle and journal. A restart (the saved
+/// layout restored) then opens a clean session, never the old conversation.
+#[tokio::test]
+async fn a_new_antigravity_session_without_a_handle_is_not_restored_as_the_old_one() {
+    let mut main = Main::start(json!({})).await;
+    let agy = json!({"kind": "provider_cli", "provider": "antigravity"});
+    let old = json!({"backend": agy, "nativeId": "momo-pending-old", "cwd": "/repo"});
+    main.call(
+        "acquire",
+        json!({
+            "cwd": "/repo", "win": 1, "tab": "t-agy", "kind": "agent", "fresh": false,
+            "sessionPath": "momo-pending-old", "backend": agy, "resumeHandle": old,
+        }),
+    )
+    .await;
+    main.call(
+        "feed",
+        json!({"tab": "t-agy", "event": "resumeHandle", "payload": old}),
+    )
+    .await;
+    let before = main.call("tabLayoutForWindow", json!({"win": 1})).await;
+    assert_eq!(before["tabs"][0]["resumeHandle"], old);
+    assert_eq!(before["tabs"][0]["sessionPath"], "momo-pending-old");
+
+    // ⌘N: the lane clears the handle; agy gives the new conversation none until its first prompt.
+    main.call(
+        "feed",
+        json!({"tab": "t-agy", "event": "resumeHandle", "payload": null}),
+    )
+    .await;
+    let layout = main.call("tabLayoutForWindow", json!({"win": 1})).await;
+    assert!(layout["tabs"][0].get("resumeHandle").is_none(), "{layout}");
+    assert!(layout["tabs"][0].get("sessionPath").is_none(), "{layout}");
+    assert_eq!(layout["tabs"][0]["backend"], agy);
+    let tabs = main.call("tabsForWindow", json!({"win": 1})).await;
+    assert!(tabs[0]["resumeHandle"].is_null(), "{tabs}");
+
+    // The restart: the saved layout opens a clean session on the same backend.
+    let restored = main
+        .call("restoreLayout", json!({"win": 2, "layout": layout}))
+        .await;
+    assert_eq!(restored, 1);
+    let spawn = main
+        .asked
+        .iter()
+        .rev()
+        .find(|(q, item)| q == "spawn" && item["win"] == 2)
+        .expect("restored spawn asked");
+    assert_eq!(spawn.1["backend"], agy);
+    assert!(spawn.1["resumeHandle"].is_null(), "{}", spawn.1);
+    assert!(spawn.1["sessionPath"].is_null(), "{}", spawn.1);
+}
+
 #[tokio::test]
 async fn set_tab_backend_is_noop_when_unchanged_rejects_busy_and_waits_for_host_confirmation() {
     let mut main = Main::start(json!({})).await;

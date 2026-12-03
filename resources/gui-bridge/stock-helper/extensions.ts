@@ -43,6 +43,7 @@ import type {
 	SkillSelector,
 	SkillUpdateResult,
 } from "./extensions-contracts";
+import { type DiscoveryModule, discoverSkills, withoutCredentials, withSettings } from "./folder";
 
 /** One metadata request to an npm registry. */
 const REGISTRY_TIMEOUT_MS = 30_000;
@@ -184,27 +185,6 @@ interface SourceMeta {
 	level: "user" | "project" | "native";
 	pluginName?: string;
 }
-interface StockSkill {
-	filePath: string;
-	_source?: SourceMeta;
-}
-interface StockSettings {
-	extensionsSourceLevel(): "user" | "project";
-}
-interface SettingsModule {
-	Settings: { loadReadOnly(options: { cwd: string }): Promise<StockSettings> };
-}
-interface Handle<T> {
-	get(settings: StockSettings): T;
-}
-interface ExtensionSettingsModule {
-	cfgSkills: Handle<{ customDirectories?: string[] } & Record<string, unknown>>;
-	cfgDisabledExtensions: Handle<readonly string[]>;
-	cfgExtensions: Handle<unknown>;
-}
-interface SkillsModule {
-	loadSkills(options: Record<string, unknown>): Promise<{ skills: StockSkill[] }>;
-}
 interface McpServerItem {
 	name: string;
 	command?: string;
@@ -212,13 +192,6 @@ interface McpServerItem {
 	url?: string;
 	transport?: string;
 	_source: SourceMeta;
-}
-interface DiscoveryModule {
-	initializeWithSettings(settings: StockSettings): () => void;
-	loadCapability<T>(
-		id: string,
-		options: { cwd: string; includeDisabled?: boolean; filter?: (item: T & { _source: SourceMeta }) => boolean },
-	): Promise<{ items: Array<T & { _source: SourceMeta }> }>;
 }
 interface McpConfigModule {
 	loadAllMCPConfigs(
@@ -330,19 +303,6 @@ async function installedMarketplacePlugin(
 	const entry = summary?.entries[0];
 	if (!entry) throw new Error(`Plugin "${id}" is not installed in ${scope} scope`);
 	return entry;
-}
-
-/** A source URL without its `user:token@` part (a marketplace may have been added from a credentialed URL). */
-function withoutCredentials(source: string): string {
-	try {
-		const url = new URL(source);
-		if (!url.username && !url.password) return source;
-		url.username = "";
-		url.password = "";
-		return url.href;
-	} catch {
-		return source;
-	}
 }
 
 // ─── npm and git plugins ────────────────────────────────────────────────────────────────────────────────────
@@ -522,57 +482,6 @@ async function packageCandidate(selector: PluginSelector): Promise<[PackageManif
 
 // ─── Skills ─────────────────────────────────────────────────────────────────────────────────────────────────
 
-/** Run `fn` with stock's read-only settings for `cwd` bound for capability loading (a session's own binding). */
-async function withSettings<T>(cwd: string, fn: (settings: StockSettings) => Promise<T>): Promise<T> {
-	const [settingsModule, discovery] = await Promise.all([
-		loadOmpModule<SettingsModule>("pi-coding-agent/config/settings", "Settings"),
-		loadOmpModule<DiscoveryModule>("pi-coding-agent/discovery", "initializeWithSettings", "loadCapability"),
-	]);
-	const settings = await settingsModule.Settings.loadReadOnly({ cwd });
-	const release = discovery.initializeWithSettings(settings);
-	try {
-		return await fn(settings);
-	} finally {
-		release();
-	}
-}
-
-/**
- * Skills a session in `cwd` would discover, as `runSkillsCommand` (`cli/skill-list.ts`) lists them but on
- * read-only settings: that function opens the writable settings singleton (agent.db, migrations), and the
- * first cwd would then win for every later one. Needs `_source`, which its result omits.
- */
-async function discoverSkills(cwd: string): Promise<StockSkill[]> {
-	const [skillsModule, settingsHandles] = await Promise.all([
-		loadOmpModule<SkillsModule>("pi-coding-agent/extensibility/skills", "loadSkills"),
-		loadOmpModule<ExtensionSettingsModule>(
-			"pi-coding-agent/extensibility/settings",
-			"cfgSkills",
-			"cfgDisabledExtensions",
-			"cfgExtensions",
-		),
-	]);
-	return withSettings(cwd, async settings => {
-		const skillsSettings = settingsHandles.cfgSkills.get(settings);
-		const customDirectories = skillsSettings.customDirectories?.map(dir =>
-			path.isAbsolute(dir) ? dir : path.resolve(cwd, dir),
-		);
-		const { skills } = await skillsModule.loadSkills({
-			...skillsSettings,
-			...(customDirectories?.length ? { customDirectories } : {}),
-			cwd,
-			disabledExtensions: [...settingsHandles.cfgDisabledExtensions.get(settings)],
-			extensionRoots: {
-				explicit: [],
-				mode: "merge",
-				configured: settingsHandles.cfgExtensions.get(settings),
-				configuredLevel: settings.extensionsSourceLevel(),
-			},
-		});
-		return skills;
-	});
-}
-
 async function installedSkills(cwd: string | null): Promise<InstalledSkillInfo[]> {
 	const installer = await loadOmpModule<SkillInstallerModule>(
 		"pi-coding-agent/skillshare/installer",
@@ -744,7 +653,7 @@ async function inventory(params: unknown): Promise<HelperInventory> {
 	// Counts are display only: a folder whose settings or skills fail to load leaves the others' counts.
 	const discovered = new Map<string, "plugin" | "local">();
 	for (const cwd of probeCwds) {
-		let skills: StockSkill[];
+		let skills: Awaited<ReturnType<typeof discoverSkills>>;
 		try {
 			skills = await discoverSkills(cwd);
 		} catch {

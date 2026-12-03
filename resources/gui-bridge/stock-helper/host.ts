@@ -10,6 +10,7 @@
 import { createInterface } from "node:readline";
 import { methods as accounts } from "./accounts";
 import { createDispatcher, type HelperMethods } from "./dispatch";
+import { methods as folder } from "./folder";
 import { UNQUEUED_METHODS as HISTORY_UNQUEUED, methods as history } from "./history";
 import { methods as images } from "./images";
 import { methods as memory } from "./memory";
@@ -25,7 +26,17 @@ const methods: HelperMethods = terminalWorker
 	? terminals
 	: worker === "extensions"
 		? (await import("./extensions")).methods
-		: { ...sessions, ...models, ...search, ...accounts, ...images, ...worktrees, ...history, ...memory };
+		: {
+				...sessions,
+				...models,
+				...search,
+				...accounts,
+				...images,
+				...worktrees,
+				...history,
+				...memory,
+				...folder,
+			};
 const input = createInterface({ input: process.stdin });
 if (terminalWorker) process.on("exit", disposeTerminals);
 input.on("close", () => {

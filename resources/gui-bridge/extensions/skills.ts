@@ -9,22 +9,10 @@ import type { Skill } from "@oh-my-pi/pi-coding-agent/capability/skill";
 import type { AgentSession } from "@oh-my-pi/pi-coding-agent/session/agent-session";
 import { guard } from "../health";
 import type { BridgeMethods } from "../types";
+import { contextFileRows, type DiscoveredSkill, hookRows, type SkillInfo, skillRow } from "./discovery-core";
 import { optString, paramsOf, readSetting, requireString, setExtensionDisabled } from "./shared";
 
 const MAX_SKILL_DETAIL_BYTES = 256_000;
-
-interface SkillInfo {
-	name: string;
-	description: string;
-	source: string;
-	enabled: boolean;
-	location: string;
-	provider: string;
-	providerName: string;
-	level: string;
-	managed: boolean;
-	hidden: boolean;
-}
 
 /**
  * Every discoverable skill with its live enable state. The session's loaded
@@ -45,20 +33,9 @@ async function listSkills(session: AgentSession): Promise<SkillInfo[]> {
 		includeDisabled: true,
 		disabledExtensions,
 	});
-	return discovered.items.map(skill => {
-		return {
-			name: skill.name,
-			description: skill.frontmatter?.description ?? "",
-			source: `${skill._source.provider}:${skill.level}`,
-			enabled: enabledNames.has(skill.name),
-			location: skill.path,
-			provider: skill._source.provider,
-			providerName: skill._source.providerName,
-			level: skill._source?.level ?? "user",
-			managed: skill._source?.provider === MANAGED_SKILLS_PROVIDER_ID,
-			hidden: skill.frontmatter?.hide === true || skill.frontmatter?.disableModelInvocation === true,
-		};
-	});
+	return discovered.items.map(skill =>
+		skillRow(skill as unknown as DiscoveredSkill, enabledNames.has(skill.name), MANAGED_SKILLS_PROVIDER_ID),
+	);
 }
 
 async function findSkill(session: AgentSession, rawName: string): Promise<SkillInfo> {
@@ -68,8 +45,6 @@ async function findSkill(session: AgentSession, rawName: string): Promise<SkillI
 	if (!skill) throw new Error(`Skill "${name}" not found.`);
 	return skill;
 }
-
-const hookKey = (hook: Hook) => `${hook.type}:${hook.tool}:${hook.name}`;
 
 // One guard per action (capabilities.ts): a missing internal refuses only the methods that use it.
 export const methods: BridgeMethods = {
@@ -151,18 +126,14 @@ export const methods: BridgeMethods = {
 				loadCapability<Hook>(hookCapability.id, { cwd, disabledExtensions: [...disabledExtensions] }),
 				loadCapability<Hook>(hookCapability.id, { cwd, includeDisabled: true }),
 			]);
-			const enabledKeys = new Set(enabledResult.items.map(hookKey));
-			const hooks = allResult.items
-				.map(hook => ({
-					id: hookCapability.toExtensionId?.(hook) ?? `hook:${hookKey(hook)}`,
-					name: hook.name,
-					event: `${hook.type}:${hook.tool}`,
-					enabled: enabledKeys.has(hookKey(hook)),
-					source: hook._source.provider,
-					path: hook.path,
-				}))
-				.sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" }));
-			return { hooks };
+			const toExtensionId = hookCapability.toExtensionId;
+			return {
+				hooks: hookRows(
+					allResult.items,
+					enabledResult.items,
+					toExtensionId && (hook => toExtensionId(hook as unknown as Hook)),
+				),
+			};
 		},
 	}),
 	...guard("hookToggle", {
@@ -200,28 +171,11 @@ export const methods: BridgeMethods = {
 				includeDisabled: true,
 				disabledExtensions: [...disabled],
 			});
-			const rows = new Map<
-				string,
-				{ id: string; name: string; level: string; enabled: boolean; files: { path: string; provider: string }[] }
-			>();
-			for (const file of result.all) {
-				const id = contextFileCapability.toExtensionId?.(file);
-				if (!id) continue;
-				const row = rows.get(id) ?? {
-					id,
-					name: id.slice(id.lastIndexOf(":") + 1),
-					level: file.level,
-					enabled: !disabled.has(id),
-					files: [],
-				};
-				if (!row.files.some(entry => entry.path === file.path)) {
-					row.files.push({ path: file.path, provider: file._source.providerName });
-				}
-				rows.set(id, row);
-			}
-			const files = [...rows.values()].sort(
-				(a, b) =>
-					a.level.localeCompare(b.level) || a.name.localeCompare(b.name, undefined, { sensitivity: "base" }),
+			const toExtensionId = contextFileCapability.toExtensionId;
+			const files = contextFileRows(
+				result.all,
+				disabled,
+				toExtensionId && (file => toExtensionId(file as unknown as ContextFile)),
 			);
 			return { files };
 		},

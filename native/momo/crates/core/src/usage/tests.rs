@@ -3,7 +3,7 @@ use serde_json::{Value, json};
 use super::book::{
     HISTORY_CAP, HISTORY_KEEP_MS, UsageBook, book_for_dir, omp_key, sort_entries, trim,
 };
-use super::ipc::ingest_stock;
+use super::ipc::{ingest_stock, ledger_reports};
 use super::model::*;
 use super::normalize::{
     claude_rate_limit_window, codex_reading, parse_plan, stock_readings, window_kind,
@@ -989,4 +989,39 @@ fn registered_rotation_reads_the_saved_policy_and_the_provider_scoped_book() {
     assert_eq!(registered(&reg, &req).unwrap()["accountId"], b);
     req.provider = Some("other".into());
     assert_eq!(registered(&reg, &req).unwrap()["action"], "stay");
+}
+
+/// `usage.reports`: on a computer whose tabs run Claude Code, Codex or Antigravity and no omp, `get_usage` answers the
+/// book's real figures (never an empty `reports: []` while the ledger holds readings), shaped as stock's reports.
+#[test]
+fn the_ledger_reads_back_as_get_usage_reports() {
+    let (_dir, book) = fresh_book();
+    let omp = account("acc_omp", BackendId::Omp, "omp");
+    let claude = account("acc_claude", CLAUDE, "Work Claude");
+    book.ingest_stock(
+        "acc_omp",
+        stock_readings(&[claude_report("a@example.com", 0.51, 0.74, Some(0.2))]),
+        NOW,
+    );
+    let answer = ledger_reports(&book.overview(&[omp, claude], UsageSort::default(), NOW));
+    assert_eq!(answer["source"], "ledger");
+    let reports = answer["reports"].as_array().unwrap();
+    assert_eq!(
+        reports.len(),
+        1,
+        "an account with no figures yet is no report: {answer}"
+    );
+    let report = &reports[0];
+    assert_eq!(report["provider"], "anthropic");
+    assert_eq!(report["account"], "a@example.com");
+    assert_eq!(report["accountId"], "acc_omp");
+    assert_eq!(report["plan"], "Max 20x");
+    let limits = report["limits"].as_array().unwrap();
+    let ids: Vec<&str> = limits
+        .iter()
+        .map(|l| l["windowId"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, ["5h", "7d", "7d:fable"]);
+    assert_eq!(limits[1]["usedFraction"], 0.51);
+    assert_eq!(limits[1]["resetsAt"], NOW + 142 * HOUR);
 }

@@ -1,17 +1,31 @@
 /**
  * The app's own pages ask a tab things that belong to its computer, not to its conversation: omp's settings, skills,
- * model roles and usage, the folder's directories and security scans, omp's worktrees and update check. A tab on
- * another backend (Claude Code, Codex CLI, Antigravity, a direct API) runs no omp and no bridge, and its lane refuses
- * every omp command (`unsupported_backend_command`), so these are answered here instead:
- * - by a ready omp tab of this computer (`ompTab`): the tab's own folder's first, any folder's for omp's user-wide
- *   settings, skills, roles and usage, only the same folder's for what belongs to a folder;
- * - by this computer's omp CLI, when installed, for the worktree list and the update check;
- * - else with the empty answer the page shows as "nothing here" (no omp settings, no skills, no scans), and the update
- *   check says omp is not installed. A change needs an omp to make it and is refused with `omp_required`.
+ * hooks, context files and MCP servers, model roles and usage, the folder's directories and security scans, omp's
+ * worktrees and update check. A tab on another backend (Claude Code, Codex CLI, Antigravity, a direct API) runs no omp
+ * and no bridge, and its lane refuses every omp command (`unsupported_backend_command`), so these are answered here:
+ * - by a ready omp tab of this computer (`ompTab`) in the tab's own folder, for what belongs to a folder (settings,
+ *   skills and the rest read the folder's project files): never by an omp tab of another folder;
+ * - else from disk, for the tab's folder: omp's own modules in the stock helper (`stock-helper/folder.ts`) read the
+ *   same files a session would, with no session; the folder's directories are the tab's own folder;
+ * - by any omp tab, else Momo's core, for what is the user's alone: usage (the core's ledger) and providers (the
+ *   accounts registered in Momo, with their models);
+ * - by this computer's omp CLI for the worktree list, its cleanup and the update check.
+ * With omp not installed, a folder read is refused with `omp_unavailable` (not answered as "nothing here"), and the
+ * update check says omp is not installed. A change needs a live omp to make it and is refused with `omp_required`.
  * Runs on the computer the tab runs on, so a paired device's view of a host's tab is answered by the host.
  */
-import type { RpcAgentWorktreeList, RpcCommand, RpcOmpUpdateResult, RpcResponse } from "../../shared/rpc-types";
-import { listAgentWorktrees } from "../agent-worktrees";
+import { parseAccountsListResponse } from "../../shared/accounts";
+import type {
+	ModelInfo,
+	ProviderInfo,
+	ProvidersResult,
+	RpcAgentWorktreeList,
+	RpcCommand,
+	RpcOmpUpdateResult,
+	RpcResponse,
+	RpcWorkspaceDirectoriesResult,
+} from "../../shared/rpc-types";
+import { clearAgentWorktrees, listAgentWorktrees } from "../agent-worktrees";
 import type { RpcClient } from "../rpc-client";
 import { ompFact, ompLaunch } from "./misc";
 import type { OmpRuntime } from "./types";
@@ -23,41 +37,109 @@ export interface AgentHostContext {
 	ompTab(sameFolder: boolean): Pick<RpcClient, "command"> | null;
 	/** This computer's omp, or null when none is installed. */
 	omp(): Promise<OmpRuntime | null>;
+	/** This computer's stock helper (`stockHelperRequest`): rejects with `omp_unavailable` while omp is missing. */
+	stock<T>(method: string, params: Record<string, unknown>): Promise<T>;
+	/** Momo's core (`core().call`), its `result`. */
+	core<T>(method: string, params: Record<string, unknown>): Promise<T>;
 }
 
+type Answer = (command: RpcCommand, ctx: AgentHostContext) => Promise<unknown>;
+
 interface Route {
-	/** Only an omp tab in the same folder answers it. */
-	folder?: true;
-	/** What it answers with no omp tab to ask; none: a change, refused with `omp_required`. */
-	empty?: (ctx: AgentHostContext) => unknown;
+	/** The user's alone (not a folder's): any omp tab may answer it, not only one in the tab's folder. */
+	user?: true;
+	/** The tab's own: answered here even with an omp tab in its folder, whose session is another one. */
+	own?: true;
+	/** Its answer with no omp tab to ask; none: a change, refused with `omp_required`. */
+	answer?: Answer;
+}
+
+/** The folder's own answer from disk: the stock helper's `method` for the tab's folder, with the command's `keys`. */
+function fromDisk(method: string, ...keys: string[]): Answer {
+	return (command, ctx) => {
+		const params: Record<string, unknown> = { cwd: ctx.cwd };
+		for (const key of keys) params[key] = (command as Record<string, unknown>)[key];
+		return ctx.stock(method, params);
+	};
 }
 
 const ROUTES: Record<string, Route> = {
-	get_settings_schema: { empty: () => ({ entries: [], tabs: [] }) },
-	get_settings: { empty: () => ({ values: {} }) },
+	get_settings_schema: { answer: fromDisk("folder.settingsSchema") },
+	get_settings: { answer: fromDisk("folder.settings", "paths") },
 	set_setting: {},
-	get_skills: { empty: () => ({ skills: [] }) },
-	get_skill_detail: {},
+	get_skills: { answer: fromDisk("folder.skills") },
+	get_skill_detail: { answer: fromDisk("folder.skillDetail", "name") },
 	set_skill_enabled: {},
 	manage_skill: {},
-	get_model_roles: { empty: () => ({ roles: [] }) },
-	get_model_role_metadata: { empty: () => ({ roles: [] }) },
+	get_hooks: { answer: fromDisk("folder.hooks") },
+	get_context_files: { answer: fromDisk("folder.contextFiles") },
+	get_mcp_servers: { answer: fromDisk("folder.mcpServers") },
+	// The roles a session resolves from its models; with no session there are none to show.
+	get_model_roles: { answer: async () => ({ roles: [] }) },
+	get_model_role_metadata: { answer: async () => ({ roles: [] }) },
 	set_model_role: {},
-	get_usage: { empty: () => ({ reports: [] }) },
-	get_directories: { folder: true, empty: () => ({ directories: [] }) },
-	get_security_dashboard: {
-		folder: true,
-		empty: ctx => ({ enabled: false, modelReady: false, repositoryRoot: ctx.cwd, scans: [], operations: [] }),
+	get_directories: {
+		own: true,
+		answer: async (_command, ctx) =>
+			({ directories: [{ path: ctx.cwd, primary: true }] }) satisfies RpcWorkspaceDirectoriesResult,
 	},
-	get_security_scan: { folder: true },
+	get_security_dashboard: { answer: fromDisk("folder.securityDashboard") },
+	get_security_scan: { answer: fromDisk("folder.securityScan", "scanId") },
+	get_usage: { user: true, answer: (_command, ctx) => ctx.core("usage.reports", {}) },
+	get_providers: {
+		user: true,
+		answer: async (_command, ctx) => registeredProviders(await ctx.core("accounts.list", {})),
+	},
 };
 
 /** The omp CLI's own answers, which need no session: this computer's omp runs them in the tab's folder. */
 const CLI: Record<string, (omp: OmpRuntime | null, cwd: string) => Promise<unknown>> = {
 	get_agent_worktrees: async (omp, cwd) =>
 		omp ? listAgentWorktrees(ompLaunch({ omp }, "worktrees"), cwd) : ({ entries: [] } satisfies RpcAgentWorktreeList),
+	clear_agent_worktrees: async (omp, cwd) =>
+		omp ? clearAgentWorktrees(ompLaunch({ omp }, "worktrees"), cwd) : { removed: 0, failed: 0, results: [] },
 	get_omp_update: async (omp, cwd) => (omp ? ompFact("omp.checkUpdate", { omp, cwd }) : ompNotInstalled()),
 };
+
+/** The providers of the accounts registered in Momo, with each one's cached models: what a session would list. */
+export function registeredProviders(raw: unknown): ProvidersResult {
+	const providers = new Map<string, ProviderInfo>();
+	const models = new Map<string, ModelInfo>();
+	for (const account of parseAccountsListResponse(raw).accounts) {
+		if (!account.enabled) continue;
+		for (const model of account.cachedModels) {
+			const key = `${model.provider}/${model.id}`;
+			if (models.has(key)) continue;
+			models.set(key, {
+				provider: model.provider,
+				id: model.id,
+				name: model.name,
+				...(model.subProvider ? { subProvider: model.subProvider } : {}),
+				...(model.reasoning !== undefined ? { reasoning: model.reasoning } : {}),
+				...(model.contextWindow != null ? { contextWindow: model.contextWindow } : {}),
+			});
+			const provider = providers.get(model.provider);
+			if (provider) provider.modelCount++;
+			else
+				providers.set(model.provider, {
+					id: model.provider,
+					name: model.provider,
+					authenticated: account.status.state === "ready",
+					account: account.label,
+					loginAvailable: false,
+					disabled: false,
+					modelCount: 1,
+				});
+		}
+	}
+	return {
+		providers: [...providers.values()],
+		models: [...models.values()],
+		discoveryStates: [],
+		refreshPending: false,
+		generation: 0,
+	};
+}
 
 function ompNotInstalled(): RpcOmpUpdateResult {
 	return {
@@ -79,6 +161,14 @@ function refused(command: RpcCommand, error: string, code: string): RpcResponse 
 	return { id: command.id, type: "response", command: command.type, success: false, error, code };
 }
 
+function settle(command: RpcCommand, data: Promise<unknown>): Promise<RpcResponse> {
+	return data.then(
+		value => answered(command, value),
+		(error: unknown) =>
+			refused(command, error instanceof Error ? error.message : String(error), errorCode(error) ?? "failed"),
+	);
+}
+
 /** True for a command this module answers for a tab on another backend. */
 export function isAgentHostCommand(type: string): boolean {
 	return type in ROUTES || type in CLI;
@@ -93,23 +183,19 @@ export function agentHostCommand(
 	const type = command.type;
 	const cli = CLI[type];
 	if (cli)
-		return ctx
-			.omp()
-			.then(omp => cli(omp, ctx.cwd))
-			.then(
-				data => answered(command, data),
-				(error: unknown) =>
-					refused(command, error instanceof Error ? error.message : String(error), errorCode(error) ?? "failed"),
-			);
+		return settle(
+			command,
+			ctx.omp().then(omp => cli(omp, ctx.cwd)),
+		);
 	const route = ROUTES[type];
 	if (!route) return undefined;
-	const tab = ctx.ompTab(route.folder === true);
+	const tab = route.own ? null : ctx.ompTab(route.user !== true);
 	if (tab) return tab.command(command, timeoutMs);
-	if (route.empty) return Promise.resolve(answered(command, route.empty(ctx)));
+	if (route.answer) return settle(command, route.answer(command, ctx));
 	return Promise.resolve(
 		refused(
 			command,
-			"This changes omp's own settings, and no omp session runs on this computer. Open an omp session to change it.",
+			"This changes omp's own settings, and no omp session runs in this folder. Open an omp session to change it.",
 			"omp_required",
 		),
 	);

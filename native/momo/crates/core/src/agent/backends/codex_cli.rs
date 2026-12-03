@@ -1194,6 +1194,9 @@ struct CodexSessionRuntime {
     /// turn yet has no rollout, so it is no resume target (`thread/resume` answers "no rollout
     /// found"); it becomes one when its first turn starts.
     thread_id: StdMutex<Option<String>>,
+    /// The developer instructions the `app-server` thread was opened or resumed with: a turn that brings others (a
+    /// worker's contract, a bot's section) reopens the thread with them first, since `turn/start` takes none.
+    thread_instructions: StdMutex<Option<String>>,
     /// The `app-server` turn running now, which `turn/interrupt` must name.
     active_turn: StdMutex<Option<String>>,
     /// A Stop that came before the turn's id did: sent as soon as the id arrives.
@@ -1228,6 +1231,7 @@ impl CodexSessionRuntime {
             cli_version,
             event_tx,
             thread_id: StdMutex::new(resume.as_ref().map(|handle| handle.native_id.clone())),
+            thread_instructions: StdMutex::new(None),
             resume_handle: StdMutex::new(resume),
             transcript: StdMutex::new(transcript),
             active_cancel: TurnCancelSlot::new(),
@@ -1560,11 +1564,16 @@ impl CodexSessionRuntime {
     ) -> Result<(Option<ResumeHandle>, SandboxFit), AgentError> {
         self.initialize_app_server().await?;
         let policy = codex_thread_policy(self.spec.approval_mode);
+        let instructions = self
+            .spec
+            .system_prompt
+            .as_deref()
+            .filter(|text| !text.is_empty());
         let thread = AppServerThread {
             cwd: &self.spec.cwd,
             model: self.spec.model.as_deref(),
             policy,
-            developer_instructions: None,
+            developer_instructions: instructions,
             ephemeral: false,
             service_tier: self.spec.speed.openai_service_tier(),
         };
@@ -1590,11 +1599,62 @@ impl CodexSessionRuntime {
             .thread_id
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(thread_id);
+        *self
+            .thread_instructions
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = instructions.map(str::to_owned);
         let handle = self.spec.resume.clone();
         if let Some(handle) = &handle {
             self.set_resume_handle(handle.clone())?;
         }
         Ok((handle, fit))
+    }
+
+    /// A turn's developer instructions (a worker's contract, a bot's section) on the `app-server` thread, which takes
+    /// them only when it is opened (`thread/start`, `thread/resume`): a thread with no turn yet has no rollout to
+    /// resume, so a new one starts with them in its place; one that ran turns is resumed with them. Nothing when the
+    /// thread already has these.
+    async fn instruct_app_server_thread(&self, text: &str) -> Result<(), AgentError> {
+        let current = self
+            .thread_instructions
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone();
+        if current.as_deref() == Some(text) {
+            return Ok(());
+        }
+        let policy = codex_thread_policy(self.spec.approval_mode);
+        let thread = AppServerThread {
+            cwd: &self.spec.cwd,
+            model: self.spec.model.as_deref(),
+            policy,
+            developer_instructions: Some(text),
+            ephemeral: false,
+            service_tier: self.spec.speed.openai_service_tier(),
+        };
+        let resumable = self.current_resume_handle().map(|handle| handle.native_id);
+        let frame = match resumable.as_deref() {
+            Some(id) => app_server_thread_resume_frame(self.next_id(), id, &thread),
+            None => app_server_thread_start_frame(self.next_id(), &thread),
+        };
+        let result = self.app_server_request(frame).await?;
+        let (thread_id, _) = verify_thread_policy(&result, policy)?;
+        if let Some(id) = resumable
+            && id != thread_id
+        {
+            return Err(AgentError::Protocol {
+                message: format!("codex app-server resumed thread {thread_id} instead of {id}"),
+            });
+        }
+        *self
+            .thread_id
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(thread_id);
+        *self
+            .thread_instructions
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(text.to_owned());
+        Ok(())
     }
 
     /// The sandbox Codex puts `workspace-write` under on this computer, read from an ephemeral
@@ -2280,13 +2340,15 @@ impl AgentAdapter for CodexCliAdapter {
                 });
             }
             let runtime = runtime?;
-            // A thread of `app-server` takes its instructions when it starts, none per turn: refused rather than run
-            // without them.
-            if runtime.mode == CodexTransportMode::AppServer && input.system_prompt.is_some() {
-                return Err(AgentError::UnsupportedCapability {
-                    backend,
-                    capability: "turn instructions".to_owned(),
-                });
+            // A thread of `app-server` takes its instructions when it is opened, none per turn: the thread is opened
+            // with this turn's first (`instruct_app_server_thread`), never run without them.
+            if runtime.mode == CodexTransportMode::AppServer
+                && let Some(text) = input
+                    .system_prompt
+                    .as_deref()
+                    .filter(|text| !text.is_empty())
+            {
+                runtime.instruct_app_server_thread(text).await?;
             }
             let my_gen = input.turn_gen;
             runtime.record_user(&input.prompt, &input.attachments)?;
@@ -3627,6 +3689,101 @@ mod tests {
             resumed.resume_handle().map(|h| h.native_id.as_str()),
             Some("thr-ask")
         );
+    }
+
+    /// A worker's contract on an Ask (`app-server`) session: turn 1 runs (never refused for its instructions), on a
+    /// thread opened with them as `developerInstructions`, since `turn/start` takes none. A later turn with the same
+    /// instructions goes straight to `turn/start`, and a session resumed with them (after a restart) states them on
+    /// `thread/resume`.
+    #[tokio::test]
+    async fn an_ask_workers_contract_reaches_codex_app_server_on_its_thread() {
+        let state = Arc::new(StdMutex::new(FakeCodex::default()));
+        let (seen_tx, mut seen) = mpsc::unbounded_channel();
+        let adapter = loopback_codex(&state, &seen_tx);
+        let contract = "<momo-worker>stay in scope. Result: ok</momo-worker>";
+
+        let mut session = adapter
+            .start(SessionSpec::new("tab-worker", "/repo"))
+            .await
+            .unwrap();
+        let opened = next_seen(&mut seen, |f| f["method"] == "thread/start").await;
+        assert!(opened["params"].get("developerInstructions").is_none());
+        let mut events = session.take_events().unwrap();
+
+        let mut turn = TurnInput::text("the task");
+        turn.system_prompt = Some(contract.to_owned());
+        adapter
+            .send_turn(&session, turn)
+            .await
+            .expect("turn 1 runs with its instructions");
+        let instructed = next_seen(&mut seen, |f| {
+            f["method"] == "thread/start" || f["method"] == "turn/start"
+        })
+        .await;
+        assert_eq!(instructed["method"], "thread/start", "{instructed}");
+        assert_eq!(instructed["params"]["developerInstructions"], contract);
+        assert_eq!(instructed["params"]["approvalPolicy"], "untrusted");
+        let started = next_seen(&mut seen, |f| f["method"] == "turn/start").await;
+        assert_eq!(started["params"]["threadId"], "thr-ask");
+        assert_eq!(started["params"]["input"][0]["text"], "the task");
+        let AgentEvent::ApprovalRequested { request_id, .. } = next_event(&mut events, |e| {
+            matches!(e, AgentEvent::ApprovalRequested { .. })
+        })
+        .await
+        else {
+            unreachable!()
+        };
+        adapter
+            .respond_approval(
+                &session,
+                &request_id,
+                ApprovalDecision::Deny { reason: None },
+            )
+            .await
+            .unwrap();
+        let finished = next_event(&mut events, |e| {
+            matches!(e, AgentEvent::TurnFinished { .. })
+        })
+        .await;
+        let AgentEvent::TurnFinished {
+            resume_handle: Some(handle),
+            ..
+        } = finished
+        else {
+            panic!("the thread ran a turn: {finished:?}");
+        };
+        let handle = *handle;
+        assert_eq!(handle.native_id, "thr-ask");
+
+        // The same instructions again: no thread is opened for them.
+        let mut turn = TurnInput::text("more");
+        turn.system_prompt = Some(contract.to_owned());
+        adapter.send_turn(&session, turn).await.unwrap();
+        let next = next_seen(&mut seen, |f| {
+            f["method"] == "thread/start"
+                || f["method"] == "thread/resume"
+                || f["method"] == "turn/start"
+        })
+        .await;
+        assert_eq!(next["method"], "turn/start", "{next}");
+        adapter.stop(&mut session).await.unwrap();
+
+        // A restart: the restored worker's session opens its thread with the contract.
+        let adapter = loopback_codex(&state, &seen_tx);
+        let mut spec = SessionSpec::new("tab-worker", "/repo");
+        spec.resume = Some(handle.clone());
+        spec.system_prompt = Some(contract.to_owned());
+        let resumed = adapter.resume(handle, spec).await.unwrap();
+        let resume = next_seen(&mut seen, |f| f["method"] == "thread/resume").await;
+        assert_eq!(resume["params"]["developerInstructions"], contract);
+        let mut turn = TurnInput::text("after restart");
+        turn.system_prompt = Some(contract.to_owned());
+        adapter.send_turn(&resumed, turn).await.unwrap();
+        let next = next_seen(&mut seen, |f| {
+            f["method"] == "thread/resume" || f["method"] == "turn/start"
+        })
+        .await;
+        assert_eq!(next["method"], "turn/start", "{next}");
     }
 
     #[tokio::test]
