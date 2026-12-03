@@ -44,73 +44,44 @@ const PACKAGING_TESTS = ["src/main/packaging-config.test.ts", "src/renderer/lib/
  */
 const FORMAL_TESTS = ["src/main/formal/pack-guard.test.ts", "src/main/formal/formal-stock.test.ts"];
 
-const PACKS: Pack[] = [
-	{
-		name: "pstack",
-		writes: ["LICENSES/MIT-pstack.txt", "resources/gui-bridge/modes/pstack-text.ts"],
-		config: "resources/omp-builtin/pstack/pstack-config.json",
-		repo: "cursor/plugins",
-		paths: ["pstack"],
-		versionFile: "pstack/plugin.json",
-		sync: "sync:pstack",
-		tests: [
-			"src/main/pstack/pack-drift.test.ts",
-			"src/main/bridge-pstack.test.ts",
-			...PACKAGING_TESTS,
-			...FORMAL_TESTS,
-		],
-	},
-	{
-		name: "ecc",
-		writes: ["LICENSES/MIT-ecc.txt"],
-		config: "resources/omp-builtin/ecc/ecc-config.json",
-		repo: "affaan-m/ECC",
-		paths: ["pi/core"],
-		versionFile: "pi/core/package.json",
-		sync: "sync:ecc",
-		tests: ["src/main/ecc/pack-drift.test.ts", "src/main/ecc/ecc-stock.test.ts", ...PACKAGING_TESTS, ...FORMAL_TESTS],
-	},
-	{
-		name: "ponytail",
-		writes: ["LICENSES/MIT-ponytail.txt"],
-		config: "resources/omp-builtin/ponytail/ponytail-config.json",
-		repo: "DietrichGebert/ponytail",
-		paths: ["skills", "LICENSE", "package.json"],
-		versionFile: "package.json",
-		sync: "sync:ponytail",
-		tests: [
-			"src/main/ponytail/pack-drift.test.ts",
-			"src/main/ponytail/ponytail-stock.test.ts",
-			...PACKAGING_TESTS,
-			...FORMAL_TESTS,
-		],
-	},
-	{
-		name: "interfaces",
-		writes: ["LICENSES/MIT-interfaces.txt"],
-		config: "resources/omp-builtin/interfaces/interfaces-config.json",
-		repo: "jakubkrehel/skills",
-		paths: ["skills", "LICENSE", ".claude-plugin/plugin.json"],
-		versionFile: ".claude-plugin/plugin.json",
-		sync: "sync:interfaces",
-		tests: [
-			"src/main/interfaces/pack-drift.test.ts",
-			"src/main/interfaces/interfaces-stock.test.ts",
-			...PACKAGING_TESTS,
-			...FORMAL_TESTS,
-		],
-	},
-	{
-		name: "matt",
-		writes: ["LICENSES/MIT-matt.txt"],
-		config: "resources/omp-builtin/matt/matt-config.json",
-		repo: "mattpocock/skills",
-		paths: ["skills/engineering", "skills/productivity", "package.json", "LICENSE"],
-		versionFile: "package.json",
-		sync: "sync:matt",
-		tests: ["scripts/sync-matt.test.ts", "scripts/matt-stock.test.ts", ...PACKAGING_TESTS, ...FORMAL_TESTS],
-	},
-];
+const BuiltinPackManifest = z.object({
+	version: z.literal(1),
+	source: z.object({
+		repo: z.string().min(1),
+		branch: z.string().min(1),
+	}),
+	packs: z
+		.array(
+			z.object({
+				id: z.string().min(1),
+				name: z.string().min(1),
+				config: z.string().min(1),
+				manifest: z.string().min(1),
+				repo: z.string().min(1),
+				paths: z.array(z.string().min(1)).min(1),
+				versionFile: z.string().min(1),
+				sync: z.string().min(1),
+				writes: z.array(z.string().min(1)),
+				tests: z.array(z.string().min(1)),
+			}),
+		)
+		.min(1),
+});
+
+const BUILTIN_ROOT = path.join(ROOT, "resources/omp-builtin");
+
+const PACKS: Pack[] = BuiltinPackManifest.parse(
+	JSON.parse(fs.readFileSync(path.join(BUILTIN_ROOT, "builtin-packs.json"), "utf8")),
+).packs.map(entry => ({
+	name: entry.id,
+	writes: entry.writes,
+	config: path.posix.join("resources/omp-builtin", entry.config),
+	repo: entry.repo,
+	paths: entry.paths,
+	versionFile: entry.versionFile,
+	sync: entry.sync,
+	tests: [...entry.tests, ...PACKAGING_TESTS, ...FORMAL_TESTS],
+}));
 
 const Pin = z.object({
 	commit: z.string().min(1),

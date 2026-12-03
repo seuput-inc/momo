@@ -29,6 +29,7 @@ import { agentBrowserStatus, resolveEgoBrowser } from "./agent-browsers";
 import { computerUseSpawn } from "./agent-desktop";
 import { bootModelSelector } from "./boot-model";
 import type { BridgeConnectResult, BridgeHealth } from "./bridge-health";
+import { resolveBuiltinPackDir } from "./builtin-packs";
 import { controlEnvFor } from "./control-socket/env";
 import { mainT, ompFailureText } from "./i18n";
 import { detectedDefaultAgentBackend, ompAvailability } from "./omp-availability";
@@ -53,6 +54,8 @@ export interface LocalSidecarDeps {
 	wslProjectRoot?: (cwd: string) => string | undefined;
 	/** Momo's own extension root (`resources/omp-builtin`). */
 	builtinDir: string;
+	/** User data directory (`<userData>/builtin-skill-packs/` for auto-updated built-in skill packs). */
+	userDataDir?: string;
 	/** Address and credentials for the memory extension's MCP hub. */
 	mcpHubEnv?: () => Promise<Record<string, string>>;
 	/** Settings › Tools & extensions › Momo control tools (`agentControl`, default on), read per use; absent = off (the caller that answers the tools supplies it). */
@@ -433,14 +436,20 @@ export function localSidecarFactory(deps: LocalSidecarDeps): LocalSidecarFactory
 				// The control tools' skill loads with them; the tools themselves follow the switch live (hostTools).
 				const own =
 					deps.agentControlPref && agentControlEnabled(deps.agentControlPref()) ? ["-e", deps.builtinDir] : [];
-				const pstackRoot = join(deps.builtinDir, "pstack");
+				const pstackRoot = resolveBuiltinPackDir(deps.builtinDir, deps.userDataDir, "pstack");
 				const pstack = deps.pstackPref && pstackEnabled(deps.pstackPref()) ? ["-e", pstackRoot] : [];
-				const ecc = deps.eccPref && eccEnabled(deps.eccPref()) ? ["-e", join(deps.builtinDir, "ecc")] : [];
+				const eccRoot = resolveBuiltinPackDir(deps.builtinDir, deps.userDataDir, "ecc");
+				const ecc = deps.eccPref && eccEnabled(deps.eccPref()) ? ["-e", eccRoot] : [];
 				// The formal-verification skill (resources/omp-builtin/formal): no switch, every spawn, skill only.
 				const formal = ["-e", join(deps.builtinDir, "formal")];
 				// Jakub Krehel's interface skills (resources/omp-builtin/interfaces): no switch, every spawn, skills only.
-				const interfaces = ["-e", join(deps.builtinDir, "interfaces")];
-				const matt = ["-e", join(deps.builtinDir, "matt")];
+				const interfaces = ["-e", resolveBuiltinPackDir(deps.builtinDir, deps.userDataDir, "interfaces")];
+				const matt = ["-e", resolveBuiltinPackDir(deps.builtinDir, deps.userDataDir, "matt")];
+				const ponytailDir = resolveBuiltinPackDir(deps.builtinDir, deps.userDataDir, "ponytail");
+				const ponytailManagedEnv: Record<string, string> =
+					ponytailDir !== join(deps.builtinDir, "ponytail")
+						? { OMP_GUI_PONYTAIL_DIR: join(ponytailDir, "skills") }
+						: {};
 				const ponytail = ["-e", join(bridgeDir, "ponytail.ts")];
 				const memory = (await deps.aiMemoryExtensionArgs?.(cwd)) ?? [];
 				const bot = (await deps.botLaunch?.(cwd)) ?? { args: [], env: {} };
@@ -472,6 +481,7 @@ export function localSidecarFactory(deps: LocalSidecarDeps): LocalSidecarFactory
 						OMP_GUI_ECC: ecc.length && kind === "agent" ? "1" : "0",
 						// The official extension resolves its session journal before this process-local default.
 						PONYTAIL_DEFAULT_MODE: "full",
+						...ponytailManagedEnv,
 						...(deps.memoryStateFile ? { [MEMORY_ENV]: deps.memoryStateFile } : {}),
 						...(computer?.env ?? {}),
 						...hub,

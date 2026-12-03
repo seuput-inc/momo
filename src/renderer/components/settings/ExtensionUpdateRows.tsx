@@ -5,7 +5,7 @@
  * last result or why Momo leaves it alone, and "Update now". The renderer names rows by key and never a
  * command, a path or a version to install.
  */
-import { Puzzle, RefreshCw, Server, Sparkles, Store } from "lucide-react";
+import { Package, Puzzle, RefreshCw, Server, Sparkles, Store } from "lucide-react";
 import { type ReactNode, useEffect } from "react";
 import type { ExtensionKind, ExtensionRow, ExtensionUpdateState } from "../../../shared/extension-update";
 import { isNewer } from "../../../shared/version";
@@ -17,6 +17,7 @@ import { SettingsRow } from "./SettingsLayout";
 type Translate = (key: string, params?: Record<string, string | number>) => string;
 
 const KIND_ICON: Record<ExtensionKind, ReactNode> = {
+	"builtin-skill": <Package />,
 	marketplace: <Store />,
 	plugin: <Puzzle />,
 	skill: <Sparkles />,
@@ -126,7 +127,11 @@ function ExtensionRowView({ row, state }: { row: ExtensionRow; state: ExtensionU
 				</Badge>
 			}
 		>
-			<div data-extension-row={row.key} data-phase={row.phase}>
+			<div
+				data-builtin-skill-pack={row.kind === "builtin-skill" ? row.key.slice("builtin-skill:".length) : undefined}
+				data-extension-row={row.key}
+				data-phase={row.phase}
+			>
 				<p className="min-w-0 truncate text-sc-xs text-(--sc-text-muted)" data-testid={`extension-meta-${id}`}>
 					{metaText(t, row)}
 				</p>
@@ -150,18 +155,31 @@ export function ExtensionUpdateRows() {
 	useEffect(() => {
 		void useExtensionUpdateStore.getState().load();
 	}, []);
+	const builtinRows = state?.rows.filter(row => row.kind === "builtin-skill") ?? [];
+	const extensionRows = state?.rows.filter(row => row.kind !== "builtin-skill") ?? [];
 	return (
 		<>
+			{state && builtinRows.length > 0 && (
+				<>
+					<h4
+						className="bg-(--sc-surface-1) px-3.5 py-1.5 text-sc-xs font-semibold text-(--sc-text-muted)"
+						data-testid="builtin-skill-update-group"
+					>
+						{t("extensionUpdate.builtinGroup")}
+					</h4>
+					{builtinRows.map(row => (
+						<ExtensionRowView key={row.key} row={row} state={state} />
+					))}
+				</>
+			)}
 			<h4
 				className="bg-(--sc-surface-1) px-3.5 py-1.5 text-sc-xs font-semibold text-(--sc-text-muted)"
 				data-testid="extension-update-group"
 			>
 				{t("extensionUpdate.group")}
 			</h4>
-			{state?.rows.map(row => (
-				<ExtensionRowView key={row.key} row={row} state={state} />
-			))}
-			{state && state.rows.length === 0 && (
+			{state && extensionRows.map(row => <ExtensionRowView key={row.key} row={row} state={state} />)}
+			{state && extensionRows.length === 0 && (
 				<p className="px-3.5 py-2 text-sc-xs text-(--sc-text-muted)" data-testid="extension-update-none">
 					{t("extensionUpdate.none")}
 				</p>

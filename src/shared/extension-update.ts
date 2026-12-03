@@ -10,11 +10,13 @@
  */
 
 /** Display order. */
-export const EXTENSION_KINDS = ["marketplace", "plugin", "skill", "mcp"] as const;
+export const EXTENSION_KINDS = ["builtin-skill", "marketplace", "plugin", "skill", "mcp"] as const;
 export type ExtensionKind = (typeof EXTENSION_KINDS)[number];
 
 /**
  * How Momo keeps a row current.
+ * - `builtin-pack`: one of Momo's canonical built-in default skill packs (`resources/omp-builtin/builtin-packs.json`),
+ *   checked against Momo's verified pack snapshots and updated automatically into `<userData>/builtin-skill-packs/`.
  * - `catalog`: a marketplace's catalog, refreshed by stock's `MarketplaceManager.updateMarketplace`.
  * - `marketplace`: a plugin installed from a marketplace, upgraded by stock's `upgradePlugin`.
  * - `npm-plugin` / `git-plugin`: a plugin installed by `omp plugin install <pkg|git url>`, upgraded by stock's `PluginManager.upgrade`.
@@ -22,6 +24,7 @@ export type ExtensionKind = (typeof EXTENSION_KINDS)[number];
  * - `npm` / `bun` / `brew` / `brew-cask` / `winget` / `pipx` / `uv` / `pip`: an MCP server's global binary, updated by the package manager that owns it.
  */
 export type ExtensionMethod =
+	| "builtin-pack"
 	| "catalog"
 	| "marketplace"
 	| "npm-plugin"

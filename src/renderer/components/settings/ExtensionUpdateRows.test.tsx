@@ -8,6 +8,7 @@ import { parseHTML } from "linkedom";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import builtinPacksManifest from "../../../../resources/omp-builtin/builtin-packs.json";
 import type { ExtensionRow, ExtensionUpdateState } from "../../../shared/extension-update";
 import { I18nProvider, translate } from "../../lib/i18n";
 import { useExtensionUpdateStore } from "../../stores/extension-update";
@@ -274,6 +275,65 @@ describe("ExtensionUpdateRows", () => {
 		const notice = document.body.querySelector("[data-inline-notice='warning']");
 		expect(notice?.textContent).toContain(translate("extensionUpdate.retryNote"));
 		expect(notice?.textContent).toContain("EACCES");
+	});
+
+	it("renders every canonical built-in default skill pack with auto-update enabled while keeping local skills manual", async () => {
+		const canonicalIds = builtinPacksManifest.packs.map(pack => pack.id).sort();
+		expect(canonicalIds).toEqual(["ecc", "interfaces", "matt", "ponytail", "pstack"]);
+
+		const builtinRows: ExtensionRow[] = builtinPacksManifest.packs.map((pack, index) =>
+			extRow({
+				key: `builtin-skill:${pack.id}`,
+				kind: "builtin-skill",
+				name: pack.name,
+				detail: pack.repo,
+				count: 10 + index,
+				installed: `1.${index}.0`,
+				latest: `1.${index}.0`,
+				method: "builtin-pack",
+				skip: null,
+				last: { kind: "current" },
+			}),
+		);
+		const localRow = extRow({
+			key: "skill:local",
+			kind: "skill",
+			name: "local",
+			detail: null,
+			count: 4,
+			installed: null,
+			method: null,
+			skip: "local",
+		});
+
+		await mount(extState([...builtinRows, localRow]));
+
+		expect(document.body.querySelector("[data-testid='builtin-skill-update-group']")?.textContent).toBe(
+			translate("extensionUpdate.builtinGroup"),
+		);
+		const renderedPacks = [...document.body.querySelectorAll("[data-builtin-skill-pack]")]
+			.map(el => el.getAttribute("data-builtin-skill-pack"))
+			.sort();
+		expect(renderedPacks).toEqual(canonicalIds);
+		expect(renderedPacks.length).toBe(builtinPacksManifest.packs.length);
+
+		for (const pack of builtinPacksManifest.packs) {
+			const key = `builtin-skill:${pack.id}`;
+			expect(row(key).textContent).toContain(pack.name);
+			expect(row(key).textContent).toContain(
+				translate("extensionUpdate.method", { method: translate("extensionUpdate.method.builtin-pack") }),
+			);
+			expect(text("meta", key)).toContain(pack.repo);
+			expect(nowButton(key).disabled).toBe(false);
+		}
+
+		// Manual update click dispatches the built-in pack row key cleanly.
+		await act(async () => nowButton("builtin-skill:pstack").click());
+		expect(api.now).toHaveBeenCalledWith("builtin-skill:pstack");
+
+		// Local user skills stay separate and manual-only (disabled update button).
+		expect(nowButton("skill:local").disabled).toBe(true);
+		expect(text("status", "skill:local")).toBe(translate("extensionUpdate.skip.local"));
 	});
 });
 

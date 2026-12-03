@@ -1237,6 +1237,7 @@ const appStartup = app.whenReady().then(async () => {
 				}
 			: {}),
 		builtinDir,
+		userDataDir: app.getPath("userData"),
 		botSessionFree: async path => {
 			await sidecarPool.whenSessionExited(path);
 			return (await sessionIndex.ownedElsewhere(path, true)) ? "owned" : "free";
@@ -1991,6 +1992,7 @@ const appStartup = app.whenReady().then(async () => {
 			testOmpCompat: app.isPackaged ? null : (process.env.OMP_GUI_TEST_OMP_COMPAT ?? null),
 			systemRoot: process.env.SystemRoot || "C:\\Windows",
 			agentDesktopBundle,
+			builtinDir,
 			bunInstall: bunInstallDir(process.env, homedir()),
 			locale: new Intl.Collator().resolvedOptions().locale,
 			// A relative PATH entry or launcher resolves against main's directories, not the core's.

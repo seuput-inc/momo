@@ -12,6 +12,7 @@
 //! CLI updates, MCP updates and setup all read installed package ownership through `ext.binaryFacts`.
 
 mod binary;
+pub(crate) mod builtin_packs;
 pub(crate) mod install;
 pub(crate) mod latest;
 pub(crate) mod mcp;

@@ -66,6 +66,8 @@ struct Fake {
     after_update: RefCell<Option<McpBinary>>,
     processes: RefCell<String>,
     process_calls: Cell<u32>,
+    builtin_responses: RefCell<HashMap<String, Result<Vec<u8>, String>>>,
+    builtin_urls: RefCell<Vec<String>>,
 }
 
 impl Default for Fake {
@@ -101,6 +103,8 @@ impl Default for Fake {
             after_update: RefCell::default(),
             processes: RefCell::default(),
             process_calls: Cell::new(0),
+            builtin_responses: RefCell::default(),
+            builtin_urls: RefCell::default(),
         }
     }
 }
@@ -324,7 +328,12 @@ fn user_data() -> String {
     dir
 }
 
-fn harness_with(scheduled: bool, platform: &str, installer: Option<&str>) -> Harness {
+fn harness_with_builtin(
+    scheduled: bool,
+    platform: &str,
+    installer: Option<&str>,
+    builtin_dir: Option<&str>,
+) -> Harness {
     let fake = Rc::new(Fake::default());
     let opts = serde_json::from_value(json!({
         "platform": platform,
@@ -335,6 +344,7 @@ fn harness_with(scheduled: bool, platform: &str, installer: Option<&str>) -> Har
         "automatic": false,
         "scheduled": {"omp": false, "cli": false, "ext": scheduled},
         "testInstaller": installer,
+        "builtinDir": builtin_dir,
         "manual": true,
         "now": NOW,
         "locale": "en-US",
@@ -353,12 +363,22 @@ fn harness_with(scheduled: bool, platform: &str, installer: Option<&str>) -> Har
     Harness { tools, fake }
 }
 
+fn harness_with(scheduled: bool, platform: &str, installer: Option<&str>) -> Harness {
+    harness_with_builtin(scheduled, platform, installer, None)
+}
+
 fn harness(scheduled: bool) -> Harness {
     harness_with(scheduled, "darwin", Some("/fake/installer"))
 }
 
 fn fake_deps(fake: &Rc<Fake>) -> Deps {
-    let (detect, check, update, running) = (fake.clone(), fake.clone(), fake.clone(), fake.clone());
+    let (detect, check, update, running, fetch) = (
+        fake.clone(),
+        fake.clone(),
+        fake.clone(),
+        fake.clone(),
+        fake.clone(),
+    );
     Deps {
         detect: Rc::new(move |command, _| {
             let ok = detect.detect_ok.get();
@@ -394,6 +414,16 @@ fn fake_deps(fake: &Rc<Fake>) -> Deps {
             }))
             .unwrap();
             Box::pin(async move { Ok(crate::ext::running::update_running(params).await) })
+        }),
+        fetch_builtin: Rc::new(move |url, _, _| {
+            fetch.builtin_urls.borrow_mut().push(url.clone());
+            let answer = fetch
+                .builtin_responses
+                .borrow()
+                .get(&url)
+                .cloned()
+                .unwrap_or_else(|| Err(format!("no stubbed response for {url}")));
+            Box::pin(async move { answer })
         }),
     }
 }
@@ -2244,4 +2274,251 @@ fn runner_packages_ask_their_registry_through_the_first_tool_found() {
         "2.0.0-beta.3"
     );
     assert!(super::owner::runner_latest(&npm_runner, "npm ERR! 404\n").is_err());
+}
+
+// ---- built-in default skill packs (Item 150 / Policy #63) -----------------------------------------------------
+
+fn repo_builtin_dir() -> String {
+    std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../../resources/omp-builtin")
+        .to_string_lossy()
+        .into_owned()
+}
+
+#[test]
+fn lists_every_canonical_builtin_skill_pack_not_just_ponytail_and_keeps_local_skills_manual() {
+    run(async {
+        let builtin = repo_builtin_dir();
+        let h = harness_with_builtin(true, "darwin", None, Some(&builtin));
+
+        // Even before ext.rescan runs, every canonical built-in pack is seeded immediately.
+        let initial_keys = h.keys();
+        assert_eq!(
+            initial_keys,
+            vec![
+                "builtin-skill:ecc",
+                "builtin-skill:interfaces",
+                "builtin-skill:matt",
+                "builtin-skill:ponytail",
+                "builtin-skill:pstack",
+            ]
+        );
+
+        // Even when the user also has ponytail@ponytail installed as a marketplace plugin AND local user skills
+        // (~/.agents, ~/.claude), all 5 built-in packs appear alongside them and local skills stay manual (`skip: local`).
+        h.set_inventory("marketplaces", json!([marketplace("ponytail")]));
+        h.set_inventory(
+            "plugins",
+            json!([plugin(json!({
+                "channel": "marketplace",
+                "id": "ponytail@ponytail",
+                "installed": "5.3.3",
+            }))]),
+        );
+        h.set_inventory("localSkills", json!(4));
+        h.rescan().await.unwrap();
+
+        let builtin_rows: Vec<Value> = h.state()["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|row| row["kind"] == "builtin-skill")
+            .cloned()
+            .collect();
+        let builtin_keys: Vec<&str> = builtin_rows
+            .iter()
+            .map(|row| row["key"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            builtin_keys,
+            vec![
+                "builtin-skill:ecc",
+                "builtin-skill:interfaces",
+                "builtin-skill:matt",
+                "builtin-skill:ponytail",
+                "builtin-skill:pstack",
+            ]
+        );
+        for row in &builtin_rows {
+            assert_eq!(row["method"], "builtin-pack", "{row}");
+            assert!(
+                row["skip"].is_null(),
+                "built-in pack must never be skipped: {row}"
+            );
+            assert!(
+                row["installed"].as_str().is_some_and(|v| !v.is_empty()),
+                "built-in pack must report installed version: {row}"
+            );
+            assert!(
+                row["count"].as_u64().is_some_and(|n| n > 0),
+                "built-in pack must report skill count: {row}"
+            );
+        }
+
+        // User local account-folder skills remain excluded from automatic overwrites.
+        let local = h.row("skill:local");
+        assert_eq!(local["skip"], "local");
+        assert!(local["method"].is_null());
+    });
+}
+
+#[test]
+fn auto_updates_builtin_skill_packs_without_review_gate_and_rejects_tampered_hashes() {
+    use crate::ext::builtin_packs::{MANAGED_DIR_NAME, PackManifest, sha256_hex};
+    use std::collections::BTreeMap;
+
+    run(async {
+        let tmp = tempfile::tempdir().unwrap();
+        let builtin = tmp.path().join("omp-builtin");
+        for (id, version, commit) in [
+            ("alpha", "1.0.0", "1111111"),
+            ("beta", "2.0.0", "2222222"),
+            ("gamma", "3.0.0", "3333333"),
+        ] {
+            let skill_dir = builtin.join(id).join("skills").join("one");
+            std::fs::create_dir_all(&skill_dir).unwrap();
+            let content = format!("# {id} {version}\n").into_bytes();
+            let sha = sha256_hex(&content);
+            std::fs::write(skill_dir.join("SKILL.md"), &content).unwrap();
+            let manifest = PackManifest {
+                commit: commit.into(),
+                version: version.into(),
+                files: BTreeMap::from([("skills/one/SKILL.md".into(), sha)]),
+            };
+            std::fs::write(
+                builtin.join(id).join(format!("{id}-manifest.json")),
+                serde_json::to_vec(&manifest).unwrap(),
+            )
+            .unwrap();
+        }
+        std::fs::write(
+            builtin.join("builtin-packs.json"),
+            json!({
+                "version": 1,
+                "source": { "repo": "seuput-inc/momo", "branch": "dev" },
+                "packs": [
+                    { "id": "alpha", "name": "Alpha", "config": "alpha/alpha-config.json", "manifest": "alpha/alpha-manifest.json", "repo": "org/alpha" },
+                    { "id": "beta", "name": "Beta", "config": "beta/beta-config.json", "manifest": "beta/beta-manifest.json", "repo": "org/beta" },
+                    { "id": "gamma", "name": "Gamma", "config": "gamma/gamma-config.json", "manifest": "gamma/gamma-manifest.json", "repo": "org/gamma" }
+                ]
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let builtin_str = builtin.to_string_lossy().into_owned();
+        let h = harness_with_builtin(true, "darwin", None, Some(&builtin_str));
+
+        // alpha: newer version 1.1.0 (valid SHA-256) -> updates automatically into <userData>/builtin-skill-packs/alpha
+        let alpha_v2 = b"# alpha 1.1.0\n".to_vec();
+        let alpha_v2_sha = sha256_hex(&alpha_v2);
+        let alpha_remote = PackManifest {
+            commit: "aaaaaaa".into(),
+            version: "1.1.0".into(),
+            files: BTreeMap::from([("skills/one/SKILL.md".into(), alpha_v2_sha)]),
+        };
+        // beta: same version & commit -> stays Current
+        let beta_v1 = b"# beta 2.0.0\n".to_vec();
+        let beta_remote = PackManifest {
+            commit: "2222222".into(),
+            version: "2.0.0".into(),
+            files: BTreeMap::from([("skills/one/SKILL.md".into(), sha256_hex(&beta_v1))]),
+        };
+        // gamma: newer version 3.1.0 but tampered file bytes -> fails install and keeps 3.0.0 untouched
+        let gamma_remote = PackManifest {
+            commit: "ccccccc".into(),
+            version: "3.1.0".into(),
+            files: BTreeMap::from([(
+                "skills/one/SKILL.md".into(),
+                sha256_hex(b"# gamma 3.1.0 expected\n"),
+            )]),
+        };
+
+        {
+            let mut responses = h.fake.builtin_responses.borrow_mut();
+            let base =
+                "https://raw.githubusercontent.com/seuput-inc/momo/dev/resources/omp-builtin";
+            responses.insert(
+                format!("{base}/alpha/alpha-manifest.json"),
+                Ok(serde_json::to_vec(&alpha_remote).unwrap()),
+            );
+            responses.insert(
+                format!("{base}/alpha/skills/one/SKILL.md"),
+                Ok(alpha_v2.clone()),
+            );
+            responses.insert(
+                format!("{base}/beta/beta-manifest.json"),
+                Ok(serde_json::to_vec(&beta_remote).unwrap()),
+            );
+            responses.insert(
+                format!("{base}/gamma/gamma-manifest.json"),
+                Ok(serde_json::to_vec(&gamma_remote).unwrap()),
+            );
+            responses.insert(
+                format!("{base}/gamma/skills/one/SKILL.md"),
+                Ok(b"# gamma TAMPERED\n".to_vec()),
+            );
+        }
+
+        // Also include user local skills and verify they are never touched.
+        h.set_inventory("localSkills", json!(5));
+        h.now(None).await.unwrap();
+
+        let alpha = h.row("builtin-skill:alpha");
+        assert_eq!(alpha["installed"], "1.1.0");
+        assert_eq!(alpha["latest"], "1.1.0");
+        assert_eq!(
+            alpha["last"],
+            json!({"kind": "updated", "from": "1.0.0", "to": "1.1.0"})
+        );
+        let managed_alpha = std::path::Path::new(&h.tools.opts.user_data)
+            .join(MANAGED_DIR_NAME)
+            .join("alpha/skills/one/SKILL.md");
+        assert_eq!(std::fs::read(&managed_alpha).unwrap(), alpha_v2);
+
+        let beta = h.row("builtin-skill:beta");
+        assert_eq!(beta["installed"], "2.0.0");
+        assert_eq!(beta["last"], json!({"kind": "current"}));
+
+        let gamma = h.row("builtin-skill:gamma");
+        assert_eq!(gamma["installed"], "3.0.0");
+        assert_eq!(gamma["last"]["kind"], "failed");
+        assert_eq!(gamma["last"]["failure"]["reason"], "install");
+        assert!(
+            !std::path::Path::new(&h.tools.opts.user_data)
+                .join(MANAGED_DIR_NAME)
+                .join("gamma")
+                .exists()
+        );
+
+        // Reload plan was applied for the updated pack.
+        assert_eq!(
+            *h.fake.applied.borrow(),
+            vec![json!({"reload": true, "restart": false, "reconnect": []})]
+        );
+        // Local user skills stayed manual.
+        assert_eq!(h.row("skill:local")["skip"], "local");
+    });
+}
+
+#[test]
+fn builtin_packs_remain_visible_and_updatable_when_stock_inventory_is_unavailable() {
+    run(async {
+        let builtin = repo_builtin_dir();
+        let h = harness_with_builtin(true, "darwin", None, Some(&builtin));
+        *h.fake.inventory_error.borrow_mut() = Some("omp is not installed".to_owned());
+        h.rescan().await.unwrap();
+
+        let keys = h.keys();
+        assert_eq!(
+            keys,
+            vec![
+                "builtin-skill:ecc",
+                "builtin-skill:interfaces",
+                "builtin-skill:matt",
+                "builtin-skill:ponytail",
+                "builtin-skill:pstack",
+            ]
+        );
+    });
 }

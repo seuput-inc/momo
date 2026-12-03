@@ -82,7 +82,7 @@ pub(crate) mod omp;
 mod queue;
 mod runner;
 mod setup;
-mod spawn;
+pub(crate) mod spawn;
 #[cfg(test)]
 mod tests;
 
@@ -182,6 +182,9 @@ pub struct Opts {
     pub system_root: String,
     #[serde(default)]
     pub agent_desktop_bundle: Option<String>,
+    /// Momo's bundled `omp-builtin` root (`resources/omp-builtin`): canonical built-in default skill packs.
+    #[serde(default)]
+    pub builtin_dir: Option<String>,
     #[serde(default)]
     pub bun_install: String,
     #[serde(default)]
@@ -271,7 +274,7 @@ impl Tools {
             setup: RefCell::new(setup::Part::new(&opts)),
             omp: RefCell::new(omp::Part::default()),
             cli: RefCell::new(cli::Part::default()),
-            ext: RefCell::new(ext::Part::default()),
+            ext: RefCell::new(ext::Part::new(&opts)),
             opts,
             main,
             spawn,

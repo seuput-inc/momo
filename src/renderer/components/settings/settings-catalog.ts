@@ -418,7 +418,7 @@ export const GUI_SEARCH_ITEMS: readonly GuiSearchItem[] = [
 		section: "updates",
 		labelKey: "toolsUpdate.auto",
 		aliases:
-			"omp cli tools extensions plugins marketplaces skills mcp servers update upgrade automatically auto version npm claude code codex gemini cursor agent copilot gh node 도구 확장 플러그인 마켓플레이스 스킬 서버 자동 업데이트 업그레이드 버전 최신",
+			"omp cli tools extensions plugins marketplaces skills builtin packs pstack ecc ponytail interfaces matt mcp servers update upgrade automatically auto version npm claude code codex gemini cursor agent copilot gh node 도구 확장 플러그인 마켓플레이스 스킬 기본 내장 팩 포니테일 서버 자동 업데이트 업그레이드 버전 최신",
 	},
 	{ id: "theme", section: "appearance", labelKey: "settings.gui.theme", aliases: "theme dark light 테마 다크 라이트" },
 	{

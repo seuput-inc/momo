@@ -19,6 +19,7 @@
 //! say), `ext.rescan` (list again without checking), `ext.prefChanged` (`toolsAutoUpdate` changed: turning it on
 //! checks at once).
 
+mod builtin;
 mod owner;
 #[cfg(test)]
 mod tests;
@@ -47,7 +48,7 @@ const CHECK_TIMEOUT_MS: u64 = 120_000;
 /// An upgrade or update runs `bun install`/`npm install` and may take minutes.
 const UPGRADE_TIMEOUT_MS: u64 = 600_000;
 /// `EXTENSION_KINDS`: the display order.
-const KINDS: [&str; 4] = ["marketplace", "plugin", "skill", "mcp"];
+const KINDS: [&str; 5] = ["builtin-skill", "marketplace", "plugin", "skill", "mcp"];
 const LABEL: &str = "extension update";
 
 /// The stock helper's `EXTENSION_HELPER_METHODS`.
@@ -135,11 +136,25 @@ pub struct Row {
 #[serde(tag = "kind", rename_all = "lowercase")]
 enum SeedTarget {
     None,
-    Marketplace { name: String },
-    Plugin { selector: Value },
-    Skill { selector: Value },
-    Runner { runner: RunnerPackage },
-    Binary { command: String },
+    #[serde(rename = "builtin-pack")]
+    BuiltinPack {
+        id: String,
+    },
+    Marketplace {
+        name: String,
+    },
+    Plugin {
+        selector: Value,
+    },
+    Skill {
+        selector: Value,
+    },
+    Runner {
+        runner: RunnerPackage,
+    },
+    Binary {
+        command: String,
+    },
 }
 
 #[derive(Deserialize)]
@@ -152,6 +167,8 @@ struct Seed {
 #[derive(Clone, Debug)]
 enum Target {
     None,
+    /// One of Momo's canonical built-in default skill packs (`resources/omp-builtin/builtin-packs.json`).
+    BuiltinPack(String),
     Marketplace(String),
     Plugin(Value),
     Skill(Value),
@@ -181,6 +198,10 @@ type RunUpdate = Rc<dyn Fn(Rc<Tools>, Ctx, ToolUpdateRequest) -> LocalFuture<Too
 /// Whether a process of the server runs: `(command, binary, ps text a test installer pins)`.
 type Running = Rc<dyn Fn(String, McpBinary, Option<String>) -> LocalFuture<Result<bool, Fault>>>;
 
+/// Fetches one raw file for a built-in default skill pack: `(url, mirror, proxy)`.
+pub type FetchBuiltin =
+    Rc<dyn Fn(String, Option<String>, Option<String>) -> LocalFuture<Result<Vec<u8>, String>>>;
+
 /// What the part runs outside itself (`ExtensionUpdaterDeps`' seams): tests replace them.
 #[derive(Clone)]
 pub struct Deps {
@@ -188,6 +209,7 @@ pub struct Deps {
     pub run_check: RunCheck,
     pub run_update: RunUpdate,
     pub running: Running,
+    pub fetch_builtin: FetchBuiltin,
 }
 
 impl Default for Deps {
@@ -211,6 +233,11 @@ impl Default for Deps {
                     Ok(off_hub_async(move || crate::ext::running::update_running(params)).await)
                 })
             }),
+            fetch_builtin: Rc::new(|url, mirror, proxy| {
+                Box::pin(async move {
+                    builtin::fetch_bytes(&url, mirror.as_deref(), proxy.as_deref()).await
+                })
+            }),
         }
     }
 }
@@ -220,6 +247,31 @@ pub struct Part {
     /// In display order (kinds, then name); a refresh rebuilds it from the classification.
     records: Vec<Record>,
     pub deps: Deps,
+}
+
+impl Part {
+    /// Seeds Momo's canonical built-in default skill packs immediately when `opts.builtin_dir` is configured,
+    /// so the auto-update list is populated from the first read even before the stock helper scans omp.
+    pub fn new(opts: &super::Opts) -> Part {
+        let builtin_packs = builtin::discover_sync(opts.builtin_dir.as_deref(), &opts.user_data);
+        if builtin_packs.is_empty() {
+            return Part::default();
+        }
+        let inventory = json!({
+            "builtinPacks": builtin_packs,
+            "marketplaces": [],
+            "plugins": [],
+            "registrySkills": [],
+            "pluginSkills": 0,
+            "localSkills": 0,
+            "mcpServers": [],
+        });
+        let records = seed_records(inventory, &opts.locale, &[]).unwrap_or_default();
+        Part {
+            records,
+            deps: Deps::default(),
+        }
+    }
 }
 
 /// `ExtensionUpdateState`.
@@ -424,13 +476,41 @@ fn invalid(error: serde_json::Error) -> Fault {
     Fault::new("invalid_params", error.to_string())
 }
 
+fn seed_records(
+    inventory: Value,
+    locale: &str,
+    binaries: &[(String, Option<McpBinary>)],
+) -> Result<Vec<Record>, Fault> {
+    let seeds = crate::ext::seeds::seeds(
+        serde_json::from_value(json!({
+            "inventory": inventory,
+            "kinds": KINDS,
+            "locale": locale,
+            "binaries": binaries,
+        }))
+        .map_err(invalid)?,
+    );
+    let seeds: Vec<Seed> =
+        serde_json::from_value(serde_json::to_value(seeds).map_err(invalid)?).map_err(invalid)?;
+    Ok(seeds
+        .into_iter()
+        .map(|seed| {
+            let target = join(seed.target, &seed.row, binaries);
+            merge(None, seed.row, target)
+        })
+        .collect())
+}
+
 /// Reads the inventory again and rebuilds the rows, keeping each row's state across scans (`#refresh`). None when
-/// the inventory cannot be read (omp missing, the helper stopped): the rows stay as they were. A fault when the
-/// install rules gave no answer for a server's binary: the pass fails and the rows stay.
+/// the inventory cannot be read (omp missing, the helper stopped) and no built-in skill packs are configured: the
+/// rows stay as they were. When built-in packs exist and stock's inventory is unavailable, the built-in pack rows
+/// still refresh while keeping any previously discovered non-builtin rows intact. A fault when the install rules
+/// gave no answer for a server's binary: the pass fails and the rows stay.
 async fn refresh(tools: &Rc<Tools>) -> Result<Option<Environment>, Fault> {
     if omp_busy(tools) {
         return Ok(None);
     }
+    let builtin_packs = builtin::discover_async(tools).await;
     // The inventory first: when it cannot be read, nothing else is asked.
     let read = async {
         let cwds = tools.ask("workspaceDirs", json!({})).await?;
@@ -444,9 +524,80 @@ async fn refresh(tools: &Rc<Tools>) -> Result<Option<Environment>, Fault> {
         let environment = environment(tools).await?;
         Ok::<_, Fault>((environment, inventory))
     };
-    let Ok((environment, inventory)) = read.await else {
-        return Ok(None);
+    let (environment, mut inventory) = match read.await {
+        Ok(ok) => ok,
+        Err(_) => {
+            if builtin_packs.is_empty() {
+                return Ok(None);
+            }
+            // Stock omp or helper is unavailable: still refresh the canonical built-in pack rows and keep
+            // any previously known non-builtin rows so built-in skill packs remain visible and updatable.
+            let builtin_inventory = json!({
+                "builtinPacks": builtin_packs,
+                "marketplaces": [],
+                "plugins": [],
+                "registrySkills": [],
+                "pluginSkills": 0,
+                "localSkills": 0,
+                "mcpServers": [],
+            });
+            let seeds = crate::ext::seeds::seeds(
+                serde_json::from_value(json!({
+                    "inventory": builtin_inventory,
+                    "kinds": KINDS,
+                    "locale": tools.opts.locale,
+                    "binaries": Vec::<(String, Option<McpBinary>)>::new(),
+                }))
+                .map_err(invalid)?,
+            );
+            let seeds: Vec<Seed> =
+                serde_json::from_value(serde_json::to_value(seeds).map_err(invalid)?)
+                    .map_err(invalid)?;
+            {
+                let mut part = tools.ext.borrow_mut();
+                let mut existing = std::mem::take(&mut part.records);
+                let mut next: Vec<Record> = seeds
+                    .into_iter()
+                    .map(|seed| {
+                        let target = join(seed.target, &seed.row, &[]);
+                        let at = existing
+                            .iter()
+                            .position(|record| record.row.key == seed.row.key);
+                        merge(at.map(|at| existing.swap_remove(at)), seed.row, target)
+                    })
+                    .collect();
+                // Keep previously discovered non-builtin rows behind the refreshed built-in rows.
+                next.extend(
+                    existing
+                        .into_iter()
+                        .filter(|record| record.row.kind != "builtin-skill"),
+                );
+                part.records = next;
+            }
+            tools.changed("ext");
+            let env = Env::new();
+            let plat = platform(tools).to_owned();
+            return Ok(Some(Environment {
+                plan: PlanTools {
+                    platform: plat.clone(),
+                    path_env: String::new(),
+                },
+                owner: Rc::new(OwnerDeps {
+                    path_env: String::new(),
+                    ctx: InstallContext {
+                        platform: plat,
+                        tools_dir: tools.opts.tools_dir.clone(),
+                        brew: None,
+                    },
+                    env: env.clone(),
+                }),
+                env,
+            }));
+        }
     };
+    if let Some(object) = inventory.as_object_mut() {
+        object.insert("builtinPacks".to_owned(), json!(builtin_packs));
+    }
     let servers: Vec<Value> = inventory["mcpServers"]
         .as_array()
         .cloned()
@@ -494,6 +645,7 @@ async fn refresh(tools: &Rc<Tools>) -> Result<Option<Environment>, Fault> {
 fn join(target: SeedTarget, row: &SeedRow, binaries: &[(String, Option<McpBinary>)]) -> Target {
     match target {
         SeedTarget::None => Target::None,
+        SeedTarget::BuiltinPack { id } => Target::BuiltinPack(id),
         SeedTarget::Marketplace { name } => Target::Marketplace(name),
         SeedTarget::Plugin { selector } => Target::Plugin(selector),
         SeedTarget::Skill { selector } => Target::Skill(selector),
@@ -635,6 +787,7 @@ async fn work(
         return plan::empty();
     };
     match target {
+        Target::BuiltinPack(id) => builtin::update_pack(tools, key, &id).await,
         Target::Marketplace(name) => {
             marketplace(tools, key, &name).await;
             plan::empty()

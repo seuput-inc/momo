@@ -29,10 +29,12 @@ pub struct Params {
     binaries: Vec<(String, Option<Binary>)>,
 }
 
-/// The stock helper's `HelperInventory`.
+/// The stock helper's `HelperInventory`, plus Momo's canonical built-in default skill packs.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Inventory {
+    #[serde(default)]
+    builtin_packs: Vec<BuiltinPack>,
     marketplaces: Vec<Marketplace>,
     plugins: Vec<Plugin>,
     registry_skills: Vec<Skill>,
@@ -41,6 +43,16 @@ struct Inventory {
     /// Skills from plain local files with no source recorded.
     local_skills: Option<Number>,
     mcp_servers: Vec<Server>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct BuiltinPack {
+    id: String,
+    name: String,
+    repo: String,
+    installed: Option<String>,
+    skill_count: u64,
 }
 
 #[derive(Deserialize)]
@@ -108,6 +120,10 @@ struct Selector {
 #[serde(tag = "kind", rename_all = "lowercase")]
 enum Target {
     None,
+    #[serde(rename = "builtin-pack")]
+    BuiltinPack {
+        id: String,
+    },
     Marketplace {
         name: String,
     },
@@ -133,6 +149,7 @@ pub struct Seed {
     target: Target,
 }
 
+const BUILTIN_SKILL: &str = "builtin-skill";
 const MARKETPLACE: &str = "marketplace";
 const PLUGIN: &str = "plugin";
 const SKILL: &str = "skill";
@@ -321,6 +338,22 @@ pub fn seeds(params: Params) -> Vec<Seed> {
     } = params;
     let binaries: HashMap<_, _> = binaries.into_iter().collect();
     let mut seeds = Vec::new();
+
+    for pack in inventory.builtin_packs {
+        seeds.push(Seed {
+            row: Row {
+                key: format!("{BUILTIN_SKILL}:{}", pack.id),
+                kind: BUILTIN_SKILL,
+                name: pack.name,
+                detail: Some(pack.repo),
+                count: (pack.skill_count > 0).then(|| Number::from(pack.skill_count)),
+                installed: pack.installed,
+                method: Some("builtin-pack".into()),
+                skip: None,
+            },
+            target: Target::BuiltinPack { id: pack.id },
+        });
+    }
 
     for marketplace in inventory.marketplaces {
         seeds.push(Seed {

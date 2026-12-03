@@ -355,6 +355,7 @@ mod tests {
             now: Some(1_000),
             system_root: "C:\\Windows".into(),
             agent_desktop_bundle: None,
+            builtin_dir: None,
             bun_install: dir.join("bun").to_string_lossy().into_owned(),
             mirror: None,
             locale: "en-US".into(),

@@ -38,6 +38,8 @@ export interface ToolsOpts {
 	/** Setup's: `%SystemRoot%`, the agent-desktop the app ships, Bun's root (`BUN_INSTALL` or `~/.bun`). */
 	systemRoot?: string;
 	agentDesktopBundle?: string | null;
+	/** Momo's bundled `omp-builtin` root (`resources/omp-builtin`): canonical built-in default skill packs. */
+	builtinDir?: string | null;
 	bunInstall: string;
 	/** A test's server on 127.0.0.1 standing in for every host setup's lookups and downloads reach. */
 	mirror?: string | null;

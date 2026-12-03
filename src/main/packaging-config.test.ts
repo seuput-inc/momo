@@ -419,6 +419,7 @@ describe("mac bundle configs", () => {
 		for (const file of ["darwin", "win32"]) {
 			expect(packagedResources(file), file).toContainEqual({ from: "resources/omp-builtin", to: "omp-builtin" });
 			for (const name of [
+				"builtin-packs.json",
 				"pstack/pstack-config.json",
 				"pstack/UPSTREAM-LICENSE",
 				"pstack/adapter.md",
@@ -475,6 +476,7 @@ describe("mac bundle configs", () => {
 		const root = path.join(PACKAGE_ROOT, "resources/omp-builtin");
 		expect(fs.readdirSync(root).sort()).toEqual([
 			"agent-desktop",
+			"builtin-packs.json",
 			"ecc",
 			"formal",
 			"interfaces",

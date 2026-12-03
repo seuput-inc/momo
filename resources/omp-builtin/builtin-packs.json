@@ -1,0 +1,69 @@
+{
+	"version": 1,
+	"source": {
+		"repo": "seuput-inc/momo",
+		"branch": "dev"
+	},
+	"packs": [
+		{
+			"id": "pstack",
+			"name": "pstack",
+			"config": "pstack/pstack-config.json",
+			"manifest": "pstack/pstack-manifest.json",
+			"repo": "cursor/plugins",
+			"paths": ["pstack"],
+			"versionFile": "pstack/plugin.json",
+			"sync": "sync:pstack",
+			"writes": ["LICENSES/MIT-pstack.txt", "resources/gui-bridge/modes/pstack-text.ts"],
+			"tests": ["src/main/pstack/pack-drift.test.ts", "src/main/bridge-pstack.test.ts"]
+		},
+		{
+			"id": "ecc",
+			"name": "ECC",
+			"config": "ecc/ecc-config.json",
+			"manifest": "ecc/ecc-manifest.json",
+			"repo": "affaan-m/ECC",
+			"paths": ["pi/core"],
+			"versionFile": "pi/core/package.json",
+			"sync": "sync:ecc",
+			"writes": ["LICENSES/MIT-ecc.txt"],
+			"tests": ["src/main/ecc/pack-drift.test.ts", "src/main/ecc/ecc-stock.test.ts"]
+		},
+		{
+			"id": "ponytail",
+			"name": "Ponytail",
+			"config": "ponytail/ponytail-config.json",
+			"manifest": "ponytail/ponytail-manifest.json",
+			"repo": "DietrichGebert/ponytail",
+			"paths": ["skills", "LICENSE", "package.json"],
+			"versionFile": "package.json",
+			"sync": "sync:ponytail",
+			"writes": ["LICENSES/MIT-ponytail.txt"],
+			"tests": ["src/main/ponytail/pack-drift.test.ts", "src/main/ponytail/ponytail-stock.test.ts"]
+		},
+		{
+			"id": "interfaces",
+			"name": "Interfaces (Jakub Krehel)",
+			"config": "interfaces/interfaces-config.json",
+			"manifest": "interfaces/interfaces-manifest.json",
+			"repo": "jakubkrehel/skills",
+			"paths": ["skills", "LICENSE", ".claude-plugin/plugin.json"],
+			"versionFile": ".claude-plugin/plugin.json",
+			"sync": "sync:interfaces",
+			"writes": ["LICENSES/MIT-interfaces.txt"],
+			"tests": ["src/main/interfaces/pack-drift.test.ts", "src/main/interfaces/interfaces-stock.test.ts"]
+		},
+		{
+			"id": "matt",
+			"name": "Matt Pocock",
+			"config": "matt/matt-config.json",
+			"manifest": "matt/matt-manifest.json",
+			"repo": "mattpocock/skills",
+			"paths": ["skills/engineering", "skills/productivity", "package.json", "LICENSE"],
+			"versionFile": "package.json",
+			"sync": "sync:matt",
+			"writes": ["LICENSES/MIT-matt.txt"],
+			"tests": ["scripts/sync-matt.test.ts", "scripts/matt-stock.test.ts"]
+		}
+	]
+}
