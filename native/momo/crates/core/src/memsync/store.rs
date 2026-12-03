@@ -8,7 +8,7 @@ use std::sync::Arc;
 use serde_json::Number;
 
 use super::wire::{Copy, PageWire, Source, is_durable_path, page_key};
-use crate::aimemory::client::{Client, Server};
+use crate::aimemory::client::{Client, Server, ambiguous_project};
 use crate::aimemory::ops::{
     ConclusionInput, Conclusions, CopyInput, PageAt, PageRef, Project, ProjectRef, Repository,
 };
@@ -124,10 +124,20 @@ pub struct Entry {
     pub at: String,
 }
 
+/// A project the server refused to read because its name is ambiguous (e.g. a captured project colliding with
+/// another project's canonical or legacy key).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SkippedProject {
+    pub workspace: String,
+    pub project: String,
+    pub error: String,
+}
+
 /// This server's durable pages, in the order the server listed them, by key.
 #[derive(Default)]
 pub struct Index {
     pub entries: Vec<Entry>,
+    pub skipped: Vec<SkippedProject>,
     by_key: HashMap<String, usize>,
 }
 
@@ -139,7 +149,19 @@ impl Index {
                 workspace: project.workspace.clone(),
                 project: project.project.clone(),
             };
-            for page in store.all_pages(&at_project).await? {
+            let pages = match store.all_pages(&at_project).await {
+                Ok(pages) => pages,
+                Err(fault) if ambiguous_project(&fault) => {
+                    index.skipped.push(SkippedProject {
+                        workspace: at_project.workspace,
+                        project: at_project.project,
+                        error: fault.message,
+                    });
+                    continue;
+                }
+                Err(fault) => return Err(fault),
+            };
+            for page in pages {
                 if !is_durable_path(&page.path) {
                     continue;
                 }

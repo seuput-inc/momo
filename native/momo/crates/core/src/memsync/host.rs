@@ -11,6 +11,7 @@ use super::store::{Index, ProjectNames, Store, at, position, read_conclusions};
 use super::wire::{
     ConclusionCursor, ConclusionRow, ConclusionWire, Copy, Cursor, PageWire, Source,
 };
+use crate::aimemory::client::ambiguous_project;
 use crate::aimemory::ops::{Conclusion, ConclusionInput, ProjectRef, Repository};
 use crate::server::{Events, Fault};
 
@@ -177,6 +178,12 @@ pub fn place(wire: &ConclusionWire) -> ProjectRef {
     }
 }
 
+fn log_skipped(step: &str, workspace: &str, project: &str) {
+    eprintln!(
+        "[memsync] skipped ambiguous project during {step}: workspace={workspace} project={project}"
+    );
+}
+
 /// `host.memory.pull`: this computer's durable pages after `since`, oldest first, none of `peer`'s own copies.
 pub async fn serve_pull(
     store: Option<Store>,
@@ -194,6 +201,9 @@ pub async fn serve_pull(
     };
     let names = ProjectNames::read(&store).await?;
     let index = Index::read(&store).await?;
+    for skipped in &index.skipped {
+        log_skipped("host-pull", &skipped.workspace, &skipped.project);
+    }
     let mut entries: Vec<(&super::store::Entry, Cursor)> = index
         .entries
         .iter()
@@ -221,8 +231,21 @@ pub async fn serve_pull(
             break;
         }
         examined += 1;
-        // A read that fails fails the pull: the cursor stays before this page, so the next round reads it again.
-        let copy = store.page_copy(&entry.at_ref).await?;
+        // A transient read failure fails the pull so the cursor stays before this page and the next round reads it
+        // again; a permanent ambiguous-project refusal is skipped so healthy projects still sync.
+        let copy = match store.page_copy(&entry.at_ref).await {
+            Ok(copy) => copy,
+            Err(fault) if ambiguous_project(&fault) => {
+                log_skipped(
+                    "host-pull",
+                    &entry.at_ref.project.workspace,
+                    &entry.at_ref.project.project,
+                );
+                next = Some(cursor);
+                continue;
+            }
+            Err(fault) => return Err(fault),
+        };
         next = Some(cursor);
         let origin = copy
             .page
@@ -265,10 +288,19 @@ pub async fn serve_push(
         });
     };
     let index = Index::read(&store).await?;
+    for skipped in &index.skipped {
+        log_skipped("host-push", &skipped.workspace, &skipped.project);
+    }
     let mut names = ProjectNames::read(&store).await?;
     let mut results = Vec::with_capacity(offers.len());
     for offer in offers {
+        let (workspace, project) = (offer.page.workspace.clone(), offer.page.project.clone());
         let result = take_offer(&store, self_id, &index, &mut names, offer).await;
+        if let Err(fault) = &result
+            && ambiguous_project(fault)
+        {
+            log_skipped("host-push", &workspace, &project);
+        }
         results.push(result.unwrap_or(PushResult {
             status: "failed",
             hash: None,
@@ -476,8 +508,9 @@ pub async fn serve_conclusion_push(
     for group in by_place(writable, |(_, wire)| wire) {
         let first = &group[0].1;
         let items: Vec<ConclusionInput> = group.iter().map(|(_, wire)| input(wire)).collect();
-        // Left `failed` when the write fails: the device offers these rows again.
-        if let Ok(statuses) = store
+        // Left `failed` on transient errors so the device offers these rows again; a permanent ambiguous-project
+        // refusal answers `skipped` so healthy projects' conclusions behind it are not stalled forever.
+        match store
             .write_conclusions(
                 &place(first),
                 &first.origin,
@@ -486,14 +519,23 @@ pub async fn serve_conclusion_push(
             )
             .await
         {
-            for (at, (index, _)) in group.iter().enumerate() {
-                results[*index].status = match statuses.get(at).map(String::as_str) {
-                    Some("written") => "written",
-                    Some("same") => "same",
-                    Some("skipped") => "skipped",
-                    _ => "failed",
-                };
+            Ok(statuses) => {
+                for (at, (index, _)) in group.iter().enumerate() {
+                    results[*index].status = match statuses.get(at).map(String::as_str) {
+                        Some("written") => "written",
+                        Some("same") => "same",
+                        Some("skipped") => "skipped",
+                        _ => "failed",
+                    };
+                }
             }
+            Err(fault) if ambiguous_project(&fault) => {
+                log_skipped("host-conclusions-push", &first.workspace, &first.project);
+                for (index, _) in &group {
+                    results[*index].status = "skipped";
+                }
+            }
+            Err(_) => {}
         }
     }
     Ok(ConclusionPushReply {

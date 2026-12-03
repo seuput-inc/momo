@@ -44,6 +44,19 @@ fn key(workspace: &str, project: &str) -> String {
     format!("{workspace}\u{0}{project}")
 }
 
+/// A refusal that trying another destination name cannot clear: a captured project (`ops.rs` 409), a missing route or
+/// project (404), or an unreachable server.
+fn is_permanent_rename_refusal(fault: &Fault) -> bool {
+    if fault.code == "memory_down" || fault.code == "memory_tls" {
+        return true;
+    }
+    let lower = fault.message.to_ascii_lowercase();
+    lower.contains("was captured into")
+        || lower.contains("answered 409")
+        || lower.contains("answered 404")
+        || lower.contains("not found")
+}
+
 pub async fn rename_ambiguous_projects(store: &Store) -> Result<NameRepair, Fault> {
     let listed = store.projects().await?;
     let mut taken: HashSet<String> = listed
@@ -86,7 +99,11 @@ pub async fn rename_ambiguous_projects(store: &Store) -> Result<NameRepair, Faul
                 .rename_unclaimed_project(&project.workspace, id, &to)
                 .await
             {
+                let stop = is_permanent_rename_refusal(&fault);
                 detail = fault.message;
+                if stop {
+                    break;
+                }
                 continue;
             }
             taken.insert(key(&project.workspace, &to));
@@ -106,4 +123,179 @@ pub async fn rename_ambiguous_projects(store: &Store) -> Result<NameRepair, Faul
         }
     }
     Ok(repair)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{Arc, Mutex};
+
+    use serde_json::{Value, json};
+    use tokio::io::AsyncWriteExt;
+    use tokio::net::TcpListener;
+
+    use super::*;
+    use crate::aimemory::client::Server;
+    use crate::http::tests::read_request;
+
+    async fn mock_server(
+        handler: impl Fn(&str, &str, &Value) -> (u16, Value) + Send + Sync + 'static,
+    ) -> (Server, Arc<Mutex<Vec<(String, String, Value)>>>) {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let url = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let seen_bg = Arc::clone(&seen);
+        let handler = Arc::new(handler);
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    return;
+                };
+                let seen = Arc::clone(&seen_bg);
+                let handler = Arc::clone(&handler);
+                tokio::spawn(async move {
+                    let request = read_request(&mut socket).await;
+                    let end = request
+                        .windows(4)
+                        .position(|window| window == b"\r\n\r\n")
+                        .unwrap();
+                    let head = String::from_utf8_lossy(&request[..end]);
+                    let mut parts = head.lines().next().unwrap().split(' ');
+                    let method = parts.next().unwrap().to_owned();
+                    let path = parts.next().unwrap().to_owned();
+                    let body: Value =
+                        serde_json::from_slice(&request[end + 4..]).unwrap_or(Value::Null);
+                    seen.lock()
+                        .unwrap()
+                        .push((method.clone(), path.clone(), body.clone()));
+                    let (status, reply) = handler(&method, &path, &body);
+                    let payload = reply.to_string();
+                    let response = format!(
+                        "HTTP/1.1 {status} Status\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n{payload}",
+                        payload.len()
+                    );
+                    let _ = socket.write_all(response.as_bytes()).await;
+                    let _ = socket.shutdown().await;
+                });
+            }
+        });
+        (
+            Server {
+                url: Some(url),
+                data_dir: None,
+            },
+            seen,
+        )
+    }
+
+    #[tokio::test]
+    async fn captured_ambiguous_project_stops_after_one_refusal_and_other_projects_still_rename() {
+        let (server, seen) = mock_server(|method, path, body| match (method, path) {
+            ("GET", "/api/v1/projects") => (
+                200,
+                json!([
+                    { "workspace_name": "default", "project_name": "legacy-proj", "page_count": 1, "last_updated": "2026-10-20T00:00:00Z", "project_id": "id-legacy" },
+                    { "workspace_name": "default", "project_name": "org-legacy-proj", "page_count": 2, "last_updated": "2026-10-21T00:00:00Z", "project_id": "id-owner", "identity": "github.com/org/legacy-proj", "identity_source": "git_remote" },
+                    { "workspace_name": "default", "project_name": "proj-a", "page_count": 1, "last_updated": "2026-10-19T00:00:00Z", "project_id": "id-a" },
+                    { "workspace_name": "default", "project_name": "proj-b", "page_count": 1, "last_updated": "2026-10-18T00:00:00Z", "project_id": "id-b" },
+                ]),
+            ),
+            ("GET", p) if p.contains("project=legacy-proj") || p.contains("project=proj-a") => {
+                (200, json!({ "status": "ambiguous" }))
+            }
+            ("GET", p) if p.starts_with("/admin/project-coordinate") => {
+                (200, json!({ "status": "exact" }))
+            }
+            ("POST", "/admin/rename-unclaimed-project") => {
+                if body["project_id"] == "id-legacy" {
+                    (
+                        409,
+                        json!({ "error": "invalid state: project id-legacy was captured into; it is not renamed" }),
+                    )
+                } else {
+                    (200, json!({ "from": "proj-a", "to": body["to"] }))
+                }
+            }
+            _ => (404, json!({ "error": "not found" })),
+        })
+        .await;
+
+        let repair = rename_ambiguous_projects(&Store::http(server))
+            .await
+            .unwrap();
+        assert_eq!(
+            repair.renamed,
+            vec![RenamedProject {
+                workspace: "default".to_owned(),
+                from: "proj-a".to_owned(),
+                to: "proj-a-unclaimed".to_owned(),
+            }]
+        );
+        assert_eq!(
+            repair.refused,
+            vec![RefusedRename {
+                workspace: "default".to_owned(),
+                project: "legacy-proj".to_owned(),
+                detail: "invalid state: project id-legacy was captured into; it is not renamed"
+                    .to_owned(),
+            }]
+        );
+        let legacy_attempts = seen
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(m, p, b)| {
+                m == "POST"
+                    && p == "/admin/rename-unclaimed-project"
+                    && b["project_id"] == "id-legacy"
+            })
+            .count();
+        assert_eq!(
+            legacy_attempts, 1,
+            "captured project refusal must not retry 5 candidate names"
+        );
+    }
+
+    #[tokio::test]
+    async fn name_taken_refusal_retries_next_candidate_name() {
+        let (server, _seen) = mock_server(|method, path, body| match (method, path) {
+            ("GET", "/api/v1/projects") => (
+                200,
+                json!([
+                    { "workspace_name": "default", "project_name": "alpha", "page_count": 1, "last_updated": null, "project_id": "id-alpha" },
+                    { "workspace_name": "default", "project_name": "alpha-unclaimed", "page_count": 1, "last_updated": null, "project_id": "id-taken" },
+                ]),
+            ),
+            ("GET", p) if p.contains("project=alpha&") || p.ends_with("project=alpha") => {
+                (200, json!({ "status": "ambiguous" }))
+            }
+            ("GET", p) if p.starts_with("/admin/project-coordinate") => {
+                (200, json!({ "status": "exact" }))
+            }
+            ("POST", "/admin/rename-unclaimed-project") => {
+                if body["to"] == "alpha-unclaimed-2" {
+                    (
+                        422,
+                        json!({ "error": "project name 'alpha-unclaimed-2' is already taken in this workspace" }),
+                    )
+                } else {
+                    (200, json!({ "from": "alpha", "to": body["to"] }))
+                }
+            }
+            _ => (404, json!({ "error": "not found" })),
+        })
+        .await;
+
+        let repair = rename_ambiguous_projects(&Store::http(server))
+            .await
+            .unwrap();
+        assert_eq!(
+            repair.renamed,
+            vec![RenamedProject {
+                workspace: "default".to_owned(),
+                from: "alpha".to_owned(),
+                to: "alpha-unclaimed-3".to_owned(),
+            }]
+        );
+        assert!(repair.refused.is_empty());
+    }
 }

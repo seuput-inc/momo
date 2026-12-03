@@ -216,6 +216,12 @@ pub fn precondition(fault: &Fault) -> bool {
     fault.message.to_ascii_lowercase().contains("precondition")
 }
 
+/// The server refused a project name as ambiguous because more than one project answers to it (e.g. a captured
+/// project whose name collides with another project's canonical or legacy key).
+pub fn ambiguous_project(fault: &Fault) -> bool {
+    fault.code == "memory_refused" && fault.message.to_ascii_lowercase().contains("is ambiguous")
+}
+
 /// Runs `jobs` side by side and answers their results in the order given, as `Promise.all` over them did. Dropping
 /// the wait ends them.
 pub async fn together<T, F>(jobs: Vec<F>) -> Result<Vec<T>, Fault>

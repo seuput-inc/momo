@@ -20,6 +20,7 @@ use super::state::{HostState, IdentityPass};
 use super::store::{Index, ProjectNames, Store, at, position, read_conclusions};
 use super::wire::{ConclusionCursor, ConclusionWire, Cursor, Invalid, PageWire, Source};
 use super::{Instance, Link};
+use crate::aimemory::client::ambiguous_project;
 use crate::aimemory::value::js_order;
 use crate::server::Fault;
 
@@ -78,6 +79,15 @@ pub struct Here {
     pub now: Number,
 }
 
+/// Errors that mean this computer's memory server or the link itself is unavailable, so later phases in the same
+/// round cannot succeed either.
+fn is_round_fatal(fault: &Fault) -> bool {
+    matches!(
+        fault.code.as_ref(),
+        "memory_down" | "memory_tls" | "remote_offline" | "remote_blocked" | "cancelled"
+    )
+}
+
 struct Round<'a> {
     instance: &'a Instance,
     link: Link<'a>,
@@ -85,10 +95,12 @@ struct Round<'a> {
     store: Store,
     self_id: String,
     report: Report,
+    /// `(step, workspace, project)` warnings already logged this round, so batches do not spam repeats.
+    skipped_logged: HashSet<(String, String, String)>,
 }
 
 /// One round with `host`: pages, then conclusions, each pull then push. None when nothing ran (memory off here or
-/// there, an older host).
+/// there, an older host, or a failed page step with nothing synced in any phase).
 pub async fn round(instance: &Instance, host: &str, here: Here) -> Option<Report> {
     let started = Instant::now();
     let mut state = instance.host_state(host).await;
@@ -99,57 +111,99 @@ pub async fn round(instance: &Instance, host: &str, here: Here) -> Option<Report
         store: here.store,
         self_id: here.self_id,
         report: Report::default(),
+        skipped_logged: HashSet::new(),
     };
     start_identity_pass(&mut state, &here.now);
-    let mut step = "pull";
-    let ran = async {
-        round.pull(&mut state).await?;
-        step = "push";
-        round.push(&mut state).await?;
-        step = "conclusions";
-        round.conclusions(&mut state).await?;
-        round.end_identity_pass(&mut state);
-        Ok::<(), Stop>(())
-    }
-    .await;
-    let mut answer = true;
-    if let Err(stop) = ran {
-        match stop {
-            Stop::Off => answer = false,
-            Stop::Failed(fault) => {
-                let unsupported = fault.code == "unsupported";
-                // Pages are done by now: a host or server that cannot do conclusions costs only them.
-                if step == "conclusions" && unsupported {
-                    instance.conclusions_unsupported(host);
-                    round
-                        .link
-                        .log("conclusions-unsupported", json!({ "host": host }));
-                } else if unsupported {
-                    instance.unsupported(host);
-                    round.link.log("unsupported", json!({ "host": host }));
-                    answer = false;
-                } else {
-                    round.link.log(
-                        "failed",
-                        json!({ "host": host, "step": step, "error": fault.message }),
-                    );
-                    answer = step == "conclusions";
+    let mut stopped = false;
+    let mut pull_ok = false;
+    let mut push_ok = false;
+    let mut conclusions_ok = false;
+
+    match round.pull(&mut state).await {
+        Ok(()) => pull_ok = true,
+        Err(Stop::Off) => stopped = true,
+        Err(Stop::Failed(fault)) => {
+            if fault.code == "unsupported" {
+                instance.unsupported(host);
+                round.link.log("unsupported", json!({ "host": host }));
+                stopped = true;
+            } else {
+                round.link.log(
+                    "failed",
+                    json!({ "host": host, "step": "pull", "error": fault.message }),
+                );
+                if is_round_fatal(&fault) {
+                    stopped = true;
                 }
             }
         }
     }
+
+    if !stopped {
+        match round.push(&mut state).await {
+            Ok(()) => push_ok = true,
+            Err(Stop::Off) => stopped = true,
+            Err(Stop::Failed(fault)) => {
+                if fault.code == "unsupported" {
+                    instance.unsupported(host);
+                    round.link.log("unsupported", json!({ "host": host }));
+                    stopped = true;
+                } else {
+                    round.link.log(
+                        "failed",
+                        json!({ "host": host, "step": "push", "error": fault.message }),
+                    );
+                    if is_round_fatal(&fault) {
+                        stopped = true;
+                    }
+                }
+            }
+        }
+    }
+
+    if !stopped {
+        match round.conclusions(&mut state).await {
+            Ok(()) => conclusions_ok = true,
+            Err(Stop::Off) => {
+                if !pull_ok && !push_ok {
+                    stopped = true;
+                }
+            }
+            Err(Stop::Failed(fault)) => {
+                if fault.code == "unsupported" {
+                    instance.conclusions_unsupported(host);
+                    round
+                        .link
+                        .log("conclusions-unsupported", json!({ "host": host }));
+                    conclusions_ok = true;
+                } else {
+                    round.link.log(
+                        "failed",
+                        json!({ "host": host, "step": "conclusions", "error": fault.message }),
+                    );
+                }
+            }
+        }
+    }
+
+    if pull_ok && push_ok && conclusions_ok {
+        round.end_identity_pass(&mut state);
+    }
+
     state.trim(BASE_LIMIT);
     instance.put_host_state(host, state);
     instance.save().await;
-    if !answer {
-        return None;
-    }
+
     let report = round.report;
     let total = report.pulled
         + report.pushed
         + report.conflicts
         + report.conclusions.pulled
         + report.conclusions.pushed;
+    let answer = !stopped && ((pull_ok && push_ok) || total > 0);
+    if !answer {
+        return None;
+    }
     if total > 0 {
         let mut details = Map::new();
         details.insert("host".to_owned(), json!(host));
@@ -233,6 +287,45 @@ fn hash(value: Option<&Value>, what: &'static str) -> Result<Option<String>, Inv
 }
 
 impl Round<'_> {
+    fn log_skipped_project(
+        &mut self,
+        step: &str,
+        workspace: &str,
+        project: &str,
+        path: Option<&str>,
+        error: &str,
+    ) {
+        if !self
+            .skipped_logged
+            .insert((step.to_owned(), workspace.to_owned(), project.to_owned()))
+        {
+            return;
+        }
+        let mut details = Map::new();
+        details.insert("host".to_owned(), json!(self.host));
+        details.insert("step".to_owned(), json!(step));
+        details.insert("workspace".to_owned(), json!(workspace));
+        details.insert("project".to_owned(), json!(project));
+        if let Some(path) = path {
+            details.insert("path".to_owned(), json!(path));
+        }
+        details.insert("reason".to_owned(), json!("ambiguous_project"));
+        details.insert("error".to_owned(), json!(error));
+        self.link.log("skipped-project", Value::Object(details));
+    }
+
+    fn log_skipped_index(&mut self, step: &str, index: &Index) {
+        for skipped in &index.skipped {
+            self.log_skipped_project(
+                step,
+                &skipped.workspace,
+                &skipped.project,
+                None,
+                &skipped.error,
+            );
+        }
+    }
+
     async fn pull(&mut self, state: &mut HostState) -> Result<(), Stop> {
         const WHAT: &str = "memory pull reply";
         for _ in 0..MAX_PULL_BATCHES {
@@ -252,6 +345,7 @@ impl Round<'_> {
                 return Err(Stop::Off);
             }
             let local = Index::read(&self.store).await?;
+            self.log_skipped_index("pull", &local);
             let mut names = ProjectNames::read(&self.store).await?;
             for page in pages {
                 // Filed under this computer's name for its repository; a name here that belongs to another
@@ -262,7 +356,24 @@ impl Round<'_> {
                     key: page.key(),
                 };
                 if let Some(here) = names.localize(page) {
-                    self.take(state, here, &local, &mut names).await?;
+                    let (workspace, project, path) = (
+                        here.workspace.clone(),
+                        here.project.clone(),
+                        here.path.clone(),
+                    );
+                    if let Err(fault) = self.take(state, here, &local, &mut names).await {
+                        if ambiguous_project(&fault) {
+                            self.log_skipped_project(
+                                "pull",
+                                &workspace,
+                                &project,
+                                Some(&path),
+                                &fault.message,
+                            );
+                        } else {
+                            return Err(fault.into());
+                        }
+                    }
                 }
                 state.pull = Some(cursor);
             }
@@ -370,6 +481,7 @@ impl Round<'_> {
 
     async fn push(&mut self, state: &mut HostState) -> Result<(), Stop> {
         let local = Index::read(&self.store).await?;
+        self.log_skipped_index("push", &local);
         let mut names = ProjectNames::read(&self.store).await?;
         let pending: HashSet<String> = state.pending.iter().cloned().collect();
         let mut candidates: Vec<&super::store::Entry> = local
@@ -387,10 +499,24 @@ impl Round<'_> {
             if js_order(&entry.at, &newest).is_gt() {
                 newest.clone_from(&entry.at);
             }
-            // The push time moves on past it: offer it again next round whatever its time.
-            let Ok(copy) = self.store.page_copy(&entry.at_ref).await else {
-                state.pend(&entry.key);
-                continue;
+            // The push time moves on past it: offer transient failures again next round, but skip a permanent
+            // ambiguous-project refusal instead of churning `pending`.
+            let copy = match self.store.page_copy(&entry.at_ref).await {
+                Ok(copy) => copy,
+                Err(fault) if ambiguous_project(&fault) => {
+                    self.log_skipped_project(
+                        "push",
+                        &entry.at_ref.project.workspace,
+                        &entry.at_ref.project.project,
+                        Some(&entry.at_ref.path),
+                        &fault.message,
+                    );
+                    continue;
+                }
+                Err(_) => {
+                    state.pend(&entry.key);
+                    continue;
+                }
             };
             let hash = copy.hash();
             // Unchanged since the two agreed, or an unedited copy of the host's own page: nothing to tell it.
@@ -474,8 +600,26 @@ impl Round<'_> {
                 }
                 Some((status, _, Some(page))) if status == "conflict" => {
                     if let Some(here) = names.localize(page) {
+                        let (workspace, project, path) = (
+                            here.workspace.clone(),
+                            here.project.clone(),
+                            here.path.clone(),
+                        );
                         let local = Index::read(&self.store).await?;
-                        self.take(state, here, &local, names).await?;
+                        self.log_skipped_index("push", &local);
+                        if let Err(fault) = self.take(state, here, &local, names).await {
+                            if ambiguous_project(&fault) {
+                                self.log_skipped_project(
+                                    "push",
+                                    &workspace,
+                                    &project,
+                                    Some(&path),
+                                    &fault.message,
+                                );
+                            } else {
+                                return Err(fault.into());
+                            }
+                        }
                     }
                 }
                 _ => state.pend(&entry.key),
@@ -489,8 +633,21 @@ impl Round<'_> {
         if self.instance.conclusions_unsupported_for(self.host) {
             return Ok(());
         }
-        self.pull_conclusions(state).await?;
-        self.push_conclusions(state).await
+        let mut pull_err: Option<Fault> = None;
+        if let Err(stop) = self.pull_conclusions(state).await {
+            match stop {
+                Stop::Off => return Err(Stop::Off),
+                Stop::Failed(fault) if fault.code == "unsupported" || is_round_fatal(&fault) => {
+                    return Err(Stop::Failed(fault));
+                }
+                Stop::Failed(fault) => pull_err = Some(fault),
+            }
+        }
+        self.push_conclusions(state).await?;
+        match pull_err {
+            Some(fault) => Err(Stop::Failed(fault)),
+            None => Ok(()),
+        }
     }
 
     async fn pull_conclusions(&mut self, state: &mut HostState) -> Result<(), Stop> {
@@ -534,12 +691,12 @@ impl Round<'_> {
                 .into_iter()
                 .flatten()
                 .collect();
-            // A group that fails stops the round before the cursor moves: the batch is read again, the written rows
-            // answer `same`.
+            // A transient group failure stops before the cursor moves so the batch retries; a permanent
+            // ambiguous-project refusal is skipped so healthy projects' conclusions still advance.
             for group in by_place(cleaned, |wire| wire) {
                 let first = &group[0];
                 let items: Vec<_> = group.iter().map(input).collect();
-                let statuses = self
+                let statuses = match self
                     .store
                     .write_conclusions(
                         &place(first),
@@ -547,7 +704,21 @@ impl Round<'_> {
                         &items,
                         first.repository().as_ref(),
                     )
-                    .await?;
+                    .await
+                {
+                    Ok(statuses) => statuses,
+                    Err(fault) if ambiguous_project(&fault) => {
+                        self.log_skipped_project(
+                            "conclusions",
+                            &first.workspace,
+                            &first.project,
+                            None,
+                            &fault.message,
+                        );
+                        continue;
+                    }
+                    Err(fault) => return Err(fault.into()),
+                };
                 self.report.conclusions.pulled += statuses
                     .iter()
                     .filter(|status| *status == "written")

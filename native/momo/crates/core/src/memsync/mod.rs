@@ -34,6 +34,8 @@ mod device;
 mod host;
 mod state;
 mod store;
+#[cfg(test)]
+mod tests;
 mod wire;
 
 use std::collections::{HashMap, HashSet};
