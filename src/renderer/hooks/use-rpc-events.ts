@@ -432,6 +432,9 @@ export function useRpcEvents(heartbeatMs = 15_000): void {
 				if (storeEvents.length > 0) {
 					useMessagesStore.getState().applyEvents(storeEvents);
 					useToolsStore.getState().applyEvents(storeEvents);
+					// A shared tab's run whose prompt the host never delivered: its transcript places this window's echo.
+					if (useMessagesStore.getState().takeTranscriptResync())
+						void (tabId && sessionRuntime(tabId) ? hydrateTabSession(tabId) : hydrateSession());
 				}
 				if (!hidden) handleAutoOpenEvents(tabId, events);
 

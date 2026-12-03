@@ -42,9 +42,17 @@ export interface MessagesStore {
 	/**
 	 * This window's echo still waiting for its delivery when the running run began (`agent_start`): the prompt
 	 * that started it. A host that never delivers it (a provider CLI or direct API tab on a core before the bridge
-	 * sent prompts) commits the reply alone; the echo then goes above it (`agent_end`), never below.
+	 * sent prompts) commits the reply alone; the echo then goes above it (`agent_end`), never below. Never on a
+	 * shared tab: another viewer's prompt may have started the run while this window's echo waited.
 	 */
 	runPrompt: AgentMessage | null;
+	/**
+	 * A shared tab's run committed its reply without its prompt while this window's echo waited (a core before the
+	 * bridge sent prompts): only the host's transcript says whose prompt started it and where the echo goes. The
+	 * event loop reads it once (`takeTranscriptResync`) and hydrates the tab.
+	 */
+	transcriptResync: boolean;
+	takeTranscriptResync: () => boolean;
 	applyEvents: (events: AgentSessionEvent[]) => void;
 	prependPage: (page: MessagesPage) => void;
 	appendMessage: (message: AgentMessage) => void;
@@ -92,6 +100,7 @@ const initialState = {
 	ownSends: [] as string[],
 	readTargets: new Map() as ReadonlyMap<string, ReadGroupTarget | null>,
 	runPrompt: null as AgentMessage | null,
+	transcriptResync: false,
 };
 
 /**
@@ -260,6 +269,11 @@ export const createMessagesStore = () =>
 		...initialState,
 		sharedTab: false,
 		setSharedTab: shared => set(state => (state.sharedTab === shared ? state : { sharedTab: shared })),
+		takeTranscriptResync: () => {
+			if (!get().transcriptResync) return false;
+			set({ transcriptResync: false });
+			return true;
+		},
 		noteOwnSend: text => set(state => ({ ownSends: [...state.ownSends.slice(-31), text] })),
 		applyEvents: events => {
 			const state = get();
@@ -274,6 +288,7 @@ export const createMessagesStore = () =>
 				readTargets,
 				runPrompt,
 			} = state;
+			let transcriptResync = false;
 			const now = Date.now();
 			for (const event of events) {
 				// A frame for a message that already ended changes nothing: neither the rows,
@@ -383,7 +398,7 @@ export const createMessagesStore = () =>
 						}
 						break;
 					case "agent_start":
-						runPrompt = liveMessages.find(isWaitingEcho) ?? null;
+						runPrompt = state.sharedTab ? null : (liveMessages.find(isWaitingEcho) ?? null);
 						break;
 					case "agent_end":
 						if (event.messages) {
@@ -405,6 +420,13 @@ export const createMessagesStore = () =>
 									{ ...prompt, optimisticDelivered: true },
 									...messages.slice(before),
 								];
+							if (
+								state.sharedTab &&
+								committed.some(message => message.entryId) &&
+								!committed.some(message => message.role === "user") &&
+								liveMessages.some(isWaitingEcho)
+							)
+								transcriptResync = true;
 							if (committed.some(message => message.entryId)) {
 								// A prompt queued locally after this run ended is not part of its commit.
 								liveMessages = liveMessages.filter(
@@ -432,7 +454,8 @@ export const createMessagesStore = () =>
 				streamingThinking === state.streamingThinking &&
 				turnMeter === state.turnMeter &&
 				readTargets === state.readTargets &&
-				runPrompt === state.runPrompt
+				runPrompt === state.runPrompt &&
+				!transcriptResync
 			)
 				return;
 			// Preserve wire order above; publish only once per presentation frame.
@@ -446,6 +469,7 @@ export const createMessagesStore = () =>
 				turnMeter,
 				readTargets,
 				runPrompt,
+				...(transcriptResync ? { transcriptResync } : {}),
 				...(ownSends.length === state.ownSends.length ? {} : { ownSends }),
 				...(appended.length > 0 ? { lastAppended: appended } : {}),
 			});

@@ -205,4 +205,62 @@ describe("a prompt and its reply", () => {
 		expect(shown()).toEqual([`assistant:${REPLY}`, "user:다음 질문"]);
 		expect(store.getState().liveMessages[0]?.optimisticDelivered).toBeUndefined();
 	});
+
+	it("never put another viewer's run under this window's prompt on a shared tab whose host never delivers prompts", () => {
+		store.getState().setSharedTab(true);
+		const hostNow = Date.now() - SKEW_MS;
+		// Device A sent its prompt; device B echoed its own just before A's run start reached it.
+		echo("B의 질문");
+		apply({ type: "agent_start" }, ...replyFrames("A에게 답", hostNow), {
+			type: "agent_end",
+			isTerminal: true,
+			messages: [assistant("A에게 답", hostNow, "agy:e-2")],
+		});
+		// B's prompt is not committed above A's reply: it still waits, below it.
+		expect(store.getState().messages.map(message => message.role)).toEqual(["assistant"]);
+		expect(shown()).toEqual(["assistant:A에게 답", "user:B의 질문"]);
+		expect(store.getState().liveMessages[0]?.optimisticDelivered).toBeUndefined();
+		// Only the host's transcript knows whose prompt started the run: it is asked for once.
+		expect(store.getState().takeTranscriptResync()).toBe(true);
+		expect(store.getState().takeTranscriptResync()).toBe(false);
+
+		store
+			.getState()
+			.reconcileFetched([
+				user("A의 질문", hostNow - 1, "agy:e-1"),
+				assistant("A에게 답", hostNow, "agy:e-2"),
+				user("B의 질문", hostNow + 10, "agy:e-3"),
+			]);
+		expect(shown()).toEqual(["user:A의 질문", "assistant:A에게 답", "user:B의 질문"]);
+		expect(store.getState().liveMessages).toEqual([]);
+	});
+
+	it("show an image-only prompt once above its reply after a transcript read mid-run", () => {
+		const hostNow = Date.now() - SKEW_MS;
+		const image = { type: "image" as const, data: "aGk=", mimeType: "image/png" };
+		// The composer's echo carries an empty text block beside the picture; the core records the picture alone.
+		const local: AgentMessage = {
+			role: "user",
+			content: [{ type: "text", text: "" }, image],
+			timestamp: Date.now(),
+			optimistic: true,
+			optimisticAfterEntryId: null,
+		};
+		store.getState().appendLiveMessage(local);
+		apply({ type: "agent_start" });
+		const recorded: AgentMessage = { role: "user", content: [image], timestamp: hostNow, entryId: "agy:e-1" };
+		const before = store.getState().messages;
+		store.getState().reconcileFetched(mergeFetchedTranscript([recorded], before, store.getState().messages));
+		apply(...replyFrames(REPLY, hostNow + 1_000), {
+			type: "agent_end",
+			isTerminal: true,
+			messages: [assistant(REPLY, hostNow + 1_000, "agy:e-2")],
+		});
+
+		const { messages, liveMessages } = store.getState();
+		const rows = transcriptRows(messages, liveMessages);
+		expect(rows.map(message => message.role)).toEqual(["user", "assistant"]);
+		expect(rows[0]?.content).toEqual([image]);
+		expect(textOf(rows[1] as AgentMessage)).toBe(REPLY);
+	});
 });

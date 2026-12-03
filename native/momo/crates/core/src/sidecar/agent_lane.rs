@@ -137,6 +137,14 @@ impl PendingBridgeToolCall {
     }
 }
 
+/// A recorded prompt not yet sent as frames, with the turn generation it belongs to: the turn it starts (`prompt`, a
+/// `steer` the backend runs as a new turn) or joins (a `steer` the running turn took). `None` while a `steer` has not
+/// yet heard which (`AgentTranscriptBridge::assign_prompt_turn`): it goes out with no turn until then.
+struct PendingPrompt {
+    turn_gen: Option<u64>,
+    message: Value,
+}
+
 /// Stateful translator mapping normalized non-OMP [`AgentEvent`]s into the standard stock
 /// `AgentSessionEvent` transcript frames (`sidecar.frame`) consumed by `main` and the renderer,
 /// while maintaining stable per-entry `entryId`s and paginated transcript history for hydration.
@@ -144,6 +152,9 @@ impl PendingBridgeToolCall {
 pub(super) struct AgentTranscriptBridge {
     turn_seq: u64,
     turn_active: bool,
+    /// The turn generation (`TurnGenState`) of the running turn: an event of a newer one means the person replaced
+    /// it (a `prompt` or a `steer` the backend ran as a new turn), and its own end, now stale, is never heard.
+    turn_gen: u64,
     assistant_started: bool,
     message_id: String,
     assistant_entry_id: String,
@@ -158,11 +169,11 @@ pub(super) struct AgentTranscriptBridge {
     turn_messages: Vec<Value>,
     /// Prompts recorded (`record_user_message`) but not yet sent as frames. Provider CLIs and the
     /// direct API never echo the person's message, so the bridge sends it itself, as stock omp does,
-    /// before anything of the turn it starts: a renderer that never hears it commits the reply at
+    /// before anything of the turn it belongs to: a renderer that never hears it commits the reply at
     /// `agent_end` above its still-waiting local echo. Kept across [`Self::reset`].
-    pending_users: Vec<Value>,
+    pending_users: Vec<PendingPrompt>,
     /// Prompts sent as frames during the running turn: the head of its `agent_end` commit (already in
-    /// `history`, never committed twice). Kept across [`Self::reset`]; cleared when the turn ends.
+    /// `history`, never committed twice). Only the running turn's: taken when it ends.
     turn_users: Vec<Value>,
     history: Vec<Value>,
     next_entry_seq: u64,
@@ -172,6 +183,7 @@ pub(super) struct AgentTranscriptBridge {
 impl AgentTranscriptBridge {
     pub(super) fn reset(&mut self) {
         self.turn_active = false;
+        self.turn_users.clear();
         self.assistant_started = false;
         self.message_id.clear();
         self.assistant_entry_id.clear();
@@ -233,6 +245,25 @@ impl AgentTranscriptBridge {
         self.version += 1;
     }
 
+    /// Commits an ended turn's reply and tool results under its prompts, above any prompt recorded for a later turn
+    /// while it ran (a reload reads each reply under the prompt that started it).
+    fn commit_turn(&mut self, entries: &[Value]) {
+        if entries.is_empty() {
+            return;
+        }
+        let at = self
+            .history
+            .iter()
+            .position(|entry| {
+                self.pending_users
+                    .iter()
+                    .any(|prompt| prompt.message["entryId"] == entry["entryId"])
+            })
+            .unwrap_or(self.history.len());
+        self.history.splice(at..at, entries.iter().cloned());
+        self.version += 1;
+    }
+
     /// Seeds transcript history from persisted adapter messages (e.g. Direct API journal resume)
     /// when the in-memory transcript is empty, assigning deterministic per-entry `entryId`s.
     pub(super) fn hydrate_history(&mut self, session_scope: &str, messages: Vec<Value>) {
@@ -251,12 +282,14 @@ impl AgentTranscriptBridge {
         self.version += 1;
     }
 
-    /// Records a submitted user turn into the lane's transcript history with a stable `entryId`.
+    /// Records a submitted user turn into the lane's transcript history with a stable `entryId`, to go out with the
+    /// events of turn generation `turn_gen` (`None`: not known yet, see [`PendingPrompt`]).
     pub(super) fn record_user_message(
         &mut self,
         session_scope: &str,
         text: &str,
         attachments: &[TurnAttachment],
+        turn_gen: Option<u64>,
         now_ms: u64,
     ) -> String {
         let entry_id = self.alloc_entry_id(session_scope);
@@ -291,34 +324,69 @@ impl AgentTranscriptBridge {
             "content": content,
             "timestamp": now_ms,
         });
-        self.pending_users.push(entry.clone());
+        self.pending_users.push(PendingPrompt {
+            turn_gen,
+            message: entry.clone(),
+        });
         self.commit_entry(entry);
         entry_id
     }
 
+    /// A `steer`'s prompt learns its turn: the running one took it, or the backend runs it as a new turn.
+    pub(super) fn assign_prompt_turn(&mut self, entry_id: &str, turn_gen: u64) {
+        if let Some(prompt) = self
+            .pending_users
+            .iter_mut()
+            .find(|prompt| prompt.message["entryId"] == entry_id)
+        {
+            prompt.turn_gen = Some(turn_gen);
+        }
+    }
+
+    fn has_prompts_for(&self, turn_gen: u64) -> bool {
+        self.pending_users
+            .iter()
+            .any(|prompt| prompt.turn_gen.is_some_and(|own| own <= turn_gen))
+    }
+
+    /// An event of turn generation `turn_gen` while an older turn runs: the person replaced that turn, whose own end
+    /// is stale now and never translated (`TurnGenState::accept_event`). It ends here, its prompts and what it said
+    /// so far committed as one run, before anything of the new turn.
+    fn settle_superseded(&mut self, turn_gen: u64, out: &mut Vec<Value>) {
+        if self.turn_active && self.turn_gen < turn_gen {
+            self.finish_turn("aborted", out);
+        }
+    }
+
     /// The turn's prompt goes out before anything of its reply, whatever the backend sends first:
-    /// inside the running turn, or opening one (`TurnStarted` opens it itself).
+    /// inside the running turn, or opening one (`TurnStarted` opens it itself). A turn it replaced ends first.
     pub(super) fn deliver_prompts(
         &mut self,
         backend: BackendId,
         session_id: &str,
+        turn_gen: u64,
         now_ms: u64,
         out: &mut Vec<Value>,
     ) {
-        if self.pending_users.is_empty() {
+        self.settle_superseded(turn_gen, out);
+        if !self.has_prompts_for(turn_gen) {
             return;
         }
         if self.turn_active {
-            self.flush_users(out);
+            self.flush_users(turn_gen, out);
         } else {
-            self.start_turn(backend, session_id, now_ms, out);
+            self.start_turn(backend, session_id, turn_gen, now_ms, out);
         }
     }
 
-    /// Sends the recorded prompts as stock's atomic user `message_start` + `message_end`, in the
-    /// order they were recorded and so in `history`'s order.
-    fn flush_users(&mut self, out: &mut Vec<Value>) {
-        for message in std::mem::take(&mut self.pending_users) {
+    /// Sends the prompts of turn `turn_gen` as stock's atomic user `message_start` + `message_end`, in the
+    /// order they were recorded and so in `history`'s order. A later turn's prompts wait for it.
+    fn flush_users(&mut self, turn_gen: u64, out: &mut Vec<Value>) {
+        let (due, later) = std::mem::take(&mut self.pending_users)
+            .into_iter()
+            .partition(|prompt| prompt.turn_gen.is_some_and(|own| own <= turn_gen));
+        self.pending_users = later;
+        for PendingPrompt { message, .. } in due {
             out.push(json!({ "type": "message_start", "message": message }));
             out.push(json!({ "type": "message_end", "message": message }));
             self.turn_users.push(message);
@@ -407,17 +475,53 @@ impl AgentTranscriptBridge {
         &mut self,
         backend: BackendId,
         session_id: &str,
+        turn_gen: u64,
         now_ms: u64,
         out: &mut Vec<Value>,
     ) {
         self.reset();
         self.turn_seq += 1;
         self.turn_active = true;
+        self.turn_gen = turn_gen;
         self.timestamp_ms = now_ms;
         self.message_id = format!("agent-{backend}-{}", self.turn_seq);
         out.push(json!({ "type": "agent_start", "sessionId": session_id }));
         out.push(json!({ "type": "turn_start" }));
-        self.flush_users(out);
+        self.flush_users(turn_gen, out);
+    }
+
+    /// Ends the running turn: its reply so far (`stop_reason`), then one `agent_end` committing its prompts, reply
+    /// and tool results.
+    fn finish_turn(&mut self, stop_reason: &str, out: &mut Vec<Value>) {
+        let mut committed = Vec::with_capacity(self.turn_messages.len() + 1);
+        if self.assistant_started {
+            let final_msg = self.build_assistant_message(Some(stop_reason));
+            out.push(json!({
+                "type": "message_end",
+                "messageId": self.message_id,
+                "message": final_msg,
+            }));
+            committed.push(final_msg.clone());
+            committed.append(&mut self.turn_messages);
+            out.push(json!({
+                "type": "turn_end",
+                "message": final_msg,
+            }));
+        } else {
+            if self.turn_active {
+                out.push(json!({ "type": "turn_end" }));
+            }
+            committed.append(&mut self.turn_messages);
+        }
+        self.commit_turn(&committed);
+        let mut messages = std::mem::take(&mut self.turn_users);
+        messages.append(&mut committed);
+        out.push(json!({
+            "type": "agent_end",
+            "messages": messages,
+            "isTerminal": true,
+        }));
+        self.reset();
     }
 
     /// Lightweight message metadata envelope sent on incremental `message_update` deltas (omits
@@ -477,11 +581,12 @@ impl AgentTranscriptBridge {
         &mut self,
         backend: BackendId,
         session_id: &str,
+        turn_gen: u64,
         now_ms: u64,
         out: &mut Vec<Value>,
     ) {
         if !self.turn_active {
-            self.start_turn(backend, session_id, now_ms, out);
+            self.start_turn(backend, session_id, turn_gen, now_ms, out);
         }
         if !self.assistant_started {
             self.assistant_started = true;
@@ -541,31 +646,36 @@ impl AgentTranscriptBridge {
         }
     }
 
+    /// Translates one accepted event of turn generation `turn_gen` (`TurnGenState`).
     pub(super) fn translate(
         &mut self,
         backend: BackendId,
         event: &AgentEvent,
+        turn_gen: u64,
         session_id: &str,
         now_ms: u64,
     ) -> Vec<Value> {
         let mut frames = Vec::new();
-        if !matches!(
-            event,
-            AgentEvent::TurnStarted { .. }
-                | AgentEvent::SessionStateChanged { .. }
-                | AgentEvent::Usage { .. }
-        ) {
-            self.deliver_prompts(backend, session_id, now_ms, &mut frames);
+        match event {
+            AgentEvent::SessionStateChanged { .. } | AgentEvent::Usage { .. } => {}
+            AgentEvent::TurnStarted { .. } => self.settle_superseded(turn_gen, &mut frames),
+            _ => self.deliver_prompts(backend, session_id, turn_gen, now_ms, &mut frames),
         }
         match event {
             AgentEvent::TurnStarted { model, .. } => {
                 if let Some(m) = model {
                     self.model = Some(m.clone());
                 }
-                self.start_turn(backend, session_id, now_ms, &mut frames);
+                if self.turn_active {
+                    // An earlier event of this turn opened it (an error, an approval, a reply before its start): the
+                    // run already started, and its start time stays.
+                    self.flush_users(turn_gen, &mut frames);
+                } else {
+                    self.start_turn(backend, session_id, turn_gen, now_ms, &mut frames);
+                }
             }
             AgentEvent::TextDelta { text, block_index } => {
-                self.ensure_assistant_started(backend, session_id, now_ms, &mut frames);
+                self.ensure_assistant_started(backend, session_id, turn_gen, now_ms, &mut frames);
                 self.text.push_str(text);
                 let content_index = self.resolve_text_index(*block_index);
                 frames.push(json!({
@@ -580,7 +690,7 @@ impl AgentTranscriptBridge {
                 }));
             }
             AgentEvent::ThinkingDelta { text, block_index } => {
-                self.ensure_assistant_started(backend, session_id, now_ms, &mut frames);
+                self.ensure_assistant_started(backend, session_id, turn_gen, now_ms, &mut frames);
                 self.thinking.push_str(text);
                 let content_index = self.resolve_thinking_index(*block_index);
                 frames.push(json!({
@@ -599,7 +709,7 @@ impl AgentTranscriptBridge {
                 name,
                 arguments,
             } => {
-                self.ensure_assistant_started(backend, session_id, now_ms, &mut frames);
+                self.ensure_assistant_started(backend, session_id, turn_gen, now_ms, &mut frames);
                 let args = arguments
                     .as_deref()
                     .filter(|v| v.is_object())
@@ -632,7 +742,13 @@ impl AgentTranscriptBridge {
                 output_delta,
             } => {
                 if let Some(arg_delta) = arguments_delta {
-                    self.ensure_assistant_started(backend, session_id, now_ms, &mut frames);
+                    self.ensure_assistant_started(
+                        backend,
+                        session_id,
+                        turn_gen,
+                        now_ms,
+                        &mut frames,
+                    );
                     if let Some(existing) =
                         self.tool_calls.iter_mut().find(|c| c.call_id == *call_id)
                     {
@@ -731,47 +847,7 @@ impl AgentTranscriptBridge {
                     TurnFinishReason::Error => "error",
                     TurnFinishReason::Unknown => "stop",
                 };
-                if self.assistant_started {
-                    let final_msg = self.build_assistant_message(Some(stop_reason));
-                    frames.push(json!({
-                        "type": "message_end",
-                        "messageId": self.message_id,
-                        "message": final_msg,
-                    }));
-                    let mut committed = Vec::with_capacity(self.turn_messages.len() + 1);
-                    committed.push(final_msg.clone());
-                    committed.append(&mut self.turn_messages);
-                    for entry in &committed {
-                        self.commit_entry(entry.clone());
-                    }
-                    frames.push(json!({
-                        "type": "turn_end",
-                        "message": final_msg,
-                    }));
-                    let mut messages = std::mem::take(&mut self.turn_users);
-                    messages.append(&mut committed);
-                    frames.push(json!({
-                        "type": "agent_end",
-                        "messages": messages,
-                        "isTerminal": true,
-                    }));
-                } else {
-                    if self.turn_active {
-                        frames.push(json!({ "type": "turn_end" }));
-                    }
-                    let committed = std::mem::take(&mut self.turn_messages);
-                    for entry in &committed {
-                        self.commit_entry(entry.clone());
-                    }
-                    let mut messages = std::mem::take(&mut self.turn_users);
-                    messages.extend(committed);
-                    frames.push(json!({
-                        "type": "agent_end",
-                        "messages": messages,
-                        "isTerminal": true,
-                    }));
-                }
-                self.reset();
+                self.finish_turn(stop_reason, &mut frames);
             }
             AgentEvent::SessionStateChanged { .. } | AgentEvent::Usage { .. } => {}
         }
@@ -1464,6 +1540,8 @@ impl AgentBackend {
         session_id: &str,
         now_ms: u64,
     ) -> Vec<Value> {
+        // An accepted event is the current generation's, tagged or not (`TurnGenState::accept_event`).
+        let turn_gen = self.current_turn_gen();
         match event {
             AgentEvent::ApprovalRequested {
                 request_id,
@@ -1477,8 +1555,13 @@ impl AgentBackend {
                         .offers_session_approval(&active.session_id, request_id)
                 });
                 let mut frames = Vec::new();
-                self.transcript
-                    .deliver_prompts(self.backend, session_id, now_ms, &mut frames);
+                self.transcript.deliver_prompts(
+                    self.backend,
+                    session_id,
+                    turn_gen,
+                    now_ms,
+                    &mut frames,
+                );
                 frames.push(self.open_approval(
                     session_id,
                     request_id,
@@ -1491,16 +1574,19 @@ impl AgentBackend {
             AgentEvent::TurnFinished { .. } => {
                 // The turn is over: whatever it still asked can no longer run.
                 let mut frames = self.withdraw_approvals();
-                frames.extend(
-                    self.transcript
-                        .translate(self.backend, event, session_id, now_ms),
-                );
+                frames.extend(self.transcript.translate(
+                    self.backend,
+                    event,
+                    turn_gen,
+                    session_id,
+                    now_ms,
+                ));
                 return frames;
             }
             _ => {}
         }
         self.transcript
-            .translate(self.backend, event, session_id, now_ms)
+            .translate(self.backend, event, turn_gen, session_id, now_ms)
     }
 
     /// Whether the active backend holds its approval requests for the person's answer.
@@ -2167,8 +2253,13 @@ impl AgentBackend {
                     .as_ref()
                     .map_or(tab, |h| h.native_id.as_str())
                     .to_owned();
-                self.transcript
-                    .record_user_message(&session_scope, &text, &attachments, now_ms);
+                self.transcript.record_user_message(
+                    &session_scope,
+                    &text,
+                    &attachments,
+                    Some(turn_gen),
+                    now_ms,
+                );
                 if let Some((_, _, streaming)) = &active_triple {
                     streaming.store(true, Ordering::Relaxed);
                 }
@@ -2344,8 +2435,6 @@ impl AgentBackend {
                     .as_ref()
                     .map_or(tab, |h| h.native_id.as_str())
                     .to_owned();
-                self.transcript
-                    .record_user_message(&session_scope, &text, &attachments, now_ms);
                 let mut input = TurnInput::text(text);
                 input.attachments = attachments;
                 input.model_override = parsed
@@ -2379,6 +2468,25 @@ impl AgentBackend {
                     input.turn_gen = (expected_turn_gen > 0).then_some(expected_turn_gen);
                     None
                 };
+                // The prompt belongs to the turn that runs it, which a mid-turn steer learns only from the backend's
+                // answer: the running turn, or a new one the backend starts instead (`Msg::AgentPromptTurn`).
+                let prompt_entry_id = self.transcript.record_user_message(
+                    &session_scope,
+                    &input.prompt,
+                    &input.attachments,
+                    preallocated_fallback.as_ref().map(|(new_gen, _)| *new_gen),
+                    now_ms,
+                );
+                let assign_prompt = {
+                    let inbox = inbox.clone();
+                    move |turn_gen: u64| {
+                        let _ = inbox.send(super::lane::Msg::AgentPromptTurn {
+                            generation,
+                            entry_id: prompt_entry_id.clone(),
+                            turn_gen,
+                        });
+                    }
+                };
                 let reply = reply.take();
                 tokio::spawn(async move {
                     enum SteerOutcome {
@@ -2396,7 +2504,10 @@ impl AgentBackend {
                         }
                     } else {
                         match adapter.steer(&guard, input.clone()).await {
-                            Ok(()) => SteerOutcome::Sent,
+                            Ok(()) => {
+                                assign_prompt(expected_turn_gen);
+                                SteerOutcome::Sent
+                            }
                             Err(AgentError::UnsupportedCapability { .. }) => {
                                 let fallback_turn = {
                                     let mut state = turn_state
@@ -2409,6 +2520,9 @@ impl AgentBackend {
                                     }
                                 };
                                 if let Some((new_gen, new_id)) = fallback_turn {
+                                    // Before the new turn says anything: its prompt is this one, never the
+                                    // running turn's, which ends when the new turn starts.
+                                    assign_prompt(new_gen);
                                     streaming.store(true, Ordering::Relaxed);
                                     input.turn_id = Some(new_id.clone());
                                     input.turn_gen = Some(new_gen);
@@ -2423,11 +2537,21 @@ impl AgentBackend {
                                     // already advanced `turn_gen` while this `steer` was in
                                     // flight. Never allocate an inverted generation or silently
                                     // report `Ok` for an unsent steer: return an explicit busy
-                                    // error without emitting events onto the newer turn.
+                                    // error without emitting events onto the newer turn. Its
+                                    // recorded prompt goes out with the newer turn.
+                                    assign_prompt(
+                                        turn_state
+                                            .lock()
+                                            .unwrap_or_else(|poisoned| poisoned.into_inner())
+                                            .turn_gen,
+                                    );
                                     SteerOutcome::Superseded
                                 }
                             }
-                            Err(error) => SteerOutcome::Failed(error),
+                            Err(error) => {
+                                assign_prompt(expected_turn_gen);
+                                SteerOutcome::Failed(error)
+                            }
                         }
                     };
                     let result = match outcome {
@@ -2661,6 +2785,19 @@ mod tests {
         BoxFuture, DirectApiProvider, DiscoverySource, InstalledBackend, ResumeHandle,
         SessionLifecycleState, SessionSpec, TurnFinishReason, TurnInput,
     };
+
+    /// The next message a command sends the lane past a `steer`'s note of its prompt's turn
+    /// (`Msg::AgentPromptTurn`, which the lane applies to the transcript alone).
+    async fn next_lane_msg(
+        rx: &mut mpsc::UnboundedReceiver<super::super::lane::Msg>,
+    ) -> Option<super::super::lane::Msg> {
+        loop {
+            match rx.recv().await {
+                Some(super::super::lane::Msg::AgentPromptTurn { .. }) => {}
+                other => return other,
+            }
+        }
+    }
 
     struct MockDirectAdapter {
         provider: DirectApiProvider,
@@ -3552,7 +3689,7 @@ mod tests {
         let mut done_err = None;
         for _ in 0..3 {
             if let super::super::lane::Msg::AgentCommandDone { result, .. } =
-                rx.recv().await.unwrap()
+                next_lane_msg(&mut rx).await.unwrap()
             {
                 done_err = Some(result.expect_err("IO error must propagate"));
             }
@@ -3603,7 +3740,8 @@ mod tests {
                 &mut reply2,
             )
             .unwrap();
-        let super::super::lane::Msg::AgentCommandDone { result, .. } = rx2.recv().await.unwrap()
+        let super::super::lane::Msg::AgentCommandDone { result, .. } =
+            next_lane_msg(&mut rx2).await.unwrap()
         else {
             panic!("expected AgentCommandDone");
         };
@@ -3683,6 +3821,7 @@ mod tests {
                 model: Some("claude-sonnet-4-6".into()),
                 resume_handle: None,
             },
+            1,
             "direct:s1",
             1000,
         );
@@ -3694,6 +3833,7 @@ mod tests {
                 text: "Checking ".into(),
                 block_index: Some(0),
             },
+            1,
             "direct:s1",
             1001,
         );
@@ -3707,6 +3847,7 @@ mod tests {
                 text: "files...".into(),
                 block_index: Some(0),
             },
+            1,
             "direct:s1",
             1002,
         );
@@ -3721,6 +3862,7 @@ mod tests {
                 name: "read_file".into(),
                 arguments: None,
             },
+            1,
             "direct:s1",
             1003,
         );
@@ -3731,6 +3873,7 @@ mod tests {
                 arguments_delta: Some("{\"path\":".into()),
                 output_delta: None,
             },
+            1,
             "direct:s1",
             1004,
         );
@@ -3741,6 +3884,7 @@ mod tests {
                 arguments_delta: Some("\"src/lib.rs\"}".into()),
                 output_delta: None,
             },
+            1,
             "direct:s1",
             1005,
         );
@@ -3751,6 +3895,7 @@ mod tests {
                 reason: TurnFinishReason::ToolUse,
                 resume_handle: None,
             },
+            1,
             "direct:s1",
             1006,
         );
@@ -3814,9 +3959,9 @@ mod tests {
     #[test]
     fn transcript_pagination_supports_tail_cursors_and_if_version() {
         let mut bridge = AgentTranscriptBridge::default();
-        bridge.record_user_message("direct:p1", "one", &[], 1);
-        bridge.record_user_message("direct:p1", "two", &[], 2);
-        bridge.record_user_message("direct:p1", "three", &[], 3);
+        bridge.record_user_message("direct:p1", "one", &[], Some(1), 1);
+        bridge.record_user_message("direct:p1", "two", &[], Some(1), 2);
+        bridge.record_user_message("direct:p1", "three", &[], Some(1), 3);
 
         let tail = bridge
             .transcript_page(&json!({ "fromEnd": true, "limit": 2 }))
@@ -3900,19 +4045,21 @@ mod tests {
             reason: TurnFinishReason::Completed,
             resume_handle: None,
         };
-        let run = |bridge: &mut AgentTranscriptBridge, events: &[AgentEvent], now: u64| {
-            let mut frames = Vec::new();
-            for event in events {
-                frames.extend(bridge.translate(backend, event, "agy-1", now));
-            }
-            frame_outline(&frames)
-        };
+        let run =
+            |bridge: &mut AgentTranscriptBridge, turn_gen: u64, events: &[AgentEvent], now: u64| {
+                let mut frames = Vec::new();
+                for event in events {
+                    frames.extend(bridge.translate(backend, event, turn_gen, "agy-1", now));
+                }
+                frame_outline(&frames)
+            };
 
         // Turn 1: agy's reply arrives with no turn start (the reply is the first thing the backend says).
-        bridge.record_user_message("agy-1", "안녕", &[], 1_000);
+        bridge.record_user_message("agy-1", "안녕", &[], Some(1), 1_000);
         assert_eq!(
             run(
                 &mut bridge,
+                1,
                 &[delta("안녕하세요! 무엇을 도와드릴까요?"), finished()],
                 2_000
             ),
@@ -3930,13 +4077,13 @@ mod tests {
         );
 
         // Turn 2 opens with a turn start, and the person steers while the reply streams.
-        bridge.record_user_message("agy-1", "날씨 알려줘", &[], 3_000);
+        bridge.record_user_message("agy-1", "날씨 알려줘", &[], Some(2), 3_000);
         let started = AgentEvent::TurnStarted {
             turn_id: Some("t2".to_owned()),
             model: None,
             resume_handle: None,
         };
-        let first = run(&mut bridge, &[started, delta("맑")], 4_000);
+        let first = run(&mut bridge, 2, &[started, delta("맑")], 4_000);
         assert_eq!(
             first,
             vec![
@@ -3948,9 +4095,9 @@ mod tests {
                 "message_update:assistant:",
             ]
         );
-        bridge.record_user_message("agy-1", "서울 기준", &[], 4_500);
+        bridge.record_user_message("agy-1", "서울 기준", &[], Some(2), 4_500);
         assert_eq!(
-            run(&mut bridge, &[delta("음"), finished()], 5_000),
+            run(&mut bridge, 2, &[delta("음"), finished()], 5_000),
             vec![
                 "message_start:user:서울 기준",
                 "message_end:user:서울 기준",
@@ -3962,7 +4109,7 @@ mod tests {
         );
 
         // Turn 3 fails before the backend says anything: the prompt still goes out, before the error.
-        bridge.record_user_message("agy-1", "다시", &[], 6_000);
+        bridge.record_user_message("agy-1", "다시", &[], Some(3), 6_000);
         let failed = AgentEvent::Error {
             code: "spawn_failed".to_owned(),
             message: "agy exited".to_owned(),
@@ -3974,7 +4121,7 @@ mod tests {
             resume_handle: None,
         };
         assert_eq!(
-            run(&mut bridge, &[failed, stopped], 7_000),
+            run(&mut bridge, 3, &[failed, stopped], 7_000),
             vec![
                 "agent_start",
                 "turn_start",
@@ -4016,9 +4163,284 @@ mod tests {
         reloaded.hydrate_history("agy-1", bridge.all_messages());
         assert_eq!(history_outline(&reloaded.all_messages()), expected);
         assert_eq!(
-            run(&mut reloaded, &[delta("x"), finished()], 8_000)[..3],
+            run(&mut reloaded, 4, &[delta("x"), finished()], 8_000)[..3],
             ["agent_start", "turn_start", "message_start:assistant:"]
         );
+    }
+
+    /// A provider CLI that takes every turn and has no mid-turn steer (Antigravity's default `steer`).
+    struct SteerlessCli;
+
+    impl AgentAdapter for SteerlessCli {
+        fn id(&self) -> BackendId {
+            BackendId::ProviderCli(crate::agent::ProviderCliKind::Antigravity)
+        }
+        fn capabilities(&self) -> AgentCapabilities {
+            AgentCapabilities::provider_cli(crate::agent::ProviderCliKind::Antigravity)
+        }
+        fn detect_installed(&self) -> BoxFuture<'_, InstalledBackend> {
+            Box::pin(async { InstalledBackend::available(self.id(), DiscoverySource::UserInstall) })
+        }
+        fn start(&self, spec: SessionSpec) -> BoxFuture<'_, Result<AgentSession, AgentError>> {
+            let id = self.id();
+            let caps = self.capabilities();
+            Box::pin(async move {
+                let (_tx, rx) = mpsc::channel(8);
+                Ok(AgentSession::new(spec.session_id, id, caps, rx))
+            })
+        }
+        fn send_turn<'a>(
+            &'a self,
+            _session: &'a AgentSession,
+            _input: TurnInput,
+        ) -> BoxFuture<'a, Result<(), AgentError>> {
+            Box::pin(async { Ok(()) })
+        }
+        fn interrupt<'a>(
+            &'a self,
+            _session: &'a AgentSession,
+        ) -> BoxFuture<'a, Result<(), AgentError>> {
+            Box::pin(async { Ok(()) })
+        }
+        fn stop<'a>(
+            &'a self,
+            session: &'a mut AgentSession,
+        ) -> BoxFuture<'a, Result<(), AgentError>> {
+            Box::pin(async move {
+                session.set_state(SessionLifecycleState::Stopped);
+                Ok(())
+            })
+        }
+    }
+
+    /// Codex review of item 153: on Antigravity a follow-up sent while the reply streams is a `steer` the backend
+    /// refuses, so the bridge runs it as a new turn generation, and the first turn's own end is stale and dropped.
+    /// The first turn ends cleanly when the new one starts (its prompt and the reply so far), and the new turn's
+    /// commit holds its own prompt and reply only; a reload reads the same order.
+    #[tokio::test]
+    async fn steer_run_as_a_new_turn_ends_the_replaced_turn_and_commits_only_its_own_prompt() {
+        use super::super::lane::Msg;
+
+        let adapter: Arc<dyn AgentAdapter> = Arc::new(SteerlessCli);
+        let session = adapter
+            .start(SessionSpec::new("tab-agy", "/repo"))
+            .await
+            .unwrap();
+        let mut backend = AgentBackend::new(
+            BackendId::ProviderCli(crate::agent::ProviderCliKind::Antigravity),
+            None,
+            None,
+            None,
+        );
+        backend.active = Some(ActiveAgent {
+            session_id: String::new(),
+            adapter: Arc::clone(&adapter),
+            session: Arc::new(AsyncMutex::new(session)),
+            pid: None,
+            capabilities: adapter.capabilities(),
+            streaming: Arc::new(AtomicBool::new(false)),
+        });
+        let (inbox, mut rx) = mpsc::unbounded_channel();
+        // What the lane does with each event (`Lane::on_agent_event`).
+        let feed = |backend: &mut AgentBackend, turn_gen: u64, events: Vec<AgentEvent>| {
+            let mut frames = Vec::new();
+            for event in events {
+                if backend.accept_event(Some(turn_gen), &event) {
+                    frames.extend(backend.translate_event(&event, "agy-1", 2_000));
+                }
+            }
+            frame_outline(&frames)
+        };
+        let delta = |text: &str| AgentEvent::TextDelta {
+            text: text.to_owned(),
+            block_index: Some(0),
+        };
+        let started = |id: &str| AgentEvent::TurnStarted {
+            turn_id: Some(id.to_owned()),
+            model: None,
+            resume_handle: None,
+        };
+        let finished = |id: &str| AgentEvent::TurnFinished {
+            turn_id: Some(id.to_owned()),
+            reason: TurnFinishReason::Completed,
+            resume_handle: None,
+        };
+
+        let mut reply = None;
+        backend
+            .dispatch_command(
+                r#"{"type":"prompt","id":"p1","message":"안녕"}"#,
+                "tab-agy",
+                "/repo",
+                1,
+                1,
+                1_000,
+                inbox.clone(),
+                &mut reply,
+            )
+            .unwrap();
+        assert!(matches!(
+            rx.recv().await,
+            Some(Msg::AgentCommandDone { result: Ok(_), .. })
+        ));
+        assert_eq!(
+            feed(&mut backend, 1, vec![started("turn-1"), delta("안녕하")]),
+            vec![
+                "agent_start",
+                "turn_start",
+                "message_start:user:안녕",
+                "message_end:user:안녕",
+                "message_start:assistant:",
+                "message_update:assistant:",
+            ]
+        );
+
+        // The person steers while turn 1 streams. Until the backend answers, the prompt belongs to no turn: turn 1's
+        // next delta does not take it.
+        let mut reply = None;
+        backend
+            .dispatch_command(
+                r#"{"type":"steer","id":"s1","message":"날씨 알려줘"}"#,
+                "tab-agy",
+                "/repo",
+                2,
+                1,
+                1_500,
+                inbox,
+                &mut reply,
+            )
+            .unwrap();
+        assert_eq!(
+            feed(&mut backend, 1, vec![delta("세요")]),
+            vec!["message_update:assistant:"]
+        );
+        // agy refuses the steer: the bridge runs it as turn 2, and says so before anything of turn 2.
+        let Some(Msg::AgentPromptTurn {
+            entry_id, turn_gen, ..
+        }) = rx.recv().await
+        else {
+            panic!("the steer's prompt learns its turn first");
+        };
+        assert_eq!(turn_gen, 2);
+        backend.transcript.assign_prompt_turn(&entry_id, turn_gen);
+        assert!(matches!(
+            rx.recv().await,
+            Some(Msg::AgentCommandDone { result: Ok(_), .. })
+        ));
+
+        // Turn 1's late reply and end are stale.
+        assert!(feed(&mut backend, 1, vec![delta("!"), finished("turn-1")]).is_empty());
+        let mut frames = Vec::new();
+        for event in [started("turn-2"), delta("맑음"), finished("turn-2")] {
+            assert!(backend.accept_event(Some(2), &event));
+            frames.extend(backend.translate_event(&event, "agy-1", 3_000));
+        }
+        assert_eq!(
+            frame_outline(&frames),
+            vec![
+                // Turn 1 ends first: its prompt and what it said so far, as one run.
+                "message_end:assistant:안녕하세요",
+                "turn_end:assistant:안녕하세요",
+                "agent_end[user:안녕,assistant:안녕하세요]",
+                // Turn 2: its own prompt, then its reply, and nothing of turn 1.
+                "agent_start",
+                "turn_start",
+                "message_start:user:날씨 알려줘",
+                "message_end:user:날씨 알려줘",
+                "message_start:assistant:",
+                "message_update:assistant:",
+                "message_end:assistant:맑음",
+                "turn_end:assistant:맑음",
+                "agent_end[user:날씨 알려줘,assistant:맑음]",
+            ]
+        );
+        assert_eq!(frames[0]["message"]["stopReason"], "aborted");
+        assert_eq!(
+            frames.iter().filter(|f| f["type"] == "agent_end").count(),
+            2
+        );
+
+        let expected = vec![
+            "user:안녕",
+            "assistant:안녕하세요",
+            "user:날씨 알려줘",
+            "assistant:맑음",
+        ];
+        assert_eq!(
+            history_outline(&backend.transcript.all_messages()),
+            expected
+        );
+        let mut reloaded = AgentTranscriptBridge::default();
+        reloaded.hydrate_history("agy-1", backend.transcript.all_messages());
+        assert_eq!(history_outline(&reloaded.all_messages()), expected);
+    }
+
+    /// Codex review of item 153 (P2-1): a backend whose turn says something (an error notice here) before its own
+    /// start opens the run then; the start that follows in the same generation starts nothing again, and the run
+    /// keeps its first start time.
+    #[test]
+    fn a_turn_start_after_an_earlier_event_of_its_turn_starts_the_run_once() {
+        let backend = BackendId::ProviderCli(crate::agent::ProviderCliKind::Antigravity);
+        let mut bridge = AgentTranscriptBridge::default();
+        bridge.record_user_message("agy-1", "안녕", &[], Some(1), 1_000);
+        let mut frames = Vec::new();
+        for (event, now) in [
+            (
+                AgentEvent::Error {
+                    code: "antigravity_mode_notice".to_owned(),
+                    message: "read-only mode".to_owned(),
+                    retryable: false,
+                },
+                2_000,
+            ),
+            (
+                AgentEvent::TurnStarted {
+                    turn_id: Some("t1".to_owned()),
+                    model: Some("gemini-3-pro".to_owned()),
+                    resume_handle: None,
+                },
+                3_000,
+            ),
+            (
+                AgentEvent::TextDelta {
+                    text: "안녕하세요".to_owned(),
+                    block_index: Some(0),
+                },
+                4_000,
+            ),
+            (
+                AgentEvent::TurnFinished {
+                    turn_id: Some("t1".to_owned()),
+                    reason: TurnFinishReason::Completed,
+                    resume_handle: None,
+                },
+                5_000,
+            ),
+        ] {
+            frames.extend(bridge.translate(backend, &event, 1, "agy-1", now));
+        }
+        assert_eq!(
+            frame_outline(&frames),
+            vec![
+                "agent_start",
+                "turn_start",
+                "message_start:user:안녕",
+                "message_end:user:안녕",
+                "notice",
+                "message_start:assistant:",
+                "message_update:assistant:",
+                "message_end:assistant:안녕하세요",
+                "turn_end:assistant:안녕하세요",
+                "agent_end[user:안녕,assistant:안녕하세요]",
+            ]
+        );
+        let count = |kind: &str| frames.iter().filter(|f| f["type"] == kind).count();
+        assert_eq!(count("agent_start"), 1);
+        assert_eq!(count("turn_start"), 1);
+        // The reply carries the run's first start time and the model the turn start named.
+        let reply = &frames.last().unwrap()["messages"][1];
+        assert_eq!(reply["timestamp"], 2_000);
+        assert_eq!(reply["model"], "gemini-3-pro");
     }
 
     #[test]
@@ -4223,7 +4645,7 @@ mod tests {
                 )
                 .unwrap();
             let super::super::lane::Msg::AgentCommandDone { result: res2, .. } =
-                rx.recv().await.unwrap()
+                next_lane_msg(&mut rx).await.unwrap()
             else {
                 panic!("expected AgentCommandDone for steer fallback");
             };
@@ -4263,6 +4685,7 @@ mod tests {
                 text: "plan ".into(),
                 block_index: Some(0),
             },
+            1,
             "or-sess",
             100,
         );
@@ -4272,6 +4695,7 @@ mod tests {
                 text: "reply".into(),
                 block_index: Some(0),
             },
+            1,
             "or-sess",
             101,
         );
@@ -4511,7 +4935,7 @@ mod tests {
         let mut results_by_seq = std::collections::HashMap::new();
         for _ in 0..2 {
             let super::super::lane::Msg::AgentCommandDone { seq, result, .. } =
-                rx.recv().await.unwrap()
+                next_lane_msg(&mut rx).await.unwrap()
             else {
                 panic!("expected AgentCommandDone");
             };
@@ -4774,7 +5198,7 @@ mod tests {
         let mut results_by_seq = std::collections::HashMap::new();
         for _ in 0..2 {
             let super::super::lane::Msg::AgentCommandDone { seq, result, .. } =
-                rx.recv().await.unwrap()
+                next_lane_msg(&mut rx).await.unwrap()
             else {
                 panic!("expected AgentCommandDone for steer");
             };
@@ -5759,9 +6183,13 @@ mod tests {
         });
 
         // Seed conversation history on Account A before attempting switch to Account B.
-        backend
-            .transcript
-            .record_user_message("tab-r8", "Remember secret alpha", &[], 1000);
+        backend.transcript.record_user_message(
+            "tab-r8",
+            "Remember secret alpha",
+            &[],
+            Some(0),
+            1000,
+        );
         let _ = backend.translate_event(
             &AgentEvent::TurnStarted {
                 turn_id: Some("t1".into()),

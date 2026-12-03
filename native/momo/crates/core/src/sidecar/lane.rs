@@ -420,6 +420,14 @@ pub enum Msg {
         turn_gen: Option<u64>,
         event: Box<AgentEvent>,
     },
+    /// A `steer`'s recorded prompt learned its turn generation: the running turn took it, or the
+    /// backend runs it as a new turn (`AgentTranscriptBridge::assign_prompt_turn`). Sent before
+    /// anything of that turn.
+    AgentPromptTurn {
+        generation: u64,
+        entry_id: String,
+        turn_gen: u64,
+    },
     AgentHibernated {
         generation: u64,
         result: Result<HibernatedAgent, Fault>,
@@ -1467,6 +1475,17 @@ impl Lane {
                 turn_gen,
                 event,
             } => self.on_agent_event(generation, turn_gen, *event),
+            Msg::AgentPromptTurn {
+                generation,
+                entry_id,
+                turn_gen,
+            } => {
+                if self.is_live(generation) {
+                    self.agent
+                        .transcript
+                        .assign_prompt_turn(&entry_id, turn_gen);
+                }
+            }
             Msg::AgentHibernated {
                 generation,
                 result,
@@ -5222,6 +5241,7 @@ mod codex_r10_lane_tests {
             "tab-r10-multihop",
             "Turn B user: follow-up beta",
             &[],
+            Some(1),
             1000,
         );
         let before_hop_2 = lane.agent.transcript.extract_history_messages();

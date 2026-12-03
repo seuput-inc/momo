@@ -23,13 +23,21 @@ function withoutReadGroup(key: string, value: unknown): unknown {
 	return key === "__ompReadGroup" || key === "thinkingSignature" ? undefined : value;
 }
 
+/**
+ * A message's blocks as compared. A text block with nothing but whitespace says nothing: the composer sends an empty
+ * one beside the pictures of an image-only prompt, and the core's transcript bridge records the pictures alone.
+ */
+function comparableContent(message: AgentMessage): unknown {
+	const blocks = typeof message.content === "string" ? [{ type: "text", text: message.content }] : message.content;
+	return blocks?.filter(block => block.type !== "text" || block.text.trim().length > 0);
+}
+
 /** User text can arrive as either a string or text blocks on the wire; read calls with or without bridge metadata. */
 export function sameMessageContent(left: AgentMessage, right: AgentMessage): boolean {
-	const leftContent = typeof left.content === "string" ? [{ type: "text", text: left.content }] : left.content;
-	const rightContent = typeof right.content === "string" ? [{ type: "text", text: right.content }] : right.content;
 	return (
 		left.role === right.role &&
-		JSON.stringify(leftContent, withoutReadGroup) === JSON.stringify(rightContent, withoutReadGroup)
+		JSON.stringify(comparableContent(left), withoutReadGroup) ===
+			JSON.stringify(comparableContent(right), withoutReadGroup)
 	);
 }
 
