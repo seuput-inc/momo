@@ -1078,12 +1078,14 @@ async fn all_12_ipc_handlers_round_trip_wire_contract() {
     .await
     .unwrap()
     .unwrap();
-    assert!(cli_start["account"]["id"].is_string());
     assert!(cli_start["loginId"].is_string());
-    assert!(matches!(
-        cli_start["status"].as_str(),
-        Some("pending" | "completed" | "error")
-    ));
+    match cli_start["status"].as_str() {
+        // A computer without `claude` (CI's runners): a test launch never downloads one, so the sign-in stops before
+        // an account is made and says why (`cli_manager::ensure_cli_available`).
+        Some("error") if cli_start["account"].is_null() => assert!(cli_start["error"].is_string()),
+        Some("pending" | "completed" | "error") => assert!(cli_start["account"]["id"].is_string()),
+        other => panic!("unexpected add-cli-start status {other:?}"),
+    }
 
     let cli_cancel = ipc_accounts_add_cli_cancel(ctx(), vec![json!({ "loginId": "unknown" })])
         .await
