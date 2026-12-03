@@ -33,7 +33,6 @@ export const OMP_PACKAGE_MODULES = [
 	"pi-coding-agent/judgment/standalone",
 	"pi-coding-agent/mcp/config",
 	"pi-coding-agent/mcp/oauth-flow",
-	"pi-coding-agent/modes/controllers/input-controller",
 	"pi-coding-agent/sdk",
 	"pi-coding-agent/session/history-storage",
 	"pi-coding-agent/session/session-listing",

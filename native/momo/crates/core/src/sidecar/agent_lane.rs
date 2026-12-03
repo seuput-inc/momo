@@ -1969,12 +1969,7 @@ impl AgentBackend {
             // its idle value on another backend.
             "get_state" => {
                 let speed_state = self.speed_state();
-                Ok(DispatchOutcome::Immediate(json!({
-                    "id": req_id,
-                    "type": "response",
-                    "command": "get_state",
-                    "success": true,
-                    "data": {
+                let mut data = json!({
                         "sessionId": self.resume_handle.as_ref().map(|h| h.native_id.as_str()).unwrap_or(tab),
                         "sessionFile": self.resume_handle.as_ref().map(|h| h.native_id.as_str()),
                         "cwd": cwd,
@@ -1992,8 +1987,6 @@ impl AgentBackend {
                         "backend": self.backend,
                         "accountId": self.account_id,
                         "availableThinkingLevels": self.effort_levels(),
-                        "thinkingConfigured": self.effort,
-                        "thinkingLevel": self.effort,
                         "pid": self.pid(),
                         "capabilities": self.active.as_ref().map(|a| &a.capabilities),
                         "isStreaming": self.is_streaming(),
@@ -2003,7 +1996,19 @@ impl AgentBackend {
                         "fastModeEnabled": speed_state["fastModeEnabled"],
                         "fastModeActive": speed_state["fastModeActive"],
                         "ultrafastEnabled": speed_state["ultrafastEnabled"],
-                    }
+                });
+                // `thinkingLevel: ThinkingLevel | undefined` and `thinkingConfigured?`: an unset effort is no key, never
+                // `null`, which neither type allows.
+                if let Some(effort) = &self.effort {
+                    data["thinkingLevel"] = json!(effort);
+                    data["thinkingConfigured"] = json!(effort);
+                }
+                Ok(DispatchOutcome::Immediate(json!({
+                    "id": req_id,
+                    "type": "response",
+                    "command": "get_state",
+                    "success": true,
+                    "data": data,
                 })))
             }
             "set_thinking_level" => {
@@ -3090,7 +3095,32 @@ mod tests {
             assert_eq!(data["agentsPaused"], false);
             assert!(data["fastModeEnabled"].is_boolean());
             assert!(data["fastModeActive"].is_boolean());
-            assert!(data.get("thinkingLevel").is_some());
+            assert!(data["fastModeSupported"].is_boolean());
+            assert!(data["ultrafastSupported"].is_boolean());
+            assert!(data["ultrafastEnabled"].is_boolean());
+            assert!(data["availableThinkingLevels"].is_array());
+            // A new tab has no effort set: the keys are absent (`undefined`), never `null`.
+            assert_eq!(data.get("thinkingLevel"), None, "{cli}");
+            assert_eq!(data.get("thinkingConfigured"), None, "{cli}");
+
+            // Once set, both carry the level as a string.
+            let level = "high";
+            backend.set_effort(Some(level.to_owned()));
+            let (inbox, _rx) = mpsc::unbounded_channel();
+            let Ok(DispatchOutcome::Immediate(state)) = backend.dispatch_command(
+                r#"{"type":"get_state","id":"s-2"}"#,
+                "tab-cli",
+                "/repo",
+                2,
+                1,
+                1_700_000_000_000,
+                inbox,
+                &mut no_reply,
+            ) else {
+                panic!("expected an immediate get_state for {cli}");
+            };
+            assert_eq!(state["data"]["thinkingLevel"], json!(level), "{cli}");
+            assert_eq!(state["data"]["thinkingConfigured"], json!(level), "{cli}");
         }
     }
 
