@@ -241,6 +241,23 @@ async fn a_deleted_session_or_a_failed_sidecar_is_no_tab() {
 }
 
 #[tokio::test]
+async fn a_host_s_native_delete_records_a_tombstone_of_its_backend_only() {
+    use crate::agent::{BackendId, ProviderCliKind};
+    let mut main = Main::start(opts()).await;
+    let codex = BackendId::ProviderCli(ProviderCliKind::Codex);
+    let claude = BackendId::ProviderCli(ProviderCliKind::ClaudeCode);
+    main.call(
+        "closeHostDeletedSessions",
+        json!({"device": "studio", "paths": ["pool-native-id"], "backend": codex}),
+    )
+    .await;
+    let blocked =
+        |backend| crate::sessions::deleted::has_of("pool-native-id", Some("studio"), Some(backend));
+    assert!(blocked(codex));
+    assert!(!blocked(claude));
+}
+
+#[tokio::test]
 async fn the_status_of_a_ready_tab_with_a_run_reads_running_and_its_end_is_announced() {
     let mut main = Main::start(opts()).await;
     main.acquire("a", 1, Some("/s/a.jsonl"), false).await;

@@ -46,6 +46,13 @@ async fn deletes_with_worker_error(device: Option<&str>, error: &'static str) {
         .unwrap();
     assert_eq!(result["bots"], json!([]));
     assert!(control.bot_named("ada").is_err());
+    // Only what was removed is named: the skipped worker (offline, or gone already) is not.
+    let deleted = result["deleted"].as_array().unwrap();
+    assert!(
+        !deleted.iter().any(|item| item["path"] == stale),
+        "{deleted:?}"
+    );
+    assert!(deleted.contains(&json!({"path":"/s/working.jsonl","device":"workstation"})));
     let calls: Vec<_> = asked
         .lock()
         .unwrap()

@@ -2700,6 +2700,10 @@ describe("LocalHostServices", () => {
 		told();
 		expect(pushed(x)).toEqual([{ paths: ["/s/x.jsonl"] }]);
 		expect(pushed(y)).toEqual([{ paths: ["/s/x.jsonl"] }]);
+		// A native session's notice names the backend whose session id it was.
+		const codex = { kind: "provider_cli", provider: "codex" } as const;
+		(await services.closeSessionTabs("native-id", codex))();
+		expect(pushed(y).at(-1)).toEqual({ paths: ["native-id"], backend: codex });
 
 		// A device that was off the link at the delete asks as its link comes up: only deleted ones come back.
 		expect(await services.call(y.peer, "sessions.deleted", { paths: ["/s/x.jsonl", "/s/kept.jsonl"] }, y)).toEqual({

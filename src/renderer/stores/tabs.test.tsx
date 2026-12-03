@@ -4251,6 +4251,76 @@ describe("bot deletion tab pruning and close deadlock guards (P1-2 / P1-3)", () 
 		]);
 	});
 
+	it("a tab that switched to another session while the tab list was read stays open (B3)", async () => {
+		useTabsStore.setState({
+			tabs: [
+				{ id: "t-main", cwd: "/work/app", kind: "agent", status: "ready", unreadDone: false },
+				{
+					id: "t-switch",
+					cwd: "/work/app",
+					kind: "chat",
+					status: "ready",
+					unreadDone: false,
+					sessionPath: "/sessions/deleted-a.jsonl",
+				},
+			],
+			activeTabId: "t-main",
+			closedTabs: [
+				{ sessionPath: "/sessions/deleted-a.jsonl", cwd: "/work/app", kind: "chat" },
+				{ sessionPath: "/sessions/deleted-a.jsonl", cwd: "/work/app", kind: "chat", device: "studio" },
+			],
+		});
+		omp.tabs.list.mockImplementation(async () => {
+			// The tab moves on to live session B during the round-trip.
+			useTabsStore.setState(current => ({
+				tabs: current.tabs.map(tab =>
+					tab.id === "t-switch" ? { ...tab, sessionPath: "/sessions/live-b.jsonl" } : tab,
+				),
+			}));
+			return [tabInfo("t-main", "/work/app"), tabInfo("t-switch", "/work/app")];
+		});
+		omp.tabs.close.mockResolvedValue(true);
+
+		await useTabsStore
+			.getState()
+			.pruneDeletedBotTabs({ id: "bot", deleted: [{ path: "/sessions/deleted-a.jsonl" }] });
+
+		const state = useTabsStore.getState();
+		expect(state.tabs.map(t => t.id)).toEqual(["t-main", "t-switch"]);
+		expect(omp.tabs.close).not.toHaveBeenCalled();
+		// The same path on another computer is another session: only this computer's entry goes.
+		expect(state.closedTabs.map(c => c.device)).toEqual(["studio"]);
+	});
+
+	it("closing a deleted session's tab forgets only that computer's reopen entry of its path", async () => {
+		useTabsStore.setState({
+			tabs: [
+				{ id: "t-main", cwd: "/work/app", kind: "agent", status: "ready", unreadDone: false },
+				{
+					id: "t-remote",
+					cwd: "/work/app",
+					kind: "agent",
+					status: "ready",
+					unreadDone: false,
+					device: "studio",
+					sessionPath: "native-id",
+				},
+			],
+			activeTabId: "t-main",
+			closedTabs: [
+				{ sessionPath: "native-id", cwd: "/work/app", kind: "agent" },
+				{ sessionPath: "native-id", cwd: "/work/app", kind: "agent", device: "studio" },
+			],
+		});
+		expect(
+			await useTabsStore
+				.getState()
+				.closeDeletedSession("native-id", "t-remote", { rejectIfBusy: false, alreadyClosedOnHost: true }),
+		).toBe(true);
+
+		expect(useTabsStore.getState().closedTabs.map(c => c.device)).toEqual([undefined]);
+	});
+
 	it("an empty confirmed list closes nothing: a chat moved into a subfolder and a tab opened since stay (B3)", async () => {
 		const botFolder = "/home/u/.omp/bots/qa-temp-bot";
 		useTabsStore.setState({

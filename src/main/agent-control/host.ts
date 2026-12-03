@@ -1632,7 +1632,7 @@ export class AgentControlRuntime {
 					throw new Error("The chat backend changed. Refresh its deletion preview.");
 				await deps.stopSessionTurns(id);
 				if (!(await deps.pool.closeSessionTab(id))) throw new Error("The native chat is still running.");
-				deletedSessions().add(id);
+				// The core records this backend's tombstone once it deleted the journal (`bot_delete.rs`).
 			},
 			cleanupBotSession: (session, device, release) => this.cleanupBotSession(session, device, release),
 			releaseFolder: async folder => {

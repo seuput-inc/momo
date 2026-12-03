@@ -33,8 +33,11 @@ export type SessionTabs = Pick<
 
 /** The tabs this computer runs for paired devices (LocalHostServices), as this computer's own delete closes them. */
 export interface DeviceSessionTabs {
-	/** Close them; resolves, once their omps exited, to the notice that the file is gone (run only after it is). */
-	closeSessionTabs(sessionPath: string): Promise<() => void>;
+	/**
+	 * Close them; resolves, once their omps exited, to the notice that the file is gone (run only after it is).
+	 * `backend`: the Provider CLI / Direct API backend whose native session id `sessionPath` is, told with the notice.
+	 */
+	closeSessionTabs(sessionPath: string, backend?: IpcAgentBackendId): Promise<() => void>;
 }
 
 const deleting = new Map<string, number>();
@@ -115,7 +118,10 @@ export async function deleteSession(
 			throw codedError("session_running", "Session is currently running");
 		let tellDevices: (() => void) | undefined;
 		if (deviceTabs) {
-			tellDevices = await deviceTabs.closeSessionTabs(sessionPath);
+			tellDevices = await deviceTabs.closeSessionTabs(
+				sessionPath,
+				nativeBackend && nativeBackend.kind !== "omp" ? nativeBackend : undefined,
+			);
 		}
 		if (!(await tabs.closeSessionTab(closeTargetPath(tabs, sessionPath, device), device)))
 			throw codedError("session_running", "Session is currently running");

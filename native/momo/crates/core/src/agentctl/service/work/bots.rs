@@ -703,7 +703,7 @@ impl AgentControl {
         }
         // Finish any handoff before closing the chats; no pending answer may reopen one during deletion.
         let _delivery = self.item_delivery.lock().await;
-        plan.apply(self, id).await?;
+        let deleted = plan.apply(self, id).await?;
         let chats: HashSet<&String> = bot
             .home
             .iter()
@@ -768,7 +768,7 @@ impl AgentControl {
         self.bots().remove(id).map_err(Fail::Tool)?;
         self.tell_quiet_folders();
         self.bots_changed();
-        Ok(json!({ "deleted": plan.deleted() }))
+        Ok(json!({ "deleted": deleted }))
     }
 
     /// One quiet note (no turn) into the session file `session_path` on this computer: handed to the tab that holds it

@@ -257,18 +257,20 @@ impl Ctx {
     /// A paired host deleted this session while the tab was away: it closes here as a delete from this device would,
     /// and stays deleted for every later restore.
     async fn feed_session_deleted(&self, tab: &str, payload: &Value) -> R<()> {
-        let (device, win) = self.with(|pool| {
+        let (device, win, backend) = self.with(|pool| {
             let entry = pool.entry(tab);
             (
                 entry.and_then(|entry| entry.device.clone()),
                 entry.map_or(0, |entry| entry.win_id),
+                entry.and_then(|entry| entry.backend),
             )
         });
         if let (Some(path), Some(device)) =
             (payload.as_str().filter(|path| !path.is_empty()), &device)
             && !device.is_empty()
         {
-            crate::sessions::deleted::add(path, Some(device));
+            // A native session's tombstone blocks only its backend's session of that id.
+            crate::sessions::deleted::add_of(path, Some(device), backend);
         }
         if !self.with(|pool| pool.has(tab)) {
             return Ok(());

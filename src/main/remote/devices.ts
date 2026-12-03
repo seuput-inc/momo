@@ -22,6 +22,7 @@ import { hostname } from "node:os";
 import path from "node:path";
 import { z } from "zod";
 import { pairedAccountRequest } from "../../shared/account-channels";
+import { parseIpcAgentBackendId } from "../../shared/agent-backend-channels";
 import { botRowOwners, orphanBotRow } from "../../shared/bot-row-owners";
 import type { ItemChangeRequest, ItemChangeResult, SharedBotsDelta } from "../../shared/bots";
 import { KEEP_AWAKE_WORKING_PREF } from "../../shared/desktop-prefs";
@@ -29,6 +30,7 @@ import { codedError, type IpcErrorCode, ipcErrorCode, isIpcErrorCode } from "../
 import {
 	type HostView,
 	IPC_EVENTS,
+	type IpcAgentBackendId,
 	type IpcHostOmpUpdate,
 	type IpcHostSchedules,
 	type IpcSessionLinksChanged,
@@ -288,7 +290,7 @@ export class RemoteDevices {
 	readonly #hostOnline = new Set<(deviceId: string) => void>();
 	readonly #autopilotNotices = new Set<(hostId: string, notice: AutopilotNoticeEvent) => void>();
 	readonly #hostProjects = new Set<(hostId: string, state: SidebarProjectsState) => void>();
-	readonly #hostSessionsDeleted = new Set<(hostId: string, paths: string[]) => void>();
+	readonly #hostSessionsDeleted = new Set<(hostId: string, paths: string[], backend?: IpcAgentBackendId) => void>();
 
 	constructor(deps: RemoteDevicesDeps) {
 		this.#deps = deps;
@@ -792,15 +794,18 @@ export class RemoteDevices {
 	}
 
 	/** The sessions a paired host deleted (`host.sessionsDeleted`), as its person deletes them. */
-	onHostSessionsDeleted(listener: (hostId: string, paths: string[]) => void): () => void {
+	onHostSessionsDeleted(listener: (hostId: string, paths: string[], backend?: IpcAgentBackendId) => void): () => void {
 		this.#hostSessionsDeleted.add(listener);
 		return () => this.#hostSessionsDeleted.delete(listener);
 	}
 
-	#sessionsDeleted(hostId: string, raw: readonly unknown[]): void {
+	#sessionsDeleted(hostId: string, raw: readonly unknown[], rawBackend?: unknown): void {
 		const paths = raw.filter((path): path is string => typeof path === "string" && path !== "");
 		if (paths.length === 0) return;
-		for (const listener of this.#hostSessionsDeleted) listener(hostId, paths);
+		// An unreadable or omp backend records the path's tombstone, as an older host's push does.
+		const parsed = parseIpcAgentBackendId(rawBackend);
+		const backend = parsed?.kind === "omp" ? undefined : parsed;
+		for (const listener of this.#hostSessionsDeleted) listener(hostId, paths, backend);
 	}
 
 	/** A tab on a known host; throws `remote_unknown_device` when the host is not known. */
@@ -1317,7 +1322,7 @@ export class RemoteDevices {
 			}
 			if (event === SESSIONS_DELETED_EVENT) {
 				const reply = SessionsDeletedReply.safeParse(data);
-				if (reply.success) this.#sessionsDeleted(deviceId, reply.data.paths);
+				if (reply.success) this.#sessionsDeleted(deviceId, reply.data.paths, reply.data.backend);
 				return;
 			}
 			if (event === REMOTE_OPENED_EVENT) {

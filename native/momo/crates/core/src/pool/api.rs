@@ -2249,9 +2249,10 @@ impl Ctx {
         &self,
         device: &str,
         paths: &[String],
+        backend: Option<crate::agent::BackendId>,
     ) -> R<Value> {
         for path in paths {
-            crate::sessions::deleted::add(path, Some(device));
+            crate::sessions::deleted::add_of(path, Some(device), backend);
         }
         let held: Vec<String> = self.with(|pool| {
             pool.entries

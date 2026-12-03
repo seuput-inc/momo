@@ -637,7 +637,12 @@ fn dispatch(ctx: Ctx, method: &str, p: P) -> Outcome {
         }),
         "deviceSessionFiles" => now(ctx.device_session_files(&p.s("device").unwrap_or_default())),
         "closeHostDeletedSessions" => later(async move {
-            ctx.close_host_deleted_sessions(&p.s("device")?, &p.strings("paths"))
+            // `backend`: whose native session ids the paths are; the tombstones then block only that backend's.
+            let backend = p
+                .has("backend")
+                .then(|| p.v("backend"))
+                .and_then(|v| serde_json::from_value::<crate::agent::BackendId>(v).ok());
+            ctx.close_host_deleted_sessions(&p.s("device")?, &p.strings("paths"), backend)
                 .await
         }),
         "setTabTask" => {

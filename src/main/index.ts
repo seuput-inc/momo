@@ -70,6 +70,7 @@ import { ECC_PREF } from "../shared/ecc";
 import { IDLE_STOP_PREF, idleStopQuietMs } from "../shared/idle-stop";
 import {
 	IPC_EVENTS,
+	type IpcAgentBackendId,
 	type IpcRemoveFromComputerResult,
 	type LocalBuildRequest,
 	type SessionKind,
@@ -680,8 +681,8 @@ function closeFinishedTabs(device: string | undefined, state: Pick<SidebarProjec
 }
 
 /** Paired host `host` deleted these sessions: the tabs here on them close and the delete is remembered under that host. */
-function closeHostDeletedTabs(host: string, paths: readonly string[]): void {
-	const closed = sidecarPool.closeHostDeletedSessions(host, paths);
+function closeHostDeletedTabs(host: string, paths: readonly string[], backend?: IpcAgentBackendId): void {
+	const closed = sidecarPool.closeHostDeletedSessions(host, paths, backend);
 	if (closed.length === 0) return;
 	writeRuntimeLog({
 		source: "tab-layout",
@@ -2360,7 +2361,7 @@ const appStartup = app.whenReady().then(async () => {
 	// A session its host deleted closes every tab here on it, asleep ones too: told as it is deleted
 	// (`host.sessionsDeleted`) and, for a delete this computer was off the link for, asked as the link comes up
 	// (`sessions.deleted`, the paths this computer's tabs on that host hold; an older host answers none).
-	devices.onHostSessionsDeleted((host, paths) => closeHostDeletedTabs(host, paths));
+	devices.onHostSessionsDeleted((host, paths, backend) => closeHostDeletedTabs(host, paths, backend));
 	devices.onHostOnline(host => {
 		const held = sidecarPool.deviceSessionFiles(host);
 		if (held.length === 0) return;

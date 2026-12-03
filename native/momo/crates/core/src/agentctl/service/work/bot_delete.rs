@@ -17,7 +17,7 @@ enum Action {
     Chat,
     Hosted,
     Native(BackendId),
-    Journal,
+    Journal(BackendId),
     Worker,
     Keep,
 }
@@ -78,7 +78,7 @@ impl DeletePlan {
         let mut counts = [0usize; 3];
         for ((device, session), action) in &self.0 {
             let class = match action {
-                Action::Chat | Action::Native(_) | Action::Hosted | Action::Journal => 0,
+                Action::Chat | Action::Native(_) | Action::Hosted | Action::Journal(_) => 0,
                 Action::Worker => 1,
                 Action::Keep => 2,
             };
@@ -90,7 +90,10 @@ impl DeletePlan {
             field(&mut hash, session);
             match action {
                 Action::Native(backend) => field(&mut hash, &backend.to_string()),
-                Action::Journal => field(&mut hash, "closed native journal"),
+                Action::Journal(backend) => {
+                    field(&mut hash, "closed native journal");
+                    field(&mut hash, &backend.to_string());
+                }
                 Action::Hosted => field(&mut hash, "hosted tab"),
                 _ => {}
             }
@@ -99,29 +102,18 @@ impl DeletePlan {
         json!({ "chats": chats, "workers": workers, "kept": kept, "digest": crate::hex(&hash.finalize()) })
     }
 
-    /// What a completed delete removed, for the owner's views to drop exactly that: each chat, worker and native or
-    /// hosted session (`path`, a tab-only chat's tab id) and the paired computer it was on (`device`). A kept worker
-    /// is not in it: its session stays.
-    pub(super) fn deleted(&self) -> Value {
-        Value::Array(
-            self.0
-                .iter()
-                .filter(|(_, action)| **action != Action::Keep)
-                .map(|((device, path), _)| match device {
-                    Some(device) => json!({ "path": path, "device": device }),
-                    None => json!({ "path": path }),
-                })
-                .collect(),
-        )
-    }
-
     pub(super) fn chats(&self) -> impl Iterator<Item = &String> {
         self.0
             .iter()
             .filter_map(|((_, path), action)| (*action == Action::Chat).then_some(path))
     }
 
-    pub(super) async fn apply(&self, control: &AgentControl, id: &str) -> R<()> {
+    /// Runs the plan and returns what it removed, for the owner's views to drop exactly that: each chat, worker and
+    /// native or hosted session (`path`, a tab-only chat's tab id) and the paired computer it was on (`device`). Only a
+    /// cleanup that succeeded is in it: a kept worker's session stays, and one skipped (gone already, or on a computer
+    /// that is offline) was not removed here.
+    pub(super) async fn apply(&self, control: &AgentControl, id: &str) -> R<Value> {
+        let mut deleted = Vec::new();
         let mut pending = self.0.iter();
         while let Some(((device, session), action)) = pending.next() {
             let cleaned = match action {
@@ -141,12 +133,18 @@ impl DeletePlan {
                         .await;
                     match closed {
                         Err(error) if !skip_cleanup(&error, session, false) => Err(error),
-                        _ => self.delete_journal(
-                            AdapterRegistry::journal_id(*backend, session).as_deref(),
-                        ),
+                        // The tombstone only once the journal is gone: a refused delete leaves none.
+                        _ => self
+                            .delete_journal(
+                                AdapterRegistry::journal_id(*backend, session).as_deref(),
+                                *backend,
+                            )
+                            .map(|()| {
+                                crate::sessions::deleted::add_of(session, None, Some(*backend));
+                            }),
                     }
                 }
-                Action::Journal => self.delete_journal(Some(session)),
+                Action::Journal(backend) => self.delete_journal(Some(session), *backend),
                 _ => {
                     control
                         .host
@@ -154,8 +152,8 @@ impl DeletePlan {
                         .await
                 }
             };
-            if let Err(error) = cleaned
-                && !skip_cleanup(&error, session, device.is_some())
+            if let Err(error) = &cleaned
+                && !skip_cleanup(error, session, device.is_some())
             {
                 let left = pending
                     .map(|((host, path), _)| {
@@ -173,6 +171,12 @@ impl DeletePlan {
                     error.message()
                 ));
             }
+            if cleaned.is_ok() && *action != Action::Keep {
+                deleted.push(match device {
+                    Some(device) => json!({ "path": session, "device": device }),
+                    None => json!({ "path": session }),
+                });
+            }
             if matches!(action, Action::Worker | Action::Keep) {
                 control.bots().change(id, |bot| {
                     bot.workers
@@ -181,17 +185,19 @@ impl DeletePlan {
                 control.bots_changed();
             }
         }
-        Ok(())
+        Ok(Value::Array(deleted))
     }
 
-    fn delete_journal(&self, id: Option<&str>) -> R<()> {
+    fn delete_journal(&self, id: Option<&str>, backend: BackendId) -> R<()> {
         if let (Some(store), Some(id)) = (
             crate::agent::ipc::shared_service()
                 .registry()
                 .journal_store(),
             id,
         ) {
-            store.delete(id).map_err(|e| Fail::Tool(e.to_string()))?;
+            store
+                .delete(id, Some(backend))
+                .map_err(|e| Fail::Tool(e.to_string()))?;
         }
         Ok(())
     }
@@ -347,7 +353,9 @@ impl AgentControl {
                                     == Some(&id)
                         })
                 {
-                    plan.0.entry((None, id)).or_insert(Action::Journal);
+                    plan.0
+                        .entry((None, id))
+                        .or_insert(Action::Journal(header.backend));
                 }
             }
         }

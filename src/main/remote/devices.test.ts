@@ -662,8 +662,10 @@ describe("the tabs a host keeps for this device", () => {
 
 	it("hears the sessions the host deletes as it deletes them, and asks which of its tabs' sessions are deleted", async () => {
 		const { a, b, hostId } = await rig.connected();
-		const heard: Array<[string, string[]]> = [];
-		a.devices.onHostSessionsDeleted((host, paths) => heard.push([host, paths]));
+		const heard: Array<[string, string[], unknown?]> = [];
+		a.devices.onHostSessionsDeleted((host, paths, backend) =>
+			heard.push(backend ? [host, paths, backend] : [host, paths]),
+		);
 		b.services.call.mockImplementation(async (_peer, method, params) =>
 			method === "sessions.deleted"
 				? { paths: SessionsDeletedParams.parse(params).paths.filter(path => path.includes("gone")) }
@@ -674,7 +676,17 @@ describe("the tabs a host keeps for this device", () => {
 		conn.emit(SESSIONS_DELETED_EVENT, { paths: ["/s/a.jsonl", 7, "/s/b.jsonl"] });
 		conn.emit(SESSIONS_DELETED_EVENT, { paths: [] });
 		conn.emit(SESSIONS_DELETED_EVENT, "not a list");
-		await vi.waitFor(() => expect(heard).toEqual([[hostId, ["/s/a.jsonl", "/s/b.jsonl"]]]));
+		// A native session's delete names its backend: the device's tombstone blocks only that backend's session.
+		const codex = { kind: "provider_cli", provider: "codex" };
+		conn.emit(SESSIONS_DELETED_EVENT, { paths: ["native-id"], backend: codex });
+		conn.emit(SESSIONS_DELETED_EVENT, { paths: ["omp-id"], backend: { kind: "omp" } });
+		await vi.waitFor(() =>
+			expect(heard).toEqual([
+				[hostId, ["/s/a.jsonl", "/s/b.jsonl"]],
+				[hostId, ["native-id"], codex],
+				[hostId, ["omp-id"]],
+			]),
+		);
 	});
 
 	it("ignores a host that does not know `sessions.deleted` (an older Momo)", async () => {

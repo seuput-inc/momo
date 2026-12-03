@@ -2493,9 +2493,14 @@ export class SidecarPool {
 	 * Paired host `device` deleted these sessions (`host.sessionsDeleted`, or its `sessions.deleted` answer as the link
 	 * came up): every tab here on one closes as a delete's does, asleep, ready or running (a running one stops as
 	 * closing a tab does), the tombstones are recorded under that host so no restore brings them back; the ids closed.
+	 * `backend`: the backend whose native session ids the paths are; its tombstones then block only that backend's.
 	 */
-	closeHostDeletedSessions(device: string, sessionPaths: readonly string[]): string[] {
-		return this.#call<string[]>("closeHostDeletedSessions", { device, paths: sessionPaths });
+	closeHostDeletedSessions(device: string, sessionPaths: readonly string[], backend?: IpcAgentBackendId): string[] {
+		return this.#call<string[]>("closeHostDeletedSessions", {
+			device,
+			paths: sessionPaths,
+			...(backend ? { backend } : {}),
+		});
 	}
 
 	/** Name a tab after it exists (a relaunched one, from its saved session); a new tab gets its task in `acquire`. */

@@ -272,7 +272,7 @@ fn a_crash_after_the_rename_reads_as_moved() {
     );
     record.save().unwrap();
     // A session handed back to a path this computer once left: the crash came before the commit cleared it.
-    crate::sessions::deleted::add(&path, None);
+    crate::sessions::deleted::add_of(&path, None, None);
     assert_eq!(
         abort(&of(&world, "macbook")).unwrap(),
         json!({ "state": "moved", "sessionPath": path })
@@ -387,7 +387,7 @@ fn a_session_handed_back_to_a_path_it_once_left_is_listed_again() {
     let world = world("back");
     send_all(&world);
     let path = target(&world).to_string_lossy().into_owned();
-    crate::sessions::deleted::add(&path, None);
+    crate::sessions::deleted::add_of(&path, None, None);
     assert!(crate::sessions::deleted::has(&path, None));
     commit(&landing(&world, "macbook")).unwrap();
     assert!(!crate::sessions::deleted::has(&path, None));

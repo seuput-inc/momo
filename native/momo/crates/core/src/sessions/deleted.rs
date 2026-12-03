@@ -405,11 +405,11 @@ pub(crate) fn has_of(path: &str, device: Option<&str>, backend: Option<BackendId
     })
 }
 
-/// Records a deletion in the profile's record.
-pub(crate) fn add(path: &str, device: Option<&str>) {
+/// Records a deletion in the profile's record; with `backend`, it blocks only that backend's session at `path`.
+pub(crate) fn add_of(path: &str, device: Option<&str>, backend: Option<BackendId>) {
     let current = stores().current.clone();
     with(current.as_deref(), |store| {
-        store.add(path, device, now_ms(), None)
+        store.add(path, device, now_ms(), backend)
     });
 }
 

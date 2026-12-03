@@ -94,8 +94,13 @@ describe("deleteSession", () => {
 		await deleteSession(fake, nativeId, "host-b", async () => {}, undefined, codex);
 		expect(deletedSessions().has(nativeId, "host-b", codex)).toBe(true);
 		expect(deletedSessions().has(nativeId, "host-b", claude)).toBe(false);
+		// The paired devices' notice carries the backend too, so their tombstones are scoped the same way.
+		const closeSessionTabs = vi.fn(async () => () => {});
+		await deleteSession(fake, "told-native-id", undefined, async () => {}, { closeSessionTabs }, codex);
+		expect(closeSessionTabs).toHaveBeenCalledWith("told-native-id", codex);
 		// Stock files stay unscoped, whoever asks.
-		await deleteSession(fake, "/s/stock.jsonl", undefined, async () => {}, undefined, { kind: "omp" });
+		await deleteSession(fake, "/s/stock.jsonl", undefined, async () => {}, { closeSessionTabs }, { kind: "omp" });
+		expect(closeSessionTabs).toHaveBeenLastCalledWith("/s/stock.jsonl", undefined);
 		expect(deletedSessions().has("/s/stock.jsonl", undefined, codex)).toBe(true);
 	});
 

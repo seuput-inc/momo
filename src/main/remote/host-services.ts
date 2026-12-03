@@ -57,6 +57,7 @@ import { BOT_CREATE_REFUSED, type SharedBotsDelta } from "../../shared/bots";
 import { codedError, ipcErrorCode, isIpcErrorCode } from "../../shared/ipc-error-codes";
 import {
 	HOST_UPDATE_ACTIONS,
+	type IpcAgentBackendId,
 	type IpcCutOff,
 	type IpcScheduledRetry,
 	type RemoteOpenedTab,
@@ -4099,7 +4100,7 @@ export class LocalHostServices implements HostServices {
 	 * session. A device off the link learns it as its link comes up (`sessions.deleted`) or at its next `tab.open`
 	 * (`session_deleted`).
 	 */
-	async closeSessionTabs(sessionPath: string): Promise<() => void> {
+	async closeSessionTabs(sessionPath: string, backend?: IpcAgentBackendId): Promise<() => void> {
 		const canonical = canonicalLocalPath(sessionPath);
 		const held = [...this.#tabs.values()].filter(tab => sameLocalSession(tab.sessionFile, sessionPath, canonical));
 		if (held.some(tab => runBusy(tab.run) || Boolean(tab.awaitingStarts?.size)))
@@ -4128,7 +4129,8 @@ export class LocalHostServices implements HostServices {
 					name: "sessionDeleted",
 					arg: file ?? sessionPath,
 				} satisfies TabEventMessage);
-			for (const conn of this.#conns) emitSafely(conn, SESSIONS_DELETED_EVENT, { paths: noticePaths });
+			for (const conn of this.#conns)
+				emitSafely(conn, SESSIONS_DELETED_EVENT, { paths: noticePaths, ...(backend ? { backend } : {}) });
 		};
 	}
 

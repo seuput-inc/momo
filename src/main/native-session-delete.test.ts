@@ -263,6 +263,7 @@ describe("deleteNativeSessionJournal (B1 + B2)", () => {
 			{ ...base, version: 1, createdAtMs: 1.25 },
 			{ ...base, version: 1, createdAtMs: "1700000000000" },
 			{ ...base, version: 1, createdAtMs: 1, metadata: { tab: 7 } },
+			{ ...base, version: 1, createdAtMs: 1, metadata: null },
 			{ ...base, version: 1, createdAtMs: 1, cwd: 3 },
 		]) {
 			const line = `${JSON.stringify(bad)}

@@ -776,6 +776,9 @@ export interface ClosedTab {
 /** Closed tabs remembered for reopening, oldest dropped first. */
 const CLOSED_TAB_LIMIT = 20;
 
+/** The empty start tab a window's last closed tab gives way to (`openTab` only reads it). */
+const START_TAB = { work: true, placeholder: true } as const;
+
 export interface TabsStore {
 	tabs: SessionTab[];
 	activeTabId: string | null;
@@ -1023,7 +1026,7 @@ export const useTabsStore = create<TabsStore>()((set, get) => ({
 		if (webRuntime() && list.length === 0 && get().tabs.every(tab => tab.ghost) && !openingStartTab) {
 			openingStartTab = true;
 			try {
-				await get().openTab({ work: true, placeholder: true });
+				await get().openTab(START_TAB);
 			} finally {
 				openingStartTab = false;
 			}
@@ -1811,14 +1814,14 @@ export const useTabsStore = create<TabsStore>()((set, get) => ({
 				dropTab(tab.id);
 				if (get().tabs.length === 0)
 					await get()
-						.openTab({ work: true, placeholder: true })
+						.openTab(START_TAB)
 						.catch(() => null);
 			} else if (tabOwnsUnsavedEdits(tab.id)) {
 				useUiStore.getState().holdTabClose(tab.id);
 				return false;
 			} else if (alreadyClosedOnHost) {
 				closedTabIds.add(tab.id);
-				if (liveTabCount(get().tabs) <= 1 && (await get().openTab({ work: true, placeholder: true })) === null) {
+				if (liveTabCount(get().tabs) <= 1 && (await get().openTab(START_TAB)) === null) {
 					closedTabIds.delete(tab.id);
 					return false;
 				}
@@ -1848,7 +1851,7 @@ export const useTabsStore = create<TabsStore>()((set, get) => ({
 					let spawnError: unknown = null;
 					const openReplacement = () =>
 						get()
-							.openTab({ work: true, placeholder: true })
+							.openTab(START_TAB)
 							.catch((error: unknown) => {
 								spawnError ??= error;
 								return null;
@@ -1866,7 +1869,7 @@ export const useTabsStore = create<TabsStore>()((set, get) => ({
 				}
 			} else {
 				closedTabIds.add(tab.id);
-				if (liveTabCount(get().tabs) <= 1 && (await get().openTab({ work: true, placeholder: true })) === null) {
+				if (liveTabCount(get().tabs) <= 1 && (await get().openTab(START_TAB)) === null) {
 					closedTabIds.delete(tab.id);
 					return false;
 				}
@@ -1877,7 +1880,12 @@ export const useTabsStore = create<TabsStore>()((set, get) => ({
 				}
 			}
 		}
-		set(current => ({ closedTabs: current.closedTabs.filter(entry => entry.sessionPath !== sessionPath) }));
+		// The same path on another computer is another session (without a tab, the path's on any).
+		set(current => ({
+			closedTabs: current.closedTabs.filter(
+				entry => entry.sessionPath !== sessionPath || (tab && entry.device !== tab.device),
+			),
+		}));
 		return true;
 	},
 

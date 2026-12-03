@@ -629,8 +629,9 @@ impl JournalStore {
 
     /// Deletes a journal file from disk, returning `true` if a file was removed. Only a regular file (never a link)
     /// under a trusted root (`trusted_root`) whose first line is this journal's `JournalHeader` is removed: a bot's
-    /// or a session's delete never reaches a file outside the profile or another journal.
-    pub fn delete(&self, journal_id: &str) -> Result<bool, AgentError> {
+    /// or a session's delete never reaches a file outside the profile or another journal. With `backend`, the header
+    /// must name that backend too: another provider's journal of the same id is never removed for it.
+    pub fn delete(&self, journal_id: &str, backend: Option<BackendId>) -> Result<bool, AgentError> {
         let path = self.path_for(journal_id)?;
         let lock = journal_lock_for(&path);
         let _guard = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -647,11 +648,17 @@ impl JournalStore {
         };
         same_journal_file(&before, &file.metadata()?)?;
         // The header names the stem (`direct:<id>` is the same journal as `<id>`).
-        if read_journal_header(file, validate_journal_id(journal_id)?)?.is_none() {
-            return Err(untrusted_journal(
-                &path,
-                "does not start with this journal's header",
-            ));
+        match read_journal_header(file, validate_journal_id(journal_id)?)? {
+            None => {
+                return Err(untrusted_journal(
+                    &path,
+                    "does not start with this journal's header",
+                ));
+            }
+            Some(header) if backend.is_some_and(|backend| backend != header.backend) => {
+                return Err(untrusted_journal(&path, "belongs to another backend"));
+            }
+            Some(_) => {}
         }
         // Checked again right before the unlink: a root or file swapped for a link meanwhile is refused.
         if !self.trusted_root()? {
@@ -1118,7 +1125,7 @@ impl CliTranscriptJournal {
         let Some(store) = &self.store else {
             return Ok(());
         };
-        store.delete(&cli_journal_id(self.backend, native_id))?;
+        store.delete(&cli_journal_id(self.backend, native_id), Some(self.backend))?;
         Ok(())
     }
 
@@ -1347,7 +1354,7 @@ mod tests {
         let root = profile.join("agent-journals");
         redirect_dir(&outside, &root);
         let store = JournalStore::new(&root);
-        assert!(store.delete("victim").is_err());
+        assert!(store.delete("victim", None).is_err());
         assert!(store.header("victim").is_err());
         assert!(outside.join("victim.jsonl").is_file());
     }
@@ -1358,7 +1365,7 @@ mod tests {
         let root = dir.path().join("agent-journals");
         let store = JournalStore::new(&root);
         // No root yet: nothing to delete.
-        assert!(!store.delete("sess").unwrap());
+        assert!(!store.delete("sess", None).unwrap());
         let backend = BackendId::DirectApi(DirectApiProvider::Anthropic);
         store
             .create_if_absent(&JournalHeader::new("sess", backend))
@@ -1373,19 +1380,23 @@ mod tests {
             ),
         )
         .unwrap();
-        assert!(store.delete("other").is_err());
+        assert!(store.delete("other", None).is_err());
         assert!(root.join("other.jsonl").is_file());
         // A file with no header at all is refused too.
         fs::write(root.join("bare.jsonl"), "not a header\n").unwrap();
-        assert!(store.delete("bare").is_err());
+        assert!(store.delete("bare", None).is_err());
         assert!(root.join("bare.jsonl").is_file());
-        assert!(store.delete("sess").unwrap());
+        // Another backend's journal of this id is not this backend's to delete.
+        let other_backend = BackendId::DirectApi(DirectApiProvider::OpenRouter);
+        assert!(store.delete("sess", Some(other_backend)).is_err());
+        assert!(root.join("sess.jsonl").is_file());
+        assert!(store.delete("sess", Some(backend)).unwrap());
         assert!(!root.join("sess.jsonl").exists());
         // A Direct API id names the same journal with or without its `direct:` prefix.
         store
             .create_if_absent(&JournalHeader::new("direct-one", backend))
             .unwrap();
-        assert!(store.delete("direct:direct-one").unwrap());
+        assert!(store.delete("direct:direct-one", None).unwrap());
         assert!(!root.join("direct-one.jsonl").exists());
     }
 
@@ -1500,8 +1511,8 @@ mod tests {
         assert_eq!(handle.checkpoint_cursor.as_deref(), Some("3"));
 
         assert_eq!(store.list_ids().unwrap(), vec!["sess-42".to_owned()]);
-        assert!(store.delete("sess-42").unwrap());
-        assert!(!store.delete("sess-42").unwrap());
+        assert!(store.delete("sess-42", None).unwrap());
+        assert!(!store.delete("sess-42", None).unwrap());
     }
 
     #[test]

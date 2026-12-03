@@ -245,9 +245,10 @@ function isRustJournalHeader(header: Record<string, unknown>): boolean {
 	if (!isUnsignedInteger(header.createdAtMs, Number.MAX_SAFE_INTEGER)) return false;
 	if (!isOptionalString(header.cwd) || !isOptionalString(header.model) || !isOptionalString(header.systemPrompt))
 		return false;
+	// Rust's `metadata` is a map with a default, not an `Option`: omitted reads, `null` is refused.
 	const metadata = header.metadata;
-	if (metadata === undefined || metadata === null) return true;
-	if (typeof metadata !== "object" || Array.isArray(metadata)) return false;
+	if (metadata === undefined) return true;
+	if (typeof metadata !== "object" || metadata === null || Array.isArray(metadata)) return false;
 	return Object.values(metadata).every(value => typeof value === "string");
 }
 

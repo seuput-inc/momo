@@ -1243,4 +1243,5 @@ export const SESSIONS_DELETED_MAX_PATHS = 2000;
 export const SessionsDeletedParams = z
 	.object({ paths: z.array(z.string().min(1).max(4096)).max(SESSIONS_DELETED_MAX_PATHS) })
 	.strict();
-export const SessionsDeletedReply = z.object({ paths: z.array(z.unknown()) });
+/** `backend` (the push only): the backend whose native session id the paths are; the tombstones block only its session. */
+export const SessionsDeletedReply = z.object({ paths: z.array(z.unknown()), backend: z.unknown().optional() });

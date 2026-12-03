@@ -23,18 +23,24 @@ export async function pruneDeletedBotTabs(
 ): Promise<void> {
 	if (bot.deleted.length === 0) return;
 	const pathOptions = sessionPathOptionsForPlatform();
+	// A tab with a session file counts by that file only: one that held a deleted chat and switched to another session
+	// is not the deleted chat (a tab-only chat, by the tab id core named, has no file yet).
 	const confirmed = (entry: { id?: string; device?: string; sessionPath?: string }): boolean =>
 		bot.deleted.some(
 			item =>
 				(item.device ?? bot.device) === entry.device &&
-				(item.path === entry.id ||
-					Boolean(entry.sessionPath && sameSessionPath(item.path, entry.sessionPath, pathOptions))),
+				(entry.sessionPath ? sameSessionPath(item.path, entry.sessionPath, pathOptions) : item.path === entry.id),
 		);
-	const matching: SessionTab[] = get().tabs.filter(confirmed);
+	const matching = get()
+		.tabs.filter(confirmed)
+		.map(tab => tab.id);
 	if (matching.length > 0) {
 		const listed = await window.omp.tabs.list().catch(() => null);
 		const liveOnHost = listed ? new Set(listed.map(info => info.tabId)) : null;
-		for (const tab of matching) {
+		for (const id of matching) {
+			// Read again after each await: a tab that now holds a live session is not closed.
+			const tab: SessionTab | undefined = get().tabs.find(entry => entry.id === id);
+			if (!tab || !confirmed(tab)) continue;
 			if (tab.ghost || (liveOnHost !== null && !liveOnHost.has(tab.id))) {
 				// Ghost tab or already closed on the host by core's confirmed deletion: drop cleanly.
 				await get().closeDeletedSession(tab.sessionPath ?? "", tab.id, {
