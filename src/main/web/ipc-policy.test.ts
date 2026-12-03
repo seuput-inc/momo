@@ -174,6 +174,11 @@ describe("IPC channel policy", () => {
 		expect(IPC_POLICY[IPC_COMMANDS.FS_LIST]).toMatchObject({ permission: "workspace" });
 	});
 
+	it("pushes the CLI tools' state only to a device that may read it", () => {
+		expect(IPC_POLICY[IPC_EVENTS.CLI_TOOLS_STATE]).toMatchObject({ dir: "push", permission: "workspace" });
+		expect(IPC_POLICY[IPC_COMMANDS.CLI_TOOLS_GET_STATE]).toMatchObject({ permission: "workspace" });
+	});
+
 	it("says what the web side does for every channel it does not pass through", () => {
 		for (const [channel, policy] of Object.entries(IPC_POLICY) as [IpcChannel, (typeof IPC_POLICY)[IpcChannel]][]) {
 			if (policy.mode === "pass" || policy.mode === "boundary" || policy.mode === "core") continue;

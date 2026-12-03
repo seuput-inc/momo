@@ -45,7 +45,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 use self::io::{CliIo, SystemIo};
-use self::layout::{Layout, StagingGuard, dir_writable, make_executable};
+use self::layout::{Layout, dir_writable, make_executable};
 use self::recipes::{Payload, Platform, Release};
 use crate::agent::backends::detect::{DiscoveryEnv, cli_descriptor, detect_cli_in};
 use crate::agent::types::{BackendId, ProviderCliKind};
@@ -304,12 +304,15 @@ impl CliManager {
             scheduler: Mutex::new(false),
             me: me.clone(),
         });
-        // Nothing runs or installs yet: an earlier launch's leftovers (a crash's staging, an unused version) go.
+        // Nothing runs or installs yet: an earlier launch's leftovers (a crash's staging, an unused version) go. A
+        // `current` that cannot be read now (a Windows lock, a torn write) removes no version: it may name any.
         if let Some(layout) = &manager.layout {
             for kind in MANAGED {
                 let bin = binary_of(kind);
-                let current = layout.current(bin);
-                layout.prune(bin, current.as_deref(), &[], true);
+                layout.sweep_staging(bin);
+                if let Ok(current) = layout.read_current(bin) {
+                    layout.prune(bin, current.as_deref(), &[]);
+                }
             }
         }
         manager.publish_overlay();
@@ -713,8 +716,8 @@ impl CliManager {
             let exe = self.promote(kind, layout, &release.version, None)?;
             return Ok((release.version, exe));
         }
-        let staging = layout.create_staging(bin)?;
-        let _cleanup = StagingGuard(staging.clone());
+        let cleanup = layout.create_staging(bin)?;
+        let staging = cleanup.path().to_path_buf();
         let pkg = staging.join("pkg");
         std::fs::create_dir(&pkg).map_err(|e| e.to_string())?;
         let payload = staging.join("download");
@@ -821,7 +824,7 @@ impl CliManager {
         }
         let exe = layout.verified_file(&final_dir, &exe_rel)?;
         layout.set_active(bin, version)?;
-        layout.prune(bin, Some(version), &self.in_use(kind), false);
+        layout.prune(bin, Some(version), &self.in_use(kind));
         drop(promoting);
         self.publish_overlay();
         Ok(exe)
@@ -927,6 +930,20 @@ impl CliManager {
         self.check_with(kind, true, Some(Origin::Manual)).await
     }
 
+    /// The in-place update waits for the running processes. An earlier "Update now" stays the person's own request
+    /// when an automatic check defers again.
+    fn defer(&self, kind: ProviderCliKind, origin: Origin) {
+        self.save(kind, |t| {
+            t.pending_manual = (t.pending_update && t.pending_manual) || origin == Origin::Manual;
+            t.pending_update = true;
+        });
+        self.set_phase(
+            kind,
+            Phase::DeferredInUse,
+            Some("In use; updates when its sessions end"),
+        );
+    }
+
     async fn update_locked(
         &self,
         kind: ProviderCliKind,
@@ -939,28 +956,42 @@ impl CliManager {
             && dir_writable(&system)
         {
             if !self.processes(kind).is_empty() {
-                self.save(kind, |t| {
-                    t.pending_update = true;
-                    t.pending_manual = origin == Origin::Manual;
-                });
-                self.set_phase(
-                    kind,
-                    Phase::DeferredInUse,
-                    Some("In use; updates when its sessions end"),
-                );
+                self.defer(kind, origin);
                 return Ok(());
             }
             self.set_phase(kind, Phase::Updating, Some("Running the CLI's own updater"));
             // Never beside the tool-CLI updater's run on the same tool (`tools/cli`).
             let lock = system_update_lock(binary_of(kind));
-            let ran = {
-                let _one = lock.lock().await;
-                self.io.run_self_update(&system, args).await
+            let one = lock.lock().await;
+            // What may have changed while it waited: a session started, the other updater brought the copy up to
+            // date, "Keep tools up to date" was turned off.
+            if !self.processes(kind).is_empty() {
+                self.defer(kind, origin);
+                return Ok(());
+            }
+            let latest = self.status(kind).and_then(|s| s.latest);
+            let now = self.io.probe_version(&system).await;
+            let caught_up = latest.as_deref().is_some_and(|l| !newer(l, now.as_deref()));
+            let turned_off = origin == Origin::Auto && !self.auto_update();
+            let ran = if caught_up || turned_off {
+                None
+            } else {
+                Some(self.io.run_self_update(&system, args).await)
             };
+            drop(one);
             self.save(kind, |t| {
                 t.pending_update = false;
                 t.pending_manual = false;
             });
+            let Some(ran) = ran else {
+                if caught_up {
+                    self.refresh(kind).await;
+                    self.set_phase(kind, Phase::UpToDate, None);
+                } else {
+                    self.set_phase(kind, Phase::UpdateAvailable, None);
+                }
+                return Ok(());
+            };
             let version = self.io.probe_version(&system).await;
             let latest = self.status(kind).and_then(|s| s.latest);
             if ran.is_ok()
@@ -1070,7 +1101,7 @@ impl CliManager {
             let removing = lock.lock().unwrap_or_else(|e| e.into_inner());
             let bin = binary_of(kind);
             if let Some(current) = layout.current(bin) {
-                layout.prune(bin, Some(&current), &self.in_use(kind), false);
+                layout.prune(bin, Some(&current), &self.in_use(kind));
             }
             drop(removing);
         }
@@ -1195,6 +1226,18 @@ impl std::fmt::Debug for ActiveUse {
             .field("used", &self.used)
             .finish()
     }
+}
+
+/// Whether the process's manager counts a running process of the CLI named `tool` (`claude`, `codex`, `agy`): the
+/// tool-CLI updater (`tools/cli`) waits rather than replace it under a session.
+pub fn cli_running(tool: &str) -> bool {
+    let Some(manager) = shared() else {
+        return false;
+    };
+    MANAGED
+        .into_iter()
+        .find(|&kind| binary_of(kind) == tool)
+        .is_some_and(|kind| !manager.processes(kind).is_empty())
 }
 
 /// One lock per tool for updating the person's own copy in place, shared with the tool-CLI updater (`tools/cli`):

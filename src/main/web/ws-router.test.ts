@@ -529,6 +529,20 @@ describe("channel policy and grants", () => {
 		expect(other.socket.frames("evt").map(e => e.ch)).not.toContain(SCHEDULES_STATE);
 	});
 
+	it("pushes the CLI tools' progress only to a device that may read it (workspace, as cli-tools:get-state)", async () => {
+		const state = { autoUpdate: true, tools: [] };
+		const reader = await rig({ grants: ["workspace"] });
+		const revoked = await rig({ grants: ["device-self"] });
+		for (const r of [reader, revoked]) {
+			r.windows.windowFor("dev1").webContents.send(IPC_EVENTS.CLI_TOOLS_STATE, state);
+			await r.host.flush();
+		}
+		expect(reader.socket.frames("evt").filter(e => e.ch === IPC_EVENTS.CLI_TOOLS_STATE)).toEqual([
+			{ t: "evt", seq: 1, ch: IPC_EVENTS.CLI_TOOLS_STATE, d: state },
+		]);
+		expect(revoked.socket.frames("evt")).toEqual([]);
+	});
+
 	it("pushes another window's file changes, their folder and paths, only to a device that may read the files (F02 delta review 4, blocker 2)", async () => {
 		const change = { cwd: "/home/me/project", gone: ["src/A"], origin: "other-window" };
 		const reader = await rig({ grants: ["workspace"] });

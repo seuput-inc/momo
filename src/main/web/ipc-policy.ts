@@ -742,7 +742,8 @@ export const IPC_POLICY: Record<IpcChannel, ChannelPolicy> = {
 	// Sent to desktop windows only: a paired page has no VM channel to act on.
 	[VMS_CHANGED]: { dir: "push", mode: "pass" },
 	[E.CLI_UPDATE_STATE]: { dir: "push", mode: "pass" },
-	[E.CLI_TOOLS_STATE]: { dir: "push", mode: "pass" },
+	// The same grant as reading it (`CLI_TOOLS_GET_STATE`): a device without `workspace` hears no progress.
+	[E.CLI_TOOLS_STATE]: { dir: "push", permission: "workspace", mode: "pass" },
 	[E.AI_MEMORY_STATE]: { dir: "push", mode: "pass" },
 	[E.EXTENSION_UPDATE_STATE]: { dir: "push", mode: "pass" },
 	[E.GITHUB_AUTH_STATE]: { dir: "push", mode: "pass" },

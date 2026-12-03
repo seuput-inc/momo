@@ -1755,3 +1755,48 @@ async fn an_update_waits_while_the_cli_manager_updates_the_same_tool_in_place() 
     })
     .await;
 }
+
+#[tokio::test]
+async fn an_update_looks_again_once_the_cli_manager_is_done_with_the_tool() {
+    // The CLI manager brought the tool up to date while this one waited for the lock: nothing runs.
+    local(async {
+        let h = harness(true);
+        *h.fake.installs.borrow_mut() = Some(codex("0.51.0"));
+        let lock = crate::agent::cli_manager::system_update_lock("codex");
+        let held = lock.lock().await;
+        let pass =
+            tokio::task::spawn_local(enqueue_pass(&h.tools, Some("codex".into()), false).unwrap());
+        until(|| h.tool("codex")["phase"] == "updating").await;
+        h.fake
+            .detections
+            .borrow_mut()
+            .insert("codex", codex("0.51.0"));
+        drop(held);
+        pass.await.unwrap().unwrap();
+        assert_eq!(h.updates(), 0);
+        let tool = h.tool("codex");
+        assert_eq!(
+            (&tool["installed"], &tool["last"]),
+            (&json!("0.51.0"), &json!({"kind": "current"}))
+        );
+    })
+    .await;
+
+    // "Keep tools up to date" was turned off while a scheduled pass waited: it does not update.
+    local(async {
+        let h = harness(true);
+        *h.fake.installs.borrow_mut() = Some(codex("0.51.0"));
+        let lock = crate::agent::cli_manager::system_update_lock("codex");
+        let held = lock.lock().await;
+        let pass =
+            tokio::task::spawn_local(enqueue_pass(&h.tools, Some("codex".into()), true).unwrap());
+        until(|| h.tool("codex")["phase"] == "updating").await;
+        h.set_pref(false);
+        drop(held);
+        pass.await.unwrap().unwrap();
+        assert_eq!(h.updates(), 0);
+        assert_eq!(h.tool("codex")["phase"], "idle");
+        assert_eq!(h.tool("codex")["installed"], "0.50.1");
+    })
+    .await;
+}

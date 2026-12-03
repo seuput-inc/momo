@@ -6,7 +6,8 @@
 //!   <bin>/current              the active version, one line, replaced atomically
 //!   <bin>/versions/<version>/  one complete install per version (claude, agy: the binary; codex: its package),
 //!                              holding `.momo-managed`, the mark that Momo made it
-//!   <bin>/.staging-<id>/       a download in progress; removed on success, on failure and at the next launch
+//!   <bin>/.staging-<id>/       a download in progress, holding `.momo-staging`; removed on success, on failure and
+//!                              at the next launch
 //! ```
 //!
 //! A new version is completed in staging, renamed into `versions/`, and only then named in `current`, so a running
@@ -31,6 +32,21 @@ static STAGING_SEQ: AtomicU64 = AtomicU64::new(0);
 /// The file inside every version folder Momo made (its contents name the CLI and version, for a person who looks).
 pub const MARKER: &str = ".momo-managed";
 const STAGING_PREFIX: &str = ".staging-";
+/// The file inside every staging folder Momo made: only a marked one is ever removed.
+const STAGING_MARKER: &str = ".momo-staging";
+
+/// `rel` as its plain names, split on `/` and `\` alike (a recipe names Codex's `bin\codex.exe` on Windows): an
+/// empty, `.` or `..` name, a root or a drive (`C:`) refuses it.
+pub fn plain_parts(rel: &str) -> Result<Vec<&str>, String> {
+    let parts: Vec<&str> = rel.split(['/', '\\']).collect();
+    if parts
+        .iter()
+        .any(|part| part.is_empty() || *part == "." || *part == ".." || part.contains(':'))
+    {
+        return Err(format!("`{rel}` is not a plain path"));
+    }
+    Ok(parts)
+}
 
 #[derive(Clone, Debug)]
 pub struct Layout {
@@ -138,14 +154,31 @@ impl Layout {
         }
     }
 
-    /// A new, empty staging folder for `bin`.
-    pub fn create_staging(&self, bin: &str) -> Result<PathBuf, String> {
+    /// A new staging folder for `bin`, carrying Momo's staging mark, removed when the guard drops.
+    pub fn create_staging(&self, bin: &str) -> Result<StagingGuard, String> {
         let tool = self.tool_dir(bin);
         self.ensure_dir(&tool)?;
         let n = STAGING_SEQ.fetch_add(1, Ordering::Relaxed);
         let staging = tool.join(format!("{STAGING_PREFIX}{}-{n}", std::process::id()));
         std::fs::create_dir(&staging).map_err(|e| format!("{}: {e}", staging.display()))?;
-        Ok(staging)
+        let guard = StagingGuard {
+            layout: self.clone(),
+            dir: staging,
+        };
+        let marker = guard.dir.join(STAGING_MARKER);
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&marker)
+            .map_err(|e| format!("{}: {e}", marker.display()))?;
+        Ok(guard)
+    }
+
+    /// Removes `dir` only when every folder from the base down to it is real and it carries the staging mark.
+    fn remove_staging(&self, dir: &Path) {
+        if self.check_dirs(dir).is_ok() && real_dir(dir) && real_file(&dir.join(STAGING_MARKER)) {
+            let _ = std::fs::remove_dir_all(dir);
+        }
     }
 
     /// Marks a finished package as Momo's before it moves into `versions/`.
@@ -173,11 +206,8 @@ impl Layout {
             return Err(format!("{} is not a folder", dir.display()));
         }
         let mut at = dir.to_path_buf();
-        let parts: Vec<&str> = rel.split('/').collect();
+        let parts = plain_parts(rel)?;
         for (i, part) in parts.iter().enumerate() {
-            if part.is_empty() || *part == "." || *part == ".." {
-                return Err(format!("`{rel}` is not a plain path"));
-            }
             at.push(part);
             let last = i + 1 == parts.len();
             let ok = if last { real_file(&at) } else { real_dir(&at) };
@@ -200,16 +230,33 @@ impl Layout {
         )
     }
 
-    /// The version `current` names, when it is a plain version (the pointer read as a regular file only).
-    pub fn current(&self, bin: &str) -> Option<String> {
-        self.check_dirs(&self.tool_dir(bin)).ok()?;
+    /// The version `current` names (the pointer read as a regular file only): `Ok(None)` only when there is no
+    /// pointer; a pointer that cannot be read or does not name a plain version (a Windows lock, a link, a torn
+    /// write) is an error, and nothing is removed on its account.
+    pub fn read_current(&self, bin: &str) -> Result<Option<String>, String> {
+        self.check_dirs(&self.tool_dir(bin))?;
         let pointer = self.pointer(bin);
-        if !real_file(&pointer) {
-            return None;
+        match std::fs::symlink_metadata(&pointer) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(format!("{}: {e}", pointer.display())),
+            Ok(meta) if is_link(&meta) || !meta.is_file() => {
+                return Err(format!("{} is not a regular file", pointer.display()));
+            }
+            Ok(_) => {}
         }
-        let text = std::fs::read_to_string(pointer).ok()?;
+        let text =
+            std::fs::read_to_string(&pointer).map_err(|e| format!("{}: {e}", pointer.display()))?;
         let version = text.trim();
-        is_plain_version(version).then(|| version.to_owned())
+        if is_plain_version(version) {
+            Ok(Some(version.to_owned()))
+        } else {
+            Err(format!("{} names no version", pointer.display()))
+        }
+    }
+
+    /// The version `current` names, when it can be read.
+    pub fn current(&self, bin: &str) -> Option<String> {
+        self.read_current(bin).ok().flatten()
     }
 
     /// A marked version folder's verified executable.
@@ -248,16 +295,11 @@ impl Layout {
         .map_err(|fault| fault.message)
     }
 
-    /// Removes every marked version folder but `keep` and those holding a path in `in_use`, plus, when
-    /// `staging_idle` (no install under way), leftover staging folders. Nothing is removed when a folder on the way
-    /// is a link, and an unmarked folder in `versions/` is never removed. Answers the versions removed.
-    pub fn prune(
-        &self,
-        bin: &str,
-        keep: Option<&str>,
-        in_use: &[PathBuf],
-        staging_idle: bool,
-    ) -> Vec<String> {
+    /// Removes every marked version folder but `keep` and those holding a path in `in_use`. Nothing is removed when
+    /// a folder on the way is a link, and an unmarked folder in `versions/` is never removed. Answers the versions
+    /// removed. Callers name `keep` from a `current` they read ([`Self::read_current`]); one they could not read
+    /// removes nothing.
+    pub fn prune(&self, bin: &str, keep: Option<&str>, in_use: &[PathBuf]) -> Vec<String> {
         let mut removed = Vec::new();
         let versions = self.versions_dir(bin);
         if self.check_dirs(&versions).is_ok()
@@ -278,36 +320,47 @@ impl Layout {
                 }
             }
         }
+        removed
+    }
+
+    /// Removes leftover staging folders of `bin` (no install under way): only marked ones reached through real
+    /// folders.
+    pub fn sweep_staging(&self, bin: &str) {
         let tool = self.tool_dir(bin);
-        if staging_idle
-            && self.check_dirs(&tool).is_ok()
-            && real_dir(&tool)
-            && let Ok(entries) = std::fs::read_dir(&tool)
-        {
-            for entry in entries.flatten() {
-                let dir = entry.path();
-                if entry
-                    .file_name()
-                    .to_string_lossy()
-                    .starts_with(STAGING_PREFIX)
-                    && real_dir(&dir)
-                {
-                    let _ = std::fs::remove_dir_all(dir);
-                }
+        if self.check_dirs(&tool).is_err() || !real_dir(&tool) {
+            return;
+        }
+        let Ok(entries) = std::fs::read_dir(&tool) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            if entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with(STAGING_PREFIX)
+            {
+                self.remove_staging(&entry.path());
             }
         }
-        removed
     }
 }
 
-/// Removes a staging folder when dropped, whatever the install's outcome.
-pub struct StagingGuard(pub PathBuf);
+/// A staging folder, removed when dropped whatever the install's outcome: only while every folder from the base
+/// down to it is still real and it still carries the staging mark.
+pub struct StagingGuard {
+    layout: Layout,
+    dir: PathBuf,
+}
+
+impl StagingGuard {
+    pub fn path(&self) -> &Path {
+        &self.dir
+    }
+}
 
 impl Drop for StagingGuard {
     fn drop(&mut self) {
-        if real_dir(&self.0) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
+        self.layout.remove_staging(&self.dir);
     }
 }
 

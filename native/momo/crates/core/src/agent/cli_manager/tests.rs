@@ -1347,3 +1347,288 @@ async fn a_deferred_automatic_update_is_dropped_once_auto_update_is_turned_off()
     .await;
     assert_eq!(h.io.self_updates.load(Ordering::SeqCst), 1);
 }
+
+#[test]
+fn a_relative_executable_path_is_plain_names_split_on_either_slash() {
+    assert_eq!(
+        layout::plain_parts("bin/codex").unwrap(),
+        vec!["bin", "codex"]
+    );
+    assert_eq!(
+        layout::plain_parts("bin\\codex.exe").unwrap(),
+        vec!["bin", "codex.exe"]
+    );
+    assert_eq!(layout::plain_parts("a/b\\c").unwrap(), vec!["a", "b", "c"]);
+    for bad in [
+        "",
+        "/bin/codex",
+        "\\bin\\codex",
+        "C:\\codex.exe",
+        "C:codex",
+        "bin/../codex",
+        "bin\\..\\codex",
+        "./codex",
+        "bin//codex",
+        "bin\\",
+    ] {
+        assert!(layout::plain_parts(bad).is_err(), "{bad}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn every_folder_on_the_way_to_an_executable_is_checked_whichever_slash_names_it() {
+    let temp = tempfile::tempdir().unwrap();
+    let layout = layout::Layout::new(temp.path().join("cli-tools"), Platform::host().unwrap());
+    let outside = temp.path().join("outside");
+    write_exe(&outside.join("codex.exe"), "1");
+    let pkg = temp.path().join("cli-tools").join("codex").join("pkg");
+    std::fs::create_dir_all(&pkg).unwrap();
+    // `bin` is a link to a folder elsewhere holding a regular file: refused for either spelling.
+    std::os::unix::fs::symlink(&outside, pkg.join("bin")).unwrap();
+    for rel in ["bin/codex.exe", "bin\\codex.exe"] {
+        let error = layout.verified_file(&pkg, rel).unwrap_err();
+        assert!(error.contains("bin"), "{rel}: {error}");
+    }
+    // Real folders all the way: found for either spelling.
+    let real = temp.path().join("cli-tools").join("codex").join("real");
+    write_exe(&real.join("bin").join("codex.exe"), "1");
+    for rel in ["bin/codex.exe", "bin\\codex.exe"] {
+        assert_eq!(
+            layout.verified_file(&real, rel).unwrap(),
+            real.join("bin").join("codex.exe")
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_staging_folder_is_removed_only_through_real_folders_and_with_its_mark() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("cli-tools");
+    let layout = layout::Layout::new(root.clone(), Platform::host().unwrap());
+    let guard = layout.create_staging("codex").unwrap();
+    let staging = guard.path().to_path_buf();
+    std::fs::write(staging.join("download"), "x").unwrap();
+    // The tool folder is moved away and a link to it takes its place before the guard drops.
+    let moved = temp.path().join("moved");
+    std::fs::rename(root.join("codex"), &moved).unwrap();
+    std::os::unix::fs::symlink(&moved, root.join("codex")).unwrap();
+    drop(guard);
+    let name = staging.file_name().unwrap();
+    assert!(
+        moved.join(name).join("download").is_file(),
+        "nothing removed through the link"
+    );
+
+    // The launch's sweep: a marked staging folder goes, an unmarked folder of the same name stays.
+    std::fs::remove_file(root.join("codex")).unwrap();
+    let guard = layout.create_staging("agy").unwrap();
+    let marked = guard.path().to_path_buf();
+    std::mem::forget(guard);
+    let unmarked = root.join("agy").join(".staging-someone-else");
+    std::fs::create_dir_all(&unmarked).unwrap();
+    layout.sweep_staging("agy");
+    assert!(!marked.exists());
+    assert!(unmarked.is_dir());
+}
+
+#[tokio::test]
+async fn an_unreadable_current_pointer_keeps_every_version() {
+    for pointer in [Some("not a version\n"), None] {
+        let h = Harness::new();
+        let kind = ProviderCliKind::ClaudeCode;
+        let rel = exe_name("claude");
+        let versions = h.root.join("claude").join("versions");
+        marked_version(&versions, kind, &rel, "2.1.0");
+        marked_version(&versions, kind, &rel, "2.2.0");
+        let current = h.root.join("claude").join("current");
+        match pointer {
+            // A torn or garbled write.
+            Some(text) => std::fs::write(&current, text).unwrap(),
+            // Not a file Momo can read (as a Windows lock or a permission error is).
+            None => std::fs::create_dir_all(&current).unwrap(),
+        }
+        let layout = layout::Layout::new(h.root.clone(), Platform::host().unwrap());
+        assert!(layout.read_current("claude").is_err());
+        let staging = layout.create_staging("claude").unwrap();
+        let leftover = staging.path().to_path_buf();
+        std::mem::forget(staging);
+
+        let _m = h.manager();
+        assert_eq!(
+            h.versions("claude"),
+            vec!["2.1.0".to_owned(), "2.2.0".to_owned()],
+            "{pointer:?}"
+        );
+        assert!(!leftover.exists(), "staging is still swept");
+    }
+
+    // No pointer at all: an unused marked version is an earlier launch's leftover.
+    let h = Harness::new();
+    let kind = ProviderCliKind::ClaudeCode;
+    marked_version(
+        &h.root.join("claude").join("versions"),
+        kind,
+        &exe_name("claude"),
+        "2.1.0",
+    );
+    let layout = layout::Layout::new(h.root.clone(), Platform::host().unwrap());
+    assert_eq!(layout.read_current("claude"), Ok(None));
+    let _m = h.manager();
+    assert!(h.versions("claude").is_empty());
+}
+
+#[tokio::test]
+async fn an_in_place_update_looks_again_once_the_other_updater_is_done() {
+    let kind = ProviderCliKind::Antigravity;
+    let held = |m: &Arc<CliManager>, auto: bool| {
+        let m = Arc::clone(m);
+        tokio::spawn(async move {
+            if auto {
+                m.check(kind, true, true).await
+            } else {
+                m.update_now(kind).await
+            }
+        })
+    };
+    let lock = system_update_lock("agy");
+
+    // (a) A session started while it waited: deferred, nothing replaced under it.
+    let h = Harness::new();
+    let system = h.system_exe("agy", "1.5.0");
+    h.io.set_latest("agy", "1.6.0");
+    let m = h.manager();
+    let mut rx = listen(&m);
+    let other = lock.lock().await;
+    let update = held(&m, false);
+    wait_for(&mut rx, |s| status_of(s, kind).phase == Phase::Updating).await;
+    let session = m.acquire(kind, system.clone());
+    drop(other);
+    update.await.unwrap().unwrap();
+    assert_eq!(m.status(kind).unwrap().phase, Phase::DeferredInUse);
+    assert_eq!(h.io.self_updates.load(Ordering::SeqCst), 0);
+    assert!(m.saved(kind).pending_manual);
+    drop(session);
+
+    // (b) The other updater brought it up to date meanwhile: nothing runs.
+    let h = Harness::new();
+    let system = h.system_exe("agy", "1.5.0");
+    h.io.set_latest("agy", "1.6.0");
+    let m = h.manager();
+    let mut rx = listen(&m);
+    let other = lock.lock().await;
+    let update = held(&m, false);
+    wait_for(&mut rx, |s| status_of(s, kind).phase == Phase::Updating).await;
+    write_exe(&system, "1.6.0");
+    drop(other);
+    update.await.unwrap().unwrap();
+    let status = m.status(kind).unwrap();
+    assert_eq!(
+        (status.phase, status.version.as_deref()),
+        (Phase::UpToDate, Some("1.6.0"))
+    );
+    assert_eq!(h.io.self_updates.load(Ordering::SeqCst), 0);
+
+    // (c) An automatic update while "Keep tools up to date" was turned off meanwhile: not run.
+    let h = Harness::new();
+    h.system_exe("agy", "1.5.0");
+    h.io.set_latest("agy", "1.6.0");
+    let m = h.manager();
+    let mut rx = listen(&m);
+    let other = lock.lock().await;
+    let update = held(&m, true);
+    wait_for(&mut rx, |s| status_of(s, kind).phase == Phase::Updating).await;
+    crate::prefs::set(
+        &h.prefs.to_string_lossy(),
+        "toolsAutoUpdate",
+        serde_json::json!(false),
+    )
+    .unwrap();
+    drop(other);
+    update.await.unwrap().unwrap();
+    assert_eq!(m.status(kind).unwrap().phase, Phase::UpdateAvailable);
+    assert_eq!(h.io.self_updates.load(Ordering::SeqCst), 0);
+    assert!(!m.saved(kind).pending_update);
+}
+
+#[tokio::test]
+async fn an_automatic_check_keeps_an_earlier_update_now_the_persons_request() {
+    let h = Harness::new();
+    let system = h.system_exe("agy", "1.5.0");
+    h.io.set_latest("agy", "1.6.0");
+    let m = h.manager();
+    let mut rx = listen(&m);
+    let kind = ProviderCliKind::Antigravity;
+    let session = m.acquire(kind, system.clone());
+    m.update_now(kind).await.unwrap();
+    assert!(m.saved(kind).pending_manual);
+    // The background pass defers again, then "Keep tools up to date" is turned off.
+    m.check(kind, true, true).await.unwrap();
+    assert!(m.saved(kind).pending_update && m.saved(kind).pending_manual);
+    crate::prefs::set(
+        &h.prefs.to_string_lossy(),
+        "toolsAutoUpdate",
+        serde_json::json!(false),
+    )
+    .unwrap();
+    drop(session);
+    wait_for(&mut rx, |s| {
+        let s = status_of(s, kind);
+        s.phase == Phase::UpToDate && s.version.as_deref() == Some("1.6.0")
+    })
+    .await;
+    assert_eq!(h.io.self_updates.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn a_huge_tar_record_stops_at_the_stream_cap_and_a_root_entry_is_skipped() {
+    use std::io::Read as _;
+    // The reader itself: past the limit, an error; up to it, the bytes.
+    let mut under = io::Bounded::new(&[1_u8; 100][..], 100);
+    let mut all = Vec::new();
+    under.read_to_end(&mut all).unwrap();
+    assert_eq!(all.len(), 100);
+    let mut over = io::Bounded::new(&[1_u8; 101][..], 100);
+    let error = over.read_to_end(&mut Vec::new()).unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
+    assert!(
+        error
+            .to_string()
+            .contains("archive exceeds max unpacked size")
+    );
+
+    let temp = tempfile::tempdir().unwrap();
+    // A PAX record of 1 MiB (which the `tar` crate would hold in memory whole) in a stream capped at 64 KiB.
+    let archive = temp.path().join("pax.tar.gz");
+    let pax = vec![b'a'; 1 << 20];
+    tar_gz(
+        &archive,
+        &[
+            ("pax", tar::EntryType::XHeader, "", &pax[..]),
+            ("codex", tar::EntryType::Regular, "", b"x"),
+        ],
+    );
+    let dest = temp.path().join("pax");
+    std::fs::create_dir(&dest).unwrap();
+    let file = std::fs::File::open(&archive).unwrap();
+    let stream = io::Bounded::new(flate2::read::GzDecoder::new(file), 64 << 10);
+    let error = io::unpack_tar(stream, &dest, 1 << 30).unwrap_err();
+    assert!(error.contains("exceeds max unpacked size"), "{error}");
+    assert!(!dest.join("codex").exists());
+
+    // The archive's own `./` root, as many tarballs list first, is not an empty path.
+    let archive = temp.path().join("root.tar.gz");
+    tar_gz(
+        &archive,
+        &[
+            ("./", tar::EntryType::Directory, "", b""),
+            (".", tar::EntryType::Directory, "", b""),
+            ("./bin/codex", tar::EntryType::Regular, "", b"version:1"),
+        ],
+    );
+    let dest = temp.path().join("root");
+    std::fs::create_dir(&dest).unwrap();
+    io::unpack_tar_gz(&archive, &dest, 1 << 20).unwrap();
+    assert!(dest.join("bin").join("codex").is_file());
+}

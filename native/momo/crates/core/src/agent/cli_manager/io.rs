@@ -284,9 +284,53 @@ fn archive_path(raw: &Path) -> Result<PathBuf, String> {
 /// [`UNPACK_MAX_ENTRIES`] entries refuse the whole package. Nothing is ever written outside `dest`: every folder on
 /// the way is made here (never a link), and a file is created new.
 pub fn unpack_tar_gz(archive: &Path, dest: &Path, max_bytes: u64) -> Result<(), String> {
-    use std::io::Read as _;
     let file = std::fs::File::open(archive).map_err(|e| format!("{}: {e}", archive.display()))?;
-    let mut tar = tar::Archive::new(flate2::read::GzDecoder::new(std::io::BufReader::new(file)));
+    let stream = Bounded::new(
+        flate2::read::GzDecoder::new(std::io::BufReader::new(file)),
+        max_bytes.saturating_add(UNPACK_HEADER_SLACK),
+    );
+    unpack_tar(stream, dest, max_bytes)
+}
+
+/// Room in the decompressed stream for the headers, padding and long-name records around `max_bytes` of files.
+pub const UNPACK_HEADER_SLACK: u64 = 64 << 20;
+
+/// A reader that fails (`InvalidData`) once more than its limit has been read: the decompressed tar stream as the
+/// `tar` crate reads it, long-name and PAX records included, which it holds in memory whole.
+pub struct Bounded<R> {
+    inner: R,
+    read: u64,
+    limit: u64,
+}
+
+impl<R> Bounded<R> {
+    pub fn new(inner: R, limit: u64) -> Self {
+        Self {
+            inner,
+            read: 0,
+            limit,
+        }
+    }
+}
+
+impl<R: std::io::Read> std::io::Read for Bounded<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = self.inner.read(buf)?;
+        self.read = self.read.saturating_add(n as u64);
+        if self.read > self.limit {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("archive exceeds max unpacked size ({} bytes)", self.limit),
+            ));
+        }
+        Ok(n)
+    }
+}
+
+/// [`unpack_tar_gz`]'s rules over a decompressed tar stream.
+pub fn unpack_tar(stream: impl std::io::Read, dest: &Path, max_bytes: u64) -> Result<(), String> {
+    use std::io::Read as _;
+    let mut tar = tar::Archive::new(stream);
     let mut unpacked = 0_u64;
     let entries = tar
         .entries()
@@ -306,6 +350,14 @@ pub fn unpack_tar_gz(archive: &Path, dest: &Path, max_bytes: u64) -> Result<(), 
             .path()
             .map_err(|e| format!("the archive names an unreadable path: {e}"))?
             .into_owned();
+        // The archive's own root (`./`), which many tarballs list first: `dest` already is it.
+        if kind.is_dir()
+            && raw
+                .components()
+                .all(|c| matches!(c, std::path::Component::CurDir))
+        {
+            continue;
+        }
         let rel = archive_path(&raw)?;
         let target = dest.join(&rel);
         if kind.is_dir() {

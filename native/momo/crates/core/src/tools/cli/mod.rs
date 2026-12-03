@@ -450,7 +450,7 @@ async fn pass(tools: Rc<Tools>, ctx: Ctx, only: Option<String>, scheduled: bool)
                 && !(scheduled && now < record.backoff.next_at)
         });
         if due {
-            check(&tools, &ctx, id, &deps).await;
+            check(&tools, &ctx, id, &deps, scheduled).await;
         }
     }
     Ok(Value::Null)
@@ -563,7 +563,28 @@ async fn latest_of(
     }
 }
 
-async fn check(tools: &Rc<Tools>, ctx: &Ctx, id: &'static str, deps: &DetectDeps) {
+/// Whether the tool runs now, so its update waits: a session of a CLI account (the CLI manager counts its processes),
+/// or on macOS a Node CLI that would break mid-run.
+async fn busy(
+    tools: &Rc<Tools>,
+    io: &Rc<dyn Io>,
+    detection: &Detection,
+    owner: &Value,
+) -> Result<bool, String> {
+    if crate::agent::cli_manager::cli_running(detection.id) {
+        return Ok(true);
+    }
+    if platform(tools) == "darwin" && waits_for_idle(detection, owner) {
+        // A test launch never scans the real processes.
+        let commands = tools.opts.test_installer.as_ref().map(|_| String::new());
+        return io.running(detection, owner, commands).await;
+    }
+    Ok(false)
+}
+
+/// Checks `id` and updates it when a newer version is out. `scheduled`: the background pass, which runs only under
+/// "Keep tools up to date".
+async fn check(tools: &Rc<Tools>, ctx: &Ctx, id: &'static str, deps: &DetectDeps, scheduled: bool) {
     let Some(detection) = tools
         .cli
         .borrow_mut()
@@ -592,17 +613,13 @@ async fn check(tools: &Rc<Tools>, ctx: &Ctx, id: &'static str, deps: &DetectDeps
     {
         return finish(tools, id, json!({"kind": "current"}));
     }
-    if platform(tools) == "darwin" && waits_for_idle(&detection, &owner) {
-        // A test launch never scans the real processes.
-        let commands = tools.opts.test_installer.as_ref().map(|_| String::new());
-        match io.running(&detection, &owner, commands).await {
-            Ok(true) => {
-                let latest = latest.clone().unwrap_or_default();
-                return finish(tools, id, json!({"kind": "deferred", "latest": latest}));
-            }
-            Ok(false) => {}
-            Err(detail) => return fail(tools, id, "check", Some(detail)),
+    match busy(tools, &io, &detection, &owner).await {
+        Ok(true) => {
+            let latest = latest.clone().unwrap_or_default();
+            return finish(tools, id, json!({"kind": "deferred", "latest": latest}));
         }
+        Ok(false) => {}
+        Err(detail) => return fail(tools, id, "check", Some(detail)),
     }
     let method = owner["method"].as_str().unwrap_or_default().to_owned();
     let request = if method == "managed" {
@@ -640,10 +657,36 @@ async fn check(tools: &Rc<Tools>, ctx: &Ctx, id: &'static str, deps: &DetectDeps
     set(tools, id, |state| state.phase = "updating");
     // Never beside the CLI manager's in-place update of the same tool (a CLI account's `claude update`).
     let lock = crate::agent::cli_manager::system_update_lock(id);
-    let ran = {
-        let _one = lock.lock().await;
-        io.run_update(tools, ctx, request).await
-    };
+    let one = lock.lock().await;
+    // What may have changed while it waited: "Keep tools up to date" turned off, the other updater brought the tool
+    // up to date, a session started.
+    if scheduled && !tools.auto_update() {
+        return set(tools, id, |state| state.phase = "idle");
+    }
+    if let Some(found) = io.detect(id, deps).await
+        && let (Some(latest), Some(now)) = (&latest, found.installed.clone())
+        && !is_newer(latest, Some(&now))
+    {
+        let path = found.real.clone();
+        if let Some(record) = tools.cli.borrow_mut().record(id) {
+            record.detection = found;
+        }
+        set(tools, id, |state| {
+            state.installed = Some(now);
+            state.path = Some(path);
+        });
+        return finish(tools, id, json!({"kind": "current"}));
+    }
+    match busy(tools, &io, &detection, &owner).await {
+        Ok(true) => {
+            let latest = latest.clone().unwrap_or_default();
+            return finish(tools, id, json!({"kind": "deferred", "latest": latest}));
+        }
+        Ok(false) => {}
+        Err(detail) => return fail(tools, id, "check", Some(detail)),
+    }
+    let ran = io.run_update(tools, ctx, request).await;
+    drop(one);
     match ran {
         ToolUpdateOutcome::Skipped => return set(tools, id, |state| state.phase = "idle"),
         ToolUpdateOutcome::Cancelled => return fail(tools, id, "cancelled", None),
