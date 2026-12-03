@@ -333,12 +333,11 @@ export class SessionIndex {
 			index: this.#id,
 			root: resolve(this.#sessionsDir),
 			bots: this.bots,
-			rows: infos.map(({ path, id, cwd, botChatId, botId, isBot }) => ({
+			rows: infos.map(({ path, id, cwd, botChatId, botId }) => ({
 				path,
 				id,
 				cwd,
 				botChatId: botChatId ?? botId,
-				isBot,
 			})),
 			kinds: this.#kindsFile,
 		});
@@ -349,6 +348,11 @@ export class SessionIndex {
 			const info = infos[row];
 			if (!info) return [];
 			if (botChatId) info.botChatId = botChatId;
+			else if (this.bots && (info.botChatId || info.botId || info.isBot)) {
+				delete info.botChatId;
+				delete info.botId;
+				delete info.isBot;
+			}
 			if (chat) {
 				info.kind = "chat";
 				return [info];

@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { botRowOwners } from "../../../shared/bot-row-owners";
 import type { SessionInfo } from "../../../shared/ipc-types";
 import type { SessionSummary } from "../../../shared/session-summary";
 import type { SessionTab } from "../../stores/tabs";
@@ -43,6 +44,24 @@ const tab = (id: string, overrides: Partial<SessionTab> = {}): SessionTab =>
 	}) as SessionTab;
 
 describe("boardCards", () => {
+	it("keeps a live bot's active card and moved project chat, leaving out the deleted bot", () => {
+		const folder = "/managed/momo",
+			botsRoot = "/managed";
+		const computer = {
+			botsRoot,
+			botRows: botRowOwners([{ folder, home: null, sessions: [] }]),
+			sessions: [
+				info("moved", "", { cwd: "/code/app", botChatId: "deleted" }),
+				info("orphan", "", { cwd: "/managed/deleted", botChatId: "deleted" }),
+			],
+			summaries: [summary("live", { cwd: folder, status: "running" })],
+		};
+		const cards = boardCards([computer], []);
+		expect(cards.map(c => [c.sessionPath, c.lane])).toEqual([
+			["/s/moved.jsonl", "idle"],
+			["/s/live.jsonl", "working"],
+		]);
+	});
 	it("puts each session in one lane by its computer's summary and this window's unseen finish", () => {
 		const cards = boardCards(
 			[

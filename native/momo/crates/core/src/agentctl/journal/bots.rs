@@ -224,7 +224,6 @@ pub(crate) struct BotFolders {
     keys: std::cell::RefCell<std::collections::HashMap<String, String>>,
     root: String,
     folders: std::collections::HashMap<String, String>,
-    ids: std::collections::HashSet<String>,
     chats: std::collections::HashMap<String, String>,
 }
 
@@ -240,15 +239,22 @@ impl BotStorage {
             keys: Default::default(),
             root: key(&self.root),
             folders: Default::default(),
-            ids: Default::default(),
             chats: Default::default(),
         };
         for bot in bots {
             known.folders.insert(key(&bot.folder), bot.id.clone());
-            for path in bot.home.iter().chain(&bot.sessions) {
+            if let Some(moving) = &bot.moving {
+                known.folders.insert(key(&moving.from), bot.id.clone());
+                known.folders.insert(key(&moving.to), bot.id.clone());
+            }
+            for path in bot
+                .home
+                .iter()
+                .chain(&bot.sessions)
+                .chain(bot.chat_pins.iter().map(|pin| &pin.path))
+            {
                 known.chats.insert(path.clone(), bot.id.clone());
             }
-            known.ids.insert(bot.id);
         }
         Some(known)
     }
@@ -262,9 +268,6 @@ impl BotFolders {
         path: Option<&str>,
         stamp: Option<&str>,
     ) -> Option<Option<&str>> {
-        if let Some(id) = stamp {
-            return Some(self.ids.get(id).map(String::as_str));
-        }
         if let Some(id) = path.and_then(|p| self.chats.get(p)) {
             return Some(Some(id));
         }
@@ -276,32 +279,28 @@ impl BotFolders {
             .entry(folder.to_owned())
             .or_insert_with(|| crate::agentctl::service::host::canonical_local_path_key(folder))
             .as_str();
-        if let Some(id) = self.folders.get(key) {
-            return Some(Some(id));
-        }
+        // A journal travels with a conversation moved to a project. A stamp alone never owns it.
         let separator = if self.root.contains('\\') && !self.root.starts_with('/') {
             '\\'
         } else {
             '/'
         };
-        if key != self.root
-            && !key
-                .strip_prefix(&self.root)
-                .is_some_and(|tail| tail.starts_with(separator))
-        {
-            return None;
-        }
         let mut parent = key;
-        while let Some((next, _)) = parent.rsplit_once(separator) {
-            if next == self.root {
+        loop {
+            if let Some(id) = self.folders.get(parent) {
+                // Conflicting provenance in a bot folder must not authorize either bot to delete the row.
+                return Some(stamp.is_none_or(|stamp| stamp == id).then_some(id.as_str()));
+            }
+            let Some((next, _)) = parent.rsplit_once(separator) else {
                 break;
-            }
-            if let Some(id) = self.folders.get(next) {
-                return Some(Some(id));
-            }
+            };
             parent = next;
         }
-        Some(None)
+        (key == self.root
+            || key
+                .strip_prefix(&self.root)
+                .is_some_and(|tail| tail.starts_with(separator)))
+        .then_some(None)
     }
 }
 

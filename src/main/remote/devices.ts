@@ -22,7 +22,7 @@ import { hostname } from "node:os";
 import path from "node:path";
 import { z } from "zod";
 import { pairedAccountRequest } from "../../shared/account-channels";
-import { botFolderOf, botRowOwners, inBotRoot } from "../../shared/bot-row-owners";
+import { botRowOwners, orphanBotRow } from "../../shared/bot-row-owners";
 import type { ItemChangeRequest, ItemChangeResult, SharedBotsDelta } from "../../shared/bots";
 import { KEEP_AWAKE_WORKING_PREF } from "../../shared/desktop-prefs";
 import { codedError, type IpcErrorCode, ipcErrorCode, isIpcErrorCode } from "../../shared/ipc-error-codes";
@@ -1446,11 +1446,7 @@ export class RemoteDevices {
 							if (
 								link.tabs.get(id) === tab &&
 								tab.cwd === cwd &&
-								(tab.restoredBotId
-									? !owners.byId.has(tab.restoredBotId)
-									: inBotRoot(cwd, root, options) &&
-										!botFolderOf(owners, { cwd, path: tab.resumePath ?? "" }) &&
-										!feed.bots.some(bot => inBotRoot(cwd, bot.folder, options)))
+								orphanBotRow(owners, { cwd, path: tab.resumePath ?? "" }, root)
 							)
 								tab.handleEvent({ rtab: id, name: "sessionDeleted", arg: tab.resumePath });
 						}

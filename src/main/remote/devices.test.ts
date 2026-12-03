@@ -773,11 +773,12 @@ describe("the tabs a host keeps for this device", () => {
 		await vi.waitFor(() => expect(remote).toHaveBeenCalledWith(expect.objectContaining({ feed: seed })));
 		await b.devices.setHostEnabled(false);
 		await until(a, state => state.hosts[0]?.state !== "online");
-		const orphan = a.devices.createSidecar(deviceId, "old", "/renamed", "agent", false);
+		const orphan = a.devices.createSidecar(deviceId, "old", "/managed/old", "agent", false);
 		orphan.restoredBotId = "gone";
 		const closed = vi.fn();
 		orphan.on("sessionDeleted", closed);
 		const project = a.devices.createSidecar(deviceId, "project", "/projects/one", "agent", false);
+		project.restoredBotId = "gone";
 		const projectClosed = vi.fn();
 		project.on("sessionDeleted", projectClosed);
 		try {

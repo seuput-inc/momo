@@ -53,8 +53,6 @@ export function readTabSnapshot(): TabSnapshot | null {
 	const tabs = value.tabs.flatMap(tab => {
 		if (!tab || typeof tab.id !== "string" || typeof tab.cwd !== "string") return [];
 		if (!tab.botChatId && "botId" in tab && typeof tab.botId === "string") return [{ ...tab, botChatId: tab.botId }];
-		// A legacy anonymous bot ghost has no identity to paint until the live tab list arrives.
-		if (!tab.botChatId && "isBot" in tab && tab.isBot === true) return [];
 		return [tab];
 	});
 	if (tabs.length === 0) return null;

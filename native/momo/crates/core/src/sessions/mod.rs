@@ -337,8 +337,6 @@ struct ListedParams {
 
 #[derive(Deserialize)]
 struct Row {
-    #[serde(default, rename = "isBot")]
-    is_bot: bool,
     #[serde(default)]
     cwd: String,
     #[serde(rename = "botChatId", alias = "botId")]
@@ -383,7 +381,7 @@ fn listed(params: ListedParams) -> Result<Reply, Fault> {
             let owner = bots
                 .as_ref()
                 .and_then(|b| b.owner(&entry.cwd, Some(&entry.path), entry.bot_chat_id.as_deref()));
-            if owner == Some(None) || (entry.is_bot && owner.flatten().is_none()) {
+            if owner == Some(None) {
                 continue;
             }
             let bot_chat_id = owner.flatten().map(str::to_owned);
@@ -570,7 +568,6 @@ mod tests {
                 .iter()
                 .map(|(path, id)| Row {
                     cwd: String::new(),
-                    is_bot: false,
                     bot_chat_id: None,
                     path: path.to_string_lossy().into_owned(),
                     id: (*id).to_owned(),

@@ -6,10 +6,13 @@
  * tab there is still open and its summary still live.
  */
 import { useEffect, useMemo, useState } from "react";
+import { botRowOwners } from "../../../shared/bot-row-owners";
 import type { SessionInfo } from "../../../shared/ipc-types";
+import { sessionPathOptionsForPlatform } from "../../../shared/session-path-match";
 import type { SessionSummary } from "../../../shared/session-summary";
 import { inForeignProject, profileScopedSessions, type SidebarProjectsState } from "../../../shared/sidebar-projects";
 import { useSessionList } from "../../hooks/use-session-list";
+import { useBotsStore } from "../../stores/bots";
 import { LOCAL_SUMMARIES, summariesOf, useHostedSessionsStore } from "../../stores/hosted-sessions";
 import { usePairedHosts } from "../../stores/remote";
 import { sessionListFeed } from "../../stores/session-list";
@@ -34,6 +37,7 @@ function profileScoped(
 
 export function useBoardComputers(): BoardComputer[] {
 	const hosts = usePairedHosts();
+	const bots = useBotsStore(store => store.state.bots);
 	const { sessions: listed } = useSessionList("global");
 	// This computer's active local profile: another profile's projects stay off the board, as off the sidebar.
 	const projectList = useProjectList();
@@ -68,6 +72,7 @@ export function useBoardComputers(): BoardComputer[] {
 			{
 				...profileScoped(projectList, listed, summaries[LOCAL_SUMMARIES]?.sessions ?? NO_SUMMARIES),
 				botsRoot: projectList.botsRoot,
+				botRows: botRowOwners(bots.filter(bot => !bot.device)),
 			},
 			// A computer whose link is down shows nothing: its last summaries may be long over.
 			...hosts
@@ -75,6 +80,10 @@ export function useBoardComputers(): BoardComputer[] {
 				.map(host => ({
 					device: host.deviceId,
 					botsRoot: lists[host.deviceId]?.botsRoot,
+					botRows: botRowOwners(
+						bots.filter(bot => bot.device === host.deviceId),
+						sessionPathOptionsForPlatform(host.platform),
+					),
 					name: host.name,
 					...(host.platform ? { platform: host.platform } : {}),
 					...profileScoped(
@@ -84,6 +93,6 @@ export function useBoardComputers(): BoardComputer[] {
 					),
 				})),
 		],
-		[listed, projectList, lists, summaries, hosts, hostLists],
+		[listed, projectList, lists, summaries, hosts, hostLists, bots],
 	);
 }

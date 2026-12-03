@@ -279,17 +279,19 @@ async fn sanitize(
             .get("botChatId")
             .or_else(|| candidate.get("botId"))
             .and_then(Value::as_str);
-        if device.is_none()
-            && checks.bots.as_ref().is_some_and(|bots| {
-                let owner = bots.owner(&cwd, stored.as_deref(), stamp);
-                owner == Some(None)
-                    || (owner.is_none()
-                        && candidate.get("isBot").and_then(Value::as_bool) == Some(true))
-            })
+        let stamp = if device.is_none()
+            && let Some(bots) = &checks.bots
         {
-            drops.push(drop("deleted"));
-            continue;
-        }
+            match bots.owner(&cwd, stored.as_deref(), stamp) {
+                Some(None) => {
+                    drops.push(drop("deleted"));
+                    continue;
+                }
+                owner => stamp.and(owner.flatten()),
+            }
+        } else {
+            stamp
+        };
         if device.is_none() && !host_reference && !checks.directory_exists(&cwd).await? {
             drops.push(drop("folder"));
             continue;

@@ -116,15 +116,19 @@ impl DeletePlan {
                         .await
                 }
                 Action::Native(backend) => {
-                    control
+                    let closed = control
                         .host
                         .ask::<()>(
                             "bots.closeNative",
                             json!({"session":session,"backend":backend}),
                         )
-                        .await?;
-                    let journal = AdapterRegistry::journal_id(*backend, session);
-                    self.delete_journal(journal.as_deref())
+                        .await;
+                    match closed {
+                        Err(error) if !skip_cleanup(&error, session, false) => Err(error),
+                        _ => self.delete_journal(
+                            AdapterRegistry::journal_id(*backend, session).as_deref(),
+                        ),
+                    }
                 }
                 Action::Journal => self.delete_journal(Some(session)),
                 _ => {
@@ -194,13 +198,21 @@ impl AgentControl {
         let mut plan = DeletePlan::default();
         let folder = path_key(&bot.folder);
         let here = |cwd: &str| !cwd.is_empty() && path_key(cwd) == folder;
+        let chat = |cwd: &str, stamp: Option<&str>, path: &str| {
+            here(cwd)
+                || bot.has_session(path)
+                || bot.chat_pins.iter().any(|pin| pin.path == path)
+                || (stamp == Some(&bot.id)
+                    && !cwd.is_empty()
+                    && Path::new(&path_key(cwd)).starts_with(&folder))
+        };
         let mut local: HashMap<&str, &str> = HashMap::new();
         let mut protected = std::collections::HashSet::new();
         for row in stored.iter().filter(|row| row.device.is_none()) {
             local.insert(&row.path, &row.cwd);
             if row.bot_chat_id.as_deref().is_some_and(|id| id != bot.id) {
                 protected.insert(row.path.as_str());
-            } else if row.bot_chat_id.is_some() || here(&row.cwd) {
+            } else if chat(&row.cwd, row.bot_chat_id.as_deref(), &row.path) {
                 plan.0.insert((None, row.path.clone()), Action::Chat);
             }
         }
@@ -235,7 +247,7 @@ impl AgentControl {
                 plan.0.remove(&key);
                 continue;
             }
-            if tab.bot_chat_id.is_some() || here(&tab.cwd) || plan.0.contains_key(&key) {
+            if chat(&tab.cwd, tab.bot_chat_id.as_deref(), path) {
                 let native = tab.backend.filter(|backend| {
                     *backend != BackendId::Omp
                         && tab.session_path.is_some()
@@ -280,6 +292,20 @@ impl AgentControl {
                     AdapterRegistry::journal_id(tab.backend?, tab.session_path.as_deref()?)
                 })
                 .collect::<std::collections::HashSet<_>>();
+            let other_chats = self
+                .bots()
+                .all()
+                .iter()
+                .filter(|other| other.id != bot.id)
+                .flat_map(|other| {
+                    other
+                        .home
+                        .iter()
+                        .chain(&other.sessions)
+                        .chain(other.chat_pins.iter().map(|pin| &pin.path))
+                })
+                .cloned()
+                .collect::<Vec<_>>();
             for id in store.list_ids().map_err(|e| Fail::Tool(e.to_string()))? {
                 if !live.contains(&id)
                     && let Some(header) =
@@ -289,6 +315,15 @@ impl AgentControl {
                         .as_deref()
                         .and_then(Path::to_str)
                         .is_some_and(here)
+                    && !protected
+                        .iter()
+                        .copied()
+                        .chain(other_chats.iter().map(String::as_str))
+                        .any(|session| {
+                            session == id
+                                || AdapterRegistry::journal_id(header.backend, session).as_deref()
+                                    == Some(&id)
+                        })
                 {
                     plan.0.entry((None, id)).or_insert(Action::Journal);
                 }

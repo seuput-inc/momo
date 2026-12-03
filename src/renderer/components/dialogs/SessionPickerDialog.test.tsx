@@ -10,9 +10,13 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SessionContentMatch, SessionInfo } from "../../../shared/ipc-types";
+import { quietBots } from "../../dev-harness/fixture-quiet-bot";
 import { I18nProvider, translate } from "../../lib/i18n";
+import { LOCAL_DEVICE } from "../../lib/sidebar-memory";
+import { useBotsStore } from "../../stores/bots";
 import { useProjectOrigins } from "../../stores/project-origins";
 import { useSessionStore } from "../../stores/session";
+import { useSidebarProjects } from "../../stores/sidebar-projects";
 import { useTabsStore } from "../../stores/tabs";
 import { useUiStore } from "../../stores/ui";
 import { SessionPickerDialog } from "./SessionPickerDialog";
@@ -147,6 +151,31 @@ describe("SessionPickerDialog automatic titles", () => {
 });
 
 describe("SessionPickerDialog listing", () => {
+	it("shows a registered bot and a moved project conversation, and drops the deleted bot", async () => {
+		const state = useBotsStore.getState().state,
+			lists = useSidebarProjects.getState().lists;
+		const bot = { ...quietBots("/s/live.jsonl", true)[0]!, folder: "/managed/live" };
+		useBotsStore.setState({ state: { ...state, bots: [bot] } });
+		useSidebarProjects.setState({
+			lists: { [LOCAL_DEVICE]: { projects: [], removed: [], worktrees: {}, botsRoot: "/managed" } },
+		});
+		try {
+			list.mockResolvedValueOnce([
+				{ ...session("live", "Live bot"), cwd: bot.folder, botChatId: bot.id },
+				{ ...session("moved", "Moved conversation"), botChatId: "old" },
+				{ ...session("gone", "Deleted bot"), cwd: "/managed/old", botChatId: "old" },
+			]);
+			await mount();
+			expect(rows()).toHaveLength(2);
+			expect(rows().join(" ")).toContain("Live bot");
+			expect(rows().join(" ")).toContain("Moved conversation");
+		} finally {
+			await act(async () => {
+				useBotsStore.setState({ state });
+				useSidebarProjects.setState({ lists });
+			});
+		}
+	});
 	it("leaves out a session file with no conversation yet (stock's header-only new session)", async () => {
 		const headerOnly: SessionInfo = { ...session("empty", ""), messageCount: 0, firstMessage: "", title: null };
 		list.mockResolvedValueOnce([...SESSIONS, headerOnly]);

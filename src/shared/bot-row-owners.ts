@@ -15,7 +15,6 @@ export interface BotRowOwners {
 	chats: ReadonlyMap<string, string>;
 	/** Each bot folder's path key → the folder as the bot names it. */
 	folders: ReadonlyMap<string, string>;
-	byId: ReadonlyMap<string, string>;
 	options?: SessionPathMatchOptions;
 }
 
@@ -39,7 +38,6 @@ export function botRowOwners(
 	return {
 		chats,
 		folders,
-		byId: new Map(bots.flatMap(bot => (bot.id ? [[bot.id, bot.folder] as const] : []))),
 		...(options ? { options } : {}),
 	};
 }
@@ -64,9 +62,26 @@ export function botFolderNamed(owners: BotRowOwners | undefined, folder: string)
 /** The bot folder a row belongs to: its listed chat file's, else the bot folder it works in. */
 export function botFolderOf(
 	owners: BotRowOwners | undefined,
-	session: { path: string; cwd: string; botChatId?: string; botId?: string },
+	session: { path: string; cwd: string },
 ): string | undefined {
-	const id = session.botChatId ?? session.botId;
-	if (id) return owners?.byId.get(id);
-	return botChatFolder(owners, session.path) ?? botFolderNamed(owners, session.cwd);
+	const chat = botChatFolder(owners, session.path);
+	if (chat || !owners?.folders.size) return chat;
+	let cwd = normalizeSessionPathKey(session.cwd, owners.options);
+	const separator = cwd.startsWith("/") ? "/" : "\\";
+	while (cwd) {
+		const folder = owners.folders.get(cwd);
+		if (folder) return folder;
+		const end = cwd.lastIndexOf(separator);
+		if (end < 0) break;
+		cwd = cwd.slice(0, end);
+	}
+	return undefined;
+}
+
+export function orphanBotRow(
+	owners: BotRowOwners | undefined,
+	row: { path: string; cwd: string },
+	root?: string,
+): boolean {
+	return inBotRoot(row.cwd, root, owners?.options) && !botFolderOf(owners, row);
 }

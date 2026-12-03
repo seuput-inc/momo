@@ -117,16 +117,11 @@ it("omits deleted bot rows from a new index and search, keeping an ordinary sibl
 	};
 	try {
 		await fs.writeFile(bots.file, JSON.stringify([{ id: "momo", name: "모모", folder }]));
-		expect((await read().list("global")).filter(r => r.botChatId)).toHaveLength(2);
+		expect((await read().list("global")).filter(r => r.botChatId)).toHaveLength(1);
 		await fs.writeFile(bots.file, "[]");
 		const restored = read();
-		expect((await restored.list("global")).map(r => r.cwd)).toEqual([rows[2]!.cwd]);
-		expect(
-			await restored.searchContent(
-				"hello",
-				rows.slice(0, 2).map(r => r.path),
-			),
-		).toEqual([]);
+		expect((await restored.list("global")).map(r => r.cwd)).toEqual([rows[1]!.cwd, rows[2]!.cwd]);
+		expect(await restored.searchContent("hello", [rows[0]!.path])).toEqual([]);
 	} finally {
 		store.mockRestore();
 	}

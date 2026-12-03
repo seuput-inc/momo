@@ -44,9 +44,13 @@ describe("persisted tab layout", () => {
 			writeFileSync(file, JSON.stringify([{ name: "모모", id: "momo", folder: cwd }]));
 			expect(read()?.tabs).toContainEqual(tabs[0]);
 			writeFileSync(file, "[]");
-			expect(read()?.tabs).toEqual(tabs.slice(3));
+			expect(read()?.tabs).toEqual([
+				{ kind: "agent", cwd: "/old" },
+				{ kind: "agent", cwd: "/old" },
+				...tabs.slice(3),
+			]);
 			expect(read()?.split).toBeUndefined();
-			expect(read()?.activeIndex).toBe(1);
+			expect(read()?.activeIndex).toBe(3);
 		} finally {
 			rmSync(root, { force: true, recursive: true });
 		}

@@ -54,13 +54,25 @@ interface Cell {
 	path: string;
 }
 
+it("keeps an open conversation moved out of a deleted bot in its project", () => {
+	const old = world([{ folder: "app", holder: "used", origin: "person", path: "/s/moved" }]);
+	const rows = sidebarRows({
+		...old,
+		botsRoot: "/managed",
+		sessions: old.sessions.map(row => ({ ...row, botChatId: "gone" })),
+		tabs: old.tabs.map(tab => ({ ...tab, botChatId: "gone" })),
+	});
+	expect(placements(rows).get("/s/moved")).toEqual(placements(sidebarRows(old)).get("/s/moved"));
+	expect(placements(rows).has("/s/moved")).toBe(true);
+});
+
 it("keeps an unregistered bot's live and saved chats out of project and chat rows", () => {
 	const old = world([{ folder: "app", holder: "used", origin: "person", path: "/s/old" }]);
 	const facts = {
 		...old,
 		botsRoot: "/managed",
 		sessions: old.sessions.map(row => ({ ...row, cwd: "/managed/모모" })),
-		tabs: old.tabs.map(tab => ({ ...tab, cwd: "/renamed", botChatId: "gone" })),
+		tabs: old.tabs.map(tab => ({ ...tab, cwd: "/managed/모모", botChatId: "gone" })),
 	};
 	const rows = sidebarRows(facts);
 	expect(rows.rootOf.has("/s/old")).toBe(false);

@@ -7,7 +7,7 @@
  * child is a card of its own in Needs you, so its opener is not counted again. Nothing here is a status the person
  * picks: the lanes are Momo's facts (work-board.md). Pure.
  */
-import { inBotRoot } from "../../../shared/bot-row-owners";
+import { type BotRowOwners, orphanBotRow } from "../../../shared/bot-row-owners";
 import type { SessionInfo } from "../../../shared/ipc-types";
 import { sameSessionPath, sessionPathOptionsForPlatform } from "../../../shared/session-path-match";
 import { isUnsavedSession, type SessionSummary } from "../../../shared/session-summary";
@@ -22,6 +22,7 @@ export type BoardLane = (typeof BOARD_LANES)[number];
 /** One computer's sessions as this window knows them. `device` absent: this computer. */
 export interface BoardComputer {
 	botsRoot?: string;
+	botRows?: BotRowOwners;
 	device?: string;
 	/** A paired computer's name (the card's host badge). */
 	name?: string;
@@ -82,14 +83,8 @@ export function boardCards(
 			);
 		const add = (sessionPath: string, info: SessionInfo | undefined, summary: SessionSummary | undefined) => {
 			const tab = tabOf(sessionPath, summary?.tabId);
-			if (
-				info?.botChatId ||
-				info?.botId ||
-				info?.isBot ||
-				tab?.botChatId ||
-				inBotRoot(info?.cwd ?? summary?.cwd ?? tab?.cwd ?? "", computer.botsRoot, pathOptions)
-			)
-				return;
+			const cwd = info?.cwd ?? summary?.cwd ?? tab?.cwd ?? "";
+			if (orphanBotRow(computer.botRows, info ?? { cwd, path: sessionPath }, computer.botsRoot)) return;
 			const run = sessionRun(summary, tab?.unreadDone === true);
 			const agents = workingAgentCount(summary?.agents ?? []);
 			const modified = info ? Date.parse(info.modified) : 0;
@@ -101,7 +96,7 @@ export function boardCards(
 				...(info ? { info } : {}),
 				...(summary ? { summary } : {}),
 				...(tab ? { tab } : {}),
-				cwd: info?.cwd ?? summary?.cwd ?? tab?.cwd ?? "",
+				cwd,
 				chat: (info?.kind ?? summary?.kind) === "chat",
 				lane: laneOf(run, agents),
 				run,

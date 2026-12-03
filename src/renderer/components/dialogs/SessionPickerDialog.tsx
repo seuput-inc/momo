@@ -21,7 +21,7 @@ import {
 	RotateCw,
 } from "lucide-react";
 import { type KeyboardEvent as ReactKeyboardEvent, useEffect, useId, useMemo, useRef, useState } from "react";
-import { inBotRoot } from "../../../shared/bot-row-owners";
+import { botRowOwners, orphanBotRow } from "../../../shared/bot-row-owners";
 import type { SessionInfo } from "../../../shared/ipc-types";
 import { findSessionTab } from "../../../shared/session-path-match";
 import { opensInOwnTab, requestSessionSwitch, switchSessionNow } from "../../hooks/use-session-switch";
@@ -42,6 +42,7 @@ import {
 } from "../../lib/session-search";
 import { sessionDisplayParts, sessionHasContent } from "../../lib/session-title";
 import { LOCAL_DEVICE } from "../../lib/sidebar-memory";
+import { useBotsStore } from "../../stores/bots";
 import { useSummaryMap } from "../../stores/hosted-sessions";
 import { useSessionStore } from "../../stores/session";
 import { sessionListFeed } from "../../stores/session-list";
@@ -78,11 +79,6 @@ const CONTENT_SEARCH_MIN_QUERY = 2;
 /** Project chips offered at most, the busiest first. */
 const PROJECT_CHIPS = 6;
 
-function pickerSession(row: SessionInfo): boolean {
-	const root = useSidebarProjects.getState().lists[LOCAL_DEVICE]?.botsRoot;
-	return !row.botChatId && !row.botId && !row.isBot && !inBotRoot(row.cwd, root) && sessionHasContent(row);
-}
-
 export function SessionPickerDialog() {
 	const t = useT();
 	const open = useUiStore(state => state.sessionPickerOpen);
@@ -90,7 +86,14 @@ export function SessionPickerDialog() {
 	const sessionId = useSessionStore(state => state.sessionId);
 
 	const [query, setQuery] = useState("");
-	const [sessions, setSessions] = useState<SessionInfo[]>([]);
+	const [candidates, setSessions] = useState<SessionInfo[]>([]);
+	const bots = useBotsStore(store => store.state.bots);
+	const root = useSidebarProjects(store => store.lists[LOCAL_DEVICE]?.botsRoot);
+	const owners = useMemo(() => botRowOwners(bots.filter(bot => !bot.device)), [bots]);
+	const sessions = useMemo(
+		() => candidates.filter(row => !orphanBotRow(owners, row, root)),
+		[candidates, owners, root],
+	);
 	const [scope, setScope] = useState<SessionScope>("global");
 	const [sortMode, setSortMode] = useState<SessionSortMode>("recent");
 	// null = follow the scope default (paths shown in all-projects scope).
@@ -127,7 +130,7 @@ export function SessionPickerDialog() {
 		setStateChips([]);
 		setProjectChips([]);
 		// The sidebar's list (or the last run's snapshot of it) fills the dialog at once; the read below replaces it.
-		const known = sessionListFeed("global").store.getState().sessions.filter(pickerSession);
+		const known = sessionListFeed("global").store.getState().sessions.filter(sessionHasContent);
 		setSessions(known);
 		setLoading(known.length === 0);
 		setError(null);
@@ -143,7 +146,7 @@ export function SessionPickerDialog() {
 			try {
 				// A header-only file (stock `new_session` writes one at once) is not a conversation: stock's
 				// own picker drops it too (`filterSessionsForPicker`), and so does the sidebar.
-				const global = (await window.omp.sessions.list("global")).filter(pickerSession);
+				const global = (await window.omp.sessions.list("global")).filter(sessionHasContent);
 				if (cancelled) return;
 				listsRef.current.global = global;
 				setSessions(global);
@@ -165,7 +168,7 @@ export function SessionPickerDialog() {
 		setError(null);
 		setActiveIndex(0);
 		try {
-			const list = listsRef.current[target] ?? (await window.omp.sessions.list(target)).filter(pickerSession);
+			const list = listsRef.current[target] ?? (await window.omp.sessions.list(target)).filter(sessionHasContent);
 			listsRef.current[target] = list;
 			setSessions(list);
 			setScope(target);
