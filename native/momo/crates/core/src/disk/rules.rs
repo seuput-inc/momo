@@ -556,6 +556,7 @@ pub fn read_state(file: &Path, now: u64) -> Result<State, Fault> {
             let mut state: State = serde_json::from_value(value.clone())
                 .map_err(|error| Fault::new("corrupt", format!("{}: {error}", file.display())))?;
             state.rules = Rules::normalize(field(&value, "rules"));
+            forget_lost_preview(&mut state);
             validate(&state, now)
                 .map_err(|why| Fault::new("corrupt", format!("{}: {why}", file.display())))?;
             Ok(state)
@@ -569,12 +570,25 @@ pub fn read_state(file: &Path, now: u64) -> Result<State, Fault> {
     }
 }
 
-/// What a state file must say to be believed: this version, an upgrade time that is a time and not in the future, and
-/// a seen preview that is one of its own preview runs. Anything else keeps the gate shut (the caller keeps all).
-///
 /// Momo up to 0.7.1 let the seen preview age out of a full history (`record` kept the newest `RUN_LIMIT` runs,
 /// whatever they were), so every run after the twentieth found the file corrupt and kept everything. A full history
-/// without its seen preview is that file: it is believed as it is, and `record` keeps the preview from now on.
+/// without its seen preview is that file. Nothing in it proves the person saw a preview any more, so the gate closes
+/// again: the switches, projects and runs stay, the next run is a preview, and removal waits until it is seen.
+/// `record` keeps the seen preview from now on.
+fn forget_lost_preview(state: &mut State) {
+    if state.runs.len() >= RUN_LIMIT
+        && state
+            .preview_seen
+            .as_deref()
+            .is_some_and(|seen| !seen.is_empty())
+        && !state.runs.iter().any(|run| state.is_seen_preview(run))
+    {
+        state.preview_seen = None;
+    }
+}
+
+/// What a state file must say to be believed: this version, an upgrade time that is a time and not in the future, and
+/// a seen preview that is one of its own preview runs. Anything else keeps the gate shut (the caller keeps all).
 fn validate(state: &State, now: u64) -> Result<(), String> {
     if state.version != STATE_VERSION {
         return Err(format!("version {} is not {STATE_VERSION}", state.version));
@@ -586,9 +600,7 @@ fn validate(state: &State, now: u64) -> Result<(), String> {
         ));
     }
     if let Some(seen) = &state.preview_seen
-        && (seen.is_empty()
-            || (state.runs.len() < RUN_LIMIT
-                && !state.runs.iter().any(|run| state.is_seen_preview(run))))
+        && !state.runs.iter().any(|run| state.is_seen_preview(run))
     {
         return Err(format!("previewSeen {seen:?} names no preview run"));
     }
@@ -1351,12 +1363,16 @@ mod tests {
     }
 
     /// The file Momo up to 0.7.1 wrote after its twentieth run since the preview: a full history that lost the seen
-    /// preview. It is believed again at once and stays so; a short history naming a run it lacks is still corrupt.
+    /// preview. It reads at once, with every switch and run, but nothing proves a preview was seen: the gate is shut
+    /// until the person sees a new one, which then outlives the runs after it. A short history naming a run it lacks is
+    /// still corrupt.
     #[test]
-    fn a_full_history_that_lost_its_seen_preview_heals_on_read() {
+    fn a_full_history_that_lost_its_seen_preview_reads_with_the_gate_shut() {
         let dir = temp("aged-out");
         let file = dir.join("cleanup.json");
         let mut legacy = State::fresh(1_000);
+        legacy.rules.inactive.enabled = true;
+        legacy.projects.insert("/r".into(), ProjectPolicy::Off);
         legacy.preview_seen = Some("p1".into());
         legacy.runs = (0..RUN_LIMIT)
             .rev()
@@ -1364,17 +1380,37 @@ mod tests {
             .collect();
         std::fs::write(&file, serde_json::to_vec(&legacy).unwrap()).unwrap();
         let healed = read_state(&file, 2_000).unwrap();
-        assert!(healed.may_remove());
-        assert_eq!(healed.runs.len(), RUN_LIMIT);
-        for n in RUN_LIMIT..RUN_LIMIT + 25 {
+        assert!(!healed.may_remove());
+        assert_eq!(healed.preview_seen, None);
+        assert_eq!(healed.rules, legacy.rules);
+        assert_eq!(healed.projects, legacy.projects);
+        assert_eq!(healed.runs, legacy.runs);
+        // A seen id that names a run which is not a preview proves nothing either.
+        let mut not_preview = legacy.clone();
+        not_preview.preview_seen = Some("r3".into());
+        std::fs::write(&file, serde_json::to_vec(&not_preview).unwrap()).unwrap();
+        assert!(!read_state(&file, 2_000).unwrap().may_remove());
+        // Every hourly run reads it without an error and stays shut until a preview is seen.
+        for n in RUN_LIMIT..RUN_LIMIT + 5 {
             let (state, ()) = update(&file, 2_000, |state| {
                 state.record(run(&format!("r{n}"), false))
             })
-            .unwrap();
-            assert!(state.may_remove());
+            .unwrap_or_else(|fault| panic!("run {n}: {fault:?}"));
+            assert!(!state.may_remove(), "run {n}");
             assert_eq!(state.runs.len(), RUN_LIMIT);
-            read_state(&file, 2_000).unwrap_or_else(|fault| panic!("run {n}: {fault:?}"));
         }
+        update(&file, 2_000, |state| state.record(run("p2", true))).unwrap();
+        let (state, ()) = update(&file, 2_000, |state| state.seen("p2")).unwrap();
+        assert!(state.may_remove());
+        for n in 0..30 {
+            let (state, ()) = update(&file, 2_000, |state| {
+                state.record(run(&format!("s{n}"), false))
+            })
+            .unwrap_or_else(|fault| panic!("run {n}: {fault:?}"));
+            assert!(state.may_remove(), "run {n}");
+            assert_eq!(state.runs.len(), RUN_LIMIT);
+        }
+        assert!(read_state(&file, 2_000).unwrap().may_remove());
         let mut short = legacy.clone();
         short.runs.truncate(RUN_LIMIT - 1);
         std::fs::write(&file, serde_json::to_vec(&short).unwrap()).unwrap();
