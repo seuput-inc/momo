@@ -13,6 +13,7 @@ import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DiskCareState } from "../../../shared/disk-care";
+import type { UpdateStatus } from "../../../shared/ipc-types";
 import type { OmpUpdateState } from "../../../shared/omp-update";
 import type { RpcOmpUpdateResult, RpcResponse } from "../../../shared/rpc-types";
 import { autoCleanupFixture } from "../../dev-harness/fixture-resources";
@@ -84,7 +85,7 @@ const { loadChangelog } = await import("../../lib/whats-new");
 const { UpdatesSection } = await import("./UpdatesSection");
 
 const GB = 1_073_741_824;
-const updaterCheck = vi.fn(async () => ({ state: "not-available" as const, version: "0.7.0" }));
+const updaterCheck = vi.fn<() => Promise<UpdateStatus>>(async () => ({ state: "not-available", version: "0.7.0" }));
 const hostDesktopUpdate = vi.fn(async () => ({
 	version: "0.7.0",
 	update: { state: "not-available" as const, version: "0.7.0" },
@@ -224,7 +225,10 @@ afterEach(async () => {
 	root = null;
 	setLanguageOverride(null);
 	while (document.body.firstChild) document.body.removeChild(document.body.firstChild);
-	updaterCheck.mockClear();
+	updaterCheck.mockReset();
+	updaterCheck.mockImplementation(async () => ({ state: "not-available", version: "0.7.0" }));
+	tabRpcMock.getOmpUpdate.mockClear();
+	tabRpcMock.getPluginDoctor.mockClear();
 	hostDesktopUpdate.mockClear();
 	diskCareRun.mockClear();
 	sessionsAct.mockClear();
@@ -254,7 +258,9 @@ describe("UpdatesSection redesigned card layout", () => {
 			expect(summary?.className).toContain("line-clamp-1");
 			const toggle = document.body.querySelector("[data-version-summary-toggle]") as HTMLButtonElement | null;
 			expect(toggle).not.toBeNull();
+			expect(toggle?.getAttribute("aria-expanded")).toBe("false");
 			await act(async () => toggle?.click());
+			expect(toggle?.getAttribute("aria-expanded")).toBe("true");
 			expect(summary?.className).not.toContain("line-clamp-1");
 
 			// Host row shows only the compact single-line version delta with zero release blurb.
@@ -319,5 +325,40 @@ describe("UpdatesSection redesigned card layout", () => {
 		expect(diagCard?.querySelector("[data-diagnostics-toggle]")).not.toBeNull();
 		expect(diagCard?.querySelector("[data-diagnostics-live-log]")).not.toBeNull();
 		expect(diagCard?.querySelector("#setting-about-star")).not.toBeNull();
+	});
+
+	it("keeps a manual re-check control for host omp when local Momo update is downloaded and ready", async () => {
+		const downloaded: UpdateStatus = { state: "downloaded", version: "0.8.0", mode: "relaunch" };
+		updaterCheck.mockResolvedValue(downloaded);
+		useUpdaterStore.getState().setStatus(downloaded);
+		await loadLocale("ko");
+		setLanguageOverride("ko");
+		await mount();
+
+		const hero = document.body.querySelector("[data-about-brand]");
+		expect(hero?.textContent).toContain(translate("updater.restart"));
+		expect(tabRpcMock.getOmpUpdate).toHaveBeenCalledTimes(1);
+
+		const recheck = hero?.querySelector("[data-updates-recheck]") as HTMLButtonElement | null;
+		expect(recheck).not.toBeNull();
+		expect(recheck?.getAttribute("aria-label")).toBe(translate("updates.checkAll"));
+
+		await act(async () => recheck?.click());
+		await settle();
+		expect(tabRpcMock.getOmpUpdate).toHaveBeenCalledTimes(2);
+	});
+
+	it("shows the target version once in the hero when an update is available before download", async () => {
+		const available: UpdateStatus = { state: "available", version: "0.8.0", mode: "relaunch" };
+		updaterCheck.mockResolvedValue(available);
+		useUpdaterStore.getState().setStatus(available);
+		await loadLocale("ko");
+		setLanguageOverride("ko");
+		await mount();
+
+		const heroText = document.body.querySelector("[data-about-brand]")?.textContent ?? "";
+		expect(heroText).toContain("v0.7.0");
+		expect(heroText).toContain(translate("updates.availableShort"));
+		expect(heroText.split("v0.8.0").length - 1).toBe(1);
 	});
 });

@@ -347,42 +347,53 @@ export function UpdatesSection() {
 		) : status.state === "error" ? (
 			<Badge variant="error">{t("updates.checkFailed")}</Badge>
 		) : status.state === "available" ? (
-			<Badge variant="info">{t("updates.availableShort", { version: `v${status.version}` })}</Badge>
+			<Badge variant="info">{t("updates.availableShort")}</Badge>
 		) : status.state === "downloaded" && !status.installing ? (
 			<Badge variant="success">{t(status.local ? "updates.localBuild.staged" : "updates.readyToInstall")}</Badge>
 		) : status.state === "idle" || status.state === "checking" ? (
 			<Spinner label={t("updates.checking")} size="sm" />
 		) : null;
 
+	const recheckIconButton = (
+		<IconButton
+			data-updates-recheck
+			disabled={checking}
+			icon={<RefreshCw />}
+			label={t("updates.checkAll")}
+			loading={checking}
+			onClick={check}
+			size="sm"
+			variant="secondary"
+		/>
+	);
+
 	const heroAction =
 		status.state === "available" ? (
-			<div className="flex shrink-0 items-center justify-end gap-1.5">
+			<>
 				<Button icon={<Download />} onClick={() => runUpdaterAction("download")} size="sm" variant="primary">
 					{status.mode === "manual" ? t("updater.downloadInstaller") : t("updater.download")}
 				</Button>
-				<IconButton
-					disabled={checking}
-					icon={<RefreshCw />}
-					label={t("updates.checkAll")}
-					loading={checking}
-					onClick={check}
-					size="sm"
-					variant="secondary"
-				/>
-			</div>
+				{recheckIconButton}
+			</>
 		) : status.state === "downloading" ? (
-			<UpdateProgress label={t("updates.gui.downloading")} percent={status.percent} />
+			<>
+				<UpdateProgress label={t("updates.gui.downloading")} percent={status.percent} />
+				{recheckIconButton}
+			</>
 		) : status.state === "downloaded" && status.installing ? (
 			<Spinner label={t("updater.card.installing", { version: status.version })} size="sm" />
 		) : status.state === "downloaded" ? (
-			<Button
-				icon={status.mode === "manual" ? <FolderOpen /> : <RotateCcw />}
-				onClick={() => runUpdaterAction("apply")}
-				size="sm"
-				variant="primary"
-			>
-				{status.mode === "manual" ? t("updater.openInstaller") : t("updater.restart")}
-			</Button>
+			<>
+				<Button
+					icon={status.mode === "manual" ? <FolderOpen /> : <RotateCcw />}
+					onClick={() => runUpdaterAction("apply")}
+					size="sm"
+					variant="primary"
+				>
+					{status.mode === "manual" ? t("updater.openInstaller") : t("updater.restart")}
+				</Button>
+				{recheckIconButton}
+			</>
 		) : (
 			<Button
 				disabled={checking}
@@ -436,6 +447,7 @@ export function UpdatesSection() {
 									</span>
 									{installedSummary.length > SUMMARY_CLAMP_CHARS[lang] && (
 										<Button
+											aria-expanded={summaryExpanded}
 											className="h-5 shrink-0 px-1.5 text-sc-2xs"
 											data-version-summary-toggle
 											onClick={() => setSummaryExpanded(open => !open)}
