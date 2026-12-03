@@ -105,8 +105,12 @@ const CLI: Record<string, (omp: OmpRuntime | null, cwd: string) => Promise<unkno
 export function registeredProviders(raw: unknown): ProvidersResult {
 	const providers = new Map<string, ProviderInfo>();
 	const models = new Map<string, ModelInfo>();
-	for (const account of parseAccountsListResponse(raw).accounts) {
-		if (!account.enabled) continue;
+	// A ready account's models and status win over a signed-out sibling of the same provider.
+	const accounts = parseAccountsListResponse(raw)
+		.accounts.filter(account => account.enabled)
+		.sort((a, b) => Number(b.status.state === "ready") - Number(a.status.state === "ready"));
+	for (const account of accounts) {
+		const ready = account.status.state === "ready";
 		for (const model of account.cachedModels) {
 			const key = `${model.provider}/${model.id}`;
 			if (models.has(key)) continue;
@@ -124,7 +128,7 @@ export function registeredProviders(raw: unknown): ProvidersResult {
 				providers.set(model.provider, {
 					id: model.provider,
 					name: model.provider,
-					authenticated: account.status.state === "ready",
+					authenticated: ready,
 					account: account.label,
 					loginAvailable: false,
 					disabled: false,

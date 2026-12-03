@@ -634,6 +634,14 @@ pub enum TurnFinishReason {
     Unknown,
 }
 
+impl TurnFinishReason {
+    /// The turn's message reached the model: it answered, ran out of tokens or stopped at a tool. An interrupted,
+    /// failed or unexplained turn may have ended before its message was sent.
+    pub fn delivered(self) -> bool {
+        matches!(self, Self::Completed | Self::MaxTokens | Self::ToolUse)
+    }
+}
+
 /// Category of interactive approval or prompt requested by a backend.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

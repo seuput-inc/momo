@@ -2551,6 +2551,7 @@ impl Lane {
             self.drop_superseded_event(&event);
             return;
         };
+        self.agent.settle_turn(&event);
         if let Some(active) = &self.agent.active {
             match &event {
                 AgentEvent::TurnStarted { resume_handle, .. } => {
@@ -2577,6 +2578,10 @@ impl Lane {
                 }
                 _ => {}
             }
+        }
+        // A delivered worker contract rewrote a handle no event brought: the pool saves it.
+        if let Some(handle) = self.agent.take_changed_handle() {
+            self.emit("sidecar.resumeHandle", json!({ "resumeHandle": handle }));
         }
         let session_id = self
             .agent

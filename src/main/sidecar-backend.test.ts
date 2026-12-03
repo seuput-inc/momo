@@ -1823,6 +1823,24 @@ describe("a provider CLI tab's host-level commands", () => {
 		expect(laneCommands()).toEqual([]);
 	});
 
+	it("a signed-out account never hides the models of a ready account of the same provider", async () => {
+		const [ready] = ACCOUNTS.accounts;
+		const expired = { ...ready, id: "acc-old", label: "Old", status: { state: "needs_auth" } };
+		coreState.answers.set("accounts.list", { revision: 2, accounts: [expired, ready] });
+		const rpc = clientOf(readyTab("/repo", ANTIGRAVITY));
+		const providers = await rpc.command({ type: "get_providers" } as never);
+		expect(providers).toMatchObject({
+			success: true,
+			data: {
+				providers: [{ id: "anthropic", authenticated: true, account: "Work", modelCount: 2 }],
+				models: [
+					{ provider: "anthropic", id: "claude-opus-5-5" },
+					{ provider: "anthropic", id: "claude-sonnet-5-5" },
+				],
+			},
+		});
+	});
+
 	it("with omp not installed, a folder read says omp is unavailable instead of showing nothing there", async () => {
 		const { OmpUnavailableError } = await import("./omp-availability");
 		stockState.refuse = new OmpUnavailableError("omp is not installed yet");

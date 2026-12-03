@@ -1194,9 +1194,13 @@ struct CodexSessionRuntime {
     /// turn yet has no rollout, so it is no resume target (`thread/resume` answers "no rollout
     /// found"); it becomes one when its first turn starts.
     thread_id: StdMutex<Option<String>>,
-    /// The developer instructions the `app-server` thread was opened or resumed with: a turn that brings others (a
-    /// worker's contract, a bot's section) reopens the thread with them first, since `turn/start` takes none.
+    /// The developer instructions the `app-server` thread holds: the ones `thread/start` opened it with, or ones a
+    /// delivered turn carried ahead of its message. A turn that brings others (a worker's contract, a bot's section)
+    /// gets them to the thread first, since `turn/start` takes none. `thread/resume` is never taken to apply them.
     thread_instructions: StdMutex<Option<String>>,
+    /// Instructions the turn in flight carries ahead of its message on a resumed thread: the thread's once that turn
+    /// is delivered ([`TurnFinishReason::delivered`]), and carried again by the next turn otherwise.
+    inline_instructions: StdMutex<Option<String>>,
     /// The `app-server` turn running now, which `turn/interrupt` must name.
     active_turn: StdMutex<Option<String>>,
     /// A Stop that came before the turn's id did: sent as soon as the id arrives.
@@ -1232,6 +1236,7 @@ impl CodexSessionRuntime {
             event_tx,
             thread_id: StdMutex::new(resume.as_ref().map(|handle| handle.native_id.clone())),
             thread_instructions: StdMutex::new(None),
+            inline_instructions: StdMutex::new(None),
             resume_handle: StdMutex::new(resume),
             transcript: StdMutex::new(transcript),
             active_cancel: TurnCancelSlot::new(),
@@ -1599,10 +1604,14 @@ impl CodexSessionRuntime {
             .thread_id
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(thread_id);
+        // codex-cli 0.173.0 answers `thread/resume` without applying changed `developerInstructions`: only a new
+        // thread is known to hold them, and a resumed one gets them with its next turn's message.
         *self
             .thread_instructions
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = instructions.map(str::to_owned);
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = instructions
+            .filter(|_| self.spec.resume.is_none())
+            .map(str::to_owned);
         let handle = self.spec.resume.clone();
         if let Some(handle) = &handle {
             self.set_resume_handle(handle.clone())?;
@@ -1611,17 +1620,21 @@ impl CodexSessionRuntime {
     }
 
     /// A turn's developer instructions (a worker's contract, a bot's section) on the `app-server` thread, which takes
-    /// them only when it is opened (`thread/start`, `thread/resume`): a thread with no turn yet has no rollout to
-    /// resume, so a new one starts with them in its place; one that ran turns is resumed with them. Nothing when the
-    /// thread already has these.
-    async fn instruct_app_server_thread(&self, text: &str) -> Result<(), AgentError> {
+    /// them only when it is opened. A thread with no turn yet has no rollout, so a new one starts with them in its
+    /// place. One that ran turns cannot take them on `thread/resume` (codex-cli 0.173.0 answers it without applying
+    /// changed `developerInstructions`): they are returned for the turn to carry ahead of its message. Nothing when
+    /// the thread already holds these.
+    async fn instruct_app_server_thread(&self, text: &str) -> Result<Option<String>, AgentError> {
         let current = self
             .thread_instructions
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .clone();
         if current.as_deref() == Some(text) {
-            return Ok(());
+            return Ok(None);
+        }
+        if self.current_resume_handle().is_some() {
+            return Ok(Some(text.to_owned()));
         }
         let policy = codex_thread_policy(self.spec.approval_mode);
         let thread = AppServerThread {
@@ -1632,20 +1645,10 @@ impl CodexSessionRuntime {
             ephemeral: false,
             service_tier: self.spec.speed.openai_service_tier(),
         };
-        let resumable = self.current_resume_handle().map(|handle| handle.native_id);
-        let frame = match resumable.as_deref() {
-            Some(id) => app_server_thread_resume_frame(self.next_id(), id, &thread),
-            None => app_server_thread_start_frame(self.next_id(), &thread),
-        };
-        let result = self.app_server_request(frame).await?;
+        let result = self
+            .app_server_request(app_server_thread_start_frame(self.next_id(), &thread))
+            .await?;
         let (thread_id, _) = verify_thread_policy(&result, policy)?;
-        if let Some(id) = resumable
-            && id != thread_id
-        {
-            return Err(AgentError::Protocol {
-                message: format!("codex app-server resumed thread {thread_id} instead of {id}"),
-            });
-        }
         *self
             .thread_id
             .lock()
@@ -1654,7 +1657,15 @@ impl CodexSessionRuntime {
             .thread_instructions
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(text.to_owned());
-        Ok(())
+        Ok(None)
+    }
+
+    /// Stages the instructions the next `turn/start` carries ahead of its message (`None` clears them).
+    fn stage_inline_instructions(&self, text: Option<String>) {
+        *self
+            .inline_instructions
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = text;
     }
 
     /// The sandbox Codex puts `workspace-write` under on this computer, read from an ephemeral
@@ -1778,6 +1789,19 @@ impl CodexSessionRuntime {
     }
 
     fn observe_event(&self, event: &AgentEvent) -> Result<(), AgentError> {
+        if let AgentEvent::TurnFinished { reason, .. } = event {
+            let carried = self
+                .inline_instructions
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .take();
+            if let Some(text) = carried.filter(|_| reason.delivered()) {
+                *self
+                    .thread_instructions
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(text);
+            }
+        }
         self.transcript
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -2340,16 +2364,19 @@ impl AgentAdapter for CodexCliAdapter {
                 });
             }
             let runtime = runtime?;
-            // A thread of `app-server` takes its instructions when it is opened, none per turn: the thread is opened
-            // with this turn's first (`instruct_app_server_thread`), never run without them.
-            if runtime.mode == CodexTransportMode::AppServer
-                && let Some(text) = input
-                    .system_prompt
-                    .as_deref()
-                    .filter(|text| !text.is_empty())
+            // A thread of `app-server` takes its instructions when it is opened, none per turn: a new thread is opened
+            // with this turn's first, and a resumed one gets them ahead of this turn's message
+            // (`instruct_app_server_thread`). Never run without them.
+            let inline = match input
+                .system_prompt
+                .as_deref()
+                .filter(|text| !text.is_empty())
             {
-                runtime.instruct_app_server_thread(text).await?;
-            }
+                Some(text) if runtime.mode == CodexTransportMode::AppServer => {
+                    runtime.instruct_app_server_thread(text).await?
+                }
+                _ => None,
+            };
             let my_gen = input.turn_gen;
             runtime.record_user(&input.prompt, &input.attachments)?;
             let handoff = std::mem::take(
@@ -2368,10 +2395,14 @@ impl AgentAdapter for CodexCliAdapter {
                     });
                 };
                 let rpc_id = runtime.next_id();
+                let message = match &inline {
+                    Some(text) => format!("{text}\n\n{effective_prompt}"),
+                    None => effective_prompt,
+                };
                 let mut frame = app_server_turn_start_frame(
                     rpc_id,
                     &thread_id,
-                    &effective_prompt,
+                    &message,
                     input.model_override.as_deref(),
                     input.speed,
                 );
@@ -2379,7 +2410,9 @@ impl AgentAdapter for CodexCliAdapter {
                     frame["params"]["effort"] = json!(level);
                 }
                 runtime.enqueue_app_server_turn(rpc_id, my_gen, input.turn_id.clone());
+                runtime.stage_inline_instructions(inline);
                 if let Err(err) = runtime.send_app_server_frame(&frame) {
+                    runtime.stage_inline_instructions(None);
                     runtime.cancel_app_server_turn(rpc_id);
                     runtime.restore_handoff(handoff);
                     return Err(err);
@@ -3693,8 +3726,8 @@ mod tests {
 
     /// A worker's contract on an Ask (`app-server`) session: turn 1 runs (never refused for its instructions), on a
     /// thread opened with them as `developerInstructions`, since `turn/start` takes none. A later turn with the same
-    /// instructions goes straight to `turn/start`, and a session resumed with them (after a restart) states them on
-    /// `thread/resume`.
+    /// instructions goes straight to `turn/start`. A session resumed with them (after a restart) carries them ahead of
+    /// its turn's message until a turn with them is delivered, since `thread/resume` does not apply them.
     #[tokio::test]
     async fn an_ask_workers_contract_reaches_codex_app_server_on_its_thread() {
         let state = Arc::new(StdMutex::new(FakeCodex::default()));
@@ -3768,22 +3801,87 @@ mod tests {
         assert_eq!(next["method"], "turn/start", "{next}");
         adapter.stop(&mut session).await.unwrap();
 
-        // A restart: the restored worker's session opens its thread with the contract.
+        // A restart: `thread/resume` does not apply the contract (codex-cli 0.173.0), so the resumed thread gets it
+        // ahead of a turn's message, and holds it only once such a turn is delivered.
         let adapter = loopback_codex(&state, &seen_tx);
         let mut spec = SessionSpec::new("tab-worker", "/repo");
         spec.resume = Some(handle.clone());
         spec.system_prompt = Some(contract.to_owned());
-        let resumed = adapter.resume(handle, spec).await.unwrap();
-        let resume = next_seen(&mut seen, |f| f["method"] == "thread/resume").await;
-        assert_eq!(resume["params"]["developerInstructions"], contract);
-        let mut turn = TurnInput::text("after restart");
-        turn.system_prompt = Some(contract.to_owned());
-        adapter.send_turn(&resumed, turn).await.unwrap();
-        let next = next_seen(&mut seen, |f| {
-            f["method"] == "thread/resume" || f["method"] == "turn/start"
+        let mut resumed = adapter.resume(handle, spec).await.unwrap();
+        next_seen(&mut seen, |f| f["method"] == "thread/resume").await;
+        let mut events = resumed.take_events().unwrap();
+        let carried = format!(
+            "{contract}
+
+after restart"
+        );
+        let mut send = async |text: &str| {
+            let mut turn = TurnInput::text(text);
+            turn.system_prompt = Some(contract.to_owned());
+            adapter.send_turn(&resumed, turn).await.unwrap();
+            next_seen(&mut seen, |f| {
+                f["method"] == "thread/start"
+                    || f["method"] == "thread/resume"
+                    || f["method"] == "turn/start"
+            })
+            .await
+        };
+        let first = send("after restart").await;
+        assert_eq!(first["method"], "turn/start", "{first}");
+        assert_eq!(first["params"]["input"][0]["text"], carried.as_str());
+        let AgentEvent::ApprovalRequested { request_id, .. } = next_event(&mut events, |e| {
+            matches!(e, AgentEvent::ApprovalRequested { .. })
+        })
+        .await
+        else {
+            unreachable!()
+        };
+        adapter
+            .respond_approval(
+                &resumed,
+                &request_id,
+                ApprovalDecision::Deny { reason: None },
+            )
+            .await
+            .unwrap();
+        next_event(&mut events, |e| {
+            matches!(e, AgentEvent::TurnFinished { .. })
         })
         .await;
-        assert_eq!(next["method"], "turn/start", "{next}");
+        // Delivered: the thread holds the contract, and the next turn is only its own message.
+        let plain = send("then").await;
+        assert_eq!(plain["method"], "turn/start", "{plain}");
+        assert_eq!(plain["params"]["input"][0]["text"], "then");
+    }
+
+    /// Instructions a resumed thread's turn carried are the thread's only once that turn is delivered: one stopped or
+    /// failed before leaves them for the next turn to carry again.
+    #[test]
+    fn a_resumed_threads_carried_instructions_count_only_once_delivered() {
+        let (tx, _rx) = mpsc::channel(8);
+        let runtime = app_server_runtime("tab-codex-carry", Some("thr-1"), tx);
+        let held =
+            |runtime: &CodexSessionRuntime| runtime.thread_instructions.lock().unwrap().clone();
+        let finished = |reason| AgentEvent::TurnFinished {
+            turn_id: None,
+            reason,
+            resume_handle: None,
+        };
+        for reason in [TurnFinishReason::Interrupted, TurnFinishReason::Error] {
+            runtime.stage_inline_instructions(Some("contract".into()));
+            runtime.observe_event(&finished(reason)).unwrap();
+            assert_eq!(held(&runtime), None, "{reason:?}");
+        }
+        runtime.stage_inline_instructions(Some("contract".into()));
+        runtime
+            .observe_event(&finished(TurnFinishReason::Completed))
+            .unwrap();
+        assert_eq!(held(&runtime).as_deref(), Some("contract"));
+        // A later turn that carried nothing leaves them as they are.
+        runtime
+            .observe_event(&finished(TurnFinishReason::Completed))
+            .unwrap();
+        assert_eq!(held(&runtime).as_deref(), Some("contract"));
     }
 
     #[tokio::test]

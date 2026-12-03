@@ -198,11 +198,12 @@ const AGY_INIT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60)
 /// message is on disk before agy may run, and it is never passed to agy as `--resume`.
 const PENDING_CONVERSATION_PREFIX: &str = "momo-pending-";
 
-fn is_pending_conversation(native_id: &str) -> bool {
+pub(crate) fn is_pending_conversation(native_id: &str) -> bool {
     native_id.starts_with(PENDING_CONVERSATION_PREFIX)
 }
 
-fn new_pending_conversation() -> Result<ResumeHandle, AgentError> {
+/// A conversation id for a tab whose agy conversation has none yet (its first turn's, or a worker's held before it).
+pub(crate) fn new_pending_conversation() -> Result<ResumeHandle, AgentError> {
     let mut bytes = [0u8; 16];
     crate::sys::random(&mut bytes).map_err(|error| AgentError::SpawnFailed {
         message: format!("could not name the Antigravity conversation: {error}"),
@@ -1671,7 +1672,11 @@ impl AgentAdapter for AntigravityCliAdapter {
                 initial_resume.as_ref().map(|h| h.native_id.as_str()),
             );
 
-            let handoff_history = if initial_resume.is_none() {
+            // A pending conversation has reached no agy yet: what a switch handed over still goes with its first turn.
+            let handoff_history = if initial_resume
+                .as_ref()
+                .is_none_or(|h| is_pending_conversation(&h.native_id))
+            {
                 spec.initial_history.clone()
             } else {
                 Vec::new()
