@@ -9,7 +9,7 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Number, Value, json};
 
-use super::client::{Client, precondition, together};
+use super::client::{Client, http_precondition, precondition, together};
 use super::value::{
     encode_path, encode_uri_component, filled, form, get, iso_now, js_length, js_order,
     js_trim_end, number, one_line, rows, text, texts,
@@ -1266,7 +1266,7 @@ impl Client {
         };
         match self.post("/admin/write-page", &Value::Object(body)).await {
             Ok(_) => Ok(true),
-            Err(fault) if precondition(&fault) => Ok(false),
+            Err(fault) if http_precondition(&fault) => Ok(false),
             Err(fault) => Err(fault),
         }
     }

@@ -9,6 +9,14 @@ use serde_json::{Map, Number, Value};
 
 use super::wire::{ConclusionCursor, Cursor};
 
+/// Current schema version for ambiguous-project recovery tracking in `sync.json`. Legacy files written before
+/// `skippedProjects` tracking omit the field (parsed as `0`) and perform one safe rescan on upgrade.
+pub const AMBIGUOUS_RECOVERY_VERSION: u32 = 1;
+
+fn is_zero_u32(value: &u32) -> bool {
+    *value == 0
+}
+
 /// Projects whose pages or conclusions were skipped while ambiguous, persisted in `sync.json` across restarts so
 /// resolving a collision triggers catch-up replay of historical items (whose `updated_at`/`seq` do not change on
 /// rename).
@@ -180,6 +188,10 @@ pub struct HostState {
     /// Projects skipped while ambiguous, so resolving a collision replays historical pages & conclusions.
     #[serde(default, skip_serializing_if = "AmbiguousRecovery::is_empty")]
     pub ambiguous_recovery: AmbiguousRecovery,
+    /// Schema marker for ambiguous-project recovery (`0` when absent in legacy `sync.json`; bumped to
+    /// [`AMBIGUOUS_RECOVERY_VERSION`] when the one-time post-upgrade rescan begins).
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub ambiguous_recovery_version: u32,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -277,6 +289,10 @@ impl HostState {
             ambiguous_recovery: match object.get("ambiguousRecovery") {
                 None => AmbiguousRecovery::default(),
                 Some(recovery) => AmbiguousRecovery::parse(recovery)?,
+            },
+            ambiguous_recovery_version: match object.get("ambiguousRecoveryVersion") {
+                None => 0,
+                Some(version) => u32::try_from(version.as_u64()?).ok()?,
             },
         })
     }

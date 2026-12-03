@@ -16,7 +16,7 @@ use serde::Serialize;
 use serde_json::{Map, Number, Value, json};
 
 use super::host::{BATCH_BYTES, BATCH_PAGES, CONCLUSION_BATCH, Raw, by_place, clean, input, place};
-use super::state::{HostState, IdentityPass};
+use super::state::{AMBIGUOUS_RECOVERY_VERSION, HostState, IdentityPass};
 use super::store::{
     Index, ProjectNames, Store, at, detect_ambiguous_projects, position, project_key,
     project_key_of_page_key, read_conclusions,
@@ -126,6 +126,7 @@ pub async fn round(instance: &Instance, host: &str, here: Here) -> Option<Report
         host_reported_ambiguous: false,
     };
     start_identity_pass(&mut state, &here.now);
+    start_ambiguous_recovery_migration(&mut state);
     let mut stopped = false;
     let mut pull_ok = false;
     let mut push_ok = false;
@@ -260,6 +261,23 @@ fn saw_identity(state: &mut HostState, identity: Option<&str>) {
     {
         pass.seen = true;
     }
+}
+
+/// One-time safe rescan when upgrading from an older `sync.json` that did not track `skippedProjects`
+/// (`ambiguous_recovery_version < AMBIGUOUS_RECOVERY_VERSION`). Rewinds cursors once while keeping `base`/`remote`
+/// intact so healthy items remain idempotent and any historical pages or conclusions skipped before upgrade are
+/// recovered once; the persisted version marker prevents later restarts from rescanning again.
+fn start_ambiguous_recovery_migration(state: &mut HostState) {
+    if state.ambiguous_recovery_version >= AMBIGUOUS_RECOVERY_VERSION {
+        return;
+    }
+    state.ambiguous_recovery_version = AMBIGUOUS_RECOVERY_VERSION;
+    state.pull = None;
+    state.push.clear();
+    state.conclusions.native = 0;
+    state.conclusions.synced = 0;
+    state.conclusions_sent.native = 0;
+    state.conclusions_sent.synced = 0;
 }
 
 /// A reply's object, or why it is not one.
@@ -427,6 +445,12 @@ impl Round<'_> {
                     at: page.updated_at.clone(),
                     key: page.key(),
                 };
+                let is_identity_less = page.identity.as_deref().is_none_or(str::is_empty);
+                let (orig_ws, orig_proj, orig_path) = (
+                    page.workspace.clone(),
+                    page.project.clone(),
+                    page.path.clone(),
+                );
                 if let Some(here) = names.localize(page) {
                     let (workspace, project, path, local_key) = (
                         here.workspace.clone(),
@@ -451,6 +475,19 @@ impl Round<'_> {
                             return Err(fault.into());
                         }
                     }
+                } else if is_identity_less && names.is_claimed_by_repository(&orig_ws, &orig_proj) {
+                    if names.is_catalog_ambiguous(&orig_ws, &orig_proj) {
+                        state
+                            .ambiguous_recovery
+                            .record_local_pull(project_key(&orig_ws, &orig_proj));
+                    }
+                    self.log_skipped_project(
+                        "pull",
+                        &orig_ws,
+                        &orig_proj,
+                        Some(&orig_path),
+                        "project name is claimed by a local repository",
+                    );
                 }
                 state.pull = Some(cursor);
             }
@@ -717,6 +754,12 @@ impl Round<'_> {
                     }
                 }
                 Some((status, _, Some(page))) if status == "conflict" => {
+                    let is_identity_less = page.identity.as_deref().is_none_or(str::is_empty);
+                    let (orig_ws, orig_proj, orig_path) = (
+                        page.workspace.clone(),
+                        page.project.clone(),
+                        page.path.clone(),
+                    );
                     if let Some(here) = names.localize(page) {
                         let (workspace, project, path) = (
                             here.workspace.clone(),
@@ -741,6 +784,21 @@ impl Round<'_> {
                                 return Err(fault.into());
                             }
                         }
+                    } else if is_identity_less
+                        && names.is_claimed_by_repository(&orig_ws, &orig_proj)
+                    {
+                        if names.is_catalog_ambiguous(&orig_ws, &orig_proj) {
+                            state
+                                .ambiguous_recovery
+                                .record_local_pull(project_key(&orig_ws, &orig_proj));
+                        }
+                        self.log_skipped_project(
+                            "push",
+                            &orig_ws,
+                            &orig_proj,
+                            Some(&orig_path),
+                            "project name is claimed by a local repository",
+                        );
                     }
                 }
                 _ => state.pend(&entry.key),
@@ -837,8 +895,23 @@ impl Round<'_> {
                     continue;
                 }
                 let origin = row.origin.clone();
+                let is_identity_less = row.identity.as_deref().is_none_or(str::is_empty);
+                let (orig_ws, orig_proj) = (row.workspace.clone(), row.project.clone());
                 if let Some(here) = names.localize(row) {
                     raws.push(Raw::from_wire(here, origin));
+                } else if is_identity_less && names.is_claimed_by_repository(&orig_ws, &orig_proj) {
+                    if names.is_catalog_ambiguous(&orig_ws, &orig_proj) {
+                        state
+                            .ambiguous_recovery
+                            .record_local_conclusion_pull(project_key(&orig_ws, &orig_proj));
+                    }
+                    self.log_skipped_project(
+                        "conclusions",
+                        &orig_ws,
+                        &orig_proj,
+                        None,
+                        "project name is claimed by a local repository",
+                    );
                 }
             }
             let cleaned: Vec<ConclusionWire> = clean(&self.link.events, raws)

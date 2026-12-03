@@ -155,6 +155,17 @@ impl MockMemoryState {
         }
     }
 
+    /// Removes a repository project (and clears any ambiguity on its legacy basename key) without touching other
+    /// projects' timestamps or conclusion seqs.
+    fn remove_repository_project(&mut self, project: &str, cleared_ambiguous: &str) {
+        self.identities
+            .remove(&("default".to_owned(), project.to_owned()));
+        self.pages
+            .retain(|(ws, p, _), _| !(ws == "default" && p == project));
+        self.ambiguous
+            .remove(&("default".to_owned(), cleared_ambiguous.to_owned()));
+    }
+
     fn capture(&mut self, project: &str, id: &str, body: &str) {
         let at = self.next_time();
         self.native.push(StoredConclusion {
@@ -593,6 +604,8 @@ struct SyncHarness {
     host: MockMemoryServer,
     fail_host_pull: Option<Value>,
     logs: Vec<(String, Value)>,
+    pull_sinces: Vec<Value>,
+    conclusion_pull_sinces: Vec<Value>,
 }
 
 impl SyncHarness {
@@ -616,6 +629,8 @@ impl SyncHarness {
             host: MockMemoryServer::start(host).await,
             fail_host_pull: None,
             logs: Vec::new(),
+            pull_sinces: Vec::new(),
+            conclusion_pull_sinces: Vec::new(),
         };
         assert_eq!(harness.next().await["event"], "ready");
         harness
@@ -710,6 +725,12 @@ impl SyncHarness {
                     }
                     "request" => {
                         let method = data["method"].as_str().unwrap();
+                        if method == "host.memory.pull" {
+                            self.pull_sinces.push(data["params"]["since"].clone());
+                        } else if method == "host.memory.conclusions.pull" {
+                            self.conclusion_pull_sinces
+                                .push(data["params"]["since"].clone());
+                        }
                         if method == "host.memory.pull"
                             && let Some(err) = &self.fail_host_pull
                         {
@@ -1371,7 +1392,8 @@ async fn resolving_host_ambiguous_project_recovers_historical_pages_expiry_and_c
     harness.restart(9107).await;
 
     // Round 2 (fresh instance reading sync.json from disk): ALL historical host pages (including expired!) + host
-    // conclusion + deferred device conclusion recover cleanly!
+    // conclusion recover cleanly under `legacy-proj-resolved`, while device's identity-less folder conclusion `d-old`
+    // for bare `legacy-proj` MUST NOT contaminate host's Git repo `org-legacy-proj` via its legacy key!
     let second = harness.sync().await;
     assert_eq!(
         second,
@@ -1379,7 +1401,7 @@ async fn resolving_host_ambiguous_project_recovers_historical_pages_expiry_and_c
             "pulled": 2,
             "pushed": 0,
             "conflicts": 0,
-            "conclusions": { "pulled": 1, "pushed": 1 }
+            "conclusions": { "pulled": 1, "pushed": 0 }
         })
     );
     {
@@ -1419,12 +1441,18 @@ async fn resolving_host_ambiguous_project_recovers_historical_pages_expiry_and_c
     {
         let hst = harness.host.state.lock().unwrap();
         assert!(
-            hst.synced.iter().any(|c| c.id == "d-old"),
-            "previously skipped device conclusion recovered once host collision cleared"
+            hst.pages.keys().all(|(_, p, _)| p != "org-legacy-proj"),
+            "host Git repo `org-legacy-proj` must receive ZERO pages from identity-less folder `legacy-proj`"
+        );
+        assert!(
+            hst.synced
+                .iter()
+                .all(|c| c.project != "org-legacy-proj" && c.id != "d-old"),
+            "host Git repo `org-legacy-proj` must receive ZERO conclusions from identity-less folder `legacy-proj`"
         );
     }
 
-    // Round 3: completely quiet & idempotent.
+    // Round 3: completely quiet & idempotent (no rescan loop).
     assert_eq!(
         harness.sync().await,
         json!({
@@ -1530,16 +1558,17 @@ async fn resolving_device_ambiguous_project_recovers_historical_pages_expiry_and
         .rename_project_preserving_timestamps("legacy-proj", "legacy-proj-resolved");
     harness.restart(9109).await;
 
-    // Round 2: ALL historical device pages (including expired!) + device conclusion + previously refused host page &
-    // conclusion recover cleanly!
+    // Round 2: ALL historical device pages (including expired!) + device conclusion recover cleanly on host under
+    // `legacy-proj-resolved`, while host's identity-less folder `legacy-proj` MUST NOT contaminate device's Git repo
+    // `org-legacy-proj` via its legacy key!
     let second = harness.sync().await;
     assert_eq!(
         second,
         json!({
-            "pulled": 1,
+            "pulled": 0,
             "pushed": 2,
             "conflicts": 0,
-            "conclusions": { "pulled": 1, "pushed": 1 }
+            "conclusions": { "pulled": 0, "pushed": 1 }
         })
     );
     {
@@ -1578,24 +1607,19 @@ async fn resolving_device_ambiguous_project_recovers_historical_pages_expiry_and
     }
     {
         let dev = harness.device.state.lock().unwrap();
-        assert_eq!(
-            dev.pages
-                .get(&(
-                    "default".into(),
-                    "org-legacy-proj".into(),
-                    "decisions/host-old.md".into()
-                ))
-                .map(|p| p.body.as_str()),
-            Some("Older host legacy page.")
+        assert!(
+            dev.pages.keys().all(|(_, p, _)| p != "org-legacy-proj"),
+            "device Git repo `org-legacy-proj` must receive ZERO pages from host's identity-less folder `legacy-proj`"
         );
         assert!(
             dev.synced
                 .iter()
-                .any(|c| c.project == "org-legacy-proj" && c.id == "h-old")
+                .all(|c| c.project != "org-legacy-proj" && c.id != "h-old"),
+            "device Git repo `org-legacy-proj` must receive ZERO conclusions from host's identity-less folder `legacy-proj`"
         );
     }
 
-    // Round 3: quiet & idempotent.
+    // Round 3: quiet & idempotent (no rescan loop).
     assert_eq!(
         harness.sync().await,
         json!({
@@ -1757,4 +1781,682 @@ async fn ambiguous_sender_conclusions_never_misroute_into_unrelated_peer_repo_an
         }
         harness.dispose().await;
     }
+}
+
+/// Final BLOCKER #1 regression (bidirectional):
+/// (a) When receiver renames colliding folder `api` -> `api-local` leaving Git repo `org-api` (with legacy key `api`),
+///     `org-api` receives ZERO pages and ZERO conclusions from sender's identity-less folder `api` in BOTH directions!
+/// (b) When the Git repo legacy-key collision is resolved (so folder `api` owns canonical name `api`), the original
+///     folder project recovers ALL historical pages (including expiry) and conclusions across a restart with ZERO
+///     cross-repo contamination!
+#[tokio::test]
+async fn identity_less_bare_name_never_routes_into_git_repo_via_legacy_key_and_recovers_when_cleared()
+ {
+    // Direction 1: Host (folder `api`) -> Device (folder `api` + Git repo `org-api` with legacy key `api`)
+    {
+        let mut host = MockMemoryState::new("host-db");
+        host.put_page_at(
+            "api",
+            "decisions/folder-live.md",
+            "Host folder api live.",
+            "2026-10-20T00:00:01.000Z",
+            None,
+        );
+        host.put_page_at(
+            "api",
+            "decisions/folder-retired.md",
+            "Host folder api retired.",
+            "2026-10-20T00:00:02.000Z",
+            Some("2026-10-20T00:00:02.000Z"),
+        );
+        host.capture("api", "h-api", "Host folder api conclusion.");
+        host.put_page_at(
+            "proj-a",
+            "decisions/healthy.md",
+            "Healthy host.",
+            "2026-10-20T00:00:05.000Z",
+            None,
+        );
+        host.capture("proj-a", "h-ok", "Healthy host conclusion.");
+
+        let mut device = MockMemoryState::new("device-db");
+        device
+            .ambiguous
+            .insert(("default".to_owned(), "api".to_owned()));
+        device.put_page_at(
+            "api",
+            "decisions/local-folder.md",
+            "Device folder api.",
+            "2026-10-20T00:00:01.000Z",
+            None,
+        );
+        device.identities.insert(
+            ("default".to_owned(), "org-api".to_owned()),
+            "github.com/org/api".to_owned(),
+        );
+
+        let mut harness = SyncHarness::start(9120, device, host).await;
+        // Round 1: healthy syncs; colliding folder `api` is withheld from `org-api`.
+        assert_eq!(
+            harness.sync().await,
+            json!({
+                "pulled": 1,
+                "pushed": 0,
+                "conflicts": 0,
+                "conclusions": { "pulled": 1, "pushed": 0 }
+            })
+        );
+
+        // (a) Device renames colliding folder `api` -> `api-local`, leaving Git repo `org-api` (legacy key `api`).
+        harness
+            .device
+            .state
+            .lock()
+            .unwrap()
+            .rename_project_preserving_timestamps("api", "api-local");
+        harness.restart(9121).await;
+        let after_rename = harness.sync().await;
+        assert_eq!(
+            after_rename,
+            json!({
+                "pulled": 0,
+                "pushed": 1,
+                "conflicts": 0,
+                "conclusions": { "pulled": 0, "pushed": 0 }
+            })
+        );
+        {
+            let dev = harness.device.state.lock().unwrap();
+            assert!(
+                dev.pages.keys().all(|(_, p, _)| p != "org-api"),
+                "device Git repo `org-api` must receive ZERO pages from folder `api`"
+            );
+            assert!(
+                dev.synced
+                    .iter()
+                    .all(|c| c.project != "org-api" && c.id != "h-api"),
+                "device Git repo `org-api` must receive ZERO conclusions from folder `api`"
+            );
+        }
+        harness.dispose().await;
+    }
+
+    // Direction 1b: Device clears Git repo `org-api` so folder `api` owns canonical name `api` -> full recovery!
+    {
+        let mut host = MockMemoryState::new("host-db");
+        host.put_page_at(
+            "api",
+            "decisions/folder-live.md",
+            "Host folder api live.",
+            "2026-10-20T00:00:01.000Z",
+            None,
+        );
+        host.put_page_at(
+            "api",
+            "decisions/folder-retired.md",
+            "Host folder api retired.",
+            "2026-10-20T00:00:02.000Z",
+            Some("2026-10-20T00:00:02.000Z"),
+        );
+        host.capture("api", "h-api", "Host folder api conclusion.");
+        host.put_page_at(
+            "proj-a",
+            "decisions/healthy.md",
+            "Healthy host.",
+            "2026-10-20T00:00:05.000Z",
+            None,
+        );
+        host.capture("proj-a", "h-ok", "Healthy host conclusion.");
+
+        let mut device = MockMemoryState::new("device-db");
+        device
+            .ambiguous
+            .insert(("default".to_owned(), "api".to_owned()));
+        device.identities.insert(
+            ("default".to_owned(), "org-api".to_owned()),
+            "github.com/org/api".to_owned(),
+        );
+
+        let mut harness = SyncHarness::start(9122, device, host).await;
+        assert_eq!(
+            harness.sync().await,
+            json!({
+                "pulled": 1,
+                "pushed": 0,
+                "conflicts": 0,
+                "conclusions": { "pulled": 1, "pushed": 0 }
+            })
+        );
+        // Remove Git repo `org-api` on device so folder `api` uniquely owns canonical name `api`.
+        harness
+            .device
+            .state
+            .lock()
+            .unwrap()
+            .remove_repository_project("org-api", "api");
+        harness.restart(9123).await;
+        assert_eq!(
+            harness.sync().await,
+            json!({
+                "pulled": 2,
+                "pushed": 0,
+                "conflicts": 0,
+                "conclusions": { "pulled": 1, "pushed": 0 }
+            })
+        );
+        {
+            let dev = harness.device.state.lock().unwrap();
+            assert_eq!(
+                dev.pages
+                    .get(&(
+                        "default".into(),
+                        "api".into(),
+                        "decisions/folder-live.md".into()
+                    ))
+                    .map(|p| p.body.as_str()),
+                Some("Host folder api live.")
+            );
+            assert_eq!(
+                dev.pages
+                    .get(&(
+                        "default".into(),
+                        "api".into(),
+                        "decisions/folder-retired.md".into()
+                    ))
+                    .and_then(|p| p.expires_at.as_deref()),
+                Some("2026-10-20T00:00:02.000Z")
+            );
+            assert!(
+                dev.synced
+                    .iter()
+                    .any(|c| c.project == "api" && c.id == "h-api")
+            );
+            assert!(dev.pages.keys().all(|(_, p, _)| p != "org-api"));
+            assert!(dev.synced.iter().all(|c| c.project != "org-api"));
+        }
+        harness.dispose().await;
+    }
+
+    // Direction 2: Device (folder `api`) -> Host (folder `api` + Git repo `org-api` with legacy key `api`)
+    // Both (a) host renames folder `api` -> `api-local` (ZERO writes to `org-api`) and
+    //      (b) host clears Git repo `org-api` (full recovery into host folder `api`).
+    {
+        let mut host = MockMemoryState::new("host-db");
+        host.ambiguous
+            .insert(("default".to_owned(), "api".to_owned()));
+        host.identities.insert(
+            ("default".to_owned(), "org-api".to_owned()),
+            "github.com/org/api".to_owned(),
+        );
+
+        let mut device = MockMemoryState::new("device-db");
+        device.put_page_at(
+            "api",
+            "decisions/dev-live.md",
+            "Device folder api live.",
+            "2026-10-20T00:00:01.000Z",
+            None,
+        );
+        device.put_page_at(
+            "api",
+            "decisions/dev-retired.md",
+            "Device folder api retired.",
+            "2026-10-20T00:00:02.000Z",
+            Some("2026-10-20T00:00:02.000Z"),
+        );
+        device.capture("api", "d-api", "Device folder api conclusion.");
+        device.put_page_at(
+            "proj-b",
+            "decisions/healthy.md",
+            "Healthy device.",
+            "2026-10-20T00:00:06.000Z",
+            None,
+        );
+        device.capture("proj-b", "d-ok", "Healthy device conclusion.");
+
+        let mut harness = SyncHarness::start(9124, device, host).await;
+        assert_eq!(
+            harness.sync().await,
+            json!({
+                "pulled": 0,
+                "pushed": 1,
+                "conflicts": 0,
+                "conclusions": { "pulled": 0, "pushed": 1 }
+            })
+        );
+
+        // (a) Host renames folder `api` -> `api-local`, leaving Git repo `org-api` with legacy key `api`.
+        harness
+            .host
+            .state
+            .lock()
+            .unwrap()
+            .rename_project_preserving_timestamps("api", "api-local");
+        harness.restart(9125).await;
+        assert_eq!(
+            harness.sync().await,
+            json!({
+                "pulled": 0,
+                "pushed": 0,
+                "conflicts": 0,
+                "conclusions": { "pulled": 0, "pushed": 0 }
+            })
+        );
+        {
+            let hst = harness.host.state.lock().unwrap();
+            assert!(
+                hst.pages.keys().all(|(_, p, _)| p != "org-api"),
+                "host Git repo `org-api` must receive ZERO pages from device folder `api`"
+            );
+            assert!(
+                hst.synced
+                    .iter()
+                    .all(|c| c.project != "org-api" && c.id != "d-api"),
+                "host Git repo `org-api` must receive ZERO conclusions from device folder `api`"
+            );
+        }
+        harness.dispose().await;
+    }
+
+    // Direction 2b: Host removes Git repo `org-api` so folder `api` owns canonical name `api` -> full recovery!
+    {
+        let mut host = MockMemoryState::new("host-db");
+        host.ambiguous
+            .insert(("default".to_owned(), "api".to_owned()));
+        host.identities.insert(
+            ("default".to_owned(), "org-api".to_owned()),
+            "github.com/org/api".to_owned(),
+        );
+
+        let mut device = MockMemoryState::new("device-db");
+        device.put_page_at(
+            "api",
+            "decisions/dev-live.md",
+            "Device folder api live.",
+            "2026-10-20T00:00:01.000Z",
+            None,
+        );
+        device.put_page_at(
+            "api",
+            "decisions/dev-retired.md",
+            "Device folder api retired.",
+            "2026-10-20T00:00:02.000Z",
+            Some("2026-10-20T00:00:02.000Z"),
+        );
+        device.capture("api", "d-api", "Device folder api conclusion.");
+        device.put_page_at(
+            "proj-b",
+            "decisions/healthy.md",
+            "Healthy device.",
+            "2026-10-20T00:00:06.000Z",
+            None,
+        );
+        device.capture("proj-b", "d-ok", "Healthy device conclusion.");
+
+        let mut harness = SyncHarness::start(9126, device, host).await;
+        assert_eq!(
+            harness.sync().await,
+            json!({
+                "pulled": 0,
+                "pushed": 1,
+                "conflicts": 0,
+                "conclusions": { "pulled": 0, "pushed": 1 }
+            })
+        );
+        harness
+            .host
+            .state
+            .lock()
+            .unwrap()
+            .remove_repository_project("org-api", "api");
+        harness.restart(9127).await;
+        assert_eq!(
+            harness.sync().await,
+            json!({
+                "pulled": 0,
+                "pushed": 2,
+                "conflicts": 0,
+                "conclusions": { "pulled": 0, "pushed": 1 }
+            })
+        );
+        {
+            let hst = harness.host.state.lock().unwrap();
+            assert_eq!(
+                hst.pages
+                    .get(&(
+                        "default".into(),
+                        "api".into(),
+                        "decisions/dev-live.md".into()
+                    ))
+                    .map(|p| p.body.as_str()),
+                Some("Device folder api live.")
+            );
+            assert_eq!(
+                hst.pages
+                    .get(&(
+                        "default".into(),
+                        "api".into(),
+                        "decisions/dev-retired.md".into()
+                    ))
+                    .and_then(|p| p.expires_at.as_deref()),
+                Some("2026-10-20T00:00:02.000Z")
+            );
+            assert!(
+                hst.synced
+                    .iter()
+                    .any(|c| c.project == "api" && c.id == "d-api")
+            );
+            assert!(hst.pages.keys().all(|(_, p, _)| p != "org-api"));
+            assert!(hst.synced.iter().all(|c| c.project != "org-api"));
+        }
+        harness.dispose().await;
+    }
+}
+
+/// Final BLOCKER #2 regression: a project literally named `"precondition"` that collides with a legacy key returns
+/// HTTP 400 `memory_ambiguous_project` containing the substring `"precondition"`. `write_page_copy` must NOT swallow
+/// that 400 as a 409 precondition miss; pull must register it in recovery state and recover both its live page and
+/// expired page (including `expires_at`) after the collision clears.
+#[tokio::test]
+async fn project_literally_named_precondition_recovers_historical_pages_and_expiry_after_collision()
+{
+    let mut host = MockMemoryState::new("host-db");
+    host.put_page_at(
+        "precondition",
+        "decisions/old-live.md",
+        "Live page in project named precondition.",
+        "2026-10-20T00:00:01.000Z",
+        None,
+    );
+    host.put_page_at(
+        "precondition",
+        "decisions/old-retired.md",
+        "Retired page in project named precondition.",
+        "2026-10-20T00:00:02.000Z",
+        Some("2026-10-20T00:00:02.000Z"),
+    );
+    host.put_page_at(
+        "proj-a",
+        "decisions/newer.md",
+        "Newer healthy host page.",
+        "2026-10-20T00:00:05.000Z",
+        None,
+    );
+
+    let mut device = MockMemoryState::new("device-db");
+    // Hidden/restricted collision (not listed in `identities`) so `POST /admin/write-page` directly returns HTTP 400
+    // `"project 'precondition' is ambiguous in workspace 'default': ..."`, exercising `http_precondition()`.
+    device
+        .ambiguous
+        .insert(("default".to_owned(), "precondition".to_owned()));
+
+    let mut harness = SyncHarness::start(9128, device, host).await;
+
+    // Round 1: healthy page pulls; `"precondition"` hits HTTP 400 `memory_ambiguous_project` and is recorded in
+    // recovery state (NOT swallowed as `Ok(false)` by `precondition()`).
+    assert_eq!(
+        harness.sync().await,
+        json!({
+            "pulled": 1,
+            "pushed": 0,
+            "conflicts": 0,
+            "conclusions": { "pulled": 0, "pushed": 0 }
+        })
+    );
+    {
+        let raw = std::fs::read_to_string(&harness.state_file).unwrap();
+        assert!(
+            raw.contains("default\\u0000precondition"),
+            "pull must record ambiguous project literally named `precondition` in sync.json: {raw}"
+        );
+    }
+
+    // Resolve the collision on device WITHOUT changing host timestamps, restart, and sync again.
+    harness
+        .device
+        .state
+        .lock()
+        .unwrap()
+        .ambiguous
+        .remove(&("default".to_owned(), "precondition".to_owned()));
+    harness.restart(9129).await;
+
+    assert_eq!(
+        harness.sync().await,
+        json!({
+            "pulled": 2,
+            "pushed": 0,
+            "conflicts": 0,
+            "conclusions": { "pulled": 0, "pushed": 0 }
+        })
+    );
+    {
+        let dev = harness.device.state.lock().unwrap();
+        assert_eq!(
+            dev.pages
+                .get(&(
+                    "default".into(),
+                    "precondition".into(),
+                    "decisions/old-live.md".into()
+                ))
+                .map(|p| p.body.as_str()),
+            Some("Live page in project named precondition.")
+        );
+        let retired = dev
+            .pages
+            .get(&(
+                "default".into(),
+                "precondition".into(),
+                "decisions/old-retired.md".into(),
+            ))
+            .expect("retired page in project named precondition recovered");
+        assert_eq!(retired.body, "Retired page in project named precondition.");
+        assert_eq!(
+            retired.expires_at.as_deref(),
+            Some("2026-10-20T00:00:02.000Z")
+        );
+    }
+
+    // Round 3: quiet & idempotent.
+    assert_eq!(
+        harness.sync().await,
+        json!({
+            "pulled": 0,
+            "pushed": 0,
+            "conflicts": 0,
+            "conclusions": { "pulled": 0, "pushed": 0 }
+        })
+    );
+    harness.dispose().await;
+}
+
+/// Final BLOCKER #3 regression: when a pre-upgrade device synced with a newer host during a collision, ignored
+/// `skippedProjects`, and persisted an advanced `sync.json` with `ambiguousRecovery` absent, upgrading the device
+/// performs ONE safe rescan after the collision resolves — recovering historical pages (incl. expiry) and conclusions
+/// without disturbing agreed healthy items, and never rescanning again across subsequent restarts.
+#[tokio::test]
+async fn upgrading_from_legacy_sync_json_performs_one_time_rescan_and_recovers_skipped_history() {
+    let mut host = MockMemoryState::new("host-db");
+    // Host has already resolved its collision (`legacy-proj` -> `legacy-proj-resolved`) without changing timestamps
+    // or conclusion seqs: historical items sit at T1, T2, seq 1 behind healthy `proj-a` at T5, seq 2.
+    host.put_page_at(
+        "legacy-proj-resolved",
+        "decisions/old-live.md",
+        "Historical live decision.",
+        "2026-10-20T00:00:01.000Z",
+        None,
+    );
+    host.put_page_at(
+        "legacy-proj-resolved",
+        "decisions/old-retired.md",
+        "Historical retired decision.",
+        "2026-10-20T00:00:02.000Z",
+        Some("2026-10-20T00:00:02.000Z"),
+    );
+    host.capture(
+        "legacy-proj-resolved",
+        "h-old",
+        "Historical host conclusion.",
+    );
+    host.put_page_at(
+        "proj-a",
+        "decisions/newer.md",
+        "Newer healthy host page.",
+        "2026-10-20T00:00:05.000Z",
+        None,
+    );
+    host.capture("proj-a", "h-new", "Newer healthy host conclusion.");
+
+    // Device already holds the healthy page & conclusion from pre-upgrade rounds.
+    let mut device = MockMemoryState::new("device-db");
+    device.put_page_at(
+        "proj-a",
+        "decisions/newer.md",
+        "Newer healthy host page.",
+        "2026-10-20T00:00:05.000Z",
+        None,
+    );
+    device.synced.push(StoredConclusion {
+        workspace: "default".to_owned(),
+        project: "proj-a".to_owned(),
+        id: "h-new".to_owned(),
+        session_id: "s-h-new".to_owned(),
+        title: "Session h-new".to_owned(),
+        body: "Newer healthy host conclusion.".to_owned(),
+        at: "2026-10-20T00:00:05.000Z".to_owned(),
+        origin: Some("host-peer".to_owned()),
+    });
+
+    let mut harness = SyncHarness::start(9130, device, host).await;
+
+    // Seed a legacy `sync.json` written by a pre-upgrade device: cursors already past T5 & seq 2, `identityPass`
+    // already done, NO `ambiguousRecovery`, NO `ambiguousRecoveryVersion`.
+    let legacy_sync_json = json!({
+        "v": 1,
+        "hosts": {
+            "host-peer": {
+                "pull": {
+                    "at": "2026-10-20T00:00:05.000Z",
+                    "key": "default\u{0}proj-a\u{0}decisions/newer.md"
+                },
+                "push": "2026-10-20T00:00:05.000Z",
+                "base": {},
+                "remote": {},
+                "pending": [],
+                "conclusions": {
+                    "native": 2,
+                    "synced": 0,
+                    "store": "host-db"
+                },
+                "conclusionsSent": {
+                    "native": 0,
+                    "synced": 0,
+                    "store": "device-db"
+                },
+                "identityPass": {
+                    "at": 1_792_540_800_000_i64,
+                    "done": true,
+                    "running": false,
+                    "seen": true,
+                    "pages": true,
+                    "conclusions": true
+                }
+            }
+        }
+    });
+    std::fs::write(
+        &harness.state_file,
+        serde_json::to_string(&legacy_sync_json).unwrap(),
+    )
+    .unwrap();
+
+    // First post-upgrade sync: performs ONE safe full rescan (since: null / native: 0) and recovers all skipped
+    // historical pages (content + expiry) and conclusions cleanly without touching healthy `proj-a`.
+    let first = harness.sync().await;
+    assert_eq!(
+        first,
+        json!({
+            "pulled": 2,
+            "pushed": 0,
+            "conflicts": 0,
+            "conclusions": { "pulled": 1, "pushed": 0 }
+        })
+    );
+    assert_eq!(harness.pull_sinces, vec![Value::Null]);
+    assert_eq!(
+        harness.conclusion_pull_sinces[0]["native"],
+        json!(0),
+        "first post-upgrade sync must rewind conclusion cursor once"
+    );
+    {
+        let dev = harness.device.state.lock().unwrap();
+        assert_eq!(
+            dev.pages
+                .get(&(
+                    "default".into(),
+                    "legacy-proj-resolved".into(),
+                    "decisions/old-live.md".into()
+                ))
+                .map(|p| p.body.as_str()),
+            Some("Historical live decision.")
+        );
+        let retired = dev
+            .pages
+            .get(&(
+                "default".into(),
+                "legacy-proj-resolved".into(),
+                "decisions/old-retired.md".into(),
+            ))
+            .expect("historical expired page recovered after upgrade");
+        assert_eq!(retired.body, "Historical retired decision.");
+        assert_eq!(
+            retired.expires_at.as_deref(),
+            Some("2026-10-20T00:00:02.000Z")
+        );
+        assert!(
+            dev.synced
+                .iter()
+                .any(|c| c.project == "legacy-proj-resolved" && c.id == "h-old"),
+            "historical conclusion recovered after upgrade"
+        );
+    }
+    {
+        let saved: Value =
+            serde_json::from_str(&std::fs::read_to_string(&harness.state_file).unwrap()).unwrap();
+        assert_eq!(
+            saved["hosts"]["host-peer"]["ambiguousRecoveryVersion"],
+            json!(1),
+            "upgrade marker must be persisted in sync.json"
+        );
+    }
+
+    // Restart and sync again: MUST NOT rescan (cursors stay at T5 and seq 2)!
+    harness.pull_sinces.clear();
+    harness.conclusion_pull_sinces.clear();
+    harness.device.state.lock().unwrap().writes.clear();
+    harness.restart(9131).await;
+    assert_eq!(
+        harness.sync().await,
+        json!({
+            "pulled": 0,
+            "pushed": 0,
+            "conflicts": 0,
+            "conclusions": { "pulled": 0, "pushed": 0 }
+        })
+    );
+    assert_eq!(
+        harness.pull_sinces,
+        vec![json!({
+            "at": "2026-10-20T00:00:05.000Z",
+            "key": "default\u{0}proj-a\u{0}decisions/newer.md"
+        })],
+        "subsequent restart must NOT rewind pull cursor again"
+    );
+    assert_eq!(
+        harness.conclusion_pull_sinces[0]["native"],
+        json!(2),
+        "subsequent restart must NOT rewind conclusion cursor again"
+    );
+    assert!(harness.device.state.lock().unwrap().writes.is_empty());
+    harness.dispose().await;
 }

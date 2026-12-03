@@ -240,9 +240,26 @@ impl Client {
     }
 }
 
-/// `/precondition/i.test(error.message)`: the server refused a write because the page is not the version named.
+/// The server refused a REST conditional write (`409 Conflict`) because the page moved on from `expected_page_id` or
+/// `create_only`. Never matches `400` / `memory_ambiguous_project` even for a project literally named `"precondition"`.
+pub fn http_precondition(fault: &Fault) -> bool {
+    fault.code == CODE_CONFLICT && fault.message.to_ascii_lowercase().contains("precondition")
+}
+
+/// The server refused a conditional write because the page is not the version named: HTTP `409` on REST routes, or
+/// an MCP `memory_write_page` precondition refusal (never a `400` / `memory_ambiguous_project` error for a project
+/// literally named `"precondition"`).
 pub fn precondition(fault: &Fault) -> bool {
-    fault.message.to_ascii_lowercase().contains("precondition")
+    if http_precondition(fault) {
+        return true;
+    }
+    if fault.code != "memory_tool" || matches_ambiguous_project_message(&fault.message) {
+        return false;
+    }
+    let message = fault.message.to_ascii_lowercase();
+    message.starts_with("precondition")
+        || message.contains("precondition_failed")
+        || message.contains("precondition failed")
 }
 
 /// The server refused a project name as ambiguous (`400 Bad Request` with `ProjectNameAmbiguous` wording, e.g. a
@@ -411,6 +428,46 @@ mod tests {
         assert!(!ambiguous_project(&Fault::new(
             "memory_down",
             "Memory is not running"
+        )));
+
+        // Precondition matching is restricted to HTTP 409 conflict (and real MCP tool precondition refusals);
+        // a 400 ambiguous-project refusal for a project literally named "precondition" must NEVER match.
+        let ambig_precondition = Fault::new(
+            classify_http_error(
+                400,
+                "project 'precondition' is ambiguous in workspace 'default': it is the name of project 'precondition' and the legacy key of project 'org-precondition'",
+            ),
+            "project 'precondition' is ambiguous in workspace 'default': it is the name of project 'precondition' and the legacy key of project 'org-precondition'",
+        );
+        assert_eq!(ambig_precondition.code, CODE_AMBIGUOUS_PROJECT);
+        assert!(ambiguous_project(&ambig_precondition));
+        assert!(!http_precondition(&ambig_precondition));
+        assert!(!precondition(&ambig_precondition));
+        assert!(!precondition(&Fault::new(
+            CODE_REFUSED,
+            "project 'precondition' failed with 500"
+        )));
+        assert!(!precondition(&Fault::new(
+            CODE_CONFLICT,
+            "invalid state: project 1234 was captured into; it is not renamed"
+        )));
+        assert!(!precondition(&Fault::new(
+            "memory_tool",
+            "project 'precondition' is ambiguous in workspace 'default'"
+        )));
+        let real_http_precondition = Fault::new(
+            classify_http_error(409, "Precondition failed for a.md: latest is pg-8"),
+            "Precondition failed for a.md: latest is pg-8",
+        );
+        assert!(http_precondition(&real_http_precondition));
+        assert!(precondition(&real_http_precondition));
+        assert!(precondition(&Fault::new(
+            "memory_tool",
+            "precondition_failed: page moved"
+        )));
+        assert!(precondition(&Fault::new(
+            "memory_tool",
+            "precondition failed for a.md: expected pg-2, found pg-3"
         )));
     }
 }

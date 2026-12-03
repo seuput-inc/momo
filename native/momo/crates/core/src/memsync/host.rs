@@ -344,6 +344,10 @@ pub async fn serve_push(
     let mut results = Vec::with_capacity(offers.len());
     for offer in offers {
         let (workspace, project) = (offer.page.workspace.clone(), offer.page.project.clone());
+        let is_identity_less = offer.page.identity.as_deref().is_none_or(str::is_empty);
+        if is_identity_less && names.is_claimed_by_repository(&workspace, &project) {
+            log_skipped_once(&mut logged, "host-push", &workspace, &project);
+        }
         let result = take_offer(&store, self_id, &index, &mut names, offer).await;
         if let Err(fault) = &result
             && ambiguous_project(fault)
@@ -551,18 +555,30 @@ pub async fn serve_conclusion_push(
     let mut results: Vec<Status> = rows.iter().map(|_| Status { status: "failed" }).collect();
     let mut indexes = Vec::new();
     let mut raws = Vec::new();
+    let mut logged = HashSet::new();
+    let mut skipped_projects = BTreeSet::new();
     for (index, row) in rows.into_iter().enumerate() {
         if row.origin == self_id {
             results[index].status = "same";
             continue;
         }
         let origin = row.origin.clone();
+        let is_identity_less = row.identity.as_deref().is_none_or(str::is_empty);
+        let (orig_ws, orig_proj) = (row.workspace.clone(), row.project.clone());
         match names.localize(row) {
             Some(local) => {
                 indexes.push(index);
                 raws.push(Raw::from_wire(local, origin));
             }
-            None => results[index].status = "skipped",
+            None => {
+                results[index].status = "skipped";
+                if is_identity_less && names.is_claimed_by_repository(&orig_ws, &orig_proj) {
+                    log_skipped_once(&mut logged, "host-conclusions-push", &orig_ws, &orig_proj);
+                    if names.is_catalog_ambiguous(&orig_ws, &orig_proj) {
+                        skipped_projects.insert(project_key(&orig_ws, &orig_proj));
+                    }
+                }
+            }
         }
     }
     let mut writable = Vec::new();
@@ -572,8 +588,6 @@ pub async fn serve_conclusion_push(
             None => results[index].status = "skipped",
         }
     }
-    let mut logged = HashSet::new();
-    let mut skipped_projects = BTreeSet::new();
     for group in by_place(writable, |(_, wire)| wire) {
         let first = &group[0].1;
         let items: Vec<ConclusionInput> = group.iter().map(|(_, wire)| input(wire)).collect();

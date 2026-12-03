@@ -247,6 +247,9 @@ impl Index {
 pub struct ProjectNames {
     repository_of: HashMap<String, Repository>,
     name_of: HashMap<String, String>,
+    /// Project keys (`workspace\0name`) claimed by a listed repository-backed project via its stored name, canonical
+    /// key, or legacy basename key. Identity-less bare-name items must never route into these.
+    repository_claimed_names: HashSet<String>,
     /// Project keys (`workspace\0name`) matched by more than one listed project via exact name, canonical key, or
     /// legacy basename key.
     catalog_ambiguous: HashSet<String>,
@@ -274,6 +277,7 @@ impl ProjectNames {
     pub async fn refresh(&mut self, store: &Store) -> Result<(), Fault> {
         self.repository_of.clear();
         self.name_of.clear();
+        self.repository_claimed_names.clear();
         self.catalog_ambiguous.clear();
         self.unclaimed.clear();
         let mut key_counts: HashMap<String, usize> = HashMap::new();
@@ -283,17 +287,23 @@ impl ProjectNames {
             let identity = project.identity.filter(|identity| !identity.is_empty());
             if let Some(identity) = identity {
                 let source = project.identity_source.unwrap_or_default();
-                if source == "git_remote" {
+                let stored_key = project_key(&project.workspace, &project.project);
+                self.repository_claimed_names.insert(stored_key.clone());
+                if source == "git_remote" || (source.is_empty() && identity.contains('/')) {
                     let (canonical, legacy) = git_remote_keys(&identity);
                     if let Some(canonical) = canonical {
+                        self.repository_claimed_names
+                            .insert(project_key(&project.workspace, &canonical));
                         candidate_names.insert(canonical);
                     }
                     if let Some(legacy) = legacy {
+                        self.repository_claimed_names
+                            .insert(project_key(&project.workspace, &legacy));
                         candidate_names.insert(legacy);
                     }
                 }
                 self.repository_of.insert(
-                    project_key(&project.workspace, &project.project),
+                    stored_key,
                     Repository {
                         identity: identity.clone(),
                         source,
@@ -328,12 +338,29 @@ impl ProjectNames {
             .get(&format!("{workspace}\u{0}{project}"))
     }
 
+    /// Whether `project` in `workspace` is claimed by a local repository-backed project (by its stored name, canonical
+    /// key, or legacy basename key).
+    pub fn is_claimed_by_repository(&self, workspace: &str, project: &str) -> bool {
+        self.repository_claimed_names
+            .contains(&project_key(workspace, project))
+    }
+
+    /// Whether `project` in `workspace` is matched by more than one listed project (e.g. an identity-less folder
+    /// colliding with a repository's canonical or legacy key).
+    pub fn is_catalog_ambiguous(&self, workspace: &str, project: &str) -> bool {
+        self.catalog_ambiguous
+            .contains(&project_key(workspace, project))
+    }
+
     /// The project an item lives in here: this computer's name for its repository's project; none when the item
     /// names a repository and the project here of the same name belongs to another (the same `owner/repo` on another
-    /// forge): it is never filed there. An item without an identity, or whose name holds no repository here, keeps
-    /// the name.
+    /// forge), or when an identity-less bare-name item would resolve into a repository-backed project (via exact name,
+    /// canonical key, or legacy basename key). Otherwise an identity-less item keeps its canonical folder name.
     fn local_project(&self, item: &impl Located) -> Option<String> {
         let Some(identity) = item.identity().filter(|identity| !identity.is_empty()) else {
+            if self.is_claimed_by_repository(item.workspace(), item.project()) {
+                return None;
+            }
             return Some(item.project().to_owned());
         };
         if let Some(local) = self
