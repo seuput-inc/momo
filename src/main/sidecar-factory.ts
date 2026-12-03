@@ -150,6 +150,7 @@ export interface LocalSidecarDeps {
 				subProvider: string | null;
 				env: Record<string, string>;
 				speed?: SpeedMode;
+				effort?: string;
 		  }
 		| undefined;
 	/**
@@ -164,6 +165,7 @@ export interface LocalSidecarDeps {
 				subProvider: string | null;
 				env: Record<string, string>;
 				speed?: SpeedMode;
+				effort?: string;
 		  }
 		| undefined;
 	/**
@@ -178,6 +180,7 @@ export interface LocalSidecarDeps {
 				subProvider: string | null;
 				env: Record<string, string>;
 				speed?: SpeedMode;
+				effort?: string;
 		  }
 		| undefined;
 	/**
@@ -192,6 +195,7 @@ export interface LocalSidecarDeps {
 				subProvider: string | null;
 				env: Record<string, string>;
 				speed?: SpeedMode;
+				effort?: string;
 		  }
 		| undefined;
 	/**
@@ -405,6 +409,7 @@ export function localSidecarFactory(deps: LocalSidecarDeps): LocalSidecarFactory
 			// A role's speed tier (Coordinator for a new chat, Worker/Review/Fast helper for theirs); a saved tab keeps the
 			// tier on its own resume handle.
 			...(!deferUntilAccount && activeSelection?.speed ? { speed: activeSelection.speed } : {}),
+			...(!deferUntilAccount && activeSelection?.effort ? { effort: activeSelection.effort } : {}),
 			orchestrationRole: requestedRole,
 			...(resolveInitialBackend ? { resolveInitialBackend } : {}),
 			...(resumeHandle !== undefined &&

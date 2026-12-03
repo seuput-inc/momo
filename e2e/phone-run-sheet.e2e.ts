@@ -469,7 +469,7 @@ for (const lang of ["ko", "en"] as const) {
 				await openAdvanced(page);
 				await expect(popover.locator("[data-setting-desc]")).toHaveCount(0);
 				await expect(popover.locator("p")).toHaveCount(0);
-				await expect(popover.locator("[data-choice-row]")).toHaveCount(3);
+				await expect(popover.locator("[data-choice-row]")).toHaveCount(2);
 				const widths = await popover.evaluate(node => ({
 					width: node.getBoundingClientRect().width,
 					overflow: node.scrollWidth - node.clientWidth,

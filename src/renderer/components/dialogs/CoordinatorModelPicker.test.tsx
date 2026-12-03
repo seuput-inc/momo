@@ -22,6 +22,8 @@ import { CoordinatorModelPicker } from "./CoordinatorModelPicker";
 import { ModelPicker } from "./ModelPicker";
 
 const { document, window, Event, HTMLElement, Node, Element } = parseHTML("<html><body></body></html>");
+// linkedom has no layout: the picker scrolls its highlighted row (the model in use on open) into view.
+Reflect.set(HTMLElement.prototype, "scrollIntoView", () => {});
 Object.assign(globalThis as Record<string, unknown>, {
 	document,
 	window,
@@ -398,6 +400,55 @@ describe("CoordinatorModelPicker", () => {
 			Reflect.set(rows[1] as object, "scrollIntoView", () => {});
 			await act(async () => rows[1]?.dispatchEvent(new Event("mouseover", { bubbles: true })));
 			expect(detail()).toBe("Antigravity CLI · gemini-4-carbon · low / medium / high");
+		} finally {
+			useModelStore.getState().reset();
+		}
+	});
+
+	it("opens with the model in use highlighted, so the footer and effort row describe it", async () => {
+		const agy: RegisteredAccount = {
+			...ACCOUNTS[0],
+			id: "acct_agy",
+			backend: { kind: "provider_cli", provider: "antigravity" },
+			label: "Antigravity CLI",
+			cachedModels: [
+				{
+					id: "gemini-4-neon",
+					name: "Gemini 4 Neon",
+					provider: "google",
+					reasoningEfforts: ["low", "high", "xhigh"],
+				},
+				{ id: "gemini-4-carbon", name: "Gemini 4 Carbon", provider: "google", reasoningEfforts: ["low", "high"] },
+			],
+		} as RegisteredAccount;
+		Reflect.set(window, "omp", {
+			accounts: { list: vi.fn(async () => ({ accounts: [agy], revision: 1 })) },
+			orchestration: { get: vi.fn(async () => ({ config: emptyOrchestrationConfig(), revision: 1 })) },
+			tabs: { setSelection: vi.fn(async () => ({ ok: true })) },
+			rpc: { setThinkingLevel: vi.fn() },
+		});
+		useTabsStore.setState({ activeTabId: "tab-agy" });
+		// Saved on Carbon's effort row: the second row, held at High.
+		useAccountsStore
+			.getState()
+			.recordTabSelection("tab-agy", { accountId: "acct_agy", modelId: "gemini-4-carbon-high", subProvider: null });
+		useModelStore.setState({
+			nativeBackend: true,
+			availableThinkingLevels: ["low", "high"],
+			thinkingLevel: "high",
+			thinkingConfigured: "high",
+		});
+		useUiStore.setState({ modelPickerOpen: true });
+		try {
+			await mount();
+			await act(async () => {});
+			const rows = [...document.body.querySelectorAll("[data-model-option]")] as HTMLElement[];
+			expect(rows.map(row => row.getAttribute("aria-selected"))).toEqual(["false", "true"]);
+			expect(document.body.querySelector("[data-model-picker-detail]")?.textContent).toBe(
+				"Antigravity CLI · gemini-4-carbon · high",
+			);
+			const listbox = document.body.querySelector("[aria-activedescendant]");
+			expect(listbox?.getAttribute("aria-activedescendant")).toMatch(/-option-1$/);
 		} finally {
 			useModelStore.getState().reset();
 		}

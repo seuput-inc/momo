@@ -45,6 +45,11 @@ export function useThinkingSelector(): ThinkingSelector {
 	return configured ?? thinkingLevel ?? "off";
 }
 
+/** The level a lane holds as set: none (undefined) until one is picked, never defaulted to "off". */
+function usePickedThinkingLevel(): ThinkingSelector | undefined {
+	return useModelStore(s => s.thinkingConfigured ?? s.thinkingLevel);
+}
+
 /** The model picker's effort row: the radio row with its label and the held level's caption. */
 export function ThinkingLevelField() {
 	const t = useT();
@@ -53,6 +58,7 @@ export function ThinkingLevelField() {
 	const modelStore = sessionRuntimeStore<ModelStore>(tabId, "model");
 	const available = useModelStore(s => s.availableThinkingLevels);
 	const current = useThinkingSelector();
+	const picked = usePickedThinkingLevel();
 	const nativeBackend = useModelStore(s => s.nativeBackend);
 	const hintId = useId();
 
@@ -102,8 +108,10 @@ export function ThinkingLevelField() {
 		? THINKING_LEVEL_VALUES.filter(level => available.includes(level))
 		: thinkingOptions(available);
 	// A provider CLI's lane holds no level until one is picked (its CLI's own default then): nothing is held, and
-	// the caption says so instead of the "off" caption an empty selector fell back to.
-	const held = options.includes(current) ? current : null;
+	// the caption says so instead of the "off" caption an empty selector fell back to, also on a model whose levels
+	// include "off" (unset is not "off").
+	const selected = nativeBackend ? picked : current;
+	const held = selected && options.includes(selected) ? selected : null;
 	return (
 		<div className="flex flex-col gap-1.5" data-thinking-level>
 			<span className="text-sc-sm font-medium text-(--sc-text)" id={`${hintId}-label`}>
@@ -182,12 +190,14 @@ export function SpeedModeField() {
 export function useThinkingName(): string {
 	const t = useT();
 	const thinking = useThinkingSelector();
+	const picked = usePickedThinkingLevel();
 	const autoResolved = useModelStore(s => s.thinkingAutoResolved);
 	const available = useModelStore(s => s.availableThinkingLevels);
 	const nativeBackend = useModelStore(s => s.nativeBackend);
 	if (available.length === 0) return t("input.thinking.name.off");
 	// A provider CLI's lane with no level picked runs at its CLI's default, never "off" (see ThinkingLevelField).
-	if (nativeBackend && !(available as readonly string[]).includes(thinking)) return t("input.thinking.name.default");
+	if (nativeBackend && !(picked && (available as readonly string[]).includes(picked)))
+		return t("input.thinking.name.default");
 	return thinking === "auto" && autoResolved
 		? t("input.thinking.autoResolved", { level: t(`input.thinking.name.${autoResolved}`) })
 		: t(`input.thinking.name.${thinking}`);

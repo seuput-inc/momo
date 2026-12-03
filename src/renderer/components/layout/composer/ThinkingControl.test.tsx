@@ -17,7 +17,12 @@ import { I18nProvider, translate } from "../../../lib/i18n";
 import { useModelStore } from "../../../stores/model";
 import { useSessionStore } from "../../../stores/session";
 import { useTabsStore } from "../../../stores/tabs";
-import { ThinkingLevelField } from "./ThinkingControl";
+import { ThinkingLevelField, useThinkingName } from "./ThinkingControl";
+
+/** The model chip's level name. */
+function ThinkingName() {
+	return <span data-thinking-name>{useThinkingName()}</span>;
+}
 
 const { document, window, Event, HTMLElement, Node } = parseHTML("<html><body></body></html>");
 
@@ -175,6 +180,61 @@ describe("ThinkingLevelField", () => {
 		await choose("xhigh");
 		await flush();
 		expect(caption()).toBe(translate("input.thinking.level.xhigh"));
+	});
+
+	it("keeps xhigh, max and ultra apart on a Codex model that reports all three and sends each as itself", async () => {
+		installMockOmp();
+		// Codex app-server `model/list` for gpt-6.2-sol.
+		useModelStore.setState({
+			nativeBackend: true,
+			thinkingLevel: undefined,
+			thinkingConfigured: undefined,
+			availableThinkingLevels: ["low", "medium", "high", "xhigh", "max", "ultra"],
+		});
+		await mount(<ThinkingLevelField />);
+
+		expect(options()).toEqual(["low", "medium", "high", "xhigh", "max", "ultra"]);
+		const labels = ["xhigh", "max", "ultra"].map(
+			level => field()?.querySelector(`[data-thinking-option="${level}"]`)?.textContent,
+		);
+		expect(labels).toEqual(["XHigh", "Max", "Ultra"]);
+		for (const level of ["xhigh", "max", "ultra"]) {
+			await choose(level);
+			await flush();
+			expect(setThinkingLevelMock).toHaveBeenLastCalledWith(level);
+			expect(held()).toBe(level);
+			expect(caption()).toBe(translate(`input.thinking.level.${level}`));
+		}
+		expect(setThinkingLevelMock.mock.calls.map(([level]) => level)).toEqual(["xhigh", "max", "ultra"]);
+	});
+
+	it("keeps an unset level apart from off on a provider CLI model that lists off", async () => {
+		installMockOmp();
+		useModelStore.setState({
+			nativeBackend: true,
+			thinkingLevel: undefined,
+			thinkingConfigured: undefined,
+			availableThinkingLevels: ["off", "low", "high"],
+		});
+		await mount(
+			<>
+				<ThinkingLevelField />
+				<ThinkingName />
+			</>,
+		);
+		const name = () => document.querySelector("[data-thinking-name]")?.textContent;
+
+		expect(options()).toEqual(["off", "low", "high"]);
+		expect(held()).toBeUndefined();
+		expect(caption()).toBe(translate("input.thinking.level.default"));
+		expect(name()).toBe(translate("input.thinking.name.default"));
+
+		await choose("off");
+		await flush();
+		expect(setThinkingLevelMock).toHaveBeenCalledWith("off");
+		expect(held()).toBe("off");
+		expect(caption()).toBe(translate("input.thinking.level.off"));
+		expect(name()).toBe(translate("input.thinking.name.off"));
 	});
 
 	it("sends the explicitly picked value and applies the authoritative receipt", async () => {

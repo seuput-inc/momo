@@ -153,11 +153,14 @@ export function CoordinatorModelPicker() {
 	const listRef = useRef<HTMLDivElement>(null);
 	const listboxId = useId();
 	const detailId = `${listboxId}-detail`;
+	/** Set on open until the highlight has been put on the model in use. */
+	const seedHighlight = useRef(false);
 
 	useEffect(() => {
 		if (!open) return;
 		setQuery("");
 		setActiveIndex(0);
+		seedHighlight.current = true;
 		globalThis.requestAnimationFrame?.(() => inputRef.current?.focus());
 		void loadAccounts(true, true);
 		if (!device) void loadOrchestration(false);
@@ -246,6 +249,21 @@ export function CoordinatorModelPicker() {
 	useEffect(() => {
 		setActiveIndex(index => Math.min(index, Math.max(0, flatOptions.length - 1)));
 	}, [flatOptions.length]);
+
+	// The picker opens on the model in use, so its footer and effort row describe that model from the start; once it
+	// is listed (accounts can load after the open), or as soon as the person types a query.
+	const currentKey = selectedAccount && currentModel ? optionKeyFor(selectedAccount.id, currentModel) : undefined;
+	useEffect(() => {
+		if (!seedHighlight.current) return;
+		if (query) {
+			seedHighlight.current = false;
+			return;
+		}
+		const index = currentKey === undefined ? undefined : indexByKey.get(currentKey);
+		if (index === undefined) return;
+		seedHighlight.current = false;
+		setActiveIndex(index);
+	}, [currentKey, indexByKey, query]);
 
 	useEffect(() => {
 		listRef.current?.querySelector(`[data-option-index="${activeIndex}"]`)?.scrollIntoView({ block: "nearest" });

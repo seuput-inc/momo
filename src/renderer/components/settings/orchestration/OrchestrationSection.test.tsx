@@ -197,4 +197,72 @@ describe("OrchestrationSection", () => {
 		expect(update).toHaveBeenCalled();
 		expect(savedConfig.fallback.triggers).toContain("overloaded");
 	});
+
+	it("reads and writes a Worker/Review role's effort, and a legacy effort-row step blocks its family in the chain", async () => {
+		const agy = {
+			...SAMPLE_ACCOUNTS[0],
+			id: "acct_agy",
+			backend: { kind: "provider_cli", provider: "antigravity" },
+			label: "Antigravity CLI",
+			cachedModels: [
+				{
+					id: "gemini-4-neon",
+					name: "Gemini 4 Neon",
+					provider: "google",
+					reasoningEfforts: ["low", "medium", "high", "xhigh"],
+				},
+				{ id: "gemini-4-carbon", name: "Gemini 4 Carbon", provider: "google", reasoningEfforts: ["low", "high"] },
+			],
+		} as RegisteredAccount;
+		let savedConfig: OrchestrationConfig = {
+			...emptyOrchestrationConfig(),
+			worker: { accountId: "acct_agy", modelId: "gemini-4-neon-high", subProvider: null },
+			review: { accountId: "acct_agy", modelId: "gemini-4-neon", subProvider: null, effort: "xhigh" },
+		};
+		savedConfig.fallback.defaultChain = [{ accountId: "acct_agy", modelId: "gemini-4-neon-high", subProvider: null }];
+		const update = vi.fn(async ({ config }: { config: OrchestrationConfig }) => {
+			savedConfig = config;
+			return { ok: true, config, revision: update.mock.calls.length + 1 };
+		});
+		Reflect.set(window, "omp", {
+			accounts: { list: vi.fn(async () => ({ accounts: [agy], revision: 1 })) },
+			orchestration: { get: vi.fn(async () => ({ config: savedConfig, revision: 1 })), update },
+		});
+		await mount(<OrchestrationSection />);
+		await act(async () => {});
+
+		const effort = (role: string) =>
+			container?.querySelector(`[data-orchestration-role="${role}"] [data-role-effort]`) as HTMLSelectElement;
+		expect(effort("worker").value).toBe("high");
+		expect(effort("review").value).toBe("xhigh");
+		expect(effort("fastHelper")).toBeNull();
+
+		const pick = async (select: HTMLSelectElement, value: string) => {
+			// linkedom deselects the held option when another is selected.
+			const picked = [...select.querySelectorAll("option")].find(option => option.value === value);
+			if (picked) picked.selected = true;
+			await act(async () => {
+				select.dispatchEvent(new Event("change", { bubbles: true }));
+			});
+		};
+		await pick(effort("worker"), "xhigh");
+		expect(savedConfig.worker).toEqual({
+			accountId: "acct_agy",
+			modelId: "gemini-4-neon",
+			subProvider: null,
+			effort: "xhigh",
+		});
+		await pick(effort("review"), "");
+		expect(savedConfig.review).toEqual({ accountId: "acct_agy", modelId: "gemini-4-neon", subProvider: null });
+		expect(effort("review").value).toBe("");
+
+		// The legacy step shows its level and keeps the family out of the add-step select.
+		expect(container?.querySelector("[data-fallback-step] [data-fallback-effort]")?.textContent).toBe("High");
+		const addStep = container?.querySelector(
+			'[data-orchestration-fallback] select[aria-label="Default fallback order"]',
+		);
+		const offered = [...(addStep?.querySelectorAll("option") ?? [])].map(option => option.getAttribute("value"));
+		expect(offered).not.toContain("acct_agy:gemini-4-neon");
+		expect(offered).toContain("acct_agy:gemini-4-carbon");
+	});
 });

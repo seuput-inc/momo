@@ -314,12 +314,16 @@ pub struct AccountModelRef {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sub_provider: Option<String>,
     /// The role's serving speed (`agent::speed`); kept only while the model offers it
-    /// (`store::clamp_orchestration_speeds`).
+    /// (`store::clamp_orchestration_options`).
     #[serde(
         default,
         skip_serializing_if = "crate::agent::speed::SpeedMode::is_standard"
     )]
     pub speed: crate::agent::speed::SpeedMode,
+    /// The role's reasoning effort (one of the model's `reasoning_efforts`); absent = the CLI's default. Kept only
+    /// while the model offers it (`store::clamp_orchestration_options`); a lane opens with it (`sidecar.open {effort}`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
 }
 
 /// Failure classes that may trigger orchestration fallback chains.

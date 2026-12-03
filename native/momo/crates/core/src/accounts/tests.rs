@@ -728,6 +728,7 @@ fn orchestration_role_speed_is_kept_only_where_the_model_offers_it() {
         model_id: model.into(),
         sub_provider: None,
         speed: crate::agent::SpeedMode::Fast,
+        effort: None,
     };
     let saved = reg.orchestration_update(OrchestrationConfig {
         default_coordinator: Some(role("claude-opus-5")),
@@ -748,6 +749,63 @@ fn orchestration_role_speed_is_kept_only_where_the_model_offers_it() {
     assert!(config.fallback.default_chain[0].speed.is_standard());
 }
 
+/// A Worker/Review role keeps its reasoning effort (`effort`, camelCase on the wire like the TS `AccountModelRef`)
+/// while its model offers it, also on an id saved before the catalog collapsed effort rows; one it lacks is dropped.
+#[test]
+fn orchestration_role_effort_is_kept_only_where_the_model_offers_it() {
+    let profile = tempfile::tempdir().unwrap();
+    fs::create_dir_all(profile.path().join("accounts/antigravity/fixture")).unwrap();
+    let reg = AccountRegistry::new(profile.path());
+    fs::write(
+        reg.accounts_file(),
+        json!({"version": 2, "revision": 0, "accounts": [{
+            "id": "agy", "kind": "provider_cli",
+            "backend": {"kind": "provider_cli", "provider": "antigravity"},
+            "label": "Antigravity", "enabled": true,
+            "storageSpec": {"kind": "managed_cli_home", "isolated": true, "relative_dir": "antigravity/fixture",
+                "env_var": "ANTIGRAVITY_GEMINI_DIR", "secret_ref": "antigravity"},
+            "status": {"state": "ready"}, "createdAtMs": 1, "updatedAtMs": 1,
+            "cachedModels": [{"id": "gemini-4-neon", "name": "Gemini 4 Neon", "provider": "google",
+                "reasoning": true, "reasoningEfforts": ["low", "medium", "high", "xhigh"]}],
+        }]})
+        .to_string(),
+    )
+    .unwrap();
+    let role = |model: &str, effort: Option<&str>| AccountModelRef {
+        account_id: "agy".into(),
+        model_id: model.into(),
+        sub_provider: None,
+        speed: Default::default(),
+        effort: effort.map(str::to_owned),
+    };
+    let saved = reg.orchestration_update(OrchestrationConfig {
+        worker: Some(role("gemini-4-neon", Some("xhigh"))),
+        review: Some(role("gemini-4-neon-high", Some("low"))),
+        fast_helper: Some(role("gemini-4-neon", Some("ultra"))),
+        default_coordinator: Some(role("gemini-4-neon", None)),
+        ..OrchestrationConfig::default()
+    });
+    assert!(saved.ok, "{:?}", saved.error);
+    let config = reg.orchestration_get().unwrap().config;
+    assert_eq!(
+        config.worker.as_ref().unwrap().effort.as_deref(),
+        Some("xhigh")
+    );
+    assert_eq!(
+        config.review.as_ref().unwrap().effort.as_deref(),
+        Some("low")
+    );
+    assert_eq!(config.fast_helper.as_ref().unwrap().effort, None);
+    let wire = serde_json::to_value(&config).unwrap();
+    assert_eq!(wire["worker"]["effort"], "xhigh");
+    assert!(wire["defaultCoordinator"].get("effort").is_none());
+    let read: AccountModelRef = serde_json::from_value(
+        json!({"accountId": "agy", "modelId": "gemini-4-neon", "effort": "high"}),
+    )
+    .unwrap();
+    assert_eq!(read.effort.as_deref(), Some("high"));
+}
+
 #[test]
 fn orchestration_crud_validates_accounts_and_remove_clears_dangling_refs() {
     let profile = tempfile::tempdir().unwrap();
@@ -765,6 +823,7 @@ fn orchestration_crud_validates_accounts_and_remove_clears_dangling_refs() {
             model_id: "claude-sonnet-4-6".into(),
             sub_provider: None,
             speed: Default::default(),
+            effort: None,
         }),
         ..OrchestrationConfig::default()
     });
@@ -800,12 +859,14 @@ fn orchestration_crud_validates_accounts_and_remove_clears_dangling_refs() {
                 model_id: "claude-opus-4-6".into(),
                 sub_provider: None,
                 speed: Default::default(),
+                effort: None,
             },
             AccountModelRef {
                 account_id: a2.id.clone(),
                 model_id: "gemini-2.5-pro".into(),
                 sub_provider: None,
                 speed: Default::default(),
+                effort: None,
             },
         ],
     );
@@ -816,24 +877,28 @@ fn orchestration_crud_validates_accounts_and_remove_clears_dangling_refs() {
             model_id: "claude-sonnet-4-6".into(),
             sub_provider: None,
             speed: Default::default(),
+            effort: None,
         }),
         worker: Some(AccountModelRef {
             account_id: a2.id.clone(),
             model_id: "gemini-2.5-flash".into(),
             sub_provider: None,
             speed: Default::default(),
+            effort: None,
         }),
         review: Some(AccountModelRef {
             account_id: a1.id.clone(),
             model_id: "claude-opus-4-6".into(),
             sub_provider: None,
             speed: Default::default(),
+            effort: None,
         }),
         fast_helper: Some(AccountModelRef {
             account_id: a2.id.clone(),
             model_id: "gemini-2.5-flash-lite".into(),
             sub_provider: None,
             speed: Default::default(),
+            effort: None,
         }),
         fallback: FallbackConfig {
             enabled: true,
@@ -848,12 +913,14 @@ fn orchestration_crud_validates_accounts_and_remove_clears_dangling_refs() {
                     model_id: "claude-sonnet-4-6".into(),
                     sub_provider: None,
                     speed: Default::default(),
+                    effort: None,
                 },
                 AccountModelRef {
                     account_id: a2.id.clone(),
                     model_id: "gemini-2.5-pro".into(),
                     sub_provider: None,
                     speed: Default::default(),
+                    effort: None,
                 },
             ],
             role_chains,
@@ -2111,6 +2178,7 @@ async fn codex_r3_omp_catalog_orchestration_revision_conflict_and_strict_isolate
                 model_id: omp_acct.cached_models[0].id.clone(),
                 sub_provider: omp_acct.cached_models[0].sub_provider.clone(),
                 speed: Default::default(),
+                effort: None,
             }),
             ..OrchestrationConfig::default()
         },
@@ -3275,12 +3343,14 @@ fn legacy_host_omp_account_from_v1_store_is_dropped_with_its_roles_and_host_omp_
             model_id: "claude-opus-4-6".into(),
             sub_provider: Some("anthropic".into()),
             speed: Default::default(),
+            effort: None,
         }),
         worker: Some(AccountModelRef {
             account_id: isolated.id.clone(),
             model_id: isolated.cached_models[0].id.clone(),
             sub_provider: isolated.cached_models[0].sub_provider.clone(),
             speed: Default::default(),
+            effort: None,
         }),
         fallback: FallbackConfig {
             default_chain: vec![AccountModelRef {
@@ -3288,6 +3358,7 @@ fn legacy_host_omp_account_from_v1_store_is_dropped_with_its_roles_and_host_omp_
                 model_id: "ompdesk-host-only".into(),
                 sub_provider: None,
                 speed: Default::default(),
+                effort: None,
             }],
             ..FallbackConfig::default()
         },

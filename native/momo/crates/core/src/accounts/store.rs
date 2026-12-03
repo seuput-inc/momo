@@ -3725,7 +3725,7 @@ impl AccountRegistry {
                 error: Some(err),
             };
         }
-        clamp_orchestration_speeds(&mut config, &guard.accounts_doc.accounts);
+        clamp_orchestration_options(&mut config, &guard.accounts_doc.accounts);
 
         let mut next_doc = guard.orchestration_doc.clone();
         next_doc.config = config.clone();
@@ -4478,7 +4478,30 @@ pub(crate) fn clamp_model_ref_speed(model_ref: &mut AccountModelRef, accounts: &
     model_ref.speed = support.clamp(model_ref.speed);
 }
 
-fn clamp_orchestration_speeds(config: &mut OrchestrationConfig, accounts: &[StoredAccount]) {
+/// Keeps a role's effort only while its model offers it (`reasoning_efforts`; a model id saved before its catalog
+/// collapsed effort rows reads as its family, `models::effort_variant_of`). A model the catalog does not list yet keeps
+/// it: the lane drops a level its model lacks when it opens.
+fn clamp_model_ref_effort(model_ref: &mut AccountModelRef, accounts: &[StoredAccount]) {
+    let Some(effort) = model_ref.effort.as_deref() else {
+        return;
+    };
+    let Some(account) = accounts.iter().find(|acct| acct.id == model_ref.account_id) else {
+        return;
+    };
+    let models = &account.cached_models;
+    let offered = models
+        .iter()
+        .find(|model| model.id == model_ref.model_id)
+        .or_else(|| {
+            super::models::effort_variant_of(models, &model_ref.model_id).map(|(family, _)| family)
+        })
+        .map(|model| model.reasoning_efforts.iter().any(|level| level == effort));
+    if offered == Some(false) {
+        model_ref.effort = None;
+    }
+}
+
+fn clamp_orchestration_options(config: &mut OrchestrationConfig, accounts: &[StoredAccount]) {
     let roles = [
         &mut config.default_coordinator,
         &mut config.worker,
@@ -4487,6 +4510,7 @@ fn clamp_orchestration_speeds(config: &mut OrchestrationConfig, accounts: &[Stor
     ];
     for model_ref in roles.into_iter().flatten() {
         clamp_model_ref_speed(model_ref, accounts);
+        clamp_model_ref_effort(model_ref, accounts);
     }
     for model_ref in config
         .fallback
@@ -4495,6 +4519,7 @@ fn clamp_orchestration_speeds(config: &mut OrchestrationConfig, accounts: &[Stor
         .chain(config.fallback.role_chains.values_mut().flatten())
     {
         clamp_model_ref_speed(model_ref, accounts);
+        clamp_model_ref_effort(model_ref, accounts);
     }
 }
 

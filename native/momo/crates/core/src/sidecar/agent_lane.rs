@@ -1283,6 +1283,15 @@ impl AgentBackend {
         self
     }
 
+    /// A fresh tab's reasoning effort from its orchestration role (`sidecar.open {effort}`): it replaces a level a
+    /// saved effort-row id implied, and is dropped when the model does not offer it (the CLI's default then).
+    pub(super) fn with_effort(mut self, effort: String) -> Self {
+        self.set_effort(Some(effort));
+        self.clamp_model_options();
+        self.handle_changed = false;
+        self
+    }
+
     /// The tiers the current model offers. Stock omp answers for an OMP tab itself; a provider-reported tier list
     /// on the account's model (`AccountModelDescriptor.service_tiers`) refines the backend's rule.
     pub(super) fn speed_support(&self) -> SpeedSupport {
@@ -3163,6 +3172,147 @@ mod tests {
         let stored = registry.get_account("agy").unwrap().cached_models;
         assert_eq!(stored.len(), 1);
         assert_eq!(stored[0].name, "Gemini 4 Neon");
+    }
+
+    /// A profile whose one enabled account of `provider` (`antigravity`, `codex`) lists `models`.
+    fn registry_with_models(
+        profile: &std::path::Path,
+        id: &str,
+        provider: &str,
+        models: Value,
+    ) -> Arc<crate::accounts::AccountRegistry> {
+        let registry = Arc::new(crate::accounts::AccountRegistry::new(profile));
+        std::fs::create_dir_all(profile.join(format!("accounts/{provider}/fixture"))).unwrap();
+        std::fs::write(
+            registry.accounts_file(),
+            json!({"version": 2, "revision": 0, "accounts": [{
+                "id": id, "kind": "provider_cli",
+                "backend": {"kind": "provider_cli", "provider": provider},
+                "label": provider, "enabled": true,
+                "storageSpec": {"kind": "managed_cli_home", "isolated": true, "relative_dir": format!("{provider}/fixture"),
+                    "env_var": "MOMO_FIXTURE_HOME", "secret_ref": provider},
+                "status": {"state": "ready"}, "createdAtMs": 1, "updatedAtMs": 1,
+                "cachedModels": models,
+            }]})
+            .to_string(),
+        )
+        .unwrap();
+        registry
+    }
+
+    /// A Worker/Review role saved as a family model with its own effort (`AccountModelRef.effort`, sent as
+    /// `sidecar.open {effort}`) opens the lane at that effort and its turns run `agy --effort xhigh`; a role still
+    /// saved on an effort row (`gemini-4-neon-high`) with no effort keeps the level its id named.
+    #[test]
+    fn a_role_effort_opens_the_lane_at_that_effort_and_reaches_agy() {
+        let profile = tempfile::tempdir().unwrap();
+        let registry = registry_with_models(
+            profile.path(),
+            "agy",
+            "antigravity",
+            json!([{"id": "gemini-4-neon", "name": "Gemini 4 Neon", "provider": "google", "reasoning": true,
+                "reasoningEfforts": ["low", "medium", "high", "xhigh"]}]),
+        );
+        let open = |model: &str, effort: Option<&str>| {
+            let mut agent = AgentBackend::new(
+                BackendId::ProviderCli(crate::agent::ProviderCliKind::Antigravity),
+                Some(model.to_owned()),
+                None,
+                None,
+            );
+            agent.accounts_override = Some(Arc::clone(&registry));
+            let agent = agent.with_account(Some("agy".to_owned()), None, BTreeMap::new());
+            match effort {
+                Some(level) => agent.with_effort(level.to_owned()),
+                None => agent,
+            }
+        };
+        let argv = |agent: &AgentBackend| {
+            let mut turn = TurnInput::text("hi");
+            turn.effort.clone_from(&agent.effort);
+            crate::agent::backends::build_antigravity_command(
+                PathBuf::from("/usr/local/bin/agy"),
+                &agent.build_spec("tab-role", "/repo"),
+                Some(&turn),
+                None,
+                false,
+            )
+            .args
+        };
+
+        let role = open("gemini-4-neon", Some("xhigh"));
+        assert_eq!(role.model.as_deref(), Some("gemini-4-neon"));
+        assert_eq!(role.effort.as_deref(), Some("xhigh"));
+        let args = argv(&role);
+        let at = args.iter().position(|a| a == "--effort").unwrap();
+        assert_eq!(
+            args[at..at + 4],
+            ["--effort", "xhigh", "--model", "gemini-4-neon"]
+        );
+
+        let legacy = open("gemini-4-neon-high", None);
+        assert_eq!(legacy.model.as_deref(), Some("gemini-4-neon"));
+        assert_eq!(legacy.effort.as_deref(), Some("high"));
+        let args = argv(&legacy);
+        let at = args.iter().position(|a| a == "--effort").unwrap();
+        assert_eq!(
+            args[at..at + 4],
+            ["--effort", "high", "--model", "gemini-4-neon"]
+        );
+
+        // The role's own effort wins over the level a legacy id named; one the model lacks leaves the CLI default.
+        assert_eq!(
+            open("gemini-4-neon-high", Some("low")).effort.as_deref(),
+            Some("low")
+        );
+        let unoffered = open("gemini-4-neon", Some("ultra"));
+        assert_eq!(unoffered.effort, None);
+        assert!(!argv(&unoffered).iter().any(|a| a == "--effort"));
+    }
+
+    /// Codex's `model/list` reports `low … xhigh, max, ultra` for `gpt-6.2-sol`: the lane offers all six and keeps
+    /// `xhigh`, `max` and `ultra` apart, each the exact level the picker sent.
+    #[test]
+    fn codex_xhigh_max_and_ultra_are_three_levels_the_lane_keeps_apart() {
+        let profile = tempfile::tempdir().unwrap();
+        let ladder = ["low", "medium", "high", "xhigh", "max", "ultra"];
+        let registry = registry_with_models(
+            profile.path(),
+            "codex",
+            "codex",
+            json!([{"id": "gpt-6.2-sol", "name": "GPT-6.2 Sol", "provider": "openai", "reasoning": true,
+                "reasoningEfforts": ladder}]),
+        );
+        let mut agent = AgentBackend::new(
+            BackendId::ProviderCli(crate::agent::ProviderCliKind::Codex),
+            Some("gpt-6.2-sol".to_owned()),
+            None,
+            None,
+        );
+        agent.accounts_override = Some(Arc::clone(&registry));
+        let mut agent = agent.with_account(Some("codex".to_owned()), None, BTreeMap::new());
+        assert_eq!(agent.effort_levels(), ladder);
+        let (inbox, _rx) = mpsc::unbounded_channel();
+        for (seq, level) in (1..).zip(["xhigh", "max", "ultra"]) {
+            let mut no_reply = None;
+            let raw =
+                json!({"type": "set_thinking_level", "id": format!("t-{seq}"), "level": level})
+                    .to_string();
+            let Ok(DispatchOutcome::Immediate(answer)) = agent.dispatch_command(
+                &raw,
+                "tab-codex",
+                "/repo",
+                seq,
+                1,
+                1000,
+                inbox.clone(),
+                &mut no_reply,
+            ) else {
+                panic!("set_thinking_level {level} was not answered");
+            };
+            assert_eq!(answer["data"]["thinkingLevel"], level);
+            assert_eq!(agent.effort.as_deref(), Some(level));
+        }
     }
 
     struct MockDirectAdapter {

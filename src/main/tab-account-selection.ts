@@ -32,6 +32,8 @@ export interface ResolvedAccountSelection {
 	env: Record<string, string>;
 	/** An orchestration role's speed tier (`AccountModelRef.speed`); absent = Standard. */
 	speed?: SpeedMode;
+	/** An orchestration role's reasoning effort (`AccountModelRef.effort`); absent = the CLI's default. */
+	effort?: string;
 }
 
 /** Payload forwarded by Rust Core's `tabs.ipcPort.setSelection` (`crates/core/src/accounts/ipc.rs`). */

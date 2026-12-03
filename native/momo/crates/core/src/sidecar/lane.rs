@@ -530,6 +530,10 @@ pub struct OpenParams {
     /// A fresh tab's serving speed from its orchestration role (`agent::speed`); a restored tab's handle keeps its own.
     #[serde(default)]
     pub speed: Option<crate::agent::SpeedMode>,
+    /// A fresh tab's reasoning effort from its orchestration role (`AccountModelRef.effort`); a restored tab's handle
+    /// keeps its own.
+    #[serde(default)]
+    pub effort: Option<String>,
 }
 
 #[derive(Clone, Default, PartialEq, Debug)]
@@ -1009,6 +1013,9 @@ impl Lane {
                     agent.with_account(params.account_id, params.sub_provider, params.isolated_env);
                 if let Some(speed) = params.speed {
                     agent = agent.with_speed(speed);
+                }
+                if let Some(effort) = params.effort {
+                    agent = agent.with_effort(effort);
                 }
                 if !is_omp && !params.initial_history.is_empty() {
                     agent.handoff_history = params.initial_history.clone();

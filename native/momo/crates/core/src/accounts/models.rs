@@ -108,8 +108,8 @@ fn model(
 }
 
 /// Reasoning efforts in ladder order, the order a collapsed family lists its levels in.
-const EFFORT_LADDER: [&str; 8] = [
-    "off", "none", "minimal", "low", "medium", "high", "xhigh", "max",
+const EFFORT_LADDER: [&str; 9] = [
+    "off", "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra",
 ];
 
 fn ladder_rank(level: &str) -> usize {

@@ -352,6 +352,8 @@ export interface SidecarOptions {
 	model?: string;
 	/** The orchestration role's speed tier for a lane that has no resume handle yet (the handle keeps the chat's own). */
 	speed?: SpeedMode;
+	/** The orchestration role's reasoning effort for a lane that has no resume handle yet (the handle keeps its own). */
+	effort?: string;
 	/** Optional prior conversation history handed off on account/backend switch (`sidecar.open`). */
 	initialHistory?: Array<{ role: string; content: string }>;
 	/** Optional Direct LLM API configuration when `backend` is `direct_api`. */
@@ -1597,6 +1599,7 @@ export class SidecarManager extends EventEmitter {
 					...(options.resumeHandle ? { resumeHandle: options.resumeHandle } : {}),
 					...(options.model ? { model: options.model } : {}),
 					...(options.speed && !options.resumeHandle ? { speed: options.speed } : {}),
+					...(options.effort && !options.resumeHandle ? { effort: options.effort } : {}),
 					...(initialHistory && initialHistory.length > 0 ? { initialHistory } : {}),
 					...(stockHistoryPath ? { stockHistoryPath } : {}),
 					...(this.#subProvider ? { subProvider: this.#subProvider } : {}),

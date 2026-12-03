@@ -11,7 +11,7 @@
 import { z } from "zod/mini";
 import { type AccountRuntimeKind, ipcBackendKey } from "./account-channels";
 import { type BackendId, BackendIdSchema } from "./agent-backends";
-import { SpeedModeSchema } from "./orchestration";
+import { type AccountModelRef, accountModelRefKey, SpeedModeSchema } from "./orchestration";
 
 export type { AccountRuntimeKind } from "./account-channels";
 
@@ -213,6 +213,27 @@ export function findAccountModel(
 				(model.reasoningEfforts ?? []).includes(modelId.slice(model.id.length + 1)),
 		)
 	);
+}
+
+/**
+ * The catalog row and reasoning effort an orchestration role (or fallback step) names: the ref's own `effort`, else
+ * the level an id saved on an Antigravity effort row implied (`gemini-4-neon-high` → `gemini-4-neon`, `high`), the
+ * pair Rust's lane opens it with.
+ */
+export function roleModelEffort(
+	accounts: readonly RegisteredAccount[],
+	ref: AccountModelRef,
+): { model: AccountModelDescriptor | undefined; effort: string | undefined } {
+	const account = accounts.find(candidate => candidate.id === ref.accountId);
+	const model = account && findAccountModel(account.cachedModels, ref.modelId, ref.subProvider);
+	const implied = model && model.id !== ref.modelId ? ref.modelId.slice(model.id.length + 1) : undefined;
+	return { model, effort: ref.effort ?? implied };
+}
+
+/** A ref's key on its family row, so an id saved on an effort row and its family count as one model. */
+export function roleModelKey(accounts: readonly RegisteredAccount[], ref: AccountModelRef): string {
+	const { model } = roleModelEffort(accounts, ref);
+	return accountModelRefKey(model ? { ...ref, modelId: model.id } : ref);
 }
 
 /** True when multiple accounts share the same backend (1:N disambiguation needed). */

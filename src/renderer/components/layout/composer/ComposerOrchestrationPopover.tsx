@@ -8,6 +8,7 @@ import { HostOfflineNotice } from "../../remote/HostScope";
 import { AccountModelSelect } from "../../settings/accounts/AccountModelSelect";
 import { AccountTargetNotice, useAccountTarget } from "../../settings/accounts/account-target";
 import { ASSIGNABLE_ROLES } from "../../settings/orchestration/OrchestrationRolesCard";
+import { RoleEffortChoice } from "../../settings/orchestration/RoleEffortChoice";
 
 export default function ComposerOrchestrationPopover({
 	anchorRef,
@@ -85,6 +86,13 @@ export default function ComposerOrchestrationPopover({
 								disabled={roles.saving}
 								value={roles.config[role]}
 								onChange={ref => void roles.setRole(role, ref)}
+							/>
+							<RoleEffortChoice
+								accounts={accounts.accounts}
+								disabled={roles.saving}
+								label={label}
+								onChange={ref => void roles.setRole(role, ref)}
+								value={roles.config[role] ?? null}
 							/>
 						</label>
 					);

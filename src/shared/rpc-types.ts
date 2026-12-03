@@ -2464,7 +2464,21 @@ export type SubagentFrame = SubagentLifecycleFrame | SubagentProgressFrame | Sub
 // Shared Value Types
 // ============================================================================
 
-export type ThinkingLevel = "inherit" | "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
+/**
+ * `none`, `max` and `ultra` are provider CLI levels (Codex `model/list` reports `none`, `xhigh`, `max` and `ultra` for
+ * one model): each travels as itself, so `xhigh`, `max` and `ultra` stay three different efforts.
+ */
+export type ThinkingLevel =
+	| "inherit"
+	| "off"
+	| "none"
+	| "minimal"
+	| "low"
+	| "medium"
+	| "high"
+	| "xhigh"
+	| "max"
+	| "ultra";
 
 /**
  * Extension-UI methods that block until the user responds — the "waiting for
@@ -2496,12 +2510,14 @@ export function isSignInRequest(request: ExtensionUIRequest): boolean {
 /** All levels in ascending effort order (picker menus, cycle parity). */
 export const THINKING_LEVEL_VALUES: readonly ThinkingLevel[] = [
 	"off",
+	"none",
 	"minimal",
 	"low",
 	"medium",
 	"high",
 	"xhigh",
 	"max",
+	"ultra",
 ];
 
 /** Runtime narrowing for wire values (thinking_level_changed.configured, get_state). */

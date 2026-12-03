@@ -10,6 +10,7 @@ import { useT } from "../../../lib/i18n";
 import { Banner, Button, Card } from "../../common";
 import { AccountModelSelect } from "../accounts/AccountModelSelect";
 import { useSettingsNavigate } from "../settings-navigation";
+import { RoleEffortChoice } from "./RoleEffortChoice";
 import { RoleSpeedChoice } from "./RoleSpeedChoice";
 
 export interface OrchestrationRolesCardProps {
@@ -76,6 +77,13 @@ export function OrchestrationRolesCard({
 							emptyLabel={t("orchestration.role.inheritCoordinator")}
 							onChange={ref => void onChangeRole(role, ref)}
 							placeholder={t("orchestration.role.chooseModel")}
+							value={config[role] ?? null}
+						/>
+						<RoleEffortChoice
+							accounts={activeAccounts}
+							disabled={saving}
+							label={t(`orchestration.role.${role}.title`)}
+							onChange={ref => void onChangeRole(role, ref)}
 							value={config[role] ?? null}
 						/>
 						<RoleSpeedChoice

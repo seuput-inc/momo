@@ -423,6 +423,34 @@ describe("AccountsCoreBridge (Rust Core single source of truth)", () => {
 			"speed",
 		);
 	});
+
+	it("carries a Worker/Review role's reasoning effort to its selection, and none for a role without one", () => {
+		const dir = makeTempDir();
+		const agy = sampleAccount(
+			"acc_agy",
+			{ kind: "provider_cli", provider: "antigravity" },
+			{ modelId: "gemini-4-neon" },
+		);
+		const bridge = new AccountsCoreBridge(dir);
+		bridge.applySnapshotForTest(
+			{ accounts: [agy], revision: 1 },
+			{
+				config: {
+					defaultCoordinator: null,
+					worker: { accountId: "acc_agy", modelId: "gemini-4-neon", effort: "xhigh" },
+					review: { accountId: "acc_agy", modelId: "gemini-4-neon-high" },
+					fastHelper: null,
+					fallback: { enabled: false, triggers: [], defaultChain: [], roleChains: {} },
+				},
+				revision: 1,
+			},
+		);
+		expect(bridge.resolveRoleSelection("worker")).toMatchObject({ modelId: "gemini-4-neon", effort: "xhigh" });
+		// A legacy effort-row id carries its level in the id; Rust reads it when the lane opens.
+		const review = bridge.resolveRoleSelection("review");
+		expect(review?.modelId).toBe("gemini-4-neon-high");
+		expect(review).not.toHaveProperty("effort");
+	});
 });
 
 describe("applyTabAccountSelection (Rust Core tabs.ipcPort.setSelection)", () => {

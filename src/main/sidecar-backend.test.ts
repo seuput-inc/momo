@@ -147,16 +147,20 @@ describe("SidecarManager multi-backend wiring", () => {
 		sidecar.dispose();
 	});
 
-	it("sends a role's speed tier to sidecar.open only while the lane has no resume handle of its own", () => {
+	it("sends a role's speed tier and effort to sidecar.open only while the lane has no resume handle of its own", () => {
 		const fresh = new SidecarManager({
 			omp: async () => ({ ok: false, error: "omp not needed" }),
 			cwd: "/repo",
 			fresh: true,
 			backend: DIRECT_ANTHROPIC,
 			speed: "fast",
+			effort: "xhigh",
 		});
 		fresh.start();
-		expect(coreState.calls.find(c => c.method === "sidecar.open")?.params.speed).toBe("fast");
+		expect(coreState.calls.find(c => c.method === "sidecar.open")?.params).toMatchObject({
+			speed: "fast",
+			effort: "xhigh",
+		});
 		fresh.dispose();
 		coreState.mockCore.reset();
 
@@ -168,9 +172,12 @@ describe("SidecarManager multi-backend wiring", () => {
 			backend: CODEX_BACKEND,
 			resumeHandle: { backend: CODEX_BACKEND, nativeId: "thread-7", cwd: "/repo" },
 			speed: "fast",
+			effort: "xhigh",
 		});
 		saved.start();
-		expect(coreState.calls.find(c => c.method === "sidecar.open")?.params).not.toHaveProperty("speed");
+		const params = coreState.calls.find(c => c.method === "sidecar.open")?.params;
+		expect(params).not.toHaveProperty("speed");
+		expect(params).not.toHaveProperty("effort");
 		saved.dispose();
 	});
 

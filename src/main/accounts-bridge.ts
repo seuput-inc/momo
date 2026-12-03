@@ -88,9 +88,13 @@ export function classifyFallbackTrigger(code?: string, message?: string): Fallba
 	return undefined;
 }
 
-/** A role's saved speed tier rides its selection to `sidecar.open`; Rust clamps it to what the model offers. */
-function withRoleSpeed(selection: ResolvedAccountSelection, ref: AccountModelRef): ResolvedAccountSelection {
-	return ref.speed && ref.speed !== "standard" ? { ...selection, speed: ref.speed } : selection;
+/** A role's saved speed tier and reasoning effort ride its selection to `sidecar.open`; Rust clamps both to the model. */
+function withRoleOptions(selection: ResolvedAccountSelection, ref: AccountModelRef): ResolvedAccountSelection {
+	return {
+		...selection,
+		...(ref.speed && ref.speed !== "standard" ? { speed: ref.speed } : {}),
+		...(ref.effort ? { effort: ref.effort } : {}),
+	};
 }
 
 export class AccountsCoreBridge {
@@ -630,7 +634,7 @@ export class AccountsCoreBridge {
 		const coordRef = this.#orchestration.defaultCoordinator;
 		if (coordRef) {
 			const resolved = this.resolveAccountSelection(coordRef);
-			if (resolved) return withRoleSpeed(resolved, coordRef);
+			if (resolved) return withRoleOptions(resolved, coordRef);
 		}
 		const first = this.#accounts.find(account => account.enabled);
 		return first ? this.resolveAccountSelection({ accountId: first.id }) : undefined;
@@ -674,7 +678,7 @@ export class AccountsCoreBridge {
 		const explicit = this.#orchestration[role];
 		if (explicit) {
 			const resolved = this.resolveAccountSelection(explicit);
-			if (resolved) return withRoleSpeed(resolved, explicit);
+			if (resolved) return withRoleOptions(resolved, explicit);
 		}
 		return this.defaultCoordinatorSelection();
 	}

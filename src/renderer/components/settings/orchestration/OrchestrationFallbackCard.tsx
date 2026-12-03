@@ -9,7 +9,7 @@
 
 import { ArrowDown, ArrowUp, Plus, Trash2 } from "lucide-react";
 import { useMemo, useState } from "react";
-import { enabledAccounts, findAccountModel, type RegisteredAccount } from "../../../../shared/accounts";
+import { enabledAccounts, type RegisteredAccount, roleModelEffort, roleModelKey } from "../../../../shared/accounts";
 import {
 	type AccountModelRef,
 	accountModelRefKey,
@@ -21,6 +21,7 @@ import { useT } from "../../../lib/i18n";
 import { BackendMark } from "../../agent-backends/BackendMark";
 import { Badge, Button, Card, Collapse, DisclosureButton, IconButton, Switch } from "../../common";
 import { AccountModelSelect } from "../accounts/AccountModelSelect";
+import { effortLabel } from "./RoleEffortChoice";
 
 export interface OrchestrationFallbackCardProps {
 	accounts: readonly RegisteredAccount[];
@@ -64,7 +65,8 @@ function ChainEditor({
 	const t = useT();
 	const [pendingRef, setPendingRef] = useState<AccountModelRef | null>(null);
 	const accountById = useMemo(() => new Map(accounts.map(account => [account.id, account])), [accounts]);
-	const existingKeys = useMemo(() => new Set(chain.map(accountModelRefKey)), [chain]);
+	// Keyed by family row: a step saved on an Antigravity effort row (`gemini-4-neon-high`) already holds `gemini-4-neon`.
+	const existingKeys = useMemo(() => new Set(chain.map(ref => roleModelKey(accounts, ref))), [accounts, chain]);
 
 	const move = (index: number, delta: -1 | 1) => {
 		const target = index + delta;
@@ -82,7 +84,7 @@ function ChainEditor({
 
 	const addStep = () => {
 		if (!pendingRef) return;
-		if (existingKeys.has(accountModelRefKey(pendingRef))) return;
+		if (existingKeys.has(roleModelKey(accounts, pendingRef))) return;
 		onChange([...chain, pendingRef]);
 		setPendingRef(null);
 	};
@@ -95,7 +97,7 @@ function ChainEditor({
 				<div className="flex flex-col divide-y divide-(--sc-divider) rounded-(--sc-radius-md) border border-(--sc-border) bg-(--sc-surface-1)">
 					{chain.map((ref, index) => {
 						const account = accountById.get(ref.accountId);
-						const model = account && findAccountModel(account.cachedModels, ref.modelId, ref.subProvider);
+						const { model, effort } = roleModelEffort(accounts, ref);
 						const key = accountModelRefKey(ref);
 						return (
 							<div className="flex items-center gap-2.5 px-3 py-2" data-fallback-step={index} key={key}>
@@ -110,6 +112,11 @@ function ChainEditor({
 										</span>
 									</div>
 								</div>
+								{effort && (
+									<Badge data-fallback-effort={effort} variant="default">
+										{effortLabel(t, effort)}
+									</Badge>
+								)}
 								<div className="flex shrink-0 items-center gap-0.5">
 									<IconButton
 										disabled={disabled || index === 0}

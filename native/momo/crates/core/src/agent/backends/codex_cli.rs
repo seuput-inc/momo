@@ -601,6 +601,7 @@ pub fn app_server_turn_start_frame(
     prompt: &str,
     model: Option<&str>,
     speed: Option<crate::agent::speed::SpeedMode>,
+    effort: Option<&str>,
 ) -> Value {
     let mut params = serde_json::Map::new();
     params.insert("threadId".to_owned(), json!(thread_id));
@@ -610,6 +611,11 @@ pub fn app_server_turn_start_frame(
     );
     if let Some(model) = model.filter(|m| !m.is_empty()) {
         params.insert("model".to_owned(), json!(model));
+    }
+    // The level as the catalog (`model/list` `supportedReasoningEfforts`) spells it: `xhigh`, `max` and `ultra` are
+    // three different efforts, never mapped onto one another.
+    if let Some(level) = effort {
+        params.insert("effort".to_owned(), json!(level));
     }
     if let Some(speed) = speed {
         params.insert(
@@ -2396,19 +2402,19 @@ impl AgentAdapter for CodexCliAdapter {
                 };
                 let rpc_id = runtime.next_id();
                 let message = match &inline {
-                    Some(text) => format!("{text}\n\n{effective_prompt}"),
+                    Some(text) => format!("{text}
+
+{effective_prompt}"),
                     None => effective_prompt,
                 };
-                let mut frame = app_server_turn_start_frame(
+                let frame = app_server_turn_start_frame(
                     rpc_id,
                     &thread_id,
                     &message,
                     input.model_override.as_deref(),
                     input.speed,
+                    input.effort.as_deref(),
                 );
-                if let Some(level) = &input.effort {
-                    frame["params"]["effort"] = json!(level);
-                }
                 runtime.enqueue_app_server_turn(rpc_id, my_gen, input.turn_id.clone());
                 runtime.stage_inline_instructions(inline);
                 if let Err(err) = runtime.send_app_server_frame(&frame) {
@@ -2951,6 +2957,35 @@ mod tests {
     /// Fast and Ultrafast reach Codex as its own `service_tier` (`priority` / `ultrafast`): `-c` on the parent
     /// `exec` (before `resume`, which takes it nowhere else), `serviceTier` on the app-server requests. Standard sends
     /// nothing on `exec` and on a thread's start, and `default` on `turn/start` so a thread that ran fast goes back.
+    /// Codex's `model/list` reports `xhigh`, `max` and `ultra` for one model (`gpt-6.2-sol`): each reaches Codex as
+    /// itself, in an app-server turn's `effort` and in `exec`'s `model_reasoning_effort`, never mapped to another.
+    #[test]
+    fn xhigh_max_and_ultra_reach_codex_as_three_distinct_efforts() {
+        for level in ["xhigh", "max", "ultra"] {
+            let frame = app_server_turn_start_frame(
+                1,
+                "thr-1",
+                "hi",
+                Some("gpt-6.2-sol"),
+                None,
+                Some(level),
+            );
+            assert_eq!(frame["params"]["effort"], level);
+            let mut spec = SessionSpec::new("tab-codex", "/repo/project");
+            spec.model = Some("gpt-6.2-sol".to_owned());
+            spec.approval_mode = ApprovalMode::FullAccess;
+            let mut turn = TurnInput::text("hi");
+            turn.effort = Some(level.to_owned());
+            let cmd =
+                build_codex_exec_command(PathBuf::from("codex"), &spec, &turn, None, false, None)
+                    .unwrap();
+            let expected = format!("model_reasoning_effort={}", toml_basic_string(level));
+            assert!(cmd.args.contains(&expected), "{level}: {:?}", cmd.args);
+        }
+        let unset = app_server_turn_start_frame(1, "thr-1", "hi", None, None, None);
+        assert!(unset["params"].get("effort").is_none());
+    }
+
     #[test]
     fn speed_reaches_codex_as_its_service_tier() {
         use crate::agent::speed::SpeedMode;
@@ -3017,13 +3052,15 @@ mod tests {
             "hi",
             Some("gpt-6.2-sol"),
             Some(SpeedMode::Ultrafast),
+            None,
         );
         assert_eq!(turn["params"]["serviceTier"], "ultrafast");
         assert_eq!(turn["params"]["model"], "gpt-6.2-sol");
-        let back = app_server_turn_start_frame(8, "thr-1", "hi", None, Some(SpeedMode::Standard));
+        let back =
+            app_server_turn_start_frame(8, "thr-1", "hi", None, Some(SpeedMode::Standard), None);
         assert_eq!(back["params"]["serviceTier"], "default");
         assert!(back["params"].get("model").is_none());
-        let untouched = app_server_turn_start_frame(9, "thr-1", "hi", None, None);
+        let untouched = app_server_turn_start_frame(9, "thr-1", "hi", None, None, None);
         assert!(untouched["params"].get("serviceTier").is_none());
     }
 
