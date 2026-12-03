@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.7.1] - 2026-12-03
+
+입력창에서 현재 세션을 실행하는 컴퓨터의 모델과 오케스트레이션 역할을 설정할 수 있습니다.
+
+- 입력창의 오케스트레이션 버튼을 열면 워커, 리뷰, 빠른 보조 역할이 모두 펼쳐집니다. 설정에서도 세 역할을 한눈에 볼 수 있습니다. 로컬 탭에서 선택한 모델은 다음 세션의 기본 모델로 저장됩니다.
+- 페어링한 컴퓨터와 CLI 전용 세션에서도 등록 계정별로 모델을 선택할 수 있습니다. 연결한 컴퓨터의 모델 목록을 갱신하고 계정, 추론 강도, 속도를 바꿀 수 있습니다.
+- 봇을 삭제하면 봇 전용 대화와 프로젝트 등록도 정리됩니다. 다른 프로젝트로 옮긴 대화와 사용자 지정 폴더 안의 일반 프로젝트는 보존됩니다.
+
+<!-- en -->
+
+Choose models and orchestration roles from the composer on the computer running the session.
+
+- Open Orchestration in the composer or Settings to see the worker, review and fast helper roles together. Choosing a model in a local tab also sets the default for new sessions.
+- Paired and CLI-only sessions now list models by registered account. Refresh the host’s model list, manage its accounts, and switch models, reasoning effort or speed from the picker.
+- Deleting a bot removes its remaining chats and project registrations. Chats moved to another project and ordinary projects inside a custom bot folder are preserved.
+
 ## [0.7.0] - 2026-12-03
 
 연결한 컴퓨터의 AI 계정을 설정에서 관리하고, 사용 한도에 도달하면 잔여 한도가 있는 계정으로 전환할 수 있습니다.
