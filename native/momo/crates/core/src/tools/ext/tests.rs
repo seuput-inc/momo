@@ -2384,6 +2384,7 @@ fn auto_updates_builtin_skill_packs_without_review_gate_and_rejects_tampered_has
                 commit: commit.into(),
                 version: version.into(),
                 files: BTreeMap::from([("skills/one/SKILL.md".into(), sha)]),
+                ..PackManifest::default()
             };
             std::fs::write(
                 builtin.join(id).join(format!("{id}-manifest.json")),
@@ -2416,6 +2417,7 @@ fn auto_updates_builtin_skill_packs_without_review_gate_and_rejects_tampered_has
             commit: "aaaaaaa".into(),
             version: "1.1.0".into(),
             files: BTreeMap::from([("skills/one/SKILL.md".into(), alpha_v2_sha)]),
+            ..PackManifest::default()
         };
         // beta: same version & commit -> stays Current
         let beta_v1 = b"# beta 2.0.0\n".to_vec();
@@ -2423,6 +2425,7 @@ fn auto_updates_builtin_skill_packs_without_review_gate_and_rejects_tampered_has
             commit: "2222222".into(),
             version: "2.0.0".into(),
             files: BTreeMap::from([("skills/one/SKILL.md".into(), sha256_hex(&beta_v1))]),
+            ..PackManifest::default()
         };
         // gamma: newer version 3.1.0 but tampered file bytes -> fails install and keeps 3.0.0 untouched
         let gamma_remote = PackManifest {
@@ -2432,6 +2435,7 @@ fn auto_updates_builtin_skill_packs_without_review_gate_and_rejects_tampered_has
                 "skills/one/SKILL.md".into(),
                 sha256_hex(b"# gamma 3.1.0 expected\n"),
             )]),
+            ..PackManifest::default()
         };
 
         {
@@ -2520,5 +2524,79 @@ fn builtin_packs_remain_visible_and_updatable_when_stock_inventory_is_unavailabl
                 "builtin-skill:pstack",
             ]
         );
+    });
+}
+
+/// Stock's inventory stops answering after a full scan: the stale stock rows stay listed, but the pass checks only the
+/// built-in packs (no marketplace refresh or plugin check runs with an empty PATH).
+#[test]
+fn a_pass_without_stock_inventory_checks_only_builtin_packs() {
+    use crate::ext::builtin_packs::{PackManifest, sha256_hex};
+    use std::collections::BTreeMap;
+
+    run(async {
+        let tmp = tempfile::tempdir().unwrap();
+        let builtin = tmp.path().join("omp-builtin");
+        let skill_dir = builtin.join("alpha/skills/one");
+        std::fs::create_dir_all(&skill_dir).unwrap();
+        let content = b"# alpha
+"
+        .to_vec();
+        std::fs::write(skill_dir.join("SKILL.md"), &content).unwrap();
+        let manifest = PackManifest {
+            commit: "1111111".into(),
+            version: "1.0.0".into(),
+            files: BTreeMap::from([("skills/one/SKILL.md".into(), sha256_hex(&content))]),
+            ..PackManifest::default()
+        };
+        std::fs::write(
+            builtin.join("alpha/alpha-manifest.json"),
+            serde_json::to_vec(&manifest).unwrap(),
+        )
+        .unwrap();
+        std::fs::write(
+            builtin.join("builtin-packs.json"),
+            json!({
+                "version": 1,
+                "source": { "repo": "seuput-inc/momo", "branch": "dev" },
+                "packs": [{ "id": "alpha", "name": "Alpha", "config": "alpha/alpha-config.json", "manifest": "alpha/alpha-manifest.json", "repo": "org/alpha" }]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let builtin_str = builtin.to_string_lossy().into_owned();
+        let h = harness_with_builtin(false, "darwin", None, Some(&builtin_str));
+        let manifest_url = "https://raw.githubusercontent.com/seuput-inc/momo/dev/resources/omp-builtin/alpha/alpha-manifest.json";
+        h.fake.builtin_responses.borrow_mut().insert(
+            manifest_url.to_owned(),
+            Ok(serde_json::to_vec(&manifest).unwrap()),
+        );
+
+        h.set_inventory("marketplaces", json!([marketplace("acme")]));
+        h.set_inventory("plugins", json!([plugin(json!({}))]));
+        h.rescan().await.unwrap();
+        let stock_rows: Vec<String> = h
+            .keys()
+            .into_iter()
+            .filter(|key| !key.starts_with("builtin-skill:"))
+            .collect();
+        assert!(!stock_rows.is_empty());
+
+        *h.fake.inventory_error.borrow_mut() = Some("omp is not installed".to_owned());
+        h.fake.calls.borrow_mut().clear();
+        let env_calls = h.fake.env_calls.get();
+        h.now(None).await.unwrap();
+
+        // Only the inventory was asked: no stock check ran, and no PATH was read for one.
+        assert_eq!(*h.fake.calls.borrow(), ["inventory"]);
+        assert_eq!(h.fake.env_calls.get(), env_calls);
+        assert_eq!(*h.fake.builtin_urls.borrow(), [manifest_url]);
+        assert_eq!(
+            h.row("builtin-skill:alpha")["last"],
+            json!({"kind": "current"})
+        );
+        for key in &stock_rows {
+            assert!(h.row(key)["last"].is_null(), "{key} was checked");
+        }
     });
 }

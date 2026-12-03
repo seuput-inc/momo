@@ -9,7 +9,6 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use serde_json::{Value, json};
@@ -17,13 +16,12 @@ use serde_json::{Value, json};
 use super::super::Tools;
 use super::super::spawn::off_hub;
 use super::{Last, Phase, fail, finish, reload, set, set_phase};
-use crate::ext::builtin_packs::{self, ActivePack, PackManifest};
+use crate::ext::builtin_packs::{self, ActivePack, PackFile, PackManifest};
 use crate::ext::plan;
 use crate::http::{self, Request};
 use crate::setup::net::{USER_AGENT, describe, routed};
 
 const FETCH_TIMEOUT: Duration = Duration::from_secs(30);
-static STAGE_NONCE: AtomicU64 = AtomicU64::new(1);
 
 /// Fetches one raw file over HTTP(S), routing through `mirror` (for isolated tests) and `proxy`.
 pub async fn fetch_bytes(
@@ -91,8 +89,7 @@ pub async fn update_pack(tools: &Tools, key: &str, pack_id: &str) -> Value {
     };
     let fetcher = Rc::clone(&tools.ext.borrow().deps.fetch_builtin);
 
-    let manifest_file = format!("{}-manifest.json", active.id);
-    let manifest_url = builtin_packs::raw_url(&active.source, &active.id, &manifest_file);
+    let manifest_url = builtin_packs::raw_url(&active.source, &active.manifest_repo_path());
     let manifest_bytes = match fetcher(manifest_url, mirror.clone(), proxy.clone()).await {
         Ok(bytes) => bytes,
         Err(detail) => {
@@ -130,7 +127,7 @@ pub async fn update_pack(tools: &Tools, key: &str, pack_id: &str) -> Value {
 
     set_phase(tools, key, Phase::Updating);
     let active_dir = PathBuf::from(&active.active_dir);
-    let mut files: BTreeMap<String, Vec<u8>> = BTreeMap::new();
+    let mut files: BTreeMap<String, PackFile> = BTreeMap::new();
     for (rel, expected_sha) in &remote.files {
         let reused = {
             let active_dir = active_dir.clone();
@@ -139,12 +136,15 @@ pub async fn update_pack(tools: &Tools, key: &str, pack_id: &str) -> Value {
             off_hub(move || builtin_packs::reuse_verified_file(&active_dir, &rel, &expected_sha))
                 .await
         };
-        let bytes = match reused {
-            Some(bytes) => bytes,
+        let file = match reused {
+            Some(file) => file,
             None => {
-                let file_url = builtin_packs::raw_url(&active.source, &active.id, rel);
+                let file_url = builtin_packs::raw_url(&active.source, &active.repo_path(rel));
                 match fetcher(file_url, mirror.clone(), proxy.clone()).await {
-                    Ok(bytes) => bytes,
+                    Ok(bytes) => PackFile {
+                        bytes,
+                        executable: false,
+                    },
                     Err(detail) => {
                         fail(tools, key, "install", Some(detail));
                         return plan::empty();
@@ -152,14 +152,13 @@ pub async fn update_pack(tools: &Tools, key: &str, pack_id: &str) -> Value {
                 }
             }
         };
-        files.insert(rel.clone(), bytes);
+        files.insert(rel.clone(), file);
     }
 
     let user_data = PathBuf::from(&tools.opts.user_data);
     let id_owned = active.id.clone();
     let bundled_commit = active.bundled_commit.clone();
     let remote_for_stage = remote.clone();
-    let nonce = STAGE_NONCE.fetch_add(1, Ordering::Relaxed);
     let installed = off_hub(move || {
         builtin_packs::stage_and_install(
             &user_data,
@@ -167,7 +166,6 @@ pub async fn update_pack(tools: &Tools, key: &str, pack_id: &str) -> Value {
             &bundled_commit,
             &remote_for_stage,
             &files,
-            nonce,
         )
     })
     .await;

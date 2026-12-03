@@ -609,12 +609,13 @@ function main(): void {
 		// Generated bridge text.
 		fs.writeFileSync(TEXT_MODULE, renderTextModule(assemblePstackSections(PACK)));
 
-		// Manifest of every pack file (Momo-owned ones included).
+		// Manifest of every pack file (Momo-owned ones included), and the scripts a runtime update installs as 0o755.
 		const files = walk(PACK).filter(rel => rel !== "pstack-manifest.json");
 		const manifest = Object.fromEntries(files.map(rel => [rel, sha256(fs.readFileSync(path.join(PACK, rel)))]));
+		const executables = files.filter(rel => (fs.statSync(path.join(PACK, rel)).mode & 0o111) !== 0);
 		fs.writeFileSync(
 			MANIFEST,
-			`${JSON.stringify({ commit: config.commit, version: config.version, files: manifest }, null, "\t")}\n`,
+			`${JSON.stringify({ commit: config.commit, version: config.version, files: manifest, executables }, null, "\t")}\n`,
 		);
 		console.log(
 			`Vendored pstack ${config.version} (${config.commit.slice(0, 7)}): ${files.length} files, ${RULES.length} rules; owned: ${OWNED.join(", ")}`,

@@ -39,6 +39,7 @@
 			"versionFile": "package.json",
 			"sync": "sync:ponytail",
 			"writes": ["LICENSES/MIT-ponytail.txt"],
+			"repoFiles": { "LICENSE": "LICENSES/MIT-ponytail.txt" },
 			"tests": ["src/main/ponytail/pack-drift.test.ts", "src/main/ponytail/ponytail-stock.test.ts"]
 		},
 		{
@@ -51,6 +52,7 @@
 			"versionFile": ".claude-plugin/plugin.json",
 			"sync": "sync:interfaces",
 			"writes": ["LICENSES/MIT-interfaces.txt"],
+			"repoFiles": { "LICENSE": "LICENSES/MIT-interfaces.txt" },
 			"tests": ["src/main/interfaces/pack-drift.test.ts", "src/main/interfaces/interfaces-stock.test.ts"]
 		},
 		{
@@ -63,6 +65,7 @@
 			"versionFile": "package.json",
 			"sync": "sync:matt",
 			"writes": ["LICENSES/MIT-matt.txt"],
+			"repoFiles": { "LICENSE": "LICENSES/MIT-matt.txt" },
 			"tests": ["scripts/sync-matt.test.ts", "scripts/matt-stock.test.ts"]
 		}
 	]

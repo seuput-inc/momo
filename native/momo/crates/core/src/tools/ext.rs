@@ -426,6 +426,13 @@ struct Environment {
     owner: Rc<OwnerDeps>,
 }
 
+/// What one pass may check: every row with stock's environment, or only the built-in skill packs (which need
+/// neither stock nor a PATH) while stock's inventory cannot be read.
+enum Scope {
+    All(Environment),
+    BuiltinOnly,
+}
+
 /// A stock helper request in its `extensions` worker, asked through main.
 async fn helper(
     tools: &Tools,
@@ -504,9 +511,10 @@ fn seed_records(
 /// Reads the inventory again and rebuilds the rows, keeping each row's state across scans (`#refresh`). None when
 /// the inventory cannot be read (omp missing, the helper stopped) and no built-in skill packs are configured: the
 /// rows stay as they were. When built-in packs exist and stock's inventory is unavailable, the built-in pack rows
-/// still refresh while keeping any previously discovered non-builtin rows intact. A fault when the install rules
-/// gave no answer for a server's binary: the pass fails and the rows stay.
-async fn refresh(tools: &Rc<Tools>) -> Result<Option<Environment>, Fault> {
+/// still refresh while keeping any previously discovered non-builtin rows visible, and the pass checks only the
+/// built-in packs (`Scope::BuiltinOnly`). A fault when the install rules gave no answer for a server's binary: the
+/// pass fails and the rows stay.
+async fn refresh(tools: &Rc<Tools>) -> Result<Option<Scope>, Fault> {
     if omp_busy(tools) {
         return Ok(None);
     }
@@ -575,24 +583,7 @@ async fn refresh(tools: &Rc<Tools>) -> Result<Option<Environment>, Fault> {
                 part.records = next;
             }
             tools.changed("ext");
-            let env = Env::new();
-            let plat = platform(tools).to_owned();
-            return Ok(Some(Environment {
-                plan: PlanTools {
-                    platform: plat.clone(),
-                    path_env: String::new(),
-                },
-                owner: Rc::new(OwnerDeps {
-                    path_env: String::new(),
-                    ctx: InstallContext {
-                        platform: plat,
-                        tools_dir: tools.opts.tools_dir.clone(),
-                        brew: None,
-                    },
-                    env: env.clone(),
-                }),
-                env,
-            }));
+            return Ok(Some(Scope::BuiltinOnly));
         }
     };
     if let Some(object) = inventory.as_object_mut() {
@@ -638,7 +629,7 @@ async fn refresh(tools: &Rc<Tools>) -> Result<Option<Environment>, Fault> {
             .collect();
     }
     tools.changed("ext");
-    Ok(Some(environment))
+    Ok(Some(Scope::All(environment)))
 }
 
 /// The binary a direct command resolved to joins its target; one without an owner has nothing to update.
@@ -739,21 +730,26 @@ async fn run_pass(tools: &Rc<Tools>, ctx: &Ctx, only: Option<&str>, scheduled: b
         }
         return Ok(Value::Null);
     }
-    let Some(environment) = refresh(tools).await? else {
+    let Some(scope) = refresh(tools).await? else {
         return Ok(Value::Null);
     };
     let now = tools.clock.now_ms();
+    let in_scope = |record: &Record| match scope {
+        Scope::All(_) => true,
+        Scope::BuiltinOnly => matches!(record.target, Target::BuiltinPack(_)),
+    };
     let mut plan = plan::empty();
-    for key in keys(tools, |record| wanted(record, now)) {
+    for key in keys(tools, |record| wanted(record, now) && in_scope(record)) {
         if omp_busy(tools) {
             // omp is being installed: wait without a back-off, the next pass tries again.
             defer_for_omp(tools, &key);
             continue;
         }
-        plan = plan::merge(
-            &plan,
-            &work(tools, ctx, &key, &environment, only.is_some()).await,
-        );
+        let answer = match &scope {
+            Scope::All(environment) => work(tools, ctx, &key, environment, only.is_some()).await,
+            Scope::BuiltinOnly => builtin_work(tools, &key).await,
+        };
+        plan = plan::merge(&plan, &answer);
     }
     if !plan::is_empty(&plan) {
         // A tab that cannot apply it loads the new files at its next start.
@@ -804,6 +800,14 @@ async fn work(
             owner,
         } => update_binary(tools, ctx, key, command, *binary, owner, environment).await,
         Target::None => plan::empty(),
+    }
+}
+
+/// A built-in skill pack row's check while stock's inventory cannot be read.
+async fn builtin_work(tools: &Rc<Tools>, key: &str) -> Value {
+    match read(tools, key, |record| record.target.clone()) {
+        Some(Target::BuiltinPack(id)) => builtin::update_pack(tools, key, &id).await,
+        _ => plan::empty(),
     }
 }
 

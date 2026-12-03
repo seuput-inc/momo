@@ -62,6 +62,8 @@ const BuiltinPackManifest = z.object({
 				versionFile: z.string().min(1),
 				sync: z.string().min(1),
 				writes: z.array(z.string().min(1)),
+				/** Manifest entries the runtime updater fetches from another repository path (`LICENSE` → `LICENSES/…`). */
+				repoFiles: z.record(z.string().min(1), z.string().min(1)).optional(),
 				tests: z.array(z.string().min(1)),
 			}),
 		)
