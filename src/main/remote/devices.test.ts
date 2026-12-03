@@ -759,6 +759,40 @@ describe("the tabs a host keeps for this device", () => {
 		expect(oldWrites).toBe(1);
 	});
 
+	it("keeps a remote bot tab while offline and drops it after its host confirms deletion", async () => {
+		const remote = vi.fn().mockResolvedValue({ applied: true });
+		const { a, b } = await rig.pair({}, { bots: () => ({ remote, roomPost: vi.fn() }) });
+		const seed = { protocol: 2, kind: "seed", version: "v.1", bots: [], open: [], counts: {} };
+		b.services.call.mockImplementation(async (_peer, method) => {
+			if (method === "host.bots.itemsV2") return seed;
+			if (method === "host.projects.command")
+				return { projects: [], removed: [], worktrees: {}, botsRoot: "/managed" };
+			return null;
+		});
+		const { deviceId } = await a.devices.connect("nSTUDIO");
+		await vi.waitFor(() => expect(remote).toHaveBeenCalledWith(expect.objectContaining({ feed: seed })));
+		await b.devices.setHostEnabled(false);
+		await until(a, state => state.hosts[0]?.state !== "online");
+		const orphan = a.devices.createSidecar(deviceId, "old", "/renamed", "agent", false);
+		orphan.restoredBotId = "gone";
+		const closed = vi.fn();
+		orphan.on("sessionDeleted", closed);
+		const project = a.devices.createSidecar(deviceId, "project", "/projects/one", "agent", false);
+		const projectClosed = vi.fn();
+		project.on("sessionDeleted", projectClosed);
+		try {
+			expect(orphan.offline).toBe(true);
+			expect(closed).not.toHaveBeenCalled();
+			await b.devices.setHostEnabled(true);
+			await a.devices.connect("nSTUDIO");
+			await vi.waitFor(() => expect(closed).toHaveBeenCalledOnce());
+			expect(projectClosed).not.toHaveBeenCalled();
+		} finally {
+			orphan.dispose();
+			project.dispose();
+		}
+	});
+
 	it("mirrors v2 on link-up and change; only an aggregate reader orders histories", async () => {
 		const remote = vi.fn().mockResolvedValue({ applied: true });
 		const { a, b } = await rig.pair({}, { bots: () => ({ remote, roomPost: vi.fn() }) });

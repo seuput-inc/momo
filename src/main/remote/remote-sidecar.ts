@@ -273,6 +273,12 @@ export class RemoteSidecar extends EventEmitter implements SidecarLike {
 		return { status: this.#status, cwd: this.#cwd, ...this.#detail };
 	}
 
+	restoredBotId?: string;
+
+	get resumePath(): string | null {
+		return this.#resume;
+	}
+
 	get cwd(): string {
 		return this.#cwd;
 	}
@@ -563,7 +569,7 @@ export class RemoteSidecar extends EventEmitter implements SidecarLike {
 				return;
 			// The host's person deleted the session this tab shows: the pool drops the tab and remembers the delete.
 			case "sessionDeleted":
-				if (typeof message.arg === "string") this.emit("sessionDeleted", message.arg);
+				if (message.arg === null || typeof message.arg === "string") this.emit("sessionDeleted", message.arg);
 				return;
 			// A host that sent them slim (the hello asked): back to what a local sidecar delivers; whole ones pass through.
 			case "events": {

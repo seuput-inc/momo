@@ -9184,7 +9184,7 @@ export const ko: Record<string, string> = {
 	"bots.settings.listTitle": "봇 목록",
 	"bots.settings.sectionDescription": "이 컴퓨터의 봇이에요. 각 봇의 설정은 봇 페이지에도 있어요.",
 	"bots.settings.showInSidebar": "사이드바에 봇 보이기",
-	"bots.settings.showInSidebarHint": "이 기기에만 적용돼요. 끄면 봇의 채팅이 프로젝트처럼 폴더 아래에 보여요.",
+	"bots.settings.showInSidebarHint": "이 기기에서 봇 섹션을 숨기면 봇의 대화도 함께 숨겨요.",
 	"bots.settings.activeState": "켜짐",
 	"bots.settings.backToBots": "봇으로 돌아가기",
 	"bots.settings.back": "설정으로 돌아가기",

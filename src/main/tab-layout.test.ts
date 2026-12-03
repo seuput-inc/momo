@@ -1,3 +1,6 @@
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { deletedSessions, initDeletedSessions } from "./deleted-sessions";
 import {
@@ -18,6 +21,36 @@ function pathChecks(directories: string[], files: string[], contentFiles: string
 }
 
 describe("persisted tab layout", () => {
+	it("prunes deleted bot split leaves and keeps the same bot folder on an offline computer", () => {
+		const root = mkdtempSync(join(tmpdir(), "momo-restore-bot-"));
+		try {
+			const cwd = join(root, "모모"),
+				file = join(root, "bots.json");
+			const tabs = [
+				{ kind: "agent", cwd },
+				{ kind: "agent", cwd: "/old", botId: "gone" },
+				{ kind: "agent", cwd: "/old", isBot: true },
+				{ kind: "agent", cwd, device: "offline" },
+				{ kind: "agent", cwd: "/project" },
+			];
+			const layout = {
+				version: 1,
+				tabs,
+				activeIndex: 4,
+				split: { axis: "rows", first: { tabId: "0" }, second: { tabId: "4" }, ratio: 0.5 },
+			};
+			const read = () =>
+				sanitizePersistedTabLayout(layout, pathChecks([cwd, "/old", "/project"], []), undefined, { root, file });
+			writeFileSync(file, JSON.stringify([{ name: "모모", id: "momo", folder: cwd }]));
+			expect(read()?.tabs).toContainEqual(tabs[0]);
+			writeFileSync(file, "[]");
+			expect(read()?.tabs).toEqual(tabs.slice(3));
+			expect(read()?.split).toBeUndefined();
+			expect(read()?.activeIndex).toBe(1);
+		} finally {
+			rmSync(root, { force: true, recursive: true });
+		}
+	});
 	it("preserves valid order, active selection, session kind, and worktree metadata", () => {
 		const value = {
 			version: 1,

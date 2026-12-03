@@ -8,11 +8,16 @@ use sha2::{Digest, Sha256};
 
 use super::super::AgentControl;
 use super::super::fail::{Fail, R, fail};
+use crate::agent::{AdapterRegistry, BackendId};
 use crate::agentctl::journal::bots::BotRecord;
+use crate::agentctl::service::host::canonical_local_path_key as path_key;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Action {
     Chat,
+    Hosted,
+    Native(BackendId),
+    Journal,
     Worker,
     Keep,
 }
@@ -73,7 +78,7 @@ impl DeletePlan {
         let mut counts = [0usize; 3];
         for ((device, session), action) in &self.0 {
             let class = match action {
-                Action::Chat => 0,
+                Action::Chat | Action::Native(_) | Action::Hosted | Action::Journal => 0,
                 Action::Worker => 1,
                 Action::Keep => 2,
             };
@@ -83,6 +88,12 @@ impl DeletePlan {
                 field(&mut hash, device);
             }
             field(&mut hash, session);
+            match action {
+                Action::Native(backend) => field(&mut hash, &backend.to_string()),
+                Action::Journal => field(&mut hash, "closed native journal"),
+                Action::Hosted => field(&mut hash, "hosted tab"),
+                _ => {}
+            }
         }
         let [chats, workers, kept] = counts;
         json!({ "chats": chats, "workers": workers, "kept": kept, "digest": crate::hex(&hash.finalize()) })
@@ -97,10 +108,33 @@ impl DeletePlan {
     pub(super) async fn apply(&self, control: &AgentControl, id: &str) -> R<()> {
         let mut pending = self.0.iter();
         while let Some(((device, session), action)) = pending.next() {
-            if let Err(error) = control
-                .host
-                .cleanup_bot_session(session, device.as_deref(), *action == Action::Keep)
-                .await
+            let cleaned = match action {
+                Action::Hosted => {
+                    control
+                        .host
+                        .ask::<()>("bots.closeHosted", json!({"session":session}))
+                        .await
+                }
+                Action::Native(backend) => {
+                    control
+                        .host
+                        .ask::<()>(
+                            "bots.closeNative",
+                            json!({"session":session,"backend":backend}),
+                        )
+                        .await?;
+                    let journal = AdapterRegistry::journal_id(*backend, session);
+                    self.delete_journal(journal.as_deref())
+                }
+                Action::Journal => self.delete_journal(Some(session)),
+                _ => {
+                    control
+                        .host
+                        .cleanup_bot_session(session, device.as_deref(), *action == Action::Keep)
+                        .await
+                }
+            };
+            if let Err(error) = cleaned
                 && !skip_cleanup(&error, session, device.is_some())
             {
                 let left = pending
@@ -119,13 +153,25 @@ impl DeletePlan {
                     error.message()
                 ));
             }
-            if *action != Action::Chat {
+            if matches!(action, Action::Worker | Action::Keep) {
                 control.bots().change(id, |bot| {
                     bot.workers
                         .retain(|worker| worker.session != *session || worker.device != *device)
                 });
                 control.bots_changed();
             }
+        }
+        Ok(())
+    }
+
+    fn delete_journal(&self, id: Option<&str>) -> R<()> {
+        if let (Some(store), Some(id)) = (
+            crate::agent::ipc::shared_service()
+                .registry()
+                .journal_store(),
+            id,
+        ) {
+            store.delete(id).map_err(|e| Fail::Tool(e.to_string()))?;
         }
         Ok(())
     }
@@ -146,11 +192,35 @@ impl AgentControl {
         let stored = self.host.stored(None, None).await?;
         let state = self.host.state();
         let mut plan = DeletePlan::default();
-        let mut local: HashMap<&str, &str> = stored
-            .iter()
-            .filter(|row| row.device.is_none())
-            .map(|row| (row.path.as_str(), row.cwd.as_str()))
-            .collect();
+        let folder = path_key(&bot.folder);
+        let here = |cwd: &str| !cwd.is_empty() && path_key(cwd) == folder;
+        let mut local: HashMap<&str, &str> = HashMap::new();
+        let mut protected = std::collections::HashSet::new();
+        for row in stored.iter().filter(|row| row.device.is_none()) {
+            local.insert(&row.path, &row.cwd);
+            if row.bot_chat_id.as_deref().is_some_and(|id| id != bot.id) {
+                protected.insert(row.path.as_str());
+            } else if row.bot_chat_id.is_some() || here(&row.cwd) {
+                plan.0.insert((None, row.path.clone()), Action::Chat);
+            }
+        }
+        let hosted = self
+            .host
+            .ask::<Option<Vec<(String, String, Option<String>)>>>("bots.hostedTabs", json!({}))
+            .await?
+            .unwrap_or_default();
+        for (tab, cwd, path) in &hosted {
+            if here(cwd) {
+                if let Some(path) = path {
+                    local.insert(path, cwd);
+                    if !protected.contains(path.as_str()) {
+                        plan.0.insert((None, path.clone()), Action::Chat);
+                    }
+                } else {
+                    plan.0.insert((None, tab.clone()), Action::Hosted);
+                }
+            }
+        }
         for tab in state.tabs.iter().filter(|tab| tab.device.is_none()) {
             let path = tab
                 .session_path
@@ -158,16 +228,70 @@ impl AgentControl {
                 .filter(|p| !p.is_empty())
                 .unwrap_or(&tab.tab_id);
             local.insert(path, &tab.cwd);
-        }
-        for (&path, &cwd) in &local {
-            if cwd == bot.folder {
-                plan.0.insert((None, path.to_owned()), Action::Chat);
+            let key = (None, path.to_owned());
+            if tab.bot_chat_id.as_deref().is_some_and(|id| id != bot.id) || protected.contains(path)
+            {
+                protected.insert(path);
+                plan.0.remove(&key);
+                continue;
+            }
+            if tab.bot_chat_id.is_some() || here(&tab.cwd) || plan.0.contains_key(&key) {
+                let native = tab.backend.filter(|backend| {
+                    *backend != BackendId::Omp
+                        && tab.session_path.is_some()
+                        && !Path::new(path).is_absolute()
+                });
+                plan.0
+                    .insert(key, native.map_or(Action::Chat, Action::Native));
+            } else {
+                plan.0.remove(&key);
             }
         }
-        for path in bot.home.iter().chain(&bot.sessions) {
+        for path in bot
+            .home
+            .iter()
+            .chain(&bot.sessions)
+            .chain(bot.chat_pins.iter().map(|pin| &pin.path))
+        {
             // A header-only chat need not have a picker row or an open tab.
-            if !local.contains_key(path.as_str()) && saved_file_exists(path)? {
-                plan.0.insert((None, path.clone()), Action::Chat);
+            if !protected.contains(path.as_str())
+                && (local.contains_key(path.as_str()) || saved_file_exists(path)?)
+                && !self.bots().all().iter().any(|other| {
+                    other.id != bot.id
+                        && (other.has_session(path)
+                            || local
+                                .get(path.as_str())
+                                .is_some_and(|cwd| path_key(cwd) == path_key(&other.folder)))
+                })
+            {
+                plan.0.entry((None, path.clone())).or_insert(Action::Chat);
+            }
+        }
+        // A closed provider session is no longer in the tab pool or stock omp index.
+        if let Some(store) = crate::agent::ipc::shared_service()
+            .registry()
+            .journal_store()
+        {
+            let live = state
+                .tabs
+                .iter()
+                .filter(|tab| tab.device.is_none())
+                .filter_map(|tab| {
+                    AdapterRegistry::journal_id(tab.backend?, tab.session_path.as_deref()?)
+                })
+                .collect::<std::collections::HashSet<_>>();
+            for id in store.list_ids().map_err(|e| Fail::Tool(e.to_string()))? {
+                if !live.contains(&id)
+                    && let Some(header) =
+                        store.header(&id).map_err(|e| Fail::Tool(e.to_string()))?
+                    && header
+                        .cwd
+                        .as_deref()
+                        .and_then(Path::to_str)
+                        .is_some_and(here)
+                {
+                    plan.0.entry((None, id)).or_insert(Action::Journal);
+                }
             }
         }
         for worker in &bot.workers {
@@ -194,7 +318,8 @@ impl AgentControl {
                     };
                     self.bots().all().iter().any(|other| {
                         other.id != bot.id
-                            && (other.folder == cwd || other.has_session(&worker.session))
+                            && (path_key(&other.folder) == path_key(cwd)
+                                || other.has_session(&worker.session))
                     })
                 }
                 Some(device) => self
@@ -202,7 +327,9 @@ impl AgentControl {
                     .copies
                     .has_chat(device, &worker.session, &worker.cwd),
             };
-            let owned = !other_chat && self.worker_opened_by_bot(bot, worker);
+            let owned = !(other_chat
+                || (worker.device.is_none() && protected.contains(worker.session.as_str())))
+                && self.worker_opened_by_bot(bot, worker);
             plan.0
                 .insert(key, if owned { Action::Worker } else { Action::Keep });
         }

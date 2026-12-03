@@ -302,6 +302,7 @@ interface PendingAcquire {
 
 /** The facts the core asks of a sidecar (`facts`): what only the live object can say. */
 interface SidecarFacts {
+	botChatId?: string;
 	wslTabTag?: string;
 	cwd: string;
 	status: string;
@@ -867,6 +868,7 @@ export class SidecarPool {
 				// R16 B2: Its saved session is read from disk if its account goes away before it ever starts.
 				if (typeof item.sessionPath === "string" && item.sessionPath)
 					sidecar.rememberSessionFile?.(item.sessionPath);
+				if (typeof item.restoredBotId === "string") sidecar.restoredBotId = item.restoredBotId;
 				const status = sidecar.status;
 				// Before anything can start it: the gate must be in place for the first `ready`.
 				const gate =
@@ -984,6 +986,7 @@ export class SidecarPool {
 					const sidecar = this.#handles.get(id)?.sidecar;
 					if (!sidecar) continue;
 					facts[id] = {
+						botChatId: this.#handles.get(id)?.botChat?.botChatId ?? sidecar.restoredBotId,
 						cwd: sidecar.cwd,
 						...(sidecar.wslTabTag ? { wslTabTag: sidecar.wslTabTag } : {}),
 						status: sidecar.status,
@@ -1856,7 +1859,7 @@ export class SidecarPool {
 						win,
 						asks,
 						tabs: tabs.map(({ control: { owner, ...control }, ...info }) => ({
-							...info,
+							...this.#withBotChatId(info),
 							...control,
 							sessionMoved: control.sessionMoved || this.#moves.has(info.tabId),
 							owner: owner === null ? null : (this.#windows.get(owner) ?? null),
@@ -2208,7 +2211,8 @@ export class SidecarPool {
 	}
 
 	#withBotChatId<T extends { tabId: string }>(info: T): T {
-		const botChatId = this.#handles.get(info.tabId)?.botChat?.botChatId;
+		const handle = this.#handles.get(info.tabId);
+		const botChatId = handle?.botChat?.botChatId ?? handle?.sidecar.restoredBotId;
 		return botChatId ? { ...info, botChatId } : info;
 	}
 

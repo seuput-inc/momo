@@ -6,7 +6,7 @@
  */
 
 import { agentMessageSender } from "./agent-control";
-import { type BotRowOwners, botChatFolder, botFolderOf } from "./bot-row-owners";
+import { type BotRowOwners, botChatFolder, botFolderOf, inBotRoot } from "./bot-row-owners";
 import type { SessionInfo, SessionKind } from "./ipc-types";
 import { isMomoWorktreeFolder, type WorktreeKind } from "./project-origin";
 import {
@@ -38,6 +38,7 @@ export type RowSession = SessionInfo & { liveTabId?: string; departed?: true };
 
 /** A tab of the viewer's on the computer whose sessions these are (or a stand-in for one it runs for a device). */
 export interface RowTab {
+	botChatId?: string;
 	id: string;
 	sessionPath?: string;
 	sessionId?: string;
@@ -108,6 +109,7 @@ export interface SidebarFacts {
 	 * working folder, and any row in a bot's folder is the bot's, never a project row or a chat.
 	 */
 	botRows?: BotRowOwners;
+	botsRoot?: string;
 	projects: readonly SidebarProject[];
 	removed: readonly string[];
 	folder: (cwd: string) => FolderFacts;
@@ -446,11 +448,17 @@ export function sidebarRows(facts: SidebarFacts): SidebarRows {
 	// Where a session sits never depends on who holds it: selecting a row opens or wakes a tab on it, and a row that
 	// moved then (an archived one leaving the Archived section, a loose child joining its project's rows) moved under
 	// the pointer and took the selection with it (the owner's report, 9 Nov 2026).
-	const withContent = facts.sessions.filter(session => facts.hasContent(session) && !facts.nested.has(session.path));
+	const orphan = (row: { cwd: string; path: string; botChatId?: string; botId?: string; isBot?: boolean }) =>
+		((row.botChatId || row.botId || row.isBot) && !botFolderOf(facts.botRows, row)) ||
+		(inBotRoot(row.cwd, facts.botsRoot, facts.botRows?.options) && !botFolderOf(facts.botRows, row));
+	const withContent = facts.sessions.filter(
+		session => !orphan(session) && facts.hasContent(session) && !facts.nested.has(session.path),
+	);
 	const listed: RowSession[] = withContent.filter(session => !facts.archived.has(session.id));
 	const made = new Set(withContent.flatMap(session => [session.path, session.id]));
 	const live: RowSession[] = [];
 	for (const tab of facts.tabs) {
+		if (orphan({ cwd: tab.cwd, path: tab.sessionPath ?? "", botChatId: tab.botChatId })) continue;
 		if (tab.placeholder === true || tab.unstarted === true || facts.nested.has(tab.id)) continue;
 		if ((tab.sessionId && made.has(tab.sessionId)) || (tab.sessionPath && made.has(tab.sessionPath))) continue;
 		const path = tab.sessionPath || `tab:${tab.id}`;
@@ -469,6 +477,7 @@ export function sidebarRows(facts: SidebarFacts): SidebarRows {
 			firstMessage: "",
 			...(tab.device === undefined ? {} : { device: tab.device }),
 			liveTabId: tab.id,
+			...(tab.botChatId && { botChatId: tab.botChatId }),
 		});
 	}
 	const sessions = live.length === 0 ? listed : [...listed, ...live];

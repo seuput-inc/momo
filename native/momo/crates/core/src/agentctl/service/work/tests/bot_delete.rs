@@ -77,3 +77,66 @@ async fn already_missing_local_session_is_cleaned_up() {
 async fn offline_worker_does_not_block_its_owners_deletion() {
     deletes_with_worker_error(Some("studio"), "[remote_offline] Studio went offline").await;
 }
+
+#[tokio::test]
+async fn delete_includes_empty_chat_in_an_alias_and_chat_stamped_before_move() {
+    let root = Scratch::new();
+    let folder = root.0.join("모모");
+    std::fs::create_dir(&folder).unwrap();
+    let mut world = bot_world(folder.to_str().unwrap());
+    world["tabs"] = json!([
+        tab("empty", json!({"cwd":format!("{}/.",folder.display())})),
+        tab(
+            "moved",
+            json!({"cwd":"/previous","botChatId":"momo","sessionPath":"/s/history.jsonl"})
+        ),
+        tab(
+            "peer",
+            json!({"cwd":folder,"device":"offline","botChatId":"momo"})
+        ),
+    ]);
+    let (control, asked) =
+        rig_files(
+            world,
+            Caps::default(),
+            &bot_files(&root),
+            |method, _| match method {
+                "stored" => Ok(json!([
+                    {"id":"closed","path":"/s/closed.jsonl","cwd":"/previous","botChatId":"momo"},
+                    {"id":"other","path":"/s/other.jsonl","cwd":"/previous","botChatId":"other"}
+                ])),
+                "schedules.command" => Ok(json!({"schedules":[]})),
+                _ => Ok(Value::Null),
+            },
+        );
+    control.bots().add(BotRecord {
+        id: "momo".into(),
+        name: "모모".into(),
+        folder: folder.display().to_string(),
+        ..Default::default()
+    });
+    let preview = control
+        .bots_command(json!({"action":"deletePreview","id":"momo"}))
+        .await
+        .unwrap();
+    assert_eq!(preview["chats"], 3);
+    control
+        .bots_command(json!({"action":"delete","id":"momo","expected":preview}))
+        .await
+        .unwrap();
+    let calls: Vec<_> = asked
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(m, _)| m == "bots.cleanupSession")
+        .map(|(_, a)| a["session"].clone())
+        .collect();
+    assert_eq!(
+        calls,
+        [
+            json!("/s/closed.jsonl"),
+            json!("/s/history.jsonl"),
+            json!("empty")
+        ]
+    );
+}

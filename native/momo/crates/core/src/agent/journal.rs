@@ -8,7 +8,7 @@ use std::collections::hash_map::DefaultHasher;
 use std::collections::{BTreeMap, HashMap};
 use std::fs::{self, OpenOptions};
 use std::hash::{Hash as _, Hasher as _};
-use std::io::{Read, Seek, SeekFrom, Write};
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -574,6 +574,21 @@ impl JournalStore {
         }
         ids.sort();
         Ok(ids)
+    }
+
+    /// Read only the header to identify a closed session without loading its transcript.
+    pub(crate) fn header(&self, id: &str) -> Result<Option<JournalHeader>, AgentError> {
+        let file = match fs::File::open(self.path_for(id)?) {
+            Ok(file) => file,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error.into()),
+        };
+        let mut line = Vec::new();
+        BufReader::new(file).read_until(b'\n', &mut line)?;
+        Ok(match serde_json::from_slice(&line) {
+            Ok(JournalEntry::Header(header)) if header.journal_id == id => Some(header),
+            _ => None,
+        })
     }
 
     /// Deletes a journal file from disk, returning `true` if a file was removed.

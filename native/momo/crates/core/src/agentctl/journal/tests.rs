@@ -1046,7 +1046,7 @@ fn a_paused_bot_holds_every_chat_of_it() {
     bots.change("b1", |bot| bot.paused = true);
     let held = bots.paused_sessions();
     assert!(!held.is_empty() && held.iter().all(|session| session == "/s/one.jsonl"));
-    assert!(bots.remove("b1").is_some());
+    assert!(bots.remove("b1").unwrap().is_some());
     assert!(bots.paused_sessions().is_empty());
 }
 

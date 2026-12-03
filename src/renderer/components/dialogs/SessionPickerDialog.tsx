@@ -21,6 +21,7 @@ import {
 	RotateCw,
 } from "lucide-react";
 import { type KeyboardEvent as ReactKeyboardEvent, useEffect, useId, useMemo, useRef, useState } from "react";
+import { inBotRoot } from "../../../shared/bot-row-owners";
 import type { SessionInfo } from "../../../shared/ipc-types";
 import { findSessionTab } from "../../../shared/session-path-match";
 import { opensInOwnTab, requestSessionSwitch, switchSessionNow } from "../../hooks/use-session-switch";
@@ -40,9 +41,11 @@ import {
 	splitSessionQuery,
 } from "../../lib/session-search";
 import { sessionDisplayParts, sessionHasContent } from "../../lib/session-title";
+import { LOCAL_DEVICE } from "../../lib/sidebar-memory";
 import { useSummaryMap } from "../../stores/hosted-sessions";
 import { useSessionStore } from "../../stores/session";
 import { sessionListFeed } from "../../stores/session-list";
+import { useSidebarProjects } from "../../stores/sidebar-projects";
 import { focusSessionTab, useTabsStore } from "../../stores/tabs";
 import { useUiStore } from "../../stores/ui";
 import {
@@ -74,6 +77,11 @@ const CONTENT_SEARCH_DEBOUNCE_MS = 200;
 const CONTENT_SEARCH_MIN_QUERY = 2;
 /** Project chips offered at most, the busiest first. */
 const PROJECT_CHIPS = 6;
+
+function pickerSession(row: SessionInfo): boolean {
+	const root = useSidebarProjects.getState().lists[LOCAL_DEVICE]?.botsRoot;
+	return !row.botChatId && !row.botId && !row.isBot && !inBotRoot(row.cwd, root) && sessionHasContent(row);
+}
 
 export function SessionPickerDialog() {
 	const t = useT();
@@ -119,7 +127,7 @@ export function SessionPickerDialog() {
 		setStateChips([]);
 		setProjectChips([]);
 		// The sidebar's list (or the last run's snapshot of it) fills the dialog at once; the read below replaces it.
-		const known = sessionListFeed("global").store.getState().sessions.filter(sessionHasContent);
+		const known = sessionListFeed("global").store.getState().sessions.filter(pickerSession);
 		setSessions(known);
 		setLoading(known.length === 0);
 		setError(null);
@@ -135,7 +143,7 @@ export function SessionPickerDialog() {
 			try {
 				// A header-only file (stock `new_session` writes one at once) is not a conversation: stock's
 				// own picker drops it too (`filterSessionsForPicker`), and so does the sidebar.
-				const global = (await window.omp.sessions.list("global")).filter(sessionHasContent);
+				const global = (await window.omp.sessions.list("global")).filter(pickerSession);
 				if (cancelled) return;
 				listsRef.current.global = global;
 				setSessions(global);
@@ -157,7 +165,7 @@ export function SessionPickerDialog() {
 		setError(null);
 		setActiveIndex(0);
 		try {
-			const list = listsRef.current[target] ?? (await window.omp.sessions.list(target)).filter(sessionHasContent);
+			const list = listsRef.current[target] ?? (await window.omp.sessions.list(target)).filter(pickerSession);
 			listsRef.current[target] = list;
 			setSessions(list);
 			setScope(target);

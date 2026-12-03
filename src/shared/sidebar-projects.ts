@@ -65,6 +65,7 @@ export type SidebarLayoutChange = Extract<
 >;
 
 export interface SidebarProjectsState {
+	botsRoot?: string;
 	/** This host's shareable arrangement, absent on a host without layout support. */
 	layout?: SidebarLayout;
 	projects: SidebarProject[];
@@ -179,6 +180,7 @@ export function parseSidebarProjects(value: unknown): SidebarProjectsState {
 		: [];
 	const layout = record.layout && typeof record.layout === "object" ? readSidebarPrefs(record.layout) : null;
 	return {
+		...(typeof record.botsRoot === "string" && { botsRoot: record.botsRoot }),
 		projects,
 		removed,
 		worktrees,

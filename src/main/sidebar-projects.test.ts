@@ -86,6 +86,15 @@ function harness(stored: unknown = undefined, extra: Partial<SidebarProjectsDeps
 const paths = (projects: SidebarProjects) => projects.state().projects.map(entry => entry.path);
 
 describe("SidebarProjects", () => {
+	it("never registers a fresh bot chat as a project and removes old registrations on reload", async () => {
+		const folder = "/custom/bots/모모";
+		const h = harness({ projects: [{ path: folder, addedAt: 1 }] }, { botsRoot: "/custom/bots" });
+		h.setSessions([session(folder, "now", { title: "새 세션", messageCount: 0 })]);
+		await h.projects.add(folder);
+		await h.projects.sync();
+		expect(paths(h.projects)).toEqual([]);
+		expect(paths(h.reopen())).toEqual([]);
+	});
 	it("lists every folder that already has sessions on its first pass, a worktree's under its project", async () => {
 		const h = harness();
 		h.setSessions([

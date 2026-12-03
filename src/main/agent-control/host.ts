@@ -204,6 +204,9 @@ function summaryWork(summary: SessionSummary): StoredWork | undefined {
 }
 
 export interface AgentControlHostDeps {
+	botDeletionTabs?(): [string, string, string | null][];
+	closeUnwrittenBotTab?(id: string): Promise<void>;
+	forgetBotProject?(folder: string): Promise<void>;
 	pool: Pick<
 		SidecarPool,
 		| "tabsForWindow"
@@ -216,6 +219,7 @@ export interface AgentControlHostDeps {
 		| "startTab"
 		| "setTabTask"
 		| "setTabOpener"
+		| "closeSessionTab"
 		| "stopTabTurns"
 		| "windowOfTab"
 		| "windowsShowingTab"
@@ -982,6 +986,8 @@ export class AgentControlRuntime {
 			// Until stock names an opened session, it reads as the work it was opened for (`IpcTabInfo.task`).
 			title: info.title || info.task || "",
 			cwd: info.cwd,
+			...(info.backend && { backend: info.backend }),
+			...(info.botChatId && { botChatId: info.botChatId }),
 			...(info.device ? { device: info.device, deviceName: this.#deps.deviceName(info.device) } : {}),
 			status: info.status,
 			...(sidecar?.statusPayload?.sessionHeld ? { sessionHeld: true } : {}),
@@ -1475,6 +1481,7 @@ export class AgentControlRuntime {
 							title: row.title ?? "",
 							firstMessage: row.firstMessage,
 							cwd: row.cwd,
+							...(row.botChatId ? { botChatId: row.botChatId } : {}),
 							modified: row.modified,
 							messages: row.messageCount,
 							status: row.status,
@@ -1605,6 +1612,28 @@ export class AgentControlRuntime {
 				await deps.deleteSession(info.sessionPath, info.device);
 			},
 			deleteStored: session => deps.deleteSession(session.path, session.device),
+			botDeletionTabs: deps.botDeletionTabs,
+			closeUnwrittenBotTab: deps.closeUnwrittenBotTab,
+			forgetBotProject: deps.forgetBotProject,
+			closeNativeBotTab: async (id, backend) => {
+				const rows = deps.pool
+					.controlTabs()
+					.flatMap(group => group.tabs)
+					.filter(tab => !tab.device && tab.sessionPath === id);
+				if (
+					rows.some(
+						row =>
+							!row.backend ||
+							row.backend.kind !== backend?.kind ||
+							("provider" in row.backend &&
+								(!backend || !("provider" in backend) || row.backend.provider !== backend.provider)),
+					)
+				)
+					throw new Error("The chat backend changed. Refresh its deletion preview.");
+				await deps.stopSessionTurns(id);
+				if (!(await deps.pool.closeSessionTab(id))) throw new Error("The native chat is still running.");
+				deletedSessions().add(id);
+			},
 			cleanupBotSession: (session, device, release) => this.cleanupBotSession(session, device, release),
 			releaseFolder: async folder => {
 				const rows = tabsIn(deps.pool, folder);

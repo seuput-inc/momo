@@ -9223,7 +9223,7 @@ export const en: Record<string, string> = {
 	"bots.settings.listTitle": "Bot list",
 	"bots.settings.sectionDescription": "This computer's bots. Each one's settings are also on its page.",
 	"bots.settings.showInSidebar": "Show bots in the sidebar",
-	"bots.settings.showInSidebarHint": "On this device. Off, a bot's chats list under its folder like a project's.",
+	"bots.settings.showInSidebarHint": "Hide the Bots section and its chats on this device.",
 	"bots.settings.activeState": "Active",
 	"bots.settings.backToBots": "Back to Bots",
 	"bots.settings.back": "Back to Settings",

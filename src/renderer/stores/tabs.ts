@@ -1253,7 +1253,14 @@ export const useTabsStore = create<TabsStore>()((set, get) => ({
 				const resolvedCwd = result.cwd ?? cwd;
 				// A new session in a folder makes that folder a project of the sidebar (a worktree: its project), so it
 				// stays listed after the session goes. A reopened session's folder is listed already, or was removed.
-				if (resolvedCwd && kind === "agent" && !args?.sessionPath && !args?.work && !args?.placeholder)
+				if (
+					resolvedCwd &&
+					kind === "agent" &&
+					!args?.localBot &&
+					!args?.sessionPath &&
+					!args?.work &&
+					!args?.placeholder
+				)
 					void window.omp.sidebarProjects
 						?.command({ action: "add", path: resolvedCwd }, device)
 						.catch(() => undefined);

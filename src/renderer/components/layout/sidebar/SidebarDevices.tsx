@@ -617,8 +617,8 @@ function DeviceSessions({
 	// The host's bots keep their chats out of its projects and Chats here while the Bots section shows, a paused or
 	// filtered-out one too (Orca lists a bot's chats under the bot only), by the host's path rules.
 	const botRows = useMemo(
-		() => botRowOwners(botsShown ? hostBots : [], sessionPathOptionsForPlatform(host.platform)),
-		[botsShown, hostBots, host.platform],
+		() => botRowOwners(hostBots, sessionPathOptionsForPlatform(host.platform)),
+		[hostBots, host.platform],
 	);
 	// The bots the Bots section lists: their saved workers nest under their chats there.
 	const visibleBots = useMemo(
@@ -655,6 +655,7 @@ function DeviceSessions({
 				),
 				botWorkers: new Set(hostBots.flatMap(bot => bot.workerLinks?.map(worker => worker.session) ?? [])),
 				botRows,
+				botsRoot: projectList.botsRoot,
 				projects: projectList.projects,
 				removed: projectList.removed,
 				folder: cwd => {
@@ -761,7 +762,7 @@ function DeviceSessions({
 			for (const workers of remoteBotTree(bot, sessions, projectList, pathOptions).children.values())
 				for (const worker of workers) nested.add(worker.path);
 		}
-		return withoutBotWorkers(withoutBotFolders(folderGroups, botRows), nested);
+		return withoutBotWorkers(withoutBotFolders(folderGroups, botRows, projectList.botsRoot), nested);
 	}, [visibleBots, botRows, folderGroups, sessions, projectList, host.platform]);
 	// The host's tabs on paired devices its sessions opened, by the row they nest under.
 	const remoteChildrenOf = useMemo(() => {

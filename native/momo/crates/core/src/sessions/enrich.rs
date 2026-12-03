@@ -39,6 +39,8 @@ struct Patch<'a> {
     at: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     auto_title: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    bot_chat_id: Option<&'a str>,
 }
 
 struct Known {
@@ -193,7 +195,9 @@ pub(super) async fn listed(call: Call) -> Result<Reply, Fault> {
         .filter_map(|(row, input)| {
             let known = cache.rows.get(&input.path)?;
             let auto_title = known.title.as_ref().and_then(TitleScan::shown);
-            (known.at.is_some() || auto_title.is_some()).then_some(Patch {
+            let bot_chat_id = known.title.as_ref().and_then(|scan| scan.bot_id.as_deref());
+            (known.at.is_some() || auto_title.is_some() || bot_chat_id.is_some()).then_some(Patch {
+                bot_chat_id,
                 row,
                 at: known.at,
                 auto_title,

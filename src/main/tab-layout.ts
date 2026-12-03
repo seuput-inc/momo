@@ -14,6 +14,7 @@ export const TAB_LAYOUT_VERSION = 1;
 export const MAX_PERSISTED_TITLE = 120;
 
 export interface PersistedTabDescriptor {
+	botChatId?: string;
 	cwd: string;
 	sessionPath?: string;
 	/** Local pending WSL reservation until its durable host session reference reaches the layout. */
@@ -97,6 +98,7 @@ function sanitize(
 	paths: TabLayoutPathChecks | undefined,
 	dropped: ((drop: TabLayoutDrop) => void) | undefined,
 	many: boolean,
+	bots?: { root: string; file: string },
 ): unknown {
 	callerChecks = paths ?? null;
 	deletedSessionsOpen();
@@ -106,6 +108,7 @@ function sanitize(
 			"sanitize",
 			{
 				value: value ?? null,
+				bots,
 				asked: paths !== undefined,
 				many,
 			},
@@ -126,8 +129,9 @@ export function sanitizePersistedTabLayout(
 	value: unknown,
 	paths?: TabLayoutPathChecks,
 	dropped?: (drop: TabLayoutDrop) => void,
+	bots?: { root: string; file: string },
 ): PersistedTabLayout | null {
-	return sanitize(value, paths, dropped, false) as PersistedTabLayout | null;
+	return sanitize(value, paths, dropped, false, bots) as PersistedTabLayout | null;
 }
 
 /**
@@ -142,6 +146,7 @@ export function sanitizePersistedTabLayouts(
 	value: unknown,
 	paths?: TabLayoutPathChecks,
 	dropped?: (drop: TabLayoutDrop) => void,
+	bots?: { root: string; file: string },
 ): PersistedTabLayout[] {
-	return sanitize(value, paths, dropped, true) as PersistedTabLayout[];
+	return sanitize(value, paths, dropped, true, bots) as PersistedTabLayout[];
 }

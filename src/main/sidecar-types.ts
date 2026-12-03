@@ -53,6 +53,8 @@ export interface BotChatSpawn {
  * (IpcScheduledRetry | undefined, on this computer's clock): the host's retry of a viewed window tab's failed turn.
  */
 export interface SidecarLike extends Pick<EventEmitter, "on" | "off" | "once" | "emit" | "removeAllListeners"> {
+	/** Saved ownership for display and deletion. Never passed to bot launch or MCP authorization. */
+	restoredBotId?: string;
 	readonly status: SidecarStatus;
 	readonly statusPayload: SidecarStatusPayload;
 	readonly cwd: string;

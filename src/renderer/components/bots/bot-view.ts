@@ -5,7 +5,13 @@
  * `bot-collapsed-preview.ts:24-33` (the folded faces' order), re-implemented on Momo's rows.
  */
 
-import { type BotRowOwners, botFolderNamed, botFolderOf, botRowOwners } from "../../../shared/bot-row-owners";
+import {
+	type BotRowOwners,
+	botFolderNamed,
+	botFolderOf,
+	botRowOwners,
+	inBotRoot,
+} from "../../../shared/bot-row-owners";
 import type { Bot } from "../../../shared/bots";
 import type { SessionInfo } from "../../../shared/ipc-types";
 import { isMomoWorktreeFolder } from "../../../shared/project-origin";
@@ -222,8 +228,14 @@ export function remoteBotTree(
 }
 
 /** A device's project groups without its bots' folders (each bot's chats list under it in the Bots section). */
-export function withoutBotFolders<T extends { cwd: string }>(groups: readonly T[], owners: BotRowOwners): T[] {
-	return owners.folders.size ? groups.filter(group => botFolderNamed(owners, group.cwd) === undefined) : [...groups];
+export function withoutBotFolders<T extends { cwd: string }>(
+	groups: readonly T[],
+	owners: BotRowOwners,
+	root?: string,
+): T[] {
+	return groups.filter(
+		group => !inBotRoot(group.cwd, root, owners.options) && botFolderNamed(owners, group.cwd) === undefined,
+	);
 }
 
 export function withoutBotWorkers(groups: RowGroup[], nested: ReadonlySet<string>): RowGroup[] {

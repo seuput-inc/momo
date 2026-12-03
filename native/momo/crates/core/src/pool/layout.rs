@@ -52,6 +52,7 @@ fn close(id: u64) {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct SanitizeParams {
+    bots: Option<crate::agentctl::journal::bots::BotStorage>,
     value: Value,
     /// Main's caller handed its own path checks: each one is asked.
     #[serde(default)]
@@ -91,6 +92,7 @@ fn call(id: u64, method: &str, params: &RawValue) -> Outcome {
         let checks = Checks {
             out,
             asked: params.asked,
+            bots: params.bots.and_then(|b| b.load()),
         };
         let mut drops = Vec::new();
         let layout = if params.many {
@@ -116,6 +118,7 @@ fn call(id: u64, method: &str, params: &RawValue) -> Outcome {
 
 /// Where the path checks are answered.
 struct Checks {
+    bots: Option<crate::agentctl::journal::bots::BotFolders>,
     out: Out,
     asked: bool,
 }
@@ -272,6 +275,21 @@ async fn sanitize(
             cwd: cwd.clone(),
             session_path: stored.clone(),
         };
+        let stamp = candidate
+            .get("botChatId")
+            .or_else(|| candidate.get("botId"))
+            .and_then(Value::as_str);
+        if device.is_none()
+            && checks.bots.as_ref().is_some_and(|bots| {
+                let owner = bots.owner(&cwd, stored.as_deref(), stamp);
+                owner == Some(None)
+                    || (owner.is_none()
+                        && candidate.get("isBot").and_then(Value::as_bool) == Some(true))
+            })
+        {
+            drops.push(drop("deleted"));
+            continue;
+        }
         if device.is_none() && !host_reference && !checks.directory_exists(&cwd).await? {
             drops.push(drop("folder"));
             continue;
@@ -309,6 +327,9 @@ async fn sanitize(
 
         let mut descriptor = Map::new();
         descriptor.insert("cwd".into(), Value::from(cwd.clone()));
+        if let Some(stamp) = stamp {
+            descriptor.insert("botChatId".into(), Value::from(stamp));
+        }
         descriptor.insert("kind".into(), Value::from(kind));
         if let Some(path) = &session_path {
             descriptor.insert("sessionPath".into(), Value::from(path.clone()));

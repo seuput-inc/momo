@@ -32,7 +32,14 @@ export const wslListedAnswer = z.object({
 	),
 });
 
-const patches = z.array(z.object({ row: z.number(), at: z.number().optional(), autoTitle: z.string().optional() }));
+const patches = z.array(
+	z.object({
+		row: z.number(),
+		at: z.number().optional(),
+		autoTitle: z.string().optional(),
+		botChatId: z.string().optional(),
+	}),
+);
 
 const movedSession = z.object({ sessionPath: z.string() });
 
@@ -67,9 +74,10 @@ export class StockSessionStore {
 			full: method === "sessions.list",
 			rows: rows.map(({ path, id, size, modified }) => ({ path, id, size, modified })),
 		});
-		for (const { row, at, autoTitle } of patches.parse(result)) {
+		for (const { row, at, autoTitle, botChatId } of patches.parse(result)) {
 			const info = rows[row]!;
 			if (at !== undefined) info.modified = new Date(at).toISOString();
+			if (botChatId) info.botChatId = botChatId;
 			if (autoTitle !== undefined) info.autoTitle = autoTitle;
 		}
 		return rows;

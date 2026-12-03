@@ -40,7 +40,7 @@ import {
 	reviewFromDevice,
 } from "../shared/agent-control";
 import type { AutoCleanupReport } from "../shared/auto-cleanup";
-import { BOTS_FOLDER, type BotsCall, ITEMS_V2_CHANGED } from "../shared/bots";
+import { type BotsCall, ITEMS_V2_CHANGED } from "../shared/bots";
 import { COMPUTER_USE_PREF, isComputerUseEngine } from "../shared/computer-use";
 import { CREDIT_SPEND_PREF } from "../shared/credit-spend";
 import {
@@ -163,7 +163,7 @@ import {
 import type { Schedule, SchedulesRequest } from "../shared/schedules";
 import { hostedSummaries, type SummariesChanged } from "../shared/session-summary";
 import { SIDEBAR_PREFS_KEY } from "../shared/sidebar-prefs";
-import { inForeignProject } from "../shared/sidebar-projects";
+import { inForeignProject, sameProjectPath } from "../shared/sidebar-projects";
 import { SCRATCH_TERMINAL_TAB } from "../shared/terminal-types";
 import { isUiLanguage } from "../shared/ui-language";
 import { type AccountsCoreBridge, classifyFallbackTrigger } from "./accounts-bridge";
@@ -175,6 +175,7 @@ import {
 } from "./agent-browsers";
 import { AgentControlRuntime, CARD_TIMEOUT_MS } from "./agent-control/host";
 import type { AnswerStep } from "./agent-control/target-answer";
+import { botStorage } from "./agent-paths";
 import { quitApproved, requestQuit } from "./app-quit";
 import { Autopilot, type AutopilotCommand, type AutopilotNotice } from "./autopilot";
 import { routeHostAutopilotNotice } from "./autopilot-notice-route";
@@ -368,6 +369,8 @@ export interface IpcDeps {
 		| "autopilotNotice"
 		| "attachRunLookup"
 		| "checkoutMembers"
+		| "botDeletionTabs"
+		| "closeUnwrittenBotTab"
 		| "closeSessionTabs"
 		| "stopSessionTurns"
 		| "renameSession"
@@ -2342,9 +2345,9 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 			if (sessionPath) deps.hostedTabs.agentReviewChanged(sessionPath, review);
 		},
 		mailOutboxFile: path.join(app.getPath("userData"), "mail-outbox.json"),
-		botsFile: path.join(app.getPath("userData"), "bots.json"),
+		botsFile: botStorage(app.getPath("userData")).file,
 		itemsFile: path.join(app.getPath("userData"), "items.json"),
-		botsRoot: path.join(os.homedir(), BOTS_FOLDER),
+		botsRoot: botStorage(app.getPath("userData")).root,
 		botsChanged: setBotsState,
 		botQuietFolders: setBotQuietFolders,
 		itemsV2Changed: ({ botHomes, localOnly }) => {
@@ -2401,6 +2404,13 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 		notify: (win, tabId, title, body) => {
 			showNotification(win.webContents.id, { title, body, tabId });
 			deps.webTabNotice.current?.(tabId, { kind: "completion", title, body });
+		},
+		botDeletionTabs: () => deps.hostedTabs.botDeletionTabs(),
+		closeUnwrittenBotTab: id => deps.hostedTabs.closeUnwrittenBotTab(id),
+		forgetBotProject: async folder => {
+			for (const entry of deps.sidebarProjects?.state().projects ?? [])
+				if (sameProjectPath(entry.path, folder))
+					await deps.machine.sidebarProjects({ action: "remove", path: entry.path });
 		},
 		deleteSession: deleteStoredSession,
 		stopSessionTurns,

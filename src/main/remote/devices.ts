@@ -22,6 +22,7 @@ import { hostname } from "node:os";
 import path from "node:path";
 import { z } from "zod";
 import { pairedAccountRequest } from "../../shared/account-channels";
+import { botFolderOf, botRowOwners, inBotRoot } from "../../shared/bot-row-owners";
 import type { ItemChangeRequest, ItemChangeResult, SharedBotsDelta } from "../../shared/bots";
 import { KEEP_AWAKE_WORKING_PREF } from "../../shared/desktop-prefs";
 import { codedError, type IpcErrorCode, ipcErrorCode, isIpcErrorCode } from "../../shared/ipc-error-codes";
@@ -51,6 +52,7 @@ import { allowedLogin } from "../../shared/mobile-web";
 import type { OmpUpdateState } from "../../shared/omp-update";
 import type { SchedulesState } from "../../shared/schedules";
 import type { VersionedSessionList } from "../../shared/session-list-delta";
+import { sessionPathOptionsForPlatform } from "../../shared/session-path-match";
 import {
 	applySummaryChange,
 	type SummariesChanged,
@@ -1422,14 +1424,38 @@ export class RemoteDevices {
 			do {
 				link.mirrorDirty = false;
 				const request = { protocol: 2, action: "itemsFeed", since: link.mirrorVersion } as const;
+				const tabs = Array.from(link.tabs, ([id, tab]) => ({ id, tab, cwd: tab.cwd }));
 				const feed = await this.itemsV2(device, request);
 				this.#connected(device, link, epoch);
 				if (link.itemsMode === "legacy") return; // The v1 read already installed the genuine histories.
 				if (feed.kind === "delta" && feed.version === link.mirrorVersion) continue;
 				const applied = await this.#tellBots(device, { online: true, feed });
 				this.#connected(device, link, epoch);
-				if (applied) link.mirrorVersion = feed.version;
-				else if (applied === false && feed.kind === "delta") {
+				if (applied) {
+					link.mirrorVersion = feed.version;
+					if (feed.kind === "seed" && tabs.length) {
+						const answer = await link.client.request<unknown>("host.projects.command", {
+							request: { action: "get" },
+						});
+						this.#connected(device, link, epoch);
+						if (link.mirrorDirty) continue;
+						const root = SidebarProjectsStateSchema.parse(answer).botsRoot;
+						const options = sessionPathOptionsForPlatform(link.client.hello?.platform);
+						const owners = botRowOwners(feed.bots, options);
+						for (const { id, tab, cwd } of tabs) {
+							if (
+								link.tabs.get(id) === tab &&
+								tab.cwd === cwd &&
+								(tab.restoredBotId
+									? !owners.byId.has(tab.restoredBotId)
+									: inBotRoot(cwd, root, options) &&
+										!botFolderOf(owners, { cwd, path: tab.resumePath ?? "" }) &&
+										!feed.bots.some(bot => inBotRoot(cwd, bot.folder, options)))
+							)
+								tab.handleEvent({ rtab: id, name: "sessionDeleted", arg: tab.resumePath });
+						}
+					}
+				} else if (applied === false && feed.kind === "delta") {
 					link.mirrorVersion = undefined;
 					link.mirrorDirty = true;
 				}

@@ -722,11 +722,6 @@ impl AgentControl {
                 }
             }
         }
-        // A chat may have appeared in another window while its siblings were closing.
-        let remaining = self.bot_delete_plan(&self.bot_named(id)?).await?;
-        if !plan.covers(&remaining) {
-            return Ok(Some(remaining.preview(id)));
-        }
         if let Some(outbox) = self.host.outbox().cloned() {
             let mut senders: Vec<String> = Vec::new();
             for &chat in &chats {
@@ -751,13 +746,24 @@ impl AgentControl {
                 self.note_session(&sender, &text).await;
             }
         }
+        self.host
+            .ask::<()>("bots.forgetProject", json!({"folder":bot.folder}))
+            .await?;
+        // A chat may have appeared in another window while its siblings were closing.
+        let remaining = self.bot_delete_plan(&self.bot_named(id)?).await?;
+        if !plan.covers(&remaining) {
+            return Ok(Some(remaining.preview(id)));
+        }
         self.items().remove_bot(id).map_err(item_store_error)?;
         self.rooms().remove_bot(id);
         self.looks().remove_bot(id);
-        if let Some(dir) = &self.bot_config_dir {
-            let _ = std::fs::remove_file(dir.join(format!("{id}.yml")));
+        if let Some(dir) = &self.bot_config_dir
+            && let Err(error) = std::fs::remove_file(dir.join(format!("{id}.yml")))
+            && error.kind() != std::io::ErrorKind::NotFound
+        {
+            return fail(error.to_string());
         }
-        self.bots().remove(id);
+        self.bots().remove(id).map_err(Fail::Tool)?;
         self.tell_quiet_folders();
         self.bots_changed();
         Ok(None)
@@ -2297,7 +2303,7 @@ impl AgentControl {
                 }
                 let bot = self.create_bot(&name, None, None)?;
                 if let Err(error) = bot_package::seed(Path::new(&bot.folder), &bot.name, &package) {
-                    self.bots().remove(&bot.id);
+                    self.bots().remove(&bot.id).map_err(Fail::Tool)?;
                     self.tell_quiet_folders();
                     let _ = std::fs::remove_dir_all(&bot.folder);
                     self.bots_changed();

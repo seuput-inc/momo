@@ -4438,10 +4438,10 @@ describe("Sidebar device sections", () => {
 				const list = ownList(paired);
 				for (const row of w.botRows) expect(list.paths).not.toContain(row.path);
 				expect(list.paths).toContain(w.regularChat.path);
-				// With the Bots section hidden a bot's folder is a project again, as on its computer (the user's rule).
+				// Hiding Bots also hides their chats.
 				await act(async () => useSidebarFolds.getState().setNavHidden("bots", true));
 				onTestFinished(() => useSidebarFolds.getState().setNavHidden("bots", false));
-				expect(ownList(paired).paths).toContain(w.botRows[0]?.path);
+				expect(ownList(paired).paths).not.toContain(w.botRows[0]?.path);
 			},
 		);
 	});

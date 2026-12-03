@@ -745,6 +745,7 @@ export function Sidebar({ desktopChrome = false, rail = false }: { desktopChrome
 		return [
 			...profileTabs.map(tab => ({
 				id: tab.id,
+				botChatId: tab.botChatId,
 				sessionPath: tab.sessionPath,
 				sessionId: tab.sessionId,
 				cwd: tab.cwd,
@@ -790,7 +791,7 @@ export function Sidebar({ desktopChrome = false, rail = false }: { desktopChrome
 	);
 	// Every bot of this computer keeps its chats out of the projects and Chats while the Bots section shows, paused or
 	// filtered out of it as well (Orca lists a bot's chats under the bot only).
-	const botRows = useMemo(() => botRowOwners(botsShown ? localBots : []), [botsShown, localBots]);
+	const botRows = useMemo(() => botRowOwners(localBots), [localBots]);
 	const workerOpeners = useMemo(() => {
 		const openers = new Map<string, string | undefined>();
 		for (const bot of localBots)
@@ -819,6 +820,7 @@ export function Sidebar({ desktopChrome = false, rail = false }: { desktopChrome
 			closed: new Set(closedChildren.filter(row => !row.device).map(row => row.path)),
 			botWorkers: new Set(workerOpeners.keys()),
 			botRows,
+			botsRoot: projectList.botsRoot,
 			projects: projectList.projects,
 			removed: projectList.removed,
 			folder: at => {
@@ -990,8 +992,8 @@ export function Sidebar({ desktopChrome = false, rail = false }: { desktopChrome
 	const groups = useMemo(
 		() =>
 			// A bot's folder on this computer is no project: its chats list under the bot in the Bots section.
-			withoutBotWorkers(withoutBotFolders(rows.groups, botRows), botTree.nested).map(named),
-		[rows, named, botRows, botTree],
+			withoutBotWorkers(withoutBotFolders(rows.groups, botRows, projectList.botsRoot), botTree.nested).map(named),
+		[rows, named, botRows, botTree, projectList.botsRoot],
 	);
 	const projectDropped = useSidebarListMotion(
 		localMotionRef,

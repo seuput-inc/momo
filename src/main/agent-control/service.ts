@@ -95,6 +95,8 @@ export interface ControlAsk {
 
 /** One open tab of this app (any window), as the pool knows it. */
 export interface ControlTab {
+	botChatId?: string;
+	backend?: import("../../shared/ipc-types").IpcAgentBackendId;
 	tabId: string;
 	/** "" while the session has no title. */
 	title: string;
@@ -189,6 +191,7 @@ export interface StoredSession {
 	title: string;
 	firstMessage: string;
 	cwd: string;
+	botChatId?: string;
 	/** ISO time of the last change. */
 	modified: string;
 	messages: number;
@@ -370,6 +373,10 @@ export interface AppPorts {
 export type Landing = { ok: true; path: string } | { ok: false; error: string; code?: string };
 
 export interface AgentControlHost {
+	closeNativeBotTab?(id: string, backend: ControlTab["backend"]): Promise<void>;
+	botDeletionTabs?(): [string, string, string | null][];
+	closeUnwrittenBotTab?(id: string): Promise<void>;
+	forgetBotProject?(folder: string): Promise<void>;
 	/** Settings › Tools & extensions switch (this computer's). */
 	enabled(): boolean;
 	/** `agentControlFull` (default on): no card at all; implies `approveEnabled` and `manageEnabled`. */
@@ -1373,6 +1380,24 @@ export class AgentControl {
 				coded(async () => (await host.deleteSession(callerTabId, tabId)) ?? null),
 			deleteStored: ({ session }: { session: StoredSession }) =>
 				coded(async () => (await host.deleteStored(session)) ?? null),
+			"bots.hostedTabs": () => host.botDeletionTabs?.() ?? [],
+			"bots.closeHosted": ({ session }: { session: string }) =>
+				coded(async () => {
+					if (!host.closeUnwrittenBotTab) throw new Error("Hosted tabs unavailable");
+					await host.closeUnwrittenBotTab(session);
+					return null;
+				}),
+			"bots.closeNative": ({ session, backend }: { session: string; backend: ControlTab["backend"] }) =>
+				coded(async () => {
+					if (!host.closeNativeBotTab) throw new Error("Native tabs unavailable");
+					await host.closeNativeBotTab(session, backend);
+					return null;
+				}),
+			"bots.forgetProject": ({ folder }: { folder: string }) =>
+				coded(async () => {
+					await host.forgetBotProject?.(folder);
+					return null;
+				}),
 			"bots.cleanupSession": ({
 				session,
 				device,

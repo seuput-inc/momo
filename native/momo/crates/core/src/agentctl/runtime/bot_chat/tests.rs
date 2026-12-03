@@ -200,7 +200,7 @@ async fn paused_moving_deleted_and_removed_bots_do_not_keep_a_grant() {
         cwd,
         Some((path, "deleted-stock"))
     ));
-    control.bots().remove(ADA);
+    control.bots().remove(ADA).unwrap();
     assert!(request(7_603, ADA, None).is_err());
     assert!(!bot_chat_matches(port, ADA, cwd, None));
     control.host.port().close();

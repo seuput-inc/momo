@@ -76,6 +76,9 @@ impl Ctx {
                 }
                 let mut descriptor = Map::new();
                 descriptor.insert("cwd".into(), facts[tab.as_str()]["cwd"].clone());
+                if let Some(id) = facts[tab.as_str()]["botChatId"].as_str() {
+                    descriptor.insert("botChatId".into(), Value::from(id));
+                }
                 descriptor.insert("kind".into(), Value::from(entry.kind.clone()));
                 if let Some(file) = entry.session_file.as_ref().filter(|file| !file.is_empty()) {
                     descriptor.insert("sessionPath".into(), Value::from(file.clone()));

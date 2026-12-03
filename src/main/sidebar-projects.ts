@@ -16,6 +16,7 @@
  */
 
 import * as path from "node:path";
+import { inBotRoot } from "../shared/bot-row-owners";
 import { codedError } from "../shared/ipc-error-codes";
 import type { SessionInfo } from "../shared/ipc-types";
 import {
@@ -47,10 +48,11 @@ export const SIDEBAR_PROJECTS_SYNC_DELAY_MS = 1_500;
 
 export type SidebarProjectsSession = Pick<
 	SessionInfo,
-	"id" | "path" | "cwd" | "kind" | "created" | "messageCount" | "title" | "firstMessage"
+	"id" | "path" | "cwd" | "kind" | "botChatId" | "created" | "messageCount" | "title" | "firstMessage"
 >;
 
 export interface SidebarProjectsDeps {
+	botsRoot?: string;
 	read: () => unknown;
 	write: (state: SidebarProjectsState) => void;
 	/** This computer's stored sessions; null while they cannot be read (no usable omp yet), never taken as none. */
@@ -165,7 +167,11 @@ export class SidebarProjects {
 
 	state(): SidebarProjectsState {
 		const state = this.#foreign.length > 0 ? { ...this.#state, foreign: this.#foreign } : this.#state;
-		return this.#layout ? { ...state, layout: this.#layout } : state;
+		return {
+			...state,
+			...(this.#layout && { layout: this.#layout }),
+			...(this.#deps.botsRoot && { botsRoot: this.#deps.botsRoot }),
+		};
 	}
 
 	/** The active profile changed or a project moved between profiles: read the view again and tell every window. */
@@ -228,7 +234,7 @@ export class SidebarProjects {
 
 	/** The person opened or added a folder: it is listed (its project, for a worktree) as theirs, removed or not before. */
 	async add(path: string): Promise<void> {
-		if (!path || path === this.#deps.defaultWorkspace()) return;
+		if (!path || inBotRoot(path, this.#deps.botsRoot) || path === this.#deps.defaultWorkspace()) return;
 		const project = (await this.#projectOf(path)) ?? path;
 		if (project === this.#deps.defaultWorkspace()) return;
 		// Another local profile's project stays that profile's: adding it here would show nothing. The core is asked too
@@ -314,7 +320,15 @@ export class SidebarProjects {
 		for (const session of sessions ?? []) {
 			// A file stock wrote before the first message is no conversation yet (the sidebar's `sessionHasContent`).
 			const content = session.messageCount > 0 || Boolean(session.title?.trim() || session.firstMessage?.trim());
-			if (session.kind === "chat" || session.cwd === workspace || !session.cwd || !content) continue;
+			if (
+				session.botChatId ||
+				inBotRoot(session.cwd, this.#deps.botsRoot) ||
+				session.kind === "chat" ||
+				session.cwd === workspace ||
+				!session.cwd ||
+				!content
+			)
+				continue;
 			const created = Date.parse(session.created);
 			newest.set(session.cwd, Math.max(newest.get(session.cwd) ?? 0, Number.isNaN(created) ? 0 : created));
 		}
@@ -390,6 +404,7 @@ export class SidebarProjects {
 						.filter(entry => !pinned.has(entry.path))
 						.map(entry => entry.path),
 		);
+		for (const entry of this.#state.projects) if (inBotRoot(entry.path, this.#deps.botsRoot)) ended.add(entry.path);
 		const listed = new Set(this.#state.projects.filter(entry => !moved.has(entry.path)).map(entry => entry.path));
 		const added: SidebarProject[] = [];
 		for (const [path, addedAt] of found) {

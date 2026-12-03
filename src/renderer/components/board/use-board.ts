@@ -65,12 +65,16 @@ export function useBoardComputers(): BoardComputer[] {
 	}, [online]);
 	return useMemo(
 		() => [
-			profileScoped(projectList, listed, summaries[LOCAL_SUMMARIES]?.sessions ?? NO_SUMMARIES),
+			{
+				...profileScoped(projectList, listed, summaries[LOCAL_SUMMARIES]?.sessions ?? NO_SUMMARIES),
+				botsRoot: projectList.botsRoot,
+			},
 			// A computer whose link is down shows nothing: its last summaries may be long over.
 			...hosts
 				.filter(host => host.state === "online")
 				.map(host => ({
 					device: host.deviceId,
+					botsRoot: lists[host.deviceId]?.botsRoot,
 					name: host.name,
 					...(host.platform ? { platform: host.platform } : {}),
 					...profileScoped(

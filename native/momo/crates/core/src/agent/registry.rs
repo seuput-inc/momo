@@ -275,12 +275,8 @@ impl AdapterRegistry {
         let Some(store) = &self.journal_store else {
             return Vec::new();
         };
-        let journal_id = match handle.backend {
-            BackendId::Omp => return Vec::new(),
-            BackendId::DirectApi(_) => {
-                super::journal::parse_direct_journal_id(&handle.native_id).to_owned()
-            }
-            backend => super::journal::cli_journal_id(backend, &handle.native_id),
+        let Some(journal_id) = Self::journal_id(handle.backend, &handle.native_id) else {
+            return Vec::new();
         };
         if !store.exists(&journal_id).unwrap_or(false) {
             return Vec::new();
@@ -293,6 +289,20 @@ impl AdapterRegistry {
                 super::journal::conversation_messages_to_omp_transcript(snapshot.messages)
             })
             .unwrap_or_default()
+    }
+
+    pub(crate) fn journal_id(backend: BackendId, session: &str) -> Option<String> {
+        match backend {
+            BackendId::Omp => None,
+            BackendId::DirectApi(_) => {
+                Some(super::journal::parse_direct_journal_id(session).to_owned())
+            }
+            backend => Some(super::journal::cli_journal_id(backend, session)),
+        }
+    }
+
+    pub(crate) fn journal_store(&self) -> Option<&JournalStore> {
+        self.journal_store.as_deref()
     }
 
     /// Registers an adapter under its [`AgentAdapter::id`], returning any replaced adapter.

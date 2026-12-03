@@ -398,7 +398,7 @@ export interface HostServicesDeps {
 		| "sessionsDir"
 		| "readMessages"
 	> &
-		Partial<Pick<SessionIndex, "pace" | "heldSessionsChanged">>;
+		Partial<Pick<SessionIndex, "pace" | "heldSessionsChanged" | "orphanedBotFolders">>;
 	/** Session files this computer's user hid from agents (Sidebar › Hide from other agents); a device's agent never reads them. */
 	agentHidden?: () => ReadonlySet<string>;
 	sessionMoved?: (from: string, to: string) => void;
@@ -2988,6 +2988,8 @@ export class LocalHostServices implements HostServices {
 					})
 				: await directory(params.cwd);
 			this.#checkOpenSession(params.sessionPath);
+			if ((await this.#deps.sessionIndex.orphanedBotFolders?.([cwd]))?.length)
+				throw codedError("session_deleted", "The bot was deleted");
 			if (managed) {
 				await this.#itemReceipt(peer, conn, params.rtab, { op: "open", session: params.sessionPath });
 				this.#requireItemPeer(peer, conn);
@@ -4032,6 +4034,30 @@ export class LocalHostServices implements HostServices {
 			return promise;
 		})();
 		await Promise.all([window, devices]);
+	}
+
+	botDeletionTabs(): [string, string, string | null][] {
+		return Array.from(this.#tabs.values(), tab => [tab.resumeId, tab.sidecar.cwd, tab.sessionFile ?? null]);
+	}
+
+	async closeUnwrittenBotTab(id: string): Promise<void> {
+		const tab = this.#byResume(id);
+		if (!tab) return;
+		if (tab.sessionFile || tab.awaitingStarts?.size)
+			throw new Error("The hosted chat changed. Refresh its deletion preview.");
+		if (runBusy(tab.run)) await tab.sidecar.rpcClient?.command({ type: "abort_and_restore_queue" });
+		if (this.#byResume(id) !== tab) return;
+		if (tab.sessionFile || runBusy(tab.run) || tab.awaitingStarts?.size)
+			throw new Error("The hosted chat changed. Refresh its deletion preview.");
+		const exited = tab.sidecar.whenExited?.();
+		if (tab.conn)
+			emitSafely(tab.conn, TAB_EVENT, {
+				rtab: tab.rtab,
+				name: "sessionDeleted",
+				arg: null,
+			} satisfies TabEventMessage);
+		this.#closeTab(this.#key(tab.peerId, tab.rtab));
+		await exited;
 	}
 
 	/**

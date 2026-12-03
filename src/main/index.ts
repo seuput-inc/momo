@@ -105,7 +105,7 @@ import { WORKTREE_BRANCH_PREFIX_PREF, worktreeBranchPrefix } from "../shared/wor
 import { accountRotationDeps } from "./account-rotation";
 import { ACCOUNTS_INITIALIZED_PREF, AccountsCoreBridge } from "./accounts-bridge";
 import { agentDesktopToRun } from "./agent-desktop";
-import { agentDir } from "./agent-paths";
+import { agentDir, botStorage } from "./agent-paths";
 import { MemoryCare } from "./ai-memory/care";
 import { AiMemoryClient } from "./ai-memory/client";
 import { configureModelRuns, ompLaunch } from "./ai-memory/core-asks";
@@ -265,7 +265,12 @@ import { StatsServerManager } from "./stats-server";
 import { stockHelperHost, stockHelperRequest, stopStockHelper } from "./stock-helper";
 import { seedSpellchecker } from "./system-languages";
 import { shellEngine, systemVersion } from "./system-version";
-import { type PersistedTabLayout, sanitizePersistedTabLayouts, type TabLayoutDrop } from "./tab-layout";
+import {
+	type PersistedTabLayout,
+	sanitizePersistedTabLayout,
+	sanitizePersistedTabLayouts,
+	type TabLayoutDrop,
+} from "./tab-layout";
 import { startTailscaleApp } from "./tailscale/cli";
 import { locateTailscale } from "./tailscale/locate";
 import { MobileWebService } from "./tailscale/service";
@@ -519,10 +524,13 @@ function hostUploads(): UploadStore {
 	return earlyUploads;
 }
 /** Paired web devices' tab layouts, by device (pref `webTabLayouts`). */
-const webTabLayouts = new WebTabLayouts({
-	get: () => prefsStore().get("webTabLayouts"),
-	set: value => prefsStore().set("webTabLayouts", value),
-});
+const webTabLayouts = new WebTabLayouts(
+	{
+		get: () => prefsStore().get("webTabLayouts"),
+		set: value => prefsStore().set("webTabLayouts", value),
+	},
+	value => sanitizePersistedTabLayout(value, undefined, undefined, botStorage(app.getPath("userData"))),
+);
 let mobileWebService = null as MobileWebService | null;
 let localEngines: LocalEngines | null = null;
 let aiMemoryService: AiMemoryService | null = null;
@@ -607,8 +615,19 @@ function readSavedTabLayouts(options: { log?: boolean } = {}): PersistedTabLayou
 	const store = prefsStore();
 	const drops: TabLayoutDrop[] = [];
 	const collect = options.log ? (drop: TabLayoutDrop) => drops.push(drop) : undefined;
-	let layouts = sanitizePersistedTabLayouts(store.get("tabLayouts"), undefined, collect);
-	if (layouts.length === 0) layouts = sanitizePersistedTabLayouts(store.get("tabLayout"), undefined, collect);
+	let layouts = sanitizePersistedTabLayouts(
+		store.get("tabLayouts"),
+		undefined,
+		collect,
+		botStorage(app.getPath("userData")),
+	);
+	if (layouts.length === 0)
+		layouts = sanitizePersistedTabLayouts(
+			store.get("tabLayout"),
+			undefined,
+			collect,
+			botStorage(app.getPath("userData")),
+		);
 	if (options.log) logLayoutRestore(layouts, drops);
 	return layouts;
 }
@@ -1304,6 +1323,7 @@ const appStartup = app.whenReady().then(async () => {
 		sessionKinds.file,
 		bridgeDir,
 		process.platform === "win32" ? app.getPath("userData") : undefined,
+		botStorage(app.getPath("userData")),
 	);
 	const sidebarPrefsChanged = () => {
 		for (const win of [...BrowserWindow.getAllWindows(), ...(webHost?.windows.all() ?? [])])
@@ -1311,6 +1331,7 @@ const appStartup = app.whenReady().then(async () => {
 	};
 	// The sidebar's project list: a folder the person opened outlives its last session (src/main/sidebar-projects.ts).
 	const sidebarProjects = new SidebarProjects({
+		botsRoot: botStorage(app.getPath("userData")).root,
 		read: () => prefsStore().get(SIDEBAR_PROJECTS_PREF),
 		write: state => prefsStore().set(SIDEBAR_PROJECTS_PREF, state),
 		sessions: () => sessionIndex.listKnown(),

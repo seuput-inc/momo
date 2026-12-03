@@ -15,11 +15,18 @@ export interface BotRowOwners {
 	chats: ReadonlyMap<string, string>;
 	/** Each bot folder's path key → the folder as the bot names it. */
 	folders: ReadonlyMap<string, string>;
+	byId: ReadonlyMap<string, string>;
 	options?: SessionPathMatchOptions;
 }
 
 export function botRowOwners(
-	bots: readonly { folder: string; home: string | null; chatHome?: string; sessions: readonly string[] }[],
+	bots: readonly {
+		id?: string;
+		folder: string;
+		home: string | null;
+		chatHome?: string;
+		sessions: readonly string[];
+	}[],
 	options?: SessionPathMatchOptions,
 ): BotRowOwners {
 	const chats = new Map<string, string>();
@@ -29,7 +36,19 @@ export function botRowOwners(
 		folders.set(key(bot.folder), bot.folder);
 		for (const file of [bot.home, bot.chatHome, ...bot.sessions]) if (file) chats.set(key(file), bot.folder);
 	}
-	return { chats, folders, ...(options ? { options } : {}) };
+	return {
+		chats,
+		folders,
+		byId: new Map(bots.flatMap(bot => (bot.id ? [[bot.id, bot.folder] as const] : []))),
+		...(options ? { options } : {}),
+	};
+}
+
+export function inBotRoot(cwd: string, root?: string, options?: SessionPathMatchOptions): boolean {
+	if (!root || !cwd) return false;
+	const base = normalizeSessionPathKey(root, options);
+	const path = normalizeSessionPathKey(cwd, options);
+	return path === base || path.startsWith(base + (base.startsWith("/") ? "/" : "\\"));
 }
 
 /** The bot folder a chat file a bot lists belongs to. */
@@ -45,7 +64,9 @@ export function botFolderNamed(owners: BotRowOwners | undefined, folder: string)
 /** The bot folder a row belongs to: its listed chat file's, else the bot folder it works in. */
 export function botFolderOf(
 	owners: BotRowOwners | undefined,
-	session: { path: string; cwd: string },
+	session: { path: string; cwd: string; botChatId?: string; botId?: string },
 ): string | undefined {
+	const id = session.botChatId ?? session.botId;
+	if (id) return owners?.byId.get(id);
 	return botChatFolder(owners, session.path) ?? botFolderNamed(owners, session.cwd);
 }

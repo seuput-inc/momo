@@ -19,6 +19,7 @@ export interface TabSnapshotEntry {
 	title?: string;
 	task?: string;
 	sessionPath?: string;
+	botChatId?: string;
 	sessionId?: string;
 	device?: string;
 	worktree?: IpcTabWorktree;
@@ -49,7 +50,13 @@ export function readTabSnapshot(): TabSnapshot | null {
 	const hit = snapshots().read<TabSnapshot>("tabs", snapshotNs(undefined), windowSlot());
 	const value = hit?.value;
 	if (!value || !Array.isArray(value.tabs) || value.tabs.length === 0) return null;
-	const tabs = value.tabs.filter(tab => tab && typeof tab.id === "string" && typeof tab.cwd === "string");
+	const tabs = value.tabs.flatMap(tab => {
+		if (!tab || typeof tab.id !== "string" || typeof tab.cwd !== "string") return [];
+		if (!tab.botChatId && "botId" in tab && typeof tab.botId === "string") return [{ ...tab, botChatId: tab.botId }];
+		// A legacy anonymous bot ghost has no identity to paint until the live tab list arrives.
+		if (!tab.botChatId && "isBot" in tab && tab.isBot === true) return [];
+		return [tab];
+	});
 	if (tabs.length === 0) return null;
 	const activeTabId = tabs.some(tab => tab.id === value.activeTabId) ? value.activeTabId : (tabs[0]?.id ?? null);
 	return { tabs, activeTabId };
@@ -71,6 +78,7 @@ export function tabSnapshotEntry(tab: TabSnapshotEntry): TabSnapshotEntry {
 		id: tab.id,
 		cwd: tab.cwd,
 		kind: tab.kind,
+		...(tab.botChatId && { botChatId: tab.botChatId }),
 		...(tab.title === undefined ? {} : { title: tab.title }),
 		...(tab.task === undefined ? {} : { task: tab.task }),
 		...(tab.sessionPath === undefined ? {} : { sessionPath: tab.sessionPath }),

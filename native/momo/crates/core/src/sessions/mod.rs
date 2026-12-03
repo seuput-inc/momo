@@ -83,6 +83,26 @@ pub fn register(registry: &mut Registry) {
     registry.add("sessions.journalTail", |call| {
         Box::pin(journal::read_tail(call))
     });
+    registry.add("sessions.orphanedBotFolders", |call| {
+        Box::pin(blocking(move || {
+            #[derive(Deserialize)]
+            struct Params {
+                bots: crate::agentctl::journal::bots::BotStorage,
+                folders: Vec<String>,
+            }
+            let params: Params = call.params()?;
+            let bots = params.bots.load();
+            let orphaned: Vec<_> = params
+                .folders
+                .into_iter()
+                .filter(|cwd| {
+                    bots.as_ref()
+                        .is_some_and(|bots| bots.owner(cwd, None, None) == Some(None))
+                })
+                .collect();
+            Reply::json(&orphaned)
+        }))
+    });
     registry.add("sessions.listed", |call| {
         Box::pin(blocking(move || listed(call.params()?)))
     });
@@ -305,6 +325,7 @@ fn close(call: &Call) -> Result<Reply, Fault> {
 
 #[derive(Deserialize)]
 struct ListedParams {
+    bots: Option<crate::agentctl::journal::bots::BotStorage>,
     index: String,
     root: PathBuf,
     /// Every row of the list stock answered, in the list's order (newest first).
@@ -316,12 +337,20 @@ struct ListedParams {
 
 #[derive(Deserialize)]
 struct Row {
+    #[serde(default, rename = "isBot")]
+    is_bot: bool,
+    #[serde(default)]
+    cwd: String,
+    #[serde(rename = "botChatId", alias = "botId")]
+    bot_chat_id: Option<String>,
     path: String,
     id: String,
 }
 
 #[derive(Serialize)]
 struct ListedRow {
+    #[serde(rename = "botChatId", skip_serializing_if = "Option::is_none")]
+    bot_chat_id: Option<String>,
     /// The row's place in `rows`.
     row: usize,
     /// Whether its file's header carries the legacy chat flag.
@@ -336,6 +365,7 @@ struct Listed {
 /// The rows the list keeps (one per session id), each with its legacy chat flag, read from the file only the first
 /// time this session is listed at that path.
 fn listed(params: ListedParams) -> Result<Reply, Fault> {
+    let bots = params.bots.and_then(|b| b.load());
     let mut rows = params.rows;
     let kept = rules::first_of_each_id(rows.iter().map(|row| row.id.as_str()));
     let flags = Arc::clone(
@@ -350,6 +380,13 @@ fn listed(params: ListedParams) -> Result<Reply, Fault> {
         let known = locked(&flags);
         for row in kept {
             let entry = &rows[row];
+            let owner = bots
+                .as_ref()
+                .and_then(|b| b.owner(&entry.cwd, Some(&entry.path), entry.bot_chat_id.as_deref()));
+            if owner == Some(None) || (entry.is_bot && owner.flatten().is_none()) {
+                continue;
+            }
+            let bot_chat_id = owner.flatten().map(str::to_owned);
             let chat = match known.get(&entry.path) {
                 Some(legacy) if legacy.id == entry.id => legacy.chat,
                 _ => {
@@ -357,7 +394,11 @@ fn listed(params: ListedParams) -> Result<Reply, Fault> {
                     false
                 }
             };
-            listed.push(ListedRow { row, chat });
+            listed.push(ListedRow {
+                row,
+                chat,
+                bot_chat_id,
+            });
         }
     }
     let read: Vec<Option<bool>> = {
@@ -522,11 +563,15 @@ mod tests {
 
     fn listed_rows(index: &str, rows: &[(&Path, &str)]) -> Vec<(usize, bool)> {
         let params = ListedParams {
+            bots: None,
             index: index.to_owned(),
             root: rows[0].0.parent().unwrap().to_owned(),
             rows: rows
                 .iter()
                 .map(|(path, id)| Row {
+                    cwd: String::new(),
+                    is_bot: false,
+                    bot_chat_id: None,
                     path: path.to_string_lossy().into_owned(),
                     id: (*id).to_owned(),
                 })

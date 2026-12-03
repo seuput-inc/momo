@@ -2398,6 +2398,9 @@ export interface IpcSidecarRestartPayload {
 }
 
 export interface SessionInfo {
+	botChatId?: string;
+	botId?: string;
+	isBot?: boolean;
 	path: string;
 	id: string;
 	title: string | null;

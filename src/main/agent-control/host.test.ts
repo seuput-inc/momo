@@ -214,6 +214,7 @@ function setup(
 			startTab: vi.fn(() => null),
 			setTabTask: vi.fn(),
 			setTabOpener: openers,
+			closeSessionTab: vi.fn(async () => true),
 			stopTabTurns: vi.fn(async () => undefined),
 			windowOfTab,
 			windowsShowingTab: tabId => {

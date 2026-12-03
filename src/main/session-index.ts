@@ -33,7 +33,9 @@ const WATCH_WARMUP_MS = 2000;
 /** The core's events and answers for an index (`sessions/mod.rs`). */
 const watchingEvent = z.object({ index: z.string(), watching: z.boolean(), missed: z.boolean() });
 const changedEvent = z.object({ index: z.string(), names: z.array(z.string()).nullable() });
-const listedAnswer = z.object({ listed: z.array(z.object({ row: z.number(), chat: z.boolean() })) });
+const listedAnswer = z.object({
+	listed: z.array(z.object({ row: z.number(), chat: z.boolean(), botChatId: z.string().optional() })),
+});
 const kindAnswer = z.object({ chat: z.boolean().nullable() });
 const wslRegistration = z.object({ cwd: z.string().min(1) });
 
@@ -89,6 +91,7 @@ export class SessionIndex {
 		kindsFile: string | null = null,
 		bridgeDir = resolve("resources/gui-bridge"),
 		wslProfile?: string,
+		private readonly bots?: { root: string; file: string },
 	) {
 		this.#sessionsDir = sessionsDir ?? join(agentDir(), "sessions");
 		this.#cwd = resolve(cwd);
@@ -96,6 +99,11 @@ export class SessionIndex {
 		this.#wslProfile = wslProfile;
 		this.#store = new StockSessionStore(this.#sessionsDir, bridgeDir, this.#id);
 		this.#share.onChange = delta => this.onListChange?.(delta);
+	}
+
+	async orphanedBotFolders(folders: string[]): Promise<string[]> {
+		if (!this.bots || !folders.length) return [];
+		return (await core().call<string[]>("sessions.orphanedBotFolders", { bots: this.bots, folders })).result;
 	}
 
 	/** Sessions root watched by this index (plan files live in per-session artifact dirs beneath it). */
@@ -324,15 +332,23 @@ export class SessionIndex {
 		const { result, generation } = await core().call("sessions.listed", {
 			index: this.#id,
 			root: resolve(this.#sessionsDir),
-			rows: infos.map(info => ({ path: info.path, id: info.id })),
+			bots: this.bots,
+			rows: infos.map(({ path, id, cwd, botChatId, botId, isBot }) => ({
+				path,
+				id,
+				cwd,
+				botChatId: botChatId ?? botId,
+				isBot,
+			})),
 			kinds: this.#kindsFile,
 		});
 		const fates = await this.personClosedChildren?.();
 		const closed = new Map(fates?.map(([path, opener, at]) => [path, { opener, at }]));
 		this.#listedGeneration = generation;
-		return listedAnswer.parse(result).listed.flatMap(({ row, chat }) => {
+		return listedAnswer.parse(result).listed.flatMap(({ row, chat, botChatId }) => {
 			const info = infos[row];
 			if (!info) return [];
+			if (botChatId) info.botChatId = botChatId;
 			if (chat) {
 				info.kind = "chat";
 				return [info];

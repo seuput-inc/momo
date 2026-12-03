@@ -54,6 +54,19 @@ interface Cell {
 	path: string;
 }
 
+it("keeps an unregistered bot's live and saved chats out of project and chat rows", () => {
+	const old = world([{ folder: "app", holder: "used", origin: "person", path: "/s/old" }]);
+	const facts = {
+		...old,
+		botsRoot: "/managed",
+		sessions: old.sessions.map(row => ({ ...row, cwd: "/managed/모모" })),
+		tabs: old.tabs.map(tab => ({ ...tab, cwd: "/renamed", botChatId: "gone" })),
+	};
+	const rows = sidebarRows(facts);
+	expect(rows.rootOf.has("/s/old")).toBe(false);
+	expect(placements(rows).get("/s/old")).toBeUndefined();
+});
+
 const ALL: Cell[] = (Object.keys(FOLDERS) as Folder[]).flatMap(folder =>
 	HOLDERS.flatMap(holder =>
 		ORIGINS.map(origin => ({ folder, holder, origin, path: `/s/${folder}.${holder}.${origin}` })),

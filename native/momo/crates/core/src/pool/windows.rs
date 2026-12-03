@@ -338,6 +338,7 @@ impl Ctx {
                             "device": args.device, "sessionPath": args.session_path, "worktree": args.worktree,
                             "parentUnknown": parent.is_none() && (args.opener.is_some() || restored.is_some_and(|r| !r["openedBy"].is_null())), "parentSession": parent,
                             "restorePending": restored.is_some() && args.session_path.is_none(),
+                            "restoredBotId": restored.and_then(|r| r.get("botChatId")),
                             "wslTabTag": restored.and_then(|r| r.get("wslTabTag")),
                             "placeholder": args.placeholder, "deferStart": args.defer_start,
                             "backend": effective_backend,

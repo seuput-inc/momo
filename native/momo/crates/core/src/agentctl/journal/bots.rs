@@ -211,6 +211,100 @@ impl BotRecord {
 }
 
 /// The registry.
+#[derive(Deserialize)]
+pub(crate) struct BotStorage {
+    root: String,
+    file: PathBuf,
+}
+
+/// One authoritative local registry read per session list or window restore. An unreadable
+/// registry cannot confirm deletion. A remote descriptor is checked only on its own host.
+pub(crate) struct BotFolders {
+    // One canonicalization per distinct cwd in a list or layout read.
+    keys: std::cell::RefCell<std::collections::HashMap<String, String>>,
+    root: String,
+    folders: std::collections::HashMap<String, String>,
+    ids: std::collections::HashSet<String>,
+    chats: std::collections::HashMap<String, String>,
+}
+
+impl BotStorage {
+    pub(crate) fn load(self) -> Option<BotFolders> {
+        use crate::agentctl::service::host::canonical_local_path_key as key;
+        let bots: Vec<BotRecord> = match std::fs::read(self.file) {
+            Ok(bytes) => serde_json::from_slice(&bytes).ok()?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+            Err(_) => return None,
+        };
+        let mut known = BotFolders {
+            keys: Default::default(),
+            root: key(&self.root),
+            folders: Default::default(),
+            ids: Default::default(),
+            chats: Default::default(),
+        };
+        for bot in bots {
+            known.folders.insert(key(&bot.folder), bot.id.clone());
+            for path in bot.home.iter().chain(&bot.sessions) {
+                known.chats.insert(path.clone(), bot.id.clone());
+            }
+            known.ids.insert(bot.id);
+        }
+        Some(known)
+    }
+}
+
+impl BotFolders {
+    /// Some(Some(id)) is a registered chat, Some(None) a confirmed orphan, None an ordinary row.
+    pub(crate) fn owner(
+        &self,
+        folder: &str,
+        path: Option<&str>,
+        stamp: Option<&str>,
+    ) -> Option<Option<&str>> {
+        if let Some(id) = stamp {
+            return Some(self.ids.get(id).map(String::as_str));
+        }
+        if let Some(id) = path.and_then(|p| self.chats.get(p)) {
+            return Some(Some(id));
+        }
+        if folder.is_empty() {
+            return None;
+        }
+        let mut keys = self.keys.borrow_mut();
+        let key = keys
+            .entry(folder.to_owned())
+            .or_insert_with(|| crate::agentctl::service::host::canonical_local_path_key(folder))
+            .as_str();
+        if let Some(id) = self.folders.get(key) {
+            return Some(Some(id));
+        }
+        let separator = if self.root.contains('\\') && !self.root.starts_with('/') {
+            '\\'
+        } else {
+            '/'
+        };
+        if key != self.root
+            && !key
+                .strip_prefix(&self.root)
+                .is_some_and(|tail| tail.starts_with(separator))
+        {
+            return None;
+        }
+        let mut parent = key;
+        while let Some((next, _)) = parent.rsplit_once(separator) {
+            if next == self.root {
+                break;
+            }
+            if let Some(id) = self.folders.get(next) {
+                return Some(Some(id));
+            }
+            parent = next;
+        }
+        Some(None)
+    }
+}
+
 pub struct Bots {
     file: Option<PathBuf>,
     bots: Vec<BotRecord>,
@@ -326,11 +420,17 @@ impl Bots {
         Ok(Some(self.bots[i].clone()))
     }
 
-    pub fn remove(&mut self, id: &str) -> Option<BotRecord> {
-        let at = self.bots.iter().position(|bot| bot.id == id)?;
+    pub fn remove(&mut self, id: &str) -> Result<Option<BotRecord>, String> {
+        let Some(at) = self.bots.iter().position(|bot| bot.id == id) else {
+            return Ok(None);
+        };
         let removed = self.bots.remove(at);
-        self.save();
-        Some(removed)
+        if let Err(err) = self.save_checked() {
+            self.bots.insert(at, removed);
+            self.save();
+            return Err(err);
+        }
+        Ok(Some(removed))
     }
 
     pub(crate) fn pin_chat(&mut self, id: &str, path: &str, stock_id: &str) -> Result<(), String> {

@@ -82,6 +82,56 @@ it("refuses to move a session into a file or missing folder and leaves its journ
 	expect(await fs.readFile(file)).toEqual(before);
 });
 
+it("omits deleted bot rows from a new index and search, keeping an ordinary sibling folder", async () => {
+	const root = await fs.mkdtemp(path.join(os.tmpdir(), "momo-bot-index-"));
+	tempDirs.push(root);
+	const bots = { root: path.join(root, "managed"), file: path.join(root, "bots.json") };
+	const folder = path.join(bots.root, "모모");
+	const rows = await Promise.all(
+		[folder, path.join(root, "renamed"), path.join(root, "managed-project")].map(
+			async (cwd, i): Promise<SessionInfo> => {
+				const file = await writeSession(root, String(i));
+				return {
+					path: file,
+					id: String(i),
+					cwd,
+					created: "",
+					modified: "",
+					messageCount: 1,
+					size: 0,
+					title: null,
+					status: "complete",
+					firstMessage: "hello",
+					...(i === 1 && { botChatId: "momo" }),
+				};
+			},
+		),
+	);
+	const store = vi
+		.spyOn(StockSessionStore.prototype, "list")
+		.mockImplementation(async () => rows.map(row => ({ ...row })));
+	const read = () => {
+		const index = new SessionIndex(root, root, null, undefined, undefined, bots);
+		indexes.push(index);
+		return index;
+	};
+	try {
+		await fs.writeFile(bots.file, JSON.stringify([{ id: "momo", name: "모모", folder }]));
+		expect((await read().list("global")).filter(r => r.botChatId)).toHaveLength(2);
+		await fs.writeFile(bots.file, "[]");
+		const restored = read();
+		expect((await restored.list("global")).map(r => r.cwd)).toEqual([rows[2]!.cwd]);
+		expect(
+			await restored.searchContent(
+				"hello",
+				rows.slice(0, 2).map(r => r.path),
+			),
+		).toEqual([]);
+	} finally {
+		store.mockRestore();
+	}
+});
+
 it("searches only listed candidates, in caller order, and quotes original conversation text", async () => {
 	const root = await fs.mkdtemp(path.join(os.tmpdir(), "session-search-"));
 	tempDirs.push(root);

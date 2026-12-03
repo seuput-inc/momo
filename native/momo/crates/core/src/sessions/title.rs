@@ -1,5 +1,5 @@
-//! The automatic title shown beside a typed session name. The mutable first-line slot gates the
-//! scan; journal entries, not the slot text, decide which two titles to compare.
+//! The ownership stamp and automatic title from the append-only journal. The first-line title slot gates title
+//! display. The bot stamp also applies to unnamed sessions.
 
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom};
@@ -17,12 +17,17 @@ pub(super) struct TitleScan {
     size: u64,
     // An unfinished line is reread from here, including any unfinished UTF-8 character.
     offset: u64,
+    typed_slot: bool,
+    pub(super) bot_id: Option<String>,
     typed: Option<String>,
     automatic: Option<String>,
 }
 
 impl TitleScan {
     pub(super) fn shown(&self) -> Option<&str> {
+        if !self.typed_slot {
+            return None;
+        }
         let typed = self.typed.as_deref()?;
         self.automatic
             .as_deref()
@@ -31,13 +36,19 @@ impl TitleScan {
 
     fn entry(&mut self, bytes: &[u8]) {
         let line = String::from_utf8_lossy(bytes);
-        if !line.contains("\"title_change\"") && !line.contains(AUTO_ENTRY) {
+        if !line.contains("\"momo.bot\"")
+            && (!self.typed_slot
+                || (!line.contains("\"title_change\"") && !line.contains(AUTO_ENTRY)))
+        {
             return;
         }
         let Ok(mut entry) = serde_json::from_str::<Value>(&line) else {
             return;
         };
         match entry["type"].as_str() {
+            Some("custom") if entry["customType"] == "momo.bot" => {
+                self.bot_id = entry["data"]["bot"]["id"].as_str().map(str::to_owned);
+            }
             Some("title_change") => {
                 let automatic = entry["source"] == "auto" || entry["trigger"] == "momo-auto";
                 let title = take_title(&mut entry);
@@ -77,15 +88,13 @@ pub(super) fn read_title(
     let limit = size.min(SLOT_BYTES as u64) as usize;
     let n = file.read(&mut head[..limit])?;
     let first = head[..n].split(|&b| b == b'\n').next().unwrap_or_default();
-    if !serde_json::from_str::<Value>(&String::from_utf8_lossy(first))
-        .is_ok_and(|v| v["type"] == "title" && v["source"] == "user")
-    {
-        return Ok(None);
-    }
+    let typed_slot = serde_json::from_str::<Value>(&String::from_utf8_lossy(first))
+        .is_ok_and(|v| v["type"] == "title" && v["source"] == "user");
 
     // The caller has already served unchanged stamps. A changed stamp at equal size can be a rewrite.
     let mut scan = previous.filter(|s| s.size < size).unwrap_or_default();
     scan.size = size;
+    scan.typed_slot = typed_slot;
     file.seek(SeekFrom::Start(scan.offset))?;
     let unread = size - scan.offset;
     let mut reader =
@@ -198,9 +207,11 @@ mod tests {
         }
         let automatic_slot = SLOT.replace("user", "auto");
         let text = format!("{automatic_slot}{TYPED}{}", beside("much longer"));
-        assert!(dir.scan(&text, previous).is_none());
+        assert!(dir.scan(&text, previous).unwrap().shown().is_none());
         assert!(
             dir.scan(&format!("{}{SLOT}", " ".repeat(SLOT_BYTES)), None)
+                .unwrap()
+                .shown()
                 .is_none()
         );
     }

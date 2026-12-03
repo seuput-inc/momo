@@ -85,6 +85,8 @@ for (const { language, view } of variants(looks)) {
 				)
 				.toBe(home.file);
 			const second = await chat(desk, folder, "Courier release checklist");
+			const empty = await desk.evaluate(cwd => window.omp.tabs.spawn({ cwd }), folder);
+			if (!empty?.tabId) throw new Error("No empty bot chat");
 			const call = await controlToolCaller(desk, profile.record, home.id);
 			const result = await call("momo_session_open", {
 				folder: profile.project,
@@ -160,7 +162,7 @@ for (const { language, view } of variants(looks)) {
 			await page.getByRole("menuitem", { name: `${label}…`, exact: true }).click();
 			const name = language === "en" ? "Delete Courier?" : "Courier 봇을 삭제할까요?";
 			const dialog = page.getByRole("dialog", { name });
-			for (const [kind, count] of Object.entries({ chats: 2, workers: 1, kept: 1 }))
+			for (const [kind, count] of Object.entries({ chats: 3, workers: 1, kept: 1 }))
 				await expect(dialog.locator(`[data-bot-delete-count="${kind}"]`)).toHaveText(
 					new RegExp(`\\b${count}(?!\\d)`),
 				);
@@ -174,6 +176,7 @@ for (const { language, view } of variants(looks)) {
 			const afterDelete = async (p: Page) => {
 				await showSidebar(p);
 				await expect(p.locator(entry)).toHaveCount(0);
+				await expect(p.locator(`[data-workspace-group=${cssString(folder)}]`)).toHaveCount(0);
 				const toggle = p
 					.locator(`[data-workspace-group=${cssString(profile.project)}]:visible button[aria-expanded]`)
 					.first();
@@ -190,7 +193,7 @@ for (const { language, view } of variants(looks)) {
 				expect(listed).toContain(kept);
 				const open = await tabs(p);
 				for (const t of open) {
-					if (p === desk) expect([home.id, second.id, child]).not.toContain(t.tabId);
+					if (p === desk) expect([empty.tabId, home.id, second.id, child]).not.toContain(t.tabId);
 					expect(removed).not.toContain(t.sessionPath);
 				}
 				for (const file of removed) {

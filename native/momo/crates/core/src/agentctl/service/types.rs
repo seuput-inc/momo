@@ -172,6 +172,10 @@ pub(super) enum HostBotCall {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ControlTab {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bot_chat_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backend: Option<crate::agent::BackendId>,
     pub tab_id: String,
     /// "" while the session has no title.
     #[serde(default)]
@@ -380,6 +384,8 @@ pub struct StoredSession {
     pub first_message: String,
     #[serde(default)]
     pub cwd: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bot_chat_id: Option<String>,
     #[serde(default)]
     pub modified: String,
     #[serde(default)]

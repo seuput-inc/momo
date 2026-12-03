@@ -1096,6 +1096,7 @@ export const ProjectsCommandParams: z.ZodType<{ request: SidebarProjectsRequest 
 
 /** `host.projects.command` reply and `host.projects.changed` event. */
 export const SidebarProjectsStateSchema: z.ZodType<SidebarProjectsState> = z.object({
+	botsRoot: ProjectPath.optional(),
 	projects: z.array(z.object({ path: ProjectPath, addedAt: z.number(), missing: z.literal(true).optional() })),
 	removed: z.array(ProjectPath),
 	// An older host sends none: its sessions then group by their own folder, as before.

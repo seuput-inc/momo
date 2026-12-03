@@ -395,6 +395,23 @@ const PROVIDER_VIEW: CustomProviderView = {
 	builtin: false,
 };
 
+it("closes a fresh hosted bot tab and tells only the device that holds it", async () => {
+	const { services, sidecars } = setup();
+	const conn = new FakeConnection(peer("peer"));
+	await services.call(conn.peer, "tab.open", { rtab: "fresh", cwd: workDir, fresh: true }, conn);
+	const [tab] = services.botDeletionTabs();
+	if (!tab) throw new Error("The host did not register the fresh chat");
+	expect(tab.slice(1)).toEqual([workDir, null]);
+	const closing = services.closeUnwrittenBotTab(tab[0]);
+	expect(sidecars[0]?.disposed).toBe(true);
+	sidecars[0]?.exited.resolve();
+	await closing;
+	expect(services.botDeletionTabs()).toEqual([]);
+	expect(
+		conn.events.some(e => e.event === "tab.event" && (e.data as { name?: string }).name === "sessionDeleted"),
+	).toBe(true);
+});
+
 function setup(graceMs = 60_000, extra: Partial<HostServicesDeps> = {}) {
 	const sidecars: FakeHostSidecar[] = [];
 	const origins: PromptOriginEnv[] = [];
