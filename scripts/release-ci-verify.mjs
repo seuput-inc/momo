@@ -13,9 +13,11 @@
  * `package.json` and/or `CHANGELOG.md` alone, and `package.json` parses to the parent's object but for the
  * top-level `version` string. The parent's run must then pass the same 12-job check.
  *
- * Any git or JSON error, non-200 HTTP response, malformed JSON, pagination truncation, or missing
- * job fails closed (`false`) without failing `prepare`, so `release.yml` safely falls
- * back to running all 12 verification jobs.
+ * Only a clean answer may move on to another run or to the parent: the API answered, its payloads were well formed
+ * and complete, and no run qualified (none listed, or a listed run's jobs fall short). Any git or JSON error,
+ * non-200 HTTP response, network error, malformed payload or pagination truncation is no answer at all: it fails
+ * closed (`false`) at once, never masked by another candidate or the parent, without failing `prepare`, so
+ * `release.yml` safely falls back to running all 12 verification jobs.
  */
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
@@ -99,23 +101,27 @@ export function selectCandidateRuns(runsPayload, { sha, repository, maxCandidate
  * every job completed with an explicitly allowed conclusion (`success`, `skipped`, or `neutral`),
  * and all 12 required jobs completed with `conclusion === "success"`.
  *
+ * `malformed: true` marks a payload that is no answer (bad structure, truncated or mismatched list): the caller fails
+ * closed on it instead of trying another run. Without it, the run answered and does not qualify.
+ *
  * @param {unknown} jobsPayload
- * @returns {{ ok: true } | { ok: false; reason: string }}
+ * @returns {{ ok: true } | { ok: false; reason: string; malformed?: true }}
  */
 export function verifyRunJobs(jobsPayload) {
 	if (!jobsPayload || typeof jobsPayload !== "object") {
-		return { ok: false, reason: "invalid jobs payload" };
+		return { ok: false, malformed: true, reason: "invalid jobs payload" };
 	}
 	const payload = /** @type {{ total_count?: unknown; jobs?: unknown }} */ (jobsPayload);
 	if (typeof payload.total_count !== "number" || !Number.isInteger(payload.total_count) || payload.total_count < 0) {
-		return { ok: false, reason: "invalid jobs total_count" };
+		return { ok: false, malformed: true, reason: "invalid jobs total_count" };
 	}
 	if (!Array.isArray(payload.jobs)) {
-		return { ok: false, reason: "invalid jobs array" };
+		return { ok: false, malformed: true, reason: "invalid jobs array" };
 	}
 	if (payload.total_count > MAX_JOBS_PER_PAGE || payload.jobs.length !== payload.total_count) {
 		return {
 			ok: false,
+			malformed: true,
 			reason: `jobs response truncated or mismatched (total_count=${payload.total_count}, received=${payload.jobs.length})`,
 		};
 	}
@@ -124,7 +130,7 @@ export function verifyRunJobs(jobsPayload) {
 	const byName = new Map();
 	for (const job of payload.jobs) {
 		if (!job || typeof job !== "object") {
-			return { ok: false, reason: "malformed job entry" };
+			return { ok: false, malformed: true, reason: "malformed job entry" };
 		}
 		if (job.status !== "completed") {
 			return {
@@ -163,6 +169,9 @@ export function verifyRunJobs(jobsPayload) {
  * Query GitHub Actions REST API to check if an exact-SHA green `ci.yml` run already
  * verified all 12 required jobs. Strictly fail-closed: never throws.
  *
+ * `noQualifyingRun: true` is set only when every request answered cleanly and no run qualified; every other
+ * `verified: false` (input, HTTP, network, JSON, payload shape, truncation) is an error the caller must not look past.
+ *
  * @param {{
  *   repository: string;
  *   sha: string;
@@ -171,7 +180,7 @@ export function verifyRunJobs(jobsPayload) {
  *   apiBase?: string;
  *   maxCandidates?: number;
  * }} options
- * @returns {Promise<{ verified: true; runId: number; reason: string } | { verified: false; reason: string }>}
+ * @returns {Promise<{ verified: true; runId: number; reason: string } | { verified: false; reason: string; noQualifyingRun?: true }>}
  */
 export async function verifyCiForSha({
 	repository,
@@ -205,9 +214,20 @@ export async function verifyCiForSha({
 			return { verified: false, reason: `workflow runs API returned HTTP ${runsRes.status}` };
 		}
 		const runsPayload = await runsRes.json();
+		const listed = /** @type {{ workflow_runs?: unknown; total_count?: unknown } | null} */ (runsPayload);
+		if (!listed || typeof listed !== "object" || !Array.isArray(listed.workflow_runs)) {
+			return { verified: false, reason: "workflow runs API returned a malformed payload" };
+		}
 		const candidates = selectCandidateRuns(runsPayload, { sha, repository, maxCandidates });
 		if (candidates.length === 0) {
-			return { verified: false, reason: "no qualifying green ci.yml runs for this SHA" };
+			// Runs beyond this page may qualify: an unseen run is not an absent one.
+			if (typeof listed.total_count === "number" && listed.total_count > listed.workflow_runs.length) {
+				return {
+					verified: false,
+					reason: `workflow runs response truncated (total_count=${listed.total_count}, received=${listed.workflow_runs.length})`,
+				};
+			}
+			return { verified: false, noQualifyingRun: true, reason: "no qualifying green ci.yml runs for this SHA" };
 		}
 
 		let lastReason = "no candidate run satisfied all required jobs";
@@ -215,8 +235,7 @@ export async function verifyCiForSha({
 			const jobsUrl = `${apiBase}/repos/${repository}/actions/runs/${run.id}/jobs?per_page=${MAX_JOBS_PER_PAGE}`;
 			const jobsRes = await fetchImpl(jobsUrl, { headers, signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
 			if (jobsRes.status !== 200) {
-				lastReason = `jobs API for run ${run.id} returned HTTP ${jobsRes.status}`;
-				continue;
+				return { verified: false, reason: `jobs API for run ${run.id} returned HTTP ${jobsRes.status}` };
 			}
 			const jobsPayload = await jobsRes.json();
 			const verdict = verifyRunJobs(jobsPayload);
@@ -227,10 +246,11 @@ export async function verifyCiForSha({
 					reason: `verified all ${REQUIRED_CI_JOBS.length} required jobs in ci.yml run ${run.id}`,
 				};
 			}
+			if (verdict.malformed) return { verified: false, reason: `run ${run.id}: ${verdict.reason}` };
 			lastReason = `run ${run.id}: ${verdict.reason}`;
 		}
 
-		return { verified: false, reason: lastReason };
+		return { verified: false, noQualifyingRun: true, reason: lastReason };
 	} catch (error) {
 		const message = error instanceof Error ? error.message : String(error);
 		return { verified: false, reason: `API verification error (${message})` };
@@ -305,7 +325,8 @@ export function releaseOnlyParent({ sha, git = runGit }) {
 
 /**
  * The release gate's verdict: the exact SHA's green `ci.yml` run, else (release commits) its parent's, under
- * `releaseOnlyParent`. Strictly fail-closed: never throws.
+ * `releaseOnlyParent`. The parent is asked only when the exact SHA's lookup answered cleanly with no qualifying run
+ * (`noQualifyingRun`); an API or payload error fails closed there. Strictly fail-closed: never throws.
  *
  * @param {Parameters<typeof verifyCiForSha>[0] & { git?: (args: string[]) => string }} options
  * @returns {Promise<{ verified: true; runId: number; sha: string; via: "exact" | "parent"; reason: string } | { verified: false; reason: string }>}
@@ -314,6 +335,7 @@ export async function verifyReleaseCi({ git = runGit, ...options }) {
 	try {
 		const exact = await verifyCiForSha(options);
 		if (exact.verified) return { ...exact, sha: options.sha, via: "exact" };
+		if (!exact.noQualifyingRun) return { verified: false, reason: exact.reason };
 		const release = releaseOnlyParent({ sha: options.sha, git });
 		if (!release.ok) return { verified: false, reason: `${exact.reason}; parent not eligible: ${release.reason}` };
 		const parent = await verifyCiForSha({ ...options, sha: release.parent });
@@ -335,9 +357,13 @@ export async function verifyReleaseCi({ git = runGit, ...options }) {
 
 async function main() {
 	let resultFile = "";
+	let viaFile = "";
 	for (let i = 2; i < process.argv.length; i++) {
 		if (process.argv[i] === "--result-file" && process.argv[i + 1]) {
 			resultFile = process.argv[i + 1];
+			i++;
+		} else if (process.argv[i] === "--via-file" && process.argv[i + 1]) {
+			viaFile = process.argv[i + 1];
 			i++;
 		}
 	}
@@ -350,6 +376,10 @@ async function main() {
 	const value = result.verified ? "true" : "false";
 	if (resultFile) {
 		fs.writeFileSync(resultFile, `${value}\n`, "utf8");
+	}
+	// Which run stood for the commit: `release.yml` reruns the release-file readers only for a parent's run.
+	if (viaFile) {
+		fs.writeFileSync(viaFile, `${result.verified ? result.via : ""}\n`, "utf8");
 	}
 	if (result.verified) {
 		const which = result.via === "exact" ? `${sha}` : `parent ${result.sha} of ${sha}`;

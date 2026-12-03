@@ -311,6 +311,105 @@ describe("release-ci-verify", () => {
 
 			const missingToken = await verifyCiForSha({ repository: REPO, sha: SHA, token: "" });
 			expect(missingToken.verified).toBe(false);
+
+			for (const res of [httpErr, netErr, badJson, missingToken]) expect(res).not.toHaveProperty("noQualifyingRun");
+		});
+
+		it("answers cleanly with noQualifyingRun only when the API listed no qualifying run or every run fell short", async () => {
+			const none = await verifyCiForSha({
+				repository: REPO,
+				sha: SHA,
+				token: "tok",
+				fetchImpl: (async () =>
+					new Response(JSON.stringify({ total_count: 0, workflow_runs: [] }), { status: 200 })) as typeof fetch,
+			});
+			expect(none).toMatchObject({ verified: false, noQualifyingRun: true });
+
+			const short = await verifyCiForSha({
+				repository: REPO,
+				sha: SHA,
+				token: "tok",
+				fetchImpl: (async (url: string) => {
+					if (url.includes("/actions/workflows/ci.yml/runs")) {
+						return new Response(JSON.stringify({ total_count: 1, workflow_runs: [makeRun({ id: 7 })] }), {
+							status: 200,
+						});
+					}
+					return new Response(JSON.stringify(makeGreenJobs([{ name: "static", conclusion: "failure" }])), {
+						status: 200,
+					});
+				}) as typeof fetch,
+			});
+			expect(short).toMatchObject({ verified: false, noQualifyingRun: true });
+		});
+
+		it("fails closed on a malformed or truncated runs list instead of reading it as no run", async () => {
+			for (const body of [
+				"{}",
+				JSON.stringify({ workflow_runs: null }),
+				JSON.stringify({ total_count: 25, workflow_runs: [] }),
+			]) {
+				const res = await verifyCiForSha({
+					repository: REPO,
+					sha: SHA,
+					token: "tok",
+					fetchImpl: (async () => new Response(body, { status: 200 })) as typeof fetch,
+				});
+				expect(res.verified, body).toBe(false);
+				expect(res, body).not.toHaveProperty("noQualifyingRun");
+			}
+		});
+
+		it("fails closed on a candidate's jobs API error, bad JSON or truncated page, never masked by a later green run", async () => {
+			const goodSecond = makeGreenJobs();
+			const truncated = makeGreenJobs();
+			const cases: Array<[string, () => Response]> = [
+				["503", () => new Response("unavailable", { status: 503 })],
+				["404", () => new Response("not found", { status: 404 })],
+				["bad json", () => new Response("<html>", { status: 200 })],
+				[
+					"truncated",
+					() =>
+						new Response(JSON.stringify({ total_count: 140, jobs: truncated.jobs }), {
+							status: 200,
+						}),
+				],
+				[
+					"mismatched",
+					() =>
+						new Response(JSON.stringify({ total_count: truncated.jobs.length + 3, jobs: truncated.jobs }), {
+							status: 200,
+						}),
+				],
+				["no jobs array", () => new Response(JSON.stringify({ total_count: 0 }), { status: 200 })],
+			];
+			for (const [label, firstJobs] of cases) {
+				const calls: string[] = [];
+				const fetchImpl = (async (url: string) => {
+					calls.push(url);
+					if (url.includes("/actions/workflows/ci.yml/runs")) {
+						return new Response(
+							JSON.stringify({
+								total_count: 2,
+								workflow_runs: [
+									makeRun({ id: 902, created_at: "2026-11-29T14:10:00Z" }),
+									makeRun({ id: 901, created_at: "2026-11-29T14:05:00Z" }),
+								],
+							}),
+							{ status: 200 },
+						);
+					}
+					if (url.includes("/actions/runs/902/jobs")) return firstJobs();
+					return new Response(JSON.stringify(goodSecond), { status: 200 });
+				}) as typeof fetch;
+				const res = await verifyCiForSha({ repository: REPO, sha: SHA, token: "tok", fetchImpl });
+				expect(res.verified, label).toBe(false);
+				expect(res, label).not.toHaveProperty("noQualifyingRun");
+				expect(
+					calls.some(url => url.includes("/actions/runs/901/jobs")),
+					label,
+				).toBe(false);
+			}
 		});
 	});
 
@@ -364,12 +463,22 @@ describe("release-ci-verify", () => {
 		const RELEASED =
 			"# Changelog\n\n## [0.8.0] - 2026-12-03\n- new\n<!-- en -->\n- new\n\n## [0.7.0] - 2026-12-01\n- fix\n";
 
+		// Each repository's landing commit differs in content and message, so two made within the same second (or
+		// under a fixed GIT_AUTHOR_DATE/GIT_COMMITTER_DATE) still have distinct SHAs.
+		let landed = 0;
+
 		/** The landing gate's commit, then on it the release commit `files` make. */
 		function released(files: Record<string, string | null>) {
 			const r = repo();
+			landed += 1;
 			const parent = r.commit(
-				{ "package.json": json(PKG), "CHANGELOG.md": CHANGELOG, "src/app.ts": "export {};\n", "Cargo.toml": "" },
-				"feat: work",
+				{
+					"package.json": json(PKG),
+					"CHANGELOG.md": CHANGELOG,
+					"src/app.ts": `export const landing = ${landed};\n`,
+					"Cargo.toml": "",
+				},
+				`feat: work ${landed}`,
 			);
 			const sha = r.commit(files, "release: v0.8.0");
 			return { ...r, parent, sha };
@@ -522,9 +631,104 @@ describe("release-ci-verify", () => {
 			}
 			// Only the parent's own run counts: a green run of another commit does not.
 			const other = released(RELEASE);
+			expect(other.parent).not.toBe(r.parent);
+			expect(other.sha).not.toBe(r.sha);
 			const { fetchImpl } = api([other.parent]);
 			const res = await verifyReleaseCi({ repository: REPO, sha: r.sha, token: "tok", fetchImpl, git: r.git });
 			expect(res.verified).toBe(false);
+		});
+
+		it("never asks the parent after the exact SHA's lookup failed: a transient error is not a missing run", async () => {
+			const r = released(RELEASE);
+			const healthy = api([r.parent]);
+			// The parent's run is green with all 12 jobs; only the exact SHA's request fails.
+			const failures: Array<[string, () => Response | Promise<Response>]> = [
+				["503", () => new Response("unavailable", { status: 503 })],
+				["502", () => new Response("bad gateway", { status: 502 })],
+				["bad json", () => new Response("not json", { status: 200 })],
+				["malformed", () => new Response(JSON.stringify({ message: "oops" }), { status: 200 })],
+				["truncated", () => new Response(JSON.stringify({ total_count: 40, workflow_runs: [] }), { status: 200 })],
+				[
+					"network",
+					() => {
+						throw new Error("ECONNRESET");
+					},
+				],
+			];
+			for (const [label, fail] of failures) {
+				const calls: string[] = [];
+				const fetchImpl = (async (url: string, init?: RequestInit) => {
+					calls.push(url);
+					if (url.includes(`head_sha=${r.sha}`)) return fail();
+					return healthy.fetchImpl(url, init);
+				}) as typeof fetch;
+				const res = await verifyReleaseCi({ repository: REPO, sha: r.sha, token: "tok", fetchImpl, git: r.git });
+				expect(res.verified, label).toBe(false);
+				expect(calls, label).toHaveLength(1);
+			}
+			// The same parent run does stand for the commit once the exact SHA's lookup answers cleanly.
+			const res = await verifyReleaseCi({
+				repository: REPO,
+				sha: r.sha,
+				token: "tok",
+				fetchImpl: healthy.fetchImpl,
+				git: r.git,
+			});
+			expect(res).toMatchObject({ verified: true, via: "parent" });
+		});
+
+		it("never asks the parent after the exact SHA's run had a jobs API error or a truncated jobs page", async () => {
+			const r = released(RELEASE);
+			const healthy = api([r.parent]);
+			const full = makeGreenJobs();
+			const failures: Array<[string, () => Response]> = [
+				["503", () => new Response("unavailable", { status: 503 })],
+				["bad json", () => new Response("not json", { status: 200 })],
+				["truncated", () => new Response(JSON.stringify({ total_count: 130, jobs: full.jobs }), { status: 200 })],
+			];
+			for (const [label, fail] of failures) {
+				const calls: string[] = [];
+				const fetchImpl = (async (url: string, init?: RequestInit) => {
+					calls.push(url);
+					if (url.includes(`head_sha=${r.sha}`)) {
+						return new Response(
+							JSON.stringify({ total_count: 1, workflow_runs: [makeRun({ id: 77, head_sha: r.sha })] }),
+							{ status: 200 },
+						);
+					}
+					if (url.includes("/actions/runs/77/jobs")) return fail();
+					return healthy.fetchImpl(url, init);
+				}) as typeof fetch;
+				const res = await verifyReleaseCi({ repository: REPO, sha: r.sha, token: "tok", fetchImpl, git: r.git });
+				expect(res.verified, label).toBe(false);
+				expect(
+					calls.some(url => url.includes(`head_sha=${r.parent}`)),
+					label,
+				).toBe(false);
+			}
+			// A run that answered and fell short (a required job failed) is a clean "no": the parent may stand in.
+			const shortRun = (async (url: string, init?: RequestInit) => {
+				if (url.includes(`head_sha=${r.sha}`)) {
+					return new Response(
+						JSON.stringify({ total_count: 1, workflow_runs: [makeRun({ id: 77, head_sha: r.sha })] }),
+						{ status: 200 },
+					);
+				}
+				if (url.includes("/actions/runs/77/jobs")) {
+					return new Response(JSON.stringify(makeGreenJobs([{ name: "static", conclusion: "failure" }])), {
+						status: 200,
+					});
+				}
+				return healthy.fetchImpl(url, init);
+			}) as typeof fetch;
+			const res = await verifyReleaseCi({
+				repository: REPO,
+				sha: r.sha,
+				token: "tok",
+				fetchImpl: shortRun,
+				git: r.git,
+			});
+			expect(res).toMatchObject({ verified: true, via: "parent", sha: r.parent });
 		});
 
 		it("fails closed on API errors, network errors, git errors and bad input", async () => {

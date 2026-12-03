@@ -1834,13 +1834,19 @@ describe("workflows", () => {
 		};
 
 		expect(release.jobs.prepare?.outputs).toHaveProperty("ci_verified");
+		expect(release.jobs.prepare?.outputs).toHaveProperty("ci_verified_via");
 		// The verifier diffs the release commit against its parent, so prepare's checkout holds both.
 		const prepareCheckout = release.jobs.prepare?.steps?.[0] as { uses?: string; with?: Record<string, unknown> };
 		expect(prepareCheckout?.uses).toMatch(/^actions\/checkout@[0-9a-f]{40}$/);
 		expect(prepareCheckout?.with?.["fetch-depth"]).toBe(2);
 		const metaRun = release.jobs.prepare?.steps?.find(step => step.id === "meta")?.run ?? "";
 		expect(metaRun).toContain("node scripts/release-ci-verify.mjs --result-file");
+		expect(metaRun).toContain('--via-file "$CI_VIA_FILE"');
 		expect(metaRun).toContain('echo "ci_verified=false" >> "$GITHUB_OUTPUT"');
+		// `via` is set only beside a verified run and only to the verifier's `exact` or `parent`; otherwise it stays "".
+		expect(metaRun).toContain('[ "$CI_VIA" = "exact" ] || [ "$CI_VIA" = "parent" ]');
+		expect(metaRun).toContain('echo "ci_verified_via=$CI_VIA" >> "$GITHUB_OUTPUT"');
+		expect(metaRun).toContain('echo "ci_verified_via=" >> "$GITHUB_OUTPUT"');
 
 		const deduped = ["static", "check", "win-platform", "native", "mac-native"] as const;
 		const alwaysRun = ["build", "tauri", "mac", "win", "release-update-mac", "win-update-real", "prune"] as const;
@@ -1850,8 +1856,9 @@ describe("workflows", () => {
 		for (const job of alwaysRun) {
 			expect(release.jobs[job]?.if ?? "", job).not.toContain("ci_verified");
 		}
-		// What the commit itself can still change under a verified run: the tests reading the release files.
+		// What the commit itself can still change under its parent's run: the tests reading the release files.
 		expect(release.jobs.readers?.if).toContain("needs.prepare.outputs.ci_verified == 'true'");
+		expect(release.jobs.readers?.if).toContain("needs.prepare.outputs.ci_verified_via == 'parent'");
 		expect(release.jobs.publish?.needs).toContain("readers");
 		expect(release.jobs.prune?.needs).toEqual(["prepare", "publish"]);
 
@@ -1879,6 +1886,7 @@ describe("workflows", () => {
 			prepareResult: string;
 			release: string;
 			ciVerified: string;
+			ciVerifiedVia: string;
 			hasPriorRelease: string;
 			version: string;
 			results: Record<string, string>;
@@ -1897,6 +1905,7 @@ describe("workflows", () => {
 				if (tok === "needs.prepare.result") return ctx.prepareResult;
 				if (tok === "needs.prepare.outputs.release") return ctx.release;
 				if (tok === "needs.prepare.outputs.ci_verified") return ctx.ciVerified;
+				if (tok === "needs.prepare.outputs.ci_verified_via") return ctx.ciVerifiedVia;
 				if (tok === "needs.prepare.outputs.has_prior_release") return ctx.hasPriorRelease;
 				if (tok === "needs.prepare.outputs.version") return ctx.version;
 				const match = /^needs\.([A-Za-z0-9_-]+)\.result$/.exec(tok);
@@ -1949,6 +1958,7 @@ describe("workflows", () => {
 			return result;
 		}
 		const evalPublishIf = (ctx: GateCtx) => evalWorkflowIf(publishIf, ctx);
+		const evalReadersIf = (ctx: GateCtx) => evalWorkflowIf(release.jobs.readers?.if ?? "", ctx);
 		const evalPruneIf = (ctx: GateCtx) => evalWorkflowIf(pruneIf, ctx);
 
 		const base = (overrides: Partial<GateCtx> = {}): GateCtx => ({
@@ -1957,6 +1967,7 @@ describe("workflows", () => {
 			prepareResult: "success",
 			release: "true",
 			ciVerified: "false",
+			ciVerifiedVia: "",
 			hasPriorRelease: "true",
 			version: "0.2.0",
 			results: {
@@ -1993,11 +2004,16 @@ describe("workflows", () => {
 		// Valid publish paths (including dry_run=true asset/metadata verification):
 		expect(evalPublishIf(base())).toBe(true);
 		expect(evalPublishIf(base({ dryRun: true }))).toBe(true);
-		expect(evalPublishIf(base({ ciVerified: "true", results: { ...base().results, ...dedupedSkipped } }))).toBe(true);
+		expect(
+			evalPublishIf(
+				base({ ciVerified: "true", ciVerifiedVia: "parent", results: { ...base().results, ...dedupedSkipped } }),
+			),
+		).toBe(true);
 		expect(
 			evalPublishIf(
 				base({
 					ciVerified: "true",
+					ciVerifiedVia: "parent",
 					hasPriorRelease: "false",
 					version: "0.1.0",
 					results: { ...base().results, ...dedupedSkipped, ...updatersSkipped },
@@ -2027,6 +2043,7 @@ describe("workflows", () => {
 					evalPublishIf(
 						base({
 							ciVerified: "true",
+							ciVerifiedVia: "parent",
 							results: { ...base().results, ...dedupedSkipped, [coreJob]: bad },
 						}),
 					),
@@ -2043,13 +2060,21 @@ describe("workflows", () => {
 			).toBe(false);
 			expect(
 				evalPublishIf(
-					base({ ciVerified: "true", results: { ...base().results, ...dedupedSkipped, [job]: "failure" } }),
+					base({
+						ciVerified: "true",
+						ciVerifiedVia: "parent",
+						results: { ...base().results, ...dedupedSkipped, [job]: "failure" },
+					}),
 				),
 				`ci_verified=true ${job}=failure`,
 			).toBe(false);
 			expect(
 				evalPublishIf(
-					base({ ciVerified: "true", results: { ...base().results, ...dedupedSkipped, [job]: "cancelled" } }),
+					base({
+						ciVerified: "true",
+						ciVerifiedVia: "parent",
+						results: { ...base().results, ...dedupedSkipped, [job]: "cancelled" },
+					}),
 				),
 				`ci_verified=true ${job}=cancelled`,
 			).toBe(false);
@@ -2059,7 +2084,11 @@ describe("workflows", () => {
 		for (const bad of ["failure", "cancelled", "skipped"]) {
 			expect(
 				evalPublishIf(
-					base({ ciVerified: "true", results: { ...base().results, ...dedupedSkipped, readers: bad } }),
+					base({
+						ciVerified: "true",
+						ciVerifiedVia: "parent",
+						results: { ...base().results, ...dedupedSkipped, readers: bad },
+					}),
 				),
 				`ci_verified=true readers=${bad}`,
 			).toBe(false);
@@ -2068,6 +2097,33 @@ describe("workflows", () => {
 			evalPublishIf(base({ ciVerified: "false", results: { ...base().results, ...dedupedSkipped } })),
 			"ci_verified=false with the groups skipped",
 		).toBe(false);
+
+		// The exact SHA's own run already ran the readers' tests on this commit: readers is skipped, and must be.
+		const exactSkipped = { ...base().results, ...dedupedSkipped, readers: "skipped" };
+		expect(evalReadersIf(base({ ciVerified: "true", ciVerifiedVia: "exact" }))).toBe(false);
+		expect(evalReadersIf(base({ ciVerified: "true", ciVerifiedVia: "parent" }))).toBe(true);
+		expect(evalReadersIf(base({ ciVerified: "false", ciVerifiedVia: "" }))).toBe(false);
+		expect(evalReadersIf(base({ ciVerified: "false", ciVerifiedVia: "parent" }))).toBe(false);
+		expect(evalReadersIf(base({ ciVerified: "true", ciVerifiedVia: "parent", release: "false" }))).toBe(false);
+		expect(evalPublishIf(base({ ciVerified: "true", ciVerifiedVia: "exact", results: exactSkipped }))).toBe(true);
+		for (const bad of ["success", "failure", "cancelled"]) {
+			expect(
+				evalPublishIf(
+					base({ ciVerified: "true", ciVerifiedVia: "exact", results: { ...exactSkipped, readers: bad } }),
+				),
+				`via=exact readers=${bad}`,
+			).toBe(false);
+		}
+		// The parent's run never stands in without readers green, nor a verified run with no or an unknown `via`.
+		expect(evalPublishIf(base({ ciVerified: "true", ciVerifiedVia: "parent", results: exactSkipped }))).toBe(false);
+		for (const via of ["", "other"]) {
+			for (const readers of ["success", "skipped"]) {
+				expect(
+					evalPublishIf(base({ ciVerified: "true", ciVerifiedVia: via, results: { ...exactSkipped, readers } })),
+					`via=${via} readers=${readers}`,
+				).toBe(false);
+			}
+		}
 
 		// Updater gates remain strict:
 		expect(
@@ -2103,6 +2159,7 @@ describe("workflows", () => {
 			evalPruneIf(
 				base({
 					ciVerified: "true",
+					ciVerifiedVia: "parent",
 					hasPriorRelease: "false",
 					version: "0.1.0",
 					results: { ...base().results, ...dedupedSkipped, ...updatersSkipped, publish: "success" },

@@ -87,6 +87,8 @@ jobs:
       release: ${{ steps.meta.outputs.release }}
       has_prior_release: ${{ steps.meta.outputs.has_prior_release }}
       ci_verified: ${{ steps.meta.outputs.ci_verified }}
+      # Which green ci.yml run stood for the commit when `ci_verified` is true: `exact` (its own) or `parent`.
+      ci_verified_via: ${{ steps.meta.outputs.ci_verified_via }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -156,13 +158,17 @@ jobs:
           printf '\n---\n\nMomo works out of the box with Provider CLIs and Direct LLM APIs. When using the optional OMP adapter, omp **%s** or newer is required (`omp update`).\n' "$MIN_OMP" >> notes/notes.md
 
           CI_VERIFIED_FILE=$(mktemp)
-          node scripts/release-ci-verify.mjs --result-file "$CI_VERIFIED_FILE" || true
-          if [ "$(cat "$CI_VERIFIED_FILE" 2>/dev/null || true)" = "true" ]; then
+          CI_VIA_FILE=$(mktemp)
+          node scripts/release-ci-verify.mjs --result-file "$CI_VERIFIED_FILE" --via-file "$CI_VIA_FILE" || true
+          CI_VIA=$(cat "$CI_VIA_FILE" 2>/dev/null || true)
+          if [ "$(cat "$CI_VERIFIED_FILE" 2>/dev/null || true)" = "true" ] && { [ "$CI_VIA" = "exact" ] || [ "$CI_VIA" = "parent" ]; }; then
             echo "ci_verified=true" >> "$GITHUB_OUTPUT"
+            echo "ci_verified_via=$CI_VIA" >> "$GITHUB_OUTPUT"
           else
             echo "ci_verified=false" >> "$GITHUB_OUTPUT"
+            echo "ci_verified_via=" >> "$GITHUB_OUTPUT"
           fi
-          rm -f "$CI_VERIFIED_FILE"
+          rm -f "$CI_VERIFIED_FILE" "$CI_VIA_FILE"
           echo "release=true" >> "$GITHUB_OUTPUT"
       - if: steps.meta.outputs.release == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -284,12 +290,13 @@ jobs:
           GH_TOKEN: ${{ github.token }}
 
   # When a green ci.yml run stands for this commit (`ci_verified`: the exact SHA's, or its parent's when the commit
-  # changed only package.json's version and CHANGELOG.md), the five test groups above and below are skipped. The unit
-  # tests that read those two files by name (the changelog's English parts, the version's data format) can still
-  # change their verdict with the commit, so they run here on the commit itself, as `check` would.
+  # changed only package.json's version and CHANGELOG.md), the five test groups above and below are skipped. Under the
+  # parent's run (`ci_verified_via == 'parent'`) the unit tests that read those two files by name (the changelog's
+  # English parts, the version's data format) can still change their verdict with the commit, so they run here on the
+  # commit itself, as `check` would. The exact SHA's own run already ran them on this commit, so `readers` is skipped.
   readers:
     needs: prepare
-    if: needs.prepare.outputs.release == 'true' && needs.prepare.outputs.ci_verified == 'true'
+    if: needs.prepare.outputs.release == 'true' && needs.prepare.outputs.ci_verified == 'true' && needs.prepare.outputs.ci_verified_via == 'parent'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
@@ -1040,8 +1047,8 @@ jobs:
           expected-version: ${{ needs.prepare.outputs.version }}
 
   # Every core build/package/tauri job must succeed; the 5 duplicate test groups must either all succeed (and
-  # `readers` be skipped) or all be skipped under `ci_verified == 'true'` (exact SHA or release-only parent) with
-  # `readers` green; the prior-release update gates must succeed whenever a prior
+  # `readers` be skipped) or all be skipped under `ci_verified == 'true'`, with `readers` skipped for the exact SHA's
+  # run and green for a release-only parent's; the prior-release update gates must succeed whenever a prior
   # GitHub Release exists, and may only be skipped on Momo's bootstrap release (v0.1.0, before any prior release).
   publish:
     needs: [prepare, build, static, check, readers, mac, win-platform, native, tauri, mac-native, win, release-update-mac, win-update-real]
@@ -1055,7 +1062,7 @@ jobs:
       needs.mac.result == 'success' &&
       needs.win.result == 'success' &&
       (
-        (needs.prepare.outputs.ci_verified == 'true' && needs.readers.result == 'success' && needs.static.result == 'skipped' && needs.check.result == 'skipped' && needs.win-platform.result == 'skipped' && needs.native.result == 'skipped' && needs.mac-native.result == 'skipped') ||
+        (needs.prepare.outputs.ci_verified == 'true' && ((needs.prepare.outputs.ci_verified_via == 'exact' && needs.readers.result == 'skipped') || (needs.prepare.outputs.ci_verified_via == 'parent' && needs.readers.result == 'success')) && needs.static.result == 'skipped' && needs.check.result == 'skipped' && needs.win-platform.result == 'skipped' && needs.native.result == 'skipped' && needs.mac-native.result == 'skipped') ||
         (needs.readers.result == 'skipped' && needs.static.result == 'success' && needs.check.result == 'success' && needs.win-platform.result == 'success' && needs.native.result == 'success' && needs.mac-native.result == 'success')
       ) &&
       (
