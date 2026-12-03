@@ -2518,7 +2518,15 @@ fn run() -> Result<i32, Box<dyn std::error::Error>> {
                 quit_chain::admit(&runtime().quit, quit_chain::Admission::Ask);
             }
         }
-        RunEvent::Exit => node::stop(Duration::from_secs(5)),
+        RunEvent::Exit => {
+            // The UI thread's toasts go before the process does (`toast::release_all`).
+            #[cfg(windows)]
+            log::log(
+                "toast.released",
+                json!({"held": shell_core::sys::toast::release_all()}),
+            );
+            node::stop(Duration::from_secs(5));
+        }
         #[cfg(target_os = "macos")]
         RunEvent::Opened { urls } => urls.iter().for_each(entry::opened_url),
         // The Dock was clicked, or the running app opened again.

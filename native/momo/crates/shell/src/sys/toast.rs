@@ -184,6 +184,20 @@ pub fn close(id: u64) {
     }
 }
 
+/// Lets go of every toast this thread still holds, leaving each where it shows (the notification centre keeps it),
+/// and says how many. The shell calls it on the UI thread as it exits: a toast still held when the process exits is
+/// released inside `ExitProcess`, after its other threads are gone, and the Windows notification platform then never
+/// lets the process end (v0.7.3's release smoke: `shell.ended` logged, the process alive past 15 s).
+pub fn release_all() -> usize {
+    sweep();
+    LIVE.with(|live| {
+        let mut live = live.borrow_mut();
+        let held = live.len();
+        live.clear();
+        held
+    })
+}
+
 fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain(std::iter::once(0)).collect()
 }
