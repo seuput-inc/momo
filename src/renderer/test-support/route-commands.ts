@@ -27,6 +27,8 @@ function methodCall(command: RpcCommand): [method: string, args: unknown[]] | nu
 			return ["getSubagentMessages", [command.subagentId, command.sessionFile, command.fromByte]];
 		case "get_queue":
 			return ["getQueue", []];
+		case "new_session":
+			return ["newSession", command.parentSession ? [command.parentSession] : []];
 		case "get_goal":
 			return ["getGoal", []];
 		case "get_settings":

@@ -18,6 +18,7 @@ it("reuses the native release build for integration-test and shell changes, not 
 			"scripts/worker-budget.ts",
 			"resources/gui-bridge/wsl/probe-tools.sh",
 			"resources/gui-bridge/modes/bot-section.json",
+			"resources/gui-bridge/worker-contract.json",
 			"src/shared/omp-minimum.json",
 			".cargo/config.toml",
 			"native/momo/Cargo.toml",

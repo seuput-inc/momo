@@ -674,8 +674,9 @@ export function HostOmpUpdateRow({
 	const stale = state?.held != null && state.installed !== null && !isNewer(state.held.version, state.installed);
 	const shownState = state && stale ? { ...state, held: null } : state;
 	// The check's answer when there is one, else what the host's updater saw last (a held omp is a newer one).
-	const current = core?.currentVersion ?? shownState?.installed ?? null;
-	const latest = core?.latestVersion ?? shownState?.latest ?? null;
+	// A host without omp answers empty versions: the row shows none.
+	const current = core?.currentVersion || shownState?.installed || null;
+	const latest = core?.latestVersion || shownState?.latest || null;
 	const updatable = core ? core.updateAvailable : Boolean(shownState?.held);
 	const knownCurrent =
 		!core &&
@@ -685,6 +686,8 @@ export function HostOmpUpdateRow({
 	// What the row shows in place of a button decides whether the held line may ask for one.
 	const control = coreError ? (
 		<Badge variant="error">{t("updates.checkFailed")}</Badge>
+	) : core?.installed === false ? (
+		<Badge variant="muted">{t("updates.core.notInstalled")}</Badge>
 	) : busy ? (
 		<UpdateProgress label={t(state.phase === "updating" ? "updates.core.updating" : "ompUpdate.status.checking")} />
 	) : checking || (!core && state === undefined) ? (

@@ -3321,3 +3321,79 @@ async fn reopened_speed_uses_lane_accounts_and_notifies_viewers_on_model_switch(
     assert!(frames(&rig).iter().any(|f| f["type"] == "model_changed"));
     finish(rig).await;
 }
+
+/// ⌘N on a tab of another backend: `new_session` is no `unsupported_backend_command`. The backend starts again on a
+/// fresh conversation in the tab's own folder (never the home folder), the old journal's handle is left behind and the
+/// new one is saved at its start.
+#[tokio::test]
+async fn new_session_on_another_backend_starts_a_fresh_conversation_in_the_same_tab() {
+    use crate::accounts::{AccountRegistry, AddApiRequest};
+    use crate::agent::types::{BackendId, DirectApiProvider, ResumeHandle};
+    let profile = tempfile::tempdir().unwrap();
+    let reg = AccountRegistry::new(profile.path());
+    let backend = BackendId::DirectApi(DirectApiProvider::OpenAi);
+    let account = reg
+        .add_api(AddApiRequest {
+            backend,
+            label: "Fresh".into(),
+            api_key: "test-only".into(),
+            custom_base_url: None,
+        })
+        .account
+        .unwrap();
+    let mut rig = Rig::new("agent-new-session", "ok").await;
+    let seq = rig.seq();
+    let mut params = rig.open_params(seq, no_queue());
+    params["accountsDir"] = json!(profile.path());
+    params["backend"] = json!(backend);
+    params["accountId"] = json!(account.id);
+    params["model"] = json!(account.cached_models[0].id);
+    params["resumeHandle"] = json!(ResumeHandle::new(backend, "direct:old"));
+    let cwd = params["cwd"].clone();
+    let _open = rig.post("sidecar.open", params);
+    rig.tab_call("sidecar.start", json!({})).await.unwrap();
+    rig.status("ready").await;
+    let state = rig
+        .tab_call("sidecar.command", json!({"command":{"type":"get_state"}}))
+        .await
+        .unwrap();
+    assert_eq!(state["response"]["data"]["sessionId"], "direct:old");
+    rig.drain();
+    let seen = rig.seen.len();
+
+    let answer = rig
+        .tab_call("sidecar.command", json!({"command":{"type":"new_session"}}))
+        .await
+        .unwrap();
+    assert_eq!(answer["response"]["success"], true, "{answer}");
+    assert_eq!(answer["response"]["data"]["cancelled"], false);
+    let fresh = rig
+        .until("the new conversation's handle", |event| {
+            event.name == "sidecar.resumeHandle"
+        })
+        .await;
+    let fresh_id = fresh.data["resumeHandle"]["nativeId"].clone();
+    assert!(
+        fresh_id.is_string() && fresh_id != "direct:old",
+        "{fresh_id}"
+    );
+    rig.status("ready").await;
+    let tab_sessions: Vec<&Value> = rig.seen[seen..]
+        .iter()
+        .filter(|event| event.name == "sidecar.tabSession")
+        .map(|event| &event.data)
+        .collect();
+    assert_eq!(
+        tab_sessions[0]["sessionPath"],
+        Value::Null,
+        "{tab_sessions:?}"
+    );
+    assert_eq!(tab_sessions[0]["isNew"], true);
+    let state = rig
+        .tab_call("sidecar.command", json!({"command":{"type":"get_state"}}))
+        .await
+        .unwrap();
+    assert_eq!(state["response"]["data"]["sessionId"], fresh_id);
+    assert_eq!(state["response"]["data"]["cwd"], cwd);
+    finish(rig).await;
+}

@@ -185,6 +185,32 @@ describe("switchSessionNow F-OWN owner guard", () => {
 		expect(useSessionStore.getState().sessionId).toBe("fresh");
 	});
 
+	it.each(["claude_code", "antigravity"])(
+		"⌘N on a %s tab hydrates the fresh conversation its lane started in the same tab and folder",
+		async provider => {
+			seedTabs();
+			ensureTabRuntime("t0");
+			setFocusedSessionRuntime("t0");
+			omp.rpc.getState.mockResolvedValue(
+				ok(
+					serverState({ sessionId: "fresh", cwd: "/alpha", backend: { kind: "provider_cli", provider } } as never),
+				),
+			);
+
+			await expect(newSessionNow()).resolves.toMatchObject({ success: true });
+
+			expect(omp.rpc.newSession).toHaveBeenCalledTimes(1);
+			// No other tab and no other folder: the lane started over in place (agent_lane.rs `begin_new_session`).
+			expect(omp.tabs.spawn).not.toHaveBeenCalled();
+			expect(useTabsStore.getState().tabs.map(tab => [tab.id, tab.cwd])).toEqual([
+				["t0", "/alpha"],
+				["t1", "/beta"],
+			]);
+			setFocusedSessionRuntime(null);
+			deleteSessionRuntime("t0");
+		},
+	);
+
 	it("drops the old session's Autopilot run when a new session replaces it", async () => {
 		useAutopilotStore.getState().apply({ active: true, state: "running", cycle: 3 });
 		useAutopilotStore.getState().setBranchStatus({ ahead: 2, behind: 0 });

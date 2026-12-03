@@ -51,6 +51,7 @@ export interface RpcClientOptions {
 	/** Answers a GUI-side command, or returns undefined to forward it to omp. */
 	local?: (
 		command: RpcCommand & { id: string },
+		timeoutMs?: number,
 	) => Promise<RpcResponse> | { response: Promise<RpcResponse>; cancel: () => void } | undefined;
 }
 
@@ -74,7 +75,7 @@ export class RpcClient {
 	command(cmd: RpcCommand, timeoutMs?: number): Promise<RpcResponse> {
 		// Always a fresh id: renderer-chosen ids are only unique per window, except caller-allocated wire `gui-m-*` ids.
 		const id = typeof cmd.id === "string" && cmd.id.startsWith("gui-m-") ? cmd.id : `gui-${++this.#nextId}`;
-		const local = this.#local?.({ ...cmd, id });
+		const local = this.#local?.({ ...cmd, id }, timeoutMs);
 		if (!local) return this.stock(cmd, timeoutMs);
 		const timeout = timeoutMs ?? this.#timeout;
 		const response = "response" in local ? local.response : local;

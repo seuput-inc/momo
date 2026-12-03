@@ -6967,6 +6967,7 @@ export const en: Record<string, string> = {
 	"updates.core.update": "Update omp",
 	"updates.core.updating": "Updating…",
 	"updates.core.updated": "omp updated to {version}. New sessions use it; restart open sessions to switch.",
+	"updates.core.notInstalled": "omp not installed",
 	"updates.core.updateFailed": "Couldn't update omp",
 	"updates.current": "Current",
 	"updates.latest": "Latest",

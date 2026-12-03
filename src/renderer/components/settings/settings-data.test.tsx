@@ -108,4 +108,35 @@ describe("useSettingsDataLoader", () => {
 		await settle();
 		expect(data?.values[PATH]).toBe(12345);
 	});
+
+	it.each(["claude_code", "antigravity"])(
+		"loads a %s tab's empty omp settings as ready, not as the lane's refusal",
+		async () => {
+			// A provider CLI tab on a computer without omp tabs: its host answers no omp settings (main/local/agent-host.ts).
+			const rpc = createSessionRpcClient(async (command: RpcCommand): Promise<RpcResponse> => {
+				if (command.type === "get_settings_schema") return response(command.type, { entries: [], tabs: [] });
+				if (command.type === "get_settings") return response(command.type, { values: {} });
+				return { type: "response", command: command.type, success: false, error: "unexpected" };
+			});
+			Object.assign(window, { omp: { rpc, events: { onConfigUpdate: () => () => {} } } });
+			useSessionStore.setState({ status: "ready" });
+			let data: SettingsData | undefined;
+			function Probe() {
+				data = useSettingsDataLoader();
+				return null;
+			}
+			root = createRoot(document.createElement("div"));
+			await act(async () =>
+				root?.render(
+					<I18nProvider>
+						<Probe />
+					</I18nProvider>,
+				),
+			);
+			await settle();
+			expect(data?.loadState).toBe("ready");
+			expect(data?.loadError).toBeNull();
+			expect(data?.schema).toEqual({ entries: [], tabs: [] });
+		},
+	);
 });

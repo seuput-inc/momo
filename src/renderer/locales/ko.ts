@@ -6946,6 +6946,7 @@ export const ko: Record<string, string> = {
 	"updates.core.updating": "업데이트 중…",
 	"updates.core.updated":
 		"omp를 {version} 버전으로 업데이트했어요. 새 세션부터 적용되며, 열려 있는 세션은 다시 시작해야 전환돼요.",
+	"updates.core.notInstalled": "omp 미설치",
 	"updates.core.updateFailed": "omp 업데이트에 실패했어요",
 	"updates.current": "현재",
 	"updates.latest": "최신",

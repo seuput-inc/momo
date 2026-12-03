@@ -51,6 +51,23 @@ struct Section {
     memory_more: String,
 }
 
+const WORKER_JSON: &str =
+    include_str!("../../../../../../resources/gui-bridge/worker-contract.json");
+
+#[derive(Deserialize)]
+struct WorkerContract {
+    text: String,
+}
+
+/// The `<momo-worker>` contract of a chat another session's agent opened: `resources/gui-bridge/worker-contract.json`,
+/// the bridge's `WORKER_CONTRACT` (byte-equal), sent through the same instruction channel as a bot's section.
+pub(super) fn worker_contract() -> &'static str {
+    static CONTRACT: std::sync::OnceLock<WorkerContract> = std::sync::OnceLock::new();
+    &CONTRACT
+        .get_or_init(|| serde_json::from_str(WORKER_JSON).expect("worker-contract.json"))
+        .text
+}
+
 fn section_text() -> &'static Section {
     static SECTION: std::sync::OnceLock<Section> = std::sync::OnceLock::new();
     SECTION.get_or_init(|| serde_json::from_str(SECTION_JSON).expect("bot-section.json"))

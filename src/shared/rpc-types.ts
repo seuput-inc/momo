@@ -1836,6 +1836,8 @@ export interface RpcSshTestResult {
 	log?: string;
 }
 export interface RpcOmpUpdateResult {
+	/** False: that computer has no omp (it runs only provider CLIs): nothing to check or update, versions empty. */
+	installed?: false;
 	currentVersion: string;
 	latestVersion: string;
 	updateAvailable: boolean;

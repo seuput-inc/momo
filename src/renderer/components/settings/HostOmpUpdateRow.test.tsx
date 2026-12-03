@@ -109,6 +109,17 @@ afterEach(async () => {
 });
 
 describe("HostOmpUpdateRow", () => {
+	it("says a host that runs only provider CLIs has no omp, with no update and no versions", async () => {
+		current = hostState({ installed: null, latest: null });
+		await mount({
+			core: { ...CORE, installed: false, currentVersion: "", latestVersion: "", updateAvailable: false },
+		});
+		expect(document.body.textContent).toContain(translate("updates.core.notInstalled"));
+		expect(document.body.textContent).not.toContain(translate("updates.upToDate"));
+		expect(button(translate("updates.core.update"))).toBeUndefined();
+		expect(document.body.querySelector("[data-host-omp-versions]")?.textContent).toContain("—");
+	});
+
 	it("starts the update on the host's own OmpUpdater and follows its pushed state to the end", async () => {
 		await mount();
 		expect(hostOmpUpdate.get).toHaveBeenCalledWith("dev-studio");

@@ -1089,6 +1089,46 @@ async fn an_app_action_runs_a_command_on_another_computer_in_one_background_sess
     assert!(control.mem().closing.is_empty());
 }
 
+/// `usage.read` / `models.list` with `device`: an omp tab of that computer answers before a Claude Code or
+/// Antigravity tab, and with no omp tab there at all the provider CLI tab that is up takes it (main answers it from
+/// its host, `local/agent-host.ts`), never a background session nobody needs.
+#[tokio::test]
+async fn a_command_on_another_computer_prefers_its_omp_tab_and_takes_a_provider_cli_tab_when_none_is_up()
+ {
+    let claude = json!({ "kind": "provider_cli", "provider": "claude_code" });
+    let antigravity = json!({ "kind": "provider_cli", "provider": "antigravity" });
+    let served = |state: Value| async move {
+        let (control, asked) = rig(
+            state,
+            Caps::default(),
+            main_of(|method, args| {
+                (method == "command")
+                    .then(|| json!({ "success": true, "data": { "servedBy": args["tabId"] } }))
+            }),
+        );
+        let response = control
+            .rpc_on("main0001", "local", &json!({ "type": "get_usage" }))
+            .await
+            .unwrap();
+        let methods: Vec<String> = asked
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(m, _)| m.clone())
+            .collect();
+        assert_eq!(methods, ["command"], "no background session opens");
+        response.data.unwrap()["servedBy"].clone()
+    };
+    // The caller runs Claude Code, another tab runs omp: the omp tab answers.
+    let mut state = family();
+    state["tabs"][0]["backend"] = claude.clone();
+    assert_eq!(served(state.clone()).await, "alpha001");
+    // Zero omp tabs: the caller's own provider CLI tab answers.
+    state["tabs"][1]["backend"] = antigravity.clone();
+    state["tabs"][2]["backend"] = antigravity;
+    assert_eq!(served(state).await, "main0001");
+}
+
 #[tokio::test]
 async fn an_app_action_without_app_ports_says_so_and_the_catalog_lists_with_them() {
     let (control, _) = rig(family(), Caps::default(), main_of(|_, _| None));

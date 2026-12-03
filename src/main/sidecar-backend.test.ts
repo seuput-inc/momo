@@ -1672,3 +1672,137 @@ describe("SidecarManager multi-backend wiring", () => {
 		sidecar.dispose();
 	});
 });
+
+/**
+ * Item 160: a tab on Claude Code or Antigravity answers the app's host-level asks (Settings' five agent sections,
+ * skills, roles, usage, directories, security, omp's worktrees and update check) instead of passing them to its lane,
+ * which refuses every omp command with `unsupported_backend_command`.
+ */
+describe("a provider CLI tab's host-level commands", () => {
+	const CLAUDE: IpcAgentBackendId = { kind: "provider_cli", provider: "claude_code" };
+	const ANTIGRAVITY: IpcAgentBackendId = { kind: "provider_cli", provider: "antigravity" };
+	const opened: Array<InstanceType<typeof SidecarManager>> = [];
+
+	afterEach(() => {
+		for (const sidecar of opened.splice(0)) sidecar.dispose();
+		coreState.mockCore.reset();
+	});
+
+	/** A tab whose lane is up: `backend` undefined is an omp tab (with its bridge), else a lane of that backend. */
+	function readyTab(cwd: string, backend?: IpcAgentBackendId, omp = false) {
+		const sidecar = new SidecarManager({
+			omp: async () =>
+				omp
+					? {
+							ok: true,
+							runtime: { bin: "omp", version: "19.2.0", run: async () => ({ code: 0, stdout: "", stderr: "" }) },
+						}
+					: { ok: false, error: "omp is not installed" },
+			cwd,
+			fresh: true,
+			...(backend ? { backend } : {}),
+		});
+		opened.push(sidecar);
+		const before = coreState.calls.length;
+		sidecar.start();
+		const tab = String(coreState.calls.slice(before).find(c => c.method === "sidecar.open")?.params.tab);
+		coreState.mockCore.emit("sidecar.spawned", {
+			tab,
+			cmd: 2,
+			spawnId: 1,
+			wrapped: false,
+			...(backend ? { executionHost: "agent" } : {}),
+		});
+		coreState.mockCore.emit("sidecar.status", { tab, cmd: 2, payload: { status: "ready", cwd } });
+		expect(sidecar.status).toBe("ready");
+		return sidecar;
+	}
+
+	const laneCommands = () => coreState.calls.filter(c => c.method === "sidecar.command");
+
+	it.each([
+		["Claude Code", CLAUDE],
+		["Antigravity", ANTIGRAVITY],
+	])(
+		"with zero omp tabs and no omp, %s answers every Settings read cleanly and never asks its lane",
+		async (_name, backend) => {
+			const cli = readyTab("/repo", backend);
+			const rpc = cli.rpcClient;
+			if (!rpc) throw new Error("no client");
+			const answers = Object.fromEntries(
+				await Promise.all(
+					[
+						"get_settings_schema",
+						"get_settings",
+						"get_skills",
+						"get_model_roles",
+						"get_usage",
+						"get_directories",
+						"get_security_dashboard",
+						"get_agent_worktrees",
+						"get_omp_update",
+					].map(async type => [type, await rpc.command({ type } as never)] as const),
+				),
+			);
+			for (const [type, response] of Object.entries(answers)) expect(response.success, type).toBe(true);
+			const data = (type: string) => (answers[type] as { data?: unknown }).data;
+			expect(data("get_settings_schema")).toEqual({ entries: [], tabs: [] });
+			expect(data("get_settings")).toEqual({ values: {} });
+			expect(data("get_skills")).toEqual({ skills: [] });
+			expect(data("get_model_roles")).toEqual({ roles: [] });
+			expect(data("get_usage")).toEqual({ reports: [] });
+			expect(data("get_directories")).toEqual({ directories: [] });
+			expect(data("get_security_dashboard")).toMatchObject({ enabled: false, repositoryRoot: "/repo", scans: [] });
+			expect(data("get_agent_worktrees")).toEqual({ entries: [] });
+			expect(data("get_omp_update")).toMatchObject({ installed: false, updateAvailable: false });
+			// A change needs an omp to make it: refused by name, not as the lane's raw "only available on the OMP backend".
+			const write = await rpc.command({ type: "set_setting", path: "x", value: 1 } as never);
+			expect(write).toMatchObject({ success: false, code: "omp_required" });
+			expect(laneCommands()).toEqual([]);
+		},
+	);
+
+	it("asks a ready omp tab of this computer, its own folder's first, and a folder's own data only there", async () => {
+		const elsewhere = readyTab("/other");
+		const cli = readyTab("/repo", CLAUDE);
+		const rpc = cli.rpcClient;
+		if (!rpc) throw new Error("no client");
+		const elsewhereAsked = vi
+			.spyOn(elsewhere.rpcClient as NonNullable<typeof elsewhere.rpcClient>, "command")
+			.mockResolvedValue({
+				type: "response",
+				command: "get_settings_schema",
+				success: true,
+				data: { from: "other" },
+			});
+		// omp's own settings are the user's: another folder's omp tab answers them.
+		await expect(rpc.command({ type: "get_settings_schema" }, 5_000)).resolves.toMatchObject({
+			data: { from: "other" },
+		});
+		expect(elsewhereAsked).toHaveBeenCalledWith(expect.objectContaining({ type: "get_settings_schema" }), 5_000);
+		// A folder's directories are not another folder's.
+		await expect(rpc.command({ type: "get_directories" })).resolves.toMatchObject({ data: { directories: [] } });
+		expect(elsewhereAsked).toHaveBeenCalledTimes(1);
+
+		const here = readyTab("/repo");
+		const hereAsked = vi
+			.spyOn(here.rpcClient as NonNullable<typeof here.rpcClient>, "command")
+			.mockResolvedValue({ type: "response", command: "get_directories", success: true, data: { from: "here" } });
+		await expect(rpc.command({ type: "get_directories" })).resolves.toMatchObject({ data: { from: "here" } });
+		await rpc.command({ type: "get_skills" });
+		expect(hereAsked).toHaveBeenCalledTimes(2);
+		expect(elsewhereAsked).toHaveBeenCalledTimes(1);
+		expect(laneCommands()).toEqual([]);
+	});
+
+	it("still sends the tab's own conversation commands to its lane", async () => {
+		const cli = readyTab("/repo", CLAUDE);
+		void cli.rpcClient?.command({ type: "new_session" }).catch(() => {});
+		void cli.rpcClient?.command({ type: "agent_control_worker", from: "Boss" } as never).catch(() => {});
+		await Promise.resolve();
+		expect(laneCommands().map(c => (c.params.command as { type: string }).type)).toEqual([
+			"new_session",
+			"agent_control_worker",
+		]);
+	});
+});

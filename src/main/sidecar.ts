@@ -40,6 +40,7 @@ import { EventBatcher } from "./event-batcher";
 import { withoutFrameBookkeeping } from "./frame-bookkeeping";
 import { mainT } from "./i18n";
 import { localHandlerFor, localResponse, runLocalCommand } from "./local";
+import { type AgentHostContext, agentHostCommand } from "./local/agent-host";
 import { promptHistoryWithoutOmp, switchAccountForModel } from "./local/settings";
 import { type BridgeClient, type LocalCommandContext, LocalCommandError, type OmpRuntime } from "./local/types";
 import { nativeBinPath } from "./native-bin";
@@ -681,6 +682,8 @@ type LaneListener = (name: string, data: LaneEvent, bin: Uint8Array | null, gene
 
 /** Every live manager by its tab id: the core's events name the tab they are for. */
 const lanes = new Map<string, LaneListener>();
+/** Every manager not yet disposed: a tab on another backend asks a ready omp tab of this computer (`#ompTab`). */
+const managers = new Set<SidecarManager>();
 let listening = false;
 
 const LANE_EVENTS = [
@@ -1002,6 +1005,7 @@ export class SidecarManager extends EventEmitter {
 		this.#pendingDefaultBackend =
 			!this.#deferUntilAccount && options.backend === undefined && options.resolveInitialBackend !== undefined;
 		lanes.set(this.#tab, (name, data, bin, generation) => this.#onLane(name, data, bin, generation));
+		managers.add(this);
 		listen();
 	}
 
@@ -1976,8 +1980,10 @@ export class SidecarManager extends EventEmitter {
 		});
 		const client: RpcClient = new RpcClient({
 			send: (command, timeoutMs) => this.#command(command, timeoutMs),
-			local: command => {
+			local: (command, timeoutMs) => {
 				if (event.executionHost === "agent") {
+					const host = agentHostCommand(command, this.#agentHost(), timeoutMs);
+					if (host) return host;
 					if (command.type === "get_providers")
 						return Promise.resolve<RpcResponse>({
 							type: "response",
@@ -2024,6 +2030,41 @@ export class SidecarManager extends EventEmitter {
 		this.#recovered("spawned");
 		this.#startStep("spawned");
 		this.emit("spawned");
+	}
+
+	/** What a tab on another backend answers the app's host-level asks with (`local/agent-host.ts`). */
+	#agentHost(): AgentHostContext {
+		return {
+			cwd: this.#options.cwd,
+			ompTab: sameFolder => this.#ompTab(sameFolder),
+			omp: () =>
+				this.#options.omp().then(
+					resolution => (resolution.ok ? resolution.runtime : null),
+					() => null,
+				),
+		};
+	}
+
+	/**
+	 * A ready omp tab of this computer other than this one: one in this tab's folder first, else (unless `sameFolder`)
+	 * the first other. A WSL guest's omp is not this computer's.
+	 */
+	#ompTab(sameFolder: boolean): RpcClient | null {
+		let other: RpcClient | null = null;
+		for (const manager of managers) {
+			const client = manager.#rpcClient;
+			if (
+				manager === this ||
+				manager.#disposed ||
+				manager.#bridge === null ||
+				manager.#status !== "ready" ||
+				!client
+			)
+				continue;
+			if (manager.cwd === this.#options.cwd) return client;
+			other ??= client;
+		}
+		return sameFolder ? null : other;
 	}
 
 	/**
@@ -3229,6 +3270,7 @@ export class SidecarManager extends EventEmitter {
 	dispose(): void {
 		if (!this.#disposed) {
 			this.#disposed = true;
+			managers.delete(this);
 			this.#resolvingDefaultBackend = false;
 			this.#resolveBackendToken += 1;
 			this.#startGatePending = false;

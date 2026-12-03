@@ -1177,6 +1177,9 @@ pub(super) struct AgentBackend {
     /// The bot this chat belongs to (`agent_control_bot`), whose section rides each turn's instruction channel
     /// (`bot_rules`).
     pub bot: Option<super::bot_rules::BotRules>,
+    /// Another session's agent opened this chat (`agent_control_worker`, `momo open`): the worker contract rides each
+    /// turn's instruction channel, as omp's bridge registers it as a prompt section. A new session drops it.
+    pub worker: bool,
     /// The chat's serving speed (`agent::speed`), always one the current model offers. Saved on the resume handle
     /// (`metadata.speed`), so the pool keeps it with the tab across restarts, sleeps and reopens.
     pub speed: SpeedMode,
@@ -1219,6 +1222,7 @@ impl AgentBackend {
             start_in_flight: false,
             handoff_history: Vec::new(),
             bot: None,
+            worker: false,
             speed: saved_speed,
             handle_changed: false,
         }
@@ -2369,12 +2373,7 @@ impl AgentBackend {
                 let mut input = TurnInput::text(text);
                 // A bot's chat: its section goes through the backend's instruction channel every turn, so the owner's
                 // words stay theirs and the provider's stored conversation never holds the rules as a user message.
-                input.system_prompt = self.bot.as_ref().map(|bot| {
-                    super::bot_rules::instructions(
-                        bot,
-                        crate::agent::backend_display_name(self.backend),
-                    )
-                });
+                input.system_prompt = self.standing_instructions();
                 input.turn_id = Some(turn_id.clone());
                 input.turn_gen = Some(turn_gen);
                 input.attachments = attachments;
@@ -2787,6 +2786,36 @@ impl AgentBackend {
                     "data": data,
                 })))
             }
+            // `momo open`: another session's agent opened this chat. omp's bridge journals it and registers the worker
+            // contract (`agent_control.worker`); here the contract rides the instruction channel of each turn.
+            "agent_control_worker" => {
+                let from = parsed
+                    .get("from")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .unwrap_or_default();
+                if from.is_empty() {
+                    return Err(Fault::new("invalid_params", "agent_control needs a from"));
+                }
+                // An item's worker is fenced by the item tools only omp's bridge holds.
+                if parsed.get("managed") == Some(&Value::Bool(true)) {
+                    return Err(Fault::new(
+                        "unsupported_backend_command",
+                        format!(
+                            "An item's worker needs omp: {} has no item tools.",
+                            crate::agent::backend_display_name(self.backend)
+                        ),
+                    ));
+                }
+                self.worker = true;
+                Ok(DispatchOutcome::Immediate(json!({
+                    "id": req_id,
+                    "type": "response",
+                    "command": "agent_control_worker",
+                    "success": true,
+                    "data": {},
+                })))
+            }
             other => Err(Fault::new(
                 "unsupported_backend_command",
                 format!(
@@ -2795,6 +2824,41 @@ impl AgentBackend {
                 ),
             )),
         }
+    }
+
+    /// What a turn gets through the backend's instruction channel: a bot chat's section, and the worker contract of a
+    /// chat another session's agent opened. A backend without the channel (Antigravity) gets neither: a bot chat
+    /// there is refused at `prompt`, and a worker there works from its first message alone.
+    fn standing_instructions(&self) -> Option<String> {
+        let backend = crate::agent::backend_display_name(self.backend);
+        let parts: Vec<String> = [
+            self.bot
+                .as_ref()
+                .map(|bot| super::bot_rules::instructions(bot, backend)),
+            (self.worker && super::bot_rules::takes_instructions(self.backend))
+                .then(|| super::bot_rules::worker_contract().to_owned()),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        (!parts.is_empty()).then(|| parts.join("\n\n"))
+    }
+
+    /// `new_session` (⌘N) on a tab of another backend: the conversation starts over in the same folder, on the same
+    /// backend, account and model, as stock's `new_session` does for omp. The old conversation's journal stays (its
+    /// sidebar row), the new one gets its own handle at its start. Refused while a turn runs.
+    pub(super) fn begin_new_session(&mut self) -> Result<(), Fault> {
+        if self.is_streaming() || self.start_in_flight {
+            return Err(Fault::new(
+                "busy",
+                "A new session cannot start while a turn or a backend start is running.",
+            ));
+        }
+        self.resume_handle = None;
+        self.handoff_history.clear();
+        self.transcript.reset();
+        self.worker = false;
+        Ok(())
     }
 
     /// Hibernates the active non-OMP session, preserving its [`ResumeHandle`] asynchronously.
@@ -3535,6 +3599,130 @@ mod tests {
             prompt.message
         );
         let _ = std::fs::remove_dir_all(folder);
+    }
+
+    fn worker_command(fields: Value) -> String {
+        let mut command = json!({ "type": "agent_control_worker", "from": "Boss" });
+        for (key, value) in fields.as_object().cloned().unwrap_or_default() {
+            command[key] = value;
+        }
+        command.to_string()
+    }
+
+    /// `momo open` on a tab of another backend: `agent_control_worker` marks it (never `unsupported_backend_command`)
+    /// and the worker contract rides each turn's instruction channel, never the message.
+    #[tokio::test]
+    async fn momo_open_marks_a_worker_on_another_backend_and_its_turns_carry_the_contract() {
+        let adapter = Arc::new(MockDirectAdapter::new(DirectApiProvider::Anthropic));
+        let (mut backend, inbox, mut rx) = started_lane(&adapter, None).await;
+        let mut none = None;
+        let DispatchOutcome::Immediate(marked) = backend
+            .dispatch_command(
+                &worker_command(json!({})),
+                "tab-bot",
+                "/repo",
+                1,
+                1,
+                0,
+                inbox.clone(),
+                &mut none,
+            )
+            .expect("a worker on another backend is marked")
+        else {
+            panic!("expected Immediate");
+        };
+        assert_eq!(marked["success"], true);
+        assert_eq!(marked["command"], "agent_control_worker");
+        let (said, system) = owner_says(&mut backend, &adapter, &inbox, &mut rx, "the task").await;
+        assert_eq!(said, "the task");
+        let system = system.expect("the contract rides the instruction channel");
+        assert_eq!(system, super::super::bot_rules::worker_contract());
+        assert!(system.starts_with("<momo-worker>") && system.contains("Result: ok"));
+
+        // A new session (⌘N) is no worker's: the contract goes with the old conversation. (The lane clears
+        // `streaming` at the turn's end, which this test plays no events for.)
+        backend
+            .active
+            .as_ref()
+            .unwrap()
+            .streaming
+            .store(false, Ordering::Relaxed);
+        backend.begin_new_session().expect("idle");
+        assert!(backend.resume_handle.is_none() && !backend.worker);
+        let (_, system) = owner_says(&mut backend, &adapter, &inbox, &mut rx, "fresh").await;
+        assert_eq!(system, None);
+    }
+
+    #[test]
+    fn momo_open_marks_claude_code_and_antigravity_workers_and_refuses_only_an_items_worker() {
+        for (cli, contract) in [
+            (crate::agent::ProviderCliKind::ClaudeCode, true),
+            (crate::agent::ProviderCliKind::Codex, true),
+            (crate::agent::ProviderCliKind::Antigravity, false),
+        ] {
+            let mut backend = AgentBackend::new(BackendId::ProviderCli(cli), None, None, None);
+            let (inbox, _rx) = mpsc::unbounded_channel();
+            let mut none = None;
+            let marked = backend
+                .dispatch_command(
+                    &worker_command(json!({})),
+                    "tab-cli",
+                    "/repo",
+                    1,
+                    1,
+                    0,
+                    inbox.clone(),
+                    &mut none,
+                )
+                .unwrap_or_else(|fault| panic!("{cli:?}: {}", fault.message));
+            assert!(matches!(marked, DispatchOutcome::Immediate(ref r) if r["success"] == true));
+            assert!(backend.worker);
+            // Antigravity takes no standing instructions: its worker works from the first message alone.
+            assert_eq!(
+                backend.standing_instructions().is_some(),
+                contract,
+                "{cli:?}"
+            );
+            let managed = backend
+                .dispatch_command(
+                    &worker_command(json!({ "managed": true })),
+                    "tab-cli",
+                    "/repo",
+                    2,
+                    1,
+                    0,
+                    inbox.clone(),
+                    &mut none,
+                )
+                .expect_err("an item's worker needs omp's item tools");
+            assert_eq!(managed.code, "unsupported_backend_command");
+            assert!(managed.message.contains("needs omp"), "{}", managed.message);
+            let nameless = backend
+                .dispatch_command(
+                    &worker_command(json!({ "from": " " })),
+                    "tab-cli",
+                    "/repo",
+                    3,
+                    1,
+                    0,
+                    inbox,
+                    &mut none,
+                )
+                .expect_err("a worker names its opener");
+            assert_eq!(nameless.code, "invalid_params");
+        }
+    }
+
+    #[test]
+    fn a_new_session_is_refused_while_a_turn_runs() {
+        let mut backend = AgentBackend::new(
+            BackendId::ProviderCli(crate::agent::ProviderCliKind::ClaudeCode),
+            None,
+            None,
+            None,
+        );
+        backend.start_in_flight = true;
+        assert_eq!(backend.begin_new_session().unwrap_err().code, "busy");
     }
 
     #[tokio::test]

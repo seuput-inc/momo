@@ -11,12 +11,19 @@ import { spawnPath } from "../shell-env";
 import { TranscriptionError, transcriptionTargets } from "../transcription-target";
 import { type LocalCommandContext, LocalCommandError, type LocalHandler } from "./types";
 
-function ompLaunch({ omp }: LocalCommandContext, action: string, env?: Record<string, string>): OmpCliLaunch {
+export function ompLaunch(
+	{ omp }: Pick<LocalCommandContext, "omp">,
+	action: string,
+	env?: Record<string, string>,
+): OmpCliLaunch {
 	if (omp.basePath === undefined) throw new Error(`No resolved omp launcher for ${action}`);
 	return { bin: omp.bin, env: ompRunEnv(omp.bin, omp.basePath, env) };
 }
 
-async function ompFact(method: "omp.pluginDoctor" | "omp.checkUpdate", ctx: LocalCommandContext) {
+export async function ompFact(
+	method: "omp.pluginDoctor" | "omp.checkUpdate",
+	ctx: Pick<LocalCommandContext, "omp" | "cwd">,
+) {
 	const env = method === "omp.checkUpdate" ? ompUpdateEnv(ctx.omp.bin, await spawnPath()) : undefined;
 	const launch = ompLaunch(ctx, method, env);
 	try {

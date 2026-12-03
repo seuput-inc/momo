@@ -15,6 +15,7 @@ use super::super::types::{
 };
 use super::super::util::{Flight, join};
 use super::super::{AgentControl, Inner, TAB_GONE};
+use crate::agent::BackendId;
 use crate::agentctl::app::control::is_refusal;
 use crate::agentctl::app::ports::{AppPorts, RpcResponse as AppResponse, SidebarView};
 use crate::agentctl::app::{AppControl, catalog};
@@ -390,12 +391,20 @@ impl AgentControl {
                     && tab.status.is_up()
                     && !mem.closing.contains(&tab.tab_id)
             };
-            if there(&caller) {
+            // An omp answers the command itself. A tab on another backend (Claude Code, Codex CLI, Antigravity, a
+            // direct API) has no omp: main answers the host's settings, usage and roles for it from an omp tab of
+            // that computer or with an empty answer (`local/agent-host.ts`), so it is taken only when no omp tab is up.
+            let omp =
+                |tab: &ControlTab| tab.backend.is_none_or(|backend| backend == BackendId::Omp);
+            let others = || tabs.iter().filter(|tab| there(tab) && !tab.hidden);
+            if there(&caller) && omp(&caller) {
+                Some(caller.tab_id.clone())
+            } else if let Some(tab) = others().find(|tab| omp(tab)) {
+                Some(tab.tab_id.clone())
+            } else if there(&caller) {
                 Some(caller.tab_id.clone())
             } else {
-                tabs.iter()
-                    .find(|tab| there(tab) && !tab.hidden)
-                    .map(|tab| tab.tab_id.clone())
+                others().next().map(|tab| tab.tab_id.clone())
             }
         };
         if let Some(via) = via {

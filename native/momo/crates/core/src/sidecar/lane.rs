@@ -2501,6 +2501,29 @@ impl Lane {
     }
 
     /// Stops the tab's non-OMP session; the approval cards it still held close.
+    /// `new_session` (⌘N) on a tab of another backend: the backend starts again on a fresh conversation in the tab's own
+    /// folder (`AgentBackend::begin_new_session`), and main hydrates the empty tab from the answer, as after omp's.
+    fn agent_new_session(&mut self, seq: u64, request: &Value, reply: StockReply) {
+        if let Err(fault) = self.agent.begin_new_session() {
+            let _ = reply.send(Err(fault));
+            return;
+        }
+        self.set_tab_session(None, true);
+        self.start_agent_backend();
+        let id = request["id"]
+            .as_str()
+            .map_or_else(|| format!("gui-{seq}"), str::to_owned);
+        let response = json!({
+            "id": id,
+            "type": "response",
+            "command": "new_session",
+            "success": true,
+            "data": { "cancelled": false },
+        });
+        self.answer_event(seq, Some(response.to_string().into_bytes()));
+        let _ = reply.send(Ok(()));
+    }
+
     fn stop_agent(&mut self) {
         let withdrawn = self.agent.stop();
         self.emit_agent_frames(&withdrawn);
@@ -3450,6 +3473,12 @@ impl Lane {
             return;
         }
         if !self.agent.is_omp() {
+            if let Ok(request) = serde_json::from_str::<Value>(command.get())
+                && request["type"] == "new_session"
+            {
+                self.agent_new_session(seq, &request, reply);
+                return;
+            }
             let mut reply = Some(reply);
             match self.agent.dispatch_command(
                 command.get(),
