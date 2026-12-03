@@ -16,6 +16,7 @@ import { ensureTabRuntime } from "../../stores/tab-runtime";
 import { useTabsStore } from "../../stores/tabs";
 import { useUiStore } from "../../stores/ui";
 import { CoordinatorModelPicker } from "./CoordinatorModelPicker";
+import { ModelPicker } from "./ModelPicker";
 
 const { document, window, Event, HTMLElement, Node, Element } = parseHTML("<html><body></body></html>");
 Object.assign(globalThis as Record<string, unknown>, {
@@ -46,7 +47,7 @@ afterEach(async () => {
 	useSessionStore.setState({ isStreaming: false });
 });
 
-function mount(tabId: string | null = null) {
+function mount(tabId: string | null = null, Picker = CoordinatorModelPicker) {
 	container = document.createElement("div");
 	document.body.appendChild(container);
 	root = createRoot(container);
@@ -54,7 +55,7 @@ function mount(tabId: string | null = null) {
 		root?.render(
 			<I18nProvider>
 				<FocusedRuntimeProvider tabId={tabId}>
-					<CoordinatorModelPicker />
+					<Picker />
 				</FocusedRuntimeProvider>
 			</I18nProvider>,
 		);
@@ -112,6 +113,69 @@ const ACCOUNTS: RegisteredAccount[] = [
 ];
 
 describe("CoordinatorModelPicker", () => {
+	it.each([
+		{ kind: "provider_cli", provider: "antigravity" },
+		{ kind: "provider_cli", provider: "codex" },
+		{ kind: "provider_cli", provider: "claude_code" },
+		{ kind: "direct_api", provider: "open_ai" },
+	] as const)("uses the local bot pane's $provider registry and scopes its controls to that pane", async backend => {
+		const tab = "bot-" + backend.provider;
+		const account = { ...ACCOUNTS[0], kind: backend.kind, backend };
+		const model = account.cachedModels[0];
+		const setSelection = vi.fn(async () => ({ ok: true }));
+		const commandForTab = vi.fn(async (_id: string, command: { type: string }) => ({
+			success: true,
+			data:
+				command.type === "set_thinking_level"
+					? { thinkingConfigured: "high", thinkingLevel: "high" }
+					: { model, backend, accountId: account.id, fastModeSupported: true, ultrafastSupported: true },
+		}));
+		Reflect.set(window, "omp", {
+			accounts: { list: async () => ({ accounts: [account], revision: 1 }) },
+			tabs: { setSelection },
+			rpc: { commandForTab },
+		});
+		useTabsStore.setState({
+			activeTabId: "other",
+			tabs: [
+				{ id: "other", kind: "agent", status: "ready", unreadDone: false, cwd: "/other", device: "paired" },
+				{ id: tab, kind: "chat", status: "ready", unreadDone: false, cwd: "/project", botChatId: "bot", backend },
+			],
+		});
+		ensureTabRuntime(tab);
+		setFocusedSessionRuntime(tab);
+		try {
+			useModelStore.setState({
+				nativeBackend: true,
+				availableThinkingLevels: ["high"],
+				fastModeSupported: true,
+				ultrafastSupported: true,
+			});
+			useUiStore.setState({ modelPickerOpen: true });
+			await mount(tab, ModelPicker);
+			await act(async () => {
+				await vi.dynamicImportSettled();
+			});
+			await act(async () => document.querySelector<HTMLElement>('[data-thinking-option="high"]')?.click());
+			await act(async () => document.querySelector<HTMLElement>('[data-speed-option="ultrafast"]')?.click());
+			await act(async () => document.querySelector<HTMLElement>("[data-model-option]")?.click());
+			expect(setSelection).toHaveBeenCalledWith({
+				tabId: tab,
+				accountId: account.id,
+				modelId: model.id,
+				subProvider: null,
+			});
+			const types = commandForTab.mock.calls.map(([id, cmd]) => {
+				expect(id).toBe(tab);
+				return cmd.type;
+			});
+			expect(types).toEqual(expect.arrayContaining(["set_thinking_level", "set_ultrafast_mode"]));
+			expect(types).not.toContain("get_providers");
+		} finally {
+			setFocusedSessionRuntime(null);
+			useTabsStore.getState().reset();
+		}
+	});
 	it("refreshes live catalogs and replaces the open list", async () => {
 		const account = ACCOUNTS[0];
 		const updated = {

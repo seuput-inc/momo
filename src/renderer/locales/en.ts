@@ -8371,6 +8371,7 @@ export const en: Record<string, string> = {
 		"Your pick changes this session only. New sessions start on the default role (Settings › Models & accounts › Model roles).",
 	"modelPicker.keys.move": "move",
 	"modelPicker.keys.pick": "choose",
+	"modelPicker.manageAccounts": "Manage accounts",
 	"modelPicker.manageProviders": "Manage providers",
 	"providerCfg.protocol.openai-completions": "OpenAI-compatible (Chat Completions)",
 	"providerCfg.protocol.openai-responses": "OpenAI Responses API",

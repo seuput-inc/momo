@@ -58,6 +58,7 @@ import { useFirstRunStore } from "../../../stores/first-run";
 import { chosenModelOf, useModelStore } from "../../../stores/model";
 import { useOrchestrationStore } from "../../../stores/orchestration";
 import { useSessionStore } from "../../../stores/session";
+import { useRuntimeTabId } from "../../../stores/session-runtime-context";
 import { useSettingsStore } from "../../../stores/settings";
 import { useTabsStore } from "../../../stores/tabs";
 import { useUiStore } from "../../../stores/ui";
@@ -214,8 +215,9 @@ export const ComposerToolbar = memo(function ComposerToolbar({
 	const accountsLoaded = useAccountsStore(s => s.loaded);
 	const selectionByTab = useAccountsStore(s => s.selectionByTab);
 	const defaultCoordinator = useOrchestrationStore(s => s.config.defaultCoordinator);
-	const activeTabId = useTabsStore(s => s.activeTabId);
-	const isRemoteTab = useTabsStore(s => Boolean(s.tabs.find(tab => tab.id === s.activeTabId)?.device));
+	const runtimeTabId = useRuntimeTabId();
+	const activeTabId = useTabsStore(s => runtimeTabId ?? s.activeTabId);
+	const isRemoteTab = useTabsStore(s => Boolean(s.tabs.find(tab => tab.id === activeTabId)?.device));
 	const localAccountsActive = accountsApi && !isRemoteTab;
 
 	useEffect(() => {

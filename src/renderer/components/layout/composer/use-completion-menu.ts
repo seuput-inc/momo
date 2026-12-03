@@ -221,6 +221,7 @@ export function useCompletionMenu({
 	const t = useT();
 	const rpc = useTabRpc();
 	const models = useModelStore(state => state.availableModels);
+	const nativeBackend = useModelStore(state => state.nativeBackend);
 	/** Contextual argument hint under the composer (TUI ghost-text parity). */
 	const [argHint, setArgHint] = useState("");
 	const [selection, setSelection] = useState("");
@@ -525,7 +526,7 @@ export function useCompletionMenu({
 		// as tui/prompt/model-mention-syntax.ts. The sidecar owns model scope and
 		// identity policy; never infer selectors from display names in the GUI.
 		const modelMatch = /(?:^|\s)(\^[^\s^]*)$/.exec(before);
-		if (modelMatch) {
+		if (modelMatch && !nativeBackend) {
 			const prefix = modelMatch[1];
 			const rangeStart = cursor - prefix.length;
 			const query = prefix.slice(1);
@@ -594,6 +595,7 @@ export function useCompletionMenu({
 		text,
 		selection,
 		models,
+		nativeBackend,
 		filePaths,
 		sessions,
 		commands,

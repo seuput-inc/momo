@@ -2290,7 +2290,7 @@ impl Lane {
                     if sw.clear_resume_handle {
                         self.agent.resume_handle = None;
                     }
-                    self.agent.clamp_speed();
+                    self.agent.clamp_model_options();
                     self.agent.transcript.reset();
                 } else if let Some(acct) = self.agent.account_id.clone() {
                     let account_still_enabled = match &self.agent.accounts_override {

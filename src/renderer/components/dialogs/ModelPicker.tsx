@@ -33,7 +33,6 @@ import { claudeApiKeyLabel, modelProviderGroup } from "../../lib/model-provider-
 import { useTabRpc } from "../../lib/tab-rpc";
 import { hasAccountsApi } from "../../stores/accounts";
 import { chosenModelOf, useModelStore } from "../../stores/model";
-import { useHostView } from "../../stores/remote";
 import { useSessionStore } from "../../stores/session";
 import { useRuntimeTabId } from "../../stores/session-runtime-context";
 import { useTabsStore } from "../../stores/tabs";
@@ -95,19 +94,18 @@ export function ModelPicker() {
 	const effectiveTabId = tabId || activeTabId;
 	// Remote/paired tabs run on the paired host: never show local-only accounts as if they control
 	// the remote host — route cleanly to the remote tab's host model list/switch RPC.
-	const remoteDevice = useTabsStore(state => state.tabs.find(tab => tab.id === effectiveTabId)?.device);
-	if (hasAccountsApi() && !remoteDevice) {
+	const tab = useTabsStore(state => state.tabs.find(tab => tab.id === effectiveTabId));
+	if (tab?.device || hasAccountsApi() || tab?.backend?.kind !== "omp") {
 		return (
 			<Suspense fallback={null}>
 				<LazyCoordinatorModelPicker />
 			</Suspense>
 		);
 	}
-	return <LegacyOmpModelPicker remoteDevice={remoteDevice} />;
+	return <LegacyOmpModelPicker />;
 }
 
-function LegacyOmpModelPicker({ remoteDevice }: { remoteDevice?: string }) {
-	const host = useHostView(remoteDevice);
+function LegacyOmpModelPicker() {
 	const tabRpc = useTabRpc();
 	const tabId = useRuntimeTabId();
 	const t = useT();
@@ -280,15 +278,10 @@ function LegacyOmpModelPicker({ remoteDevice }: { remoteDevice?: string }) {
 			),
 		[catalogProviders, t],
 	);
-	const connected = useMemo(() => {
-		const fromCatalog = new Set(catalogProviders.filter(p => p.authenticated && !p.disabled).map(p => p.id));
-		if (remoteDevice && fromCatalog.size === 0) {
-			for (const model of availableModels) {
-				if (model.provider) fromCatalog.add(model.provider);
-			}
-		}
-		return fromCatalog;
-	}, [availableModels, catalogProviders, remoteDevice]);
+	const connected = useMemo(
+		() => new Set(catalogProviders.filter(p => p.authenticated && !p.disabled).map(p => p.id)),
+		[catalogProviders],
+	);
 	const providerTabs = useMemo(
 		() =>
 			[...new Set(Array.from(connected, modelProviderGroup))].map(id => {
@@ -586,14 +579,6 @@ function LegacyOmpModelPicker({ remoteDevice }: { remoteDevice?: string }) {
 						}}
 					/>
 				)}
-				{remoteDevice && (
-					<div className="flex items-center justify-between gap-2 border-b border-(--sc-divider) bg-(--sc-surface-2) px-2.5 py-1 text-sc-2xs text-(--sc-text-muted)">
-						<span className="truncate font-medium text-(--sc-text-secondary)">
-							{host?.name ?? t("remote.tab.unknownDevice")}
-						</span>
-						<span className="shrink-0">{t("modelPicker.searchLabel")}</span>
-					</div>
-				)}
 				<div className="flex items-center gap-1 border-b border-(--sc-divider) p-1.5">
 					<div className="min-w-0 flex-1">
 						<SearchField
@@ -694,11 +679,9 @@ function LegacyOmpModelPicker({ remoteDevice }: { remoteDevice?: string }) {
 					) : !activeGroup || availableModels.length === 0 ? (
 						<EmptyState
 							actions={
-								remoteDevice ? undefined : (
-									<Button onClick={manageProviders} size="sm" variant="primary">
-										{t("modelPicker.connectProvider")}
-									</Button>
-								)
+								<Button onClick={manageProviders} size="sm" variant="primary">
+									{t("modelPicker.connectProvider")}
+								</Button>
 							}
 							size="sm"
 							title={t("modelPicker.empty")}

@@ -16,6 +16,8 @@ import { activeTabCommand, createScopedStoreHook, type TabCommand } from "./sess
 import { toastError } from "./toast";
 
 export interface ModelStore {
+	nativeBackend: boolean;
+	accountId: string | null;
 	model: ModelInfo | null;
 	claudeApiRoute: ClaudeApiRoute | null;
 	/**
@@ -77,6 +79,8 @@ export interface ModelStore {
 
 /** What the composer's model chip, thinking control and fast-mode switch read. */
 const SELECTION_KEYS = [
+	"nativeBackend",
+	"accountId",
 	"model",
 	"claudeApiRoute",
 	"chosenModel",
@@ -116,6 +120,8 @@ export function speedModeOptions(state: Pick<ModelStore, "fastModeSupported" | "
 export function snapshotModelSelection(state: RpcSessionState): ModelSelection {
 	return {
 		model: state.model ?? null,
+		accountId: state.accountId ?? null,
+		nativeBackend: Boolean(state.backend && state.backend.kind !== "omp"),
 		claudeApiRoute: state.claudeApiRoute ?? null,
 		chosenModel: state.chosenModel ?? null,
 		thinkingLevel: state.thinkingLevel,
@@ -153,6 +159,8 @@ interface CatalogSnapshot {
 }
 
 const initialState = {
+	nativeBackend: false,
+	accountId: null,
 	model: null as ModelInfo | null,
 	claudeApiRoute: null as ClaudeApiRoute | null,
 	chosenModel: null as ModelInfo | null,
@@ -211,6 +219,7 @@ export const createModelStore = (command: TabCommand = activeTabCommand) =>
 			forceRefresh: boolean,
 			retryKey?: string,
 		): Promise<CatalogSnapshot> => {
+			if (get().nativeBackend) return { models: [], providers: [], generation: get().catalogGeneration };
 			const response = await command({ type, forceRefresh, ...(retryKey && { retryKey }) });
 			if (!response.success) throw new Error(response.error);
 			const data = response.data as Partial<ProvidersResult> | undefined;

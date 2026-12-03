@@ -1009,6 +1009,7 @@ pub(super) struct AgentBackend {
     /// The chat's serving speed (`agent::speed`), always one the current model offers. Saved on the resume handle
     /// (`metadata.speed`), so the pool keeps it with the tab across restarts, sleeps and reopens.
     pub speed: SpeedMode,
+    effort: Option<String>,
     /// The resume handle changed under a speed change and the pool has not heard it yet ([`Self::take_changed_handle`]).
     handle_changed: bool,
 }
@@ -1032,6 +1033,9 @@ impl AgentBackend {
             sub_provider: None,
             isolated_env: BTreeMap::new(),
             direct_api,
+            effort: resume_handle
+                .as_ref()
+                .and_then(|h| h.metadata.get("effort").cloned()),
             resume_handle,
             active: None,
             registry: None,
@@ -1072,7 +1076,7 @@ impl AgentBackend {
         self.account_id = account_id;
         self.sub_provider = sub_provider;
         self.isolated_env = isolated_env;
-        self.clamp_speed();
+        self.clamp_model_options();
         self.handle_changed = false;
         self
     }
@@ -1080,7 +1084,7 @@ impl AgentBackend {
     /// A fresh tab's speed from its orchestration role (`sidecar.open {speed}`), clamped to the model.
     pub(super) fn with_speed(mut self, speed: SpeedMode) -> Self {
         self.speed = speed;
-        self.clamp_speed();
+        self.clamp_model_options();
         self.handle_changed = false;
         self
     }
@@ -1133,13 +1137,42 @@ impl AgentBackend {
         speed::speed_support(self.backend, model_id, sub_provider, tiers.as_deref())
     }
 
+    fn effort_levels(&self) -> Vec<String> {
+        self.descriptor(
+            self.account_id.as_deref(),
+            self.model.as_deref().unwrap_or_default(),
+            self.sub_provider.as_deref(),
+        )
+        .map(|m| m.reasoning_efforts)
+        .unwrap_or_default()
+    }
+
+    fn set_effort(&mut self, effort: Option<String>) {
+        self.effort = effort;
+        if let Some(handle) = self.resume_handle.as_mut() {
+            if let Some(level) = &self.effort {
+                handle.metadata.insert("effort".into(), level.clone());
+            } else {
+                handle.metadata.remove("effort");
+            }
+            self.handle_changed = true;
+        }
+    }
+
     /// What a turn says about speed: the chat's speed on a model that has tiers, nothing on one that has none.
     pub(super) fn turn_speed(&self) -> Option<SpeedMode> {
         self.speed_support().any().then_some(self.speed)
     }
 
     /// Back to Standard when the model (or account) no longer offers the chosen tier.
-    pub(super) fn clamp_speed(&mut self) {
+    pub(super) fn clamp_model_options(&mut self) {
+        if self
+            .effort
+            .as_ref()
+            .is_some_and(|e| !self.effort_levels().contains(e))
+        {
+            self.set_effort(None);
+        }
         let clamped = self.speed_support().clamp(self.speed);
         if clamped != self.speed {
             self.speed = clamped;
@@ -1167,6 +1200,11 @@ impl AgentBackend {
     /// Takes a new resume handle from the backend, carrying the chat's speed on it.
     pub(super) fn adopt_handle(&mut self, mut handle: ResumeHandle) -> ResumeHandle {
         speed::stamp_handle(&mut handle, self.speed);
+        if let Some(level) = &self.effort {
+            handle.metadata.insert("effort".into(), level.clone());
+        } else {
+            handle.metadata.remove("effort");
+        }
         self.resume_handle = Some(handle.clone());
         self.handle_changed = false;
         handle
@@ -1304,7 +1342,7 @@ impl AgentBackend {
             if !isolated_env.is_empty() {
                 self.isolated_env = isolated_env;
             }
-            self.clamp_speed();
+            self.clamp_model_options();
             return Ok(false);
         }
 
@@ -1332,7 +1370,7 @@ impl AgentBackend {
         };
         self.resume_handle = None;
         self.transcript.reset();
-        self.clamp_speed();
+        self.clamp_model_options();
         Ok(true)
     }
 
@@ -1713,6 +1751,9 @@ impl AgentBackend {
                         "cwd": cwd,
                         "backend": self.backend,
                         "accountId": self.account_id,
+                        "availableThinkingLevels": self.effort_levels(),
+                        "thinkingConfigured": self.effort,
+                        "thinkingLevel": self.effort,
                         "pid": self.pid(),
                         "capabilities": self.active.as_ref().map(|a| &a.capabilities),
                         "isStreaming": self.is_streaming(),
@@ -1724,6 +1765,21 @@ impl AgentBackend {
                         "ultrafastEnabled": speed_state["ultrafastEnabled"],
                     }
                 })))
+            }
+            "set_thinking_level" => {
+                let level = parsed["level"]
+                    .as_str()
+                    .ok_or_else(|| Fault::new("invalid_params", "Missing thinking level"))?;
+                if !self.effort_levels().iter().any(|l| l == level) {
+                    return Err(Fault::new(
+                        "unsupported_level",
+                        "This model does not offer that thinking level",
+                    ));
+                }
+                self.set_effort(Some(level.to_owned()));
+                Ok(DispatchOutcome::Immediate(
+                    json!({"id": req_id, "type":"response","command":command,"success":true,"data":{"thinkingLevel":level,"thinkingConfigured":level}}),
+                ))
             }
             "set_fast_mode" | "set_ultrafast_mode" => {
                 let data = self.speed_command(command == "set_ultrafast_mode", &parsed)?;
@@ -1952,7 +2008,7 @@ impl AgentBackend {
                     if parsed.get("subProvider").is_some() {
                         self.sub_provider = next_sub_provider;
                     }
-                    self.clamp_speed();
+                    self.clamp_model_options();
                 }
                 Ok(DispatchOutcome::Immediate(json!({
                     "id": req_id,
@@ -2090,6 +2146,7 @@ impl AgentBackend {
                 input.sub_provider = effective_sub_provider.clone();
                 input.sub_provider_override = Some(effective_sub_provider);
                 input.speed = self.turn_speed();
+                input.effort.clone_from(&self.effort);
                 let reply = reply.take();
                 tokio::spawn(async move {
                     let send_result = if let Some((adapter, session, _)) = active_triple {
@@ -2253,6 +2310,7 @@ impl AgentBackend {
                 input.sub_provider = effective_sub_provider.clone();
                 input.sub_provider_override = Some(effective_sub_provider);
                 input.speed = self.turn_speed();
+                input.effort.clone_from(&self.effort);
                 let turn_state = Arc::clone(&self.turn_state);
                 let expected_turn_gen = self.current_turn_gen();
                 let preallocated_fallback = if !supports_mid_turn_steer {

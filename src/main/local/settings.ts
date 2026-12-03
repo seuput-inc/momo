@@ -317,6 +317,40 @@ function catalog(method: "models_catalog" | "providers"): LocalHandler {
 	};
 }
 
+export function switchAccountForModel(
+	command: Record<string, unknown>,
+	ctx: Pick<
+		import("./types").LocalCommandContext,
+		| "accountId"
+		| "tabId"
+		| "currentSelection"
+		| "applyAccountSelection"
+		| "snapshotHistoryForSwitch"
+		| "waitForSwitchSettlement"
+		| "invalidateAccount"
+	>,
+) {
+	const targetAccountId =
+		typeof command.accountId === "string" && command.accountId.trim() ? command.accountId.trim() : undefined;
+	const modelId = typeof command.modelId === "string" ? command.modelId.trim() : "";
+	if (targetAccountId && targetAccountId !== ctx.accountId && ompAccountSwitchHandler) {
+		if (!modelId) return Promise.reject(new LocalCommandError("Model ID is required", "invalid_params"));
+		return ompAccountSwitchHandler({
+			tabId: ctx.tabId,
+			accountId: targetAccountId,
+			provider: typeof command.provider === "string" ? command.provider : undefined,
+			modelId,
+			subProvider:
+				typeof command.subProvider === "string" || command.subProvider === null ? command.subProvider : undefined,
+			currentSelection: ctx.currentSelection,
+			applyAccountSelection: ctx.applyAccountSelection,
+			snapshotHistoryForSwitch: ctx.snapshotHistoryForSwitch,
+			waitForSwitchSettlement: ctx.waitForSwitchSettlement,
+			invalidateAccount: ctx.invalidateAccount,
+		});
+	}
+}
+
 export const handlers: Record<string, LocalHandler> = {
 	get_settings: (command, ctx) => ctx.bridge.request("settings_get", { paths: command.paths }),
 	set_setting: (command, ctx) => ctx.bridge.request("settings_set", { path: command.path, value: command.value }),
@@ -326,27 +360,7 @@ export const handlers: Record<string, LocalHandler> = {
 	get_providers: catalog("providers"),
 	// R7 P1-9: Route cross-account `set_model` (e.g. from a remote picker choosing another host
 	// account) through the host's account switch path; same-account switches forward straight to stock OMP.
-	set_model: async (command, ctx) => {
-		const targetAccountId =
-			typeof command.accountId === "string" && command.accountId.trim() ? command.accountId.trim() : undefined;
-		const modelId = typeof command.modelId === "string" ? command.modelId.trim() : "";
-		if (targetAccountId && targetAccountId !== ctx.accountId && ompAccountSwitchHandler) {
-			if (!modelId) throw new LocalCommandError("Model ID is required", "invalid_params");
-			return ompAccountSwitchHandler({
-				tabId: ctx.tabId,
-				accountId: targetAccountId,
-				provider: typeof command.provider === "string" ? command.provider : undefined,
-				modelId,
-				subProvider: typeof command.subProvider === "string" ? command.subProvider : null,
-				currentSelection: ctx.currentSelection,
-				applyAccountSelection: ctx.applyAccountSelection,
-				snapshotHistoryForSwitch: ctx.snapshotHistoryForSwitch,
-				waitForSwitchSettlement: ctx.waitForSwitchSettlement,
-				invalidateAccount: ctx.invalidateAccount,
-			});
-		}
-		return ctx.send(command);
-	},
+	set_model: (command, ctx) => switchAccountForModel(command, ctx) ?? ctx.send(command),
 	login_cancel: async command => cancelBrowserLogin(z.string().url().parse(command.url)),
 	// One account goes through stock `logout`; the whole provider only when asked for explicitly.
 	logout: async (command, ctx) => {

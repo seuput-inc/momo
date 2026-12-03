@@ -248,6 +248,12 @@ pub fn build_codex_exec_command(
     }
     args.extend(policy.parent.iter().map(|s| (*s).to_owned()));
     // Codex's own `service_tier` setting (`priority` = Fast, `ultrafast`), a parent option like the sandbox's `-c`.
+    if let Some(level) = &turn.effort {
+        args.extend([
+            "-c".to_owned(),
+            format!("model_reasoning_effort={}", toml_basic_string(level)),
+        ]);
+    }
     if let Some(tier) = spec.effective_speed(Some(turn)).openai_service_tier() {
         args.push("-c".to_owned());
         args.push(format!("service_tier={}", toml_basic_string(tier)));
@@ -2300,13 +2306,16 @@ impl AgentAdapter for CodexCliAdapter {
                     });
                 };
                 let rpc_id = runtime.next_id();
-                let frame = app_server_turn_start_frame(
+                let mut frame = app_server_turn_start_frame(
                     rpc_id,
                     &thread_id,
                     &effective_prompt,
                     input.model_override.as_deref(),
                     input.speed,
                 );
+                if let Some(level) = &input.effort {
+                    frame["params"]["effort"] = json!(level);
+                }
                 runtime.enqueue_app_server_turn(rpc_id, my_gen, input.turn_id.clone());
                 if let Err(err) = runtime.send_app_server_frame(&frame) {
                     runtime.cancel_app_server_turn(rpc_id);

@@ -40,6 +40,7 @@ import { EventBatcher } from "./event-batcher";
 import { withoutFrameBookkeeping } from "./frame-bookkeeping";
 import { mainT } from "./i18n";
 import { localHandlerFor, runLocalCommand } from "./local";
+import { switchAccountForModel } from "./local/settings";
 import { type BridgeClient, type LocalCommandContext, LocalCommandError, type OmpRuntime } from "./local/types";
 import { nativeBinPath } from "./native-bin";
 import {
@@ -1964,6 +1965,22 @@ export class SidecarManager extends EventEmitter {
 		const client: RpcClient = new RpcClient({
 			send: (command, timeoutMs) => this.#command(command, timeoutMs),
 			local: command => {
+				if (event.executionHost === "agent") {
+					if (command.type === "get_providers")
+						return Promise.resolve<RpcResponse>({
+							type: "response",
+							command: command.type,
+							success: true,
+							data: { providers: [], models: [] },
+						});
+					if (command.type === "set_model") {
+						const switched = switchAccountForModel(command, this.#selectionContext());
+						if (switched)
+							return switched.then(
+								data => ({ type: "response", command: command.type, success: true, data }) as RpcResponse,
+							);
+					}
+				}
 				if (!relay) return undefined;
 				const type = command.type;
 				const read = type === "get_turn_edits" ? new AbortController() : undefined;
@@ -2747,13 +2764,8 @@ export class SidecarManager extends EventEmitter {
 		).then(outcome => this.#answer("sidecar.sessionFreed", ask, { outcome }));
 	}
 
-	/** Context for one GUI-side command; learns the session identity first when a session change left it unknown. */
-	async #localContext(client: RpcClient, runtime: OmpRuntime, bridge: BridgeRelay): Promise<LocalCommandContext> {
-		const send = stockSender(client, LOCAL_SEND_TIMEOUT_MS);
-		if (!this.#session) await client.stock({ type: "get_state" }).catch(() => undefined);
-		const { bridgeDir, creditSpend } = this.#options;
+	#selectionContext() {
 		return {
-			cwd: this.#options.cwd,
 			...(this.#accountId ? { accountId: this.#accountId } : {}),
 			...(this.#options.itemWorkerTab ? { tabId: this.#options.itemWorkerTab } : {}),
 			currentSelection: () => ({
@@ -2762,10 +2774,22 @@ export class SidecarManager extends EventEmitter {
 				model: this.model,
 				subProvider: this.subProvider ?? null,
 			}),
-			applyAccountSelection: selection => this.applyAccountSelection(selection),
-			snapshotHistoryForSwitch: timeoutMs => this.snapshotHistoryForSwitch(timeoutMs),
-			waitForSwitchSettlement: timeoutMs => this.waitForSwitchSettlement(timeoutMs),
-			invalidateAccount: accountId => this.invalidateAccount(accountId),
+			applyAccountSelection: (selection: Parameters<SidecarManager["applyAccountSelection"]>[0]) =>
+				this.applyAccountSelection(selection),
+			snapshotHistoryForSwitch: (timeoutMs?: number) => this.snapshotHistoryForSwitch(timeoutMs),
+			waitForSwitchSettlement: (timeoutMs?: number) => this.waitForSwitchSettlement(timeoutMs),
+			invalidateAccount: (accountId: string) => this.invalidateAccount(accountId),
+		};
+	}
+
+	/** Context for one GUI-side command; learns the session identity first when a session change left it unknown. */
+	async #localContext(client: RpcClient, runtime: OmpRuntime, bridge: BridgeRelay): Promise<LocalCommandContext> {
+		const send = stockSender(client, LOCAL_SEND_TIMEOUT_MS);
+		if (!this.#session) await client.stock({ type: "get_state" }).catch(() => undefined);
+		const { bridgeDir, creditSpend } = this.#options;
+		return {
+			cwd: this.#options.cwd,
+			...this.#selectionContext(),
 			sessionFile: this.#session?.sessionFile,
 			// A PR draft and the commit-message button run an omp beside the session, with no bridge: the Credit use
 			// switch goes with the first and is checked by this tab's omp before the second.

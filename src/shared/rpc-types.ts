@@ -1980,6 +1980,7 @@ export interface ModelInfo {
 }
 
 export interface RpcSessionState {
+	backend?: import("./ipc-types").IpcAgentBackendId;
 	model?: ModelInfo | null;
 	/** Registered account id bound to this tab (returned by non-OMP lanes in Rust Core `get_state`). */
 	accountId?: string | null;

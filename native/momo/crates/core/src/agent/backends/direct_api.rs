@@ -503,7 +503,7 @@ pub fn build_http_request_with_sub_provider(
     ];
     let mut auth_headers = Vec::new();
 
-    let body = match provider {
+    let mut body = match provider {
         DirectApiProvider::Anthropic => {
             headers.push((
                 "anthropic-version".to_owned(),
@@ -598,6 +598,17 @@ pub fn build_http_request_with_sub_provider(
         }
     };
 
+    if let Some(level) = &spec.effort {
+        match provider {
+            DirectApiProvider::Anthropic => body["output_config"]["effort"] = json!(level),
+            DirectApiProvider::OpenAi | DirectApiProvider::OpenRouter => {
+                body["reasoning"]["effort"] = json!(level)
+            }
+            DirectApiProvider::Google | DirectApiProvider::OpenAiCompatible => {
+                body["reasoning_effort"] = json!(level)
+            }
+        }
+    }
     let request = DirectApiHttpRequest {
         url,
         headers,
@@ -1943,6 +1954,7 @@ impl AgentAdapter for DirectApiAdapter {
                     spec.system_prompt = Some(system.to_owned());
                 }
                 spec.speed = runtime.spec.effective_speed(Some(&input));
+                spec.effort.clone_from(&input.effort);
                 spec
             });
             let initial_req = build_http_request_with_sub_provider(

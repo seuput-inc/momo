@@ -15,7 +15,7 @@ import { hasAccountsApi, useAccountsStore } from "../../stores/accounts";
 import { FIRST_RUN_STEP_PREF, isResumableFirstRunStep, useFirstRunStore } from "../../stores/first-run";
 import { useMachineSetupStore } from "../../stores/machine-setup";
 import { chosenModelOf, useModelStore } from "../../stores/model";
-import { focusedTabDevice } from "../../stores/remote";
+import { focusedTabDevice, useFocusedTabDevice } from "../../stores/remote";
 import { useSessionStore } from "../../stores/session";
 import { useTabsStore } from "../../stores/tabs";
 import { toast } from "../../stores/toast";
@@ -27,6 +27,8 @@ export function FirstRunGate() {
 	const tabRpc = useTabRpc();
 	const t = useT();
 	const status = useSessionStore(state => state.status);
+	const device = useFocusedTabDevice();
+	const nativeBackend = useModelStore(state => state.nativeBackend);
 	const refreshProviders = useModelStore(state => state.refreshProviders);
 	const checkedThisLaunch = useRef(false);
 	/**
@@ -82,14 +84,22 @@ export function FirstRunGate() {
 	}, [openEarly]);
 
 	useEffect(() => {
-		if (status !== "ready" || checkedThisLaunch.current) return;
+		if (status !== "ready" || nativeBackend || checkedThisLaunch.current) return;
 		let cancelled = false;
 		window.omp.runtime.startupMark("first-run-check");
 		void (async () => {
 			// Account-First clean-slate gating: when the multi-account registry API is active,
 			// NEVER auto-activate host CLIs, OMP, or env-var API keys when 0 accounts are registered.
 			if (hasAccountsApi()) {
-				const registered = await useAccountsStore.getState().load(false);
+				const registered = device
+					? (
+							await window.omp
+								.accountTarget?.(device)
+								.accounts.list()
+								.catch(() => undefined)
+						)?.accounts
+					: await useAccountsStore.getState().load(false);
+				if (!registered) return;
 				if (cancelled) return;
 				const enabled = registered.filter(account => account.enabled);
 				if (enabled.length === 0) {
@@ -171,7 +181,7 @@ export function FirstRunGate() {
 		return () => {
 			cancelled = true;
 		};
-	}, [refreshProviders, status, t, tabRpc]);
+	}, [device, nativeBackend, refreshProviders, status, t, tabRpc]);
 
 	return null;
 }

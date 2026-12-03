@@ -71,16 +71,30 @@ function connectedRows(models: ModelInfo[]) {
 }
 
 async function mount(models: ModelInfo[] = MODELS, catalogRead?: Promise<AvailableModelsResult>): Promise<void> {
+	if (!useTabsStore.getState().activeTabId)
+		useTabsStore.setState({
+			activeTabId: "stock",
+			tabs: [
+				{
+					id: "stock",
+					cwd: "/project",
+					kind: "agent",
+					status: "ready",
+					unreadDone: false,
+					backend: { kind: "omp" },
+				},
+			],
+		});
 	useSessionStore.setState({ status: "ready" });
 	const existing = useModelStore.getState().providers;
 	const providers = existing.length ? existing : connectedRows(models);
 	useModelStore.setState({
 		availableModels: models,
 		providers,
-		refreshProviders: async () => ({
+		refreshProviders: vi.fn(async () => ({
 			...((await catalogRead) ?? { models, discoveryStates: [], refreshPending: false, generation: 1 }),
 			providers,
-		}),
+		})),
 	});
 	useUiStore.setState({ modelPickerOpen: true });
 	container = document.createElement("div") as unknown as HTMLElement;
@@ -130,6 +144,67 @@ afterEach(async () => {
 	useUiStore.setState({ modelPickerOpen: false });
 });
 
+it("reads and refreshes the paired Antigravity account catalog and switches on its tab", async () => {
+	const device = "opaque-desktop";
+	const row = {
+		id: "remote-agy",
+		enabled: true,
+		kind: "provider_cli",
+		label: "Desktop CLI",
+		backend: { kind: "provider_cli", provider: "antigravity" },
+		storage: { kind: "managed_cli_home" },
+		cachedModels: [{ id: "neon-high", name: "Gemini 4 Neon (High)", provider: "google" }],
+	};
+	const list = vi.fn(async () => ({ accounts: [row], revision: 1 }));
+	const verify = vi.fn(async () => ({ ok: true }));
+	const localList = vi.fn();
+	const target = vi.fn(() => ({ accounts: { list, verify } }));
+	Reflect.set(window.omp, "accountTarget", target);
+	Reflect.set(window.omp, "accounts", { list: localList });
+	try {
+		useRemoteStore
+			.getState()
+			.apply({ ...REMOTE_STATE, hosts: [{ deviceId: device, name: "데스크탑", state: "online" }] });
+		useTabsStore.setState({
+			activeTabId: "remote",
+			tabs: [
+				{
+					id: "remote",
+					cwd: "/project",
+					kind: "agent",
+					status: "ready",
+					unreadDone: false,
+					device,
+					backend: { kind: "provider_cli", provider: "antigravity" },
+				},
+			],
+		});
+		await mount();
+		await act(async () => {
+			await vi.dynamicImportSettled();
+		});
+		expect(useModelStore.getState().refreshProviders).not.toHaveBeenCalled();
+		expect(target).toHaveBeenCalledWith(device);
+		expect(list).toHaveBeenCalledWith(true);
+		expect(document.body.textContent).toContain("데스크탑");
+		expect(document.body.textContent).toContain("Gemini 4 Neon (High)");
+		await act(async () => document.querySelector<HTMLElement>("[data-model-refresh]")?.click());
+		expect(verify).toHaveBeenCalledWith({ id: row.id, modelsOnly: true });
+		await act(async () => document.querySelector<HTMLElement>("[data-model-option]")?.click());
+		expect(command).toHaveBeenCalledWith(
+			expect.objectContaining({ type: "set_model", accountId: row.id, modelId: "neon-high" }),
+		);
+		expect(localList).not.toHaveBeenCalled();
+		await act(async () => useUiStore.getState().openModelPicker());
+		await act(async () => document.querySelector<HTMLElement>("[data-model-picker-manage-accounts]")?.click());
+		expect(useUiStore.getState().settingsTab).toBe("accounts");
+		expect(useTabsStore.getState().tabs.find(t => t.id === useTabsStore.getState().activeTabId)?.device).toBe(device);
+	} finally {
+		Reflect.deleteProperty(window.omp, "accountTarget");
+		Reflect.deleteProperty(window.omp, "accounts");
+	}
+});
+
 it("names the paired computer in the picker", async () => {
 	const device = "opaque-device-id";
 	useRemoteStore
@@ -143,6 +218,7 @@ it("names the paired computer in the picker", async () => {
 	const dialog = document.querySelector("[role=dialog]");
 	expect(dialog?.textContent).toContain("Build studio");
 	expect(dialog?.textContent).not.toContain(device);
+	expect(dialog?.textContent).toContain(translate("accounts.remote.update", { name: "Build studio" }));
 });
 
 describe("ModelPicker while a fallback answers", () => {

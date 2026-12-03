@@ -54,6 +54,7 @@ export function ThinkingLevelField({ variant = "row" }: { variant?: "row" | "seg
 	const modelStore = sessionRuntimeStore<ModelStore>(tabId, "model");
 	const available = useModelStore(s => s.availableThinkingLevels);
 	const current = useThinkingSelector();
+	const nativeBackend = useModelStore(s => s.nativeBackend);
 	const hintId = useId();
 
 	if (available.length === 0) {
@@ -98,7 +99,9 @@ export function ThinkingLevelField({ variant = "row" }: { variant?: "row" | "seg
 			});
 	};
 
-	const options = thinkingOptions(available);
+	const options = nativeBackend
+		? THINKING_LEVEL_VALUES.filter(level => available.includes(level))
+		: thinkingOptions(available);
 	if (variant === "segmented") {
 		return (
 			<div className="flex flex-col gap-1.5" data-thinking-level>

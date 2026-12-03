@@ -1,4 +1,5 @@
 import { access, mkdtemp, readFile, rm } from "node:fs/promises";
+import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
@@ -9,10 +10,14 @@ import {
 	REMOTE_ACCOUNTS,
 } from "../../shared/account-channels";
 import { createOmpApi } from "../../shared/omp-api";
-
+import type { RpcCommand, RpcResponse } from "../../shared/rpc-types";
+import { AccountsCoreBridge } from "../accounts-bridge";
 import { CorePort } from "../core/ports";
-import { CoreProcess } from "../core/process";
+import { CoreProcess, core } from "../core/process";
+import { setOmpAccountSwitchHandler } from "../local/settings";
 import { nativeBinPath } from "../native-bin";
+import { createOmpAccountSwitchHandler } from "../omp-account-switch";
+import { SidecarManager } from "../sidecar";
 import { IPC_POLICY } from "../web/ipc-policy";
 import { servePairedAccounts } from "./host-services";
 import { DevicesRig } from "./test-devices";
@@ -41,9 +46,23 @@ describe("paired account settings", () => {
 		const dir = await mkdtemp(join(tmpdir(), "paired-accounts-"));
 		const start = () => new CoreProcess({ binary: () => nativeBinPath("momo-core"), log() {} });
 		const local = start(),
-			host = start();
+			host = core();
+		const bridge = new AccountsCoreBridge(join(dir, "host"));
+		let lane: SidecarManager | undefined;
 		let port: CorePort | undefined;
+		const endpoint = createServer((_req, res) => {
+			res.setHeader("Content-Type", "application/json");
+			res.end(
+				JSON.stringify({
+					data: [{ id: "claude-opus-4-6", supportedEffortLevels: ["low", "high"], supportsFastMode: true }],
+				}),
+			);
+		});
 		try {
+			await new Promise<void>(resolve => endpoint.listen(0, "127.0.0.1", resolve));
+			const address = endpoint.address();
+			if (!address || typeof address === "string") throw new Error("Missing test endpoint");
+			const customBaseUrl = `http://127.0.0.1:${address.port}/v1`;
 			for (const [name, process] of [
 				["local", local],
 				["host", host],
@@ -51,7 +70,11 @@ describe("paired account settings", () => {
 				await process.call("ipc.start", { userData: join(dir, name), policy: IPC_POLICY });
 			const { a, b, hostId } = await rig.connected();
 			b.services.call.mockImplementation(async (peer, method, raw) =>
-				method === "host.accounts" ? servePairedAccounts(peer.deviceId, raw, host) : null,
+				method === "host.accounts"
+					? servePairedAccounts(peer.deviceId, raw, host)
+					: method === "tab.command" && raw.rtab === "paired-tab"
+						? lane?.rpcClient?.command(raw.command)
+						: null,
 			);
 			port = new CorePort(
 				{ accounts: (call: { arg: unknown }) => a.devices.pairedAccounts(call.arg) },
@@ -84,6 +107,7 @@ describe("paired account settings", () => {
 				backend: { kind: "direct_api", provider: "open_ai" },
 				label: "Remote",
 				apiKey: "fake-vault-canary",
+				customBaseUrl,
 			});
 			expect(added.ok).toBe(true);
 			const id = added.account!.id;
@@ -104,6 +128,65 @@ describe("paired account settings", () => {
 				"fake-vault-canary",
 			);
 			expect((await api.accounts.update({ id, apiKey: "replacement-canary" })).account?.id).toBe(id);
+			const target = (
+				await api.accounts.addApi({
+					backend: { kind: "direct_api", provider: "anthropic" },
+					label: "Second host account",
+					apiKey: "test-only",
+					customBaseUrl,
+				})
+			).account!;
+			expect((await api.accounts.verify({ id: target.id, modelsOnly: true })).account?.cachedModels).toEqual([
+				expect.objectContaining({ id: "claude-opus-4-6", reasoningEfforts: ["low", "high"] }),
+			]);
+			await bridge.connect(host);
+			setOmpAccountSwitchHandler(
+				createOmpAccountSwitchHandler({
+					resolveAccountSelection: ref => bridge.resolveAccountSelection(ref),
+					sidecarPool: () => ({
+						tabInventory: () => [],
+						resumeFacts: () => [],
+						tabWindows: () => [],
+						sidecarForTab: () => null,
+						recordTabSelection: () => true,
+					}),
+					isHostedTabBusy: () => false,
+				}),
+			);
+			lane = new SidecarManager({
+				cwd: dir,
+				backend: added.account!.backend,
+				accountId: id,
+				model: "gpt-5",
+				fresh: true,
+				omp: async () => ({ ok: false, error: "unused" }),
+			});
+			lane.start();
+			expect(await lane.waitForSwitchSettlement()).toEqual({ ok: true });
+			const send = (command: RpcCommand) =>
+				a.devices.request<RpcResponse>(hostId, "tab.command", { rtab: "paired-tab", command });
+			expect(
+				await send({
+					type: "set_model",
+					provider: "anthropic",
+					modelId: "claude-opus-4-6",
+					accountId: target.id,
+					subProvider: null,
+				}),
+			).toMatchObject({ success: true });
+			expect(await send({ type: "get_state" })).toMatchObject({
+				data: { accountId: target.id, backend: target.backend, model: { id: "claude-opus-4-6" } },
+			});
+			expect(await send({ type: "set_thinking_level", level: "high" })).toMatchObject({
+				success: true,
+				data: { thinkingLevel: "high" },
+			});
+			expect(await send({ type: "set_fast_mode", enabled: true })).toMatchObject({ success: true });
+			expect(await send({ type: "get_state" })).toMatchObject({
+				data: { fastModeEnabled: true, thinkingConfigured: "high", availableThinkingLevels: ["low", "high"] },
+			});
+			lane.dispose();
+			expect((await api.accounts.remove({ id: target.id })).ok).toBe(true);
 			const orch = await api.orchestration.get();
 			const model = { accountId: id, modelId: "fixture-model" };
 			const config = {
@@ -143,6 +226,11 @@ describe("paired account settings", () => {
 			expect((await api.accounts.remove({ id })).ok).toBe(true);
 			expect((await api.accounts.list()).accounts).toEqual([]);
 		} finally {
+			lane?.dispose();
+			bridge.dispose();
+			setOmpAccountSwitchHandler(undefined);
+			endpoint.closeAllConnections();
+			await new Promise<void>(resolve => endpoint.close(() => resolve()));
 			port?.close();
 			await rig.dispose();
 			await Promise.all([local.stop(), host.stop()]);

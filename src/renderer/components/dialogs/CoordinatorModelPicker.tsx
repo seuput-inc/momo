@@ -30,10 +30,12 @@ import { cx, formatTokens } from "../../lib/format";
 import { useT } from "../../lib/i18n";
 import { isImeKeyEvent } from "../../lib/ime";
 import { listboxTarget } from "../../lib/listbox-nav";
+import { showSettingsOf } from "../../lib/settings-device";
+import { useTabRpc } from "../../lib/tab-rpc";
 import { useAccountsStore } from "../../stores/accounts";
 import { useModelStore } from "../../stores/model";
-import { useOrchestrationStore } from "../../stores/orchestration";
 import { refreshAccountModels } from "../../stores/refresh-account-models";
+import { useHostView } from "../../stores/remote";
 import { useSessionStore } from "../../stores/session";
 import { useRuntimeTabId } from "../../stores/session-runtime-context";
 import { useTabsStore } from "../../stores/tabs";
@@ -56,6 +58,7 @@ import {
 	Spinner,
 } from "../common";
 import { SpeedModeField, ThinkingLevelField, useSpeedModeOptions } from "../layout/composer/ThinkingControl";
+import { AccountTargetNotice, useAccountTarget } from "../settings/accounts/account-target";
 import { ProviderMark } from "../settings/providers/ProviderMark";
 
 const DESKTOP_FLEX_BODY =
@@ -82,23 +85,36 @@ export function CoordinatorModelPicker() {
 	const runtimeTabId = useRuntimeTabId();
 	const activeTabId = useTabsStore(state => state.activeTabId);
 	const effectiveTabId = runtimeTabId ?? activeTabId ?? "tab-active";
-	const isRemoteTab = useTabsStore(state => Boolean(state.tabs.find(tab => tab.id === effectiveTabId)?.device));
+	const device = useTabsStore(state => state.tabs.find(tab => tab.id === effectiveTabId)?.device);
+	const hostName = useHostView(device)?.name ?? t("remote.tab.unknownDevice");
+	const rpc = useTabRpc();
+	const { accountsStore, orchestrationStore, api } = useAccountTarget(device);
 
 	const open = useUiStore(state => state.modelPickerOpen);
 	const close = useUiStore(state => state.closeModelPicker);
 	const openAccounts = useUiStore(state => state.openAccounts);
 	const openOrchestration = useUiStore(state => state.openOrchestration);
 
-	const accounts = useAccountsStore(state => state.accounts);
-	const loaded = useAccountsStore(state => state.loaded);
-	const loading = useAccountsStore(state => state.loading);
-	const error = useAccountsStore(state => state.error);
-	const loadAccounts = useAccountsStore(state => state.load);
+	const manageAccounts = async (sub?: string) => {
+		close();
+		try {
+			await showSettingsOf(device);
+			openAccounts(sub);
+		} catch (error) {
+			toastError({ title: t("modelPicker.manageAccounts"), error });
+		}
+	};
+
+	const accounts = accountsStore(state => state.accounts);
+	const loaded = accountsStore(state => state.loaded);
+	const loading = accountsStore(state => state.loading);
+	const error = accountsStore(state => state.error);
+	const loadAccounts = accountsStore(state => state.load);
 	const selectionByTab = useAccountsStore(state => state.selectionByTab);
 	const recordTabSelection = useAccountsStore(state => state.recordTabSelection);
 
-	const defaultCoordinator = useOrchestrationStore(state => state.config.defaultCoordinator);
-	const loadOrchestration = useOrchestrationStore(state => state.load);
+	const defaultCoordinator = orchestrationStore(state => state.config.defaultCoordinator);
+	const loadOrchestration = orchestrationStore(state => state.load);
 	const isStreaming = useSessionStore(state => state.isStreaming);
 	const supportsThinking = useModelStore(state => state.availableThinkingLevels.length > 0);
 	const hasSpeedModes = useSpeedModeOptions().length > 0;
@@ -119,8 +135,8 @@ export function CoordinatorModelPicker() {
 		setActiveIndex(0);
 		globalThis.requestAnimationFrame?.(() => inputRef.current?.focus());
 		void loadAccounts(true, true);
-		void loadOrchestration(false);
-	}, [open, loadAccounts, loadOrchestration]);
+		if (!device) void loadOrchestration(false);
+	}, [open, loadAccounts, loadOrchestration, device]);
 
 	const [anchor, setAnchor] = useState<ModalAnchor | null>(null);
 	useLayoutEffect(() => {
@@ -137,9 +153,14 @@ export function CoordinatorModelPicker() {
 	}, [open]);
 
 	const activeAccounts = useMemo(() => enabledAccounts(accounts), [accounts]);
+	const liveModel = useModelStore(s => s.model);
+	const liveAccount = useModelStore(s => s.accountId);
 	const currentSelection = useMemo(() => {
+		if (device && liveAccount && liveModel)
+			return { accountId: liveAccount, modelId: liveModel.id, subProvider: liveModel.subProvider };
 		const tabRef = selectionByTab[effectiveTabId];
 		if (tabRef && activeAccounts.some(a => a.id === tabRef.accountId)) return tabRef;
+		if (device) return null;
 		if (defaultCoordinator && activeAccounts.some(a => a.id === defaultCoordinator.accountId)) {
 			return defaultCoordinator;
 		}
@@ -149,7 +170,7 @@ export function CoordinatorModelPicker() {
 			return { accountId: first.id, modelId: firstModel.id, subProvider: firstModel.subProvider ?? null };
 		}
 		return null;
-	}, [selectionByTab, effectiveTabId, activeAccounts, defaultCoordinator]);
+	}, [selectionByTab, effectiveTabId, activeAccounts, defaultCoordinator, device, liveAccount, liveModel]);
 
 	const grouped = useMemo(() => {
 		const q = query.trim().toLowerCase();
@@ -200,10 +221,6 @@ export function CoordinatorModelPicker() {
 
 	const selectOption = useCallback(
 		async (option: CoordinatorOption) => {
-			if (isRemoteTab) {
-				toast({ variant: "warning", message: t("modelPicker.failed") });
-				return;
-			}
 			if (isStreaming) {
 				toast({ variant: "warning", message: t("modelPicker.switchBusy") });
 				return;
@@ -215,7 +232,15 @@ export function CoordinatorModelPicker() {
 					modelId: option.model.id,
 					subProvider: option.model.subProvider ?? null,
 				};
-				const res = await window.omp.tabs.setSelection({ tabId: effectiveTabId, ...selection });
+				const res = device
+					? await rpc
+							.command({
+								type: "set_model",
+								provider: option.model.subProvider ?? option.model.provider,
+								...selection,
+							})
+							.then(r => ({ ok: r.success, error: r.success ? undefined : r.error }))
+					: await window.omp.tabs.setSelection({ tabId: effectiveTabId, ...selection });
 				if (!res.ok) {
 					if (res.error === "busy") {
 						toast({ variant: "warning", message: t("modelPicker.switchBusy") });
@@ -225,18 +250,20 @@ export function CoordinatorModelPicker() {
 					return;
 				}
 				recordTabSelection(effectiveTabId, selection);
-				await loadOrchestration();
-				const { config, error, setRole } = useOrchestrationStore.getState();
-				const previous = config.defaultCoordinator;
-				if (error) toastError({ title: t("orchestration.error.saveFailed"), error });
-				else if (
-					!previous ||
-					previous.accountId !== selection.accountId ||
-					previous.modelId !== selection.modelId ||
-					(previous.subProvider ?? null) !== selection.subProvider
-				) {
-					const saved = await setRole("defaultCoordinator", selection);
-					if (!saved.ok) toastError({ title: t("orchestration.error.saveFailed"), error: saved.error ?? "" });
+				if (!device) {
+					await loadOrchestration();
+					const { config, error, setRole } = orchestrationStore.getState();
+					const previous = config.defaultCoordinator;
+					if (error) toastError({ title: t("orchestration.error.saveFailed"), error });
+					else if (
+						!previous ||
+						previous.accountId !== selection.accountId ||
+						previous.modelId !== selection.modelId ||
+						(previous.subProvider ?? null) !== selection.subProvider
+					) {
+						const saved = await setRole("defaultCoordinator", selection);
+						if (!saved.ok) toastError({ title: t("orchestration.error.saveFailed"), error: saved.error ?? "" });
+					}
 				}
 				await refreshModelState(effectiveTabId);
 				close();
@@ -246,7 +273,7 @@ export function CoordinatorModelPicker() {
 				setSwitchingKey(null);
 			}
 		},
-		[close, effectiveTabId, isRemoteTab, isStreaming, loadOrchestration, recordTabSelection, t],
+		[close, effectiveTabId, device, rpc, isStreaming, loadOrchestration, orchestrationStore, recordTabSelection, t],
 	);
 
 	const onKeyDown = (event: ReactKeyboardEvent<HTMLInputElement>) => {
@@ -295,7 +322,7 @@ export function CoordinatorModelPicker() {
 	return (
 		<Modal
 			anchor={anchor}
-			ariaLabel={t("modelPicker.coordinatorTitle")}
+			ariaLabel={device ? hostName : t("modelPicker.coordinatorTitle")}
 			backdrop={false}
 			bodyClassName={DESKTOP_FLEX_BODY}
 			chromeless
@@ -307,16 +334,18 @@ export function CoordinatorModelPicker() {
 			<div className="flex h-full min-h-0 flex-col" data-coordinator-model-picker="true">
 				<div className="flex shrink-0 items-center justify-between gap-2 border-b border-(--sc-divider) px-3 py-2">
 					<span className="text-sc-xs font-semibold tracking-(--sc-tracking-tight) text-(--sc-text-secondary)">
-						{t("modelPicker.coordinatorTitle")}
+						{device ? hostName : t("modelPicker.coordinatorTitle")}
 					</span>
 					<IconButton
 						data-model-refresh
 						icon={<RefreshCw />}
 						label={t("modelPicker.refresh")}
 						loading={refreshing}
+						disabled={!api}
 						onClick={() => {
 							setRefreshing(true);
-							void refreshAccountModels()
+							if (!api) return;
+							void refreshAccountModels(accountsStore.getState(), api)
 								.catch(error => toastError({ title: t("modelPicker.refresh"), error }))
 								.finally(() => setRefreshing(false));
 						}}
@@ -357,7 +386,9 @@ export function CoordinatorModelPicker() {
 					ref={listRef}
 					role={flatOptions.length > 0 ? "listbox" : undefined}
 				>
-					{error ? (
+					{device && (!api || error || !loaded) ? (
+						<AccountTargetNotice name={hostName} error={error} retry={() => void loadAccounts(true)} />
+					) : error ? (
 						<InlineNotice
 							action={
 								<Button onClick={() => void loadAccounts(true)} size="sm">
@@ -366,7 +397,7 @@ export function CoordinatorModelPicker() {
 							}
 							className="px-2"
 							detail={error}
-							title={t("modelPicker.notResponding")}
+							title={t("providers.accounts.loadFailed")}
 							tone="danger"
 						/>
 					) : waiting ? (
@@ -377,10 +408,7 @@ export function CoordinatorModelPicker() {
 								<Button
 									data-picker-add-account
 									icon={<Plus />}
-									onClick={() => {
-										close();
-										openAccounts("add");
-									}}
+									onClick={() => void manageAccounts("add")}
 									size="sm"
 									variant="primary"
 								>
@@ -499,16 +527,13 @@ export function CoordinatorModelPicker() {
 					]}
 				>
 					<Button
-						data-model-picker-add-account
+						data-model-picker-manage-accounts
 						icon={<Plus />}
-						onClick={() => {
-							close();
-							openAccounts("add");
-						}}
+						onClick={() => void manageAccounts()}
 						size="sm"
 						variant="ghost"
 					>
-						{t("modelPicker.addAccount")}
+						{t("modelPicker.manageAccounts")}
 					</Button>
 					<Button
 						data-model-picker-orchestration

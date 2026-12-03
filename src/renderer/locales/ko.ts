@@ -8338,6 +8338,7 @@ export const ko: Record<string, string> = {
 		"선택한 모델은 이 세션에만 적용돼요. 새 세션은 기본 역할 모델로 시작해요(설정 › 모델 및 계정 › 모델 역할).",
 	"modelPicker.keys.move": "이동",
 	"modelPicker.keys.pick": "선택",
+	"modelPicker.manageAccounts": "계정 관리",
 	"modelPicker.manageProviders": "프로바이더 관리",
 	"providerCfg.protocol.openai-completions": "OpenAI 호환 (Chat Completions)",
 	"providerCfg.protocol.openai-responses": "OpenAI Responses API",

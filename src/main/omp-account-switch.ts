@@ -43,7 +43,7 @@ export function createOmpAccountSwitchHandler(deps: OmpAccountSwitchDeps): OmpAc
 			const resolved = deps.resolveAccountSelection({
 				accountId,
 				modelId,
-				subProvider: subProvider ?? provider ?? null,
+				subProvider: subProvider === undefined ? provider : subProvider,
 			});
 			if (!resolved) {
 				throw new Error(`Account '${accountId}' is not available or disabled`);

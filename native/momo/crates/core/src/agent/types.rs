@@ -512,6 +512,8 @@ pub struct SessionSpec {
     /// Serving speed the session starts on (`agent::speed`); each turn may carry its own.
     #[serde(default, skip_serializing_if = "SpeedMode::is_standard")]
     pub speed: SpeedMode,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
 }
 
 impl SessionSpec {
@@ -533,6 +535,7 @@ impl SessionSpec {
             api_config: None,
             initial_history: Vec::new(),
             speed: SpeedMode::Standard,
+            effort: None,
         }
     }
 
@@ -583,6 +586,8 @@ pub struct TurnInput {
     /// `SessionSpec.speed`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub speed: Option<SpeedMode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
 }
 
 impl TurnInput {
@@ -597,6 +602,7 @@ impl TurnInput {
             sub_provider_override: None,
             system_prompt: None,
             speed: None,
+            effort: None,
         }
     }
 }

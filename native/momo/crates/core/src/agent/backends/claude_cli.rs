@@ -118,6 +118,9 @@ pub fn build_claude_command(
         args.push(id.to_owned());
     }
 
+    if let Some(level) = turn.and_then(|input| input.effort.as_ref()) {
+        args.extend(["--effort".to_owned(), level.clone()]);
+    }
     let effective_model = turn
         .and_then(|input| input.model_override.as_deref())
         .filter(|model| !model.is_empty())
