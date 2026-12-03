@@ -1,5 +1,23 @@
 # Changelog
 
+## [0.7.2] - 2026-12-03
+
+대화에서 답변이 사용자 메시지보다 위에 표시되던 순서 역전을 수정하고, 설정의 업데이트 및 정보 페이지를 정리했습니다.
+
+- Claude, Codex, Antigravity CLI와 Direct API 탭에서 답변이 질문 위에 표시되던 문제를 수정했습니다. 진행 중 메시지를 보내 턴이 바뀌거나, 공유 탭에서 보거나, 그림만 보낸 경우에도 메시지가 보낸 순서대로 한 번만 표시됩니다.
+- 설정 › 업데이트 및 정보 페이지를 카드 단위로 묶어 앱 업데이트, 런타임과 도구, 저장 공간과 자동 정리, 진단과 정보를 한눈에 볼 수 있습니다.
+- 메모리 서비스의 응답이 늦을 때 "실행 중 아님"으로 잘못 표시하지 않습니다. 설정 › 메모리는 목록을 읽지 못하면 빈 상태 대신 오류와 다시 시도 버튼을 표시합니다.
+- 릴리스 검증이 이미 통과한 CI 결과를 재사용해 업데이트가 더 빨리 배포됩니다.
+
+<!-- en -->
+
+Replies no longer appear above the message that prompted them, and Settings › Updates & About is reorganized.
+
+- Fixed replies showing above your message in Claude, Codex and Antigravity CLI and Direct API tabs. Messages also stay in order, once each, when you steer a running turn, watch a shared tab or send only an image.
+- Settings › Updates & About now groups app updates, runtime and tools, storage and automatic cleanup, and diagnostics into cards.
+- A slow memory service is no longer reported as not running. Settings › Memory shows an error with Retry instead of an empty state when the list cannot be read.
+- Releases reuse already-passed CI checks, so updates ship sooner.
+
 ## [0.7.1] - 2026-12-03
 
 입력창에서 현재 세션을 실행하는 컴퓨터의 모델과 오케스트레이션 역할을 설정할 수 있습니다.
