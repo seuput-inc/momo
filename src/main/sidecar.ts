@@ -1904,6 +1904,18 @@ export class SidecarManager extends EventEmitter {
 		}
 	}
 
+	/**
+	 * The session a CLI tab's prompt is recorded under: its lane names no `sidecar.session`, so it is the native id of
+	 * the resume handle the lane last reported (`sidecar.resumeHandle`, the `sessionId` its `get_state` answers).
+	 */
+	#agentSessionId(): string | undefined {
+		if (this.#session?.sessionId) return this.#session.sessionId;
+		const handle = this.#options.resumeHandle;
+		const nativeId =
+			typeof handle === "object" && handle !== null ? (handle as { nativeId?: unknown }).nativeId : undefined;
+		return typeof nativeId === "string" && nativeId ? nativeId : undefined;
+	}
+
 	/** What the tab's omps started ends once they have exited, so an omp's own cleanup of its tools comes first. */
 	#closeProcesses(): void {
 		const processes = this.#processes;
@@ -1983,7 +1995,7 @@ export class SidecarManager extends EventEmitter {
 					const history = Object.hasOwn(promptHistoryWithoutOmp, command.type)
 						? promptHistoryWithoutOmp[command.type]
 						: undefined;
-					if (history) return localResponse(command, () => history(command, this.#session?.sessionId));
+					if (history) return localResponse(command, () => history(command, this.#agentSessionId()));
 				}
 				if (!relay) return undefined;
 				const type = command.type;

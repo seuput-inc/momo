@@ -24,8 +24,9 @@ static SERVICE: LazyLock<RwLock<Option<Arc<AgentBackendService>>>> =
     LazyLock::new(|| RwLock::new(None));
 
 /// Configures the shared production [`AgentBackendService`] to store profile-scoped session
-/// journals under `<user_data>/agent-journals`.
+/// journals under `<user_data>/agent-journals`, and the CLI tabs' prompt history in `<user_data>` (`prompt_history`).
 pub fn configure_profile_dir(user_data: &Path) {
+    super::prompt_history::configure(user_data);
     let service = Arc::new(AgentBackendService::new(Arc::new(
         AdapterRegistry::with_local_tools_in(user_data.join("agent-journals")),
     )));
@@ -62,6 +63,7 @@ pub fn register(registry: &mut Registry) {
     registry.add("agent.healthCheck", rpc_health_check);
     registry.add("agent.persistedHistory", rpc_persisted_history);
     registry.add("agent.keepSavedSession", rpc_keep_saved_session);
+    super::prompt_history::register(registry);
 }
 
 /// R16 B2a: The stock session files open tabs saved (main names each one it may later read without a running omp).

@@ -15,6 +15,7 @@ pub mod journal;
 pub mod omp_adapter;
 pub mod omp_contract;
 pub mod parsers;
+pub mod prompt_history;
 pub mod registry;
 pub mod service;
 pub mod speed;
