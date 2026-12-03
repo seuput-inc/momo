@@ -5,10 +5,12 @@
  * cross-account switches while a turn is streaming), keeps Thinking Effort and Speed under the list, and links straight
  * to `+ 계정 관리` and `오케스트레이션`.
  *
- * With models from two or more providers (the account's runtime: Antigravity, Claude Code, Codex, a direct API, OMP) a
- * provider tab strip sits under the search field and opens on the model in use's provider; a search looks through
- * every provider. One provider shows no strip. An account name heads its rows only where two accounts share the view.
- * Nothing else: no kind badges, key hints or raw id line (the owner's call, 4 Dec 2026: "부가적인 군더더기 없애").
+ * With models from two or more providers (the account's runtime: Antigravity, Claude Code, Codex, a direct API, and
+ * each sub-provider an OMP account runs) a provider tab strip sits under the search field and opens on the model in
+ * use's provider; a search looks through every provider. One provider shows no strip. A tab lists each model once
+ * however many accounts offer it; with two or more ready accounts an `Account: Auto | 개인 | 회사` choice says which
+ * one a pick runs on (`coordinator-picker-model.ts`). Nothing else: no kind badges, key hints or raw id line (the
+ * owner's call, 4 Dec 2026: "부가적인 군더더기 없애").
  */
 
 import { Check, KeyRound, Plus, RefreshCw, Workflow } from "lucide-react";
@@ -22,10 +24,9 @@ import {
 	useRef,
 	useState,
 } from "react";
-import { ipcBackendDisplayName, ipcBackendKey, ipcBackendProviderMarkId } from "../../../shared/account-channels";
+import { ipcBackendProviderMarkId } from "../../../shared/account-channels";
 import {
 	type AccountModelDescriptor,
-	accountIdentitySubtitle,
 	enabledAccounts,
 	findAccountModel,
 	type RegisteredAccount,
@@ -48,8 +49,10 @@ import { ensureTabRuntime } from "../../stores/tab-runtime";
 import { isTabClosed, useTabsStore } from "../../stores/tabs";
 import { toast, toastError } from "../../stores/toast";
 import { useUiStore } from "../../stores/ui";
+import { useUsageOverviewStore } from "../../stores/usage-overview";
 import { BackendMark } from "../agent-backends/BackendMark";
 import {
+	BrandMark,
 	Button,
 	EmptyState,
 	IconButton,
@@ -59,6 +62,8 @@ import {
 	OptionGroup,
 	OptionRow,
 	SearchField,
+	SegmentedChoice,
+	Select,
 	SkeletonRows,
 	Spinner,
 	type TabItem,
@@ -67,40 +72,30 @@ import {
 import { SpeedModeField, ThinkingLevelField, useSpeedModeOptions } from "../layout/composer/ThinkingControl";
 import { AccountTargetNotice, useAccountTarget } from "../settings/accounts/account-target";
 import { ProviderMark } from "../settings/providers/ProviderMark";
+import {
+	AUTO_ACCOUNT,
+	accountChoices,
+	autoAccount,
+	isReady,
+	modelTabOf,
+	type PickerRow,
+	type PickerTab,
+	pickerRows,
+	providerTabsOf,
+	rowKeyOf,
+	shortAccountLabels,
+} from "./coordinator-picker-model";
 
 const DESKTOP_FLEX_BODY =
 	"p-0 [html:not([data-shell=phone])_&]:flex [html:not([data-shell=phone])_&]:flex-col [html:not([data-shell=phone])_&]:overflow-hidden";
 
-/** A provider tab's name: the brand alone (the mark beside it says the rest); else the backend's display name. */
-const PROVIDER_TAB_NAMES: Record<string, string> = {
-	claude_code: "Claude",
-	codex: "Codex",
-	antigravity: "Antigravity",
-	anthropic: "Claude API",
-	open_ai: "OpenAI API",
-	google: "Gemini API",
-	open_router: "OpenRouter",
-};
-
-/** The provider tab an account's models sit under: one per runtime and provider (all OMP accounts share one). */
-function providerTabOf(account: RegisteredAccount): string {
-	return account.kind === "omp" ? "omp" : ipcBackendKey(account.backend);
-}
-
-function providerTabName(account: RegisteredAccount): string {
-	return account.backend.kind === "omp"
-		? "OMP"
-		: (PROVIDER_TAB_NAMES[account.backend.provider] ?? ipcBackendDisplayName(account.backend));
-}
+/** Up to this many accounts the account choice is a segmented track; more read as a menu. */
+const SEGMENTED_ACCOUNTS = 3;
 
 interface CoordinatorOption {
 	key: string;
 	account: RegisteredAccount;
 	model: AccountModelDescriptor;
-}
-
-function optionKeyFor(accountId: string, model: AccountModelDescriptor): string {
-	return `${accountId}:${model.subProvider ?? ""}:${model.id}`;
 }
 
 async function verifyReplacedModelApplied(
@@ -228,38 +223,49 @@ export function CoordinatorModelPicker() {
 			? findAccountModel(selectedAccount.cachedModels, currentSelection.modelId, currentSelection.subProvider)
 			: undefined;
 
-	/** One tab per provider, in the accounts' order: its id, name and the first account's backend for its mark. */
-	const providers = useMemo(() => {
-		const list: Array<{ id: string; label: string; account: RegisteredAccount }> = [];
-		for (const account of activeAccounts) {
-			const id = providerTabOf(account);
-			if (account.cachedModels.length > 0 && !list.some(item => item.id === id))
-				list.push({ id, label: providerTabName(account), account });
-		}
-		return list;
-	}, [activeAccounts]);
+	/** One tab per provider (per sub-provider for OMP), in the accounts' order. */
+	const providers = useMemo(() => providerTabsOf(activeAccounts), [activeAccounts]);
 	const showTabs = providers.length > 1;
-	const currentTab = selectedAccount ? providerTabOf(selectedAccount) : undefined;
-	const activeTab = showTabs
-		? (providers.find(item => item.id === (pickedTab ?? currentTab))?.id ?? providers[0]?.id)
-		: undefined;
+	const currentTab = selectedAccount && currentModel ? modelTabOf(selectedAccount, currentModel) : undefined;
+	const viewTab = providers.find(item => item.id === (pickedTab ?? currentTab)) ?? providers[0];
+	const activeTab = showTabs ? viewTab?.id : undefined;
 	/** A search looks through every provider; otherwise the list is the chosen tab's. */
 	const searching = query.trim().length > 0;
 	// The chosen tab spells its provider beside the mark; the others are their marks alone (the name in their tooltip
-	// and accessible name), so any number of providers fits the picker's width without cutting a name.
+	// and accessible name), so any number of providers fits the picker's width without cutting a name. A Direct API tab
+	// wears a key, an OMP tab the OMP mark, over its provider's.
 	const providerTabs = useMemo<TabItem[]>(
 		() =>
-			providers.map(({ id, label, account }) => ({
+			providers.map(({ id, label, account, subProvider }) => ({
 				id,
 				label,
+				// An OMP tab spells its provider alone: the OMP mark on its symbol says the rest (read out in words).
+				labelContent: subProvider ? (
+					<>
+						<span className="sr-only">OMP · </span>
+						{label.replace(/^OMP · /, "")}
+					</>
+				) : undefined,
 				tooltip: label,
 				attrs: { "data-model-provider-tab": id },
 				className: id === activeTab && !searching ? undefined : "w-9 justify-center [&>.truncate]:sr-only",
 				leading: (
 					<span aria-hidden className="relative">
-						<BackendMark backend={account.backend} className="size-4" />
+						{subProvider ? (
+							<ProviderMark
+								className="size-4"
+								provider={{ id: subProvider, name: label.replace(/^OMP · /, "") }}
+							/>
+						) : (
+							<BackendMark backend={account.backend} className="size-4" />
+						)}
 						{account.kind === "direct_api" && (
 							<KeyRound className="absolute -right-1.5 -bottom-1 size-3 rounded-sm bg-(--sc-elevated)" />
+						)}
+						{subProvider && (
+							<span className="absolute -right-1.5 -bottom-1 flex rounded-sm bg-(--sc-elevated)" data-omp-badge>
+								<BrandMark size={10} />
+							</span>
 						)}
 					</span>
 				),
@@ -267,45 +273,62 @@ export function CoordinatorModelPicker() {
 		[providers, activeTab, searching],
 	);
 
-	const grouped = useMemo(() => {
-		const q = query.trim().toLowerCase();
-		const sortedAccounts = [...activeAccounts].sort((a, b) => {
-			const aCurrent = currentSelection?.accountId === a.id ? 0 : 1;
-			const bCurrent = currentSelection?.accountId === b.id ? 0 : 1;
-			return aCurrent - bCurrent;
-		});
-		const groups: Array<{ account: RegisteredAccount; models: AccountModelDescriptor[] }> = [];
-		for (const account of sortedAccounts) {
-			if (!q && activeTab && providerTabOf(account) !== activeTab) continue;
-			const backendName = ipcBackendDisplayName(account.backend).toLowerCase();
-			const accountHaystack = `${account.label} ${backendName} ${account.identity?.email ?? ""}`.toLowerCase();
-			const models = account.cachedModels.filter(model => {
-				if (!q) return true;
-				return (
-					accountHaystack.includes(q) ||
-					model.id.toLowerCase().includes(q) ||
-					model.name.toLowerCase().includes(q) ||
-					model.provider.toLowerCase().includes(q) ||
-					(model.subProvider?.toLowerCase().includes(q) ?? false)
-				);
-			});
-			if (models.length > 0) groups.push({ account, models });
-		}
-		return groups;
-	}, [activeAccounts, activeTab, currentSelection?.accountId, query]);
+	// Which account a tab's picks run on: `auto` until the person names one of its ready accounts.
+	const [, setChoiceVersion] = useState(0);
+	const choiceKey = (tab: string) => `${device ?? ""}|${tab}`;
+	const readyOf = (tab: PickerTab) => tab.accounts.filter(isReady);
+	const choiceOf = (tab: string): string => {
+		const held = accountChoices.get(choiceKey(tab));
+		const item = providers.find(candidate => candidate.id === tab);
+		const ready = item ? readyOf(item) : [];
+		return held && ready.length > 1 && ready.some(account => account.id === held) ? held : AUTO_ACCOUNT;
+	};
+	const choices = providers.map(tab => choiceOf(tab.id)).join(",");
+	const usageEntries = useUsageOverviewStore(state => (device ? undefined : state.overview?.entries));
 
-	const flatOptions = useMemo<CoordinatorOption[]>(
+	// The account in use leads, so a model is listed in its order and from its catalog.
+	const orderedAccounts = useMemo(
 		() =>
-			grouped.flatMap(({ account, models }) =>
-				models.map(model => ({
-					key: optionKeyFor(account.id, model),
-					account,
-					model,
-				})),
+			[...activeAccounts].sort(
+				(a, b) => (currentSelection?.accountId === a.id ? 0 : 1) - (currentSelection?.accountId === b.id ? 0 : 1),
 			),
-		[grouped],
+		[activeAccounts, currentSelection?.accountId],
 	);
-	const indexByKey = useMemo(() => new Map(flatOptions.map((opt, idx) => [opt.key, idx])), [flatOptions]);
+	// biome-ignore lint/correctness/useExhaustiveDependencies: `choices` stands for `choiceOf`'s answers.
+	const rows = useMemo(
+		() => pickerRows(orderedAccounts, searching ? providers : viewTab ? [viewTab] : [], choiceOf, query),
+		[orderedAccounts, providers, viewTab, searching, query, choices],
+	);
+	/** A search's matches by provider (headed only when two or more providers match); else the one tab's. */
+	const sections = useMemo(() => {
+		const list: Array<{ tab: PickerTab; rows: PickerRow[] }> = [];
+		for (const row of rows) {
+			const section = list.find(item => item.tab.id === row.tab);
+			if (section) section.rows.push(row);
+			else {
+				const tab = providers.find(item => item.id === row.tab);
+				if (tab) list.push({ tab, rows: [row] });
+			}
+		}
+		return list;
+	}, [rows, providers]);
+	const flatOptions = useMemo(() => sections.flatMap(section => section.rows), [sections]);
+	const indexByKey = useMemo(() => new Map(flatOptions.map((row, idx) => [row.key, idx])), [flatOptions]);
+
+	/** The account a row's pick runs on: the tab's named account, else auto's. */
+	const accountFor = (row: PickerRow): RegisteredAccount => {
+		const chosen = choiceOf(row.tab);
+		return (
+			(chosen === AUTO_ACCOUNT
+				? autoAccount(row.accounts, currentSelection?.accountId, usageEntries, Date.now())
+				: row.accounts.find(account => account.id === chosen)) ?? row.accounts[0]
+		);
+	};
+	const optionFor = (row: PickerRow, account = accountFor(row)): CoordinatorOption => ({
+		key: row.key,
+		account,
+		model: findAccountModel(account.cachedModels, row.model.id, row.model.subProvider) ?? row.model,
+	});
 
 	useEffect(() => {
 		setActiveIndex(index => Math.min(index, Math.max(0, flatOptions.length - 1)));
@@ -313,7 +336,7 @@ export function CoordinatorModelPicker() {
 
 	// The picker opens on the model in use, so its footer and effort row describe that model from the start; once it
 	// is listed (accounts can load after the open), or as soon as the person types a query.
-	const currentKey = selectedAccount && currentModel ? optionKeyFor(selectedAccount.id, currentModel) : undefined;
+	const currentKey = currentTab && currentModel ? rowKeyOf(currentTab, currentModel) : undefined;
 	useEffect(() => {
 		if (!seedHighlight.current) return;
 		if (query) {
@@ -331,7 +354,8 @@ export function CoordinatorModelPicker() {
 	}, [activeIndex]);
 
 	const selectOption = useCallback(
-		async (option: CoordinatorOption) => {
+		/** `stay`: an account choice that moved the model in use keeps the picker open on it. */
+		async (option: CoordinatorOption, stay = false) => {
 			if (isStreaming) {
 				toast({ variant: "warning", message: t("modelPicker.switchBusy") });
 				return;
@@ -391,7 +415,7 @@ export function CoordinatorModelPicker() {
 					}
 				}
 				await refreshModelState(effectiveTabId);
-				close();
+				if (!stay) close();
 			} catch (cause) {
 				toastError({ title: t("modelPicker.failed"), error: cause });
 			} finally {
@@ -402,12 +426,39 @@ export function CoordinatorModelPicker() {
 	);
 
 	const switchTab = (id: string) => {
+		// The tab already in view, unfiltered: nothing to reset, the highlight stays where it is.
+		if (id === activeTab && !searching) return;
 		setPickedTab(id);
 		setQuery("");
 		setActiveIndex(0);
 		// Back on the model in use's tab, its row is highlighted again.
 		seedHighlight.current = true;
 	};
+
+	/**
+	 * The person names a tab's account (or Auto): its rows narrow to that account's, and the model in use, when it is
+	 * this tab's and the account offers it, moves there at once (the picker stays open on it).
+	 */
+	const chooseAccount = (tab: PickerTab, value: string) => {
+		accountChoices.set(choiceKey(tab.id), value);
+		setChoiceVersion(version => version + 1);
+		if (tab.id !== currentTab || !currentModel || !selectedAccount || currentKey === undefined) return;
+		const offering = tab.accounts.filter(account =>
+			findAccountModel(account.cachedModels, currentModel.id, currentModel.subProvider),
+		);
+		const target =
+			value === AUTO_ACCOUNT
+				? autoAccount(offering, selectedAccount.id, usageEntries, Date.now())
+				: offering.find(account => account.id === value);
+		if (!target || target.id === selectedAccount.id) return;
+		void selectOption(
+			optionFor({ key: currentKey, tab: tab.id, model: currentModel, accounts: offering }, target),
+			true,
+		);
+	};
+	/** The tab whose account choice shows: the one in view with two or more ready accounts, never in a search. */
+	const accountTab = !searching && viewTab && readyOf(viewTab).length > 1 ? viewTab : undefined;
+	const accountLabels = useMemo(() => (accountTab ? shortAccountLabels(accountTab) : null), [accountTab]);
 
 	const onKeyDown = (event: ReactKeyboardEvent<HTMLInputElement>) => {
 		if (isImeKeyEvent(event)) return;
@@ -427,8 +478,8 @@ export function CoordinatorModelPicker() {
 		}
 		if (event.key === "Enter") {
 			event.preventDefault();
-			const option = flatOptions[activeIndex];
-			if (option) void selectOption(option);
+			const row = flatOptions[activeIndex];
+			if (row) void selectOption(optionFor(row));
 		}
 	};
 
@@ -506,6 +557,59 @@ export function CoordinatorModelPicker() {
 					/>
 				)}
 
+				{accountTab && accountLabels && (
+					<div
+						className="flex shrink-0 items-center gap-2 border-b border-(--sc-divider) px-2 py-1"
+						data-model-picker-account={accountTab.id}
+					>
+						<span className="shrink-0 text-sc-xs text-(--sc-text-muted)" id={`${listboxId}-account`}>
+							{t("modelPicker.account.label")}
+						</span>
+						{readyOf(accountTab).length <= SEGMENTED_ACCOUNTS ? (
+							<SegmentedChoice
+								aria-labelledby={`${listboxId}-account`}
+								className="min-w-0 [&>button]:h-6"
+								disabled={switchingKey !== null || isStreaming}
+								fit="content"
+								onChange={value => chooseAccount(accountTab, value)}
+								optionAttr="data-model-account-choice"
+								options={[
+									{
+										value: AUTO_ACCOUNT,
+										label: t("modelPicker.account.auto"),
+										name: t("modelPicker.account.autoHint"),
+									},
+									...readyOf(accountTab).map(account => ({
+										value: account.id,
+										label: accountLabels.get(account.id) ?? account.label,
+										name: account.label,
+									})),
+								]}
+								selectOnArrow={false}
+								value={choiceOf(accountTab.id)}
+							/>
+						) : (
+							<div className="min-w-0 flex-1">
+								<Select
+									aria-labelledby={`${listboxId}-account`}
+									controlSize="sm"
+									data-model-account-select
+									disabled={switchingKey !== null || isStreaming}
+									onChange={event => chooseAccount(accountTab, event.currentTarget.value)}
+									options={[
+										{ value: AUTO_ACCOUNT, label: t("modelPicker.account.auto") },
+										...readyOf(accountTab).map(account => ({
+											value: account.id,
+											label: accountLabels.get(account.id) ?? account.label,
+										})),
+									]}
+									title={t("modelPicker.account.autoHint")}
+									value={choiceOf(accountTab.id)}
+								/>
+							</div>
+						)}
+					</div>
+				)}
 				{retiredSelection && (
 					<InlineNotice title={t("modelPicker.retired", { model: currentSelection.modelId })} tone="warning" />
 				)}
@@ -554,22 +658,16 @@ export function CoordinatorModelPicker() {
 							size="sm"
 							title={t("modelPicker.noAccountsTitle")}
 						/>
-					) : grouped.length === 0 ? (
+					) : flatOptions.length === 0 ? (
 						<EmptyState size="sm" title={t("modelPicker.noMatch", { query })} />
 					) : (
-						grouped.map(({ account, models }) => {
-							// The account's name, and who it is only where another listed account has the same name.
-							const identity = grouped.some(
-								other => other.account.id !== account.id && other.account.label === account.label,
-							)
-								? accountIdentitySubtitle(account)
-								: null;
-							const groupLabel = identity ? `${account.label} · ${identity}` : account.label;
-							const rows = models.map(model => {
-								const key = optionKeyFor(account.id, model);
-								const optionIndex = indexByKey.get(key);
+						sections.map(({ tab, rows: sectionRows }) => {
+							const items = sectionRows.map(row => {
+								const { model } = row;
+								const account = accountFor(row);
+								const optionIndex = indexByKey.get(row.key);
 								const isActive = optionIndex !== undefined && optionIndex === activeIndex;
-								const isCurrent = currentSelection?.accountId === account.id && model === currentModel;
+								const isCurrent = row.key === currentKey;
 								const subMarkId = model.subProvider ?? ipcBackendProviderMarkId(account.backend);
 								return (
 									<OptionRow
@@ -580,8 +678,8 @@ export function CoordinatorModelPicker() {
 										data-option-index={optionIndex}
 										disabled={switchingKey !== null || isStreaming}
 										id={optionIndex === undefined ? undefined : `${listboxId}-option-${optionIndex}`}
-										key={key}
-										onClick={() => void selectOption({ key, account, model })}
+										key={row.key}
+										onClick={() => void selectOption(optionFor(row, account))}
 										onMouseEnter={() => {
 											if (optionIndex !== undefined) setActiveIndex(optionIndex);
 										}}
@@ -610,7 +708,7 @@ export function CoordinatorModelPicker() {
 												{formatTokens(model.contextWindow, { trimZero: true })}
 											</span>
 										)}
-										{switchingKey === key && <Spinner size="sm" spin />}
+										{switchingKey === row.key && <Spinner size="sm" spin />}
 										{isCurrent && (
 											<Check
 												aria-label={t("modelPicker.current")}
@@ -620,19 +718,14 @@ export function CoordinatorModelPicker() {
 									</OptionRow>
 								);
 							});
-							// One account in view: its rows alone, no header to read past.
-							return grouped.length > 1 ? (
-								<OptionGroup data-account-model-group={account.id} key={account.id} label={groupLabel}>
-									{rows}
+							// One provider in view: its rows alone, no header to read past.
+							return sections.length > 1 ? (
+								<OptionGroup data-model-provider-group={tab.id} key={tab.id} label={tab.label}>
+									{items}
 								</OptionGroup>
 							) : (
-								<div
-									aria-label={groupLabel}
-									data-account-model-group={account.id}
-									key={account.id}
-									role="group"
-								>
-									{rows}
+								<div aria-label={tab.label} data-model-provider-group={tab.id} key={tab.id} role="group">
+									{items}
 								</div>
 							);
 						})

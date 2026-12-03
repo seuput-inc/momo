@@ -104,6 +104,7 @@ fn model(
         service_tiers: None,
         reasoning_efforts: Vec::new(),
         speed_modes: Vec::new(),
+        aliases: Vec::new(),
     }
 }
 
@@ -195,7 +196,7 @@ pub fn effort_variant_of<'a>(
     models: &'a [AccountModelDescriptor],
     id: &str,
 ) -> Option<(&'a AccountModelDescriptor, &'a str)> {
-    if models.iter().any(|model| model.id == id) {
+    if models.iter().any(|model| model.answers_to(id)) {
         return None;
     }
     models.iter().find_map(|model| {
@@ -257,25 +258,34 @@ pub(super) fn model_name_from_description(description: &str) -> Option<String> {
 /// a CLI that reports no resolved id) is dropped, so the model shows once under its own name with its own row; an
 /// alias that is the only row of its model stays, runnable under its own id.
 pub(super) fn settle_alias_rows(
-    models: Vec<AccountModelDescriptor>,
+    mut models: Vec<AccountModelDescriptor>,
     aliases: &[bool],
 ) -> Vec<AccountModelDescriptor> {
-    let concrete: Vec<(Option<String>, String, String)> = models
-        .iter()
-        .zip(aliases)
-        .filter(|(_, alias)| !**alias)
-        .map(|(m, _)| (m.sub_provider.clone(), m.id.clone(), m.name.to_lowercase()))
-        .collect();
+    let mut dropped = vec![false; models.len()];
+    for i in (0..models.len()).filter(|&i| aliases.get(i) == Some(&true)) {
+        let name = models[i].name.to_lowercase();
+        let Some(at) = (0..models.len()).find(|&j| {
+            aliases.get(j) != Some(&true)
+                && models[j].sub_provider == models[i].sub_provider
+                && (models[j].id == models[i].id || models[j].name.to_lowercase() == name)
+        }) else {
+            continue;
+        };
+        // The model's own row stays; an id saved on the alias (`default`) still finds it.
+        dropped[i] = true;
+        let ids: Vec<String> = std::iter::once(models[i].id.clone())
+            .chain(models[i].aliases.clone())
+            .collect();
+        for id in ids {
+            if id != models[at].id && !models[at].aliases.contains(&id) {
+                models[at].aliases.push(id);
+            }
+        }
+    }
     models
         .into_iter()
-        .zip(aliases)
-        .filter(|(m, alias)| {
-            !**alias
-                || !concrete.iter().any(|(sub, id, name)| {
-                    *sub == m.sub_provider && (*id == m.id || *name == m.name.to_lowercase())
-                })
-        })
-        .map(|(m, _)| m)
+        .zip(dropped)
+        .filter_map(|(m, dropped)| (!dropped).then_some(m))
         .collect()
 }
 

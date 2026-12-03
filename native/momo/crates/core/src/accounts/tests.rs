@@ -908,6 +908,50 @@ fn a_stored_claude_default_alias_loads_as_its_model_name() {
     );
 }
 
+/// A role saved on Claude Code's `default` alias keeps its effort and Fast once the catalog folded that row into the
+/// model it names (`aliases`), even with that model listed after another.
+#[test]
+fn a_role_saved_on_the_claude_default_alias_keeps_its_effort_and_fast() {
+    let profile = tempfile::tempdir().unwrap();
+    fs::create_dir_all(profile.path().join("accounts/claude_code/fixture")).unwrap();
+    let reg = AccountRegistry::new(profile.path());
+    fs::write(
+        reg.accounts_file(),
+        json!({"version": 2, "revision": 0, "accounts": [{
+            "id": "claude", "kind": "provider_cli",
+            "backend": {"kind": "provider_cli", "provider": "claude_code"},
+            "label": "Claude Code", "enabled": true,
+            "storageSpec": {"kind": "managed_cli_home", "isolated": true, "relative_dir": "claude_code/fixture",
+                "env_var": "CLAUDE_CONFIG_DIR"},
+            "status": {"state": "ready"}, "createdAtMs": 1, "updatedAtMs": 1, "modelsSource": "live",
+            "cachedModels": [
+                {"id": "sonnet", "name": "Sonnet 5.5", "provider": "anthropic", "reasoningEfforts": ["low", "high"]},
+                {"id": "opus", "name": "Opus 5.5", "provider": "anthropic", "aliases": ["default"],
+                    "reasoningEfforts": ["low", "high", "max"], "serviceTiers": ["fast"]},
+            ],
+        }]})
+        .to_string(),
+    )
+    .unwrap();
+    let saved = reg.orchestration_update(OrchestrationConfig {
+        worker: Some(AccountModelRef {
+            account_id: "claude".into(),
+            model_id: "default".into(),
+            sub_provider: None,
+            speed: crate::agent::SpeedMode::Fast,
+            effort: Some("max".into()),
+        }),
+        ..OrchestrationConfig::default()
+    });
+    assert!(saved.ok, "{:?}", saved.error);
+    let worker = reg.orchestration_get().unwrap().config.worker.unwrap();
+    assert_eq!(worker.model_id, "default");
+    assert_eq!(worker.effort.as_deref(), Some("max"));
+    assert_eq!(worker.speed, crate::agent::SpeedMode::Fast);
+    let listed = reg.list().unwrap();
+    assert_eq!(listed.accounts[0].cached_models[1].aliases, ["default"]);
+}
+
 #[test]
 fn orchestration_crud_validates_accounts_and_remove_clears_dangling_refs() {
     let profile = tempfile::tempdir().unwrap();
@@ -2477,6 +2521,7 @@ async fn codex_r4_omp_raw_ids_case_insensitive_azure_scrub_cleanup_tombstone_and
                 service_tiers: None,
                 reasoning_efforts: Vec::new(),
                 speed_modes: Vec::new(),
+                aliases: Vec::new(),
             },
             AccountModelDescriptor {
                 id: "anthropic/claude-sonnet-4-6".to_owned(),
@@ -2488,6 +2533,7 @@ async fn codex_r4_omp_raw_ids_case_insensitive_azure_scrub_cleanup_tombstone_and
                 service_tiers: None,
                 reasoning_efforts: Vec::new(),
                 speed_modes: Vec::new(),
+                aliases: Vec::new(),
             },
         ])
         .unwrap()
@@ -2629,6 +2675,7 @@ async fn codex_r5_scoped_omp_sync_expanded_scrub_pre_commit_tombstone_and_cancel
                 service_tiers: None,
                 reasoning_efforts: Vec::new(),
                 speed_modes: Vec::new(),
+                aliases: Vec::new(),
             }]
         )
         .unwrap()
@@ -2866,6 +2913,7 @@ fn codex_r6_utf8_env_scrub_safe_tombstone_vs_active_account_and_openrouter_auto(
                     service_tiers: None,
                     reasoning_efforts: Vec::new(),
                     speed_modes: Vec::new(),
+                    aliases: Vec::new(),
                 },
                 AccountModelDescriptor {
                     id: "anthropic/claude-sonnet-4-6".to_owned(),
@@ -2877,6 +2925,7 @@ fn codex_r6_utf8_env_scrub_safe_tombstone_vs_active_account_and_openrouter_auto(
                     service_tiers: None,
                     reasoning_efforts: Vec::new(),
                     speed_modes: Vec::new(),
+                    aliases: Vec::new(),
                 },
             ],
         )
@@ -3200,6 +3249,7 @@ async fn codex_r9_aws_sso_isolation_sync_omp_ok_and_cancel_residual_cleanup() {
                 service_tiers: None,
                 reasoning_efforts: Vec::new(),
                 speed_modes: Vec::new(),
+                aliases: Vec::new(),
             }],
         )
         .unwrap();
@@ -3217,6 +3267,7 @@ async fn codex_r9_aws_sso_isolation_sync_omp_ok_and_cancel_residual_cleanup() {
                 service_tiers: None,
                 reasoning_efforts: Vec::new(),
                 speed_modes: Vec::new(),
+                aliases: Vec::new(),
             }],
         )
         .unwrap();

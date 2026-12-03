@@ -153,6 +153,7 @@ it("reads and refreshes the paired Antigravity account catalog and switches on i
 		label: "Desktop CLI",
 		backend: { kind: "provider_cli", provider: "antigravity" },
 		storage: { kind: "managed_cli_home" },
+		status: { state: "ready" },
 		cachedModels: [{ id: "neon-high", name: "Gemini 4 Neon (High)", provider: "google" }],
 	};
 	const list = vi.fn(async () => ({ accounts: [row], revision: 1 }));

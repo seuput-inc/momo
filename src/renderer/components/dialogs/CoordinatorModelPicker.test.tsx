@@ -2,7 +2,7 @@ import { parseHTML } from "linkedom";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { RegisteredAccount } from "../../../shared/accounts";
+import type { AccountModelDescriptor, RegisteredAccount } from "../../../shared/accounts";
 import { emptyOrchestrationConfig } from "../../../shared/orchestration";
 import { I18nProvider, loadLocale, setLanguageOverride, translate } from "../../lib/i18n";
 import { FocusedRuntimeProvider } from "../../lib/tab-runtime-provider";
@@ -22,7 +22,9 @@ import { ensureTabRuntime } from "../../stores/tab-runtime";
 import { useTabsStore } from "../../stores/tabs";
 import { useToastStore } from "../../stores/toast";
 import { useUiStore } from "../../stores/ui";
+import { useUsageOverviewStore } from "../../stores/usage-overview";
 import { CoordinatorModelPicker } from "./CoordinatorModelPicker";
+import { accountChoices } from "./coordinator-picker-model";
 import { ModelPicker } from "./ModelPicker";
 
 const { document, window, Event, HTMLElement, Node, Element } = parseHTML("<html><body></body></html>");
@@ -54,6 +56,8 @@ afterEach(async () => {
 	useOrchestrationStore.getState().reset();
 	useUiStore.setState({ modelPickerOpen: false, destination: "session", settingsTab: "general" });
 	useSessionStore.setState({ isStreaming: false });
+	useUsageOverviewStore.setState({ overview: null });
+	accountChoices.clear();
 });
 
 function mount(tabId: string | null = null, Picker = CoordinatorModelPicker) {
@@ -466,8 +470,9 @@ describe("CoordinatorModelPicker", () => {
 		}
 	});
 
-	it("disambiguates two OMP sub-providers sharing the same model id", async () => {
+	it("splits OMP by sub-provider into tabs wearing the OMP mark, each listing its own rows", async () => {
 		const setSelection = vi.fn(async () => ({ ok: true, error: null }));
+		const sonnet = { id: "claude-sonnet-4-6", name: "Claude Sonnet 4.6", provider: "omp", contextWindow: 200_000 };
 		const ompAccount: RegisteredAccount = {
 			id: "acct_omp",
 			kind: "omp",
@@ -478,20 +483,10 @@ describe("CoordinatorModelPicker", () => {
 			storage: { kind: "omp_profile", isolated: true },
 			customBaseUrl: null,
 			cachedModels: [
-				{
-					id: "claude-sonnet-4-6",
-					name: "Claude Sonnet 4.6",
-					provider: "omp",
-					subProvider: "anthropic",
-					contextWindow: 200_000,
-				},
-				{
-					id: "claude-sonnet-4-6",
-					name: "Claude Sonnet 4.6",
-					provider: "omp",
-					subProvider: "bedrock",
-					contextWindow: 200_000,
-				},
+				{ ...sonnet, subProvider: "anthropic" },
+				{ ...sonnet, subProvider: "bedrock" },
+				{ id: "gpt-6.2", name: "GPT-6.2", provider: "omp", subProvider: "openai" },
+				{ id: "gemini-4-neon", name: "Gemini 4 Neon", provider: "omp", subProvider: "google" },
 			],
 			status: { state: "ready" },
 			createdAtMs: 1,
@@ -499,7 +494,7 @@ describe("CoordinatorModelPicker", () => {
 			lastVerifiedAtMs: 1,
 		};
 		Reflect.set(window, "omp", {
-			accounts: { list: vi.fn(async () => ({ accounts: [ompAccount], revision: 1 })) },
+			accounts: { list: vi.fn(async () => ({ accounts: [ompAccount, ACCOUNTS[0]], revision: 1 })) },
 			orchestration: {
 				get: vi.fn(async () => ({
 					config: {
@@ -521,14 +516,68 @@ describe("CoordinatorModelPicker", () => {
 		await mount();
 		await act(async () => {});
 
-		const options = [...document.body.querySelectorAll("[data-model-option]")] as HTMLElement[];
-		expect(options).toHaveLength(2);
-		expect(options[0]?.getAttribute("data-model-sub-provider")).toBe("anthropic");
-		expect(options[1]?.getAttribute("data-model-sub-provider")).toBe("bedrock");
-		expect(options[0]?.id).not.toBe(options[1]?.id);
+		const tabs = [...document.body.querySelectorAll("[data-model-provider-tabs] [role=tab]")] as HTMLElement[];
+		expect(tabs.map(tab => tab.getAttribute("data-tab-id"))).toEqual([
+			"omp:anthropic",
+			"omp:bedrock",
+			"omp:openai",
+			"omp:google",
+			"provider_cli:claude_code",
+		]);
+		expect(tabs.map(tab => tab.querySelector(".truncate")?.textContent)).toEqual([
+			"OMP · Anthropic",
+			"OMP · Bedrock",
+			"OMP · OpenAI",
+			"OMP · Google",
+			"Claude",
+		]);
+		// Every OMP tab wears the OMP mark over its provider's; the Claude Code tab does not.
+		expect(tabs.map(tab => Boolean(tab.querySelector("[data-omp-badge]")))).toEqual([true, true, true, true, false]);
+		const selected = () =>
+			document.body.querySelector("[data-model-provider-tabs] [aria-selected=true]")?.getAttribute("data-tab-id");
+		expect(selected()).toBe("omp:bedrock");
+		let options = [...document.body.querySelectorAll("[data-model-option]")] as HTMLElement[];
+		expect(options.map(option => option.getAttribute("data-model-sub-provider"))).toEqual(["bedrock"]);
+		expect(options[0]?.getAttribute("aria-selected")).toBe("true");
+
+		await act(async () => document.body.querySelector<HTMLElement>('[data-tab-id="omp:anthropic"]')?.click());
+		options = [...document.body.querySelectorAll("[data-model-option]")] as HTMLElement[];
+		expect(options.map(option => option.getAttribute("data-model-sub-provider"))).toEqual(["anthropic"]);
 		expect(options[0]?.getAttribute("aria-selected")).toBe("false");
-		expect(options[1]?.getAttribute("aria-selected")).toBe("true");
+		await act(async () => options[0]?.click());
+		expect(setSelection).toHaveBeenCalledWith({
+			tabId: "tab-omp",
+			accountId: "acct_omp",
+			modelId: "claude-sonnet-4-6",
+			subProvider: "anthropic",
+		});
 	});
+
+	it("shows no tab strip for an OMP account running one sub-provider alone", async () => {
+		const ompAccount = {
+			...ACCOUNTS[0],
+			id: "acct_omp",
+			kind: "omp",
+			backend: { kind: "omp" },
+			storage: { kind: "omp_profile", isolated: true },
+			cachedModels: [
+				{ id: "claude-sonnet-4-6", name: "Claude Sonnet 4.6", provider: "omp", subProvider: "anthropic" },
+				{ id: "claude-opus-4-6", name: "Claude Opus 4.6", provider: "omp", subProvider: "anthropic" },
+			],
+		} as RegisteredAccount;
+		Reflect.set(window, "omp", {
+			accounts: { list: vi.fn(async () => ({ accounts: [ompAccount], revision: 1 })) },
+			orchestration: { get: vi.fn(async () => ({ config: emptyOrchestrationConfig(), revision: 1 })) },
+			tabs: { setSelection: vi.fn(async () => ({ ok: true })) },
+		});
+		useTabsStore.setState({ activeTabId: "tab-omp-one" });
+		useUiStore.setState({ modelPickerOpen: true });
+		await mount();
+		await act(async () => {});
+		expect(document.body.querySelector("[data-model-provider-tabs]")).toBeNull();
+		expect(document.body.querySelectorAll("[data-model-option]").length).toBe(2);
+	});
+
 	it.each([true, false])("refreshes the selected tab's speed when the old model supports Fast = %s", async oldFast => {
 		const tab = "speed-tab";
 		useTabsStore.setState({ activeTabId: tab });
@@ -809,9 +858,9 @@ describe("CoordinatorModelPicker", () => {
 			await open([agy, ACCOUNTS[0], ACCOUNTS[1], codex], { accountId: "acct_work", modelId: "claude-opus-4-6" });
 			expect(tabNames()).toEqual(["Antigravity", "Claude", "Codex"]);
 			expect(selectedTab()).toBe("provider_cli:claude_code");
-			// Two Claude accounts share the tab: each heads its rows by name, the one in use first.
+			// Two Claude accounts share the tab: one list, no account headers, the one in use's models first.
 			expect(rowNames()).toEqual(["Claude Opus 4.6", "Claude Sonnet 4.6"]);
-			expect(groupHeaders()).toEqual(["Claude Work", "Claude Personal"]);
+			expect(groupHeaders()).toEqual([]);
 
 			await act(async () =>
 				document.body.querySelector<HTMLElement>('[data-tab-id="provider_cli:antigravity"]')?.click(),
@@ -856,6 +905,188 @@ describe("CoordinatorModelPicker", () => {
 				expect(text).not.toContain(clutter);
 			expect(document.body.querySelector("[data-model-picker-footer] kbd")).toBeNull();
 			expect(document.body.querySelector("[data-model-picker-manage-accounts]")).not.toBeNull();
+		});
+
+		describe("accounts of one provider", () => {
+			const model = (id: string, name: string) => ({ id, name, provider: "anthropic", contextWindow: 200_000 });
+			const OPUS = model("claude-opus-5-5", "Opus 5.5");
+			const FABLE = model("claude-fable-5-2", "Fable 5.2");
+			const SONNET = model("claude-sonnet-5-5", "Sonnet 5.5");
+			const HAIKU = model("claude-haiku-5-5", "Haiku 5.5");
+			const claude = (
+				id: string,
+				label: string,
+				cachedModels: AccountModelDescriptor[] = [OPUS, FABLE, SONNET, HAIKU],
+			) =>
+				({
+					...ACCOUNTS[0],
+					id,
+					label,
+					identity: { email: `${id}@example.com` },
+					cachedModels,
+				}) as RegisteredAccount;
+			const personal = claude("personal", "Claude Code (개인)");
+			const work = claude("work", "Claude Code (회사)", [OPUS, SONNET, FABLE]);
+			let setSelection = vi.fn();
+
+			async function openWith(
+				accounts: RegisteredAccount[],
+				selection = { accountId: "personal", modelId: OPUS.id },
+			) {
+				setSelection = vi.fn(async () => ({ ok: true }));
+				Reflect.set(window, "omp", {
+					accounts: { list: vi.fn(async () => ({ accounts, revision: 1 })) },
+					orchestration: {
+						get: vi.fn(async () => ({ config: emptyOrchestrationConfig(), revision: 1 })),
+						update: vi.fn(async ({ config }: { config: object }) => ({ ok: true, config, revision: 2 })),
+					},
+					tabs: { setSelection },
+				});
+				useTabsStore.setState({ activeTabId: "tab-accounts" });
+				useAccountsStore.getState().recordTabSelection("tab-accounts", { ...selection, subProvider: null });
+				useUiStore.setState({ modelPickerOpen: true });
+				await mount();
+				await act(async () => {});
+			}
+			const choices = () =>
+				[...document.body.querySelectorAll("[data-model-account-choice]")].map(choice => choice.textContent);
+			const heldChoice = () =>
+				document.body
+					.querySelector("[data-model-account-choice][aria-checked=true]")
+					?.getAttribute("data-model-account-choice");
+			const choose = (value: string) =>
+				act(async () => {
+					document.body.querySelector<HTMLElement>(`[data-model-account-choice="${value}"]`)?.click();
+					await vi.dynamicImportSettled();
+				});
+			const clickRow = (name: string) =>
+				act(async () => {
+					const row = [...document.body.querySelectorAll<HTMLElement>("[data-model-option]")].find(
+						item => item.querySelector(".truncate")?.textContent === name,
+					);
+					row?.click();
+					await vi.dynamicImportSettled();
+				});
+			const picked = () => setSelection.mock.calls.map(([call]) => [call.accountId, call.modelId]);
+
+			it("lists each model once, with no account headers, and an Auto | 개인 | 회사 choice", async () => {
+				await openWith([personal, work]);
+				expect(rowNames()).toEqual(["Opus 5.5", "Fable 5.2", "Sonnet 5.5", "Haiku 5.5"]);
+				expect(groupHeaders()).toEqual([]);
+				expect(document.body.querySelectorAll("[data-account-model-group]").length).toBe(0);
+				expect(choices()).toEqual(["Auto", "개인", "회사"]);
+				expect(heldChoice()).toBe("auto");
+				expect(document.body.querySelector("[data-model-account-select]")).toBeNull();
+			});
+
+			it("shows no account choice for one account, one ready account, or a search", async () => {
+				await openWith([personal]);
+				expect(document.body.querySelector("[data-model-picker-account]")).toBeNull();
+				await act(async () => root?.unmount());
+				root = null;
+				await openWith([personal, { ...work, status: { state: "needs_auth" } } as RegisteredAccount]);
+				expect(document.body.querySelector("[data-model-picker-account]")).toBeNull();
+				expect(rowNames()).toEqual(["Opus 5.5", "Fable 5.2", "Sonnet 5.5", "Haiku 5.5"]);
+				await act(async () => root?.unmount());
+				root = null;
+				await openWith([personal, work]);
+				expect(document.body.querySelector("[data-model-picker-account]")).not.toBeNull();
+				await typeQuery("sonnet");
+				expect(document.body.querySelector("[data-model-picker-account]")).toBeNull();
+			});
+
+			it("Auto keeps the account in use while it has room, else takes the one with the most left", async () => {
+				await openWith([personal, work]);
+				await clickRow("Sonnet 5.5");
+				expect(picked()).toEqual([["personal", SONNET.id]]);
+				await act(async () => root?.unmount());
+				root = null;
+				useUsageOverviewStore.setState({
+					overview: {
+						entries: [
+							{ accountId: "personal", peak: 1, state: { state: "ok" } },
+							{ accountId: "work", peak: 0.3, state: { state: "ok" } },
+						],
+					} as never,
+				});
+				await openWith([personal, work]);
+				await clickRow("Sonnet 5.5");
+				expect(picked()).toEqual([["work", SONNET.id]]);
+			});
+
+			it("a named account narrows the list, moves the model in use there at once, and runs the next pick", async () => {
+				await openWith([personal, work]);
+				await choose("work");
+				// Opus is in use on 개인 and 회사 offers it: it moves now and the picker stays open on it.
+				expect(picked()).toEqual([["work", OPUS.id]]);
+				expect(useUiStore.getState().modelPickerOpen).toBe(true);
+				expect(heldChoice()).toBe("work");
+				expect(rowNames()).toEqual(["Opus 5.5", "Sonnet 5.5", "Fable 5.2"]);
+				await clickRow("Fable 5.2");
+				expect(picked()).toEqual([
+					["work", OPUS.id],
+					["work", FABLE.id],
+				]);
+			});
+
+			it("back to Auto on the account now in use moves nothing; Auto then picks on it", async () => {
+				await openWith([personal, work], { accountId: "work", modelId: OPUS.id });
+				await choose("personal");
+				expect(picked()).toEqual([["personal", OPUS.id]]);
+				await choose("auto");
+				expect(picked()).toEqual([["personal", OPUS.id]]);
+				expect(rowNames()).toEqual(["Opus 5.5", "Fable 5.2", "Sonnet 5.5", "Haiku 5.5"]);
+				// A model only 개인 offers runs there whatever account auto would keep.
+				await clickRow("Haiku 5.5");
+				expect(picked().at(-1)).toEqual(["personal", HAIKU.id]);
+			});
+
+			it("a search lists each matching model once per provider", async () => {
+				await openWith([personal, work, codex]);
+				await typeQuery("5.5");
+				expect(rowNames()).toEqual(["Opus 5.5", "Sonnet 5.5", "Haiku 5.5"]);
+				expect(groupHeaders()).toEqual([]);
+				await typeQuery("2");
+				// Claude's match once, then Codex's, each under its provider.
+				expect(rowNames()).toEqual(["Fable 5.2", "GPT-6.2 Sol"]);
+				expect(groupHeaders()).toEqual(["Claude", "Codex"]);
+			});
+
+			it("four or more accounts choose from a menu", async () => {
+				await openWith([personal, work, claude("lab", "Claude Code (연구)"), claude("team", "Claude Code (팀)")]);
+				expect(document.body.querySelector("[data-model-account-select]")).not.toBeNull();
+				expect(choices()).toEqual([]);
+				const options = [...document.body.querySelectorAll("[data-model-account-select] option")];
+				expect(options.map(option => option.textContent)).toEqual(["Auto", "개인", "회사", "연구", "팀"]);
+			});
+
+			it("a chat saved on Claude Code's `default` finds the model it was folded into, not listed first", async () => {
+				const aliased = claude("personal", "Claude Code (개인)", [
+					SONNET,
+					{ ...model("opus", "Opus 5.5"), aliases: ["default"] },
+				]);
+				Object.assign(aliased, { modelsSource: "live" });
+				await openWith([aliased], { accountId: "personal", modelId: "default" });
+				const rows = [...document.body.querySelectorAll("[data-model-option]")];
+				expect(rows.map(row => row.getAttribute("aria-selected"))).toEqual(["false", "true"]);
+				expect(document.body.textContent).not.toContain(translate("modelPicker.retired", { model: "default" }));
+				expect(
+					document.body.querySelector("[aria-activedescendant]")?.getAttribute("aria-activedescendant"),
+				).toMatch(/-option-1$/);
+			});
+
+			it("clicking the provider tab already in view keeps the highlight", async () => {
+				await open([agy, personal, work], { accountId: "personal", modelId: OPUS.id });
+				const active = () =>
+					document.body.querySelector("[aria-activedescendant]")?.getAttribute("aria-activedescendant");
+				await key("ArrowDown");
+				await key("ArrowDown");
+				expect(active()).toMatch(/-option-2$/);
+				await act(async () =>
+					document.body.querySelector<HTMLElement>('[data-tab-id="provider_cli:claude_code"]')?.click(),
+				);
+				expect(active()).toMatch(/-option-2$/);
+			});
 		});
 	});
 

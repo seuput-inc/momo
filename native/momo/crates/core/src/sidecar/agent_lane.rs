@@ -1337,7 +1337,7 @@ impl AgentBackend {
             .cached_models
             .into_iter()
             .find(|m| {
-                m.id == model_id
+                m.answers_to(model_id)
                     && (m.sub_provider.is_none()
                         || sub_provider.is_none()
                         || m.sub_provider.as_deref() == sub_provider)
@@ -1350,10 +1350,12 @@ impl AgentBackend {
         model_id: &str,
         sub_provider: Option<&str>,
     ) -> SpeedSupport {
-        let tiers = self
-            .descriptor(account_id, model_id, sub_provider)
-            .and_then(|m| m.service_tiers);
-        speed::speed_support(self.backend, model_id, sub_provider, tiers.as_deref())
+        // A saved alias (`default`) reads as the model it names: its tiers and, unreported, its id's Fast.
+        let (model_id, tiers) = match self.descriptor(account_id, model_id, sub_provider) {
+            Some(m) => (m.id, m.service_tiers),
+            None => (model_id.to_owned(), None),
+        };
+        speed::speed_support(self.backend, &model_id, sub_provider, tiers.as_deref())
     }
 
     fn effort_levels(&self) -> Vec<String> {
@@ -3499,6 +3501,42 @@ mod tests {
         let stored = registry.get_account("agy").unwrap().cached_models;
         assert_eq!(stored.len(), 1);
         assert_eq!(stored[0].name, "Gemini 4 Neon");
+    }
+
+    /// A chat or role saved on Claude Code's `default` alias, from before the catalog folded that row into the
+    /// model it names, still finds that row (`aliases`) when it is not the first listed: its effort and Fast survive.
+    #[test]
+    fn a_saved_claude_default_alias_keeps_its_effort_and_fast() {
+        let profile = tempfile::tempdir().unwrap();
+        let registry = registry_with_models(
+            profile.path(),
+            "claude",
+            "claude_code",
+            json!([
+                {"id": "sonnet", "name": "Sonnet 5.5", "provider": "anthropic", "reasoningEfforts": ["low", "high"]},
+                {"id": "opus", "name": "Opus 5.5", "provider": "anthropic", "aliases": ["default"],
+                    "reasoningEfforts": ["low", "high", "max"], "serviceTiers": ["fast"]},
+            ]),
+        );
+        let mut agent = AgentBackend::new(
+            BackendId::ProviderCli(crate::agent::ProviderCliKind::ClaudeCode),
+            Some("default".to_owned()),
+            None,
+            None,
+        );
+        agent.accounts_override = Some(Arc::clone(&registry));
+        let agent = agent
+            .with_account(Some("claude".to_owned()), None, BTreeMap::new())
+            .with_effort("max".to_owned())
+            .with_speed(SpeedMode::Fast);
+        assert_eq!(agent.model.as_deref(), Some("default"));
+        assert_eq!(agent.effort_levels(), ["low", "high", "max"]);
+        assert_eq!(agent.effort.as_deref(), Some("max"));
+        assert_eq!(agent.speed, SpeedMode::Fast);
+        assert_eq!(
+            registry.get_account("claude").unwrap().cached_models.len(),
+            2
+        );
     }
 
     /// A profile whose one enabled account of `provider` (`antigravity`, `codex`) lists `models`.

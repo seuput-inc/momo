@@ -95,6 +95,7 @@ fn row(id: &str, provider: &str, v: &Value, known: Option<&Model>) -> Model {
             .or_else(|| strings(&v["serviceTiers"], "id"))
             .or_else(|| strings(&v["service_tiers"], "id")),
         speed_modes: vec![],
+        aliases: Vec::new(),
     }
 }
 
@@ -673,6 +674,23 @@ mod tests {
         .unwrap();
         assert_eq!(named_twice.len(), 1);
         assert_eq!(named_twice[0].id, "opus");
+        // A chat saved on `default` still names this row.
+        assert_eq!(named_twice[0].aliases, ["default"]);
+        assert!(named_twice[0].answers_to("default"));
+        // The default model listed after another keeps the catalog's order and still answers to `default`.
+        let later = rows(
+            &json!([
+                {"value": "sonnet", "displayName": "Sonnet 5.5", "description": "Everyday"},
+                {"value": "default", "displayName": "Default (recommended)", "description": "Opus 5.5 · Best"},
+                {"value": "opus", "displayName": "Opus 5.5", "description": "For complex work"},
+            ]),
+            backend,
+        )
+        .unwrap();
+        let ids: Vec<_> = later.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(ids, ["sonnet", "opus"]);
+        assert!(later[1].answers_to("default"));
+        assert!(!later[0].answers_to("default"));
     }
 
     #[test]

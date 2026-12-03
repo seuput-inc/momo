@@ -4552,10 +4552,10 @@ pub(crate) fn clamp_model_ref_speed(model_ref: &mut AccountModelRef, accounts: &
             let descriptor = acct
                 .cached_models
                 .iter()
-                .find(|model| model.id == model_ref.model_id);
+                .find(|model| model.answers_to(&model_ref.model_id));
             crate::agent::speed::speed_support(
                 acct.backend,
-                &model_ref.model_id,
+                descriptor.map_or(model_ref.model_id.as_str(), |d| d.id.as_str()),
                 model_ref
                     .sub_provider
                     .as_deref()
@@ -4579,7 +4579,7 @@ fn clamp_model_ref_effort(model_ref: &mut AccountModelRef, accounts: &[StoredAcc
     let models = &account.cached_models;
     let offered = models
         .iter()
-        .find(|model| model.id == model_ref.model_id)
+        .find(|model| model.answers_to(&model_ref.model_id))
         .or_else(|| {
             super::models::effort_variant_of(models, &model_ref.model_id).map(|(family, _)| family)
         })

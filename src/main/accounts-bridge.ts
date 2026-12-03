@@ -20,7 +20,7 @@
 import * as fs from "node:fs";
 import path from "node:path";
 import { ACCOUNTS_CHANGED, ipcBackendsEqual, ORCHESTRATION_CHANGED } from "../shared/account-channels";
-import type { AccountsListResponse, RegisteredAccount } from "../shared/accounts";
+import { type AccountsListResponse, modelAnswersTo, type RegisteredAccount } from "../shared/accounts";
 import type { IpcAgentBackendId } from "../shared/ipc-types";
 import {
 	type AccountModelRef,
@@ -601,9 +601,9 @@ export class AccountsCoreBridge {
 		const matchedModel =
 			account.cachedModels.find(
 				model =>
-					model.id === resolvedModelId &&
+					modelAnswersTo(model, resolvedModelId) &&
 					(ref.subProvider == null || (model.subProvider ?? null) === ref.subProvider),
-			) ?? account.cachedModels.find(model => model.id === resolvedModelId);
+			) ?? account.cachedModels.find(model => modelAnswersTo(model, resolvedModelId));
 		const subProvider = ref.subProvider ?? matchedModel?.subProvider ?? null;
 		const provider =
 			subProvider ?? matchedModel?.provider ?? (account.backend.kind === "omp" ? "omp" : account.backend.provider);
