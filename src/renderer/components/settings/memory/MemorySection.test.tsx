@@ -21,6 +21,7 @@ import {
 	qa,
 	settle,
 	submit,
+	text,
 	type,
 } from "./memory-test-harness";
 
@@ -90,6 +91,33 @@ describe("Memory page", () => {
 		expect(qa("[role=tab]")).toHaveLength(0);
 		expect(q("[data-memory-status]")).not.toBeNull();
 		expect(api.projects).not.toHaveBeenCalled();
+	});
+
+	it("a project list that timed out shows Try again, which reads it again", async () => {
+		api.projects.mockRejectedValueOnce(new Error("Memory did not answer in time"));
+		await show(undefined);
+		expect(text("[data-memory-scope]")).toBe("Memory is busy and didn't list the projects in time");
+		expect(document.body.textContent).not.toContain("Nothing remembered yet");
+		await click(q("[data-memory-scope-failed] button"));
+		expect(api.projects).toHaveBeenCalledTimes(2);
+		expect(text("[data-memory-scope]")).toBe("2 projects");
+		expect(q("[data-memory-scope-failed]")).toBeNull();
+	});
+
+	it("a tab whose project list failed shows Try again, not 'nothing remembered'", async () => {
+		api.projects.mockRejectedValueOnce(new Error("boom"));
+		await show("pages");
+		expect(q("[data-memory-empty]")).toBeNull();
+		expect(text("[data-memory-projects-failed]")).toContain("Couldn't read the projects");
+		await click(q("[data-memory-projects-failed] button"));
+		expect(api.projects).toHaveBeenCalledTimes(2);
+		expect(api.pages).toHaveBeenLastCalledWith(PROJECT);
+	});
+
+	it("an empty project list of an empty store says nothing is remembered yet", async () => {
+		api.projects.mockResolvedValue([]);
+		await show(undefined, memoryState({ stats: { pages: 0, sessions: 0, observations: 0, diskBytes: 0 } }));
+		expect(text("[data-memory-scope]")).toBe("Nothing remembered yet");
 	});
 
 	it("the project selector changes what the tabs read", async () => {

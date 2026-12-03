@@ -18,7 +18,9 @@ use crate::server::Fault;
 
 /// `/healthz` answers at once or the server is not up.
 const HEALTH_TIMEOUT: Duration = Duration::from_secs(2);
-pub const READ_TIMEOUT: Duration = Duration::from_secs(10);
+/// A read the server aggregates (`projects`, a sync pull) over a store of millions of observations can take well past
+/// ten seconds on a busy machine while `/healthz` still answers at once.
+pub const READ_TIMEOUT: Duration = Duration::from_secs(30);
 /// A lint pass, a sweep and a write touch the disk and the index: more time than a read.
 pub const WRITE_TIMEOUT: Duration = Duration::from_secs(60);
 
@@ -42,8 +44,15 @@ pub struct Client {
     token: OnceCell<Option<String>>,
 }
 
+/// Nothing answered at the server's address: no URL known, the connection refused or broken.
 pub fn down() -> Fault {
     Fault::new("memory_down", "Memory is not running")
+}
+
+/// The server took the request but gave no answer within its bound: it runs, it is busy. Never `down`, so a slow
+/// query is not reported as a stopped server.
+pub fn timed_out() -> Fault {
+    Fault::new("memory_timeout", "Memory did not answer in time")
 }
 
 /// A JSON text as `response.json()` read it: a byte order mark dropped, bytes that are no UTF-8 as U+FFFD.
@@ -116,7 +125,7 @@ impl Client {
 
     /// One exchange: the server's JSON for a 2xx; its `error` text, else `Memory answered <status>`, for anything
     /// else; `Memory's TLS connection failed: <why>` when no TLS connection came about; `Memory is not running` when
-    /// no answer came in `timeout`.
+    /// nothing answered; `Memory did not answer in time` when no answer came in `timeout`.
     async fn send(
         &self,
         path: &str,
@@ -156,7 +165,8 @@ impl Client {
                 let message = format!("Memory's TLS connection failed: {why}");
                 return Err(self.fault("memory_tls", &message));
             }
-            _ => return Err(down()),
+            Ok(Err(_)) => return Err(down()),
+            Err(_) => return Err(timed_out()),
         };
         if !(200..300).contains(&response.status) {
             let detail = parse(&response.body).unwrap_or_default();
@@ -224,4 +234,71 @@ where
         answers[index] = Some(answer);
     }
     Ok(answers.into_iter().flatten().collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::aimemory::tests::{data_dir, fake};
+
+    fn client(url: &str, dir: &Path) -> Arc<Client> {
+        Client::new(Server {
+            url: Some(url.to_owned()),
+            data_dir: Some(dir.to_string_lossy().into_owned()),
+        })
+    }
+
+    #[tokio::test]
+    async fn a_refused_connection_is_memory_down() {
+        let dir = data_dir(None);
+        // Port 1 on loopback: nothing listens, the connection is refused at once.
+        let fault = client("http://127.0.0.1:1", &dir)
+            .get("/api/v1/projects")
+            .await
+            .unwrap_err();
+        assert_eq!(
+            (fault.code.as_ref(), fault.message.as_str()),
+            ("memory_down", "Memory is not running")
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_read_past_its_bound_is_a_timeout_not_a_stopped_server() {
+        let dir = data_dir(None);
+        let server = fake(json!({
+            "GET /healthz": {"json": {}},
+            "GET /api/v1/projects": {"json": [], "delayMs": 2_000},
+        }))
+        .await;
+        let client = client(&server.url, &dir);
+        let fault = client
+            .send("/api/v1/projects", None, Duration::from_millis(200), None)
+            .await
+            .unwrap_err();
+        assert_eq!(
+            (fault.code.as_ref(), fault.message.as_str()),
+            ("memory_timeout", "Memory did not answer in time")
+        );
+        // The server runs all along: its health check still answers.
+        assert!(client.healthy().await);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_heavy_read_longer_than_the_old_ten_seconds_answers() {
+        assert!(READ_TIMEOUT >= Duration::from_secs(30));
+        assert!(HEALTH_TIMEOUT <= Duration::from_secs(3));
+        let dir = data_dir(None);
+        let server = fake(json!({
+            "GET /api/v1/projects": {"json": [{"name": "p"}], "delayMs": 10_500},
+        }))
+        .await;
+        let answer = client(&server.url, &dir)
+            .get("/api/v1/projects")
+            .await
+            .unwrap();
+        assert_eq!(answer, json!([{"name": "p"}]));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 }

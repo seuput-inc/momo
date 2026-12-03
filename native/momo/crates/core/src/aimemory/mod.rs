@@ -322,8 +322,9 @@ pub(crate) mod tests {
         pub(crate) requests: Arc<Mutex<Vec<Value>>>,
     }
 
-    /// A server on 127.0.0.1 that answers `routes` (`"GET /path"` → `{status?, json? | text?}`) and ends the
-    /// connection of any other request without a word, as the capture's `fetch` threw for one.
+    /// A server on 127.0.0.1 that answers `routes` (`"GET /path"` → `{status?, json? | text?, delayMs?}`, `delayMs`
+    /// holding the answer back that long) and ends the connection of any other request without a word, as the
+    /// capture's `fetch` threw for one.
     pub(crate) async fn fake(routes: Value) -> Fake {
         let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
         let url = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
@@ -342,6 +343,9 @@ pub(crate) mod tests {
                     let route = get(&routes, &key);
                     if route.is_null() {
                         return;
+                    }
+                    if let Some(delay) = get(route, "delayMs").as_u64() {
+                        tokio::time::sleep(Duration::from_millis(delay)).await;
                     }
                     let status = get(route, "status").as_u64().unwrap_or(200);
                     let body = match get(route, "text") {
@@ -586,7 +590,7 @@ pub(crate) mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_server_that_never_answers_is_not_running_after_its_time() {
+    async fn a_server_that_takes_a_request_and_never_answers_times_out_after_its_time() {
         let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
         let url = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
         let held = tokio::spawn(async move {
@@ -604,12 +608,20 @@ pub(crate) mod tests {
             Ok(json!(false))
         );
         assert_eq!(started.elapsed(), Duration::from_secs(2));
-        let read = answer("pages", &json!({"server": server, "project": project})).await;
-        assert_eq!(read.unwrap_err().message, "Memory is not running");
-        assert_eq!(started.elapsed(), Duration::from_secs(12));
-        let write = answer("lint", &json!({"server": server, "project": project})).await;
-        assert_eq!(write.unwrap_err().message, "Memory is not running");
-        assert_eq!(started.elapsed(), Duration::from_secs(72));
+        // It took the connection, so it runs: a request it holds is a timeout, never "not running".
+        let read = answer("pages", &json!({"server": server, "project": project}))
+            .await
+            .unwrap_err();
+        assert_eq!(
+            (read.code.as_ref(), read.message.as_str()),
+            ("memory_timeout", "Memory did not answer in time")
+        );
+        assert_eq!(started.elapsed(), Duration::from_secs(32));
+        let write = answer("lint", &json!({"server": server, "project": project}))
+            .await
+            .unwrap_err();
+        assert_eq!(write.code, "memory_timeout");
+        assert_eq!(started.elapsed(), Duration::from_secs(92));
         held.abort();
     }
 }

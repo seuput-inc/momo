@@ -20,6 +20,9 @@ export const en: Record<string, string> = {
 	"memory.overview.scope.info":
 		"The project the tabs show: your pick in the selector, else the one named after the active session's folder, else the latest.",
 	"memory.overview.scope.none": "Nothing remembered yet",
+	"memory.overview.scope.unsorted": "Nothing filed under a project yet",
+	"memory.overview.scope.failed": "Couldn't read the projects",
+	"memory.overview.scope.timeout": "Memory is busy and didn't list the projects in time",
 	"memory.overview.projects": "{count} projects",
 	"memory.overview.counts": "Remembered",
 	"memory.overview.counts.value": "{pages} pages · {sessions} sessions · {observations} observations",
@@ -77,6 +80,9 @@ export const ko: Record<string, string> = {
 	"memory.overview.scope.info":
 		"탭이 보여 주는 프로젝트예요. 선택기에서 고른 것, 없으면 활성 세션의 폴더 이름과 맞는 것, 그것도 없으면 가장 최근 것이에요.",
 	"memory.overview.scope.none": "아직 기억한 게 없어요",
+	"memory.overview.scope.unsorted": "아직 프로젝트로 묶인 기록이 없어요",
+	"memory.overview.scope.failed": "프로젝트 목록을 읽지 못했어요",
+	"memory.overview.scope.timeout": "메모리가 바빠서 프로젝트 목록을 제때 읽지 못했어요",
 	"memory.overview.projects": "프로젝트 {count}개",
 	"memory.overview.counts": "기억한 것",
 	"memory.overview.counts.value": "페이지 {pages}개 · 세션 {sessions}개 · 관찰 {observations}개",

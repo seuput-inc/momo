@@ -23,6 +23,11 @@ export const AI_MEMORY_VERSION: string = source.version;
 export const AI_MEMORY_BINARIES: Record<string, string> = { "darwin-arm64": "ai-memory", "win32-x64": "ai-memory.exe" };
 /** The build record `bun run build:memory` writes next to the binary (`{ binary, binarySha256, ... }`). */
 export const AI_MEMORY_BUILD_MANIFEST = "ai-memory.build.json";
+/**
+ * The words of a request the server took but did not answer within its bound (`memory_timeout`, core
+ * `aimemory/client.rs` `timed_out`): the server runs and is busy, unlike "Memory is not running".
+ */
+export const AI_MEMORY_TIMEOUT_MESSAGE = "Memory did not answer in time";
 
 /**
  * - `starting`: main is staging the binary, generating the extension root or starting the server (`step` says which).

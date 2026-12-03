@@ -5,13 +5,15 @@
  * so the palette, the side panel and a search result can land on one. Every section reads through
  * `useMemoryRead` (last known value at the first frame) and writes through `window.omp.aiMemory`.
  */
+
+import { RefreshCw } from "lucide-react";
 import { type CSSProperties, useEffect, useMemo } from "react";
-import type { AiMemoryProject, AiMemoryProjectRef } from "../../../../shared/ai-memory";
+import { AI_MEMORY_TIMEOUT_MESSAGE, type AiMemoryProject, type AiMemoryProjectRef } from "../../../../shared/ai-memory";
 import { useT } from "../../../lib/i18n";
 import { useAiMemoryStore } from "../../../stores/ai-memory";
 import { MEMORY_PAGE_TABS, type MemoryPageTab, useMemoryPageStore } from "../../../stores/memory-page";
 import { useTabsStore } from "../../../stores/tabs";
-import { Select, SkeletonRows, Tabs } from "../../common";
+import { Button, Select, SkeletonRows, Tabs } from "../../common";
 import { SettingsSection } from "../SettingsLayout";
 import { useSettingsNavigate } from "../settings-navigation";
 import { MemoryHandoffs } from "./MemoryHandoffs";
@@ -78,6 +80,9 @@ export function MemorySection({ sub }: { sub?: string }) {
 	const ready = state?.phase === "ready";
 	const projects = useMemoryRead<AiMemoryProject[]>(ready ? "projects" : null, () => window.omp.aiMemory.projects());
 	const project = useMemo(() => resolveProject(projects.data ?? [], picked, cwd), [projects.data, picked, cwd]);
+	// A read that failed or has not answered yet is never "nothing remembered": a list known from before stays shown.
+	const projectsError = projects.data ? null : projects.error;
+	const projectsLoading = ready && !projects.data && !projects.error;
 
 	const handoffCount = useOpenHandoffCount(ready ? project : null);
 	const [searchScope, setSearchScope] = useSearchScope();
@@ -140,11 +145,33 @@ export function MemorySection({ sub }: { sub?: string }) {
 			)}
 			<div aria-label={t(`memory.tab.${tab}`)} data-memory-tab={tab} role="tabpanel">
 				{tab === "overview" || !usable ? (
-					<MemoryOverview project={project} projects={projects.data ?? []} state={state} />
+					<MemoryOverview
+						onRetryProjects={projects.refresh}
+						project={project}
+						projects={projects.data ?? []}
+						projectsError={projectsError}
+						projectsLoading={projectsLoading}
+						state={state}
+					/>
 				) : !ready ? (
 					<p className="py-3 text-sc-sm text-(--sc-text-muted)" data-memory-unavailable>
 						{t(`memory.unavailable.${state.phase === "starting" ? "starting" : "unreachable"}`)}
 					</p>
+				) : !project && projectsError ? (
+					<div className="flex items-center gap-2 py-3" data-memory-projects-failed>
+						<p className="text-sc-sm text-(--sc-text-muted)" title={projectsError}>
+							{t(
+								projectsError.includes(AI_MEMORY_TIMEOUT_MESSAGE)
+									? "memory.overview.scope.timeout"
+									: "memory.overview.scope.failed",
+							)}
+						</p>
+						<Button icon={<RefreshCw />} onClick={projects.refresh} size="sm" variant="secondary">
+							{t("memory.overview.retry")}
+						</Button>
+					</div>
+				) : !project && projectsLoading ? (
+					<SkeletonRows label={t("common.loading")} widths={[60, 74, 46]} />
 				) : !project ? (
 					<p className="py-3 text-sc-sm text-(--sc-text-muted)" data-memory-empty>
 						{t("memory.noProjects")}

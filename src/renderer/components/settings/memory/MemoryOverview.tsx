@@ -5,12 +5,13 @@
  */
 import { FolderOpen, KeyRound, RefreshCw, SquareTerminal } from "lucide-react";
 import { useState } from "react";
-import type {
-	AiMemoryOverview,
-	AiMemoryPhase,
-	AiMemoryProject,
-	AiMemoryProjectRef,
-	AiMemoryState,
+import {
+	AI_MEMORY_TIMEOUT_MESSAGE,
+	type AiMemoryOverview,
+	type AiMemoryPhase,
+	type AiMemoryProject,
+	type AiMemoryProjectRef,
+	type AiMemoryState,
 } from "../../../../shared/ai-memory";
 import { formatBytes, formatTimeAgo } from "../../../lib/format";
 import { useT } from "../../../lib/i18n";
@@ -24,10 +25,18 @@ export function MemoryOverview({
 	state,
 	project,
 	projects,
+	projectsLoading = false,
+	projectsError = null,
+	onRetryProjects,
 }: {
 	state: AiMemoryState;
 	project: AiMemoryProjectRef | null;
 	projects: readonly AiMemoryProject[];
+	/** The project list has not been read yet: no answer, no failure. */
+	projectsLoading?: boolean;
+	/** Why the project list could not be read, while none is known: never shown as "nothing remembered". */
+	projectsError?: string | null;
+	onRetryProjects?: () => void;
 }) {
 	const t = useT();
 	const [busy, setBusy] = useState<string | null>(null);
@@ -44,6 +53,10 @@ export function MemoryOverview({
 	const counts =
 		overview.data ??
 		(stats ? { pages: stats.pages, sessions: stats.sessions, observations: stats.observations } : null);
+	// "Nothing remembered" only when the list was read and is empty and the store holds nothing either.
+	const listed = ready && !projectsLoading && !projectsError;
+	const storeEmpty = !stats || (stats.pages === 0 && stats.sessions === 0 && stats.observations === 0);
+	const nothingRemembered = listed && projects.length === 0 && storeEmpty;
 
 	const act = async (name: string, work: () => Promise<void>, done?: string) => {
 		setBusy(name);
@@ -118,14 +131,41 @@ export function MemoryOverview({
 						tipOnly
 						compactControl
 						control={
-							<span className="truncate text-sc-sm text-(--sc-text-secondary)" data-memory-scope>
-								{/* With several, the project itself is the bar's picker; this row says how many there are. */}
-								{projects.length > 1
-									? t("memory.overview.projects", { count: projects.length })
-									: project
-										? projectLabel(project)
-										: t("memory.overview.scope.none")}
-							</span>
+							projects.length === 0 && projectsError ? (
+								<span className="flex min-w-0 items-center gap-2" data-memory-scope-failed>
+									<span
+										className="truncate text-sc-sm text-(--sc-text-secondary)"
+										data-memory-scope
+										title={projectsError}
+									>
+										{t(
+											projectsError.includes(AI_MEMORY_TIMEOUT_MESSAGE)
+												? "memory.overview.scope.timeout"
+												: "memory.overview.scope.failed",
+										)}
+									</span>
+									{onRetryProjects && (
+										<Button icon={<RefreshCw />} onClick={onRetryProjects} size="sm" variant="secondary">
+											{t("memory.overview.retry")}
+										</Button>
+									)}
+								</span>
+							) : (
+								<span className="truncate text-sc-sm text-(--sc-text-secondary)" data-memory-scope>
+									{/* With several, the project itself is the bar's picker; this row says how many there are. */}
+									{projects.length > 1
+										? t("memory.overview.projects", { count: projects.length })
+										: project
+											? projectLabel(project)
+											: nothingRemembered
+												? t("memory.overview.scope.none")
+												: listed
+													? t("memory.overview.scope.unsorted")
+													: ready
+														? t("common.loading")
+														: t("memory.overview.unknown")}
+								</span>
+							)
 						}
 						description={t("memory.overview.scope.info")}
 						id="setting-aiMemory-scope"
@@ -153,7 +193,15 @@ export function MemoryOverview({
 						compactControl
 						control={
 							<span className="text-sc-sm text-(--sc-text-secondary)" data-memory-last>
-								{data?.lastCaptureAt ? formatTimeAgo(data.lastCaptureAt) : t("memory.overview.last.never")}
+								{data
+									? data.lastCaptureAt
+										? formatTimeAgo(data.lastCaptureAt)
+										: t("memory.overview.last.never")
+									: nothingRemembered
+										? t("memory.overview.last.never")
+										: ready && !overview.error && !projectsError && (projectsLoading || project)
+											? t("common.loading")
+											: t("memory.overview.unknown")}
 							</span>
 						}
 						description={activityTip}

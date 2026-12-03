@@ -140,6 +140,47 @@ describe("Memory › Overview", () => {
 		expect(api.retry).toHaveBeenCalledOnce();
 	});
 
+	it("a project list that timed out next to a full store says so with Try again, never 'nothing remembered'", async () => {
+		let retried = 0;
+		const big = { pages: 3883, sessions: 3994, observations: 1569023, diskBytes: 3 * 1024 ** 3 };
+		await mount(
+			<MemoryOverview
+				onRetryProjects={() => retried++}
+				project={null}
+				projects={[]}
+				projectsError="Error invoking remote method: Error: Memory did not answer in time"
+				state={memoryState({ stats: big })}
+			/>,
+		);
+		const body = document.body.textContent ?? "";
+		expect(body).not.toContain("Nothing remembered yet");
+		expect(body).not.toContain("Nothing captured yet");
+		expect(text("[data-memory-scope]")).toBe("Memory is busy and didn't list the projects in time");
+		expect(text("[data-memory-counts]")).toBe("3883 pages · 3994 sessions · 1569023 observations");
+		expect(text("[data-memory-last]")).toBe("Not known yet");
+		await click(q("[data-memory-scope-failed] button"));
+		expect(retried).toBe(1);
+	});
+
+	it("any other failure of the project list reads as a failed read, and a list still loading as loading", async () => {
+		await mount(<MemoryOverview project={null} projects={[]} projectsError="boom" state={memoryState()} />);
+		expect(text("[data-memory-scope]")).toBe("Couldn't read the projects");
+		await cleanup();
+		installApi(api);
+		await mount(<MemoryOverview project={null} projects={[]} projectsLoading state={memoryState()} />);
+		expect(text("[data-memory-scope]")).toBe("Loading…");
+		expect(text("[data-memory-last]")).toBe("Loading…");
+		expect(document.body.textContent).not.toContain("Nothing remembered yet");
+	});
+
+	it("says nothing is remembered only for a list read empty and an empty store", async () => {
+		const empty = { pages: 0, sessions: 0, observations: 0, diskBytes: 0 };
+		await mount(<MemoryOverview project={null} projects={[]} state={memoryState({ stats: empty })} />);
+		expect(text("[data-memory-scope]")).toBe("Nothing remembered yet");
+		expect(text("[data-memory-last]")).toBe("Nothing captured yet");
+		expect(q("[data-memory-scope-failed]")).toBeNull();
+	});
+
 	it("the terminal row connects and removes", async () => {
 		await mount(<MemoryOverview project={PROJECT} projects={[APP]} state={memoryState()} />);
 		await click(q('button[aria-label="Also use in the terminal omp"]'));

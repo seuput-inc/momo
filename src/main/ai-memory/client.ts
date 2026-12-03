@@ -28,10 +28,10 @@ import { core } from "../core/process";
 export const DEFAULT_SERVER_URL = "http://127.0.0.1:49374";
 
 /**
- * How long main waits for the core. The core gives up on the server itself (2 s for `/healthz`, 10 s a read, 60 s a
+ * How long main waits for the core. The core gives up on the server itself (2 s for `/healthz`, 30 s a read, 60 s a
  * write) and the longest request is a read followed by a write, so this only ends a wait on a core that is stuck.
  */
-const CORE_TIMEOUT_MS = 80_000;
+const CORE_TIMEOUT_MS = 100_000;
 
 export interface ServerStatus {
 	version: string | null;
