@@ -26,7 +26,7 @@ use tokio::sync::{mpsc, oneshot};
 use super::detect::{
     CliCommandSpec, DiscoveryEnv, TurnCancelSlot, build_tokio_command, detect_cli, detect_cli_in,
     finish_cli_child, format_nonzero_exit, resolve_effective_cli_env, run_version_probe,
-    spawn_bounded_stderr, spawn_managed_child,
+    spawn_bounded_stderr, spawn_cli_child,
 };
 use crate::agent::adapter::{AgentAdapter, AgentSession, BoxFuture};
 use crate::agent::journal::{CliTranscriptJournal, JournalStore};
@@ -1182,6 +1182,8 @@ const ACCOUNT_READ_ID: &str = "momo-account-read";
 struct CodexSessionRuntime {
     spec: SessionSpec,
     binary: PathBuf,
+    /// Keeps the managed version folder `binary` is in while this session can still run it (`cli_manager`).
+    cli_hold: StdMutex<Option<crate::agent::cli_manager::ActiveUse>>,
     is_windows: bool,
     mode: CodexTransportMode,
     /// The installed CLI's version, read when the session started (`None` when unreadable).
@@ -1236,6 +1238,7 @@ impl CodexSessionRuntime {
         Self {
             spec,
             binary,
+            cli_hold: StdMutex::new(None),
             is_windows,
             mode,
             cli_version,
@@ -2012,7 +2015,12 @@ fn spawn_app_server(runtime: &Arc<CodexSessionRuntime>) -> Result<Option<u32>, A
     let cmd_spec =
         build_codex_app_server_command(runtime.binary.clone(), &runtime.spec, runtime.is_windows);
     let mut cmd = build_tokio_command(&cmd_spec, Some(&runtime.spec.cwd), &runtime.spec.env, &[]);
-    let (mut child, tree) = spawn_managed_child(&mut cmd, "codex app-server")?;
+    let (mut child, tree) = spawn_cli_child(
+        &mut cmd,
+        "codex app-server",
+        ProviderCliKind::Codex,
+        &runtime.binary,
+    )?;
     let stderr = spawn_bounded_stderr(child.stderr.take());
     let pid = child.id();
     let stdin = child.stdin.take().ok_or_else(|| AgentError::SpawnFailed {
@@ -2237,7 +2245,7 @@ impl AgentAdapter for CodexCliAdapter {
         let app_server = self.app_server.clone();
         Box::pin(async move {
             // A CLI that is missing is installed now (a new chat, a resumed one, a bot or a worker alike).
-            let (binary, is_windows) =
+            let (binary, is_windows, cli_hold) =
                 crate::agent::cli_manager::resolve_or_install(backend, resolved, injected).await?;
             if let Some(resume) = &spec.resume
                 && resume.backend != backend
@@ -2275,6 +2283,10 @@ impl AgentAdapter for CodexCliAdapter {
                 tx.clone(),
                 transcript,
             ));
+            *runtime
+                .cli_hold
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()) = cli_hold;
 
             if runtime.spec.approval_mode == ApprovalMode::AutoApprove {
                 check_auto_approve_sandbox(&runtime, &app_server).await?;
@@ -2458,7 +2470,12 @@ impl AgentAdapter for CodexCliAdapter {
             let mut cmd =
                 build_tokio_command(&cmd_spec, Some(&runtime.spec.cwd), &effective_env, &[]);
 
-            let (mut child, mut process_tree) = match spawn_managed_child(&mut cmd, "codex CLI") {
+            let (mut child, mut process_tree) = match spawn_cli_child(
+                &mut cmd,
+                "codex CLI",
+                ProviderCliKind::Codex,
+                &runtime.binary,
+            ) {
                 Ok(pair) => pair,
                 Err(err) => {
                     runtime.restore_handoff(handoff);

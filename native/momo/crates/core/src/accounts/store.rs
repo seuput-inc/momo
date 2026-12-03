@@ -50,6 +50,8 @@ const ACCOUNTS_SCHEMA_VERSION: u32 = 2;
 const ORCHESTRATION_SCHEMA_VERSION: u32 = 1;
 const REAUTH_STAGING_DIR: &str = ".reauth-login";
 const MAX_LABEL_LEN: usize = 120;
+/// How long a model refresh waits for a missing CLI to install (the install itself goes on if it gives up).
+const CATALOG_CLI_INSTALL_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 const INITIAL_AUTH_URL_WAIT_MS: u64 = 1_200;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1083,12 +1085,16 @@ impl AccountRegistry {
         tokio::spawn(async move {
             let mut force = force;
             loop {
-                let result = tokio::time::timeout(
-                    Duration::from_secs(20),
-                    registry.discover_catalog(&id, force),
-                )
-                .await
-                .unwrap_or_else(|_| Err("Model discovery timed out.".into()));
+                // A missing CLI installs first, under its own bound: the catalog's 20 s starts once it is there.
+                let result = match registry.ensure_catalog_cli(&id).await {
+                    Ok(()) => tokio::time::timeout(
+                        Duration::from_secs(20),
+                        registry.discover_catalog(&id, force),
+                    )
+                    .await
+                    .unwrap_or_else(|_| Err("Model discovery timed out.".into())),
+                    Err(error) => Err(error),
+                };
                 let mut jobs = registry
                     .catalog_jobs
                     .lock()
@@ -1117,6 +1123,62 @@ impl AccountRegistry {
         {
             self.start_catalog(account.id.clone(), false);
         }
+    }
+
+    /// The environment and discovery a CLI account's catalog probe runs with: its isolated home (Claude keeps the
+    /// inherited `HOME` for its macOS Keychain lookup and isolates with `CLAUDE_CONFIG_DIR`) and the login shell's
+    /// `PATH`. Answers the env, the home and the discovery.
+    async fn catalog_cli_env(
+        &self,
+        backend: BackendId,
+        mut env: BTreeMap<String, String>,
+    ) -> Result<(BTreeMap<String, String>, String, DiscoveryEnv), String> {
+        let home = ["HOME", "CODEX_HOME", "CLAUDE_CONFIG_DIR"]
+            .iter()
+            .find_map(|k| env.get(*k))
+            .cloned()
+            .ok_or("Model discovery needs an isolated account home.")?;
+        if backend != BackendId::ProviderCli(ProviderCliKind::ClaudeCode) {
+            env.insert("HOME".into(), home.clone());
+            env.insert("USERPROFILE".into(), home.clone());
+        }
+        let mut discovery = self.effective_discovery_env();
+        crate::agent::backends::detect::with_login_shell_path(&mut env).await;
+        if self.discovery_env_override.is_none()
+            && let Some(path) = env.get("PATH")
+        {
+            discovery.path_dirs = std::env::split_paths(path).collect();
+        }
+        Ok((env, home, discovery))
+    }
+
+    /// Before a CLI account's catalog probe: its CLI, looked for where the probe looks (the login shell's `PATH`
+    /// first), installed when missing. The install is the CLI manager's own task, bounded here by
+    /// [`CATALOG_CLI_INSTALL_TIMEOUT`]; giving up on it never cancels it.
+    async fn ensure_catalog_cli(self: &Arc<Self>, id: &str) -> Result<(), String> {
+        let Ok(session) = self.resolve_session(id) else {
+            // The probe reports what is wrong with the account.
+            return Ok(());
+        };
+        let BackendId::ProviderCli(kind) = session.backend else {
+            return Ok(());
+        };
+        if self.discovery_env_override.is_some() {
+            return Ok(());
+        }
+        let Ok((_, _, discovery)) = self
+            .catalog_cli_env(session.backend, session.isolated_env)
+            .await
+        else {
+            return Ok(());
+        };
+        tokio::time::timeout(
+            CATALOG_CLI_INSTALL_TIMEOUT,
+            crate::agent::cli_manager::ensure_cli_available_in(kind, Some(discovery)),
+        )
+        .await
+        .map_err(|_| "Installing the provider CLI took too long.".to_owned())?
+        .map(|_| ())
     }
 
     async fn discover_catalog(self: &Arc<Self>, id: &str, force: bool) -> Result<bool, String> {
@@ -1150,29 +1212,17 @@ impl AccountRegistry {
                 super::live::direct(p, session.custom_base_url.as_deref(), key).await?
             }
             backend => {
-                let mut env = session.isolated_env;
-                let home = ["HOME", "CODEX_HOME", "CLAUDE_CONFIG_DIR"]
-                    .iter()
-                    .find_map(|k| env.get(*k))
-                    .cloned()
-                    .ok_or("Model discovery needs an isolated account home.")?;
-                // Claude isolates its profile with CLAUDE_CONFIG_DIR. Its macOS login
-                // keychain lookup needs the inherited home, just as in a normal session.
-                if backend != BackendId::ProviderCli(ProviderCliKind::ClaudeCode) {
-                    env.insert("HOME".into(), home.clone());
-                    env.insert("USERPROFILE".into(), home.clone());
-                }
-                let mut discovery = self.effective_discovery_env();
-                crate::agent::backends::detect::with_login_shell_path(&mut env).await;
-                if self.discovery_env_override.is_none()
-                    && let Some(path) = env.get("PATH")
-                {
-                    discovery.path_dirs = std::env::split_paths(path).collect();
-                }
+                let (mut env, home, mut discovery) =
+                    self.catalog_cli_env(backend, session.isolated_env).await?;
                 if self.discovery_env_override.is_none()
                     && let BackendId::ProviderCli(kind) = backend
                 {
-                    crate::agent::cli_manager::ensure_cli_available(kind).await?;
+                    // Found at once when `ensure_catalog_cli` installed it, or the person has it.
+                    crate::agent::cli_manager::ensure_cli_available_in(
+                        kind,
+                        Some(discovery.clone()),
+                    )
+                    .await?;
                     let installed = self.effective_discovery_env();
                     discovery.managed_dirs = installed.managed_dirs;
                     discovery.managed_first = installed.managed_first;
@@ -2393,7 +2443,12 @@ impl AccountRegistry {
                 let mut cmd =
                     build_tokio_command(&cmd_spec, Some(login_home), &child_env, &env_remove);
 
-                let spawned = spawn_managed_child(&mut cmd, cli_kind.to_string().as_str());
+                let spawned = crate::agent::backends::detect::spawn_cli_child(
+                    &mut cmd,
+                    cli_kind.to_string().as_str(),
+                    cli_kind,
+                    &binary_path,
+                );
                 let (mut child, mut tree) = match spawned {
                     Ok(pair) => pair,
                     Err(err) => {

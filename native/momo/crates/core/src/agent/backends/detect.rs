@@ -1370,6 +1370,26 @@ pub(crate) fn spawn_managed_child(
     cli_name: &str,
 ) -> Result<(Child, ChildProcessTree), AgentError> {
     let active = crate::agent::cli_manager::track_process(Path::new(cmd.as_std().get_program()));
+    spawn_tracked_child(cmd, cli_name, active)
+}
+
+/// [`spawn_managed_child`] for a provider CLI the caller knows: counted as `kind` running from `binary` (its real
+/// executable or shim), also when a Windows `.cmd` shim runs through `cmd.exe`, whose name says nothing.
+pub(crate) fn spawn_cli_child(
+    cmd: &mut Command,
+    cli_name: &str,
+    kind: crate::agent::types::ProviderCliKind,
+    binary: &Path,
+) -> Result<(Child, ChildProcessTree), AgentError> {
+    let active = crate::agent::cli_manager::track_cli(kind, binary);
+    spawn_tracked_child(cmd, cli_name, active)
+}
+
+fn spawn_tracked_child(
+    cmd: &mut Command,
+    cli_name: &str,
+    active: Option<crate::agent::cli_manager::ActiveUse>,
+) -> Result<(Child, ChildProcessTree), AgentError> {
     #[cfg(windows)]
     {
         const CREATE_SUSPENDED: u32 = 0x0000_0004;

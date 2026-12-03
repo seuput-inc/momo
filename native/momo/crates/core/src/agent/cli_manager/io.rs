@@ -10,6 +10,7 @@ use std::process::Stdio;
 use std::time::Duration;
 
 use http_body_util::BodyExt;
+use hyper::body::{Body, Bytes};
 use hyper::header::CONTENT_LENGTH;
 use sha2::{Digest as _, Sha256, Sha512};
 use tokio::io::AsyncWriteExt;
@@ -29,19 +30,26 @@ const EXTRACT_TIMEOUT: Duration = Duration::from_secs(300);
 const SELF_UPDATE_TIMEOUT: Duration = Duration::from_secs(600);
 /// A download that makes no progress for this long has stalled.
 const STALL_TIMEOUT: Duration = Duration::from_secs(120);
+/// A whole download, however steady, ends by then (Claude Code's ~420 MB binary at 1 Mbit/s takes about 56 min).
+const DOWNLOAD_DEADLINE: Duration = Duration::from_secs(60 * 60);
+/// The most a package may unpack to, and the most entries it may hold.
+pub const UNPACK_MAX_BYTES: u64 = 1 << 30;
+pub const UNPACK_MAX_ENTRIES: usize = 20_000;
 
 pub trait CliIo: Send + Sync {
     /// A small text document (a version, a manifest).
     fn fetch_text<'a>(&'a self, url: &'a str) -> BoxFuture<'a, Result<String, String>>;
-    /// Streams `url` to `dest`, verifying `digest`; `dest` does not exist after an error.
+    /// Streams `url` to `dest`, verifying `digest`; more than `max_bytes` (announced or arriving) ends it at once, as
+    /// does [`DOWNLOAD_DEADLINE`]. `dest` does not exist after an error.
     fn download<'a>(
         &'a self,
         url: &'a str,
         dest: &'a Path,
         digest: &'a Digest,
+        max_bytes: u64,
         progress: ProgressFn<'a>,
     ) -> BoxFuture<'a, Result<(), String>>;
-    /// Extracts a gzip tar into the existing folder `dest`.
+    /// Unpacks a gzip tar into the existing, empty folder `dest` ([`unpack_tar_gz`]).
     fn extract_tar_gz<'a>(
         &'a self,
         archive: &'a Path,
@@ -150,13 +158,14 @@ async fn stream_to(
     url: &str,
     dest: &Path,
     digest: &Digest,
+    max_bytes: u64,
     proxy: Option<&str>,
     progress: ProgressFn<'_>,
 ) -> Result<(), String> {
     let headers = [("user-agent", USER_AGENT)];
     let response = tokio::time::timeout(
         PAGE_TIMEOUT,
-        http::open(Request {
+        http::open_https(Request {
             url,
             headers: &headers,
             body: None,
@@ -175,50 +184,168 @@ async fn stream_to(
         .get(CONTENT_LENGTH)
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.trim().parse::<u64>().ok());
-    let mut file = tokio::fs::File::create(dest)
+    write_body(
+        response.into_body(),
+        total,
+        dest,
+        digest,
+        max_bytes,
+        progress,
+    )
+    .await
+    .map_err(|e| format!("{url}: {e}"))
+}
+
+/// Writes `body` to a new file `dest`, hashing as it goes. An announced length or the bytes so far past `max_bytes`
+/// end it before anything more is written; the digest must match the vendor's.
+pub(super) async fn write_body<B>(
+    body: B,
+    announced: Option<u64>,
+    dest: &Path,
+    digest: &Digest,
+    max_bytes: u64,
+    progress: ProgressFn<'_>,
+) -> Result<(), String>
+where
+    B: Body<Data = Bytes> + Unpin,
+    B::Error: std::fmt::Display,
+{
+    if announced.is_some_and(|total| total > max_bytes) {
+        return Err(format!(
+            "the download is larger than expected ({} bytes, at most {max_bytes})",
+            announced.unwrap_or_default()
+        ));
+    }
+    let mut file = tokio::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(dest)
         .await
         .map_err(|e| format!("{}: {e}", dest.display()))?;
     let (mut hasher, expected) = Hasher::of(digest);
-    let mut body = response.into_body();
+    let mut body = body;
     let mut received = 0_u64;
-    progress(0, total);
+    progress(0, announced);
     loop {
         let frame = tokio::time::timeout(STALL_TIMEOUT, body.frame())
             .await
-            .map_err(|_| format!("{url}: the download stalled"))?;
+            .map_err(|_| "the download stalled".to_owned())?;
         let Some(frame) = frame else { break };
-        let frame = frame.map_err(|e| format!("{url}: {e}"))?;
+        let frame = frame.map_err(|e| e.to_string())?;
         if let Ok(data) = frame.into_data() {
+            received += data.len() as u64;
+            if received > max_bytes {
+                return Err(format!(
+                    "the download is larger than expected (past {max_bytes} bytes)"
+                ));
+            }
             hasher.update(&data);
             file.write_all(&data)
                 .await
                 .map_err(|e| format!("{}: {e}", dest.display()))?;
-            received += data.len() as u64;
-            progress(received, total);
+            progress(received, announced);
         }
     }
     file.flush().await.map_err(|e| e.to_string())?;
     drop(file);
-    let actual = hasher.hex();
-    if actual != expected {
-        return Err(format!(
-            "checksum mismatch for {url}: the download does not match the vendor's published digest"
-        ));
+    if hasher.hex() != expected {
+        return Err(
+            "checksum mismatch: the download does not match the vendor's published digest".into(),
+        );
     }
     Ok(())
 }
 
-fn tar_program() -> PathBuf {
-    #[cfg(windows)]
-    {
-        // The tar.exe Windows ships (bsdtar), never one a PATH entry could put first.
-        let root = std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into());
-        PathBuf::from(root).join("System32").join("tar.exe")
+/// A path inside an archive as a relative path of plain names (`./` dropped): no root, drive, `..` or empty path.
+fn archive_path(raw: &Path) -> Result<PathBuf, String> {
+    let mut rel = PathBuf::new();
+    for component in raw.components() {
+        match component {
+            std::path::Component::Normal(name) => {
+                let text = name.to_string_lossy();
+                // A Windows drive or stream (`C:`, `name:stream`) never names a file here.
+                if text.contains(':') || text.contains('\\') {
+                    return Err(format!("the archive names `{}`", raw.display()));
+                }
+                rel.push(name);
+            }
+            std::path::Component::CurDir => {}
+            _ => return Err(format!("the archive names `{}`", raw.display())),
+        }
     }
-    #[cfg(not(windows))]
-    {
-        PathBuf::from("/usr/bin/tar")
+    if rel.as_os_str().is_empty() {
+        return Err("the archive names an empty path".into());
     }
+    Ok(rel)
+}
+
+/// Unpacks a gzip tar into `dest` (an existing, empty folder Momo made): only folders and regular files, each at a
+/// plain relative path; a link of either kind, a device, an absolute or `..` path, more than `max_bytes` unpacked or
+/// [`UNPACK_MAX_ENTRIES`] entries refuse the whole package. Nothing is ever written outside `dest`: every folder on
+/// the way is made here (never a link), and a file is created new.
+pub fn unpack_tar_gz(archive: &Path, dest: &Path, max_bytes: u64) -> Result<(), String> {
+    use std::io::Read as _;
+    let file = std::fs::File::open(archive).map_err(|e| format!("{}: {e}", archive.display()))?;
+    let mut tar = tar::Archive::new(flate2::read::GzDecoder::new(std::io::BufReader::new(file)));
+    let mut unpacked = 0_u64;
+    let entries = tar
+        .entries()
+        .map_err(|e| format!("the archive cannot be read: {e}"))?;
+    for (count, entry) in entries.enumerate() {
+        if count >= UNPACK_MAX_ENTRIES {
+            return Err(format!(
+                "the archive holds more than {UNPACK_MAX_ENTRIES} entries"
+            ));
+        }
+        let mut entry = entry.map_err(|e| format!("the archive cannot be read: {e}"))?;
+        let kind = entry.header().entry_type();
+        if kind.is_pax_global_extensions() {
+            continue;
+        }
+        let raw = entry
+            .path()
+            .map_err(|e| format!("the archive names an unreadable path: {e}"))?
+            .into_owned();
+        let rel = archive_path(&raw)?;
+        let target = dest.join(&rel);
+        if kind.is_dir() {
+            std::fs::create_dir_all(&target).map_err(|e| format!("{}: {e}", target.display()))?;
+            continue;
+        }
+        if !(kind.is_file() || kind == tar::EntryType::Continuous) {
+            return Err(format!(
+                "the archive holds `{}`, which is not a plain file or folder",
+                raw.display()
+            ));
+        }
+        let size = entry.size();
+        unpacked = unpacked.saturating_add(size);
+        if unpacked > max_bytes {
+            return Err(format!(
+                "the archive unpacks to more than {max_bytes} bytes"
+            ));
+        }
+        if let Some(parent) = target.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+        }
+        let mut out = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&target)
+            .map_err(|e| format!("{}: {e}", target.display()))?;
+        let copied = std::io::copy(&mut (&mut entry).take(size), &mut out)
+            .map_err(|e| format!("{}: {e}", target.display()))?;
+        if copied != size {
+            return Err(format!("the archive ends inside `{}`", raw.display()));
+        }
+        #[cfg(unix)]
+        if entry.header().mode().is_ok_and(|mode| mode & 0o111 != 0) {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o755))
+                .map_err(|e| format!("{}: {e}", target.display()))?;
+        }
+    }
+    Ok(())
 }
 
 impl CliIo for SystemIo {
@@ -228,7 +355,7 @@ impl CliIo for SystemIo {
             let headers = [("user-agent", USER_AGENT)];
             let sent = tokio::time::timeout(
                 PAGE_TIMEOUT,
-                http::send(Request {
+                http::send_https(Request {
                     url,
                     headers: &headers,
                     body: None,
@@ -250,6 +377,7 @@ impl CliIo for SystemIo {
         url: &'a str,
         dest: &'a Path,
         digest: &'a Digest,
+        max_bytes: u64,
         progress: ProgressFn<'a>,
     ) -> BoxFuture<'a, Result<(), String>> {
         Box::pin(async move {
@@ -257,7 +385,12 @@ impl CliIo for SystemIo {
                 return Err(format!("refusing a non-HTTPS download: {url}"));
             }
             let proxy = self.proxy().await;
-            let outcome = stream_to(url, dest, digest, proxy.as_deref(), progress).await;
+            let outcome = tokio::time::timeout(
+                DOWNLOAD_DEADLINE,
+                stream_to(url, dest, digest, max_bytes, proxy.as_deref(), progress),
+            )
+            .await
+            .unwrap_or_else(|_| Err(format!("{url}: the download took too long")));
             if outcome.is_err() {
                 let _ = tokio::fs::remove_file(dest).await;
             }
@@ -271,13 +404,14 @@ impl CliIo for SystemIo {
         dest: &'a Path,
     ) -> BoxFuture<'a, Result<(), String>> {
         Box::pin(async move {
-            let archive = archive.to_string_lossy().into_owned();
-            let dest_text = dest.to_string_lossy().into_owned();
-            let command = quiet(&tar_program(), &["-xzf", &archive, "-C", &dest_text]);
-            match output_of(command, EXTRACT_TIMEOUT).await? {
-                (true, _) => Ok(()),
-                (false, text) => Err(format!("tar could not extract: {}", last_lines(&text))),
-            }
+            let (archive, dest) = (archive.to_path_buf(), dest.to_path_buf());
+            let work = tokio::task::spawn_blocking(move || {
+                unpack_tar_gz(&archive, &dest, UNPACK_MAX_BYTES)
+            });
+            tokio::time::timeout(EXTRACT_TIMEOUT, work)
+                .await
+                .map_err(|_| "unpacking took too long".to_owned())?
+                .map_err(|e| e.to_string())?
         })
     }
 

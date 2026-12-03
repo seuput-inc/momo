@@ -16,7 +16,7 @@ use tokio::sync::mpsc;
 use super::detect::{
     CliCommandSpec, DiscoveryEnv, TurnCancelSlot, build_tokio_command, detect_cli, detect_cli_in,
     finish_cli_child, format_nonzero_exit, resolve_effective_cli_env, spawn_bounded_stderr,
-    spawn_managed_child,
+    spawn_cli_child,
 };
 use crate::agent::adapter::{AgentAdapter, AgentSession, BoxFuture};
 use crate::agent::journal::{CliTranscriptJournal, JournalStore};
@@ -268,6 +268,8 @@ async fn pump_claude_stream_inner<R: AsyncBufRead + Unpin>(
 struct ClaudeSessionRuntime {
     spec: SessionSpec,
     binary: PathBuf,
+    /// Keeps the managed version folder `binary` is in while this session can still run it (`cli_manager`).
+    _cli_hold: Option<crate::agent::cli_manager::ActiveUse>,
     is_windows: bool,
     event_tx: mpsc::Sender<(Option<u64>, AgentEvent)>,
     resume_handle: StdMutex<Option<ResumeHandle>>,
@@ -461,7 +463,7 @@ impl AgentAdapter for ClaudeCliAdapter {
         let journal_store = self.journal_store.clone();
         Box::pin(async move {
             // A CLI that is missing is installed now (a new chat, a resumed one, a bot or a worker alike).
-            let (binary, is_windows) =
+            let (binary, is_windows, cli_hold) =
                 crate::agent::cli_manager::resolve_or_install(backend, resolved, injected).await?;
             if let Some(resume) = &spec.resume
                 && resume.backend != backend
@@ -496,6 +498,7 @@ impl AgentAdapter for ClaudeCliAdapter {
             let runtime = Arc::new(ClaudeSessionRuntime {
                 spec,
                 binary,
+                _cli_hold: cli_hold,
                 is_windows,
                 event_tx: tx.clone(),
                 resume_handle: StdMutex::new(initial_resume.clone()),
@@ -565,7 +568,12 @@ impl AgentAdapter for ClaudeCliAdapter {
                 CLAUDE_ENV_REMOVE,
             );
 
-            let (mut child, mut process_tree) = spawn_managed_child(&mut cmd, "claude CLI")?;
+            let (mut child, mut process_tree) = spawn_cli_child(
+                &mut cmd,
+                "claude CLI",
+                ProviderCliKind::ClaudeCode,
+                &runtime.binary,
+            )?;
             let stderr_task = spawn_bounded_stderr(child.stderr.take());
 
             let handoff = std::mem::take(
@@ -1304,6 +1312,7 @@ mod tests {
         let runtime = Arc::new(ClaudeSessionRuntime {
             spec: SessionSpec::new("tab-before-eof", "/repo"),
             binary: PathBuf::from("/usr/local/bin/claude"),
+            _cli_hold: None,
             is_windows: false,
             event_tx: tx.clone(),
             resume_handle: StdMutex::new(None),

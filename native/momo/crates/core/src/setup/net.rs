@@ -44,6 +44,7 @@ pub fn describe(failure: &Failure) -> String {
         Failure::Redirect => "too many redirects".to_owned(),
         Failure::Proxy => "the proxy refused or ended the connection".to_owned(),
         Failure::ProxyUnsupported => "the proxy's scheme is not supported".to_owned(),
+        Failure::Insecure => "the address is not HTTPS".to_owned(),
     }
 }
 

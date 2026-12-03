@@ -8595,7 +8595,7 @@ export const ko: Record<string, string> = {
 	"cliTools.progress": "{received} / {total}",
 	"cliTools.progressLabel": "{name} 다운로드",
 	"cliTools.downloadPage": "다운로드 페이지 열기",
-	"cliTools.errorTitle": "{name}을(를) 설치하거나 업데이트하지 못했어요",
+	"cliTools.errorTitle": "{name} 설치 또는 업데이트에 실패했어요",
 	"cliTools.failed.install": "설치를 시작하지 못했어요",
 	"cliTools.failed.check": "업데이트를 확인하지 못했어요",
 	"cliTools.failed.update": "업데이트를 시작하지 못했어요",

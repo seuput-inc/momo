@@ -44,6 +44,8 @@ struct FakeIo {
     offline: Mutex<bool>,
     /// When set, a download waits here (concurrent callers pile up on the install).
     gate: Mutex<Option<Arc<Notify>>>,
+    /// When set, the archive's executable is a link to a file outside the package.
+    link_exe: Mutex<Option<PathBuf>>,
 }
 
 impl FakeIo {
@@ -114,6 +116,7 @@ impl CliIo for FakeIo {
         url: &'a str,
         dest: &'a Path,
         _digest: &'a Digest,
+        _max_bytes: u64,
         progress: ProgressFn<'a>,
     ) -> BoxFuture<'a, Result<(), String>> {
         Box::pin(async move {
@@ -146,7 +149,16 @@ impl CliIo for FakeIo {
             } else {
                 dest.join("antigravity")
             };
-            write_exe(&exe, version);
+            let link = self.link_exe.lock().unwrap().clone();
+            match link {
+                #[cfg(unix)]
+                Some(outside) => {
+                    write_exe(&outside, version);
+                    std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
+                    std::os::unix::fs::symlink(&outside, &exe).unwrap();
+                }
+                _ => write_exe(&exe, version),
+            }
             Ok(())
         })
     }
@@ -861,4 +873,477 @@ async fn installs_each_cli_from_its_vendor() {
             .collect();
         assert!(leftovers.is_empty(), "{kind:?} left {leftovers:?}");
     }
+}
+
+// ----- containment, unpacking, caps, leases and locks -----
+
+/// A marked version folder of `bin` under `versions` holding a stand-in executable at `rel`.
+fn marked_version(versions: &Path, kind: ProviderCliKind, rel: &str, version: &str) -> PathBuf {
+    let dir = versions.join(version);
+    write_exe(&dir.join(rel), version);
+    std::fs::write(
+        dir.join(layout::MARKER),
+        serde_json::json!({ "cli": kind, "version": version }).to_string(),
+    )
+    .unwrap();
+    dir
+}
+
+/// Every file below `dir`, relative, sorted: what a test expects to survive untouched.
+fn tree(dir: &Path) -> Vec<String> {
+    fn walk(at: &Path, base: &Path, out: &mut Vec<String>) {
+        for entry in std::fs::read_dir(at).unwrap().flatten() {
+            let path = entry.path();
+            out.push(
+                path.strip_prefix(base)
+                    .unwrap()
+                    .to_string_lossy()
+                    .into_owned(),
+            );
+            if entry.file_type().unwrap().is_dir() {
+                walk(&path, base, out);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(dir, dir, &mut out);
+    out.sort();
+    out
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_linked_data_folder_is_never_written_run_or_pruned() {
+    let h = Harness::new();
+    let elsewhere = h.root.parent().unwrap().join("elsewhere");
+    let versions = elsewhere.join("claude").join("versions");
+    let kind = ProviderCliKind::ClaudeCode;
+    let rel = exe_name("claude");
+    marked_version(&versions, kind, &rel, "1.0.0");
+    marked_version(&versions, kind, &rel, "0.9.0");
+    std::fs::write(elsewhere.join("claude").join("current"), "1.0.0\n").unwrap();
+    std::fs::create_dir_all(elsewhere.join("claude").join(".staging-1-1").join("pkg")).unwrap();
+    std::fs::write(elsewhere.join("state.json"), "{}").unwrap();
+    let before = tree(&elsewhere);
+    std::os::unix::fs::symlink(&elsewhere, &h.root).unwrap();
+
+    // The launch's sweep, an install and a released process all go through the link: none touches it.
+    let m = h.manager();
+    h.io.set_latest("claude", "2.1.0");
+    assert!(
+        detect_cli_in(BackendId::ProviderCli(kind), &m.discovery_env())
+            .binary_path
+            .is_none(),
+        "nothing behind the link is run"
+    );
+    let error = m.ensure_cli_available(kind).await.unwrap_err();
+    assert!(error.contains("link"), "{error}");
+    drop(m.acquire(kind, versions.join("0.9.0").join(&rel)));
+    assert_eq!(tree(&elsewhere), before);
+    assert_eq!(
+        std::fs::read_to_string(elsewhere.join("state.json")).unwrap(),
+        "{}"
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_linked_versions_folder_and_an_unmarked_version_are_never_removed() {
+    let h = Harness::new();
+    let kind = ProviderCliKind::ClaudeCode;
+    let rel = exe_name("claude");
+    // `versions/` itself a link to a folder of marked versions.
+    let elsewhere = h.root.parent().unwrap().join("elsewhere-versions");
+    marked_version(&elsewhere, kind, &rel, "1.0.0");
+    let before = tree(&elsewhere);
+    std::fs::create_dir_all(h.root.join("claude")).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, h.root.join("claude").join("versions")).unwrap();
+    std::fs::write(h.root.join("claude").join("current"), "9.9.9\n").unwrap();
+    let m = h.manager();
+    h.io.set_latest("claude", "2.1.0");
+    assert!(m.ensure_cli_available(kind).await.is_err());
+    drop(m);
+    assert_eq!(tree(&elsewhere), before, "nothing removed through the link");
+
+    // A real `versions/` holding a folder Momo did not make: updates and releases prune around it.
+    let h = Harness::new();
+    let stray = h.root.join("claude").join("versions").join("0.1.0");
+    write_exe(&stray.join(&rel), "0.1.0");
+    let m = h.manager();
+    h.io.set_latest("claude", "2.1.0");
+    let old = m.ensure_cli_available(kind).await.unwrap();
+    drop(m.acquire(kind, old));
+    h.io.set_latest("claude", "2.2.0");
+    m.update_now(kind).await.unwrap();
+    drop(m);
+    let _m = h.manager();
+    assert_eq!(
+        h.versions("claude"),
+        vec!["0.1.0".to_owned(), "2.2.0".to_owned()]
+    );
+    assert!(stray.join(&rel).is_file());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_package_whose_executable_is_a_link_is_refused() {
+    let h = Harness::new();
+    let outside = h.root.parent().unwrap().join("outside").join("codex");
+    *h.io.link_exe.lock().unwrap() = Some(outside.clone());
+    std::fs::create_dir_all(outside.parent().unwrap()).unwrap();
+    let m = h.manager();
+    h.io.set_latest("codex", "0.173.0");
+    let error = m
+        .ensure_cli_available(ProviderCliKind::Codex)
+        .await
+        .unwrap_err();
+    assert!(error.contains("no usable"), "{error}");
+    assert!(h.versions("codex").is_empty());
+    assert!(h.leftovers("codex").is_empty());
+
+    // The layout's own check: a linked executable, or a linked folder on the way, is not one to run.
+    let layout = m.layout.as_ref().unwrap();
+    let pkg = h.root.join("codex").join("probe");
+    std::fs::create_dir_all(pkg.join("bin")).unwrap();
+    std::os::unix::fs::symlink(&outside, pkg.join("bin").join("codex")).unwrap();
+    assert!(layout.verified_file(&pkg, "bin/codex").is_err());
+    let linked = h.root.join("codex").join("probe2");
+    std::fs::create_dir_all(&linked).unwrap();
+    std::os::unix::fs::symlink(outside.parent().unwrap(), linked.join("bin")).unwrap();
+    assert!(layout.verified_file(&linked, "bin/codex").is_err());
+    write_exe(&pkg.join("bin").join("real"), "1");
+    assert!(layout.verified_file(&pkg, "bin/real").is_ok());
+}
+
+/// A gzip tar of `(name, type, link name, data)` written as they are (no checks of the `tar` crate's own).
+fn tar_gz(path: &Path, entries: &[(&str, tar::EntryType, &str, &[u8])]) {
+    let file = std::fs::File::create(path).unwrap();
+    let mut builder = tar::Builder::new(flate2::write::GzEncoder::new(
+        file,
+        flate2::Compression::fast(),
+    ));
+    for (name, kind, link, data) in entries {
+        let mut header = tar::Header::new_gnu();
+        let old = header.as_old_mut();
+        old.name[..name.len()].copy_from_slice(name.as_bytes());
+        old.linkname[..link.len()].copy_from_slice(link.as_bytes());
+        header.set_entry_type(*kind);
+        header.set_mode(0o755);
+        header.set_size(data.len() as u64);
+        header.set_cksum();
+        builder.append(&header, *data).unwrap();
+    }
+    builder.into_inner().unwrap().finish().unwrap();
+}
+
+#[test]
+fn an_archive_unpacks_only_plain_files_and_folders_inside_its_folder() {
+    use tar::EntryType::{Directory, Link, Regular, Symlink};
+    let temp = tempfile::tempdir().unwrap();
+    let unpack = |name: &str, entries: &[(&str, tar::EntryType, &str, &[u8])], max: u64| {
+        let archive = temp.path().join(format!("{name}.tar.gz"));
+        tar_gz(&archive, entries);
+        let dest = temp.path().join(name).join("dest");
+        std::fs::create_dir_all(&dest).unwrap();
+        (io::unpack_tar_gz(&archive, &dest, max), dest)
+    };
+
+    let (ok, dest) = unpack(
+        "good",
+        &[
+            ("./bin/", Directory, "", b""),
+            ("./bin/codex", Regular, "", b"version:1"),
+        ],
+        1 << 20,
+    );
+    ok.unwrap();
+    assert_eq!(
+        std::fs::read_to_string(dest.join("bin").join("codex")).unwrap(),
+        "version:1"
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(dest.join("bin").join("codex"))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o755);
+    }
+
+    for (name, entries) in [
+        ("parent", vec![("../evil", Regular, "", &b"x"[..])]),
+        ("nested", vec![("bin/../../evil", Regular, "", &b"x"[..])]),
+        ("absolute", vec![("/tmp/momo-evil", Regular, "", &b"x"[..])]),
+        ("drive", vec![("C:/evil", Regular, "", &b"x"[..])]),
+        ("symlink", vec![("evil", Symlink, "/etc/passwd", &b""[..])]),
+        ("hardlink", vec![("evil", Link, "/etc/passwd", &b""[..])]),
+        (
+            "link-then-file",
+            vec![
+                ("bin", Symlink, "..", &b""[..]),
+                ("bin/evil", Regular, "", &b"x"[..]),
+            ],
+        ),
+    ] {
+        let (result, dest) = unpack(name, &entries, 1 << 20);
+        assert!(result.is_err(), "{name} was unpacked");
+        let around = dest.parent().unwrap();
+        assert!(!around.join("evil").exists(), "{name} escaped");
+        assert!(!Path::new("/tmp/momo-evil").exists());
+        assert!(!dest.join("evil").exists(), "{name} left a link");
+    }
+
+    let (result, dest) = unpack(
+        "big",
+        &[
+            ("a", Regular, "", &[0_u8; 40][..]),
+            ("b", Regular, "", &[0_u8; 40][..]),
+        ],
+        64,
+    );
+    let error = result.unwrap_err();
+    assert!(error.contains("more than 64 bytes"), "{error}");
+    assert!(!dest.join("b").exists(), "nothing past the cap is written");
+}
+
+fn body_of(
+    chunks: Vec<&'static [u8]>,
+) -> impl hyper::body::Body<Data = hyper::body::Bytes, Error = std::convert::Infallible> + Unpin {
+    http_body_util::StreamBody::new(futures_util::stream::iter(chunks.into_iter().map(|c| {
+        Ok::<_, std::convert::Infallible>(hyper::body::Frame::data(
+            hyper::body::Bytes::from_static(c),
+        ))
+    })))
+}
+
+#[tokio::test]
+async fn a_download_past_its_cap_is_aborted() {
+    let temp = tempfile::tempdir().unwrap();
+    let digest = Digest::Sha256(HEX64.into());
+    let progress = |_: u64, _: Option<u64>| {};
+
+    // An announced length past the cap: refused before a file is made.
+    let dest = temp.path().join("announced");
+    let error = io::write_body(
+        body_of(vec![b"x"]),
+        Some(1 << 30),
+        &dest,
+        &digest,
+        1024,
+        &progress,
+    )
+    .await
+    .unwrap_err();
+    assert!(error.contains("larger than expected"), "{error}");
+    assert!(!dest.exists());
+
+    // No length, a stream that keeps going: stopped at the cap, the bytes on disk never past it.
+    let dest = temp.path().join("streamed");
+    let chunk: &'static [u8] = &[7_u8; 400];
+    let error = io::write_body(
+        body_of(vec![chunk; 10]),
+        None,
+        &dest,
+        &digest,
+        1024,
+        &progress,
+    )
+    .await
+    .unwrap_err();
+    assert!(error.contains("larger than expected"), "{error}");
+    assert!(std::fs::metadata(&dest).unwrap().len() <= 1024);
+
+    // Published sizes set the cap, never past the hard ceiling.
+    assert_eq!(download_max(None), DOWNLOAD_DEFAULT_MAX);
+    assert_eq!(download_max(Some(420 << 20)), 420 << 20);
+    assert_eq!(download_max(Some(u64::MAX)), DOWNLOAD_HARD_MAX);
+}
+
+#[tokio::test]
+async fn an_open_session_runs_its_next_turn_after_the_cli_updates() {
+    let h = Harness::new();
+    let m = h.manager();
+    let kind = ProviderCliKind::ClaudeCode;
+    h.io.set_latest("claude", "2.1.0");
+    let found = m.ensure_cli_available(kind).await.unwrap();
+    // The session opens and holds its executable; turn 1 runs and ends.
+    let (binary, hold) = m.hold_session(kind, found);
+    assert!(hold.is_some());
+    drop(m.acquire(kind, binary.clone()));
+    assert!(h.io.probe_version(&binary).await.is_some());
+
+    // Between turns, Momo's copy updates to 2.2.0 (nothing runs, so it goes ahead at once).
+    h.io.set_latest("claude", "2.2.0");
+    m.update_now(kind).await.unwrap();
+    assert_eq!(m.status(kind).unwrap().version.as_deref(), Some("2.2.0"));
+
+    // Turn 2 starts the same path: still there.
+    let turn = m.acquire(kind, binary.clone());
+    assert_eq!(
+        h.io.probe_version(&binary).await.as_deref(),
+        Some("2.1.0"),
+        "turn 2 finds its executable"
+    );
+    drop(turn);
+    assert!(binary.is_file(), "kept while the session is open");
+    assert_eq!(
+        h.versions("claude"),
+        vec!["2.1.0".to_owned(), "2.2.0".to_owned()]
+    );
+
+    // The session ends: its version goes.
+    drop(hold);
+    assert_eq!(h.versions("claude"), vec!["2.2.0".to_owned()]);
+    // A session that resolved a path removed meanwhile holds the current copy instead.
+    let (replaced, hold) = m.hold_session(kind, binary.clone());
+    assert!(replaced.starts_with(h.root.join("claude").join("versions").join("2.2.0")));
+    assert!(hold.is_some());
+    // A path outside Momo's folder needs no hold.
+    assert!(
+        m.hold_session(kind, h.system_exe("claude", "1.0.0"))
+            .1
+            .is_none()
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_release_waits_for_a_promotion_and_never_removes_the_new_version() {
+    let h = Harness::new();
+    let m = h.manager();
+    let kind = ProviderCliKind::ClaudeCode;
+    let rel = exe_name("claude");
+    h.io.set_latest("claude", "2.1.0");
+    let old = m.ensure_cli_available(kind).await.unwrap();
+    let running = m.acquire(kind, old);
+
+    // A promotion of 2.2.0 under the layout lock, caught between its move into `versions/` and the new `current`.
+    let lock = m.layout_lock(kind);
+    let promoting = lock.lock().unwrap();
+    let layout = m.layout.as_ref().unwrap();
+    marked_version(&layout.versions_dir("claude"), kind, &rel, "2.2.0");
+    assert_eq!(layout.current("claude").as_deref(), Some("2.1.0"));
+    // The process ends meanwhile: its release (and the prune it runs) waits for the promotion.
+    let releasing = std::thread::spawn(move || drop(running));
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    assert!(
+        !releasing.is_finished(),
+        "the release waits for the layout lock"
+    );
+    layout.set_active("claude", "2.2.0").unwrap();
+    drop(promoting);
+    releasing.join().unwrap();
+    assert_eq!(h.versions("claude"), vec!["2.2.0".to_owned()]);
+    assert!(layout.installed_exe(kind, "claude", "2.2.0").is_some());
+}
+
+#[tokio::test]
+async fn a_dropped_caller_leaves_the_install_to_finish_for_everyone() {
+    let h = Harness::new();
+    let m = h.manager();
+    let mut rx = listen(&m);
+    let kind = ProviderCliKind::Codex;
+    h.io.set_latest("codex", "0.173.0");
+    let gate = Arc::new(Notify::new());
+    *h.io.gate.lock().unwrap() = Some(Arc::clone(&gate));
+    // The caller gives up (its request timed out, its window closed) mid-download.
+    let gave_up = tokio::time::timeout(
+        std::time::Duration::from_millis(50),
+        m.ensure_cli_available(kind),
+    )
+    .await;
+    assert!(gave_up.is_err());
+    assert_eq!(h.io.downloads.load(Ordering::SeqCst), 1);
+    assert_eq!(m.status(kind).unwrap().phase, Phase::Installing);
+    // A second caller joins the same install, which finishes once the bytes arrive.
+    let joined = tokio::spawn({
+        let m = Arc::clone(&m);
+        async move { m.ensure_cli_available(kind).await }
+    });
+    gate.notify_one();
+    let path = joined.await.unwrap().unwrap();
+    wait_for(&mut rx, |s| status_of(s, kind).phase == Phase::UpToDate).await;
+    assert_eq!(
+        h.io.downloads.load(Ordering::SeqCst),
+        1,
+        "one download for both"
+    );
+    assert!(path.starts_with(h.root.join("codex").join("versions").join("0.173.0")));
+}
+
+#[tokio::test]
+async fn an_in_place_update_waits_for_the_tool_updater_on_the_same_cli() {
+    let h = Harness::new();
+    h.system_exe("claude", "2.1.0");
+    h.io.set_latest("claude", "2.2.0");
+    let m = h.manager();
+    let mut rx = listen(&m);
+    let kind = ProviderCliKind::ClaudeCode;
+    // `tools/cli` is running its own `claude update`.
+    let lock = system_update_lock("claude");
+    let other = lock.lock().await;
+    let update = tokio::spawn({
+        let m = Arc::clone(&m);
+        async move { m.update_now(kind).await }
+    });
+    wait_for(&mut rx, |s| status_of(s, kind).phase == Phase::Updating).await;
+    for _ in 0..50 {
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(
+        h.io.self_updates.load(Ordering::SeqCst),
+        0,
+        "not beside the other run"
+    );
+    drop(other);
+    update.await.unwrap().unwrap();
+    assert_eq!(h.io.self_updates.load(Ordering::SeqCst), 1);
+    assert_eq!(m.status(kind).unwrap().version.as_deref(), Some("2.2.0"));
+}
+
+#[tokio::test]
+async fn a_deferred_automatic_update_is_dropped_once_auto_update_is_turned_off() {
+    let h = Harness::new();
+    let system = h.system_exe("agy", "1.5.0");
+    h.io.set_latest("agy", "1.6.0");
+    let m = h.manager();
+    let mut rx = listen(&m);
+    let kind = ProviderCliKind::Antigravity;
+
+    // The background pass finds 1.6.0 while a session runs: deferred.
+    let session = m.acquire(kind, system.clone());
+    m.check(kind, true, true).await.unwrap();
+    assert_eq!(m.status(kind).unwrap().phase, Phase::DeferredInUse);
+    // The person turns "Keep tools up to date" off; then the last session ends.
+    crate::prefs::set(
+        &h.prefs.to_string_lossy(),
+        "toolsAutoUpdate",
+        serde_json::json!(false),
+    )
+    .unwrap();
+    drop(session);
+    wait_for(&mut rx, |s| {
+        status_of(s, kind).phase == Phase::UpdateAvailable
+    })
+    .await;
+    m.run_deferred(kind).await.unwrap();
+    assert_eq!(
+        h.io.self_updates.load(Ordering::SeqCst),
+        0,
+        "the automatic update never runs"
+    );
+    assert_eq!(h.io.downloads.load(Ordering::SeqCst), 0);
+    assert!(!m.saved(kind).pending_update);
+
+    // "Update now" is the person's own request: deferred the same way, it still runs when the session ends.
+    let session = m.acquire(kind, system.clone());
+    m.update_now(kind).await.unwrap();
+    assert_eq!(m.status(kind).unwrap().phase, Phase::DeferredInUse);
+    drop(session);
+    wait_for(&mut rx, |s| {
+        let s = status_of(s, kind);
+        s.phase == Phase::UpToDate && s.version.as_deref() == Some("1.6.0")
+    })
+    .await;
+    assert_eq!(h.io.self_updates.load(Ordering::SeqCst), 1);
 }

@@ -91,6 +91,8 @@ pub enum Failure {
     Proxy,
     /// The proxy's scheme is none this client speaks.
     ProxyUnsupported,
+    /// An HTTPS-only request ([`send_https`], [`open_https`]) was sent, or redirected, to a plain `http` address.
+    Insecure,
 }
 
 /// The TLS settings a request uses; tests hand in their own authority.
@@ -471,10 +473,36 @@ pub(crate) async fn get_at(
     .await
 }
 
+/// Where a redirect from `url` to `location` goes: an `http` or `https` URL, and only `https` when `https_only`.
+fn redirect_target(url: &Url, location: &str, https_only: bool) -> Result<Url, Failure> {
+    let next = url
+        .join(location)
+        .ok()
+        .filter(|next| matches!(next.scheme(), "http" | "https"))
+        .ok_or(Failure::Redirect)?;
+    if https_only && next.scheme() != "https" {
+        return Err(Failure::Insecure);
+    }
+    Ok(next)
+}
+
 /// Sends `request`, following its redirects, and answers at the last head; the body is still to be read.
 async fn exchange(request: &Request<'_>, tls: Tls) -> Result<hyper::Response<Incoming>, Failure> {
+    exchange_with(request, tls, false).await
+}
+
+/// [`exchange`]; with `https_only`, the first address and every redirect must be `https` (an installer's download,
+/// whose digest comes from the same channel: a hop over plain HTTP could change both).
+async fn exchange_with(
+    request: &Request<'_>,
+    tls: Tls,
+    https_only: bool,
+) -> Result<hyper::Response<Incoming>, Failure> {
     let proxy = request.proxy.map(Proxy::parse).transpose()?;
     let mut url = Url::parse(request.url).map_err(|_| Failure::Request)?;
+    if https_only && url.scheme() != "https" {
+        return Err(Failure::Insecure);
+    }
     let mut headers: Vec<(&str, &str)> = request.headers.to_vec();
     let mut body = request.body;
     for _ in 0..=REDIRECT_MAX {
@@ -486,11 +514,7 @@ async fn exchange(request: &Request<'_>, tls: Tls) -> Result<hyper::Response<Inc
             }
             _ => return Ok(response),
         };
-        let next = url
-            .join(&location)
-            .ok()
-            .filter(|next| matches!(next.scheme(), "http" | "https"))
-            .ok_or(Failure::Redirect)?;
+        let next = redirect_target(&url, &location, https_only)?;
         if status < 307 {
             body = None;
             headers.retain(|(name, _)| !name.eq_ignore_ascii_case("content-type"));
@@ -552,6 +576,17 @@ pub async fn status(request: Request<'_>) -> Result<u16, Failure> {
 /// streams to disk). Dropping the answer closes the connection.
 pub async fn open(request: Request<'_>) -> Result<hyper::Response<Incoming>, Failure> {
     exchange(&request, machine_tls).await
+}
+
+/// [`open`] over HTTPS only: a plain `http` address, first or after any redirect, fails [`Failure::Insecure`].
+pub async fn open_https(request: Request<'_>) -> Result<hyper::Response<Incoming>, Failure> {
+    exchange_with(&request, machine_tls, true).await
+}
+
+/// [`send`] over HTTPS only (see [`open_https`]).
+pub async fn send_https(request: Request<'_>) -> Result<Response, Failure> {
+    let response = exchange_with(&request, machine_tls, true).await?;
+    collect_response(response, BODY_MAX).await
 }
 
 /// Sends `request` once and answers its status as soon as the head arrived; the body is not read. A redirect is an
@@ -1213,6 +1248,34 @@ pub(crate) mod tests {
         let past = format!("http://127.0.0.1:{port}/chain/21");
         assert_eq!(send(get(&past)).await.err(), Some(Failure::Redirect));
         assert_eq!(status(get(&past)).await.err(), Some(Failure::Redirect));
+    }
+
+    #[test]
+    fn an_https_only_request_follows_no_redirect_to_plain_http() {
+        let from = Url::parse("https://downloads.example/latest").unwrap();
+        assert_eq!(
+            redirect_target(&from, "http://cdn.example/claude", true).err(),
+            Some(Failure::Insecure)
+        );
+        assert_eq!(
+            redirect_target(&from, "//cdn.example/claude", true).map(|u| u.to_string()),
+            Ok("https://cdn.example/claude".to_owned())
+        );
+        assert_eq!(
+            redirect_target(&from, "https://cdn.example/claude", true).map(|u| u.to_string()),
+            Ok("https://cdn.example/claude".to_owned())
+        );
+        // Everything else keeps following plain HTTP as fetch does.
+        assert!(redirect_target(&from, "http://cdn.example/claude", false).is_ok());
+    }
+
+    #[tokio::test]
+    async fn an_https_only_request_to_plain_http_is_refused_before_it_is_sent() {
+        let (port, seen) = redirecting().await;
+        let plain = format!("http://127.0.0.1:{port}/chain/1");
+        assert_eq!(send_https(get(&plain)).await.err(), Some(Failure::Insecure));
+        assert_eq!(open_https(get(&plain)).await.err(), Some(Failure::Insecure));
+        assert!(seen.lock().unwrap().is_empty());
     }
 
     #[tokio::test]

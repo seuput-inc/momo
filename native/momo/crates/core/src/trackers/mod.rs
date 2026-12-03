@@ -175,7 +175,9 @@ fn failure_text(failure: Option<&Failure>, url: &str) -> String {
         Some(Failure::Proxy | Failure::ProxyUnsupported) => {
             format!("The proxy refused the connection to {host}")
         }
-        Some(Failure::Request) => format!("{url} is not an address this app can reach"),
+        Some(Failure::Request | Failure::Insecure) => {
+            format!("{url} is not an address this app can reach")
+        }
         Some(Failure::Redirect | Failure::Broken) => format!("The connection to {host} broke"),
     }
 }

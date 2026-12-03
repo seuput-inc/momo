@@ -85,6 +85,8 @@ base64 = "0.23"
 # zlib backend, which miniz_oxide is not; zlib-rs is zlib in Rust (no C toolchain), and yawc's permessage-deflate
 # shares it.
 flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
+# The provider CLIs' packages (agent/cli_manager): unpacked entry by entry, links and escaping paths refused.
+tar = { version = "0.4", default-features = false }
 # The web edge (`web/`; 8a): constant-time compares of the serve secret and a device secret's hash, the P-256 device
 # proof (`ieee-p1363` over SHA-256), brotli at quality 9 for a file without a built `.br`, and the WebSocket with
 # permessage-deflate and context takeover both ways, as `ws` negotiates it (yawc is the one maintained crate found

@@ -7,18 +7,23 @@
 //!   session's start or resume (chats, bots, workers), the account's live model catalog, and the explicit Install
 //!   action. It installs the vendor's official standalone build ([`recipes`]) into `<userData>/cli-tools`
 //!   ([`layout`]), checks it runs, and answers its path; discovery ([`DiscoveryEnv::from_host`]) finds it at once, so
-//!   the caller carries on without a restart. Callers for the same CLI wait on one install (a per-CLI lock, then a
-//!   second look).
+//!   the caller carries on without a restart. Callers for the same CLI share one install, which runs as the
+//!   manager's own task: a caller that stops waiting (a timed-out model refresh) neither cancels it nor leaves the
+//!   CLI shown as installing, and every caller gets its outcome.
 //! - **Updates.** "Keep tools up to date" (`toolsAutoUpdate`, on unless stored `false`; the one switch the
 //!   minimal-settings rule allows for every tool update) lets a timer check every CLI that is installed: a first pass
 //!   a little after launch, then every [`CHECK_INTERVAL`], each CLI at most once per interval across restarts
 //!   (`lastCheckedAt` in `state.json`). "Check for updates" and "Update now" work either way.
-//! - **Running sessions are never broken.** Every CLI child is counted while it runs ([`track_process`], held by the
-//!   process tree of `spawn_managed_child`). A managed update installs a new version folder beside the running one
-//!   and switches `current` atomically: the running process finishes on its files, the next spawn takes the new one.
-//!   Only a CLI's own updater on a person's copy replaces files in place; it waits while a session of that CLI runs
-//!   (`deferred_in_use`) and starts by itself when the last one ends. Superseded managed versions are removed once
-//!   unused.
+//! - **Running sessions are never broken.** Every CLI child is counted while it runs ([`track_cli`], held by the
+//!   process tree of `spawn_cli_child`), and every open session holds the managed version its runtime keeps the
+//!   path of ([`resolve_or_install`] answers the hold; dropped with the session). A managed update installs a new
+//!   version folder beside the running one and switches `current` atomically; a superseded version is removed only
+//!   once no process runs it and no open session holds it, so the next turn of an open chat still finds its
+//!   executable. Promoting a version and every removal run under the same per-CLI lock, which re-reads `current`
+//!   and the uses inside it. Only a CLI's own updater on a person's copy replaces files in place; it waits while a
+//!   process of that CLI runs (`deferred_in_use`) and starts by itself when the last one ends — an automatic one
+//!   only while "Keep tools up to date" is still on. It never runs beside the tool-CLI updater's run on the same
+//!   tool ([`system_update_lock`]).
 //! - **The person's copy first.** A healthy, current copy on PATH is used as it is. An outdated one is updated by its
 //!   own updater when it has one and its folder is the person's; otherwise (read-only, Homebrew's, npm's, or the
 //!   updater failed) Momo installs its managed copy and prefers it while it is newer (`source: managed`).
@@ -135,6 +140,27 @@ struct SavedTool {
     prefer_managed: bool,
     /// An in-place update of the person's copy waits for its sessions to end.
     pending_update: bool,
+    /// That update was the person's ("Update now"); otherwise it was the timer's and runs only while "Keep tools up
+    /// to date" is still on.
+    pending_manual: bool,
+}
+
+/// Who asked for an update.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Origin {
+    /// "Update now".
+    Manual,
+    /// The background pass under "Keep tools up to date".
+    Auto,
+}
+
+/// What a use of a CLI's executable is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Use {
+    /// A running process.
+    Process,
+    /// An open session whose runtime keeps the path for its next turns.
+    Session,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -147,7 +173,11 @@ struct Entry {
     status: CliStatus,
     /// Executables of this CLI's running processes, one per process.
     active: Vec<PathBuf>,
+    /// Executables open sessions keep for their next turns, one per session.
+    held: Vec<PathBuf>,
 }
+
+type InstallResult = Result<PathBuf, String>;
 
 struct Inner {
     tools: BTreeMap<ProviderCliKind, Entry>,
@@ -186,6 +216,11 @@ pub struct CliManager {
     inner: Mutex<Inner>,
     overlay: RwLock<Overlay>,
     flights: Mutex<BTreeMap<ProviderCliKind, Arc<tokio::sync::Mutex<()>>>>,
+    /// Installs under way, which every caller of [`Self::ensure_cli_available`] joins.
+    installs: Mutex<BTreeMap<ProviderCliKind, tokio::sync::watch::Receiver<Option<InstallResult>>>>,
+    /// Per CLI: held while a version is promoted (moved into `versions/`, named in `current`) and while versions are
+    /// removed, so a removal never sees a promotion half done.
+    layout_locks: Mutex<BTreeMap<ProviderCliKind, Arc<Mutex<()>>>>,
     sink: Mutex<Option<Sink>>,
     runtime: Mutex<Option<tokio::runtime::Handle>>,
     scheduler: Mutex<bool>,
@@ -209,12 +244,12 @@ fn newer(latest: &str, installed: Option<&str>) -> bool {
 
 impl CliManager {
     pub fn new(opts: Options) -> Arc<Self> {
-        let layout = opts.platform.map(|platform| Layout {
-            root: opts.root.clone(),
-            platform,
-        });
+        let layout = opts
+            .platform
+            .map(|platform| Layout::new(opts.root.clone(), platform));
         let saved: Saved = layout
             .as_ref()
+            .filter(|l| l.check_dirs(&l.root).is_ok())
             .and_then(|l| std::fs::read_to_string(l.state_file()).ok())
             .and_then(|text| serde_json::from_str(&text).ok())
             .unwrap_or_default();
@@ -247,6 +282,7 @@ impl CliManager {
                             download_page: recipes::download_page(kind),
                         },
                         active: Vec::new(),
+                        held: Vec::new(),
                     },
                 )
             })
@@ -261,11 +297,21 @@ impl CliManager {
             inner: Mutex::new(Inner { tools, saved }),
             overlay: RwLock::new(Overlay::default()),
             flights: Mutex::new(BTreeMap::new()),
+            installs: Mutex::new(BTreeMap::new()),
+            layout_locks: Mutex::new(BTreeMap::new()),
             sink: Mutex::new(None),
             runtime: Mutex::new(tokio::runtime::Handle::try_current().ok()),
             scheduler: Mutex::new(false),
             me: me.clone(),
         });
+        // Nothing runs or installs yet: an earlier launch's leftovers (a crash's staging, an unused version) go.
+        if let Some(layout) = &manager.layout {
+            for kind in MANAGED {
+                let bin = binary_of(kind);
+                let current = layout.current(bin);
+                layout.prune(bin, current.as_deref(), &[], true);
+            }
+        }
         manager.publish_overlay();
         manager
     }
@@ -360,7 +406,10 @@ impl CliManager {
             change(inner.saved.tools.entry(kind).or_default());
             serde_json::to_vec_pretty(&inner.saved).ok()
         };
-        if let (Some(layout), Some(bytes)) = (&self.layout, bytes) {
+        // Never through a linked data folder: the state stays in memory instead.
+        if let (Some(layout), Some(bytes)) = (&self.layout, bytes)
+            && layout.ensure_dir(&layout.root).is_ok()
+        {
             let _ = crate::disk::tree::write_atomic_if(
                 &layout.state_file(),
                 &bytes,
@@ -472,19 +521,90 @@ impl CliManager {
             .clone()
     }
 
+    fn layout_lock(&self, kind: ProviderCliKind) -> Arc<Mutex<()>> {
+        self.layout_locks
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .entry(kind)
+            .or_default()
+            .clone()
+    }
+
     // ----- install -----
 
     /// The CLI's executable, installing the managed copy first when none is found. Concurrent callers share one
     /// install. The answer is usable at once (discovery already finds it).
     pub async fn ensure_cli_available(&self, kind: ProviderCliKind) -> Result<PathBuf, String> {
+        self.ensure_cli_available_in(kind, None).await
+    }
+
+    /// [`Self::ensure_cli_available`], looking first in `env` (a caller's prepared discovery, such as the login
+    /// shell's `PATH`) with Momo's managed folders added, so a CLI the person has is used before anything downloads.
+    pub async fn ensure_cli_available_in(
+        &self,
+        kind: ProviderCliKind,
+        env: Option<DiscoveryEnv>,
+    ) -> Result<PathBuf, String> {
         let backend = BackendId::ProviderCli(kind);
+        if let Some(mut env) = env {
+            let overlay = self.overlay();
+            env.managed_dirs.extend(overlay.managed_dirs);
+            env.managed_first.extend(overlay.managed_first);
+            if let Some(path) = detect_cli_in(backend, &env).binary_path {
+                return Ok(path);
+            }
+        }
         if let Some(path) = detect_cli_in(backend, &self.discovery_env()).binary_path {
             return Ok(path);
         }
+        let Some(mut outcome) = self.join_install(kind) else {
+            // No runtime to own the install (never in the app): it runs in this caller.
+            return self.install_job(kind).await;
+        };
+        loop {
+            if let Some(result) = outcome.borrow_and_update().clone() {
+                return result;
+            }
+            if outcome.changed().await.is_err() {
+                return outcome
+                    .borrow()
+                    .clone()
+                    .unwrap_or_else(|| Err("the install ended without an answer".into()));
+            }
+        }
+    }
+
+    /// The install of `kind` under way, or a new one started as the manager's own task: dropping a caller never
+    /// cancels it, and every caller gets its outcome, failure included.
+    fn join_install(
+        &self,
+        kind: ProviderCliKind,
+    ) -> Option<tokio::sync::watch::Receiver<Option<InstallResult>>> {
+        let mut installs = self.installs.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(outcome) = installs.get(&kind) {
+            return Some(outcome.clone());
+        }
+        let (me, runtime) = (self.arc()?, self.runtime_handle()?);
+        let (tx, rx) = tokio::sync::watch::channel(None);
+        installs.insert(kind, rx.clone());
+        runtime.spawn(async move {
+            let result = me.install_job(kind).await;
+            me.installs
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&kind);
+            tx.send_replace(Some(result));
+        });
+        Some(rx)
+    }
+
+    async fn install_job(&self, kind: ProviderCliKind) -> InstallResult {
         let flight = self.flight(kind);
         let _held = flight.lock().await;
-        // A caller that waited on another's install finds it now.
-        if let Some(path) = detect_cli_in(backend, &self.discovery_env()).binary_path {
+        // An update or install that just finished put it in place.
+        if let Some(path) =
+            detect_cli_in(BackendId::ProviderCli(kind), &self.discovery_env()).binary_path
+        {
             return Ok(path);
         }
         self.install_locked(kind, Phase::Installing).await
@@ -586,19 +706,17 @@ impl CliManager {
         self.save(kind, |t| t.latest = Some(release.version.clone()));
         self.update_status(kind, |s| s.latest = Some(release.version.clone()));
         let exe_rel = recipes::exe_rel_path(kind, layout.platform).ok_or("no CLI")?;
-        let final_dir = layout.version_dir(bin, &release.version);
-        let final_exe = final_dir.join(&exe_rel);
-        // An earlier complete install of this version is used as it is.
-        if final_exe.is_file() && self.io.probe_version(&final_exe).await.is_some() {
-            layout.set_active(bin, &release.version)?;
-            self.after_switch(kind, layout, &release.version);
-            return Ok((release.version, final_exe));
+        // An earlier complete install of this version (Momo's mark, a regular executable inside it) is used as it is.
+        if let Some(exe) = layout.installed_exe(kind, bin, &release.version)
+            && self.io.probe_version(&exe).await.is_some()
+        {
+            let exe = self.promote(kind, layout, &release.version, None)?;
+            return Ok((release.version, exe));
         }
-        let staging = layout.staging_dir(bin);
-        std::fs::create_dir_all(&staging).map_err(|e| format!("{}: {e}", staging.display()))?;
+        let staging = layout.create_staging(bin)?;
         let _cleanup = StagingGuard(staging.clone());
         let pkg = staging.join("pkg");
-        std::fs::create_dir_all(&pkg).map_err(|e| e.to_string())?;
+        std::fs::create_dir(&pkg).map_err(|e| e.to_string())?;
         let payload = staging.join("download");
 
         self.set_phase(kind, phase, Some("Downloading"));
@@ -620,13 +738,19 @@ impl CliManager {
             });
         };
         self.io
-            .download(&release.url, &payload, &release.digest, &progress)
+            .download(
+                &release.url,
+                &payload,
+                &release.digest,
+                download_max(release.size),
+                &progress,
+            )
             .await?;
 
         self.set_phase(kind, phase, Some("Verifying"));
-        let exe = pkg.join(&exe_rel);
         match &release.payload {
             Payload::Binary => {
+                let exe = pkg.join(&exe_rel);
                 if let Some(dir) = exe.parent() {
                     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
                 }
@@ -637,47 +761,83 @@ impl CliManager {
             }
             Payload::TarGz { entry: Some(entry) } => {
                 let unpacked = staging.join("unpacked");
-                std::fs::create_dir_all(&unpacked).map_err(|e| e.to_string())?;
+                std::fs::create_dir(&unpacked).map_err(|e| e.to_string())?;
                 self.io.extract_tar_gz(&payload, &unpacked).await?;
-                let member = unpacked.join(entry);
-                if !member.is_file() {
-                    return Err(format!("the {bin} archive holds no `{entry}`"));
-                }
-                std::fs::rename(&member, &exe).map_err(|e| e.to_string())?;
+                let member = layout
+                    .verified_file(&unpacked, entry)
+                    .map_err(|e| format!("the {bin} archive holds no usable `{entry}`: {e}"))?;
+                std::fs::rename(&member, pkg.join(&exe_rel)).map_err(|e| e.to_string())?;
             }
         }
-        if !exe.is_file() {
-            return Err(format!("the {bin} package holds no `{exe_rel}`"));
-        }
+        // What runs must be a regular file reached through real folders inside the package: a link the archive
+        // carried (or one pointing outside) is never made executable or run.
+        let exe = layout
+            .verified_file(&pkg, &exe_rel)
+            .map_err(|e| format!("the {bin} package holds no usable `{exe_rel}`: {e}"))?;
         make_executable(&exe)?;
-        let ran = self.io.probe_version(&exe).await;
-        if ran.is_none() {
+        if self.io.probe_version(&exe).await.is_none() {
             return Err(format!(
                 "the downloaded `{bin}` does not run on this computer"
             ));
         }
-        // Into place: a half-written folder of this version (a crash) goes first; a complete one in use stays.
-        if final_dir.exists() {
-            std::fs::remove_dir_all(&final_dir)
+        layout.mark(&pkg, kind, &release.version)?;
+        let exe = self.promote(kind, layout, &release.version, Some(&pkg))?;
+        Ok((release.version, exe))
+    }
+
+    /// Under the CLI's layout lock: moves the marked package `pkg` (when given) into `versions/<version>`, names it
+    /// in `current`, removes the versions nothing uses any more, and answers the verified executable. A removal from
+    /// a process or session that ends meanwhile waits for this, then reads the new `current`.
+    fn promote(
+        &self,
+        kind: ProviderCliKind,
+        layout: &Layout,
+        version: &str,
+        pkg: Option<&Path>,
+    ) -> Result<PathBuf, String> {
+        let bin = binary_of(kind);
+        let exe_rel = recipes::exe_rel_path(kind, layout.platform).ok_or("no CLI")?;
+        let lock = self.layout_lock(kind);
+        let promoting = lock.lock().unwrap_or_else(|e| e.into_inner());
+        let final_dir = layout.version_dir(bin, version);
+        if let Some(pkg) = pkg {
+            let versions = layout.versions_dir(bin);
+            layout.ensure_dir(&versions)?;
+            if std::fs::symlink_metadata(&final_dir).is_ok() {
+                // Only a folder Momo made, which nothing uses, is replaced (a copy that did not run).
+                if !Layout::is_marked(&final_dir)
+                    || self.in_use(kind).iter().any(|p| p.starts_with(&final_dir))
+                {
+                    return Err(format!(
+                        "{} is in the way and is not Momo's to replace",
+                        final_dir.display()
+                    ));
+                }
+                std::fs::remove_dir_all(&final_dir)
+                    .map_err(|e| format!("{}: {e}", final_dir.display()))?;
+            }
+            std::fs::rename(pkg, &final_dir)
                 .map_err(|e| format!("{}: {e}", final_dir.display()))?;
         }
-        if let Some(parent) = final_dir.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-        }
-        std::fs::rename(&pkg, &final_dir).map_err(|e| format!("{}: {e}", final_dir.display()))?;
-        layout.set_active(bin, &release.version)?;
-        self.after_switch(kind, layout, &release.version);
-        Ok((release.version, final_exe))
-    }
-
-    /// A new version is active: superseded ones nothing runs go.
-    fn after_switch(&self, kind: ProviderCliKind, layout: &Layout, version: &str) {
-        let in_use = self.in_use(kind);
-        layout.prune(binary_of(kind), Some(version), &in_use, false);
+        let exe = layout.verified_file(&final_dir, &exe_rel)?;
+        layout.set_active(bin, version)?;
+        layout.prune(bin, Some(version), &self.in_use(kind), false);
+        drop(promoting);
         self.publish_overlay();
+        Ok(exe)
     }
 
+    /// Every executable of `kind` in use: running processes and open sessions (what a removal keeps).
     fn in_use(&self, kind: ProviderCliKind) -> Vec<PathBuf> {
+        self.inner()
+            .tools
+            .get(&kind)
+            .map(|e| e.active.iter().chain(&e.held).cloned().collect())
+            .unwrap_or_default()
+    }
+
+    /// Running processes of `kind` (what an in-place update waits for).
+    fn processes(&self, kind: ProviderCliKind) -> Vec<PathBuf> {
         self.inner()
             .tools
             .get(&kind)
@@ -687,13 +847,24 @@ impl CliManager {
 
     // ----- checks and updates -----
 
-    /// Looks for a newer version and, when `apply`, brings the CLI to it. `force` skips the per-interval throttle.
-    /// A CLI that is not installed is only reported: installing is for a caller that needs it.
+    /// Looks for a newer version and, when `apply`, brings the CLI to it as the background pass would
+    /// ([`Origin::Auto`]). `force` skips the per-interval throttle. A CLI that is not installed is only reported:
+    /// installing is for a caller that needs it.
     pub async fn check(
         &self,
         kind: ProviderCliKind,
         force: bool,
         apply: bool,
+    ) -> Result<(), String> {
+        self.check_with(kind, force, apply.then_some(Origin::Auto))
+            .await
+    }
+
+    async fn check_with(
+        &self,
+        kind: ProviderCliKind,
+        force: bool,
+        apply: Option<Origin>,
     ) -> Result<(), String> {
         let now = (self.now_ms)();
         let saved = self.saved(kind);
@@ -744,30 +915,34 @@ impl CliManager {
             self.set_phase(kind, Phase::UpToDate, None);
             return Ok(());
         }
-        if !apply {
+        let Some(origin) = apply else {
             self.set_phase(kind, Phase::UpdateAvailable, None);
             return Ok(());
-        }
-        self.update_locked(kind, status.source).await
+        };
+        self.update_locked(kind, status.source, origin).await
     }
 
-    /// "Update now": check (unthrottled) and apply.
+    /// "Update now": check (unthrottled) and apply, as the person's own request.
     pub async fn update_now(&self, kind: ProviderCliKind) -> Result<(), String> {
-        self.check(kind, true, true).await
+        self.check_with(kind, true, Some(Origin::Manual)).await
     }
 
     async fn update_locked(
         &self,
         kind: ProviderCliKind,
         source: Option<Source>,
+        origin: Origin,
     ) -> Result<(), String> {
         if source == Some(Source::System)
             && let Some(system) = self.system_copy(kind)
             && let Some(args) = recipes::self_update_args(kind)
             && dir_writable(&system)
         {
-            if !self.in_use(kind).is_empty() {
-                self.save(kind, |t| t.pending_update = true);
+            if !self.processes(kind).is_empty() {
+                self.save(kind, |t| {
+                    t.pending_update = true;
+                    t.pending_manual = origin == Origin::Manual;
+                });
                 self.set_phase(
                     kind,
                     Phase::DeferredInUse,
@@ -776,8 +951,16 @@ impl CliManager {
                 return Ok(());
             }
             self.set_phase(kind, Phase::Updating, Some("Running the CLI's own updater"));
-            let ran = self.io.run_self_update(&system, args).await;
-            self.save(kind, |t| t.pending_update = false);
+            // Never beside the tool-CLI updater's run on the same tool (`tools/cli`).
+            let lock = system_update_lock(binary_of(kind));
+            let ran = {
+                let _one = lock.lock().await;
+                self.io.run_self_update(&system, args).await
+            };
+            self.save(kind, |t| {
+                t.pending_update = false;
+                t.pending_manual = false;
+            });
             let version = self.io.probe_version(&system).await;
             let latest = self.status(kind).and_then(|s| s.latest);
             if ran.is_ok()
@@ -794,6 +977,7 @@ impl CliManager {
         self.save(kind, |t| {
             t.prefer_managed = true;
             t.pending_update = false;
+            t.pending_manual = false;
         });
         self.install_locked(kind, Phase::Updating)
             .await
@@ -813,10 +997,17 @@ impl CliManager {
 
     /// Counts one running process of `kind` started from `exe` until the answer is dropped.
     pub fn acquire(&self, kind: ProviderCliKind, exe: PathBuf) -> ActiveUse {
+        self.acquire_as(kind, exe, Use::Process)
+    }
+
+    fn acquire_as(&self, kind: ProviderCliKind, exe: PathBuf, used: Use) -> ActiveUse {
         {
             let mut inner = self.inner();
             if let Some(entry) = inner.tools.get_mut(&kind) {
-                entry.active.push(exe.clone());
+                match used {
+                    Use::Process => entry.active.push(exe.clone()),
+                    Use::Session => entry.held.push(exe.clone()),
+                }
             }
         }
         self.emit();
@@ -824,28 +1015,67 @@ impl CliManager {
             manager: self.me.clone(),
             kind,
             exe,
+            used,
         }
     }
 
-    fn release(&self, kind: ProviderCliKind, exe: &Path) {
+    /// An open session keeps `path` (its CLI's executable) for its next turns: a managed version folder stays until
+    /// the answer is dropped. When `path` was removed between its lookup and now, the current managed copy is held
+    /// and answered instead. A path outside Momo's folder needs no hold.
+    pub fn hold_session(
+        &self,
+        kind: ProviderCliKind,
+        path: PathBuf,
+    ) -> (PathBuf, Option<ActiveUse>) {
+        let Some(layout) = &self.layout else {
+            return (path, None);
+        };
+        if !path.starts_with(&layout.root) {
+            return (path, None);
+        }
+        let lock = self.layout_lock(kind);
+        let held = lock.lock().unwrap_or_else(|e| e.into_inner());
+        let path = if std::fs::symlink_metadata(&path).is_ok_and(|m| m.is_file()) {
+            path
+        } else {
+            match self.managed_copy(kind) {
+                Some((_, exe)) => exe,
+                None => return (path, None),
+            }
+        };
+        let lease = self.acquire_as(kind, path.clone(), Use::Session);
+        drop(held);
+        (path, Some(lease))
+    }
+
+    fn release(&self, kind: ProviderCliKind, exe: &Path, used: Use) {
         let idle = {
             let mut inner = self.inner();
             let Some(entry) = inner.tools.get_mut(&kind) else {
                 return;
             };
-            if let Some(at) = entry.active.iter().position(|p| p == exe) {
-                entry.active.remove(at);
+            let list = match used {
+                Use::Process => &mut entry.active,
+                Use::Session => &mut entry.held,
+            };
+            if let Some(at) = list.iter().position(|p| p == exe) {
+                list.remove(at);
             }
             entry.active.is_empty()
         };
         self.emit();
-        if !idle {
-            return;
+        if let Some(layout) = &self.layout {
+            // Under the layout lock: a promotion is either done (its `current` read here) or not begun.
+            let lock = self.layout_lock(kind);
+            let removing = lock.lock().unwrap_or_else(|e| e.into_inner());
+            let bin = binary_of(kind);
+            if let Some(current) = layout.current(bin) {
+                layout.prune(bin, Some(&current), &self.in_use(kind), false);
+            }
+            drop(removing);
         }
-        if let (Some(layout), Some((version, _))) = (&self.layout, self.managed_copy(kind)) {
-            layout.prune(binary_of(kind), Some(&version), &[], false);
-        }
-        if self.saved(kind).pending_update
+        if idle
+            && self.saved(kind).pending_update
             && let Some(me) = self.arc()
             && let Some(runtime) = self.runtime_handle()
         {
@@ -855,16 +1085,39 @@ impl CliManager {
         }
     }
 
-    /// The update that waited for the last session to end.
+    /// The update that waited for the last process to end. An automatic one runs only while "Keep tools up to date"
+    /// is still on; turned off meanwhile, it is dropped and the CLI shows the update as available.
     pub async fn run_deferred(&self, kind: ProviderCliKind) -> Result<(), String> {
-        if !self.saved(kind).pending_update || !self.in_use(kind).is_empty() {
+        if !self.saved(kind).pending_update || !self.processes(kind).is_empty() {
             return Ok(());
         }
         let flight = self.flight(kind);
         let _held = flight.lock().await;
+        let saved = self.saved(kind);
+        if !saved.pending_update || !self.processes(kind).is_empty() {
+            return Ok(());
+        }
+        let origin = if saved.pending_manual {
+            Origin::Manual
+        } else {
+            Origin::Auto
+        };
+        if origin == Origin::Auto && !self.auto_update() {
+            self.save(kind, |t| {
+                t.pending_update = false;
+                t.pending_manual = false;
+            });
+            self.update_status(kind, |s| {
+                if s.phase == Phase::DeferredInUse {
+                    s.phase = Phase::UpdateAvailable;
+                    s.message = None;
+                }
+            });
+            return Ok(());
+        }
         self.refresh(kind).await;
         let source = self.status(kind).and_then(|s| s.source);
-        self.update_locked(kind, source).await
+        self.update_locked(kind, source, origin).await
     }
 
     fn runtime_handle(&self) -> Option<tokio::runtime::Handle> {
@@ -897,7 +1150,7 @@ impl CliManager {
                 let apply = me.auto_update();
                 me.check_all(false, apply).await;
                 for kind in MANAGED {
-                    if me.saved(kind).pending_update && me.in_use(kind).is_empty() {
+                    if me.saved(kind).pending_update && me.processes(kind).is_empty() {
                         let _ = me.run_deferred(kind).await;
                     }
                 }
@@ -908,17 +1161,29 @@ impl CliManager {
     }
 }
 
-/// One running CLI process, counted until dropped.
+/// The most a release's download may be: the size its vendor published (Claude Code's manifest), else
+/// [`DOWNLOAD_DEFAULT_MAX`]; never past [`DOWNLOAD_HARD_MAX`].
+pub fn download_max(published: Option<u64>) -> u64 {
+    published.map_or(DOWNLOAD_DEFAULT_MAX, |size| size.min(DOWNLOAD_HARD_MAX))
+}
+
+/// A release without a published size (Codex's package, Antigravity's build) is at most this large.
+pub const DOWNLOAD_DEFAULT_MAX: u64 = 768 << 20;
+/// No release is larger than this, whatever its vendor publishes.
+pub const DOWNLOAD_HARD_MAX: u64 = 1 << 30;
+
+/// One use of a CLI's executable (a running process or an open session), counted until dropped.
 pub struct ActiveUse {
     manager: Weak<CliManager>,
     kind: ProviderCliKind,
     exe: PathBuf,
+    used: Use,
 }
 
 impl Drop for ActiveUse {
     fn drop(&mut self) {
         if let Some(manager) = self.manager.upgrade() {
-            manager.release(self.kind, &self.exe);
+            manager.release(self.kind, &self.exe, self.used);
         }
     }
 }
@@ -927,8 +1192,22 @@ impl std::fmt::Debug for ActiveUse {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ActiveUse")
             .field("kind", &self.kind)
+            .field("used", &self.used)
             .finish()
     }
+}
+
+/// One lock per tool for updating the person's own copy in place, shared with the tool-CLI updater (`tools/cli`):
+/// its Homebrew, npm or `claude update` run and this manager's self-update never run on the same tool at once.
+pub fn system_update_lock(tool: &str) -> Arc<tokio::sync::Mutex<()>> {
+    static LOCKS: LazyLock<Mutex<BTreeMap<String, Arc<tokio::sync::Mutex<()>>>>> =
+        LazyLock::new(|| Mutex::new(BTreeMap::new()));
+    LOCKS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .entry(tool.to_owned())
+        .or_default()
+        .clone()
 }
 
 // ----- the process's manager -----
@@ -979,41 +1258,72 @@ pub fn host_overlay() -> Overlay {
 
 /// [`CliManager::ensure_cli_available`] on the process's manager; without one the CLI is just looked for.
 pub async fn ensure_cli_available(kind: ProviderCliKind) -> Result<PathBuf, String> {
+    ensure_cli_available_in(kind, None).await
+}
+
+/// [`CliManager::ensure_cli_available_in`] on the process's manager: `env` (a caller's prepared discovery) is looked
+/// at first.
+pub async fn ensure_cli_available_in(
+    kind: ProviderCliKind,
+    env: Option<DiscoveryEnv>,
+) -> Result<PathBuf, String> {
     match shared() {
-        Some(manager) => manager.ensure_cli_available(kind).await,
-        None => detect_cli_in(BackendId::ProviderCli(kind), &DiscoveryEnv::from_host())
-            .binary_path
-            .ok_or_else(|| format!("`{}` is not installed", binary_of(kind))),
+        Some(manager) => manager.ensure_cli_available_in(kind, env).await,
+        None => detect_cli_in(
+            BackendId::ProviderCli(kind),
+            &env.unwrap_or_else(DiscoveryEnv::from_host),
+        )
+        .binary_path
+        .ok_or_else(|| format!("`{}` is not installed", binary_of(kind))),
     }
 }
 
-/// An adapter's binary lookup, installing the CLI when it is missing. `injected`: the adapter was given its binary or
-/// discovery environment (a test, a probe), which is used as it is.
+/// An adapter's binary for a new or resumed session, installing the CLI when it is missing, with the hold that
+/// keeps a managed executable in place while the session keeps its path ([`CliManager::hold_session`]; the session
+/// drops it when it ends). `injected`: the adapter was given its binary or discovery environment (a test, a probe),
+/// which is used as it is.
 pub async fn resolve_or_install(
     backend: BackendId,
     resolved: Result<(PathBuf, bool), crate::agent::types::AgentError>,
     injected: bool,
-) -> Result<(PathBuf, bool), crate::agent::types::AgentError> {
-    let (
-        Err(crate::agent::types::AgentError::NotInstalled { .. }),
-        false,
-        BackendId::ProviderCli(kind),
-    ) = (&resolved, injected, backend)
-    else {
-        return resolved;
+) -> Result<(PathBuf, bool, Option<ActiveUse>), crate::agent::types::AgentError> {
+    let (path, is_windows) = match (resolved, injected, backend) {
+        (
+            Err(crate::agent::types::AgentError::NotInstalled { .. }),
+            false,
+            BackendId::ProviderCli(kind),
+        ) => match ensure_cli_available(kind).await {
+            Ok(path) => (path, cfg!(windows)),
+            Err(detail) => {
+                return Err(crate::agent::types::AgentError::NotInstalled { backend, detail });
+            }
+        },
+        (resolved, ..) => resolved?,
     };
-    match ensure_cli_available(kind).await {
-        Ok(path) => Ok((path, cfg!(windows))),
-        Err(detail) => Err(crate::agent::types::AgentError::NotInstalled { backend, detail }),
+    match (backend, injected, shared()) {
+        (BackendId::ProviderCli(kind), false, Some(manager)) => {
+            let (path, hold) = manager.hold_session(kind, path);
+            Ok((path, is_windows, hold))
+        }
+        _ => Ok((path, is_windows, None)),
     }
 }
 
 /// Counts a CLI child started from `program` while the answer lives (`spawn_managed_child`): a `claude`, `codex` or
-/// `agy` executable (a Windows `.exe`) is one of the managed CLIs; anything else is not counted.
+/// `agy` executable (a Windows `.exe`) is one of the managed CLIs; anything else is not counted. A spawn that knows
+/// its CLI (`spawn_cli_child`, also a Windows `.cmd` shim run through `cmd.exe`) uses [`track_cli`].
 pub fn track_process(program: &Path) -> Option<ActiveUse> {
     let stem = program.file_stem()?.to_str()?;
     let kind = MANAGED
         .into_iter()
         .find(|&kind| binary_of(kind).eq_ignore_ascii_case(stem))?;
-    Some(shared()?.acquire(kind, program.to_path_buf()))
+    track_cli(kind, program)
+}
+
+/// Counts one running process of `kind` whose CLI is `binary` (the real executable or shim, not `cmd.exe`).
+pub fn track_cli(kind: ProviderCliKind, binary: &Path) -> Option<ActiveUse> {
+    MANAGED
+        .contains(&kind)
+        .then(|| shared().map(|m| m.acquire(kind, binary.to_path_buf())))
+        .flatten()
 }

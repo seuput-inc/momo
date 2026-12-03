@@ -638,7 +638,13 @@ async fn check(tools: &Rc<Tools>, ctx: &Ctx, id: &'static str, deps: &DetectDeps
         }
     };
     set(tools, id, |state| state.phase = "updating");
-    match io.run_update(tools, ctx, request).await {
+    // Never beside the CLI manager's in-place update of the same tool (a CLI account's `claude update`).
+    let lock = crate::agent::cli_manager::system_update_lock(id);
+    let ran = {
+        let _one = lock.lock().await;
+        io.run_update(tools, ctx, request).await
+    };
+    match ran {
         ToolUpdateOutcome::Skipped => return set(tools, id, |state| state.phase = "idle"),
         ToolUpdateOutcome::Cancelled => return fail(tools, id, "cancelled", None),
         ToolUpdateOutcome::Failed(detail) => return fail(tools, id, "install", detail),

@@ -8630,7 +8630,7 @@ export const en: Record<string, string> = {
 	"cliTools.progress": "{received} of {total}",
 	"cliTools.progressLabel": "{name} download",
 	"cliTools.downloadPage": "Open the download page",
-	"cliTools.errorTitle": "{name} could not be installed or updated",
+	"cliTools.errorTitle": "Couldn't install or update {name}",
 	"cliTools.failed.install": "Couldn't start the install",
 	"cliTools.failed.check": "Couldn't check for updates",
 	"cliTools.failed.update": "Couldn't start the update",

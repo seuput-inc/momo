@@ -30,7 +30,7 @@ use tokio::sync::mpsc;
 use super::detect::{
     CliCommandSpec, DiscoveryEnv, STDERR_TAIL_LIMIT_BYTES, TurnCancelSlot, build_tokio_command,
     detect_cli, detect_cli_in, finish_cli_child, format_nonzero_exit, resolve_effective_cli_env,
-    spawn_managed_child,
+    spawn_cli_child,
 };
 use crate::agent::adapter::{AgentAdapter, AgentSession, BoxFuture};
 use crate::agent::journal::{CliTranscriptJournal, JournalStore};
@@ -1331,6 +1331,8 @@ async fn forward_agy_warning(
 struct AntigravitySessionRuntime {
     spec: SessionSpec,
     binary: PathBuf,
+    /// Keeps the managed version folder `binary` is in while this session can still run it (`cli_manager`).
+    _cli_hold: Option<crate::agent::cli_manager::ActiveUse>,
     is_windows: bool,
     event_tx: mpsc::Sender<(Option<u64>, AgentEvent)>,
     resume_handle: StdMutex<Option<ResumeHandle>>,
@@ -1643,7 +1645,7 @@ impl AgentAdapter for AntigravityCliAdapter {
         let journal_store = self.journal_store.clone();
         Box::pin(async move {
             // A CLI that is missing is installed now (a new chat, a resumed one, a bot or a worker alike).
-            let (binary, is_windows) =
+            let (binary, is_windows, cli_hold) =
                 crate::agent::cli_manager::resolve_or_install(backend, resolved, injected).await?;
             if let Some(resume) = &spec.resume
                 && resume.backend != backend
@@ -1687,6 +1689,7 @@ impl AgentAdapter for AntigravityCliAdapter {
             let runtime = Arc::new(AntigravitySessionRuntime {
                 spec,
                 binary,
+                _cli_hold: cli_hold,
                 is_windows,
                 event_tx: tx.clone(),
                 resume_handle: StdMutex::new(initial_resume.clone()),
@@ -1764,7 +1767,12 @@ impl AgentAdapter for AntigravityCliAdapter {
             let mut cmd =
                 build_tokio_command(&cmd_spec, Some(&runtime.spec.cwd), &effective_env, &[]);
 
-            let (mut child, mut process_tree) = spawn_managed_child(&mut cmd, "agy CLI")?;
+            let (mut child, mut process_tree) = spawn_cli_child(
+                &mut cmd,
+                "agy CLI",
+                ProviderCliKind::Antigravity,
+                &runtime.binary,
+            )?;
             let tx = runtime.event_tx.clone();
             if let Some(notice) = antigravity_mode_notice(runtime.spec.approval_mode)
                 && !runtime

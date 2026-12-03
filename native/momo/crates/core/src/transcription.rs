@@ -203,7 +203,9 @@ fn network_fault(failure: &Failure, host: &str) -> Fault {
         Failure::Proxy | Failure::ProxyUnsupported => {
             format!("The proxy refused the connection to {host}")
         }
-        Failure::Request => format!("{host} is not an address this app can reach"),
+        Failure::Request | Failure::Insecure => {
+            format!("{host} is not an address this app can reach")
+        }
         Failure::Redirect | Failure::Broken => format!("The connection to {host} broke"),
     };
     Fault::new("transcription_network", words)

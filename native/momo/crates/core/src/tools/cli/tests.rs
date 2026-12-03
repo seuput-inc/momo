@@ -1727,3 +1727,31 @@ async fn sees_a_running_tool_through_its_package_dir_a_keg_or_its_name() {
     assert!(!running_in(&claude, &selfish, "/usr/bin/vim notes.txt\n/sbin/launchd\n").await);
     assert!(!running_in(&claude, &selfish, "").await);
 }
+
+#[tokio::test]
+async fn an_update_waits_while_the_cli_manager_updates_the_same_tool_in_place() {
+    // Both updaters take the one per-tool lock: the CLI manager's in-place run of a CLI account's copy and this one's.
+    local(async {
+        let h = harness(true);
+        *h.fake.installs.borrow_mut() = Some(codex("0.51.0"));
+        let lock = crate::agent::cli_manager::system_update_lock("codex");
+        let held = lock.lock().await;
+        let tools = Rc::clone(&h.tools);
+        let pass = tokio::task::spawn_local(async move {
+            later(call_tools(
+                &tools,
+                "cli.now",
+                &serde_json::value::to_raw_value(&json!({"id": "codex"})).unwrap(),
+            ))
+            .await
+        });
+        until(|| h.tool("codex")["phase"] == "updating").await;
+        settle().await;
+        assert_eq!(h.updates(), 0, "not beside the other updater's run");
+        drop(held);
+        pass.await.unwrap().unwrap();
+        assert_eq!(h.updates(), 1);
+        assert_eq!(h.tool("codex")["installed"], "0.51.0");
+    })
+    .await;
+}

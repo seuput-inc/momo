@@ -2131,7 +2131,8 @@ const appStartup = app.whenReady().then(async () => {
 		userData: app.getPath("userData"),
 		scheduled: scheduledUpdates("OMP_GUI_TEST_CLI_TOOLS"),
 		push: state => {
-			for (const win of BrowserWindow.getAllWindows()) {
+			// A paired page with host-admin installs from Settings › Accounts too: it follows the progress.
+			for (const win of [...BrowserWindow.getAllWindows(), ...(webHost?.windows.all() ?? [])]) {
 				if (!win.isDestroyed()) win.webContents.send(IPC_EVENTS.CLI_TOOLS_STATE, state);
 			}
 		},

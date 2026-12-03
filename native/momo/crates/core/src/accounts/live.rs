@@ -282,8 +282,13 @@ pub(super) async fn cli(
     );
     let mut cmd = build_tokio_command(&spec, Some(home), env, &["CLAUDECODE"]);
     cmd.stderr(Stdio::null());
-    let (mut child, mut tree) = spawn_managed_child(&mut cmd, "model catalog")
-        .map_err(|_| "Could not start model catalog probe.")?;
+    let spawned = match backend {
+        BackendId::ProviderCli(kind) => {
+            crate::agent::backends::detect::spawn_cli_child(&mut cmd, "model catalog", kind, binary)
+        }
+        _ => spawn_managed_child(&mut cmd, "model catalog"),
+    };
+    let (mut child, mut tree) = spawned.map_err(|_| "Could not start model catalog probe.")?;
     let stdin = child.stdin.take().ok_or(INVALID)?;
     let stdout = BufReader::new(child.stdout.take().ok_or(INVALID)?.take(LIMIT + 1));
     async fn exchange(
