@@ -343,17 +343,58 @@ impl AgentTranscriptBridge {
         }
     }
 
+    /// A `steer` the backend never took (refused, or another turn won the race): its prompt was never sent, so it
+    /// leaves the transcript and never goes out with any turn.
+    pub(super) fn drop_unsent_prompt(&mut self, entry_id: &str) {
+        let Some(at) = self
+            .pending_users
+            .iter()
+            .position(|prompt| prompt.message["entryId"] == entry_id)
+        else {
+            return;
+        };
+        self.pending_users.remove(at);
+        let before = self.history.len();
+        self.history.retain(|entry| entry["entryId"] != entry_id);
+        if self.history.len() != before {
+            self.version += 1;
+        }
+    }
+
     fn has_prompts_for(&self, turn_gen: u64) -> bool {
         self.pending_users
             .iter()
-            .any(|prompt| prompt.turn_gen.is_some_and(|own| own <= turn_gen))
+            .any(|prompt| prompt.turn_gen == Some(turn_gen))
     }
 
-    /// An event of turn generation `turn_gen` while an older turn runs: the person replaced that turn, whose own end
-    /// is stale now and never translated (`TurnGenState::accept_event`). It ends here, its prompts and what it said
-    /// so far committed as one run, before anything of the new turn.
-    fn settle_superseded(&mut self, turn_gen: u64, out: &mut Vec<Value>) {
+    /// An event of turn generation `turn_gen` after older turns: the person replaced them, and their own ends are
+    /// stale now and never translated (`TurnGenState::accept_event`). The running one ends here, its prompts and what
+    /// it said so far committed as one run; a replaced turn that never said anything ends as a run of its prompts
+    /// alone. Both before anything of the new turn, which commits only its own prompts.
+    fn settle_superseded(
+        &mut self,
+        backend: BackendId,
+        session_id: &str,
+        turn_gen: u64,
+        now_ms: u64,
+        out: &mut Vec<Value>,
+    ) {
         if self.turn_active && self.turn_gen < turn_gen {
+            let running = self.turn_gen;
+            self.flush_users(running, out);
+            self.finish_turn("aborted", out);
+        }
+        if self.turn_active {
+            return;
+        }
+        while let Some(replaced) = self
+            .pending_users
+            .iter()
+            .filter_map(|prompt| prompt.turn_gen)
+            .filter(|&own| own < turn_gen)
+            .min()
+        {
+            self.start_turn(backend, session_id, replaced, now_ms, out);
             self.finish_turn("aborted", out);
         }
     }
@@ -368,7 +409,7 @@ impl AgentTranscriptBridge {
         now_ms: u64,
         out: &mut Vec<Value>,
     ) {
-        self.settle_superseded(turn_gen, out);
+        self.settle_superseded(backend, session_id, turn_gen, now_ms, out);
         if !self.has_prompts_for(turn_gen) {
             return;
         }
@@ -380,11 +421,11 @@ impl AgentTranscriptBridge {
     }
 
     /// Sends the prompts of turn `turn_gen` as stock's atomic user `message_start` + `message_end`, in the
-    /// order they were recorded and so in `history`'s order. A later turn's prompts wait for it.
+    /// order they were recorded and so in `history`'s order. Another turn's prompts never go out with it.
     fn flush_users(&mut self, turn_gen: u64, out: &mut Vec<Value>) {
         let (due, later) = std::mem::take(&mut self.pending_users)
             .into_iter()
-            .partition(|prompt| prompt.turn_gen.is_some_and(|own| own <= turn_gen));
+            .partition(|prompt| prompt.turn_gen == Some(turn_gen));
         self.pending_users = later;
         for PendingPrompt { message, .. } in due {
             out.push(json!({ "type": "message_start", "message": message }));
@@ -658,7 +699,9 @@ impl AgentTranscriptBridge {
         let mut frames = Vec::new();
         match event {
             AgentEvent::SessionStateChanged { .. } | AgentEvent::Usage { .. } => {}
-            AgentEvent::TurnStarted { .. } => self.settle_superseded(turn_gen, &mut frames),
+            AgentEvent::TurnStarted { .. } => {
+                self.settle_superseded(backend, session_id, turn_gen, now_ms, &mut frames);
+            }
             _ => self.deliver_prompts(backend, session_id, turn_gen, now_ms, &mut frames),
         }
         match event {
@@ -1526,22 +1569,62 @@ impl AgentBackend {
 
     /// Gates incoming non-OMP [`AgentEvent`]s by per-turn generation so a delayed start, delta,
     /// or completion from an earlier turn cannot mis-stamp, corrupt, or terminate a newly started
-    /// turn.
-    pub(super) fn accept_event(&mut self, msg_turn_gen: Option<u64>, event: &AgentEvent) -> bool {
-        self.turn_state
+    /// turn. An accepted event is the current generation's, tagged or not: that generation, read
+    /// under the same lock, is what [`Self::translate_event`] needs.
+    pub(super) fn accept_event(
+        &mut self,
+        msg_turn_gen: Option<u64>,
+        event: &AgentEvent,
+    ) -> Option<u64> {
+        let mut state = self
+            .turn_state
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        state
             .accept_event(msg_turn_gen, event)
+            .then_some(state.turn_gen)
     }
 
+    #[cfg(test)]
+    fn accepts(&mut self, msg_turn_gen: Option<u64>, event: &AgentEvent) -> bool {
+        self.accept_event(msg_turn_gen, event).is_some()
+    }
+
+    /// Translates an event [`Self::accept_event`] accepted as turn generation `event_gen`. A `steer` run as a new
+    /// turn can advance the generation on another task in between: the event then belongs to a replaced turn and is
+    /// dropped (`None`) as the generation check would have, never translated as the newer turn's.
     pub(super) fn translate_event(
+        &mut self,
+        event: &AgentEvent,
+        event_gen: u64,
+        session_id: &str,
+        now_ms: u64,
+    ) -> Option<Vec<Value>> {
+        if event_gen != self.current_turn_gen() {
+            return None;
+        }
+        Some(self.translate_accepted(event, event_gen, session_id, now_ms))
+    }
+
+    /// Translates an event of the current generation, for tests that drive the bridge without the gate.
+    #[cfg(test)]
+    fn translate_current(
         &mut self,
         event: &AgentEvent,
         session_id: &str,
         now_ms: u64,
     ) -> Vec<Value> {
-        // An accepted event is the current generation's, tagged or not (`TurnGenState::accept_event`).
         let turn_gen = self.current_turn_gen();
+        self.translate_accepted(event, turn_gen, session_id, now_ms)
+    }
+
+    fn translate_accepted(
+        &mut self,
+        event: &AgentEvent,
+        turn_gen: u64,
+        session_id: &str,
+        now_ms: u64,
+    ) -> Vec<Value> {
         match event {
             AgentEvent::ApprovalRequested {
                 request_id,
@@ -2479,11 +2562,22 @@ impl AgentBackend {
                 );
                 let assign_prompt = {
                     let inbox = inbox.clone();
+                    let entry_id = prompt_entry_id.clone();
                     move |turn_gen: u64| {
                         let _ = inbox.send(super::lane::Msg::AgentPromptTurn {
                             generation,
-                            entry_id: prompt_entry_id.clone(),
+                            entry_id: entry_id.clone(),
                             turn_gen,
+                        });
+                    }
+                };
+                // A `steer` the backend never took: its prompt leaves the transcript, never joining another turn.
+                let drop_prompt = {
+                    let inbox = inbox.clone();
+                    move || {
+                        let _ = inbox.send(super::lane::Msg::AgentPromptUnsent {
+                            generation,
+                            entry_id: prompt_entry_id.clone(),
                         });
                     }
                 };
@@ -2538,18 +2632,13 @@ impl AgentBackend {
                                     // flight. Never allocate an inverted generation or silently
                                     // report `Ok` for an unsent steer: return an explicit busy
                                     // error without emitting events onto the newer turn. Its
-                                    // recorded prompt goes out with the newer turn.
-                                    assign_prompt(
-                                        turn_state
-                                            .lock()
-                                            .unwrap_or_else(|poisoned| poisoned.into_inner())
-                                            .turn_gen,
-                                    );
+                                    // recorded prompt was never sent, so no turn takes it.
+                                    drop_prompt();
                                     SteerOutcome::Superseded
                                 }
                             }
                             Err(error) => {
-                                assign_prompt(expected_turn_gen);
+                                drop_prompt();
                                 SteerOutcome::Failed(error)
                             }
                         }
@@ -2787,13 +2876,16 @@ mod tests {
     };
 
     /// The next message a command sends the lane past a `steer`'s note of its prompt's turn
-    /// (`Msg::AgentPromptTurn`, which the lane applies to the transcript alone).
+    /// (`Msg::AgentPromptTurn`, `Msg::AgentPromptUnsent`: the lane applies them to the transcript alone).
     async fn next_lane_msg(
         rx: &mut mpsc::UnboundedReceiver<super::super::lane::Msg>,
     ) -> Option<super::super::lane::Msg> {
         loop {
             match rx.recv().await {
-                Some(super::super::lane::Msg::AgentPromptTurn { .. }) => {}
+                Some(
+                    super::super::lane::Msg::AgentPromptTurn { .. }
+                    | super::super::lane::Msg::AgentPromptUnsent { .. },
+                ) => {}
                 other => return other,
             }
         }
@@ -3030,7 +3122,7 @@ mod tests {
         // Verify transcript translation produces standard live chat frames for main/renderer.
         let mut all_frames = Vec::new();
         for ev in [&ev1, &ev2, &ev3] {
-            all_frames.extend(backend.translate_event(ev, "direct:mock-1", 1_700_000_000_000));
+            all_frames.extend(backend.translate_current(ev, "direct:mock-1", 1_700_000_000_000));
         }
         let frame_types: Vec<&str> = all_frames
             .iter()
@@ -3759,7 +3851,7 @@ mod tests {
         );
         let (g1, id1) = backend.begin_turn(Some("turn-1".into()));
         assert_eq!(g1, 1);
-        assert!(backend.accept_event(
+        assert!(backend.accepts(
             None,
             &AgentEvent::TurnStarted {
                 turn_id: Some(id1.clone()),
@@ -3771,7 +3863,7 @@ mod tests {
         // Start turn 2 before turn 1 finishes.
         let (g2, id2) = backend.begin_turn(Some("turn-2".into()));
         assert_eq!(g2, 2);
-        assert!(backend.accept_event(
+        assert!(backend.accepts(
             None,
             &AgentEvent::TurnStarted {
                 turn_id: Some(id2.clone()),
@@ -3781,7 +3873,7 @@ mod tests {
         ));
 
         // Delayed TurnFinished from turn 1 MUST be rejected so turn 2 is not terminated.
-        assert!(!backend.accept_event(
+        assert!(!backend.accepts(
             None,
             &AgentEvent::TurnFinished {
                 turn_id: Some(id1),
@@ -3789,7 +3881,7 @@ mod tests {
                 resume_handle: None,
             },
         ));
-        assert!(!backend.accept_event(
+        assert!(!backend.accepts(
             Some(g1),
             &AgentEvent::TurnFinished {
                 turn_id: None,
@@ -3799,7 +3891,7 @@ mod tests {
         ));
 
         // Turn 2's own TurnFinished MUST be accepted.
-        assert!(backend.accept_event(
+        assert!(backend.accepts(
             None,
             &AgentEvent::TurnFinished {
                 turn_id: Some(id2),
@@ -4245,8 +4337,12 @@ mod tests {
         let feed = |backend: &mut AgentBackend, turn_gen: u64, events: Vec<AgentEvent>| {
             let mut frames = Vec::new();
             for event in events {
-                if backend.accept_event(Some(turn_gen), &event) {
-                    frames.extend(backend.translate_event(&event, "agy-1", 2_000));
+                if let Some(event_gen) = backend.accept_event(Some(turn_gen), &event) {
+                    frames.extend(
+                        backend
+                            .translate_event(&event, event_gen, "agy-1", 2_000)
+                            .unwrap_or_default(),
+                    );
                 }
             }
             frame_outline(&frames)
@@ -4332,8 +4428,12 @@ mod tests {
         assert!(feed(&mut backend, 1, vec![delta("!"), finished("turn-1")]).is_empty());
         let mut frames = Vec::new();
         for event in [started("turn-2"), delta("맑음"), finished("turn-2")] {
-            assert!(backend.accept_event(Some(2), &event));
-            frames.extend(backend.translate_event(&event, "agy-1", 3_000));
+            let event_gen = backend.accept_event(Some(2), &event).unwrap();
+            frames.extend(
+                backend
+                    .translate_event(&event, event_gen, "agy-1", 3_000)
+                    .unwrap(),
+            );
         }
         assert_eq!(
             frame_outline(&frames),
@@ -4443,6 +4543,132 @@ mod tests {
         assert_eq!(reply["model"], "gemini-3-pro");
     }
 
+    /// Codex delta review of item 153 (BLOCKER 1): the person replaces turn 1 before it says anything. Turn 1's
+    /// events are stale and never heard, so its prompt never went out; the replacing turn's first event ends turn 1
+    /// as a run of its prompt alone, and turn 2 sends and commits only its own prompt and reply.
+    #[test]
+    fn a_turn_replaced_before_its_first_event_never_lends_its_prompt_to_the_next_turn() {
+        let backend = BackendId::ProviderCli(crate::agent::ProviderCliKind::Antigravity);
+        let mut bridge = AgentTranscriptBridge::default();
+        bridge.record_user_message("agy-1", "Q1", &[], Some(1), 1_000);
+        bridge.record_user_message("agy-1", "Q2", &[], Some(2), 1_500);
+        let mut frames = Vec::new();
+        for event in [
+            AgentEvent::TextDelta {
+                text: "R2".to_owned(),
+                block_index: Some(0),
+            },
+            AgentEvent::TurnFinished {
+                turn_id: None,
+                reason: TurnFinishReason::Completed,
+                resume_handle: None,
+            },
+        ] {
+            frames.extend(bridge.translate(backend, &event, 2, "agy-1", 2_000));
+        }
+        assert_eq!(
+            frame_outline(&frames),
+            vec![
+                // Turn 1 ends first, on its own: its prompt, no reply.
+                "agent_start",
+                "turn_start",
+                "message_start:user:Q1",
+                "message_end:user:Q1",
+                "turn_end",
+                "agent_end[user:Q1]",
+                // Turn 2: its prompt, then its reply, and nothing of turn 1.
+                "agent_start",
+                "turn_start",
+                "message_start:user:Q2",
+                "message_end:user:Q2",
+                "message_start:assistant:",
+                "message_update:assistant:",
+                "message_end:assistant:R2",
+                "turn_end:assistant:R2",
+                "agent_end[user:Q2,assistant:R2]",
+            ]
+        );
+        assert!(bridge.pending_users.is_empty());
+        assert_eq!(
+            history_outline(&bridge.all_messages()),
+            vec!["user:Q1", "user:Q2", "assistant:R2"]
+        );
+    }
+
+    /// Codex delta review of item 153 (BLOCKER 4): the lane checks an event's generation, then translates it; a
+    /// `steer` run as a new turn can advance the generation on another task in between. The event keeps the
+    /// generation it was checked as: a turn-1 delta is dropped as stale, never translated as the new turn's.
+    #[test]
+    fn an_event_checked_before_the_generation_advanced_is_never_translated_as_the_newer_turn() {
+        let mut backend = AgentBackend::new(
+            BackendId::ProviderCli(crate::agent::ProviderCliKind::Antigravity),
+            None,
+            None,
+            None,
+        );
+        let delta = |text: &str| AgentEvent::TextDelta {
+            text: text.to_owned(),
+            block_index: Some(0),
+        };
+        let (g1, _) = backend.begin_turn(None);
+        backend
+            .transcript
+            .record_user_message("agy-1", "Q1", &[], Some(g1), 1_000);
+        let event_gen = backend.accept_event(Some(g1), &delta("R1")).unwrap();
+        let first = backend
+            .translate_event(&delta("R1"), event_gen, "agy-1", 1_100)
+            .unwrap();
+        assert_eq!(
+            frame_outline(&first),
+            vec![
+                "agent_start",
+                "turn_start",
+                "message_start:user:Q1",
+                "message_end:user:Q1",
+                "message_start:assistant:",
+                "message_update:assistant:",
+            ]
+        );
+
+        // Turn 1's next delta passes the check, then a steer fallback starts turn 2 before it is translated.
+        let stale = delta(" stale");
+        let event_gen = backend.accept_event(Some(g1), &stale).unwrap();
+        assert_eq!(event_gen, g1);
+        let (g2, _) = backend.begin_turn(None);
+        backend
+            .transcript
+            .record_user_message("agy-1", "Q2", &[], Some(g2), 1_200);
+        assert!(
+            backend
+                .translate_event(&stale, event_gen, "agy-1", 1_300)
+                .is_none(),
+            "a turn-1 delta is never translated as turn 2's"
+        );
+        assert_eq!(backend.transcript.turn_gen, g1);
+        assert_eq!(backend.transcript.text, "R1");
+
+        let mut frames = Vec::new();
+        for event in [
+            delta("R2"),
+            AgentEvent::TurnFinished {
+                turn_id: None,
+                reason: TurnFinishReason::Completed,
+                resume_handle: None,
+            },
+        ] {
+            let event_gen = backend.accept_event(Some(g2), &event).unwrap();
+            frames.extend(
+                backend
+                    .translate_event(&event, event_gen, "agy-1", 2_000)
+                    .unwrap(),
+            );
+        }
+        let outline = frame_outline(&frames);
+        assert_eq!(outline[2], "agent_end[user:Q1,assistant:R1]");
+        assert_eq!(outline.last().unwrap(), "agent_end[user:Q2,assistant:R2]");
+        assert!(!serde_json::to_string(&frames).unwrap().contains("stale"));
+    }
+
     #[test]
     fn late_start_or_done_from_turn_n_never_affects_turn_n_plus_1() {
         let mut backend = AgentBackend::new(
@@ -4458,7 +4684,7 @@ mod tests {
         assert_eq!(g2, 2);
 
         // Late tagged TurnStarted, TextDelta, and TurnFinished from turn 1 must ALL be dropped.
-        assert!(!backend.accept_event(
+        assert!(!backend.accepts(
             Some(g1),
             &AgentEvent::TurnStarted {
                 turn_id: Some("provider-resp-1".into()),
@@ -4466,14 +4692,14 @@ mod tests {
                 resume_handle: None,
             },
         ));
-        assert!(!backend.accept_event(
+        assert!(!backend.accepts(
             Some(g1),
             &AgentEvent::TextDelta {
                 text: "stale delta".into(),
                 block_index: Some(0),
             },
         ));
-        assert!(!backend.accept_event(
+        assert!(!backend.accepts(
             Some(g1),
             &AgentEvent::TurnFinished {
                 turn_id: Some("provider-resp-1".into()),
@@ -4487,7 +4713,7 @@ mod tests {
         );
 
         // Even an untagged late TurnStarted with an unrecognized provider ID must not be stamped as gen 2.
-        assert!(!backend.accept_event(
+        assert!(!backend.accepts(
             None,
             &AgentEvent::TurnStarted {
                 turn_id: Some("provider-resp-1-untagged".into()),
@@ -4497,7 +4723,7 @@ mod tests {
         ));
 
         // Turn 2's own tagged TurnStarted, delta, and TurnFinished are accepted cleanly.
-        assert!(backend.accept_event(
+        assert!(backend.accepts(
             Some(g2),
             &AgentEvent::TurnStarted {
                 turn_id: Some("provider-resp-2".into()),
@@ -4505,14 +4731,14 @@ mod tests {
                 resume_handle: None,
             },
         ));
-        assert!(backend.accept_event(
+        assert!(backend.accepts(
             Some(g2),
             &AgentEvent::TextDelta {
                 text: "fresh delta".into(),
                 block_index: Some(0),
             },
         ));
-        assert!(backend.accept_event(
+        assert!(backend.accepts(
             Some(g2),
             &AgentEvent::TurnFinished {
                 turn_id: Some("provider-resp-2".into()),
@@ -4657,7 +4883,7 @@ mod tests {
                 "steer fallback (mid_turn_steer={mid_turn_steer}) must allocate fresh turn_gen=2"
             );
             // Delayed events from turn 1 MUST now be rejected while turn 2's events are accepted.
-            assert!(!backend.accept_event(
+            assert!(!backend.accepts(
                 Some(1),
                 &AgentEvent::TurnFinished {
                     turn_id: Some("turn-1".into()),
@@ -4665,7 +4891,7 @@ mod tests {
                     resume_handle: None,
                 },
             ));
-            assert!(backend.accept_event(
+            assert!(backend.accepts(
                 Some(2),
                 &AgentEvent::TurnFinished {
                     turn_id: Some("turn-2".into()),
@@ -4894,7 +5120,7 @@ mod tests {
         for _ in 0..3 {
             let (gen_opt, ev) = events.recv_tagged().await.unwrap();
             assert_eq!(gen_opt, Some(1));
-            assert!(backend.accept_event(gen_opt, &ev));
+            assert!(backend.accepts(gen_opt, &ev));
         }
 
         // 2. Steer is dispatched while turn_gen = 1 and suspends inside adapter.steer().
@@ -4968,7 +5194,7 @@ mod tests {
             let (gen_opt, ev) = events.recv_tagged().await.unwrap();
             assert_eq!(gen_opt, Some(2));
             assert!(
-                backend.accept_event(gen_opt, &ev),
+                backend.accepts(gen_opt, &ev),
                 "newer prompt event {ev:?} must NEVER be dropped"
             );
             if let AgentEvent::TextDelta { text, .. } = ev {
@@ -5156,9 +5382,16 @@ mod tests {
             panic!("expected AgentCommandDone for prompt 1");
         };
         assert!(res1.is_ok());
+        // What the lane does with each event (`Lane::on_agent_event`).
+        let feed = |backend: &mut AgentBackend, gen_opt: Option<u64>, ev: &AgentEvent| {
+            let event_gen = backend.accept_event(gen_opt, ev).expect("accepted");
+            backend
+                .translate_event(ev, event_gen, "tab-two-steers", 1_700_000_000_000)
+                .expect("current generation")
+        };
         for _ in 0..3 {
             let (gen_opt, ev) = events.recv_tagged().await.unwrap();
-            assert!(backend.accept_event(gen_opt, &ev));
+            feed(&mut backend, gen_opt, &ev);
         }
 
         // Dispatch two concurrent `steer` calls while `turn_gen == 1`.
@@ -5195,15 +5428,25 @@ mod tests {
         // turn_gen advanced to 2 and MUST return an explicit error instead of silent Ok.
         release_first_steer.notify_one();
 
+        // The lane applies each steer's note of its prompt to the transcript (`Lane::handle`).
         let mut results_by_seq = std::collections::HashMap::new();
-        for _ in 0..2 {
-            let super::super::lane::Msg::AgentCommandDone { seq, result, .. } =
-                next_lane_msg(&mut rx).await.unwrap()
-            else {
-                panic!("expected AgentCommandDone for steer");
-            };
-            results_by_seq.insert(seq, result);
+        let mut unsent = 0;
+        while results_by_seq.len() < 2 {
+            match rx.recv().await.unwrap() {
+                super::super::lane::Msg::AgentCommandDone { seq, result, .. } => {
+                    results_by_seq.insert(seq, result);
+                }
+                super::super::lane::Msg::AgentPromptTurn {
+                    entry_id, turn_gen, ..
+                } => backend.transcript.assign_prompt_turn(&entry_id, turn_gen),
+                super::super::lane::Msg::AgentPromptUnsent { entry_id, .. } => {
+                    unsent += 1;
+                    backend.transcript.drop_unsent_prompt(&entry_id);
+                }
+                _ => panic!("unexpected lane message"),
+            }
         }
+        assert_eq!(unsent, 1, "the losing steer's prompt is dropped");
 
         assert!(
             results_by_seq[&2].is_ok(),
@@ -5224,16 +5467,58 @@ mod tests {
             ]
         );
 
+        // The losing steer was never sent: it is in neither the waiting prompts nor the transcript.
+        assert_eq!(backend.transcript.pending_users.len(), 1);
+        assert_eq!(
+            history_outline(&backend.transcript.all_messages()),
+            vec![
+                "user:initial",
+                "assistant:reply: initial",
+                "user:first steer"
+            ]
+        );
+
         let mut accepted_texts = Vec::new();
+        let mut frames = Vec::new();
         for _ in 0..3 {
             let (gen_opt, ev) = events.recv_tagged().await.unwrap();
             assert_eq!(gen_opt, Some(2));
-            assert!(backend.accept_event(gen_opt, &ev));
+            frames.extend(feed(&mut backend, gen_opt, &ev));
             if let AgentEvent::TextDelta { text, .. } = ev {
                 accepted_texts.push(text);
             }
         }
         assert_eq!(accepted_texts, vec!["reply: first steer".to_owned()]);
+        // The winning turn sends and commits its own prompt and reply, never the losing steer's prompt.
+        assert_eq!(
+            frame_outline(&frames),
+            vec![
+                "agent_start",
+                "turn_start",
+                "message_start:user:first steer",
+                "message_end:user:first steer",
+                "message_start:assistant:",
+                "message_update:assistant:",
+                "message_end:assistant:reply: first steer",
+                "turn_end:assistant:reply: first steer",
+                "agent_end[user:first steer,assistant:reply: first steer]",
+            ]
+        );
+        assert!(
+            !serde_json::to_string(&frames)
+                .unwrap()
+                .contains("second steer")
+        );
+        assert!(backend.transcript.pending_users.is_empty());
+        assert_eq!(
+            history_outline(&backend.transcript.all_messages()),
+            vec![
+                "user:initial",
+                "assistant:reply: initial",
+                "user:first steer",
+                "assistant:reply: first steer",
+            ]
+        );
     }
 
     #[tokio::test]
@@ -6190,7 +6475,7 @@ mod tests {
             Some(0),
             1000,
         );
-        let _ = backend.translate_event(
+        let _ = backend.translate_current(
             &AgentEvent::TurnStarted {
                 turn_id: Some("t1".into()),
                 model: Some("claude-sonnet-4-6".into()),
@@ -6199,7 +6484,7 @@ mod tests {
             "tab-r8",
             1001,
         );
-        let _ = backend.translate_event(
+        let _ = backend.translate_current(
             &AgentEvent::TextDelta {
                 text: "Noted secret alpha.".into(),
                 block_index: Some(0),
@@ -6207,7 +6492,7 @@ mod tests {
             "tab-r8",
             1002,
         );
-        let _ = backend.translate_event(
+        let _ = backend.translate_current(
             &AgentEvent::TurnFinished {
                 turn_id: Some("t1".into()),
                 reason: TurnFinishReason::Completed,
@@ -6470,19 +6755,19 @@ mod tests {
             ApprovalMode::Ask
         );
 
-        let mut card = backend.translate_event(&approval_requested("101"), "thr-ask", 0);
+        let mut card = backend.translate_current(&approval_requested("101"), "thr-ask", 0);
         let mut expected: Value =
             serde_json::from_str(include_str!("tests/agent-approval-card.json")).unwrap();
         // Card ids are unique per process start, so a stale answer never matches a new card.
         let id = card[0]["id"].as_str().unwrap().to_owned();
         assert!(id.starts_with("thr-ask:approval:"), "{id}");
-        let again = backend.translate_event(&approval_requested("101b"), "thr-ask", 0);
+        let again = backend.translate_current(&approval_requested("101b"), "thr-ask", 0);
         assert_ne!(again[0]["id"], card[0]["id"]);
         expected["id"] = json!(id);
         assert_eq!(card.remove(0), expected);
 
         // A request whose backend offers no session approval gets no session option.
-        let once = backend.translate_event(&approval_requested("r-once"), "thr-ask", 0);
+        let once = backend.translate_current(&approval_requested("r-once"), "thr-ask", 0);
         assert_eq!(once[0]["options"], json!(["Approve", "Deny"]));
         answer(
             &mut backend,
@@ -6506,7 +6791,7 @@ mod tests {
         ];
         for (index, (reply, decision)) in answers.into_iter().enumerate() {
             let request = format!("r{index}");
-            let frames = backend.translate_event(&approval_requested(&request), "thr-ask", 0);
+            let frames = backend.translate_current(&approval_requested(&request), "thr-ask", 0);
             let mut response = reply;
             response["type"] = json!("extension_ui_response");
             response["id"] = frames[0]["id"].clone();
@@ -6517,8 +6802,8 @@ mod tests {
         }
 
         // The turn ends while a card is open: it closes and the action is declined.
-        let open = backend.translate_event(&approval_requested("r-turn"), "thr-ask", 0);
-        let finished = backend.translate_event(
+        let open = backend.translate_current(&approval_requested("r-turn"), "thr-ask", 0);
+        let finished = backend.translate_current(
             &AgentEvent::TurnFinished {
                 turn_id: None,
                 reason: TurnFinishReason::Interrupted,
@@ -6545,7 +6830,7 @@ mod tests {
         assert_eq!(declined, ["101:deny", "101b:deny", "r-turn:deny"]);
 
         // The tab sleeps while a card is open: declined before the session hibernates.
-        let open = backend.translate_event(&approval_requested("r-sleep"), "thr-ask", 0);
+        let open = backend.translate_current(&approval_requested("r-sleep"), "thr-ask", 0);
         let (inbox, _rx) = mpsc::unbounded_channel();
         let withdrawn = backend.hibernate(1, inbox, None);
         assert_eq!(withdrawn[0]["targetId"], open[0]["id"]);
@@ -6553,7 +6838,7 @@ mod tests {
         assert_eq!(log.recv().await.unwrap(), "hibernate");
 
         // The tab stops (closed, restarted, app quitting): declined before the session stops.
-        let open = backend.translate_event(&approval_requested("r-stop"), "thr-ask", 0);
+        let open = backend.translate_current(&approval_requested("r-stop"), "thr-ask", 0);
         let withdrawn = backend.stop();
         assert_eq!(withdrawn[0]["targetId"], open[0]["id"]);
         assert_eq!(log.recv().await.unwrap(), "r-stop:deny");
@@ -6563,7 +6848,7 @@ mod tests {
     #[tokio::test]
     async fn a_backend_that_decided_already_reports_its_approval_as_a_notice() {
         let (mut backend, _log) = approval_backend(false);
-        let frames = backend.translate_event(&approval_requested("r1"), "thr-ask", 0);
+        let frames = backend.translate_current(&approval_requested("r1"), "thr-ask", 0);
         assert_eq!(frames.len(), 1);
         assert_eq!(frames[0]["type"], "notice");
         assert_eq!(frames[0]["source"], "approval");

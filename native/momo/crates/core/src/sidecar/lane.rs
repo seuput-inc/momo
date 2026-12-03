@@ -428,6 +428,12 @@ pub enum Msg {
         entry_id: String,
         turn_gen: u64,
     },
+    /// A `steer` the backend never took (refused, or another turn won the race): its recorded prompt was never sent
+    /// and leaves the transcript (`AgentTranscriptBridge::drop_unsent_prompt`).
+    AgentPromptUnsent {
+        generation: u64,
+        entry_id: String,
+    },
     AgentHibernated {
         generation: u64,
         result: Result<HibernatedAgent, Fault>,
@@ -1486,6 +1492,14 @@ impl Lane {
                         .assign_prompt_turn(&entry_id, turn_gen);
                 }
             }
+            Msg::AgentPromptUnsent {
+                generation,
+                entry_id,
+            } => {
+                if self.is_live(generation) {
+                    self.agent.transcript.drop_unsent_prompt(&entry_id);
+                }
+            }
             Msg::AgentHibernated {
                 generation,
                 result,
@@ -2506,13 +2520,10 @@ impl Lane {
         if !self.is_live(generation) {
             return;
         }
-        if !self.agent.accept_event(turn_gen, &event) {
-            // A superseded turn's request is never shown, so nobody can approve it.
-            if let AgentEvent::ApprovalRequested { request_id, .. } = &event {
-                self.agent.decline_unshown(request_id);
-            }
+        let Some(event_gen) = self.agent.accept_event(turn_gen, &event) else {
+            self.drop_superseded_event(&event);
             return;
-        }
+        };
         if let Some(active) = &self.agent.active {
             match &event {
                 AgentEvent::TurnStarted { resume_handle, .. } => {
@@ -2546,7 +2557,15 @@ impl Lane {
             .as_ref()
             .map_or(self.tab.as_str(), |h| h.native_id.as_str())
             .to_owned();
-        let translated = self.agent.translate_event(&event, &session_id, now_ms());
+        // The generation checked above, never the current one re-read: a `steer` run as a new turn may have advanced
+        // it since, and this event is then the replaced turn's.
+        let Some(translated) = self
+            .agent
+            .translate_event(&event, event_gen, &session_id, now_ms())
+        else {
+            self.drop_superseded_event(&event);
+            return;
+        };
         self.emit_agent_frames(&translated);
         self.emit(
             "sidecar.agentEvent",
@@ -2555,6 +2574,13 @@ impl Lane {
                 "event": event,
             }),
         );
+    }
+
+    /// A superseded turn's request is never shown, so nobody can approve it.
+    fn drop_superseded_event(&self, event: &AgentEvent) {
+        if let AgentEvent::ApprovalRequested { request_id, .. } = event {
+            self.agent.decline_unshown(request_id);
+        }
     }
 
     fn on_agent_hibernated(

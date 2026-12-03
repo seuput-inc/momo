@@ -263,4 +263,28 @@ describe("a prompt and its reply", () => {
 		expect(rows[0]?.content).toEqual([image]);
 		expect(textOf(rows[1] as AgentMessage)).toBe(REPLY);
 	});
+
+	it("keep a replaced turn's reply under its own prompt when a transcript read already holds the next prompt", () => {
+		const hostNow = Date.now() - SKEW_MS;
+		// The core records the replacing prompt on receipt: a read just before the replaced turn ends holds both.
+		store.getState().reconcileFetched([user("Q1", hostNow, "agy:e-1"), user("Q2", hostNow + 1_000, "agy:e-3")]);
+		const partial = { ...assistant("R1-partial", hostNow + 500, "agy:e-2"), stopReason: "aborted" as const };
+		apply({ type: "agent_end", isTerminal: true, messages: [user("Q1", hostNow, "agy:e-1"), partial] });
+		expect(shown()).toEqual(["user:Q1", "assistant:R1-partial", "user:Q2"]);
+		// Only the new reply is appended news; the prompt it went above is not.
+		expect(store.getState().lastAppended).toEqual([partial]);
+
+		apply({
+			type: "agent_end",
+			isTerminal: true,
+			messages: [user("Q2", hostNow + 1_000, "agy:e-3"), assistant("R2", hostNow + 2_000, "agy:e-4")],
+		});
+		expect(shown()).toEqual(["user:Q1", "assistant:R1-partial", "user:Q2", "assistant:R2"]);
+		expect(store.getState().messages.map(message => message.entryId)).toEqual([
+			"agy:e-1",
+			"agy:e-2",
+			"agy:e-3",
+			"agy:e-4",
+		]);
+	});
 });

@@ -216,23 +216,34 @@ function optimisticUserWasCommitted(message: AgentMessage, fetched: AgentMessage
 		.some(entry => entry.entryId !== undefined && sameMessageContent(message, entry));
 }
 
-function upsertCommittedMessages(current: AgentMessage[], committed: AgentMessage[]): AgentMessage[] {
+/**
+ * Commits a run's messages: one already shown is replaced in place, and one not yet shown goes right after the
+ * commit's message before it (the host commits a run as one block). A transcript read while a turn was being
+ * replaced can hold the next prompt already, and the replaced turn's reply still goes under its own prompt, above
+ * that next one. A commit whose first message is new appends. Each new message is added to `inserted`.
+ */
+function upsertCommittedMessages(
+	current: AgentMessage[],
+	committed: AgentMessage[],
+	inserted: Set<AgentMessage>,
+): AgentMessage[] {
 	const persisted = committed.filter(message => message.entryId);
 	if (persisted.length === 0) return current;
-	const indexByEntryId = new Map<string, number>();
-	current.forEach((message, index) => {
-		if (message.entryId) indexByEntryId.set(message.entryId, index);
-	});
 	const next = [...current];
+	let previous = -1;
 	for (const message of persisted) {
-		if (!message.entryId) continue;
-		const index = indexByEntryId.get(message.entryId);
-		if (index === undefined) {
-			indexByEntryId.set(message.entryId, next.length);
-			next.push(message);
-		} else {
+		const index = next.findIndex(entry => entry.entryId === message.entryId);
+		if (index >= 0) {
+			// A message this batch added and the batch commits again is still new.
+			if (inserted.has(next[index])) inserted.add(message);
 			next[index] = message;
+			previous = index;
+			continue;
 		}
+		const at = previous >= 0 ? previous + 1 : next.length;
+		next.splice(at, 0, message);
+		inserted.add(message);
+		previous = at;
 	}
 	return next;
 }
@@ -289,6 +300,7 @@ export const createMessagesStore = () =>
 				runPrompt,
 			} = state;
 			let transcriptResync = false;
+			const inserted = new Set<AgentMessage>();
 			const now = Date.now();
 			for (const event of events) {
 				// A frame for a message that already ended changes nothing: neither the rows,
@@ -404,7 +416,7 @@ export const createMessagesStore = () =>
 						if (event.messages) {
 							const committed = withViewerOrigins(event.messages, liveMessages);
 							const before = messages.length;
-							messages = upsertCommittedMessages(messages, committed);
+							messages = upsertCommittedMessages(messages, committed, inserted);
 							// The run's prompt goes above its reply even when the host never delivered it.
 							const prompt =
 								runPrompt !== null &&
@@ -414,12 +426,11 @@ export const createMessagesStore = () =>
 								!optimisticUserWasCommitted(runPrompt, messages)
 									? runPrompt
 									: null;
-							if (prompt)
-								messages = [
-									...messages.slice(0, before),
-									{ ...prompt, optimisticDelivered: true },
-									...messages.slice(before),
-								];
+							if (prompt) {
+								const delivered = { ...prompt, optimisticDelivered: true };
+								inserted.add(delivered);
+								messages = [...messages.slice(0, before), delivered, ...messages.slice(before)];
+							}
 							if (
 								state.sharedTab &&
 								committed.some(message => message.entryId) &&
@@ -459,7 +470,7 @@ export const createMessagesStore = () =>
 			)
 				return;
 			// Preserve wire order above; publish only once per presentation frame.
-			const appended = messages.slice(state.messages.length);
+			const appended = inserted.size === 0 ? [] : messages.filter(message => inserted.has(message));
 			set({
 				messages,
 				liveMessages,
