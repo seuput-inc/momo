@@ -138,6 +138,9 @@ fn reset_stock_powers(file: &Path) -> Result<Vec<String>, String> {
 pub(crate) enum ApprovalModeConfig {
     Unset,
     Set(String),
+    /// Legacy non-stock `read-only` value persisted by an earlier build; restored as strict
+    /// `ApprovalMode::ReadOnly` (never downgraded to `Ask`, where approving a card could write).
+    LegacyReadOnly,
     Invalid(String),
 }
 
@@ -180,6 +183,9 @@ pub(crate) fn read_approval_mode(agent_dir: &Path) -> ApprovalModeConfig {
         );
     };
     let raw = scalar.as_string();
+    if matches!(raw.trim(), "read-only" | "read_only") {
+        return ApprovalModeConfig::LegacyReadOnly;
+    }
     match crate::agent::ApprovalMode::normalize_setting_value(&raw) {
         Some(canonical) => ApprovalModeConfig::Set(canonical.to_owned()),
         None => ApprovalModeConfig::Invalid(format!(
@@ -411,12 +417,10 @@ mod tests {
             read_approval_mode(&dir),
             ApprovalModeConfig::Invalid(_)
         ));
-        // B7: Non-stock `"read-only"` is rejected from shared `config.yml`.
+        // #7: Legacy `"read-only"` on disk restores as `LegacyReadOnly` (never downgraded to Ask),
+        // while `write_approval_mode` still rejects writing non-stock `"read-only"` to shared config.yml.
         std::fs::write(&file, "tools:\n  approvalMode: read-only\n").unwrap();
-        assert!(matches!(
-            read_approval_mode(&dir),
-            ApprovalModeConfig::Invalid(_)
-        ));
+        assert_eq!(read_approval_mode(&dir), ApprovalModeConfig::LegacyReadOnly);
         assert!(write_approval_mode(&dir, "read-only").is_err());
         assert!(write_approval_mode(&dir, "invalid-mode").is_err());
     }

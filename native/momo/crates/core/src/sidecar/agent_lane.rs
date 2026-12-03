@@ -1170,6 +1170,11 @@ pub(super) struct AgentBackend {
     /// Raw Momo `tools.approvalMode` setting (`yolo`, `write`, `always-ask-cached`, `always-ask`)
     /// when configured, distinguishing `"always-ask"` (no session grant choice) from `"always-ask-cached"`.
     pub approval_setting: Option<String>,
+    /// Serializes concurrent `set_setting("tools.approvalMode")` updates (#6).
+    approval_update_lock: Arc<AsyncMutex<()>>,
+    /// Live `(approval_mode, allow_session_grants)` shared with in-flight start / switch /
+    /// lazy-start tasks so a policy change during startup is applied before any prompt runs (#9).
+    approval_policy_shared: Arc<StdMutex<(ApprovalMode, bool)>>,
     /// Host OMP agent directory (`~/.omp/agent`) for persisting `tools.approvalMode` on non-OMP tabs.
     pub agent_dir: Option<PathBuf>,
     /// Approval cards open for the active session, by card id: the backend holds each action
@@ -1243,6 +1248,8 @@ impl AgentBackend {
             transcript: AgentTranscriptBridge::default(),
             approval_mode: ApprovalMode::Ask,
             approval_setting: None,
+            approval_update_lock: Arc::new(AsyncMutex::new(())),
+            approval_policy_shared: Arc::new(StdMutex::new((ApprovalMode::Ask, true))),
             agent_dir: None,
             approvals: HashMap::new(),
             turn_state: Arc::new(StdMutex::new(TurnGenState::default())),
@@ -1844,12 +1851,21 @@ impl AgentBackend {
             && self.approval_setting.as_deref() != Some("always-ask")
     }
 
+    fn sync_shared_approval_policy(&self) {
+        *self
+            .approval_policy_shared
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) =
+            (self.approval_mode, self.allows_session_grants());
+    }
+
     /// Applies a validated stock `tools.approvalMode` string to this lane (used on open/tests).
     pub(super) fn set_approval_setting(&mut self, raw: &str) -> Option<ApprovalMode> {
         let canonical = ApprovalMode::normalize_setting_value(raw)?;
         let mode = ApprovalMode::from_setting_value(canonical)?;
         self.approval_mode = mode;
         self.approval_setting = Some(canonical.to_owned());
+        self.sync_shared_approval_policy();
         Some(mode)
     }
 
@@ -1861,6 +1877,7 @@ impl AgentBackend {
         let mode = ApprovalMode::from_open_param(raw)?;
         self.approval_mode = mode;
         self.approval_setting = None;
+        self.sync_shared_approval_policy();
         Some(mode)
     }
 
@@ -1876,6 +1893,7 @@ impl AgentBackend {
         let downgrade = ApprovalMode::is_downgrade(prev_mode, prev_allow, next_mode, next_allow);
         self.approval_mode = next_mode;
         self.approval_setting = Some(canonical.to_owned());
+        self.sync_shared_approval_policy();
         if downgrade {
             self.withdraw_approvals()
         } else {
@@ -2120,6 +2138,7 @@ impl AgentBackend {
         let backend = self.backend;
         let spec = self.build_spec(&tab, &cwd);
         let resume_handle = spec.resume.clone();
+        let policy_shared = Arc::clone(&self.approval_policy_shared);
         let (my_epoch, latest_epoch, start_gate) = self.begin_start();
 
         tokio::spawn(async move {
@@ -2135,6 +2154,11 @@ impl AgentBackend {
                     ));
                 };
                 let mut spec = spec;
+                let (start_mode, start_allow) = *policy_shared
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                spec.approval_mode = start_mode;
+                spec.allow_session_grants = start_allow;
                 crate::agent::backends::detect::with_login_shell_path(&mut spec.env).await;
                 let mut session = match resume_handle {
                     Some(handle) if handle.backend == backend => adapter.resume(handle, spec).await,
@@ -2144,6 +2168,18 @@ impl AgentBackend {
                 if latest_epoch.load(Ordering::SeqCst) != my_epoch {
                     let _ = adapter.stop(&mut session).await;
                     return Err(Fault::new("superseded", "Adapter start was superseded"));
+                }
+                // Re-check approval policy in case `set_setting` updated it while starting (#9).
+                let (cur_mode, cur_allow) = *policy_shared
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                if (cur_mode, cur_allow) != (start_mode, start_allow)
+                    && let Err(err) = adapter
+                        .set_approval_policy(&session, cur_mode, cur_allow)
+                        .await
+                {
+                    let _ = adapter.stop(&mut session).await;
+                    return Err(Fault::new(err.code(), err.to_string()));
                 }
                 let history = adapter.session_messages(&session).await;
                 let events = session.take_events();
@@ -2366,10 +2402,12 @@ impl AgentBackend {
                     spec.isolated_env = resolved.isolated_env.clone();
                     spec.api_config = target_direct_api.clone();
                     spec.approval_mode = self.approval_mode;
+                    spec.allow_session_grants = self.allows_session_grants();
                     spec.resume = None;
                     spec.initial_history = prior_history;
 
                     let registry = self.effective_registry();
+                    let policy_shared = Arc::clone(&self.approval_policy_shared);
                     let (my_epoch, latest_epoch, start_gate) = self.begin_start();
                     let structured_model = self.structured_model_info_for(
                         Some(&target_account_id),
@@ -2419,6 +2457,11 @@ impl AgentBackend {
                                 ));
                             };
                             let mut spec = spec;
+                            let (start_mode, start_allow) = *policy_shared
+                                .lock()
+                                .unwrap_or_else(|poisoned| poisoned.into_inner());
+                            spec.approval_mode = start_mode;
+                            spec.allow_session_grants = start_allow;
                             crate::agent::backends::detect::with_login_shell_path(&mut spec.env)
                                 .await;
                             let mut session = adapter
@@ -2431,6 +2474,18 @@ impl AgentBackend {
                                     "superseded",
                                     "Model/account switch was superseded by a newer request",
                                 ));
+                            }
+                            // Re-check approval policy in case `set_setting` raced account switch (#9).
+                            let (cur_mode, cur_allow) = *policy_shared
+                                .lock()
+                                .unwrap_or_else(|poisoned| poisoned.into_inner());
+                            if (cur_mode, cur_allow) != (start_mode, start_allow)
+                                && let Err(err) = adapter
+                                    .set_approval_policy(&session, cur_mode, cur_allow)
+                                    .await
+                            {
+                                let _ = adapter.stop(&mut session).await;
+                                return Err(Fault::new(err.code(), err.to_string()));
                             }
                             // R8 P1-11: Re-validate that target account is STILL registered &
                             // enabled right after start finishes (guards against disable-in-flight).
@@ -2559,8 +2614,16 @@ impl AgentBackend {
                         ));
                     };
                     let spec = self.build_spec(tab, cwd);
+                    let policy_shared = Arc::clone(&self.approval_policy_shared);
                     let (my_epoch, latest_epoch, start_gate) = self.begin_start();
-                    Some((adapter, spec, my_epoch, latest_epoch, start_gate))
+                    Some((
+                        adapter,
+                        spec,
+                        policy_shared,
+                        my_epoch,
+                        latest_epoch,
+                        start_gate,
+                    ))
                 } else {
                     None
                 };
@@ -2638,8 +2701,14 @@ impl AgentBackend {
                     let send_result = if let Some((adapter, session, _)) = active_triple {
                         let guard = session.lock().await;
                         adapter.send_turn(&guard, input).await
-                    } else if let Some((adapter, spec, my_epoch, latest_epoch, start_gate)) =
-                        lazy_start
+                    } else if let Some((
+                        adapter,
+                        spec,
+                        policy_shared,
+                        my_epoch,
+                        latest_epoch,
+                        start_gate,
+                    )) = lazy_start
                     {
                         let _guard = start_gate.lock().await;
                         if latest_epoch.load(Ordering::SeqCst) != my_epoch {
@@ -2649,6 +2718,11 @@ impl AgentBackend {
                             })
                         } else {
                             let mut spec = spec;
+                            let (start_mode, start_allow) = *policy_shared
+                                .lock()
+                                .unwrap_or_else(|poisoned| poisoned.into_inner());
+                            spec.approval_mode = start_mode;
+                            spec.allow_session_grants = start_allow;
                             crate::agent::backends::detect::with_login_shell_path(&mut spec.env)
                                 .await;
                             match adapter.start(spec).await {
@@ -2661,22 +2735,49 @@ impl AgentBackend {
                                                     .to_owned(),
                                         })
                                     } else {
-                                        let res = adapter.send_turn(&session, input).await;
-                                        let history = adapter.session_messages(&session).await;
-                                        let events = session.take_events();
-                                        let _ = inbox.send(super::lane::Msg::AgentStarted {
-                                            generation,
-                                            start_epoch: my_epoch,
-                                            result: Ok(StartedAgent {
-                                                adapter,
-                                                session,
-                                                events,
-                                                history,
-                                                committed_switch: None,
-                                            }),
-                                            switch_reply: None,
-                                        });
-                                        res
+                                        // Re-check approval policy before sending the first prompt (#9).
+                                        let (cur_mode, cur_allow) = *policy_shared
+                                            .lock()
+                                            .unwrap_or_else(|poisoned| poisoned.into_inner());
+                                        let sync_res = if (cur_mode, cur_allow)
+                                            != (start_mode, start_allow)
+                                        {
+                                            adapter
+                                                .set_approval_policy(&session, cur_mode, cur_allow)
+                                                .await
+                                        } else {
+                                            Ok(())
+                                        };
+                                        if let Err(err) = sync_res {
+                                            let _ = adapter.stop(&mut session).await;
+                                            let _ = inbox.send(super::lane::Msg::AgentStarted {
+                                                generation,
+                                                start_epoch: my_epoch,
+                                                result: Err(Fault::new(
+                                                    err.code(),
+                                                    err.to_string(),
+                                                )),
+                                                switch_reply: None,
+                                            });
+                                            Err(err)
+                                        } else {
+                                            let res = adapter.send_turn(&session, input).await;
+                                            let history = adapter.session_messages(&session).await;
+                                            let events = session.take_events();
+                                            let _ = inbox.send(super::lane::Msg::AgentStarted {
+                                                generation,
+                                                start_epoch: my_epoch,
+                                                result: Ok(StartedAgent {
+                                                    adapter,
+                                                    session,
+                                                    events,
+                                                    history,
+                                                    committed_switch: None,
+                                                }),
+                                                switch_reply: None,
+                                            });
+                                            res
+                                        }
                                     }
                                 }
                                 Err(err) => {
@@ -3117,8 +3218,6 @@ impl AgentBackend {
                     )
                 })?;
                 let next_allow_session = canonical != "always-ask";
-                let prev_mode = self.approval_mode;
-                let prev_allow_session = self.allows_session_grants();
                 let response = json!({
                     "id": req_id,
                     "type": "response",
@@ -3132,11 +3231,20 @@ impl AgentBackend {
                 if let Some(active) = self.active.as_ref() {
                     let adapter = Arc::clone(&active.adapter);
                     let session = Arc::clone(&active.session);
+                    let update_lock = Arc::clone(&self.approval_update_lock);
+                    let policy_shared = Arc::clone(&self.approval_policy_shared);
                     let agent_dir = self.agent_dir.clone();
                     let canonical_bg = canonical.clone();
                     let reply = reply.take();
                     tokio::spawn(async move {
-                        let guard = session.lock().await;
+                        // Serialize concurrent `set_setting` updates and capture `prev_mode`
+                        // inside the lock so overlapping windows never race rollback state (#6).
+                        let _update_guard = update_lock.lock().await;
+                        let (prev_mode, prev_allow_session) = *policy_shared
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner());
+                        let mut guard = session.lock().await;
+                        let mut drop_active_on_error = false;
                         let result = match adapter
                             .set_approval_policy(&guard, next_mode, next_allow_session)
                             .await
@@ -3148,12 +3256,22 @@ impl AgentBackend {
                                         &canonical_bg,
                                     )
                                 {
-                                    // Roll back runtime policy when persistence fails (B6).
-                                    let _ = adapter
+                                    // Roll back runtime policy when persistence fails; if rollback
+                                    // ALSO fails, stop and drop the out-of-sync runtime (#6).
+                                    if adapter
                                         .set_approval_policy(&guard, prev_mode, prev_allow_session)
-                                        .await;
+                                        .await
+                                        .is_err()
+                                    {
+                                        let _ = adapter.stop(&mut guard).await;
+                                        drop_active_on_error = true;
+                                    }
                                     Err(Fault::new("io", err))
                                 } else {
+                                    *policy_shared
+                                        .lock()
+                                        .unwrap_or_else(|poisoned| poisoned.into_inner()) =
+                                        (next_mode, next_allow_session);
                                     Ok(response)
                                 }
                             }
@@ -3165,6 +3283,7 @@ impl AgentBackend {
                             reply,
                             next_mode,
                             canonical: canonical_bg,
+                            drop_active_on_error,
                             result,
                         });
                     });
@@ -8085,6 +8204,31 @@ the task"
             .unwrap_err();
         assert_eq!(ro_err.code, "invalid_params");
         assert_eq!(backend.approval_setting_value(), "yolo");
+
+        // #7: Explicit programmatic ReadOnly lane reports `"read-only"` from `get_settings`.
+        let mut ro_lane = AgentBackend::new(agy, None, None, None);
+        ro_lane.set_open_approval_mode("read-only");
+        let ro_get = ro_lane
+            .dispatch_command(
+                &json!({
+                    "id": "g-ro",
+                    "type": "get_settings",
+                    "paths": ["tools.approvalMode"],
+                })
+                .to_string(),
+                "tab-ro",
+                "/repo",
+                1,
+                1,
+                0,
+                inbox.clone(),
+                &mut no_reply,
+            )
+            .unwrap();
+        let DispatchOutcome::Immediate(ro_resp) = ro_get else {
+            panic!("expected immediate response");
+        };
+        assert_eq!(ro_resp["data"]["values"]["tools.approvalMode"], "read-only");
 
         // get_settings(["tools.approvalMode"]) reflects the live value.
         let outcome = backend

@@ -401,14 +401,16 @@ impl ApprovalMode {
         })
     }
 
-    /// Canonical stock `tools.approvalMode` setting string for this mode when no explicit raw
-    /// setting (`"always-ask"` vs `"always-ask-cached"`) was stored alongside it.
+    /// Canonical setting string for this mode when no explicit raw setting (`"always-ask"` vs
+    /// `"always-ask-cached"`) was stored alongside it. Explicit/programmatic [`Self::ReadOnly`]
+    /// sessions report `"read-only"` from `get_settings` (never falsely reporting `"always-ask"`),
+    /// while `normalize_setting_value` keeps shared `config.yml` writes limited to the 4 stock values.
     pub const fn default_setting_value(self) -> &'static str {
         match self {
             Self::FullAccess => "yolo",
             Self::AutoApprove => "write",
             Self::Ask => "always-ask-cached",
-            Self::ReadOnly => "always-ask",
+            Self::ReadOnly => "read-only",
         }
     }
 

@@ -275,6 +275,7 @@ struct ClaudeSessionRuntime {
     resume_handle: StdMutex<Option<ResumeHandle>>,
     transcript: StdMutex<CliTranscriptJournal>,
     active_cancel: TurnCancelSlot,
+    active_turn_task: StdMutex<Option<tokio::task::JoinHandle<()>>>,
     approval_mode: StdMutex<ApprovalMode>,
     /// R8 P1-6: Prior conversation history handed off on fresh thread after account switch.
     pending_handoff_history: StdMutex<Vec<crate::agent::types::HistoryMessage>>,
@@ -520,6 +521,7 @@ impl AgentAdapter for ClaudeCliAdapter {
                 resume_handle: StdMutex::new(initial_resume.clone()),
                 transcript: StdMutex::new(transcript),
                 active_cancel: TurnCancelSlot::new(),
+                active_turn_task: StdMutex::new(None),
                 approval_mode: StdMutex::new(initial_mode),
                 pending_handoff_history: StdMutex::new(handoff_history),
             });
@@ -618,7 +620,7 @@ impl AgentAdapter for ClaudeCliAdapter {
             let (turn_gen, mut cancel_rx) = runtime.active_cancel.begin();
 
             let runtime_bg = Arc::clone(&runtime);
-            tokio::spawn(async move {
+            let handle = tokio::spawn(async move {
                 // Held until the turn's process has ended, then removed.
                 let _instructions = instructions;
                 let mut parser = ClaudeStreamParser::new();
@@ -745,6 +747,10 @@ impl AgentAdapter for ClaudeCliAdapter {
                 }
                 runtime_bg.active_cancel.finish(turn_gen);
             });
+            *runtime
+                .active_turn_task
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(handle);
 
             Ok(())
         })
@@ -767,7 +773,21 @@ impl AgentAdapter for ClaudeCliAdapter {
         let runtime = self.lookup_session(session.instance_id());
         Box::pin(async move {
             let runtime = runtime?;
+            let prev_mode = runtime.current_approval_mode();
             runtime.set_approval_mode_value(mode);
+            // When lowering permissions mid-turn, terminate and await the active child running
+            // under broader flags before confirming success (#4).
+            if mode.strictness() > prev_mode.strictness() {
+                let _ = runtime.cancel_active_turn();
+                let in_flight = runtime
+                    .active_turn_task
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .take();
+                if let Some(task) = in_flight {
+                    let _ = task.await;
+                }
+            }
             Ok(())
         })
     }
@@ -1356,6 +1376,7 @@ mod tests {
                 None,
             )),
             active_cancel: TurnCancelSlot::new(),
+            active_turn_task: StdMutex::new(None),
             approval_mode: StdMutex::new(ApprovalMode::Ask),
             pending_handoff_history: StdMutex::new(Vec::new()),
         });
@@ -1494,5 +1515,59 @@ mod tests {
             "{lines:?}"
         );
         assert!(lines[1].contains("--permission-mode default"), "{lines:?}");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn downgrading_mid_turn_terminates_active_claude_child() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let pid_file = dir.path().join("claude.pid");
+        let bin = dir.path().join("claude");
+        let script = format!(
+            "#!/bin/sh\necho $$ > \"{}\"\nsleep 30\n",
+            pid_file.display()
+        );
+        std::fs::write(&bin, script).unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let adapter = ClaudeCliAdapter::with_binary(bin);
+        let mut spec = SessionSpec::new("tab-claude-midturn", dir.path());
+        spec.approval_mode = ApprovalMode::FullAccess;
+        let mut session = adapter.start(spec).await.unwrap();
+        let _events = session.take_events().unwrap();
+
+        adapter
+            .send_turn(&session, TurnInput::text("long turn"))
+            .await
+            .unwrap();
+        for _ in 0..50 {
+            if pid_file.exists() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        let child_pid: i32 = std::fs::read_to_string(&pid_file)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+
+        // #4: Downgrading FullAccess -> Ask mid-turn terminates the broader-permission child
+        // before `set_approval_mode` returns `Ok(())`.
+        adapter
+            .set_approval_mode(&session, ApprovalMode::Ask)
+            .await
+            .unwrap();
+        let alive = std::process::Command::new("kill")
+            .args(["-0", &child_pid.to_string()])
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+        assert!(
+            !alive,
+            "mid-turn Claude child {child_pid} must be terminated on downgrade"
+        );
+        adapter.stop(&mut session).await.unwrap();
     }
 }

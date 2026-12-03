@@ -1199,6 +1199,9 @@ struct CodexSessionRuntime {
     resume_handle: StdMutex<Option<ResumeHandle>>,
     transcript: StdMutex<CliTranscriptJournal>,
     active_cancel: TurnCancelSlot,
+    app_server_gen: AtomicU64,
+    app_server_task: StdMutex<Option<tokio::task::JoinHandle<()>>>,
+    exec_turn_task: StdMutex<Option<tokio::task::JoinHandle<()>>>,
     app_server_stdin: StdMutex<Option<mpsc::UnboundedSender<String>>>,
     app_server_turns: StdMutex<AppServerTurnTracker>,
     /// Momo's own requests (`initialize`, `thread/start`, `thread/resume`) awaiting their answer.
@@ -1261,6 +1264,9 @@ impl CodexSessionRuntime {
             resume_handle: StdMutex::new(resume),
             transcript: StdMutex::new(transcript),
             active_cancel: TurnCancelSlot::new(),
+            app_server_gen: AtomicU64::new(0),
+            app_server_task: StdMutex::new(None),
+            exec_turn_task: StdMutex::new(None),
             app_server_stdin: StdMutex::new(None),
             app_server_turns: StdMutex::new(AppServerTurnTracker::default()),
             rpc_waiters: StdMutex::new(HashMap::new()),
@@ -1564,7 +1570,12 @@ impl CodexSessionRuntime {
     }
 
     /// The process ended: nothing it asked can be answered and none of Momo's requests will be.
-    fn on_app_server_exit(&self, why: &AgentError) {
+    /// Generation-fenced so an exiting old `app-server` task can never wipe a newly attached
+    /// server's waiters or pending approval requests (#5).
+    fn on_app_server_exit(&self, server_gen: u64, why: &AgentError) {
+        if self.app_server_gen.load(Ordering::SeqCst) != server_gen {
+            return;
+        }
         self.server_requests
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -1578,6 +1589,36 @@ impl CodexSessionRuntime {
             .collect();
         for waiter in waiters {
             let _ = waiter.send(Err(why.clone()));
+        }
+    }
+
+    async fn shutdown_app_server_and_wait(&self) {
+        self.decline_server_requests();
+        self.close_app_server_stdin();
+        let _ = self.cancel_active_process();
+        *self
+            .thread_id
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+        let task = self
+            .app_server_task
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take();
+        if let Some(handle) = task {
+            let _ = handle.await;
+        }
+    }
+
+    async fn cancel_exec_turn_and_wait(&self) {
+        let _ = self.cancel_active_process();
+        let task = self
+            .exec_turn_task
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take();
+        if let Some(handle) = task {
+            let _ = handle.await;
         }
     }
 
@@ -2135,10 +2176,11 @@ fn attach_app_server<R, W>(
         let _ = writer.shutdown().await;
     });
 
+    let my_server_gen = runtime.app_server_gen.fetch_add(1, Ordering::SeqCst) + 1;
     let (turn_gen, mut cancel_rx) = runtime.active_cancel.begin();
 
     let runtime_bg = Arc::clone(runtime);
-    tokio::spawn(async move {
+    let task_handle = tokio::spawn(async move {
         let mut parser = CodexStreamParser::new();
         let tx_bg = runtime_bg.event_tx.clone();
         let mut stream_cancelled = false;
@@ -2198,7 +2240,7 @@ fn attach_app_server<R, W>(
                 message: "codex app-server ended".to_owned(),
             },
         };
-        runtime_bg.on_app_server_exit(&why);
+        runtime_bg.on_app_server_exit(my_server_gen, &why);
         if let Some(handle) = parser.resume_handle()
             && let Err(error) = runtime_bg.set_resume_handle(handle)
         {
@@ -2220,6 +2262,10 @@ fn attach_app_server<R, W>(
         }
         runtime_bg.active_cancel.finish(turn_gen);
     });
+    *runtime
+        .app_server_task
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(task_handle);
 }
 
 /// AutoApprove promises work inside the project folder without asking. Where Codex would run
@@ -2569,7 +2615,7 @@ impl AgentAdapter for CodexCliAdapter {
             let (turn_gen, mut cancel_rx) = runtime.active_cancel.begin();
 
             let runtime_bg = Arc::clone(&runtime);
-            tokio::spawn(async move {
+            let exec_handle = tokio::spawn(async move {
                 // Held until the turn's process has ended, then removed.
                 let _instructions = instructions;
                 let mut parser = CodexStreamParser::new();
@@ -2699,6 +2745,10 @@ impl AgentAdapter for CodexCliAdapter {
                 }
                 runtime_bg.active_cancel.finish(turn_gen);
             });
+            *runtime
+                .exec_turn_task
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(exec_handle);
 
             Ok(())
         })
@@ -2805,41 +2855,45 @@ impl AgentAdapter for CodexCliAdapter {
                     prev_transport != next_transport || prev_mode != mode || downgrade;
                 if needs_rebind {
                     if prev_transport == CodexTransportMode::AppServer {
-                        runtime.decline_server_requests();
-                        runtime.close_app_server_stdin();
-                        let _ = runtime.cancel_active_process();
-                        *runtime
-                            .thread_id
-                            .lock()
-                            .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+                        // Await old app-server reader exit BEFORE attaching a new server so the
+                        // exiting task can never cancel/wipe the new server's requests (#5).
+                        runtime.shutdown_app_server_and_wait().await;
+                    } else if downgrade {
+                        runtime.cancel_exec_turn_and_wait().await;
                     }
                     runtime.set_policy_state(mode, next_transport, effective_allow);
                     if next_transport == CodexTransportMode::AppServer {
-                        if let Err(err) = app_server.open(&runtime) {
-                            runtime.set_policy_state(prev_mode, prev_transport, prev_allow);
-                            return Err(err);
-                        }
-                        let opened = match runtime.open_app_server_thread().await {
-                            Ok((opened, SandboxFit::Narrower(_))) if mode != ApprovalMode::Ask => {
-                                let _ = opened;
-                                Err(AgentError::Provider {
-                                    status: None,
-                                    message: format!(
-                                        "Codex CLI {} runs this tab's sandbox narrower than its mode on this computer; Momo will not run it with a different sandbox.",
-                                        runtime
-                                            .cli_version
-                                            .as_deref()
-                                            .unwrap_or("(version unknown)")
-                                    ),
-                                    retryable: false,
-                                })
-                            }
-                            other => other,
+                        let open_err = match app_server.open(&runtime) {
+                            Err(err) => Some(err),
+                            Ok(_) => match runtime.open_app_server_thread().await {
+                                Ok((_, SandboxFit::Narrower(_))) if mode != ApprovalMode::Ask => {
+                                    Some(AgentError::Provider {
+                                        status: None,
+                                        message: format!(
+                                            "Codex CLI {} runs this tab's sandbox narrower than its mode on this computer; Momo will not run it with a different sandbox.",
+                                            runtime
+                                                .cli_version
+                                                .as_deref()
+                                                .unwrap_or("(version unknown)")
+                                        ),
+                                        retryable: false,
+                                    })
+                                }
+                                Err(err) => Some(err),
+                                Ok(_) => None,
+                            },
                         };
-                        if let Err(err) = opened {
-                            runtime.close_app_server_stdin();
-                            let _ = runtime.cancel_active_process();
+                        if let Some(err) = open_err {
+                            runtime.shutdown_app_server_and_wait().await;
                             runtime.set_policy_state(prev_mode, prev_transport, prev_allow);
+                            // Restore the previous app-server + thread when recovering from a
+                            // failed swap so the session does not stay dead (#5).
+                            if prev_transport == CodexTransportMode::AppServer
+                                && app_server.open(&runtime).is_ok()
+                                && runtime.open_app_server_thread().await.is_err()
+                            {
+                                runtime.shutdown_app_server_and_wait().await;
+                            }
                             return Err(err);
                         }
                     }
@@ -2848,6 +2902,11 @@ impl AgentAdapter for CodexCliAdapter {
                 }
             } else {
                 runtime.set_policy_state(mode, next_transport, effective_allow);
+                // When downgrading between exec modes mid-turn, terminate and await the active
+                // broader-permission child before returning Ok(()) (#4).
+                if downgrade {
+                    runtime.cancel_exec_turn_and_wait().await;
+                }
             }
             Ok(())
         })
@@ -5375,5 +5434,78 @@ after restart"
             !lines[1].contains("--dangerously-bypass-approvals-and-sandbox"),
             "{lines:?}"
         );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn codex_app_server_swap_ask_remember_to_ask_completes_next_turn_cleanly() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let bin = dir.path().join("codex");
+        let spawns_log = dir.path().join("spawns.log");
+        let script = format!(
+            r#"#!/bin/sh
+if [ "$1" = "--version" ]; then echo "codex-cli 0.172.0"; exit 0; fi
+echo $$ >> "{spawns}"
+while IFS= read -r line; do
+  id=$(printf '%s\n' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*)
+      echo "{{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{{\"userAgent\":\"codex-test\"}}}}"
+      ;;
+    *'"method":"thread/start"'*|*'"method":"thread/resume"'*)
+      echo "{{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{{\"thread\":{{\"id\":\"thr-swap-1\"}},\"approvalPolicy\":\"untrusted\",\"approvalsReviewer\":\"user\",\"sandbox\":{{\"type\":\"workspaceWrite\",\"writableRoots\":[],\"networkAccess\":false,\"excludeTmpdirEnvVar\":true,\"excludeSlashTmp\":true}}}}}}"
+      ;;
+    *'"method":"turn/start"'*)
+      echo "{{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{{\"turn\":{{\"id\":\"turn-ok\"}}}}}}"
+      echo '{{"jsonrpc":"2.0","method":"item/agentMessage/delta","params":{{"delta":"swapped-ok"}}}}'
+      echo '{{"jsonrpc":"2.0","method":"turn/completed","params":{{"turn":{{"id":"turn-ok","status":"completed"}}}}}}'
+      ;;
+  esac
+done"#,
+            spawns = spawns_log.display()
+        );
+        std::fs::write(&bin, script).unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let adapter = CodexCliAdapter::with_binary(bin);
+        let mut spec = SessionSpec::new("tab-codex-swap", dir.path());
+        spec.approval_mode = ApprovalMode::Ask;
+        spec.allow_session_grants = true;
+        let mut session = adapter.start(spec).await.unwrap();
+        let mut events = session.take_events().unwrap();
+
+        // #5: Swap running `app-server` on `AskAndRemember -> Ask` (`allow_session_grants: true -> false`).
+        adapter
+            .set_approval_policy(&session, ApprovalMode::Ask, false)
+            .await
+            .unwrap();
+
+        // Next turn MUST succeed on the swapped server without its requests being wiped by the old task!
+        adapter
+            .send_turn(&session, TurnInput::text("after swap"))
+            .await
+            .unwrap();
+        let mut reply = String::new();
+        while let Some(ev) = tokio::time::timeout(std::time::Duration::from_secs(10), events.recv())
+            .await
+            .unwrap()
+        {
+            match ev {
+                AgentEvent::TextDelta { text, .. } => reply.push_str(&text),
+                AgentEvent::TurnFinished { reason, .. } => {
+                    assert_eq!(reason, TurnFinishReason::Completed);
+                    break;
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(reply, "swapped-ok");
+        let spawn_count = std::fs::read_to_string(&spawns_log)
+            .unwrap()
+            .lines()
+            .count();
+        assert_eq!(spawn_count, 2, "expected clean app-server swap");
+        adapter.stop(&mut session).await.unwrap();
     }
 }

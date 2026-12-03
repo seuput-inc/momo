@@ -432,14 +432,41 @@ fn is_session_scoped_allow_always(opt: &Value) -> bool {
         .and_then(Value::as_str)
         .unwrap_or_default()
         .to_ascii_lowercase();
-    let mentions_session = id_lower.contains("session") || name_lower.contains("session");
-    let mentions_permanent = id_lower.contains("permanent")
-        || id_lower.contains("forever")
-        || id_lower.contains("global")
-        || name_lower.contains("permanent")
-        || name_lower.contains("forever")
-        || name_lower.contains("global");
-    mentions_session && !mentions_permanent
+    let desc_lower = opt
+        .get("description")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let combined = format!("{id_lower} {name_lower} {desc_lower}");
+    let broad_terms = [
+        "all session",
+        "all_session",
+        "all-session",
+        "every session",
+        "across session",
+        "always",
+        "forever",
+        "permanent",
+        "global",
+        "workspace",
+        "project",
+        "persistent",
+        "all future",
+    ];
+    if broad_terms.iter().any(|term| combined.contains(term)) {
+        return false;
+    }
+    let explicit_single_session_id = matches!(
+        id_lower.as_str(),
+        "session" | "allow_session" | "allow-session"
+    ) || id_lower.contains("this_session")
+        || id_lower.contains("this-session")
+        || id_lower.contains("for_session")
+        || id_lower.contains("for-session");
+    let explicit_single_session_name = name_lower.contains("this session")
+        || name_lower.contains("for session")
+        || name_lower.contains("current session");
+    explicit_single_session_id || explicit_single_session_name
 }
 
 fn find_acp_session_option_id(params: &Value) -> Option<&str> {
@@ -534,19 +561,14 @@ pub fn acp_permission_response_frame(
     })
 }
 
+/// Returns `true` when a `toolPermission` / `permissionMode` / `agentMode` value is NOT a
+/// guaranteed strict/ask policy under Momo's `Ask` or `ReadOnly` modes (fail-closed allowlist so
+/// official auto-allow variants such as `auto-in-sandbox`, `accept-edits`, `always-proceed`,
+/// `auto`, `yolo`, or `turbo` are all rejected).
 fn is_permissive_policy_value(value: &str) -> bool {
-    matches!(
+    !matches!(
         value.trim().to_ascii_lowercase().as_str(),
-        "always-proceed"
-            | "always_proceed"
-            | "auto"
-            | "yolo"
-            | "bypass"
-            | "bypass-permissions"
-            | "allow"
-            | "allow-all"
-            | "allow_all"
-            | "unrestricted"
+        "" | "strict" | "ask" | "default" | "review" | "prompt" | "interactive" | "plan"
     )
 }
 
@@ -1860,6 +1882,13 @@ struct AcpPendingPermission {
     params: Value,
 }
 
+#[derive(Debug, Clone, Default)]
+struct AcpLiveCache {
+    child_gen: u64,
+    current_mode: Option<String>,
+    config_options: Option<Vec<AcpConfigOptionInfo>>,
+}
+
 struct AcpSessionHandle {
     child_gen: u64,
     stdin_tx: mpsc::UnboundedSender<String>,
@@ -1867,6 +1896,7 @@ struct AcpSessionHandle {
     session_id: String,
     available_modes: Vec<String>,
     config_options: Vec<AcpConfigOptionInfo>,
+    reported_permission_policy: Option<(String, String)>,
     applied_mode: Option<String>,
     applied_model: Option<String>,
     applied_effort: Option<String>,
@@ -1875,9 +1905,54 @@ struct AcpSessionHandle {
 }
 
 impl AcpSessionHandle {
-    fn refresh_config_options(&mut self, result: &Value) {
+    fn refresh_config_options(&mut self, result: &Value) -> bool {
         if let Some(options) = parse_acp_config_options(result) {
             self.config_options = options;
+            true
+        } else {
+            false
+        }
+    }
+
+    fn sync_from_live_cache(&mut self, cache: &StdMutex<AcpLiveCache>) {
+        let mut guard = cache
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if guard.child_gen != self.child_gen {
+            return;
+        }
+        if let Some(options) = guard.config_options.take() {
+            self.config_options = options;
+            if let Some(mode_val) =
+                find_mode_config_option(&self.config_options).and_then(|o| o.current_value.clone())
+            {
+                self.applied_mode = Some(mode_val);
+            }
+            if let Some(model_val) =
+                find_model_config_option(&self.config_options).and_then(|o| o.current_value.clone())
+            {
+                self.applied_model = Some(model_val);
+            }
+            if let Some(effort_val) = find_effort_config_option(&self.config_options)
+                .and_then(|o| o.current_value.clone())
+            {
+                self.applied_effort = Some(effort_val);
+            }
+        }
+        if let Some(mode) = guard.current_mode.take() {
+            self.applied_mode = Some(mode.clone());
+            self.set_cached_option_value(&["mode"], &mode);
+        }
+    }
+
+    fn set_cached_option_value(&mut self, targets: &[&str], value: &str) {
+        for opt in &mut self.config_options {
+            if targets
+                .iter()
+                .any(|t| opt.category.as_deref() == Some(*t) || opt.id == *t)
+            {
+                opt.current_value = Some(value.to_owned());
+            }
         }
     }
 
@@ -1926,16 +2001,23 @@ struct AntigravitySessionRuntime {
     resume_handle: StdMutex<Option<ResumeHandle>>,
     transcript: StdMutex<CliTranscriptJournal>,
     active_cancel: TurnCancelSlot,
+    /// Serializes ACP turns so a replacement turn waits for the prior turn's cancel/kill barrier
+    /// before issuing a new `session/prompt` or mutating `active_turn_gen` (#8).
+    turn_gate: Arc<tokio::sync::Mutex<()>>,
     approval_mode: StdMutex<ApprovalMode>,
     allow_session_grants: AtomicBool,
     had_session_approvals: AtomicBool,
     replaying_history: Arc<AtomicBool>,
+    live_cache: Arc<StdMutex<AcpLiveCache>>,
     acp: tokio::sync::Mutex<Option<AcpSessionHandle>>,
     next_rpc_id: AtomicU64,
     next_child_gen: AtomicU64,
     rpc_waiters: Arc<StdMutex<HashMap<u64, AcpRpcWaiter>>>,
     pending_permissions: Arc<StdMutex<HashMap<String, AcpPendingPermission>>>,
     active_turn_gen: Arc<StdMutex<Option<u64>>>,
+    /// Child generation that currently owns `active_turn_gen`; late notifications from older
+    /// children are dropped instead of tagging onto a replacement turn (#8).
+    active_turn_child: Arc<StdMutex<Option<u64>>>,
     active_acp_stdin: ActiveAcpStdin,
     active_acp_session_id: Arc<StdMutex<Option<(u64, String)>>>,
     /// R8 P1-6: Prior conversation history handed off on fresh thread after account switch.
@@ -2120,10 +2202,14 @@ impl AntigravitySessionRuntime {
         }
     }
 
-    async fn shutdown_acp_force(&self) {
-        self.cancel_pending_permissions();
-        let handle = self.acp.lock().await.take();
-        if let Some(handle) = handle {
+    async fn shutdown_acp_force_if_gen(&self, expected_child_gen: u64) {
+        let mut guard = self.acp.lock().await;
+        if guard
+            .as_ref()
+            .is_some_and(|handle| handle.child_gen == expected_child_gen)
+            && let Some(handle) = guard.take()
+        {
+            self.cancel_pending_permissions();
             handle.shutdown().await;
             self.had_session_approvals.store(false, Ordering::SeqCst);
         }
@@ -2205,6 +2291,20 @@ impl AntigravitySessionRuntime {
     }
 }
 
+fn extract_reported_permission_policy(result: &Value) -> Option<(String, String)> {
+    for key in [
+        "permission_mode",
+        "permissionMode",
+        "toolPermission",
+        "tool_permission",
+    ] {
+        if let Some(val) = result.get(key).and_then(Value::as_str) {
+            return Some((key.to_owned(), val.to_owned()));
+        }
+    }
+    None
+}
+
 async fn apply_acp_mode(
     runtime: &AntigravitySessionRuntime,
     handle: &mut AcpSessionHandle,
@@ -2247,18 +2347,44 @@ async fn apply_acp_mode(
                 .await
             {
                 Ok(res) => res,
-                Err(fallback_err) => return Err(fallback_err.into_agent_error()),
+                Err(fallback_err) => {
+                    handle.applied_mode = None;
+                    return Err(fallback_err.into_agent_error());
+                }
             }
         }
-        Err(err) => return Err(err.into_agent_error()),
+        Err(err) => {
+            handle.applied_mode = None;
+            return Err(err.into_agent_error());
+        }
     };
-    handle.refresh_config_options(&response);
-    if let Some(reported) = parse_acp_current_mode(&response, &handle.config_options)
+    let refreshed = handle.refresh_config_options(&response);
+    // Only compare against a mode reported BY THIS response (or fresh `configOptions` returned in
+    // this response); never compare against the stale pre-call `configOptions` snapshot (#3).
+    let fresh_reported = response
+        .get("modes")
+        .and_then(|m| m.get("currentModeId"))
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .or_else(|| {
+            refreshed
+                .then(|| {
+                    find_mode_config_option(&handle.config_options)
+                        .and_then(|opt| opt.current_value.clone())
+                })
+                .flatten()
+        });
+    if let Some(reported) = fresh_reported
         && reported != mode_id
     {
+        handle.applied_mode = Some(reported.clone());
         return Err(AgentError::Protocol {
             message: format!("agy acp reported mode `{reported}` after requesting `{mode_id}`"),
         });
+    }
+    if !refreshed {
+        handle.set_cached_option_value(&["mode"], mode_id);
     }
     handle.applied_mode = Some(mode_id.to_owned());
     Ok(())
@@ -2273,22 +2399,18 @@ async fn verify_strict_acp_permission_policy(
     if !matches!(mode, ApprovalMode::Ask | ApprovalMode::ReadOnly) {
         return Ok(());
     }
-    for key in [
-        "permission_mode",
-        "permissionMode",
-        "toolPermission",
-        "tool_permission",
-    ] {
-        if let Some(val) = session_result.get(key).and_then(Value::as_str)
-            && is_permissive_policy_value(val)
-        {
-            return Err(AgentError::Protocol {
-                message: format!(
-                    "Antigravity {} mode refused to run because agy acp reported permissive `{key}` = `{val}`",
-                    approval_mode_label(mode)
-                ),
-            });
-        }
+    if let Some(reported) = extract_reported_permission_policy(session_result) {
+        handle.reported_permission_policy = Some(reported);
+    }
+    if let Some((key, val)) = handle.reported_permission_policy.as_ref()
+        && is_permissive_policy_value(val)
+    {
+        return Err(AgentError::Protocol {
+            message: format!(
+                "Antigravity {} mode refused to run because agy acp reported permissive `{key}` = `{val}`",
+                approval_mode_label(mode)
+            ),
+        });
     }
     if let Some(perm_opt) = find_permission_config_option(&handle.config_options).cloned() {
         if let Some(target) = perm_opt
@@ -2311,7 +2433,10 @@ async fn verify_strict_acp_permission_policy(
                 )
                 .await
                 .map_err(AcpRpcFailure::into_agent_error)?;
-            handle.refresh_config_options(&res);
+            let refreshed = handle.refresh_config_options(&res);
+            if !refreshed {
+                handle.set_cached_option_value(&[&perm_opt.id], &target);
+            }
         }
         if let Some(updated) = find_permission_config_option(&handle.config_options)
             && let Some(cur) = updated.current_value.as_deref()
@@ -2349,7 +2474,7 @@ async fn apply_acp_model(
         .map(|opt| opt.id.as_str())
         .unwrap_or("model");
 
-    let response = if prefer_config_option {
+    let rpc_result = if prefer_config_option {
         match runtime
             .rpc_call_timed(
                 &handle.stdin_tx,
@@ -2363,7 +2488,7 @@ async fn apply_acp_model(
             )
             .await
         {
-            Ok(res) => res,
+            Ok(res) => Ok(res),
             Err(err) if err.is_method_not_found() || err.is_invalid_params() => runtime
                 .rpc_call_timed(
                     &handle.stdin_tx,
@@ -2371,8 +2496,8 @@ async fn apply_acp_model(
                     AGY_ACP_HANDSHAKE_TIMEOUT,
                 )
                 .await
-                .map_err(AcpRpcFailure::into_agent_error)?,
-            Err(err) => return Err(err.into_agent_error()),
+                .map_err(AcpRpcFailure::into_agent_error),
+            Err(err) => Err(err.into_agent_error()),
         }
     } else {
         match runtime
@@ -2383,7 +2508,7 @@ async fn apply_acp_model(
             )
             .await
         {
-            Ok(res) => res,
+            Ok(res) => Ok(res),
             Err(err) if err.is_method_not_found() || err.is_invalid_params() => runtime
                 .rpc_call_timed(
                     &handle.stdin_tx,
@@ -2396,25 +2521,44 @@ async fn apply_acp_model(
                     AGY_ACP_HANDSHAKE_TIMEOUT,
                 )
                 .await
-                .map_err(AcpRpcFailure::into_agent_error)?,
-            Err(err) => return Err(err.into_agent_error()),
+                .map_err(AcpRpcFailure::into_agent_error),
+            Err(err) => Err(err.into_agent_error()),
+        }
+    };
+    let response = match rpc_result {
+        Ok(res) => res,
+        Err(err) => {
+            // Invalidate cached model & effort after failure/fallback so the next turn re-applies (#3).
+            handle.applied_model = None;
+            handle.applied_effort = None;
+            return Err(err);
         }
     };
 
-    handle.refresh_config_options(&response);
-    if let Some(updated_model) = find_model_config_option(&handle.config_options)
+    let refreshed = handle.refresh_config_options(&response);
+    if refreshed
+        && let Some(updated_model) = find_model_config_option(&handle.config_options)
         && let Some(cur) = updated_model.current_value.as_deref()
         && cur != model
     {
+        handle.applied_model = Some(cur.to_owned());
+        handle.applied_effort = find_effort_config_option(&handle.config_options)
+            .and_then(|opt| opt.current_value.clone());
         return Err(AgentError::Protocol {
             message: format!("agy acp kept model `{cur}` after requesting `{model}`"),
         });
     }
+    if !refreshed {
+        handle.set_cached_option_value(&["model"], model);
+    }
     handle.applied_model = Some(model.to_owned());
     // Changing the model may reset or change the server's active effort level: refresh from
-    // updated `configOptions` (or invalidate to `None`) so the next step re-applies effort.
-    handle.applied_effort =
-        find_effort_config_option(&handle.config_options).and_then(|opt| opt.current_value.clone());
+    // fresh `configOptions` (or invalidate to `None` when omitted) so the next step re-applies effort (#3).
+    handle.applied_effort = if refreshed {
+        find_effort_config_option(&handle.config_options).and_then(|opt| opt.current_value.clone())
+    } else {
+        None
+    };
     Ok(())
 }
 
@@ -2424,11 +2568,13 @@ async fn apply_acp_effort(
     effort: &str,
 ) -> Result<(), AgentError> {
     if let Some(opt) = find_effort_config_option(&handle.config_options).cloned() {
-        if opt.current_value.as_deref() == Some(effort) {
-            handle.applied_effort = Some(effort.to_owned());
+        if handle.applied_effort.as_deref() == Some(effort)
+            && opt.current_value.as_deref() == Some(effort)
+        {
             return Ok(());
         }
         if !opt.allowed_values.is_empty() && !opt.allowed_values.iter().any(|v| v == effort) {
+            handle.applied_effort = None;
             return Err(AgentError::InvalidSpec {
                 message: format!(
                     "agy acp does not offer `{}` = `{effort}` (available: {})",
@@ -2437,7 +2583,7 @@ async fn apply_acp_effort(
                 ),
             });
         }
-        let res = runtime
+        let res = match runtime
             .rpc_call_timed(
                 &handle.stdin_tx,
                 acp_session_set_config_option_frame(
@@ -2449,18 +2595,29 @@ async fn apply_acp_effort(
                 AGY_ACP_HANDSHAKE_TIMEOUT,
             )
             .await
-            .map_err(AcpRpcFailure::into_agent_error)?;
-        handle.refresh_config_options(&res);
-        if let Some(updated) = find_effort_config_option(&handle.config_options)
+        {
+            Ok(res) => res,
+            Err(err) => {
+                handle.applied_effort = None;
+                return Err(err.into_agent_error());
+            }
+        };
+        let refreshed = handle.refresh_config_options(&res);
+        if refreshed
+            && let Some(updated) = find_effort_config_option(&handle.config_options)
             && let Some(cur) = updated.current_value.as_deref()
             && cur != effort
         {
+            handle.applied_effort = Some(cur.to_owned());
             return Err(AgentError::Protocol {
                 message: format!(
                     "agy acp kept `{}` = `{cur}` after requesting `{effort}`",
                     updated.id
                 ),
             });
+        }
+        if !refreshed {
+            handle.set_cached_option_value(&[&opt.id], effort);
         }
         handle.applied_effort = Some(effort.to_owned());
         return Ok(());
@@ -2482,7 +2639,7 @@ async fn apply_acp_effort(
         .await
     {
         Ok(res) => res,
-        Err(err) if err.is_invalid_params() => runtime
+        Err(err) if err.is_invalid_params() => match runtime
             .rpc_call_timed(
                 &handle.stdin_tx,
                 acp_session_set_config_option_frame(
@@ -2494,24 +2651,30 @@ async fn apply_acp_effort(
                 AGY_ACP_HANDSHAKE_TIMEOUT,
             )
             .await
-            .map_err(AcpRpcFailure::into_agent_error)?,
-        Err(err) => return Err(err.into_agent_error()),
+        {
+            Ok(res) => res,
+            Err(fallback_err) => {
+                handle.applied_effort = None;
+                return Err(fallback_err.into_agent_error());
+            }
+        },
+        Err(err) => {
+            handle.applied_effort = None;
+            return Err(err.into_agent_error());
+        }
     };
-    handle.refresh_config_options(&res);
+    let _ = handle.refresh_config_options(&res);
     handle.applied_effort = Some(effort.to_owned());
     Ok(())
 }
 
 /// Ensures a live `agy acp` process and ACP session matching the runtime's current approval mode,
-/// applies any changed mode/model/effort, and returns `(stdin_tx, session_id)` for `session/prompt`.
+/// applies any changed mode/model/effort, and returns `(stdin_tx, session_id, child_gen)`.
 async fn ensure_acp_session(
     runtime: &Arc<AntigravitySessionRuntime>,
     turn: &TurnInput,
-) -> Result<(mpsc::UnboundedSender<String>, String), AgentError> {
+) -> Result<(mpsc::UnboundedSender<String>, String, u64), AgentError> {
     let backend = BackendId::ProviderCli(ProviderCliKind::Antigravity);
-    let desired_mode = runtime.current_approval_mode();
-    let want_full_access = desired_mode == ApprovalMode::FullAccess;
-    let desired_mode_id = antigravity_acp_mode(desired_mode);
     let effective_model = turn
         .model_override
         .as_deref()
@@ -2524,7 +2687,12 @@ async fn ensure_acp_session(
         .filter(|e| !e.is_empty())
         .map(str::to_owned);
 
+    // Acquire ACP lock BEFORE reading `desired_mode` so a concurrent `set_approval_policy`
+    // cannot race between reading the mode and checking/spawning the child (#9).
     let mut guard = runtime.acp.lock().await;
+    let desired_mode = runtime.current_approval_mode();
+    let want_full_access = desired_mode == ApprovalMode::FullAccess;
+    let desired_mode_id = antigravity_acp_mode(desired_mode);
     if let Some(existing) = guard.as_ref()
         && (existing.stdin_tx.is_closed() || existing.full_access != want_full_access)
         && let Some(old) = guard.take()
@@ -2708,11 +2876,74 @@ async fn ensure_acp_session(
                 }
 
                 // 3. Notifications (`session/update`) and `session/request_permission` -> AgentEvents.
+                // Sync server-pushed mode & config option updates into the live cache (#3).
+                if non_empty_str(obj, "method") == Some("session/update")
+                    && let Some(params) = obj.get("params").and_then(Value::as_object)
+                {
+                    let update = params
+                        .get("update")
+                        .and_then(Value::as_object)
+                        .unwrap_or(params);
+                    match non_empty_str(update, "sessionUpdate") {
+                        Some("current_mode_update") => {
+                            if let Some(mode_id) = non_empty_str(update, "currentModeId")
+                                .or_else(|| non_empty_str(update, "modeId"))
+                            {
+                                let mut live = runtime_sup
+                                    .live_cache
+                                    .lock()
+                                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                                if live.child_gen == child_gen {
+                                    live.current_mode = Some(mode_id.to_owned());
+                                    if let Some(opts) = live.config_options.as_mut() {
+                                        for opt in opts {
+                                            if opt.category.as_deref() == Some("mode")
+                                                || opt.id == "mode"
+                                            {
+                                                opt.current_value = Some(mode_id.to_owned());
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            continue;
+                        }
+                        Some("config_option_update") => {
+                            if let Some(options) =
+                                parse_acp_config_options(&Value::Object(update.clone()))
+                            {
+                                let mut live = runtime_sup
+                                    .live_cache
+                                    .lock()
+                                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                                if live.child_gen == child_gen {
+                                    if let Some(mode_val) = find_mode_config_option(&options)
+                                        .and_then(|o| o.current_value.clone())
+                                    {
+                                        live.current_mode = Some(mode_val);
+                                    }
+                                    live.config_options = Some(options);
+                                }
+                            }
+                            continue;
+                        }
+                        _ => {}
+                    }
+                }
                 // Suppress `session/update` notifications emitted while `session/load` replays old
                 // conversation history so historical messages never leak into the active turn (B12).
                 if runtime_sup.replaying_history.load(Ordering::SeqCst)
                     && non_empty_str(obj, "method") == Some("session/update")
                 {
+                    continue;
+                }
+                // Drop late notifications from a superseded child generation (#8).
+                let owns_active_turn = *runtime_sup
+                    .active_turn_child
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    == Some(child_gen);
+                if !owns_active_turn && non_empty_str(obj, "method") == Some("session/update") {
                     continue;
                 }
                 let my_gen = *runtime_sup
@@ -2791,6 +3022,14 @@ async fn ensure_acp_session(
             }
         });
 
+        *runtime
+            .live_cache
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = AcpLiveCache {
+            child_gen,
+            current_mode: None,
+            config_options: None,
+        };
         let mut handle = AcpSessionHandle {
             child_gen,
             stdin_tx: stdin_tx.clone(),
@@ -2798,6 +3037,7 @@ async fn ensure_acp_session(
             session_id: String::new(),
             available_modes: Vec::new(),
             config_options: Vec::new(),
+            reported_permission_policy: None,
             applied_mode: None,
             applied_model: None,
             applied_effort: None,
@@ -2906,7 +3146,9 @@ async fn ensure_acp_session(
             Ok((session_id, session_result)) => {
                 handle.session_id = session_id.clone();
                 handle.available_modes = parse_acp_available_modes(&session_result);
-                handle.refresh_config_options(&session_result);
+                let _ = handle.refresh_config_options(&session_result);
+                handle.reported_permission_policy =
+                    extract_reported_permission_policy(&session_result);
                 handle.applied_mode =
                     parse_acp_current_mode(&session_result, &handle.config_options);
                 handle.applied_model = find_model_config_option(&handle.config_options)
@@ -2947,6 +3189,7 @@ async fn ensure_acp_session(
     }
 
     let handle = guard.as_mut().expect("acp session initialized");
+    handle.sync_from_live_cache(&runtime.live_cache);
     if !handle.full_access && handle.applied_mode.as_deref() != Some(desired_mode_id) {
         apply_acp_mode(runtime, handle, desired_mode, desired_mode_id).await?;
     } else if !handle.full_access
@@ -2969,7 +3212,11 @@ async fn ensure_acp_session(
     {
         apply_acp_effort(runtime, handle, effort).await?;
     }
-    Ok((handle.stdin_tx.clone(), handle.session_id.clone()))
+    Ok((
+        handle.stdin_tx.clone(),
+        handle.session_id.clone(),
+        handle.child_gen,
+    ))
 }
 
 // agy stores conversations beside the credential. Keep the account home stable across turns and
@@ -3225,16 +3472,19 @@ impl AgentAdapter for AntigravityCliAdapter {
                 resume_handle: StdMutex::new(initial_resume.clone()),
                 transcript: StdMutex::new(transcript),
                 active_cancel: TurnCancelSlot::new(),
+                turn_gate: Arc::new(tokio::sync::Mutex::new(())),
                 approval_mode: StdMutex::new(initial_mode),
                 allow_session_grants: AtomicBool::new(initial_allow_session),
                 had_session_approvals: AtomicBool::new(false),
                 replaying_history: Arc::new(AtomicBool::new(false)),
+                live_cache: Arc::new(StdMutex::new(AcpLiveCache::default())),
                 acp: tokio::sync::Mutex::new(None),
                 next_rpc_id: AtomicU64::new(1),
                 next_child_gen: AtomicU64::new(1),
                 rpc_waiters: Arc::new(StdMutex::new(HashMap::new())),
                 pending_permissions: Arc::new(StdMutex::new(HashMap::new())),
                 active_turn_gen: Arc::new(StdMutex::new(None)),
+                active_turn_child: Arc::new(StdMutex::new(None)),
                 active_acp_stdin: Arc::new(StdMutex::new(None)),
                 active_acp_session_id: Arc::new(StdMutex::new(None)),
                 pending_handoff_history: StdMutex::new(handoff_history),
@@ -3294,14 +3544,15 @@ impl AgentAdapter for AntigravityCliAdapter {
             let effective_prompt =
                 crate::agent::types::format_history_handoff_prompt(&handoff, &input.prompt);
 
+            // Signal any previous turn's pending permissions / cancel before taking the next slot.
+            runtime.cancel_pending_permissions();
             let (turn_gen, mut cancel_rx) = runtime.active_cancel.begin();
             let tx = runtime.event_tx.clone();
             let runtime_bg = Arc::clone(&runtime);
             tokio::spawn(async move {
-                *runtime_bg
-                    .active_turn_gen
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner()) = my_gen;
+                // Wait for any previous turn's cancel/kill barrier to settle before touching the
+                // ACP session or updating `active_turn_gen` (#8).
+                let _turn_guard = runtime_bg.turn_gate.lock().await;
 
                 let finish = |reason| AgentEvent::TurnFinished {
                     turn_id: input.turn_id.clone(),
@@ -3314,12 +3565,47 @@ impl AgentAdapter for AntigravityCliAdapter {
                     retryable: false,
                 };
 
+                if cancel_rx.try_recv().is_ok() {
+                    let notice =
+                        "Stopped before Antigravity received this message, so it was not sent.";
+                    if let Err(rec_err) = runtime_bg.record_not_sent(notice) {
+                        let _ = send_tagged(
+                            &tx,
+                            my_gen,
+                            &runtime_bg,
+                            failure(rec_err.code(), rec_err.to_string()),
+                        )
+                        .await;
+                    }
+                    let _ = send_tagged(
+                        &tx,
+                        my_gen,
+                        &runtime_bg,
+                        failure("antigravity_not_sent_notice", notice.to_owned()),
+                    )
+                    .await;
+                    let _ = send_tagged(
+                        &tx,
+                        my_gen,
+                        &runtime_bg,
+                        finish(TurnFinishReason::Interrupted),
+                    )
+                    .await;
+                    runtime_bg.active_cancel.finish(turn_gen);
+                    return;
+                }
+
+                *runtime_bg
+                    .active_turn_gen
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner()) = my_gen;
+
                 let session_ready = tokio::select! {
                     res = ensure_acp_session(&runtime_bg, &input) => Some(res),
                     _ = &mut cancel_rx => None,
                 };
-                let (stdin_tx, acp_session_id) = match session_ready {
-                    Some(Ok(pair)) => pair,
+                let (stdin_tx, acp_session_id, child_gen) = match session_ready {
+                    Some(Ok(triple)) => triple,
                     Some(Err(err)) => {
                         let msg = err.to_string();
                         if let Err(rec_err) = runtime_bg.record_not_sent(&msg) {
@@ -3375,6 +3661,11 @@ impl AgentAdapter for AntigravityCliAdapter {
                     }
                 };
 
+                *runtime_bg
+                    .active_turn_child
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(child_gen);
+
                 let prompt_frame = acp_session_prompt_frame(
                     runtime_bg.next_id(),
                     &acp_session_id,
@@ -3385,6 +3676,10 @@ impl AgentAdapter for AntigravityCliAdapter {
                 {
                     Ok(pair) => pair,
                     Err(err) => {
+                        *runtime_bg
+                            .active_turn_child
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
                         let msg = err.into_agent_error().to_string();
                         let _ = send_tagged(
                             &tx,
@@ -3442,16 +3737,20 @@ impl AgentAdapter for AntigravityCliAdapter {
                             .lock()
                             .unwrap_or_else(|poisoned| poisoned.into_inner())
                             .remove(&prompt_id);
-                        // If the provider did not confirm prompt termination within the grace
-                        // window, kill and await the entire ACP process tree BEFORE emitting
-                        // `Interrupted` so the old turn can never leak into the next turn (B9).
+                        // Fence force-kill by `child_gen` so an old turn timeout can NEVER kill a
+                        // newer child handle, and await process termination before releasing
+                        // `turn_gate` and emitting `Interrupted` (B9 + #8).
                         if !matches!(confirmed, Ok(Ok(_))) {
-                            runtime_bg.shutdown_acp_force().await;
+                            runtime_bg.shutdown_acp_force_if_gen(child_gen).await;
                         }
                         closing.push(finish(TurnFinishReason::Interrupted));
                     }
                 }
 
+                *runtime_bg
+                    .active_turn_child
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
                 for event in closing {
                     if !send_tagged(&tx, my_gen, &runtime_bg, event).await {
                         break;
@@ -3547,6 +3846,7 @@ impl AgentAdapter for AntigravityCliAdapter {
 
             let mut guard = runtime.acp.lock().await;
             if let Some(handle) = guard.as_mut() {
+                handle.sync_from_live_cache(&runtime.live_cache);
                 let want_full_access = mode == ApprovalMode::FullAccess;
                 let must_restart = handle.full_access != want_full_access
                     || (downgrade && runtime.had_session_approvals.load(Ordering::SeqCst));
@@ -3560,6 +3860,10 @@ impl AgentAdapter for AntigravityCliAdapter {
                     }
                     runtime.set_approval_policy_values(mode, effective_allow);
                 } else if !handle.full_access {
+                    // Re-verify strict permission policy when downgrading/entering Ask or ReadOnly
+                    // on a reused child (e.g. AutoApprove -> Ask) (#1).
+                    verify_strict_acp_permission_policy(&runtime, handle, &Value::Null, mode)
+                        .await?;
                     let mode_id = antigravity_acp_mode(mode);
                     if handle.applied_mode.as_deref() != Some(mode_id) {
                         // Apply and verify BEFORE mutating in-memory policy (B6 transactional).
@@ -4132,6 +4436,30 @@ mod tests {
             json!({
                 "jsonrpc": "2.0",
                 "id": 8,
+                "result": { "outcome": { "outcome": "cancelled" } }
+            })
+        );
+
+        // #2: Broad-scope phrases containing "session" (like "Allow for all sessions") MUST NOT
+        // be advertised as session-only or accepted for `AllowSession`.
+        let params_all_sessions = json!({
+            "sessionId": "s1",
+            "toolCall": { "toolCallId": "tc-all", "title": "run_command", "kind": "execute" },
+            "options": [
+                { "optionId": "opt-once", "name": "Allow once", "kind": "allow_once" },
+                { "optionId": "opt-all-sessions", "name": "Allow for all sessions", "kind": "allow_always" }
+            ]
+        });
+        assert!(!acp_offers_session_approval(&params_all_sessions));
+        assert_eq!(
+            acp_permission_response_frame(
+                json!(9),
+                &params_all_sessions,
+                &ApprovalDecision::AllowSession
+            ),
+            json!({
+                "jsonrpc": "2.0",
+                "id": 9,
                 "result": { "outcome": { "outcome": "cancelled" } }
             })
         );
@@ -5184,41 +5512,44 @@ done"#,
     #[cfg(unix)]
     #[tokio::test]
     async fn acp_strict_modes_fail_closed_on_permissive_settings_and_unapplied_mode() {
-        // B1 part 1: Permissive `<cwd>/.gemini/settings.json` fails closed under Ask & ReadOnly.
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::create_dir_all(dir.path().join(".gemini")).unwrap();
-        std::fs::write(
-            dir.path().join(".gemini/settings.json"),
-            r#"{"toolPermission":"always-proceed"}"#,
-        )
-        .unwrap();
-        let body = fake_acp_script(dir.path(), "edit");
-        let adapter = AntigravityCliAdapter::with_binary(fake_agy(dir.path(), "1.5.23", &body));
-        for mode in [ApprovalMode::Ask, ApprovalMode::ReadOnly] {
-            let mut spec = SessionSpec::new("tab-strict-settings", dir.path());
-            spec.approval_mode = mode;
-            let mut session = adapter.start(spec).await.unwrap();
-            let mut events = session.take_events().unwrap();
-            adapter
-                .send_turn(&session, TurnInput::text("should fail closed"))
-                .await
-                .unwrap();
-            let seen = until_finished(&mut events).await;
-            assert!(
-                matches!(
-                    seen.last(),
-                    Some(AgentEvent::TurnFinished {
-                        reason: TurnFinishReason::Error,
-                        ..
-                    })
-                ),
-                "{mode:?} must fail closed on permissive settings: {seen:?}"
-            );
-            assert!(
-                !dir.path().join("args.log").exists(),
-                "agy must not even spawn when strict settings check fails"
-            );
-            adapter.stop(&mut session).await.unwrap();
+        // B1 + #1: Permissive `<cwd>/.gemini/settings.json` (`always-proceed` AND `auto-in-sandbox`)
+        // fails closed under Ask & ReadOnly.
+        for bad_policy in ["always-proceed", "auto-in-sandbox"] {
+            let dir = tempfile::tempdir().unwrap();
+            std::fs::create_dir_all(dir.path().join(".gemini")).unwrap();
+            std::fs::write(
+                dir.path().join(".gemini/settings.json"),
+                format!(r#"{{"toolPermission":"{bad_policy}"}}"#),
+            )
+            .unwrap();
+            let body = fake_acp_script(dir.path(), "edit");
+            let adapter = AntigravityCliAdapter::with_binary(fake_agy(dir.path(), "1.5.23", &body));
+            for mode in [ApprovalMode::Ask, ApprovalMode::ReadOnly] {
+                let mut spec = SessionSpec::new("tab-strict-settings", dir.path());
+                spec.approval_mode = mode;
+                let mut session = adapter.start(spec).await.unwrap();
+                let mut events = session.take_events().unwrap();
+                adapter
+                    .send_turn(&session, TurnInput::text("should fail closed"))
+                    .await
+                    .unwrap();
+                let seen = until_finished(&mut events).await;
+                assert!(
+                    matches!(
+                        seen.last(),
+                        Some(AgentEvent::TurnFinished {
+                            reason: TurnFinishReason::Error,
+                            ..
+                        })
+                    ),
+                    "{mode:?} must fail closed on {bad_policy}: {seen:?}"
+                );
+                assert!(
+                    !dir.path().join("args.log").exists(),
+                    "agy must not even spawn when strict settings check fails"
+                );
+                adapter.stop(&mut session).await.unwrap();
+            }
         }
 
         // B1 part 2: Server refusing/ignoring `plan` mode fails closed before `session/prompt`.
@@ -5768,5 +6099,142 @@ done"#;
             "session/load history replay must not leak into current turn: {seen2:?}"
         );
         adapter2.stop(&mut session2).await.unwrap();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn acp_set_mode_ok_without_config_options_and_server_updates_sync_cache() {
+        // #3: `session/set_mode` returning `{}` (without repeating `configOptions`) MUST succeed
+        // rather than comparing against the stale pre-call `configOptions` snapshot, and
+        // `current_mode_update` / `config_option_update` notifications refresh live cache.
+        let dir = tempfile::tempdir().unwrap();
+        let body = r#"while IFS= read -r line; do
+  id=$(printf '%s\n' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*)
+      echo "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"protocolVersion\":1}}"
+      ;;
+    *'"method":"session/new"'*)
+      echo "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"sessionId\":\"conv-mode-cache\",\"modes\":{\"currentModeId\":\"accept-edits\"},\"configOptions\":[{\"id\":\"mode\",\"category\":\"mode\",\"currentValue\":\"accept-edits\",\"options\":[{\"value\":\"default\"},{\"value\":\"accept-edits\"}]}]}}"
+      ;;
+    *'"method":"session/set_mode"'*)
+      # Confirm set_mode with bare `{}` (standard ACP) and push `current_mode_update` notification!
+      echo "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{}}"
+      echo '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"conv-mode-cache","update":{"sessionUpdate":"current_mode_update","currentModeId":"default"}}}'
+      ;;
+    *'"method":"session/prompt"'*)
+      echo '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"conv-mode-cache","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"mode-ok"}}}}'
+      echo "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"stopReason\":\"end_turn\"}}"
+      ;;
+  esac
+done"#;
+        let adapter = AntigravityCliAdapter::with_binary(fake_agy(dir.path(), "1.5.23", body));
+        let mut spec = SessionSpec::new("tab-mode-cache", dir.path());
+        spec.approval_mode = ApprovalMode::AutoApprove;
+        let mut session = adapter.start(spec).await.unwrap();
+        let mut events = session.take_events().unwrap();
+
+        adapter
+            .send_turn(&session, TurnInput::text("turn 1"))
+            .await
+            .unwrap();
+        until_finished(&mut events).await;
+
+        // Downgrading AutoApprove -> Ask on the reused child must succeed even though
+        // `session/set_mode` returned `{}` without a fresh `configOptions` array!
+        adapter
+            .set_approval_mode(&session, ApprovalMode::Ask)
+            .await
+            .unwrap();
+        adapter
+            .send_turn(&session, TurnInput::text("turn 2"))
+            .await
+            .unwrap();
+        let seen = until_finished(&mut events).await;
+        let reply: String = seen
+            .iter()
+            .filter_map(|e| match e {
+                AgentEvent::TextDelta { text, .. } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(reply, "mode-ok");
+        adapter.stop(&mut session).await.unwrap();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn acp_replacement_turn_waits_for_slow_cancel_and_never_gets_killed_by_old_turn() {
+        // #8: Send a replacement turn (steer fallback) IMMEDIATELY while Turn 1 ignores
+        // `session/cancel`. Turn 1's timeout kills ONLY its own old child, and Turn 2 runs on a
+        // fresh child and finishes with `"REPLACED"` without being killed or receiving leaked text.
+        let dir = tempfile::tempdir().unwrap();
+        let body = r#"while IFS= read -r line; do
+  id=$(printf '%s\n' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*)
+      echo "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"protocolVersion\":1}}"
+      ;;
+    *'"method":"session/new"'*|*'"method":"session/resume"'*)
+      echo "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"sessionId\":\"conv-steer\",\"modes\":{\"currentModeId\":\"default\"}}}"
+      ;;
+    *'"method":"session/prompt"'*)
+      case "$line" in
+        *'"hang turn 1"'*)
+          sleep 30
+          echo '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"conv-steer","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"LEAKED"}}}}'
+          ;;
+        *)
+          echo '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"conv-steer","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"REPLACED"}}}}'
+          echo "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"stopReason\":\"end_turn\"}}"
+          ;;
+      esac
+      ;;
+  esac
+done"#;
+        let adapter = AntigravityCliAdapter::with_binary(fake_agy(dir.path(), "1.5.23", body));
+        let mut spec = SessionSpec::new("tab-steer", dir.path());
+        spec.approval_mode = ApprovalMode::FullAccess;
+        let mut session = adapter.start(spec).await.unwrap();
+        let mut events = session.take_events().unwrap();
+
+        let mut t1 = TurnInput::text("hang turn 1");
+        t1.turn_id = Some("t1".to_owned());
+        t1.turn_gen = Some(1);
+        adapter.send_turn(&session, t1).await.unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+
+        // Immediately send replacement Turn 2 WITHOUT waiting for Turn 1's Interrupted!
+        let mut t2 = TurnInput::text("replacement turn 2");
+        t2.turn_id = Some("t2".to_owned());
+        t2.turn_gen = Some(2);
+        adapter.send_turn(&session, t2).await.unwrap();
+
+        let mut t1_interrupted = false;
+        let mut t2_completed = false;
+        let mut texts = Vec::new();
+        while !t2_completed {
+            let ev = tokio::time::timeout(std::time::Duration::from_secs(15), events.recv())
+                .await
+                .expect("timed out waiting for replacement turn")
+                .expect("event stream closed");
+            match ev {
+                AgentEvent::TextDelta { text, .. } => texts.push(text),
+                AgentEvent::TurnFinished {
+                    turn_id: Some(ref id),
+                    reason: TurnFinishReason::Interrupted,
+                    ..
+                } if id == "t1" => t1_interrupted = true,
+                AgentEvent::TurnFinished {
+                    turn_id: Some(ref id),
+                    reason: TurnFinishReason::Completed,
+                    ..
+                } if id == "t2" => t2_completed = true,
+                _ => {}
+            }
+        }
+        assert!(t1_interrupted, "Turn 1 must finish as Interrupted");
+        assert_eq!(texts.concat(), "REPLACED");
+        adapter.stop(&mut session).await.unwrap();
     }
 }

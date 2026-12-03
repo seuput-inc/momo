@@ -451,6 +451,7 @@ pub enum Msg {
         reply: Option<StockReply>,
         next_mode: crate::agent::ApprovalMode,
         canonical: String,
+        drop_active_on_error: bool,
         result: Result<Value, Fault>,
     },
     SetSelection {
@@ -1037,15 +1038,22 @@ impl Lane {
                 if let Some(raw) = params.approval_mode.as_deref() {
                     let _ = agent.set_open_approval_mode(raw);
                 } else if !is_omp && let Some(dir) = agent.agent_dir.as_deref() {
-                    let configured = match crate::prefs::powers::read_approval_mode(dir) {
-                        crate::prefs::powers::ApprovalModeConfig::Set(val) => val,
-                        crate::prefs::powers::ApprovalModeConfig::Unset => "yolo".to_owned(),
+                    match crate::prefs::powers::read_approval_mode(dir) {
+                        crate::prefs::powers::ApprovalModeConfig::Set(val) => {
+                            let _ = agent.set_approval_setting(&val);
+                        }
+                        crate::prefs::powers::ApprovalModeConfig::Unset => {
+                            let _ = agent.set_approval_setting("yolo");
+                        }
+                        // Preserve legacy read-only configs as strict ReadOnly, never Ask (#7).
+                        crate::prefs::powers::ApprovalModeConfig::LegacyReadOnly => {
+                            let _ = agent.set_open_approval_mode("read-only");
+                        }
                         // Fail closed on unreadable/corrupt/unrecognized config (B5).
                         crate::prefs::powers::ApprovalModeConfig::Invalid(_) => {
-                            "always-ask".to_owned()
+                            let _ = agent.set_approval_setting("always-ask");
                         }
-                    };
-                    let _ = agent.set_approval_setting(&configured);
+                    }
                 }
                 if !is_omp && !params.initial_history.is_empty() {
                     agent.handoff_history = params.initial_history.clone();
@@ -1554,9 +1562,17 @@ impl Lane {
                 reply,
                 next_mode,
                 canonical,
+                drop_active_on_error,
                 result,
-            } => self
-                .on_agent_approval_mode_done(generation, seq, reply, next_mode, canonical, result),
+            } => self.on_agent_approval_mode_done(
+                generation,
+                seq,
+                reply,
+                next_mode,
+                canonical,
+                drop_active_on_error,
+                result,
+            ),
             Msg::SetSelection {
                 account_id,
                 backend,
@@ -2573,6 +2589,7 @@ impl Lane {
         let _ = reply.send(Ok(()));
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn on_agent_approval_mode_done(
         &mut self,
         generation: u64,
@@ -2580,6 +2597,7 @@ impl Lane {
         reply: Option<StockReply>,
         next_mode: crate::agent::ApprovalMode,
         canonical: String,
+        drop_active_on_error: bool,
         result: Result<Value, Fault>,
     ) {
         if !self.is_live(generation) {
@@ -2598,6 +2616,11 @@ impl Lane {
                 }
             }
             Err(fault) => {
+                if drop_active_on_error {
+                    let withdrawn = self.agent.withdraw_approvals();
+                    self.emit_agent_frames(&withdrawn);
+                    self.agent.active = None;
+                }
                 if let Some(reply) = reply {
                     let _ = reply.send(Err(fault));
                 }
