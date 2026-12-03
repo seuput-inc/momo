@@ -583,3 +583,63 @@ describe("the start mark and a start that failed", () => {
 		expect(mocks.spawn).toHaveBeenCalledTimes(1);
 	});
 });
+
+describe("the setup cache once this version started", () => {
+	beforeAll(() => {
+		deliver = false;
+	});
+	afterAll(() => {
+		deliver = true;
+	});
+
+	const root = () => path.join(mocks.userData.dir, "momo-updater");
+	const setup = () => path.join(root(), "pending", "momo-windows-setup.exe");
+	function leave(version: string): void {
+		fs.mkdirSync(path.dirname(setup()), { recursive: true });
+		fs.writeFileSync(setup(), `${version} setup`);
+		fs.writeFileSync(`${setup()}.version`, version);
+		fs.writeFileSync(path.join(root(), "installer.exe"), "the NSIS setup's copy of itself");
+	}
+
+	it("removes the setup that installed it and the NSIS copy, about 600 MB the owner found left", async () => {
+		leave("0.44.0");
+		updater.noteAppStarted();
+		await vi.waitFor(() => expect(fs.existsSync(setup())).toBe(false));
+		expect(fs.existsSync(`${setup()}.version`)).toBe(false);
+		expect(fs.existsSync(path.join(root(), "installer.exe"))).toBe(false);
+		expect(mocks.runtimeLog).toContainEqual(
+			expect.objectContaining({
+				message: "download",
+				details: expect.objectContaining({ event: "cache-pruned", files: 3 }),
+			}),
+		);
+	});
+
+	it("keeps a newer setup still to install", async () => {
+		leave("0.45.0");
+		updater.noteAppStarted();
+		await vi.waitFor(() => expect(fs.existsSync(path.join(root(), "installer.exe"))).toBe(false));
+		expect(fs.readFileSync(setup(), "utf8")).toBe("0.45.0 setup");
+		expect(fs.readFileSync(`${setup()}.version`, "utf8")).toBe("0.45.0");
+	});
+
+	it("a download begun while the first page's pass runs keeps its marker: the passes go one after another", async () => {
+		leave("0.44.0");
+		updater.noteAppStarted();
+		await check("0.46.0");
+		expect(fs.readFileSync(`${setup()}.version`, "utf8")).toBe("0.46.0");
+		expect(mocks.downloadInstaller).toHaveBeenLastCalledWith(expect.objectContaining({ file: setup() }));
+		const passes = mocks.runtimeLog.filter(report => report.details.event === "cache-pruned");
+		expect(passes.map(report => report.details.files)).toEqual([3]);
+	});
+
+	it("a download for a newer release first takes away what an older one left", async () => {
+		leave("0.43.0");
+		fs.writeFileSync(`${setup()}.partial`, "older bytes");
+		await check("0.46.0");
+		expect(fs.existsSync(path.join(root(), "installer.exe"))).toBe(false);
+		expect(fs.existsSync(`${setup()}.partial`)).toBe(false);
+		expect(fs.readFileSync(`${setup()}.version`, "utf8")).toBe("0.46.0");
+		expect(mocks.downloadInstaller).toHaveBeenLastCalledWith(expect.objectContaining({ file: setup() }));
+	});
+});

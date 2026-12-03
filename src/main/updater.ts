@@ -94,6 +94,7 @@ import {
 	storeUpdateToken,
 	updateAuthInfo,
 } from "./update-auth";
+import { pruneInstallerCache } from "./update-installer-cache";
 import {
 	type InstallHelperMode,
 	lastSwapEntry,
@@ -347,6 +348,9 @@ export function noteAppStarted(): void {
 	// This version started: a failure recorded for it earlier (a person installed it anyway) no longer holds.
 	if (startFailure?.version === appVersion()) clearStartFailure();
 	noteDataFormat();
+	// The setup that installed this version, and every older one, has done its work. Only the installed app: a dev
+	// run shares the cache with it and is not the version that setup installed.
+	if (process.platform === "win32" && app.isPackaged) void pruneWindowsInstallers();
 }
 
 /** The first launch after an install says how it ended: the version before and after (macOS adds `swap.log`'s last entry). */
@@ -424,10 +428,42 @@ function clearStartFailure(): void {
 	}
 }
 
-/** Where the Windows setup is kept: electron-updater's cache folder, so a setup the last Electron build fetched is reused. */
-function windowsInstallerFile(): string {
+/** electron-updater's cache folder, so a setup the last Electron build fetched is reused. */
+function windowsUpdaterCache(): string {
 	const local = process.env.LOCALAPPDATA || path.join(os.homedir(), "AppData", "Local");
-	return path.join(local, "momo-updater", "pending", UPDATE_ASSETS.windows);
+	return path.join(local, "momo-updater");
+}
+
+/** Where the Windows setup is kept. */
+function windowsInstallerFile(): string {
+	return path.join(windowsUpdaterCache(), "pending", UPDATE_ASSETS.windows);
+}
+
+/**
+ * The cache's passes, one after another. A download writes its marker only after its own pass settled, so the pass
+ * the first page started, if still running, never removes the marker or partial of a download begun meanwhile.
+ */
+let cachePass: Promise<void> = Promise.resolve();
+
+/** Takes the setups this version has no more use for out of the cache (`update-installer-cache.ts`), and logs it. */
+function pruneWindowsInstallers(): Promise<void> {
+	const pass = async () => {
+		const pruned = await pruneInstallerCache(windowsUpdaterCache(), appVersion()).catch((error: unknown) => {
+			logUpdate("download", { event: "cache-prune-failed", reason: failureReason(error) });
+			return undefined;
+		});
+		if (!pruned) return;
+		const failure = pruned.failed[0];
+		if (pruned.removed.length === 0 && !failure) return;
+		logUpdate("download", {
+			event: "cache-pruned",
+			files: pruned.removed.length,
+			bytes: pruned.bytes,
+			...(failure ? { kept: pruned.failed.length, reason: failureReason(failure.reason) } : {}),
+		});
+	};
+	cachePass = cachePass.then(pass);
+	return cachePass;
 }
 
 /**
@@ -606,6 +642,7 @@ function downloadError(error: unknown): unknown {
 async function installerDestination(update: PlatformRelease, mode: UpdateInstallMode): Promise<string> {
 	if (mode === "automatic") {
 		const file = windowsInstallerFile();
+		await pruneWindowsInstallers();
 		// The setup's name carries no version: a partial another release left would fail its hash at the end.
 		const marker = `${file}.version`;
 		await fs.promises.mkdir(path.dirname(file), { recursive: true });
