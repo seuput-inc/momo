@@ -91,31 +91,39 @@ afterEach(async () => {
 });
 
 describe("HostDesktopRow", () => {
-	it.each(["en", "ko"] as const)("pairs each host version with its own %s sentence", async lang => {
-		await Promise.all([loadLocale(lang), loadChangelog()]);
-		setLanguageOverride(lang);
-		const installed = {
-			en: "You can answer A2UI cards in the conversation and move a saved session to a paired computer.",
-			ko: "대화 속 A2UI 카드에 바로 답하고, 저장된 세션을 연결된 컴퓨터로 옮길 수 있습니다.",
-		};
-		const offered = { en: "The host can export a chat.", ko: "호스트에서 대화를 내보낼 수 있습니다." };
-		current = {
-			...hostState({ state: "available", version: "3.2.1", mode: "relaunch", summary: offered }),
-			version: "0.149.0",
-		};
-		await mount();
-		const lines = () =>
-			Array.from(document.body.querySelectorAll("[data-host-desktop-version] p"), p => p.textContent);
-		expect(lines()).toEqual([
-			`${translate("updates.current")} 0.149.0 · ${installed[lang]}`,
-			`${translate("updates.latest")} 3.2.1 · ${offered[lang]}`,
-		]);
+	it.each(["en", "ko"] as const)(
+		"shows a compact single-line %s version delta without repeating release summaries",
+		async lang => {
+			await Promise.all([loadLocale(lang), loadChangelog()]);
+			setLanguageOverride(lang);
+			const installed = {
+				en: "You can answer A2UI cards in the conversation and move a saved session to a paired computer.",
+				ko: "대화 속 A2UI 카드에 바로 답하고, 저장된 세션을 연결된 컴퓨터로 옮길 수 있습니다.",
+			};
+			const offered = { en: "The host can export a chat.", ko: "호스트에서 대화를 내보낼 수 있습니다." };
+			current = {
+				...hostState({ state: "available", version: "3.2.1", mode: "relaunch", summary: offered }),
+				version: "0.149.0",
+			};
+			await mount();
+			const versionEl = document.body.querySelector("[data-host-desktop-version]");
+			expect(versionEl?.textContent).toBe(
+				`${translate("updates.current")} v0.149.0·${translate("updates.latest")} v3.2.1`,
+			);
+			expect(document.body.textContent).not.toContain(installed[lang]);
+			expect(document.body.textContent).not.toContain(offered[lang]);
+			expect(document.body.querySelector("[data-version-summary]")).toBeNull();
 
-		current = hostState({ state: "available", version: "3.2.2", mode: "relaunch" });
-		await act(async () => root?.unmount());
-		await mount();
-		expect(lines()).toEqual([`${translate("updates.current")} 1.2.3`, `${translate("updates.latest")} 3.2.2`]);
-	});
+			current = hostState({ state: "not-available", version: "0.149.0" });
+			current.version = "0.149.0";
+			await act(async () => root?.unmount());
+			await mount();
+			expect(document.body.querySelector("[data-host-desktop-version]")?.textContent).toBe(
+				`${translate("updates.current")} v0.149.0·${translate("updates.latest")} v0.149.0`,
+			);
+			expect(document.body.textContent).not.toContain(installed[lang]);
+		},
+	);
 
 	it("downloads and installs the host's update there, and toasts the host's refusal", async () => {
 		await mount();

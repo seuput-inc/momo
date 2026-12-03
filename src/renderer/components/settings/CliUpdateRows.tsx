@@ -150,7 +150,7 @@ export function CliUpdateRows() {
 				<CliToolRow key={tool.id} state={state} tool={tool} />
 			))}
 			{tools.length === 0 && (
-				<p className="py-2 text-sc-sm text-(--sc-text-muted)" data-testid="cli-update-none">
+				<p className="px-3.5 py-2 text-sc-xs text-(--sc-text-muted)" data-testid="cli-update-none">
 					{t("cliUpdate.none")}
 				</p>
 			)}

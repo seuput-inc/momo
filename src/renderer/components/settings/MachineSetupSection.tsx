@@ -12,6 +12,7 @@ import { useT } from "../../lib/i18n";
 import { openExternal } from "../../lib/open-external";
 import { useCliUpdateStore } from "../../stores/cli-update";
 import { useMachineSetupStore } from "../../stores/machine-setup";
+import { useFocusedHost } from "../../stores/remote";
 import { Badge, Button, InlineNotice, PathText, SettingInfo } from "../common";
 import {
 	SETUP_DETAILED,
@@ -28,7 +29,6 @@ import {
 	setupPresencePath,
 	useMachineSetupState,
 } from "../onboarding/MachineSetupView";
-import { AutoCleanupSection } from "./AutoCleanupSection";
 import {
 	CliFailureNotice,
 	CliMethodBadge,
@@ -36,11 +36,10 @@ import {
 	CliUpdateNowButton,
 	CliUpdateRows,
 } from "./CliUpdateRows";
-import { DiskCareRow } from "./DiskCareRow";
 import { ExtensionUpdateRows } from "./ExtensionUpdateRows";
 import { MemoryComponentRow } from "./memory/MemoryComponentRow";
-import { OmpUpdateNowButton, OmpUpdateRows, OmpUpdateStatus } from "./OmpUpdateRows";
-import { SettingsSection } from "./SettingsLayout";
+import { OmpUpdateNowButton, OmpUpdateStatus } from "./OmpUpdateRows";
+import { UpdatesCard } from "./UpdatesSection";
 
 /**
  * The Git item under Mandatory ASLR: the probe's finding with one Fix button, or, once Windows holds the
@@ -226,38 +225,46 @@ function SetupItemRow({ item, windows }: { item: SetupItemState; windows: boolea
 
 export function MachineSetupSection() {
 	const t = useT();
+	const host = useFocusedHost();
 	const state = useMachineSetupState();
 	const loadError = useMachineSetupStore(store => store.loadError);
 	if (state?.platform === "other") return null;
 	return (
-		<SettingsSection
+		<UpdatesCard
+			badge={
+				host ? (
+					<Badge data-settings-group-scope="app" variant="muted">
+						{t("settings.navGroup.app")}
+					</Badge>
+				) : undefined
+			}
+			cardId="machine"
 			id="setting-machine-setup"
-			// Settings › Updates & about holds this computer's tools beside the host's omp.
-			scope="app"
 			title={t("machineSetup.settings.title")}
 		>
-			{state && <OmpUpdateRows />}
-			<DiskCareRow />
-			<AutoCleanupSection />
 			{state ? (
 				state.items.map(item => <SetupItemRow item={item} key={item.id} windows={state.platform === "win32"} />)
 			) : loadError ? (
-				<InlineNotice
-					action={
-						<Button onClick={() => void useMachineSetupStore.getState().load()} size="sm" variant="ghost">
-							{t("common.retry")}
-						</Button>
-					}
-					detail={loadError}
-					title={t("machineSetup.loadFailed")}
-					tone="danger"
-				/>
+				<div className="px-3.5 py-2.5">
+					<InlineNotice
+						action={
+							<Button onClick={() => void useMachineSetupStore.getState().load()} size="sm" variant="ghost">
+								{t("common.retry")}
+							</Button>
+						}
+						detail={loadError}
+						title={t("machineSetup.loadFailed")}
+						tone="danger"
+					/>
+				</div>
 			) : (
-				<InlineNotice title={t("machineSetup.checking")} tone="pending" />
+				<div className="px-3.5 py-2.5">
+					<InlineNotice title={t("machineSetup.checking")} tone="pending" />
+				</div>
 			)}
 			{state && <CliUpdateRows />}
 			{state && <ExtensionUpdateRows />}
 			{state && <MemoryComponentRow />}
-		</SettingsSection>
+		</UpdatesCard>
 	);
 }

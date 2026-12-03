@@ -55,6 +55,7 @@ export function DiskCareRow() {
 	const lastRunAgo = useTimeAgo(state?.lastRun?.endedAt);
 
 	useEffect(() => {
+		if (!window.omp?.diskCare) return;
 		let live = true;
 		const apply = (next: DiskCareState) => {
 			if (!live) return;
@@ -92,12 +93,12 @@ export function DiskCareRow() {
 		<SettingsRow
 			compactControl
 			control={
-				<span className="flex items-center gap-1">
+				<div className="flex shrink-0 items-center justify-end gap-1.5">
 					<Button
 						data-disk-care-worktrees
 						onClick={() => useUiStore.getState().openViewSheet("work")}
 						size="sm"
-						variant="ghost"
+						variant="secondary"
 					>
 						{t("diskCare.worktrees")}
 					</Button>
@@ -111,13 +112,17 @@ export function DiskCareRow() {
 					>
 						{t("diskCare.clean")}
 					</Button>
-				</span>
+				</div>
 			}
 			description={tooltip(t, state)}
+			footer={
+				<p className="mt-0.5 text-sc-xs tabular-nums text-(--sc-text-muted)" data-testid="disk-care-status">
+					{valueLine(t, state, lastRunAgo)}
+				</p>
+			}
 			icon={<HardDrive />}
 			id="setting-disk-care"
 			label={t("diskCare.label")}
-			status={<span data-testid="disk-care-status">{valueLine(t, state, lastRunAgo)}</span>}
 			tipOnly
 		/>
 	);

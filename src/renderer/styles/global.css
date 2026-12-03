@@ -1096,6 +1096,44 @@ html[data-gpu="software"] .omp-updating-hint {
 	border-top: var(--sc-hairline) solid var(--sc-divider);
 }
 
+/* Settings › Updates & about: cohesive surface cards with 1px border, internal hairlines, and dense rows. */
+.updates-stack {
+	display: flex;
+	flex-direction: column;
+	gap: var(--sc-space-3);
+}
+
+.updates-card > * + * {
+	border-top: var(--sc-hairline) solid var(--sc-divider);
+}
+
+.updates-card [data-setting-row] {
+	padding-inline: 0.875rem;
+	padding-block: 0.25rem;
+}
+
+html[data-input="touch"] .updates-card [data-setting-row] {
+	padding-block: 0.5rem;
+}
+
+.updates-card .updates-card-inset [data-setting-row] {
+	padding-inline: 0;
+	padding-block: 0.25rem;
+}
+
+.updates-card .settings-advanced {
+	border-top: 0;
+	padding-top: 0;
+}
+
+.updates-card .settings-advanced-body > :first-child {
+	margin-top: var(--sc-space-2);
+}
+
+.updates-card .settings-advanced-body > * + :not(:empty) {
+	margin-top: var(--sc-space-2);
+}
+
 /* Deep-link and search target feedback (Orca `.settings-target-highlight` parity, compositor-only opacity fade). */
 [data-settings-target-highlight] {
 	position: relative;

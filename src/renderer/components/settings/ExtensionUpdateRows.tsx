@@ -152,14 +152,17 @@ export function ExtensionUpdateRows() {
 	}, []);
 	return (
 		<>
-			<h4 className="pt-3 text-sc-sm font-medium text-(--sc-text-secondary)" data-testid="extension-update-group">
+			<h4
+				className="bg-(--sc-surface-1) px-3.5 py-1.5 text-sc-xs font-semibold text-(--sc-text-muted)"
+				data-testid="extension-update-group"
+			>
 				{t("extensionUpdate.group")}
 			</h4>
 			{state?.rows.map(row => (
 				<ExtensionRowView key={row.key} row={row} state={state} />
 			))}
 			{state && state.rows.length === 0 && (
-				<p className="py-2 text-sc-sm text-(--sc-text-muted)" data-testid="extension-update-none">
+				<p className="px-3.5 py-2 text-sc-xs text-(--sc-text-muted)" data-testid="extension-update-none">
 					{t("extensionUpdate.none")}
 				</p>
 			)}

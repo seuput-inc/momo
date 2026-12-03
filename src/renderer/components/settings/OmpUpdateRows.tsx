@@ -5,7 +5,7 @@
  * not two. Momo's own update stays manual (the section above).
  */
 import { RefreshCcw, RefreshCw } from "lucide-react";
-import { useEffect } from "react";
+import { type ReactNode, useEffect } from "react";
 import { TOOLS_AUTO_UPDATE_PREF } from "../../../shared/desktop-prefs";
 import {
 	type OmpUpdateFailure,
@@ -15,6 +15,7 @@ import {
 } from "../../../shared/omp-update";
 import { majorOf } from "../../../shared/version";
 import { saveGuiPreference } from "../../lib/display-preferences";
+import { cx } from "../../lib/format";
 import { useT } from "../../lib/i18n";
 import { useOmpUpdateStore } from "../../stores/omp-update";
 import { IconButton, InlineNotice } from "../common";
@@ -115,6 +116,18 @@ export function OmpHeldNote({
 	);
 }
 
+/** Whether `OmpTestedNote` will render for `state`, and whether it is the longer unverified warning vs the plain tested fact. */
+export function ompTestedKind(state: OmpUpdateState): "none" | "tested" | "unverified" {
+	if (!state.tested || state.installed === null || state.installed === state.tested) return "none";
+	if (state.verified?.includes(state.installed)) return "none";
+	const installedMajor = majorOf(state.installed);
+	const testedMajor = majorOf(state.tested);
+	const unverified =
+		state.verified !== undefined || (installedMajor !== null && testedMajor !== null && installedMajor > testedMajor);
+	if (!unverified && state.held && state.phase === "idle") return "none";
+	return unverified ? "unverified" : "tested";
+}
+
 /**
  * The omp that runs is one runners have not verified against this release (a person's "Update now", an `omp update`
  * in a terminal): said in full, beside a held line too, because Momo keeps that omp and never moves it back, so the
@@ -122,20 +135,33 @@ export function OmpHeldNote({
  * its omp above the tested major is the unverified one, and any other omp than the tested one is named as a plain
  * fact ("Tested with"), which a held line already says.
  */
-export function OmpTestedNote({ state, className = "" }: { state: OmpUpdateState; className?: string }) {
+export function OmpTestedNote({
+	state,
+	className = "",
+	inline = false,
+}: {
+	state: OmpUpdateState;
+	className?: string;
+	/** Render the short plain "Tested with" fact inline beside the version string; warnings still render as a block. */
+	inline?: boolean;
+}) {
 	const t = useT();
-	if (!state.tested || state.installed === null || state.installed === state.tested) return null;
-	if (state.verified?.includes(state.installed)) return null;
-	const installedMajor = majorOf(state.installed);
-	const testedMajor = majorOf(state.tested);
-	const unverified =
-		state.verified !== undefined || (installedMajor !== null && testedMajor !== null && installedMajor > testedMajor);
-	if (!unverified && state.held && state.phase === "idle") return null;
+	const kind = ompTestedKind(state);
+	if (kind === "none" || !state.tested || state.installed === null) return null;
+	const text =
+		kind === "unverified"
+			? t("ompUpdate.unverified", { version: state.installed, tested: state.tested })
+			: t("ompUpdate.tested", { version: state.tested });
+	if (inline && kind === "tested") {
+		return (
+			<span className={cx("text-sc-xs text-(--sc-text-muted)", className)} data-testid="omp-tested">
+				{text}
+			</span>
+		);
+	}
 	return (
-		<p className={`${className} text-sc-xs break-words text-(--sc-text-muted)`} data-testid="omp-tested">
-			{unverified
-				? t("ompUpdate.unverified", { version: state.installed, tested: state.tested })
-				: t("ompUpdate.tested", { version: state.tested })}
+		<p className={cx(className, "text-sc-xs break-words text-(--sc-text-muted)")} data-testid="omp-tested">
+			{text}
 		</p>
 	);
 }
@@ -181,15 +207,16 @@ export function OmpUpdateStatus() {
 	);
 }
 
-export function OmpUpdateRows() {
+export function OmpUpdateRows({ badge }: { badge?: ReactNode } = {}) {
 	const t = useT();
 	const state = useOmpUpdateStore(store => store.state);
 	useEffect(() => {
-		useOmpUpdateStore.getState().ensureLoaded();
+		if (window.omp?.ompUpdate) useOmpUpdateStore.getState().ensureLoaded();
 	}, []);
 	return (
 		<>
 			<SettingsSwitchRow
+				badge={badge}
 				icon={<RefreshCcw />}
 				checked={state?.enabled ?? true}
 				description={t("toolsUpdate.autoDesc")}
@@ -200,7 +227,10 @@ export function OmpUpdateRows() {
 				onCheckedChange={next => void saveGuiPreference(TOOLS_AUTO_UPDATE_PREF, next, () => {})}
 			/>
 			{state?.stockAutoTaken && (
-				<p className="ps-6 text-sc-xs break-words text-(--sc-text-muted)" data-testid="omp-stock-auto-taken">
+				<p
+					className="px-3.5 py-1.5 text-sc-xs break-words text-(--sc-text-muted)"
+					data-testid="omp-stock-auto-taken"
+				>
 					{t("ompUpdate.stockAutoTaken")}
 				</p>
 			)}

@@ -14,19 +14,8 @@
  * failure here.
  */
 
-import {
-	Cpu,
-	Download,
-	FolderOpen,
-	KeyRound,
-	Package,
-	RefreshCw,
-	RotateCcw,
-	Server,
-	Star,
-	Stethoscope,
-} from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { Cpu, Download, FolderOpen, KeyRound, RefreshCw, RotateCcw, Server, Star, Stethoscope } from "lucide-react";
+import { type ReactNode, useCallback, useEffect, useId, useRef, useState } from "react";
 import type {
 	HostDesktopState,
 	HostUpdateAction,
@@ -39,10 +28,12 @@ import type { OmpUpdateState } from "../../../shared/omp-update";
 import type { RpcDoctorCheck, RpcOmpUpdateResult, RpcPluginDoctorResult } from "../../../shared/rpc-types";
 import { isNewer } from "../../../shared/version";
 import { type InlineFailure, inlineFailure } from "../../lib/error-detail";
+import { cx } from "../../lib/format";
 import { useLang, useT } from "../../lib/i18n";
 import { useTabRpc } from "../../lib/tab-rpc";
 import { useSecondsUntil } from "../../lib/use-seconds-until";
 import { useInstalledReleaseSummary } from "../../lib/whats-new";
+import { useOmpUpdateStore } from "../../stores/omp-update";
 import { type FocusedHost, useFocusedHost, useHostView } from "../../stores/remote";
 import { useSessionStore } from "../../stores/session";
 import { toast, toastError } from "../../stores/toast";
@@ -54,7 +45,9 @@ import {
 	type BannerVariant,
 	BrandMark,
 	Button,
+	Card,
 	ErrorDetail,
+	IconButton,
 	Input,
 	ProgressBar,
 	Spinner,
@@ -62,12 +55,14 @@ import {
 import { DeviceChip } from "../remote/DeviceChip";
 import { HostScoped } from "../remote/HostScope";
 import { AppAutoUpdateRow } from "./AppAutoUpdateRow";
+import { AutoCleanupSection } from "./AutoCleanupSection";
 import { DiagnosticsRow } from "./DiagnosticsRow";
+import { DiskCareRow } from "./DiskCareRow";
 import { LocalBuildRow } from "./LocalBuildRow";
-import { OmpHeldNote, OmpTestedNote, OmpUpdateFailureNotice } from "./OmpUpdateRows";
+import { OmpHeldNote, OmpTestedNote, OmpUpdateFailureNotice, OmpUpdateRows, ompTestedKind } from "./OmpUpdateRows";
 import { ProductStar } from "./ProductStar";
 import { RemoveFromComputerRow } from "./RemoveFromComputerRow";
-import { SettingsAdvanced, SettingsRow, SettingsSection } from "./SettingsLayout";
+import { SettingsAdvanced, SettingsRow } from "./SettingsLayout";
 
 export type UpdateOverviewState = "checking" | "healthy" | "attention" | "error";
 
@@ -233,12 +228,77 @@ function useHostOmpCheck(host: FocusedHost | undefined): {
 	return { omp: shown, checkCore };
 }
 
+/** Cohesive surface card used across Settings › Updates & about: 1px border, subtle header, internal hairlines. */
+export function UpdatesCard({
+	id,
+	title,
+	badge,
+	actions,
+	cardId,
+	children,
+	className,
+}: {
+	id?: string;
+	title?: ReactNode;
+	badge?: ReactNode;
+	actions?: ReactNode;
+	cardId?: string;
+	children: ReactNode;
+	className?: string;
+}) {
+	const headingId = useId();
+	return (
+		<section
+			aria-labelledby={title ? headingId : undefined}
+			className={cx("scroll-mt-4", className)}
+			data-updates-card={cardId}
+			id={id}
+		>
+			{(title || badge || actions) && (
+				<div className="mb-1 flex items-center justify-between gap-2 px-0.5">
+					<div className="flex min-w-0 items-center gap-2">
+						{title && (
+							<h3 className="text-sc-xs font-semibold text-(--sc-text-muted)" id={headingId}>
+								{title}
+							</h3>
+						)}
+						{badge}
+					</div>
+					{actions && <div className="flex shrink-0 items-center gap-1.5">{actions}</div>}
+				</div>
+			)}
+			<Card className="updates-card overflow-hidden" padding="none" radius="lg">
+				{children}
+			</Card>
+		</section>
+	);
+}
+
+/** Local-only advanced maintenance actions (test a local build, remove Momo from this computer). */
+export function UpdatesAdvancedFooter() {
+	const host = useFocusedHost();
+	if (host || webRuntime() !== null) return null;
+	return (
+		<SettingsAdvanced>
+			<Card className="updates-card overflow-hidden" padding="none" radius="lg">
+				<LocalBuildRow />
+				<RemoveFromComputerRow />
+			</Card>
+		</SettingsAdvanced>
+	);
+}
+
+/** Character count past which the installed release summary offers a More/Less toggle instead of wrapping inline. */
+const SUMMARY_CLAMP_CHARS = { ko: 36, en: 56 } as const;
+
 export function UpdatesSection() {
 	const t = useT();
 	const host = useFocusedHost();
 	const status = useUpdaterStore(state => state.status);
 	const setStatus = useUpdaterStore(state => state.setStatus);
+	const ompUpdateState = useOmpUpdateStore(state => state.state);
 	const [guiVersion, setGuiVersion] = useState<string>();
+	const [summaryExpanded, setSummaryExpanded] = useState(false);
 	const { lang } = useLang();
 	const installedSummary = useInstalledReleaseSummary(guiVersion, lang);
 	const { omp, checkCore } = useHostOmpCheck(host);
@@ -272,26 +332,75 @@ export function UpdatesSection() {
 	const coreError = omp?.error;
 	const hostLabel = host ? `omp (${host.name ?? t("remote.tab.unknownDevice")})` : "omp";
 
-	return (
-		<SettingsSection>
-			{/* The check sits on the brand's line: the section needs no header row of its own. */}
-			<div className="mb-3 flex items-center gap-3" data-about-brand>
-				<BrandMark size={40} variant="tile" />
-				<div className="min-w-0 flex-1">
-					<div className="text-sc-lg font-semibold tracking-(--sc-tracking-tight) text-(--sc-text)">Momo</div>
-					<div className="text-sc-xs break-words break-keep text-(--sc-text-muted)">
-						<span className="font-mono">{guiVersion ? `v${guiVersion}` : "—"}</span>
-						{installedSummary && <span data-version-summary="installed"> · {installedSummary}</span>}
-					</div>
-				</div>
-				<Button disabled={checking} icon={<RefreshCw />} loading={checking} onClick={check} size="sm">
-					{t("updates.checkAll")}
-				</Button>
-			</div>
+	const offeredVersion =
+		status.state !== "not-available" && "version" in status && status.version !== guiVersion ? status : null;
+	const hasHeroDetail =
+		offeredVersion !== null ||
+		(status.state === "not-available" && Boolean(status.unsupportedSystem)) ||
+		(status.state === "downloaded" && (status.mode === "manual" || status.restartAt !== undefined));
 
-			{/* Healthy, the rows' own badges say so: the banner speaks only for a check, a failure or what needs doing. */}
+	const localStatusBadge =
+		status.state === "not-available" ? (
+			<UpToDateBadge status={status} />
+		) : status.state === "auth-required" ? (
+			<Badge variant="warning">{t("updates.authRequired")}</Badge>
+		) : status.state === "error" ? (
+			<Badge variant="error">{t("updates.checkFailed")}</Badge>
+		) : status.state === "available" ? (
+			<Badge variant="info">{t("updates.availableShort", { version: `v${status.version}` })}</Badge>
+		) : status.state === "downloaded" && !status.installing ? (
+			<Badge variant="success">{t(status.local ? "updates.localBuild.staged" : "updates.readyToInstall")}</Badge>
+		) : status.state === "idle" || status.state === "checking" ? (
+			<Spinner label={t("updates.checking")} size="sm" />
+		) : null;
+
+	const heroAction =
+		status.state === "available" ? (
+			<div className="flex shrink-0 items-center justify-end gap-1.5">
+				<Button icon={<Download />} onClick={() => runUpdaterAction("download")} size="sm" variant="primary">
+					{status.mode === "manual" ? t("updater.downloadInstaller") : t("updater.download")}
+				</Button>
+				<IconButton
+					disabled={checking}
+					icon={<RefreshCw />}
+					label={t("updates.checkAll")}
+					loading={checking}
+					onClick={check}
+					size="sm"
+					variant="secondary"
+				/>
+			</div>
+		) : status.state === "downloading" ? (
+			<UpdateProgress label={t("updates.gui.downloading")} percent={status.percent} />
+		) : status.state === "downloaded" && status.installing ? (
+			<Spinner label={t("updater.card.installing", { version: status.version })} size="sm" />
+		) : status.state === "downloaded" ? (
+			<Button
+				icon={status.mode === "manual" ? <FolderOpen /> : <RotateCcw />}
+				onClick={() => runUpdaterAction("apply")}
+				size="sm"
+				variant="primary"
+			>
+				{status.mode === "manual" ? t("updater.openInstaller") : t("updater.restart")}
+			</Button>
+		) : (
+			<Button
+				disabled={checking}
+				icon={<RefreshCw />}
+				loading={checking}
+				onClick={check}
+				size="sm"
+				variant="secondary"
+			>
+				{t("updates.checkAll")}
+			</Button>
+		);
+
+	return (
+		<div className="updates-stack">
+			{/* Healthy, the card badges say so: the banner speaks only for a check, a failure or what needs doing. */}
 			{overview !== "healthy" && (
-				<Banner className="my-3" live title={t(OVERVIEW_TITLE[overview])} variant={OVERVIEW_BANNER[overview]}>
+				<Banner live title={t(OVERVIEW_TITLE[overview])} variant={OVERVIEW_BANNER[overview]}>
 					{overview === "error" && (appError || coreError) ? (
 						<UpdateFailureLines app={appError} core={coreError} coreLabel={hostLabel} />
 					) : status.state === "auth-required" ? (
@@ -300,119 +409,147 @@ export function UpdatesSection() {
 				</Banner>
 			)}
 
-			<SettingsRow
+			{/* Card 1 — Momo App & Remote Host Updates */}
+			<UpdatesCard cardId="app">
+				<div className="bg-(--sc-surface-1) px-3.5 py-2.5" data-about-brand>
+					<div className="flex flex-wrap items-center gap-3">
+						<BrandMark size={36} variant="tile" />
+						<div className="min-w-0 flex-1">
+							<div className="flex flex-wrap items-center gap-1.5">
+								<span className="text-sc-md font-semibold tracking-(--sc-tracking-tight) text-(--sc-text)">
+									Momo
+								</span>
+								<Badge className="font-mono" variant="default">
+									{guiVersion ? `v${guiVersion}` : "—"}
+								</Badge>
+								{host && <Badge variant="muted">{t("settings.navGroup.app")}</Badge>}
+								{localStatusBadge}
+							</div>
+							{installedSummary && (
+								<div className="mt-1 flex items-center gap-1 text-sc-xs text-(--sc-text-muted)">
+									<span
+										className={cx("min-w-0 break-words break-keep", !summaryExpanded && "line-clamp-1")}
+										data-version-summary="installed"
+										title={installedSummary}
+									>
+										{installedSummary}
+									</span>
+									{installedSummary.length > SUMMARY_CLAMP_CHARS[lang] && (
+										<Button
+											className="h-5 shrink-0 px-1.5 text-sc-2xs"
+											data-version-summary-toggle
+											onClick={() => setSummaryExpanded(open => !open)}
+											size="sm"
+											variant="ghost"
+										>
+											{summaryExpanded ? t("updates.summaryLess") : t("updates.summaryMore")}
+										</Button>
+									)}
+								</div>
+							)}
+						</div>
+						<div className="flex shrink-0 items-center justify-end gap-1.5">{heroAction}</div>
+					</div>
+					{hasHeroDetail && (
+						<div className="mt-2.5 border-t border-(--sc-divider) pt-2">
+							{offeredVersion && (
+								<p className="text-sc-xs break-words break-keep text-(--sc-text-muted)">
+									{t(
+										offeredVersion.state === "downloaded" && offeredVersion.local
+											? "updates.localBuild.label"
+											: "updates.latest",
+									)}{" "}
+									<span className="font-mono text-(--sc-text)">v{offeredVersion.version}</span>
+									{offeredVersion.summary?.[lang] && (
+										<span data-version-summary="available"> · {offeredVersion.summary[lang]}</span>
+									)}
+								</p>
+							)}
+							{status.state === "not-available" && status.unsupportedSystem && (
+								<p className="mt-1 text-sc-xs text-(--sc-text-muted)" data-macos-requirement-line>
+									{t("macosRequirement.description", {
+										version: status.unsupportedSystem.version,
+										macos: status.unsupportedSystem.minimumMacOS,
+									})}
+								</p>
+							)}
+							{status.state === "downloaded" && status.mode === "manual" && (
+								<p className="mt-1 text-sc-xs text-(--sc-text-muted)">{t("updater.manualInstructions")}</p>
+							)}
+							{status.state === "downloaded" && (
+								<AutoInstallNotice
+									onLater={() => runUpdaterAction("postpone")}
+									onRestartNow={() => runUpdaterAction("apply")}
+									status={status}
+								/>
+							)}
+						</div>
+					)}
+				</div>
+
+				<AppAutoUpdateRow />
+
+				<UpdateAuthRow onChanged={check} />
+
+				{host && (
+					<HostScoped>
+						<HostDesktopRow deviceId={host.deviceId} key={host.deviceId} />
+					</HostScoped>
+				)}
+			</UpdatesCard>
+
+			{/* Card 2 — Runtime & Tools */}
+			<UpdatesCard
+				badge={
+					!host && ompUpdateState?.installed ? (
+						<Badge className="font-mono" variant="muted">
+							omp v{ompUpdateState.installed}
+						</Badge>
+					) : undefined
+				}
+				cardId="runtime"
+				title={t("updates.card.runtimeTools")}
+			>
+				{host && (
+					<HostScoped>
+						<HostOmpUpdateRow
+							checking={checking}
+							core={omp?.core}
+							coreError={coreError}
+							deviceId={host.deviceId}
+							key={host.deviceId}
+							onSettled={checkCore}
+						/>
+					</HostScoped>
+				)}
+				<OmpUpdateRows badge={host ? <Badge variant="muted">{t("settings.navGroup.app")}</Badge> : undefined} />
+			</UpdatesCard>
+
+			{/* Card 3 — Storage & Auto-Cleanup */}
+			<UpdatesCard
 				badge={host ? <Badge variant="muted">{t("settings.navGroup.app")}</Badge> : undefined}
-				control={
-					status.state === "available" ? (
-						<Button icon={<Download />} onClick={() => runUpdaterAction("download")} size="sm" variant="primary">
-							{status.mode === "manual" ? t("updater.downloadInstaller") : t("updater.download")}
-						</Button>
-					) : status.state === "downloading" ? (
-						<UpdateProgress label={t("updates.gui.downloading")} percent={status.percent} />
-					) : status.state === "downloaded" && status.installing ? (
-						<Spinner label={t("updater.card.installing", { version: status.version })} size="sm" />
-					) : status.state === "downloaded" ? (
-						<Button
-							icon={status.mode === "manual" ? <FolderOpen /> : <RotateCcw />}
-							onClick={() => runUpdaterAction("apply")}
-							size="sm"
-							variant="primary"
-						>
-							{status.mode === "manual" ? t("updater.openInstaller") : t("updater.restart")}
-						</Button>
-					) : status.state === "error" ? undefined : status.state === "auth-required" ? (
-						<Badge variant="warning">{t("updates.authRequired")}</Badge>
-					) : status.state === "not-available" ? (
-						<UpToDateBadge status={status} />
-					) : (
-						<Spinner label={t("updates.checking")} size="sm" />
-					)
-				}
-				footer={
-					<>
-						{/* The brand line above names this version; the row says only what is newer. */}
-						{status.state !== "not-available" && "version" in status && status.version !== guiVersion && (
-							<p className="mt-1 text-sc-xs break-words break-keep text-(--sc-text-muted)">
-								{t(
-									status.state === "downloaded" && status.local
-										? "updates.localBuild.label"
-										: "updates.latest",
-								)}{" "}
-								<span className="font-mono text-(--sc-text)">{status.version}</span>
-								{status.summary?.[lang] && (
-									<span data-version-summary="available"> · {status.summary[lang]}</span>
-								)}
-							</p>
-						)}
-						{status.state === "not-available" && status.unsupportedSystem && (
-							<p className="mt-1 text-sc-xs text-(--sc-text-muted)" data-macos-requirement-line>
-								{t("macosRequirement.description", {
-									version: status.unsupportedSystem.version,
-									macos: status.unsupportedSystem.minimumMacOS,
-								})}
-							</p>
-						)}
-						{status.state === "downloaded" && status.mode === "manual" && (
-							<p className="mt-1 text-sc-xs text-(--sc-text-muted)">{t("updater.manualInstructions")}</p>
-						)}
-						{status.state === "downloaded" && (
-							<AutoInstallNotice
-								onLater={() => runUpdaterAction("postpone")}
-								onRestartNow={() => runUpdaterAction("apply")}
-								status={status}
-							/>
-						)}
-					</>
-				}
-				icon={<Package />}
-				label={t("updates.gui.name")}
-			/>
+				cardId="storage"
+				title={t("updates.card.storageCleanup")}
+			>
+				<DiskCareRow />
+				<AutoCleanupSection />
+			</UpdatesCard>
 
-			<AppAutoUpdateRow />
-
-			<UpdateAuthRow onChanged={check} />
-
-			{/* This computer's omp is updated below (auto switch, Update now); this row is a paired host's omp, updated by that host's own OmpUpdater. */}
-			{host && (
-				<HostScoped>
-					<HostOmpUpdateRow
-						checking={checking}
-						core={omp?.core}
-						coreError={coreError}
-						deviceId={host.deviceId}
-						key={host.deviceId}
-						onSettled={checkCore}
-					/>
-				</HostScoped>
-			)}
-
-			{host && (
-				<HostScoped>
-					<HostDesktopRow deviceId={host.deviceId} key={host.deviceId} />
-				</HostScoped>
-			)}
-
-			<PluginDoctorRow />
-
-			<DiagnosticsRow />
-
-			<SettingsRow
-				control={<ProductStar />}
-				description={t("about.repoDesc")}
-				tipOnly
-				icon={<Star />}
-				id="setting-about-star"
-				label={t("about.repo")}
-			/>
-
-			{/* This computer's own removal: never from a phone's page, nor while Settings show a paired host. */}
-			{!host && webRuntime() === null && (
-				<SettingsAdvanced>
-					<LocalBuildRow />
-					<RemoveFromComputerRow />
-				</SettingsAdvanced>
-			)}
-		</SettingsSection>
+			{/* Card 4 — Diagnostics & About */}
+			<UpdatesCard cardId="diagnostics" title={t("updates.card.diagnosticsAbout")}>
+				<PluginDoctorRow />
+				<DiagnosticsRow />
+				<SettingsRow
+					compactControl
+					control={<ProductStar />}
+					description={t("about.repoDesc")}
+					tipOnly
+					icon={<Star />}
+					id="setting-about-star"
+					label={t("about.repo")}
+				/>
+			</UpdatesCard>
+		</div>
 	);
 }
 
@@ -551,8 +688,11 @@ export function HostOmpUpdateRow({
 	// The live check found the installed omp current: a hold an older host still reports is not news.
 	const heldShown = shownState !== undefined && (core ? core.updateAvailable : true);
 
+	const testedKind = shownState ? ompTestedKind(shownState) : "none";
+
 	return (
 		<SettingsRow
+			compactControl
 			id="setting-host-omp"
 			badge={<DeviceChip deviceId={deviceId} />}
 			control={control}
@@ -560,13 +700,23 @@ export function HostOmpUpdateRow({
 			tipOnly
 			footer={
 				<>
-					<p className="mt-1 text-sc-xs text-(--sc-text-muted)" data-host-omp-versions>
-						{t("updates.current")} <span className="font-mono text-(--sc-text)">{current ?? "—"}</span>
-						{" · "}
-						{t("updates.latest")} <span className="font-mono text-(--sc-text)">{latest ?? "—"}</span>
+					<p className="mt-0.5 flex flex-wrap items-center gap-x-1.5 text-sc-xs tabular-nums text-(--sc-text-muted)">
+						<span data-host-omp-versions>
+							{t("updates.current")}{" "}
+							<span className="font-mono text-(--sc-text)">{current ? `v${current}` : "—"}</span>
+							{" · "}
+							{t("updates.latest")}{" "}
+							<span className="font-mono text-(--sc-text)">{latest ? `v${latest}` : "—"}</span>
+						</span>
+						{shownState && testedKind === "tested" && (
+							<>
+								<span aria-hidden>·</span>
+								<OmpTestedNote inline state={shownState} />
+							</>
+						)}
 					</p>
 					{shownState && heldShown && <OmpHeldNote actionable={actionable} className="mt-1" state={shownState} />}
-					{shownState && <OmpTestedNote className="mt-1" state={shownState} />}
+					{shownState && testedKind === "unverified" && <OmpTestedNote className="mt-1" state={shownState} />}
 					{state && <OmpUpdateFailureNotice state={state} />}
 				</>
 			}
@@ -588,8 +738,6 @@ const HOST_UPDATE_POLL_MS = 1500;
 export function HostDesktopRow({ deviceId }: { deviceId: string }) {
 	const t = useT();
 	const [state, setState] = useState<HostDesktopState>();
-	const { lang } = useLang();
-	const installedSummary = useInstalledReleaseSummary(state?.version, lang);
 	const [failure, setFailure] = useState<InlineFailure>();
 	const [pending, setPending] = useState<HostUpdateAction>();
 	const updateState = state?.update.state;
@@ -630,12 +778,6 @@ export function HostDesktopRow({ deviceId }: { deviceId: string }) {
 	};
 
 	const status = state?.update;
-	const latestSummary =
-		status && "summary" in status
-			? status.summary?.[lang]
-			: status?.state === "not-available" && status.version === state?.version
-				? installedSummary
-				: undefined;
 	const control = failure ? (
 		<Button icon={<RefreshCw />} onClick={() => void read()} size="sm" variant="secondary">
 			{t("common.retry")}
@@ -669,7 +811,7 @@ export function HostDesktopRow({ deviceId }: { deviceId: string }) {
 			</Button>
 		)
 	) : (
-		<div className="flex items-center gap-2">
+		<div className="flex shrink-0 items-center justify-end gap-1.5">
 			{status.state === "error" ? (
 				<Badge variant="error">{t("updates.checkFailed")}</Badge>
 			) : status.state === "auth-required" ? (
@@ -686,24 +828,29 @@ export function HostDesktopRow({ deviceId }: { deviceId: string }) {
 	return (
 		<SettingsRow
 			badge={<DeviceChip deviceId={deviceId} />}
+			compactControl
 			control={control}
 			description={t("updates.host.description")}
 			tipOnly
 			footer={
 				<>
-					<div className="mt-1 text-sc-xs text-(--sc-text-muted)" data-host-desktop-version>
-						<p>
-							{t("updates.current")} <span className="font-mono text-(--sc-text)">{state?.version ?? "—"}</span>
-							{installedSummary && <span data-version-summary="host-installed"> · {installedSummary}</span>}
-						</p>
-						<p>
+					{/* Compact single-line version delta: release summaries are never repeated on host comparison rows. */}
+					<p
+						className="mt-0.5 flex flex-wrap items-center gap-x-1.5 text-sc-xs tabular-nums text-(--sc-text-muted)"
+						data-host-desktop-version
+					>
+						<span>
+							{t("updates.current")}{" "}
+							<span className="font-mono text-(--sc-text)">{state?.version ? `v${state.version}` : "—"}</span>
+						</span>
+						<span aria-hidden>·</span>
+						<span>
 							{t("updates.latest")}{" "}
 							<span className="font-mono text-(--sc-text)">
-								{status && "version" in status ? status.version : "—"}
+								{status && "version" in status ? `v${status.version}` : "—"}
 							</span>
-							{latestSummary && <span data-version-summary="host-latest"> · {latestSummary}</span>}
-						</p>
-					</div>
+						</span>
+					</p>
 					{failure ? (
 						<p className="mt-1 text-sc-xs text-(--sc-danger)" role="alert">
 							{failure.message}

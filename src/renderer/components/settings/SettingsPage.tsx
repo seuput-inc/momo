@@ -89,7 +89,7 @@ import {
 import { SettingsDataProvider, useSettingsDataLoader } from "./settings-data";
 import { SettingsNavigationProvider } from "./settings-navigation";
 import { searchSettings } from "./settings-search";
-import { UpdatesSection } from "./UpdatesSection";
+import { UpdatesAdvancedFooter, UpdatesSection } from "./UpdatesSection";
 import { WorkspaceSection } from "./WorkspaceSection";
 import { WorktreeBranchPrefixRow } from "./WorktreeBranchPrefixRow";
 
@@ -172,7 +172,9 @@ export function SettingsDeviceBanner({ host }: { host: FocusedHost }) {
 	const name = host.name ?? t("remote.tab.unknownDevice");
 	return (
 		<div data-settings-device-banner={host.deviceId}>
-			<Banner className="mb-5">{t("settings.device.banner", { name })}</Banner>
+			<Banner className="mb-3" compact>
+				{t("settings.device.banner", { name })}
+			</Banner>
 		</div>
 	);
 }
@@ -434,13 +436,14 @@ export function SettingsPage() {
 				);
 			case "updates":
 				return (
-					<>
+					<div className="updates-stack">
 						<UpdatesSection />
 						<MachineSetupSection />
+						<UpdatesAdvancedFooter />
 						<HostScoped>
 							<AdvancedSchemaSettings scope="host" section="updates" />
 						</HostScoped>
-					</>
+					</div>
 				);
 			case "advanced":
 				return <OwnedSchemaSettings section="advanced" />;
@@ -585,7 +588,7 @@ export function SettingsPage() {
 										{/* Whose settings these are only matters while the focused tab runs on a paired host. */}
 										{!results && host && (
 											<p
-												className="mt-2 text-sc-xs text-(--sc-text-muted)"
+												className="mt-1 text-sc-xs text-(--sc-text-muted)"
 												data-settings-section-scope={SECTION_SCOPE[section]}
 											>
 												{SECTION_SCOPE[section] === "app" ? (

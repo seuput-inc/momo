@@ -2622,23 +2622,22 @@ export const SURFACES: readonly Surface[] = [
 			const installed = page.locator("[data-about-brand] [data-version-summary='installed']");
 			const available = page.locator("[data-settings-page] [data-version-summary='available']").first();
 			const installedSentence = await installedSummary(look.lang);
-			const rows: [Locator, string, string][] = [
-				[installed, `v${installedVersion}`, installedSentence],
-				[available, availableVersion, availableSummary[look.lang]],
-			];
+			await expect(installed).toHaveText(installedSentence, { timeout: 30_000 });
+			await expect(
+				page.locator("[data-about-brand]").getByText(`v${installedVersion}`, { exact: true }),
+			).toBeVisible();
+			await expect(available).toHaveText(`· ${availableSummary[look.lang]}`, { timeout: 30_000 });
+			await expect(available.locator("..").getByText(`v${availableVersion}`, { exact: true })).toBeVisible();
 			if (parityView === "remote") {
 				const host = page.locator("[data-host-desktop-version]");
-				rows.push(
-					[host.locator("[data-version-summary='host-installed']"), installedVersion, installedSentence],
-					[host.locator("[data-version-summary='host-latest']"), availableVersion, availableSummary[look.lang]],
-				);
-			}
-			for (const [summary, version, sentence] of rows) {
-				await expect(summary).toHaveText(`· ${sentence}`, { timeout: 30_000 });
-				await expect(summary.locator("..").getByText(version, { exact: true })).toBeVisible();
+				await expect(host).toContainText(`v${installedVersion}`);
+				await expect(host).toContainText(`v${availableVersion}`);
+				// Release summaries are shown once on the Momo hero and never duplicated on host comparison lines.
+				await expect(host.locator("[data-version-summary]")).toHaveCount(0);
 			}
 			await page.locator("[data-about-brand]").evaluate(brand => brand.scrollIntoView({ block: "start" }));
-			for (const [summary] of rows) await expect(summary).toBeInViewport({ ratio: 1 });
+			await expect(installed).toBeInViewport({ ratio: 1 });
+			await expect(available).toBeInViewport({ ratio: 1 });
 		},
 		ready: "[data-settings-page] [data-version-summary='available']",
 		when: () => false,

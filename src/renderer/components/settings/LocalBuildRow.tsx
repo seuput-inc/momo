@@ -38,7 +38,8 @@ export function LocalBuildRow() {
 	const ask = async (request: LocalBuildRequest) => {
 		setBusy(true);
 		try {
-			setLocal(await window.omp.updater.localBuild(request));
+			const next = await window.omp.updater.localBuild(request);
+			if (next) setLocal(next);
 		} catch (error) {
 			toastError({ title: t("updates.localBuild.failed"), error });
 		} finally {
@@ -47,7 +48,12 @@ export function LocalBuildRow() {
 	};
 
 	useEffect(() => {
-		window.omp.updater.localBuild({ action: "state" }).then(setLocal, () => undefined);
+		window.omp.updater.localBuild({ action: "state" }).then(
+			next => {
+				if (next) setLocal(next);
+			},
+			() => undefined,
+		);
 	}, []);
 
 	const pick = async () => {
