@@ -126,8 +126,9 @@ describe("release-ci-verify", () => {
 
 	describe("selectCandidateRuns", () => {
 		it("accepts push and workflow_dispatch runs matching path, SHA, repo (case-insensitive), completed, and success", () => {
-			const runs = selectCandidateRuns(
+			const selected = selectCandidateRuns(
 				{
+					total_count: 2,
 					workflow_runs: [
 						makeRun({
 							id: 100,
@@ -141,43 +142,82 @@ describe("release-ci-verify", () => {
 				},
 				{ sha: SHA, repository: REPO },
 			);
-			expect(runs.map(r => r.id)).toEqual([200, 100]);
+			expect(selected.ok && selected.runs.map(r => r.id)).toEqual([200, 100]);
 		});
 
-		it("rejects wrong/missing path, missing/mismatched repo provenance, fork/PR events, wrong SHA, and non-success runs", () => {
-			const runs = selectCandidateRuns(
-				{
-					workflow_runs: [
-						makeRun({ id: 1, event: "pull_request" }),
-						makeRun({ id: 2, event: "pull_request_target" }),
-						makeRun({ id: 3, event: "schedule" }),
-						makeRun({ id: 4, head_sha: "0000000000000000000000000000000000000000" }),
-						makeRun({ id: 5, head_repository: { full_name: "attacker/momo" } }),
-						makeRun({ id: 6, repository: { full_name: "attacker/momo" } }),
-						makeRun({ id: 7, head_repository: null }),
-						makeRun({ id: 8, repository: null }),
-						makeRun({ id: 9, head_repository: undefined }),
-						makeRun({ id: 10, repository: undefined }),
-						makeRun({ id: 11, path: ".github/workflows/other.yml" }),
-						makeRun({ id: 12, path: undefined }),
-						makeRun({ id: 13, status: "in_progress" }),
-						makeRun({ id: 14, conclusion: "failure" }),
-						makeRun({ id: 15, conclusion: "cancelled" }),
-						makeRun({ id: 16, conclusion: "skipped" }),
-						makeRun({ id: 17, conclusion: "neutral" }),
-					],
-				},
+		it("passes over well-formed runs of the wrong path, SHA, repo provenance, event, status or conclusion", () => {
+			const workflow_runs = [
+				makeRun({ id: 1, event: "pull_request" }),
+				makeRun({ id: 2, event: "pull_request_target" }),
+				makeRun({ id: 3, event: "schedule" }),
+				makeRun({ id: 4, head_sha: "0000000000000000000000000000000000000000" }),
+				makeRun({ id: 5, head_repository: { full_name: "attacker/momo" } }),
+				makeRun({ id: 6, repository: { full_name: "attacker/momo" } }),
+				// GitHub's own null for a head repository that is gone (a deleted fork).
+				makeRun({ id: 7, head_repository: null }),
+				makeRun({ id: 11, path: ".github/workflows/other.yml" }),
+				makeRun({ id: 13, status: "in_progress", conclusion: null }),
+				makeRun({ id: 14, conclusion: "failure" }),
+				makeRun({ id: 15, conclusion: "cancelled" }),
+				makeRun({ id: 16, conclusion: "skipped" }),
+				makeRun({ id: 17, conclusion: "neutral" }),
+			];
+			const selected = selectCandidateRuns(
+				{ total_count: workflow_runs.length, workflow_runs },
 				{ sha: SHA, repository: REPO },
 			);
-			expect(runs).toEqual([]);
+			expect(selected).toEqual({ ok: true, runs: [] });
+		});
+
+		it("refuses the whole page when any run entry is malformed, instead of passing over it", () => {
+			const malformed: Array<[string, unknown]> = [
+				["null entry", null],
+				["array entry", []],
+				["no id", makeRun({ id: undefined })],
+				["string id", makeRun({ id: "500" })],
+				["zero id", makeRun({ id: 0 })],
+				["no path", makeRun({ path: undefined })],
+				["no event", makeRun({ event: undefined })],
+				["null head_sha", makeRun({ head_sha: null })],
+				["no status", makeRun({ status: undefined })],
+				["number conclusion", makeRun({ conclusion: 1 })],
+				["no conclusion", makeRun({ conclusion: undefined })],
+				["no created_at", makeRun({ created_at: undefined })],
+				["null repository", makeRun({ repository: null })],
+				["no repository", makeRun({ repository: undefined })],
+				["repository without full_name", makeRun({ repository: {} })],
+				["no head_repository", makeRun({ head_repository: undefined })],
+				["head_repository without full_name", makeRun({ head_repository: { name: "momo" } })],
+			];
+			for (const [label, entry] of malformed) {
+				// A green candidate sits next to the bad entry: it must not be picked from a page that is no answer.
+				const workflow_runs = [makeRun({ id: 900 }), entry];
+				const selected = selectCandidateRuns(
+					{ total_count: workflow_runs.length, workflow_runs },
+					{ sha: SHA, repository: REPO },
+				);
+				expect(selected.ok, label).toBe(false);
+			}
+		});
+
+		it("refuses a page with a missing, non-integer or mismatched total_count", () => {
+			const workflow_runs = [makeRun({ id: 900 })];
+			for (const total_count of [undefined, null, "1", 1.5, -1, 0, 2, 21]) {
+				const selected = selectCandidateRuns({ total_count, workflow_runs }, { sha: SHA, repository: REPO });
+				expect(selected.ok, String(total_count)).toBe(false);
+			}
+			expect(selectCandidateRuns({ total_count: 1, workflow_runs }, { sha: SHA, repository: REPO }).ok).toBe(true);
 		});
 
 		it("caps candidates at maxCandidates newest-first", () => {
 			const workflow_runs = Array.from({ length: 8 }, (_, idx) =>
 				makeRun({ id: idx + 1, created_at: `2026-11-29T14:0${idx}:00Z` }),
 			);
-			const runs = selectCandidateRuns({ workflow_runs }, { sha: SHA, repository: REPO, maxCandidates: 5 });
-			expect(runs.map(r => r.id)).toEqual([8, 7, 6, 5, 4]);
+			const selected = selectCandidateRuns(
+				{ total_count: workflow_runs.length, workflow_runs },
+				{ sha: SHA, repository: REPO, maxCandidates: 5 },
+			);
+			expect(selected.ok && selected.runs.map(r => r.id)).toEqual([8, 7, 6, 5, 4]);
 		});
 	});
 
@@ -231,6 +271,39 @@ describe("release-ci-verify", () => {
 			expect(verifyRunJobs(incomplete).ok).toBe(false);
 		});
 
+		it("marks a jobs page malformed when any entry lacks a name or status, even after an unfinished job", () => {
+			const bad: Array<[string, unknown]> = [
+				["null", null],
+				["array", []],
+				["no status", { name: "e2e", conclusion: "success" }],
+				["null status", { name: "e2e", status: null, conclusion: "success" }],
+				["number status", { name: "e2e", status: 1, conclusion: "success" }],
+				["no name", { status: "completed", conclusion: "success" }],
+				["empty name", { name: "", status: "completed", conclusion: "success" }],
+				["number conclusion", { name: "e2e", status: "completed", conclusion: 0 }],
+			];
+			for (const [label, entry] of bad) {
+				const payload = makeGreenJobs();
+				// An unfinished job first: a malformed entry after it must still read as no answer.
+				const jobs: unknown[] = [
+					{ name: "mac / memory", status: "in_progress", conclusion: null },
+					...payload.jobs,
+					entry,
+				];
+				expect(verifyRunJobs({ total_count: jobs.length, jobs }), label).toMatchObject({
+					ok: false,
+					malformed: true,
+				});
+			}
+			for (const total_count of [undefined, null, "17", 16.5, -1]) {
+				const { jobs } = makeGreenJobs();
+				expect(verifyRunJobs({ total_count, jobs }), String(total_count)).toMatchObject({
+					ok: false,
+					malformed: true,
+				});
+			}
+		});
+
 		it("fails closed when total_count exceeds 100 or does not exactly match jobs.length", () => {
 			const over100 = makeGreenJobs();
 			over100.total_count = 101;
@@ -254,6 +327,7 @@ describe("release-ci-verify", () => {
 				if (url.includes("/actions/workflows/ci.yml/runs")) {
 					return new Response(
 						JSON.stringify({
+							total_count: 2,
 							workflow_runs: [
 								// Newest run is push (missing mac jobs)
 								makeRun({ id: 902, event: "push", created_at: "2026-11-29T14:10:00Z" }),
@@ -348,6 +422,9 @@ describe("release-ci-verify", () => {
 				"{}",
 				JSON.stringify({ workflow_runs: null }),
 				JSON.stringify({ total_count: 25, workflow_runs: [] }),
+				JSON.stringify({ workflow_runs: [] }),
+				JSON.stringify({ total_count: "0", workflow_runs: [] }),
+				JSON.stringify({ total_count: 1, workflow_runs: [{ id: 5 }] }),
 			]) {
 				const res = await verifyCiForSha({
 					repository: REPO,
@@ -357,6 +434,30 @@ describe("release-ci-verify", () => {
 				});
 				expect(res.verified, body).toBe(false);
 				expect(res, body).not.toHaveProperty("noQualifyingRun");
+			}
+		});
+
+		it("fails closed on a truncated runs page even when it holds a candidate, green or not", async () => {
+			const workflow_runs = [
+				makeRun({ id: 900 }),
+				...Array.from({ length: 19 }, (_, idx) => makeRun({ id: idx + 1, conclusion: "failure" })),
+			];
+			for (const [label, jobs] of [
+				["green candidate", makeGreenJobs()],
+				["failing candidate", makeGreenJobs([{ name: "static", conclusion: "failure" }])],
+			] as const) {
+				const calls: string[] = [];
+				const fetchImpl = (async (url: string) => {
+					calls.push(url);
+					if (url.includes("/actions/workflows/ci.yml/runs")) {
+						return new Response(JSON.stringify({ total_count: 21, workflow_runs }), { status: 200 });
+					}
+					return new Response(JSON.stringify(jobs), { status: 200 });
+				}) as typeof fetch;
+				const res = await verifyCiForSha({ repository: REPO, sha: SHA, token: "tok", fetchImpl });
+				expect(res.verified, label).toBe(false);
+				expect(res, label).not.toHaveProperty("noQualifyingRun");
+				expect(calls, label).toHaveLength(1);
 			}
 		});
 
@@ -382,6 +483,21 @@ describe("release-ci-verify", () => {
 						}),
 				],
 				["no jobs array", () => new Response(JSON.stringify({ total_count: 0 }), { status: 200 })],
+				["no total_count", () => new Response(JSON.stringify({ jobs: truncated.jobs }), { status: 200 })],
+				[
+					"string total_count",
+					() =>
+						new Response(JSON.stringify({ total_count: String(truncated.jobs.length), jobs: truncated.jobs }), {
+							status: 200,
+						}),
+				],
+				[
+					"job without status",
+					() => {
+						const jobs = [...truncated.jobs, { name: "e2e", conclusion: "success" }];
+						return new Response(JSON.stringify({ total_count: jobs.length, jobs }), { status: 200 });
+					},
+				],
 			];
 			for (const [label, firstJobs] of cases) {
 				const calls: string[] = [];
@@ -648,6 +764,33 @@ describe("release-ci-verify", () => {
 				["bad json", () => new Response("not json", { status: 200 })],
 				["malformed", () => new Response(JSON.stringify({ message: "oops" }), { status: 200 })],
 				["truncated", () => new Response(JSON.stringify({ total_count: 40, workflow_runs: [] }), { status: 200 })],
+				["no total_count", () => new Response(JSON.stringify({ workflow_runs: [] }), { status: 200 })],
+				[
+					"string total_count",
+					() => new Response(JSON.stringify({ total_count: "0", workflow_runs: [] }), { status: 200 }),
+				],
+				[
+					"malformed run",
+					() =>
+						new Response(
+							JSON.stringify({
+								total_count: 1,
+								workflow_runs: [makeRun({ head_sha: r.sha, repository: null })],
+							}),
+							{ status: 200 },
+						),
+				],
+				// One call in all: neither the listed run's jobs nor the parent are asked.
+				[
+					"truncated with a candidate",
+					() =>
+						new Response(
+							JSON.stringify({ total_count: 21, workflow_runs: [makeRun({ id: 77, head_sha: r.sha })] }),
+							{
+								status: 200,
+							},
+						),
+				],
 				[
 					"network",
 					() => {
@@ -685,6 +828,21 @@ describe("release-ci-verify", () => {
 				["503", () => new Response("unavailable", { status: 503 })],
 				["bad json", () => new Response("not json", { status: 200 })],
 				["truncated", () => new Response(JSON.stringify({ total_count: 130, jobs: full.jobs }), { status: 200 })],
+				["no total_count", () => new Response(JSON.stringify({ jobs: full.jobs }), { status: 200 })],
+				[
+					"string total_count",
+					() =>
+						new Response(JSON.stringify({ total_count: String(full.jobs.length), jobs: full.jobs }), {
+							status: 200,
+						}),
+				],
+				[
+					"job without status",
+					() => {
+						const jobs = [...full.jobs, { name: "e2e", conclusion: "success" }];
+						return new Response(JSON.stringify({ total_count: jobs.length, jobs }), { status: 200 });
+					},
+				],
 			];
 			for (const [label, fail] of failures) {
 				const calls: string[] = [];

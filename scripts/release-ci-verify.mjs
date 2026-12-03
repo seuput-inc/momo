@@ -53,47 +53,91 @@ const REQUEST_TIMEOUT_MS = 15_000;
 const SHA_RE = /^[0-9a-f]{40}$/i;
 const REPO_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 
+/** `value` is a count GitHub sends: a non-negative integer. */
+function isCount(value) {
+	return typeof value === "number" && Number.isInteger(value) && value >= 0;
+}
+
+/** `value` is a plain object (not `null`, not an array). */
+function isObject(value) {
+	return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+/** `value` is `{ full_name: string }`, the repository shape the runs API sends. */
+function isRepo(value) {
+	return isObject(value) && typeof value.full_name === "string" && value.full_name !== "";
+}
+
 /**
- * Filter and order candidate `ci.yml` workflow runs (newest first, up to `maxCandidates`).
+ * Why a `workflow_runs` entry is not the shape the runs API sends, or `""` when it is. Every field the filter reads is
+ * checked, so a run is never passed over for a field the API failed to send.
+ */
+function malformedRun(run) {
+	if (!isObject(run)) return "not an object";
+	if (typeof run.id !== "number" || !Number.isSafeInteger(run.id) || run.id <= 0) return "invalid id";
+	for (const field of ["path", "event", "head_sha", "status", "created_at"]) {
+		if (typeof run[field] !== "string" || run[field] === "") return `invalid ${field}`;
+	}
+	if (run.conclusion !== null && typeof run.conclusion !== "string") return "invalid conclusion";
+	if (!isRepo(run.repository)) return "invalid repository";
+	// GitHub sends `null` when the head repository is gone (a deleted fork): such a run is listed, never ours.
+	if (run.head_repository !== null && !isRepo(run.head_repository)) return "invalid head_repository";
+	return "";
+}
+
+/**
+ * Check a runs response and pick its candidate `ci.yml` runs (newest first, up to `maxCandidates`).
+ *
+ * `ok: false` is no answer (bad structure, a malformed entry, or a page that does not hold every run `total_count`
+ * counts): the caller fails closed instead of reading it as "no run", or acting on the runs it happened to see.
  *
  * @param {unknown} runsPayload
  * @param {{ sha: string; repository: string; maxCandidates?: number }} options
- * @returns {Array<{ id: number; created_at?: string }>}
+ * @returns {{ ok: true; runs: Array<{ id: number; created_at: string }> } | { ok: false; reason: string }}
  */
 export function selectCandidateRuns(runsPayload, { sha, repository, maxCandidates = DEFAULT_MAX_CANDIDATES }) {
-	if (!SHA_RE.test(sha) || !REPO_RE.test(repository)) return [];
-	if (!runsPayload || typeof runsPayload !== "object") return [];
-	const runs = /** @type {{ workflow_runs?: unknown }} */ (runsPayload).workflow_runs;
-	if (!Array.isArray(runs)) return [];
-
-	const expectedRepo = repository.toLowerCase();
-	const qualifying = [];
-	for (const run of runs) {
-		if (!run || typeof run !== "object") continue;
-		const id = run.id;
-		if (typeof id !== "number" || !Number.isSafeInteger(id) || id <= 0) continue;
-		if (run.path !== CI_WORKFLOW_PATH) continue;
-		if (run.head_sha !== sha) continue;
-		if (run.status !== "completed") continue;
-		if (run.conclusion !== "success") continue;
-		if (!ALLOWED_RUN_EVENTS.includes(run.event)) continue;
-		const repoFullName = run.repository?.full_name;
-		const headRepoFullName = run.head_repository?.full_name;
-		if (typeof repoFullName !== "string" || repoFullName.toLowerCase() !== expectedRepo) continue;
-		if (typeof headRepoFullName !== "string" || headRepoFullName.toLowerCase() !== expectedRepo) continue;
-		qualifying.push(run);
+	if (!SHA_RE.test(sha ?? "") || !REPO_RE.test(repository ?? "")) {
+		return { ok: false, reason: "invalid sha or repository" };
+	}
+	if (!isObject(runsPayload)) return { ok: false, reason: "invalid runs payload" };
+	const { total_count: total, workflow_runs: runs } =
+		/** @type {{ total_count?: unknown; workflow_runs?: unknown }} */ (runsPayload);
+	if (!isCount(total)) return { ok: false, reason: "invalid runs total_count" };
+	if (!Array.isArray(runs)) return { ok: false, reason: "invalid workflow_runs array" };
+	// Runs beyond this page may qualify, or outrank the ones seen: an unseen run is not an absent one.
+	if (runs.length !== total) {
+		return {
+			ok: false,
+			reason: `runs response truncated or mismatched (total_count=${total}, received=${runs.length})`,
+		};
+	}
+	for (const [index, run] of runs.entries()) {
+		const problem = malformedRun(run);
+		if (problem) return { ok: false, reason: `malformed workflow run at index ${index}: ${problem}` };
 	}
 
+	const expectedRepo = repository.toLowerCase();
+	const qualifying = runs.filter(
+		run =>
+			run.path === CI_WORKFLOW_PATH &&
+			run.head_sha === sha &&
+			run.status === "completed" &&
+			run.conclusion === "success" &&
+			ALLOWED_RUN_EVENTS.includes(run.event) &&
+			run.repository.full_name.toLowerCase() === expectedRepo &&
+			run.head_repository?.full_name.toLowerCase() === expectedRepo,
+	);
+
 	qualifying.sort((a, b) => {
-		const aTime = typeof a.created_at === "string" ? Date.parse(a.created_at) : 0;
-		const bTime = typeof b.created_at === "string" ? Date.parse(b.created_at) : 0;
+		const aTime = Date.parse(a.created_at);
+		const bTime = Date.parse(b.created_at);
 		const safeATime = Number.isFinite(aTime) ? aTime : 0;
 		const safeBTime = Number.isFinite(bTime) ? bTime : 0;
 		if (safeBTime !== safeATime) return safeBTime - safeATime;
 		return b.id - a.id;
 	});
 
-	return qualifying.slice(0, maxCandidates);
+	return { ok: true, runs: qualifying.slice(0, maxCandidates) };
 }
 
 /**
@@ -112,7 +156,7 @@ export function verifyRunJobs(jobsPayload) {
 		return { ok: false, malformed: true, reason: "invalid jobs payload" };
 	}
 	const payload = /** @type {{ total_count?: unknown; jobs?: unknown }} */ (jobsPayload);
-	if (typeof payload.total_count !== "number" || !Number.isInteger(payload.total_count) || payload.total_count < 0) {
+	if (!isCount(payload.total_count)) {
 		return { ok: false, malformed: true, reason: "invalid jobs total_count" };
 	}
 	if (!Array.isArray(payload.jobs)) {
@@ -126,29 +170,31 @@ export function verifyRunJobs(jobsPayload) {
 		};
 	}
 
-	/** @type {Map<string, Array<{ status: unknown; conclusion: unknown }>>} */
-	const byName = new Map();
-	for (const job of payload.jobs) {
-		if (!job || typeof job !== "object") {
-			return { ok: false, malformed: true, reason: "malformed job entry" };
+	// Every entry is checked before any is judged: a job the API sent half of is no answer, not an unfinished job.
+	for (const [index, job] of payload.jobs.entries()) {
+		if (
+			!isObject(job) ||
+			typeof job.name !== "string" ||
+			job.name === "" ||
+			typeof job.status !== "string" ||
+			(job.conclusion !== null && typeof job.conclusion !== "string")
+		) {
+			return { ok: false, malformed: true, reason: `malformed job entry at index ${index}` };
 		}
+	}
+
+	/** @type {Map<string, Array<{ status: string; conclusion: string }>>} */
+	const byName = new Map();
+	for (const job of /** @type {Array<{ name: string; status: string; conclusion: string | null }>} */ (payload.jobs)) {
 		if (job.status !== "completed") {
-			return {
-				ok: false,
-				reason: `job "${String(job.name ?? "unknown")}" is not completed (${String(job.status)})`,
-			};
+			return { ok: false, reason: `job "${job.name}" is not completed (${job.status})` };
 		}
 		if (typeof job.conclusion !== "string" || !ALLOWED_OPTIONAL_JOB_CONCLUSIONS.includes(job.conclusion)) {
-			return {
-				ok: false,
-				reason: `job "${String(job.name ?? "unknown")}" had disallowed conclusion "${String(job.conclusion)}"`,
-			};
+			return { ok: false, reason: `job "${job.name}" had disallowed conclusion "${String(job.conclusion)}"` };
 		}
-		if (typeof job.name === "string") {
-			const list = byName.get(job.name) ?? [];
-			list.push({ status: job.status, conclusion: job.conclusion });
-			byName.set(job.name, list);
-		}
+		const list = byName.get(job.name) ?? [];
+		list.push({ status: job.status, conclusion: job.conclusion });
+		byName.set(job.name, list);
 	}
 
 	for (const required of REQUIRED_CI_JOBS) {
@@ -213,20 +259,10 @@ export async function verifyCiForSha({
 		if (runsRes.status !== 200) {
 			return { verified: false, reason: `workflow runs API returned HTTP ${runsRes.status}` };
 		}
-		const runsPayload = await runsRes.json();
-		const listed = /** @type {{ workflow_runs?: unknown; total_count?: unknown } | null} */ (runsPayload);
-		if (!listed || typeof listed !== "object" || !Array.isArray(listed.workflow_runs)) {
-			return { verified: false, reason: "workflow runs API returned a malformed payload" };
-		}
-		const candidates = selectCandidateRuns(runsPayload, { sha, repository, maxCandidates });
+		const selected = selectCandidateRuns(await runsRes.json(), { sha, repository, maxCandidates });
+		if (!selected.ok) return { verified: false, reason: `workflow runs API: ${selected.reason}` };
+		const candidates = selected.runs;
 		if (candidates.length === 0) {
-			// Runs beyond this page may qualify: an unseen run is not an absent one.
-			if (typeof listed.total_count === "number" && listed.total_count > listed.workflow_runs.length) {
-				return {
-					verified: false,
-					reason: `workflow runs response truncated (total_count=${listed.total_count}, received=${listed.workflow_runs.length})`,
-				};
-			}
 			return { verified: false, noQualifyingRun: true, reason: "no qualifying green ci.yml runs for this SHA" };
 		}
 
