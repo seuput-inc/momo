@@ -39,8 +39,8 @@ import { desktopExitReceipt } from "./desktop-slot-exit";
 import { EventBatcher } from "./event-batcher";
 import { withoutFrameBookkeeping } from "./frame-bookkeeping";
 import { mainT } from "./i18n";
-import { localHandlerFor, runLocalCommand } from "./local";
-import { switchAccountForModel } from "./local/settings";
+import { localHandlerFor, localResponse, runLocalCommand } from "./local";
+import { promptHistoryWithoutOmp, switchAccountForModel } from "./local/settings";
 import { type BridgeClient, type LocalCommandContext, LocalCommandError, type OmpRuntime } from "./local/types";
 import { nativeBinPath } from "./native-bin";
 import {
@@ -1980,6 +1980,10 @@ export class SidecarManager extends EventEmitter {
 								data => ({ type: "response", command: command.type, success: true, data }) as RpcResponse,
 							);
 					}
+					const history = Object.hasOwn(promptHistoryWithoutOmp, command.type)
+						? promptHistoryWithoutOmp[command.type]
+						: undefined;
+					if (history) return localResponse(command, () => history(command, this.#session?.sessionId));
 				}
 				if (!relay) return undefined;
 				const type = command.type;

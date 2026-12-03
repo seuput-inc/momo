@@ -110,6 +110,25 @@ const providerIdParam = z.string().min(1);
 /** What a history read passes on: the command's own `id` and `type` stay here. */
 const historyRead = z.object({ limit: z.number().int().optional(), cwd: z.string().optional() });
 const historySearch = historyRead.extend({ query: z.string() });
+const historyRecord = z.object({ prompt: z.string(), cwd: z.string().optional() });
+// Reads go to the stock helper's one handle on the history.db every omp on this computer writes: never through the
+// tab's omp, whose thread is busy mid-turn (stock-helper/history.ts).
+const readRecentHistory = (command: unknown) => stockHelperRequest("history.recent", historyRead.parse(command));
+const searchHistory = (command: unknown) => stockHelperRequest("history.search", historySearch.parse(command));
+
+/**
+ * The composer's prompt history (↑, ⌃R) on a tab of another backend (Claude Code, Codex, Antigravity): its lane has
+ * no omp and no bridge, so the reads go where an omp tab's go and the write goes to the stock helper too, with the
+ * lane's session id. One history.db serves every tab on this computer, whichever backend runs it.
+ */
+export const promptHistoryWithoutOmp: Readonly<
+	Record<string, (command: unknown, sessionId: string | undefined) => Promise<unknown>>
+> = {
+	history_recent: async command => readRecentHistory(command),
+	history_search: async command => searchHistory(command),
+	history_record: async (command, sessionId) =>
+		stockHelperRequest("history.record", { ...historyRecord.parse(command), ...(sessionId ? { sessionId } : {}) }),
+};
 
 /**
  * Ends a browser sign-in stock's `login` RPC is waiting on. That RPC takes no
@@ -415,9 +434,8 @@ export const handlers: Record<string, LocalHandler> = {
 	// The draft holds stock's idle compaction and idle recap back (gui-bridge idle-maintenance.ts).
 	set_idle_compaction_draft: async (command, ctx) =>
 		ctx.bridge.request("idle_maintenance_draft", { empty: z.object({ empty: z.boolean() }).parse(command).empty }),
-	// Reads go to the stock helper's one handle on the history.db every omp on this computer writes: never through the
-	// tab's omp, whose thread is busy mid-turn (stock-helper/history.ts). The write stays there, for the session id.
-	history_recent: async command => stockHelperRequest("history.recent", historyRead.parse(command)),
-	history_search: async command => stockHelperRequest("history.search", historySearch.parse(command)),
+	history_recent: async command => readRecentHistory(command),
+	history_search: async command => searchHistory(command),
+	// An omp tab's write stays in its omp, which knows the session id (gui-bridge input-history.ts).
 	history_record: (command, ctx) => ctx.bridge.request("history_record", command),
 };

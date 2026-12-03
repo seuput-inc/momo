@@ -64,6 +64,14 @@ vi.mock("./core/process", () => ({
 	core: () => coreState.mockCore,
 }));
 
+const stockHelper = vi.hoisted(() => ({
+	request: vi.fn(async (_method: string, _params?: unknown): Promise<unknown> => []),
+}));
+vi.mock("./stock-helper", async importOriginal => ({
+	...(await importOriginal<typeof import("./stock-helper")>()),
+	stockHelperRequest: stockHelper.request,
+}));
+
 const { SidecarManager } = await import("./sidecar");
 const { resolveEffectiveBackend } = await import("./sidecar-factory");
 const { awaitInitialBackendDetection, followSetupState, resetOmpAvailability } = await import("./omp-availability");
@@ -139,6 +147,45 @@ describe("SidecarManager multi-backend wiring", () => {
 		saved.start();
 		expect(coreState.calls.find(c => c.method === "sidecar.open")?.params).not.toHaveProperty("speed");
 		saved.dispose();
+	});
+
+	it("serves a CLI tab's prompt history (↑, ⌃R) from the shared history store instead of the lane", async () => {
+		const sidecar = new SidecarManager({
+			omp: async () => ({ ok: false, error: "omp not needed" }),
+			cwd: "/repo",
+			fresh: true,
+			backend: CODEX_BACKEND,
+		});
+		sidecar.start();
+		const tab = coreState.calls.find(c => c.method === "sidecar.open")?.params.tab as string;
+		const cmd = (coreState.calls.find(c => c.method === "sidecar.start")?.params.seq as number) ?? 2;
+		coreState.mockCore.emit("sidecar.spawned", { tab, cmd, spawnId: 1, wrapped: false, executionHost: "agent" });
+		coreState.mockCore.emit("sidecar.session", { tab, cmd, identity: { sessionId: "codex:thread-1" } });
+		const rpc = sidecar.rpcClient!;
+		stockHelper.request.mockImplementation(async method =>
+			method === "history.record" ? { skipped: false } : [{ prompt: "earlier", created_at: 1 }],
+		);
+
+		const recorded = await rpc.command({ type: "history_record", prompt: "from codex", cwd: "/repo" });
+		expect(recorded).toMatchObject({ success: true, command: "history_record", data: { skipped: false } });
+		const recent = await rpc.command({ type: "history_recent", limit: 200 });
+		expect(recent).toMatchObject({ success: true, data: [{ prompt: "earlier" }] });
+		const search = await rpc.command({ type: "history_search", query: "ear", limit: 5, cwd: "/repo" });
+		expect(search).toMatchObject({ success: true });
+		expect(stockHelper.request.mock.calls).toEqual([
+			["history.record", { prompt: "from codex", cwd: "/repo", sessionId: "codex:thread-1" }],
+			["history.recent", { limit: 200 }],
+			["history.search", { query: "ear", limit: 5, cwd: "/repo" }],
+		]);
+		// Nothing went to the lane, which has no history of its own.
+		expect(coreState.calls.filter(c => c.method === "sidecar.command")).toEqual([]);
+
+		stockHelper.request.mockRejectedValueOnce(new Error("omp is not installed yet"));
+		expect(await rpc.command({ type: "history_recent", limit: 200 })).toMatchObject({
+			success: false,
+			error: "omp is not installed yet",
+		});
+		sidecar.dispose();
 	});
 
 	it("delivers non-OMP translated transcript frames and agentEvent to live subscribers", async () => {

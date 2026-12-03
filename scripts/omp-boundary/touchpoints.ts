@@ -1981,15 +1981,19 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 		id: "H05",
 		area: "helper",
 		contract: "internal",
-		summary: "Shared prompt history read: `HistoryStorage.open/getRecent/search`.",
-		files: ["resources/gui-bridge/stock-helper/history.ts"],
+		summary:
+			"Shared prompt history read: `HistoryStorage.open/getRecent/search`; a tab of another backend (no omp) also writes through `HistoryStorage.add` after stock's `shouldSkipHistory`.",
+		files: ["resources/gui-bridge/stock-helper/history.ts", "src/main/local/settings.ts"],
 		stock: [
 			"@oh-my-pi/pi-coding-agent/session/history-storage",
+			"@oh-my-pi/pi-coding-agent/modes/controllers/input-controller",
 			"HistoryStorage.open",
 			"HistoryStorage.getRecent",
 			"HistoryStorage.search",
+			"HistoryStorage.add",
+			"shouldSkipHistory",
 		],
-		tests: ["src/main/stock-helper-history.test.ts"],
+		tests: ["src/main/stock-helper-history.test.ts", "src/main/sidecar-backend.test.ts"],
 	},
 	{
 		id: "H06",

@@ -29,6 +29,7 @@ async function install(rows: Array<{ prompt: string; cwd?: string }>) {
 			type: "module",
 			exports: {
 				"./session/history-storage": "./history.ts",
+				"./modes/controllers/input-controller": "./input.ts",
 				"./session/session-listing": "./listing.ts",
 				"./session/session-storage": "./listing.ts",
 			},
@@ -36,14 +37,20 @@ async function install(rows: Array<{ prompt: string; cwd?: string }>) {
 	);
 	await fs.writeFile(
 		path.join(root, "history.ts"),
-		`import { readFileSync } from "node:fs";
+		`import { readFileSync, writeFileSync } from "node:fs";
 const rows = () => JSON.parse(readFileSync(${JSON.stringify(store)}, "utf8"));
 export class HistoryStorage {
 	static open() { return new HistoryStorage(); }
 	getRecent(limit, filter) { return rows().filter(row => !filter.cwd || row.cwd === filter.cwd).slice(0, limit); }
 	search(query, limit, filter) { return rows().filter(row => row.prompt.includes(query) && (!filter.cwd || row.cwd === filter.cwd)).slice(0, limit); }
+	async add(prompt, cwd, sessionId) { writeFileSync(${JSON.stringify(store)}, JSON.stringify([{ prompt, cwd, sessionId }, ...rows()])); }
 }
 `,
+	);
+	// Stock's rule, cut to the case the test sends: a /login with arguments carries a secret.
+	await fs.writeFile(
+		path.join(root, "input.ts"),
+		'export function shouldSkipHistory(text) { return text.startsWith("/login "); }\n',
 	);
 	await fs.writeFile(
 		path.join(root, "listing.ts"),
@@ -103,6 +110,23 @@ describe("stock helper history reads", () => {
 		await fs.writeFile(store, JSON.stringify([{ prompt: "written by another omp", cwd: "/a" }]));
 		expect(await ask(4, "history.recent", {})).toMatchObject({ result: [{ prompt: "written by another omp" }] });
 		expect(await ask(5, "history.search", { limit: 5 })).toMatchObject({ error: "history.search needs a query" });
+	});
+
+	it("writes a tab's prompt the way its omp would, with the session id, and keeps stock's secrets out", async () => {
+		const { root, store } = await install([{ prompt: "older", cwd: "/a" }]);
+		const ask = startHelper(root);
+		expect(
+			await ask(1, "history.record", { prompt: "from claude code", cwd: "/a", sessionId: "claude:tab-1" }),
+		).toEqual({ id: 1, result: { skipped: false } });
+		expect(await ask(2, "history.recent", { limit: 10, cwd: "/a" })).toMatchObject({
+			result: [{ prompt: "from claude code", cwd: "/a", sessionId: "claude:tab-1" }, { prompt: "older" }],
+		});
+		expect(await ask(3, "history.record", { prompt: "/login sk-secret" })).toEqual({
+			id: 3,
+			result: { skipped: true },
+		});
+		expect(JSON.parse(await fs.readFile(store, "utf8"))).toHaveLength(2);
+		expect(await ask(4, "history.record", { cwd: "/a" })).toMatchObject({ error: "history.record needs a prompt" });
 	});
 
 	it("answers beside a session scan that holds the stock lane", async () => {

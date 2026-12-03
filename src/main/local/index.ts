@@ -64,13 +64,21 @@ export function localHandlerFor(type: string): LocalHandler | undefined {
 }
 
 /** Run a handler and shape the outcome as the omp response frame the renderer expects. */
-export async function runLocalCommand(
+export function runLocalCommand(
 	handler: LocalHandler,
 	command: { type: string; id: string; [k: string]: unknown },
 	ctx: LocalCommandContext,
 ): Promise<RpcResponse> {
+	return localResponse(command, () => handler(command, ctx));
+}
+
+/** Shape what `run` answers, or the error it throws, as the omp response frame for `command`. */
+export async function localResponse(
+	command: { type: string; id: string },
+	run: () => Promise<unknown>,
+): Promise<RpcResponse> {
 	try {
-		const data = await handler(command, ctx);
+		const data = await run();
 		return { id: command.id, type: "response", command: command.type, success: true, data };
 	} catch (err) {
 		return {
