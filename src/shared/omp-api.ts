@@ -277,6 +277,7 @@ import {
 	USAGE_OVERVIEW,
 	USAGE_REFRESH,
 	type UsageHistory,
+	type UsageHistoryRequest,
 	type UsageOverview,
 	type UsageRefreshRequest,
 	type UsageSort,
@@ -372,6 +373,7 @@ export function createOmpApi(transport: OmpTransport, native?: OmpApi["windowChr
 			usageOverview: (sort?: UsageSort) => invoke(USAGE_OVERVIEW, sort ? { sort } : {}) as Promise<UsageOverview>,
 			usageRefresh: (request?: UsageRefreshRequest) =>
 				invoke(USAGE_REFRESH, request ?? {}) as Promise<UsageOverview>,
+			usageHistory: (request?: UsageHistoryRequest) => invoke(USAGE_HISTORY, request ?? {}) as Promise<UsageHistory>,
 			accounts: {
 				list: (revalidateModels?: boolean) =>
 					(revalidateModels
@@ -1201,7 +1203,7 @@ export function createOmpApi(transport: OmpTransport, native?: OmpApi["windowChr
 		usage: {
 			overview: (sort?: UsageSort) =>
 				transport.invoke(USAGE_OVERVIEW, sort ? { sort } : {}) as Promise<UsageOverview>,
-			history: (request?: { key?: string; sinceMs?: number }) =>
+			history: (request?: UsageHistoryRequest) =>
 				transport.invoke(USAGE_HISTORY, request ?? {}) as Promise<UsageHistory>,
 			/** Reads every CLI account's usage with its own sign-in (no tab needed), then answers the overview. */
 			refresh: (request?: UsageRefreshRequest) =>

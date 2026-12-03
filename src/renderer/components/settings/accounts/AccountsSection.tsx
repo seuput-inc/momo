@@ -63,8 +63,12 @@ export function AccountsSection({ sub, device, deviceName }: AccountTargetProps)
 			if (pending) return;
 			pending = true;
 			try {
-				// The paired computer's core reads its CLI accounts itself (paced per account), then answers.
-				const result = usageRefresh ? await usageRefresh({}).catch(() => usageOverview!()) : await usageOverview!();
+				// The paired computer's core reads its CLI accounts itself (paced per account), then answers; never one whose
+				// usage was turned off here.
+				const exclude = useUsageOverviewStore.getState().hidden;
+				const result = usageRefresh
+					? await usageRefresh({ exclude }).catch(() => usageOverview!())
+					: await usageOverview!();
 				if (live) setRemote({ device: device!, entries: result.entries });
 			} catch {
 				if (live) setRemote(undefined);

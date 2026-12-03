@@ -1,7 +1,7 @@
 /**
  * Insights › Usage: every registered account's usage in full, from the core's overview (`stores/usage-overview.ts`)
- * and history (`usage:history`). Its own chunk, loaded when the page shows it, so the chart and tables never weigh on
- * the first screen.
+ * and history (`usage:history`), both of the focused tab's computer (a paired one's through its account target). Its own
+ * chunk, loaded when the page shows it, so the chart and tables never weigh on the first screen.
  *
  * - Usage by account: a card per account (or OMP sign-in) with its plan, every window's bar, share and reset, where its
  *   figures came from and when; an OMP sign-in also shows what its omp's own report adds (amounts in their unit, notes,
@@ -25,6 +25,7 @@ import { cx, formatClock, formatSpan } from "../../lib/format";
 import { useT } from "../../lib/i18n";
 import { useNowTick } from "../../lib/now-tick";
 import { useModelStore } from "../../stores/model";
+import { useFocusedTabDevice } from "../../stores/remote";
 import { useSessionStore } from "../../stores/session";
 import { useUiStore } from "../../stores/ui";
 import { useUsageOverviewStore } from "../../stores/usage-overview";
@@ -297,24 +298,32 @@ export default function UsageDetails() {
 	const rows = useEntryIdentities(overview?.entries ?? [], providers);
 	const focused = rows.find(row => row.entry.key === focusKey) ?? null;
 	const shown = focused ? [focused] : rows;
-	const [history, setHistory] = useState<UsageHistory | null>(null);
+	// The focused tab's computer, whose overview this is: its own book holds the history, never this one's (read from the
+	// tab itself, so the first read already goes there).
+	const device = useFocusedTabDevice();
+	const [read, setRead] = useState<{ device: string | undefined; history: UsageHistory } | null>(null);
+	const history = read && read.device === device ? read.history : null;
 	const generated = overview?.generatedAtMs;
 	useEffect(() => {
 		let live = true;
 		// Read again with each overview: its time is the history's end.
 		const since = (generated ?? Date.now()) - HISTORY_SPAN_MS;
-		window.omp.usage
-			.history({ sinceMs: since, ...(focusKey ? { key: focusKey } : {}) })
+		const request = { sinceMs: since, ...(focusKey ? { key: focusKey } : {}) };
+		const target = device === undefined ? undefined : window.omp.accountTarget?.(device);
+		(device === undefined
+			? window.omp.usage.history(request)
+			: (target?.usageHistory(request) ?? Promise.reject(new Error("No paired account target")))
+		)
 			.then(answer => {
-				if (live) setHistory(answer);
+				if (live) setRead({ device, history: answer });
 			})
 			.catch(() => {
-				if (live) setHistory({ samples: [], sinceMs: since });
+				if (live) setRead({ device, history: { samples: [], sinceMs: since } });
 			});
 		return () => {
 			live = false;
 		};
-	}, [focusKey, generated]);
+	}, [device, focusKey, generated]);
 
 	const names = useMemo(
 		() =>

@@ -9,7 +9,7 @@
 
 import type { IpcAgentBackendId } from "./ipc-types";
 
-import { USAGE_OVERVIEW, USAGE_REFRESH } from "./usage-overview";
+import { USAGE_HISTORY, USAGE_OVERVIEW, USAGE_REFRESH } from "./usage-overview";
 
 export const ACCOUNTS_LIST = "accounts:list";
 export const ACCOUNTS_PROBE_HOST = "accounts:probe-host";
@@ -55,6 +55,7 @@ export function pairedAccountRequest(raw: unknown): { channel: string; args: unk
 		!("channel" in raw) ||
 		!("args" in raw) ||
 		(raw.channel !== USAGE_OVERVIEW &&
+			raw.channel !== USAGE_HISTORY &&
 			raw.channel !== USAGE_REFRESH &&
 			!ACCOUNT_IPC_CHANNELS.some(c => c !== TABS_SET_SELECTION && c === raw.channel)) ||
 		typeof raw.channel !== "string" ||

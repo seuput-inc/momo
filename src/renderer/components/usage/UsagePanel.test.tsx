@@ -576,7 +576,8 @@ describe("whose usage and when it is read", () => {
 			cliEntry("acct_claude", "Claude Code", [usageWindow("7d", 0.2)]),
 		]);
 		useUsageOverviewStore.setState({ hidden: ["acct_omp"] });
-		await openPopover();
+		await mount(<UsageStrip />, { ...LOCAL_TAB, accountId: "acct_omp" });
+		await click(strip());
 		getUsage.mockClear();
 		await click(panel()?.querySelector("[data-usage-refresh]"));
 		expect(getUsage).not.toHaveBeenCalledWith(true);
@@ -585,6 +586,59 @@ describe("whose usage and when it is read", () => {
 		useUsageOverviewStore.getState().setHidden("acct_omp", false);
 		await click(panel()?.querySelector("[data-usage-refresh]"));
 		expect(getUsage).toHaveBeenCalledWith(true);
+	});
+
+	it("still has the tab's omp probe its own OMP account when only another OMP account's usage is off", async () => {
+		// Two OMP profiles, each signed in where its own tabs ran: A's usage is off, the focused tab runs on B.
+		overview = overviewOf([
+			ompEntry("anthropic", "a@work", [usageWindow("5h", 0.3)], {
+				key: "acct_omp_a/anthropic/a@work",
+				accountId: "acct_omp_a",
+				active: true,
+			}),
+			ompEntry("anthropic", "b@home", [usageWindow("5h", 0.4)], {
+				key: "acct_omp_b/anthropic/b@home",
+				accountId: "acct_omp_b",
+				active: true,
+			}),
+		]);
+		useUsageOverviewStore.setState({ hidden: ["acct_omp_a"] });
+		await mount(<UsageStrip />, { ...LOCAL_TAB, accountId: "acct_omp_b" });
+		await click(strip());
+		getUsage.mockClear();
+		await click(panel()?.querySelector("[data-usage-refresh]"));
+		expect(getUsage).toHaveBeenCalledWith(true);
+		expect(refreshCall).toHaveBeenLastCalledWith(expect.objectContaining({ force: true, exclude: ["acct_omp_a"] }));
+	});
+
+	it("never polls the tab's omp from Insights › Usage while the tab's own OMP account has its usage off", async () => {
+		overview = overviewOf([ompEntry("anthropic", "work", [usageWindow("5h", 0.3)], { active: true })]);
+		useUsageOverviewStore.setState({ hidden: ["acct_omp"] });
+		await mount(<UsageDetails />, { ...LOCAL_TAB, accountId: "acct_omp" });
+		for (let i = 0; i < 50 && !container.querySelector("[data-usage-details-view]"); i++) await settle();
+		expect(container.querySelector("[data-usage-details-view]")).not.toBeNull();
+		expect(getUsage).not.toHaveBeenCalled();
+	});
+
+	it("reads a paired computer's usage history from that computer when its tab is focused", async () => {
+		overview = withAntigravity();
+		const remoteHistory = vi.fn(async (_request?: { key?: string; sinceMs?: number }) => ({
+			samples: [{ atMs: Date.now() - HOUR, key: "acct_agy", window: "7d:3p", used: 0.4 }],
+			sinceMs: 0,
+		}));
+		const accountTarget = vi.fn((_device: string) => ({
+			usageOverview: vi.fn(async (_sort?: UsageSort) => overview),
+			usageRefresh: vi.fn(async (_request?: UsageRefreshRequest) => overview),
+			usageHistory: remoteHistory,
+		}));
+		Reflect.set(window.omp as object, "accountTarget", accountTarget);
+		setFocusedSessionRuntime("t9");
+		await mount(<UsageDetails />, { ...LOCAL_TAB, id: "t9", device: "dev-b" } as TestTab);
+		for (let i = 0; i < 50 && !container.querySelector("[data-usage-details-view]"); i++) await settle();
+		expect(useUsageOverviewStore.getState().device).toBe("dev-b");
+		expect(accountTarget).toHaveBeenCalledWith("dev-b");
+		expect(remoteHistory).toHaveBeenCalled();
+		expect(historyCall).not.toHaveBeenCalled();
 	});
 
 	it("draws no bars in Settings › Accounts for an account whose usage is off", async () => {

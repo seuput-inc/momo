@@ -12,8 +12,9 @@
  * that computer's book and has that computer's core read its CLI accounts (`accountTarget(device)`), never this one's.
  *
  * Turning an account's usage off (`hidden`) holds everywhere on this computer: the core leaves it out of every read
- * (it reads the pref itself), the focused tab's omp is not asked to probe an OMP account that is off, Settings ›
- * Accounts draws no bars for it, and another window follows the change at once (`PREFS_CHANGED`).
+ * (it reads the pref itself), no tab whose own account is off has its omp asked (`hooks/use-usage-reports.ts`), a
+ * paired computer's Settings › Accounts leaves it out of that computer's reads, Settings › Accounts draws no bars for
+ * it, and another window follows the change at once (`PREFS_CHANGED`).
  */
 import { create } from "zustand";
 import {
@@ -25,11 +26,11 @@ import {
 	type UsageSort,
 } from "../../shared/usage-overview";
 import { snapshots } from "../lib/snapshot-cache";
+import { USAGE_PREFS_MIRROR_KEY, useUsageOff } from "./usage-off";
 
 export type UsageViewMode = "detailed" | "compact";
 
 export const USAGE_POPOVER_PREF = "usagePopover";
-const MIRROR_KEY = "omp.usagePopover";
 const SNAPSHOT_NS = "local";
 const SNAPSHOT_KEY = "overview";
 const SNAPSHOT_DELAY_MS = 1500;
@@ -57,7 +58,7 @@ export function parseUsagePrefs(value: unknown): UsagePrefs {
 
 function readMirror(): UsagePrefs {
 	try {
-		const raw = localStorage.getItem(MIRROR_KEY);
+		const raw = localStorage.getItem(USAGE_PREFS_MIRROR_KEY);
 		return parseUsagePrefs(raw === null ? null : JSON.parse(raw));
 	} catch {
 		return DEFAULT_PREFS;
@@ -66,7 +67,7 @@ function readMirror(): UsagePrefs {
 
 function savePrefs(prefs: UsagePrefs): void {
 	try {
-		localStorage.setItem(MIRROR_KEY, JSON.stringify(prefs));
+		localStorage.setItem(USAGE_PREFS_MIRROR_KEY, JSON.stringify(prefs));
 	} catch {
 		// The pref below still carries it.
 	}
@@ -122,19 +123,6 @@ function usageApi(device: string | undefined): UsageApi | null {
 	};
 }
 
-/**
- * Whether the focused tab's omp runs on an OMP account whose usage is off: its probe (`get_usage`) is then not asked,
- * since the account must not be read.
- */
-export function ompUsageOff(state: Pick<UsageOverviewState, "overview" | "hidden">): boolean {
-	if (state.hidden.length === 0) return false;
-	return Boolean(
-		state.overview?.entries.some(
-			entry => entry.backend.kind === "omp" && entry.active && state.hidden.includes(entry.accountId),
-		),
-	);
-}
-
 interface UsageOverviewState extends UsagePrefs {
 	/** The paired computer whose usage this is (the focused tab's); undefined for this computer. */
 	device: string | undefined;
@@ -160,7 +148,8 @@ interface UsageOverviewState extends UsagePrefs {
 	autoRefresh: () => Promise<void>;
 	/**
 	 * The person's refresh: the core reads every account's usage at once, and `readTab(true)` has the focused tab's
-	 * omp probe its providers again (which feeds the book); then the overview is read.
+	 * omp probe its providers again (which feeds the book; `useUsageRead` asks nothing while the tab's own account has
+	 * its usage off); then the overview is read.
 	 */
 	refresh: (readTab?: (refresh: boolean) => Promise<unknown>) => Promise<void>;
 	/** Turns an account's usage off (left out of the strip, never read) or back on. */
@@ -238,11 +227,9 @@ export const useUsageOverviewStore = create<UsageOverviewState>((set, get) => ({
 		set({ refreshing: true });
 		try {
 			const api = usageApi(get().device);
-			// An OMP account whose usage is off is not probed (stock's `get_usage(true)` reads it).
-			const tabOff = ompUsageOff(get());
 			await Promise.all([
 				api?.refresh?.({ sort: get().sort, force: true, exclude: get().hidden }).catch(() => undefined),
-				tabOff ? undefined : readTab?.(true).catch(() => undefined),
+				readTab?.(true).catch(() => undefined),
 			]);
 			await get().load();
 		} finally {
@@ -299,3 +286,9 @@ export const useUsageOverviewStore = create<UsageOverviewState>((set, get) => ({
 		set({ ...initial(), overview: null });
 	},
 }));
+
+// Each tab's usage reader checks the off list without loading this store (`usage-off.ts`).
+useUsageOff.setState({ hidden: useUsageOverviewStore.getState().hidden });
+useUsageOverviewStore.subscribe(state => {
+	if (state.hidden !== useUsageOff.getState().hidden) useUsageOff.setState({ hidden: state.hidden });
+});

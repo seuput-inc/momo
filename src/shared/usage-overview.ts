@@ -100,6 +100,12 @@ export interface UsageSample {
 	used: number;
 }
 
+/** What `usage:history` takes: one entry's samples (`key`) or every entry's, from `sinceMs` on. */
+export interface UsageHistoryRequest {
+	key?: string;
+	sinceMs?: number;
+}
+
 export interface UsageHistory {
 	samples: UsageSample[];
 	sinceMs: number;

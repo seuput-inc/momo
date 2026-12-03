@@ -6,6 +6,7 @@ import { readUsageReports, type UsageRead, watchUsage } from "../lib/usage-repor
 import { useAccountsStore } from "../stores/accounts";
 import { useSessionStore } from "../stores/session";
 import { useTabsStore } from "../stores/tabs";
+import { usageOff, useUsageOff } from "../stores/usage-off";
 import { TabPoll, useTabPoll, useTabPollKey } from "./use-tab-poll";
 
 /** A tab's usage as every surface showing it sees it. */
@@ -33,6 +34,12 @@ async function readUsage(rpc: TabRpc, refresh = false): Promise<UsageRead> {
 		return { ok: false, error: String(cause) };
 	}
 }
+
+/**
+ * Why a read answers without asking the tab's omp: the person turned the usage of the tab's own account off
+ * (`stores/usage-off.ts`); another tab's account being off is no reason.
+ */
+const USAGE_OFF = "usage_off";
 
 function shown(feed: UsageFeed, read: UsageRead): UsageFeed {
 	if (read.ok) return { ...feed, reports: read.reports, error: null };
@@ -70,13 +77,15 @@ const usagePoll = new TabPoll<UsageFeed>(NO_USAGE, (rpc, publish) => {
  * `select` of this tab's usage, read when the tab's first surface showing it mounts and kept current by
  * `watchUsage` alone: one poll per tab however many surfaces show it (the sidebar's usage lines, the work board's
  * account row, Stats › Usage, the Settings model tables and accounts, the usage-limit notice), and a surface
- * mounting into a running poll reads nothing. Polls while the tab's omp is ready and `active`; a surface
- * re-renders only when what it selects changes.
+ * mounting into a running poll reads nothing. Polls while the tab's omp is ready and `active`, and never while the
+ * tab's own account has its usage off; a surface re-renders only when what it selects changes.
  */
 export function useUsage<S>(select: (feed: UsageFeed) => S, active = true): S {
 	const ready = useSessionStore(s => s.status) === "ready";
 	const key = useTabPollKey();
 	const device = useTabsStore(state => state.tabs.find(tab => tab.id === key)?.device);
+	const accountId = useTabsStore(state => state.tabs.find(tab => tab.id === key)?.accountId);
+	const off = useUsageOff(state => usageOff(accountId, state.hidden));
 	// Until the first read of this run lands, the last run's reports stand in (their age is in `windows`' reset
 	// times, which `resetText` reads against now); the read replaces them in place.
 	// This computer's usage is an OMP account's: with none added in Settings › Accounts, the last run's reports (once
@@ -88,7 +97,7 @@ export function useUsage<S>(select: (feed: UsageFeed) => S, active = true): S {
 	useEffect(() => {
 		if (noLocalOmpAccount) forgetUsage(device);
 	}, [noLocalOmpAccount, device]);
-	const shown = useTabPoll(usagePoll, ready && active, feed =>
+	const shown = useTabPoll(usagePoll, ready && active && !off, feed =>
 		select(feed.reports === null && seed ? seededFeed(feed, seed) : feed),
 	);
 	// The reports themselves, for the snapshot write below.
@@ -142,13 +151,16 @@ export function useUsageReports(active = true): UsageReport[] | null {
 
 /**
  * One read of this tab's usage outside the poll, shown by every surface of the tab. `refresh` has stock probe
- * every provider's accounts again now, whatever the age of their reports (lib/usage-reports.ts).
+ * every provider's accounts again now, whatever the age of their reports (lib/usage-reports.ts). Asks nothing while
+ * the tab's own account has its usage off.
  */
 export function useUsageRead(): (refresh?: boolean) => Promise<UsageRead> {
 	const rpc = useTabRpc();
 	const key = useTabPollKey();
 	return useCallback(
 		async (refresh?: boolean) => {
+			const accountId = useTabsStore.getState().tabs.find(tab => tab.id === key)?.accountId;
+			if (usageOff(accountId, useUsageOff.getState().hidden)) return { ok: false, error: USAGE_OFF };
 			const read = await readUsage(rpc, refresh);
 			usagePoll.publish(key, feed => shown(feed, read));
 			return read;

@@ -7,14 +7,14 @@
  * book first, so the overview read after it has it).
  *
  * It reads the focused tab's computer: a tab running on a paired computer has that computer's core read and answer
- * (the store's `device`). It follows the usage pref another window changed (`PREFS_CHANGED`), and while the focused
- * tab's OMP account has its usage off it does not poll that tab's omp for it.
+ * (the store's `device`). It follows the usage pref another window changed (`PREFS_CHANGED`); a tab whose own account
+ * has its usage off is not polled (`useUsage`).
  */
 import { useEffect } from "react";
 import { onWindowReturn } from "../lib/visible-poll";
 import { useAccountsStore } from "../stores/accounts";
 import { useFocusedTabDevice } from "../stores/remote";
-import { ompUsageOff, USAGE_POPOVER_PREF, useUsageOverviewStore } from "../stores/usage-overview";
+import { USAGE_POPOVER_PREF, useUsageOverviewStore } from "../stores/usage-overview";
 import { useUsageReports } from "./use-usage-reports";
 
 const OVERVIEW_EVERY_MS = 60_000;
@@ -58,10 +58,8 @@ function startLoop(): () => void {
 /** Mounts the read loop for as long as the calling surface is shown (`active`). */
 export function useUsageOverviewFeed(active = true): void {
 	const device = useFocusedTabDevice();
-	// The focused tab's stock usage poll: each of its reads feeds the core's book through main. Not while its OMP
-	// account's usage is off.
-	const tabOff = useUsageOverviewStore(ompUsageOff);
-	const reports = useUsageReports(active && !tabOff);
+	// The focused tab's stock usage poll: each of its reads feeds the core's book through main.
+	const reports = useUsageReports(active);
 	useEffect(() => {
 		if (active) useUsageOverviewStore.getState().setDevice(device);
 	}, [active, device]);

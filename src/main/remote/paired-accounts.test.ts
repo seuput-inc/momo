@@ -41,6 +41,14 @@ describe("paired account settings", () => {
 		await api.accounts.list();
 		expect(invoke).toHaveBeenLastCalledWith("accounts:list");
 	});
+	it("reads a paired computer's usage history from that computer only", async () => {
+		const invoke = vi.fn(async () => undefined as never);
+		const api = createOmpApi({ invoke, send() {}, on: () => () => {} });
+		await api.accountTarget!("mini").usageHistory({ key: "acct_a", sinceMs: 1 });
+		const [outer, raw] = invoke.mock.calls[0] as unknown as [string, unknown];
+		expect(outer).toBe(REMOTE_ACCOUNTS);
+		expect(pairedAccountRequest(raw)).toEqual({ channel: "usage:history", args: [{ key: "acct_a", sinceMs: 1 }] });
+	});
 	it("stores a key and updates accounts and roles only on the host across the encrypted link", async () => {
 		const rig = new DevicesRig();
 		const dir = await mkdtemp(join(tmpdir(), "paired-accounts-"));

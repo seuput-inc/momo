@@ -137,6 +137,32 @@ describe("AccountsSection", () => {
 		}
 	});
 
+	it("never has a paired computer read an account whose usage was turned off here", async () => {
+		const usageRefresh = vi.fn(async (_request?: { exclude?: string[] }) => overviewOf([]));
+		const usageOverview = vi.fn(async () => overviewOf([]));
+		const localRefresh = vi.fn();
+		Reflect.set(window, "omp", {
+			usage: { refresh: localRefresh },
+			accounts: { list: vi.fn() },
+			accountTarget: (device: string) =>
+				device === "mini"
+					? {
+							accounts: { list: async () => ({ accounts: [], revision: 0 }) },
+							orchestration: {},
+							usageOverview,
+							usageRefresh,
+						}
+					: undefined,
+		});
+		// Turned off on this computer while a tab of the paired computer was focused; the paired computer has it on.
+		useUsageOverviewStore.setState({ hidden: ["acct_claude_mini"] });
+		await mount(<AccountsSection device="mini" deviceName="Mac mini" />);
+		await act(async () => {});
+		expect(usageRefresh).toHaveBeenCalledTimes(1);
+		expect(usageRefresh).toHaveBeenCalledWith({ exclude: ["acct_claude_mini"] });
+		expect(localRefresh).not.toHaveBeenCalled();
+	});
+
 	it.each([undefined, "mini"])("shows the selected device's OMP providers under one anchor (%s)", async device => {
 		const omp: RegisteredAccount = {
 			id: "acct_omp",

@@ -119,7 +119,13 @@ import type { TerminalApi } from "./terminal-types";
 import type { TrackersApi } from "./trackers";
 import type { TranscriptionTargetApi } from "./transcription-target";
 import type { UiLanguage } from "./ui-language";
-import type { UsageHistory, UsageOverview, UsageRefreshRequest, UsageSort } from "./usage-overview";
+import type {
+	UsageHistory,
+	UsageHistoryRequest,
+	UsageOverview,
+	UsageRefreshRequest,
+	UsageSort,
+} from "./usage-overview";
 
 // ============================================================================
 // IPC Channels (main → renderer events)
@@ -3711,6 +3717,8 @@ export interface OmpApi {
 	accountTarget?(device: string): Pick<OmpApi, "accounts" | "orchestration"> & {
 		usageOverview(sort?: UsageSort): Promise<UsageOverview>;
 		usageRefresh(request?: UsageRefreshRequest): Promise<UsageOverview>;
+		/** That computer's usage history (its own book's samples), never this one's. */
+		usageHistory(request?: UsageHistoryRequest): Promise<UsageHistory>;
 	};
 	accounts: {
 		list(revalidateModels?: boolean): Promise<AccountsListResponse>;
@@ -3736,7 +3744,7 @@ export interface OmpApi {
 	/** The registered accounts' usage, served by the core (`crates/core/src/usage`). */
 	usage: {
 		overview(sort?: UsageSort): Promise<UsageOverview>;
-		history(request?: { key?: string; sinceMs?: number }): Promise<UsageHistory>;
+		history(request?: UsageHistoryRequest): Promise<UsageHistory>;
 		refresh(request?: UsageRefreshRequest): Promise<UsageOverview>;
 	};
 }
