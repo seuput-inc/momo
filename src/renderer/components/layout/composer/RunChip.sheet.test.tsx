@@ -236,6 +236,7 @@ describe("the Mode section opened before the tab's run state arrived", () => {
 		const tabNames = Array.from(document.querySelectorAll('[role="tab"]')).map(tab => tab.textContent ?? "");
 		expect(tabNames).toEqual([translate("input.modes.tab.goal"), translate("input.modes.tab.autopilot")]);
 		await act(async () => useAutopilotStore.getState().apply(running));
+		await act(() => vi.dynamicImportSettled());
 		expect(selectedTab()).toContain(translate("input.modes.tab.autopilot"));
 		expect(document.querySelector("[data-autopilot-open-screen]")).not.toBeNull();
 	});
@@ -246,6 +247,7 @@ describe("the Mode section opened before the tab's run state arrived", () => {
 		await openSheet({ openAdvanced: false });
 		expect(selectedTab()).toContain(translate("input.modes.tab.goal"));
 		await act(async () => useAutopilotStore.getState().apply(running));
+		await act(() => vi.dynamicImportSettled());
 		expect(selectedTab()).toContain(translate("input.modes.tab.autopilot"));
 		expect(document.querySelector("[data-autopilot-open-screen]")).not.toBeNull();
 	});

@@ -187,6 +187,8 @@ describe("Autopilot chip", () => {
 describe("Autopilot start sheet", () => {
 	async function openSheet(): Promise<void> {
 		await act(async () => useUiStore.getState().openModes("autopilot"));
+		// The mode's form is its own chunk (ComposerModes.tsx).
+		await act(() => vi.dynamicImportSettled());
 		await flush();
 	}
 

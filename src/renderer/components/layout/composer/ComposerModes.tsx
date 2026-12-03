@@ -10,7 +10,8 @@
  */
 
 import { LayoutDashboard, Rocket, Target } from "lucide-react";
-import type { ReactNode } from "react";
+import { type ReactNode, Suspense } from "react";
+import { lazyChunk } from "../../../lib/chunk-load";
 import { useDisplayPreference } from "../../../lib/display-preferences";
 import { useT } from "../../../lib/i18n";
 import { isLiveAutopilot, useAutopilotStore } from "../../../stores/autopilot";
@@ -19,8 +20,14 @@ import { useRuntimeTabId } from "../../../stores/session-runtime-context";
 import { useUiStore } from "../../../stores/ui";
 import { useAutopilotStateText } from "../../autopilot/use-autopilot-state-text";
 import { IconButton, SectionLabel, Tabs } from "../../common";
-import { AutopilotModeConfig } from "../../modes/AutopilotConfig";
-import { GoalModeConfig } from "../../modes/ModeConfig";
+
+// Each mode's form shows only inside the open Run popover: its own chunk, like the popover's `RunSettings`.
+const GoalModeConfig = lazyChunk(() =>
+	import("../../modes/ModeConfig").then(module => ({ default: module.GoalModeConfig })),
+);
+const AutopilotModeConfig = lazyChunk(() =>
+	import("../../modes/AutopilotConfig").then(module => ({ default: module.AutopilotModeConfig })),
+);
 
 export type ComposerModeId = "goal" | "autopilot";
 
@@ -109,8 +116,10 @@ export function ModesSection({
 			/>
 			{tab && (
 				<div className="min-h-0">
-					{tab === "goal" && <GoalModeConfig />}
-					{tab === "autopilot" && <AutopilotModeConfig onStarted={onClose} />}
+					<Suspense fallback={null}>
+						{tab === "goal" && <GoalModeConfig />}
+						{tab === "autopilot" && <AutopilotModeConfig onStarted={onClose} />}
+					</Suspense>
 				</div>
 			)}
 		</section>
