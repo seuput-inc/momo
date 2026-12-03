@@ -222,7 +222,7 @@ export function remoteBotTree(
 	const owners = botRowOwners([bot], options);
 	const home = (row: SessionInfo) => sameSessionPath(row.path, bot.home, options);
 	const chats = [...available.values()]
-		.filter(row => botFolderOf(owners, row) !== undefined)
+		.filter(row => botFolderOf(owners, row, projects.botsRoot) !== undefined)
 		.toSorted((a, b) => Number(home(b)) - Number(home(a)) || Date.parse(b.modified) - Date.parse(a.modified));
 	return { chats, children: botWorkerChildren(bot, chats, available, projects.layout?.sessionParents) };
 }

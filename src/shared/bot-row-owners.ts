@@ -46,7 +46,11 @@ export function inBotRoot(cwd: string, root?: string, options?: SessionPathMatch
 	if (!root || !cwd) return false;
 	const base = normalizeSessionPathKey(root, options);
 	const path = normalizeSessionPathKey(cwd, options);
-	return path === base || path.startsWith(base + (base.startsWith("/") ? "/" : "\\"));
+	const sep = base.startsWith("/") ? "/" : "\\";
+	if (path === base) return true;
+	const prefix = base.endsWith(sep) ? base : base + sep;
+	// The viewer cannot resolve host symlinks. An unresolved parent is insufficient evidence of ownership.
+	return path.startsWith(prefix) && !path.slice(prefix.length).split(sep).includes("..");
 }
 
 /** The bot folder a chat file a bot lists belongs to. */
@@ -63,16 +67,19 @@ export function botFolderNamed(owners: BotRowOwners | undefined, folder: string)
 export function botFolderOf(
 	owners: BotRowOwners | undefined,
 	session: { path: string; cwd: string },
+	root?: string,
 ): string | undefined {
 	const chat = botChatFolder(owners, session.path);
 	if (chat || !owners?.folders.size) return chat;
 	let cwd = normalizeSessionPathKey(session.cwd, owners.options);
+	const boundary =
+		root && inBotRoot(cwd, root, owners.options) ? normalizeSessionPathKey(root, owners.options).length : cwd.length;
 	const separator = cwd.startsWith("/") ? "/" : "\\";
 	while (cwd) {
 		const folder = owners.folders.get(cwd);
 		if (folder) return folder;
 		const end = cwd.lastIndexOf(separator);
-		if (end < 0) break;
+		if (end <= boundary) break;
 		cwd = cwd.slice(0, end);
 	}
 	return undefined;
@@ -83,5 +90,5 @@ export function orphanBotRow(
 	row: { path: string; cwd: string },
 	root?: string,
 ): boolean {
-	return inBotRoot(row.cwd, root, owners?.options) && !botFolderOf(owners, row);
+	return inBotRoot(row.cwd, root, owners?.options) && !botFolderOf(owners, row, root);
 }

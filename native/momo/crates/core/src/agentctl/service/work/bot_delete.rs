@@ -9,7 +9,7 @@ use sha2::{Digest, Sha256};
 use super::super::AgentControl;
 use super::super::fail::{Fail, R, fail};
 use crate::agent::{AdapterRegistry, BackendId};
-use crate::agentctl::journal::bots::BotRecord;
+use crate::agentctl::journal::bots::{BotRecord, below_bots_root};
 use crate::agentctl::service::host::canonical_local_path_key as path_key;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -197,12 +197,18 @@ impl AgentControl {
         let state = self.host.state();
         let mut plan = DeletePlan::default();
         let folder = path_key(&bot.folder);
+        let managed = self
+            .bots_root
+            .as_deref()
+            .and_then(Path::to_str)
+            .is_some_and(|root| below_bots_root(&folder, &path_key(root)));
         let here = |cwd: &str| !cwd.is_empty() && path_key(cwd) == folder;
         let chat = |cwd: &str, stamp: Option<&str>, path: &str| {
             here(cwd)
                 || bot.has_session(path)
                 || bot.chat_pins.iter().any(|pin| pin.path == path)
-                || (stamp == Some(&bot.id)
+                || (managed
+                    && stamp == Some(&bot.id)
                     && !cwd.is_empty()
                     && Path::new(&path_key(cwd)).starts_with(&folder))
         };

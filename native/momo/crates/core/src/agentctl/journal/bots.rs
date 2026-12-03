@@ -260,6 +260,14 @@ impl BotStorage {
     }
 }
 
+/// Both keys have already been canonicalized on the owning computer.
+pub(crate) fn below_bots_root(key: &str, root: &str) -> bool {
+    let separator = if root.starts_with('/') { '/' } else { '\\' };
+    key.strip_prefix(root).is_some_and(|tail| {
+        !tail.is_empty() && (root.ends_with(separator) || tail.starts_with(separator))
+    })
+}
+
 impl BotFolders {
     /// Some(Some(id)) is a registered chat, Some(None) a confirmed orphan, None an ordinary row.
     pub(crate) fn owner(
@@ -285,6 +293,7 @@ impl BotFolders {
         } else {
             '/'
         };
+        let managed = below_bots_root(key, &self.root);
         let mut parent = key;
         loop {
             if let Some(id) = self.folders.get(parent) {
@@ -294,13 +303,12 @@ impl BotFolders {
             let Some((next, _)) = parent.rsplit_once(separator) else {
                 break;
             };
+            if !managed || next.len() <= self.root.len() {
+                break;
+            }
             parent = next;
         }
-        (key == self.root
-            || key
-                .strip_prefix(&self.root)
-                .is_some_and(|tail| tail.starts_with(separator)))
-        .then_some(None)
+        (key == self.root || managed).then_some(None)
     }
 }
 

@@ -482,7 +482,7 @@ export function sidebarRows(facts: SidebarFacts): SidebarRows {
 	}
 	const sessions = live.length === 0 ? listed : [...listed, ...live];
 	const isChat = (session: RowSession) =>
-		botFolderOf(facts.botRows, session) === undefined && isChatSession(session, facts.workspace);
+		botFolderOf(facts.botRows, session, facts.botsRoot) === undefined && isChatSession(session, facts.workspace);
 	const code = sessions.filter(session => !isChat(session));
 
 	const runs = new Map<string, string>();
@@ -535,7 +535,7 @@ export function sidebarRows(facts: SidebarFacts): SidebarRows {
 	// The group a session is a row of: an Autopilot child goes where its run goes; a linked worktree's session is a row
 	// of its project.
 	const groupOf = (session: RowSession): string => {
-		const botFolder = botFolderOf(facts.botRows, session);
+		const botFolder = botFolderOf(facts.botRows, session, facts.botsRoot);
 		if (botFolder !== undefined) return botFolder;
 		const project = facts.folder(runParent.get(session.path) ?? session.cwd).project;
 		return project === undefined ? session.cwd : keyOf(project);

@@ -176,3 +176,70 @@ async fn native_close_failure_keeps_the_bot_and_names_remaining_chats() {
     );
     assert!(control.bot_named("momo").is_ok());
 }
+
+#[test]
+fn custom_bot_folder_does_not_own_user_subprojects() {
+    use crate::agentctl::journal::bots::BotStorage;
+    let tmp = Scratch::new();
+    let root = tmp.0.join("managed");
+    let custom = tmp.0.join("code/app");
+    let managed = root.join("momo");
+    let file = tmp.0.join("bots.json");
+    std::fs::write(&file, json!([
+        {"id":"custom","folder":custom},{"id":"managed","folder":managed},{"id":"home","folder":tmp.0}
+    ]).to_string()).unwrap();
+    let bots = serde_json::from_value::<BotStorage>(json!({"file":file,"root":root}))
+        .unwrap()
+        .load()
+        .unwrap();
+    let owner = |cwd: &std::path::Path| bots.owner(cwd.to_str().unwrap(), None, None);
+    assert_eq!(owner(&custom.join("web")), None);
+    assert_eq!(owner(&custom), Some(Some("custom")));
+    assert_eq!(owner(&managed.join("web")), Some(Some("managed")));
+    assert_eq!(owner(&root.join("deleted")), Some(None));
+}
+
+#[tokio::test]
+async fn custom_bot_folder_delete_plan_keeps_user_subprojects_even_with_a_stale_id() {
+    let tmp = Scratch::new();
+    let folder = tmp.0.join("code/app");
+    let child = folder.join("web");
+    let mut files = bot_files(&tmp);
+    files.bots_root = Some(tmp.0.join("managed"));
+    let (control, asked) = rig_files(
+        bot_world(folder.to_str().unwrap()),
+        Caps::default(),
+        &files,
+        move |method, _| match method {
+            "stored" => Ok(json!([
+                {"id":"ordinary","path":"/s/ordinary.jsonl","cwd":child},
+                {"id":"stale","path":"/s/stale.jsonl","cwd":child,"botChatId":"custom"}
+            ])),
+            "schedules.command" => Ok(json!({"schedules":[]})),
+            _ => Ok(Value::Null),
+        },
+    );
+    control.bots().add(BotRecord {
+        id: "custom".into(),
+        name: "custom".into(),
+        folder: folder.display().to_string(),
+        ..Default::default()
+    });
+    let preview = control
+        .bots_command(json!({"action":"deletePreview","id":"custom"}))
+        .await
+        .unwrap();
+    assert_eq!(preview["chats"], 1);
+    control
+        .bots_command(json!({"action":"delete","id":"custom","expected":preview}))
+        .await
+        .unwrap();
+    let removed: Vec<_> = asked
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(m, _)| m == "bots.cleanupSession")
+        .map(|(_, a)| a["session"].clone())
+        .collect();
+    assert_eq!(removed, [json!("/s/bot.jsonl")]);
+}
