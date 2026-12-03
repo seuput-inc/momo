@@ -3793,7 +3793,7 @@ mod tests {
             let mut backend = AgentBackend::new(BackendId::ProviderCli(cli), None, None, None);
             backend
                 .transcript
-                .record_user_message("tab-cli", "first", &[], 1);
+                .record_user_message("tab-cli", "first", &[], None, 1);
             let (inbox, _rx) = mpsc::unbounded_channel();
             let mut no_reply = None;
             let Ok(DispatchOutcome::Immediate(state)) = backend.dispatch_command(
@@ -8282,11 +8282,11 @@ the task"
         // "always-ask" hides the session grant option while "always-ask-cached" keeps it.
         let (mut approval_lane, mut log) = approval_backend(true);
         approval_lane.set_approval_setting("always-ask");
-        let card_ask = approval_lane.translate_event(&approval_requested("req-ask"), "s-ask", 0);
+        let card_ask = approval_lane.translate_current(&approval_requested("req-ask"), "s-ask", 0);
         assert_eq!(card_ask[0]["options"], json!(["Approve", "Deny"]));
         approval_lane.set_approval_setting("always-ask-cached");
         let card_cached =
-            approval_lane.translate_event(&approval_requested("req-cached"), "s-ask", 0);
+            approval_lane.translate_current(&approval_requested("req-cached"), "s-ask", 0);
         assert_eq!(
             card_cached[0]["options"],
             json!(["Approve", "Approve command for this session", "Deny"])
@@ -8311,7 +8311,7 @@ the task"
 
         // B3: Downgrading `Ask -> ReadOnly` while a mutating card is open refuses stale `AllowOnce`.
         approval_lane.set_approval_setting("always-ask-cached");
-        let card_mut = approval_lane.translate_event(&approval_requested("req-mut"), "s-ask", 0);
+        let card_mut = approval_lane.translate_current(&approval_requested("req-mut"), "s-ask", 0);
         approval_lane.set_open_approval_mode("read-only");
         answer(
             &mut approval_lane,
@@ -8332,7 +8332,7 @@ the task"
         assert_eq!(log.recv().await.unwrap(), "req-ask:deny");
         approval_lane.set_approval_setting("always-ask-cached");
         let open_card =
-            approval_lane.translate_event(&approval_requested("req-withdraw"), "s-ask", 0);
+            approval_lane.translate_current(&approval_requested("req-withdraw"), "s-ask", 0);
         let withdrawn = approval_lane.commit_approval_setting(ApprovalMode::Ask, "always-ask");
         assert_eq!(withdrawn.len(), 1);
         assert_eq!(withdrawn[0]["method"], "cancel");
@@ -8379,7 +8379,7 @@ the task"
         );
 
         // Non-OMP error notices carry their backend so the renderer never labels them "omp notice".
-        let frames = backend.translate_event(
+        let frames = backend.translate_current(
             &AgentEvent::Error {
                 code: "antigravity_warning".to_owned(),
                 message: "Antigravity: fallback active".to_owned(),

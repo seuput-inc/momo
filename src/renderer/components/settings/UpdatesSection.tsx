@@ -732,7 +732,9 @@ export function HostOmpUpdateRow({
 						)}
 					</p>
 					{shownState && heldShown && <OmpHeldNote actionable={actionable} className="mt-1" state={shownState} />}
-					{shownState && !missing && testedKind === "unverified" && <OmpTestedNote className="mt-1" state={shownState} />}
+					{shownState && !missing && testedKind === "unverified" && (
+						<OmpTestedNote className="mt-1" state={shownState} />
+					)}
 					{state && <OmpUpdateFailureNotice state={state} />}
 				</>
 			}

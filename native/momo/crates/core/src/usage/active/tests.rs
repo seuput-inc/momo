@@ -696,6 +696,7 @@ read -r line && echo '{{"id":2,"result":{{"sessions":[]}}}}'
         path_dirs: vec![bin.path().to_path_buf()],
         extra_dirs: Vec::new(),
         managed_dirs: Vec::new(),
+        managed_first: Vec::new(),
         pathext: Vec::new(),
         is_windows: false,
     };

@@ -2611,9 +2611,7 @@ impl AgentAdapter for CodexCliAdapter {
                 };
                 let rpc_id = runtime.next_id();
                 let message = match &inline {
-                    Some(text) => format!("{text}
-
-{effective_prompt}"),
+                    Some(text) => format!("{text}\n\n{effective_prompt}"),
                     None => effective_prompt,
                 };
                 let frame = app_server_turn_start_frame(
