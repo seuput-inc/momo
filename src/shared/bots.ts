@@ -305,6 +305,8 @@ export interface BotsState {
 	itemBatchResult?: { ids: string[]; changed: { id: string; version: number }[]; refused: string | null };
 	/** This delete needs a new confirmation. Only the command reply carries it. */
 	deleteChanged?: BotDeletePreview;
+	/** A completed delete's reply only: exactly the chats it removed, the one list the owner's views drop. */
+	deleted?: BotDeletedSession[];
 	/** The paired hosts' bots as this computer last heard them (absent while none is held). */
 	remote?: RemoteBots[];
 }
@@ -330,6 +332,7 @@ export interface SharedBots {
 	refused?: BotsState["refused"];
 	itemBatchResult?: BotsState["itemBatchResult"];
 	deleteChanged?: BotDeletePreview;
+	deleted?: BotDeletedSession[];
 }
 
 /** What changed of a computer's shared bots from `base` to `version`: rows new or different, and ids gone. */
@@ -397,6 +400,15 @@ export interface BotSeedSkill {
 export interface BotTemplateRoutine {
 	label: string;
 	frequency: Extract<ScheduleFrequency, { kind: "daily" | "interval" }>;
+}
+
+/**
+ * One chat a bot's delete removed (core `bot_delete.rs` `DeletePlan::deleted`): its session path or native session id,
+ * or a tab-only chat's tab id, and the paired computer it was on (absent: the bot's own computer).
+ */
+export interface BotDeletedSession {
+	path: string;
+	device?: string;
 }
 
 export interface BotDeletePreview {

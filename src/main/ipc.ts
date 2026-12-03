@@ -214,7 +214,7 @@ import { type LocalMachine, type MachineServices, machineFor as pickMachine } fr
 import type { MailAccounts } from "./mail-accounts";
 import type { MediaStreams } from "./media-stream";
 import { modelsPath } from "./models-config";
-import { resolveNativeDeleteOwner } from "./native-session-delete";
+import { parseNativeSessionOwner, resolveNativeDeleteOwner } from "./native-session-delete";
 import { createNotebookIpc } from "./notebook";
 import { type NoticeKind, NotificationBatcher, type ShownInfo, type ShownNotice } from "./notification-batch";
 import { type AdmitNotification, createNotifyHandler } from "./notify-triage";
@@ -884,6 +884,7 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 					remoteDevices.hostSessionsStale(device);
 				},
 				device ? undefined : deps.hostedTabs,
+				(verifiedOwner ?? (device ? parseNativeSessionOwner(sessionPath, nativeTarget) : null))?.backend,
 			);
 		});
 

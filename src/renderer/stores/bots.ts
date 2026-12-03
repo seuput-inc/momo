@@ -74,7 +74,7 @@ export function listedItemByNumber(state: ListedBotsState, device: string | unde
 
 let indexed = listedSources();
 export const itemEpoch = (device: string | null) => sources.get(device)?.epoch;
-type CommandResult = Pick<BotsState, "rooms" | "deleteChanged" | "refused" | "itemBatchResult"> &
+type CommandResult = Pick<BotsState, "rooms" | "deleteChanged" | "deleted" | "refused" | "itemBatchResult"> &
 	Partial<Pick<ListedBotsState, "bots" | "remote">>;
 type StoreRequest =
 	| Exclude<BotsRequest, { action: ItemChangeRequest["action"] }>
@@ -147,16 +147,11 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
 					: undefined;
 		const reply = await window.omp.bots.command(request);
 		if (deletedBot && !reply.deleteChanged) {
-			const sessionsOf = (b: Bot) =>
-				[b.home, b.chatHome, ...(b.sessions ?? [])].filter((s): s is string => Boolean(s));
+			// Only what the bot's computer confirmed it removed: a chat moved elsewhere or opened since stays.
 			await useTabsStore.getState().pruneDeletedBotTabs({
 				id: deletedBot.id,
-				folder: deletedBot.folder,
 				device: deletedBot.device,
-				sessions: sessionsOf(deletedBot),
-				otherBotSessions: get()
-					.state.bots.filter(other => other.id !== deletedBot.id && other.device === deletedBot.device)
-					.flatMap(sessionsOf),
+				deleted: reply.deleted ?? [],
 			});
 			if (!deletedBot.device) useSidebarPrefs.getState().forgetWorkspace(deletedBot.folder);
 		}

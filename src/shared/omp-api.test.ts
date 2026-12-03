@@ -85,6 +85,19 @@ describe("createOmpApi", () => {
 		expect(answer.deleteChanged).toEqual(replacement);
 	});
 
+	it("returns a completed delete's confirmed chats, dropping malformed entries; none named is an empty list", async () => {
+		const { api, answers } = recording();
+		answers.set(BOTS_COMMAND, {
+			bots: [],
+			items: [],
+			deleted: [{ path: "/s/a.jsonl" }, { path: "t-1", device: "mini" }, { path: "" }, { device: "x" }, 7, null],
+		});
+		const answer = await api.bots.command({ action: "delete", id: "b", expected: preview });
+		expect(answer.deleted).toEqual([{ path: "/s/a.jsonl" }, { path: "t-1", device: "mini" }]);
+		answers.set(BOTS_COMMAND, { bots: [], items: [] });
+		expect((await api.bots.command({ action: "delete", id: "b", expected: preview })).deleted).toEqual([]);
+	});
+
 	it.each([
 		undefined,
 		{ version: "old.1", state: { bots: [], items: [] } },

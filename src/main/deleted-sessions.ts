@@ -4,6 +4,7 @@
  * the turn resume itself; main asks it for the session index, a paired device and the agent tools. Every call is a
  * synchronous hub call, so a tombstone is there for the next line that asks.
  */
+import type { IpcAgentBackendId } from "../shared/ipc-types";
 import { hub } from "./core/hub";
 
 export const MAX_TOMBSTONES = 2000;
@@ -52,8 +53,15 @@ export class DeletedSessions {
 		return hub().callOnce<R>(instance, method, { file: this.#file, ...params });
 	}
 
-	has(path: string | undefined, device?: string): boolean {
-		return path !== undefined && this.#call<boolean>("has", { path, device: device ?? null });
+	/**
+	 * `backend`: the Provider CLI / Direct API backend whose native session id `path` is. Another backend's tombstone
+	 * of the same id does not block it; without a backend any tombstone of the path does.
+	 */
+	has(path: string | undefined, device?: string, backend?: IpcAgentBackendId): boolean {
+		return (
+			path !== undefined &&
+			this.#call<boolean>("has", { path, device: device ?? null, ...(backend ? { backend } : {}) })
+		);
 	}
 
 	/** Which of `paths` were deleted, in order: one call for a whole list. */
@@ -75,12 +83,16 @@ export class DeletedSessions {
 	}
 
 	/** Every tombstone, oldest first: what the agent-control service reads of them. */
-	list(): { path: string; device?: string; at: number }[] {
+	list(): { path: string; device?: string; at: number; backend?: IpcAgentBackendId }[] {
 		return this.#call("list");
 	}
 
-	add(path: string, device?: string, now?: number): void {
-		this.#call("add", { path, device: device ?? null, at: now ?? null });
+	/**
+	 * `backend`: the backend that owned the native session id `path`; the tombstone then blocks only that backend's
+	 * session, never another backend's session sharing the id. Absent (a stock `.jsonl` file) it blocks the path.
+	 */
+	add(path: string, device?: string, now?: number, backend?: IpcAgentBackendId): void {
+		this.#call("add", { path, device: device ?? null, at: now ?? null, ...(backend ? { backend } : {}) });
 	}
 
 	/**

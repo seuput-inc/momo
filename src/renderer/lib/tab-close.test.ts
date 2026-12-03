@@ -87,7 +87,7 @@ describe("tabNeedsCloseConfirm", () => {
 
 describe("closeActiveTab", () => {
 	it("hands ⌘W to the window at the single-tab floor", async () => {
-		useTabsStore.setState({ tabs: [tab("only")], activeTabId: "only" });
+		useTabsStore.setState({ tabs: [tab("only")], activeTabId: "only", listed: true });
 
 		expect(closeSessionTab("only")).toBe("nothing");
 		expect(window.close).not.toHaveBeenCalled();
@@ -175,6 +175,29 @@ describe("closeActiveTab", () => {
 		expect(closeActiveTab()).toBe("nothing");
 		expect(window.close).not.toHaveBeenCalled();
 		expect(omp.tabs.close).not.toHaveBeenCalled();
+	});
+
+	it("does NOT close the window when one TAB_STATUS beat the first tabs.list: 1 live tab + ghosts (P2-6)", () => {
+		useTabsStore.setState({
+			tabs: [tab("live"), tab("g1", { ghost: true }), tab("g2", { ghost: true })],
+			activeTabId: "live",
+			listed: false,
+		});
+
+		expect(closeActiveTab()).toBe("nothing");
+		expect(window.close).not.toHaveBeenCalled();
+		expect(omp.tabs.close).not.toHaveBeenCalled();
+		expect(useTabsStore.getState().tabs).toHaveLength(3);
+
+		// A single live tab before the first list, with no ghost, is not known to be the last one either.
+		useTabsStore.setState({ tabs: [tab("live")], activeTabId: "live", listed: false });
+		expect(closeActiveTab()).toBe("nothing");
+		expect(window.close).not.toHaveBeenCalled();
+
+		// Listed, but a ghost of last launch is still unclaimed: still not the window's last tab.
+		useTabsStore.setState({ tabs: [tab("live"), tab("g1", { ghost: true })], activeTabId: "live", listed: true });
+		expect(closeActiveTab()).toBe("nothing");
+		expect(window.close).not.toHaveBeenCalled();
 	});
 
 	it("does NOT close the window while ghost tabs are still restoring at startup (P2-6)", () => {

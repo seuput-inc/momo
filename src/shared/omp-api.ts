@@ -88,6 +88,7 @@ import type { BotConnectorsApi } from "./bot-connectors";
 import {
 	BOTS_COMMAND,
 	BOTS_STATE,
+	type BotDeletedSession,
 	type BotDeletePreview,
 	type BotsState,
 	ITEMS_V2_CHANGE,
@@ -295,6 +296,21 @@ function deletionPreview(preview: BotDeletePreview | undefined): BotDeletePrevie
 	return { chats, workers, kept, digest };
 }
 
+/**
+ * The chats a completed bot delete names as removed: only well-formed entries. An older computer names none, and
+ * then nothing is dropped from the views by guess.
+ */
+function deletedSessions(deleted: unknown): BotDeletedSession[] {
+	if (!Array.isArray(deleted)) return [];
+	return deleted.flatMap(entry => {
+		if (!entry || typeof entry !== "object") return [];
+		const { path, device } = entry as Record<string, unknown>;
+		if (typeof path !== "string" || !path) return [];
+		if (device !== undefined && (typeof device !== "string" || !device)) return [];
+		return [device === undefined ? { path } : { path, device }];
+	});
+}
+
 /** `window.omp` without `fs.pathForFile`, which only the Electron preload can answer. */
 export type TransportOmpApi = Omit<OmpApi, "fs"> & { fs: Omit<OmpApi["fs"], "pathForFile"> };
 
@@ -438,7 +454,7 @@ export function createOmpApi(transport: OmpTransport, native?: OmpApi["windowChr
 				)
 					throw new Error("The bot's computer did not confirm deletion.");
 				if ("deleteChanged" in state) return { ...state, deleteChanged: deletionPreview(state.deleteChanged) };
-				return state;
+				return { ...state, deleted: deletedSessions(state.deleted) };
 			},
 			deletePreview: async ({ id }) =>
 				deletionPreview(await transport.invoke<BotDeletePreview>(BOTS_COMMAND, { action: "deletePreview", id })),

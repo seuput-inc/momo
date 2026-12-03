@@ -63,13 +63,17 @@ export function performTabClose(tab: SessionTab): TabCloseOutcome {
 	return "closed";
 }
 
-/** ⌘W / File → Close Tab: close the active tab under the shared rules. */
+/**
+ * ⌘W / File → Close Tab: close the active tab under the shared rules. The window closes only at a known single-tab
+ * floor: main's tab list applied (`listed`) and no ghost of last launch left. Before that one live tab beside ghosts is
+ * a tab whose status push beat the list, not the last tab, so the press goes to the tab (never the window).
+ */
 export function closeActiveTab(): TabCloseOutcome {
-	const { tabs, activeTabId } = useTabsStore.getState();
+	const { tabs, activeTabId, listed } = useTabsStore.getState();
 	if (!activeTabId || !tabs.some(tab => tab.id === activeTabId)) return "nothing";
 	const live = tabs.filter(tab => !tab.ghost).length;
 	if (live === 0) return "nothing";
-	if (live === 1) {
+	if (live === 1 && listed && !tabs.some(tab => tab.ghost)) {
 		window.close();
 		return "window";
 	}

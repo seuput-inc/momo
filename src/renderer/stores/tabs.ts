@@ -47,6 +47,7 @@ export type { PaneView, SplitAxis, SplitLayout, SplitPlacement } from "../../sha
 import { useEffect } from "react";
 import { create, type StoreApi } from "zustand";
 import type { AgentCloseOutcome, AgentControlViewEvent } from "../../shared/agent-control";
+import type { BotDeletedSession } from "../../shared/bots";
 import type {
 	AutoCloseTurn,
 	IpcAgentBackendId,
@@ -888,14 +889,11 @@ export interface TabsStore {
 		tabId: string | undefined,
 		options?: { rejectIfBusy?: boolean; alreadyClosedOnHost?: boolean },
 	) => Promise<boolean>;
-	/** Prune open/ghost/remembered tabs owned by a confirmed-deleted bot (mirroring core's `bot_delete.rs`). */
-	pruneDeletedBotTabs: (bot: {
-		id: string;
-		folder: string;
-		device?: string;
-		sessions?: readonly string[];
-		otherBotSessions?: readonly string[];
-	}) => Promise<void>;
+	/**
+	 * Prune the open/ghost/remembered tabs of exactly the chats a completed bot delete removed (core's confirmed
+	 * `deleted` list, by tab id or session path; never by folder).
+	 */
+	pruneDeletedBotTabs: (bot: { id: string; device?: string; deleted: readonly BotDeletedSession[] }) => Promise<void>;
 	/** Merge a TAB_STATUS push: upsert the entry, stamp unreadDone when a
 	 * background run settles (running → ready while not active). */
 	applyTabStatus: (payload: IpcTabStatusPayload) => void;

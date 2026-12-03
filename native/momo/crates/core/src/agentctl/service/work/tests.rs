@@ -1907,7 +1907,19 @@ async fn bot_deletion_obeys_chat_homes_and_retries_after_session_cleanup() {
         actions.len()
     );
     assert!(control.bot_named("ada").is_ok());
-    delete(remaining).await.unwrap();
+    // The reply names exactly the chats the delete removed: what the owner's views drop, and nothing else.
+    let done = delete(remaining).await.unwrap();
+    assert!(done.get("deleteChanged").is_none());
+    let deleted: Vec<&str> = done["deleted"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| entry["path"].as_str().unwrap())
+        .collect();
+    assert!(deleted.contains(&"/s/bot.jsonl"), "{deleted:?}");
+    for kept in ["/s/other.jsonl", "/s/handed.jsonl", "/s/unknown.jsonl"] {
+        assert!(!deleted.contains(&kept), "{kept} in {deleted:?}");
+    }
     assert!(control.bot_named("ada").is_err());
     assert_eq!(
         control.bot_named("other").unwrap().home.as_deref(),
@@ -4047,9 +4059,12 @@ async fn paired_create_uses_the_hosts_folder_and_returns_its_copy() {
     let expected = from(json!({"action":"deletePreview","id":bot.id}))
         .await
         .unwrap();
-    let deleted = from(json!({"action":"delete","id":bot.id,"expected":expected}))
+    let mut deleted = from(json!({"action":"delete","id":bot.id,"expected":expected}))
         .await
         .unwrap();
+    // The device hears exactly which chats the delete removed (none here: no chat of the bot was written or open).
+    assert_eq!(deleted["deleted"], json!([]));
+    deleted.as_object_mut().unwrap().remove("deleted");
     assert_eq!(deleted, host.bots_share());
     assert!(host.bot_named("Ada!").is_err());
     from(json!({"action":"create","name":"Purpose","purpose":"Find regressions."}))

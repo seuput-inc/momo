@@ -99,6 +99,22 @@ impl DeletePlan {
         json!({ "chats": chats, "workers": workers, "kept": kept, "digest": crate::hex(&hash.finalize()) })
     }
 
+    /// What a completed delete removed, for the owner's views to drop exactly that: each chat, worker and native or
+    /// hosted session (`path`, a tab-only chat's tab id) and the paired computer it was on (`device`). A kept worker
+    /// is not in it: its session stays.
+    pub(super) fn deleted(&self) -> Value {
+        Value::Array(
+            self.0
+                .iter()
+                .filter(|(_, action)| **action != Action::Keep)
+                .map(|((device, path), _)| match device {
+                    Some(device) => json!({ "path": path, "device": device }),
+                    None => json!({ "path": path }),
+                })
+                .collect(),
+        )
+    }
+
     pub(super) fn chats(&self) -> impl Iterator<Item = &String> {
         self.0
             .iter()

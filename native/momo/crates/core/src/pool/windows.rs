@@ -185,12 +185,15 @@ impl Ctx {
         win: i64,
         device: Option<&str>,
         hosted: bool,
+        backend: Option<crate::agent::BackendId>,
         query: Value,
     ) -> R<Option<AcquireSlot>> {
         // A session the user deleted never comes back as a tab, whoever asks (a layout, a marker, a reopen; a hosted
-        // view names the host's own file). Main answers the rest: a handle still held, a worktree being removed.
+        // view names the host's own file). Main answers the rest: a handle still held, a worktree being removed. A
+        // backend's native session id is blocked only by that backend's tombstone: another backend's session that
+        // shares the id still opens.
         let deleted = query["sessionPath"].as_str().is_some_and(|path| {
-            crate::sessions::deleted::has(path, if hosted { None } else { device })
+            crate::sessions::deleted::has_of(path, if hosted { None } else { device }, backend)
         });
         let blocked = deleted || self.ask("blocked", query).await?.as_bool() == Some(true);
         let slot = self.with(|pool| {
@@ -229,12 +232,19 @@ impl Ctx {
     /// `acquire`: true when the tab was created (main holds its sidecar then); `added` says whether the pool holds an
     /// entry even though a step after it threw, as the TypeScript's `catch` left it.
     pub(super) async fn acquire(&self, args: Acquire, restored: Option<&Value>) -> R<(bool, bool)> {
+        let effective_backend = args.backend.or_else(|| {
+            restored
+                .and_then(|r| r.get("backend"))
+                .filter(|v| !v.is_null())
+                .and_then(|v| serde_json::from_value::<crate::agent::BackendId>(v.clone()).ok())
+        });
         let Some(slot) = self
             .acquire_slot(
                 &args.tab,
                 args.win,
                 args.device.as_deref(),
                 false,
+                effective_backend,
                 json!({
                     "tab": args.tab, "sessionPath": args.session_path, "device": args.device, "cwd": args.cwd,
                 }),
@@ -244,12 +254,6 @@ impl Ctx {
             return Ok((false, self.with(|pool| pool.has(&args.tab))));
         };
         let tab = args.tab;
-        let effective_backend = args.backend.or_else(|| {
-            restored
-                .and_then(|r| r.get("backend"))
-                .filter(|v| !v.is_null())
-                .and_then(|v| serde_json::from_value::<crate::agent::BackendId>(v.clone()).ok())
-        });
         let effective_account_id = args.account_id.clone().or_else(|| {
             restored
                 .and_then(|r| r.get("accountId"))
@@ -438,6 +442,7 @@ impl Ctx {
                 win,
                 None,
                 true,
+                None,
                 json!({"tab": tab, "sessionPath": session_path, "cwd": "", "hosted": true}),
             )
             .await?

@@ -171,7 +171,7 @@ impl RedeliverDeps for OutboxTabs<'_> {
 }
 
 fn with_command_outcome(mut state: Value, mut answer: Value) -> Value {
-    for field in ["refused", "deleteChanged", "itemBatchResult"] {
+    for field in ["refused", "deleteChanged", "deleted", "itemBatchResult"] {
         if let Some(value) = answer.get_mut(field) {
             state[field] = value.take();
         }
@@ -680,7 +680,9 @@ impl AgentControl {
         }
     }
 
-    pub(crate) async fn delete_bot(&self, id: &str, expected: &Value) -> R<Option<Value>> {
+    /// `{deleteChanged}`: the plan changed since `expected` and nothing more was deleted; `{deleted}`: done, naming every
+    /// chat session (or tab-only chat's tab id) the delete removed (`DeletePlan::deleted`).
+    pub(crate) async fn delete_bot(&self, id: &str, expected: &Value) -> R<Value> {
         let _guard = self.bot_moves.lock().await;
         let bot = self.bot_named(id)?;
         let plan = self.bot_delete_plan(&bot).await?;
@@ -689,7 +691,7 @@ impl AgentControl {
         }
         let actual = plan.preview(id);
         if &actual != expected {
-            return Ok(Some(actual));
+            return Ok(json!({ "deleteChanged": actual }));
         }
         self.return_bot_asks(id).await?;
         // A stored chat first discovered here must still identify its wakes and held mail after a partial delete.
@@ -752,7 +754,7 @@ impl AgentControl {
         // A chat may have appeared in another window while its siblings were closing.
         let remaining = self.bot_delete_plan(&self.bot_named(id)?).await?;
         if !plan.covers(&remaining) {
-            return Ok(Some(remaining.preview(id)));
+            return Ok(json!({ "deleteChanged": remaining.preview(id) }));
         }
         self.items().remove_bot(id).map_err(item_store_error)?;
         self.rooms().remove_bot(id);
@@ -766,7 +768,7 @@ impl AgentControl {
         self.bots().remove(id).map_err(Fail::Tool)?;
         self.tell_quiet_folders();
         self.bots_changed();
-        Ok(None)
+        Ok(json!({ "deleted": plan.deleted() }))
     }
 
     /// One quiet note (no turn) into the session file `session_path` on this computer: handed to the tab that holds it
@@ -2451,12 +2453,11 @@ impl AgentControl {
                 let bot = self.bot_named(&id)?;
                 return Ok(self.bot_delete_plan(&bot).await?.preview(&bot.id));
             }
+            // The reply names what changed (`deleteChanged`) or the chats the delete closed (`deleted`): what the
+            // owner's views drop, and nothing else.
             "delete" => {
-                if let Some(preview) = self.delete_bot(&id, &request["expected"]).await? {
-                    let mut state = self.bots_state();
-                    state["deleteChanged"] = preview;
-                    return Ok(state);
-                }
+                let outcome = self.delete_bot(&id, &request["expected"]).await?;
+                return Ok(with_command_outcome(self.bots_state(), outcome));
             }
             "item" | "itemBatch" => {
                 let outcome = self.owner_item(&request, false).await?;

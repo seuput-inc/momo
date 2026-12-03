@@ -156,8 +156,14 @@ impl Checks {
         Ok(Some(disk_session_has_content(path)))
     }
 
-    async fn deleted(&self, path: &str, device: Option<&str>) -> Result<bool, Fault> {
-        Ok(crate::sessions::deleted::has(path, device))
+    /// `backend`: a Provider CLI / Direct API tab's backend, whose native session id another backend may share.
+    async fn deleted(
+        &self,
+        path: &str,
+        device: Option<&str>,
+        backend: Option<crate::agent::BackendId>,
+    ) -> Result<bool, Fault> {
+        Ok(crate::sessions::deleted::has_of(path, device, backend))
     }
 }
 
@@ -299,7 +305,7 @@ async fn sanitize(
         // A deleted session's tab is gone with it: never a fresh tab in its folder, which is kept only for a file that
         // is missing without having been deleted (a session never written).
         if let Some(stored) = &stored
-            && checks.deleted(stored, device.as_deref()).await?
+            && checks.deleted(stored, device.as_deref(), backend).await?
         {
             drops.push(drop("deleted"));
             continue;

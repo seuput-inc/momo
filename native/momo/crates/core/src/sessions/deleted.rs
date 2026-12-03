@@ -12,6 +12,11 @@
 //! read the same way; a paired device's path is compared as it came. Saved through `write_kept`: on a full disk the
 //! tombstone stays in memory and is saved when there is room.
 //!
+//! A Provider CLI / Direct API session is named by its native id, which two backends may share on one computer (a Claude
+//! Code and a Codex session can carry the same id): its tombstone carries the `backend` that owned it and blocks only
+//! that backend's session. A tombstone with no `backend` (every stock `.jsonl` one, and a paired device's notice that
+//! names none) blocks the path whatever asks; a question that names no backend is blocked by any tombstone of the path.
+//!
 //! A session handed to a paired computer (`remote::handoff` on the receiving side) is a tombstone here too, carrying
 //! the transfer: pending from before the first byte crosses until the other computer confirms it took the session
 //! (the tombstone then names its path there) or durably refused it (the entry goes). Pending blocks every revival
@@ -25,6 +30,7 @@ use serde::Deserialize;
 use serde_json::value::RawValue;
 use serde_json::{Value, json};
 
+use crate::agent::BackendId;
 use crate::agentctl::service::host::node_resolve;
 use crate::disk::saves::{waiting_content, write_kept};
 use crate::hub::{Kind, Out, Outcome, params};
@@ -41,6 +47,8 @@ struct Tombstone {
     at: f64,
     /// The session was handed to a paired computer (`session-mutations.ts` `handOffSession`), not deleted.
     handoff: Option<Handoff>,
+    /// The Provider CLI / Direct API backend whose native session this was; `None`: any (a stock `.jsonl` file).
+    backend: Option<BackendId>,
 }
 
 /// A hand-over of this computer's session to the paired computer `device`, under the transfer `id`. While `to` is
@@ -73,6 +81,9 @@ impl Tombstone {
             }
             value["handoff"] = moved;
         }
+        if let Some(backend) = self.backend {
+            value["backend"] = json!(backend);
+        }
         value
     }
 }
@@ -93,10 +104,31 @@ fn handoff_of(item: &Value) -> Option<Handoff> {
     })
 }
 
+/// A backend that scopes a tombstone: never stock omp, whose sessions are files named by their own path.
+fn scoped(backend: Option<BackendId>) -> Option<BackendId> {
+    backend.filter(|backend| *backend != BackendId::Omp)
+}
+
 fn key(path: &str, device: Option<&str>) -> String {
     match device {
         Some(device) => format!("{device}\0{path}"),
         None => format!("\0{}", node_resolve(path)),
+    }
+}
+
+/// A backend's native session id is no path: it is kept as it came, under the backend that owned it.
+fn backend_key(path: &str, device: Option<&str>, backend: BackendId) -> String {
+    format!(
+        "{}\u{1}{}\0{path}",
+        backend.canonical_name(),
+        device.unwrap_or("")
+    )
+}
+
+fn key_of(path: &str, device: Option<&str>, backend: Option<BackendId>) -> String {
+    match scoped(backend) {
+        Some(backend) => backend_key(path, device, backend),
+        None => key(path, device),
     }
 }
 
@@ -139,7 +171,11 @@ impl Store {
                 .and_then(Value::as_str)
                 .filter(|device| !device.is_empty());
             let at = item.get("at").and_then(Value::as_f64).unwrap_or(0.0);
-            let key = key(path, device);
+            let backend = scoped(
+                item.get("backend")
+                    .and_then(|backend| serde_json::from_value::<BackendId>(backend.clone()).ok()),
+            );
+            let key = key_of(path, device, backend);
             if !store.entries.contains_key(&key) {
                 store.order.push(key.clone());
             }
@@ -150,6 +186,7 @@ impl Store {
                     device: device.map(str::to_owned),
                     at,
                     handoff: handoff_of(&item),
+                    backend,
                 },
             );
         }
@@ -157,21 +194,50 @@ impl Store {
     }
 
     fn get(&self, path: &str, device: Option<&str>) -> Option<&Tombstone> {
-        self.entries.get(&key(path, device))
+        self.get_of(path, device, None)
     }
 
-    fn add(&mut self, path: &str, device: Option<&str>, at: f64) {
-        self.insert(path, device, at, None);
+    /// The tombstone that blocks `path` (on `device`) for `backend`: its own backend's, or one that names none. A
+    /// question naming no backend is blocked by any backend's tombstone of the path.
+    fn get_of(
+        &self,
+        path: &str,
+        device: Option<&str>,
+        backend: Option<BackendId>,
+    ) -> Option<&Tombstone> {
+        if let Some(found) = self.entries.get(&key(path, device)) {
+            return Some(found);
+        }
+        match scoped(backend) {
+            Some(backend) => self.entries.get(&backend_key(path, device, backend)),
+            // Stock files are never a backend's: no scan for them.
+            None if path.ends_with(".jsonl") => None,
+            None => self.entries.values().find(|entry| {
+                entry.backend.is_some() && entry.path == path && entry.device.as_deref() == device
+            }),
+        }
+    }
+
+    fn add(&mut self, path: &str, device: Option<&str>, at: f64, backend: Option<BackendId>) {
+        self.insert(path, device, at, None, backend);
         self.save();
     }
 
-    fn insert(&mut self, path: &str, device: Option<&str>, at: f64, handoff: Option<Handoff>) {
-        let key = key(path, device);
+    fn insert(
+        &mut self,
+        path: &str,
+        device: Option<&str>,
+        at: f64,
+        handoff: Option<Handoff>,
+        backend: Option<BackendId>,
+    ) {
+        let backend = scoped(backend);
+        let key = key_of(path, device, backend);
         self.order.retain(|known| *known != key);
         self.order.push(key.clone());
-        let path = match device {
-            Some(_) => path.to_owned(),
-            None => node_resolve(path),
+        let path = match (device, backend) {
+            (None, None) => node_resolve(path),
+            _ => path.to_owned(),
         };
         self.entries.insert(
             key,
@@ -180,6 +246,7 @@ impl Store {
                 device: device.map(str::to_owned),
                 at,
                 handoff,
+                backend,
             },
         );
         // A pending hand-over never ages out: forgetting it would let the session run here while the other computer
@@ -212,7 +279,7 @@ impl Store {
             device: device.to_owned(),
             to: None,
         };
-        self.insert(path, None, at, Some(handoff));
+        self.insert(path, None, at, Some(handoff), None);
         if let Err(fault) = self.save_checked() {
             self.remove(path, None);
             return Err(fault);
@@ -326,9 +393,15 @@ fn now_ms() -> f64 {
 
 /// Whether the profile's record names the session at `path` (on `device`, or this computer).
 pub(crate) fn has(path: &str, device: Option<&str>) -> bool {
+    has_of(path, device, None)
+}
+
+/// Whether the profile's record blocks `backend`'s session at `path` (on `device`, or this computer): another
+/// backend's tombstone of the same native id does not.
+pub(crate) fn has_of(path: &str, device: Option<&str>, backend: Option<BackendId>) -> bool {
     let current = stores().current.clone();
     with(current.as_deref(), |store| {
-        store.get(path, device).is_some()
+        store.get_of(path, device, backend).is_some()
     })
 }
 
@@ -336,7 +409,7 @@ pub(crate) fn has(path: &str, device: Option<&str>) -> bool {
 pub(crate) fn add(path: &str, device: Option<&str>) {
     let current = stores().current.clone();
     with(current.as_deref(), |store| {
-        store.add(path, device, now_ms())
+        store.add(path, device, now_ms(), None)
     });
 }
 
@@ -391,6 +464,9 @@ struct Of {
     /// Where that computer keeps the session it took (`handoffSettle`); absent: it refused it.
     #[serde(default)]
     to: Option<String>,
+    /// The Provider CLI / Direct API backend a native session id belongs to (`has`, `which`, `at`, `add`).
+    #[serde(default)]
+    backend: Option<BackendId>,
 }
 
 fn call(_: u64, method: &str, raw: &RawValue) -> Outcome {
@@ -399,18 +475,21 @@ fn call(_: u64, method: &str, raw: &RawValue) -> Outcome {
         Err(fault) => return Outcome::Now(Err(fault)),
     };
     let device = of.device.as_deref();
+    let backend = of.backend;
     let file = of.file.as_deref();
     let value = match method {
-        "has" => json!(with(file, |store| store.get(&of.path, device).is_some())),
+        "has" => json!(with(file, |store| store
+            .get_of(&of.path, device, backend)
+            .is_some())),
         // Which of `paths` are deleted: one answer per path, in order (a session list's filter in one call).
         "which" => json!(with(file, |store| of
             .paths
             .iter()
-            .map(|path| store.get(path, device).is_some())
+            .map(|path| store.get_of(path, device, backend).is_some())
             .collect::<Vec<_>>())),
         "at" => with(file, |store| {
             store
-                .get(&of.path, device)
+                .get_of(&of.path, device, backend)
                 .map_or(Value::Null, |entry| Tombstone::json(entry)["at"].clone())
         }),
         // When the saved session `id` was deleted, on any device (stock names a session file `<time>_<id>.jsonl`).
@@ -432,7 +511,7 @@ fn call(_: u64, method: &str, raw: &RawValue) -> Outcome {
         "list" => Value::Array(with(file, |store| store.list())),
         "add" => {
             let at = of.at.unwrap_or_else(now_ms);
-            with(file, |store| store.add(&of.path, device, at));
+            with(file, |store| store.add(&of.path, device, at, backend));
             // This computer's session takes its links along; a paired host's file keeps them there.
             if let (Some(file), None) = (file, device) {
                 crate::prefs::session_links::drop_session(
@@ -483,8 +562,8 @@ mod tests {
     fn a_tombstone_is_kept_per_computer_and_read_back_by_a_new_store() {
         let file = folder("kept").join("deleted-sessions.json");
         let mut store = Store::load(Some(file.clone()));
-        store.add("/work/./a.jsonl", None, 1.0);
-        store.add("/remote/b.jsonl", Some("dev1"), 2.0);
+        store.add("/work/./a.jsonl", None, 1.0, None);
+        store.add("/remote/b.jsonl", Some("dev1"), 2.0, None);
         assert!(store.get("/work/a.jsonl", None).is_some());
         assert!(store.get("/remote/b.jsonl", None).is_none());
         assert!(store.get("/remote/b.jsonl", Some("dev1")).is_some());
@@ -511,10 +590,10 @@ mod tests {
     fn the_oldest_go_first_and_a_second_delete_is_the_newest() {
         let mut store = Store::load(None);
         for index in 0..MAX_TOMBSTONES {
-            store.add(&format!("/s/{index}.jsonl"), Some("d"), index as f64);
+            store.add(&format!("/s/{index}.jsonl"), Some("d"), index as f64, None);
         }
-        store.add("/s/0.jsonl", Some("d"), 9e9);
-        store.add("/s/new.jsonl", Some("d"), 9e9);
+        store.add("/s/0.jsonl", Some("d"), 9e9, None);
+        store.add("/s/new.jsonl", Some("d"), 9e9, None);
         assert_eq!(store.order.len(), MAX_TOMBSTONES);
         assert!(store.get("/s/0.jsonl", Some("d")).is_some());
         assert!(store.get("/s/1.jsonl", Some("d")).is_none());
@@ -588,7 +667,7 @@ mod tests {
             .begin_handoff("/s/pending.jsonl", "t", "mini", 0.0)
             .unwrap();
         for index in 0..MAX_TOMBSTONES + 5 {
-            store.add(&format!("/s/{index}.jsonl"), None, index as f64);
+            store.add(&format!("/s/{index}.jsonl"), None, index as f64, None);
         }
         assert_eq!(store.order.len(), MAX_TOMBSTONES);
         assert!(store.get("/s/pending.jsonl", None).is_some());
@@ -596,9 +675,47 @@ mod tests {
     }
 
     #[test]
+    fn a_native_tombstone_blocks_only_its_own_backend() {
+        use crate::agent::{DirectApiProvider, ProviderCliKind};
+        let claude = BackendId::ProviderCli(ProviderCliKind::ClaudeCode);
+        let codex = BackendId::ProviderCli(ProviderCliKind::Codex);
+        let direct = BackendId::DirectApi(DirectApiProvider::Anthropic);
+        let file = folder("backend").join("deleted-sessions.json");
+        let mut store = Store::load(Some(file.clone()));
+        store.add("id1", None, 1.0, Some(claude));
+        assert!(store.get_of("id1", None, Some(claude)).is_some());
+        assert!(store.get_of("id1", None, Some(codex)).is_none());
+        assert!(store.get_of("id1", None, Some(direct)).is_none());
+        // A question that names no backend is blocked by any backend's tombstone of the id.
+        assert!(store.get_of("id1", None, None).is_some());
+        // Kept with its backend and read back the same.
+        let again = Store::load(Some(file.clone()));
+        assert!(again.get_of("id1", None, Some(claude)).is_some());
+        assert!(again.get_of("id1", None, Some(codex)).is_none());
+        assert_eq!(
+            again.list(),
+            [
+                json!({ "path": "id1", "at": 1, "backend": { "kind": "provider_cli", "provider": "claude_code" } })
+            ]
+        );
+        // A paired device's native tombstone is scoped the same way.
+        store.add("id2", Some("mini"), 2.0, Some(codex));
+        assert!(store.get_of("id2", Some("mini"), Some(codex)).is_some());
+        assert!(store.get_of("id2", Some("mini"), Some(claude)).is_none());
+        assert!(store.get_of("id2", None, Some(codex)).is_none());
+        // Stock omp is no scope: its tombstones block the file whatever asks, as before.
+        store.add("/work/s.jsonl", None, 3.0, Some(BackendId::Omp));
+        assert!(store.get_of("/work/s.jsonl", None, Some(codex)).is_some());
+        assert!(store.get_of("/work/s.jsonl", None, None).is_some());
+        // An unscoped tombstone (an older record) still blocks every backend.
+        store.add("id3", None, 4.0, None);
+        assert!(store.get_of("id3", None, Some(codex)).is_some());
+    }
+
+    #[test]
     fn a_session_handed_back_clears_its_old_tombstone() {
         let mut store = Store::load(None);
-        store.add("/work/a.jsonl", None, 1.0);
+        store.add("/work/a.jsonl", None, 1.0, None);
         store.remove("/work/./a.jsonl", None);
         assert!(store.get("/work/a.jsonl", None).is_none());
     }

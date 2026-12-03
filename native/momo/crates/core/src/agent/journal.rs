@@ -576,26 +576,91 @@ impl JournalStore {
         Ok(ids)
     }
 
-    /// Read only the header to identify a closed session without loading its transcript.
+    /// Read only the header to identify a closed session without loading its transcript. A root that is a link out of
+    /// its profile folder is refused (`trusted_root`), and so is a journal that is a link: never a file elsewhere.
     pub(crate) fn header(&self, id: &str) -> Result<Option<JournalHeader>, AgentError> {
-        let file = match fs::File::open(self.path_for(id)?) {
+        let path = self.path_for(id)?;
+        if !self.trusted_root()? {
+            return Ok(None);
+        }
+        // A link or other non-file in the root is no journal: skipped, as a file of another name is.
+        let meta = match regular_journal(&path) {
+            Ok(Some(meta)) => meta,
+            Ok(None) | Err(AgentError::InvalidSpec { .. }) => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        let file = match fs::File::open(&path) {
             Ok(file) => file,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(error.into()),
         };
-        let mut line = Vec::new();
-        BufReader::new(file).read_until(b'\n', &mut line)?;
-        Ok(match serde_json::from_slice(&line) {
-            Ok(JournalEntry::Header(header)) if header.journal_id == id => Some(header),
-            _ => None,
-        })
+        same_journal_file(&meta, &file.metadata()?)?;
+        Ok(read_journal_header(file, id)?)
     }
 
-    /// Deletes a journal file from disk, returning `true` if a file was removed.
+    /// Whether `root` exists as a real directory inside its parent (the profile folder): false when it does not exist
+    /// yet; an error when it is a symlink or a Windows junction, is no directory, or resolves anywhere but
+    /// `<real parent>/<its name>`, so nothing outside the profile is read or deleted through it.
+    fn trusted_root(&self) -> Result<bool, AgentError> {
+        let meta = match fs::symlink_metadata(&self.root) {
+            Ok(meta) => meta,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+            Err(error) => return Err(error.into()),
+        };
+        // `is_symlink` is true for a Windows junction too (a name-surrogate reparse point).
+        if meta.file_type().is_symlink() || !meta.is_dir() {
+            return Err(untrusted_journal(&self.root, "is not a real directory"));
+        }
+        let (Some(parent), Some(name)) = (self.root.parent(), self.root.file_name()) else {
+            return Err(untrusted_journal(&self.root, "has no profile folder"));
+        };
+        let parent = if parent.as_os_str().is_empty() {
+            Path::new(".")
+        } else {
+            parent
+        };
+        let real_root = fs::canonicalize(&self.root)?;
+        let real_parent = fs::canonicalize(parent)?;
+        if real_root != real_parent.join(name) || !real_root.starts_with(&real_parent) {
+            return Err(untrusted_journal(&self.root, "escapes its profile folder"));
+        }
+        Ok(true)
+    }
+
+    /// Deletes a journal file from disk, returning `true` if a file was removed. Only a regular file (never a link)
+    /// under a trusted root (`trusted_root`) whose first line is this journal's `JournalHeader` is removed: a bot's
+    /// or a session's delete never reaches a file outside the profile or another journal.
     pub fn delete(&self, journal_id: &str) -> Result<bool, AgentError> {
         let path = self.path_for(journal_id)?;
         let lock = journal_lock_for(&path);
         let _guard = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if !self.trusted_root()? {
+            return Ok(false);
+        }
+        let Some(before) = regular_journal(&path)? else {
+            return Ok(false);
+        };
+        let file = match fs::File::open(&path) {
+            Ok(file) => file,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+            Err(error) => return Err(error.into()),
+        };
+        same_journal_file(&before, &file.metadata()?)?;
+        // The header names the stem (`direct:<id>` is the same journal as `<id>`).
+        if read_journal_header(file, validate_journal_id(journal_id)?)?.is_none() {
+            return Err(untrusted_journal(
+                &path,
+                "does not start with this journal's header",
+            ));
+        }
+        // Checked again right before the unlink: a root or file swapped for a link meanwhile is refused.
+        if !self.trusted_root()? {
+            return Ok(false);
+        }
+        let Some(after) = regular_journal(&path)? else {
+            return Ok(false);
+        };
+        same_journal_file(&before, &after)?;
         match fs::remove_file(&path) {
             Ok(()) => Ok(true),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
@@ -603,6 +668,63 @@ impl JournalStore {
         }
     }
 }
+
+fn untrusted_journal(path: &Path, why: &str) -> AgentError {
+    AgentError::InvalidSpec {
+        message: format!("Journal path `{}` {why}", path.display()),
+    }
+}
+
+/// The journal at `path` without following a link: `None` when it does not exist, an error when it is a link or no
+/// regular file.
+fn regular_journal(path: &Path) -> Result<Option<fs::Metadata>, AgentError> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_symlink() || !meta.is_file() => {
+            Err(untrusted_journal(path, "is not a regular file"))
+        }
+        Ok(meta) => Ok(Some(meta)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error.into()),
+    }
+}
+
+/// The file opened (or found again) is the one checked: a regular file, the same inode on Unix.
+fn same_journal_file(checked: &fs::Metadata, now: &fs::Metadata) -> Result<(), AgentError> {
+    let same = now.is_file() && {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt as _;
+            checked.dev() == now.dev() && checked.ino() == now.ino()
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = checked;
+            true
+        }
+    };
+    if same {
+        Ok(())
+    } else {
+        Err(AgentError::InvalidSpec {
+            message: "Journal file changed while it was checked".to_owned(),
+        })
+    }
+}
+
+/// The first line of `file` as the `JournalHeader` of `id`; `None` when it is no such header.
+fn read_journal_header(file: fs::File, id: &str) -> std::io::Result<Option<JournalHeader>> {
+    let mut line = Vec::new();
+    BufReader::new(file)
+        .take(MAX_HEADER_LINE_BYTES)
+        .read_until(b'\n', &mut line)?;
+    Ok(match serde_json::from_slice(&line) {
+        Ok(JournalEntry::Header(header)) if header.journal_id == id => Some(header),
+        _ => None,
+    })
+}
+
+/// The longest header line read back (a header holds a system prompt, never a transcript).
+const MAX_HEADER_LINE_BYTES: u64 = 4 * 1024 * 1024;
 
 /// Accumulates `delta` into `total` safely (saturating integer counters, additive optional cost).
 pub fn accumulate_usage(total: &mut TokenUsage, delta: &TokenUsage) {
@@ -1192,6 +1314,80 @@ mod tests {
     use super::*;
     use crate::agent::backends::direct_api::RecordedToolCall;
     use crate::agent::types::DirectApiProvider;
+
+    /// Points `link` at the directory `target`: a symlink on Unix, a junction on Windows (no privilege needed).
+    fn redirect_dir(target: &Path, link: &Path) {
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(target, link).unwrap();
+        #[cfg(windows)]
+        {
+            let status = std::process::Command::new("cmd")
+                .args(["/D", "/C", "mklink", "/J"])
+                .arg(link)
+                .arg(target)
+                .stdout(std::process::Stdio::null())
+                .status()
+                .unwrap();
+            assert!(status.success(), "mklink /J failed");
+        }
+    }
+
+    #[test]
+    fn a_redirected_journal_root_refuses_delete_and_header_reads() {
+        let dir = tempfile::tempdir().unwrap();
+        let profile = dir.path().join("profile");
+        let outside = dir.path().join("outside");
+        fs::create_dir_all(&profile).unwrap();
+        fs::create_dir_all(&outside).unwrap();
+        let backend = BackendId::DirectApi(DirectApiProvider::Anthropic);
+        // A real journal outside the profile, reached through a redirected `agent-journals`.
+        JournalStore::new(&outside)
+            .create_if_absent(&JournalHeader::new("victim", backend))
+            .unwrap();
+        let root = profile.join("agent-journals");
+        redirect_dir(&outside, &root);
+        let store = JournalStore::new(&root);
+        assert!(store.delete("victim").is_err());
+        assert!(store.header("victim").is_err());
+        assert!(outside.join("victim.jsonl").is_file());
+    }
+
+    #[test]
+    fn delete_removes_only_a_regular_journal_with_its_own_header() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("agent-journals");
+        let store = JournalStore::new(&root);
+        // No root yet: nothing to delete.
+        assert!(!store.delete("sess").unwrap());
+        let backend = BackendId::DirectApi(DirectApiProvider::Anthropic);
+        store
+            .create_if_absent(&JournalHeader::new("sess", backend))
+            .unwrap();
+        // A file of the right name whose header names another journal is not this journal.
+        fs::write(
+            root.join("other.jsonl"),
+            format!(
+                "{}\n",
+                serde_json::to_string(&JournalEntry::Header(JournalHeader::new("sess", backend)))
+                    .unwrap()
+            ),
+        )
+        .unwrap();
+        assert!(store.delete("other").is_err());
+        assert!(root.join("other.jsonl").is_file());
+        // A file with no header at all is refused too.
+        fs::write(root.join("bare.jsonl"), "not a header\n").unwrap();
+        assert!(store.delete("bare").is_err());
+        assert!(root.join("bare.jsonl").is_file());
+        assert!(store.delete("sess").unwrap());
+        assert!(!root.join("sess.jsonl").exists());
+        // A Direct API id names the same journal with or without its `direct:` prefix.
+        store
+            .create_if_absent(&JournalHeader::new("direct-one", backend))
+            .unwrap();
+        assert!(store.delete("direct:direct-one").unwrap());
+        assert!(!root.join("direct-one.jsonl").exists());
+    }
 
     #[test]
     fn writes_and_reloads_messages_tool_calls_usage_and_metadata() {

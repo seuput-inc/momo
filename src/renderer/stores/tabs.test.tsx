@@ -4113,7 +4113,7 @@ describe("a command for a starting tab", () => {
 });
 
 describe("bot deletion tab pruning and close deadlock guards (P1-2 / P1-3)", () => {
-	it("prunes every open and remembered tab referencing a deleted bot immediately", async () => {
+	it("prunes every open, ghost and remembered tab core confirmed the deleted bot removed", async () => {
 		useTabsStore.setState({
 			tabs: [
 				{ id: "t-main", cwd: "/work/app", kind: "agent", status: "ready", unreadDone: false },
@@ -4150,7 +4150,11 @@ describe("bot deletion tab pruning and close deadlock guards (P1-2 / P1-3)", () 
 
 		await useTabsStore.getState().pruneDeletedBotTabs({
 			id: "qa-temp-bot",
-			folder: "/home/u/.omp/bots/qa-temp-bot",
+			deleted: [
+				{ path: "native-bot-id" },
+				{ path: "t-bot-ghost" },
+				{ path: "/home/u/.omp/bots/qa-temp-bot/old.jsonl" },
+			],
 		});
 
 		const state = useTabsStore.getState();
@@ -4159,7 +4163,7 @@ describe("bot deletion tab pruning and close deadlock guards (P1-2 / P1-3)", () 
 		expect(state.closedTabs.map(c => c.sessionPath)).toEqual(["/work/app/keep.jsonl"]);
 	});
 
-	it("keeps moved chats, other-bot tabs, sibling-prefix folders, and busy tabs intact when pruning a deleted bot (B3)", async () => {
+	it("closes only core-confirmed tabs: moved chats, other-bot tabs, sibling folders and busy tabs stay (B3)", async () => {
 		const botFolder = "/home/u/.omp/bots/qa-temp-bot";
 		useTabsStore.setState({
 			tabs: [
@@ -4231,14 +4235,13 @@ describe("bot deletion tab pruning and close deadlock guards (P1-2 / P1-3)", () 
 
 		await useTabsStore.getState().pruneDeletedBotTabs({
 			id: "qa-temp-bot",
-			folder: botFolder,
-			sessions: ["/sessions/qa-temp-bot/home.jsonl"],
-			otherBotSessions: ["/sessions/other-bot/chat.jsonl", "/sessions/other-bot/closed.jsonl"],
+			// Core's confirmed list: the owned subfolder tab, the busy tab (refused while it runs) and the closed home.
+			deleted: [{ path: "t-owned-sub" }, { path: "t-busy" }, { path: "/sessions/qa-temp-bot/home.jsonl" }],
 		});
 
 		const state = useTabsStore.getState();
 		expect(state.tabs.map(t => t.id)).toEqual(["t-main", "t-moved", "t-other-bot", "t-sibling", "t-busy"]);
-		// Only the confirmed owned idle tab asked host to close, and with rejectIfBusy: true:
+		// Only the confirmed owned idle tab is closed on the host, with rejectIfBusy: true (the busy one refuses first):
 		expect(omp.tabs.close).toHaveBeenCalledTimes(1);
 		expect(omp.tabs.close).toHaveBeenCalledWith("t-owned-sub", undefined, { rejectIfBusy: true });
 		// Other bot's closed tab + moved user project's closed tab stay; deleted bot's closed tab is pruned:
@@ -4246,6 +4249,36 @@ describe("bot deletion tab pruning and close deadlock guards (P1-2 / P1-3)", () 
 			"/sessions/other-bot/closed.jsonl",
 			"/sessions/user-project/moved-closed.jsonl",
 		]);
+	});
+
+	it("an empty confirmed list closes nothing: a chat moved into a subfolder and a tab opened since stay (B3)", async () => {
+		const botFolder = "/home/u/.omp/bots/qa-temp-bot";
+		useTabsStore.setState({
+			tabs: [
+				{
+					id: "t-moved-sub",
+					cwd: `${botFolder}/sub`,
+					kind: "chat",
+					botChatId: "qa-temp-bot",
+					status: "ready",
+					unreadDone: false,
+					sessionPath: "/sessions/qa-temp-bot/moved.jsonl",
+				},
+				// Opened in the bot's folder after the delete was confirmed: idle, no session yet.
+				{ id: "t-after", cwd: botFolder, kind: "chat", status: "ready", unreadDone: false },
+			],
+			activeTabId: "t-after",
+			closedTabs: [{ sessionPath: "/sessions/qa-temp-bot/older.jsonl", cwd: botFolder, kind: "chat" }],
+		});
+		omp.tabs.list.mockResolvedValue([tabInfo("t-moved-sub", `${botFolder}/sub`), tabInfo("t-after", botFolder)]);
+		omp.tabs.close.mockResolvedValue(true);
+
+		await useTabsStore.getState().pruneDeletedBotTabs({ id: "qa-temp-bot", deleted: [] });
+
+		const state = useTabsStore.getState();
+		expect(state.tabs.map(t => t.id)).toEqual(["t-moved-sub", "t-after"]);
+		expect(omp.tabs.close).toHaveBeenCalledTimes(0);
+		expect(state.closedTabs.map(c => c.sessionPath)).toEqual(["/sessions/qa-temp-bot/older.jsonl"]);
 	});
 
 	it("deleting a bot via useBotsStore prunes its open tab and cleans workspaceLastUsed", async () => {
@@ -4284,7 +4317,7 @@ describe("bot deletion tab pruning and close deadlock guards (P1-2 / P1-3)", () 
 			],
 			activeTabId: "t-bot",
 		});
-		const botsCommand = vi.fn(async () => ({ bots: [], rooms: [] }));
+		const botsCommand = vi.fn(async () => ({ bots: [], rooms: [], deleted: [{ path: "t-bot" }] }));
 		(window as unknown as { omp: Record<string, unknown> }).omp.bots = {
 			command: botsCommand,
 		};

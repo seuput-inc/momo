@@ -4160,6 +4160,7 @@ export class LocalHostServices implements HostServices {
 						? this.#deps.sessionIndex.deleteSession(sessionPath, verifiedOwner)
 						: this.#deps.sessionIndex.deleteSession(sessionPath),
 				this,
+				verifiedOwner?.backend,
 			),
 		);
 		return null;

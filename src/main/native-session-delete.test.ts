@@ -244,6 +244,45 @@ describe("deleteNativeSessionJournal (B1 + B2)", () => {
 		expect(nativeJournalStem(ownerFor(claudeBackend, nativeId))).toBe(stem);
 	});
 
+	it("refuses a header Rust's JournalHeader would not read: missing or invalid version and createdAtMs (B1)", async () => {
+		const profileRoot = await makeTempDir("momo-profile-header-");
+		const journalsDir = path.join(profileRoot, "agent-journals");
+		await fs.mkdir(journalsDir, { recursive: true });
+		const backend: Exclude<IpcAgentBackendId, { kind: "omp" }> = { kind: "provider_cli", provider: "codex" };
+		const nativeId = "header-check";
+		const stem = cliJournalId("codex", nativeId);
+		const file = path.join(journalsDir, `${stem}.jsonl`);
+		const base = { type: "header", journalId: stem, backend };
+		for (const bad of [
+			{ ...base, createdAtMs: 1 },
+			{ ...base, version: 1 },
+			{ ...base, version: 0, createdAtMs: 1 },
+			{ ...base, version: 1.5, createdAtMs: 1 },
+			{ ...base, version: "1", createdAtMs: 1 },
+			{ ...base, version: 1, createdAtMs: -1 },
+			{ ...base, version: 1, createdAtMs: 1.25 },
+			{ ...base, version: 1, createdAtMs: "1700000000000" },
+			{ ...base, version: 1, createdAtMs: 1, metadata: { tab: 7 } },
+			{ ...base, version: 1, createdAtMs: 1, cwd: 3 },
+		]) {
+			const line = `${JSON.stringify(bad)}
+`;
+			await fs.writeFile(file, line);
+			const error = await deleteNativeSessionJournal(nativeId, ownerFor(backend, nativeId), profileRoot).catch(
+				(e: unknown) => e,
+			);
+			expect(ipcErrorCode(error)).toBe("invalid_session_path");
+			expect(await fs.readFile(file, "utf8")).toBe(line);
+		}
+		await fs.writeFile(
+			file,
+			`${JSON.stringify({ ...base, version: 1, createdAtMs: 0, cwd: "/w", metadata: { tab: "main" } })}
+`,
+		);
+		await deleteNativeSessionJournal(nativeId, ownerFor(backend, nativeId), profileRoot);
+		await expect(fs.access(file)).rejects.toThrow();
+	});
+
 	it("refuses immediately when agent-journals itself is a symlink pointing to an external directory (B2)", async () => {
 		const profileRoot = await makeTempDir("momo-profile-root-");
 		const externalDir = await makeTempDir("momo-external-journals-");

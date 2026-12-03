@@ -12,6 +12,7 @@
 import { existsSync } from "node:fs";
 import { canonicalLocalPath } from "../../resources/gui-bridge/stock-helper/session-path";
 import { codedError, ipcErrorCode } from "../shared/ipc-error-codes";
+import type { IpcAgentBackendId } from "../shared/ipc-types";
 import type { RpcCommand, RpcResponse } from "../shared/rpc-types";
 import { requireFileSession } from "../shared/wsl-session-ref";
 import { deletedSessions, type PendingHandoff } from "./deleted-sessions";
@@ -93,7 +94,9 @@ export function sessionDeleteInProgress(sessionPath: string, device?: string): b
 /**
  * `deviceTabs`: this computer's own delete of its own session. The paired devices' tabs on it here close first,
  * idle ones only, as another window's tab would; nothing closes while this computer's own tab runs it. The devices
- * hear the session was deleted (and record it) only once the stored file is gone.
+ * hear the session was deleted (and record it) only once the stored file is gone. `nativeBackend`: the verified
+ * backend of a Provider CLI / Direct API native session id, whose tombstone then blocks only that backend's session
+ * (another backend may hold a session of the same id on this computer).
  */
 export async function deleteSession(
 	tabs: SessionTabs,
@@ -101,6 +104,7 @@ export async function deleteSession(
 	device: string | undefined,
 	deleteStored: () => Promise<unknown>,
 	deviceTabs?: DeviceSessionTabs,
+	nativeBackend?: IpcAgentBackendId,
 ): Promise<void> {
 	requireFileSession(sessionPath);
 	const key = deleteLockKey(sessionPath, device);
@@ -117,7 +121,12 @@ export async function deleteSession(
 			throw codedError("session_running", "Session is currently running");
 		await waitSessionExited(tabs, candidates, device);
 		await deleteStored();
-		deletedSessions().add(sessionPath, device);
+		deletedSessions().add(
+			sessionPath,
+			device,
+			undefined,
+			nativeBackend && nativeBackend.kind !== "omp" ? nativeBackend : undefined,
+		);
 		for (const listener of deletedListeners) listener(sessionPath, device);
 		tellDevices?.();
 	} finally {

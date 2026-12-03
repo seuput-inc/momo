@@ -226,8 +226,33 @@ function readFirstLineSync(fd: number): string | null {
 	return buf.subarray(0, total).toString("utf8");
 }
 
+/** Rust `u32` / `u64` as `serde_json` reads them from a JSON number: a non-negative integer within range. */
+function isUnsignedInteger(value: unknown, max: number): value is number {
+	return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 && value <= max;
+}
+
+function isOptionalString(value: unknown): boolean {
+	return value === undefined || value === null || typeof value === "string";
+}
+
 /**
- * Validates that the open journal file's first line is a Rust `JournalEntry::Header` (`agent/journal.rs:580`)
+ * Whether `header` deserializes as Rust's `JournalHeader` (`agent/journal.rs`): `version: u32` (a written journal is
+ * at least version 1), `createdAtMs: u64`, the optional `cwd`/`model`/`systemPrompt` strings and the string-valued
+ * `metadata` map. A first line Rust would refuse is no journal of Momo's, whatever its id says.
+ */
+function isRustJournalHeader(header: Record<string, unknown>): boolean {
+	if (!isUnsignedInteger(header.version, 0xffff_ffff) || header.version < 1) return false;
+	if (!isUnsignedInteger(header.createdAtMs, Number.MAX_SAFE_INTEGER)) return false;
+	if (!isOptionalString(header.cwd) || !isOptionalString(header.model) || !isOptionalString(header.systemPrompt))
+		return false;
+	const metadata = header.metadata;
+	if (metadata === undefined || metadata === null) return true;
+	if (typeof metadata !== "object" || Array.isArray(metadata)) return false;
+	return Object.values(metadata).every(value => typeof value === "string");
+}
+
+/**
+ * Validates that the open journal file's first line is a complete Rust `JournalEntry::Header` (`agent/journal.rs`)
  * whose `journalId` equals `expectedStem` and whose `backend` matches `expectedBackend`.
  */
 function verifyJournalHeader(
@@ -246,6 +271,7 @@ function verifyJournalHeader(
 	if (!parsed || typeof parsed !== "object") return false;
 	const header = parsed as Record<string, unknown>;
 	if (header.type !== "header" || header.journalId !== expectedStem) return false;
+	if (!isRustJournalHeader(header)) return false;
 	const headerBackend = parseIpcAgentBackendId(header.backend);
 	return Boolean(headerBackend && ipcBackendsEqual(headerBackend, expectedBackend));
 }

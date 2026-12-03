@@ -79,6 +79,26 @@ describe("deleteSession", () => {
 		expect(deletedSessions().has("momo-pending-0a1b", "host-b")).toBe(true);
 	});
 
+	it("scopes a native session's tombstone to its backend: (claude, id1) is blocked, (codex, id1) is not", async () => {
+		const { fake } = tabs(true);
+		const claude = { kind: "provider_cli", provider: "claude_code" } as const;
+		const codex = { kind: "provider_cli", provider: "codex" } as const;
+		const nativeId = "shared-native-id1";
+		await deleteSession(fake, nativeId, undefined, async () => {}, undefined, claude);
+		expect(deletedSessions().has(nativeId, undefined, claude)).toBe(true);
+		expect(deletedSessions().has(nativeId, undefined, codex)).toBe(false);
+		expect(deletedSessions().has(nativeId, undefined, { kind: "direct_api", provider: "anthropic" })).toBe(false);
+		// The record keeps the backend that owned the id.
+		expect(deletedSessions().list()).toEqual([expect.objectContaining({ path: nativeId, backend: claude })]);
+		// On a paired device the same scope holds.
+		await deleteSession(fake, nativeId, "host-b", async () => {}, undefined, codex);
+		expect(deletedSessions().has(nativeId, "host-b", codex)).toBe(true);
+		expect(deletedSessions().has(nativeId, "host-b", claude)).toBe(false);
+		// Stock files stay unscoped, whoever asks.
+		await deleteSession(fake, "/s/stock.jsonl", undefined, async () => {}, undefined, { kind: "omp" });
+		expect(deletedSessions().has("/s/stock.jsonl", undefined, codex)).toBe(true);
+	});
+
 	it("refuses while the holding tab runs a turn or compacts, and keeps the file", async () => {
 		const { fake, calls } = tabs(false);
 		const deleteStored = vi.fn(async () => {});
