@@ -181,6 +181,31 @@ describe("Memory › Overview", () => {
 		expect(q("[data-memory-scope-failed]")).toBeNull();
 	});
 
+	it("an empty list with store counts not known yet is never 'nothing remembered'", async () => {
+		await mount(<MemoryOverview project={null} projects={[]} state={memoryState({ stats: null })} />);
+		const body = document.body.textContent ?? "";
+		expect(body).not.toContain("Nothing remembered yet");
+		expect(body).not.toContain("Nothing captured yet");
+		expect(text("[data-memory-scope]")).toBe("Not known yet");
+		expect(text("[data-memory-last]")).toBe("Not known yet");
+	});
+
+	it("Try again of the project list is disabled while a retry is in flight", async () => {
+		let retried = 0;
+		await mount(
+			<MemoryOverview
+				onRetryProjects={() => retried++}
+				project={null}
+				projects={[]}
+				projectsError="boom"
+				projectsRetrying
+				state={memoryState()}
+			/>,
+		);
+		expect(q("[data-memory-scope-failed] button")?.hasAttribute("disabled")).toBe(true);
+		expect(retried).toBe(0);
+	});
+
 	it("the terminal row connects and removes", async () => {
 		await mount(<MemoryOverview project={PROJECT} projects={[APP]} state={memoryState()} />);
 		await click(q('button[aria-label="Also use in the terminal omp"]'));

@@ -18,7 +18,7 @@ import { SettingsSection } from "../SettingsLayout";
 import { useSettingsNavigate } from "../settings-navigation";
 import { MemoryHandoffs } from "./MemoryHandoffs";
 import { MemoryMaintenance } from "./MemoryMaintenance";
-import { MemoryOverview } from "./MemoryOverview";
+import { isNothingRemembered, MemoryOverview } from "./MemoryOverview";
 import { MemoryPages } from "./MemoryPages";
 import { MemoryProfile } from "./MemoryProfile";
 import { MemorySearch, useSearchScope } from "./MemorySearch";
@@ -80,9 +80,15 @@ export function MemorySection({ sub }: { sub?: string }) {
 	const ready = state?.phase === "ready";
 	const projects = useMemoryRead<AiMemoryProject[]>(ready ? "projects" : null, () => window.omp.aiMemory.projects());
 	const project = useMemo(() => resolveProject(projects.data ?? [], picked, cwd), [projects.data, picked, cwd]);
-	// A read that failed or has not answered yet is never "nothing remembered": a list known from before stays shown.
-	const projectsError = projects.data ? null : projects.error;
+	// A read that failed or has not answered yet is never "nothing remembered": projects known from before stay shown,
+	// but a remembered empty list never hides the failure (an empty list is exactly what the failure leaves unknown).
+	const projectsError = (projects.data?.length ?? 0) > 0 ? null : projects.error;
 	const projectsLoading = ready && !projects.data && !projects.error;
+	const nothingRemembered = isNothingRemembered(
+		ready && !projectsLoading && !projectsError,
+		projects.data ?? [],
+		state?.stats ?? null,
+	);
 
 	const handoffCount = useOpenHandoffCount(ready ? project : null);
 	const [searchScope, setSearchScope] = useSearchScope();
@@ -151,6 +157,7 @@ export function MemorySection({ sub }: { sub?: string }) {
 						projects={projects.data ?? []}
 						projectsError={projectsError}
 						projectsLoading={projectsLoading}
+						projectsRetrying={projects.loading}
 						state={state}
 					/>
 				) : !ready ? (
@@ -166,15 +173,26 @@ export function MemorySection({ sub }: { sub?: string }) {
 									: "memory.overview.scope.failed",
 							)}
 						</p>
-						<Button icon={<RefreshCw />} onClick={projects.refresh} size="sm" variant="secondary">
+						<Button
+							icon={<RefreshCw />}
+							loading={projects.loading}
+							onClick={projects.refresh}
+							size="sm"
+							variant="secondary"
+						>
 							{t("memory.overview.retry")}
 						</Button>
 					</div>
 				) : !project && projectsLoading ? (
 					<SkeletonRows label={t("common.loading")} widths={[60, 74, 46]} />
-				) : !project ? (
+				) : !project && nothingRemembered ? (
 					<p className="py-3 text-sc-sm text-(--sc-text-muted)" data-memory-empty>
 						{t("memory.noProjects")}
+					</p>
+				) : !project ? (
+					// The list is empty but the store is not, or its counts are not known yet: never "nothing remembered".
+					<p className="py-3 text-sc-sm text-(--sc-text-muted)" data-memory-unsorted>
+						{t(state.stats ? "memory.overview.scope.unsorted" : "memory.overview.unknown")}
 					</p>
 				) : tab === "search" ? (
 					<MemorySearch project={project} scope={searchScope} />

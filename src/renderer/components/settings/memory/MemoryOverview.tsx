@@ -21,12 +21,33 @@ import { projectLabel } from "./MemorySection";
 import { useMemoryAction } from "./memory-ui";
 import { projectKey, useMemoryRead } from "./use-memory-read";
 
+/**
+ * "Nothing remembered": the project list was read and is empty AND the store's counts are known and all zero. Counts
+ * not known yet (`stats` null) or a list that failed or has not answered never read as empty. Overview and every tab
+ * of the Memory page decide it here, so they never disagree.
+ */
+export function isNothingRemembered(
+	listed: boolean,
+	projects: readonly AiMemoryProject[],
+	stats: AiMemoryState["stats"],
+): boolean {
+	return (
+		listed &&
+		projects.length === 0 &&
+		stats !== null &&
+		stats.pages === 0 &&
+		stats.sessions === 0 &&
+		stats.observations === 0
+	);
+}
+
 export function MemoryOverview({
 	state,
 	project,
 	projects,
 	projectsLoading = false,
 	projectsError = null,
+	projectsRetrying = false,
 	onRetryProjects,
 }: {
 	state: AiMemoryState;
@@ -36,6 +57,8 @@ export function MemoryOverview({
 	projectsLoading?: boolean;
 	/** Why the project list could not be read, while none is known: never shown as "nothing remembered". */
 	projectsError?: string | null;
+	/** A Try again of the project list is in flight: the button stays pressed so it never sends a second read. */
+	projectsRetrying?: boolean;
 	onRetryProjects?: () => void;
 }) {
 	const t = useT();
@@ -53,10 +76,8 @@ export function MemoryOverview({
 	const counts =
 		overview.data ??
 		(stats ? { pages: stats.pages, sessions: stats.sessions, observations: stats.observations } : null);
-	// "Nothing remembered" only when the list was read and is empty and the store holds nothing either.
 	const listed = ready && !projectsLoading && !projectsError;
-	const storeEmpty = !stats || (stats.pages === 0 && stats.sessions === 0 && stats.observations === 0);
-	const nothingRemembered = listed && projects.length === 0 && storeEmpty;
+	const nothingRemembered = isNothingRemembered(listed, projects, stats);
 
 	const act = async (name: string, work: () => Promise<void>, done?: string) => {
 		setBusy(name);
@@ -145,7 +166,13 @@ export function MemoryOverview({
 										)}
 									</span>
 									{onRetryProjects && (
-										<Button icon={<RefreshCw />} onClick={onRetryProjects} size="sm" variant="secondary">
+										<Button
+											icon={<RefreshCw />}
+											loading={projectsRetrying}
+											onClick={onRetryProjects}
+											size="sm"
+											variant="secondary"
+										>
 											{t("memory.overview.retry")}
 										</Button>
 									)}
@@ -160,7 +187,7 @@ export function MemoryOverview({
 											: nothingRemembered
 												? t("memory.overview.scope.none")
 												: listed
-													? t("memory.overview.scope.unsorted")
+													? t(stats ? "memory.overview.scope.unsorted" : "memory.overview.unknown")
 													: ready
 														? t("common.loading")
 														: t("memory.overview.unknown")}

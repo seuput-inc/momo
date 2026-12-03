@@ -1,5 +1,7 @@
 import { act } from "react";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import type { AiMemoryProject } from "../../../../shared/ai-memory";
+import { rememberRead } from "../../../lib/last-read";
 import { useAiMemoryStore } from "../../../stores/ai-memory";
 import { useMemoryPageStore } from "../../../stores/memory-page";
 import { SettingsNavigationProvider } from "../settings-navigation";
@@ -112,6 +114,55 @@ describe("Memory page", () => {
 		await click(q("[data-memory-projects-failed] button"));
 		expect(api.projects).toHaveBeenCalledTimes(2);
 		expect(api.pages).toHaveBeenLastCalledWith(PROJECT);
+	});
+
+	it("a remembered empty list never hides a failed read: the failure and Try again show, on Overview and a tab", async () => {
+		rememberRead(undefined, "memory:projects", []);
+		api.projects.mockRejectedValue(new Error("Memory did not answer in time"));
+		await show(undefined);
+		expect(text("[data-memory-scope]")).toBe("Memory is busy and didn't list the projects in time");
+		expect(q("[data-memory-scope-failed] button")).not.toBeNull();
+		expect(document.body.textContent).not.toContain("Nothing remembered yet");
+		await cleanup();
+		installApi(api);
+		rememberRead(undefined, "memory:projects", []);
+		await show("pages");
+		expect(q("[data-memory-empty]")).toBeNull();
+		expect(text("[data-memory-projects-failed]")).toContain("Memory is busy");
+	});
+
+	it("Try again stays pressed while the read is in flight, so it never sends a second one", async () => {
+		let answer: (value: AiMemoryProject[]) => void = () => {};
+		api.projects
+			.mockRejectedValueOnce(new Error("boom"))
+			.mockReturnValueOnce(new Promise<AiMemoryProject[]>(resolve => (answer = resolve)));
+		await show(undefined);
+		const retry = () => q("[data-memory-scope-failed] button");
+		expect(retry()?.hasAttribute("disabled")).toBe(false);
+		await click(retry());
+		expect(api.projects).toHaveBeenCalledTimes(2);
+		expect(retry()?.hasAttribute("disabled")).toBe(true);
+		await act(async () => answer([APP, API]));
+		await settle();
+		expect(api.projects).toHaveBeenCalledTimes(2);
+		expect(text("[data-memory-scope]")).toBe("2 projects");
+	});
+
+	it("a tab with no project never says nothing is remembered while the store holds memory or its counts are unknown", async () => {
+		api.projects.mockResolvedValue([]);
+		await show("pages", memoryState({ stats: { pages: 1, sessions: 1, observations: 2, diskBytes: 10 } }));
+		expect(q("[data-memory-empty]")).toBeNull();
+		expect(document.body.textContent).not.toContain("Nothing remembered yet.");
+		expect(text("[data-memory-unsorted]")).toBe("Nothing filed under a project yet");
+		await cleanup();
+		installApi(api);
+		await show("pages", memoryState({ stats: null }));
+		expect(q("[data-memory-empty]")).toBeNull();
+		expect(text("[data-memory-unsorted]")).toBe("Not known yet");
+		await cleanup();
+		installApi(api);
+		await show("pages", memoryState({ stats: { pages: 0, sessions: 0, observations: 0, diskBytes: 0 } }));
+		expect(text("[data-memory-empty]")).toBe("Nothing remembered yet.");
 	});
 
 	it("an empty project list of an empty store says nothing is remembered yet", async () => {
