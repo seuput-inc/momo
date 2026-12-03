@@ -367,6 +367,7 @@ pub(crate) fn keychain_services(config_dir: Option<&Path>) -> Vec<String> {
 }
 
 /// The Keychain account Claude Code files its item under: the login name, or its fallback for a name it cannot use.
+#[cfg(target_os = "macos")]
 fn keychain_user() -> String {
     let user = std::env::var("USER")
         .or_else(|_| std::env::var("USERNAME"))

@@ -890,6 +890,7 @@ fn marked_version(versions: &Path, kind: ProviderCliKind, rel: &str, version: &s
 }
 
 /// Every file below `dir`, relative, sorted: what a test expects to survive untouched.
+#[cfg(unix)]
 fn tree(dir: &Path) -> Vec<String> {
     fn walk(at: &Path, base: &Path, out: &mut Vec<String>) {
         for entry in std::fs::read_dir(at).unwrap().flatten() {
