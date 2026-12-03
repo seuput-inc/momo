@@ -983,8 +983,18 @@ pub(crate) fn build_tokio_command(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
+    // The core has no console, so a CLI started without this opens one the person sees: every `--version` and
+    // status probe (`run_version_probe`, `probe_agy_version`, the account checks) flashed a terminal window, and the
+    // CLI's own background children (agy's `--bg-updater`) inherited it. `spawn_managed_child` sets it again with
+    // its other flags. Pipes are unaffected.
+    #[cfg(windows)]
+    cmd.creation_flags(CREATE_NO_WINDOW);
     cmd
 }
+
+/// Windows' `CREATE_NO_WINDOW`: a console program runs with a console nobody sees.
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 fn is_path_key(key: &str) -> bool {
     if cfg!(windows) {
@@ -1706,6 +1716,69 @@ mod tests {
     use std::fs;
 
     use super::*;
+
+    /// A probe started from a process without a console (the core) used to open a console window the person saw. The
+    /// child reports whether its console window shows and which processes share its console; with `CREATE_NO_WINDOW`
+    /// it has a console of its own nobody sees, never the test's (where the test has one) nor a new visible one
+    /// (where it has none). Its answer comes back through the piped stdout. Both ways a CLI starts: the program
+    /// itself and an npm `.cmd` shim through cmd.exe.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn a_cli_starts_without_a_console_window_and_keeps_its_pipes() {
+        use base64::Engine as _;
+        let script = "Add-Type -Namespace MomoProbe -Name Console -MemberDefinition \
+            '[DllImport(\"kernel32.dll\")] public static extern System.IntPtr GetConsoleWindow(); \
+            [DllImport(\"kernel32.dll\")] public static extern uint GetConsoleProcessList(uint[] list, uint count); \
+            [DllImport(\"user32.dll\")] public static extern bool IsWindowVisible(System.IntPtr window);'; \
+            [Console]::Error.Write('probe-stderr'); \
+            $list = New-Object uint32[] 64; \
+            $count = [MomoProbe.Console]::GetConsoleProcessList($list, 64); \
+            'visible=' + [MomoProbe.Console]::IsWindowVisible([MomoProbe.Console]::GetConsoleWindow()) + \
+            ' sharing=' + (($list | Select-Object -First $count) -join ',')";
+        let test = std::process::id().to_string();
+        let utf16: Vec<u8> = script.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        let encoded = base64::engine::general_purpose::STANDARD.encode(utf16);
+        let args = vec![
+            "-NoProfile".to_owned(),
+            "-NonInteractive".to_owned(),
+            "-EncodedCommand".to_owned(),
+            encoded.clone(),
+        ];
+        let dir = tempfile::tempdir().unwrap();
+        let shim = dir.path().join("probe.cmd");
+        fs::write(
+            &shim,
+            format!("@echo off\r\npowershell.exe -NoProfile -NonInteractive -EncodedCommand {encoded}\r\n"),
+        )
+        .unwrap();
+        for spec in [
+            CliCommandSpec::new(PathBuf::from("powershell.exe"), args, true),
+            CliCommandSpec::new(shim, Vec::new(), true),
+        ] {
+            let output = build_tokio_command(&spec, Some(dir.path()), &BTreeMap::new(), &[])
+                .stdin(Stdio::null())
+                .output()
+                .await
+                .unwrap();
+            assert!(output.status.success(), "{:?}: {output:?}", spec.program);
+            let answer = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+            let (visible, sharing) = answer
+                .strip_prefix("visible=")
+                .and_then(|rest| rest.split_once(" sharing="))
+                .unwrap_or_else(|| panic!("{:?} answered {answer:?}", spec.program));
+            assert_eq!(
+                visible, "False",
+                "{:?} showed its console window",
+                spec.program
+            );
+            assert!(
+                !sharing.split(',').any(|pid| pid == test),
+                "{:?} shares the test's console: {sharing}",
+                spec.program
+            );
+            assert!(String::from_utf8_lossy(&output.stderr).contains("probe-stderr"));
+        }
+    }
 
     fn make_file(dir: &Path, name: &str, executable: bool) -> PathBuf {
         let path = dir.join(name);
