@@ -514,7 +514,9 @@ impl State {
 
     /// Removal is allowed: the person saw the first run's preview.
     pub fn may_remove(&self) -> bool {
-        self.preview_seen.is_some()
+        self.preview_seen
+            .as_deref()
+            .is_some_and(|seen| !seen.trim().is_empty())
     }
 
     /// The person saw the preview run `run`: removal may start. Only a preview run the state holds opens the gate.
@@ -580,15 +582,16 @@ fn forget_lost_preview(state: &mut State) {
         && state
             .preview_seen
             .as_deref()
-            .is_some_and(|seen| !seen.is_empty())
+            .is_some_and(|seen| !seen.trim().is_empty())
         && !state.runs.iter().any(|run| state.is_seen_preview(run))
     {
         state.preview_seen = None;
     }
 }
 
-/// What a state file must say to be believed: this version, an upgrade time that is a time and not in the future, and
-/// a seen preview that is one of its own preview runs. Anything else keeps the gate shut (the caller keeps all).
+/// What a state file must say to be believed: this version, an upgrade time that is a time and not in the future, runs
+/// that each have an id, and a seen preview that is an id and one of its own preview runs. Anything else keeps the gate
+/// shut (the caller keeps all): a blank seen preview never matches a blank run into opening it.
 fn validate(state: &State, now: u64) -> Result<(), String> {
     if state.version != STATE_VERSION {
         return Err(format!("version {} is not {STATE_VERSION}", state.version));
@@ -599,8 +602,11 @@ fn validate(state: &State, now: u64) -> Result<(), String> {
             state.upgrade_at
         ));
     }
+    if state.runs.iter().any(|run| run.id.trim().is_empty()) {
+        return Err("a run has no id".to_owned());
+    }
     if let Some(seen) = &state.preview_seen
-        && !state.runs.iter().any(|run| state.is_seen_preview(run))
+        && (seen.trim().is_empty() || !state.runs.iter().any(|run| state.is_seen_preview(run)))
     {
         return Err(format!("previewSeen {seen:?} names no preview run"));
     }
@@ -629,6 +635,8 @@ fn update<T>(
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let mut state = read_state(file, now)?;
     let answer = change(&mut state);
+    // Never write what the next read would find corrupt (a run without an id).
+    validate(&state, now).map_err(|why| Fault::new("invalid_state", why))?;
     write_state(file, &state)?;
     Ok((state, answer))
 }
@@ -1251,6 +1259,29 @@ mod tests {
                 state.preview_seen = Some(String::new());
                 state
             }),
+            ("blank preview", {
+                let mut state = good.clone();
+                state.preview_seen = Some("  ".into());
+                state
+            }),
+            ("empty preview naming an empty preview run", {
+                let mut state = good.clone();
+                state.runs = vec![run("", true)];
+                state.preview_seen = Some(String::new());
+                state
+            }),
+            ("blank preview naming a blank preview run", {
+                let mut state = good.clone();
+                state.runs = vec![run(" ", true)];
+                state.preview_seen = Some(" ".into());
+                state
+            }),
+            ("run without an id", {
+                let mut state = good.clone();
+                state.runs = vec![run("p1", true), run("", false)];
+                state.preview_seen = Some("p1".into());
+                state
+            }),
             ("unknown preview", {
                 let mut state = good.clone();
                 state.preview_seen = Some("p9".into());
@@ -1275,6 +1306,10 @@ mod tests {
             std::fs::write(&file, serde_json::to_vec(&broken).unwrap()).unwrap();
             assert!(read_state(&file, 2_000).is_err(), "{name}");
         }
+        // A run without an id is never written, so the file stays one the next read believes.
+        std::fs::write(&file, serde_json::to_vec(&good).unwrap()).unwrap();
+        assert!(update(&file, 2_000, |state| state.record(run(" ", true))).is_err());
+        assert!(read_state(&file, 2_000).unwrap().runs.is_empty());
         std::fs::remove_dir_all(&dir).ok();
     }
 
