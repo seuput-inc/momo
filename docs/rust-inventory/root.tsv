@@ -556,3 +556,12 @@ src/main/worktree-removals.ts	port	3	SidecarPool's blocked check and LocalHostSe
 src/main/wsl-project-ipc.test.ts	tooling	-	Vitest suite: local Windows project ownership and execution host selection.
 src/main/wsl-project-ipc.ts	native-client	3	wsl-host:project-get/set route directly tauri-shell -> momo-core via H(c) (crates/core/src/ipc/sidecar.rs over sidecar.wslProjectIpcPort); local window and sidebar membership checks run before setup.wslProjectGet/Set while the core owns registration and selection.
 src/main/xdev-stock.test.ts	tooling	-	Vitest suite: names the device stock names, and no device where stock finds none.
+src/main/builtin-packs.ts	port	3	Picks each built-in skill pack folder (a newer runtime-updated copy under userData, else the bundled one) for sidecar-factory and omp-launch; mirrors core ext/builtin_packs.rs managed_supersedes_bundled. Move with the launch inputs sidecar-factory takes from main.
+src/main/cli-tools.test.ts	tooling	-	Vitest suite: cli-tools subscription and state forwarding.
+src/main/cli-tools.ts	native-client	-	The core owns provider CLI install, update and checks (agent/cli_manager); main only subscribes at launch and after a core restart and forwards cliTools.state to the windows as cli-tools:state.
+src/main/native-session-delete.test.ts	tooling	-	Vitest suite: native journal delete ownership, root containment and refusals.
+src/main/native-session-delete.ts	port	3	Deletes one verified Provider CLI / Direct API journal under <profileRoot>/agent-journals for sessions:delete, checking the (backend, resumeHandle) owner the core journal names. Move beside the core journal store (agent/journal.rs) with the delete channel.
+src/main/stock-helper-folder.test.ts	tooling	-	Vitest suite: stock helper folder reads for a tab on another backend.
+src/main/update-installer-cache.test.ts	tooling	-	Vitest suite: setup cache cleanup, live holder lock and link refusals.
+src/main/update-installer-cache.ts	port	4	Windows only: clears the updater setup cache (%LOCALAPPDATA%/momo-updater) under a process lock after an install. Move with the shell that stages and launches the setup (U1).
+src/main/builtin-packs.test.ts	tooling	-	Vitest suite: built-in skill pack folder selection (bundled vs newer managed copy).
