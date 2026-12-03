@@ -112,6 +112,16 @@ fn count(dir: &Path, needle: &str) -> usize {
 #[cfg(unix)]
 static REGISTRY_TESTS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
+/// The registry to this test alone, empty: a test that failed with streams running never reached its own stop, and
+/// those streams would fail every later one with `emulator_stream_limit` (macOS CI run 47038798160: one timing
+/// failure turned into five).
+#[cfg(unix)]
+async fn registry_to_myself() -> tokio::sync::MutexGuard<'static, ()> {
+    let serial = REGISTRY_TESTS.lock().await;
+    stream::registry().stop_all().await;
+    serial
+}
+
 #[cfg(unix)]
 fn frames_spec(dir: &Path, port: u16, id: &str) -> Spec {
     Spec {
@@ -583,7 +593,7 @@ async fn video_packets_are_bounded_and_resume_at_a_key_frame() {
 #[cfg(unix)]
 #[tokio::test]
 async fn a_frame_stream_follows_rotation_and_takes_a_picture_only_after_the_last_was_fetched() {
-    let _serial = REGISTRY_TESTS.lock().await;
+    let _serial = registry_to_myself().await;
     let dir = scratch("frames");
     let (_server, port) = adb_server().await;
     script(&dir, "adb", FAKE_ADB);
@@ -635,7 +645,7 @@ async fn a_frame_stream_follows_rotation_and_takes_a_picture_only_after_the_last
 #[cfg(unix)]
 #[tokio::test]
 async fn every_end_of_a_stream_kills_its_helper() {
-    let _serial = REGISTRY_TESTS.lock().await;
+    let _serial = registry_to_myself().await;
     let dir = scratch("ends");
     let (_server, port) = adb_server().await;
     script(&dir, "adb", FAKE_ADB);
@@ -722,7 +732,7 @@ async fn every_end_of_a_stream_kills_its_helper() {
 #[cfg(unix)]
 #[tokio::test]
 async fn a_device_that_disconnects_ends_its_stream() {
-    let _serial = REGISTRY_TESTS.lock().await;
+    let _serial = registry_to_myself().await;
     let dir = scratch("gone");
     let (_server, port) = adb_server().await;
     script(&dir, "adb", FAKE_ADB);
@@ -794,7 +804,7 @@ async fn serve_video(listener: tokio::net::TcpListener, packets: Vec<(u64, Vec<u
 #[cfg(unix)]
 #[tokio::test]
 async fn a_video_stream_relays_scrcpy_and_ends_its_server_and_forward() {
-    let _serial = REGISTRY_TESTS.lock().await;
+    let _serial = registry_to_myself().await;
     let root = scratch("video");
     let dir = root.join("bin");
     std::fs::create_dir_all(&dir).unwrap();
@@ -846,13 +856,15 @@ async fn a_video_stream_relays_scrcpy_and_ends_its_server_and_forward() {
     );
     assert_eq!(packets[1]["key"], false);
     assert!(packets[1].get("codec").is_none());
+    // The server's adb shell runs beside the stream, which reads the device socket without waiting for it: its log
+    // line is in once its pid file is (the fake adb writes the line first).
+    let server_pid = wait_for(&dir.join("server.pid")).await;
     // The server ran through adb with fixed words only, under Momo's own file name.
     let log = std::fs::read_to_string(dir.join("adb.log")).unwrap();
     assert!(log.contains("push"), "{log}");
     assert!(log.contains("/data/local/tmp/momo-scrcpy-server.jar"));
     assert!(log.contains("com.genymobile.scrcpy.Server 3.1 scid="));
     assert!(log.contains("control=false"));
-    let server_pid = wait_for(&dir.join("server.pid")).await;
     assert!(alive(server_pid));
     assert_eq!(open.helper_pid(), Some(server_pid as u32));
     stream::registry().stop(id, owner).await;
@@ -869,7 +881,7 @@ async fn a_video_stream_relays_scrcpy_and_ends_its_server_and_forward() {
 #[cfg(unix)]
 #[tokio::test]
 async fn a_video_stream_ends_when_the_device_ends_its_server() {
-    let _serial = REGISTRY_TESTS.lock().await;
+    let _serial = registry_to_myself().await;
     let root = scratch("video-gone");
     let dir = root.join("bin");
     std::fs::create_dir_all(&dir).unwrap();
@@ -917,7 +929,7 @@ async fn a_video_stream_ends_when_the_device_ends_its_server() {
 #[cfg(unix)]
 #[tokio::test]
 async fn without_scrcpy_a_stream_falls_back_to_pictures() {
-    let _serial = REGISTRY_TESTS.lock().await;
+    let _serial = registry_to_myself().await;
     let dir = scratch("no-scrcpy");
     let (_server, port) = adb_server().await;
     script(&dir, "adb", FAKE_ADB);
@@ -985,7 +997,7 @@ fn captures(dir: &Path) -> Vec<i32> {
 #[cfg(unix)]
 #[tokio::test]
 async fn one_page_keeps_at_most_four_streams() {
-    let _serial = REGISTRY_TESTS.lock().await;
+    let _serial = registry_to_myself().await;
     let dir = scratch("owner-cap");
     let (_server, port) = adb_server().await;
     script(&dir, "adb", FAKE_ADB);
@@ -1020,7 +1032,7 @@ async fn one_page_keeps_at_most_four_streams() {
 #[cfg(unix)]
 #[tokio::test]
 async fn at_most_sixteen_streams_run_at_once() {
-    let _serial = REGISTRY_TESTS.lock().await;
+    let _serial = registry_to_myself().await;
     let dir = scratch("total-cap");
     let (_server, port) = adb_server().await;
     script(&dir, "adb", FAKE_ADB);
@@ -1062,7 +1074,7 @@ async fn at_most_sixteen_streams_run_at_once() {
 #[cfg(unix)]
 #[tokio::test]
 async fn an_older_start_that_finishes_last_leaves_the_newer_stream() {
-    let _serial = REGISTRY_TESTS.lock().await;
+    let _serial = registry_to_myself().await;
     let root = scratch("race");
     let dir = root.join("bin");
     std::fs::create_dir_all(&dir).unwrap();
