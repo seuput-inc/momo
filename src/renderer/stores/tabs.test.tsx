@@ -4159,6 +4159,95 @@ describe("bot deletion tab pruning and close deadlock guards (P1-2 / P1-3)", () 
 		expect(state.closedTabs.map(c => c.sessionPath)).toEqual(["/work/app/keep.jsonl"]);
 	});
 
+	it("keeps moved chats, other-bot tabs, sibling-prefix folders, and busy tabs intact when pruning a deleted bot (B3)", async () => {
+		const botFolder = "/home/u/.omp/bots/qa-temp-bot";
+		useTabsStore.setState({
+			tabs: [
+				{ id: "t-main", cwd: "/work/app", kind: "agent", status: "ready", unreadDone: false },
+				// Moved chat: started from qa-temp-bot (lingering botChatId), now lives in user project outside botFolder!
+				{
+					id: "t-moved",
+					cwd: "/work/user-project",
+					kind: "agent",
+					botChatId: "qa-temp-bot",
+					status: "ready",
+					unreadDone: false,
+					sessionPath: "/sessions/user-project/moved.jsonl",
+				},
+				// Other bot's tab sharing the same folder — explicitly owned by a different bot ID!
+				{
+					id: "t-other-bot",
+					cwd: botFolder,
+					kind: "chat",
+					botChatId: "other-bot",
+					status: "ready",
+					unreadDone: false,
+					sessionPath: "/sessions/other-bot/chat.jsonl",
+				},
+				// Sibling folder whose path shares a string prefix (`/qa-temp-bot-2` != `/qa-temp-bot/...`):
+				{
+					id: "t-sibling",
+					cwd: `${botFolder}-2`,
+					kind: "chat",
+					botChatId: "qa-temp-bot",
+					status: "ready",
+					unreadDone: false,
+				},
+				// Running/busy tab in botFolder — MUST NOT be force-closed with rejectIfBusy: false!
+				{
+					id: "t-busy",
+					cwd: botFolder,
+					kind: "chat",
+					botChatId: "qa-temp-bot",
+					status: "running",
+					unreadDone: false,
+				},
+				// Confirmed idle tab in deleted bot's subfolder — SHOULD be pruned:
+				{
+					id: "t-owned-sub",
+					cwd: `${botFolder}/sub`,
+					kind: "chat",
+					botChatId: "qa-temp-bot",
+					status: "ready",
+					unreadDone: false,
+				},
+			],
+			activeTabId: "t-main",
+			closedTabs: [
+				{ sessionPath: "/sessions/other-bot/closed.jsonl", cwd: botFolder, kind: "chat" },
+				{ sessionPath: "/sessions/qa-temp-bot/home.jsonl", cwd: botFolder, kind: "chat" },
+				{ sessionPath: "/sessions/user-project/moved-closed.jsonl", cwd: "/work/user-project", kind: "agent" },
+			],
+		});
+		omp.tabs.list.mockResolvedValue([
+			tabInfo("t-main", "/work/app"),
+			tabInfo("t-moved", "/work/user-project"),
+			tabInfo("t-other-bot", botFolder),
+			tabInfo("t-sibling", `${botFolder}-2`),
+			tabInfo("t-busy", botFolder),
+			tabInfo("t-owned-sub", `${botFolder}/sub`),
+		]);
+		omp.tabs.close.mockResolvedValue(true);
+
+		await useTabsStore.getState().pruneDeletedBotTabs({
+			id: "qa-temp-bot",
+			folder: botFolder,
+			sessions: ["/sessions/qa-temp-bot/home.jsonl"],
+			otherBotSessions: ["/sessions/other-bot/chat.jsonl", "/sessions/other-bot/closed.jsonl"],
+		});
+
+		const state = useTabsStore.getState();
+		expect(state.tabs.map(t => t.id)).toEqual(["t-main", "t-moved", "t-other-bot", "t-sibling", "t-busy"]);
+		// Only the confirmed owned idle tab asked host to close, and with rejectIfBusy: true:
+		expect(omp.tabs.close).toHaveBeenCalledTimes(1);
+		expect(omp.tabs.close).toHaveBeenCalledWith("t-owned-sub", undefined, { rejectIfBusy: true });
+		// Other bot's closed tab + moved user project's closed tab stay; deleted bot's closed tab is pruned:
+		expect(state.closedTabs.map(c => c.sessionPath)).toEqual([
+			"/sessions/other-bot/closed.jsonl",
+			"/sessions/user-project/moved-closed.jsonl",
+		]);
+	});
+
 	it("deleting a bot via useBotsStore prunes its open tab and cleans workspaceLastUsed", async () => {
 		const botFolder = "/home/u/.omp/bots/qa-temp-bot";
 		useBotsStore.setState({

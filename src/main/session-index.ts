@@ -12,7 +12,7 @@ import { z } from "zod";
 import { isWithinSessionsRoot } from "../../resources/gui-bridge/stock-helper/session-path";
 import { codedError } from "../shared/ipc-error-codes";
 import type { SessionContentMatch, SessionInfo, SessionKind } from "../shared/ipc-types";
-import { isNativeSessionId } from "../shared/native-session";
+import { isNativeSessionId, type NativeSessionDeleteTarget } from "../shared/native-session";
 import type { AgentMessage } from "../shared/rpc-types";
 import { compareSessionRows, type SessionListDelta, type VersionedSessionList } from "../shared/session-list-delta";
 import { isWslSessionRef, requireFileSession } from "../shared/wsl-session-ref";
@@ -20,7 +20,7 @@ import { agentDir } from "./agent-paths";
 import { directoryExists } from "./canonical-cwd";
 import { core } from "./core/process";
 import { deletedSessions } from "./deleted-sessions";
-import { deleteNativeSessionJournals } from "./native-session-delete";
+import { deleteNativeSessionJournal } from "./native-session-delete";
 import { OmpUnavailableError } from "./omp-availability";
 import { SessionListShare } from "./session-list-share";
 import { type Pace, readPace } from "./session-pace";
@@ -66,7 +66,7 @@ export class SessionIndex {
 	#kindsFile: string | null;
 	#store: StockSessionStore;
 	readonly #wslProfile?: string;
-	readonly #agentJournalsDir: string | null;
+	readonly #profileRoot: string | null;
 	/** The global list, read once per change while the tree is watched and shared by every asker. */
 	readonly #share = new SessionListShare(() => this.#readAll());
 	#warmup: NodeJS.Timeout | undefined;
@@ -95,13 +95,13 @@ export class SessionIndex {
 		bridgeDir = resolve("resources/gui-bridge"),
 		wslProfile?: string,
 		private readonly bots?: { root: string; file: string },
-		agentJournalsDir: string | null = null,
+		profileRoot: string | null = null,
 	) {
 		this.#sessionsDir = sessionsDir ?? join(agentDir(), "sessions");
 		this.#cwd = resolve(cwd);
 		this.#kindsFile = kindsFile;
 		this.#wslProfile = wslProfile;
-		this.#agentJournalsDir = agentJournalsDir ? resolve(agentJournalsDir) : null;
+		this.#profileRoot = profileRoot ? resolve(profileRoot) : null;
 		this.#store = new StockSessionStore(this.#sessionsDir, bridgeDir, this.#id);
 		this.#share.onChange = delta => this.onListChange?.(delta);
 	}
@@ -410,12 +410,13 @@ export class SessionIndex {
 		return infos.find(row => resolve(row.path) === resolve(sessionPath))?.cwd || null;
 	}
 
-	async deleteSession(sessionPath: string): Promise<void> {
+	async deleteSession(sessionPath: string, nativeTarget?: NativeSessionDeleteTarget): Promise<void> {
 		requireFileSession(sessionPath);
 		if (isNativeSessionId(sessionPath)) {
-			if (this.#agentJournalsDir) {
-				await deleteNativeSessionJournals(sessionPath, this.#agentJournalsDir);
+			if (!this.#profileRoot) {
+				throw codedError("invalid_session_path", "Native session journal root unavailable");
 			}
+			await deleteNativeSessionJournal(sessionPath, nativeTarget, this.#profileRoot);
 			this.#forgetText([sessionPath]);
 			this.#notifyChange();
 			return;

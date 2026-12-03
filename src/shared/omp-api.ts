@@ -796,8 +796,17 @@ export function createOmpApi(transport: OmpTransport, native?: OmpApi["windowChr
 					device,
 					versioned: true,
 				}) as Promise<VersionedSessionList>,
-			delete: (sessionPath: string, device?: string) =>
-				transport.invoke(IPC_COMMANDS.SESSIONS_DELETE, { sessionPath, device }) as Promise<void>,
+			delete: (
+				sessionPath: string,
+				device?: string,
+				target?: import("./native-session").NativeSessionDeleteTarget,
+			) =>
+				transport.invoke(IPC_COMMANDS.SESSIONS_DELETE, {
+					sessionPath,
+					device,
+					...(target?.backend ? { backend: target.backend } : {}),
+					...(target?.resumeHandle !== undefined ? { resumeHandle: target.resumeHandle } : {}),
+				}) as Promise<void>,
 			/** Stop every turn on the session (on `device` when given) and resolve once they have ended. */
 			stop: (sessionPath: string, device?: string) =>
 				transport.invoke(IPC_COMMANDS.SESSIONS_STOP, { sessionPath, device }) as Promise<void>,

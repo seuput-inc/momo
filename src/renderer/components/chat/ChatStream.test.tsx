@@ -68,12 +68,39 @@ describe("compact transcript rows", () => {
 		expect(answer.message.content).toEqual([{ type: "text", text: "Implemented and verified." }]);
 	});
 
-	it("suppresses default WebKit transcript context menu in production builds while keeping Momo menus and dev builds intact (P2-5)", () => {
-		expect(shouldSuppressTranscriptContextMenu({ defaultPrevented: false, target: null }, true)).toBe(true);
-		expect(shouldSuppressTranscriptContextMenu({ defaultPrevented: false, target: null }, false)).toBe(false);
-		expect(shouldSuppressTranscriptContextMenu({ defaultPrevented: true, target: null }, true)).toBe(false);
+	it("suppresses default WebKit transcript context menu only in production native desktop WebKit while keeping paired web Copy, Momo menus, and dev builds intact (P2-5 / P2-7)", () => {
+		expect(shouldSuppressTranscriptContextMenu({ defaultPrevented: false, target: null }, true, true)).toBe(true);
+		// Paired web page (or non-WebKit surface): keep browser's Copy context menu working!
+		expect(shouldSuppressTranscriptContextMenu({ defaultPrevented: false, target: null }, true, false)).toBe(false);
+		expect(shouldSuppressTranscriptContextMenu({ defaultPrevented: false, target: null }, false, true)).toBe(false);
+		expect(shouldSuppressTranscriptContextMenu({ defaultPrevented: true, target: null }, true, true)).toBe(false);
 		const editable = { closest: (sel: string) => (sel.includes("textarea") ? {} : null) } as unknown as EventTarget;
-		expect(shouldSuppressTranscriptContextMenu({ defaultPrevented: false, target: editable }, true)).toBe(false);
+		expect(shouldSuppressTranscriptContextMenu({ defaultPrevented: false, target: editable }, true, true)).toBe(
+			false,
+		);
+		// Verify default platform detection distinguishes `darwin` vs `web`:
+		const prevDocument = globalThis.document;
+		const dataset: Record<string, string | undefined> = { platform: "web" };
+		Object.defineProperty(globalThis, "document", {
+			configurable: true,
+			writable: true,
+			value: { documentElement: { dataset } },
+		});
+		try {
+			expect(shouldSuppressTranscriptContextMenu({ defaultPrevented: false, target: null }, true)).toBe(false);
+			dataset.platform = "darwin";
+			expect(shouldSuppressTranscriptContextMenu({ defaultPrevented: false, target: null }, true)).toBe(true);
+		} finally {
+			if (prevDocument === undefined) {
+				Reflect.deleteProperty(globalThis, "document");
+			} else {
+				Object.defineProperty(globalThis, "document", {
+					configurable: true,
+					writable: true,
+					value: prevDocument,
+				});
+			}
+		}
 	});
 
 	it("marks a run the user stopped from stock's aborted reply that follows it", () => {

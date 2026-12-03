@@ -67,7 +67,9 @@ export function performTabClose(tab: SessionTab): TabCloseOutcome {
 export function closeActiveTab(): TabCloseOutcome {
 	const { tabs, activeTabId } = useTabsStore.getState();
 	if (!activeTabId || !tabs.some(tab => tab.id === activeTabId)) return "nothing";
-	if (tabs.filter(tab => !tab.ghost).length <= 1) {
+	const live = tabs.filter(tab => !tab.ghost).length;
+	if (live === 0) return "nothing";
+	if (live === 1) {
 		window.close();
 		return "window";
 	}

@@ -41,7 +41,7 @@ import { botRowOwners } from "../../../../shared/bot-row-owners";
 import { itemsNeedingYou } from "../../../../shared/bots";
 import { ipcErrorCode } from "../../../../shared/ipc-error-codes";
 import type { HostView, SessionInfo } from "../../../../shared/ipc-types";
-import { isDeletableSessionPath } from "../../../../shared/native-session";
+import { canDeleteSessionRow, nativeDeleteTargetOf } from "../../../../shared/native-session";
 import { autopilotRunOf, worktreeKindOf, worktreeLabel } from "../../../../shared/project-origin";
 import { sessionPathOptionsForPlatform } from "../../../../shared/session-path-match";
 import { hostedSummaries, type SessionSummary, unsavedSessionKey } from "../../../../shared/session-summary";
@@ -1396,16 +1396,18 @@ export function Sidebar({ desktopChrome = false, rail = false }: { desktopChrome
 		const leaving = `session:${session.path}`;
 		const index = items.findIndex(item => item.dataset.rovingItem === leaving);
 		const neighbor = index === -1 ? undefined : (items[index + 1] ?? items[index - 1])?.dataset.rovingItem;
+		const tab = tabForSession(session);
+		const nativeOwner = nativeDeleteTargetOf(session.path, tab);
 		try {
 			// The tab showing the session closes as closing a tab does (the window's last tab gives way to the
 			// empty start tab); no session replaces it. A tab whose unsaved Files edits ask first stays, and the
 			// session with it.
-			if (!(await useTabsStore.getState().closeDeletedSession(session.path, tabForSession(session)?.id))) {
+			if (!(await useTabsStore.getState().closeDeletedSession(session.path, tab?.id))) {
 				setPendingDelete(null);
 				return;
 			}
 			// Main waits for that tab's omp to exit, then deletes the stored file (session-mutations.ts).
-			await deleteSession(session.path);
+			await deleteSession(session.path, nativeOwner);
 			if (neighbor) refocusRow.current = { key: neighbor, leaving };
 			setPendingDelete(null);
 		} catch (error) {
@@ -1444,11 +1446,12 @@ export function Sidebar({ desktopChrome = false, rail = false }: { desktopChrome
 		try {
 			for (const session of rows) {
 				if (running.includes(session)) continue;
+				const tab = tabForSession(session);
+				const nativeOwner = nativeDeleteTargetOf(session.path, tab);
 				// eslint-disable-next-line no-await-in-loop -- sequential, keep FS load bounded
-				if (!(await useTabsStore.getState().closeDeletedSession(session.path, tabForSession(session)?.id)))
-					continue;
+				if (!(await useTabsStore.getState().closeDeletedSession(session.path, tab?.id))) continue;
 				// eslint-disable-next-line no-await-in-loop -- sequential, keep FS load bounded
-				await deleteSession(session.path);
+				await deleteSession(session.path, nativeOwner);
 				deleted.push(session.id);
 			}
 			setPendingDelete(null);
@@ -2056,7 +2059,7 @@ export function Sidebar({ desktopChrome = false, rail = false }: { desktopChrome
 		return sessionMenuItems({
 			facts: {
 				stored: session.liveTabId === undefined,
-				deletable: session.liveTabId === undefined || isDeletableSessionPath(session.path),
+				deletable: session.liveTabId === undefined || canDeleteSessionRow(session.path, targetTab),
 				hasTab: targetTab !== undefined,
 				busy: isSessionBusy(session),
 				tabFocused: targetTab !== undefined && targetTab.id === activeTabId,
@@ -2279,7 +2282,7 @@ export function Sidebar({ desktopChrome = false, rail = false }: { desktopChrome
 		const fork = sessionForkOrigin(session, sessionsByPathOrId);
 		const pinned = pinnedSessions.includes(session.path);
 		// Renaming is safe mid-run (stock applies it live); deleting is not.
-		const deletable = (indexed || isDeletableSessionPath(session.path)) && !busy;
+		const deletable = (indexed || canDeleteSessionRow(session.path, tab)) && !busy;
 		const tabIndex = -1;
 		if (renamingSessionPath === session.path)
 			return renderRenameField(session, key, tab?.id, nested ? "omp-sidebar-session-rename-nested" : "pl-1");

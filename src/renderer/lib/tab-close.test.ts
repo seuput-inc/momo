@@ -176,6 +176,17 @@ describe("closeActiveTab", () => {
 		expect(window.close).not.toHaveBeenCalled();
 		expect(omp.tabs.close).not.toHaveBeenCalled();
 	});
+
+	it("does NOT close the window while ghost tabs are still restoring at startup (P2-6)", () => {
+		useTabsStore.setState({
+			tabs: [tab("g1", { ghost: true }), tab("g2", { ghost: true })],
+			activeTabId: "g1",
+		});
+
+		expect(closeActiveTab()).toBe("nothing");
+		expect(window.close).not.toHaveBeenCalled();
+		expect(omp.tabs.close).not.toHaveBeenCalled();
+	});
 });
 
 describe("performTabClose", () => {

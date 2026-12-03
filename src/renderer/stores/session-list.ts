@@ -25,6 +25,7 @@
  */
 import { createStore, type StoreApi } from "zustand/vanilla";
 import type { SessionInfo } from "../../shared/ipc-types";
+import type { NativeSessionDeleteTarget } from "../../shared/native-session";
 import {
 	applySessionListDelta,
 	olderSessionListVersion,
@@ -48,7 +49,7 @@ export interface SessionListFeed {
 	/** Hold the feed open (subscription + initial load); returns the release. */
 	retain: () => () => void;
 	refresh: (showSpinner?: boolean) => void;
-	deleteSession: (path: string) => Promise<void>;
+	deleteSession: (path: string, target?: NativeSessionDeleteTarget) => Promise<void>;
 	renameSession: (path: string, name: string) => Promise<void>;
 }
 
@@ -307,8 +308,12 @@ function createSessionListFeed(scope: SessionListScope, device: string | undefin
 			store.setState({ sessions: store.getState().sessions.filter(session => session.path !== path) });
 			if (holders > 0) refresh();
 		},
-		deleteSession: async path => {
-			await (device === undefined ? window.omp.sessions.delete(path) : window.omp.sessions.delete(path, device));
+		deleteSession: async (path, target) => {
+			if (target?.backend !== undefined || target?.resumeHandle !== undefined) {
+				await window.omp.sessions.delete(path, device, target);
+			} else {
+				await (device === undefined ? window.omp.sessions.delete(path) : window.omp.sessions.delete(path, device));
+			}
 			// Every list of this device drops it now, held or not, and so does each one's last-known copy: a list nobody
 			// shows would otherwise paint the deleted row again on its next mount (or the next launch) until its read.
 			for (const each of ["local", "global"] as const) {

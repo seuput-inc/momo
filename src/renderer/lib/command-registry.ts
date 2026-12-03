@@ -23,6 +23,7 @@ import { createTabRpc, type TabRpc } from "./tab-rpc";
  */
 
 import { OUTPUT_STYLE_IDS } from "../../../resources/gui-bridge/modes/output-style-contracts";
+import { nativeDeleteTargetOf } from "../../shared/native-session";
 import type { AvailableCommand, CopyTarget, RpcResponse } from "../../shared/rpc-types";
 import type { TerminalCommand } from "../../shared/terminal-commands";
 import { hydrateSession, hydrateTabSession } from "../hooks/use-rpc-events";
@@ -2093,11 +2094,14 @@ export async function deleteSessionFromGui(): Promise<void> {
 	}
 	if (!window.confirm(translate("drop.confirm"))) return;
 	const sessionPath = tab.sessionPath ?? session.sessionFile ?? undefined;
+	const nativeOwner = nativeDeleteTargetOf(sessionPath, tab);
 	if (!(await useTabsStore.getState().closeDeletedSession(sessionPath ?? "", tab.id))) return;
 	if (sessionPath)
-		await (tab.device === undefined
-			? window.omp.sessions.delete(sessionPath)
-			: window.omp.sessions.delete(sessionPath, tab.device));
+		await (nativeOwner
+			? window.omp.sessions.delete(sessionPath, tab.device, nativeOwner)
+			: tab.device === undefined
+				? window.omp.sessions.delete(sessionPath)
+				: window.omp.sessions.delete(sessionPath, tab.device));
 	toast({ variant: "success", message: translate("drop.success") });
 }
 

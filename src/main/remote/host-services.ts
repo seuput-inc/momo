@@ -69,7 +69,7 @@ import {
 	parseItemsV2Reply,
 } from "../../shared/items-v2";
 import { ModelSetupRequestSchema, ModelSetupResearchPickSchema } from "../../shared/model-setup";
-import { isDeletableSessionPath } from "../../shared/native-session";
+import { isDeletableSessionPath, isNativeSessionId, type NativeSessionDeleteTarget } from "../../shared/native-session";
 import type { OmpUpdateState } from "../../shared/omp-update";
 import { MAX_RPC_COMMAND_TIMEOUT_MS } from "../../shared/rpc-client";
 import {
@@ -119,6 +119,7 @@ import { answerSessionLinks, SessionLinksParams } from "../local/session-links";
 import type { BridgeClient } from "../local/types";
 import type { MachineServices } from "../machine-services";
 import type { ModelWaitTracker } from "../model-wait-count";
+import { resolveNativeDeleteOwner } from "../native-session-delete";
 import { noteOmpExit } from "../omp-exits";
 import { ompRestartDecision } from "../omp-restart";
 import type { PrefsStore } from "../prefs-store";
@@ -434,7 +435,7 @@ export interface HostServicesDeps {
 		| "notePrompted"
 		| "beginMove"
 	> &
-		Partial<Pick<SidecarPool, "targetAnswer" | "beginPendingStart">> & {
+		Partial<Pick<SidecarPool, "targetAnswer" | "beginPendingStart" | "sidecarOf">> & {
 			/** Counts the tabs a device runs here among those waiting on one provider (model-wait-count.ts). */
 			modelWait?: Pick<ModelWaitTracker, "observe" | "forget" | "snapshot">;
 		};
@@ -689,6 +690,10 @@ const SessionsListParams = z.object({
 const SessionsSearchParams = z.object({ query: z.string(), scope: Scope, cwd: AbsolutePath.optional() });
 const SessionPathParams = z.object({ sessionPath: SessionPath });
 const DeletableSessionPathParams = z.object({ sessionPath: DeletableSessionPath });
+const DeleteSessionParams = DeletableSessionPathParams.extend({
+	backend: z.unknown().optional(),
+	resumeHandle: z.unknown().optional(),
+});
 const SessionFolderParams = z.object({ sessionPath: SessionPath, restore: z.boolean().optional() });
 const RenameParams = z.object({ sessionPath: SessionPath, name: z.string() });
 const MoveParams = z.object({ sessionPath: SessionPath, cwd: AbsolutePath });
@@ -1794,8 +1799,14 @@ export class LocalHostServices implements HostServices {
 				await this.stopSessionTurns(sessionPath, peer.deviceId);
 				return null;
 			}
-			case "sessions.delete":
-				return this.#deleteSession(peer, parse(DeletableSessionPathParams, method, params).sessionPath);
+			case "sessions.delete": {
+				const { sessionPath, backend, resumeHandle } = parse(DeleteSessionParams, method, params);
+				const nativeTarget =
+					backend !== undefined || resumeHandle !== undefined
+						? ({ backend, resumeHandle } as NativeSessionDeleteTarget)
+						: undefined;
+				return this.#deleteSession(peer, sessionPath, nativeTarget);
+			}
 			case "sessions.stop":
 				await this.stopSessionTurns(parse(DeletableSessionPathParams, method, params).sessionPath, peer.deviceId);
 				return null;
@@ -4045,6 +4056,18 @@ export class LocalHostServices implements HostServices {
 		return Array.from(this.#tabs.values(), tab => [tab.resumeId, tab.sidecar.cwd, tab.sessionFile ?? null]);
 	}
 
+	/** Live hosted tabs currently holding `sessionPath`, with their backend/resumeHandle ownership metadata. */
+	nativeSessionHolders(sessionPath: string): NativeSessionDeleteTarget[] {
+		const canonical = canonicalLocalPath(sessionPath);
+		const holders: NativeSessionDeleteTarget[] = [];
+		for (const tab of this.#tabs.values()) {
+			if (sameLocalSession(tab.sessionFile, sessionPath, canonical)) {
+				holders.push({ backend: tab.sidecar.backend, resumeHandle: tab.sidecar.resumeHandle });
+			}
+		}
+		return holders;
+	}
+
 	async closeUnwrittenBotTab(id: string): Promise<void> {
 		const tab = this.#byResume(id);
 		if (!tab) return;
@@ -4116,13 +4139,26 @@ export class LocalHostServices implements HostServices {
 	 * one of them runs a turn or compacts. Before (21 Oct 2026), a window here or another device holding the session,
 	 * idle, refused the delete for good ("Session is open on the host") with nothing the device could close.
 	 */
-	async #deleteSession(peer: PeerInfo, sessionPath: string): Promise<null> {
+	async #deleteSession(peer: PeerInfo, sessionPath: string, nativeTarget?: NativeSessionDeleteTarget): Promise<null> {
+		let verifiedOwner: NativeSessionDeleteTarget | undefined;
+		if (isNativeSessionId(sessionPath)) {
+			const holders = this.nativeSessionHolders(sessionPath);
+			const localOwner = this.#deps.localTabs.sessionOwner(sessionPath, undefined);
+			const localSidecar = localOwner ? this.#deps.localTabs.sidecarOf?.(localOwner.tabId) : null;
+			if (localSidecar) {
+				holders.push({ backend: localSidecar.backend, resumeHandle: localSidecar.resumeHandle });
+			}
+			verifiedOwner = resolveNativeDeleteOwner(sessionPath, nativeTarget, holders);
+		}
 		await recordSessionDelete({ sessionPath, by: peer.deviceId }, () =>
 			deleteSession(
 				this.#deps.localTabs,
 				sessionPath,
 				undefined,
-				() => this.#deps.sessionIndex.deleteSession(sessionPath),
+				() =>
+					verifiedOwner
+						? this.#deps.sessionIndex.deleteSession(sessionPath, verifiedOwner)
+						: this.#deps.sessionIndex.deleteSession(sessionPath),
 				this,
 			),
 		);

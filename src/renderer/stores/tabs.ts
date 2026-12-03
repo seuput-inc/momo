@@ -68,7 +68,6 @@ import type {
 } from "../../shared/ipc-types";
 import { pathBaseName, worktreeKindOf } from "../../shared/project-origin";
 import { BLOCKING_UI_METHODS, type ExtensionUIRequest, type RpcSessionState } from "../../shared/rpc-types";
-import { sameSessionPath, sessionPathOptionsForPlatform } from "../../shared/session-path-match";
 import { failureOf } from "../../shared/session-summary";
 import {
 	attachTabSession,
@@ -269,15 +268,35 @@ export function isTabClosed(tabId: string): boolean {
  * tab it does not hold (a ghost is a picture of last time's tab), and a tab whose Files editor holds unsaved edits.
  * The one guard of the person's close and an agent's (`applyAgentView`, which tells the agent which it was).
  */
+const liveTabCount = (tabs: readonly SessionTab[]) => tabs.filter(entry => !entry.ghost).length;
+
 function closeRefusal(
 	state: { tabs: readonly SessionTab[] },
 	id: string,
 ): Exclude<AgentCloseOutcome, "closing" | "in-use"> | null {
-	const liveCount = state.tabs.filter(entry => !entry.ghost).length;
-	if (liveCount <= 1) return "last-tab";
+	if (liveTabCount(state.tabs) <= 1) return "last-tab";
 	const tab = state.tabs.find(entry => entry.id === id);
 	if (!tab || tab.ghost) return "not-here";
 	return tabOwnsUnsavedEdits(id) ? "unsaved-edits" : null;
+}
+
+/** Shared view-exit transition when a tab closes or leaves the strip. */
+function leaveTabView(get: () => TabsStore, id: string): Promise<void> | undefined {
+	const current = get();
+	if (current.split && splitTabIds(current.split).includes(id))
+		return get().removePanes(
+			splitLeaves(current.split)
+				.filter(leaf => leaf.tabId === id)
+				.map(leafKey),
+		);
+	if (id !== current.activeTabId) return undefined;
+	const open = new Set(current.tabs.filter(tab => !tab.ghost && tab.id !== id).map(tab => tab.id));
+	const idx = current.tabs.findIndex(tab => tab.id === id);
+	const next =
+		useTabHistoryStore.getState().mru.find(tabId => open.has(tabId)) ??
+		current.tabs.slice(idx + 1).find(tab => !tab.ghost)?.id ??
+		[...current.tabs.slice(0, idx)].reverse().find(tab => !tab.ghost)?.id;
+	return next ? get().switchTab(next) : undefined;
 }
 
 /**
@@ -869,8 +888,14 @@ export interface TabsStore {
 		tabId: string | undefined,
 		options?: { rejectIfBusy?: boolean; alreadyClosedOnHost?: boolean },
 	) => Promise<boolean>;
-	/** Immediately prune every open or remembered tab referencing a deleted bot or its folder. */
-	pruneDeletedBotTabs: (bot: { id: string; folder: string; device?: string }) => Promise<void>;
+	/** Prune open/ghost/remembered tabs owned by a confirmed-deleted bot (mirroring core's `bot_delete.rs`). */
+	pruneDeletedBotTabs: (bot: {
+		id: string;
+		folder: string;
+		device?: string;
+		sessions?: readonly string[];
+		otherBotSessions?: readonly string[];
+	}) => Promise<void>;
 	/** Merge a TAB_STATUS push: upsert the entry, stamp unreadDone when a
 	 * background run settles (running → ready while not active). */
 	applyTabStatus: (payload: IpcTabStatusPayload) => void;
@@ -1683,23 +1708,7 @@ export const useTabsStore = create<TabsStore>()((set, get) => ({
 			return;
 		}
 		const rejectIfBusy = options?.rejectIfBusy === true;
-		const leaveView = (): Promise<void> | undefined => {
-			const current = get();
-			if (current.split && splitTabIds(current.split).includes(id))
-				return get().removePanes(
-					splitLeaves(current.split)
-						.filter(leaf => leaf.tabId === id)
-						.map(leafKey),
-				);
-			if (id !== current.activeTabId) return undefined;
-			const open = new Set(current.tabs.filter(tab => !tab.ghost && tab.id !== id).map(tab => tab.id));
-			const idx = current.tabs.findIndex(tab => tab.id === id);
-			const next =
-				useTabHistoryStore.getState().mru.find(tabId => open.has(tabId)) ??
-				current.tabs.slice(idx + 1).find(tab => !tab.ghost)?.id ??
-				[...current.tabs.slice(0, idx)].reverse().find(tab => !tab.ghost)?.id;
-			return next ? get().switchTab(next) : undefined;
-		};
+		const leaveView = () => leaveTabView(get, id);
 		const closed = state.tabs.find(tab => tab.id === id);
 		const forget = () => {
 			set(current => {
@@ -1789,16 +1798,19 @@ export const useTabsStore = create<TabsStore>()((set, get) => ({
 		const tab = tabId ? get().tabs.find(entry => entry.id === tabId) : undefined;
 		const rejectIfBusy = options?.rejectIfBusy ?? true;
 		const alreadyClosedOnHost = options?.alreadyClosedOnHost === true;
+		const dropTab = (id: string) => {
+			set(now => ({
+				tabs: now.tabs.filter(entry => entry.id !== id),
+				rememberedSplits: forgetSplitTab(now.rememberedSplits, id),
+			}));
+			deleteSessionRuntime(id);
+		};
 		if (tab) {
 			if (rejectIfBusy && (tab.status === "running" || tab.compacting === true)) return false;
 			if (tab.ghost) {
 				if (rejectIfBusy) return false;
 				closedTabIds.add(tab.id);
-				set(current => ({
-					tabs: current.tabs.filter(entry => entry.id !== tab.id),
-					rememberedSplits: forgetSplitTab(current.rememberedSplits, tab.id),
-				}));
-				deleteSessionRuntime(tab.id);
+				dropTab(tab.id);
 				if (get().tabs.length === 0)
 					await get()
 						.openTab({ work: true, placeholder: true })
@@ -1808,35 +1820,13 @@ export const useTabsStore = create<TabsStore>()((set, get) => ({
 				return false;
 			} else if (alreadyClosedOnHost) {
 				closedTabIds.add(tab.id);
-				const liveCount = get().tabs.filter(entry => !entry.ghost).length;
-				if (liveCount <= 1 && (await get().openTab({ work: true, placeholder: true })) === null) {
+				if (liveTabCount(get().tabs) <= 1 && (await get().openTab({ work: true, placeholder: true })) === null) {
 					closedTabIds.delete(tab.id);
 					return false;
 				}
-				const current = get();
-				if (current.split && splitTabIds(current.split).includes(tab.id)) {
-					await get().removePanes(
-						splitLeaves(current.split)
-							.filter(leaf => leaf.tabId === tab.id)
-							.map(leafKey),
-					);
-				} else if (tab.id === current.activeTabId) {
-					const open = new Set(
-						current.tabs.filter(entry => !entry.ghost && entry.id !== tab.id).map(entry => entry.id),
-					);
-					const idx = current.tabs.findIndex(entry => entry.id === tab.id);
-					const next =
-						useTabHistoryStore.getState().mru.find(candidate => open.has(candidate)) ??
-						current.tabs.slice(idx + 1).find(entry => !entry.ghost)?.id ??
-						[...current.tabs.slice(0, idx)].reverse().find(entry => !entry.ghost)?.id;
-					if (next) await get().switchTab(next);
-				}
-				set(now => ({
-					tabs: now.tabs.filter(entry => entry.id !== tab.id),
-					rememberedSplits: forgetSplitTab(now.rememberedSplits, tab.id),
-				}));
-				deleteSessionRuntime(tab.id);
-			} else if (rejectIfBusy && get().tabs.filter(entry => !entry.ghost).length <= 1) {
+				await leaveTabView(get, tab.id);
+				dropTab(tab.id);
+			} else if (rejectIfBusy && liveTabCount(get().tabs) <= 1) {
 				// Last-tab delete with busy guard: confirm host release BEFORE inserting the empty start placeholder.
 				let released = false;
 				let failure: unknown = null;
@@ -1856,11 +1846,7 @@ export const useTabsStore = create<TabsStore>()((set, get) => ({
 					}
 				} else {
 					closedTabIds.add(tab.id);
-					set(current => ({
-						tabs: current.tabs.filter(entry => entry.id !== tab.id),
-						rememberedSplits: forgetSplitTab(current.rememberedSplits, tab.id),
-					}));
-					deleteSessionRuntime(tab.id);
+					dropTab(tab.id);
 					let spawnError: unknown = null;
 					const openReplacement = () =>
 						get()
@@ -1882,10 +1868,7 @@ export const useTabsStore = create<TabsStore>()((set, get) => ({
 				}
 			} else {
 				closedTabIds.add(tab.id);
-				if (
-					get().tabs.filter(entry => !entry.ghost).length <= 1 &&
-					(await get().openTab({ work: true, placeholder: true })) === null
-				) {
+				if (liveTabCount(get().tabs) <= 1 && (await get().openTab({ work: true, placeholder: true })) === null) {
 					closedTabIds.delete(tab.id);
 					return false;
 				}
@@ -1901,26 +1884,8 @@ export const useTabsStore = create<TabsStore>()((set, get) => ({
 	},
 
 	pruneDeletedBotTabs: async bot => {
-		const pathOptions = sessionPathOptionsForPlatform();
-		const matchesBot = (entry: { botChatId?: string; cwd?: string; device?: string }) =>
-			entry.device === bot.device &&
-			(entry.botChatId === bot.id || (Boolean(entry.cwd) && sameSessionPath(entry.cwd, bot.folder, pathOptions)));
-		const matching = get().tabs.filter(matchesBot);
-		for (const tab of matching) {
-			await get().closeDeletedSession(tab.sessionPath ?? "", tab.id, { rejectIfBusy: false });
-			// If the tab remained (for instance, because main had already released it or it was a ghost), force-drop it.
-			if (get().tabs.some(entry => entry.id === tab.id)) {
-				await get().closeDeletedSession(tab.sessionPath ?? "", tab.id, {
-					rejectIfBusy: false,
-					alreadyClosedOnHost: true,
-				});
-			}
-		}
-		set(current => ({
-			closedTabs: current.closedTabs.filter(
-				entry => !(entry.device === bot.device && sameSessionPath(entry.cwd, bot.folder, pathOptions)),
-			),
-		}));
+		const { pruneDeletedBotTabs: prune } = await import("./bot-tab-prune");
+		await prune(get, set, bot);
 	},
 
 	closedTabs: [],

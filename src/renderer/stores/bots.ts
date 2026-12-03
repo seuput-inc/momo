@@ -147,10 +147,16 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
 					: undefined;
 		const reply = await window.omp.bots.command(request);
 		if (deletedBot && !reply.deleteChanged) {
+			const sessionsOf = (b: Bot) =>
+				[b.home, b.chatHome, ...(b.sessions ?? [])].filter((s): s is string => Boolean(s));
 			await useTabsStore.getState().pruneDeletedBotTabs({
 				id: deletedBot.id,
 				folder: deletedBot.folder,
 				device: deletedBot.device,
+				sessions: sessionsOf(deletedBot),
+				otherBotSessions: get()
+					.state.bots.filter(other => other.id !== deletedBot.id && other.device === deletedBot.device)
+					.flatMap(sessionsOf),
 			});
 			if (!deletedBot.device) useSidebarPrefs.getState().forgetWorkspace(deletedBot.folder);
 		}

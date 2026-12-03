@@ -2583,17 +2583,26 @@ describe("LocalHostServices", () => {
 		expect(local.stopped).toEqual(["/s/w.jsonl"]);
 	});
 
-	it("accepts Provider CLI native session ids for remote sessions.delete and sessions.stop while still rejecting traversal or arbitrary paths", async () => {
+	it("accepts verified Provider CLI native session ids for remote sessions.delete and sessions.stop while rejecting unverified or invalid paths", async () => {
 		const { services, local, deleteSession } = setup();
 		const x = new FakeConnection(peer("device-x"));
 		const nativeId = "277bc529-d93a-421b-8f06-a35b3235d9c0";
+		const agyBackend = { kind: "provider_cli", provider: "antigravity" } as const;
+		const resumeHandle = { backend: agyBackend, nativeId };
 
 		local.running.add(nativeId);
 		await services.call(x.peer, "sessions.stop", { sessionPath: nativeId }, x);
 		expect(local.stopped).toEqual([nativeId]);
 
-		await services.call(x.peer, "sessions.delete", { sessionPath: nativeId }, x);
-		expect(deleteSession).toHaveBeenCalledWith(nativeId);
+		// Missing backend/resumeHandle is refused before deleting anything (B1):
+		await expect(services.call(x.peer, "sessions.delete", { sessionPath: nativeId }, x)).rejects.toThrow(
+			/\[invalid_session_path\]/,
+		);
+		expect(deleteSession).not.toHaveBeenCalled();
+
+		// Verified (backend, resumeHandle) succeeds and forwards the exact verified owner:
+		await services.call(x.peer, "sessions.delete", { sessionPath: nativeId, backend: agyBackend, resumeHandle }, x);
+		expect(deleteSession).toHaveBeenCalledWith(nativeId, { backend: agyBackend, resumeHandle });
 
 		for (const bad of ["/etc/passwd", "../secret", "tab:01JXYZ", "momo-wsl:Ubuntu:abc"]) {
 			await expect(services.call(x.peer, "sessions.delete", { sessionPath: bad }, x)).rejects.toThrow(

@@ -60,6 +60,8 @@ export interface SidecarLike extends Pick<EventEmitter, "on" | "off" | "once" | 
 	readonly cwd: string;
 	readonly kind: "agent" | "chat";
 	readonly backend?: IpcAgentBackendId;
+	/** Persisted backend-native resume handle (`ResumeHandle`) for non-OMP sessions. */
+	readonly resumeHandle?: unknown;
 	/** Registered account id currently bound to this tab, when selected via accounts. */
 	readonly accountId?: string;
 	/** Model id/spec currently bound to this tab, when selected via accounts/orchestration. */

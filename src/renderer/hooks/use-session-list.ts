@@ -11,7 +11,10 @@ interface SessionListResult {
 	/** Set when the last read failed; an empty list must not claim "nothing here". */
 	error: string | null;
 	refresh: (showSpinner?: boolean) => void;
-	deleteSession: (path: string) => Promise<void>;
+	deleteSession: (
+		path: string,
+		target?: import("../../shared/native-session").NativeSessionDeleteTarget,
+	) => Promise<void>;
 	renameSession: (path: string, name: string) => Promise<void>;
 }
 

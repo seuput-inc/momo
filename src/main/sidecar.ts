@@ -1035,6 +1035,10 @@ export class SidecarManager extends EventEmitter {
 		return this.#options.backend;
 	}
 
+	get resumeHandle(): unknown {
+		return this.#options.resumeHandle;
+	}
+
 	get accountId(): string | undefined {
 		return this.#accountId;
 	}

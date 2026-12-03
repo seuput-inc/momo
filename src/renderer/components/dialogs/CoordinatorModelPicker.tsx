@@ -25,6 +25,7 @@ import {
 	enabledAccounts,
 	type RegisteredAccount,
 } from "../../../shared/accounts";
+import type { RpcSessionState } from "../../../shared/rpc-types";
 import { refreshModelState } from "../../hooks/session-hydration";
 import { cx, formatTokens } from "../../lib/format";
 import { useT } from "../../lib/i18n";
@@ -37,7 +38,8 @@ import { useModelStore } from "../../stores/model";
 import { refreshAccountModels } from "../../stores/refresh-account-models";
 import { useHostView } from "../../stores/remote";
 import { useSessionStore } from "../../stores/session";
-import { isSessionReplaced, useRuntimeTabId } from "../../stores/session-runtime-context";
+import { isSessionReplaced, sessionRuntime, useRuntimeTabId } from "../../stores/session-runtime-context";
+import { ensureTabRuntime } from "../../stores/tab-runtime";
 import { isTabClosed, useTabsStore } from "../../stores/tabs";
 import { toast, toastError } from "../../stores/toast";
 import { useUiStore } from "../../stores/ui";
@@ -78,6 +80,27 @@ interface CoordinatorOption {
 
 function optionKeyFor(accountId: string, model: AccountModelDescriptor): string {
 	return `${accountId}:${model.subProvider ?? ""}:${model.id}`;
+}
+
+async function verifyReplacedModelApplied(
+	tabId: string,
+	selection: { accountId: string; modelId: string; subProvider: string | null },
+): Promise<boolean> {
+	for (let i = 0; i < 2 && !isTabClosed(tabId); i++) {
+		const res = await (sessionRuntime(tabId) ?? ensureTabRuntime(tabId))
+			.command({ type: "get_state", brief: true })
+			.catch(() => null);
+		if (!res) return false;
+		if (isSessionReplaced(res)) continue;
+		const state = res.success ? (res.data as RpcSessionState | null) : null;
+		return Boolean(
+			state?.model &&
+				(state.accountId ?? null) === selection.accountId &&
+				state.model.id === selection.modelId &&
+				(state.model.subProvider ?? null) === selection.subProvider,
+		);
+	}
+	return false;
 }
 
 export function CoordinatorModelPicker() {
@@ -232,19 +255,25 @@ export function CoordinatorModelPicker() {
 					modelId: option.model.id,
 					subProvider: option.model.subProvider ?? null,
 				};
-				const res = device
-					? await rpc
-							.command({
-								type: "set_model",
-								provider: option.model.subProvider ?? option.model.provider,
-								...selection,
-							})
-							.then(r =>
-								r.success || isSessionReplaced(r)
-									? { ok: true as const, replaced: !r.success }
-									: { ok: false as const, error: r.error },
-							)
-					: await window.omp.tabs.setSelection({ tabId: effectiveTabId, ...selection });
+				let res: { ok: true; closed?: boolean } | { ok: false; error?: string | null };
+				if (device) {
+					const reply = await rpc.command({
+						type: "set_model",
+						provider: option.model.subProvider ?? option.model.provider,
+						...selection,
+					});
+					res = reply.success
+						? { ok: true }
+						: isSessionReplaced(reply)
+							? !isTabClosed(effectiveTabId) && (await verifyReplacedModelApplied(effectiveTabId, selection))
+								? { ok: true }
+								: isTabClosed(effectiveTabId)
+									? { ok: true, closed: true }
+									: { ok: false, error: reply.error }
+							: { ok: false, error: reply.error };
+				} else {
+					res = await window.omp.tabs.setSelection({ tabId: effectiveTabId, ...selection });
+				}
 				if (!res.ok) {
 					if (res.error === "busy") {
 						toast({ variant: "warning", message: t("modelPicker.switchBusy") });
@@ -253,7 +282,7 @@ export function CoordinatorModelPicker() {
 					}
 					return;
 				}
-				if ("replaced" in res && res.replaced && isTabClosed(effectiveTabId)) {
+				if ("closed" in res && res.closed) {
 					close();
 					return;
 				}

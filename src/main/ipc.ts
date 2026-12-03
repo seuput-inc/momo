@@ -145,7 +145,7 @@ import { LOCAL_ENGINE_DETECT_PREF } from "../shared/local-engines";
 import { isMacPermission } from "../shared/mac-permissions";
 import type { MailAccountDraft } from "../shared/mail-accounts";
 import { type ModelSetupRequest, parseResearchPick } from "../shared/model-setup";
-import { isDeletableSessionPath } from "../shared/native-session";
+import { isDeletableSessionPath, isNativeSessionId, type NativeSessionDeleteTarget } from "../shared/native-session";
 import type { NotebookResult } from "../shared/notebook-types";
 import { PREVIEW_VISUAL, type PreviewVisualEvent } from "../shared/preview";
 import { isPreviewHomePage, isPreviewSearch, PREVIEW_HOME_PREF, PREVIEW_SEARCH_PREF } from "../shared/preview-search";
@@ -214,6 +214,7 @@ import { type LocalMachine, type MachineServices, machineFor as pickMachine } fr
 import type { MailAccounts } from "./mail-accounts";
 import type { MediaStreams } from "./media-stream";
 import { modelsPath } from "./models-config";
+import { resolveNativeDeleteOwner } from "./native-session-delete";
 import { createNotebookIpc } from "./notebook";
 import { type NoticeKind, NotificationBatcher, type ShownInfo, type ShownNotice } from "./notification-batch";
 import { type AdmitNotification, createNotifyHandler } from "./notify-triage";
@@ -371,6 +372,7 @@ export interface IpcDeps {
 		| "attachRunLookup"
 		| "checkoutMembers"
 		| "botDeletionTabs"
+		| "nativeSessionHolders"
 		| "closeUnwrittenBotTab"
 		| "closeSessionTabs"
 		| "stopSessionTurns"
@@ -849,26 +851,41 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 		sessionPath: string,
 		device: string | undefined,
 		guardBotWorker = false,
+		nativeTarget?: NativeSessionDeleteTarget,
 	): Promise<void> =>
-		recordSessionDelete({ sessionPath, ...(device ? { device } : {}) }, () =>
-			deleteSession(
+		recordSessionDelete({ sessionPath, ...(device ? { device } : {}) }, () => {
+			let verifiedOwner: NativeSessionDeleteTarget | undefined;
+			if (!device && isNativeSessionId(sessionPath)) {
+				const holders = deps.hostedTabs.nativeSessionHolders(sessionPath);
+				const localOwner = sidecarPool.sessionOwner(sessionPath, undefined);
+				const localSidecar = localOwner ? sidecarPool.sidecarOf(localOwner.tabId) : null;
+				if (localSidecar) {
+					holders.push({ backend: localSidecar.backend, resumeHandle: localSidecar.resumeHandle });
+				}
+				verifiedOwner = resolveNativeDeleteOwner(sessionPath, nativeTarget, holders);
+			}
+			return deleteSession(
 				sidecarPool,
 				sessionPath,
 				device,
 				async () => {
 					if (!device) {
-						await sessionIndex.deleteSession(sessionPath);
+						await (verifiedOwner
+							? sessionIndex.deleteSession(sessionPath, verifiedOwner)
+							: sessionIndex.deleteSession(sessionPath));
 						return;
 					}
 					await remoteDevices.request(device, guardBotWorker ? "sessions.deleteBotWorker" : "sessions.delete", {
 						sessionPath,
+						...(nativeTarget?.backend ? { backend: nativeTarget.backend } : {}),
+						...(nativeTarget?.resumeHandle !== undefined ? { resumeHandle: nativeTarget.resumeHandle } : {}),
 					});
 					// The deleter reads the list next: from the host, not this computer's copy from before.
 					remoteDevices.hostSessionsStale(device);
 				},
 				device ? undefined : deps.hostedTabs,
-			),
-		);
+			);
+		});
 
 	/**
 	 * The machine a Settings/Usage/Stats call acts on: `device` is the paired
@@ -2417,15 +2434,6 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 				prefsStore.set(SIDEBAR_PREFS_KEY, cleaned.next);
 				prefChanged(null, SIDEBAR_PREFS_KEY);
 			}
-			for (const group of sidecarPool.controlTabs()) {
-				for (const tab of group.tabs) {
-					if (tab.device || !sameProjectPath(tab.cwd, folder)) continue;
-					const win = sidecarPool.windowOfTab(tab.tabId);
-					if (!win) continue;
-					const released = await closeWindowTab(tabRelease, win, tab.tabId, win.webContents.id);
-					if (released) sidecarPool.announceClosed(win, tab.tabId);
-				}
-			}
 		},
 		deleteSession: deleteStoredSession,
 		stopSessionTurns,
@@ -2695,7 +2703,11 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 			if (!isDeletableSessionPath(payload.sessionPath)) {
 				throw codedError("invalid_session_path", "Invalid session path");
 			}
-			await deleteStoredSession(payload.sessionPath, deviceOf(payload.device));
+			const nativeTarget =
+				payload.backend !== undefined || payload.resumeHandle !== undefined
+					? { backend: payload.backend, resumeHandle: payload.resumeHandle }
+					: undefined;
+			await deleteStoredSession(payload.sessionPath, deviceOf(payload.device), false, nativeTarget);
 		},
 		rename: async (call: CoreIpcPortCall) => {
 			const payload = call.args?.[0] as IpcSessionsRenamePayload;

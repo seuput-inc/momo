@@ -1460,6 +1460,8 @@ export interface IpcSessionsListPayload {
 export interface IpcSessionsDeletePayload {
 	sessionPath: string;
 	device?: string;
+	backend?: IpcAgentBackendId;
+	resumeHandle?: unknown;
 }
 
 export interface IpcSessionsRenamePayload {
@@ -3365,7 +3367,11 @@ export interface OmpApi {
 		 * one copy main keeps per computer (`SessionListShare`).
 		 */
 		listShared(device?: string): Promise<VersionedSessionList>;
-		delete(sessionPath: string, device?: string): Promise<void>;
+		delete(
+			sessionPath: string,
+			device?: string,
+			target?: import("./native-session").NativeSessionDeleteTarget,
+		): Promise<void>;
 		/** Stop every turn on the session (on `device` when given) and resolve once they have ended ("Stop and delete"). */
 		stop(sessionPath: string, device?: string): Promise<void>;
 		rename(sessionPath: string, name: string, device?: string): Promise<void>;

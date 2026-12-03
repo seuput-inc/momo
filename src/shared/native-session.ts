@@ -1,4 +1,14 @@
+import type { IpcAgentBackendId } from "./ipc-types";
 import { isWslSessionRef } from "./wsl-session-ref";
+
+/**
+ * Ownership metadata required to delete a Provider CLI / Direct API session's journal safely without
+ * touching another backend's journal that may share the same native session identifier.
+ */
+export interface NativeSessionDeleteTarget {
+	backend?: IpcAgentBackendId;
+	resumeHandle?: unknown;
+}
 
 /**
  * Safe non-path Provider CLI / Direct API session identifier (UUID, `momo-pending-*`, `thread_*`, `direct:*`, or a
@@ -18,4 +28,24 @@ export function isNativeSessionId(value: string): boolean {
 /** True when `value` is either a stock `.jsonl` session file path or a safe Provider CLI / Direct API native session ID. */
 export function isDeletableSessionPath(value: unknown): value is string {
 	return typeof value === "string" && (value.endsWith(".jsonl") || isNativeSessionId(value));
+}
+
+/** Extract verified non-OMP delete target from an owning tab when `sessionPath` is a native session ID. */
+export function nativeDeleteTargetOf(
+	sessionPath: string | undefined,
+	tab?: { backend?: IpcAgentBackendId; resumeHandle?: unknown },
+): NativeSessionDeleteTarget | undefined {
+	if (!sessionPath || !isNativeSessionId(sessionPath)) return undefined;
+	if (!tab?.backend || tab.backend.kind === "omp" || tab.resumeHandle === undefined) return undefined;
+	return { backend: tab.backend, resumeHandle: tab.resumeHandle };
+}
+
+/** Whether a sidebar row with `sessionPath` (and optional live `tab`) can be deleted safely. */
+export function canDeleteSessionRow(
+	sessionPath: string,
+	tab?: { backend?: IpcAgentBackendId; resumeHandle?: unknown },
+): boolean {
+	return isNativeSessionId(sessionPath)
+		? nativeDeleteTargetOf(sessionPath, tab) !== undefined
+		: isDeletableSessionPath(sessionPath);
 }

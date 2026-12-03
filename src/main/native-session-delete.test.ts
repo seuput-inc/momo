@@ -3,8 +3,15 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { ipcErrorCode } from "../shared/ipc-error-codes";
+import type { IpcAgentBackendId } from "../shared/ipc-types";
 import { isDeletableSessionPath, isNativeSessionId } from "../shared/native-session";
-import { cliJournalId, deleteNativeSessionJournals, nativeJournalStems } from "./native-session-delete";
+import {
+	cliJournalId,
+	deleteNativeSessionJournal,
+	nativeJournalStem,
+	parseNativeSessionOwner,
+	resolveNativeDeleteOwner,
+} from "./native-session-delete";
 import { SessionIndex } from "./session-index";
 
 const tempDirs: string[] = [];
@@ -13,6 +20,20 @@ async function makeTempDir(prefix: string): Promise<string> {
 	const dir = await fs.mkdtemp(path.join(os.tmpdir(), prefix));
 	tempDirs.push(dir);
 	return dir;
+}
+
+function journalHeaderLine(journalId: string, backend: IpcAgentBackendId): string {
+	return `${JSON.stringify({
+		type: "header",
+		version: 1,
+		journalId,
+		backend,
+		createdAtMs: 1_700_000_000_000,
+	})}\n`;
+}
+
+function ownerFor(backend: Exclude<IpcAgentBackendId, { kind: "omp" }>, nativeId: string) {
+	return { backend, resumeHandle: { backend, nativeId } };
 }
 
 afterEach(async () => {
@@ -72,55 +93,216 @@ describe("native session id validation", () => {
 	});
 });
 
-describe("deleteNativeSessionJournals", () => {
-	it("deletes Provider CLI and Direct API journal files inside journalsDir with no backup left behind", async () => {
-		const journalsDir = await makeTempDir("momo-journals-");
-		const nativeId = "277bc529-d93a-421b-8f06-a35b3235d9c0";
-		const agyJournal = path.join(journalsDir, `${cliJournalId("antigravity", nativeId)}.jsonl`);
-		const claudeJournal = path.join(journalsDir, `${cliJournalId("claude_code", nativeId)}.jsonl`);
-		const unrelated = path.join(journalsDir, `${cliJournalId("antigravity", "other-session")}.jsonl`);
-		await fs.writeFile(agyJournal, '{"type":"header"}\n');
-		await fs.writeFile(claudeJournal, '{"type":"header"}\n');
-		await fs.writeFile(unrelated, '{"type":"header"}\n');
+describe("deleteNativeSessionJournal (B1 + B2)", () => {
+	it("deletes ONLY the target backend's journal and leaves another backend sharing the same native ID 100% untouched (B1)", async () => {
+		const profileRoot = await makeTempDir("momo-profile-");
+		const journalsDir = path.join(profileRoot, "agent-journals");
+		await fs.mkdir(journalsDir, { recursive: true });
 
-		await deleteNativeSessionJournals(nativeId, journalsDir);
+		const sharedNativeId = "277bc529-d93a-421b-8f06-a35b3235d9c0";
+		const agyBackend: Exclude<IpcAgentBackendId, { kind: "omp" }> = {
+			kind: "provider_cli",
+			provider: "antigravity",
+		};
+		const claudeBackend: Exclude<IpcAgentBackendId, { kind: "omp" }> = {
+			kind: "provider_cli",
+			provider: "claude_code",
+		};
+		const agyStem = cliJournalId("antigravity", sharedNativeId);
+		const claudeStem = cliJournalId("claude_code", sharedNativeId);
+		const agyJournal = path.join(journalsDir, `${agyStem}.jsonl`);
+		const claudeJournal = path.join(journalsDir, `${claudeStem}.jsonl`);
+		const rawSameName = path.join(journalsDir, `${sharedNativeId}.jsonl`);
+		await fs.writeFile(agyJournal, journalHeaderLine(agyStem, agyBackend));
+		await fs.writeFile(claudeJournal, journalHeaderLine(claudeStem, claudeBackend));
+		await fs.writeFile(rawSameName, '{"plain":"keep"}\n');
 
-		expect(await fs.readdir(journalsDir)).toEqual([path.basename(unrelated)]);
+		// Delete ONLY Antigravity's session:
+		await deleteNativeSessionJournal(sharedNativeId, ownerFor(agyBackend, sharedNativeId), profileRoot);
 
-		// Direct API session id (`direct:<stem>`):
+		// Claude Code's journal with the EXACT SAME native ID and the raw file MUST remain untouched!
+		expect((await fs.readdir(journalsDir)).sort()).toEqual(
+			[path.basename(rawSameName), path.basename(claudeJournal)].sort(),
+		);
+		expect(await fs.readFile(claudeJournal, "utf8")).toBe(journalHeaderLine(claudeStem, claudeBackend));
+		expect(await fs.readFile(rawSameName, "utf8")).toBe('{"plain":"keep"}\n');
+
+		// Direct API session id (`direct:<stem>`) deletes only when header backend matches:
+		const anthropicDirect: Exclude<IpcAgentBackendId, { kind: "omp" }> = {
+			kind: "direct_api",
+			provider: "anthropic",
+		};
+		const openaiDirect: Exclude<IpcAgentBackendId, { kind: "omp" }> = {
+			kind: "direct_api",
+			provider: "open_ai",
+		};
 		const directFile = path.join(journalsDir, "sess-42.jsonl");
-		await fs.writeFile(directFile, '{"type":"header"}\n');
-		await deleteNativeSessionJournals("direct:sess-42", journalsDir);
-		expect(await fs.readdir(journalsDir)).toEqual([path.basename(unrelated)]);
+		await fs.writeFile(directFile, journalHeaderLine("sess-42", anthropicDirect));
 
-		// Idempotent when no journal file exists yet:
-		await expect(deleteNativeSessionJournals("momo-pending-never-flushed", journalsDir)).resolves.toBeUndefined();
+		// Wrong Direct API provider is refused without deleting:
+		const wrongProviderErr = await deleteNativeSessionJournal(
+			"direct:sess-42",
+			ownerFor(openaiDirect, "direct:sess-42"),
+			profileRoot,
+		).catch((e: unknown) => e);
+		expect(ipcErrorCode(wrongProviderErr)).toBe("invalid_session_path");
+		expect(await fs.readFile(directFile, "utf8")).toBe(journalHeaderLine("sess-42", anthropicDirect));
+
+		// Matching Direct API provider deletes cleanly:
+		await deleteNativeSessionJournal("direct:sess-42", ownerFor(anthropicDirect, "direct:sess-42"), profileRoot);
+		expect((await fs.readdir(journalsDir)).sort()).toEqual(
+			[path.basename(rawSameName), path.basename(claudeJournal)].sort(),
+		);
+
+		// Idempotent when no journal file exists yet for a verified owner:
+		await expect(
+			deleteNativeSessionJournal(
+				"momo-pending-never-flushed",
+				ownerFor(agyBackend, "momo-pending-never-flushed"),
+				profileRoot,
+			),
+		).resolves.toBeUndefined();
 	});
 
-	it("refuses symlinks and arbitrary paths outside journalsDir", async () => {
-		const base = await makeTempDir("momo-journals-escape-");
-		const journalsDir = path.join(base, "agent-journals");
+	it("refuses deletion when owner metadata or on-disk journal header cannot be uniquely verified (B1)", async () => {
+		const profileRoot = await makeTempDir("momo-profile-verify-");
+		const journalsDir = path.join(profileRoot, "agent-journals");
 		await fs.mkdir(journalsDir, { recursive: true });
-		const outside = path.join(base, "secret.jsonl");
-		await fs.writeFile(outside, "keep me\n");
+
+		const nativeId = "shared-id-99";
+		const claudeBackend: Exclude<IpcAgentBackendId, { kind: "omp" }> = {
+			kind: "provider_cli",
+			provider: "claude_code",
+		};
+		const codexBackend: Exclude<IpcAgentBackendId, { kind: "omp" }> = {
+			kind: "provider_cli",
+			provider: "codex",
+		};
+		const stem = cliJournalId("claude_code", nativeId);
+		const file = path.join(journalsDir, `${stem}.jsonl`);
+		await fs.writeFile(file, journalHeaderLine(stem, claudeBackend));
+
+		// Missing owner metadata:
+		const missingErr = await deleteNativeSessionJournal(nativeId, undefined, profileRoot).catch((e: unknown) => e);
+		expect(ipcErrorCode(missingErr)).toBe("invalid_session_path");
+
+		// Mismatched resumeHandle backend:
+		const mismatchBackendErr = await deleteNativeSessionJournal(
+			nativeId,
+			{ backend: claudeBackend, resumeHandle: { backend: codexBackend, nativeId } },
+			profileRoot,
+		).catch((e: unknown) => e);
+		expect(ipcErrorCode(mismatchBackendErr)).toBe("invalid_session_path");
+
+		// Mismatched resumeHandle nativeId:
+		const mismatchIdErr = await deleteNativeSessionJournal(
+			nativeId,
+			{ backend: claudeBackend, resumeHandle: { backend: claudeBackend, nativeId: "other-id" } },
+			profileRoot,
+		).catch((e: unknown) => e);
+		expect(ipcErrorCode(mismatchIdErr)).toBe("invalid_session_path");
+
+		// OMP backend refused:
+		expect(
+			parseNativeSessionOwner(nativeId, {
+				backend: { kind: "omp" },
+				resumeHandle: { backend: { kind: "omp" }, nativeId },
+			}),
+		).toBeNull();
+
+		// File still untouched after all refusals:
+		expect(await fs.readFile(file, "utf8")).toBe(journalHeaderLine(stem, claudeBackend));
+
+		// File with wrong/plain JSONL header (not a matching Momo JournalHeader) is refused without deleting:
+		const plainFile = path.join(journalsDir, "plain-file.jsonl");
+		await fs.writeFile(plainFile, '{"type":"other","journalId":"plain-file"}\n');
+		const anthropicDirect: Exclude<IpcAgentBackendId, { kind: "omp" }> = {
+			kind: "direct_api",
+			provider: "anthropic",
+		};
+		const badHeaderErr = await deleteNativeSessionJournal(
+			"direct:plain-file",
+			ownerFor(anthropicDirect, "direct:plain-file"),
+			profileRoot,
+		).catch((e: unknown) => e);
+		expect(ipcErrorCode(badHeaderErr)).toBe("invalid_session_path");
+		expect(await fs.readFile(plainFile, "utf8")).toBe('{"type":"other","journalId":"plain-file"}\n');
+
+		// resolveNativeDeleteOwner cross-checks live holders:
+		expect(() =>
+			resolveNativeDeleteOwner(nativeId, undefined, [
+				ownerFor(claudeBackend, nativeId),
+				ownerFor(codexBackend, nativeId),
+			]),
+		).toThrow("[invalid_session_path]");
+		expect(() =>
+			resolveNativeDeleteOwner(nativeId, ownerFor(codexBackend, nativeId), [ownerFor(claudeBackend, nativeId)]),
+		).toThrow("[invalid_session_path]");
+		expect(resolveNativeDeleteOwner(nativeId, undefined, [ownerFor(claudeBackend, nativeId)])).toEqual(
+			ownerFor(claudeBackend, nativeId),
+		);
+		expect(nativeJournalStem(ownerFor(claudeBackend, nativeId))).toBe(stem);
+	});
+
+	it("refuses immediately when agent-journals itself is a symlink pointing to an external directory (B2)", async () => {
+		const profileRoot = await makeTempDir("momo-profile-root-");
+		const externalDir = await makeTempDir("momo-external-journals-");
+		const agyBackend: Exclude<IpcAgentBackendId, { kind: "omp" }> = {
+			kind: "provider_cli",
+			provider: "antigravity",
+		};
+		const nativeId = "escaped-root-session";
+		const stem = cliJournalId("antigravity", nativeId);
+		const externalJournal = path.join(externalDir, `${stem}.jsonl`);
+		await fs.writeFile(externalJournal, journalHeaderLine(stem, agyBackend));
+
+		// Redirect `<profileRoot>/agent-journals` to an external directory via symlink:
+		await fs.symlink(externalDir, path.join(profileRoot, "agent-journals"));
+
+		const rootEscapeErr = await deleteNativeSessionJournal(
+			nativeId,
+			ownerFor(agyBackend, nativeId),
+			profileRoot,
+		).catch((e: unknown) => e);
+		expect(ipcErrorCode(rootEscapeErr)).toBe("invalid_session_path");
+		// External journal MUST remain completely intact:
+		expect(await fs.readFile(externalJournal, "utf8")).toBe(journalHeaderLine(stem, agyBackend));
+	});
+
+	it("refuses file symlinks and path traversal inside a real agent-journals directory (B2)", async () => {
+		const profileRoot = await makeTempDir("momo-journals-escape-");
+		const journalsDir = path.join(profileRoot, "agent-journals");
+		await fs.mkdir(journalsDir, { recursive: true });
+		const outside = path.join(profileRoot, "secret.jsonl");
+		const agyBackend: Exclude<IpcAgentBackendId, { kind: "omp" }> = {
+			kind: "provider_cli",
+			provider: "antigravity",
+		};
+		const nativeId = "symlink-victim";
+		const stem = cliJournalId("antigravity", nativeId);
+		await fs.writeFile(outside, journalHeaderLine(stem, agyBackend));
 
 		// Symlink placed at the exact expected journal path pointing outside journalsDir:
-		const nativeId = "symlink-victim";
-		const linkPath = path.join(journalsDir, `${cliJournalId("antigravity", nativeId)}.jsonl`);
+		const linkPath = path.join(journalsDir, `${stem}.jsonl`);
 		await fs.symlink(outside, linkPath);
 
-		const symlinkErr = await deleteNativeSessionJournals(nativeId, journalsDir).catch((e: unknown) => e);
+		const symlinkErr = await deleteNativeSessionJournal(nativeId, ownerFor(agyBackend, nativeId), profileRoot).catch(
+			(e: unknown) => e,
+		);
 		expect(ipcErrorCode(symlinkErr)).toBe("invalid_session_path");
-		expect(await fs.readFile(outside, "utf8")).toBe("keep me\n");
+		expect(await fs.readFile(outside, "utf8")).toBe(journalHeaderLine(stem, agyBackend));
 
 		// Path traversal / arbitrary paths rejected before touching disk:
-		const traversalErr = await deleteNativeSessionJournals("../secret", journalsDir).catch((e: unknown) => e);
+		const traversalErr = await deleteNativeSessionJournal(
+			"../secret",
+			ownerFor(agyBackend, "../secret"),
+			profileRoot,
+		).catch((e: unknown) => e);
 		expect(ipcErrorCode(traversalErr)).toBe("invalid_session_path");
-		expect(await fs.readFile(outside, "utf8")).toBe("keep me\n");
-		expect(() => nativeJournalStems("/etc/passwd")).toThrow("[invalid_session_path]");
+		expect(await fs.readFile(outside, "utf8")).toBe(journalHeaderLine(stem, agyBackend));
 	});
 
-	it("SessionIndex.deleteSession deletes Provider CLI journals and still rejects outside paths", async () => {
+	it("SessionIndex.deleteSession deletes only a verified Provider CLI journal and rejects unverified or outside paths", async () => {
 		const base = await makeTempDir("momo-index-native-");
 		const sessionsDir = path.join(base, "sessions");
 		const journalsDir = path.join(base, "agent-journals");
@@ -130,8 +312,20 @@ describe("deleteNativeSessionJournals", () => {
 		await fs.writeFile(outside, "{}\n");
 
 		const nativeId = "agy-session-123";
-		const journalFile = path.join(journalsDir, `${cliJournalId("antigravity", nativeId)}.jsonl`);
-		await fs.writeFile(journalFile, '{"type":"header"}\n');
+		const agyBackend: Exclude<IpcAgentBackendId, { kind: "omp" }> = {
+			kind: "provider_cli",
+			provider: "antigravity",
+		};
+		const claudeBackend: Exclude<IpcAgentBackendId, { kind: "omp" }> = {
+			kind: "provider_cli",
+			provider: "claude_code",
+		};
+		const agyStem = cliJournalId("antigravity", nativeId);
+		const claudeStem = cliJournalId("claude_code", nativeId);
+		const agyJournal = path.join(journalsDir, `${agyStem}.jsonl`);
+		const claudeJournal = path.join(journalsDir, `${claudeStem}.jsonl`);
+		await fs.writeFile(agyJournal, journalHeaderLine(agyStem, agyBackend));
+		await fs.writeFile(claudeJournal, journalHeaderLine(claudeStem, claudeBackend));
 
 		const index = new SessionIndex(
 			sessionsDir,
@@ -140,10 +334,19 @@ describe("deleteNativeSessionJournals", () => {
 			path.resolve("resources/gui-bridge"),
 			undefined,
 			undefined,
-			journalsDir,
+			base,
 		);
-		await index.deleteSession(nativeId);
-		expect(await fs.readdir(journalsDir)).toEqual([]);
+
+		// Unverified native delete is refused without touching either file:
+		const unverifiedErr = await index.deleteSession(nativeId).catch((e: unknown) => e);
+		expect(ipcErrorCode(unverifiedErr)).toBe("invalid_session_path");
+		expect((await fs.readdir(journalsDir)).sort()).toEqual(
+			[path.basename(agyJournal), path.basename(claudeJournal)].sort(),
+		);
+
+		// Verified native delete removes ONLY Antigravity's journal and leaves Claude's intact:
+		await index.deleteSession(nativeId, ownerFor(agyBackend, nativeId));
+		expect(await fs.readdir(journalsDir)).toEqual([path.basename(claudeJournal)]);
 
 		// Outside `.jsonl` path is still refused with invalid_session_path:
 		const outsideErr = await index.deleteSession(outside).catch((e: unknown) => e);

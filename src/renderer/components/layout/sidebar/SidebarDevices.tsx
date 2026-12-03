@@ -30,7 +30,7 @@ import { reviewUnmerged } from "../../../../shared/agent-control";
 import { botRowOwners } from "../../../../shared/bot-row-owners";
 import { ipcErrorCode } from "../../../../shared/ipc-error-codes";
 import type { HostView, SessionKind } from "../../../../shared/ipc-types";
-import { isDeletableSessionPath, isNativeSessionId } from "../../../../shared/native-session";
+import { canDeleteSessionRow, isNativeSessionId, nativeDeleteTargetOf } from "../../../../shared/native-session";
 import { sessionPathOptionsForPlatform } from "../../../../shared/session-path-match";
 import { unsavedSessionKey } from "../../../../shared/session-summary";
 import {
@@ -973,13 +973,15 @@ function DeviceSessions({
 			refuseRunning(session);
 			return;
 		}
+		const tab = tabFor(session);
+		const nativeOwner = nativeDeleteTargetOf(session.path, tab);
 		setDeleting(true);
 		try {
-			if (!(await useTabsStore.getState().closeDeletedSession(session.path, tabFor(session)?.id))) {
+			if (!(await useTabsStore.getState().closeDeletedSession(session.path, tab?.id))) {
 				setPendingDelete(null);
 				return;
 			}
-			await deleteSession(session.path);
+			await deleteSession(session.path, nativeOwner);
 			setPendingDelete(null);
 		} catch (cause) {
 			if (ipcErrorCode(cause) === "session_running") refuseRunning(session);
@@ -1079,7 +1081,7 @@ function DeviceSessions({
 				// A tab's row whose omp already names its file is the host's session as much as an indexed one: it can be
 				// renamed and deleted there; a Provider CLI native session can be deleted; one still on `tab:<id>` has no file.
 				stored: !session.path.startsWith("tab:") && !isNativeSessionId(session.path),
-				deletable: !session.path.startsWith("tab:") && isDeletableSessionPath(session.path),
+				deletable: !session.path.startsWith("tab:") && canDeleteSessionRow(session.path, tab),
 				hasTab: tab !== undefined,
 				busy: signal?.active === true,
 				tabFocused: tab !== undefined && tab.id === activeTabId,

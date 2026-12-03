@@ -504,6 +504,90 @@ describe("CoordinatorModelPicker", () => {
 		}
 	});
 
+	it("shows error toast and does NOT record selection when sessionReplaced leaves old model or get_state fails (B5)", async () => {
+		const tab = "remote-switch-fail-tab";
+		const account = ACCOUNTS[0];
+		const targetModel = account.cachedModels[0];
+		const oldModel = { id: "old-model", name: "Old Model", provider: "openai" };
+
+		for (const scenario of ["stale-model", "wrong-account", "wrong-subprovider", "read-fails"] as const) {
+			useToastStore.setState({ toasts: [] });
+			useAccountsStore.setState({ selectionByTab: {} });
+			useRemoteStore.setState({
+				state: {
+					hosts: [{ deviceId: "dev-studio", name: "Studio", state: "online" }],
+				} as ReturnType<typeof useRemoteStore.getState>["state"],
+			});
+			useTabsStore.setState({
+				activeTabId: tab,
+				tabs: [
+					{
+						id: tab,
+						kind: "agent",
+						status: "ready",
+						unreadDone: false,
+						cwd: "/remote/repo",
+						device: "dev-studio",
+						backend: { kind: "provider_cli", provider: "antigravity" },
+					},
+				],
+			});
+			const commandForTab = vi.fn(async (_id: string, cmd: { type: string }) => {
+				if (cmd.type === "set_model") {
+					return replacedSessionResponse(cmd as never);
+				}
+				if (scenario === "read-fails") {
+					return { success: false, error: "host unreachable" };
+				}
+				if (scenario === "wrong-account") {
+					return { success: true, data: { model: targetModel, accountId: "acct_other" } };
+				}
+				if (scenario === "wrong-subprovider") {
+					return {
+						success: true,
+						data: { model: { ...targetModel, subProvider: "different-sub" }, accountId: account.id },
+					};
+				}
+				return {
+					success: true,
+					data: { model: oldModel, accountId: account.id },
+				};
+			});
+			Reflect.set(window, "omp", {
+				accountTarget: () => ({
+					accounts: { list: async () => ({ accounts: [account], revision: 1 }) },
+					orchestration: { get: async () => ({ config: emptyOrchestrationConfig(), revision: 1 }) },
+				}),
+				rpc: { commandForTab },
+			});
+			ensureTabRuntime(tab);
+			setFocusedSessionRuntime(tab);
+			try {
+				useUiStore.setState({ modelPickerOpen: true });
+				await mount(tab);
+				await vi.waitFor(() => expect(document.querySelector("[data-model-option]")).not.toBeNull());
+
+				await act(async () => {
+					document.querySelector<HTMLElement>("[data-model-option]")?.click();
+					await vi.dynamicImportSettled();
+				});
+				await vi.waitFor(() =>
+					expect(useToastStore.getState().toasts.some(toast => toast.variant === "error")).toBe(true),
+				);
+				// Must NOT silently close or record the unapplied selection:
+				expect(useUiStore.getState().modelPickerOpen).toBe(true);
+				expect(useAccountsStore.getState().selectionByTab[tab]).toBeUndefined();
+				expect(commandForTab).toHaveBeenCalledWith(tab, { type: "get_state", brief: true }, undefined);
+				expect(targetModel.id).not.toBe(oldModel.id);
+			} finally {
+				setFocusedSessionRuntime(null);
+				useTabsStore.getState().reset();
+				useRemoteStore.setState({ state: null });
+				useToastStore.setState({ toasts: [] });
+			}
+		}
+	});
+
 	it("removes stale Coordinator references from orchestration and model picker copy (P2-7)", () => {
 		expect(accountsOrchestrationKo["orchestration.role.inheritCoordinator"]).not.toContain("조율 모델");
 		expect(accountsOrchestrationKo["orchestration.role.worker.desc"]).not.toContain("조율 모델");

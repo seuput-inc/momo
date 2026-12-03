@@ -1325,7 +1325,7 @@ const appStartup = app.whenReady().then(async () => {
 		bridgeDir,
 		process.platform === "win32" ? app.getPath("userData") : undefined,
 		botStorage(app.getPath("userData")),
-		join(app.getPath("userData"), "agent-journals"),
+		app.getPath("userData"),
 	);
 	const sidebarPrefsChanged = () => {
 		for (const win of [...BrowserWindow.getAllWindows(), ...(webHost?.windows.all() ?? [])])

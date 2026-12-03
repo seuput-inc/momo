@@ -40,6 +40,7 @@ import { pointerFocusMark } from "../../lib/pointer-focus";
 import { collapsibleReadTarget, groupReadRows, type ReadGroupEntry } from "../../lib/read-group";
 import { useTabRpc } from "../../lib/tab-rpc";
 import { summarizeMessagesOutput } from "../../lib/turn-meter";
+import { chromePlatform } from "../../lib/window-chrome";
 import { useFirstRunStore } from "../../stores/first-run";
 import { transcriptRows, useMessagesStore } from "../../stores/messages";
 import { useHostView } from "../../stores/remote";
@@ -50,6 +51,7 @@ import { toastError } from "../../stores/toast";
 import { type TodoSnapshot, useTodoStore } from "../../stores/todo";
 import { type ToolEntry, toolEntryKey, useToolsStore } from "../../stores/tools";
 import { useUiStore } from "../../stores/ui";
+import { webRuntime } from "../../web/runtime";
 import { BrandMark, Button, Card, Collapse, DisclosureButton, Kbd, SettingInfo, Skeleton, Spinner } from "../common";
 import { createGalleryRows, GalleryRowsContext } from "../common/gallery-rows";
 import { FirstRunSetupSlot, useFirstRunActive } from "../onboarding/FirstRunSlot";
@@ -2010,19 +2012,18 @@ export function TurnStatusRow({ attached = false }: { attached?: boolean }) {
  * The clock text carries the date off today, so the same minute on another day still shows.
  */
 /**
- * Suppress WebKit's default "Inspect Element" context menu on chat transcripts in release/production builds
- * while keeping Momo's own child context menus (`defaultPrevented`), editable controls, and dev builds intact.
+ * Suppress WebKit's default "Inspect Element" context menu on chat transcripts in production native macOS desktop
+ * builds while keeping paired web browser Copy menus, Momo's own child context menus (`defaultPrevented`),
+ * editable controls, and dev builds intact.
  */
 export function shouldSuppressTranscriptContextMenu(
 	event: { defaultPrevented: boolean; target: EventTarget | null },
 	isProd = Boolean((import.meta as ImportMeta & { env?: { PROD?: boolean } }).env?.PROD),
+	isNativeWebKit = webRuntime() === null && chromePlatform() === "darwin",
 ): boolean {
-	if (!isProd || event.defaultPrevented) return false;
-	const target = event.target;
-	if (target && typeof (target as Element).closest === "function") {
-		if ((target as Element).closest('input, textarea, [contenteditable="true"], [contenteditable=""]')) return false;
-	}
-	return true;
+	if (!isProd || !isNativeWebKit || event.defaultPrevented) return false;
+	const el = event.target as Element | null;
+	return !el?.closest?.('input,textarea,[contenteditable="true"],[contenteditable=""]');
 }
 
 /**
