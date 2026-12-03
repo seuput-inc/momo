@@ -7,6 +7,8 @@ import { translate } from "../lib/i18n";
 import { webRuntime } from "../web/runtime";
 import { cachedHosts, cacheHosts, type HostInfo, ItemFeed } from "./item-feed";
 import { useRemoteStore } from "./remote";
+import { useSidebarPrefs } from "./sidebar-prefs";
+import { useTabsStore } from "./tabs";
 
 const EMPTY: ListedBotsState = { bots: [], items: [] };
 const sources = new Map<string | null, ItemFeed>();
@@ -135,7 +137,8 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
 			await readFeed(null, true);
 			return get().state;
 		}
-		// The command may remove its own routing row. Resolve its host before dispatch.
+		// The command may remove its own routing row. Resolve its host and bot record before dispatch.
+		const deletedBot = request.action === "delete" ? get().state.bots.find(bot => bot.id === request.id) : undefined;
 		const device =
 			"device" in request
 				? request.device
@@ -143,6 +146,14 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
 					? get().state.bots.find(bot => bot.id === request.id)?.device
 					: undefined;
 		const reply = await window.omp.bots.command(request);
+		if (deletedBot && !reply.deleteChanged) {
+			await useTabsStore.getState().pruneDeletedBotTabs({
+				id: deletedBot.id,
+				folder: deletedBot.folder,
+				device: deletedBot.device,
+			});
+			if (!deletedBot.device) useSidebarPrefs.getState().forgetWorkspace(deletedBot.folder);
+		}
 		// A lost follow-up read does not undo the owner's confirmed write.
 		await readFeed(device ?? null, true).catch(() => {});
 		return reply;

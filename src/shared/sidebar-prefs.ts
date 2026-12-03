@@ -356,3 +356,22 @@ export function sidebarPatch(
 			return state.hideSleeping === change.hide ? {} : { hideSleeping: change.hide };
 	}
 }
+
+/**
+ * Drops every `workspaceLastUsed` key matching `folder` (for example when a bot is deleted so its folder does not
+ * linger in `prefs.json`'s recent workspaces). Returns `{ changed: false }` when no entry matched.
+ */
+export function withoutWorkspaceLastUsed(
+	raw: unknown,
+	folder: string,
+	samePath: (a: string, b: string) => boolean,
+): { changed: boolean; next: SidebarPrefs } {
+	const state = readSidebarPrefs(raw);
+	const kept: Record<string, number> = {};
+	let changed = false;
+	for (const [cwd, at] of Object.entries(state.workspaceLastUsed)) {
+		if (samePath(cwd, folder)) changed = true;
+		else kept[cwd] = at;
+	}
+	return changed ? { changed: true, next: { ...state, workspaceLastUsed: kept } } : { changed: false, next: state };
+}

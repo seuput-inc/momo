@@ -10,7 +10,9 @@ import type { IpcSpawnTabPayload, IpcTabInfo } from "../../shared/ipc-types";
 import { useReviewNotesStore } from "../stores/review-notes";
 import { useSessionStore } from "../stores/session";
 import { type SessionTab, useTabsStore } from "../stores/tabs";
+import { useToastStore } from "../stores/toast";
 import { useUiStore } from "../stores/ui";
+import { translate } from "./i18n";
 import { closeActiveTab, closeOtherTabs, closeSessionTab, performTabClose, tabNeedsCloseConfirm } from "./tab-close";
 
 interface MockOmp {
@@ -184,6 +186,52 @@ describe("performTabClose", () => {
 		expect(performTabClose(tab("b"))).toBe("closed");
 		expect(useUiStore.getState().armedCloseTab).toBeNull();
 		await vi.waitFor(() => expect(omp.tabs.close).toHaveBeenCalledWith("b"));
+	});
+
+	it("closes a local Provider CLI temp chat tab cleanly via X, Cmd+W, and Sidebar close (P1-2)", async () => {
+		const claudeChat = tab("t-claude", {
+			kind: "chat",
+			backend: { kind: "provider_cli", provider: "claude_code" },
+			sessionPath: "277bc529-d93a-421b-8f06-a35b3235d9c0",
+		});
+		const mainTab = tab("t-main");
+
+		// Via X button (closeSessionTab):
+		useTabsStore.setState({ tabs: [mainTab, claudeChat], activeTabId: "t-claude" });
+		expect(closeSessionTab("t-claude")).toBe("closed");
+		await vi.waitFor(() => expect(omp.tabs.close).toHaveBeenCalledWith("t-claude"));
+		expect(useTabsStore.getState().tabs.map(t => t.id)).toEqual(["t-main"]);
+
+		// Via Cmd+W (closeActiveTab):
+		omp.tabs.close.mockClear();
+		const claudeChat2 = tab("t-claude-2", {
+			kind: "chat",
+			backend: { kind: "provider_cli", provider: "claude_code" },
+			sessionPath: "momo-pending-0a1b",
+		});
+		useTabsStore.setState({ tabs: [mainTab, claudeChat2], activeTabId: "t-claude-2" });
+		expect(closeActiveTab()).toBe("closed");
+		await vi.waitFor(() => expect(omp.tabs.close).toHaveBeenCalledWith("t-claude-2"));
+		expect(useTabsStore.getState().tabs.map(t => t.id)).toEqual(["t-main"]);
+
+		// Via Sidebar "Close session" (performTabClose):
+		omp.tabs.close.mockClear();
+		const claudeChat3 = tab("t-claude-3", {
+			kind: "chat",
+			backend: { kind: "provider_cli", provider: "claude_code" },
+		});
+		useTabsStore.setState({ tabs: [mainTab, claudeChat3], activeTabId: "t-claude-3" });
+		expect(performTabClose(claudeChat3)).toBe("closed");
+		await vi.waitFor(() => expect(omp.tabs.close).toHaveBeenCalledWith("t-claude-3"));
+		expect(useTabsStore.getState().tabs.map(t => t.id)).toEqual(["t-main"]);
+	});
+
+	it("surfaces a localized info toast instead of silent no-op if performTabClose hits last-tab refusal (P1-2)", async () => {
+		useTabsStore.setState({ tabs: [tab("only")], activeTabId: "only" });
+		expect(performTabClose(tab("only"))).toBe("closed");
+		await vi.waitFor(() =>
+			expect(useToastStore.getState().toasts.map(t => t.message)).toContain(translate("tabs.cannotCloseLastTab")),
+		);
 	});
 });
 

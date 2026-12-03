@@ -73,6 +73,14 @@ describe("sidebar-prefs store", () => {
 		expect(updateSidebar).toHaveBeenLastCalledWith({ op: "touch-workspace", cwd: "/work/new" });
 	});
 
+	it("forgets a deleted bot folder from workspaceLastUsed (P2-11)", () => {
+		useSidebarPrefs.setState({
+			workspaceLastUsed: { "/home/u/.omp/bots/qa-temp-bot": 200, "/work/keep": 100 },
+		});
+		useSidebarPrefs.getState().forgetWorkspace("/home/u/.omp/bots/qa-temp-bot");
+		expect(useSidebarPrefs.getState().workspaceLastUsed).toEqual({ "/work/keep": 100 });
+	});
+
 	it("sends the order of one list and the order of the projects, whole as the user set it", async () => {
 		await useSidebarPrefs.getState().setSessionOrder("/work/a", ["/s/2.jsonl", "/s/1.jsonl", "/s/2.jsonl"]);
 		expect(useSidebarPrefs.getState().sessionOrder).toEqual({ "/work/a": ["/s/2.jsonl", "/s/1.jsonl"] });

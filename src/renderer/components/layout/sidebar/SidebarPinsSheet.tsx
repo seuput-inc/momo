@@ -21,7 +21,7 @@ export function SidebarPinsSheet({ open, onClose }: { open: boolean; onClose: ()
 	const navRows = useOfferedNavRows();
 	const footerPins = useOfferedFooterPins();
 	return (
-		<Modal onClose={onClose} open={open} size="sm" title={t("help.customizeSidebar")}>
+		<Modal onClose={onClose} open={open} size="sm" title={t("sidebar.customizeTitle")}>
 			<div className="flex flex-col gap-px" data-sidebar-pins>
 				{navRows.map(row => (
 					<SwitchTile

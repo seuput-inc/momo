@@ -11,6 +11,7 @@
  * fire-and-forget.
  */
 import { create } from "zustand";
+import { sameSessionPath, sessionPathOptionsForPlatform } from "../../shared/session-path-match";
 import {
 	type FooterPin,
 	type RailPin,
@@ -21,6 +22,7 @@ import {
 	type SidebarEntryField,
 	type SidebarPrefs,
 	sidebarPatch,
+	withoutWorkspaceLastUsed,
 } from "../../shared/sidebar-prefs";
 import { translate } from "../lib/i18n";
 import { optimisticWrite } from "../lib/optimistic";
@@ -59,6 +61,8 @@ interface SidebarPrefsStore extends SidebarPrefs {
 	/** Whether a project's rows idle past `SESSION_SLEEP_AFTER_MS` fold under its "N sleeping" line. */
 	setHideSleeping: (hide: boolean) => Promise<void>;
 	touchWorkspace: (cwd: string) => void;
+	/** Drop `cwd` from local `workspaceLastUsed` immediately (e.g. after deleting a bot). */
+	forgetWorkspace: (cwd: string) => void;
 	reset: () => void;
 }
 
@@ -231,6 +235,15 @@ export const useSidebarPrefs = create<SidebarPrefsStore>()((set, get) => {
 			const change: SidebarChange = { op: "touch-workspace", cwd };
 			set(sidebarPatch(get(), change));
 			void send(change);
+		},
+
+		forgetWorkspace: cwd => {
+			if (!cwd) return;
+			const options = sessionPathOptionsForPlatform();
+			set(state => {
+				const { changed, next } = withoutWorkspaceLastUsed(state, cwd, (a, b) => sameSessionPath(a, b, options));
+				return changed ? { workspaceLastUsed: next.workspaceLastUsed } : state;
+			});
 		},
 
 		reset: () => set({ ...readSidebarPrefs(undefined), hydrated: false }),

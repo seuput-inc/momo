@@ -2583,6 +2583,28 @@ describe("LocalHostServices", () => {
 		expect(local.stopped).toEqual(["/s/w.jsonl"]);
 	});
 
+	it("accepts Provider CLI native session ids for remote sessions.delete and sessions.stop while still rejecting traversal or arbitrary paths", async () => {
+		const { services, local, deleteSession } = setup();
+		const x = new FakeConnection(peer("device-x"));
+		const nativeId = "277bc529-d93a-421b-8f06-a35b3235d9c0";
+
+		local.running.add(nativeId);
+		await services.call(x.peer, "sessions.stop", { sessionPath: nativeId }, x);
+		expect(local.stopped).toEqual([nativeId]);
+
+		await services.call(x.peer, "sessions.delete", { sessionPath: nativeId }, x);
+		expect(deleteSession).toHaveBeenCalledWith(nativeId);
+
+		for (const bad of ["/etc/passwd", "../secret", "tab:01JXYZ", "momo-wsl:Ubuntu:abc"]) {
+			await expect(services.call(x.peer, "sessions.delete", { sessionPath: bad }, x)).rejects.toThrow(
+				/Invalid sessions\.delete parameters/,
+			);
+			await expect(services.call(x.peer, "sessions.stop", { sessionPath: bad }, x)).rejects.toThrow(
+				/Invalid sessions\.stop parameters/,
+			);
+		}
+	});
+
 	it("a device's delete closes another device's idle host tab on the session and tells it, and refuses while that tab runs a turn", async () => {
 		const { services, sidecars, deleteSession } = setup();
 		const x = new FakeConnection(peer("device-x"));

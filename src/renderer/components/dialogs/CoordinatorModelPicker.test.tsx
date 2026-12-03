@@ -6,14 +6,17 @@ import type { RegisteredAccount } from "../../../shared/accounts";
 import { emptyOrchestrationConfig } from "../../../shared/orchestration";
 import { I18nProvider, loadLocale, setLanguageOverride } from "../../lib/i18n";
 import { FocusedRuntimeProvider } from "../../lib/tab-runtime-provider";
+import { accountsOrchestrationEn, accountsOrchestrationKo } from "../../locales/accounts-orchestration";
 import { useAccountsStore } from "../../stores/accounts";
 import { useModelStore } from "../../stores/model";
 import { useOrchestrationStore } from "../../stores/orchestration";
 import { refreshAccountModels } from "../../stores/refresh-account-models";
+import { useRemoteStore } from "../../stores/remote";
 import { useSessionStore } from "../../stores/session";
-import { setFocusedSessionRuntime } from "../../stores/session-runtime-context";
+import { replacedSessionResponse, setFocusedSessionRuntime } from "../../stores/session-runtime-context";
 import { ensureTabRuntime } from "../../stores/tab-runtime";
 import { useTabsStore } from "../../stores/tabs";
+import { useToastStore } from "../../stores/toast";
 import { useUiStore } from "../../stores/ui";
 import { CoordinatorModelPicker } from "./CoordinatorModelPicker";
 import { ModelPicker } from "./ModelPicker";
@@ -158,7 +161,11 @@ describe("CoordinatorModelPicker", () => {
 			});
 			await act(async () => document.querySelector<HTMLElement>('[data-thinking-option="high"]')?.click());
 			await act(async () => document.querySelector<HTMLElement>('[data-speed-option="ultrafast"]')?.click());
-			await act(async () => document.querySelector<HTMLElement>("[data-model-option]")?.click());
+			await act(async () => {
+				document.querySelector<HTMLElement>("[data-model-option]")?.click();
+				await vi.dynamicImportSettled();
+			});
+			await vi.waitFor(() => expect(useUiStore.getState().modelPickerOpen).toBe(false));
 			expect(setSelection).toHaveBeenCalledWith({
 				tabId: tab,
 				accountId: account.id,
@@ -424,5 +431,85 @@ describe("CoordinatorModelPicker", () => {
 		} finally {
 			setFocusedSessionRuntime(null);
 		}
+	});
+
+	it("treats isSessionReplaced during a remote cross-provider model switch as success with zero error toast (P1-4)", async () => {
+		const tab = "remote-switch-tab";
+		const account = ACCOUNTS[0];
+		const targetModel = account.cachedModels[0];
+		useToastStore.setState({ toasts: [] });
+		useRemoteStore.setState({
+			state: {
+				hosts: [{ deviceId: "dev-studio", name: "Studio", state: "online" }],
+			} as ReturnType<typeof useRemoteStore.getState>["state"],
+		});
+		useTabsStore.setState({
+			activeTabId: tab,
+			tabs: [
+				{
+					id: tab,
+					kind: "agent",
+					status: "ready",
+					unreadDone: false,
+					cwd: "/remote/repo",
+					device: "dev-studio",
+					backend: { kind: "provider_cli", provider: "antigravity" },
+				},
+			],
+		});
+		const commandForTab = vi.fn(async (_id: string, cmd: { type: string }) => {
+			if (cmd.type === "set_model") {
+				return replacedSessionResponse(cmd as never);
+			}
+			return {
+				success: true,
+				data: { model: targetModel, accountId: account.id },
+			};
+		});
+		Reflect.set(window, "omp", {
+			accountTarget: () => ({
+				accounts: { list: async () => ({ accounts: [account], revision: 1 }) },
+				orchestration: { get: async () => ({ config: emptyOrchestrationConfig(), revision: 1 }) },
+			}),
+			rpc: { commandForTab },
+		});
+		ensureTabRuntime(tab);
+		setFocusedSessionRuntime(tab);
+		try {
+			useUiStore.setState({ modelPickerOpen: true });
+			await mount(tab);
+			await vi.waitFor(() => expect(document.querySelector("[data-model-option]")).not.toBeNull());
+
+			// Header consistency check (P2-7): remote shows Model + host name (not host name alone).
+			const headerText = document.querySelector("[data-coordinator-model-picker]")?.textContent ?? "";
+			expect(headerText).toContain(accountsOrchestrationEn["modelPicker.coordinatorTitle"]);
+			expect(headerText).toContain("Studio");
+
+			await act(async () => {
+				document.querySelector<HTMLElement>("[data-model-option]")?.click();
+				await vi.dynamicImportSettled();
+			});
+			await vi.waitFor(() => expect(useUiStore.getState().modelPickerOpen).toBe(false));
+			expect(useToastStore.getState().toasts.filter(toast => toast.variant === "error")).toEqual([]);
+			expect(useAccountsStore.getState().selectionByTab[tab]).toEqual({
+				accountId: account.id,
+				modelId: targetModel.id,
+				subProvider: null,
+			});
+		} finally {
+			setFocusedSessionRuntime(null);
+			useTabsStore.getState().reset();
+			useRemoteStore.setState({ state: null });
+			useToastStore.setState({ toasts: [] });
+		}
+	});
+
+	it("removes stale Coordinator references from orchestration and model picker copy (P2-7)", () => {
+		expect(accountsOrchestrationKo["orchestration.role.inheritCoordinator"]).not.toContain("조율 모델");
+		expect(accountsOrchestrationKo["orchestration.role.worker.desc"]).not.toContain("조율 모델");
+		expect(accountsOrchestrationKo["orchestration.role.review.desc"]).not.toContain("조율 모델");
+		expect(accountsOrchestrationEn["orchestration.role.inheritCoordinator"]).not.toContain("Coordinator");
+		expect(accountsOrchestrationEn["modelPicker.coordinatorTitle"]).toBe("Model");
+		expect(accountsOrchestrationKo["modelPicker.coordinatorTitle"]).toBe("모델");
 	});
 });

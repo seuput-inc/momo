@@ -55,6 +55,11 @@ const MENU_PORTS = 6;
 export interface SessionMenuFacts {
 	/** The session has a file on its computer (not a tab's row before its first write): its edits and delete apply. */
 	stored: boolean;
+	/**
+	 * Whether this session can be deleted (defaults to `stored`). True for live Provider CLI / Direct API sessions that
+	 * have a native session identifier even when they are not indexed as stock `.jsonl` files.
+	 */
+	deletable?: boolean;
 	/** A tab of this window holds the session. */
 	hasTab: boolean;
 	/** That tab's turn runs, or the session waits on the person: no close and no delete. */
@@ -386,7 +391,7 @@ export function sessionMenuItems({
 			: [];
 
 	const remove: ContextMenuItem[] =
-		facts.stored && actions.remove
+		(facts.deletable ?? facts.stored) && actions.remove
 			? [
 					{
 						id: "session-delete",

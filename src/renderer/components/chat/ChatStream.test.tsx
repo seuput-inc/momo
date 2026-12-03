@@ -21,6 +21,7 @@ import {
 	ROW_ENTRANCE_TAIL_ROWS,
 	scrollTranscriptToTail,
 	shouldRePinTranscript,
+	shouldSuppressTranscriptContextMenu,
 } from "./ChatStream";
 
 const at = "2026-08-05T04:00:00.000Z";
@@ -65,6 +66,14 @@ describe("compact transcript rows", () => {
 		const answer = rows[1];
 		if (answer?.kind !== "message") throw new Error("final answer row missing");
 		expect(answer.message.content).toEqual([{ type: "text", text: "Implemented and verified." }]);
+	});
+
+	it("suppresses default WebKit transcript context menu in production builds while keeping Momo menus and dev builds intact (P2-5)", () => {
+		expect(shouldSuppressTranscriptContextMenu({ defaultPrevented: false, target: null }, true)).toBe(true);
+		expect(shouldSuppressTranscriptContextMenu({ defaultPrevented: false, target: null }, false)).toBe(false);
+		expect(shouldSuppressTranscriptContextMenu({ defaultPrevented: true, target: null }, true)).toBe(false);
+		const editable = { closest: (sel: string) => (sel.includes("textarea") ? {} : null) } as unknown as EventTarget;
+		expect(shouldSuppressTranscriptContextMenu({ defaultPrevented: false, target: editable }, true)).toBe(false);
 	});
 
 	it("marks a run the user stopped from stock's aborted reply that follows it", () => {

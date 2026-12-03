@@ -145,6 +145,7 @@ import { LOCAL_ENGINE_DETECT_PREF } from "../shared/local-engines";
 import { isMacPermission } from "../shared/mac-permissions";
 import type { MailAccountDraft } from "../shared/mail-accounts";
 import { type ModelSetupRequest, parseResearchPick } from "../shared/model-setup";
+import { isDeletableSessionPath } from "../shared/native-session";
 import type { NotebookResult } from "../shared/notebook-types";
 import { PREVIEW_VISUAL, type PreviewVisualEvent } from "../shared/preview";
 import { isPreviewHomePage, isPreviewSearch, PREVIEW_HOME_PREF, PREVIEW_SEARCH_PREF } from "../shared/preview-search";
@@ -162,7 +163,7 @@ import {
 } from "../shared/rpc-types";
 import type { Schedule, SchedulesRequest } from "../shared/schedules";
 import { hostedSummaries, type SummariesChanged } from "../shared/session-summary";
-import { SIDEBAR_PREFS_KEY } from "../shared/sidebar-prefs";
+import { SIDEBAR_PREFS_KEY, withoutWorkspaceLastUsed } from "../shared/sidebar-prefs";
 import { inForeignProject, sameProjectPath } from "../shared/sidebar-projects";
 import { SCRATCH_TERMINAL_TAB } from "../shared/terminal-types";
 import { isUiLanguage } from "../shared/ui-language";
@@ -2411,6 +2412,20 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 			for (const entry of deps.sidebarProjects?.state().projects ?? [])
 				if (sameProjectPath(entry.path, folder))
 					await deps.machine.sidebarProjects({ action: "remove", path: entry.path });
+			const cleaned = withoutWorkspaceLastUsed(prefsStore.get(SIDEBAR_PREFS_KEY), folder, sameProjectPath);
+			if (cleaned.changed) {
+				prefsStore.set(SIDEBAR_PREFS_KEY, cleaned.next);
+				prefChanged(null, SIDEBAR_PREFS_KEY);
+			}
+			for (const group of sidecarPool.controlTabs()) {
+				for (const tab of group.tabs) {
+					if (tab.device || !sameProjectPath(tab.cwd, folder)) continue;
+					const win = sidecarPool.windowOfTab(tab.tabId);
+					if (!win) continue;
+					const released = await closeWindowTab(tabRelease, win, tab.tabId, win.webContents.id);
+					if (released) sidecarPool.announceClosed(win, tab.tabId);
+				}
+			}
 		},
 		deleteSession: deleteStoredSession,
 		stopSessionTurns,
@@ -2669,7 +2684,7 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 		// or tab this computer runs for a paired device (or, with `device`, on that host), and answer once they ended.
 		stop: async (call: CoreIpcPortCall) => {
 			const payload = call.args?.[0] as IpcSessionsDeletePayload;
-			if (typeof payload.sessionPath !== "string" || !payload.sessionPath.endsWith(".jsonl")) {
+			if (!isDeletableSessionPath(payload.sessionPath)) {
 				throw codedError("invalid_session_path", "Invalid session path");
 			}
 			const device = deviceOf(payload.device);
@@ -2677,7 +2692,7 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 		},
 		delete: async (call: CoreIpcPortCall) => {
 			const payload = call.args?.[0] as IpcSessionsDeletePayload;
-			if (typeof payload.sessionPath !== "string" || !payload.sessionPath.endsWith(".jsonl")) {
+			if (!isDeletableSessionPath(payload.sessionPath)) {
 				throw codedError("invalid_session_path", "Invalid session path");
 			}
 			await deleteStoredSession(payload.sessionPath, deviceOf(payload.device));

@@ -37,8 +37,8 @@ import { useModelStore } from "../../stores/model";
 import { refreshAccountModels } from "../../stores/refresh-account-models";
 import { useHostView } from "../../stores/remote";
 import { useSessionStore } from "../../stores/session";
-import { useRuntimeTabId } from "../../stores/session-runtime-context";
-import { useTabsStore } from "../../stores/tabs";
+import { isSessionReplaced, useRuntimeTabId } from "../../stores/session-runtime-context";
+import { isTabClosed, useTabsStore } from "../../stores/tabs";
 import { toast, toastError } from "../../stores/toast";
 import { useUiStore } from "../../stores/ui";
 import { BackendMark } from "../agent-backends/BackendMark";
@@ -239,7 +239,11 @@ export function CoordinatorModelPicker() {
 								provider: option.model.subProvider ?? option.model.provider,
 								...selection,
 							})
-							.then(r => ({ ok: r.success, error: r.success ? undefined : r.error }))
+							.then(r =>
+								r.success || isSessionReplaced(r)
+									? { ok: true as const, replaced: !r.success }
+									: { ok: false as const, error: r.error },
+							)
 					: await window.omp.tabs.setSelection({ tabId: effectiveTabId, ...selection });
 				if (!res.ok) {
 					if (res.error === "busy") {
@@ -247,6 +251,10 @@ export function CoordinatorModelPicker() {
 					} else {
 						toastError({ title: t("modelPicker.failed"), error: res.error ?? "" });
 					}
+					return;
+				}
+				if ("replaced" in res && res.replaced && isTabClosed(effectiveTabId)) {
+					close();
 					return;
 				}
 				recordTabSelection(effectiveTabId, selection);
@@ -319,10 +327,11 @@ export function CoordinatorModelPicker() {
 	const showBusyHint = isStreaming && activeAccounts.length > 0;
 	const waiting = loading && !loaded && activeAccounts.length === 0;
 
+	const headerTitle = t("modelPicker.coordinatorTitle");
 	return (
 		<Modal
 			anchor={anchor}
-			ariaLabel={device ? hostName : t("modelPicker.coordinatorTitle")}
+			ariaLabel={device ? `${headerTitle} · ${hostName}` : headerTitle}
 			backdrop={false}
 			bodyClassName={DESKTOP_FLEX_BODY}
 			chromeless
@@ -333,8 +342,9 @@ export function CoordinatorModelPicker() {
 		>
 			<div className="flex h-full min-h-0 flex-col" data-coordinator-model-picker="true">
 				<div className="flex shrink-0 items-center justify-between gap-2 border-b border-(--sc-divider) px-3 py-2">
-					<span className="text-sc-xs font-semibold tracking-(--sc-tracking-tight) text-(--sc-text-secondary)">
-						{device ? hostName : t("modelPicker.coordinatorTitle")}
+					<span className="min-w-0 truncate text-sc-xs font-semibold tracking-(--sc-tracking-tight) text-(--sc-text-secondary)">
+						{headerTitle}
+						{device && <span className="ml-1.5 font-normal text-(--sc-text-muted)">{hostName}</span>}
 					</span>
 					<IconButton
 						data-model-refresh

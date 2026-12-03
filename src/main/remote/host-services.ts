@@ -69,6 +69,7 @@ import {
 	parseItemsV2Reply,
 } from "../../shared/items-v2";
 import { ModelSetupRequestSchema, ModelSetupResearchPickSchema } from "../../shared/model-setup";
+import { isDeletableSessionPath } from "../../shared/native-session";
 import type { OmpUpdateState } from "../../shared/omp-update";
 import { MAX_RPC_COMMAND_TIMEOUT_MS } from "../../shared/rpc-client";
 import {
@@ -636,6 +637,9 @@ export type HostedAgentReview = (
 const Rtab = z.string().min(1).max(128);
 const AbsolutePath = z.string().min(1).refine(isAbsolute, "absolute path required");
 const SessionPath = z.string().endsWith(".jsonl");
+const DeletableSessionPath = z
+	.string()
+	.refine(isDeletableSessionPath, "valid session path or native session id required");
 const ObservedBotHome = z.object({
 	cwd: AbsolutePath,
 	sessionId: z.string().min(1),
@@ -684,6 +688,7 @@ const SessionsListParams = z.object({
 });
 const SessionsSearchParams = z.object({ query: z.string(), scope: Scope, cwd: AbsolutePath.optional() });
 const SessionPathParams = z.object({ sessionPath: SessionPath });
+const DeletableSessionPathParams = z.object({ sessionPath: DeletableSessionPath });
 const SessionFolderParams = z.object({ sessionPath: SessionPath, restore: z.boolean().optional() });
 const RenameParams = z.object({ sessionPath: SessionPath, name: z.string() });
 const MoveParams = z.object({ sessionPath: SessionPath, cwd: AbsolutePath });
@@ -1767,7 +1772,7 @@ export class LocalHostServices implements HostServices {
 			}
 			case "sessions.stopBotWorker":
 			case "sessions.deleteBotWorker": {
-				const { sessionPath } = parse(SessionPathParams, method, params);
+				const { sessionPath } = parse(DeletableSessionPathParams, method, params);
 				if (deletedSessions().has(sessionPath)) return null;
 				const cwd = await this.#deps.sessionIndex.recordedCwd(sessionPath);
 				if (!cwd && (await this.#missingBotWorker(sessionPath))) return null;
@@ -1790,9 +1795,9 @@ export class LocalHostServices implements HostServices {
 				return null;
 			}
 			case "sessions.delete":
-				return this.#deleteSession(peer, parse(SessionPathParams, method, params).sessionPath);
+				return this.#deleteSession(peer, parse(DeletableSessionPathParams, method, params).sessionPath);
 			case "sessions.stop":
-				await this.stopSessionTurns(parse(SessionPathParams, method, params).sessionPath, peer.deviceId);
+				await this.stopSessionTurns(parse(DeletableSessionPathParams, method, params).sessionPath, peer.deviceId);
 				return null;
 			case "sessions.rename": {
 				const { sessionPath, name } = parse(RenameParams, method, params);

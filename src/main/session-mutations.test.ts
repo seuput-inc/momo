@@ -61,6 +61,24 @@ describe("deleteSession", () => {
 		expect(deletedSessions().has("/s/a.jsonl")).toBe(false);
 	});
 
+	it("deletes Provider CLI native session ids locally and remotely without requiring a .jsonl suffix", async () => {
+		const { fake, calls } = tabs(true);
+		const deleteStored = vi.fn(async () => {
+			calls.push("deleteStored");
+		});
+		const nativeId = "277bc529-d93a-421b-8f06-a35b3235d9c0";
+		await deleteSession(fake, nativeId, undefined, deleteStored);
+		expect(calls).toEqual([`close ${nativeId} local`, "deleteStored"]);
+		expect(deletedSessions().has(nativeId)).toBe(true);
+
+		const remote = tabs(true);
+		await deleteSession(remote.fake, "momo-pending-0a1b", "host-b", async () => {
+			remote.calls.push("deleteStored");
+		});
+		expect(remote.calls).toEqual(["close momo-pending-0a1b host-b", "deleteStored"]);
+		expect(deletedSessions().has("momo-pending-0a1b", "host-b")).toBe(true);
+	});
+
 	it("refuses while the holding tab runs a turn or compacts, and keeps the file", async () => {
 		const { fake, calls } = tabs(false);
 		const deleteStored = vi.fn(async () => {});

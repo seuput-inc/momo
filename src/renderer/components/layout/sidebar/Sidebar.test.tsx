@@ -691,6 +691,10 @@ describe("Sidebar menus and pinned ordering", () => {
 
 		await fire(footer?.querySelector('[aria-label="Help"]') ?? null, "onClick");
 		await fire(menuItem("Customize sidebar…"), "onClick");
+		// P2-15: the modal dialog title has no trailing menu ellipsis ("…").
+		const dialogHeading = document.body.querySelector('[role="dialog"] h2')?.textContent?.trim();
+		expect(dialogHeading).toBe("Customize sidebar");
+		expect(dialogHeading).not.toMatch(/(\.\.\.|…)$/);
 		// A desktop window's usage block is the status bar's, so its sheet offers no usage switch (a phone's does).
 		const switchFor = (pin: string) => document.body.querySelector(`#sidebar-pin-${pin}`);
 		expect(document.body.querySelector("#sidebar-nav-questions")?.getAttribute("aria-checked")).toBe("true");

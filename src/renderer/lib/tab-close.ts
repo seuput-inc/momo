@@ -55,7 +55,7 @@ export function performTabClose(tab: SessionTab): TabCloseOutcome {
 	const drop = tab.sessionId ? [] : unsentNotes(tab);
 	void useTabsStore
 		.getState()
-		.closeTab(tab.id)
+		.closeTab(tab.id, undefined, { notifyRefusal: true })
 		.then(() => {
 			if (drop.length > 0 && !useTabsStore.getState().tabs.some(entry => entry.id === tab.id))
 				useReviewNotesStore.getState().remove(drop);
@@ -67,7 +67,7 @@ export function performTabClose(tab: SessionTab): TabCloseOutcome {
 export function closeActiveTab(): TabCloseOutcome {
 	const { tabs, activeTabId } = useTabsStore.getState();
 	if (!activeTabId || !tabs.some(tab => tab.id === activeTabId)) return "nothing";
-	if (tabs.length === 1) {
+	if (tabs.filter(tab => !tab.ghost).length <= 1) {
 		window.close();
 		return "window";
 	}
@@ -78,7 +78,8 @@ export function closeActiveTab(): TabCloseOutcome {
 export function closeSessionTab(tabId: string): TabCloseOutcome {
 	const { tabs, activeTabId } = useTabsStore.getState();
 	const target = tabs.find(tab => tab.id === tabId);
-	if (!target || tabs.length < 2) return "nothing";
+	if (!target) return "nothing";
+	if (!target.ghost && tabs.filter(tab => !tab.ghost).length < 2) return "nothing";
 	const session = useSessionStore.getState();
 	const live: LiveTabRuntime = {
 		activeTabId,

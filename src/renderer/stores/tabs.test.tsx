@@ -51,6 +51,7 @@ import { useTabHistoryStore } from "../lib/tab-history";
 import { acceptsActiveTabEvents } from "../lib/tab-routing";
 import { readUnreadMarks, UNREAD_MARKS_KEY } from "../lib/unread-marks";
 import { routeCommands } from "../test-support/route-commands";
+import { useBotsStore } from "./bots";
 import { type ComposerStore, useComposerStore } from "./composer";
 import { type ExtensionUiStore, useExtensionUiStore } from "./extension-ui";
 import { useForkHandoffStore } from "./fork-handoff";
@@ -59,6 +60,7 @@ import { useModelStore } from "./model";
 import { type QueueStore, useQueueStore } from "./queue";
 import { type SessionStore, useSessionStore } from "./session";
 import { sessionRuntime, sessionRuntimeStore, setFocusedSessionRuntime } from "./session-runtime-context";
+import { useSidebarPrefs } from "./sidebar-prefs";
 import { useSubagentsStore } from "./subagents";
 import { READY_WAIT_CAP_MS, tabReady } from "./tab-ready-gate";
 import { ensureTabRuntime } from "./tab-runtime";
@@ -4107,5 +4109,131 @@ describe("a command for a starting tab", () => {
 		});
 		await sent;
 		expect(commandForTab).toHaveBeenCalledTimes(1);
+	});
+});
+
+describe("bot deletion tab pruning and close deadlock guards (P1-2 / P1-3)", () => {
+	it("prunes every open and remembered tab referencing a deleted bot immediately", async () => {
+		useTabsStore.setState({
+			tabs: [
+				{ id: "t-main", cwd: "/work/app", kind: "agent", status: "ready", unreadDone: false },
+				{
+					id: "t-bot",
+					cwd: "/home/u/.omp/bots/qa-temp-bot",
+					kind: "chat",
+					botChatId: "qa-temp-bot",
+					status: "ready",
+					unreadDone: false,
+					sessionPath: "native-bot-id",
+				},
+				{
+					id: "t-bot-ghost",
+					cwd: "/home/u/.omp/bots/qa-temp-bot",
+					kind: "chat",
+					status: "starting",
+					unreadDone: false,
+					ghost: true,
+				},
+			],
+			activeTabId: "t-bot",
+			closedTabs: [
+				{
+					sessionPath: "/home/u/.omp/bots/qa-temp-bot/old.jsonl",
+					cwd: "/home/u/.omp/bots/qa-temp-bot",
+					kind: "chat",
+				},
+				{ sessionPath: "/work/app/keep.jsonl", cwd: "/work/app", kind: "agent" },
+			],
+		});
+		omp.tabs.close.mockResolvedValue(false);
+		omp.tabs.list.mockResolvedValue([tabInfo("t-main", "/work/app")]);
+
+		await useTabsStore.getState().pruneDeletedBotTabs({
+			id: "qa-temp-bot",
+			folder: "/home/u/.omp/bots/qa-temp-bot",
+		});
+
+		const state = useTabsStore.getState();
+		expect(state.tabs.map(t => t.id)).toEqual(["t-main"]);
+		expect(state.activeTabId).toBe("t-main");
+		expect(state.closedTabs.map(c => c.sessionPath)).toEqual(["/work/app/keep.jsonl"]);
+	});
+
+	it("deleting a bot via useBotsStore prunes its open tab and cleans workspaceLastUsed", async () => {
+		const botFolder = "/home/u/.omp/bots/qa-temp-bot";
+		useBotsStore.setState({
+			live: true,
+			state: {
+				bots: [
+					{
+						id: "qa-temp-bot",
+						name: "__qa_temp_bot__",
+						folder: botFolder,
+						status: "idle",
+					} as never,
+				],
+				items: [],
+			},
+		});
+		useSidebarPrefs.setState({
+			workspaceLastUsed: {
+				[botFolder]: 1_700_000_000_000,
+				"/work/app": 1_700_000_000_500,
+			},
+		});
+		useTabsStore.setState({
+			tabs: [
+				{ id: "t-main", cwd: "/work/app", kind: "agent", status: "ready", unreadDone: false },
+				{
+					id: "t-bot",
+					cwd: botFolder,
+					kind: "chat",
+					botChatId: "qa-temp-bot",
+					status: "ready",
+					unreadDone: false,
+				},
+			],
+			activeTabId: "t-bot",
+		});
+		const botsCommand = vi.fn(async () => ({ bots: [], rooms: [] }));
+		(window as unknown as { omp: Record<string, unknown> }).omp.bots = {
+			command: botsCommand,
+		};
+		omp.tabs.close.mockResolvedValue(true);
+		omp.tabs.list.mockResolvedValue([tabInfo("t-main", "/work/app")]);
+
+		const expected = { chats: 1, workers: 0, kept: 0, digest: "d" };
+		await useBotsStore.getState().command({ action: "delete", id: "qa-temp-bot", expected });
+
+		expect(botsCommand).toHaveBeenCalledWith({ action: "delete", id: "qa-temp-bot", expected });
+		expect(useTabsStore.getState().tabs.map(t => t.id)).toEqual(["t-main"]);
+		expect(useSidebarPrefs.getState().workspaceLastUsed).toEqual({ "/work/app": 1_700_000_000_500 });
+	});
+
+	it("opens the Files panel when unsaved edits hold a tab close so the discard dialog never deadlocks invisibly", async () => {
+		seedTabs("t0");
+		useUiStore.setState({
+			panelVisible: false,
+			panelTab: "terminal",
+			filesPaneTabId: null,
+			fileEditDirty: true,
+			fileEditTabId: "t1",
+			pendingFileSwitch: null,
+		});
+		try {
+			await useTabsStore.getState().closeTab("t1");
+			expect(useUiStore.getState()).toMatchObject({
+				panelVisible: true,
+				panelTab: "files",
+				pendingFileSwitch: { discardedForTabClose: "t1" },
+			});
+		} finally {
+			useUiStore.setState({
+				panelVisible: false,
+				fileEditDirty: false,
+				fileEditTabId: null,
+				pendingFileSwitch: null,
+			});
+		}
 	});
 });

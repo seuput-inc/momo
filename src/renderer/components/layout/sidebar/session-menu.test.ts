@@ -198,6 +198,17 @@ describe("sessionMenuItems", () => {
 		]);
 	});
 
+	it("offers Delete for a live Provider CLI session (stored: false, deletable: true) without stock-file-only edits", () => {
+		expect(ids({ stored: false, deletable: true, hasTab: true })).toEqual([
+			"session-split-right",
+			"session-split-bottom",
+			"session-close-tab",
+			"session-agent-hidden",
+			"session-dump-bundle",
+			"session-delete",
+		]);
+	});
+
 	it("offers Remove split while a split is on screen, and no split items for the focused tab or a pane already in it", () => {
 		expect(ids({ hasTab: true, tabFocused: true, splitShown: true })).toEqual(
 			expect.arrayContaining(["session-unsplit"]),

@@ -16,6 +16,7 @@ import {
 import {
 	lazy,
 	memo,
+	type MouseEvent as ReactMouseEvent,
 	type RefObject,
 	Suspense,
 	useCallback,
@@ -1220,6 +1221,9 @@ function SessionTranscript() {
 				<div
 					ref={parentRef}
 					aria-label={t("chat.transcript.label")}
+					onContextMenu={(event: ReactMouseEvent<HTMLDivElement>) => {
+						if (shouldSuppressTranscriptContextMenu(event)) event.preventDefault();
+					}}
 					onScroll={handleScroll}
 					onWheel={handleWheel}
 					onTouchMove={releaseTailPin}
@@ -2005,6 +2009,22 @@ export function TurnStatusRow({ attached = false }: { attached?: boolean }) {
  * A row that draws no clock (a tool-only reply, a card) is skipped, so the clock a reader last saw is the one compared.
  * The clock text carries the date off today, so the same minute on another day still shows.
  */
+/**
+ * Suppress WebKit's default "Inspect Element" context menu on chat transcripts in release/production builds
+ * while keeping Momo's own child context menus (`defaultPrevented`), editable controls, and dev builds intact.
+ */
+export function shouldSuppressTranscriptContextMenu(
+	event: { defaultPrevented: boolean; target: EventTarget | null },
+	isProd = Boolean((import.meta as ImportMeta & { env?: { PROD?: boolean } }).env?.PROD),
+): boolean {
+	if (!isProd || event.defaultPrevented) return false;
+	const target = event.target;
+	if (target && typeof (target as Element).closest === "function") {
+		if ((target as Element).closest('input, textarea, [contenteditable="true"], [contenteditable=""]')) return false;
+	}
+	return true;
+}
+
 /**
  * The reply that keeps its controls in view (Orca's latest response); earlier replies show theirs on hover. While a turn
  * works there is none: Orca hides the working turn's controls, so a reply finished before more work (or the previous

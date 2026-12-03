@@ -41,6 +41,7 @@ import { botRowOwners } from "../../../../shared/bot-row-owners";
 import { itemsNeedingYou } from "../../../../shared/bots";
 import { ipcErrorCode } from "../../../../shared/ipc-error-codes";
 import type { HostView, SessionInfo } from "../../../../shared/ipc-types";
+import { isDeletableSessionPath } from "../../../../shared/native-session";
 import { autopilotRunOf, worktreeKindOf, worktreeLabel } from "../../../../shared/project-origin";
 import { sessionPathOptionsForPlatform } from "../../../../shared/session-path-match";
 import { hostedSummaries, type SessionSummary, unsavedSessionKey } from "../../../../shared/session-summary";
@@ -2055,13 +2056,14 @@ export function Sidebar({ desktopChrome = false, rail = false }: { desktopChrome
 		return sessionMenuItems({
 			facts: {
 				stored: session.liveTabId === undefined,
+				deletable: session.liveTabId === undefined || isDeletableSessionPath(session.path),
 				hasTab: targetTab !== undefined,
 				busy: isSessionBusy(session),
 				tabFocused: targetTab !== undefined && targetTab.id === activeTabId,
 				tabInSplit: targetTab !== undefined && split !== null && splitTabIds(split).includes(targetTab.id),
 				splitShown: split !== null,
 				unread: targetTab?.unreadDone === true,
-				canCloseTab: tabs.length > 1,
+				canCloseTab: tabs.filter(tab => !tab.ghost).length > 1,
 				chat: session.kind === "chat",
 				pinned: pinnedSessions.includes(session.path),
 				muted: mutedSessions.includes(session.path),
@@ -2277,7 +2279,7 @@ export function Sidebar({ desktopChrome = false, rail = false }: { desktopChrome
 		const fork = sessionForkOrigin(session, sessionsByPathOrId);
 		const pinned = pinnedSessions.includes(session.path);
 		// Renaming is safe mid-run (stock applies it live); deleting is not.
-		const deletable = indexed && !busy;
+		const deletable = (indexed || isDeletableSessionPath(session.path)) && !busy;
 		const tabIndex = -1;
 		if (renamingSessionPath === session.path)
 			return renderRenameField(session, key, tab?.id, nested ? "omp-sidebar-session-rename-nested" : "pl-1");
