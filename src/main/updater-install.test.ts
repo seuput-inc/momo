@@ -604,15 +604,19 @@ describe("the setup cache once this version started", () => {
 	it("removes the setup that installed it and the NSIS copy, about 600 MB the owner found left", async () => {
 		leave("0.44.0");
 		updater.noteAppStarted();
-		await vi.waitFor(() => expect(fs.existsSync(setup())).toBe(false));
+		// The pass logs once it ended: every file it removes is gone by then.
+		await vi.waitFor(() =>
+			expect(mocks.runtimeLog).toContainEqual(
+				expect.objectContaining({
+					message: "download",
+					details: expect.objectContaining({ event: "cache-pruned", files: 3 }),
+				}),
+			),
+		);
+		expect(fs.existsSync(setup())).toBe(false);
 		expect(fs.existsSync(`${setup()}.version`)).toBe(false);
 		expect(fs.existsSync(path.join(root(), "installer.exe"))).toBe(false);
-		expect(mocks.runtimeLog).toContainEqual(
-			expect.objectContaining({
-				message: "download",
-				details: expect.objectContaining({ event: "cache-pruned", files: 3 }),
-			}),
-		);
+		expect(fs.existsSync(path.join(root(), "momo-updater.lock"))).toBe(false);
 	});
 
 	it("keeps a newer setup still to install", async () => {
@@ -641,5 +645,7 @@ describe("the setup cache once this version started", () => {
 		expect(fs.existsSync(`${setup()}.partial`)).toBe(false);
 		expect(fs.readFileSync(`${setup()}.version`, "utf8")).toBe("0.46.0");
 		expect(mocks.downloadInstaller).toHaveBeenLastCalledWith(expect.objectContaining({ file: setup() }));
+		// The download let the cache's lock go once it ended.
+		expect(fs.existsSync(path.join(root(), "momo-updater.lock"))).toBe(false);
 	});
 });

@@ -94,7 +94,12 @@ import {
 	storeUpdateToken,
 	updateAuthInfo,
 } from "./update-auth";
-import { pruneInstallerCache } from "./update-installer-cache";
+import {
+	InstallerCacheError,
+	type PrunedInstallerCache,
+	prepareInstallerDownload,
+	pruneInstallerCache,
+} from "./update-installer-cache";
 import {
 	type InstallHelperMode,
 	lastSwapEntry,
@@ -440,10 +445,26 @@ function windowsInstallerFile(): string {
 }
 
 /**
- * The cache's passes, one after another. A download writes its marker only after its own pass settled, so the pass
- * the first page started, if still running, never removes the marker or partial of a download begun meanwhile.
+ * The cache's passes in this process, one after another. A download writes its marker only after the pass before it
+ * settled, so the pass the first page started, if still running, never removes the marker or partial of a download
+ * begun meanwhile. Other Momo processes sharing the cache are kept out by its lock (`update-installer-cache.ts`).
  */
 let cachePass: Promise<void> = Promise.resolve();
+
+function logPruned(pruned: PrunedInstallerCache): void {
+	if (pruned.skipped) {
+		logUpdate("download", { event: "cache-prune-skipped", reason: pruned.skipped });
+		return;
+	}
+	const failure = pruned.failed[0];
+	if (pruned.removed.length === 0 && !failure) return;
+	logUpdate("download", {
+		event: "cache-pruned",
+		files: pruned.removed.length,
+		bytes: pruned.bytes,
+		...(failure ? { kept: pruned.failed.length, reason: failureReason(failure.reason) } : {}),
+	});
+}
 
 /** Takes the setups this version has no more use for out of the cache (`update-installer-cache.ts`), and logs it. */
 function pruneWindowsInstallers(): Promise<void> {
@@ -452,18 +473,32 @@ function pruneWindowsInstallers(): Promise<void> {
 			logUpdate("download", { event: "cache-prune-failed", reason: failureReason(error) });
 			return undefined;
 		});
-		if (!pruned) return;
-		const failure = pruned.failed[0];
-		if (pruned.removed.length === 0 && !failure) return;
-		logUpdate("download", {
-			event: "cache-pruned",
-			files: pruned.removed.length,
-			bytes: pruned.bytes,
-			...(failure ? { kept: pruned.failed.length, reason: failureReason(failure.reason) } : {}),
-		});
+		if (pruned) logPruned(pruned);
 	};
 	cachePass = cachePass.then(pass);
 	return cachePass;
+}
+
+/**
+ * The Windows setup's file for the download of `version`, after the cache's pass (`prepareInstallerDownload`), with
+ * the cache's lock that the download holds until it ends: another Momo process neither prunes its partial nor writes
+ * another release's marker meanwhile.
+ */
+async function windowsInstallerDestination(version: string): Promise<Destination> {
+	const prepared = cachePass.then(() => prepareInstallerDownload(windowsUpdaterCache(), appVersion(), version));
+	cachePass = prepared.then(
+		() => undefined,
+		() => undefined,
+	);
+	try {
+		const { file, pruned, release } = await prepared;
+		logPruned(pruned);
+		return { destination: file, release };
+	} catch (error) {
+		if (!(error instanceof InstallerCacheError)) throw error;
+		logUpdate("download", { event: "cache-unavailable", reason: error.reason });
+		throw new Error(`${mainT("updates.downloadFailed")} (${error.reason})`);
+	}
 }
 
 /**
@@ -638,20 +673,16 @@ function downloadError(error: unknown): unknown {
 	return new Error(error.message);
 }
 
+interface Destination {
+	readonly destination: string;
+	/** Lets the Windows setup cache's lock go once the download ended. */
+	readonly release?: () => Promise<void>;
+}
+
 /** The file the installer is downloaded to, after the files a superseded release left are gone. */
-async function installerDestination(update: PlatformRelease, mode: UpdateInstallMode): Promise<string> {
+async function installerDestination(update: PlatformRelease, mode: UpdateInstallMode): Promise<Destination> {
 	if (mode === "automatic") {
-		const file = windowsInstallerFile();
-		await pruneWindowsInstallers();
-		// The setup's name carries no version: a partial another release left would fail its hash at the end.
-		const marker = `${file}.version`;
-		await fs.promises.mkdir(path.dirname(file), { recursive: true });
-		const kept = await fs.promises.readFile(marker, "utf8").catch(() => "");
-		if (kept !== update.version) {
-			await fs.promises.rm(`${file}.partial`, { force: true });
-			await fs.promises.writeFile(marker, update.version);
-		}
-		return file;
+		return windowsInstallerDestination(update.version);
 	}
 	if (update.minimumSystemVersion === undefined) throw new Error(mainT("updates.installerMissing"));
 	// Manual installers land in Downloads for Finder; relaunch DMGs are private staging.
@@ -665,13 +696,13 @@ async function installerDestination(update: PlatformRelease, mode: UpdateInstall
 		area: mode === "manual" ? "downloads" : "updates",
 		asset: path.basename(destination),
 	});
-	return destination;
+	return { destination };
 }
 
 async function downloadAsset({ installer, info }: OfferedRelease, token: string | undefined): Promise<void> {
 	const { version, mode } = info;
 	const asset = installer.file;
-	const destination = await installerDestination(installer, mode);
+	const { destination, release } = await installerDestination(installer, mode);
 	try {
 		await downloadInstaller({
 			url: installer.assetUrl,
@@ -688,6 +719,8 @@ async function downloadAsset({ installer, info }: OfferedRelease, token: string 
 		});
 	} catch (error) {
 		throw downloadError(error);
+	} finally {
+		await release?.();
 	}
 	if (mode === "relaunch") {
 		staged = { app: await stageBundle(destination, version), version };
