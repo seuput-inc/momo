@@ -208,6 +208,97 @@ pub fn effort_variant_of<'a>(
     })
 }
 
+/// The label Claude Code gives its `default` alias ("Default (recommended)"): no model's name.
+pub(super) fn is_alias_label(name: &str) -> bool {
+    let name = name.trim().to_ascii_lowercase();
+    name == "default" || name.starts_with("default (")
+}
+
+/// A Claude model's name from its id, as Claude Code spells it: `claude-opus-5-5` → "Opus 5.5",
+/// `claude-haiku-4-5-20251001` → "Haiku 4.5". `None` for an alias (`default`, `opus`) or another id.
+pub(super) fn claude_name_from_id(id: &str) -> Option<String> {
+    let mut parts = id.strip_prefix("claude-")?.split('-');
+    let family = parts.next()?;
+    let mut letters = family.chars();
+    let first = letters.next()?;
+    if !family.chars().all(|c| c.is_ascii_alphabetic()) {
+        return None;
+    }
+    let version: Vec<&str> = parts
+        .filter(|part| !(part.len() == 8 && part.chars().all(|c| c.is_ascii_digit())))
+        .collect();
+    if version.is_empty()
+        || !version.iter().all(|part| {
+            !part.is_empty() && part.len() <= 2 && part.chars().all(|c| c.is_ascii_digit())
+        })
+    {
+        return None;
+    }
+    Some(format!(
+        "{}{} {}",
+        first.to_ascii_uppercase(),
+        letters.as_str(),
+        version.join(".")
+    ))
+}
+
+/// The model an alias row's description names before its tagline ("Opus 5.5 · Most capable for complex work").
+pub(super) fn model_name_from_description(description: &str) -> Option<String> {
+    let (name, _) = [" · ", " — ", " – ", " - "]
+        .iter()
+        .find_map(|separator| description.split_once(separator))?;
+    let name = name.trim();
+    (!name.is_empty() && name.chars().count() <= 40 && !is_alias_label(name))
+        .then(|| name.to_owned())
+}
+
+/// Settles the rows a catalog listed under an alias (`aliases[i]`; Claude Code's `default`, "Default (recommended)",
+/// already named as its model by the caller): one whose model another row lists (the same id, or the same name for
+/// a CLI that reports no resolved id) is dropped, so the model shows once under its own name with its own row; an
+/// alias that is the only row of its model stays, runnable under its own id.
+pub(super) fn settle_alias_rows(
+    models: Vec<AccountModelDescriptor>,
+    aliases: &[bool],
+) -> Vec<AccountModelDescriptor> {
+    let concrete: Vec<(Option<String>, String, String)> = models
+        .iter()
+        .zip(aliases)
+        .filter(|(_, alias)| !**alias)
+        .map(|(m, _)| (m.sub_provider.clone(), m.id.clone(), m.name.to_lowercase()))
+        .collect();
+    models
+        .into_iter()
+        .zip(aliases)
+        .filter(|(m, alias)| {
+            !**alias
+                || !concrete.iter().any(|(sub, id, name)| {
+                    *sub == m.sub_provider && (*id == m.id || *name == m.name.to_lowercase())
+                })
+        })
+        .map(|(m, _)| m)
+        .collect()
+}
+
+/// A Claude Code catalog stored before aliases were settled: its "Default (recommended)" row takes the name its id
+/// spells, and is dropped where the catalog also lists that model.
+pub(super) fn settle_stored_claude_aliases(
+    models: Vec<AccountModelDescriptor>,
+) -> Vec<AccountModelDescriptor> {
+    let aliases: Vec<bool> = models.iter().map(|m| is_alias_label(&m.name)).collect();
+    let models = models
+        .into_iter()
+        .map(|mut m| {
+            if is_alias_label(&m.name)
+                && let Some(name) = claude_name_from_id(&m.id)
+            {
+                m.name = name;
+            }
+            m
+        })
+        .collect();
+    settle_alias_rows(models, &aliases)
+}
+
 /// Codex writes the account's server catalog in its managed CODEX_HOME. Hidden models do not
 /// become picker rows and reasoning effort ("ultra") never implies a serving tier.
 pub(super) fn codex_cache_models(file: std::fs::File) -> Option<Vec<AccountModelDescriptor>> {
@@ -308,6 +399,70 @@ mod tests {
         );
         // Collapsing again changes nothing, so a loaded catalog is rewritten once.
         assert_eq!(collapse_effort_variants(collapsed.clone(), &[]), collapsed);
+    }
+
+    #[test]
+    fn claude_names_come_from_ids_and_descriptions_never_from_the_alias_label() {
+        assert_eq!(
+            claude_name_from_id("claude-opus-5-5").as_deref(),
+            Some("Opus 5.5")
+        );
+        assert_eq!(
+            claude_name_from_id("claude-haiku-4-5-20251001").as_deref(),
+            Some("Haiku 4.5")
+        );
+        assert_eq!(
+            claude_name_from_id("claude-sonnet-5").as_deref(),
+            Some("Sonnet 5")
+        );
+        assert_eq!(claude_name_from_id("default"), None);
+        assert_eq!(claude_name_from_id("opus"), None);
+        assert_eq!(claude_name_from_id("claude-next"), None);
+        assert_eq!(
+            model_name_from_description("Opus 5.5 · Most capable for complex work").as_deref(),
+            Some("Opus 5.5")
+        );
+        assert_eq!(
+            model_name_from_description("Sonnet 5.5 — Efficient").as_deref(),
+            Some("Sonnet 5.5")
+        );
+        assert_eq!(
+            model_name_from_description("Use the recommended model"),
+            None
+        );
+        assert_eq!(model_name_from_description("Default · Recommended"), None);
+        assert!(is_alias_label("Default (recommended)"));
+        assert!(is_alias_label("default"));
+        assert!(!is_alias_label("Default Model Pro"));
+    }
+
+    /// A Claude Code catalog stored with its alias row loads as the model's own rows, without a second Opus 5.5.
+    #[test]
+    fn a_stored_claude_alias_row_takes_its_model_name_and_leaves_no_duplicate() {
+        let claude = |id: &str, name: &str| model(id, name, "anthropic", None, true, None);
+        let stored = vec![
+            claude("claude-opus-5-5", "Default (recommended)"),
+            claude("claude-opus-5-5", "Opus 5.5"),
+            claude("claude-sonnet-5-5", "Sonnet 5.5"),
+        ];
+        let settled = settle_stored_claude_aliases(stored);
+        assert_eq!(
+            settled,
+            [
+                claude("claude-opus-5-5", "Opus 5.5"),
+                claude("claude-sonnet-5-5", "Sonnet 5.5")
+            ]
+        );
+        assert_eq!(settle_stored_claude_aliases(settled.clone()), settled);
+        // The alias alone: named by its id; an id that names no model keeps its label.
+        assert_eq!(
+            settle_stored_claude_aliases(vec![claude("claude-opus-5-5", "Default (recommended)")]),
+            [claude("claude-opus-5-5", "Opus 5.5")]
+        );
+        assert_eq!(
+            settle_stored_claude_aliases(vec![claude("default", "Default (recommended)")]),
+            [claude("default", "Default (recommended)")]
+        );
     }
 
     #[test]

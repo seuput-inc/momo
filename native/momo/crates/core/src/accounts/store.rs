@@ -1363,6 +1363,15 @@ impl AccountRegistry {
                     backfilled = true;
                 }
             }
+            // A Claude Code catalog stored before its `default` alias was settled shows "Default (recommended)".
+            if acct.backend == BackendId::ProviderCli(ProviderCliKind::ClaudeCode) {
+                let models =
+                    super::models::settle_stored_claude_aliases(acct.cached_models.clone());
+                if models != acct.cached_models {
+                    acct.cached_models = models;
+                    backfilled = true;
+                }
+            }
             if acct.catalog.models_source == super::types::ModelsSource::Live {
                 continue;
             }

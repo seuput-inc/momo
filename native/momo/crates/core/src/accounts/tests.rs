@@ -855,6 +855,59 @@ fn orchestration_role_effort_is_kept_only_where_the_model_offers_it() {
     assert_eq!(read.effort.as_deref(), Some("high"));
 }
 
+/// A Claude Code catalog stored while the `default` alias named Opus 5.5 "Default (recommended)" loads as the model's
+/// own name, once, and is written back that way.
+#[test]
+fn a_stored_claude_default_alias_loads_as_its_model_name() {
+    let profile = tempfile::tempdir().unwrap();
+    fs::create_dir_all(profile.path().join("accounts/claude_code/fixture")).unwrap();
+    let reg = AccountRegistry::new(profile.path());
+    let opus = |name: &str| {
+        json!({"id": "claude-opus-5-5", "name": name, "provider": "anthropic", "reasoning": true,
+            "reasoningEfforts": ["low", "medium", "high", "xhigh", "max"]})
+    };
+    fs::write(
+        reg.accounts_file(),
+        json!({"version": 2, "revision": 0, "accounts": [{
+            "id": "claude", "kind": "provider_cli",
+            "backend": {"kind": "provider_cli", "provider": "claude_code"},
+            "label": "Claude Code", "enabled": true,
+            "storageSpec": {"kind": "managed_cli_home", "isolated": true, "relative_dir": "claude_code/fixture",
+                "env_var": "CLAUDE_CONFIG_DIR"},
+            "status": {"state": "ready"}, "createdAtMs": 1, "updatedAtMs": 1, "modelsSource": "live",
+            "cachedModels": [
+                opus("Default (recommended)"),
+                opus("Opus 5.5"),
+                {"id": "claude-sonnet-5-5", "name": "Sonnet 5.5", "provider": "anthropic", "reasoning": true},
+            ],
+        }]})
+        .to_string(),
+    )
+    .unwrap();
+    let listed = reg.list().unwrap();
+    let names: Vec<(&str, &str)> = listed.accounts[0]
+        .cached_models
+        .iter()
+        .map(|m| (m.id.as_str(), m.name.as_str()))
+        .collect();
+    assert_eq!(
+        names,
+        [
+            ("claude-opus-5-5", "Opus 5.5"),
+            ("claude-sonnet-5-5", "Sonnet 5.5")
+        ]
+    );
+    assert_eq!(
+        listed.accounts[0].cached_models[0].reasoning_efforts.len(),
+        5
+    );
+    let disk = fs::read_to_string(reg.accounts_file()).unwrap();
+    assert!(
+        !disk.contains("Default (recommended)"),
+        "the settled catalog is written back"
+    );
+}
+
 #[test]
 fn orchestration_crud_validates_accounts_and_remove_clears_dangling_refs() {
     let profile = tempfile::tempdir().unwrap();

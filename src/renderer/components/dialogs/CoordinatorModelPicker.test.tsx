@@ -403,26 +403,24 @@ describe("CoordinatorModelPicker", () => {
 				"high",
 				"xhigh",
 			]);
-			const caption = () => document.body.querySelector("[data-thinking-caption]")?.textContent;
-			expect(caption()).toBe(translate("input.thinking.level.high"));
-			const detail = () => document.body.querySelector("[data-model-picker-detail]")?.textContent;
-			expect(detail()).toBe("Antigravity CLI · gemini-4-neon · high");
+			const heldEffort = () =>
+				document.body
+					.querySelector("[data-thinking-option][aria-checked=true]")
+					?.getAttribute("data-thinking-option");
+			expect(heldEffort()).toBe("high");
 
 			await act(async () => efforts[3]?.click());
 			expect(setThinkingLevel).toHaveBeenCalledWith("xhigh");
-			expect(caption()).toBe(translate("input.thinking.level.xhigh"));
-			expect(detail()).toBe("Antigravity CLI · gemini-4-neon · xhigh");
-
-			// Another family lists the efforts it offers.
-			Reflect.set(rows[1] as object, "scrollIntoView", () => {});
-			await act(async () => rows[1]?.dispatchEvent(new Event("mouseover", { bubbles: true })));
-			expect(detail()).toBe("Antigravity CLI · gemini-4-carbon · low / medium / high");
+			expect(heldEffort()).toBe("xhigh");
+			// The effort row is the label and the levels alone: no caption, no raw id line under the list.
+			expect(document.body.querySelector("[data-model-picker-detail]")).toBeNull();
+			expect(document.body.textContent).not.toContain("gemini-4-neon");
 		} finally {
 			useModelStore.getState().reset();
 		}
 	});
 
-	it("opens with the model in use highlighted, so the footer and effort row describe it", async () => {
+	it("opens with the model in use highlighted", async () => {
 		const agy: RegisteredAccount = {
 			...ACCOUNTS[0],
 			id: "acct_agy",
@@ -461,9 +459,6 @@ describe("CoordinatorModelPicker", () => {
 			await act(async () => {});
 			const rows = [...document.body.querySelectorAll("[data-model-option]")] as HTMLElement[];
 			expect(rows.map(row => row.getAttribute("aria-selected"))).toEqual(["false", "true"]);
-			expect(document.body.querySelector("[data-model-picker-detail]")?.textContent).toBe(
-				"Antigravity CLI · gemini-4-carbon · high",
-			);
 			const listbox = document.body.querySelector("[aria-activedescendant]");
 			expect(listbox?.getAttribute("aria-activedescendant")).toMatch(/-option-1$/);
 		} finally {
@@ -637,10 +632,12 @@ describe("CoordinatorModelPicker", () => {
 			await mount(tab);
 			await vi.waitFor(() => expect(document.querySelector("[data-model-option]")).not.toBeNull());
 
-			// Header consistency check (P2-7): remote shows Model + host name (not host name alone).
-			const headerText = document.querySelector("[data-coordinator-model-picker]")?.textContent ?? "";
-			expect(headerText).toContain(accountsOrchestrationEn["modelPicker.coordinatorTitle"]);
-			expect(headerText).toContain("Studio");
+			// Header consistency check (P2-7): remote names Model + host name (not host name alone); the host shows
+			// beside the search field, the dialog's name says both.
+			expect(document.querySelector("[data-model-picker-host]")?.textContent).toBe("Studio");
+			expect(document.querySelector("[role=dialog]")?.getAttribute("aria-label")).toBe(
+				`${accountsOrchestrationEn["modelPicker.coordinatorTitle"]} · Studio`,
+			);
 
 			await act(async () => {
 				document.querySelector<HTMLElement>("[data-model-option]")?.click();
@@ -743,6 +740,123 @@ describe("CoordinatorModelPicker", () => {
 				useToastStore.setState({ toasts: [] });
 			}
 		}
+	});
+
+	describe("provider tabs", () => {
+		const agy = {
+			...ACCOUNTS[0],
+			id: "acct_agy",
+			backend: { kind: "provider_cli", provider: "antigravity" },
+			label: "Antigravity CLI",
+			cachedModels: [
+				{ id: "gemini-4-neon", name: "Gemini 4 Neon", provider: "google" },
+				{ id: "gemini-4-carbon", name: "Gemini 4 Carbon", provider: "google" },
+			],
+		} as RegisteredAccount;
+		const codex = {
+			...ACCOUNTS[0],
+			id: "acct_codex",
+			backend: { kind: "provider_cli", provider: "codex" },
+			label: "Codex CLI",
+			cachedModels: [{ id: "gpt-6.2-sol", name: "GPT-6.2 Sol", provider: "openai-codex" }],
+		} as RegisteredAccount;
+
+		async function open(accounts: RegisteredAccount[], selection: { accountId: string; modelId: string }) {
+			Reflect.set(window, "omp", {
+				accounts: { list: vi.fn(async () => ({ accounts, revision: 1 })) },
+				orchestration: { get: vi.fn(async () => ({ config: emptyOrchestrationConfig(), revision: 1 })) },
+				tabs: { setSelection: vi.fn(async () => ({ ok: true })) },
+			});
+			useTabsStore.setState({ activeTabId: "tab-tabs" });
+			useAccountsStore.getState().recordTabSelection("tab-tabs", { ...selection, subProvider: null });
+			useUiStore.setState({ modelPickerOpen: true });
+			await mount();
+			await act(async () => {});
+		}
+		const tabNames = () =>
+			[...document.body.querySelectorAll("[data-model-provider-tabs] [role=tab]")].map(tab => tab.textContent);
+		const selectedTab = () =>
+			document.body.querySelector("[data-model-provider-tabs] [aria-selected=true]")?.getAttribute("data-tab-id");
+		const rowNames = () =>
+			[...document.body.querySelectorAll("[data-model-option]")].map(
+				row => row.querySelector(".truncate")?.textContent,
+			);
+		const groupHeaders = () =>
+			[...document.body.querySelectorAll("[data-option-group-header]")].map(header => header.textContent);
+		/** The search field's React handlers (linkedom dispatches no React change events). */
+		const fieldProps = () => {
+			const input = document.body.querySelector("input") as HTMLInputElement;
+			const record = input as unknown as Record<string, unknown>;
+			const propsKey = Object.getOwnPropertyNames(record).find(name => name.startsWith("__reactProps$"));
+			return {
+				input,
+				props: record[propsKey ?? ""] as { onChange(event: object): void; onKeyDown(event: object): void },
+			};
+		};
+		const typeQuery = async (value: string) => {
+			const { input, props } = fieldProps();
+			input.value = value;
+			await act(async () => props.onChange({ target: input, currentTarget: input }));
+		};
+		const key = async (name: string) => {
+			const { props } = fieldProps();
+			await act(async () =>
+				props.onKeyDown({ key: name, preventDefault() {}, nativeEvent: { isComposing: false } }),
+			);
+		};
+
+		it("opens on the model in use's provider, lists only its models and switches by click and ←/→", async () => {
+			await open([agy, ACCOUNTS[0], ACCOUNTS[1], codex], { accountId: "acct_work", modelId: "claude-opus-4-6" });
+			expect(tabNames()).toEqual(["Antigravity", "Claude", "Codex"]);
+			expect(selectedTab()).toBe("provider_cli:claude_code");
+			// Two Claude accounts share the tab: each heads its rows by name, the one in use first.
+			expect(rowNames()).toEqual(["Claude Opus 4.6", "Claude Sonnet 4.6"]);
+			expect(groupHeaders()).toEqual(["Claude Work", "Claude Personal"]);
+
+			await act(async () =>
+				document.body.querySelector<HTMLElement>('[data-tab-id="provider_cli:antigravity"]')?.click(),
+			);
+			expect(selectedTab()).toBe("provider_cli:antigravity");
+			expect(rowNames()).toEqual(["Gemini 4 Neon", "Gemini 4 Carbon"]);
+			// One account in the tab: no header over its rows.
+			expect(groupHeaders()).toEqual([]);
+
+			await key("ArrowLeft");
+			expect(selectedTab()).toBe("provider_cli:codex");
+			expect(rowNames()).toEqual(["GPT-6.2 Sol"]);
+			await key("ArrowRight");
+			expect(selectedTab()).toBe("provider_cli:antigravity");
+		});
+
+		it("searches every provider whatever tab is chosen, and a tab click clears the search", async () => {
+			await open([agy, ACCOUNTS[0], codex], { accountId: "acct_agy", modelId: "gemini-4-neon" });
+			expect(selectedTab()).toBe("provider_cli:antigravity");
+			await typeQuery("sol");
+			expect(rowNames()).toEqual(["GPT-6.2 Sol"]);
+			expect(selectedTab()).toBeUndefined();
+			await typeQuery("4");
+			expect(rowNames()).toEqual(["Gemini 4 Neon", "Gemini 4 Carbon", "Claude Sonnet 4.6"]);
+			await act(async () => document.body.querySelector<HTMLElement>('[data-tab-id="provider_cli:codex"]')?.click());
+			expect((document.body.querySelector("input") as HTMLInputElement).value).toBe("");
+			expect(rowNames()).toEqual(["GPT-6.2 Sol"]);
+		});
+
+		it("shows no tab strip, badge, key hint or id line for one provider", async () => {
+			await open([ACCOUNTS[0]], { accountId: "acct_personal", modelId: "claude-sonnet-4-6" });
+			expect(document.body.querySelector("[data-model-provider-tabs]")).toBeNull();
+			expect(groupHeaders()).toEqual([]);
+			expect(rowNames()).toEqual(["Claude Sonnet 4.6"]);
+			const text = document.body.querySelector("[data-coordinator-model-picker]")?.textContent ?? "";
+			for (const clutter of [
+				translate("accounts.kind.providerCli"),
+				translate("modelPicker.keys.move"),
+				translate("modelPicker.keys.pick"),
+				"claude-sonnet-4-6",
+			])
+				expect(text).not.toContain(clutter);
+			expect(document.body.querySelector("[data-model-picker-footer] kbd")).toBeNull();
+			expect(document.body.querySelector("[data-model-picker-manage-accounts]")).not.toBeNull();
+		});
 	});
 
 	it("removes stale Coordinator references from orchestration and model picker copy (P2-7)", () => {

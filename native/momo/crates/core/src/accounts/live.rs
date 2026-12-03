@@ -135,7 +135,10 @@ fn openai_non_chat(id: &str) -> bool {
 }
 
 fn rows(list: &Value, backend: BackendId) -> Rows {
+    let claude = backend == BackendId::ProviderCli(ProviderCliKind::ClaudeCode);
     let mut out = Vec::new();
+    // Claude Code's rows listed under its `default` alias ("Default (recommended)" beside the model it resolves to).
+    let mut aliases = Vec::new();
     for v in list.as_array().ok_or(INVALID)? {
         if v["hidden"] == true
             || backend == BackendId::DirectApi(DirectApiProvider::Google)
@@ -186,9 +189,27 @@ fn rows(list: &Value, backend: BackendId) -> Rows {
         if backend == BackendId::DirectApi(DirectApiProvider::OpenRouter) {
             model.sub_provider = id.split_once('/').map(|(p, _)| p.into());
         }
+        let alias =
+            claude && (v["value"] == "default" || super::models::is_alias_label(&model.name));
+        if alias {
+            // The row keeps the id `claude --model` takes (its resolved model, else `default`) and shows the model's
+            // name: the description's ("Opus 5.5 · Most capable…"), else the one its id spells.
+            if let Some(name) = v["description"]
+                .as_str()
+                .and_then(super::models::model_name_from_description)
+                .or_else(|| super::models::claude_name_from_id(id))
+            {
+                model.name = name;
+            }
+        }
+        aliases.push(alias);
         out.push(model);
     }
-    Ok(out)
+    Ok(if claude {
+        super::models::settle_alias_rows(out, &aliases)
+    } else {
+        out
+    })
 }
 
 fn acp_models(session: &Value) -> Rows {
@@ -571,6 +592,87 @@ mod tests {
             super::super::models::effort_variant_of(&models, "gemini-4-neon").is_none(),
             "a listed family is never read as a variant"
         );
+    }
+
+    /// Claude Code 2.1's `initialize` lists its `default` alias ("Default (recommended)") beside the model it resolves
+    /// to (`opus`, "Opus 5.5"): the model is listed once, under its own name.
+    #[test]
+    fn claude_default_alias_never_names_the_model_it_resolves_to() {
+        let backend = BackendId::ProviderCli(ProviderCliKind::ClaudeCode);
+        let efforts = json!(["low", "medium", "high", "xhigh", "max"]);
+        let list = json!([
+            {"value": "default", "resolvedModel": "claude-opus-5-5", "displayName": "Default (recommended)",
+             "description": "Opus 5.5 · Best for everyday, complex tasks", "supportsEffort": true,
+             "supportedEffortLevels": efforts, "supportsFastMode": true},
+            {"value": "opus", "resolvedModel": "claude-opus-5-5", "displayName": "Opus 5.5",
+             "description": "For complex work and everyday tasks", "supportsEffort": true,
+             "supportedEffortLevels": efforts, "supportsFastMode": true},
+            {"value": "sonnet", "resolvedModel": "claude-sonnet-5-5", "displayName": "Sonnet 5.5",
+             "description": "Most efficient for simpler tasks", "supportedEffortLevels": efforts},
+        ]);
+        let models = rows(&list, backend).unwrap();
+        let listed: Vec<(&str, &str)> = models
+            .iter()
+            .map(|m| (m.id.as_str(), m.name.as_str()))
+            .collect();
+        assert_eq!(
+            listed,
+            [
+                ("claude-opus-5-5", "Opus 5.5"),
+                ("claude-sonnet-5-5", "Sonnet 5.5")
+            ]
+        );
+        assert_eq!(models[0].reasoning_efforts.len(), 5);
+        assert_eq!(models[0].service_tiers, Some(vec!["fast".to_owned()]));
+    }
+
+    /// A catalog whose flagship is listed only under the alias shows the model's name and keeps an id `claude
+    /// --model` runs: the resolved model, else `default` itself (an older CLI that reports no `resolvedModel`).
+    #[test]
+    fn claude_default_alias_alone_shows_its_model_and_keeps_a_runnable_id() {
+        let backend = BackendId::ProviderCli(ProviderCliKind::ClaudeCode);
+        let resolved = rows(
+            &json!([{"value": "default", "resolvedModel": "claude-opus-5-5",
+                "displayName": "Default (recommended)", "description": "Opus 5.5 · Most capable for complex work"}]),
+            backend,
+        )
+        .unwrap();
+        assert_eq!(
+            (resolved[0].id.as_str(), resolved[0].name.as_str()),
+            ("claude-opus-5-5", "Opus 5.5")
+        );
+        let unresolved = rows(
+            &json!([
+                {"value": "default", "displayName": "Default (recommended)",
+                    "description": "Opus 5.5 · Most capable for complex work"},
+                {"value": "sonnet", "displayName": "Sonnet 5.5", "description": "Efficient"},
+            ]),
+            backend,
+        )
+        .unwrap();
+        let listed: Vec<(&str, &str)> = unresolved
+            .iter()
+            .map(|m| (m.id.as_str(), m.name.as_str()))
+            .collect();
+        assert_eq!(listed, [("default", "Opus 5.5"), ("sonnet", "Sonnet 5.5")]);
+        // With no description to read, the resolved id names it.
+        let bare = rows(
+            &json!([{"value": "default", "resolvedModel": "claude-fable-5-2", "displayName": "Default"}]),
+            backend,
+        )
+        .unwrap();
+        assert_eq!(bare[0].name, "Fable 5.2");
+        // The same alias and model under a CLI without resolved ids: listed once, as the model's own row.
+        let named_twice = rows(
+            &json!([
+                {"value": "default", "displayName": "Default (recommended)", "description": "Opus 5.5 · Best"},
+                {"value": "opus", "displayName": "Opus 5.5", "description": "For complex work"},
+            ]),
+            backend,
+        )
+        .unwrap();
+        assert_eq!(named_twice.len(), 1);
+        assert_eq!(named_twice[0].id, "opus");
     }
 
     #[test]
