@@ -129,6 +129,71 @@ fn reset_stock_powers(file: &Path) -> Result<Vec<String>, String> {
     Ok(removed)
 }
 
+/// Reads the configured `tools.approvalMode` string from `<agent_dir>/config.yml`, returning `None`
+/// when absent, unreadable, or unrecognized.
+pub(crate) fn read_approval_mode(agent_dir: &Path) -> Option<String> {
+    let text = std::fs::read_to_string(agent_dir.join("config.yml")).ok()?;
+    let doc = yaml::parse(&text).ok()?;
+    let YamlNode::Mapping(tools) = doc.as_mapping()?.get("tools")? else {
+        return None;
+    };
+    let YamlNode::Scalar(scalar) = tools.get("approvalMode")? else {
+        return None;
+    };
+    crate::agent::ApprovalMode::normalize_setting_value(&scalar.as_string()).map(str::to_owned)
+}
+
+/// Persists `tools.approvalMode` in `<agent_dir>/config.yml`, preserving comments and other keys.
+pub(crate) fn write_approval_mode(agent_dir: &Path, value: &str) -> Result<(), String> {
+    let canonical = crate::agent::ApprovalMode::normalize_setting_value(value)
+        .ok_or_else(|| format!("invalid approval mode `{value}`"))?;
+    let file = agent_dir.join("config.yml");
+    let existing = match std::fs::read(&file) {
+        Ok(bytes) => Some(String::from_utf8_lossy(&bytes).into_owned()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => return Err(format!("{}: {error}", file.display())),
+    };
+    let updated = match existing.as_deref() {
+        Some(text) => {
+            let doc = yaml::parse(text)
+                .map_err(|error| format!("config.yml is not valid YAML: {error}"))?;
+            if let Some(root) = doc.as_mapping() {
+                if let Some(YamlNode::Mapping(tools)) = root.get("tools") {
+                    tools.set("approvalMode", canonical);
+                } else {
+                    root.set(
+                        "tools",
+                        yaml_edit::YamlNode::Mapping(yaml_edit::Mapping::new()),
+                    );
+                    if let Some(YamlNode::Mapping(tools)) = root.get("tools") {
+                        tools.set("approvalMode", canonical);
+                    }
+                }
+                doc.to_string()
+            } else {
+                let kept = text.trim_end();
+                if kept.is_empty() {
+                    format!("tools:\n  approvalMode: {canonical}\n")
+                } else {
+                    format!("{kept}\ntools:\n  approvalMode: {canonical}\n")
+                }
+            }
+        }
+        None => format!("tools:\n  approvalMode: {canonical}\n"),
+    };
+    let (target, mode) = if existing.is_some() {
+        let target =
+            std::fs::canonicalize(&file).map_err(|error| format!("{}: {error}", file.display()))?;
+        let mode = file_mode(&target)?;
+        (target, mode)
+    } else {
+        (file, Some(0o600))
+    };
+    write_atomic_if(&target, updated.as_bytes(), mode, 0o700, &|| true)
+        .map_err(|fault| fault.message)?;
+    Ok(())
+}
+
 #[cfg(unix)]
 fn file_mode(target: &Path) -> Result<Option<u32>, String> {
     use std::os::unix::fs::PermissionsExt;
@@ -259,5 +324,27 @@ mod tests {
         );
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "a: [unclosed\n");
         assert_eq!(prefs["agentPowersMigrated"], json!(1));
+    }
+
+    #[test]
+    fn approval_mode_round_trips_in_config_yml_preserving_comments() {
+        let dir = folder("approval-mode");
+        assert_eq!(read_approval_mode(&dir), None);
+        write_approval_mode(&dir, "write").unwrap();
+        assert_eq!(read_approval_mode(&dir).as_deref(), Some("write"));
+
+        let file = dir.join("config.yml");
+        std::fs::write(
+            &file,
+            "theme: dark # keep comment\ntools:\n  approvalMode: always-ask\n",
+        )
+        .unwrap();
+        assert_eq!(read_approval_mode(&dir).as_deref(), Some("always-ask"));
+        write_approval_mode(&dir, "yolo").unwrap();
+        assert_eq!(read_approval_mode(&dir).as_deref(), Some("yolo"));
+        let after = std::fs::read_to_string(&file).unwrap();
+        assert!(after.contains("# keep comment"), "{after}");
+        assert!(after.contains("theme: dark"), "{after}");
+        assert!(write_approval_mode(&dir, "invalid-mode").is_err());
     }
 }

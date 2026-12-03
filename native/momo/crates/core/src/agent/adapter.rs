@@ -16,8 +16,8 @@ fn next_session_instance_id() -> u64 {
 use tokio::sync::mpsc;
 
 use super::types::{
-    AgentCapabilities, AgentError, AgentEvent, ApprovalDecision, BackendId, BackendKind,
-    InstalledBackend, ResumeHandle, SessionLifecycleState, SessionSpec, TurnInput,
+    AgentCapabilities, AgentError, AgentEvent, ApprovalDecision, ApprovalMode, BackendId,
+    BackendKind, InstalledBackend, ResumeHandle, SessionLifecycleState, SessionSpec, TurnInput,
 };
 
 /// Object-safe heap-allocated future returned by [`AgentAdapter`] methods.
@@ -279,6 +279,18 @@ pub trait AgentAdapter: Send + Sync {
                 capability: "tool_approvals".to_owned(),
             })
         })
+    }
+
+    /// Applies a runtime [`ApprovalMode`] change to an already-started session.
+    ///
+    /// Persistent-process adapters (such as Antigravity ACP) update or re-apply the mode live;
+    /// stateless adapters record it for subsequent turns.
+    fn set_approval_mode<'a>(
+        &'a self,
+        _session: &'a AgentSession,
+        _mode: ApprovalMode,
+    ) -> BoxFuture<'a, Result<(), AgentError>> {
+        Box::pin(async { Ok(()) })
     }
 
     /// Flushes session state, persists an opaque [`ResumeHandle`], and releases runtime resources.

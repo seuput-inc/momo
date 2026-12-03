@@ -3327,7 +3327,17 @@ export type AgentSessionEvent =
 	/** The bridge's reading of the todo list changed (todo-drift.ts; `TODO_DRIFT_EVENT`). */
 	| { type: "todo_drift"; state: TodoDriftState }
 	| { type: "irc_message"; message: unknown }
-	| { type: "notice"; level: "info" | "warning" | "error"; message: string; source?: string }
+	| {
+			type: "notice";
+			level: "info" | "warning" | "error";
+			message: string;
+			source?: string;
+			code?: string;
+			backend?:
+				| { kind: "omp" }
+				| { kind: "provider_cli"; provider: string }
+				| { kind: "direct_api"; provider: string };
+	  }
 	| {
 			type: "thinking_level_changed";
 			thinkingLevel: ThinkingLevel | undefined;

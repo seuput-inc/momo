@@ -349,6 +349,43 @@ pub enum ApprovalMode {
     FullAccess,
 }
 
+impl ApprovalMode {
+    /// Maps a Momo/stock `tools.approvalMode` setting string or serialized [`ApprovalMode`]
+    /// variant onto the backend-neutral [`ApprovalMode`].
+    pub fn from_setting_value(value: &str) -> Option<Self> {
+        match value.trim() {
+            "yolo" | "full_access" => Some(Self::FullAccess),
+            "write" | "auto_approve" => Some(Self::AutoApprove),
+            "always-ask" | "always-ask-cached" | "ask" => Some(Self::Ask),
+            "read-only" | "read_only" => Some(Self::ReadOnly),
+            _ => None,
+        }
+    }
+
+    /// Canonical `tools.approvalMode` setting string for this mode when no explicit raw setting
+    /// (such as `"always-ask"` vs `"always-ask-cached"`) was stored alongside it.
+    pub const fn default_setting_value(self) -> &'static str {
+        match self {
+            Self::FullAccess => "yolo",
+            Self::AutoApprove => "write",
+            Self::Ask => "always-ask-cached",
+            Self::ReadOnly => "read-only",
+        }
+    }
+
+    /// Normalizes a setting string to its canonical `tools.approvalMode` form when recognized.
+    pub fn normalize_setting_value(value: &str) -> Option<&'static str> {
+        match value.trim() {
+            "yolo" | "full_access" => Some("yolo"),
+            "write" | "auto_approve" => Some("write"),
+            "always-ask" => Some("always-ask"),
+            "always-ask-cached" | "ask" => Some("always-ask-cached"),
+            "read-only" | "read_only" => Some("read-only"),
+            _ => None,
+        }
+    }
+}
+
 /// Loopback or external MCP server passed into an agent session (such as core `mcp_hub`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

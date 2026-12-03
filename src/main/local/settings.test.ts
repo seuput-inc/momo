@@ -487,4 +487,27 @@ describe("R7 P1-9: multi-account host get_providers merge and cross-account set_
 			setOmpAccountSwitchHandler(undefined);
 		}
 	});
+
+	it("routes get_settings and set_setting to the Rust lane on non-OMP backends and keeps OMP on gui-bridge", async () => {
+		const send = vi.fn(async () => ({ values: { "tools.approvalMode": "yolo" } }));
+		const request = vi.fn(async () => ({ values: { "tools.approvalMode": "write" } }));
+		const agyCtx = {
+			...fakeCtx(send, request),
+			currentSelection: () => ({ backend: { kind: "provider_cli" as const, provider: "antigravity" as const } }),
+		};
+
+		await handlers.get_settings({ type: "get_settings", paths: ["tools.approvalMode"] }, agyCtx);
+		await handlers.set_setting({ type: "set_setting", path: "tools.approvalMode", value: "yolo" }, agyCtx);
+		expect(send).toHaveBeenCalledTimes(2);
+		expect(request).not.toHaveBeenCalled();
+
+		const ompCtx = {
+			...fakeCtx(send, request),
+			currentSelection: () => ({ backend: { kind: "omp" as const } }),
+		};
+		await handlers.get_settings({ type: "get_settings", paths: ["tools.approvalMode"] }, ompCtx);
+		await handlers.set_setting({ type: "set_setting", path: "tools.approvalMode", value: "write" }, ompCtx);
+		expect(request).toHaveBeenCalledWith("settings_get", { paths: ["tools.approvalMode"] });
+		expect(request).toHaveBeenCalledWith("settings_set", { path: "tools.approvalMode", value: "write" });
+	});
 });

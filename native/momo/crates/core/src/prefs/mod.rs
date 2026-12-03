@@ -29,7 +29,7 @@
 pub(crate) mod ipc;
 mod launch_profile;
 mod path;
-mod powers;
+pub(crate) mod powers;
 mod retired;
 pub(crate) mod session_links;
 mod sidebar;

@@ -9,7 +9,8 @@ pub mod detect;
 pub mod direct_api;
 
 pub use antigravity::{
-    AntigravityCliAdapter, AntigravityStreamParser, antigravity_approval_args,
+    AntigravityCliAdapter, AntigravityStreamParser, acp_permission_response_frame,
+    antigravity_acp_mode, antigravity_approval_args, build_antigravity_acp_command,
     build_antigravity_command, pump_antigravity_stream,
 };
 pub use claude_cli::{

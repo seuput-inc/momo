@@ -373,8 +373,16 @@ export function switchAccountForModel(
 }
 
 export const handlers: Record<string, LocalHandler> = {
-	get_settings: (command, ctx) => ctx.bridge.request("settings_get", { paths: command.paths }),
-	set_setting: (command, ctx) => ctx.bridge.request("settings_set", { path: command.path, value: command.value }),
+	get_settings: (command, ctx) => {
+		const backend = ctx.currentSelection?.().backend;
+		if (backend && backend.kind !== "omp") return ctx.send(command);
+		return ctx.bridge.request("settings_get", { paths: command.paths });
+	},
+	set_setting: (command, ctx) => {
+		const backend = ctx.currentSelection?.().backend;
+		if (backend && backend.kind !== "omp") return ctx.send(command);
+		return ctx.bridge.request("settings_set", { path: command.path, value: command.value });
+	},
 	get_available_models: catalog("models_catalog"),
 	// The core fetches and keeps them (`crates/core/src/models/release_dates.rs`); never an error, unknown dates are absent.
 	get_model_release_dates: async () => (await core().call<ModelReleaseDatesResult>("models.releaseDates", {})).result,

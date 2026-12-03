@@ -27,21 +27,19 @@ pub(crate) fn value_as_u32(value: Option<&Value>) -> Option<u32> {
         .and_then(|number| u32::try_from(number).ok())
 }
 
-/// Extracts plain text from either a string value or an array of content blocks.
+/// Extracts plain text from a string, a structured content block (`{"type":"text","text":...}` /
+/// `{"type":"content","content":...}`), or an array of content blocks.
 pub(crate) fn extract_text_content(value: &Value) -> Option<String> {
     match value {
         Value::String(text) => (!text.is_empty()).then(|| text.clone()),
+        Value::Object(map) => non_empty_str(map, "text")
+            .map(str::to_owned)
+            .or_else(|| map.get("content").and_then(extract_text_content)),
         Value::Array(items) => {
             let mut parts = Vec::new();
             for item in items {
-                match item {
-                    Value::String(text) if !text.is_empty() => parts.push(text.as_str()),
-                    Value::Object(map) => {
-                        if let Some(text) = non_empty_str(map, "text") {
-                            parts.push(text);
-                        }
-                    }
-                    _ => {}
+                if let Some(text) = extract_text_content(item) {
+                    parts.push(text);
                 }
             }
             (!parts.is_empty()).then(|| parts.join("\n"))

@@ -870,6 +870,7 @@ impl AgentTranscriptBridge {
                     "level": "warning",
                     "message": summary,
                     "source": "approval",
+                    "backend": backend,
                 }));
             }
             AgentEvent::Error { code, message, .. } => {
@@ -879,6 +880,7 @@ impl AgentTranscriptBridge {
                     "message": message,
                     "source": code,
                     "code": code,
+                    "backend": backend,
                 }));
             }
             AgentEvent::TurnFinished { reason, .. } => {
@@ -898,9 +900,9 @@ impl AgentTranscriptBridge {
     }
 }
 
-/// Level of the notice an adapter's [`AgentEvent::Error`] becomes: Antigravity's codes ending in `_notice` (how its
-/// approval mode limits the session) are information and those ending in `_warning` (a mode agy did not apply, a
-/// denied action, a cut-off answer) are warnings; every other code is an error.
+/// Level of the notice an adapter's [`AgentEvent::Error`] becomes: Antigravity's codes ending in `_notice`
+/// are information and those ending in `_warning` (a mode agy did not apply, a denied action, a cut-off
+/// answer) are warnings; every other code is an error.
 fn notice_level(code: &str) -> &'static str {
     match code.strip_prefix("antigravity_") {
         Some(rest) if rest.ends_with("_notice") => "info",
@@ -1163,8 +1165,13 @@ pub(super) struct AgentBackend {
     pub registry: Option<Arc<AdapterRegistry>>,
     pub transcript: AgentTranscriptBridge,
     /// The tab's approval mode, stated to the backend on every start and resume. Every tab is
-    /// [`ApprovalMode::Ask`] until a control sets it.
+    /// [`ApprovalMode::Ask`] until configured from `tools.approvalMode` or a control.
     pub approval_mode: ApprovalMode,
+    /// Raw Momo `tools.approvalMode` setting (`yolo`, `write`, `always-ask-cached`, `always-ask`)
+    /// when configured, distinguishing `"always-ask"` (no session grant choice) from `"always-ask-cached"`.
+    pub approval_setting: Option<String>,
+    /// Host OMP agent directory (`~/.omp/agent`) for persisting `tools.approvalMode` on non-OMP tabs.
+    pub agent_dir: Option<PathBuf>,
     /// Approval cards open for the active session, by card id: the backend holds each action
     /// until the person's answer reaches it (`answer_approval`) or the card is withdrawn and the
     /// action declined (`withdraw_approvals`).
@@ -1235,6 +1242,8 @@ impl AgentBackend {
             registry: None,
             transcript: AgentTranscriptBridge::default(),
             approval_mode: ApprovalMode::Ask,
+            approval_setting: None,
+            agent_dir: None,
             approvals: HashMap::new(),
             turn_state: Arc::new(StdMutex::new(TurnGenState::default())),
             start_epoch: Arc::new(AtomicU64::new(0)),
@@ -1785,11 +1794,13 @@ impl AgentBackend {
                 summary,
                 ..
             } if self.answers_approvals() => {
-                let session_option = self.active.as_ref().is_some_and(|active| {
-                    active
-                        .adapter
-                        .offers_session_approval(&active.session_id, request_id)
-                });
+                let allow_session = self.approval_setting.as_deref() != Some("always-ask");
+                let session_option = allow_session
+                    && self.active.as_ref().is_some_and(|active| {
+                        active
+                            .adapter
+                            .offers_session_approval(&active.session_id, request_id)
+                    });
                 let mut frames = Vec::new();
                 self.transcript.deliver_prompts(
                     self.backend,
@@ -1823,6 +1834,22 @@ impl AgentBackend {
         }
         self.transcript
             .translate(self.backend, event, turn_gen, session_id, now_ms)
+    }
+
+    /// Applies a Momo `tools.approvalMode` string (or serialized [`ApprovalMode`]) to this lane.
+    pub(super) fn set_approval_setting(&mut self, raw: &str) -> Option<ApprovalMode> {
+        let mode = ApprovalMode::from_setting_value(raw)?;
+        let canonical = ApprovalMode::normalize_setting_value(raw)?;
+        self.approval_mode = mode;
+        self.approval_setting = Some(canonical.to_owned());
+        Some(mode)
+    }
+
+    /// Current `tools.approvalMode` setting string for this lane.
+    pub(super) fn approval_setting_value(&self) -> &str {
+        self.approval_setting
+            .as_deref()
+            .unwrap_or_else(|| self.approval_mode.default_setting_value())
     }
 
     /// Whether the active backend holds its approval requests for the person's answer.
@@ -2283,6 +2310,7 @@ impl AgentBackend {
                         .clamp(self.speed);
                     spec.isolated_env = resolved.isolated_env.clone();
                     spec.api_config = target_direct_api.clone();
+                    spec.approval_mode = self.approval_mode;
                     spec.resume = None;
                     spec.initial_history = prior_history;
 
@@ -2969,6 +2997,97 @@ impl AgentBackend {
                     "success": true,
                     "data": {},
                 })))
+            }
+            "get_settings" => {
+                let paths: Vec<&str> = parsed
+                    .get("paths")
+                    .and_then(Value::as_array)
+                    .map(|items| items.iter().filter_map(Value::as_str).collect())
+                    .unwrap_or_default();
+                let mut values = serde_json::Map::new();
+                let mut provenance = serde_json::Map::new();
+                if paths.is_empty() || paths.contains(&"tools.approvalMode") {
+                    let value = self.approval_setting_value().to_owned();
+                    values.insert("tools.approvalMode".to_owned(), Value::from(value.clone()));
+                    provenance.insert(
+                        "tools.approvalMode".to_owned(),
+                        json!({ "layers": [{ "scope": "global", "value": value }] }),
+                    );
+                }
+                Ok(DispatchOutcome::Immediate(json!({
+                    "id": req_id,
+                    "type": "response",
+                    "command": "get_settings",
+                    "success": true,
+                    "data": {
+                        "values": values,
+                        "provenance": provenance,
+                    },
+                })))
+            }
+            "set_setting" => {
+                let path = parsed
+                    .get("path")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                if path != "tools.approvalMode" {
+                    return Err(Fault::new(
+                        "unsupported_backend_command",
+                        format!(
+                            "Setting `{path}` is only available on the OMP backend (active backend: {})",
+                            self.backend
+                        ),
+                    ));
+                }
+                let raw = parsed.get("value").and_then(Value::as_str).ok_or_else(|| {
+                    Fault::new(
+                        "invalid_params",
+                        "`tools.approvalMode` requires a string value",
+                    )
+                })?;
+                let next_mode = self.set_approval_setting(raw).ok_or_else(|| {
+                    Fault::new(
+                        "invalid_params",
+                        format!("Unsupported approval mode `{raw}`"),
+                    )
+                })?;
+                let canonical = self.approval_setting_value().to_owned();
+                if let Some(dir) = self.agent_dir.as_deref()
+                    && let Err(err) = crate::prefs::powers::write_approval_mode(dir, &canonical)
+                {
+                    return Err(Fault::new("io", err));
+                }
+                let response = json!({
+                    "id": req_id,
+                    "type": "response",
+                    "command": "set_setting",
+                    "success": true,
+                    "data": {
+                        "value": canonical,
+                        "provenance": { "layers": [{ "scope": "global", "value": canonical }] },
+                    },
+                });
+                if let Some(active) = self.active.as_ref() {
+                    let adapter = Arc::clone(&active.adapter);
+                    let session = Arc::clone(&active.session);
+                    let reply = reply.take();
+                    tokio::spawn(async move {
+                        let guard = session.lock().await;
+                        let result = adapter
+                            .set_approval_mode(&guard, next_mode)
+                            .await
+                            .map(|()| response)
+                            .map_err(|error| Fault::new(error.code(), error.to_string()));
+                        let _ = inbox.send(super::lane::Msg::AgentCommandDone {
+                            generation,
+                            seq,
+                            reply,
+                            result,
+                        });
+                    });
+                    return Ok(DispatchOutcome::Deferred);
+                }
+                Ok(DispatchOutcome::Immediate(response))
             }
             other => Err(Fault::new(
                 "unsupported_backend_command",
@@ -7808,13 +7927,105 @@ the task"
     }
 
     #[test]
-    fn antigravity_mode_notices_and_warnings_are_not_shown_as_errors() {
-        // R78: the Ask limitation is information, a mode agy did not apply is a warning; other codes stay errors.
-        assert_eq!(notice_level("antigravity_mode_notice"), "info");
+    fn antigravity_notices_and_warnings_are_not_shown_as_errors() {
+        assert_eq!(notice_level("antigravity_not_sent_notice"), "info");
         assert_eq!(notice_level("antigravity_warning"), "warning");
         assert_eq!(notice_level("antigravity_denied_warning"), "warning");
         assert_eq!(notice_level("antigravity_error"), "error");
         assert_eq!(notice_level("omp_notice"), "error");
         assert_eq!(notice_level("cli_exit_error"), "error");
+    }
+
+    #[tokio::test]
+    async fn non_omp_lane_get_and_set_approval_mode_and_tags_notice_backend() {
+        let dir = tempfile::tempdir().unwrap();
+        let agy = BackendId::ProviderCli(crate::agent::ProviderCliKind::Antigravity);
+        let mut backend = AgentBackend::new(agy, None, None, None);
+        backend.agent_dir = Some(dir.path().to_path_buf());
+        let (inbox, _rx) = mpsc::unbounded_channel();
+        let mut no_reply = None;
+
+        // set_setting("tools.approvalMode", "yolo") switches to FullAccess and persists to config.yml.
+        let outcome = backend
+            .dispatch_command(
+                &json!({
+                    "id": "s1",
+                    "type": "set_setting",
+                    "path": "tools.approvalMode",
+                    "value": "yolo",
+                })
+                .to_string(),
+                "tab-agy",
+                "/repo",
+                1,
+                1,
+                0,
+                inbox.clone(),
+                &mut no_reply,
+            )
+            .unwrap();
+        let DispatchOutcome::Immediate(resp) = outcome else {
+            panic!("expected immediate response");
+        };
+        assert_eq!(resp["data"]["value"], "yolo");
+        assert_eq!(backend.approval_mode, ApprovalMode::FullAccess);
+        assert_eq!(
+            crate::prefs::powers::read_approval_mode(dir.path()).as_deref(),
+            Some("yolo")
+        );
+
+        // get_settings(["tools.approvalMode"]) reflects the live value.
+        let outcome = backend
+            .dispatch_command(
+                &json!({
+                    "id": "g1",
+                    "type": "get_settings",
+                    "paths": ["tools.approvalMode"],
+                })
+                .to_string(),
+                "tab-agy",
+                "/repo",
+                2,
+                1,
+                0,
+                inbox.clone(),
+                &mut no_reply,
+            )
+            .unwrap();
+        let DispatchOutcome::Immediate(get_resp) = outcome else {
+            panic!("expected immediate response");
+        };
+        assert_eq!(get_resp["data"]["values"]["tools.approvalMode"], "yolo");
+
+        // "always-ask" hides the session grant option while "always-ask-cached" keeps it.
+        let (mut approval_lane, _log) = approval_backend(true);
+        approval_lane.set_approval_setting("always-ask");
+        let card_ask = approval_lane.translate_event(&approval_requested("req-ask"), "s-ask", 0);
+        assert_eq!(card_ask[0]["options"], json!(["Approve", "Deny"]));
+        approval_lane.set_approval_setting("always-ask-cached");
+        let card_cached =
+            approval_lane.translate_event(&approval_requested("req-cached"), "s-ask", 0);
+        assert_eq!(
+            card_cached[0]["options"],
+            json!(["Approve", "Approve command for this session", "Deny"])
+        );
+
+        // Non-OMP error notices carry their backend so the renderer never labels them "omp notice".
+        let frames = backend.translate_event(
+            &AgentEvent::Error {
+                code: "antigravity_warning".to_owned(),
+                message: "Antigravity: fallback active".to_owned(),
+                retryable: false,
+            },
+            "conv-1",
+            100,
+        );
+        assert_eq!(frames.len(), 1);
+        assert_eq!(frames[0]["type"], "notice");
+        assert_eq!(frames[0]["level"], "warning");
+        assert_eq!(
+            frames[0]["backend"],
+            json!({ "kind": "provider_cli", "provider": "antigravity" })
+        );
     }
 }

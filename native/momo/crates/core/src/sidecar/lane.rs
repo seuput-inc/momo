@@ -534,6 +534,12 @@ pub struct OpenParams {
     /// keeps its own.
     #[serde(default)]
     pub effort: Option<String>,
+    /// Explicit approval mode (`tools.approvalMode` string or `ApprovalMode` variant) for non-OMP tabs.
+    #[serde(default)]
+    pub approval_mode: Option<String>,
+    /// Host OMP agent directory (`~/.omp/agent`) used to read/persist `tools.approvalMode` for non-OMP tabs.
+    #[serde(default)]
+    pub agent_dir: Option<String>,
 }
 
 #[derive(Clone, Default, PartialEq, Debug)]
@@ -1016,6 +1022,16 @@ impl Lane {
                 }
                 if let Some(effort) = params.effort {
                     agent = agent.with_effort(effort);
+                }
+                if let Some(dir) = params.agent_dir.as_deref().filter(|d| !d.trim().is_empty()) {
+                    agent.agent_dir = Some(std::path::PathBuf::from(dir));
+                }
+                if let Some(raw) = params.approval_mode.as_deref() {
+                    let _ = agent.set_approval_setting(raw);
+                } else if !is_omp && let Some(dir) = agent.agent_dir.as_deref() {
+                    let configured = crate::prefs::powers::read_approval_mode(dir)
+                        .unwrap_or_else(|| "yolo".to_owned());
+                    let _ = agent.set_approval_setting(&configured);
                 }
                 if !is_omp && !params.initial_history.is_empty() {
                     agent.handoff_history = params.initial_history.clone();

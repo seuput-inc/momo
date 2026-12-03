@@ -712,7 +712,9 @@ export function useRpcEvents(heartbeatMs = 15_000): void {
 							break;
 						}
 						case "notice": {
-							const toast = noticeToast(event);
+							const tabBackend =
+								event.backend ?? useTabsStore.getState().tabs.find(tab => tab.id === tabId)?.backend;
+							const toast = noticeToast(event, tabBackend);
 							if (toast) useToastStore.getState().push(toast);
 							break;
 						}

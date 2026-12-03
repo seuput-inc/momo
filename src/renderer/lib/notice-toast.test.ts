@@ -75,4 +75,63 @@ describe("noticeToast", () => {
 			noticeToast({ type: "notice", level: "info", message: "Advisor started", source: "advisor" })?.message,
 		).toBe("Advisor started");
 	});
+
+	it("labels non-OMP provider CLI notices with their provider name and never 'omp notice' or raw snake_case codes", () => {
+		const agyBackend = { kind: "provider_cli" as const, provider: "antigravity" };
+		const agyWarning = noticeToast({
+			type: "notice",
+			level: "warning",
+			message: "Antigravity: fallback active",
+			source: "antigravity_warning",
+			code: "antigravity_warning",
+			backend: agyBackend,
+		});
+		expect(agyWarning).toEqual({
+			variant: "warning",
+			title: translate("events.providerWarning", { provider: "Antigravity" }),
+			message: "Antigravity: fallback active",
+		});
+		expect(agyWarning?.title).not.toContain("omp");
+		expect(agyWarning?.title).not.toContain("antigravity_warning");
+
+		const claudeError = noticeToast(
+			{
+				type: "notice",
+				level: "error",
+				message: "Unexpected CLI exit",
+				source: "cli_exit_error",
+				code: "cli_exit_error",
+			},
+			{ kind: "provider_cli", provider: "claude_code" },
+		);
+		expect(claudeError?.title).toBe(translate("events.providerError", { provider: "Claude Code" }));
+		expect(claudeError?.title).not.toContain("omp");
+		expect(claudeError?.title).not.toContain("cli_exit_error");
+
+		const codexNotice = noticeToast({
+			type: "notice",
+			level: "info",
+			message: "Sandbox active",
+			source: "codex_notice",
+			backend: { kind: "provider_cli", provider: "codex" },
+		});
+		expect(codexNotice?.title).toBe(translate("events.providerNotice", { provider: "Codex" }));
+		expect(codexNotice?.title).not.toContain("omp");
+
+		// Even without an explicit backend field, a non-OMP provider code never falls back to "omp notice".
+		const untaggedAgy = noticeToast({
+			type: "notice",
+			level: "info",
+			message: "Stopped before Antigravity received this message, so it was not sent.",
+			source: "antigravity_not_sent_notice",
+		});
+		expect(untaggedAgy).toEqual({
+			variant: "info",
+			title: translate("events.providerNotice", { provider: "Antigravity" }),
+			message: translate("events.turnNotSent"),
+			detail: "Stopped before Antigravity received this message, so it was not sent.",
+		});
+		expect(untaggedAgy?.title).not.toContain("omp");
+		expect(untaggedAgy?.title).not.toContain("antigravity_not_sent_notice");
+	});
 });

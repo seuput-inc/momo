@@ -92,14 +92,27 @@ if [ "$*" = "acp --login" ]; then
     exit 0
 fi
 test -f "$file" || exit 1
-if [ "$*" != acp ]; then
-    echo '{"event":"init","conversation_id":"fixture","init":{"permission_mode":"strict"}}'
-    read -r req || exit 1
-    echo '{"event":"result","result":{"conversation_id":"fixture","status":"SUCCESS","response":"isolated reply"}}'
-    exit 0
-fi
-read -r line && echo '{"id":1,"result":{"protocolVersion":1}}'
-read -r line && echo '{"id":2,"result":{"sessions":[]}}'
+while IFS= read -r line; do
+    id=$(printf '%s\n' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+    case "$line" in
+        *'"method":"initialize"'*)
+            echo "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"protocolVersion\":1}}"
+            ;;
+        *'"method":"session/list"'*)
+            echo "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"sessions\":[]}}"
+            ;;
+        *'"method":"session/new"'*|*'"method":"session/resume"'*)
+            echo "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"sessionId\":\"fixture\",\"modes\":{\"currentModeId\":\"default\"}}}"
+            ;;
+        *'"method":"session/set_mode"'*|*'"method":"session/set_model"'*|*'"method":"session/set_config_option"'*|*'"method":"session/close"'*)
+            echo "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{}}"
+            ;;
+        *'"method":"session/prompt"'*)
+            echo '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"fixture","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"isolated reply"}}}}'
+            echo "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"stopReason\":\"end_turn\"}}"
+            ;;
+    esac
+done
 "#,
         );
     }
@@ -110,21 +123,56 @@ read -r line && echo '{"id":2,"result":{"sessions":[]}}'
             bin,
             "agy",
             r#"@echo off
+setlocal enabledelayedexpansion
 if "%~1"=="--version" (echo 1.5.21& exit /b 0)
 if not "%AGY_CLI_FORCE_FILE_TOKEN_STORAGE%"=="true" exit /b 1
 if "%~1"=="acp" if "%~2"=="--login" goto login
 if not exist "%ANTIGRAVITY_GEMINI_DIR%\antigravity-cli\antigravity-oauth-token" exit /b 1
-if not "%~1"=="acp" goto chat
+set /a seq=0
+:loop
+set "req="
 set /p req=
-echo {"id":1,"result":{"protocolVersion":1}}
-set /p req=
-echo {"id":2,"result":{"sessions":[]}}
-exit /b 0
-:chat
-echo {"event":"init","conversation_id":"fixture","init":{"permission_mode":"strict"}}
-set /p req=
-echo {"event":"result","result":{"conversation_id":"fixture","status":"SUCCESS","response":"isolated reply"}}
-exit /b 0
+if not defined req exit /b 0
+echo !req! | findstr /c:"\"session/cancel\"" >nul && goto loop
+set /a seq+=1
+echo !req! | findstr /c:"\"initialize\"" >nul && (
+  echo {"jsonrpc":"2.0","id":!seq!,"result":{"protocolVersion":1}}
+  goto loop
+)
+echo !req! | findstr /c:"\"session/list\"" >nul && (
+  echo {"jsonrpc":"2.0","id":!seq!,"result":{"sessions":[]}}
+  exit /b 0
+)
+echo !req! | findstr /c:"\"session/new\"" >nul && (
+  echo {"jsonrpc":"2.0","id":!seq!,"result":{"sessionId":"fixture","modes":{"currentModeId":"default"}}}
+  goto loop
+)
+echo !req! | findstr /c:"\"session/resume\"" >nul && (
+  echo {"jsonrpc":"2.0","id":!seq!,"result":{"sessionId":"fixture","modes":{"currentModeId":"default"}}}
+  goto loop
+)
+echo !req! | findstr /c:"\"session/set_mode\"" >nul && (
+  echo {"jsonrpc":"2.0","id":!seq!,"result":{}}
+  goto loop
+)
+echo !req! | findstr /c:"\"session/set_model\"" >nul && (
+  echo {"jsonrpc":"2.0","id":!seq!,"result":{}}
+  goto loop
+)
+echo !req! | findstr /c:"\"session/set_config_option\"" >nul && (
+  echo {"jsonrpc":"2.0","id":!seq!,"result":{}}
+  goto loop
+)
+echo !req! | findstr /c:"\"session/close\"" >nul && (
+  echo {"jsonrpc":"2.0","id":!seq!,"result":{}}
+  exit /b 0
+)
+echo !req! | findstr /c:"\"session/prompt\"" >nul && (
+  echo {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"fixture","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"isolated reply"}}}}
+  echo {"jsonrpc":"2.0","id":!seq!,"result":{"stopReason":"end_turn"}}
+  goto loop
+)
+goto loop
 :login
 echo https://accounts.google.com/o/oauth2/v2/auth
 set /p code=

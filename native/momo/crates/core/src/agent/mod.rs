@@ -30,7 +30,8 @@ pub use backends::{
     DEFAULT_MAX_TOOL_ROUNDS, DirectApiAdapter, DirectApiHttpRequest, DiscoveryEnv,
     HyperSseTransport, InstalledBackendInfo, NoopToolExecutor, RecordedToolCall, RoundCollector,
     RoundOutcome, SecretHeader, SseTransport, ToolExecutionResult, ToolExecutor, ToolInvocation,
-    ToolSchema, antigravity_approval_args, build_antigravity_command, detect_all_clis, detect_cli,
+    ToolSchema, acp_permission_response_frame, antigravity_acp_mode, antigravity_approval_args,
+    build_antigravity_acp_command, build_antigravity_command, detect_all_clis, detect_cli,
     detect_direct_api, pump_antigravity_stream,
 };
 pub use journal::{

@@ -32,6 +32,7 @@ import type {
 import { BTW_FRAME_TYPES, LIVE_FRAME_TYPES } from "../shared/rpc-types";
 import type { RpcTurnEdits } from "../shared/turn-edits";
 import { AGENT_CONTROL_DEFINITIONS } from "./agent-control/tools";
+import { agentDir } from "./agent-paths";
 import { isNoModelBootFailure } from "./boot-model";
 import { withoutControlEnv } from "./control-socket/env";
 import { CoreError, core } from "./core/process";
@@ -1595,6 +1596,7 @@ export class SidecarManager extends EventEmitter {
 					itemsFile: options.itemsFile,
 					bridge: Boolean(options.bridgeDir),
 					...(options.backend ? { backend: options.backend } : {}),
+					...(options.backend && options.backend.kind !== "omp" ? { agentDir: agentDir() } : {}),
 					...(this.#accountId ? { accountId: this.#accountId } : {}),
 					...(options.resumeHandle ? { resumeHandle: options.resumeHandle } : {}),
 					...(options.model ? { model: options.model } : {}),
