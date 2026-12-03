@@ -39,9 +39,10 @@ const getUsage = vi.fn(async (_refresh?: boolean) => ({
 	data: { reports },
 }));
 const prefsSet = vi.fn(async (_key: string, _value: unknown) => {});
+const prefsGet = vi.fn(async (_key?: string): Promise<unknown> => undefined);
 Reflect.set(window, "omp", {
 	rpc: { getUsage },
-	prefs: { get: vi.fn(async () => undefined), set: prefsSet },
+	prefs: { get: prefsGet, set: prefsSet },
 	usage: { overview: overviewCall, history: historyCall, refresh: refreshCall },
 });
 
@@ -144,6 +145,7 @@ afterEach(async () => {
 	reports = [];
 	history = { samples: [], sinceMs: 0 };
 	vi.clearAllMocks();
+	prefsGet.mockResolvedValue(undefined);
 });
 
 describe("the status bar's usage strip", () => {
@@ -173,6 +175,55 @@ describe("the status bar's usage strip", () => {
 		expect(container.querySelector('[data-usage-chip="acct_codex"]')?.textContent).toMatch(/^6%(29d|28d 23h)$/);
 		await click(panel()?.querySelector('[data-usage-mode-option="detailed"]'));
 		expect(claude()?.querySelector("[data-usage-chip-model]")?.textContent).toBe("· 14% Fable");
+	});
+
+	it("Compact shows Claude's week even when its 5h window is fuller; Detailed keeps the core's leading 5h", async () => {
+		overview = overviewOf([
+			cliEntry(
+				"acct_claude",
+				"Claude Code",
+				[
+					usageWindow("5h", 0.23, 2 * HOUR),
+					usageWindow("7d", 0.13, 4 * DAY + 3 * HOUR),
+					usageWindow("7d:fable", 0, 4 * DAY + 3 * HOUR),
+				],
+				{ primary: "5h" },
+			),
+		]);
+		await openPopover();
+		const chip = () => container.querySelector('[data-usage-chip="acct_claude"]');
+		const bar = () => chip()?.querySelector('[role="progressbar"]')?.getAttribute("aria-valuenow");
+		expect(chip()?.textContent).toMatch(/^23%(2h|1h 59m)· 0% Fable$/);
+		expect(bar()).toBe("0.23");
+		await click(panel()?.querySelector('[data-usage-mode-option="compact"]'));
+		expect(chip()?.textContent).toMatch(/^13%4d [23]h$/);
+		expect(bar()).toBe("0.13");
+		expect(rows()[0]?.querySelector("[data-usage-compact]")?.textContent).toMatch(/^Weekly13%4d [23]h$/);
+	});
+
+	it("keeps Compact's two pools when the window narrows, where Detailed falls back to the leading share", async () => {
+		overview = overviewOf([antigravityEntry()]);
+		await openPopover();
+		const chip = () => container.querySelector('[data-usage-chip="acct_agy"]');
+		const pools = () => chip()?.querySelector("[data-usage-chip-pools]")?.getAttribute("class") ?? "";
+		expect(pools()).toContain("max-[960px]:hidden");
+		expect(chip()?.querySelector(".min-\\[961px\\]\\:hidden")?.textContent).toBe("50%");
+		await click(panel()?.querySelector('[data-usage-mode-option="compact"]'));
+		expect(pools()).not.toContain("hidden");
+		expect(chip()?.querySelector(".min-\\[961px\\]\\:hidden")).toBeNull();
+		expect(chip()?.textContent).toBe("Gemini20%·Claude/GPT50%");
+	});
+
+	it("reads the saved mode again when it mounts after every usage surface was gone", async () => {
+		overview = screenshot();
+		await mount(<UsageStrip />);
+		expect(strip()?.getAttribute("data-usage-strip-mode")).toBe("detailed");
+		await act(async () => root.unmount());
+		// Another window chose Compact while nothing here listened.
+		prefsGet.mockResolvedValue({ mode: "compact", sort: { key: "usage", order: "desc" }, hidden: [] });
+		await mount(<UsageStrip />);
+		expect(strip()?.getAttribute("data-usage-strip-mode")).toBe("compact");
+		expect(useUsageOverviewStore.getState().mode).toBe("compact");
 	});
 
 	it("drops the countdowns, then every account but the first, as the window narrows", async () => {

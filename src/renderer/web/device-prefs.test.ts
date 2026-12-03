@@ -10,12 +10,19 @@ const C = IPC_COMMANDS;
 const E = IPC_EVENTS;
 
 /** A host with its own prefs and one device record, as `PREFS_*` and `web:device.uiPrefs.*` answer them. */
-function rig(options: { host?: Record<string, unknown>; device?: Record<string, unknown> } = {}) {
+type DeviceRecord = { prefs: Record<string, unknown>; failNext: boolean };
+
+function rig(
+	options: {
+		host?: Record<string, unknown>;
+		device?: Record<string, unknown>;
+		/** Another page's record: two pages of one device share it. */
+		record?: DeviceRecord;
+		devicePages?: BroadcastChannel;
+	} = {},
+) {
 	const host: Record<string, unknown> = { replyLanguage: "Korean", themeName: "light", ...options.host };
-	const device: { prefs: Record<string, unknown>; failNext: boolean } = {
-		prefs: { ...options.device },
-		failNext: false,
-	};
+	const device: DeviceRecord = options.record ?? { prefs: { ...options.device }, failNext: false };
 	const calls: { channel: string; args: unknown[] }[] = [];
 	const pushed = new Map<string, Set<(data: unknown) => void>>();
 	const transport: OmpTransport = {
@@ -62,6 +69,7 @@ function rig(options: { host?: Record<string, unknown>; device?: Record<string, 
 		toastError: () => undefined,
 		save: async () => "downloaded",
 		pickFiles: async () => [],
+		...(options.devicePages ? { devicePages: options.devicePages } : {}),
 	});
 	const hostPush = (payload: unknown) => {
 		for (const listener of pushed.get(E.PREFS_CHANGED) ?? []) listener(payload);
@@ -140,6 +148,28 @@ describe("a web page's device preferences", () => {
 		hostPush({ key: "language" });
 		hostPush({ key: "replyLanguage" });
 		expect(seen).toEqual(["replyLanguage"]);
+	});
+
+	it("tells this browser's other page of the device about a device-local write, which then reads it", async () => {
+		const name = `device-prefs-test-${Math.random()}`;
+		const pageA = new BroadcastChannel(name);
+		const pageB = new BroadcastChannel(name);
+		try {
+			const a = rig({ devicePages: pageA });
+			const b = rig({ record: a.device, devicePages: pageB });
+			expect(await b.web.api.prefs.get("usagePopover")).toBeUndefined();
+			const heard = new Promise<string>(resolve => b.web.api.prefs.onChanged(({ key }) => resolve(key)));
+			const seenByA: string[] = [];
+			a.web.api.prefs.onChanged(({ key }) => void seenByA.push(key));
+			await a.web.api.prefs.set("usagePopover", { mode: "compact" });
+			expect(await heard).toBe("usagePopover");
+			expect(await b.web.api.prefs.get("usagePopover")).toEqual({ mode: "compact" });
+			expect(seenByA).toEqual([]);
+			expect(channelsCalled(b.calls)).toEqual([WEB_DEVICE_CHANNELS.UI_PREFS_GET]);
+		} finally {
+			pageA.close();
+			pageB.close();
+		}
 	});
 
 	it("keeps two quick writes and nests dotted keys when the whole store is read", async () => {

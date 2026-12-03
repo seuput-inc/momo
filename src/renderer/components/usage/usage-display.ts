@@ -177,16 +177,18 @@ export function resetCompact(resetsAt: number | undefined, now: number): string 
 
 /**
  * The windows an entry shows in Compact (the popover row, the phone's sidebar block and the status bar strip): its
- * leading window; for an account with quota pools (Antigravity), each pool's weekly window, since the pools are spent
- * apart and one alone would hide the other (no weekly read yet: the pools' measured windows).
+ * weekly window, even when the core leads with a fuller 5h one (Claude at 23% of its 5h and 13% of its week shows the
+ * week), else its leading window; for an account with quota pools (Antigravity), each pool's weekly window, since the
+ * pools are spent apart and one alone would hide the other (no weekly read yet: the pools' measured windows).
  */
 export function compactWindows(entry: UsageEntry): UsageWindowInfo[] {
 	const measured = entry.windows.filter(window => window.used !== undefined);
 	if (measured.length === 0) return [];
+	const weekly = measured.filter(window => window.kind === "weekly");
 	if (!measured.some(window => window.group)) {
-		const lead = primaryWindow(entry);
+		const lead = weekly[0] ?? primaryWindow(entry);
 		return lead ? [lead] : [];
 	}
-	const weekly = measured.filter(window => window.group && window.kind === "weekly");
-	return weekly.length > 0 ? weekly : measured;
+	const pools = weekly.filter(window => window.group);
+	return pools.length > 0 ? pools : measured;
 }

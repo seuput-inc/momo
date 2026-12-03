@@ -94,6 +94,11 @@ export interface ShimEnv {
 	pickFiles(accept: string | undefined): Promise<File[]>;
 	/** Where the shim sends uploads and reads blobs. */
 	base?: string;
+	/**
+	 * This browser's other pages of this device (a `BroadcastChannel`): they share its `uiPrefs` record, so a
+	 * device-local pref written here reaches their copy and their listeners at once (the host sends none for it).
+	 */
+	devicePages?: Pick<BroadcastChannel, "postMessage" | "addEventListener">;
 }
 
 export interface WebOmp {
@@ -274,6 +279,7 @@ export function createWebOmp(env: ShimEnv): WebOmp {
 			else next[key] = value;
 			await transport.invoke(WEB_DEVICE_CHANNELS.UI_PREFS_SET, next);
 			devicePrefs = next;
+			env.devicePages?.postMessage({ key, prefs: next });
 		});
 		devicePrefsWrites = write.catch(() => undefined);
 		return write;
@@ -284,6 +290,22 @@ export function createWebOmp(env: ShimEnv): WebOmp {
 		if (typeof key === "string" && isDeviceLocalPref(key)) return;
 		listener(payload);
 	};
+
+	/** `PREFS_CHANGED` listeners of this page, told when another page of this device wrote a device-local pref. */
+	const devicePrefsListeners = new Set<(payload: unknown) => void>();
+	env.devicePages?.addEventListener("message", ({ data }: MessageEvent<{ key?: unknown; prefs?: object } | null>) => {
+		if (typeof data?.key !== "string" || !data.prefs) return;
+		devicePrefs = { ...data.prefs };
+		for (const listener of devicePrefsListeners) listener({ key: data.key });
+	});
+	function onPrefsChanged(listener: (payload: unknown) => void): () => void {
+		const off = transport.on(E.PREFS_CHANGED, hostPrefsChanged(listener));
+		devicePrefsListeners.add(listener);
+		return () => {
+			off();
+			devicePrefsListeners.delete(listener);
+		};
+	}
 
 	const invokeOverrides: Record<string, (...args: unknown[]) => Promise<unknown>> = {
 		[C.SYSTEM_OPEN_EXTERNAL]: async (url: unknown) => {
@@ -466,7 +488,7 @@ export function createWebOmp(env: ShimEnv): WebOmp {
 		},
 		on: (channel, listener) =>
 			channel === E.PREFS_CHANGED
-				? transport.on(channel, hostPrefsChanged(listener))
+				? onPrefsChanged(listener)
 				: pageChannels.includes(channel)
 					? env.channels.on(channel, listener)
 					: transport.on(channel, listener),
