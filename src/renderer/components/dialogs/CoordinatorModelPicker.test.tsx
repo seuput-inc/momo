@@ -13,7 +13,11 @@ import { useOrchestrationStore } from "../../stores/orchestration";
 import { refreshAccountModels } from "../../stores/refresh-account-models";
 import { useRemoteStore } from "../../stores/remote";
 import { useSessionStore } from "../../stores/session";
-import { replacedSessionResponse, setFocusedSessionRuntime } from "../../stores/session-runtime-context";
+import {
+	deleteSessionRuntime,
+	replacedSessionResponse,
+	setFocusedSessionRuntime,
+} from "../../stores/session-runtime-context";
 import { ensureTabRuntime } from "../../stores/tab-runtime";
 import { useTabsStore } from "../../stores/tabs";
 import { useToastStore } from "../../stores/toast";
@@ -168,6 +172,13 @@ describe("CoordinatorModelPicker", () => {
 				await vi.dynamicImportSettled();
 			});
 			await vi.waitFor(() => expect(useUiStore.getState().modelPickerOpen).toBe(false));
+			// The thinking and speed picks are fire-and-forget: wait until both reached this pane, so neither lands in the
+			// next case's double (it reads `window.omp` when it sends).
+			await vi.waitFor(() =>
+				expect(commandForTab.mock.calls.map(([, cmd]) => cmd.type)).toEqual(
+					expect.arrayContaining(["set_thinking_level", "set_ultrafast_mode"]),
+				),
+			);
 			expect(setSelection).toHaveBeenCalledWith({
 				tabId: tab,
 				accountId: account.id,
@@ -182,7 +193,13 @@ describe("CoordinatorModelPicker", () => {
 			expect(types).not.toContain("get_providers");
 		} finally {
 			setFocusedSessionRuntime(null);
+			// Retire this pane's runtime: anything it still sends after the case answers as replaced and never reaches
+			// the next case's `commandForTab`.
+			deleteSessionRuntime(tab);
 			useTabsStore.getState().reset();
+			await act(async () => {
+				await vi.dynamicImportSettled();
+			});
 		}
 	});
 	it("refreshes live catalogs and replaces the open list", async () => {
