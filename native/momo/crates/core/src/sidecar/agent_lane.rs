@@ -1963,6 +1963,10 @@ impl AgentBackend {
             .map_or_else(|| format!("gui-{seq}"), str::to_owned);
 
         match command {
+            // Every field the renderer's `RpcSessionState` requires (src/shared/rpc-types.ts) is present: a snapshot
+            // missing one (`todoPhases`) threw in `applySessionState` and skipped the rest of the tab's ready sync.
+            // What omp settles in its own session (compaction, retry, queue modes, todos, the agents pause) holds
+            // its idle value on another backend.
             "get_state" => {
                 let speed_state = self.speed_state();
                 Ok(DispatchOutcome::Immediate(json!({
@@ -1974,6 +1978,17 @@ impl AgentBackend {
                         "sessionId": self.resume_handle.as_ref().map(|h| h.native_id.as_str()).unwrap_or(tab),
                         "sessionFile": self.resume_handle.as_ref().map(|h| h.native_id.as_str()),
                         "cwd": cwd,
+                        "isCompacting": false,
+                        "steeringMode": "one-at-a-time",
+                        "followUpMode": "one-at-a-time",
+                        "interruptMode": "immediate",
+                        "tokensPerSecond": null,
+                        "autoCompactionEnabled": false,
+                        "autoRetryEnabled": false,
+                        "messageCount": self.transcript.history.len(),
+                        "queuedMessageCount": 0,
+                        "todoPhases": [],
+                        "agentsPaused": false,
                         "backend": self.backend,
                         "accountId": self.account_id,
                         "availableThinkingLevels": self.effort_levels(),
@@ -3026,6 +3041,56 @@ mod tests {
                 session.set_state(SessionLifecycleState::Stopped);
                 Ok(())
             })
+        }
+    }
+
+    /// The renderer's `RpcSessionState` (src/shared/rpc-types.ts) requires these on every snapshot; one missing
+    /// (`todoPhases`) threw in `applySessionState` and skipped the tab's ready sync (streaming, approval, queue).
+    #[test]
+    fn cli_lane_get_state_carries_every_field_the_renderer_requires() {
+        use crate::agent::ProviderCliKind;
+        for cli in [
+            ProviderCliKind::ClaudeCode,
+            ProviderCliKind::Codex,
+            ProviderCliKind::Antigravity,
+        ] {
+            let mut backend = AgentBackend::new(BackendId::ProviderCli(cli), None, None, None);
+            backend
+                .transcript
+                .record_user_message("tab-cli", "first", &[], 1);
+            let (inbox, _rx) = mpsc::unbounded_channel();
+            let mut no_reply = None;
+            let Ok(DispatchOutcome::Immediate(state)) = backend.dispatch_command(
+                r#"{"type":"get_state","id":"s-1"}"#,
+                "tab-cli",
+                "/repo",
+                1,
+                1,
+                1_700_000_000_000,
+                inbox,
+                &mut no_reply,
+            ) else {
+                panic!("expected an immediate get_state for {cli}");
+            };
+            assert_eq!(state["success"], true);
+            let data = &state["data"];
+            assert_eq!(data["todoPhases"], json!([]), "{cli}");
+            assert_eq!(data["sessionId"], "tab-cli");
+            assert_eq!(data["cwd"], "/repo");
+            assert_eq!(data["isStreaming"], false);
+            assert_eq!(data["isCompacting"], false);
+            assert_eq!(data["steeringMode"], "one-at-a-time");
+            assert_eq!(data["followUpMode"], "one-at-a-time");
+            assert_eq!(data["interruptMode"], "immediate");
+            assert!(data["tokensPerSecond"].is_null());
+            assert_eq!(data["autoCompactionEnabled"], false);
+            assert_eq!(data["autoRetryEnabled"], false);
+            assert_eq!(data["messageCount"], 1);
+            assert_eq!(data["queuedMessageCount"], 0);
+            assert_eq!(data["agentsPaused"], false);
+            assert!(data["fastModeEnabled"].is_boolean());
+            assert!(data["fastModeActive"].is_boolean());
+            assert!(data.get("thinkingLevel").is_some());
         }
     }
 

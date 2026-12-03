@@ -1435,6 +1435,44 @@ describe("useRpcEvents awaiting-model marker", () => {
 	});
 });
 
+describe("useRpcEvents ready sync on a CLI tab", () => {
+	/** What a Claude Code / Codex / Antigravity lane answers; an older paired host left `todoPhases` out. */
+	const cliState = (todoPhases: { todoPhases?: TodoPhase[] }) => ({
+		sessionId: "claude:tab-1",
+		sessionFile: null,
+		cwd: "/tmp",
+		backend: { kind: "provider_cli", provider: "claude_code" },
+		isStreaming: false,
+		isCompacting: false,
+		fastModeEnabled: false,
+		fastModeActive: false,
+		messageCount: 2,
+		queuedMessageCount: 0,
+		...todoPhases,
+	});
+
+	it.each([
+		["with an empty list", { todoPhases: [] }],
+		["without the field", {}],
+	])("clears a stale stream and reads approval and the queue %s", async (_case, phases) => {
+		const { omp } = installMockOmp();
+		omp.rpc.getState.mockImplementation(async () => success(cliState(phases)));
+		useMessagesStore.setState({ streamingMessage: assistantMessage, streamingText: "left over" });
+		const approvalReads = () =>
+			omp.rpc.getSettings.mock.calls.filter(([paths]) => paths?.includes("tools.approvalMode")).length;
+		await mount(<RpcEventsProbe />);
+		await flush();
+		expect(useMessagesStore.getState().streamingMessage).toBeNull();
+		expect(useMessagesStore.getState().streamingText).toBe("");
+		expect(omp.rpc.getQueue).toHaveBeenCalled();
+		// One read from the snapshot's settings, one from the ready sync itself.
+		expect(approvalReads()).toBeGreaterThanOrEqual(2);
+		expect(omp.rpc.setSubagentSubscription).toHaveBeenCalledWith("progress");
+		expect(useTodoStore.getState().phases).toEqual([]);
+		expect(useSessionStore.getState().sessionId).toBe("claude:tab-1");
+	});
+});
+
 describe("useRpcEvents todo lifecycle", () => {
 	it("archives a todo tool result immediately without waiting for agent_end", async () => {
 		const { emitBatch } = installMockOmp();

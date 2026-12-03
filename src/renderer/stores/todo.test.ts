@@ -28,6 +28,17 @@ describe("todo snapshot archive", () => {
 		expect(useTodoStore.getState().historyHydrated).toBe(true);
 	});
 
+	it("reads a snapshot without a list (an older host, another backend's lane) as no list instead of throwing", () => {
+		useTodoStore.getState().setPhases([phase("Build", ["scaffold", "pending"])]);
+		for (const missing of [undefined, null, {} as unknown as TodoPhase[]]) {
+			expect(() => useTodoStore.getState().setPhases(missing)).not.toThrow();
+			expect(useTodoStore.getState().phases).toEqual([]);
+		}
+		const noTasks = { name: "Build" } as unknown as TodoPhase;
+		useTodoStore.getState().setPhases([noTasks]);
+		expect(useTodoStore.getState().phases).toEqual([{ name: "Build", id: "phase:0:Build", tasks: [] }]);
+	});
+
 	it("appends a snapshot only when the phases semantically change", () => {
 		const store = useTodoStore.getState();
 		store.setPhases([phase("Build", ["scaffold", "pending"])]);

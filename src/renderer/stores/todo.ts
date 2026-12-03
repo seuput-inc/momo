@@ -66,7 +66,7 @@ export interface TodoStore {
 	 */
 	drift: TodoDriftState | null;
 	setDrift: (drift: TodoDriftState | null) => void;
-	setPhases: (phases: TodoPhase[]) => void;
+	setPhases: (phases: readonly TodoPhase[] | null | undefined) => void;
 	setTurnActive: (active: boolean, turnStartedAt?: number) => void;
 	revealClosed: () => void;
 	autoClearCompleted: () => void;
@@ -90,14 +90,21 @@ const initialState = {
 	drift: null as TodoDriftState | null,
 };
 
-function normalizePhases(phases: TodoPhase[]): UiTodoPhase[] {
+/**
+ * A snapshot without a list reads as no list: a paired host older than the field (or a backend lane that left it
+ * out) must never throw here, because `applySessionState` runs inside the tab's ready sync and a throw skipped the
+ * rest of it (clearing a stale stream, the approval read, the queue read).
+ */
+function normalizePhases(phases: readonly TodoPhase[] | null | undefined): UiTodoPhase[] {
+	if (!Array.isArray(phases)) return [];
 	return phases.map((phase, phaseIndex) => {
 		const existingPhaseId = "id" in phase && typeof phase.id === "string" ? phase.id : null;
 		const phaseId = existingPhaseId ?? `phase:${phaseIndex}:${phase.name}`;
+		const tasks: readonly TodoTask[] = Array.isArray(phase.tasks) ? phase.tasks : [];
 		return {
 			...phase,
 			id: phaseId,
-			tasks: phase.tasks.map((task, taskIndex) => ({
+			tasks: tasks.map((task, taskIndex) => ({
 				...task,
 				id: "id" in task && typeof task.id === "string" ? task.id : `${phaseId}:task:${taskIndex}`,
 			})),
