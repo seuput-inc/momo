@@ -367,6 +367,30 @@ mod tests {
         );
     }
 
+    /// A notification setting Windows cannot read (no AppUserModelID, an id it has not met) used to send the card to
+    /// a toast Windows then dropped without a word: the popup takes it; a setting the person turned off still refuses.
+    #[cfg(windows)]
+    #[test]
+    fn an_unreadable_notification_setting_does_not_refuse_the_popup() {
+        use shell_core::sys::toast::{NotificationSetting, setting_allows_popup};
+        assert_eq!(
+            setting_allows_popup(Ok(NotificationSetting::Enabled)),
+            Ok(())
+        );
+        assert_eq!(
+            setting_allows_popup(Err("the process has no AppUserModelID".into())),
+            Ok(())
+        );
+        for refused in [
+            NotificationSetting::DisabledForApplication,
+            NotificationSetting::DisabledForUser,
+            NotificationSetting::DisabledByGroupPolicy,
+            NotificationSetting::DisabledByManifest,
+        ] {
+            assert!(setting_allows_popup(Ok(refused)).is_err(), "{refused:?}");
+        }
+    }
+
     #[test]
     fn a_mute_ends_after_now_and_within_a_day_and_a_half_and_survives_its_file() {
         let now = 1_000_000;

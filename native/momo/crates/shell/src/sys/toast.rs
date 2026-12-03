@@ -11,9 +11,10 @@ use std::sync::Mutex;
 
 use windows::Data::Xml::Dom::XmlDocument;
 use windows::Foundation::TypedEventHandler;
+pub use windows::UI::Notifications::NotificationSetting;
 use windows::UI::Notifications::{
-    NotificationSetting, ToastDismissalReason, ToastDismissedEventArgs, ToastFailedEventArgs,
-    ToastNotification, ToastNotificationManager, ToastNotifier,
+    ToastDismissalReason, ToastDismissedEventArgs, ToastFailedEventArgs, ToastNotification,
+    ToastNotificationManager, ToastNotifier,
 };
 use windows::core::{HSTRING, IInspectable};
 use windows_sys::Win32::Foundation::HMODULE;
@@ -54,7 +55,8 @@ fn ended(id: u64) {
     ENDED.lock().unwrap_or_else(|e| e.into_inner()).push(id);
 }
 
-fn app_user_model_id() -> Option<String> {
+/// This process's AppUserModelID, when it has a non-empty one.
+pub fn app_user_model_id() -> Option<String> {
     let mut raw: *mut u16 = std::ptr::null_mut();
     // SAFETY: a valid out-pointer; on success the system hands back a CoTaskMem string that is read once and freed.
     unsafe {
@@ -186,16 +188,26 @@ fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
+/// What the app's notification setting says for the popup: a setting the person or a policy turned off is a no. One
+/// Windows cannot read (no notifier, or an AppUserModelID it has not met yet) is no answer: the toast it would hand
+/// the notification to is then dropped without a word, so the person's other two reads decide.
+pub fn setting_allows_popup(setting: Result<NotificationSetting, String>) -> Result<(), String> {
+    match setting {
+        Ok(NotificationSetting::Enabled) | Err(_) => Ok(()),
+        Ok(other) => Err(setting_text(other).into()),
+    }
+}
+
 /// Whether a window the app draws itself may interrupt the person now (docs/design/custom-notifications.md). `Err`
 /// says why not; the caller then hands the notification to the toast, which Windows quiets by its own rules. Every
-/// answer that is not a clear yes is a no.
+/// answer the person gave that is not a clear yes is a no (`setting_allows_popup`).
 pub fn popup_gate() -> Result<(), String> {
     comthread::init();
-    match notifier()?.Setting() {
-        Ok(NotificationSetting::Enabled) => {}
-        Ok(other) => return Err(setting_text(other).into()),
-        Err(error) => return Err(context("reading the notification setting")(error)),
-    }
+    setting_allows_popup(notifier().and_then(|notifier| {
+        notifier
+            .Setting()
+            .map_err(context("reading the notification setting"))
+    }))?;
     let mut state: QUERY_USER_NOTIFICATION_STATE = 0;
     // SAFETY: a valid out-pointer for the state.
     let read = unsafe { SHQueryUserNotificationState(&mut state) };

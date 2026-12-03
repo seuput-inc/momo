@@ -3,6 +3,7 @@
 mod app_menu;
 mod app_window;
 mod assets;
+mod aumid;
 #[cfg(feature = "test-automation")]
 mod automation;
 #[cfg(windows)]
@@ -1670,6 +1671,7 @@ fn dispatch_ui(call: host::Call) {
     }
     let result = match call.method.as_str() {
         "app.init" => {
+            aumid::apply(&call.params, "appUserModelId");
             gpu::init(&call.params);
             #[cfg(feature = "test-automation")]
             automation::remember_switches(&call.params);
@@ -1698,6 +1700,10 @@ fn dispatch_ui(call: host::Call) {
             // The writer remains alive during node::stop, so Node receives this receipt before teardown.
             exit_after_preview(code);
             return;
+        }
+        "app.setAppUserModelId" => {
+            aumid::apply(&call.params, "id");
+            Ok(json!({}))
         }
         "app.getGPUInfo" => Ok(gpu::info()),
         "win.create" => create_window(&call.params),
@@ -2205,6 +2211,8 @@ fn run() -> Result<i32, Box<dyn std::error::Error>> {
         // SAFETY: the first statement after argv; no other thread exists yet to read the environment.
         unsafe { std::env::remove_var(name) };
     }
+    // Before any window or toast; Node's `app.init` may name another.
+    aumid::set(aumid::DEFAULT);
     #[cfg(target_os = "macos")]
     if let Some(code) = shell_core::sys_mac::keychain::cli(&argv[1..]) {
         std::process::exit(code);
