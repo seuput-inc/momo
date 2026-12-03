@@ -40,7 +40,7 @@ import { collapsibleReadTarget, groupReadRows, type ReadGroupEntry } from "../..
 import { useTabRpc } from "../../lib/tab-rpc";
 import { summarizeMessagesOutput } from "../../lib/turn-meter";
 import { useFirstRunStore } from "../../stores/first-run";
-import { useMessagesStore } from "../../stores/messages";
+import { transcriptRows, useMessagesStore } from "../../stores/messages";
 import { useHostView } from "../../stores/remote";
 import { type TranscriptView, useSessionStore } from "../../stores/session";
 import { useRuntimeTabId } from "../../stores/session-runtime-context";
@@ -184,7 +184,7 @@ function SessionTranscript() {
 	const isLoadingPage = useMessagesStore(s => s.isLoadingPage);
 	const restoredAt = useMessagesStore(s => s.restoredAt);
 	const pageError = useMessagesStore(s => s.pageError);
-	const displayMessages = useMemo(() => [...messages, ...liveMessages], [messages, liveMessages]);
+	const displayMessages = useMemo(() => transcriptRows(messages, liveMessages), [messages, liveMessages]);
 	const streamingMessage = useMessagesStore(s => s.streamingMessage);
 	const hasStreamingText = useMessagesStore(s => isRenderableMessageText(s.streamingText));
 	const hasStreamingThinking = useMessagesStore(s => isRenderableMessageText(s.streamingThinking));

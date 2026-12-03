@@ -39,6 +39,12 @@ export interface MessagesStore {
 	 * have it on the call itself. Read grouping falls back to it (lib/read-group.ts).
 	 */
 	readTargets: ReadonlyMap<string, ReadGroupTarget | null>;
+	/**
+	 * This window's echo still waiting for its delivery when the running run began (`agent_start`): the prompt
+	 * that started it. A host that never delivers it (a provider CLI or direct API tab on a core before the bridge
+	 * sent prompts) commits the reply alone; the echo then goes above it (`agent_end`), never below.
+	 */
+	runPrompt: AgentMessage | null;
 	applyEvents: (events: AgentSessionEvent[]) => void;
 	prependPage: (page: MessagesPage) => void;
 	appendMessage: (message: AgentMessage) => void;
@@ -85,10 +91,23 @@ const initialState = {
 	turnMeter: EMPTY_TURN_METER,
 	ownSends: [] as string[],
 	readTargets: new Map() as ReadonlyMap<string, ReadGroupTarget | null>,
+	runPrompt: null as AgentMessage | null,
 };
+
+/**
+ * The transcript's rows in order: committed messages, then this run's deliveries and waiting echoes. Rows keep
+ * the host's order and are never sorted by `timestamp`, which another computer's clock wrote.
+ */
+export function transcriptRows(messages: AgentMessage[], liveMessages: AgentMessage[]): AgentMessage[] {
+	return liveMessages.length === 0 ? messages : [...messages, ...liveMessages];
+}
 
 function isOptimisticUser(message: AgentMessage): boolean {
 	return message.role === "user" && message.optimistic === true;
+}
+
+function isWaitingEcho(message: AgentMessage): boolean {
+	return isOptimisticUser(message) && !message.optimisticDelivered;
 }
 
 /**
@@ -226,7 +245,13 @@ export function mergeFetchedTranscript(
 		});
 	if (!prefixIntact) return fetched;
 	const fetchedIds = new Set(fetched.flatMap(message => (message.entryId ? [message.entryId] : [])));
-	const tail = current.slice(before.length).filter(message => message.entryId && !fetchedIds.has(message.entryId));
+	const tail = current
+		.slice(before.length)
+		.filter(message =>
+			message.entryId
+				? !fetchedIds.has(message.entryId)
+				: isOptimisticUser(message) && !optimisticUserWasCommitted(message, fetched),
+		);
 	return tail.length === 0 ? fetched : [...fetched, ...tail];
 }
 
@@ -239,8 +264,16 @@ export const createMessagesStore = () =>
 		applyEvents: events => {
 			const state = get();
 			const ownSends = [...state.ownSends];
-			let { messages, liveMessages, streamingMessage, streamingText, streamingThinking, turnMeter, readTargets } =
-				state;
+			let {
+				messages,
+				liveMessages,
+				streamingMessage,
+				streamingText,
+				streamingThinking,
+				turnMeter,
+				readTargets,
+				runPrompt,
+			} = state;
 			const now = Date.now();
 			for (const event of events) {
 				// A frame for a message that already ended changes nothing: neither the rows,
@@ -349,15 +382,35 @@ export const createMessagesStore = () =>
 							streamingThinking = "";
 						}
 						break;
+					case "agent_start":
+						runPrompt = liveMessages.find(isWaitingEcho) ?? null;
+						break;
 					case "agent_end":
 						if (event.messages) {
-							messages = upsertCommittedMessages(messages, withViewerOrigins(event.messages, liveMessages));
-							if (event.messages.some(message => message.entryId)) {
+							const committed = withViewerOrigins(event.messages, liveMessages);
+							const before = messages.length;
+							messages = upsertCommittedMessages(messages, committed);
+							// The run's prompt goes above its reply even when the host never delivered it.
+							const prompt =
+								runPrompt !== null &&
+								liveMessages.includes(runPrompt) &&
+								!committed.some(message => message.role === "user") &&
+								committed.some(message => message.entryId) &&
+								!optimisticUserWasCommitted(runPrompt, messages)
+									? runPrompt
+									: null;
+							if (prompt)
+								messages = [
+									...messages.slice(0, before),
+									{ ...prompt, optimisticDelivered: true },
+									...messages.slice(before),
+								];
+							if (committed.some(message => message.entryId)) {
 								// A prompt queued locally after this run ended is not part of its commit.
 								liveMessages = liveMessages.filter(
 									message =>
-										isOptimisticUser(message) &&
-										!message.optimisticDelivered &&
+										message !== prompt &&
+										isWaitingEcho(message) &&
 										!optimisticUserWasCommitted(message, messages),
 								);
 								// The committed messages carry their read metadata themselves.
@@ -367,6 +420,7 @@ export const createMessagesStore = () =>
 						streamingMessage = null;
 						streamingText = "";
 						streamingThinking = "";
+						runPrompt = null;
 						break;
 				}
 			}
@@ -377,7 +431,8 @@ export const createMessagesStore = () =>
 				streamingText === state.streamingText &&
 				streamingThinking === state.streamingThinking &&
 				turnMeter === state.turnMeter &&
-				readTargets === state.readTargets
+				readTargets === state.readTargets &&
+				runPrompt === state.runPrompt
 			)
 				return;
 			// Preserve wire order above; publish only once per presentation frame.
@@ -390,6 +445,7 @@ export const createMessagesStore = () =>
 				streamingThinking,
 				turnMeter,
 				readTargets,
+				runPrompt,
 				...(ownSends.length === state.ownSends.length ? {} : { ownSends }),
 				...(appended.length > 0 ? { lastAppended: appended } : {}),
 			});

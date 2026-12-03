@@ -1640,6 +1640,84 @@ mod tests {
         assert_eq!(msgs[2]["content"][0]["text"], "[package]\nname = \"demo\"");
     }
 
+    /// Every provider CLI's stored conversation reads back prompt, reply, prompt, reply: a reopened tab shows each
+    /// reply under the prompt that started it (the owner's report, 3 Dec 2026, was a reply above "안녕").
+    #[test]
+    fn cli_transcript_journal_reloads_several_turns_in_the_order_they_were_said() {
+        use crate::agent::types::{ProviderCliKind, TurnFinishReason};
+
+        for kind in [
+            ProviderCliKind::Antigravity,
+            ProviderCliKind::ClaudeCode,
+            ProviderCliKind::Codex,
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let store = Arc::new(JournalStore::new(dir.path()));
+            let backend = BackendId::ProviderCli(kind);
+            let native_id = "sess-order";
+            let mut writer = CliTranscriptJournal::new(
+                backend,
+                PathBuf::from("/repo"),
+                None,
+                Some(Arc::clone(&store)),
+                None,
+            );
+            for (prompt, reply) in [
+                ("안녕", "안녕하세요! 무엇을 도와드릴까요?"),
+                ("날씨 알려줘", "맑음"),
+            ] {
+                writer.record_user(prompt, &[]).unwrap();
+                for event in [
+                    AgentEvent::TurnStarted {
+                        turn_id: None,
+                        model: None,
+                        resume_handle: Some(Box::new(ResumeHandle::new(backend, native_id))),
+                    },
+                    AgentEvent::TextDelta {
+                        text: reply.to_owned(),
+                        block_index: Some(0),
+                    },
+                    AgentEvent::TurnFinished {
+                        turn_id: None,
+                        reason: TurnFinishReason::Completed,
+                        resume_handle: Some(Box::new(ResumeHandle::new(backend, native_id))),
+                    },
+                ] {
+                    writer.observe_event(&event).unwrap();
+                }
+            }
+
+            let restored = CliTranscriptJournal::new(
+                backend,
+                PathBuf::from("/repo"),
+                None,
+                Some(store),
+                Some(native_id),
+            );
+            let said: Vec<String> = restored
+                .omp_messages()
+                .iter()
+                .map(|m| {
+                    format!(
+                        "{}:{}",
+                        m["role"].as_str().unwrap(),
+                        m["content"][0]["text"].as_str().unwrap()
+                    )
+                })
+                .collect();
+            assert_eq!(
+                said,
+                [
+                    "user:안녕",
+                    "assistant:안녕하세요! 무엇을 도와드릴까요?",
+                    "user:날씨 알려줘",
+                    "assistant:맑음",
+                ],
+                "{kind:?}"
+            );
+        }
+    }
+
     #[test]
     fn cli_transcript_journal_propagates_create_and_append_failures_without_swallowing() {
         use crate::agent::types::ProviderCliKind;

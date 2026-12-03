@@ -1,0 +1,208 @@
+/**
+ * A prompt stays above the reply it started (the owner's report, 3 Dec 2026: on a paired desktop's Antigravity tab
+ * "안녕하세요! 무엇을 도와드릴까요?" showed above "안녕"). Rows keep the host's order whatever the clocks say, whether
+ * the host delivers the prompt (stock omp; the core's bridge for every other backend) or not (a core before that).
+ */
+import { beforeEach, describe, expect, it } from "vitest";
+import type { AgentMessage, AgentSessionEvent } from "../../shared/rpc-types";
+import { createMessagesStore, mergeFetchedTranscript, transcriptRows } from "./messages";
+
+const PROMPT = "안녕";
+const REPLY = "안녕하세요! 무엇을 도와드릴까요?";
+/** The host's clock runs 30 s behind this window's. */
+const SKEW_MS = 30_000;
+
+let store: ReturnType<typeof createMessagesStore>;
+beforeEach(() => {
+	store = createMessagesStore();
+});
+
+function textOf(message: AgentMessage): string {
+	const { content } = message;
+	if (typeof content === "string") return content;
+	return (content ?? []).map(block => (block.type === "text" ? block.text : "")).join("");
+}
+
+/** What the transcript shows, top to bottom (ChatStream renders `transcriptRows`). */
+function shown(): string[] {
+	const { messages, liveMessages } = store.getState();
+	return transcriptRows(messages, liveMessages).map(message => `${message.role}:${textOf(message)}`);
+}
+
+/** The composer's local echo, stamped by this window's clock. */
+function echo(text: string, afterEntryId: string | null = null): AgentMessage {
+	const message: AgentMessage = {
+		role: "user",
+		content: [{ type: "text", text }],
+		timestamp: Date.now(),
+		optimistic: true,
+		optimisticAfterEntryId: afterEntryId,
+	};
+	store.getState().appendLiveMessage(message);
+	return message;
+}
+
+const user = (text: string, timestamp: number, entryId?: string): AgentMessage => ({
+	role: "user",
+	content: [{ type: "text", text }],
+	timestamp,
+	...(entryId ? { entryId } : {}),
+});
+const assistant = (text: string, timestamp: number, entryId?: string): AgentMessage => ({
+	role: "assistant",
+	content: text ? [{ type: "text", text }] : [],
+	timestamp,
+	...(entryId ? { entryId } : {}),
+});
+
+/** A reply streamed and ended as the core's bridge sends it. */
+function replyFrames(text: string, timestamp: number): AgentSessionEvent[] {
+	const partial = assistant("", timestamp);
+	return [
+		{ type: "message_start", message: partial },
+		{
+			type: "message_update",
+			message: partial,
+			assistantMessageEvent: { type: "text_delta", contentIndex: 0, delta: text, partial },
+		},
+		{ type: "message_end", message: assistant(text, timestamp) },
+	];
+}
+
+const apply = (...events: AgentSessionEvent[]) => store.getState().applyEvents(events);
+
+describe("a prompt and its reply", () => {
+	it("keep their order when the host delivers the prompt and its clock runs behind", () => {
+		const hostNow = Date.now() - SKEW_MS;
+		echo(PROMPT);
+		apply(
+			{ type: "agent_start" },
+			{ type: "message_start", message: user(PROMPT, hostNow, "agy:e-1") },
+			{ type: "message_end", message: user(PROMPT, hostNow, "agy:e-1") },
+		);
+		expect(shown()).toEqual([`user:${PROMPT}`]);
+
+		apply(...replyFrames(REPLY, hostNow + 1_000).slice(0, 2));
+		expect(store.getState().streamingText).toBe(REPLY);
+		expect(shown()).toEqual([`user:${PROMPT}`]);
+
+		apply(replyFrames(REPLY, hostNow + 1_000)[2] as AgentSessionEvent);
+		expect(shown()).toEqual([`user:${PROMPT}`, `assistant:${REPLY}`]);
+
+		apply({
+			type: "agent_end",
+			isTerminal: true,
+			messages: [user(PROMPT, hostNow, "agy:e-1"), assistant(REPLY, hostNow + 1_000, "agy:e-2")],
+		});
+		expect(shown()).toEqual([`user:${PROMPT}`, `assistant:${REPLY}`]);
+		expect(store.getState().liveMessages).toEqual([]);
+	});
+
+	it("keep their order when the host never delivers the prompt (a core before the bridge sent it)", () => {
+		const hostNow = Date.now() - SKEW_MS;
+		echo(PROMPT);
+		apply({ type: "agent_start" }, ...replyFrames(REPLY, hostNow));
+		expect(shown()).toEqual([`user:${PROMPT}`, `assistant:${REPLY}`]);
+
+		// The run commits the reply alone; the echo goes above it, not below.
+		apply({ type: "agent_end", isTerminal: true, messages: [assistant(REPLY, hostNow, "agy:e-2")] });
+		expect(shown()).toEqual([`user:${PROMPT}`, `assistant:${REPLY}`]);
+		expect(store.getState().liveMessages).toEqual([]);
+
+		// The transcript read back holds the prompt the host recorded: one bubble each, same order.
+		store.getState().reconcileFetched([user(PROMPT, hostNow - 500, "agy:e-1"), assistant(REPLY, hostNow, "agy:e-2")]);
+		expect(shown()).toEqual([`user:${PROMPT}`, `assistant:${REPLY}`]);
+	});
+
+	it("keep their order when the reply ends before the prompt's delivery", () => {
+		const hostNow = Date.now() - SKEW_MS;
+		echo(PROMPT);
+		apply({ type: "agent_start" }, ...replyFrames(REPLY, hostNow + 1_000));
+		apply({ type: "message_end", message: user(PROMPT, hostNow, "agy:e-1") });
+		expect(shown()).toEqual([`user:${PROMPT}`, `assistant:${REPLY}`]);
+
+		apply({
+			type: "agent_end",
+			isTerminal: true,
+			messages: [user(PROMPT, hostNow, "agy:e-1"), assistant(REPLY, hostNow + 1_000, "agy:e-2")],
+		});
+		expect(shown()).toEqual([`user:${PROMPT}`, `assistant:${REPLY}`]);
+	});
+
+	it("keep their order through a transcript read mid-run and a reload", () => {
+		const hostNow = Date.now() - SKEW_MS;
+		echo(PROMPT);
+		apply({ type: "agent_start" });
+		// A hydration lands while the reply streams: the host's transcript holds the prompt already.
+		const before = store.getState().messages;
+		const fetched = mergeFetchedTranscript([user(PROMPT, hostNow, "agy:e-1")], before, store.getState().messages);
+		store.getState().reconcileFetched(fetched);
+		expect(shown()).toEqual([`user:${PROMPT}`]);
+
+		apply(...replyFrames(REPLY, hostNow + 1_000), {
+			type: "agent_end",
+			isTerminal: true,
+			messages: [assistant(REPLY, hostNow + 1_000, "agy:e-2")],
+		});
+		expect(shown()).toEqual([`user:${PROMPT}`, `assistant:${REPLY}`]);
+
+		// A reload starts from the transcript alone.
+		store.getState().reset();
+		store
+			.getState()
+			.reconcileFetched([user(PROMPT, hostNow, "agy:e-1"), assistant(REPLY, hostNow + 1_000, "agy:e-2")]);
+		expect(shown()).toEqual([`user:${PROMPT}`, `assistant:${REPLY}`]);
+	});
+
+	it("keep a placed prompt when a transcript read that began before the run lands after it", () => {
+		const hostNow = Date.now() - SKEW_MS;
+		const before = store.getState().messages;
+		echo(PROMPT);
+		apply({ type: "agent_start" }, ...replyFrames(REPLY, hostNow), {
+			type: "agent_end",
+			isTerminal: true,
+			messages: [assistant(REPLY, hostNow, "agy:e-2")],
+		});
+		// The read answered before the host recorded the prompt.
+		store.getState().reconcileFetched(mergeFetchedTranscript([], before, store.getState().messages));
+		expect(shown()).toEqual([`user:${PROMPT}`, `assistant:${REPLY}`]);
+	});
+
+	it("keep every turn in order across several runs on a host that never delivers prompts", () => {
+		const hostNow = Date.now() - SKEW_MS;
+		echo(PROMPT);
+		apply({ type: "agent_start" }, ...replyFrames(REPLY, hostNow), {
+			type: "agent_end",
+			isTerminal: true,
+			messages: [assistant(REPLY, hostNow, "agy:e-2")],
+		});
+		echo("날씨 알려줘", "agy:e-2");
+		apply({ type: "agent_start" }, ...replyFrames("맑음", hostNow + 5_000), {
+			type: "agent_end",
+			isTerminal: true,
+			messages: [assistant("맑음", hostNow + 5_000, "agy:e-4")],
+		});
+		expect(shown()).toEqual([`user:${PROMPT}`, `assistant:${REPLY}`, "user:날씨 알려줘", "assistant:맑음"]);
+
+		store
+			.getState()
+			.reconcileFetched([
+				user(PROMPT, hostNow - 1, "agy:e-1"),
+				assistant(REPLY, hostNow, "agy:e-2"),
+				user("날씨 알려줘", hostNow + 4_999, "agy:e-3"),
+				assistant("맑음", hostNow + 5_000, "agy:e-4"),
+			]);
+		expect(shown()).toEqual([`user:${PROMPT}`, `assistant:${REPLY}`, "user:날씨 알려줘", "assistant:맑음"]);
+		expect(store.getState().liveMessages).toEqual([]);
+	});
+
+	it("leave a prompt sent after the run began below that run's reply", () => {
+		const hostNow = Date.now() - SKEW_MS;
+		apply({ type: "agent_start" }, ...replyFrames(REPLY, hostNow));
+		// This window had not heard the run start when it echoed the next prompt; the host queued it.
+		echo("다음 질문");
+		apply({ type: "agent_end", isTerminal: true, messages: [assistant(REPLY, hostNow, "agy:e-2")] });
+		expect(shown()).toEqual([`assistant:${REPLY}`, "user:다음 질문"]);
+		expect(store.getState().liveMessages[0]?.optimisticDelivered).toBeUndefined();
+	});
+});

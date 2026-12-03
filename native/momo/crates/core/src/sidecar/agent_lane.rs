@@ -156,6 +156,14 @@ pub(super) struct AgentTranscriptBridge {
     tool_calls: Vec<PendingBridgeToolCall>,
     tool_names: HashMap<String, String>,
     turn_messages: Vec<Value>,
+    /// Prompts recorded (`record_user_message`) but not yet sent as frames. Provider CLIs and the
+    /// direct API never echo the person's message, so the bridge sends it itself, as stock omp does,
+    /// before anything of the turn it starts: a renderer that never hears it commits the reply at
+    /// `agent_end` above its still-waiting local echo. Kept across [`Self::reset`].
+    pending_users: Vec<Value>,
+    /// Prompts sent as frames during the running turn: the head of its `agent_end` commit (already in
+    /// `history`, never committed twice). Kept across [`Self::reset`]; cleared when the turn ends.
+    turn_users: Vec<Value>,
     history: Vec<Value>,
     next_entry_seq: u64,
     version: u64,
@@ -277,13 +285,44 @@ impl AgentTranscriptBridge {
             }
             Value::Array(blocks)
         };
-        self.commit_entry(json!({
+        let entry = json!({
             "role": "user",
             "entryId": entry_id,
             "content": content,
             "timestamp": now_ms,
-        }));
+        });
+        self.pending_users.push(entry.clone());
+        self.commit_entry(entry);
         entry_id
+    }
+
+    /// The turn's prompt goes out before anything of its reply, whatever the backend sends first:
+    /// inside the running turn, or opening one (`TurnStarted` opens it itself).
+    pub(super) fn deliver_prompts(
+        &mut self,
+        backend: BackendId,
+        session_id: &str,
+        now_ms: u64,
+        out: &mut Vec<Value>,
+    ) {
+        if self.pending_users.is_empty() {
+            return;
+        }
+        if self.turn_active {
+            self.flush_users(out);
+        } else {
+            self.start_turn(backend, session_id, now_ms, out);
+        }
+    }
+
+    /// Sends the recorded prompts as stock's atomic user `message_start` + `message_end`, in the
+    /// order they were recorded and so in `history`'s order.
+    fn flush_users(&mut self, out: &mut Vec<Value>) {
+        for message in std::mem::take(&mut self.pending_users) {
+            out.push(json!({ "type": "message_start", "message": message }));
+            out.push(json!({ "type": "message_end", "message": message }));
+            self.turn_users.push(message);
+        }
     }
 
     /// Serves stock-compatible `get_transcript_page` pagination over the committed transcript.
@@ -378,6 +417,7 @@ impl AgentTranscriptBridge {
         self.message_id = format!("agent-{backend}-{}", self.turn_seq);
         out.push(json!({ "type": "agent_start", "sessionId": session_id }));
         out.push(json!({ "type": "turn_start" }));
+        self.flush_users(out);
     }
 
     /// Lightweight message metadata envelope sent on incremental `message_update` deltas (omits
@@ -509,6 +549,14 @@ impl AgentTranscriptBridge {
         now_ms: u64,
     ) -> Vec<Value> {
         let mut frames = Vec::new();
+        if !matches!(
+            event,
+            AgentEvent::TurnStarted { .. }
+                | AgentEvent::SessionStateChanged { .. }
+                | AgentEvent::Usage { .. }
+        ) {
+            self.deliver_prompts(backend, session_id, now_ms, &mut frames);
+        }
         match event {
             AgentEvent::TurnStarted { model, .. } => {
                 if let Some(m) = model {
@@ -700,9 +748,11 @@ impl AgentTranscriptBridge {
                         "type": "turn_end",
                         "message": final_msg,
                     }));
+                    let mut messages = std::mem::take(&mut self.turn_users);
+                    messages.append(&mut committed);
                     frames.push(json!({
                         "type": "agent_end",
-                        "messages": committed,
+                        "messages": messages,
                         "isTerminal": true,
                     }));
                 } else {
@@ -713,9 +763,11 @@ impl AgentTranscriptBridge {
                     for entry in &committed {
                         self.commit_entry(entry.clone());
                     }
+                    let mut messages = std::mem::take(&mut self.turn_users);
+                    messages.extend(committed);
                     frames.push(json!({
                         "type": "agent_end",
-                        "messages": committed,
+                        "messages": messages,
                         "isTerminal": true,
                     }));
                 }
@@ -1424,13 +1476,17 @@ impl AgentBackend {
                         .adapter
                         .offers_session_approval(&active.session_id, request_id)
                 });
-                return vec![self.open_approval(
+                let mut frames = Vec::new();
+                self.transcript
+                    .deliver_prompts(self.backend, session_id, now_ms, &mut frames);
+                frames.push(self.open_approval(
                     session_id,
                     request_id,
                     tool_name.as_deref(),
                     summary,
                     session_option,
-                )];
+                ));
+                return frames;
             }
             AgentEvent::TurnFinished { .. } => {
                 // The turn is over: whatever it still asked can no longer run.
@@ -2849,29 +2905,45 @@ mod tests {
                 "agent_start",
                 "turn_start",
                 "message_start",
+                "message_end",
+                "message_start",
                 "message_update",
                 "message_end",
                 "turn_end",
                 "agent_end",
             ]
         );
-        // R2-P2-4: incremental message_update omits accumulated content array.
-        assert!(all_frames[3]["message"].get("content").is_none());
+        // The prompt is sent before any of its reply (stock's order), with its transcript entry id.
+        assert_eq!(all_frames[2]["message"]["role"], "user");
+        assert_eq!(all_frames[3]["message"]["role"], "user");
         assert_eq!(
-            all_frames[3]["assistantMessageEvent"]["delta"],
+            all_frames[3]["message"]["content"][0]["text"],
+            "hello multi-agent"
+        );
+        let user_entry_id = all_frames[3]["message"]["entryId"]
+            .as_str()
+            .expect("user message_end carries entryId");
+        assert_eq!(all_frames[4]["message"]["role"], "assistant");
+        // R2-P2-4: incremental message_update omits accumulated content array.
+        assert!(all_frames[5]["message"].get("content").is_none());
+        assert_eq!(
+            all_frames[5]["assistantMessageEvent"]["delta"],
             "echo: hello multi-agent"
         );
         // R2-P1-1: finalized messages carry stable entryIds.
-        let assistant_entry_id = all_frames[4]["message"]["entryId"]
+        let assistant_entry_id = all_frames[6]["message"]["entryId"]
             .as_str()
             .expect("message_end carries entryId");
         assert!(assistant_entry_id.starts_with("direct:mock-1:e-"));
         assert_eq!(
-            all_frames[4]["message"]["content"][0]["text"],
+            all_frames[6]["message"]["content"][0]["text"],
             "echo: hello multi-agent"
         );
-        assert_eq!(all_frames[6]["isTerminal"], true);
-        assert_eq!(all_frames[6]["messages"][0]["entryId"], assistant_entry_id);
+        // The run's commit holds its prompt first, then the reply.
+        assert_eq!(all_frames[8]["isTerminal"], true);
+        assert_eq!(all_frames[8]["messages"][0]["entryId"], user_entry_id);
+        assert_eq!(all_frames[8]["messages"][1]["entryId"], assistant_entry_id);
+        assert_eq!(all_frames[8]["messages"].as_array().unwrap().len(), 2);
 
         // R2-P1-1: get_transcript_page returns both user + assistant messages with stable entryIds.
         let mut page_reply = None;
@@ -2894,6 +2966,7 @@ mod tests {
         assert_eq!(page_resp["data"]["totalMessages"], 2);
         let page_msgs = page_resp["data"]["messages"].as_array().unwrap();
         assert_eq!(page_msgs[0]["role"], "user");
+        assert_eq!(page_msgs[0]["entryId"], user_entry_id);
         assert_eq!(page_msgs[1]["role"], "assistant");
         assert_eq!(page_msgs[1]["entryId"], assistant_entry_id);
 
@@ -3766,6 +3839,186 @@ mod tests {
         assert_eq!(prev["startIndex"], 0);
         assert_eq!(prev["messages"].as_array().unwrap().len(), 1);
         assert_eq!(prev["messages"][0]["entryId"], "direct:p1:e-1");
+    }
+
+    /// `type`, `role` and first text of each frame (`agent_end`: of each committed message).
+    fn frame_outline(frames: &[Value]) -> Vec<String> {
+        let text = |message: &Value| {
+            message["content"][0]["text"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned()
+        };
+        frames
+            .iter()
+            .map(|frame| {
+                let kind = frame["type"].as_str().unwrap_or_default();
+                if kind == "agent_end" {
+                    let committed: Vec<String> = frame["messages"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .map(|m| format!("{}:{}", m["role"].as_str().unwrap(), text(m)))
+                        .collect();
+                    return format!("agent_end[{}]", committed.join(","));
+                }
+                match frame["message"]["role"].as_str() {
+                    Some(role) => format!("{kind}:{role}:{}", text(&frame["message"])),
+                    None => kind.to_owned(),
+                }
+            })
+            .collect()
+    }
+
+    fn history_outline(messages: &[Value]) -> Vec<String> {
+        messages
+            .iter()
+            .map(|m| {
+                format!(
+                    "{}:{}",
+                    m["role"].as_str().unwrap(),
+                    m["content"][0]["text"].as_str().unwrap_or_default()
+                )
+            })
+            .collect()
+    }
+
+    /// The owner's report (3 Dec 2026): on an Antigravity tab the reply showed above "안녕". The bridge never sent the
+    /// prompt, so the renderer committed the reply at `agent_end` above its still-waiting local echo. Every turn now
+    /// sends its prompt first, whatever the backend sends first, and commits it at the head of the run; the transcript
+    /// a reload reads keeps the same order.
+    #[test]
+    fn every_turn_sends_its_prompt_before_its_reply_and_reload_keeps_the_order() {
+        let backend = BackendId::ProviderCli(crate::agent::ProviderCliKind::Antigravity);
+        let mut bridge = AgentTranscriptBridge::default();
+        let delta = |text: &str| AgentEvent::TextDelta {
+            text: text.to_owned(),
+            block_index: Some(0),
+        };
+        let finished = || AgentEvent::TurnFinished {
+            turn_id: None,
+            reason: TurnFinishReason::Completed,
+            resume_handle: None,
+        };
+        let run = |bridge: &mut AgentTranscriptBridge, events: &[AgentEvent], now: u64| {
+            let mut frames = Vec::new();
+            for event in events {
+                frames.extend(bridge.translate(backend, event, "agy-1", now));
+            }
+            frame_outline(&frames)
+        };
+
+        // Turn 1: agy's reply arrives with no turn start (the reply is the first thing the backend says).
+        bridge.record_user_message("agy-1", "안녕", &[], 1_000);
+        assert_eq!(
+            run(
+                &mut bridge,
+                &[delta("안녕하세요! 무엇을 도와드릴까요?"), finished()],
+                2_000
+            ),
+            vec![
+                "agent_start",
+                "turn_start",
+                "message_start:user:안녕",
+                "message_end:user:안녕",
+                "message_start:assistant:",
+                "message_update:assistant:",
+                "message_end:assistant:안녕하세요! 무엇을 도와드릴까요?",
+                "turn_end:assistant:안녕하세요! 무엇을 도와드릴까요?",
+                "agent_end[user:안녕,assistant:안녕하세요! 무엇을 도와드릴까요?]",
+            ]
+        );
+
+        // Turn 2 opens with a turn start, and the person steers while the reply streams.
+        bridge.record_user_message("agy-1", "날씨 알려줘", &[], 3_000);
+        let started = AgentEvent::TurnStarted {
+            turn_id: Some("t2".to_owned()),
+            model: None,
+            resume_handle: None,
+        };
+        let first = run(&mut bridge, &[started, delta("맑")], 4_000);
+        assert_eq!(
+            first,
+            vec![
+                "agent_start",
+                "turn_start",
+                "message_start:user:날씨 알려줘",
+                "message_end:user:날씨 알려줘",
+                "message_start:assistant:",
+                "message_update:assistant:",
+            ]
+        );
+        bridge.record_user_message("agy-1", "서울 기준", &[], 4_500);
+        assert_eq!(
+            run(&mut bridge, &[delta("음"), finished()], 5_000),
+            vec![
+                "message_start:user:서울 기준",
+                "message_end:user:서울 기준",
+                "message_update:assistant:",
+                "message_end:assistant:맑음",
+                "turn_end:assistant:맑음",
+                "agent_end[user:날씨 알려줘,user:서울 기준,assistant:맑음]",
+            ]
+        );
+
+        // Turn 3 fails before the backend says anything: the prompt still goes out, before the error.
+        bridge.record_user_message("agy-1", "다시", &[], 6_000);
+        let failed = AgentEvent::Error {
+            code: "spawn_failed".to_owned(),
+            message: "agy exited".to_owned(),
+            retryable: false,
+        };
+        let stopped = AgentEvent::TurnFinished {
+            turn_id: None,
+            reason: TurnFinishReason::Error,
+            resume_handle: None,
+        };
+        assert_eq!(
+            run(&mut bridge, &[failed, stopped], 7_000),
+            vec![
+                "agent_start",
+                "turn_start",
+                "message_start:user:다시",
+                "message_end:user:다시",
+                "notice",
+                "turn_end",
+                "agent_end[user:다시]",
+            ]
+        );
+
+        let expected = vec![
+            "user:안녕",
+            "assistant:안녕하세요! 무엇을 도와드릴까요?",
+            "user:날씨 알려줘",
+            "user:서울 기준",
+            "assistant:맑음",
+            "user:다시",
+        ];
+        let page = bridge
+            .transcript_page(&json!({ "fromEnd": true, "limit": 50 }))
+            .unwrap();
+        assert_eq!(
+            history_outline(page["messages"].as_array().unwrap()),
+            expected
+        );
+        // Every committed message keeps one entry id, live and read back alike.
+        let ids: Vec<&str> = page["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|m| m["entryId"].as_str().unwrap())
+            .collect();
+        let unique: std::collections::HashSet<&str> = ids.iter().copied().collect();
+        assert_eq!(unique.len(), ids.len());
+
+        // A reload seeds a fresh bridge from the stored messages: same order, and nothing is sent again.
+        let mut reloaded = AgentTranscriptBridge::default();
+        reloaded.hydrate_history("agy-1", bridge.all_messages());
+        assert_eq!(history_outline(&reloaded.all_messages()), expected);
+        assert_eq!(
+            run(&mut reloaded, &[delta("x"), finished()], 8_000)[..3],
+            ["agent_start", "turn_start", "message_start:assistant:"]
+        );
     }
 
     #[test]
