@@ -1,5 +1,31 @@
 # Changelog
 
+## [0.7.3] - 2026-12-04
+
+Momo가 Claude Code, Codex, Antigravity CLI를 직접 설치하고 업데이트하며, 사용량 표시줄에서 계정별 실제 사용량을 확인할 수 있습니다.
+
+- Claude Code, Codex, Antigravity CLI가 없으면 로그인하거나 세션을 시작할 때 공식 빌드를 내려받아 설치하고 이후 자동으로 업데이트합니다. 설정 › 계정의 CLI 도구에서 상태를 확인하고 직접 설치하거나 업데이트할 수 있습니다.
+- 사용량 표시줄과 팝오버에 Claude, Codex, Antigravity 계정의 실제 사용량과 초기화 시간이 표시되고, 공급자별 상세와 기록을 열 수 있습니다. 계정별로 사용량 표시를 끌 수 있으며 연결한 컴퓨터의 사용량도 새로 고칠 수 있습니다.
+- 모델 선택기에서 추론 강도별로 나뉘어 있던 모델을 하나로 묶고, 추론 강도는 모델 옆에서 고릅니다. 오케스트레이션 역할마다 추론 강도를 저장할 수 있고 Codex의 xhigh, max, ultra를 구분합니다.
+- Antigravity 탭이 도구 승인 모드를 따르고 실행 전에 승인을 요청합니다. CLI 탭의 알림 제목에 공급자 이름이 표시됩니다.
+- CLI 탭에서도 설정, 스킬, 새 세션(⌘N), `momo open`, 사용량 명령이 동작하고, 입력 기록(↑, ⌃R)이 재시작 후에도 유지됩니다.
+- CLI 세션 삭제, 닫히지 않던 로컬 탭, 봇 삭제 뒤 남던 탭, 원격 모델 전환 뒤의 잘못된 실패 알림을 수정했습니다.
+- 기본 스킬 팩 다섯 개가 모두 자동 업데이트 목록에 표시되고 업데이트됩니다. 메모리 동기화는 이름이 겹치는 이전 프로젝트를 격리해 나머지 프로젝트의 동기화를 마칩니다.
+- Windows에서 알림이 Momo 이름으로 표시되고 CLI를 실행할 때 콘솔 창이 뜨지 않습니다. 설치가 끝난 업데이트 파일을 정리하고, 디스크 정리 미리보기 기록이 20번째 실행 뒤에도 유지됩니다.
+
+<!-- en -->
+
+Momo now installs and updates the Claude Code, Codex and Antigravity CLIs itself, and the usage bar shows each account’s actual usage.
+
+- When the Claude Code, Codex or Antigravity CLI is missing, signing in or starting a session downloads and installs the official build, which then updates automatically. Check status, install or update from CLI Tools in Settings › Accounts.
+- The usage bar and popover show actual usage and reset times for Claude, Codex and Antigravity accounts, with per-provider details and history. Hide usage per account, and refresh usage on a paired computer.
+- The model picker groups each model’s reasoning-effort variants into one row, with effort chosen beside the model. Orchestration roles save their own effort, and Codex distinguishes xhigh, max and ultra.
+- Antigravity tabs follow the tool approval mode and ask before running actions. Notices from CLI tabs name their provider in the title.
+- Settings, skills, New session (⌘N), `momo open` and usage commands now work in CLI tabs, and their prompt history (↑, ⌃R) survives a restart.
+- Fixed CLI session deletion, local tabs that would not close, tabs left behind after deleting a bot, and a false failure notice after switching models on a paired computer.
+- All five built-in skill packs now appear in the automatic update list and stay updated. Memory sync isolates legacy projects with clashing names so the rest of your projects finish syncing.
+- On Windows, notifications show Momo’s name and CLIs start without a console window. Installed update files are cleaned up, and the disk cleanup preview record survives past the 20th run.
+
 ## [0.7.2] - 2026-12-03
 
 대화에서 답변이 사용자 메시지보다 위에 표시되던 순서 역전을 수정하고, 설정의 업데이트 및 정보 페이지를 정리했습니다.
