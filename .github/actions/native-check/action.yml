@@ -36,11 +36,30 @@ runs:
       working-directory: native/momo
       run: cargo fmt --all --check
 
+    # macOS: momo-core is one crate of about 400k lines, and cargo compiles its library and its unit tests (cfg(test))
+    # side by side, each its own rustc: up to 3.5 and 4.9 GiB at once (clippy, then the test build; measured with
+    # these profiles on 3 Dec 2026). The hosted macOS arm64 runner has 7 GB and 3 cores (Linux and Windows: 16 GB, 4),
+    # so the two swapped: clippy took 7m16s and the test build 24m45s there against 1m04s and 1m57s on Linux (CI run
+    # 47038798160), and the job ran into its 45 minutes. These steps build the unit tests alone first (dev-dependencies
+    # on, so the same units as the full commands); the full steps below find them fresh and build the rest. Same
+    # commands and targets, nothing skipped.
+    - name: cargo clippy, unit tests first (macOS)
+      if: ${{ !cancelled() && steps.toolchain.outcome == 'success' && runner.os == 'macOS' }}
+      shell: bash
+      working-directory: native/momo
+      run: cargo clippy --locked --workspace --lib --profile test -- -D warnings
+
     - name: cargo clippy
       if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
       shell: bash
       working-directory: native/momo
       run: cargo clippy --locked --workspace --all-targets -- -D warnings
+
+    - name: cargo test, unit tests built first (macOS)
+      if: ${{ !cancelled() && steps.toolchain.outcome == 'success' && runner.os == 'macOS' }}
+      shell: bash
+      working-directory: native/momo
+      run: cargo test --locked --workspace --lib --no-run
 
     - name: cargo test
       if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
