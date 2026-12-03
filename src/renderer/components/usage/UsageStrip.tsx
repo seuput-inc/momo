@@ -2,8 +2,10 @@
  * The status bar's usage item: "사용" / "Usage", then per measured account its mark, a short bar, the leading
  * window's share and reset ("51% 5d 22h"), and the tightest model cap beside it ("· 14% Fable"); an account with
  * quota pools (Antigravity) names each pool's windows instead ("Gemini 1% 5h · 20% 주간 | Claude/GPT 0% 5h · 50% 주간");
- * a warning with the mark for each account whose sign-in expired or whose last read failed, then the refresh. A click
- * toggles the usage popover (`UsagePanel`). A narrow window drops the countdowns first, then every account but the
+ * a warning with the mark for each account whose sign-in expired or whose last read failed, then the refresh. It follows
+ * the popover's Detailed / Compact choice: Compact drops the model cap ("51% 5d 22h") and names each pool's weekly
+ * share alone ("Gemini 20% · Claude/GPT 50%"; a pool with no weekly read keeps its window's name). A click toggles
+ * the usage popover (`UsagePanel`). A narrow window drops the countdowns first, then every account but the
  * first. Accounts whose usage the person turned off are left out. No registered account shows the label alone; its
  * popover prompts to add one.
  */
@@ -19,7 +21,7 @@ import { useUsageOverviewStore } from "../../stores/usage-overview";
 import { Button, Popover, ProgressBar } from "../common";
 import { ProviderMark } from "../settings/providers/ProviderMark";
 import { stripFigures, UsagePanel, UsageRefresh } from "./UsagePanel";
-import { entryIdentity, percentText, resetCompact, windowLabel, windowPools } from "./usage-display";
+import { compactWindows, entryIdentity, percentText, resetCompact, windowLabel, windowPools } from "./usage-display";
 
 /** Measured accounts the strip names before "+N". */
 export const STRIP_ACCOUNTS = 3;
@@ -62,6 +64,18 @@ function PoolFigures({ entry, t }: { entry: UsageEntry; t: Translate }) {
 	));
 }
 
+/** Compact: each pool's weekly share alone ("Gemini 20% · Claude/GPT 50%"); any other window keeps its name. */
+function CompactPoolFigures({ entry, t }: { entry: UsageEntry; t: Translate }) {
+	return compactWindows(entry).map((window, index) => (
+		<span className="inline-flex items-center gap-1" data-usage-chip-pool={window.group ?? ""} key={window.id}>
+			{index > 0 && <span>·</span>}
+			{window.group && <span className="text-(--sc-text)">{window.group}</span>}
+			<span className="text-(--sc-text)">{percentText(window.used)}</span>
+			{window.kind !== "weekly" && <span>{windowLabel({ ...window, group: undefined }, t)}</span>}
+		</span>
+	));
+}
+
 export function UsageStrip() {
 	const t = useT();
 	const anchor = useRef<HTMLButtonElement>(null);
@@ -69,6 +83,7 @@ export function UsageStrip() {
 	useUsageOverviewFeed();
 	const overview = useUsageOverviewStore(s => s.overview);
 	const hidden = useUsageOverviewStore(s => s.hidden);
+	const compact = useUsageOverviewStore(s => s.mode) === "compact";
 	const providers = useModelStore(s => s.providers);
 	const now = useNowTick(true);
 	const { shown, more, attention } = stripParts(overview?.entries ?? [], hidden);
@@ -84,6 +99,7 @@ export function UsageStrip() {
 				aria-label={t("usageView.stripLabel")}
 				className={cx(SEGMENT, "min-w-0")}
 				data-status-usage
+				data-usage-strip-mode={compact ? "compact" : "detailed"}
 				onClick={() => (open ? close() : setOpen(true))}
 				ref={anchor}
 				size="sm"
@@ -115,7 +131,7 @@ export function UsageStrip() {
 							/>
 							{pooled ? (
 								<span className="inline-flex items-center gap-1.5 max-[960px]:hidden" data-usage-chip-pools>
-									<PoolFigures entry={entry} t={t} />
+									{compact ? <CompactPoolFigures entry={entry} t={t} /> : <PoolFigures entry={entry} t={t} />}
 								</span>
 							) : (
 								<>
@@ -124,7 +140,7 @@ export function UsageStrip() {
 								</>
 							)}
 							{pooled && <span className="text-(--sc-text) min-[961px]:hidden">{percentText(lead?.used)}</span>}
-							{!pooled && model && (
+							{!pooled && !compact && model && (
 								<span className="max-[960px]:hidden" data-usage-chip-model>
 									· {percentText(model.used)} {windowLabel(model, t)}
 								</span>

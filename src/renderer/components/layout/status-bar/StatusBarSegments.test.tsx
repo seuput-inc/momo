@@ -12,7 +12,14 @@ import { useSidebarFolds } from "../../../stores/sidebar-folds";
 import { useTabsStore } from "../../../stores/tabs";
 import { useUpdaterStore } from "../../../stores/updater";
 import { useUsageOverviewStore } from "../../../stores/usage-overview";
-import { ompEntry, overviewOf, usageWindow } from "../../../test-support/usage-overview";
+import {
+	antigravityEntry,
+	cliEntry,
+	DAY,
+	ompEntry,
+	overviewOf,
+	usageWindow,
+} from "../../../test-support/usage-overview";
 
 const { document, window, Event, HTMLElement, Node } = parseHTML("<html><body></body></html>");
 Object.assign(globalThis as Record<string, unknown>, {
@@ -125,6 +132,31 @@ describe("the desktop status bar", () => {
 		await act(async () => (items[2] as unknown as { click: () => void }).click());
 		expect(useSidebarFolds.getState().statusHidden).toEqual({ link: true });
 		expect(container.querySelector("[data-status-link]")).toBeNull();
+	});
+
+	it("draws its usage in the usage popover's Detailed or Compact mode, switching with it", async () => {
+		overview = overviewOf([
+			antigravityEntry(),
+			cliEntry("acct_claude", "Claude Code", [
+				usageWindow("7d", 0.32, 4 * DAY),
+				usageWindow("7d:fable", 0, 4 * DAY),
+			]),
+		]);
+		useModelStore.setState({ providers: [] });
+		await mount();
+		const usage = () => container.querySelector("[data-status-usage]");
+		const agy = () => usage()?.querySelector('[data-usage-chip="acct_agy"] [data-usage-chip-pools]')?.textContent;
+		const claude = () => usage()?.querySelector('[data-usage-chip="acct_claude"]')?.textContent;
+		expect(usage()?.getAttribute("data-usage-strip-mode")).toBe("detailed");
+		expect(agy()).toBe("Gemini1%5h·20%Weekly|Claude/GPT0%5h·50%Weekly");
+		expect(claude()).toMatch(/^32%(4d|3d 23h)· 0% Fable$/);
+		await act(async () => useUsageOverviewStore.getState().setMode("compact"));
+		expect(usage()?.getAttribute("data-usage-strip-mode")).toBe("compact");
+		expect(agy()).toBe("Gemini20%·Claude/GPT50%");
+		expect(claude()).toMatch(/^32%(4d|3d 23h)$/);
+		await act(async () => useUsageOverviewStore.getState().setMode("detailed"));
+		expect(agy()).toBe("Gemini1%5h·20%Weekly|Claude/GPT0%5h·50%Weekly");
+		expect(claude()).toContain("Fable");
 	});
 
 	it("opens Resources on the opaque raised surface, never the see-through floating glass", async () => {
