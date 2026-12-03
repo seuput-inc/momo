@@ -524,10 +524,25 @@ impl State {
         }
     }
 
+    /// Keeps the newest `RUN_LIMIT` runs. The seen preview stays among them however old it gets, because the gate is
+    /// believed only while the state holds that run (`validate`); the oldest other run goes in its place.
     fn record(&mut self, mut run: Run) {
         run.rows.truncate(ROW_LIMIT);
         self.runs.insert(0, run);
-        self.runs.truncate(RUN_LIMIT);
+        while self.runs.len() > RUN_LIMIT {
+            let Some(oldest) = self
+                .runs
+                .iter()
+                .rposition(|kept| !self.is_seen_preview(kept))
+            else {
+                break;
+            };
+            self.runs.remove(oldest);
+        }
+    }
+
+    fn is_seen_preview(&self, run: &Run) -> bool {
+        run.preview && self.preview_seen.as_deref() == Some(run.id.as_str())
     }
 }
 
@@ -556,6 +571,10 @@ pub fn read_state(file: &Path, now: u64) -> Result<State, Fault> {
 
 /// What a state file must say to be believed: this version, an upgrade time that is a time and not in the future, and
 /// a seen preview that is one of its own preview runs. Anything else keeps the gate shut (the caller keeps all).
+///
+/// Momo up to 0.7.1 let the seen preview age out of a full history (`record` kept the newest `RUN_LIMIT` runs,
+/// whatever they were), so every run after the twentieth found the file corrupt and kept everything. A full history
+/// without its seen preview is that file: it is believed as it is, and `record` keeps the preview from now on.
 fn validate(state: &State, now: u64) -> Result<(), String> {
     if state.version != STATE_VERSION {
         return Err(format!("version {} is not {STATE_VERSION}", state.version));
@@ -567,7 +586,9 @@ fn validate(state: &State, now: u64) -> Result<(), String> {
         ));
     }
     if let Some(seen) = &state.preview_seen
-        && !state.runs.iter().any(|run| run.preview && run.id == *seen)
+        && (seen.is_empty()
+            || (state.runs.len() < RUN_LIMIT
+                && !state.runs.iter().any(|run| state.is_seen_preview(run))))
     {
         return Err(format!("previewSeen {seen:?} names no preview run"));
     }
@@ -1305,19 +1326,60 @@ mod tests {
         // Only a preview the state holds opens the gate.
         let (state, ()) = update(&file, 9_000, |state| state.seen("nope")).unwrap();
         assert!(!state.may_remove());
-        let (state, ()) = update(&file, 9_000, |state| {
-            state.seen("p1");
-            for n in 0..25 {
+        update(&file, 9_000, |state| state.seen("p1")).unwrap();
+        // Every hourly run reads the file it wrote before: the seen preview outlives the twenty newest runs.
+        for n in 0..30 {
+            let (state, ()) = update(&file, 9_000, |state| {
                 state.record(run(&format!("r{n}"), false));
-            }
-        })
-        .unwrap();
-        assert!(state.may_remove());
+            })
+            .unwrap();
+            assert!(state.may_remove(), "run {n}");
+            assert!(state.runs.len() <= RUN_LIMIT, "run {n}");
+            assert_eq!(state.runs[0].id, format!("r{n}"));
+            let read =
+                read_state(&file, 9_000).unwrap_or_else(|fault| panic!("run {n}: {fault:?}"));
+            assert_eq!(read.preview_seen.as_deref(), Some("p1"));
+            assert!(read.runs.iter().any(|kept| kept.preview && kept.id == "p1"));
+        }
+        let state = read_state(&file, 9_000).unwrap();
         assert_eq!(state.runs.len(), RUN_LIMIT);
-        assert_eq!(state.runs[0].id, "r24");
+        assert_eq!(state.runs.last().unwrap().id, "p1");
+        assert_eq!(state.runs[RUN_LIMIT - 2].id, "r11");
         // A file that cannot be read is an error, never a silent reset of the switches and the gate.
         std::fs::write(&file, b"{").unwrap();
         assert!(read_state(&file, 9_000).is_err());
+    }
+
+    /// The file Momo up to 0.7.1 wrote after its twentieth run since the preview: a full history that lost the seen
+    /// preview. It is believed again at once and stays so; a short history naming a run it lacks is still corrupt.
+    #[test]
+    fn a_full_history_that_lost_its_seen_preview_heals_on_read() {
+        let dir = temp("aged-out");
+        let file = dir.join("cleanup.json");
+        let mut legacy = State::fresh(1_000);
+        legacy.preview_seen = Some("p1".into());
+        legacy.runs = (0..RUN_LIMIT)
+            .rev()
+            .map(|n| run(&format!("r{n}"), false))
+            .collect();
+        std::fs::write(&file, serde_json::to_vec(&legacy).unwrap()).unwrap();
+        let healed = read_state(&file, 2_000).unwrap();
+        assert!(healed.may_remove());
+        assert_eq!(healed.runs.len(), RUN_LIMIT);
+        for n in RUN_LIMIT..RUN_LIMIT + 25 {
+            let (state, ()) = update(&file, 2_000, |state| {
+                state.record(run(&format!("r{n}"), false))
+            })
+            .unwrap();
+            assert!(state.may_remove());
+            assert_eq!(state.runs.len(), RUN_LIMIT);
+            read_state(&file, 2_000).unwrap_or_else(|fault| panic!("run {n}: {fault:?}"));
+        }
+        let mut short = legacy.clone();
+        short.runs.truncate(RUN_LIMIT - 1);
+        std::fs::write(&file, serde_json::to_vec(&short).unwrap()).unwrap();
+        assert!(read_state(&file, 2_000).is_err());
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     fn temp(name: &str) -> PathBuf {
