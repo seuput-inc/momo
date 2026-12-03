@@ -178,6 +178,69 @@ describe("pruneInstallerCache", () => {
 		expect(fs.readFileSync(path.join(elsewhere, "momo-windows-setup.exe.version"), "utf8")).toBe("0.7.0");
 	});
 
+	it("keeps the marker and the setup when the setup cannot be looked at (only ENOENT means gone)", async () => {
+		const root = cacheWith({ [SETUP]: "x", [`${SETUP}.version`]: "0.7.0", [`${SETUP}.partial`]: "x" });
+		const lstat = fs.promises.lstat.bind(fs.promises);
+		vi.spyOn(fs.promises, "lstat").mockImplementation((async (file: fs.PathLike, options?: fs.StatOptions) => {
+			if (String(file).endsWith("momo-windows-setup.exe")) {
+				throw Object.assign(new Error("EACCES: permission denied"), { code: "EACCES" });
+			}
+			return lstat(file, options);
+		}) as typeof fs.promises.lstat);
+		const pruned = await pruneInstallerCache(root, "0.7.1");
+		expect(pruned.failed.map(failure => path.basename(failure.file))).toEqual(["momo-windows-setup.exe"]);
+		expect(left(root)).toEqual([SETUP, `${SETUP}.version`]);
+	});
+
+	it("never reads a marker that is a link: what it points to decides nothing", async () => {
+		const elsewhere = folder();
+		const outside = path.join(elsewhere, "version");
+		fs.writeFileSync(outside, "0.7.0");
+		const root = cacheWith({ [SETUP]: "x" });
+		try {
+			fs.symlinkSync(outside, path.join(root, `${SETUP}.version`), "file");
+		} catch (error) {
+			// Windows without Developer Mode cannot make file links; a junction cannot point at a file.
+			if ((error as NodeJS.ErrnoException).code === "EPERM") return;
+			throw error;
+		}
+		await pruneInstallerCache(root, "0.7.1");
+		expect(left(root)).toEqual([SETUP]);
+		expect(fs.readFileSync(outside, "utf8")).toBe("0.7.0");
+	});
+
+	it("writes the marker and the partial as new files, never through a hard link to a file elsewhere", async () => {
+		const elsewhere = folder();
+		const outsideMarker = path.join(elsewhere, "marker");
+		const outsidePartial = path.join(elsewhere, "partial");
+		fs.writeFileSync(outsideMarker, "0.8.0");
+		fs.writeFileSync(outsidePartial, "keep me");
+		const root = cacheWith({ "pending/.keep": "" });
+		fs.linkSync(outsidePartial, path.join(root, `${SETUP}.partial`));
+		fs.linkSync(outsideMarker, path.join(root, `${SETUP}.version`));
+		const prepared = await prepareInstallerDownload(root, "0.7.1", "0.8.0");
+		// The marker already names the target, but the partial is a second name of another file: it goes.
+		expect(fs.existsSync(`${prepared.file}.partial`)).toBe(false);
+		await prepared.release();
+		fs.writeFileSync(outsideMarker, "0.7.9");
+		fs.rmSync(`${prepared.file}.version`);
+		fs.linkSync(outsideMarker, `${prepared.file}.version`);
+		const next = await prepareInstallerDownload(root, "0.7.1", "0.8.0");
+		await next.release();
+		expect(fs.readFileSync(`${next.file}.version`, "utf8")).toBe("0.8.0");
+		expect(fs.statSync(`${next.file}.version`).nlink).toBe(1);
+		expect(fs.readFileSync(outsideMarker, "utf8")).toBe("0.7.9");
+		expect(fs.readFileSync(outsidePartial, "utf8")).toBe("keep me");
+		expect(left(root)).toEqual(["pending/.keep", `${SETUP}.version`]);
+	});
+
+	it("keeps a plain partial of the release being downloaded, so the download continues it", async () => {
+		const root = cacheWith({ [`${SETUP}.version`]: "0.8.0", [`${SETUP}.partial`]: "bytes so far" });
+		const prepared = await prepareInstallerDownload(root, "0.7.1", "0.8.0");
+		await prepared.release();
+		expect(fs.readFileSync(`${prepared.file}.partial`, "utf8")).toBe("bytes so far");
+	});
+
 	it("writes no marker through a link where the download's files go", async () => {
 		const root = cacheWith({ "pending/.keep": "" });
 		const elsewhere = folder();
@@ -214,14 +277,72 @@ describe("the cache's lock between Momo processes", () => {
 		expect(left(root)).toEqual([]);
 	});
 
-	it("takes over a lock nobody touched for longer than the stale time", async () => {
-		const root = cacheWith(installed());
+	/** A process id that was running and has ended. */
+	async function deadPid(): Promise<number> {
+		const child = spawn(process.execPath, ["-e", ""], { stdio: "ignore" });
+		await new Promise(resolve => child.once("exit", resolve));
+		return child.pid as number;
+	}
+
+	/** Writes the lock with `text`, last touched `age` ms ago. */
+	function lockWith(root: string, text: string, age = 0): string {
 		const lock = path.join(root, CACHE_LOCK);
-		fs.writeFileSync(lock, JSON.stringify({ pid: process.pid, token: "hung" }));
-		const long = new Date(Date.now() - LOCK_STALE_MS - 1_000);
-		fs.utimesSync(lock, long, long);
-		expect((await pruneInstallerCache(root, "0.7.1")).skipped).toBeUndefined();
-		expect(left(root)).toEqual([]);
+		fs.writeFileSync(lock, text);
+		const at = new Date(Date.now() - age);
+		fs.utimesSync(lock, at, at);
+		return lock;
+	}
+
+	it("never takes over a lock whose process is alive, however long nobody touched it", async () => {
+		const root = cacheWith(installed());
+		lockWith(root, JSON.stringify({ pid: process.pid, token: "busy" }), LOCK_STALE_MS + 1_000);
+		expect(await pruneInstallerCache(root, "0.7.1")).toMatchObject({ removed: [], skipped: "locked" });
+		expect(left(root)).toEqual([CACHE_LOCK, NSIS_SELF_COPY, SETUP, `${SETUP}.version`].sort());
+	});
+
+	it("takes over a lock naming no process (null, not an object, half written) only once nobody touched it", async () => {
+		for (const text of ["null", "[1]", "42", '"x"', '{"pid":', ""]) {
+			const root = cacheWith(installed());
+			lockWith(root, text);
+			expect(await pruneInstallerCache(root, "0.7.1"), text).toMatchObject({ removed: [], skipped: "locked" });
+			lockWith(root, text, LOCK_STALE_MS + 1_000);
+			expect((await pruneInstallerCache(root, "0.7.1")).skipped, text).toBeUndefined();
+			expect(left(root), text).toEqual([]);
+		}
+	});
+
+	it("several takers of a dead process's lock at once: exactly one holds it, and no renamed lock is left", async () => {
+		const pid = await deadPid();
+		for (let round = 0; round < 25; round++) {
+			const root = cacheWith({});
+			lockWith(root, JSON.stringify({ pid, token: "gone" }));
+			const takers = await Promise.all([1, 2, 3, 4].map(() => takeCacheLock(root, 100)));
+			expect(takers.filter(Boolean), `round ${round}`).toHaveLength(1);
+			expect(fs.readdirSync(root)).toEqual([CACHE_LOCK]);
+			await takers.find(Boolean)?.();
+			expect(fs.readdirSync(root)).toEqual([]);
+		}
+	});
+
+	it("a reclaim guard its process left behind does not keep a dead process's lock forever", async () => {
+		const root = cacheWith(installed());
+		const pid = await deadPid();
+		lockWith(root, JSON.stringify({ pid, token: "gone" }));
+		fs.writeFileSync(path.join(root, `${CACHE_LOCK}.reclaim`), JSON.stringify({ pid, token: "reclaimer" }));
+		const release = await takeCacheLock(root, 1_000);
+		expect(release).toBeDefined();
+		expect(fs.readdirSync(root).filter(name => name.startsWith(CACHE_LOCK))).toEqual([CACHE_LOCK]);
+		await release?.();
+	});
+
+	it("a pass removes a renamed lock a crash left, and a marker a crash left half made", async () => {
+		const root = cacheWith({
+			[`${CACHE_LOCK}.0f0e0d0c-0b0a-4908-8706-050403020100.stale`]: "{}",
+			[`${SETUP}.version.0f0e0d0c-0b0a-4908-8706-050403020100.tmp`]: "0.8",
+			"momo-updater.lock.other": "x",
+		});
+		await pruneInstallerCache(root, "0.7.1");
+		expect(left(root)).toEqual(["momo-updater.lock.other"]);
 	});
 
 	it("two takers at once: exactly one holds the lock", async () => {

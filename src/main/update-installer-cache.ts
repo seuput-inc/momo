@@ -7,13 +7,14 @@
  *
  * The folder is per Windows account, not per Momo profile, so two Momo processes (two user-data profiles) share it.
  * Every pass and every download, from its marker write to its last byte, holds `momo-updater.lock` (created
- * exclusively; its holder touches it every quarter of `LOCK_STALE_MS`, and a lock whose process is gone, or untouched
- * for longer than that, is taken over). The cache and `pending\` are used only when each is a
- * real folder, never a link or junction leading elsewhere, and only the files the updater itself writes are removed.
+ * exclusively; its holder touches it every quarter of `LOCK_STALE_MS`). A lock is taken over only when its process is
+ * gone, or when it names no process and was untouched for longer than that, one taker at a time (`clearStaleLock`); a
+ * live holder keeps it however long it takes. The cache and `pending\` are used only when each is a real folder, never a
+ * link or junction leading elsewhere, and only the files the updater itself writes are removed.
  */
 
 import { randomUUID } from "node:crypto";
-import { promises as fs } from "node:fs";
+import { promises as fs, type Stats } from "node:fs";
 import * as path from "node:path";
 import { compareVersions } from "../shared/version";
 import { UPDATE_ASSETS } from "./update-release";
@@ -30,11 +31,17 @@ export const LOCK_STALE_MS = 60_000;
 /** How long a download waits for another process's pass before it gives up (the next check tries again). */
 const LOCK_WAIT_MS = 10_000;
 
+/** A dead reclaim guard is renamed to such a name first, then removed; one a crash left is removed by a pass. */
+const LOCK_TOMB = /^momo-updater\.lock\.[0-9a-f-]{36}\.stale$/;
+
 /**
  * What electron-updater left in `pending\` before Momo fetched its own setup: its record of the update and the setup it
  * downloaded under the release's NSIS name (`momo-${version}-setup.exe`, `electron-builder.win.yml`), finished or not.
  */
 const LEGACY_PENDING = /^(?:update-info\.json|(?:temp-)?momo-\d+\.\d+\.\d+(?:-[0-9a-z.-]+)?-setup\.exe)$/;
+
+/** What follows `<setup>.version.` in the name of a marker being written. */
+const MARKER_TEMP = /^[0-9a-f-]{36}\.tmp$/;
 
 export interface PrunedInstallerCache {
 	readonly removed: string[];
@@ -77,6 +84,9 @@ function pendingRole(name: string, key: (name: string) => string): Role | undefi
 	if (own === key(setup)) return "setup";
 	if (own === key(`${setup}.version`)) return "marker";
 	if (own === key(`${setup}.partial`)) return "partial";
+	// A marker being written when its process ended (`prepareInstallerDownload`).
+	if (own.startsWith(key(`${setup}.version.`)) && MARKER_TEMP.test(own.slice(setup.length + ".version.".length)))
+		return "leftover";
 	return LEGACY_PENDING.test(own) ? "leftover" : undefined;
 }
 
@@ -109,11 +119,6 @@ async function ownPending(root: string, pending: string, key: (name: string) => 
 // ---------------------------------------------------------------------------------------------------------------
 // The lock shared by every Momo process on this Windows account.
 
-interface LockOwner {
-	readonly pid?: unknown;
-	readonly token?: unknown;
-}
-
 function alive(pid: number): boolean {
 	try {
 		process.kill(pid, 0);
@@ -124,28 +129,84 @@ function alive(pid: number): boolean {
 	}
 }
 
-/** Removes the lock at `file` if its holder is gone or hung, and says so; a lock still held stays. */
-async function clearStaleLock(file: string, now: number): Promise<boolean> {
-	const stat = await fs.lstat(file).catch(() => undefined);
-	if (!stat) return true;
-	if (!stat.isFile()) return false;
-	// Unreadable (being written, or held open by its writer): only its age tells.
-	const text = await fs.readFile(file, "utf8").catch(() => undefined);
-	let owner: LockOwner = {};
+/** The live-or-dead process a lock's text names; undefined when the text names none (unreadable, half written, not ours). */
+function lockPid(text: string | undefined): number | undefined {
+	let owner: unknown;
 	try {
-		owner = JSON.parse(text ?? "") as LockOwner;
+		owner = JSON.parse(text ?? "");
 	} catch {
-		// Half written, or by something else: only its age tells.
+		return undefined;
 	}
-	const pid = typeof owner.pid === "number" && Number.isInteger(owner.pid) && owner.pid > 0 ? owner.pid : undefined;
-	const old = now - stat.mtimeMs > LOCK_STALE_MS;
-	if (!old && (pid === undefined || alive(pid))) return false;
-	// Another process may have taken it over meanwhile: remove only the lock that was judged.
-	if (text !== undefined && (await fs.readFile(file, "utf8").catch(() => undefined)) !== text) return false;
-	return fs.rm(file, { force: true }).then(
-		() => true,
-		() => false,
-	);
+	if (typeof owner !== "object" || owner === null || Array.isArray(owner)) return undefined;
+	const pid = (owner as { pid?: unknown }).pid;
+	return typeof pid === "number" && Number.isInteger(pid) && pid > 0 ? pid : undefined;
+}
+
+/** A lock as it was looked at: null when it is not there, undefined when it is not a plain file or cannot be looked at. */
+async function lookAt(file: string): Promise<{ readonly stat: Stats; readonly text?: string } | null | undefined> {
+	const stat = await fs.lstat(file).catch((error: unknown) => (errorCode(error) === "ENOENT" ? null : undefined));
+	if (!stat?.isFile()) return stat === null ? null : undefined;
+	return { stat, text: await fs.readFile(file, "utf8").catch(() => undefined) };
+}
+
+/** Its process is gone, or it names none and nobody touched it for `LOCK_STALE_MS`. A live holder's lock is never stale. */
+function stale(lock: { readonly stat: Stats; readonly text?: string }, now: number): boolean {
+	const pid = lockPid(lock.text);
+	return pid === undefined ? now - lock.stat.mtimeMs > LOCK_STALE_MS : !alive(pid);
+}
+
+/**
+ * Removes the reclaim guard at `guard` that a process ended holding. It is renamed to a name of this call's own first,
+ * and put back when what was renamed is not the guard judged (another process took a new one meanwhile).
+ */
+async function dropDeadGuard(guard: string, now: number): Promise<void> {
+	const seen = await lookAt(guard);
+	if (!seen || !stale(seen, now)) return;
+	const tomb = path.join(path.dirname(guard), `${CACHE_LOCK}.${randomUUID()}.stale`);
+	try {
+		await fs.rename(guard, tomb);
+	} catch {
+		return;
+	}
+	const moved = await lookAt(tomb);
+	const judged =
+		moved?.stat.ino === seen.stat.ino &&
+		moved.stat.mtimeMs === seen.stat.mtimeMs &&
+		(seen.text === undefined || moved.text === seen.text);
+	if (!judged) await fs.link(tomb, guard).catch(() => undefined);
+	await fs.rm(tomb, { force: true }).catch(() => undefined);
+}
+
+/**
+ * Removes the lock at `file` if it is stale (`stale`), and says so; a lock whose process is alive stays. Processes
+ * taking over a lock go one at a time, each holding `<lock>.reclaim` (created exclusively) while it looks at the lock
+ * again and removes it: the lock cannot change between that look and the removal, since only its holder, which is gone,
+ * or the guard's holder removes it. So two takers of one stale lock never remove the lock a third has just taken.
+ */
+async function clearStaleLock(file: string, now: number): Promise<boolean> {
+	const seen = await lookAt(file);
+	if (seen === null) return true;
+	if (!seen || !stale(seen, now)) return false;
+	const guard = `${file}.reclaim`;
+	const token = randomUUID();
+	try {
+		await fs.writeFile(guard, JSON.stringify({ pid: process.pid, token }), { flag: "wx" });
+	} catch (error) {
+		if (errorCode(error) === "EEXIST") await dropDeadGuard(guard, now);
+		return false;
+	}
+	try {
+		const again = await lookAt(file);
+		if (again === null) return true;
+		if (!again || !stale(again, Date.now())) return false;
+		return await fs.unlink(file).then(
+			() => true,
+			(error: unknown) => errorCode(error) === "ENOENT",
+		);
+	} finally {
+		const text = await fs.readFile(guard, "utf8").catch(() => "");
+		if (text.includes(token)) await fs.rm(guard, { force: true }).catch(() => undefined);
+	}
 }
 
 /** Takes the cache's lock, waiting up to `wait` ms; the returned function lets it go. Undefined: another process holds it. */
@@ -180,13 +241,19 @@ export async function takeCacheLock(root: string, wait = 0): Promise<(() => Prom
 
 const NOTHING: PrunedInstallerCache = { removed: [], bytes: 0, failed: [] };
 
-/** Removes `file` if it is a plain file; true once it is gone (or never was). */
+/** Removes `file` if it is a plain file; true once it is gone (or never was). A file that cannot be looked at stays. */
 async function removeFile(
 	file: string,
 	out: { removed: string[]; failed: { file: string; reason: string }[]; bytes: number },
 ): Promise<boolean> {
-	const stat = await fs.lstat(file).catch(() => undefined);
-	if (!stat) return true;
+	let stat: Stats;
+	try {
+		stat = await fs.lstat(file);
+	} catch (error) {
+		if (errorCode(error) === "ENOENT") return true;
+		out.failed.push({ file, reason: reasonOf(error) });
+		return false;
+	}
 	if (!stat.isFile()) return false;
 	try {
 		await fs.rm(file);
@@ -212,7 +279,7 @@ async function prune(
 ): Promise<PrunedInstallerCache> {
 	const out = { removed: [] as string[], failed: [] as { file: string; reason: string }[], bytes: 0 };
 	for (const name of await names(root)) {
-		if (key(name) === key(NSIS_SELF_COPY)) await removeFile(path.join(root, name), out);
+		if (key(name) === key(NSIS_SELF_COPY) || LOCK_TOMB.test(name)) await removeFile(path.join(root, name), out);
 	}
 	if (pending === undefined) return out;
 	const byRole = new Map<Role, string[]>();
@@ -225,11 +292,15 @@ async function prune(
 	// Two markers can only be names differing in case on a folder that tells them apart: whose is unknown, so all stay.
 	if (markers.length !== 1) return out;
 	const marker = markers[0] as string;
-	const readMarker = () =>
-		fs.readFile(marker, "utf8").then(
+	// Read only a plain file: a link would make another file's text decide what goes.
+	const readMarker = async () => {
+		const stat = await fs.lstat(marker).catch(() => undefined);
+		if (!stat?.isFile() || stat.isSymbolicLink()) return undefined;
+		return fs.readFile(marker, "utf8").then(
 			text => text.trim(),
 			() => undefined,
 		);
+	};
 	const written = await readMarker();
 	const order = written ? compareVersions(written, version) : null;
 	// A setup without a version nobody knows (one put there by hand, as the release's installed-update check does), and
@@ -305,15 +376,33 @@ export async function prepareInstallerDownload(
 		const pruned = await prune(root, pending, current, key);
 		const file = path.join(pending, UPDATE_ASSETS.windows);
 		const marker = `${file}.version`;
+		const partial = `${file}.partial`;
 		// The download writes through these names: one that is a link would carry the writes elsewhere.
-		for (const own of [file, marker, `${file}.partial`]) {
-			const stat = await fs.lstat(own).catch(() => undefined);
-			if (stat && !stat.isFile()) throw new InstallerCacheError("unsafe", `${own} is not a plain file`);
+		const stats = new Map<string, Stats | undefined>();
+		for (const own of [file, marker, partial]) {
+			const stat = await fs.lstat(own).catch((error: unknown) => {
+				if (errorCode(error) === "ENOENT") return undefined;
+				throw error;
+			});
+			if (stat && (!stat.isFile() || stat.isSymbolicLink())) {
+				throw new InstallerCacheError("unsafe", `${own} is not a plain file`);
+			}
+			stats.set(own, stat);
 		}
-		const kept = await fs.readFile(marker, "utf8").catch(() => "");
+		const kept = stats.get(marker) ? await fs.readFile(marker, "utf8").catch(() => "") : "";
+		// The download appends to the partial: a partial of another release, or one that is a second name of a file
+		// (a hard link) elsewhere, goes first, so the download starts a new file of its own.
+		const partialStat = stats.get(partial);
+		if (partialStat && (kept !== target || partialStat.nlink !== 1)) await fs.unlink(partial);
 		if (kept !== target) {
-			await fs.rm(`${file}.partial`, { force: true });
-			await fs.writeFile(marker, target);
+			// A new file renamed over the marker: never written through a second name of another file.
+			const temp = `${marker}.${randomUUID()}.tmp`;
+			try {
+				await fs.writeFile(temp, target, { flag: "wx" });
+				await fs.rename(temp, marker);
+			} finally {
+				await fs.rm(temp, { force: true }).catch(() => undefined);
+			}
 		}
 		held = true;
 		return { file, pruned, release };
