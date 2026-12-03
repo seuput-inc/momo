@@ -17,7 +17,10 @@ use serde_json::{Map, Number, Value, json};
 
 use super::host::{BATCH_BYTES, BATCH_PAGES, CONCLUSION_BATCH, Raw, by_place, clean, input, place};
 use super::state::{HostState, IdentityPass};
-use super::store::{Index, ProjectNames, Store, at, position, read_conclusions};
+use super::store::{
+    Index, ProjectNames, Store, at, detect_ambiguous_projects, position, project_key,
+    project_key_of_page_key, read_conclusions,
+};
 use super::wire::{ConclusionCursor, ConclusionWire, Cursor, Invalid, PageWire, Source};
 use super::{Instance, Link};
 use crate::aimemory::client::ambiguous_project;
@@ -97,6 +100,12 @@ struct Round<'a> {
     report: Report,
     /// `(step, workspace, project)` warnings already logged this round, so batches do not spam repeats.
     skipped_logged: HashSet<(String, String, String)>,
+    /// Page keys whose local pull apply failed this round: never pushed with stale content in the same round.
+    pull_failed_keys: HashSet<String>,
+    /// Ambiguous project keys the host reported on this round's pull/conclusions replies.
+    host_ambiguous: HashSet<String>,
+    /// Whether the host answered at least one pull or conclusions.pull this round with its current ambiguous set.
+    host_reported_ambiguous: bool,
 }
 
 /// One round with `host`: pages, then conclusions, each pull then push. None when nothing ran (memory off here or
@@ -112,6 +121,9 @@ pub async fn round(instance: &Instance, host: &str, here: Here) -> Option<Report
         self_id: here.self_id,
         report: Report::default(),
         skipped_logged: HashSet::new(),
+        pull_failed_keys: HashSet::new(),
+        host_ambiguous: HashSet::new(),
+        host_reported_ambiguous: false,
     };
     start_identity_pass(&mut state, &here.now);
     let mut stopped = false;
@@ -273,6 +285,16 @@ fn items<'v>(
         .ok_or(Invalid(what))
 }
 
+fn optional_strings(object: &Map<String, Value>, name: &str) -> HashSet<String> {
+    object
+        .get(name)
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|item| item.as_str().map(str::to_owned))
+        .collect()
+}
+
 /// A hash on the link (`MemoryHash`) or null.
 fn hash(value: Option<&Value>, what: &'static str) -> Result<Option<String>, Invalid> {
     match value {
@@ -326,8 +348,48 @@ impl Round<'_> {
         }
     }
 
+    async fn reconcile_local_recovery(&self, state: &mut HostState) -> Result<(), Fault> {
+        let needs_check = !state.ambiguous_recovery.local_pull_projects.is_empty()
+            || !state
+                .ambiguous_recovery
+                .local_conclusion_pull_projects
+                .is_empty()
+            || !state
+                .ambiguous_recovery
+                .local_conclusion_push_projects
+                .is_empty();
+        if !needs_check {
+            return Ok(());
+        }
+        let names = ProjectNames::read(&self.store).await?;
+        let local_ambiguous = detect_ambiguous_projects(&self.store, &names).await?;
+        if state
+            .ambiguous_recovery
+            .reconcile_local_pull(&local_ambiguous)
+        {
+            state.pull = None;
+        }
+        if state
+            .ambiguous_recovery
+            .reconcile_local_conclusion_pull(&local_ambiguous)
+        {
+            state.conclusions.native = 0;
+            state.conclusions.synced = 0;
+        }
+        if state
+            .ambiguous_recovery
+            .reconcile_local_conclusion_push(&local_ambiguous)
+        {
+            state.conclusions_sent.native = 0;
+            state.conclusions_sent.synced = 0;
+        }
+        Ok(())
+    }
+
     async fn pull(&mut self, state: &mut HostState) -> Result<(), Stop> {
         const WHAT: &str = "memory pull reply";
+        self.reconcile_local_recovery(state).await?;
+        let mut retried_resolved = false;
         for _ in 0..MAX_PULL_BATCHES {
             let reply = self
                 .link
@@ -341,8 +403,18 @@ impl Round<'_> {
                 .collect::<Result<Vec<_>, _>>()?;
             let next = Cursor::parse(reply.get("next").ok_or(Invalid(WHAT))?)?;
             let more = flag(reply, "more", WHAT)?;
+            let reply_skipped = optional_strings(reply, "skippedProjects");
             if !memory {
                 return Err(Stop::Off);
+            }
+            self.host_reported_ambiguous = true;
+            self.host_ambiguous.extend(reply_skipped.iter().cloned());
+            let resolved_host = state.ambiguous_recovery.reconcile_host_pull(&reply_skipped);
+            state.ambiguous_recovery.record_host_pull(reply_skipped);
+            if resolved_host && state.pull.is_some() && !retried_resolved {
+                retried_resolved = true;
+                state.pull = None;
+                continue;
             }
             let local = Index::read(&self.store).await?;
             self.log_skipped_index("pull", &local);
@@ -356,13 +428,18 @@ impl Round<'_> {
                     key: page.key(),
                 };
                 if let Some(here) = names.localize(page) {
-                    let (workspace, project, path) = (
+                    let (workspace, project, path, local_key) = (
                         here.workspace.clone(),
                         here.project.clone(),
                         here.path.clone(),
+                        here.key(),
                     );
                     if let Err(fault) = self.take(state, here, &local, &mut names).await {
+                        self.pull_failed_keys.insert(local_key);
                         if ambiguous_project(&fault) {
+                            state
+                                .ambiguous_recovery
+                                .record_local_pull(project_key(&workspace, &project));
                             self.log_skipped_project(
                                 "pull",
                                 &workspace,
@@ -390,7 +467,8 @@ impl Round<'_> {
         Ok(())
     }
 
-    /// Settle one of the host's pages here.
+    /// Settle one of the host's pages here. Never updates `state.saw` to `page.hash` before the page is actually
+    /// settled locally, so a failed apply cannot arm a subsequent `push` with a matching `expect` hash.
     async fn take(
         &mut self,
         state: &mut HostState,
@@ -402,12 +480,12 @@ impl Round<'_> {
         let base = state
             .base(&key)
             .map(|(mine, theirs)| (mine.to_owned(), theirs.to_owned()));
-        state.saw(&key, &page.hash);
         // The host's copy has not changed since the two agreed: anything changed here goes out with the push.
         if base
             .as_ref()
             .is_some_and(|(_, theirs)| *theirs == page.hash)
         {
+            state.saw(&key, &page.hash);
             return Ok(());
         }
         let Some(held) = local.get(&key) else {
@@ -417,6 +495,7 @@ impl Round<'_> {
         let mine = copy.hash();
         if mine == page.hash {
             state.agree(&key, &mine, &page.hash);
+            state.saw(&key, &page.hash);
             state.unpend(&key);
             return Ok(());
         }
@@ -442,6 +521,7 @@ impl Round<'_> {
         if theirs {
             return self.write(state, page, copy.page.id, names).await;
         }
+        state.saw(&key, &page.hash);
         state.pend(&key);
         Ok(())
     }
@@ -482,6 +562,20 @@ impl Round<'_> {
     async fn push(&mut self, state: &mut HostState) -> Result<(), Stop> {
         let local = Index::read(&self.store).await?;
         self.log_skipped_index("push", &local);
+        let mut current_skipped: HashSet<String> = local
+            .skipped
+            .iter()
+            .map(|skipped| project_key(&skipped.workspace, &skipped.project))
+            .collect();
+        if state
+            .ambiguous_recovery
+            .reconcile_local_push(&current_skipped)
+        {
+            state.push = String::new();
+        }
+        state
+            .ambiguous_recovery
+            .record_local_push(current_skipped.iter().cloned());
         let mut names = ProjectNames::read(&self.store).await?;
         let pending: HashSet<String> = state.pending.iter().cloned().collect();
         let mut candidates: Vec<&super::store::Entry> = local
@@ -499,11 +593,23 @@ impl Round<'_> {
             if js_order(&entry.at, &newest).is_gt() {
                 newest.clone_from(&entry.at);
             }
-            // The push time moves on past it: offer transient failures again next round, but skip a permanent
-            // ambiguous-project refusal instead of churning `pending`.
+            // Never push a stale local edit for a page whose newer host version failed to apply locally this round.
+            if self.pull_failed_keys.contains(&entry.key) {
+                state.pend(&entry.key);
+                continue;
+            }
+            // The push time moves on past it: offer transient failures again next round, and record permanent
+            // ambiguous-project refusals in recovery state so resolving the collision replays them.
             let copy = match self.store.page_copy(&entry.at_ref).await {
                 Ok(copy) => copy,
                 Err(fault) if ambiguous_project(&fault) => {
+                    let pk = project_key(
+                        &entry.at_ref.project.workspace,
+                        &entry.at_ref.project.project,
+                    );
+                    current_skipped.insert(pk.clone());
+                    state.ambiguous_recovery.record_local_push([pk]);
+                    state.pend(&entry.key);
                     self.log_skipped_project(
                         "push",
                         &entry.at_ref.project.workspace,
@@ -549,8 +655,20 @@ impl Round<'_> {
         }
         self.flush(state, batch, &mut names).await?;
         state.push = newest;
-        // A page deleted here since it was left pending has nothing more to offer.
-        state.pending.retain(|key| local.has(key));
+        // A page deleted here since it was left pending has nothing more to offer, but keep keys whose project was
+        // omitted from `Index::read` due to an ambiguous name so they survive until the collision is resolved.
+        let skipped_recovery: HashSet<&str> = state
+            .ambiguous_recovery
+            .local_push_projects
+            .iter()
+            .map(String::as_str)
+            .collect();
+        state.pending.retain(|key| {
+            local.has(key)
+                || project_key_of_page_key(key).is_some_and(|pk| {
+                    current_skipped.contains(&pk) || skipped_recovery.contains(pk.as_str())
+                })
+        });
         Ok(())
     }
 
@@ -609,6 +727,9 @@ impl Round<'_> {
                         self.log_skipped_index("push", &local);
                         if let Err(fault) = self.take(state, here, &local, names).await {
                             if ambiguous_project(&fault) {
+                                state
+                                    .ambiguous_recovery
+                                    .record_local_pull(project_key(&workspace, &project));
                                 self.log_skipped_project(
                                     "push",
                                     &workspace,
@@ -652,6 +773,22 @@ impl Round<'_> {
 
     async fn pull_conclusions(&mut self, state: &mut HostState) -> Result<(), Stop> {
         const WHAT: &str = "memory conclusion pull reply";
+        if !state
+            .ambiguous_recovery
+            .local_conclusion_pull_projects
+            .is_empty()
+        {
+            let names = ProjectNames::read(&self.store).await?;
+            let local_ambiguous = detect_ambiguous_projects(&self.store, &names).await?;
+            if state
+                .ambiguous_recovery
+                .reconcile_local_conclusion_pull(&local_ambiguous)
+            {
+                state.conclusions.native = 0;
+                state.conclusions.synced = 0;
+            }
+        }
+        let mut retried_resolved = false;
         for _ in 0..MAX_CONCLUSION_BATCHES {
             let since = serde_json::to_value(&state.conclusions).unwrap_or_default();
             let reply = self
@@ -670,8 +807,26 @@ impl Round<'_> {
                 .collect::<Result<Vec<_>, _>>()?;
             let next = ConclusionCursor::parse(reply.get("next").ok_or(Invalid(WHAT))?)?;
             let more = flag(reply, "more", WHAT)?;
+            let reply_skipped = optional_strings(reply, "skippedProjects");
             if !memory {
                 return Err(Stop::Off);
+            }
+            self.host_reported_ambiguous = true;
+            self.host_ambiguous.extend(reply_skipped.iter().cloned());
+            let resolved_host = state
+                .ambiguous_recovery
+                .reconcile_host_conclusions(&reply_skipped);
+            state
+                .ambiguous_recovery
+                .record_host_conclusions(reply_skipped);
+            if resolved_host
+                && (state.conclusions.native > 0 || state.conclusions.synced > 0)
+                && !retried_resolved
+            {
+                retried_resolved = true;
+                state.conclusions.native = 0;
+                state.conclusions.synced = 0;
+                continue;
             }
             // This computer's own coming back is never written; whatever the host says, nothing unredacted is.
             let names = ProjectNames::read(&self.store).await?;
@@ -692,7 +847,7 @@ impl Round<'_> {
                 .flatten()
                 .collect();
             // A transient group failure stops before the cursor moves so the batch retries; a permanent
-            // ambiguous-project refusal is skipped so healthy projects' conclusions still advance.
+            // ambiguous-project refusal is recorded for recovery and skipped so healthy projects still advance.
             for group in by_place(cleaned, |wire| wire) {
                 let first = &group[0];
                 let items: Vec<_> = group.iter().map(input).collect();
@@ -708,6 +863,12 @@ impl Round<'_> {
                 {
                     Ok(statuses) => statuses,
                     Err(fault) if ambiguous_project(&fault) => {
+                        state
+                            .ambiguous_recovery
+                            .record_local_conclusion_pull(project_key(
+                                &first.workspace,
+                                &first.project,
+                            ));
                         self.log_skipped_project(
                             "conclusions",
                             &first.workspace,
@@ -739,6 +900,21 @@ impl Round<'_> {
     async fn push_conclusions(&mut self, state: &mut HostState) -> Result<(), Stop> {
         const WHAT: &str = "memory conclusion push reply";
         let names = ProjectNames::read(&self.store).await?;
+        let local_ambiguous = detect_ambiguous_projects(&self.store, &names).await?;
+        let mut reset_sent = state
+            .ambiguous_recovery
+            .reconcile_local_conclusion_push(&local_ambiguous);
+        if self.host_reported_ambiguous
+            && state
+                .ambiguous_recovery
+                .reconcile_host_conclusion_push(&self.host_ambiguous)
+        {
+            reset_sent = true;
+        }
+        if reset_sent {
+            state.conclusions_sent.native = 0;
+            state.conclusions_sent.synced = 0;
+        }
         for source in [Source::Native, Source::Synced] {
             for _ in 0..MAX_CONCLUSION_BATCHES {
                 let sent = &mut state.conclusions_sent;
@@ -776,8 +952,25 @@ impl Round<'_> {
                         offered.push(false);
                         continue;
                     };
-                    offered.push(true);
                     let repository = names.repository_of(&row.workspace, &row.project).cloned();
+                    // Never export an identity-less conclusion whose bare project name is ambiguous on this computer:
+                    // the peer could hold a different repository under that bare name.
+                    if repository.is_none() {
+                        let pk = project_key(&row.workspace, &row.project);
+                        if local_ambiguous.contains(&pk) {
+                            state.ambiguous_recovery.record_local_conclusion_push(pk);
+                            self.log_skipped_project(
+                                "conclusions-push",
+                                &row.workspace,
+                                &row.project,
+                                None,
+                                "ambiguous sender project withheld",
+                            );
+                            offered.push(false);
+                            continue;
+                        }
+                    }
+                    offered.push(true);
                     raws.push(Raw::of(row, origin, repository));
                 }
                 let mut cleaned = clean(&self.link.events, raws).await?.into_iter();
@@ -800,6 +993,7 @@ impl Round<'_> {
                         .await?;
                     let reply = object(&reply, WHAT)?;
                     let memory = flag(reply, "memory", WHAT)?;
+                    let reply_skipped = optional_strings(reply, "skippedProjects");
                     for result in items(reply, "results", WHAT)? {
                         match object(result, WHAT)?.get("status").and_then(Value::as_str) {
                             Some(status @ ("written" | "same" | "skipped" | "failed")) => {
@@ -811,6 +1005,9 @@ impl Round<'_> {
                     if !memory {
                         return Err(Stop::Off);
                     }
+                    state
+                        .ambiguous_recovery
+                        .record_host_conclusion_push(reply_skipped);
                     self.report.conclusions.pushed += statuses
                         .iter()
                         .filter(|status| *status == "written")

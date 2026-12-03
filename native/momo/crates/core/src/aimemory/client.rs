@@ -44,6 +44,36 @@ pub struct Client {
     token: OnceCell<Option<String>>,
 }
 
+/// Structured HTTP refusal codes produced by [`Client::send`].
+pub const CODE_AMBIGUOUS_PROJECT: &str = "memory_ambiguous_project";
+pub const CODE_CONFLICT: &str = "memory_conflict";
+pub const CODE_NOT_FOUND: &str = "memory_not_found";
+pub const CODE_UNPROCESSABLE: &str = "memory_unprocessable";
+pub const CODE_REFUSED: &str = "memory_refused";
+
+/// Exact `ai-memory` wording for `ScopeResolutionError::ProjectNameAmbiguous` and `StoreError::ProjectNameAmbiguous`.
+fn matches_ambiguous_project_message(error: &str) -> bool {
+    if let Some(rest) = error.strip_prefix("project '") {
+        return rest.contains("' is ambiguous in workspace '");
+    }
+    if let Some(rest) = error.strip_prefix("project name '") {
+        return rest.contains("' is ambiguous in this workspace");
+    }
+    false
+}
+
+/// Classifies a non-2xx HTTP response from the memory server using both status code and structured error wording so
+/// literal project names (e.g. `"this is ambiguous"`, `"not found"`) never trigger false positives.
+pub fn classify_http_error(status: u16, error: &str) -> &'static str {
+    match status {
+        400 if matches_ambiguous_project_message(error) => CODE_AMBIGUOUS_PROJECT,
+        404 => CODE_NOT_FOUND,
+        409 => CODE_CONFLICT,
+        422 => CODE_UNPROCESSABLE,
+        _ => CODE_REFUSED,
+    }
+}
+
 /// Nothing answered at the server's address: no URL known, the connection refused or broken.
 pub fn down() -> Fault {
     Fault::new("memory_down", "Memory is not running")
@@ -170,12 +200,11 @@ impl Client {
         };
         if !(200..300).contains(&response.status) {
             let detail = parse(&response.body).unwrap_or_default();
-            return Err(match text(get(&detail, "error")) {
-                "" => Fault::new(
-                    "memory_refused",
-                    format!("Memory answered {}", response.status),
-                ),
-                error => self.fault("memory_refused", error),
+            let error = text(get(&detail, "error"));
+            let code = classify_http_error(response.status, error);
+            return Err(match error {
+                "" => Fault::new(code, format!("Memory answered {}", response.status)),
+                error => self.fault(code, error),
             });
         }
         parse(&response.body).map_err(|error| Fault::new("memory_json", error.to_string()))
@@ -216,10 +245,10 @@ pub fn precondition(fault: &Fault) -> bool {
     fault.message.to_ascii_lowercase().contains("precondition")
 }
 
-/// The server refused a project name as ambiguous because more than one project answers to it (e.g. a captured
-/// project whose name collides with another project's canonical or legacy key).
+/// The server refused a project name as ambiguous (`400 Bad Request` with `ProjectNameAmbiguous` wording, e.g. a
+/// captured project whose name collides with another project's canonical or legacy key).
 pub fn ambiguous_project(fault: &Fault) -> bool {
-    fault.code == "memory_refused" && fault.message.to_ascii_lowercase().contains("is ambiguous")
+    fault.code == CODE_AMBIGUOUS_PROJECT
 }
 
 /// Runs `jobs` side by side and answers their results in the order given, as `Promise.all` over them did. Dropping
@@ -306,5 +335,82 @@ mod tests {
             .unwrap();
         assert_eq!(answer, json!([{"name": "p"}]));
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn classifies_http_status_and_structured_error_without_project_name_false_positives() {
+        assert_eq!(
+            classify_http_error(
+                400,
+                "project 'legacy-proj' is ambiguous in workspace 'default': it is the name of project 'legacy-proj' and the legacy key of project 'org-legacy-proj'"
+            ),
+            CODE_AMBIGUOUS_PROJECT
+        );
+        assert_eq!(
+            classify_http_error(
+                400,
+                "project name 'legacy-proj' is ambiguous in this workspace"
+            ),
+            CODE_AMBIGUOUS_PROJECT
+        );
+        // Literal project name "this is ambiguous" must NEVER be misclassified as ambiguous_project.
+        assert_eq!(
+            classify_http_error(
+                404,
+                "project 'this is ambiguous' not found in workspace 'default'"
+            ),
+            CODE_NOT_FOUND
+        );
+        assert_eq!(
+            classify_http_error(
+                422,
+                "project name 'this is ambiguous' is already taken in this workspace"
+            ),
+            CODE_UNPROCESSABLE
+        );
+        assert_eq!(
+            classify_http_error(500, "internal server error: this is ambiguous"),
+            CODE_REFUSED
+        );
+        assert_eq!(
+            classify_http_error(400, "invalid workspace name: this is ambiguous"),
+            CODE_REFUSED
+        );
+        // Literal project name "not found" returning 422 stays unprocessable, not 404.
+        assert_eq!(
+            classify_http_error(
+                422,
+                "project name 'not found' is already taken in this workspace"
+            ),
+            CODE_UNPROCESSABLE
+        );
+        assert_eq!(
+            classify_http_error(
+                409,
+                "invalid state: project 1234 was captured into; it is not renamed"
+            ),
+            CODE_CONFLICT
+        );
+        assert_eq!(
+            classify_http_error(503, "service unavailable"),
+            CODE_REFUSED
+        );
+
+        assert!(ambiguous_project(&Fault::new(
+            CODE_AMBIGUOUS_PROJECT,
+            "project 'legacy-proj' is ambiguous in workspace 'default'"
+        )));
+        assert!(!ambiguous_project(&Fault::new(
+            CODE_NOT_FOUND,
+            "project 'this is ambiguous' not found in workspace 'default'"
+        )));
+        assert!(!ambiguous_project(&Fault::new(
+            CODE_REFUSED,
+            "project 'legacy-proj' is ambiguous in workspace 'default'"
+        )));
+        assert!(!ambiguous_project(&Fault::new(
+            "memory_down",
+            "Memory is not running"
+        )));
     }
 }

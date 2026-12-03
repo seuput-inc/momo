@@ -2,13 +2,13 @@
 //! question as main's `AiMemoryClient` asked it (the token is read again for each), the durable pages by key, how
 //! this server names each repository's project, and a conclusion stream read from a cursor.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use serde_json::Number;
 
 use super::wire::{Copy, PageWire, Source, is_durable_path, page_key};
-use crate::aimemory::client::{Client, Server, ambiguous_project};
+use crate::aimemory::client::{CODE_NOT_FOUND, Client, Server, ambiguous_project};
 use crate::aimemory::ops::{
     ConclusionInput, Conclusions, CopyInput, PageAt, PageRef, Project, ProjectRef, Repository,
 };
@@ -32,6 +32,10 @@ impl Store {
 
     pub async fn projects(&self) -> Result<Vec<Project>, Fault> {
         self.client().projects().await
+    }
+
+    pub async fn name_status(&self, project: &ProjectRef) -> Result<String, Fault> {
+        self.client().name_status(project).await
     }
 
     /// Every latest page, expired ones too: a retired page must cross as retired, never be missed and re-created.
@@ -94,6 +98,49 @@ impl Store {
             .write_conclusions(project, origin, items, repository)
             .await
     }
+}
+
+pub fn project_key(workspace: &str, project: &str) -> String {
+    format!("{workspace}\u{0}{project}")
+}
+
+/// Extracts `project_key(workspace, project)` from a `page_key(workspace, project, path)`.
+pub fn project_key_of_page_key(key: &str) -> Option<String> {
+    let mut parts = key.splitn(3, '\u{0}');
+    let workspace = parts.next()?;
+    let project = parts.next()?;
+    let _path = parts.next()?;
+    Some(project_key(workspace, project))
+}
+
+/// Matches `ai_memory_core::repository_identity::project_name_from`: invalid characters become `-`, runs collapse,
+/// ends are trimmed, empty becomes `"repository"`.
+fn project_name_from(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for c in raw.chars() {
+        let keep = c.is_alphanumeric() || matches!(c, '-' | '_' | '.');
+        let c = if keep { c } else { '-' };
+        if !(c == '-' && out.ends_with('-')) {
+            out.push(c);
+        }
+    }
+    let out = out.trim_matches('-').to_owned();
+    if out.is_empty() {
+        "repository".to_owned()
+    } else {
+        out
+    }
+}
+
+/// Derives `(canonical_name, legacy_name)` for a `git_remote` identity (`github.com/org/api` -> `org-api`, `api`),
+/// matching `ai_memory_core::repository_identity::{path_style_name, legacy_basename_name}`.
+fn git_remote_keys(identity: &str) -> (Option<String>, Option<String>) {
+    let mut segments = identity.split('/').filter(|segment| !segment.is_empty());
+    let _host = segments.next();
+    let rest: Vec<&str> = segments.collect();
+    let canonical = (!rest.is_empty()).then(|| project_name_from(&rest.join("-")));
+    let legacy = rest.last().map(|segment| project_name_from(segment));
+    (canonical, legacy)
 }
 
 pub fn at(workspace: &str, project: &str, path: &str) -> PageAt {
@@ -200,6 +247,12 @@ impl Index {
 pub struct ProjectNames {
     repository_of: HashMap<String, Repository>,
     name_of: HashMap<String, String>,
+    /// Project keys (`workspace\0name`) matched by more than one listed project via exact name, canonical key, or
+    /// legacy basename key.
+    catalog_ambiguous: HashSet<String>,
+    /// Listed identity-less non-reserved projects, probed via `/admin/project-coordinate` when needed to catch
+    /// collisions hidden from `/api/v1/projects` (e.g. restricted projects).
+    unclaimed: Vec<ProjectRef>,
 }
 
 /// The place an item names: its workspace, project and repository identity.
@@ -221,21 +274,51 @@ impl ProjectNames {
     pub async fn refresh(&mut self, store: &Store) -> Result<(), Fault> {
         self.repository_of.clear();
         self.name_of.clear();
+        self.catalog_ambiguous.clear();
+        self.unclaimed.clear();
+        let mut key_counts: HashMap<String, usize> = HashMap::new();
         for project in store.projects().await? {
-            let Some(identity) = project.identity.filter(|identity| !identity.is_empty()) else {
-                continue;
-            };
-            self.repository_of.insert(
-                format!("{}\u{0}{}", project.workspace, project.project),
-                Repository {
-                    identity: identity.clone(),
-                    source: project.identity_source.unwrap_or_default(),
-                },
-            );
-            self.name_of
-                .entry(format!("{}\u{0}{}", project.workspace, identity))
-                .or_insert(project.project);
+            let mut candidate_names: HashSet<String> = HashSet::new();
+            candidate_names.insert(project.project.clone());
+            let identity = project.identity.filter(|identity| !identity.is_empty());
+            if let Some(identity) = identity {
+                let source = project.identity_source.unwrap_or_default();
+                if source == "git_remote" {
+                    let (canonical, legacy) = git_remote_keys(&identity);
+                    if let Some(canonical) = canonical {
+                        candidate_names.insert(canonical);
+                    }
+                    if let Some(legacy) = legacy {
+                        candidate_names.insert(legacy);
+                    }
+                }
+                self.repository_of.insert(
+                    project_key(&project.workspace, &project.project),
+                    Repository {
+                        identity: identity.clone(),
+                        source,
+                    },
+                );
+                self.name_of
+                    .entry(format!("{}\u{0}{}", project.workspace, identity))
+                    .or_insert_with(|| project.project.clone());
+            } else if !project.project.starts_with('_') {
+                self.unclaimed.push(ProjectRef {
+                    workspace: project.workspace.clone(),
+                    project: project.project.clone(),
+                });
+            }
+            for candidate in candidate_names {
+                *key_counts
+                    .entry(project_key(&project.workspace, &candidate))
+                    .or_default() += 1;
+            }
         }
+        self.catalog_ambiguous = key_counts
+            .into_iter()
+            .filter(|(_, count)| *count > 1)
+            .map(|(key, _)| key)
+            .collect();
         Ok(())
     }
 
@@ -298,6 +381,34 @@ impl ProjectNames {
         }
         Ok(landed)
     }
+}
+
+/// Detects all ambiguous project keys (`workspace\0project`) on `store` by combining catalog collision detection from
+/// `/api/v1/projects` with `/admin/project-coordinate` probing on identity-less projects (gracefully skipping the
+/// coordinate probe on older servers that return 404).
+pub async fn detect_ambiguous_projects(
+    store: &Store,
+    names: &ProjectNames,
+) -> Result<HashSet<String>, Fault> {
+    let mut ambiguous = names.catalog_ambiguous.clone();
+    for at_project in &names.unclaimed {
+        let pk = project_key(&at_project.workspace, &at_project.project);
+        if ambiguous.contains(&pk) {
+            continue;
+        }
+        match store.name_status(at_project).await {
+            Ok(status) if status == "ambiguous" => {
+                ambiguous.insert(pk);
+            }
+            Ok(_) => {}
+            Err(fault) if fault.code == CODE_NOT_FOUND => break,
+            Err(fault) if fault.code == "memory_down" || fault.code == "memory_tls" => {
+                return Err(fault);
+            }
+            Err(_) => {}
+        }
+    }
+    Ok(ambiguous)
 }
 
 impl Located for PageWire {

@@ -13,6 +13,7 @@ use std::collections::HashSet;
 use serde::Serialize;
 
 use super::store::Store;
+use crate::aimemory::client::{CODE_CONFLICT, CODE_NOT_FOUND, CODE_UNPROCESSABLE};
 use crate::aimemory::ops::ProjectRef;
 use crate::server::Fault;
 
@@ -44,17 +45,21 @@ fn key(workspace: &str, project: &str) -> String {
     format!("{workspace}\u{0}{project}")
 }
 
-/// A refusal that trying another destination name cannot clear: a captured project (`ops.rs` 409), a missing route or
-/// project (404), or an unreachable server.
+/// A refusal that trying another destination name cannot clear: HTTP 409 Conflict (captured project, `ops.rs:6884`),
+/// HTTP 404 Not Found (missing route or vanished project), or an unreachable server. HTTP 422 (`already taken`) keeps
+/// retrying regardless of the project's literal name (e.g. a project named `"not found"`).
 fn is_permanent_rename_refusal(fault: &Fault) -> bool {
-    if fault.code == "memory_down" || fault.code == "memory_tls" {
-        return true;
+    match fault.code.as_ref() {
+        CODE_CONFLICT | CODE_NOT_FOUND | "memory_down" | "memory_tls" => true,
+        CODE_UNPROCESSABLE => false,
+        "memory_main" => {
+            let msg = fault.message.as_str();
+            msg == "Memory answered 409"
+                || msg == "Memory answered 404"
+                || msg.contains("was captured into; it is not renamed")
+        }
+        _ => false,
     }
-    let lower = fault.message.to_ascii_lowercase();
-    lower.contains("was captured into")
-        || lower.contains("answered 409")
-        || lower.contains("answered 404")
-        || lower.contains("not found")
 }
 
 pub async fn rename_ambiguous_projects(store: &Store) -> Result<NameRepair, Fault> {
@@ -294,6 +299,46 @@ mod tests {
                 workspace: "default".to_owned(),
                 from: "alpha".to_owned(),
                 to: "alpha-unclaimed-3".to_owned(),
+            }]
+        );
+        assert!(repair.refused.is_empty());
+    }
+
+    #[tokio::test]
+    async fn project_literally_named_not_found_still_retries_422_taken_candidates() {
+        let (server, _seen) = mock_server(|method, path, body| match (method, path) {
+            ("GET", "/api/v1/projects") => (
+                200,
+                json!([
+                    { "workspace_name": "default", "project_name": "not found", "page_count": 1, "last_updated": null, "project_id": "id-nf" },
+                ]),
+            ),
+            ("GET", p) if p.starts_with("/admin/project-coordinate") => {
+                (200, json!({ "status": "ambiguous" }))
+            }
+            ("POST", "/admin/rename-unclaimed-project") => {
+                if body["to"] == "not found-unclaimed" {
+                    (
+                        422,
+                        json!({ "error": "project name 'not found-unclaimed' is already taken in this workspace" }),
+                    )
+                } else {
+                    (200, json!({ "from": "not found", "to": body["to"] }))
+                }
+            }
+            _ => (404, json!({ "error": "not found" })),
+        })
+        .await;
+
+        let repair = rename_ambiguous_projects(&Store::http(server))
+            .await
+            .unwrap();
+        assert_eq!(
+            repair.renamed,
+            vec![RenamedProject {
+                workspace: "default".to_owned(),
+                from: "not found".to_owned(),
+                to: "not found-unclaimed-2".to_owned(),
             }]
         );
         assert!(repair.refused.is_empty());

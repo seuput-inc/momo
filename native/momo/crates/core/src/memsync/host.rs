@@ -3,11 +3,14 @@
 //! Main checks the request against the link's schema and whether the device may still use this computer, then hands
 //! it here with `server` null while memory is off (the reply then says `memory: false` and nothing is read).
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use serde::Serialize;
 
-use super::store::{Index, ProjectNames, Store, at, position, read_conclusions};
+use super::store::{
+    Index, ProjectNames, Store, at, detect_ambiguous_projects, position, project_key,
+    read_conclusions,
+};
 use super::wire::{
     ConclusionCursor, ConclusionRow, ConclusionWire, Copy, Cursor, PageWire, Source,
 };
@@ -27,6 +30,12 @@ pub struct PullReply {
     pages: Vec<PageWire>,
     next: Option<Cursor>,
     more: bool,
+    #[serde(
+        rename = "skippedProjects",
+        default,
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    skipped_projects: Vec<String>,
 }
 
 #[derive(Serialize)]
@@ -49,6 +58,12 @@ pub struct ConclusionPullReply {
     conclusions: Vec<ConclusionWire>,
     next: ConclusionCursor,
     more: bool,
+    #[serde(
+        rename = "skippedProjects",
+        default,
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    skipped_projects: Vec<String>,
 }
 
 #[derive(Serialize)]
@@ -60,6 +75,12 @@ pub struct Status {
 pub struct ConclusionPushReply {
     memory: bool,
     results: Vec<Status>,
+    #[serde(
+        rename = "skippedProjects",
+        default,
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    skipped_projects: Vec<String>,
 }
 
 /// One page sent for the host to write, with the host's hash of it as the device last saw it.
@@ -178,10 +199,17 @@ pub fn place(wire: &ConclusionWire) -> ProjectRef {
     }
 }
 
-fn log_skipped(step: &str, workspace: &str, project: &str) {
-    eprintln!(
-        "[memsync] skipped ambiguous project during {step}: workspace={workspace} project={project}"
-    );
+fn log_skipped_once(
+    logged: &mut HashSet<(String, String)>,
+    step: &str,
+    workspace: &str,
+    project: &str,
+) {
+    if logged.insert((workspace.to_owned(), project.to_owned())) {
+        eprintln!(
+            "[memsync] skipped ambiguous project during {step}: workspace={workspace} project={project}"
+        );
+    }
 }
 
 /// `host.memory.pull`: this computer's durable pages after `since`, oldest first, none of `peer`'s own copies.
@@ -197,12 +225,21 @@ pub async fn serve_pull(
             pages: Vec::new(),
             next: since,
             more: false,
+            skipped_projects: Vec::new(),
         });
     };
     let names = ProjectNames::read(&store).await?;
     let index = Index::read(&store).await?;
+    let mut logged = HashSet::new();
+    let mut skipped_projects = BTreeSet::new();
     for skipped in &index.skipped {
-        log_skipped("host-pull", &skipped.workspace, &skipped.project);
+        log_skipped_once(
+            &mut logged,
+            "host-pull",
+            &skipped.workspace,
+            &skipped.project,
+        );
+        skipped_projects.insert(project_key(&skipped.workspace, &skipped.project));
     }
     let mut entries: Vec<(&super::store::Entry, Cursor)> = index
         .entries
@@ -236,11 +273,16 @@ pub async fn serve_pull(
         let copy = match store.page_copy(&entry.at_ref).await {
             Ok(copy) => copy,
             Err(fault) if ambiguous_project(&fault) => {
-                log_skipped(
+                log_skipped_once(
+                    &mut logged,
                     "host-pull",
                     &entry.at_ref.project.workspace,
                     &entry.at_ref.project.project,
                 );
+                skipped_projects.insert(project_key(
+                    &entry.at_ref.project.workspace,
+                    &entry.at_ref.project.project,
+                ));
                 next = Some(cursor);
                 continue;
             }
@@ -271,6 +313,7 @@ pub async fn serve_pull(
         pages,
         next,
         more: examined < total,
+        skipped_projects: skipped_projects.into_iter().collect(),
     })
 }
 
@@ -288,8 +331,14 @@ pub async fn serve_push(
         });
     };
     let index = Index::read(&store).await?;
+    let mut logged = HashSet::new();
     for skipped in &index.skipped {
-        log_skipped("host-push", &skipped.workspace, &skipped.project);
+        log_skipped_once(
+            &mut logged,
+            "host-push",
+            &skipped.workspace,
+            &skipped.project,
+        );
     }
     let mut names = ProjectNames::read(&store).await?;
     let mut results = Vec::with_capacity(offers.len());
@@ -299,7 +348,7 @@ pub async fn serve_push(
         if let Err(fault) = &result
             && ambiguous_project(fault)
         {
-            log_skipped("host-push", &workspace, &project);
+            log_skipped_once(&mut logged, "host-push", &workspace, &project);
         }
         results.push(result.unwrap_or(PushResult {
             status: "failed",
@@ -397,10 +446,14 @@ pub async fn serve_conclusion_pull(
             conclusions: Vec::new(),
             next: since,
             more: false,
+            skipped_projects: Vec::new(),
         });
     };
     let names = ProjectNames::read(&store).await?;
-    let taken = |rows: Vec<Conclusion>, own: bool| -> Vec<Raw> {
+    let ambiguous = detect_ambiguous_projects(&store, &names).await?;
+    let mut logged = HashSet::new();
+    let mut skipped_projects: BTreeSet<String> = ambiguous.iter().cloned().collect();
+    let mut taken = |rows: Vec<Conclusion>, own: bool| -> Vec<Raw> {
         rows.into_iter()
             .filter_map(|row| {
                 let origin = if own {
@@ -410,6 +463,21 @@ pub async fn serve_conclusion_pull(
                 };
                 let origin = origin.filter(|origin| !origin.is_empty() && origin != peer)?;
                 let repository = names.repository_of(&row.workspace, &row.project).cloned();
+                // Never export an identity-less conclusion whose bare project name is ambiguous on this computer:
+                // the peer could hold a different repository under that bare name.
+                if repository.is_none() {
+                    let pk = project_key(&row.workspace, &row.project);
+                    if ambiguous.contains(&pk) {
+                        log_skipped_once(
+                            &mut logged,
+                            "host-conclusions-pull",
+                            &row.workspace,
+                            &row.project,
+                        );
+                        skipped_projects.insert(pk);
+                        return None;
+                    }
+                }
                 Some(Raw::of(row, origin, repository))
             })
             .collect()
@@ -423,7 +491,8 @@ pub async fn serve_conclusion_pull(
     )
     .await?;
     let store_id = native.page.store.clone();
-    let mut conclusions: Vec<ConclusionWire> = clean(events, taken(native.page.rows, true))
+    let native_raws = taken(native.page.rows, true);
+    let mut conclusions: Vec<ConclusionWire> = clean(events, native_raws)
         .await?
         .into_iter()
         .flatten()
@@ -447,12 +516,8 @@ pub async fn serve_conclusion_pull(
                     .await?;
             next.synced = position(&synced.page.next);
             more = synced.page.more;
-            conclusions.extend(
-                clean(events, taken(synced.page.rows, false))
-                    .await?
-                    .into_iter()
-                    .flatten(),
-            );
+            let synced_raws = taken(synced.page.rows, false);
+            conclusions.extend(clean(events, synced_raws).await?.into_iter().flatten());
         } else {
             more = true;
         }
@@ -462,6 +527,7 @@ pub async fn serve_conclusion_pull(
         conclusions,
         next,
         more,
+        skipped_projects: skipped_projects.into_iter().collect(),
     })
 }
 
@@ -478,6 +544,7 @@ pub async fn serve_conclusion_push(
         return Ok(ConclusionPushReply {
             memory: false,
             results: Vec::new(),
+            skipped_projects: Vec::new(),
         });
     };
     let names = ProjectNames::read(&store).await?;
@@ -505,11 +572,14 @@ pub async fn serve_conclusion_push(
             None => results[index].status = "skipped",
         }
     }
+    let mut logged = HashSet::new();
+    let mut skipped_projects = BTreeSet::new();
     for group in by_place(writable, |(_, wire)| wire) {
         let first = &group[0].1;
         let items: Vec<ConclusionInput> = group.iter().map(|(_, wire)| input(wire)).collect();
         // Left `failed` on transient errors so the device offers these rows again; a permanent ambiguous-project
-        // refusal answers `skipped` so healthy projects' conclusions behind it are not stalled forever.
+        // refusal answers `skipped` (and names the skipped project for recovery) so healthy projects' conclusions
+        // behind it are not stalled forever.
         match store
             .write_conclusions(
                 &place(first),
@@ -530,7 +600,13 @@ pub async fn serve_conclusion_push(
                 }
             }
             Err(fault) if ambiguous_project(&fault) => {
-                log_skipped("host-conclusions-push", &first.workspace, &first.project);
+                log_skipped_once(
+                    &mut logged,
+                    "host-conclusions-push",
+                    &first.workspace,
+                    &first.project,
+                );
+                skipped_projects.insert(project_key(&first.workspace, &first.project));
                 for (index, _) in &group {
                     results[*index].status = "skipped";
                 }
@@ -541,5 +617,6 @@ pub async fn serve_conclusion_push(
     Ok(ConclusionPushReply {
         memory: true,
         results,
+        skipped_projects: skipped_projects.into_iter().collect(),
     })
 }

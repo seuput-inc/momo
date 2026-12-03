@@ -2,10 +2,159 @@
 //! write the same file, so it is read as zod's `SyncFile` read it (anything else starts the file over) and written as
 //! `JSON.stringify` wrote the parsed object: the schema's key order, the agreement pairs in the order they were made.
 
+use std::collections::HashSet;
+
 use serde::Serialize;
 use serde_json::{Map, Number, Value};
 
 use super::wire::{ConclusionCursor, Cursor};
+
+/// Projects whose pages or conclusions were skipped while ambiguous, persisted in `sync.json` across restarts so
+/// resolving a collision triggers catch-up replay of historical items (whose `updated_at`/`seq` do not change on
+/// rename).
+#[derive(Debug, Clone, Default, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AmbiguousRecovery {
+    /// Host-side ambiguous projects skipped during `pull`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub host_pull_projects: Vec<String>,
+    /// Device-side ambiguous projects whose incoming pulled pages were refused during `pull`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub local_pull_projects: Vec<String>,
+    /// Device-side ambiguous projects omitted from `Index::read` during `push`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub local_push_projects: Vec<String>,
+    /// Host-side ambiguous projects withheld during `conclusions.pull`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub host_conclusion_projects: Vec<String>,
+    /// Device-side ambiguous projects whose incoming pulled conclusions were refused during `conclusions.pull`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub local_conclusion_pull_projects: Vec<String>,
+    /// Device-side ambiguous projects withheld before sending in `conclusions.push`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub local_conclusion_push_projects: Vec<String>,
+    /// Host-side ambiguous projects refused/skipped by the host during `conclusions.push`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub host_conclusion_push_projects: Vec<String>,
+}
+
+fn add_unique(list: &mut Vec<String>, key: String) {
+    if let Err(pos) = list.binary_search(&key) {
+        list.insert(pos, key);
+    }
+}
+
+fn reconcile_list(list: &mut Vec<String>, still_ambiguous: &HashSet<String>) -> bool {
+    let before = list.len();
+    list.retain(|key| still_ambiguous.contains(key));
+    list.len() < before
+}
+
+fn parse_string_list(object: &Map<String, Value>, field: &str) -> Option<Vec<String>> {
+    let Some(value) = object.get(field) else {
+        return Some(Vec::new());
+    };
+    let mut out = Vec::new();
+    for item in value.as_array()? {
+        add_unique(&mut out, item.as_str()?.to_owned());
+    }
+    Some(out)
+}
+
+impl AmbiguousRecovery {
+    pub fn is_empty(&self) -> bool {
+        self.host_pull_projects.is_empty()
+            && self.local_pull_projects.is_empty()
+            && self.local_push_projects.is_empty()
+            && self.host_conclusion_projects.is_empty()
+            && self.local_conclusion_pull_projects.is_empty()
+            && self.local_conclusion_push_projects.is_empty()
+            && self.host_conclusion_push_projects.is_empty()
+    }
+
+    pub fn record_host_pull(&mut self, keys: impl IntoIterator<Item = String>) {
+        for key in keys {
+            add_unique(&mut self.host_pull_projects, key);
+        }
+    }
+
+    pub fn reconcile_host_pull(&mut self, still_ambiguous: &HashSet<String>) -> bool {
+        reconcile_list(&mut self.host_pull_projects, still_ambiguous)
+    }
+
+    pub fn record_local_pull(&mut self, key: String) {
+        add_unique(&mut self.local_pull_projects, key);
+    }
+
+    pub fn reconcile_local_pull(&mut self, still_ambiguous: &HashSet<String>) -> bool {
+        reconcile_list(&mut self.local_pull_projects, still_ambiguous)
+    }
+
+    pub fn record_local_push(&mut self, keys: impl IntoIterator<Item = String>) {
+        for key in keys {
+            add_unique(&mut self.local_push_projects, key);
+        }
+    }
+
+    pub fn reconcile_local_push(&mut self, still_ambiguous: &HashSet<String>) -> bool {
+        reconcile_list(&mut self.local_push_projects, still_ambiguous)
+    }
+
+    pub fn record_host_conclusions(&mut self, keys: impl IntoIterator<Item = String>) {
+        for key in keys {
+            add_unique(&mut self.host_conclusion_projects, key);
+        }
+    }
+
+    pub fn reconcile_host_conclusions(&mut self, still_ambiguous: &HashSet<String>) -> bool {
+        reconcile_list(&mut self.host_conclusion_projects, still_ambiguous)
+    }
+
+    pub fn record_local_conclusion_pull(&mut self, key: String) {
+        add_unique(&mut self.local_conclusion_pull_projects, key);
+    }
+
+    pub fn reconcile_local_conclusion_pull(&mut self, still_ambiguous: &HashSet<String>) -> bool {
+        reconcile_list(&mut self.local_conclusion_pull_projects, still_ambiguous)
+    }
+
+    pub fn record_local_conclusion_push(&mut self, key: String) {
+        add_unique(&mut self.local_conclusion_push_projects, key);
+    }
+
+    pub fn reconcile_local_conclusion_push(&mut self, still_ambiguous: &HashSet<String>) -> bool {
+        reconcile_list(&mut self.local_conclusion_push_projects, still_ambiguous)
+    }
+
+    pub fn record_host_conclusion_push(&mut self, keys: impl IntoIterator<Item = String>) {
+        for key in keys {
+            add_unique(&mut self.host_conclusion_push_projects, key);
+        }
+    }
+
+    pub fn reconcile_host_conclusion_push(&mut self, still_ambiguous: &HashSet<String>) -> bool {
+        reconcile_list(&mut self.host_conclusion_push_projects, still_ambiguous)
+    }
+
+    fn parse(value: &Value) -> Option<AmbiguousRecovery> {
+        let object = value.as_object()?;
+        Some(AmbiguousRecovery {
+            host_pull_projects: parse_string_list(object, "hostPullProjects")?,
+            local_pull_projects: parse_string_list(object, "localPullProjects")?,
+            local_push_projects: parse_string_list(object, "localPushProjects")?,
+            host_conclusion_projects: parse_string_list(object, "hostConclusionProjects")?,
+            local_conclusion_pull_projects: parse_string_list(
+                object,
+                "localConclusionPullProjects",
+            )?,
+            local_conclusion_push_projects: parse_string_list(
+                object,
+                "localConclusionPushProjects",
+            )?,
+            host_conclusion_push_projects: parse_string_list(object, "hostConclusionPushProjects")?,
+        })
+    }
+}
 
 /// One host's state.
 #[derive(Debug, Clone, Default, Serialize, PartialEq)]
@@ -28,6 +177,9 @@ pub struct HostState {
     /// One whole pass over both computers' memory once repository identities cross.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub identity_pass: Option<IdentityPass>,
+    /// Projects skipped while ambiguous, so resolving a collision replays historical pages & conclusions.
+    #[serde(default, skip_serializing_if = "AmbiguousRecovery::is_empty")]
+    pub ambiguous_recovery: AmbiguousRecovery,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -121,6 +273,10 @@ impl HostState {
             identity_pass: match object.get("identityPass") {
                 None => None,
                 Some(pass) => Some(IdentityPass::parse(pass)?),
+            },
+            ambiguous_recovery: match object.get("ambiguousRecovery") {
+                None => AmbiguousRecovery::default(),
+                Some(recovery) => AmbiguousRecovery::parse(recovery)?,
             },
         })
     }
@@ -252,5 +408,31 @@ mod tests {
         state.trim(2);
         assert_eq!(state.base.keys().collect::<Vec<_>>(), ["b", "c"]);
         assert_eq!(state.remote.keys().collect::<Vec<_>>(), ["b", "c"]);
+    }
+
+    #[test]
+    fn ambiguous_recovery_persists_and_reconciles_across_restarts() {
+        let mut file = SyncFile::default();
+        let host = file.host("win");
+        host.ambiguous_recovery
+            .record_host_pull(["default\u{0}legacy-proj".to_owned()]);
+        host.ambiguous_recovery.record_local_push([
+            "default\u{0}alpha".to_owned(),
+            "default\u{0}beta".to_owned(),
+        ]);
+        host.ambiguous_recovery
+            .record_host_conclusion_push(["default\u{0}legacy-proj".to_owned()]);
+        let serialized = serde_json::to_string(&file).unwrap();
+        assert!(serialized.contains("ambiguousRecovery"));
+        let reloaded = SyncFile::parse(&serialized).unwrap();
+        assert_eq!(reloaded, file);
+
+        let mut recovered = reloaded.hosts[0].1.ambiguous_recovery.clone();
+        let still: HashSet<String> = ["default\u{0}beta".to_owned()].into_iter().collect();
+        assert!(recovered.reconcile_local_push(&still));
+        assert_eq!(recovered.local_push_projects, ["default\u{0}beta"]);
+        assert!(!recovered.reconcile_local_push(&still));
+        assert!(recovered.reconcile_local_push(&HashSet::new()));
+        assert!(recovered.local_push_projects.is_empty());
     }
 }
