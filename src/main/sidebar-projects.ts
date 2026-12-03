@@ -167,6 +167,7 @@ export class SidebarProjects {
 
 	state(): SidebarProjectsState {
 		const state = this.#foreign.length > 0 ? { ...this.#state, foreign: this.#foreign } : this.#state;
+		if (!this.#layout && !this.#deps.botsRoot) return state;
 		return {
 			...state,
 			...(this.#layout && { layout: this.#layout }),
