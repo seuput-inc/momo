@@ -12,6 +12,7 @@ import type { ModelInfo, ProviderInfo, ProvidersResult, RpcResponse } from "../.
 import { I18nProvider } from "../../lib/i18n";
 import { useModelStore } from "../../stores/model";
 import { useSessionStore } from "../../stores/session";
+import { useTabsStore } from "../../stores/tabs";
 import { useUiStore } from "../../stores/ui";
 
 const { document, window, Event, HTMLElement, Element, Node } = parseHTML("<html><body></body></html>");
@@ -127,6 +128,7 @@ afterEach(async () => {
 	while (document.body.firstChild) document.body.removeChild(document.body.firstChild);
 	useModelStore.getState().reset();
 	useSessionStore.getState().reset();
+	useTabsStore.getState().reset();
 	useUiStore.setState({ modelPickerOpen: false });
 });
 
@@ -145,7 +147,13 @@ describe("every model list groups models by provider", () => {
 		expect(shownGroups()).toEqual(GROUPED);
 	});
 
-	it("the composer's model picker", async () => {
+	it("the composer's stock OMP model picker", async () => {
+		useTabsStore.setState({
+			activeTabId: "stock",
+			tabs: [
+				{ id: "stock", kind: "agent", status: "ready", unreadDone: false, cwd: "/repo", backend: { kind: "omp" } },
+			],
+		});
 		useSessionStore.setState({ status: "ready" });
 		useModelStore.setState({ availableModels: CATALOG, providers: PROVIDERS });
 		useUiStore.setState({ modelPickerOpen: true });
