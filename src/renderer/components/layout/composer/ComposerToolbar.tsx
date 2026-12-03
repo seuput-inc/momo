@@ -29,6 +29,7 @@ import {
 	Plus,
 	Sparkles,
 	Square,
+	Workflow,
 	Zap,
 } from "lucide-react";
 import {
@@ -37,6 +38,7 @@ import {
 	memo,
 	type ReactNode,
 	type RefObject,
+	Suspense,
 	useEffect,
 	useId,
 	useMemo,
@@ -45,6 +47,7 @@ import {
 } from "react";
 import { ipcBackendDisplayName, ipcBackendKey, ipcBackendProviderMarkId } from "../../../../shared/account-channels";
 import { useShellMode } from "../../../hooks/use-shell-mode";
+import { lazyChunk } from "../../../lib/chunk-load";
 import { useT } from "../../../lib/i18n";
 import type { ComposerInputMode } from "../../../lib/input-modes";
 import { actionKbd } from "../../../lib/keymap";
@@ -77,9 +80,10 @@ import { ContextUsagePopover } from "./ContextUsagePopover";
 import type { DictationPhase } from "./DictationOverlay";
 import { keepFocus } from "./keep-focus";
 import { RunChip } from "./RunChip";
-import { useThinkingName } from "./RunSettings";
 import { sendSlot } from "./send-slot";
-import { useThinkingSelector } from "./ThinkingControl";
+import { useThinkingName, useThinkingSelector } from "./ThinkingControl";
+
+const OrchestrationPopover = lazyChunk(() => import("./ComposerOrchestrationPopover"));
 
 /** Settings row of the stock `stt.enabled` switch; the + menu's Dictation item opens it while dictation is off (stock owns the setting, nothing here writes it). */
 const STT_SETTING_TARGET = "agent:setting-stt.enabled";
@@ -204,6 +208,8 @@ export const ComposerToolbar = memo(function ComposerToolbar({
 	const openModelPicker = useUiStore(s => s.openModelPicker);
 	const openAccounts = useUiStore(s => s.openAccounts);
 	const accountsApi = hasAccountsApi();
+	const orchestrationAnchor = useRef<HTMLButtonElement>(null);
+	const [orchestrationOpen, setOrchestrationOpen] = useState(false);
 	const accounts = useAccountsStore(s => s.accounts);
 	const accountsLoaded = useAccountsStore(s => s.loaded);
 	const selectionByTab = useAccountsStore(s => s.selectionByTab);
@@ -544,6 +550,20 @@ export const ComposerToolbar = memo(function ComposerToolbar({
 			<input ref={fileInputRef} type="file" multiple className="hidden" onChange={onFilesPicked} />
 
 			<RunChip />
+			<IconButton
+				{...hold}
+				ref={orchestrationAnchor}
+				icon={<Workflow />}
+				label={t("settings.section.orchestration")}
+				aria-haspopup="dialog"
+				aria-expanded={orchestrationOpen}
+				onClick={() => setOrchestrationOpen(open => !open)}
+			/>
+			{orchestrationOpen && (
+				<Suspense fallback={null}>
+					<OrchestrationPopover anchorRef={orchestrationAnchor} onClose={() => setOrchestrationOpen(false)} />
+				</Suspense>
+			)}
 			<ComposerModeExtras />
 
 			{composerMode && (

@@ -37,32 +37,10 @@ import { type SettingsStore, useSettingsStore } from "../../../stores/settings";
 import { toastError } from "../../../stores/toast";
 import { useUiStore } from "../../../stores/ui";
 import { Button, SwitchTile } from "../../common";
-import { useThinkingSelector } from "./ThinkingControl";
 
 const ContextSizeField = lazyChunk(() => import("./ContextSizeField").then(m => ({ default: m.ContextSizeField })));
 
 type ToggleKind = "settings" | "prewalk";
-
-/** The thinking level as the composer names it: Auto names the effort it picked once stock has classified a turn. */
-export function useThinkingName(): string {
-	const t = useT();
-	const thinking = useThinkingSelector();
-	const autoResolved = useModelStore(s => s.thinkingAutoResolved);
-	const supportsThinking = useModelStore(s => s.availableThinkingLevels.length > 0);
-	if (!supportsThinking) return t("input.thinking.name.off");
-	return thinking === "auto" && autoResolved
-		? t("input.thinking.autoResolved", { level: t(`input.thinking.name.${autoResolved}`) })
-		: t(`input.thinking.name.${thinking}`);
-}
-
-/** The speed tiers that are on: what the Run chip shows as a glyph and spells in its name. */
-export function useSpeedState() {
-	return {
-		fast: useModelStore(s => s.fastModeEnabled),
-		ultrafast: useModelStore(s => s.ultrafastEnabled),
-		slow: useModelStore(s => s.slowModeEnabled),
-	};
-}
 
 /**
  * Run one session-toggle RPC and fold the authoritative state back into the
@@ -115,7 +93,7 @@ const TILE_COLUMNS = "grid-cols-[minmax(0,1.1fr)_minmax(0,1fr)]";
  * Fast, Slow and Ultrafast as switch tiles, two to a row (each only where the model offers the tier). The explanation
  * of each is behind its (i); "not on this model" dims the glyph and joins the explanation instead of a badge.
  */
-export function SpeedFields() {
+function SpeedFields() {
 	const t = useT();
 	const fastSupported = useModelStore(s => s.fastModeSupported);
 	const fastEnabled = useModelStore(s => s.fastModeEnabled);
@@ -182,7 +160,7 @@ export function SpeedFields() {
 }
 
 /** The collapsed "Advanced" behavior toggles and the Model roles link (closes the popover on the way out). */
-export function AdvancedAndRoles({ onClose }: { onClose: () => void }) {
+export default function RunSettings({ onClose }: { onClose: () => void }) {
 	const t = useT();
 	const rpc = useTabRpc();
 	const autoCompaction = useSettingsStore(s => s.autoCompaction);
@@ -195,6 +173,7 @@ export function AdvancedAndRoles({ onClose }: { onClose: () => void }) {
 
 	return (
 		<>
+			<SpeedFields />
 			<div aria-busy={pending} className="-mx-3 border-t border-(--sc-divider) px-1 pt-1">
 				<Button
 					aria-expanded={advancedOpen}

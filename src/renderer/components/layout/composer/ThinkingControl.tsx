@@ -192,3 +192,24 @@ export function SpeedModeField() {
 		</div>
 	);
 }
+
+/** The thinking level as the composer names it: Auto names the effort it picked once stock has classified a turn. */
+export function useThinkingName(): string {
+	const t = useT();
+	const thinking = useThinkingSelector();
+	const autoResolved = useModelStore(s => s.thinkingAutoResolved);
+	const supportsThinking = useModelStore(s => s.availableThinkingLevels.length > 0);
+	if (!supportsThinking) return t("input.thinking.name.off");
+	return thinking === "auto" && autoResolved
+		? t("input.thinking.autoResolved", { level: t(`input.thinking.name.${autoResolved}`) })
+		: t(`input.thinking.name.${thinking}`);
+}
+
+/** The speed tiers that are on: what the Run chip shows as a glyph and spells in its name. */
+export function useSpeedState() {
+	return {
+		fast: useModelStore(s => s.fastModeEnabled),
+		ultrafast: useModelStore(s => s.ultrafastEnabled),
+		slow: useModelStore(s => s.slowModeEnabled),
+	};
+}

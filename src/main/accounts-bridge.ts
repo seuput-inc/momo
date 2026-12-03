@@ -668,8 +668,7 @@ export class AccountsCoreBridge {
 
 	/**
 	 * Resolve the runtime account+model for an orchestration role.
-	 * `worker`, `review`, and `defaultCoordinator` inherit `defaultCoordinator` when unset;
-	 * `fastHelper` remains optional (`undefined` when unset).
+	 * Roles without an explicit model inherit the composer's saved coordinator.
 	 */
 	resolveRoleSelection(role: OrchestrationRoleKey): ResolvedAccountSelection | undefined {
 		const explicit = this.#orchestration[role];
@@ -677,10 +676,7 @@ export class AccountsCoreBridge {
 			const resolved = this.resolveAccountSelection(explicit);
 			if (resolved) return withRoleSpeed(resolved, explicit);
 		}
-		if (role === "worker" || role === "review" || role === "defaultCoordinator") {
-			return this.defaultCoordinatorSelection();
-		}
-		return undefined;
+		return this.defaultCoordinatorSelection();
 	}
 
 	/**

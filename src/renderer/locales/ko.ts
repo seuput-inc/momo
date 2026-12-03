@@ -1675,6 +1675,7 @@ export const ko: Record<string, string> = {
 	"usage.status.warning": "거의 소진",
 	"usage.cacheRead": "캐시 읽기",
 	"usage.totalTokens": "총 토큰",
+	"orchestration.allSettings": "전체 오케스트레이션 설정",
 	"usage.orchestration": "오케스트레이션",
 	"usage.premiumRequests": "프리미엄 요청",
 	"usage.cost": "비용",

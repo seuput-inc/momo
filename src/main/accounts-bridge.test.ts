@@ -387,9 +387,9 @@ describe("AccountsCoreBridge (Rust Core single source of truth)", () => {
 		);
 
 		expect(bridge.resolveRoleSelection("worker")?.accountId).toBe("acc_worker");
-		// Unset review inherits defaultCoordinator; fastHelper stays undefined.
+		// Unset roles inherit the selected coordinator.
 		expect(bridge.resolveRoleSelection("review")?.accountId).toBe("acc_coord");
-		expect(bridge.resolveRoleSelection("fastHelper")).toBeUndefined();
+		expect(bridge.resolveRoleSelection("fastHelper")?.accountId).toBe("acc_coord");
 
 		// Fallback skips disabled accounts and honors triggers + role chains.
 		expect(bridge.resolveFallbackChain("worker", "rate_limit").map(c => c.accountId)).toEqual(["acc_worker"]);

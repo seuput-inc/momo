@@ -323,7 +323,14 @@ describe("CoordinatorModelPicker", () => {
 			});
 			Reflect.set(window, "omp", {
 				accounts: { list: async () => ({ accounts: [account], revision: 1 }) },
-				orchestration: { get: async () => ({ config: emptyOrchestrationConfig(), revision: 1 }) },
+				orchestration: {
+					get: async () => ({ config: emptyOrchestrationConfig(), revision: 1 }),
+					update: async ({ config }: { config: ReturnType<typeof emptyOrchestrationConfig> }) => ({
+						ok: true,
+						config,
+						revision: 2,
+					}),
+				},
 				tabs: { setSelection: async () => ({ ok: true }) },
 				rpc: {
 					commandForTab: async () => ({
@@ -334,7 +341,14 @@ describe("CoordinatorModelPicker", () => {
 			});
 			await mount(tab);
 			const options = document.querySelectorAll<HTMLButtonElement>("[data-model-option]");
-			await act(async () => options[oldFast ? 0 : 1].click());
+			await act(async () => {
+				options[oldFast ? 0 : 1].click();
+				await vi.dynamicImportSettled();
+			});
+			expect(useOrchestrationStore.getState().config.defaultCoordinator).toMatchObject({
+				accountId: account.id,
+				modelId: next.id,
+			});
 			expect(useModelStore.getState()).toMatchObject({
 				model: { id: next.id },
 				fastModeSupported: !oldFast,

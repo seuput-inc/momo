@@ -25,10 +25,10 @@ import { Button, Popover, Tooltip } from "../../common";
 import { APPROVAL_ICONS, ApprovalModeField, FullAccessConfirmDialog } from "./ApprovalControl";
 import { type ComposerModeId, MODE_ICONS, ModesSection, useComposerModes } from "./ComposerModes";
 import { DelegationField, useDelegation } from "./DelegationField";
-import { AdvancedAndRoles, SpeedFields, useSpeedState, useThinkingName } from "./RunSettings";
-import { ThinkingLevelField } from "./ThinkingControl";
+import { ThinkingLevelField, useSpeedState, useThinkingName } from "./ThinkingControl";
 
 // Not on the first screen and past its JavaScript budget: loaded when the popover first renders it.
+const RunSettings = lazyChunk(() => import("./RunSettings"));
 const RunAdvisorRow = lazyChunk(() => import("./AdvisorUsageRow").then(module => ({ default: module.RunAdvisorRow })));
 
 export function RunChip() {
@@ -180,8 +180,9 @@ export function RunChip() {
 					<Suspense fallback={null}>
 						<RunAdvisorRow open={open} />
 					</Suspense>
-					<SpeedFields />
-					<AdvancedAndRoles onClose={close} />
+					<Suspense fallback={null}>
+						<RunSettings onClose={close} />
+					</Suspense>
 				</div>
 			</Popover>
 			<FullAccessConfirmDialog onClose={() => setConfirmFullAccess(false)} open={confirmFullAccess} />

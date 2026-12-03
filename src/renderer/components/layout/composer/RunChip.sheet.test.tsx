@@ -82,6 +82,7 @@ async function openSheet(options: { openAdvanced?: boolean } = {}): Promise<Elem
 		);
 	});
 	await act(async () => (container.querySelector("[data-run-settings-trigger]") as HTMLElement).click());
+	await act(() => vi.dynamicImportSettled());
 	// Advanced starts closed; open it so every row is on screen.
 	if (options.openAdvanced !== false) {
 		const advanced = Array.from(document.querySelectorAll("button")).find(

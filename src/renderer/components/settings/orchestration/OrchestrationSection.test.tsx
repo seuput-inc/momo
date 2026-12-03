@@ -138,7 +138,7 @@ describe("OrchestrationSection", () => {
 		expect(navigate).toHaveBeenCalledWith("accounts");
 	});
 
-	it("renders Coordinator/Worker/Review roles and persists failover trigger toggles", async () => {
+	it("edits inherited roles without overwriting the composer model, and persists failover triggers", async () => {
 		let savedConfig: OrchestrationConfig = {
 			defaultCoordinator: { accountId: "acct_claude", modelId: "claude-sonnet-4-6", subProvider: null },
 			worker: { accountId: "acct_codex", modelId: "gpt-5.4", subProvider: null },
@@ -167,10 +167,25 @@ describe("OrchestrationSection", () => {
 		await mount(<OrchestrationSection />);
 		await act(async () => {});
 
-		expect(container?.querySelector('[data-orchestration-role="defaultCoordinator"]')).not.toBeNull();
+		expect(container?.querySelector('[data-orchestration-role="defaultCoordinator"]')).toBeNull();
 		expect(container?.querySelector('[data-orchestration-role="worker"]')).not.toBeNull();
 		expect(container?.querySelector('[data-orchestration-role="review"]')).not.toBeNull();
 		expect(container?.querySelectorAll("[data-fallback-step]").length).toBe(1);
+
+		const coordinator = savedConfig.defaultCoordinator;
+		expect(container?.querySelector("[data-orchestration-optional-roles-toggle]")).toBeNull();
+		for (const role of ["worker", "review", "fastHelper"] as const) {
+			const select = container?.querySelector(`[data-orchestration-role="${role}"] select`);
+			expect(select).toBeTruthy();
+			for (const key of ["acct_codex:gpt-5.4", ""]) {
+				Object.defineProperty(select, "value", { configurable: true, value: key });
+				await act(async () => {
+					select?.dispatchEvent(new Event("change", { bubbles: true }));
+				});
+				expect(savedConfig[role]?.modelId ?? "").toBe(key ? "gpt-5.4" : "");
+				expect(savedConfig.defaultCoordinator).toEqual(coordinator);
+			}
+		}
 
 		const overloadedBtn = container?.querySelector(
 			'[data-fallback-trigger="overloaded"]',

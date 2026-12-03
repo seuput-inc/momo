@@ -1686,6 +1686,7 @@ export const en: Record<string, string> = {
 	"usage.status.warning": "Almost used up",
 	"usage.cacheRead": "Cache read",
 	"usage.totalTokens": "Total tokens",
+	"orchestration.allSettings": "All orchestration settings",
 	"usage.orchestration": "Orchestration",
 	"usage.premiumRequests": "Premium requests",
 	"usage.cost": "Cost",

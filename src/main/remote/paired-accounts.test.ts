@@ -104,21 +104,37 @@ describe("paired account settings", () => {
 				"fake-vault-canary",
 			);
 			expect((await api.accounts.update({ id, apiKey: "replacement-canary" })).account?.id).toBe(id);
-			expect((await api.accounts.update({ id, enabled: false })).account?.enabled).toBe(false);
 			const orch = await api.orchestration.get();
+			const model = { accountId: id, modelId: "fixture-model" };
 			const config = {
 				...orch.config,
+				defaultCoordinator: model,
 				fallback: { ...orch.config.fallback, enabled: !orch.config.fallback.enabled },
 			};
 			expect((await api.orchestration.update({ config, expectedRevision: orch.revision })).ok).toBe(true);
-			expect((await api.orchestration.get()).config.fallback.enabled).toBe(config.fallback.enabled);
+			const saved = await api.orchestration.get();
+			expect(saved.config.fallback.enabled).toBe(config.fallback.enabled);
+			expect(
+				await api.orchestration.update({
+					expectedRevision: saved.revision,
+					config: { ...saved.config, worker: model, review: model, fastHelper: model },
+				}),
+			).toMatchObject({ ok: true });
+			expect((await api.orchestration.get()).config).toMatchObject({
+				defaultCoordinator: model,
+				worker: model,
+				review: model,
+				fastHelper: model,
+			});
 			const localRoles = await local.call<{ value: typeof orch }>("ipc.call", {
 				caller: { key: "w1" },
 				channel: "orchestration:get",
 				dir: "invoke",
 				args: [],
 			});
+			expect(localRoles.result.value.config.worker).toBeUndefined();
 			expect(localRoles.result.value.config.fallback.enabled).toBe(orch.config.fallback.enabled);
+			expect((await api.accounts.update({ id, enabled: false })).account?.enabled).toBe(false);
 			for (const mode of ["isolated", "existing_host"] as const) {
 				const row = (await api.accounts.addOmp({ mode, label: "OMP" })).account!;
 				expect(row.storage).toMatchObject({ kind: "omp_profile", isolated: mode === "isolated" });

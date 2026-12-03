@@ -118,7 +118,7 @@ export function OrchestrationSection({ sub, device, deviceName }: AccountTargetP
 									accounts={accounts}
 									config={config}
 									onChangeRole={(role, ref) => runSave(setRole(role, ref))}
-									saving={saving}
+									saving={saving || !loaded || Boolean(error)}
 								/>
 							</SettingsSection>
 
@@ -137,7 +137,7 @@ export function OrchestrationSection({ sub, device, deviceName }: AccountTargetP
 									onChangeRoleChain={(role, chain) => runSave(setRoleFallbackChain(role, chain))}
 									onToggleEnabled={enabled => runSave(setFallbackEnabled(enabled))}
 									onToggleTrigger={trigger => runSave(toggleFallbackTrigger(trigger))}
-									saving={saving}
+									saving={saving || !loaded || Boolean(error)}
 								/>
 							</SettingsSection>
 						</>

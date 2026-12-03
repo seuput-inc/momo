@@ -10,7 +10,7 @@ import { parseHTML } from "linkedom";
 import { act } from "react";
 import type { Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { I18nProvider, translate } from "../../../lib/i18n";
+import { I18nProvider, loadLocale, setLanguageOverride, translate } from "../../../lib/i18n";
 import { formatShortcut } from "../../../lib/keymap";
 import { useAccountsStore } from "../../../stores/accounts";
 import { useModelStore } from "../../../stores/model";
@@ -171,6 +171,82 @@ const STATES: Row[] = [
 		stopHint: true,
 	},
 ];
+
+describe("orchestration shortcut", () => {
+	it.each([
+		["en", "Orchestration"],
+		["ko", "오케스트레이션"],
+	] as const)("opens host-scoped role settings in %s", async (lang, label) => {
+		const { useRemoteStore } = await import("../../../stores/remote");
+		const { setFocusedSessionRuntime } = await import("../../../stores/session-runtime-context");
+		const device = lang === "ko" ? "host-id" : undefined;
+		const previous = Reflect.get(window, "omp");
+		const account = {
+			id: "work",
+			enabled: true,
+			label: "Work",
+			backend: { kind: "omp" },
+			cachedModels: [{ id: "model", name: "Work model" }],
+		};
+		const config = useOrchestrationStore.getState().config;
+		const update = vi.fn(async ({ config: next }) => ({ ok: true, config: next, revision: 2 }));
+		const api = {
+			accounts: { list: async () => ({ accounts: [account], revision: 1 }) },
+			orchestration: { get: async () => ({ config, revision: 1 }), update },
+		};
+		const target = vi.fn(() => api);
+		await loadLocale(lang);
+		setLanguageOverride(lang);
+		useTabsStore.setState({ activeTabId: "pane", tabs: [{ id: "pane", device }] as never });
+		setFocusedSessionRuntime("pane");
+		useRemoteStore.setState({ state: { hosts: [{ deviceId: device, name: "데스크탑", state: "online" }] } as never });
+		Reflect.set(window, "omp", { ...previous, ...(device ? {} : api), accountTarget: target });
+		try {
+			await render();
+			const trigger = container.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`);
+			expect(trigger).toBeTruthy();
+			await act(async () => {
+				trigger?.click();
+				await vi.dynamicImportSettled();
+			});
+			const panel = document.querySelector(`[role="dialog"][aria-label="${label}"]`);
+			expect(panel?.querySelectorAll("select")).toHaveLength(3);
+			if (device) {
+				expect(target).toHaveBeenCalledWith(device);
+				expect(panel?.textContent).toContain("데스크탑");
+			}
+			for (const [i, role] of ["worker", "review", "fastHelper"].entries()) {
+				const select = panel?.querySelectorAll("select")[i];
+				expect(select?.textContent).toContain("Work model");
+				Object.defineProperty(select, "value", { configurable: true, value: "work:model" });
+				await act(async () => {
+					select?.dispatchEvent(new Event("change", { bubbles: true }));
+					await vi.dynamicImportSettled();
+				});
+				expect(update).toHaveBeenLastCalledWith(
+					expect.objectContaining({
+						config: expect.objectContaining({
+							[role]: expect.objectContaining({ accountId: "work", modelId: "model" }),
+						}),
+					}),
+				);
+			}
+			const footer = Array.from(panel?.querySelectorAll("button") ?? []).find(
+				el => el.textContent === translate("orchestration.allSettings"),
+			);
+			await act(async () => footer?.click());
+			expect(useUiStore.getState().settingsTab).toBe("orchestration");
+			expect(useTabsStore.getState().activeTabId).toBe("pane");
+		} finally {
+			Reflect.set(window, "omp", previous);
+			setFocusedSessionRuntime(null);
+			await act(async () => setLanguageOverride(null));
+			useAccountsStore.getState().reset();
+			useOrchestrationStore.getState().reset();
+			useRemoteStore.setState({ state: null });
+		}
+	});
+});
 
 describe("one action button", () => {
 	it.each(STATES)("$name", async row => {

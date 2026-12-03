@@ -210,12 +210,12 @@ export function CoordinatorModelPicker() {
 			}
 			setSwitchingKey(option.key);
 			try {
-				const res = await window.omp.tabs.setSelection({
-					tabId: effectiveTabId,
+				const selection = {
 					accountId: option.account.id,
 					modelId: option.model.id,
 					subProvider: option.model.subProvider ?? null,
-				});
+				};
+				const res = await window.omp.tabs.setSelection({ tabId: effectiveTabId, ...selection });
 				if (!res.ok) {
 					if (res.error === "busy") {
 						toast({ variant: "warning", message: t("modelPicker.switchBusy") });
@@ -224,11 +224,20 @@ export function CoordinatorModelPicker() {
 					}
 					return;
 				}
-				recordTabSelection(effectiveTabId, {
-					accountId: option.account.id,
-					modelId: option.model.id,
-					subProvider: option.model.subProvider ?? null,
-				});
+				recordTabSelection(effectiveTabId, selection);
+				await loadOrchestration();
+				const { config, error, setRole } = useOrchestrationStore.getState();
+				const previous = config.defaultCoordinator;
+				if (error) toastError({ title: t("orchestration.error.saveFailed"), error });
+				else if (
+					!previous ||
+					previous.accountId !== selection.accountId ||
+					previous.modelId !== selection.modelId ||
+					(previous.subProvider ?? null) !== selection.subProvider
+				) {
+					const saved = await setRole("defaultCoordinator", selection);
+					if (!saved.ok) toastError({ title: t("orchestration.error.saveFailed"), error: saved.error ?? "" });
+				}
 				await refreshModelState(effectiveTabId);
 				close();
 			} catch (cause) {
@@ -237,7 +246,7 @@ export function CoordinatorModelPicker() {
 				setSwitchingKey(null);
 			}
 		},
-		[close, effectiveTabId, isRemoteTab, isStreaming, recordTabSelection, t],
+		[close, effectiveTabId, isRemoteTab, isStreaming, loadOrchestration, recordTabSelection, t],
 	);
 
 	const onKeyDown = (event: ReactKeyboardEvent<HTMLInputElement>) => {
