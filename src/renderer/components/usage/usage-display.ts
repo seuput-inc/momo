@@ -82,8 +82,16 @@ export function shortCredential(credential: string): string {
 	return at > 0 ? credential.slice(0, at) : credential;
 }
 
-/** A window's short name: "5h", "주간" / "Weekly", the model ("Fable"). */
-export function windowLabel(window: UsageWindowInfo, t: Translate): string {
+/**
+ * A window's short name: "5h", "주간" / "Weekly", the model ("Fable"); a pool's window leads with its pool
+ * ("Gemini 주간", or "Gemini · 주간" with `separator`).
+ */
+export function windowLabel(window: UsageWindowInfo, t: Translate, separator = " "): string {
+	const length = windowLengthLabel(window, t);
+	return window.group ? `${window.group}${separator}${length}` : length;
+}
+
+function windowLengthLabel(window: UsageWindowInfo, t: Translate): string {
 	switch (window.kind) {
 		case "five_hour":
 			return t("usageView.window.fiveHour");
@@ -113,6 +121,20 @@ export function resetText(resetsAt: number | undefined, now: number, t: Translat
 	const left = resetsAt - now;
 	if (left <= 0) return t("usage.resetting");
 	return t("usage.resetsIn", { time: formatSpan(left) });
+}
+
+/** An entry's windows by pool, in the provider's order ("Gemini" → its windows); one unnamed pool without pools. */
+export function windowPools(
+	windows: readonly UsageWindowInfo[],
+): { group: string | null; windows: UsageWindowInfo[] }[] {
+	const pools: { group: string | null; windows: UsageWindowInfo[] }[] = [];
+	for (const window of windows) {
+		const group = window.group ?? null;
+		const pool = pools.find(candidate => candidate.group === group);
+		if (pool) pool.windows.push(window);
+		else pools.push({ group, windows: [window] });
+	}
+	return pools;
 }
 
 /** "5d 22h": the strip's narrow countdown, the same units in every language. */

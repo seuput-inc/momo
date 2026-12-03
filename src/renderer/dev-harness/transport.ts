@@ -106,7 +106,7 @@ import { readSidebarPrefs, SIDEBAR_PREFS_KEY, type SidebarChange, sidebarPatch }
 import { SIDEBAR_PROJECTS_COMMAND, type SidebarProjectsRequest } from "../../shared/sidebar-projects";
 import type { TerminalLeaseState, TerminalOperation, TerminalSnapshot } from "../../shared/terminal-types";
 import { TRACKERS_COMMAND } from "../../shared/tracker-channels";
-import { USAGE_HISTORY, USAGE_OVERVIEW, type UsageSort } from "../../shared/usage-overview";
+import { USAGE_HISTORY, USAGE_OVERVIEW, USAGE_REFRESH, type UsageSort } from "../../shared/usage-overview";
 import {
 	ADVISOR_USAGE,
 	CONTEXT_INSPECT,
@@ -1098,6 +1098,7 @@ export function createHarnessTransport(prefs: Record<string, unknown>): { transp
 			case ACCOUNTS_LIST:
 				return { accounts: fixtureAccounts.map(item => ({ ...item })), revision: accountsRevision };
 			case USAGE_OVERVIEW:
+			case USAGE_REFRESH:
 				return harnessUsageOverview((payload as { sort?: UsageSort } | undefined)?.sort);
 			case USAGE_HISTORY: {
 				const req = (payload ?? {}) as { key?: string; sinceMs?: number };

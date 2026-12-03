@@ -541,6 +541,7 @@ fn history_samples_changes_and_trims_old_ones() {
         resets_at_ms: None,
         duration_ms: Some(5 * HOUR),
         status: WindowStatus::Ok,
+        group: None,
     };
     book.record_window(
         "acc_claude",

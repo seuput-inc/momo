@@ -2,12 +2,14 @@
  * Usage · All agents: every registered account's usage (the core's overview, `stores/usage-overview.ts`), as the
  * status bar's popover on a desktop window and the sidebar footer's block on a phone or tablet page.
  *
- * Header: title, refresh (the focused tab's omp probes its providers again, then the overview is read; the arrow
- * turns while it runs) and the order (most used, least used, by name; remembered). A Detailed / Compact switch
- * (remembered): Detailed draws every window of a row with its bar, Compact only the row's leading one. A row opens
- * the account's figures in Insights › Usage; a row whose sign-in expired opens Settings › Accounts, one whose last
- * read failed reads again. The footer opens Insights › Usage and Settings › Accounts. No registered account is a
- * quiet prompt to add one, never an error.
+ * Header: title, refresh (the core reads every CLI account's usage with its own sign-in and the focused tab's omp
+ * probes its providers again, then the overview is read; the arrow turns while it runs) and the order (most used,
+ * least used, by name; remembered). A Detailed / Compact switch (remembered): Detailed draws every window of a row
+ * under it, each with its bar; Compact keeps each row to one line with its leading share, bar and countdown. A row (or
+ * its ›) opens that account's detail panel beside the list (`UsageProviderDetail`, its own chunk; in place of the list
+ * where there is no room): every window's full bar and reset, when it was read, turn its usage off, Insights and
+ * Settings › Accounts. The footer opens Insights › Usage and Settings › Accounts. No registered account is a quiet
+ * prompt to add one, never an error.
  */
 import {
 	AlertTriangle,
@@ -18,7 +20,7 @@ import {
 	ChevronRight,
 	RefreshCw,
 } from "lucide-react";
-import { useMemo } from "react";
+import { Suspense, useMemo } from "react";
 import type { ProviderInfo } from "../../../shared/rpc-types";
 import {
 	modelWindow,
@@ -28,6 +30,7 @@ import {
 	usageNeedsAttention,
 } from "../../../shared/usage-overview";
 import { useUsageRead } from "../../hooks/use-usage-reports";
+import { lazyChunk } from "../../lib/chunk-load";
 import { cx } from "../../lib/format";
 import { useT } from "../../lib/i18n";
 import { useNowTick } from "../../lib/now-tick";
@@ -37,7 +40,17 @@ import { type UsageViewMode, useUsageOverviewStore } from "../../stores/usage-ov
 import { Button, EmptyState, IconButton, ListRow, ProgressBar, SegmentedChoice } from "../common";
 import { CreditsFigure } from "../settings/providers/AccountQuota";
 import { ProviderMark } from "../settings/providers/ProviderMark";
-import { entryDistinction, entryIdentity, nameCounts, percentText, resetText, windowLabel } from "./usage-display";
+import {
+	entryDistinction,
+	entryIdentity,
+	nameCounts,
+	percentText,
+	resetCompact,
+	resetText,
+	windowLabel,
+} from "./usage-display";
+
+const UsageProviderDetail = lazyChunk(() => import("./UsageProviderDetail"));
 
 type Translate = ReturnType<typeof useT>;
 
@@ -67,7 +80,8 @@ const STATE_KEY: Record<string, string> = {
 };
 
 /** The row's quiet status word, or null for a measured row. */
-export function entryStateText(entry: UsageEntry, t: Translate): string | null {
+export function entryStateText(entry: UsageEntry, t: Translate, off = false): string | null {
+	if (off) return t("usageView.state.off");
 	if (entry.state.state === "ok") return null;
 	const key = STATE_KEY[entry.state.state];
 	return key ? t(key) : null;
@@ -80,6 +94,8 @@ function EntryRow({
 	mode,
 	now,
 	t,
+	off,
+	selected,
 	onOpen,
 }: {
 	entry: UsageEntry;
@@ -88,12 +104,14 @@ function EntryRow({
 	mode: UsageViewMode;
 	now: number;
 	t: Translate;
+	off: boolean;
+	selected: boolean;
 	onOpen: (entry: UsageEntry) => void;
 }) {
 	const lead = primaryWindow(entry);
-	const measured = entry.windows.filter(window => window.used !== undefined);
-	const state = entryStateText(entry, t);
-	const attention = usageNeedsAttention(entry);
+	const measured = off ? [] : entry.windows.filter(window => window.used !== undefined);
+	const state = entryStateText(entry, t, off);
+	const attention = !off && usageNeedsAttention(entry);
 	const reset = resetText(entry.nextResetMs, now, t);
 	const title = (
 		<span className="flex min-w-0 items-baseline gap-1">
@@ -112,11 +130,12 @@ function EntryRow({
 			{state ? (
 				<span
 					className={cx("ml-2 shrink-0 text-sc-xs", attention ? "text-(--sc-warning)" : "text-(--sc-text-muted)")}
-					data-usage-state={entry.state.state}
+					data-usage-state={off ? "off" : entry.state.state}
 				>
 					{state}
 				</span>
 			) : (
+				mode === "detailed" &&
 				reset && (
 					<span className="ml-2 min-w-0 shrink truncate text-sc-xs text-(--sc-text-muted)" data-usage-reset>
 						{reset}
@@ -125,27 +144,32 @@ function EntryRow({
 			)}
 		</span>
 	);
+	// Detailed: every measured window under the title. Compact: one line, the leading window's figures trailing it.
 	const detail =
-		measured.length === 0 ? undefined : mode === "detailed" ? (
+		mode === "detailed" && measured.length > 0 ? (
 			<span className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-0.5 text-sc-xs" data-usage-detail>
 				{measured.map(window => (
 					<WindowGauge key={window.id} t={t} window={window} />
 				))}
 			</span>
-		) : (
-			lead && (
-				<span className="flex min-w-0 items-center gap-2 text-sc-xs" data-usage-compact>
-					<ProgressBar
-						ariaLabel={windowLabel(lead, t)}
-						className="min-w-0 flex-1"
-						height={4}
-						value={Math.min(1, lead.used ?? 0)}
-						valueText=""
-					/>
-					<span className="shrink-0 font-medium tabular-nums">{percentText(lead.used)}</span>
-				</span>
-			)
-		);
+		) : undefined;
+	const compact =
+		mode === "compact" && lead && measured.length > 0 ? (
+			<span className="flex shrink-0 items-center gap-1.5 text-sc-xs tabular-nums" data-usage-compact>
+				<span className="text-(--sc-text-muted)">{windowLabel(lead, t)}</span>
+				<ProgressBar
+					ariaLabel={windowLabel(lead, t)}
+					className="w-12 shrink-0"
+					height={4}
+					value={Math.min(1, lead.used ?? 0)}
+					valueText=""
+				/>
+				<span className="font-medium text-(--sc-text)">{percentText(lead.used)}</span>
+				{resetCompact(lead.resetsAtMs, now) && (
+					<span className="text-(--sc-text-muted)">{resetCompact(lead.resetsAtMs, now)}</span>
+				)}
+			</span>
+		) : null;
 	return (
 		<ListRow
 			description={detail}
@@ -165,14 +189,28 @@ function EntryRow({
 				"data-usage-entry": entry.key,
 				"data-usage-entry-state": entry.state.state,
 				"data-usage-credential": entry.credential,
+				"data-usage-selected": selected || undefined,
+				"data-usage-off": off || undefined,
+				"aria-expanded": selected,
 			}}
 			title={title}
 			titleText={identity.account}
 			tooltip={entry.state.state === "refresh_failed" ? entry.state.message : identity.account}
-			trailing={
+			// The figures and the › sit in `meta`, under the row's click target, so a press on them opens the detail like
+			// the rest of the row; only the credits badge (its own tooltip and focus) is raised above it.
+			meta={
 				<span className="flex shrink-0 items-center gap-1.5">
-					{entry.credits && <CreditsFigure compact="column" credits={entry.credits} />}
-					<ChevronRight aria-hidden className="size-(--sc-icon-sm) text-(--sc-text-muted)" />
+					{compact}
+					{entry.credits && (
+						<span className="relative z-(--sc-z-raised)">
+							<CreditsFigure compact="column" credits={entry.credits} />
+						</span>
+					)}
+					<ChevronRight
+						aria-hidden
+						className={cx("size-(--sc-icon-sm)", selected ? "text-(--sc-text)" : "text-(--sc-text-muted)")}
+						data-usage-open={entry.key}
+					/>
 				</span>
 			}
 		/>
@@ -243,8 +281,9 @@ export function UsagePanel({
 	const overview = useUsageOverviewStore(s => s.overview);
 	const mode = useUsageOverviewStore(s => s.mode);
 	const sort = useUsageOverviewStore(s => s.sort);
+	const hidden = useUsageOverviewStore(s => s.hidden);
+	const detailKey = useUsageOverviewStore(s => s.detailKey);
 	const providers = useModelStore(s => s.providers);
-	const readTab = useUsageRead();
 	const now = useNowTick(true);
 	const rows = useEntryIdentities(overview?.entries ?? [], providers);
 	const ui = useUiStore.getState;
@@ -252,105 +291,121 @@ export function UsagePanel({
 		onNavigate?.();
 		open();
 	};
-	const refresh = () => void useUsageOverviewStore.getState().refresh(readTab);
-	const openEntry = (entry: UsageEntry) => {
-		if (entry.state.state === "auth_expired") return go(() => ui().openAccounts());
-		if (entry.state.state === "refresh_failed") return refresh();
-		useUsageOverviewStore.getState().focus(entry.key);
-		go(() => ui().openInsights("usage"));
-	};
+	const store = useUsageOverviewStore.getState;
+	// A row opens its detail panel; the open row closes it.
+	const openEntry = (entry: UsageEntry) => store().openDetail(store().detailKey === entry.key ? null : entry.key);
+	const detail = rows.find(row => row.entry.key === detailKey) ?? null;
 	const empty = overview !== null && overview.accountCount === 0;
 	const sortName = t(SORT_KEY[`${sort.key}:${sort.order}`] ?? "usageView.sort.mostUsed");
 	const SortIcon = SORT_ICON[`${sort.key}:${sort.order}`] ?? ArrowDownWideNarrow;
 	return (
 		<div
-			className={cx("omp-usage-panel flex min-w-0 flex-col", variant === "popover" && "w-full")}
-			data-usage-mode={mode}
-			data-usage-panel={variant}
+			className={cx("omp-usage-split flex min-w-0", variant === "popover" && "w-full")}
+			data-usage-split={detail ? "open" : undefined}
+			data-usage-variant={variant}
 		>
-			<div className="flex items-center gap-1 px-2 pt-1 pb-2">
-				{variant === "popover" && (
-					<h2 className="min-w-0 truncate text-sc-md font-semibold text-(--sc-text)">
-						{t("usageView.title")}
-						<span className="font-normal text-sc-sm text-(--sc-text-muted)"> · {t("usageView.scope")}</span>
-					</h2>
+			<div
+				className={cx("omp-usage-panel flex min-w-0 flex-col", variant === "popover" && "w-full")}
+				data-usage-mode={mode}
+				data-usage-panel={variant}
+			>
+				<div className="flex items-center gap-1 px-2 pt-1 pb-2">
+					{variant === "popover" && (
+						<h2 className="min-w-0 truncate text-sc-md font-semibold text-(--sc-text)">
+							{t("usageView.title")}
+							<span className="font-normal text-sc-sm text-(--sc-text-muted)"> · {t("usageView.scope")}</span>
+						</h2>
+					)}
+					<UsageRefresh />
+					<span className="flex-1" />
+					<Button
+						aria-label={t("usageView.sort.label", { order: sortName })}
+						className="h-6 gap-1 px-1.5 text-sc-sm font-normal text-(--sc-text-muted)"
+						data-usage-sort={`${sort.key}:${sort.order}`}
+						onClick={() => useUsageOverviewStore.getState().cycleSort()}
+						size="sm"
+						title={sortName}
+						variant="ghost"
+					>
+						{t(sort.key === "name" ? "usageView.sort.name" : "usageView.sort.usage")}
+						<SortIcon aria-hidden className="size-(--sc-icon-sm)" />
+					</Button>
+				</div>
+				{!empty && (
+					<SegmentedChoice
+						aria-label={t("usageView.mode.label")}
+						className="mx-2 mb-1"
+						fit="equal"
+						onChange={next => useUsageOverviewStore.getState().setMode(next)}
+						optionAttr="data-usage-mode-option"
+						options={[
+							{ value: "detailed", label: t("usageView.mode.detailed") },
+							{ value: "compact", label: t("usageView.mode.compact") },
+						]}
+						value={mode}
+					/>
 				)}
-				<UsageRefresh />
-				<span className="flex-1" />
-				<Button
-					aria-label={t("usageView.sort.label", { order: sortName })}
-					className="h-6 gap-1 px-1.5 text-sc-sm font-normal text-(--sc-text-muted)"
-					data-usage-sort={`${sort.key}:${sort.order}`}
-					onClick={() => useUsageOverviewStore.getState().cycleSort()}
-					size="sm"
-					title={sortName}
-					variant="ghost"
-				>
-					{t(sort.key === "name" ? "usageView.sort.name" : "usageView.sort.usage")}
-					<SortIcon aria-hidden className="size-(--sc-icon-sm)" />
-				</Button>
+				{empty ? (
+					<EmptyState
+						actions={
+							<Button onClick={() => go(() => ui().openAccounts())} size="sm" variant="secondary">
+								{t("usageView.empty.action")}
+							</Button>
+						}
+						description={t("usageView.empty.body")}
+						size="sm"
+						title={t("usageView.empty.title")}
+					/>
+				) : (
+					<ul aria-label={t("usageView.title")} className="omp-usage-rows flex flex-col" data-usage-rows>
+						{rows.map(({ entry, identity, distinction }) => (
+							<li key={entry.key}>
+								<EntryRow
+									distinction={distinction}
+									entry={entry}
+									identity={identity}
+									mode={mode}
+									now={now}
+									off={hidden.includes(entry.accountId)}
+									onOpen={openEntry}
+									selected={entry.key === detailKey}
+									t={t}
+								/>
+							</li>
+						))}
+					</ul>
+				)}
+				<div className="mt-1 flex flex-col border-t border-(--sc-divider) pt-1">
+					<ListRow
+						onClick={() =>
+							go(() => {
+								useUsageOverviewStore.getState().focus(null);
+								ui().openInsights("usage");
+							})
+						}
+						rowProps={{ "data-usage-details": true }}
+						title={t("usageView.details")}
+						trailing={<ChevronRight aria-hidden className="size-(--sc-icon-sm) text-(--sc-text-muted)" />}
+					/>
+					<ListRow
+						onClick={() => go(() => ui().openAccounts())}
+						rowProps={{ "data-usage-manage": true }}
+						title={t("usageView.manage")}
+						trailing={<ChevronRight aria-hidden className="size-(--sc-icon-sm) text-(--sc-text-muted)" />}
+					/>
+				</div>
 			</div>
-			{!empty && (
-				<SegmentedChoice
-					aria-label={t("usageView.mode.label")}
-					className="mx-2 mb-1"
-					fit="equal"
-					onChange={next => useUsageOverviewStore.getState().setMode(next)}
-					optionAttr="data-usage-mode-option"
-					options={[
-						{ value: "detailed", label: t("usageView.mode.detailed") },
-						{ value: "compact", label: t("usageView.mode.compact") },
-					]}
-					value={mode}
-				/>
+			{detail && (
+				<Suspense fallback={null}>
+					<UsageProviderDetail
+						entry={detail.entry}
+						identity={detail.identity}
+						off={hidden.includes(detail.entry.accountId)}
+						onClose={() => store().openDetail(null)}
+						onNavigate={onNavigate}
+					/>
+				</Suspense>
 			)}
-			{empty ? (
-				<EmptyState
-					actions={
-						<Button onClick={() => go(() => ui().openAccounts())} size="sm" variant="secondary">
-							{t("usageView.empty.action")}
-						</Button>
-					}
-					description={t("usageView.empty.body")}
-					size="sm"
-					title={t("usageView.empty.title")}
-				/>
-			) : (
-				<ul aria-label={t("usageView.title")} className="omp-usage-rows flex flex-col" data-usage-rows>
-					{rows.map(({ entry, identity, distinction }) => (
-						<li key={entry.key}>
-							<EntryRow
-								distinction={distinction}
-								entry={entry}
-								identity={identity}
-								mode={mode}
-								now={now}
-								onOpen={openEntry}
-								t={t}
-							/>
-						</li>
-					))}
-				</ul>
-			)}
-			<div className="mt-1 flex flex-col border-t border-(--sc-divider) pt-1">
-				<ListRow
-					onClick={() =>
-						go(() => {
-							useUsageOverviewStore.getState().focus(null);
-							ui().openInsights("usage");
-						})
-					}
-					rowProps={{ "data-usage-details": true }}
-					title={t("usageView.details")}
-					trailing={<ChevronRight aria-hidden className="size-(--sc-icon-sm) text-(--sc-text-muted)" />}
-				/>
-				<ListRow
-					onClick={() => go(() => ui().openAccounts())}
-					rowProps={{ "data-usage-manage": true }}
-					title={t("usageView.manage")}
-					trailing={<ChevronRight aria-hidden className="size-(--sc-icon-sm) text-(--sc-text-muted)" />}
-				/>
-			</div>
 		</div>
 	);
 }

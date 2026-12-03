@@ -5,10 +5,13 @@
 //! looks for a CLI or a key the person did not register):
 //! - stock omp's usage readers, read by a tab of an OMP account (main's `get_usage` → `usage.ingestStock`);
 //! - Claude Code's `rate_limit_event` lines while a turn of a Claude Code account runs ([`observe_claude_line`]);
-//! - Codex app-server's rate-limit snapshots while a Codex account's session runs ([`observe_codex_rate_limits`]).
+//! - Codex app-server's rate-limit snapshots while a Codex account's session runs ([`observe_codex_rate_limits`]);
+//! - the core's own reads of every Claude Code, Codex and Antigravity account with that account's sign-in
+//!   (`usage:refresh`, [`active`]), which need no tab and no turn.
 //!
-//! Readers: `usage:overview` and `usage:history` (`ipc.rs`).
+//! Readers: `usage:overview`, `usage:history` and `usage:refresh` (`ipc.rs`).
 
+pub(crate) mod active;
 pub mod book;
 pub mod ipc;
 pub mod model;

@@ -117,7 +117,11 @@ impl UsageBook {
     pub(crate) fn account_plan_tier(&self, account_id: &str) -> Option<String> {
         let guard = self.lock();
         let stored = guard.as_ref()?.readings.get(account_id)?;
-        if stored.account_id != account_id || stored.reading.source != UsageSource::CodexRateLimits
+        if stored.account_id != account_id
+            || !matches!(
+                stored.reading.source,
+                UsageSource::CodexRateLimits | UsageSource::CodexUsage
+            )
         {
             return None;
         }
@@ -475,13 +479,17 @@ fn entry(
                 .collect()
         })
         .unwrap_or_default();
-    windows.sort_by(|a, b| {
-        a.kind
-            .rank()
-            .cmp(&b.kind.rank())
-            .then(a.duration_ms.cmp(&b.duration_ms))
-            .then(a.id.cmp(&b.id))
-    });
+    // Pools of one account (Antigravity's Gemini and Claude/GPT) keep the provider's order, each pool's windows
+    // together; whole-account windows go shortest first.
+    if windows.iter().all(|window| window.group.is_none()) {
+        windows.sort_by(|a, b| {
+            a.kind
+                .rank()
+                .cmp(&b.kind.rank())
+                .then(a.duration_ms.cmp(&b.duration_ms))
+                .then(a.id.cmp(&b.id))
+        });
+    }
     let measured = |window: &&UsageWindow| window.used.is_some();
     let peak = windows
         .iter()

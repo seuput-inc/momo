@@ -1,5 +1,5 @@
-//! `usage:overview` and `usage:history`, the page's reads (served by the core, `ipc/mod.rs` `OWNED`), main's
-//! `usage.ingestStock` / `usage.recordFailure`, through which a tab's stock usage read reaches the book, and
+//! `usage:overview`, `usage:history` and `usage:refresh`, the page's reads (served by the core, `ipc/mod.rs` `OWNED`),
+//! main's `usage.ingestStock` / `usage.recordFailure`, through which a tab's stock usage read reaches the book, and
 //! `usage.reports`, the book read back as `get_usage` reports for a computer where no omp tab can read them.
 
 use std::path::Path;
@@ -67,6 +67,32 @@ pub(crate) fn ipc_usage_overview(ctx: IpcContext, args: Vec<Value>) -> Handled {
         let user_data = ctx.user_data.as_deref();
         let accounts = accounts(&registry(user_data))?;
         let overview = book(user_data).overview(&accounts, opts.sort, crate::clock::now_ms());
+        serde_json::to_value(overview)
+            .map(Some)
+            .map_err(|err| Fault::new("internal", err.to_string()))
+    })
+}
+
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RefreshArgs {
+    #[serde(default)]
+    sort: UsageSort,
+    #[serde(flatten)]
+    options: super::active::RefreshOptions,
+}
+
+/// Reads every registered Claude Code, Codex and Antigravity account's usage with its own sign-in (no tab needed;
+/// `force` for the person's refresh, else only accounts not read in the last minutes), then answers the overview.
+pub(crate) fn ipc_usage_refresh(ctx: IpcContext, args: Vec<Value>) -> Handled {
+    Box::pin(async move {
+        let opts: RefreshArgs = first_arg(&args)?;
+        let user_data = ctx.user_data.as_deref();
+        let registry = registry(user_data);
+        let book = book(user_data);
+        super::active::refresh(&registry, &book, &opts.options).await;
+        let accounts = accounts(&registry)?;
+        let overview = book.overview(&accounts, opts.sort, crate::clock::now_ms());
         serde_json::to_value(overview)
             .map(Some)
             .map_err(|err| Fault::new("internal", err.to_string()))

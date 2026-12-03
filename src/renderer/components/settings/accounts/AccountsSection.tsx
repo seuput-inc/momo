@@ -49,6 +49,7 @@ export function AccountsSection({ sub, device, deviceName }: AccountTargetProps)
 		orchestrationStore: useOrchestrationStore,
 		api: targetApi,
 		usageOverview,
+		usageRefresh,
 	} = useAccountTarget(device);
 	const t = useT();
 	const accountsApiAvailable = hasAccountsApi();
@@ -62,7 +63,8 @@ export function AccountsSection({ sub, device, deviceName }: AccountTargetProps)
 			if (pending) return;
 			pending = true;
 			try {
-				const result = await usageOverview!();
+				// The paired computer's core reads its CLI accounts itself (paced per account), then answers.
+				const result = usageRefresh ? await usageRefresh({}).catch(() => usageOverview!()) : await usageOverview!();
 				if (live) setRemote({ device: device!, entries: result.entries });
 			} catch {
 				if (live) setRemote(undefined);
@@ -76,7 +78,7 @@ export function AccountsSection({ sub, device, deviceName }: AccountTargetProps)
 			live = false;
 			stop();
 		};
-	}, [device, usageOverview]);
+	}, [device, usageOverview, usageRefresh]);
 	const entries = device ? (remote?.device === device ? remote.entries : undefined) : localEntries;
 	const accounts = useAccountsStore(state => state.accounts);
 	const loaded = useAccountsStore(state => state.loaded);

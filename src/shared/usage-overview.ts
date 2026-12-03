@@ -9,11 +9,19 @@ import type { AccountCredits } from "./rpc-types";
 
 export const USAGE_OVERVIEW = "usage:overview";
 export const USAGE_HISTORY = "usage:history";
+/** The core reads every Claude Code, Codex and Antigravity account's usage with its own sign-in, then answers the overview. */
+export const USAGE_REFRESH = "usage:refresh";
 
 export type UsageWindowKind = "five_hour" | "daily" | "weekly" | "monthly" | "model" | "other";
 export type UsageWindowStatus = "ok" | "warning" | "exhausted";
 export type UsagePlanTier = "free" | "plus" | "pro" | "max" | "ultra" | "team" | "business" | "enterprise" | "other";
-export type UsageSourceKind = "omp_stock" | "claude_stream" | "codex_rate_limits";
+export type UsageSourceKind =
+	| "omp_stock"
+	| "claude_stream"
+	| "codex_rate_limits"
+	| "claude_oauth"
+	| "codex_usage"
+	| "antigravity_cli";
 
 export interface UsageWindowInfo {
 	/** Stable within its entry (`5h`, `7d`, `7d:fable`): what history samples name. */
@@ -26,6 +34,8 @@ export interface UsageWindowInfo {
 	resetsAtMs?: number;
 	durationMs?: number;
 	status: UsageWindowStatus;
+	/** The quota pool when an account has several of each length (Antigravity's "Gemini", "Claude/GPT"). */
+	group?: string;
 }
 
 export interface UsagePlanInfo {
@@ -93,6 +103,13 @@ export interface UsageSample {
 export interface UsageHistory {
 	samples: UsageSample[];
 	sinceMs: number;
+}
+
+/** What `usage:refresh` takes: the order of the overview it answers, the person's refresh (`force`), accounts not read. */
+export interface UsageRefreshRequest {
+	sort?: UsageSort;
+	force?: boolean;
+	exclude?: string[];
 }
 
 export const DEFAULT_USAGE_SORT: UsageSort = { key: "usage", order: "desc" };

@@ -245,6 +245,7 @@
 		"updater:postpone",
 		"usage:history",
 		"usage:overview",
+		"usage:refresh",
 		"web-push:test",
 		"worktree-lifecycle:answer",
 		"worktree-lifecycle:prompts-get",

@@ -3,7 +3,13 @@ import { act } from "react";
 import type { Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { UsageReport } from "../../../shared/rpc-types";
-import type { UsageHistory, UsageOverview, UsageSort } from "../../../shared/usage-overview";
+import type {
+	UsageHistory,
+	UsageOverview,
+	UsageRefreshRequest,
+	UsageSort,
+	UsageWindowInfo,
+} from "../../../shared/usage-overview";
 import { I18nProvider } from "../../lib/i18n";
 import { cliEntry, DAY, HOUR, ompEntry, overviewOf, usageWindow } from "../../test-support/usage-overview";
 
@@ -21,6 +27,7 @@ let overview: UsageOverview = overviewOf([]);
 let reports: UsageReport[] = [];
 let history: UsageHistory = { samples: [], sinceMs: 0 };
 const overviewCall = vi.fn(async (_sort?: UsageSort) => overview);
+const refreshCall = vi.fn(async (_request?: UsageRefreshRequest) => overview);
 const historyCall = vi.fn(async (_request?: { key?: string; sinceMs?: number }) => history);
 const getUsage = vi.fn(async (_refresh?: boolean) => ({
 	type: "response",
@@ -32,7 +39,7 @@ const prefsSet = vi.fn(async (_key: string, _value: unknown) => {});
 Reflect.set(window, "omp", {
 	rpc: { getUsage },
 	prefs: { get: vi.fn(async () => undefined), set: prefsSet },
-	usage: { overview: overviewCall, history: historyCall },
+	usage: { overview: overviewCall, history: historyCall, refresh: refreshCall },
 });
 
 // The renderer module graph loads only after the fake window.omp transport exists.
@@ -78,6 +85,52 @@ const click = async (element: Element | null | undefined) => {
 async function openPopover(): Promise<void> {
 	await mount(<UsageStrip />);
 	await click(strip());
+}
+
+const detailPanel = () => document.body.querySelector("[data-usage-detail-panel]");
+
+/** Clicks a row and waits for its detail panel's chunk to load. */
+async function openDetail(row: Element | undefined): Promise<Element | null> {
+	await click(row?.querySelector("button"));
+	for (let i = 0; i < 50 && !detailPanel(); i++) await settle();
+	return detailPanel();
+}
+
+/** Antigravity's four pool windows as the core reads them from `agy -p /usage`, in agy's order. */
+function antigravityWindows(): UsageWindowInfo[] {
+	const pool = (id: string, kind: "weekly" | "five_hour", used: number, group: string, resetsIn?: number) => ({
+		id,
+		kind,
+		label: "",
+		used,
+		...(resetsIn ? { resetsAtMs: Date.now() + resetsIn } : {}),
+		durationMs: kind === "weekly" ? 7 * DAY : 5 * HOUR,
+		status: "ok" as const,
+		group,
+	});
+	return [
+		pool("7d:gemini", "weekly", 0.2, "Gemini", 5 * DAY + 2 * HOUR),
+		pool("5h:gemini", "five_hour", 0.01, "Gemini", 4 * HOUR),
+		pool("7d:3p", "weekly", 0.5, "Claude/GPT", 2 * DAY + 9 * HOUR),
+		pool("5h:3p", "five_hour", 0, "Claude/GPT"),
+	];
+}
+
+function withAntigravity(): UsageOverview {
+	const base = screenshot();
+	return overviewOf(
+		[
+			...base.entries.slice(0, 2),
+			cliEntry("acct_agy", "Antigravity", antigravityWindows(), {
+				backend: { kind: "provider_cli", provider: "antigravity" },
+				provider: "antigravity",
+				primary: "7d:3p",
+				source: "antigravity_cli",
+			}),
+			...base.entries.slice(2),
+		],
+		4,
+	);
 }
 
 /** The screenshot's four: Claude Code weekly 51 % with Fable 14 %, Codex 5h 6 %, a failed read, an expired sign-in. */
@@ -192,9 +245,13 @@ describe("the usage popover", () => {
 		expect(rows()[0]?.querySelector("[data-usage-detail]")).toBeNull();
 		expect(rows()[0]?.querySelectorAll('[role="progressbar"]')).toHaveLength(1);
 		expect(rows()[0]?.querySelector("[data-usage-compact]")?.textContent).toContain("51%");
+		// One line per row: the leading window's name, bar, share and countdown trail the title.
+		expect(rows()[0]?.querySelector("[data-usage-compact]")?.textContent).toMatch(/Weekly51%5d 2[12]h/);
+		expect(rows()[0]?.querySelector("[data-usage-reset]")).toBeNull();
 		expect(prefsSet).toHaveBeenLastCalledWith("usagePopover", {
 			mode: "compact",
 			sort: { key: "usage", order: "desc" },
+			hidden: [],
 		});
 	});
 
@@ -215,12 +272,13 @@ describe("the usage popover", () => {
 		expect(prefsSet).toHaveBeenLastCalledWith("usagePopover", {
 			mode: "detailed",
 			sort: { key: "name", order: "asc" },
+			hidden: [],
 		});
 		await click(sort());
 		expect(sort()?.getAttribute("data-usage-sort")).toBe("usage:desc");
 	});
 
-	it("refreshes: the tab's omp probes again, the overview is read, and the arrow spins meanwhile", async () => {
+	it("refreshes: the core reads every account, the tab's omp probes again, the overview is read, and the arrow spins meanwhile", async () => {
 		overview = screenshot();
 		await openPopover();
 		const read = Promise.withResolvers<void>();
@@ -235,33 +293,65 @@ describe("the usage popover", () => {
 		});
 		expect(panel()?.querySelector("[data-usage-refreshing]")?.getAttribute("class")).toContain("animate-spin");
 		expect(getUsage).toHaveBeenLastCalledWith(true);
+		expect(refreshCall).toHaveBeenLastCalledWith({ sort: { key: "usage", order: "desc" }, force: true, exclude: [] });
 		read.resolve();
 		await settle();
 		expect(panel()?.querySelector("[data-usage-refreshing]")).toBeNull();
 		expect(overviewCall.mock.calls.length).toBeGreaterThan(before);
 	});
 
-	it("sends an expired sign-in to Accounts and retries a failed read in place", async () => {
+	it("refreshes every account through the core even when the focused tab is a Claude Code or Antigravity tab", async () => {
+		overview = withAntigravity();
+		// A provider CLI tab has no omp to probe: its read fails, the core's read still runs.
+		getUsage.mockRejectedValue(new Error("not an omp tab"));
+		useTabsStore.setState({
+			tabs: [{ id: "t2", cwd: "/w", status: "ready", kind: "agent", unreadDone: false }],
+			activeTabId: "t2",
+		});
+		await openPopover();
+		refreshCall.mockClear();
+		await click(panel()?.querySelector("[data-usage-refresh]"));
+		expect(refreshCall).toHaveBeenCalledWith(expect.objectContaining({ force: true }));
+		expect(panel()?.querySelector("[data-usage-refreshing]")).toBeNull();
+		getUsage.mockReset();
+	});
+
+	it("asks the core for a paced read of every account when it opens, without forcing it", async () => {
+		overview = screenshot();
+		await mount(<UsageStrip />);
+		expect(refreshCall).toHaveBeenCalledWith({ sort: { key: "usage", order: "desc" }, exclude: [] });
+		expect(refreshCall.mock.calls.some(([request]) => request?.force)).toBe(false);
+	});
+
+	it("opens a row's detail panel: an expired sign-in's state and Accounts, a failed read's cause", async () => {
 		overview = screenshot();
 		const openAccounts = vi.fn();
 		useUiStore.setState({ openAccounts });
 		await openPopover();
-		await click(rows()[3]?.querySelector("button"));
+		const expired = await openDetail(rows()[3]);
+		expect(expired?.querySelector("[data-usage-detail-state]")?.textContent).toBe("Sign-in expired");
+		expect(rows()[3]?.getAttribute("data-usage-selected")).toBe("true");
+		await click(expired?.querySelector("[data-usage-detail-manage] button"));
 		expect(openAccounts).toHaveBeenCalledTimes(1);
 		expect(strip()?.getAttribute("aria-expanded")).toBe("false");
+		expect(useUsageOverviewStore.getState().detailKey).toBeNull();
 		await click(strip());
+		const failed = await openDetail(rows()[2]);
+		expect(failed?.querySelector("[data-usage-detail-state]")?.textContent).toContain("503");
+		// The open row closes its panel.
 		await click(rows()[2]?.querySelector("button"));
-		expect(getUsage).toHaveBeenLastCalledWith(true);
-		expect(strip()?.getAttribute("aria-expanded")).toBe("true");
+		expect(detailPanel()).toBeNull();
 	});
 
-	it("opens a measured row's usage in Insights, the footer's details on every account, and manages accounts", async () => {
+	it("opens a measured row's detail and its history in Insights, the footer's details on every account, and manages accounts", async () => {
 		overview = screenshot();
 		const openInsights = vi.fn();
 		const openAccounts = vi.fn();
 		useUiStore.setState({ openInsights, openAccounts });
 		await openPopover();
-		await click(rows()[1]?.querySelector("button"));
+		const codex = await openDetail(rows()[1]);
+		expect(codex?.querySelector("[data-usage-detail-window]")?.textContent).toMatch(/^5h· resets in 2[89]d .*6%$/);
+		await click(codex?.querySelector("[data-usage-detail-history] button"));
 		expect(openInsights).toHaveBeenLastCalledWith("usage");
 		expect(useUsageOverviewStore.getState().focusKey).toBe("acct_codex");
 		await click(strip());
@@ -303,6 +393,55 @@ describe("the usage popover", () => {
 		expect(text[1]).toContain("dev@b.example");
 		expect(text[2]).toContain("sam");
 		expect(text[2]).not.toContain("sam@example.com");
+	});
+});
+
+describe("Antigravity's quota pools", () => {
+	it("draws all four pool windows in the strip, the Detailed row and the detail panel", async () => {
+		overview = withAntigravity();
+		await mount(<UsageStrip />);
+		const chip = container.querySelector('[data-usage-chip="acct_agy"]');
+		expect(chip?.querySelector("[data-usage-chip-pools]")?.textContent).toBe(
+			"Gemini1%5h·20%Weekly|Claude/GPT0%5h·50%Weekly",
+		);
+		await click(strip());
+		const row = rows().find(item => item.getAttribute("data-usage-entry") === "acct_agy");
+		expect([...(row?.querySelectorAll("[data-usage-window]") ?? [])].map(w => w.textContent)).toEqual([
+			"Gemini Weekly20%",
+			"Gemini 5h1%",
+			"Claude/GPT Weekly50%",
+			"Claude/GPT 5h0%",
+		]);
+		const detail = await openDetail(row);
+		const windows = [...(detail?.querySelectorAll("[data-usage-detail-window]") ?? [])];
+		expect(windows.map(w => w.getAttribute("data-usage-detail-window"))).toEqual([
+			"7d:gemini",
+			"5h:gemini",
+			"7d:3p",
+			"5h:3p",
+		]);
+		expect(windows[0]?.textContent).toMatch(/^Gemini · Weekly· resets in 5d [12]h.*20%$/);
+		expect(windows[2]?.textContent).toMatch(/^Claude\/GPT · Weekly· resets in 2d [89]h.*50%$/);
+		expect(windows[3]?.textContent).toBe("Claude/GPT · 5h0%");
+		expect(windows.every(w => w.querySelector('[role="progressbar"]'))).toBe(true);
+		expect(detail?.querySelector("[data-usage-detail-updated]")?.textContent).toBe("Updated 1m ago · Read by agy");
+	});
+
+	it("turns an account's usage off: out of the strip, never read, and back on from its panel", async () => {
+		overview = withAntigravity();
+		await openPopover();
+		const row = () => rows().find(item => item.getAttribute("data-usage-entry") === "acct_agy");
+		const detail = await openDetail(row());
+		await click(detail?.querySelector('[data-usage-toggle="off"] button'));
+		expect(useUsageOverviewStore.getState().hidden).toEqual(["acct_agy"]);
+		expect(prefsSet).toHaveBeenLastCalledWith("usagePopover", expect.objectContaining({ hidden: ["acct_agy"] }));
+		expect(container.querySelector('[data-usage-chip="acct_agy"]')).toBeNull();
+		expect(row()?.querySelector("[data-usage-state]")?.textContent).toBe("Usage off");
+		expect(row()?.querySelector("[data-usage-window]")).toBeNull();
+		await click(panel()?.querySelector("[data-usage-refresh]"));
+		expect(refreshCall).toHaveBeenLastCalledWith(expect.objectContaining({ exclude: ["acct_agy"] }));
+		await click(detailPanel()?.querySelector('[data-usage-toggle="on"] button'));
+		expect(useUsageOverviewStore.getState().hidden).toEqual([]);
 	});
 });
 

@@ -1103,6 +1103,10 @@ const OWNED: &[Owned] = &[
         handler: crate::usage::ipc::ipc_usage_overview,
     },
     Owned {
+        channel: "usage:refresh",
+        handler: crate::usage::ipc::ipc_usage_refresh,
+    },
+    Owned {
         channel: "web-push:test",
         handler: crate::web::ipc::ipc_web_push_test,
     },

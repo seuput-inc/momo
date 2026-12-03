@@ -64,6 +64,10 @@ pub struct UsageWindow {
     pub duration_ms: Option<u64>,
     #[serde(default)]
     pub status: WindowStatus,
+    /// The quota pool the window belongs to when one account has several of each length (Antigravity's "Gemini" and
+    /// "Claude/GPT" pools): the UI names the window "<group> <length>".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
 }
 
 /// A subscription plan's tier, when the provider names one.
@@ -99,6 +103,12 @@ pub enum UsageSource {
     ClaudeStream,
     /// Codex app-server's `account/rateLimits/updated` notifications.
     CodexRateLimits,
+    /// The core's own read of Claude's OAuth usage endpoint with the account's stored sign-in (`active/claude.rs`).
+    ClaudeOauth,
+    /// The core's own read of ChatGPT's Codex usage endpoint with the account's `auth.json` (`active/codex.rs`).
+    CodexUsage,
+    /// The core's own `agy -p /usage` run in the account's environment (`active/antigravity.rs`).
+    AntigravityCli,
 }
 
 /// Why an entry has no figures, or that it has them.

@@ -469,8 +469,66 @@ html[data-input="touch"] .omp-session-sidebar [data-device-group] > div:first-ch
 	max-width: min(27rem, calc(100vw - 1rem));
 }
 
-.omp-status-usage-popover .omp-usage-panel {
+.omp-status-usage-popover .omp-usage-panel,
+.omp-status-usage-popover .omp-usage-detail {
 	max-height: min(36rem, var(--omp-popover-room, 70dvh));
+}
+
+/* A row's detail panel (`UsageProviderDetail.tsx`) stands beside the list in a popover with room for both, and in its
+   place on a narrow window and in the phone's sidebar block. */
+.omp-usage-split > .omp-usage-panel,
+.omp-usage-split > .omp-usage-detail {
+	flex: 1 1 0;
+	min-width: 0;
+}
+
+.omp-usage-split > .omp-usage-detail {
+	overflow-y: auto;
+	overscroll-behavior: contain;
+	border-left: 1px solid var(--sc-divider);
+	margin-left: 0.5rem;
+	padding-left: 0.5rem;
+}
+
+.omp-status-usage-popover:has(.omp-usage-split[data-usage-split]) {
+	width: min(54rem, calc(100vw - 1rem));
+	max-width: min(54rem, calc(100vw - 1rem));
+}
+
+.omp-usage-split:not([data-usage-split]) .omp-usage-detail-back,
+.omp-usage-split[data-usage-variant="popover"] .omp-usage-detail-back {
+	display: none;
+}
+
+.omp-usage-split[data-usage-split][data-usage-variant="sidebar"] > .omp-usage-panel {
+	display: none;
+}
+
+.omp-usage-split[data-usage-variant="sidebar"] > .omp-usage-detail {
+	border-left: 0;
+	margin-left: 0;
+	padding-left: 0;
+}
+
+@media (max-width: 56rem) {
+	.omp-usage-split[data-usage-split] > .omp-usage-panel {
+		display: none;
+	}
+
+	.omp-usage-split > .omp-usage-detail {
+		border-left: 0;
+		margin-left: 0;
+		padding-left: 0;
+	}
+
+	.omp-usage-split[data-usage-variant="popover"] .omp-usage-detail-back {
+		display: inline-flex;
+	}
+
+	.omp-status-usage-popover:has(.omp-usage-split[data-usage-split]) {
+		width: min(27rem, calc(100vw - 1rem));
+		max-width: min(27rem, calc(100vw - 1rem));
+	}
 }
 
 .omp-usage-rows {

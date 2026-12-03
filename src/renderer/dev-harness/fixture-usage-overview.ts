@@ -5,8 +5,9 @@
  * - `?usage=<fixture>` (blocked, credits, windows, …): that fixture's stock reports as the sign-ins of one registered
  *   OMP account, roughly as the core's book reads them, so the popover and Insights › Usage draw the same accounts
  *   the harness's tab reports.
- * - `?usageOverview=screenshot`: the owner's reference (1 Dec 2026): Claude Code with a weekly and a Fable window,
- *   Codex with a 5h window, an OMP sign-in whose read failed and one whose sign-in expired.
+ * - `?usageOverview=screenshot`: the owner's reference (Orca's usage popover, 3 Dec 2026): Codex with a weekly window,
+ *   Antigravity with its four pool windows (Gemini and Claude/GPT, weekly and 5h), Claude Code with a weekly and a
+ *   Fable window, an OMP sign-in whose read failed and one whose sign-in expired.
  * - `?usageOverview=empty` (or `?accounts=empty`): no registered account.
  * - otherwise: the harness's registered accounts, none measured yet.
  */
@@ -77,7 +78,10 @@ function stockEntry(report: UsageReport): UsageEntry {
 /** Fills what the core derives: windows in order, the peak, the leading window and its reset. */
 function finish(entry: UsageEntry): UsageEntry {
 	const rank: Record<UsageWindowKind, number> = { five_hour: 0, daily: 1, weekly: 2, monthly: 3, other: 4, model: 5 };
-	const windows = [...entry.windows].sort((a, b) => rank[a.kind] - rank[b.kind] || a.id.localeCompare(b.id));
+	// Pools keep the provider's order, as the core keeps them.
+	const windows = entry.windows.every(window => window.group)
+		? [...entry.windows]
+		: [...entry.windows].sort((a, b) => rank[a.kind] - rank[b.kind] || a.id.localeCompare(b.id));
 	const measured = windows.filter(window => window.used !== undefined);
 	const tightest = (list: UsageWindowInfo[]) =>
 		list.reduce<UsageWindowInfo | undefined>(
@@ -104,21 +108,72 @@ function screenshotEntries(now: number): UsageEntry[] {
 			accountLabel: "Claude Code (개인)",
 			backend: { kind: "provider_cli", provider: "claude_code" },
 			provider: "claude_code",
-			plan: { tier: "max", label: "Max" },
+			plan: { tier: "ultra", label: "Ultra" },
 			windows: [
-				{ id: "7d", kind: "weekly", label: "", used: 0.51, resetsAtMs: now + 5 * DAY + 22 * HOUR, status: "ok" },
+				{ id: "7d", kind: "weekly", label: "", used: 0.13, resetsAtMs: now + 5 * DAY + 8 * HOUR, status: "ok" },
 				{
 					id: "7d:fable",
 					kind: "model",
 					label: "Fable",
-					used: 0.14,
-					resetsAtMs: now + 5 * DAY + 22 * HOUR,
+					used: 0,
+					resetsAtMs: now + 5 * DAY + 8 * HOUR,
 					status: "ok",
 				},
 			],
 			state: { state: "ok" },
 			fetchedAtMs: now - 4 * 60_000,
-			source: "claude_stream",
+			source: "claude_oauth",
+		}),
+		finish({
+			key: "acct_antigravity",
+			accountId: "acct_antigravity",
+			accountLabel: "Antigravity",
+			backend: { kind: "provider_cli", provider: "antigravity" },
+			provider: "antigravity",
+			windows: [
+				{
+					id: "7d:gemini",
+					kind: "weekly",
+					label: "",
+					used: 0.2,
+					resetsAtMs: now + 5 * DAY + 2 * HOUR,
+					durationMs: 7 * DAY,
+					status: "ok",
+					group: "Gemini",
+				},
+				{
+					id: "5h:gemini",
+					kind: "five_hour",
+					label: "",
+					used: 0.01,
+					resetsAtMs: now + 4 * HOUR + 3 * 60_000,
+					durationMs: 5 * HOUR,
+					status: "ok",
+					group: "Gemini",
+				},
+				{
+					id: "7d:3p",
+					kind: "weekly",
+					label: "",
+					used: 0.5,
+					resetsAtMs: now + 2 * DAY + 9 * HOUR,
+					durationMs: 7 * DAY,
+					status: "ok",
+					group: "Claude/GPT",
+				},
+				{
+					id: "5h:3p",
+					kind: "five_hour",
+					label: "",
+					used: 0,
+					durationMs: 5 * HOUR,
+					status: "ok",
+					group: "Claude/GPT",
+				},
+			],
+			state: { state: "ok" },
+			fetchedAtMs: now - 5 * 60_000,
+			source: "antigravity_cli",
 		}),
 		finish({
 			key: "acct_codex_main",
@@ -126,13 +181,13 @@ function screenshotEntries(now: number): UsageEntry[] {
 			accountLabel: "Codex",
 			backend: { kind: "provider_cli", provider: "codex" },
 			provider: "codex",
-			plan: { tier: "free", label: "Free" },
+			plan: { tier: "pro", label: "Pro Max" },
 			windows: [
-				{ id: "5h", kind: "five_hour", label: "", used: 0.06, resetsAtMs: now + 29 * DAY + 9 * HOUR, status: "ok" },
+				{ id: "7d", kind: "weekly", label: "", used: 0.8, resetsAtMs: now + 6 * DAY + 2 * HOUR, status: "ok" },
 			],
 			state: { state: "ok" },
 			fetchedAtMs: now - 12 * 60_000,
-			source: "codex_rate_limits",
+			source: "codex_usage",
 		}),
 		{
 			key: `${HARNESS_OMP}/opencode-go/dev@example.com`,
@@ -216,7 +271,7 @@ export function fixtureUsageOverview({
 		accountCount = 0;
 	} else if (variant === "screenshot") {
 		entries = screenshotEntries(now);
-		accountCount = 3;
+		accountCount = 4;
 	} else if (reports && reports.length > 0) {
 		entries = reports.map(stockEntry);
 		accountCount = Math.max(1, accountCount);

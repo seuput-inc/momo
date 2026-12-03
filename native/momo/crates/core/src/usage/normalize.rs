@@ -72,8 +72,8 @@ fn tier_word(tier: PlanTier) -> &'static str {
 pub(crate) fn account_tier(plan: &UsagePlan) -> Option<String> {
     let word = match plan.label.to_ascii_lowercase().as_str() {
         "go" => "Go",
-        "prolite" => "Pro Lite",
-        "promax" => "Pro Max",
+        "prolite" | "pro lite" => "Pro Lite",
+        "promax" | "pro max" => "Pro Max",
         "ent26" => "Enterprise",
         "sci" => "Sci",
         _ => tier_word(plan.tier),
@@ -231,6 +231,7 @@ fn stock_window(limit: &Map<String, Value>) -> Option<UsageWindow> {
         resets_at_ms: num(limit, &["resetsAt"]).and_then(epoch_ms),
         duration_ms: length,
         status,
+        group: None,
     })
 }
 
@@ -339,6 +340,7 @@ pub fn claude_rate_limit_window(line: &Value) -> Option<UsageWindow> {
         resets_at_ms: num(info, &["resetsAt", "resets_at"]).and_then(epoch_ms),
         duration_ms: length,
         status,
+        group: None,
     })
 }
 
@@ -367,6 +369,7 @@ fn codex_window(value: &Value) -> Option<UsageWindow> {
         } else {
             WindowStatus::Ok
         },
+        group: None,
     })
 }
 

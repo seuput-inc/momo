@@ -1,9 +1,11 @@
 /**
  * The status bar's usage item: "사용" / "Usage", then per measured account its mark, a short bar, the leading
- * window's share and reset ("51% 5d 22h"), and the tightest model cap beside it ("· 14% Fable"); a warning with the
- * mark for each account whose sign-in expired or whose last read failed. A click toggles the usage popover
- * (`UsagePanel`). A narrow window drops the countdowns first, then every account but the first. No registered
- * account shows the label alone; its popover prompts to add one.
+ * window's share and reset ("51% 5d 22h"), and the tightest model cap beside it ("· 14% Fable"); an account with
+ * quota pools (Antigravity) names each pool's windows instead ("Gemini 1% 5h · 20% 주간 | Claude/GPT 0% 5h · 50% 주간");
+ * a warning with the mark for each account whose sign-in expired or whose last read failed, then the refresh. A click
+ * toggles the usage popover (`UsagePanel`). A narrow window drops the countdowns first, then every account but the
+ * first. Accounts whose usage the person turned off are left out. No registered account shows the label alone; its
+ * popover prompts to add one.
  */
 import { AlertTriangle } from "lucide-react";
 import { useRef, useState } from "react";
@@ -16,22 +18,48 @@ import { useModelStore } from "../../stores/model";
 import { useUsageOverviewStore } from "../../stores/usage-overview";
 import { Button, Popover, ProgressBar } from "../common";
 import { ProviderMark } from "../settings/providers/ProviderMark";
-import { stripFigures, UsagePanel } from "./UsagePanel";
-import { entryIdentity, percentText, resetCompact, windowLabel } from "./usage-display";
+import { stripFigures, UsagePanel, UsageRefresh } from "./UsagePanel";
+import { entryIdentity, percentText, resetCompact, windowLabel, windowPools } from "./usage-display";
 
 /** Measured accounts the strip names before "+N". */
 export const STRIP_ACCOUNTS = 3;
 
 const SEGMENT = "h-5 gap-1.5 rounded-(--sc-radius-sm) px-1.5 text-sc-xs font-normal text-(--sc-text-muted)";
 
-/** What the strip draws of an overview: the measured accounts it names, the rest's count, and the ones in trouble. */
-export function stripParts(entries: readonly UsageEntry[]) {
-	const measured = entries.filter(entry => entry.peak !== undefined && !usageNeedsAttention(entry));
+/**
+ * What the strip draws of an overview: the measured accounts it names, the rest's count, and the ones in trouble;
+ * accounts in `hidden` (usage turned off) are none of them.
+ */
+export function stripParts(entries: readonly UsageEntry[], hidden: readonly string[] = []) {
+	const shownEntries = entries.filter(entry => !hidden.includes(entry.accountId));
+	const measured = shownEntries.filter(entry => entry.peak !== undefined && !usageNeedsAttention(entry));
 	return {
 		shown: measured.slice(0, STRIP_ACCOUNTS),
 		more: Math.max(0, measured.length - STRIP_ACCOUNTS),
-		attention: entries.filter(usageNeedsAttention),
+		attention: shownEntries.filter(usageNeedsAttention),
 	};
+}
+
+type Translate = ReturnType<typeof useT>;
+
+/** An account with quota pools: each pool's windows, shortest first ("Gemini 1% 5h · 20% 주간"). */
+function PoolFigures({ entry, t }: { entry: UsageEntry; t: Translate }) {
+	const pools = windowPools(entry.windows.filter(window => window.used !== undefined));
+	return pools.map((pool, index) => (
+		<span className="inline-flex items-center gap-1" data-usage-chip-pool={pool.group ?? ""} key={pool.group ?? ""}>
+			{index > 0 && <span className="text-(--sc-divider)">|</span>}
+			{pool.group && <span className="text-(--sc-text)">{pool.group}</span>}
+			{[...pool.windows]
+				.sort((a, b) => (a.durationMs ?? 0) - (b.durationMs ?? 0))
+				.map((window, at) => (
+					<span className="inline-flex items-center gap-1" key={window.id}>
+						{at > 0 && <span>·</span>}
+						<span className="text-(--sc-text)">{percentText(window.used)}</span>
+						<span>{windowLabel({ ...window, group: undefined }, t)}</span>
+					</span>
+				))}
+		</span>
+	));
 }
 
 export function UsageStrip() {
@@ -40,9 +68,14 @@ export function UsageStrip() {
 	const [open, setOpen] = useState(false);
 	useUsageOverviewFeed();
 	const overview = useUsageOverviewStore(s => s.overview);
+	const hidden = useUsageOverviewStore(s => s.hidden);
 	const providers = useModelStore(s => s.providers);
 	const now = useNowTick(true);
-	const { shown, more, attention } = stripParts(overview?.entries ?? []);
+	const { shown, more, attention } = stripParts(overview?.entries ?? [], hidden);
+	const close = () => {
+		setOpen(false);
+		useUsageOverviewStore.getState().openDetail(null);
+	};
 	return (
 		<>
 			<Button
@@ -51,7 +84,7 @@ export function UsageStrip() {
 				aria-label={t("usageView.stripLabel")}
 				className={cx(SEGMENT, "min-w-0")}
 				data-status-usage
-				onClick={() => setOpen(!open)}
+				onClick={() => (open ? close() : setOpen(true))}
 				ref={anchor}
 				size="sm"
 				variant="ghost"
@@ -61,6 +94,7 @@ export function UsageStrip() {
 					const identity = entryIdentity(entry, providers);
 					const { lead, model } = stripFigures(entry);
 					const reset = resetCompact(entry.nextResetMs, now);
+					const pooled = entry.windows.some(window => window.group);
 					return (
 						<span
 							className={cx(
@@ -79,9 +113,18 @@ export function UsageStrip() {
 								value={Math.min(1, lead?.used ?? 0)}
 								valueText=""
 							/>
-							<span className="text-(--sc-text)">{percentText(lead?.used)}</span>
-							{reset && <span className="max-[960px]:hidden">{reset}</span>}
-							{model && (
+							{pooled ? (
+								<span className="inline-flex items-center gap-1.5 max-[960px]:hidden" data-usage-chip-pools>
+									<PoolFigures entry={entry} t={t} />
+								</span>
+							) : (
+								<>
+									<span className="text-(--sc-text)">{percentText(lead?.used)}</span>
+									{reset && <span className="max-[960px]:hidden">{reset}</span>}
+								</>
+							)}
+							{pooled && <span className="text-(--sc-text) min-[961px]:hidden">{percentText(lead?.used)}</span>}
+							{!pooled && model && (
 								<span className="max-[960px]:hidden" data-usage-chip-model>
 									· {percentText(model.used)} {windowLabel(model, t)}
 								</span>
@@ -105,15 +148,16 @@ export function UsageStrip() {
 					);
 				})}
 			</Button>
+			<UsageRefresh />
 			<Popover
 				anchorRef={anchor}
 				ariaLabel={t("usageView.title")}
 				className="omp-status-usage-popover bg-(--sc-elevated) p-2 backdrop-blur-none"
-				onClose={() => setOpen(false)}
+				onClose={close}
 				open={open}
 				placement="top-start"
 			>
-				<UsagePanel onNavigate={() => setOpen(false)} />
+				<UsagePanel onNavigate={close} />
 			</Popover>
 		</>
 	);

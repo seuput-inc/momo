@@ -43,6 +43,7 @@ export function useAccountTarget(device?: string) {
 		return {
 			api: target?.accounts,
 			usageOverview: target?.usageOverview,
+			usageRefresh: target?.usageRefresh,
 			accountsStore: createAccountsStore(() => target?.accounts),
 			orchestrationStore: createOrchestrationStore(() => target?.orchestration),
 		};

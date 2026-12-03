@@ -87,7 +87,7 @@ import {
 } from "../../shared/ssh-tools";
 import { TRACKERS_ACCOUNTS, TRACKERS_COMMAND } from "../../shared/tracker-channels";
 import { TRANSCRIPTION_TARGET_COMMAND } from "../../shared/transcription-target";
-import { USAGE_HISTORY, USAGE_OVERVIEW } from "../../shared/usage-overview";
+import { USAGE_HISTORY, USAGE_OVERVIEW, USAGE_REFRESH } from "../../shared/usage-overview";
 import type { WebPermission } from "../../shared/web-protocol";
 
 /** Every channel between a page and main. */
@@ -176,7 +176,8 @@ export type IpcChannel =
 	| typeof ACCOUNTS_CHANGED
 	| typeof ORCHESTRATION_CHANGED
 	| typeof USAGE_OVERVIEW
-	| typeof USAGE_HISTORY;
+	| typeof USAGE_HISTORY
+	| typeof USAGE_REFRESH;
 
 type RequestDirection = "invoke" | "send";
 
@@ -788,6 +789,8 @@ export const IPC_POLICY: Record<IpcChannel, ChannelPolicy> = {
 	// The registered accounts' usage (core `usage/ipc.rs`): read with the same authorization as `accounts:list`.
 	[USAGE_OVERVIEW]: { dir: "invoke", permission: "workspace", mode: "pass" },
 	[USAGE_HISTORY]: { dir: "invoke", permission: "workspace", mode: "pass" },
+	// The core's own read of every CLI account's usage (core `usage/active`): same authorization as the overview.
+	[USAGE_REFRESH]: { dir: "invoke", permission: "workspace", mode: "pass" },
 };
 
 /**

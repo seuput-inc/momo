@@ -1,8 +1,10 @@
 /**
  * Keeps the usage overview (`stores/usage-overview.ts`) current while any surface shows it: one read loop however
- * many surfaces mount. It reads when the first surface mounts, every minute while the window is shown, when the
- * window comes back, when the registered accounts change, and after each read of the focused tab's own usage (which
- * the main process hands to the core's book first, so the overview read after it has it).
+ * many surfaces mount. When the first surface mounts and every minute while the window is shown it asks the core to
+ * read the accounts it has not read lately (`usage:refresh`; the core paces each account, so most of these read
+ * nothing and answer the overview at once); it reads the overview when the window comes back, when the registered
+ * accounts change, and after each read of the focused tab's own usage (which the main process hands to the core's
+ * book first, so the overview read after it has it).
  */
 import { useEffect } from "react";
 import { onWindowReturn } from "../lib/visible-poll";
@@ -22,9 +24,9 @@ function startLoop(): () => void {
 		hydrated = true;
 		void store().hydrate();
 	}
-	void store().load();
+	void store().autoRefresh();
 	const timer = setInterval(() => {
-		if (typeof document === "undefined" || document.visibilityState === "visible") void store().load();
+		if (typeof document === "undefined" || document.visibilityState === "visible") void store().autoRefresh();
 	}, OVERVIEW_EVERY_MS);
 	const unback = onWindowReturn(() => void store().load());
 	let revision = useAccountsStore.getState().revision;

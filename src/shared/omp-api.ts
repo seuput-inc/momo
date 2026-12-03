@@ -272,7 +272,15 @@ import {
 import { TRACKERS_ACCOUNTS, TRACKERS_COMMAND } from "./tracker-channels";
 import type { TrackersApi } from "./trackers";
 import { TRANSCRIPTION_TARGET_COMMAND, type TranscriptionTargetApi } from "./transcription-target";
-import { USAGE_HISTORY, USAGE_OVERVIEW, type UsageHistory, type UsageOverview, type UsageSort } from "./usage-overview";
+import {
+	USAGE_HISTORY,
+	USAGE_OVERVIEW,
+	USAGE_REFRESH,
+	type UsageHistory,
+	type UsageOverview,
+	type UsageRefreshRequest,
+	type UsageSort,
+} from "./usage-overview";
 
 /** How `window.omp` reaches main: Electron's `ipcRenderer`, or a web device's socket. */
 export interface OmpTransport {
@@ -362,6 +370,8 @@ export function createOmpApi(transport: OmpTransport, native?: OmpApi["windowChr
 				: transport.invoke(REMOTE_ACCOUNTS, { device, channel, args });
 		return {
 			usageOverview: () => invoke(USAGE_OVERVIEW, {}) as Promise<UsageOverview>,
+			usageRefresh: (request?: UsageRefreshRequest) =>
+				invoke(USAGE_REFRESH, request ?? {}) as Promise<UsageOverview>,
 			accounts: {
 				list: (revalidateModels?: boolean) =>
 					(revalidateModels
@@ -1193,6 +1203,9 @@ export function createOmpApi(transport: OmpTransport, native?: OmpApi["windowChr
 				transport.invoke(USAGE_OVERVIEW, sort ? { sort } : {}) as Promise<UsageOverview>,
 			history: (request?: { key?: string; sinceMs?: number }) =>
 				transport.invoke(USAGE_HISTORY, request ?? {}) as Promise<UsageHistory>,
+			/** Reads every CLI account's usage with its own sign-in (no tab needed), then answers the overview. */
+			refresh: (request?: UsageRefreshRequest) =>
+				transport.invoke(USAGE_REFRESH, request ?? {}) as Promise<UsageOverview>,
 		},
 	};
 }

@@ -119,7 +119,7 @@ import type { TerminalApi } from "./terminal-types";
 import type { TrackersApi } from "./trackers";
 import type { TranscriptionTargetApi } from "./transcription-target";
 import type { UiLanguage } from "./ui-language";
-import type { UsageHistory, UsageOverview, UsageSort } from "./usage-overview";
+import type { UsageHistory, UsageOverview, UsageRefreshRequest, UsageSort } from "./usage-overview";
 
 // ============================================================================
 // IPC Channels (main → renderer events)
@@ -3708,9 +3708,10 @@ export interface OmpApi {
 		healthCheck(backend: BackendId): Promise<HealthCheckResponse>;
 	};
 	/** Account-First 1:N multi-account registry (direct `Route::Core` after Rust merge). */
-	accountTarget?(
-		device: string,
-	): Pick<OmpApi, "accounts" | "orchestration"> & { usageOverview(): Promise<UsageOverview> };
+	accountTarget?(device: string): Pick<OmpApi, "accounts" | "orchestration"> & {
+		usageOverview(): Promise<UsageOverview>;
+		usageRefresh(request?: UsageRefreshRequest): Promise<UsageOverview>;
+	};
 	accounts: {
 		list(revalidateModels?: boolean): Promise<AccountsListResponse>;
 		probeHost(): Promise<AccountsProbeHostResponse>;
@@ -3736,5 +3737,6 @@ export interface OmpApi {
 	usage: {
 		overview(sort?: UsageSort): Promise<UsageOverview>;
 		history(request?: { key?: string; sinceMs?: number }): Promise<UsageHistory>;
+		refresh(request?: UsageRefreshRequest): Promise<UsageOverview>;
 	};
 }
