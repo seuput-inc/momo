@@ -89,6 +89,10 @@ jobs:
       ci_verified: ${{ steps.meta.outputs.ci_verified }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The release commit and its parent: scripts/release-ci-verify.mjs diffs them to let the parent's green
+          # ci.yml run stand for a commit that changed only package.json's version and CHANGELOG.md.
+          fetch-depth: 2
       - id: meta
         env:
           DRY_RUN: ${{ inputs.dry_run == true }}
@@ -274,6 +278,39 @@ jobs:
           native: ${{ startsWith(matrix.args, '--project=renderer') && 'false' || 'true' }}
       - uses: ./.github/actions/install-omp
       - run: bunx vitest run ${{ matrix.args }}
+      - if: failure()
+        run: bash scripts/ci-failure.sh
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+  # When a green ci.yml run stands for this commit (`ci_verified`: the exact SHA's, or its parent's when the commit
+  # changed only package.json's version and CHANGELOG.md), the five test groups above and below are skipped. The unit
+  # tests that read those two files by name (the changelog's English parts, the version's data format) can still
+  # change their verdict with the commit, so they run here on the commit itself, as `check` would.
+  readers:
+    needs: prepare
+    if: needs.prepare.outputs.release == 'true' && needs.prepare.outputs.ci_verified == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      actions: read # the failure report reads this run's jobs
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.4
+      - uses: ./.github/actions/install
+      - uses: ./.github/actions/install-omp
+      - name: Tests that read package.json or CHANGELOG.md
+        run: |
+          set -euo pipefail
+          mapfile -t tests < <(git grep -l -F -e CHANGELOG.md -e package.json -- '*.test.ts' '*.test.tsx' '*.test.mjs')
+          if [ "${#tests[@]}" -eq 0 ]; then
+            echo "::error::No unit test names package.json or CHANGELOG.md; update release.yml's readers job"
+            exit 1
+          fi
+          bunx vitest run "${tests[@]}"
       - if: failure()
         run: bash scripts/ci-failure.sh
         env:
@@ -1002,11 +1039,12 @@ jobs:
           mode: ${{ matrix.mode }}
           expected-version: ${{ needs.prepare.outputs.version }}
 
-  # Every core build/package/tauri job must succeed; the 5 duplicate test groups must either all succeed or all be
-  # skipped under exact-SHA `ci_verified == 'true'`; the prior-release update gates must succeed whenever a prior
+  # Every core build/package/tauri job must succeed; the 5 duplicate test groups must either all succeed (and
+  # `readers` be skipped) or all be skipped under `ci_verified == 'true'` (exact SHA or release-only parent) with
+  # `readers` green; the prior-release update gates must succeed whenever a prior
   # GitHub Release exists, and may only be skipped on Momo's bootstrap release (v0.1.0, before any prior release).
   publish:
-    needs: [prepare, build, static, check, mac, win-platform, native, tauri, mac-native, win, release-update-mac, win-update-real]
+    needs: [prepare, build, static, check, readers, mac, win-platform, native, tauri, mac-native, win, release-update-mac, win-update-real]
     if: >-
       always() &&
       !cancelled() &&
@@ -1017,8 +1055,8 @@ jobs:
       needs.mac.result == 'success' &&
       needs.win.result == 'success' &&
       (
-        (needs.prepare.outputs.ci_verified == 'true' && needs.static.result == 'skipped' && needs.check.result == 'skipped' && needs.win-platform.result == 'skipped' && needs.native.result == 'skipped' && needs.mac-native.result == 'skipped') ||
-        (needs.static.result == 'success' && needs.check.result == 'success' && needs.win-platform.result == 'success' && needs.native.result == 'success' && needs.mac-native.result == 'success')
+        (needs.prepare.outputs.ci_verified == 'true' && needs.readers.result == 'success' && needs.static.result == 'skipped' && needs.check.result == 'skipped' && needs.win-platform.result == 'skipped' && needs.native.result == 'skipped' && needs.mac-native.result == 'skipped') ||
+        (needs.readers.result == 'skipped' && needs.static.result == 'success' && needs.check.result == 'success' && needs.win-platform.result == 'success' && needs.native.result == 'success' && needs.mac-native.result == 'success')
       ) &&
       (
         (needs.prepare.outputs.has_prior_release == 'true' && needs.release-update-mac.result == 'success' && needs.win-update-real.result == 'success') ||

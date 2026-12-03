@@ -1,16 +1,23 @@
 #!/usr/bin/env node
 /**
- * Fail-closed exact-SHA CI deduplication verifier for `.github/workflows/release.yml`.
+ * Fail-closed CI deduplication verifier for `.github/workflows/release.yml`.
  *
  * Queries GitHub Actions REST API for completed, successful `ci.yml` runs on the exact
  * `GITHUB_SHA` from `push` or `workflow_dispatch` events in the same repository, and
  * verifies that a single run completed with zero failed/cancelled/incomplete jobs and
  * all 12 required verification jobs succeeded (never skipped/neutral).
  *
- * Any error, non-200 HTTP response, malformed JSON, pagination truncation, or missing
+ * A release commit (`release: vX.Y.Z`) is never that run's commit: it is pushed on top of the commit the landing
+ * gate checked. So when the exact SHA has no such run, the commit's single parent may stand in for it, only when
+ * the commit changes nothing the tests read except the release facts (`releaseOnlyParent`): its diff names
+ * `package.json` and/or `CHANGELOG.md` alone, and `package.json` parses to the parent's object but for the
+ * top-level `version` string. The parent's run must then pass the same 12-job check.
+ *
+ * Any git or JSON error, non-200 HTTP response, malformed JSON, pagination truncation, or missing
  * job fails closed (`false`) without failing `prepare`, so `release.yml` safely falls
  * back to running all 12 verification jobs.
  */
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import { fileURLToPath } from "node:url";
 
@@ -34,6 +41,9 @@ export const ALLOWED_RUN_EVENTS = Object.freeze(["push", "workflow_dispatch"]);
 export const CI_WORKFLOW_PATH = ".github/workflows/ci.yml";
 
 export const ALLOWED_OPTIONAL_JOB_CONCLUSIONS = Object.freeze(["success", "skipped", "neutral"]);
+
+/** The only files a release commit may change for its parent's CI run to stand for it. */
+export const RELEASE_ONLY_FILES = Object.freeze(["CHANGELOG.md", "package.json"]);
 
 const MAX_JOBS_PER_PAGE = 100;
 const DEFAULT_MAX_CANDIDATES = 5;
@@ -227,6 +237,102 @@ export async function verifyCiForSha({
 	}
 }
 
+/** `git` in the current checkout: its stdout, throwing on a non-zero exit. */
+function runGit(args) {
+	return execFileSync("git", args, {
+		encoding: "utf8",
+		maxBuffer: 64 << 20,
+		stdio: ["ignore", "pipe", "pipe"],
+	});
+}
+
+/** `text` parsed as a JSON object (not an array or a scalar), else `null`. */
+function parseObject(text) {
+	try {
+		const value = JSON.parse(text);
+		return value !== null && typeof value === "object" && !Array.isArray(value) ? value : null;
+	} catch {
+		return null;
+	}
+}
+
+/**
+ * The single parent of release commit `sha` when that parent's CI run may stand for it: `sha` has exactly one parent,
+ * the diff between them names only `RELEASE_ONLY_FILES`, and `package.json` on both sides parses to an object whose
+ * top-level `version` is a string and which, without `version`, serializes identically (key order included: `exports`
+ * conditions resolve in order). Never throws: any git or parse failure is a refusal.
+ *
+ * @param {{ sha: string; git?: (args: string[]) => string }} options
+ * @returns {{ ok: true; parent: string; files: string[] } | { ok: false; reason: string }}
+ */
+export function releaseOnlyParent({ sha, git = runGit }) {
+	try {
+		if (!SHA_RE.test(sha ?? "")) return { ok: false, reason: "invalid or missing GITHUB_SHA" };
+		const line = git(["rev-list", "--parents", "-n", "1", sha]).trim().split(/\s+/);
+		if (line.length !== 2 || line[0]?.toLowerCase() !== sha.toLowerCase() || !SHA_RE.test(line[1] ?? "")) {
+			return { ok: false, reason: `${sha} is not a commit with exactly one parent (${line.length - 1} listed)` };
+		}
+		const parent = /** @type {string} */ (line[1]);
+		const files = git(["diff", "--name-only", "--no-renames", "-z", parent, sha, "--"])
+			.split("\0")
+			.filter(file => file !== "");
+		const other = files.filter(file => !RELEASE_ONLY_FILES.includes(file));
+		if (other.length > 0) {
+			return {
+				ok: false,
+				reason: `the commit changes more than the release files (${other.slice(0, 5).join(", ")})`,
+			};
+		}
+		if (files.includes("package.json")) {
+			const before = parseObject(git(["cat-file", "blob", `${parent}:package.json`]));
+			const after = parseObject(git(["cat-file", "blob", `${sha}:package.json`]));
+			if (!before || !after) return { ok: false, reason: "package.json is not a JSON object on both sides" };
+			if (typeof before.version !== "string" || typeof after.version !== "string") {
+				return { ok: false, reason: "package.json has no string version on both sides" };
+			}
+			const { version: _before, ...restBefore } = before;
+			const { version: _after, ...restAfter } = after;
+			if (JSON.stringify(restBefore) !== JSON.stringify(restAfter)) {
+				return { ok: false, reason: "package.json changes more than its version" };
+			}
+		}
+		return { ok: true, parent, files };
+	} catch (error) {
+		const message = error instanceof Error ? error.message.split("\n")[0] : String(error);
+		return { ok: false, reason: `git check failed (${message})` };
+	}
+}
+
+/**
+ * The release gate's verdict: the exact SHA's green `ci.yml` run, else (release commits) its parent's, under
+ * `releaseOnlyParent`. Strictly fail-closed: never throws.
+ *
+ * @param {Parameters<typeof verifyCiForSha>[0] & { git?: (args: string[]) => string }} options
+ * @returns {Promise<{ verified: true; runId: number; sha: string; via: "exact" | "parent"; reason: string } | { verified: false; reason: string }>}
+ */
+export async function verifyReleaseCi({ git = runGit, ...options }) {
+	try {
+		const exact = await verifyCiForSha(options);
+		if (exact.verified) return { ...exact, sha: options.sha, via: "exact" };
+		const release = releaseOnlyParent({ sha: options.sha, git });
+		if (!release.ok) return { verified: false, reason: `${exact.reason}; parent not eligible: ${release.reason}` };
+		const parent = await verifyCiForSha({ ...options, sha: release.parent });
+		if (!parent.verified) {
+			return { verified: false, reason: `${exact.reason}; parent ${release.parent}: ${parent.reason}` };
+		}
+		return {
+			verified: true,
+			runId: parent.runId,
+			sha: release.parent,
+			via: "parent",
+			reason: `${parent.reason} on parent ${release.parent}; the commit changes only ${release.files.join(", ") || "nothing"}`,
+		};
+	} catch (error) {
+		const message = error instanceof Error ? error.message : String(error);
+		return { verified: false, reason: `verification error (${message})` };
+	}
+}
+
 async function main() {
 	let resultFile = "";
 	for (let i = 2; i < process.argv.length; i++) {
@@ -240,18 +346,19 @@ async function main() {
 	const sha = process.env.GITHUB_SHA ?? "";
 	const token = process.env.GH_TOKEN ?? "";
 
-	const result = await verifyCiForSha({ repository, sha, token });
+	const result = await verifyReleaseCi({ repository, sha, token });
 	const value = result.verified ? "true" : "false";
 	if (resultFile) {
 		fs.writeFileSync(resultFile, `${value}\n`, "utf8");
 	}
 	if (result.verified) {
+		const which = result.via === "exact" ? `${sha}` : `parent ${result.sha} of ${sha}`;
 		console.log(
-			`::notice::Exact-SHA ci.yml run ${result.runId} verified all ${REQUIRED_CI_JOBS.length} required jobs for ${sha}; skipping duplicate test jobs in release.yml.`,
+			`::notice::ci.yml run ${result.runId} verified all ${REQUIRED_CI_JOBS.length} required jobs for ${which} (${result.reason}); skipping duplicate test jobs in release.yml.`,
 		);
 	} else {
 		console.log(
-			`::notice::Exact-SHA ci.yml verification did not match for ${sha || "<unknown>"} (${result.reason}); running all release.yml verification jobs.`,
+			`::notice::ci.yml verification did not match for ${sha || "<unknown>"} (${result.reason}); running all release.yml verification jobs.`,
 		);
 	}
 }
@@ -259,6 +366,6 @@ async function main() {
 if (process.argv[1] && fileURLToPath(import.meta.url) === fs.realpathSync(process.argv[1])) {
 	main().catch(error => {
 		const message = error instanceof Error ? error.message : String(error);
-		console.log(`::notice::Exact-SHA ci.yml verification failed closed (${message}); running all release.yml jobs.`);
+		console.log(`::notice::ci.yml verification failed closed (${message}); running all release.yml jobs.`);
 	});
 }

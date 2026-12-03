@@ -1,13 +1,17 @@
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it } from "vitest";
 import { parse } from "yaml";
 import {
 	ALLOWED_OPTIONAL_JOB_CONCLUSIONS,
 	CI_WORKFLOW_PATH,
 	REQUIRED_CI_JOBS,
+	releaseOnlyParent,
 	selectCandidateRuns,
 	verifyCiForSha,
+	verifyReleaseCi,
 	verifyRunJobs,
 } from "./release-ci-verify.mjs";
 
@@ -307,6 +311,251 @@ describe("release-ci-verify", () => {
 
 			const missingToken = await verifyCiForSha({ repository: REPO, sha: SHA, token: "" });
 			expect(missingToken.verified).toBe(false);
+		});
+	});
+
+	// Each case makes real git repositories (a commit is a git process or more): more than vitest's default 5 s on a busy machine.
+	describe("release commits verified through their parent", { timeout: 60_000 }, () => {
+		const roots: string[] = [];
+		afterAll(() => {
+			for (const root of roots) fs.rmSync(root, { recursive: true, force: true });
+		});
+
+		const PKG = {
+			name: "momo",
+			version: "0.7.0",
+			main: "./out/main/index.js",
+			scripts: { build: "electron-vite build", test: "vitest run" },
+			dependencies: { yaml: "^2.8.0" },
+		};
+
+		/** A repository of its own (no global or system git config), committed to by `commit`. */
+		function repo() {
+			const dir = fs.mkdtempSync(path.join(os.tmpdir(), "release-ci-verify-"));
+			roots.push(dir);
+			const run = (...args: string[]) =>
+				execFileSync("git", ["-C", dir, ...args], {
+					encoding: "utf8",
+					env: { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" },
+				}).trim();
+			run("init", "-q", "-b", "main");
+			run("config", "user.name", "test");
+			run("config", "user.email", "test@example.invalid");
+			const commit = (files: Record<string, string | null>, message: string) => {
+				for (const [file, text] of Object.entries(files)) {
+					const at = path.join(dir, file);
+					if (text === null) {
+						fs.rmSync(at);
+						continue;
+					}
+					fs.mkdirSync(path.dirname(at), { recursive: true });
+					fs.writeFileSync(at, text);
+				}
+				run("add", "-A");
+				run("commit", "-q", "--allow-empty", "-m", message);
+				return run("rev-parse", "HEAD");
+			};
+			const git = (args: string[]) => run(...args);
+			return { dir, run, commit, git };
+		}
+
+		const json = (value: unknown) => `${JSON.stringify(value, null, "\t")}\n`;
+		const CHANGELOG = "# Changelog\n\n## [0.7.0] - 2026-12-01\n- fix\n";
+		const RELEASED =
+			"# Changelog\n\n## [0.8.0] - 2026-12-03\n- new\n<!-- en -->\n- new\n\n## [0.7.0] - 2026-12-01\n- fix\n";
+
+		/** The landing gate's commit, then on it the release commit `files` make. */
+		function released(files: Record<string, string | null>) {
+			const r = repo();
+			const parent = r.commit(
+				{ "package.json": json(PKG), "CHANGELOG.md": CHANGELOG, "src/app.ts": "export {};\n", "Cargo.toml": "" },
+				"feat: work",
+			);
+			const sha = r.commit(files, "release: v0.8.0");
+			return { ...r, parent, sha };
+		}
+
+		const RELEASE = { "package.json": json({ ...PKG, version: "0.8.0" }), "CHANGELOG.md": RELEASED };
+
+		/** The Actions API: a green full run for each commit in `green`, `jobsFor` overriding a commit's jobs. */
+		function api(green: string[], jobsFor: Record<string, ReturnType<typeof makeGreenJobs>> = {}) {
+			const calls: string[] = [];
+			const ids = new Map(green.map((sha, at) => [sha, 500 + at]));
+			const fetchImpl = (async (url: string) => {
+				calls.push(url);
+				const runs = /head_sha=([0-9a-f]{40})/.exec(url);
+				if (runs?.[1]) {
+					const id = ids.get(runs[1]);
+					const workflow_runs = id ? [makeRun({ id, head_sha: runs[1] })] : [];
+					return new Response(JSON.stringify({ total_count: workflow_runs.length, workflow_runs }), {
+						status: 200,
+					});
+				}
+				const jobs = /\/actions\/runs\/(\d+)\/jobs/.exec(url);
+				const sha = [...ids].find(([, id]) => String(id) === jobs?.[1])?.[0];
+				if (sha) return new Response(JSON.stringify(jobsFor[sha] ?? makeGreenJobs()), { status: 200 });
+				return new Response("not found", { status: 404 });
+			}) as typeof fetch;
+			return { calls, fetchImpl };
+		}
+
+		it("keeps the exact-SHA path: the commit's own green run verifies it without looking at git", async () => {
+			const { fetchImpl, calls } = api([SHA]);
+			const git = () => {
+				throw new Error("git must not run");
+			};
+			const res = await verifyReleaseCi({ repository: REPO, sha: SHA, token: "tok", fetchImpl, git });
+			expect(res).toMatchObject({ verified: true, via: "exact", sha: SHA, runId: 500 });
+			expect(calls).toHaveLength(2);
+		});
+
+		it("lets the parent's green run stand for a commit that changes only the version and CHANGELOG.md", async () => {
+			const r = released(RELEASE);
+			expect(releaseOnlyParent({ sha: r.sha, git: r.git })).toEqual({
+				ok: true,
+				parent: r.parent,
+				files: ["CHANGELOG.md", "package.json"],
+			});
+			const { fetchImpl, calls } = api([r.parent]);
+			const res = await verifyReleaseCi({ repository: REPO, sha: r.sha, token: "tok", fetchImpl, git: r.git });
+			expect(res).toMatchObject({ verified: true, via: "parent", sha: r.parent, runId: 500 });
+			// The exact SHA was asked first and had no run; then the parent's run and its jobs.
+			expect(calls[0]).toContain(`head_sha=${r.sha}`);
+			expect(calls[1]).toContain(`head_sha=${r.parent}`);
+			expect(calls[2]).toContain("/actions/runs/500/jobs");
+		});
+
+		it("accepts either release file alone, and an empty release point commit", () => {
+			for (const files of [
+				{ "package.json": json({ ...PKG, version: "0.8.0" }) },
+				{ "CHANGELOG.md": RELEASED },
+				{},
+			]) {
+				const r = released(files);
+				expect(releaseOnlyParent({ sha: r.sha, git: r.git }).ok, JSON.stringify(Object.keys(files))).toBe(true);
+			}
+		});
+
+		it("works in prepare's two-commit shallow checkout, and fails closed in a one-commit one", () => {
+			const r = released(RELEASE);
+			for (const depth of [2, 1]) {
+				const clone = fs.mkdtempSync(path.join(os.tmpdir(), "release-ci-verify-clone-"));
+				roots.push(clone);
+				execFileSync("git", ["clone", "-q", `--depth=${depth}`, `file://${r.dir}`, clone], {
+					env: { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" },
+				});
+				const git = (args: string[]) => execFileSync("git", ["-C", clone, ...args], { encoding: "utf8" });
+				expect(releaseOnlyParent({ sha: r.sha, git }).ok, `depth ${depth}`).toBe(depth === 2);
+			}
+		});
+
+		it("fails closed when package.json changes anything besides its version", async () => {
+			const changes = [
+				{ ...PKG, version: "0.8.0", scripts: { ...PKG.scripts, test: "vitest run --bail" } },
+				{ ...PKG, version: "0.8.0", dependencies: { yaml: "^2.9.0" } },
+				{ ...PKG, version: "0.8.0", main: "./out/main/other.js" },
+				{ ...PKG, version: "0.8.0", engines: { node: ">=22" } },
+				// The same keys in another order: `exports` conditions resolve in order.
+				{ version: "0.8.0", name: "momo", main: PKG.main, dependencies: PKG.dependencies, scripts: PKG.scripts },
+				{ ...PKG, version: 8 },
+			];
+			for (const pkg of changes) {
+				const r = released({ "package.json": json(pkg), "CHANGELOG.md": RELEASED });
+				expect(releaseOnlyParent({ sha: r.sha, git: r.git }).ok, JSON.stringify(pkg)).toBe(false);
+				const { fetchImpl } = api([r.parent]);
+				const res = await verifyReleaseCi({ repository: REPO, sha: r.sha, token: "tok", fetchImpl, git: r.git });
+				expect(res.verified, JSON.stringify(pkg)).toBe(false);
+			}
+			for (const text of ["{ not json", "[]", "null"]) {
+				const r = released({ "package.json": text });
+				expect(releaseOnlyParent({ sha: r.sha, git: r.git }).ok, text).toBe(false);
+			}
+		});
+
+		it("fails closed when the commit touches any third file, removed or renamed ones included", async () => {
+			for (const extra of [
+				{ "src/app.ts": "export const x = 1;\n" },
+				{ "Cargo.toml": "[workspace]\n" },
+				{ "bun.lock": "{}\n" },
+				{ ".github/workflows/ci.yml": "name: ci\n" },
+				{ "src/app.ts": null },
+				{ "docs/CHANGELOG.md": "x\n" },
+			]) {
+				const r = released({ ...RELEASE, ...extra });
+				const verdict = releaseOnlyParent({ sha: r.sha, git: r.git });
+				expect(verdict.ok, JSON.stringify(extra)).toBe(false);
+				const { fetchImpl } = api([r.parent]);
+				const res = await verifyReleaseCi({ repository: REPO, sha: r.sha, token: "tok", fetchImpl, git: r.git });
+				expect(res.verified, JSON.stringify(extra)).toBe(false);
+			}
+		});
+
+		it("fails closed on a merge commit", async () => {
+			const r = repo();
+			r.commit({ "package.json": json(PKG), "CHANGELOG.md": CHANGELOG }, "base");
+			r.run("checkout", "-q", "-b", "side");
+			const side = r.commit({ "src/side.ts": "export {};\n" }, "side work");
+			r.run("checkout", "-q", "main");
+			const parent = r.commit(RELEASE, "release: v0.8.0 prep");
+			r.run("merge", "-q", "--no-ff", "-m", "merge side", "side");
+			const sha = r.run("rev-parse", "HEAD");
+			expect(releaseOnlyParent({ sha, git: r.git })).toMatchObject({ ok: false });
+			const { fetchImpl } = api([parent, side]);
+			const res = await verifyReleaseCi({ repository: REPO, sha, token: "tok", fetchImpl, git: r.git });
+			expect(res.verified).toBe(false);
+		});
+
+		it("fails closed when the parent's run lacks any required job or any job did not pass", async () => {
+			const r = released(RELEASE);
+			for (const required of REQUIRED_CI_JOBS) {
+				const payload = makeGreenJobs();
+				const jobs = payload.jobs.filter(job => job.name !== required);
+				const { fetchImpl } = api([r.parent], { [r.parent]: { total_count: jobs.length, jobs } });
+				const res = await verifyReleaseCi({ repository: REPO, sha: r.sha, token: "tok", fetchImpl, git: r.git });
+				expect(res.verified, `missing ${required}`).toBe(false);
+			}
+			for (const conclusion of ["skipped", "failure", "cancelled", "neutral"]) {
+				const jobs = makeGreenJobs([{ name: "mac / native (macos arm64)", conclusion }]);
+				const { fetchImpl } = api([r.parent], { [r.parent]: jobs });
+				const res = await verifyReleaseCi({ repository: REPO, sha: r.sha, token: "tok", fetchImpl, git: r.git });
+				expect(res.verified, `mac native ${conclusion}`).toBe(false);
+			}
+			// Only the parent's own run counts: a green run of another commit does not.
+			const other = released(RELEASE);
+			const { fetchImpl } = api([other.parent]);
+			const res = await verifyReleaseCi({ repository: REPO, sha: r.sha, token: "tok", fetchImpl, git: r.git });
+			expect(res.verified).toBe(false);
+		});
+
+		it("fails closed on API errors, network errors, git errors and bad input", async () => {
+			const r = released(RELEASE);
+			const http = (async () => new Response("rate limited", { status: 403 })) as typeof fetch;
+			expect(
+				(await verifyReleaseCi({ repository: REPO, sha: r.sha, token: "tok", fetchImpl: http, git: r.git }))
+					.verified,
+			).toBe(false);
+			const down = (async () => {
+				throw new Error("ECONNRESET");
+			}) as typeof fetch;
+			expect(
+				(await verifyReleaseCi({ repository: REPO, sha: r.sha, token: "tok", fetchImpl: down, git: r.git }))
+					.verified,
+			).toBe(false);
+			const { fetchImpl } = api([r.parent]);
+			const broken = () => {
+				throw new Error("fatal: bad object");
+			};
+			expect(
+				(await verifyReleaseCi({ repository: REPO, sha: r.sha, token: "tok", fetchImpl, git: broken })).verified,
+			).toBe(false);
+			expect(releaseOnlyParent({ sha: "HEAD", git: r.git }).ok).toBe(false);
+			expect(
+				(await verifyReleaseCi({ repository: REPO, sha: r.sha, token: "", fetchImpl, git: r.git })).verified,
+			).toBe(false);
+			expect(
+				(await verifyReleaseCi({ repository: "not a repo", sha: r.sha, token: "tok", fetchImpl, git: r.git }))
+					.verified,
+			).toBe(false);
 		});
 	});
 });

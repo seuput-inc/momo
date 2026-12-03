@@ -1779,6 +1779,22 @@ describe("workflows", () => {
 		expect(runs).toContain("cargo fmt --all --check");
 		expect(runs).toContain("cargo clippy --locked --workspace --all-targets -- -D warnings");
 		expect(runs).toContain("cargo test --locked --workspace");
+		// macOS (7 GB) builds momo-core's unit tests alone before each full command, so its two largest rustc never
+		// run together; on Linux and Windows the full commands run as they are.
+		const macFirst = [
+			[
+				"cargo clippy --locked --workspace --lib --profile test -- -D warnings",
+				"cargo clippy --locked --workspace --all-targets -- -D warnings",
+			],
+			["cargo test --locked --workspace --lib --no-run", "cargo test --locked --workspace"],
+		] as const;
+		for (const [first, full] of macFirst) {
+			const at = runs.indexOf(first);
+			expect(at, first).toBeGreaterThan(-1);
+			expect(runs.indexOf(full), full).toBe(at + 1);
+			expect((steps[at] as { if?: string }).if).toContain("runner.os == 'macOS'");
+			expect((steps[at + 1] as { if?: string }).if).not.toContain("runner.os");
+		}
 
 		const nativeToolchainText = actions.find(entry => entry.name === "actions/native-toolchain")?.text ?? "";
 		const nativeToolchain = parse(nativeToolchainText) as {
@@ -1804,7 +1820,7 @@ describe("workflows", () => {
 		expect(nativeStep?.with).toBeUndefined();
 	});
 
-	it("deduplicates only the 5 exact-SHA CI job groups in release.yml with a strictly fail-closed publish gate", () => {
+	it("deduplicates only the 5 CI-verified job groups in release.yml with a strictly fail-closed publish gate", () => {
 		const release = parse(workflows.find(entry => entry.name === "release.yml")?.text ?? "") as {
 			jobs: Record<
 				string,
@@ -1818,6 +1834,10 @@ describe("workflows", () => {
 		};
 
 		expect(release.jobs.prepare?.outputs).toHaveProperty("ci_verified");
+		// The verifier diffs the release commit against its parent, so prepare's checkout holds both.
+		const prepareCheckout = release.jobs.prepare?.steps?.[0] as { uses?: string; with?: Record<string, unknown> };
+		expect(prepareCheckout?.uses).toMatch(/^actions\/checkout@[0-9a-f]{40}$/);
+		expect(prepareCheckout?.with?.["fetch-depth"]).toBe(2);
 		const metaRun = release.jobs.prepare?.steps?.find(step => step.id === "meta")?.run ?? "";
 		expect(metaRun).toContain("node scripts/release-ci-verify.mjs --result-file");
 		expect(metaRun).toContain('echo "ci_verified=false" >> "$GITHUB_OUTPUT"');
@@ -1830,6 +1850,9 @@ describe("workflows", () => {
 		for (const job of alwaysRun) {
 			expect(release.jobs[job]?.if ?? "", job).not.toContain("ci_verified");
 		}
+		// What the commit itself can still change under a verified run: the tests reading the release files.
+		expect(release.jobs.readers?.if).toContain("needs.prepare.outputs.ci_verified == 'true'");
+		expect(release.jobs.publish?.needs).toContain("readers");
 		expect(release.jobs.prune?.needs).toEqual(["prepare", "publish"]);
 
 		// Evaluate the actual `publish.if` and `prune.if` expressions from release.yml across their truth tables.
@@ -1948,6 +1971,7 @@ describe("workflows", () => {
 				"mac-native": "success",
 				"release-update-mac": "success",
 				"win-update-real": "success",
+				readers: "skipped",
 				publish: "success",
 			},
 			...overrides,
@@ -1959,6 +1983,7 @@ describe("workflows", () => {
 			"win-platform": "skipped",
 			native: "skipped",
 			"mac-native": "skipped",
+			readers: "success",
 		};
 		const updatersSkipped = {
 			"release-update-mac": "skipped",
@@ -2029,6 +2054,20 @@ describe("workflows", () => {
 				`ci_verified=true ${job}=cancelled`,
 			).toBe(false);
 		}
+
+		// Under a verified run the release-file readers must pass; without one they never stand in for the full groups:
+		for (const bad of ["failure", "cancelled", "skipped"]) {
+			expect(
+				evalPublishIf(
+					base({ ciVerified: "true", results: { ...base().results, ...dedupedSkipped, readers: bad } }),
+				),
+				`ci_verified=true readers=${bad}`,
+			).toBe(false);
+		}
+		expect(
+			evalPublishIf(base({ ciVerified: "false", results: { ...base().results, ...dedupedSkipped } })),
+			"ci_verified=false with the groups skipped",
+		).toBe(false);
 
 		// Updater gates remain strict:
 		expect(
