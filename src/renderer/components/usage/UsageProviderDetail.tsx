@@ -15,7 +15,7 @@ import { useUsageOverviewStore } from "../../stores/usage-overview";
 import { IconButton, ListRow, ProgressBar } from "../common";
 import { ProviderMark } from "../settings/providers/ProviderMark";
 import { entryStateText, UsageRefresh } from "./UsagePanel";
-import { type EntryIdentity, percentText, resetText, windowLabel } from "./usage-display";
+import { type EntryIdentity, failureText, percentText, resetText, windowLabel } from "./usage-display";
 
 export default function UsageProviderDetail({
 	entry,
@@ -47,7 +47,10 @@ export default function UsageProviderDetail({
 				? t("usageView.detail.justNow")
 				: t("usageView.accounts.updated", { time: formatSpan(now - read) });
 	const state = entryStateText(entry, t, off);
-	const failure = entry.state.state === "refresh_failed" ? entry.state.message : null;
+	const failure =
+		entry.state.state === "refresh_failed" && entry.state.message
+			? failureText(entry.state.message, identity.name, t)
+			: null;
 	return (
 		<section
 			aria-label={t("usageView.detail.open", { name: identity.name })}

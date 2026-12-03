@@ -4,6 +4,7 @@ import { uiLocale } from "../../../lib/format";
 import { useT } from "../../../lib/i18n";
 import { useNowTick } from "../../../lib/now-tick";
 import { useTabsStore } from "../../../stores/tabs";
+import { useUsageOverviewStore } from "../../../stores/usage-overview";
 import { Badge } from "../../common";
 import { entryStateText, WindowGauge } from "../../usage/UsagePanel";
 import { resetText, windowLabel } from "../../usage/usage-display";
@@ -45,6 +46,8 @@ export function AccountUsageLimits({
 	const t = useT();
 	const active = useTabsStore(s => s.tabs.find(tab => tab.id === s.activeTabId && tab.device === device));
 	const now = useNowTick(Boolean(entries?.some(e => e.accountId === accountId && e.cooldownUntilMs)));
+	// Usage turned off for this account (the popover's detail panel): it is not read, so no figures are drawn.
+	const off = useUsageOverviewStore(s => s.hidden.includes(accountId));
 	return entries
 		?.filter(entry => entry.accountId === accountId)
 		.map(entry => {
@@ -63,10 +66,8 @@ export function AccountUsageLimits({
 							})}
 						</Badge>
 					)}
-					{entryStateText(entry, t)}
-					{entry.windows.map(window => (
-						<LimitBadge key={window.id} scope={scope} window={window} />
-					))}
+					{entryStateText(entry, t, off)}
+					{!off && entry.windows.map(window => <LimitBadge key={window.id} scope={scope} window={window} />)}
 				</span>
 			);
 		});

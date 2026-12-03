@@ -86,6 +86,38 @@ export function shortCredential(credential: string): string {
  * A window's short name: "5h", "주간" / "Weekly", the model ("Fable"); a pool's window leads with its pool
  * ("Gemini 주간", or "Gemini · 주간" with `separator`).
  */
+/** The core's failure codes (`crates/core/src/usage/active`, `binary_missing`) and the message each is worded by. */
+const FAILURE_KEY: Record<string, string> = {
+	unreachable: "usageView.failure.unreachable",
+	unreadable: "usageView.failure.unreadable",
+	http: "usageView.failure.http",
+	rate_limited: "usageView.failure.rateLimited",
+	renews_on_run: "usageView.failure.renewsOnRun",
+	signin_scope: "usageView.failure.signinScope",
+	signed_out: "usageView.failure.signedOut",
+	timeout: "usageView.failure.timeout",
+	agy_missing: "usageView.failure.agyMissing",
+	agy_update: "usageView.failure.agyUpdate",
+	no_quota: "usageView.failure.noQuota",
+	server: "usageView.failure.server",
+	no_report: "usageView.failure.noReport",
+	credential: "usageView.failure.credential",
+	binary_missing: "usageView.failure.binaryMissing",
+};
+
+/**
+ * A failed read's reason in the person's language: a core failure code (`http:503`, `agy_update:1.5.21`) worded with
+ * the provider's `name`; any other message (a sign-in error stock reported) as it came.
+ */
+export function failureText(message: string, name: string, t: Translate): string {
+	const at = message.indexOf(":");
+	const code = at < 0 ? message : message.slice(0, at);
+	const detail = at < 0 ? "" : message.slice(at + 1);
+	if (code === "agy_update" && detail) return t("usageView.failure.agyUpdateTo", { detail });
+	const key = FAILURE_KEY[code];
+	return key ? t(key, { name, detail }) : message;
+}
+
 export function windowLabel(window: UsageWindowInfo, t: Translate, separator = " "): string {
 	const length = windowLengthLabel(window, t);
 	return window.group ? `${window.group}${separator}${length}` : length;

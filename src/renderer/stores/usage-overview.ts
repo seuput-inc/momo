@@ -7,6 +7,13 @@
  *
  * The core reads every Claude Code, Codex and Antigravity account's usage itself (`usage:refresh`, no tab needed): the
  * read loop asks it on its own (the core paces each account), the refresh button asks it at once (`force`).
+ *
+ * Whose usage: the focused tab's computer (`device`, set by the read loop). A tab running on a paired computer reads
+ * that computer's book and has that computer's core read its CLI accounts (`accountTarget(device)`), never this one's.
+ *
+ * Turning an account's usage off (`hidden`) holds everywhere on this computer: the core leaves it out of every read
+ * (it reads the pref itself), the focused tab's omp is not asked to probe an OMP account that is off, Settings ›
+ * Accounts draws no bars for it, and another window follows the change at once (`PREFS_CHANGED`).
  */
 import { create } from "zustand";
 import {
@@ -14,6 +21,7 @@ import {
 	isUsageSort,
 	nextUsageSort,
 	type UsageOverview,
+	type UsageRefreshRequest,
 	type UsageSort,
 } from "../../shared/usage-overview";
 import { snapshots } from "../lib/snapshot-cache";
@@ -90,7 +98,48 @@ function rememberOverview(overview: UsageOverview): void {
 	}, SNAPSHOT_DELAY_MS);
 }
 
+/** The usage reads of one computer: this one's (`device` undefined) or a paired one's through its account target. */
+interface UsageApi {
+	overview: (sort: UsageSort) => Promise<UsageOverview>;
+	refresh?: (request: UsageRefreshRequest) => Promise<UsageOverview>;
+}
+
+function usageApi(device: string | undefined): UsageApi | null {
+	if (typeof window === "undefined") return null;
+	if (device === undefined) {
+		const usage = window.omp?.usage;
+		if (!usage?.overview) return null;
+		return {
+			overview: sort => usage.overview(sort),
+			refresh: usage.refresh ? request => usage.refresh(request) : undefined,
+		};
+	}
+	const target = window.omp?.accountTarget?.(device);
+	if (!target?.usageOverview) return null;
+	return {
+		overview: sort => target.usageOverview(sort),
+		refresh: target.usageRefresh ? request => target.usageRefresh(request) : undefined,
+	};
+}
+
+/**
+ * Whether the focused tab's omp runs on an OMP account whose usage is off: its probe (`get_usage`) is then not asked,
+ * since the account must not be read.
+ */
+export function ompUsageOff(state: Pick<UsageOverviewState, "overview" | "hidden">): boolean {
+	if (state.hidden.length === 0) return false;
+	return Boolean(
+		state.overview?.entries.some(
+			entry => entry.backend.kind === "omp" && entry.active && state.hidden.includes(entry.accountId),
+		),
+	);
+}
+
 interface UsageOverviewState extends UsagePrefs {
+	/** The paired computer whose usage this is (the focused tab's); undefined for this computer. */
+	device: string | undefined;
+	/** Reads `device`'s usage from now on (the read loop follows the focused tab). */
+	setDevice: (device: string | undefined) => void;
 	/** The last overview: the live read's once it lands, the snapshot's before it. */
 	overview: UsageOverview | null;
 	/** Whether `overview` came from a live read of this page. */
@@ -128,9 +177,10 @@ let latestRead = 0;
 
 function initial(): Pick<
 	UsageOverviewState,
-	"overview" | "live" | "error" | "refreshing" | "focusKey" | "detailKey" | "mode" | "sort" | "hidden"
+	"overview" | "live" | "error" | "refreshing" | "focusKey" | "detailKey" | "mode" | "sort" | "hidden" | "device"
 > {
 	return {
+		device: undefined,
 		overview: lastOverview(),
 		live: false,
 		error: null,
@@ -149,25 +199,35 @@ export const useUsageOverviewStore = create<UsageOverviewState>((set, get) => ({
 	...initial(),
 	load: async () => {
 		const read = ++latestRead;
+		const device = get().device;
+		const api = usageApi(device);
+		if (!api) return;
 		try {
-			const overview = await window.omp.usage.overview(get().sort);
+			const overview = await api.overview(get().sort);
 			if (read !== latestRead) return;
 			set({ overview, live: true, error: null });
-			rememberOverview(overview);
+			if (device === undefined) rememberOverview(overview);
 		} catch (cause) {
 			if (read !== latestRead) return;
 			set({ error: cause instanceof Error ? cause.message : String(cause) });
 		}
 	},
 	autoRefresh: async () => {
-		const usage = window.omp?.usage;
-		if (!usage?.refresh) return get().load();
+		const device = get().device;
+		const api = usageApi(device);
+		if (!api?.refresh) return get().load();
 		const read = ++latestRead;
 		try {
-			const overview = await usage.refresh({ sort: get().sort, exclude: get().hidden });
-			if (read !== latestRead) return;
+			const overview = await api.refresh({ sort: get().sort, exclude: get().hidden });
+			if (get().device !== device) return;
+			if (read !== latestRead) {
+				// A newer read (a new order, the window coming back) started while the core was reading and may have
+				// answered from the book before this read landed in it: read the book again, in the current order.
+				await get().load();
+				return;
+			}
 			set({ overview, live: true, error: null });
-			rememberOverview(overview);
+			if (device === undefined) rememberOverview(overview);
 		} catch {
 			// An older host without the core's reader: the plain read still answers.
 			if (read === latestRead) await get().load();
@@ -177,15 +237,30 @@ export const useUsageOverviewStore = create<UsageOverviewState>((set, get) => ({
 		if (get().refreshing) return;
 		set({ refreshing: true });
 		try {
-			const usage = window.omp?.usage;
+			const api = usageApi(get().device);
+			// An OMP account whose usage is off is not probed (stock's `get_usage(true)` reads it).
+			const tabOff = ompUsageOff(get());
 			await Promise.all([
-				usage?.refresh?.({ sort: get().sort, force: true, exclude: get().hidden }).catch(() => undefined),
-				readTab?.(true).catch(() => undefined),
+				api?.refresh?.({ sort: get().sort, force: true, exclude: get().hidden }).catch(() => undefined),
+				tabOff ? undefined : readTab?.(true).catch(() => undefined),
 			]);
 			await get().load();
 		} finally {
 			set({ refreshing: false });
 		}
+	},
+	setDevice: device => {
+		if (get().device === device) return;
+		latestRead++;
+		set({
+			device,
+			overview: device === undefined ? lastOverview() : null,
+			live: false,
+			error: null,
+			detailKey: null,
+			focusKey: null,
+		});
+		void get().autoRefresh();
 	},
 	setHidden: (accountId, hidden) => {
 		const others = get().hidden.filter(id => id !== accountId);

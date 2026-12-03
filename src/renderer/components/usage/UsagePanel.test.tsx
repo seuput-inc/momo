@@ -52,6 +52,8 @@ const { useSessionStore } = await import("../../stores/session");
 const { useTabsStore } = await import("../../stores/tabs");
 const { useUiStore } = await import("../../stores/ui");
 const { useModelStore } = await import("../../stores/model");
+const { setFocusedSessionRuntime } = await import("../../stores/session-runtime-context");
+const { AccountUsageLimits } = await import("../settings/accounts/AccountUsageLimits");
 
 let root: Root;
 let container: HTMLElement;
@@ -61,12 +63,12 @@ async function settle(): Promise<void> {
 	for (let i = 0; i < 4; i++) await act(async () => new Promise<void>(resolve => setTimeout(resolve, 0)));
 }
 
-async function mount(element: React.ReactElement): Promise<void> {
+type TestTab = ReturnType<typeof useTabsStore.getState>["tabs"][number];
+const LOCAL_TAB = { id: "t1", cwd: "/w", status: "ready", kind: "agent", unreadDone: false } as TestTab;
+
+async function mount(element: React.ReactElement, tab: TestTab = LOCAL_TAB): Promise<void> {
 	useSessionStore.setState({ status: "ready" });
-	useTabsStore.setState({
-		tabs: [{ id: "t1", cwd: "/w", status: "ready", kind: "agent", unreadDone: false }],
-		activeTabId: "t1",
-	});
+	useTabsStore.setState({ tabs: [tab], activeTabId: tab.id });
 	container = document.createElement("div") as unknown as HTMLElement;
 	document.body.appendChild(container as never);
 	root = createRoot(container as unknown as Element);
@@ -162,6 +164,8 @@ afterEach(async () => {
 	container?.remove();
 	for (const node of [...document.body.childNodes]) node.remove();
 	resetUsageOverviewFeedForTest();
+	setFocusedSessionRuntime(null);
+	Reflect.deleteProperty(window.omp as object, "accountTarget");
 	useUsageOverviewStore.getState().reset();
 	useSessionStore.getState().reset();
 	useModelStore.setState({ providers: [] });
@@ -536,5 +540,98 @@ describe("Insights › Usage", () => {
 		await mount(<UsageDetails />);
 		expect(container.textContent).toContain("Add account");
 		expect(container.querySelector("[data-usage-history]")).toBeNull();
+	});
+});
+
+describe("whose usage and when it is read", () => {
+	it("refreshes a paired computer's accounts through that computer when the focused tab runs there", async () => {
+		overview = withAntigravity();
+		const remoteOverview = vi.fn(async (_sort?: UsageSort) => overview);
+		const remoteRefresh = vi.fn(async (_request?: UsageRefreshRequest) => overview);
+		const accountTarget = vi.fn((_device: string) => ({
+			usageOverview: remoteOverview,
+			usageRefresh: remoteRefresh,
+		}));
+		Reflect.set(window.omp as object, "accountTarget", accountTarget);
+		// A Provider CLI tab running on the paired computer "dev-b", focused.
+		setFocusedSessionRuntime("t9");
+		await mount(<UsageStrip />, { ...LOCAL_TAB, id: "t9", device: "dev-b" } as TestTab);
+		await click(strip());
+		expect(useUsageOverviewStore.getState().device).toBe("dev-b");
+		refreshCall.mockClear();
+		overviewCall.mockClear();
+		remoteRefresh.mockClear();
+		await click(panel()?.querySelector("[data-usage-refresh]"));
+		expect(accountTarget).toHaveBeenCalledWith("dev-b");
+		expect(remoteRefresh).toHaveBeenCalledWith(expect.objectContaining({ force: true }));
+		expect(remoteOverview).toHaveBeenCalled();
+		// This computer's core is not asked to read its own accounts for it.
+		expect(refreshCall).not.toHaveBeenCalled();
+		expect(overviewCall).not.toHaveBeenCalled();
+	});
+
+	it("never has the tab's omp probe an OMP account whose usage is off", async () => {
+		overview = overviewOf([
+			ompEntry("anthropic", "work", [usageWindow("5h", 0.3)], { active: true }),
+			cliEntry("acct_claude", "Claude Code", [usageWindow("7d", 0.2)]),
+		]);
+		useUsageOverviewStore.setState({ hidden: ["acct_omp"] });
+		await openPopover();
+		getUsage.mockClear();
+		await click(panel()?.querySelector("[data-usage-refresh]"));
+		expect(getUsage).not.toHaveBeenCalledWith(true);
+		expect(refreshCall).toHaveBeenLastCalledWith(expect.objectContaining({ force: true, exclude: ["acct_omp"] }));
+		// On again: the tab's omp probes it.
+		useUsageOverviewStore.getState().setHidden("acct_omp", false);
+		await click(panel()?.querySelector("[data-usage-refresh]"));
+		expect(getUsage).toHaveBeenCalledWith(true);
+	});
+
+	it("draws no bars in Settings › Accounts for an account whose usage is off", async () => {
+		const entries = [
+			ompEntry("anthropic", "work", [usageWindow("5h", 0.3), usageWindow("7d", 0.6)], { active: true }),
+		];
+		const limits = () => <AccountUsageLimits accountId="acct_omp" scope={{ entries, accounts: [], rotate: false }} />;
+		await mount(limits());
+		expect(container.querySelectorAll("[data-usage-window]").length).toBe(2);
+		await act(async () => useUsageOverviewStore.getState().setHidden("acct_omp", true));
+		await settle();
+		expect(container.querySelectorAll("[data-usage-window]").length).toBe(0);
+		expect(container.textContent).toContain("Usage off");
+	});
+
+	it("keeps an automatic read that lands after a newer read, in the order chosen meanwhile", async () => {
+		const stale = [cliEntry("acct_a", "Alpha", [usageWindow("7d", 0.1)])];
+		const fresh = [
+			cliEntry("acct_a", "Alpha", [usageWindow("7d", 0.9)]),
+			cliEntry("acct_b", "Beta", [usageWindow("7d", 0.2)]),
+		];
+		let book = stale;
+		const peak = (entry: (typeof stale)[number]) => entry.windows[0]?.used ?? 0;
+		const sorted = (sort?: UsageSort) =>
+			overviewOf(
+				[...book].sort((a, b) => (sort?.order === "asc" ? peak(a) - peak(b) : peak(b) - peak(a))),
+				book.length,
+			);
+		overviewCall.mockImplementation(async sort => sorted(sort));
+		const slow = Promise.withResolvers<void>();
+		refreshCall.mockImplementationOnce(async request => {
+			await slow.promise;
+			book = fresh;
+			return sorted(request?.sort);
+		});
+		const store = useUsageOverviewStore.getState;
+		const auto = store().autoRefresh();
+		// The person changes the order while the core is still reading: the new order's read answers the old book.
+		await act(async () => store().cycleSort());
+		await settle();
+		expect(store().sort).toEqual({ key: "usage", order: "asc" });
+		expect(store().overview?.entries.map(e => e.key)).toEqual(["acct_a"]);
+		slow.resolve();
+		await act(async () => auto);
+		await settle();
+		// The read's figures land, in the order chosen meanwhile.
+		expect(store().overview?.entries.map(e => e.key)).toEqual(["acct_b", "acct_a"]);
+		overviewCall.mockImplementation(async (_sort?: UsageSort) => overview);
 	});
 });

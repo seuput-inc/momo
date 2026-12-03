@@ -1,13 +1,14 @@
 //! Codex's usage read: the ChatGPT access token in the account's `auth.json` against ChatGPT's Codex usage endpoint
 //! (Orca's `codex-backend-auth.ts` and `codex-backend-usage-client.ts`, MIT; see `mod.rs`). An API-key login has no
-//! plan windows and is not read.
+//! plan windows and is not read. A seat capped by monthly spend alone (`spend_control.individual_limit`, no 5-hour or
+//! weekly window) gets that cap as its monthly window, as Orca and Codex's app-server draw it.
 
 use std::path::PathBuf;
 
 use serde_json::{Value, json};
 
 use super::{Outcome, Target};
-use crate::usage::model::{Reading, UsagePlan, UsageSource};
+use crate::usage::model::{Reading, UsagePlan, UsageSource, UsageWindow, WindowKind, WindowStatus};
 use crate::usage::normalize::{account_tier, codex_reading, parse_plan};
 
 const USAGE_URL: &str = "https://chatgpt.com/backend-api/wham/usage";
@@ -16,6 +17,8 @@ const USAGE_URL: &str = "https://chatgpt.com/backend-api/wham/usage";
 pub(crate) struct Tokens {
     pub access_token: String,
     pub account_id: Option<String>,
+    /// Whether Codex can renew the access token itself (`tokens.refresh_token`).
+    pub refreshable: bool,
 }
 
 impl std::fmt::Debug for Tokens {
@@ -23,6 +26,7 @@ impl std::fmt::Debug for Tokens {
         f.debug_struct("Tokens")
             .field("access_token", &"[REDACTED]")
             .field("account_id", &self.account_id.as_ref().map(|_| "[set]"))
+            .field("refreshable", &self.refreshable)
             .finish()
     }
 }
@@ -42,6 +46,37 @@ pub(crate) fn parse_tokens(raw: &str) -> Option<Tokens> {
             .and_then(Value::as_str)
             .filter(|id| !id.is_empty())
             .map(str::to_owned),
+        refreshable: tokens
+            .get("refresh_token")
+            .and_then(Value::as_str)
+            .is_some_and(|token| !token.is_empty()),
+    })
+}
+
+const MONTH_MS: u64 = 30 * 24 * 60 * 60 * 1000;
+
+/// The monthly spend cap of a seat without plan windows (`spend_control.individual_limit`: `remaining_percent`,
+/// `reset_at`).
+fn monthly_window(body: &Value) -> Option<UsageWindow> {
+    let limit = body.pointer("/spend_control/individual_limit")?;
+    let remaining = limit
+        .get("remaining_percent")
+        .and_then(Value::as_f64)
+        .filter(|value| value.is_finite())?;
+    let used = ((100.0 - remaining) / 100.0).clamp(0.0, 1.0);
+    Some(UsageWindow {
+        id: "30d".to_owned(),
+        kind: WindowKind::Monthly,
+        label: String::new(),
+        used: Some(used),
+        resets_at_ms: super::reset_ms(limit.get("reset_at")),
+        duration_ms: Some(MONTH_MS),
+        status: if used >= 1.0 {
+            WindowStatus::Exhausted
+        } else {
+            WindowStatus::Ok
+        },
+        group: None,
     })
 }
 
@@ -89,19 +124,57 @@ pub(crate) fn parse_usage(body: &Value, now: u64) -> Option<Reading> {
     });
     reading.source = UsageSource::CodexUsage;
     reading.plan = plan(plan_type);
+    // Spend is the binding limit only where the plan has no window of its own.
+    if reading.windows.is_empty()
+        && let Some(monthly) = monthly_window(body)
+    {
+        reading.windows.push(monthly);
+    }
     Some(reading)
 }
 
-pub(crate) fn classify(status: u16) -> Outcome {
+/// The error code of a refusal body (`{"error": {"code"}}`, `{"code"}`, `{"error": "<code>"}`), lowercased.
+fn error_code(body: &[u8]) -> String {
+    let Ok(value) = serde_json::from_slice::<Value>(body) else {
+        return String::new();
+    };
+    value
+        .pointer("/error/code")
+        .or_else(|| value.get("code"))
+        .or_else(|| value.get("error").filter(|error| error.is_string()))
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_ascii_lowercase()
+}
+
+/// What a non-success answer means. A 401 is a lapsed access token Codex renews on its next run only when the sign-in
+/// can be renewed (a refresh token) and the server did not say the sign-in itself is gone; otherwise it needs a new
+/// sign-in.
+pub(crate) fn classify(status: u16, body: &[u8], tokens: &Tokens) -> Outcome {
     match status {
-        401 => Outcome::failed("Codex usage updates the next time Codex runs."),
-        403 => Outcome::signed_out("Sign in again to use this account."),
-        429 => Outcome::Failed {
-            message: "Codex is limiting usage reads right now.".to_owned(),
-            auth: false,
-            retry_after_ms: Some(15 * 60 * 1000),
-        },
-        _ => Outcome::failed(format!("Codex usage is unavailable (HTTP {status}).")),
+        401 => {
+            let code = error_code(body);
+            let gone = [
+                "invalid_token",
+                "token_revoked",
+                "token_invalidated",
+                "refresh_token_reused",
+                "refresh_token_expired",
+                "refresh_token_invalidated",
+                "account_deactivated",
+                "account_deleted",
+            ]
+            .iter()
+            .any(|known| code.contains(known));
+            if tokens.refreshable && !gone {
+                Outcome::failed("renews_on_run")
+            } else {
+                Outcome::signed_out("signed_out")
+            }
+        }
+        403 => Outcome::signed_out("signed_out"),
+        429 => Outcome::rate_limited(),
+        _ => Outcome::failed(format!("http:{status}")),
     }
 }
 
@@ -144,7 +217,7 @@ pub(crate) async fn read(target: &Target) -> Outcome {
     if let Some(id) = tokens.account_id.as_deref() {
         headers.push(("chatgpt-account-id", id));
     }
-    let answer = super::get_json(USAGE_URL, &headers).await;
+    let answer = super::get_json(&target.user_data, USAGE_URL, &headers).await;
     drop(headers);
     drop(bearer);
     let now = crate::clock::now_ms();
@@ -152,11 +225,8 @@ pub(crate) async fn read(target: &Target) -> Outcome {
         Ok((200, body)) => serde_json::from_slice::<Value>(&body)
             .ok()
             .and_then(|value| parse_usage(&value, now))
-            .map_or_else(
-                || Outcome::failed("Codex answered usage in a form Momo cannot read."),
-                Outcome::Reading,
-            ),
-        Ok((status, _)) => classify(status),
-        Err(_) => Outcome::failed("Couldn't reach ChatGPT to read Codex usage."),
+            .map_or_else(|| Outcome::failed("unreadable"), Outcome::Reading),
+        Ok((status, body)) => classify(status, &body, &tokens),
+        Err(_) => Outcome::failed("unreachable"),
     }
 }

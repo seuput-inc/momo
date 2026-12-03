@@ -3,19 +3,33 @@
 //! `antigravity-usage-error.ts` and `grouped-usage-pool.ts`, MIT; see `mod.rs`).
 //!
 //! agy answers `/usage` as a command from 1.1.11 on: no model turn, no quota spent. An older agy (or one that answers
-//! with a conversation) is never asked again in this process. agy is only started when the account's sign-in is on
-//! disk (an isolated account's file token, or this computer's Keychain item on macOS), so a read never opens agy's
-//! browser sign-in; if agy still asks for one, the account is not read again until the person refreshes.
+//! with a conversation) is never asked again in this process. agy is only started with the account's sign-in in place,
+//! so a read never opens agy's browser sign-in; if agy still asks for one, the account is not read again until the
+//! person refreshes.
+//!
+//! An isolated account's sign-in lives in Momo's vault; a session writes it to the account home's token file for as
+//! long as it runs (`materialize_antigravity_auth`, a counted lease). A read takes the same lease for as long as agy
+//! runs, so it reads an account with no open session and a session closing meanwhile cannot remove the file under it;
+//! the last holder writes back what agy refreshed and removes the file. This computer's own sign-in is read where agy
+//! keeps it (the token file or, on macOS, its Keychain item).
+//!
+//! agy runs as a managed process tree (`spawn_managed_child`): stdout is read up to [`OUTPUT_CAP`] and drained past it,
+//! stderr keeps a bounded tail, and on the deadline the whole tree (a Windows command wrapper's children too) is ended.
 
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::{LazyLock, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 
 use serde_json::Value;
+use tokio::io::AsyncReadExt as _;
 
-use super::{Outcome, Target, reset_ms};
-use crate::agent::backends::detect::{CliCommandSpec, build_tokio_command, detect_cli};
-use crate::agent::types::{BackendId, ProviderCliKind};
+use super::{Hold, Outcome, Target, reset_ms};
+use crate::accounts::AccountRegistry;
+use crate::agent::backends::detect::{
+    CliCommandSpec, build_tokio_command, detect_cli, finish_cli_child, spawn_bounded_stderr,
+    spawn_managed_child,
+};
+use crate::agent::types::{AgentError, BackendId, ProviderCliKind};
 use crate::usage::model::{Reading, UsageSource, UsageWindow, WindowKind, WindowStatus};
 
 /// `/usage` in print mode; agy's own deadline below Momo's so it can say why before it is stopped. Never add
@@ -29,6 +43,10 @@ const USAGE_ARGS: [&str; 6] = [
     "20s",
 ];
 const MIN_VERSION: (u32, u32, u32) = (1, 1, 11);
+/// How long agy may take, its own `--print-timeout` included.
+const RUN_BOUND: std::time::Duration = std::time::Duration::from_secs(30);
+/// The most of agy's stdout kept (the `/usage` envelope is a few KiB).
+pub(crate) const OUTPUT_CAP: usize = 512 * 1024;
 const HOUR_MS: u64 = 60 * 60 * 1000;
 const WEEK_MS: u64 = 7 * 24 * HOUR_MS;
 
@@ -173,11 +191,11 @@ pub(crate) fn ran_model_turn(stdout: &str) -> bool {
 /// What agy's failing output says of the account.
 pub(crate) fn classify_failure(stdout: &str, stderr: &str) -> Outcome {
     if stderr.contains("Authentication required. Please visit the URL") {
-        // agy opened its browser sign-in: hold automatic reads until the person refreshes.
+        // agy opened its browser sign-in: no automatic read until the person signs in again and refreshes.
         return Outcome::Failed {
-            message: "Sign in to Antigravity again to read its usage.".to_owned(),
+            message: "signed_out".to_owned(),
             auth: true,
-            retry_after_ms: Some(u64::MAX / 4),
+            hold: Hold::UntilAsked,
         };
     }
     let text = format!("{stdout}\n{stderr}");
@@ -199,20 +217,16 @@ pub(crate) fn classify_failure(stdout: &str, stderr: &str) -> Outcome {
             .and_then(Value::as_f64)
             .map(|c| c as u64);
         if status == "UNAUTHENTICATED" || code == Some(401) {
-            return Outcome::signed_out("Sign in to Antigravity again to read its usage.");
+            return Outcome::signed_out("signed_out");
         }
         if status == "PERMISSION_DENIED" || code == Some(403) {
-            return Outcome::failed("This Antigravity account has no quota to read.");
+            return Outcome::failed("no_quota");
         }
         if status == "RESOURCE_EXHAUSTED" || code == Some(429) {
-            return Outcome::Failed {
-                message: "Antigravity is limiting usage reads right now.".to_owned(),
-                auth: false,
-                retry_after_ms: Some(15 * 60 * 1000),
-            };
+            return Outcome::rate_limited();
         }
         if code.is_some_and(|code| (500..600).contains(&code)) {
-            return Outcome::failed("Antigravity's server could not read usage right now.");
+            return Outcome::failed("server");
         }
     }
     let lower = text.to_ascii_lowercase();
@@ -229,9 +243,9 @@ pub(crate) fn classify_failure(stdout: &str, stderr: &str) -> Outcome {
     .iter()
     .any(|phrase| lower.contains(phrase))
     {
-        return Outcome::signed_out("Sign in to Antigravity again to read its usage.");
+        return Outcome::signed_out("signed_out");
     }
-    Outcome::failed("Antigravity did not report its usage.")
+    Outcome::failed("no_report")
 }
 
 /// The reading of a successful `/usage`.
@@ -248,18 +262,21 @@ pub(crate) fn reading(windows: Vec<UsageWindow>, now: u64) -> Reading {
     }
 }
 
-/// Whether the account's agy has a stored sign-in to read with, without asking agy (which would open its browser).
-async fn signed_in(env: &BTreeMap<String, String>) -> bool {
-    let home = env.get("HOME").map(PathBuf::from).or_else(super::home_dir);
-    let token_file = home.as_deref().is_some_and(|home| {
+/// Whether this computer's own agy has a stored sign-in to read with, without asking agy (which would open its
+/// browser): its token file, else its Keychain item.
+async fn host_signed_in() -> bool {
+    let token_file = super::home_dir().is_some_and(|home| {
         home.join(".gemini")
             .join(crate::accounts::store::AGY_TOKEN)
             .is_file()
     });
-    if token_file || env.contains_key("AGY_CLI_FORCE_FILE_TOKEN_STORAGE") {
-        return token_file;
-    }
-    keychain_item_present().await
+    token_file || keychain_item_present().await
+}
+
+/// Whether `env` is an isolated account's (its own agy home, file token storage forced).
+fn isolated(env: &BTreeMap<String, String>) -> bool {
+    env.contains_key("ANTIGRAVITY_GEMINI_DIR")
+        && env.contains_key("AGY_CLI_FORCE_FILE_TOKEN_STORAGE")
 }
 
 /// Whether agy's own Keychain item (`gemini` / `antigravity`) exists; its secret is not read.
@@ -283,76 +300,141 @@ async fn keychain_item_present() -> bool {
     false
 }
 
-async fn run(binary: &Path, env: &BTreeMap<String, String>) -> Option<(bool, String, String)> {
-    let spec = CliCommandSpec::new(
-        binary.to_path_buf(),
-        USAGE_ARGS.iter().map(|arg| (*arg).to_owned()).collect(),
-        cfg!(windows),
-    );
-    let mut command = build_tokio_command(&spec, None, env, &["CLAUDECODE"]);
+/// Reads `reader` to its end, keeping the first `cap` bytes and dropping the rest (so a chatty agy never fills the
+/// pipe and never grows this process's memory).
+pub(crate) async fn read_capped(
+    mut reader: impl tokio::io::AsyncRead + Unpin,
+    cap: usize,
+) -> Vec<u8> {
+    let mut kept = Vec::new();
+    let mut buf = [0u8; 8192];
+    loop {
+        match reader.read(&mut buf).await {
+            Ok(0) | Err(_) => break,
+            Ok(n) => {
+                let room = cap.saturating_sub(kept.len());
+                kept.extend_from_slice(&buf[..n.min(room)]);
+            }
+        }
+    }
+    kept
+}
+
+/// Runs `agy -p /usage` as a managed process tree within `bound`: its stdout (capped) and stderr tail, or `None` when
+/// it could not start or did not finish (the tree is then ended).
+pub(crate) async fn run_bounded(
+    spec: &CliCommandSpec,
+    env: &BTreeMap<String, String>,
+    bound: std::time::Duration,
+) -> Option<(String, String)> {
+    let mut command = build_tokio_command(spec, None, env, &["CLAUDECODE"]);
     command
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .kill_on_drop(true);
-    let output = tokio::time::timeout(std::time::Duration::from_secs(30), command.output())
-        .await
-        .ok()?
-        .ok()?;
-    let cap =
-        |bytes: &[u8]| String::from_utf8_lossy(&bytes[..bytes.len().min(512 * 1024)]).into_owned();
-    Some((
-        output.status.success(),
-        cap(&output.stdout),
-        cap(&output.stderr),
-    ))
+        .stderr(std::process::Stdio::piped());
+    let (mut child, mut tree) = spawn_managed_child(&mut command, "agy CLI").ok()?;
+    let stderr_task = spawn_bounded_stderr(child.stderr.take());
+    let deadline = tokio::time::Instant::now() + bound;
+    let stdout = match child.stdout.take() {
+        Some(out) => tokio::time::timeout_at(deadline, read_capped(out, OUTPUT_CAP))
+            .await
+            .ok(),
+        None => Some(Vec::new()),
+    };
+    // The deadline also bounds the wait for agy (and anything it left holding its pipes) to exit.
+    let (cancel, mut cancelled) = tokio::sync::oneshot::channel::<()>();
+    let timer = tokio::spawn(async move {
+        tokio::time::sleep_until(deadline).await;
+        let _ = cancel.send(());
+    });
+    let (interrupted, _status, stderr) = finish_cli_child(
+        &mut child,
+        &mut tree,
+        stderr_task,
+        &mut cancelled,
+        stdout.is_none(),
+    )
+    .await;
+    timer.abort();
+    if interrupted {
+        return None;
+    }
+    Some((String::from_utf8_lossy(&stdout?).into_owned(), stderr))
 }
 
-pub(crate) async fn read(target: &Target) -> Outcome {
+/// The account's `agy` binary, then [`read_with`].
+pub(crate) async fn read(registry: Arc<AccountRegistry>, target: &Target) -> Outcome {
     let Some(binary) = detect_cli(BackendId::ProviderCli(ProviderCliKind::Antigravity)).binary_path
     else {
-        return Outcome::failed("The Antigravity CLI (agy) was not found on this computer.");
+        return Outcome::failed("agy_missing");
     };
+    read_with(registry, target, &binary).await
+}
+
+/// Reads one account's usage with `binary`.
+pub(crate) async fn read_with(
+    registry: Arc<AccountRegistry>,
+    target: &Target,
+    binary: &Path,
+) -> Outcome {
     if UNSUPPORTED
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .contains(&binary)
+        .contains(binary)
     {
-        return Outcome::failed("Update agy to read Antigravity usage.");
+        return Outcome::failed("agy_update");
     }
     // The environment the account's sessions run with: an isolated account's home with agy's file token store
     // forced (no Keychain), nothing changed for this computer's own sign-in. agy's updater stays off meanwhile.
     let mut env = target.env.clone();
     env.insert("AGY_CLI_DISABLE_AUTO_UPDATE".to_owned(), "true".to_owned());
     crate::agent::backends::detect::with_login_shell_path(&mut env).await;
-    if !signed_in(&env).await {
-        return Outcome::signed_out("Sign in to Antigravity again to read its usage.");
+    let isolated = isolated(&env);
+    if !isolated && !host_signed_in().await {
+        return Outcome::signed_out("signed_out");
     }
     let version =
-        crate::agent::backends::antigravity::probe_agy_version(&binary, cfg!(windows), &env).await;
+        crate::agent::backends::antigravity::probe_agy_version(binary, cfg!(windows), &env).await;
     if version.is_none_or(|found| found < MIN_VERSION) {
-        return Outcome::failed("Update agy to 1.1.11 or later to read Antigravity usage.");
+        return Outcome::failed("agy_update:1.1.11");
     }
-    if env.contains_key("AGY_CLI_FORCE_FILE_TOKEN_STORAGE")
-        && crate::agent::backends::antigravity::require_file_storage(version).is_err()
-    {
-        return Outcome::failed("Update agy to 1.5.21 or later to read this account's usage.");
+    if isolated && crate::agent::backends::antigravity::require_file_storage(version).is_err() {
+        return Outcome::failed("agy_update:1.5.21");
     }
-    let Some((_ok, stdout, stderr)) = run(&binary, &env).await else {
-        return Outcome::failed("Antigravity did not answer in time.");
+    // Held until agy has exited: the token file stays for the read, and is gone after it unless a session holds it.
+    let _lease = if isolated {
+        match crate::agent::backends::antigravity::materialize_antigravity_auth(
+            registry,
+            &target.account_id,
+            &env,
+        ) {
+            Ok(lease) => Some(lease),
+            Err(AgentError::InvalidSpec { message }) if message.starts_with("Sign in") => {
+                return Outcome::signed_out("signed_out");
+            }
+            Err(_) => return Outcome::failed("credential"),
+        }
+    } else {
+        None
+    };
+    let spec = CliCommandSpec::new(
+        binary.to_path_buf(),
+        USAGE_ARGS.iter().map(|arg| (*arg).to_owned()).collect(),
+        cfg!(windows),
+    );
+    let Some((stdout, stderr)) = run_bounded(&spec, &env, RUN_BOUND).await else {
+        return Outcome::failed("timeout");
     };
     let now = crate::clock::now_ms();
     match parse_stdout(&stdout) {
-        Some(windows) if windows.is_empty() => {
-            Outcome::failed("Antigravity reported no quota for this account.")
-        }
+        Some(windows) if windows.is_empty() => Outcome::failed("no_quota"),
         Some(windows) => Outcome::Reading(reading(windows, now)),
         None if ran_model_turn(&stdout) => {
             UNSUPPORTED
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .insert(binary);
-            Outcome::failed("Update agy to read Antigravity usage.")
+                .insert(binary.to_path_buf());
+            Outcome::failed("agy_update")
         }
         None => classify_failure(&stdout, &stderr),
     }

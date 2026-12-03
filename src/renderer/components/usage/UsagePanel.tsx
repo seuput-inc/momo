@@ -43,6 +43,7 @@ import { ProviderMark } from "../settings/providers/ProviderMark";
 import {
 	entryDistinction,
 	entryIdentity,
+	failureText,
 	nameCounts,
 	percentText,
 	resetCompact,
@@ -195,7 +196,11 @@ function EntryRow({
 			}}
 			title={title}
 			titleText={identity.account}
-			tooltip={entry.state.state === "refresh_failed" ? entry.state.message : identity.account}
+			tooltip={
+				entry.state.state === "refresh_failed"
+					? failureText(entry.state.message, identity.name, t)
+					: identity.account
+			}
 			// The figures and the › sit in `meta`, under the row's click target, so a press on them opens the detail like
 			// the rest of the row; only the credits badge (its own tooltip and focus) is raised above it.
 			meta={

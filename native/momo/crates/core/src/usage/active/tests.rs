@@ -5,7 +5,10 @@ use std::path::Path;
 
 use serde_json::{Value, json};
 
-use super::{Outcome, RefreshOptions, Target, antigravity, claude, codex, refresh_with, targets};
+use super::{
+    Hold, Outcome, RefreshOptions, Target, antigravity, claude, codex, due, mark, proxy_for,
+    refresh_with, targets,
+};
 use crate::accounts::AccountRegistry;
 use crate::agent::types::{BackendId, ProviderCliKind};
 use crate::usage::book::book_for_dir;
@@ -99,24 +102,16 @@ fn antigravity_failures_name_their_cause() {
         "",
         "Authentication required. Please visit the URL https://example.invalid",
     ) {
-        Outcome::Failed {
-            auth,
-            retry_after_ms,
-            ..
-        } => {
+        Outcome::Failed { auth, hold, .. } => {
             assert!(auth);
-            assert!(retry_after_ms.is_some_and(|ms| ms > 365 * 24 * HOUR));
+            assert_eq!(hold, Hold::UntilAsked);
         }
         other => panic!("{other:?}"),
     }
     match antigravity::classify_failure(r#"AGY_ERROR: {"status":"RESOURCE_EXHAUSTED"}"#, "") {
-        Outcome::Failed {
-            auth,
-            retry_after_ms,
-            ..
-        } => {
+        Outcome::Failed { auth, hold, .. } => {
             assert!(!auth);
-            assert!(retry_after_ms.is_some());
+            assert!(matches!(hold, Hold::RateLimited(_)));
         }
         other => panic!("{other:?}"),
     }
@@ -209,7 +204,7 @@ fn claude_refusals_tell_a_lapsed_token_from_a_lost_sign_in() {
     assert!(matches!(
         claude::classify(429, b"{}", &creds, 1),
         Outcome::Failed {
-            retry_after_ms: Some(_),
+            hold: Hold::RateLimited(_),
             ..
         }
     ));
@@ -279,16 +274,16 @@ fn codex_usage_reads_windows_and_plan() {
     assert_eq!(plus.plan.unwrap().tier, PlanTier::Plus);
     assert!(plus.windows.is_empty());
     assert!(codex::parse_usage(&json!({"rate_limit": {}}), 5).is_none());
-    assert!(matches!(
-        codex::classify(429),
-        Outcome::Failed {
-            retry_after_ms: Some(_),
-            ..
-        }
-    ));
     let tokens =
         codex::parse_tokens(r#"{"tokens":{"access_token":"tok-SECRET","account_id":"org-1"}}"#)
             .unwrap();
+    assert!(matches!(
+        codex::classify(429, b"{}", &tokens),
+        Outcome::Failed {
+            hold: Hold::RateLimited(_),
+            ..
+        }
+    ));
     assert!(!format!("{tokens:?}").contains("SECRET"));
     assert!(codex::parse_tokens(r#"{"OPENAI_API_KEY":"sk-x"}"#).is_none());
 }
@@ -383,10 +378,8 @@ async fn host_refresh_reads_every_cli_account_with_no_omp_tab() {
                 antigravity::parse_stdout(&agy_stdout()).unwrap(),
                 crate::clock::now_ms(),
             )),
-            ProviderCliKind::ClaudeCode => {
-                Outcome::signed_out("Sign in again to use this account.")
-            }
-            _ => Outcome::failed("Couldn't reach ChatGPT to read Codex usage."),
+            ProviderCliKind::ClaudeCode => Outcome::signed_out("signed_out"),
+            _ => Outcome::failed("unreachable"),
         }
     };
     let count = refresh_with(&registry, &book, &RefreshOptions::default(), read).await;
@@ -435,4 +428,338 @@ async fn host_refresh_reads_every_cli_account_with_no_omp_tab() {
         exclude: Vec::new(),
     };
     assert_eq!(refresh_with(&registry, &book, &forced, read).await, 0);
+}
+
+#[test]
+fn codex_spend_only_seat_reads_its_monthly_cap() {
+    // A seat with no 5-hour or weekly window, capped by monthly spend alone.
+    let body = json!({
+        "plan_type": "enterprise",
+        "rate_limit": null,
+        "spend_control": {"individual_limit": {"remaining_percent": 35.0, "reset_at": 1_800_000_000u64}}
+    });
+    let reading = codex::parse_usage(&body, 5).unwrap();
+    assert_eq!(reading.windows.len(), 1);
+    let monthly = &reading.windows[0];
+    assert_eq!(monthly.id, "30d");
+    assert_eq!(monthly.kind, WindowKind::Monthly);
+    assert!((monthly.used.unwrap() - 0.65).abs() < 1e-9);
+    assert_eq!(monthly.resets_at_ms, Some(1_800_000_000_000));
+    // Beside plan windows the spend cap is not a window.
+    let windowed = json!({
+        "plan_type": "pro",
+        "rate_limit": {"primary_window": {"used_percent": 10.0, "limit_window_seconds": 18_000}},
+        "spend_control": {"individual_limit": {"remaining_percent": 35.0}}
+    });
+    let reading = codex::parse_usage(&windowed, 5).unwrap();
+    assert!(
+        reading
+            .windows
+            .iter()
+            .all(|w| w.kind != WindowKind::Monthly)
+    );
+
+    // The book and the overview carry it (Settings › Accounts and the popover draw the entry's windows).
+    let dir = tempfile::tempdir().unwrap();
+    let book = book_for_dir(dir.path());
+    book.record_reading(
+        "acc_codex",
+        codex::parse_usage(&body, 5).unwrap(),
+        crate::clock::now_ms(),
+    );
+    let overview = book.overview(
+        &[registered("acc_codex", ProviderCliKind::Codex)],
+        UsageSort::default(),
+        crate::clock::now_ms(),
+    );
+    assert_eq!(overview.entries[0].state, UsageState::Ok);
+    assert_eq!(overview.entries[0].windows[0].id, "30d");
+}
+
+#[test]
+fn claude_spend_only_seat_reads_its_monthly_cap() {
+    let spend = json!({"spend": {
+        "used": {"amount_minor": 5000, "currency": "USD", "exponent": 2},
+        "limit": {"amount_minor": 20000, "currency": "USD", "exponent": 2}
+    }});
+    let windows = claude::parse_usage(&spend);
+    assert_eq!(windows.len(), 1);
+    assert_eq!(windows[0].id, "30d");
+    assert_eq!(windows[0].kind, WindowKind::Monthly);
+    assert!((windows[0].used.unwrap() - 0.25).abs() < 1e-9);
+    // The older `extra_usage` shape.
+    let legacy = json!({"extra_usage": {"is_enabled": true, "monthly_limit": 10000, "used_credits": 9000, "decimal_places": 2}});
+    assert!((claude::parse_usage(&legacy)[0].used.unwrap() - 0.9).abs() < 1e-9);
+    // With plan windows, spend is overage: not a window.
+    let mut both = claude_usage();
+    both["spend"] = spend["spend"].clone();
+    assert!(
+        claude::parse_usage(&both)
+            .iter()
+            .all(|w| w.kind != WindowKind::Monthly)
+    );
+    // A spend object without a limit draws nothing.
+    assert!(claude::parse_usage(&json!({"spend": {"used": {"amount_minor": 1}}})).is_empty());
+}
+
+#[test]
+fn codex_401_tells_a_revoked_sign_in_from_a_lapsed_token() {
+    let renewable = codex::parse_tokens(
+        r#"{"tokens":{"access_token":"tok","refresh_token":"ref","account_id":"org-1"}}"#,
+    )
+    .unwrap();
+    let no_refresh = codex::parse_tokens(r#"{"tokens":{"access_token":"tok"}}"#).unwrap();
+    // A lapsed access token Codex renews on its next run.
+    assert!(matches!(
+        codex::classify(401, br#"{"error":{"code":"token_expired"}}"#, &renewable),
+        Outcome::Failed { auth: false, .. }
+    ));
+    // The server says the sign-in itself is gone.
+    for code in [
+        "token_revoked",
+        "invalid_token",
+        "account_deactivated",
+        "refresh_token_reused",
+    ] {
+        let body = json!({"error": {"code": code, "message": "x"}}).to_string();
+        assert!(
+            matches!(
+                codex::classify(401, body.as_bytes(), &renewable),
+                Outcome::Failed { auth: true, .. }
+            ),
+            "{code}"
+        );
+    }
+    // Nothing to renew with.
+    assert!(matches!(
+        codex::classify(401, b"{}", &no_refresh),
+        Outcome::Failed { auth: true, .. }
+    ));
+}
+
+#[test]
+fn an_account_waiting_for_sign_in_is_read_at_once_when_asked_but_a_rate_limit_still_binds() {
+    let dir = tempfile::tempdir().unwrap();
+    let target = |id: &str| Target {
+        account_id: id.to_owned(),
+        cli: ProviderCliKind::Antigravity,
+        env: Default::default(),
+        user_data: dir.path().to_path_buf(),
+    };
+    let now = 10 * HOUR;
+    mark(dir.path(), "acc_signin", now, Hold::UntilAsked);
+    // No automatic read, however long it waits; the person's refresh reads it at once.
+    assert!(!due(
+        dir.path(),
+        &target("acc_signin"),
+        false,
+        now + 24 * HOUR
+    ));
+    assert!(due(dir.path(), &target("acc_signin"), true, now + 1));
+    mark(
+        dir.path(),
+        "acc_limited",
+        now,
+        Hold::RateLimited(15 * 60 * 1000),
+    );
+    assert!(!due(
+        dir.path(),
+        &target("acc_limited"),
+        true,
+        now + 60 * 1000
+    ));
+    assert!(due(
+        dir.path(),
+        &target("acc_limited"),
+        true,
+        now + 16 * 60 * 1000
+    ));
+}
+
+#[tokio::test]
+async fn forced_refresh_reads_antigravity_right_after_signing_in_again() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let dir = tempfile::tempdir().unwrap();
+    let registry = profile(dir.path());
+    let book = book_for_dir(dir.path());
+    let signed_in = Arc::new(AtomicBool::new(false));
+    let read = |target: Target| {
+        let signed_in = Arc::clone(&signed_in);
+        async move {
+            match target.cli {
+                ProviderCliKind::Antigravity if signed_in.load(Ordering::SeqCst) => {
+                    Outcome::Reading(antigravity::reading(
+                        antigravity::parse_stdout(&agy_stdout()).unwrap(),
+                        crate::clock::now_ms(),
+                    ))
+                }
+                ProviderCliKind::Antigravity => antigravity::classify_failure(
+                    "",
+                    "Authentication required. Please visit the URL https://example.invalid",
+                ),
+                _ => Outcome::Skipped,
+            }
+        }
+    };
+    let exclude_others = vec!["acc_claude".to_owned(), "acc_codex".to_owned()];
+    let auto = RefreshOptions {
+        force: false,
+        exclude: exclude_others.clone(),
+    };
+    let forced = RefreshOptions {
+        force: true,
+        exclude: exclude_others,
+    };
+    assert_eq!(refresh_with(&registry, &book, &auto, read).await, 1);
+    let state = |book: &crate::usage::book::UsageBook| {
+        let accounts = registry.list().unwrap().accounts;
+        book.overview(&accounts, UsageSort::default(), crate::clock::now_ms())
+            .entries
+            .into_iter()
+            .find(|e| e.account_id == "acc_agy")
+            .unwrap()
+            .state
+    };
+    assert_eq!(state(&book), UsageState::AuthExpired);
+    // The loop leaves it alone.
+    assert_eq!(refresh_with(&registry, &book, &auto, read).await, 0);
+    // Signed in again: the person's refresh reads it now, not after any hold.
+    signed_in.store(true, Ordering::SeqCst);
+    assert_eq!(refresh_with(&registry, &book, &forced, read).await, 1);
+    assert_eq!(state(&book), UsageState::Ok);
+}
+
+#[tokio::test]
+async fn usage_reads_take_the_proxy_momo_is_set_to() {
+    let dir = tempfile::tempdir().unwrap();
+    let prefs = dir.path().join("prefs.json").to_string_lossy().into_owned();
+    crate::prefs::set(&prefs, "proxyUrl", json!("http://proxy.test:3128")).unwrap();
+    let picked = proxy_for(dir.path(), "https://api.anthropic.com/api/oauth/usage").await;
+    assert!(
+        picked
+            .as_deref()
+            .is_some_and(|url| url.starts_with("http://proxy.test:3128")),
+        "{picked:?}"
+    );
+    // A change applies to the next read, no restart.
+    crate::prefs::set(&prefs, "proxyUrl", json!("http://other.test:8080")).unwrap();
+    let picked = proxy_for(dir.path(), "https://chatgpt.com/backend-api/wham/usage").await;
+    assert!(
+        picked
+            .as_deref()
+            .is_some_and(|url| url.starts_with("http://other.test:8080"))
+    );
+}
+
+/// An isolated Antigravity account imported from this computer: its sign-in is in Momo's vault and no session is open,
+/// so no token file exists until the read leases it; after the read all four pools are in and the file is gone again.
+#[cfg(unix)]
+#[tokio::test]
+async fn isolated_antigravity_with_no_open_session_reads_all_four_pools_and_leaves_no_token_file() {
+    use std::os::unix::fs::PermissionsExt as _;
+    use std::sync::Arc;
+
+    let profile_dir = tempfile::tempdir().unwrap();
+    let host_home = tempfile::tempdir().unwrap();
+    let token = host_home
+        .path()
+        .join(".gemini")
+        .join(crate::accounts::store::AGY_TOKEN);
+    std::fs::create_dir_all(token.parent().unwrap()).unwrap();
+    std::fs::write(
+        &token,
+        r#"{"token":{"access_token":"fixture","refresh_token":"fixture-refresh"}}"#,
+    )
+    .unwrap();
+    let bin = tempfile::tempdir().unwrap();
+    let envelope = bin.path().join("usage.json");
+    std::fs::write(&envelope, agy_stdout()).unwrap();
+    // agy answers `/usage` only with the account's token file in place, as the real one does.
+    let script = format!(
+        r#"#!/bin/sh
+if [ "$1" = "--version" ]; then echo 1.5.23; exit 0; fi
+test "$AGY_CLI_FORCE_FILE_TOKEN_STORAGE" = true || exit 1
+file="$ANTIGRAVITY_GEMINI_DIR/antigravity-cli/antigravity-oauth-token"
+test -s "$file" || {{ echo "Not logged in" >&2; exit 1; }}
+if [ "$1" = "-p" ] && [ "$2" = "/usage" ]; then cat '{}'; exit 0; fi
+if [ "$*" != acp ]; then exit 1; fi
+read -r line && echo '{{"id":1,"result":{{"protocolVersion":1}}}}'
+read -r line && echo '{{"id":2,"result":{{"sessions":[]}}}}'
+"#,
+        envelope.display()
+    );
+    let agy = bin.path().join("agy");
+    std::fs::write(&agy, script).unwrap();
+    std::fs::set_permissions(&agy, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let discovery = crate::agent::backends::detect::DiscoveryEnv {
+        path_dirs: vec![bin.path().to_path_buf()],
+        extra_dirs: Vec::new(),
+        managed_dirs: Vec::new(),
+        pathext: Vec::new(),
+        is_windows: false,
+    };
+    let registry = Arc::new(
+        AccountRegistry::new(profile_dir.path())
+            .with_discovery_env(discovery)
+            .with_host_home(host_home.path()),
+    );
+    let account = registry
+        .add_cli_start(crate::accounts::AddCliStartRequest {
+            backend: BackendId::ProviderCli(ProviderCliKind::Antigravity),
+            label: "Agy usage".into(),
+            mode: crate::accounts::CliAddMode::ImportHost,
+        })
+        .await
+        .account
+        .expect("imported");
+    let target = targets(&registry, &[])
+        .into_iter()
+        .find(|t| t.account_id == account.id)
+        .expect("an Antigravity target");
+    let leased = std::path::PathBuf::from(&target.env["ANTIGRAVITY_GEMINI_DIR"])
+        .join("antigravity-cli/antigravity-oauth-token");
+    assert!(!leased.exists(), "no session holds the token file");
+
+    let outcome = antigravity::read_with(Arc::clone(&registry), &target, &agy).await;
+    let Outcome::Reading(reading) = outcome else {
+        panic!("{outcome:?}");
+    };
+    let ids: Vec<&str> = reading.windows.iter().map(|w| w.id.as_str()).collect();
+    assert_eq!(ids, ["7d:gemini", "5h:gemini", "7d:3p", "5h:3p"]);
+    assert!(!leased.exists(), "the read's lease removed the token file");
+    // The sign-in stays in the vault for the next read and the next session.
+    assert!(
+        registry
+            .resolve_antigravity_secret(&account.id)
+            .unwrap()
+            .is_some()
+    );
+}
+
+#[tokio::test]
+async fn an_account_turned_off_in_any_window_is_never_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let registry = profile(dir.path());
+    let book = book_for_dir(dir.path());
+    // Another window turned Antigravity off: this window's request does not name it.
+    let prefs = dir.path().join("prefs.json").to_string_lossy().into_owned();
+    crate::prefs::set(
+        &prefs,
+        "usagePopover",
+        json!({"mode": "detailed", "hidden": ["acc_agy"]}),
+    )
+    .unwrap();
+    let read = |target: Target| async move {
+        assert_ne!(
+            target.account_id, "acc_agy",
+            "a turned-off account was read"
+        );
+        Outcome::Skipped
+    };
+    let forced = RefreshOptions {
+        force: true,
+        exclude: Vec::new(),
+    };
+    assert_eq!(refresh_with(&registry, &book, &forced, read).await, 2);
 }

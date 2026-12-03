@@ -34,7 +34,7 @@ import { CreditsFigure } from "../settings/providers/AccountQuota";
 import { ProviderMark } from "../settings/providers/ProviderMark";
 import { ResetPassControl, resetPassSummary } from "../settings/providers/ResetPasses";
 import { entryStateText, useEntryIdentities } from "./UsagePanel";
-import { percentText, resetText, windowLabel } from "./usage-display";
+import { failureText, percentText, resetText, windowLabel } from "./usage-display";
 
 type Translate = ReturnType<typeof useT>;
 
@@ -131,7 +131,7 @@ function AccountCard({
 				</div>
 			)}
 			{entry.state.state === "refresh_failed" && entry.state.message && (
-				<p className="text-sc-sm break-words text-(--sc-text-muted)">{entry.state.message}</p>
+				<p className="text-sc-sm break-words text-(--sc-text-muted)">{failureText(entry.state.message, name, t)}</p>
 			)}
 			{report && <NoteFacts notes={report.notes} t={t} />}
 			{entry.windows.length > 0 && (

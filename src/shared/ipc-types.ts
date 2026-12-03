@@ -3709,7 +3709,7 @@ export interface OmpApi {
 	};
 	/** Account-First 1:N multi-account registry (direct `Route::Core` after Rust merge). */
 	accountTarget?(device: string): Pick<OmpApi, "accounts" | "orchestration"> & {
-		usageOverview(): Promise<UsageOverview>;
+		usageOverview(sort?: UsageSort): Promise<UsageOverview>;
 		usageRefresh(request?: UsageRefreshRequest): Promise<UsageOverview>;
 	};
 	accounts: {

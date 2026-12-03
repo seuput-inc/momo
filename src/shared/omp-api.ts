@@ -369,7 +369,7 @@ export function createOmpApi(transport: OmpTransport, native?: OmpApi["windowChr
 				? transport.invoke(channel, ...args)
 				: transport.invoke(REMOTE_ACCOUNTS, { device, channel, args });
 		return {
-			usageOverview: () => invoke(USAGE_OVERVIEW, {}) as Promise<UsageOverview>,
+			usageOverview: (sort?: UsageSort) => invoke(USAGE_OVERVIEW, sort ? { sort } : {}) as Promise<UsageOverview>,
 			usageRefresh: (request?: UsageRefreshRequest) =>
 				invoke(USAGE_REFRESH, request ?? {}) as Promise<UsageOverview>,
 			accounts: {

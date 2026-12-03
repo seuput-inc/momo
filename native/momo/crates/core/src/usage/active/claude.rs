@@ -6,6 +6,10 @@
 //! (`-<first 8 hex of sha256(CLAUDE_CONFIG_DIR)>` for an account with its own config folder), read with
 //! `/usr/bin/security` under this process's own `HOME` and user, else `<config dir>/.credentials.json`. An access token
 //! past its stored expiry is not sent (Claude Code renews it the next time it runs); nothing here renews it.
+//!
+//! A seat without a 5-hour or weekly window (an Enterprise seat) is bound by its monthly spend cap alone (`spend`, or
+//! the older `extra_usage`): that cap is its monthly window, as Orca draws it. Beside plan windows spend is overage and
+//! is not drawn.
 
 use std::path::{Path, PathBuf};
 
@@ -21,6 +25,7 @@ const USAGE_URL: &str = "https://api.anthropic.com/api/oauth/usage";
 const KEYCHAIN_SERVICE: &str = "Claude Code-credentials";
 const HOUR_MS: u64 = 60 * 60 * 1000;
 const WEEK_MS: u64 = 7 * 24 * HOUR_MS;
+const MONTH_MS: u64 = 30 * 24 * HOUR_MS;
 
 /// The parts of a stored Claude sign-in a usage read needs. The token never leaves this module's request.
 #[derive(Clone, PartialEq)]
@@ -203,7 +208,93 @@ pub(crate) fn parse_usage(body: &Value) -> Vec<UsageWindow> {
             }
         }
     }
+    if !windows.iter().any(|w| w.id == "5h" || w.id == "7d")
+        && let Some(monthly) = monthly_window(body)
+    {
+        windows.push(monthly);
+    }
     windows
+}
+
+/// An amount in major units: a bare number, or `{amount_minor, exponent}` (exponent 2 when absent, 0–6).
+fn money(raw: Option<&Value>) -> Option<f64> {
+    let raw = raw?;
+    if let Some(number) = raw.as_f64() {
+        return number.is_finite().then_some(number);
+    }
+    let minor = raw
+        .get("amount_minor")
+        .and_then(Value::as_f64)
+        .filter(|v| v.is_finite())?;
+    let exponent = raw.get("exponent").map_or(Some(2), Value::as_u64)?;
+    (exponent <= 6).then(|| minor / 10f64.powi(exponent as i32))
+}
+
+/// The share of the monthly spend cap used, from `spend` (`limit` or `cap.money`, `used`, `percent`) or the older
+/// `extra_usage` (`monthly_limit`, `used_credits` in minor units of `decimal_places`, `utilization`).
+fn spend_used(body: &Value) -> Option<f64> {
+    let clamp = |percent: f64| percent.clamp(0.0, 100.0);
+    if let Some(spend) = body.get("spend") {
+        let limit = money(spend.get("limit")).or_else(|| money(spend.pointer("/cap/money")));
+        let spent = money(spend.get("used"));
+        let percent = spend
+            .get("percent")
+            .and_then(Value::as_f64)
+            .filter(|v| v.is_finite())
+            .map(clamp)
+            .or_else(|| match (limit, spent) {
+                (Some(limit), Some(spent)) if limit > 0.0 => Some(clamp(spent / limit * 100.0)),
+                _ => None,
+            });
+        if let (Some(limit), Some(percent)) = (limit, percent)
+            && limit > 0.0
+        {
+            return Some(percent / 100.0);
+        }
+    }
+    let extra = body.get("extra_usage")?;
+    let exponent = extra
+        .get("decimal_places")
+        .and_then(Value::as_u64)
+        .unwrap_or(2)
+        .min(6) as i32;
+    let minor = |key: &str| {
+        extra
+            .get(key)
+            .and_then(Value::as_f64)
+            .filter(|v| v.is_finite())
+            .map(|amount| amount / 10f64.powi(exponent))
+    };
+    let limit = minor("monthly_limit").filter(|limit| *limit > 0.0)?;
+    let percent = match minor("used_credits") {
+        Some(spent) => clamp(spent / limit * 100.0),
+        None => clamp(
+            extra
+                .get("utilization")
+                .and_then(Value::as_f64)
+                .filter(|v| v.is_finite())?,
+        ),
+    };
+    Some(percent / 100.0)
+}
+
+/// The monthly spend cap as a window.
+fn monthly_window(body: &Value) -> Option<UsageWindow> {
+    let used = spend_used(body)?;
+    Some(UsageWindow {
+        id: "30d".to_owned(),
+        kind: WindowKind::Monthly,
+        label: String::new(),
+        used: Some(used),
+        resets_at_ms: None,
+        duration_ms: Some(MONTH_MS),
+        status: if used >= 1.0 {
+            WindowStatus::Exhausted
+        } else {
+            WindowStatus::Ok
+        },
+        group: None,
+    })
 }
 
 /// What a non-success answer means for this sign-in.
@@ -219,25 +310,21 @@ pub(crate) fn classify(status: u16, body: &[u8], credentials: &Credentials, now:
         })
         .unwrap_or_default();
     match status {
-        401 | 403 if message.to_ascii_lowercase().contains("scope") => Outcome::failed(
-            "Claude usage needs a newer sign-in. Sign in to this account again in Claude Code.",
-        ),
+        401 | 403 if message.to_ascii_lowercase().contains("scope") => {
+            Outcome::failed("signin_scope")
+        }
         401 => {
             let renewable = credentials.refreshable
                 && credentials.refresh_expires_ms.is_none_or(|at| at > now)
                 && !message.to_ascii_lowercase().contains("revoked");
             if renewable {
-                Outcome::failed("Claude usage updates the next time Claude Code runs.")
+                Outcome::failed("renews_on_run")
             } else {
-                Outcome::signed_out("Sign in again to use this account.")
+                Outcome::signed_out("signed_out")
             }
         }
-        429 => Outcome::Failed {
-            message: "Claude is limiting usage reads right now.".to_owned(),
-            auth: false,
-            retry_after_ms: Some(15 * 60 * 1000),
-        },
-        _ => Outcome::failed(format!("Claude usage is unavailable (HTTP {status}).")),
+        429 => Outcome::rate_limited(),
+        _ => Outcome::failed(format!("http:{status}")),
     }
 }
 
@@ -361,7 +448,7 @@ pub(crate) async fn read(target: &Target) -> Outcome {
         return if dir.is_none() {
             Outcome::Skipped
         } else {
-            Outcome::signed_out("Sign in again to use this account.")
+            Outcome::signed_out("signed_out")
         };
     };
     let now = crate::clock::now_ms();
@@ -369,13 +456,14 @@ pub(crate) async fn read(target: &Target) -> Outcome {
         let renewable =
             credentials.refreshable && credentials.refresh_expires_ms.is_none_or(|at| at > now);
         return if renewable {
-            Outcome::failed("Claude usage updates the next time Claude Code runs.")
+            Outcome::failed("renews_on_run")
         } else {
-            Outcome::signed_out("Sign in again to use this account.")
+            Outcome::signed_out("signed_out")
         };
     }
     let bearer = format!("Bearer {}", credentials.token);
     let answer = super::get_json(
+        &target.user_data,
         USAGE_URL,
         &[
             ("authorization", bearer.as_str()),
@@ -389,9 +477,9 @@ pub(crate) async fn read(target: &Target) -> Outcome {
     match answer {
         Ok((200, body)) => match serde_json::from_slice::<Value>(&body) {
             Ok(value) => Outcome::Reading(reading(&value, credentials.plan.clone(), now)),
-            Err(_) => Outcome::failed("Claude answered usage in a form Momo cannot read."),
+            Err(_) => Outcome::failed("unreadable"),
         },
         Ok((status, body)) => classify(status, &body, &credentials, now),
-        Err(_) => Outcome::failed("Couldn't reach Claude to read usage."),
+        Err(_) => Outcome::failed("unreachable"),
     }
 }
