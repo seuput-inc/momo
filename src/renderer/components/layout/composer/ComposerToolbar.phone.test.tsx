@@ -241,7 +241,7 @@ describe("phone toolbar", () => {
 		expect(q("[data-run-more]")).toBeNull();
 	});
 
-	it("draws no Thinking or Delegation icon beside the Run chip: both are in its sheet and its name", async () => {
+	it("draws no Thinking or Delegation icon beside the Run chip: delegation is in its sheet, thinking in the model chip", async () => {
 		useSessionStore.setState({ status: "ready" });
 		useModelStore.setState({
 			model: { provider: "acme", id: "m", name: "Model" } as never,
@@ -259,11 +259,11 @@ describe("phone toolbar", () => {
 		expect(q(".lucide-network")).toBeNull();
 		const run = q("[data-run-settings-trigger]");
 		expect(run?.getAttribute("aria-label")).toContain(translate("input.delegation.mode.assisted"));
-		expect(run?.getAttribute("aria-label")).toContain(
-			translate("input.runSettings.summaryThinking", { level: translate("input.thinking.name.medium") }),
-		);
+		expect(run?.getAttribute("aria-label")).not.toContain(translate("input.thinking.name.medium"));
+		expect(q("[data-model-chip]")?.textContent).toContain(translate("input.thinking.name.medium"));
 		await act(async () => run?.click());
 		expect(document.querySelector("[data-delegation-option]")).not.toBeNull();
+		expect(document.querySelector("[data-thinking-level]")).toBeNull();
 		expect(q("[data-model-chip] [data-provider-mark]")).not.toBeNull();
 	});
 

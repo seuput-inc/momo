@@ -194,6 +194,27 @@ export interface AccountsTabSelectionResponse {
 	error?: string | null;
 }
 
+/**
+ * The catalog row a saved model id names (on `subProvider` when one is given). An Antigravity effort row's id saved
+ * before Rust collapsed those rows into their family (`gemini-4-neon-high`) names the family row that offers that
+ * level (`gemini-4-neon`), the same match Rust's `accounts::models::effort_variant_of` makes when a lane opens it.
+ */
+export function findAccountModel(
+	models: readonly AccountModelDescriptor[],
+	modelId: string,
+	subProvider?: string | null,
+): AccountModelDescriptor | undefined {
+	const rows = subProvider ? models.filter(model => (model.subProvider ?? null) === subProvider) : models;
+	return (
+		rows.find(model => model.id === modelId) ??
+		rows.find(
+			model =>
+				modelId.startsWith(`${model.id}-`) &&
+				(model.reasoningEfforts ?? []).includes(modelId.slice(model.id.length + 1)),
+		)
+	);
+}
+
 /** True when multiple accounts share the same backend (1:N disambiguation needed). */
 export function hasMultipleAccountsForBackend(accounts: readonly RegisteredAccount[], backend: BackendId): boolean {
 	const key = ipcBackendKey(backend);

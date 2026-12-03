@@ -1,11 +1,12 @@
 /**
  * The composer's ONE Run chip: a single trigger and a single popover for everything that tunes how the session
- * runs — Mode (Goal, Autopilot), Thinking, Tool approval, Delegation, then Fast mode,
+ * runs — Mode (Goal, Autopilot), Tool approval, Delegation, then Fast mode,
  * Advanced and Model roles. It replaces the three triggers (Mode, Run settings, Delegation) the toolbar used to carry.
+ * Thinking is not here: the model picker holds it, beside the model it belongs to (the owner's call, 3 Dec 2026).
  *
  * The chip says the state without opening: its text is the active modes ("Goal"), else the Run settings
- * title; trailing glyphs show the tool-approval shield and fast/slow. Thinking and Delegation draw nothing on it (the
- * popover holds both and the accessible name spells them); it paints accent while a mode is on (`data-active`, plain
+ * title; trailing glyphs show the tool-approval shield and fast/slow. Delegation draws nothing on it (the
+ * popover holds it and the accessible name spells it); it paints accent while a mode is on (`data-active`, plain
  * CSS in components.css: never a class tied against the Button's own variant classes); its accessible name spells the
  * whole state. `useUiStore.openModes(tab)`
  * (palette, goal dock, Settings › Features) opens the popover on that mode in the focused pane; closing clears it.
@@ -16,7 +17,6 @@ import { ChevronDown, SlidersHorizontal, Turtle, Zap } from "lucide-react";
 import { Suspense, useEffect, useRef, useState } from "react";
 import { lazyChunk } from "../../../lib/chunk-load";
 import { useT } from "../../../lib/i18n";
-import { actionKbd, formatShortcut } from "../../../lib/keymap";
 import { useRuntimeTabId } from "../../../stores/session-runtime-context";
 import { useSettingsStore } from "../../../stores/settings";
 import { useTabsStore } from "../../../stores/tabs";
@@ -25,7 +25,7 @@ import { Button, Popover, Tooltip } from "../../common";
 import { APPROVAL_ICONS, ApprovalModeField, FullAccessConfirmDialog } from "./ApprovalControl";
 import { type ComposerModeId, MODE_ICONS, ModesSection, useComposerModes } from "./ComposerModes";
 import { DelegationField, useDelegation } from "./DelegationField";
-import { ThinkingLevelField, useSpeedState, useThinkingName } from "./ThinkingControl";
+import { useSpeedState } from "./ThinkingControl";
 
 // Not on the first screen and past its JavaScript budget: loaded when the popover first renders it.
 const RunSettings = lazyChunk(() => import("./RunSettings"));
@@ -39,11 +39,9 @@ export function RunChip() {
 	const requested = useUiStore(s => s.modesOpen) && (tabId === null || tabId === activeTabId);
 	const requestedTab = useUiStore(s => s.modesTab);
 	const closeModes = useUiStore(s => s.closeModes);
-	const keymapOverrides = useUiStore(s => s.keymapOverrides);
 	const approvalMode = useSettingsStore(s => s.approvalMode);
 
 	const modes = useComposerModes();
-	const thinkingName = useThinkingName();
 	const speed = useSpeedState();
 	const triggerRef = useRef<HTMLButtonElement>(null);
 	const [open, setOpen] = useState(false);
@@ -82,7 +80,6 @@ export function RunChip() {
 	const delegationName = delegation.mode === null ? null : t(`input.delegation.mode.${delegation.mode}`);
 	const full = [
 		modes.fullName,
-		t("input.runSettings.summaryThinking", { level: thinkingName }),
 		speed.ultrafast ? t("input.ultrafast.on") : speed.fast ? t("input.fast.on") : null,
 		speed.slow ? t("input.slow.on") : null,
 		t("input.approval.title", { mode: t(`input.approval.${approvalMode}`) }),
@@ -90,19 +87,11 @@ export function RunChip() {
 	]
 		.filter(Boolean)
 		.join(", ");
-	const chords = t("input.runChip.chords", {
-		thinking: formatShortcut(actionKbd("thinking.cycle", keymapOverrides)),
-	});
 
 	return (
 		<>
 			<Tooltip
-				content={
-					<>
-						<span className="block">{full}</span>
-						<span className="block font-normal opacity-70">{chords}</span>
-					</>
-				}
+				content={full}
 				describe={false}
 				// Open, the popover says it all; the tooltip otherwise sat over the popover's last rows.
 				hidden={open}
@@ -167,7 +156,6 @@ export function RunChip() {
 						}}
 						tab={tab}
 					/>
-					<ThinkingLevelField />
 					<ApprovalModeField
 						onRequestFullAccess={() => {
 							close();

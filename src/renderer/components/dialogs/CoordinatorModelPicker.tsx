@@ -23,6 +23,7 @@ import {
 	type AccountModelDescriptor,
 	accountIdentitySubtitle,
 	enabledAccounts,
+	findAccountModel,
 	type RegisteredAccount,
 } from "../../../shared/accounts";
 import type { RpcSessionState } from "../../../shared/rpc-types";
@@ -140,6 +141,7 @@ export function CoordinatorModelPicker() {
 	const loadOrchestration = orchestrationStore(state => state.load);
 	const isStreaming = useSessionStore(state => state.isStreaming);
 	const supportsThinking = useModelStore(state => state.availableThinkingLevels.length > 0);
+	const heldEffort = useModelStore(state => state.thinkingConfigured ?? state.thinkingLevel);
 	const hasSpeedModes = useSpeedModeOptions().length > 0;
 
 	const [query, setQuery] = useState("");
@@ -194,6 +196,13 @@ export function CoordinatorModelPicker() {
 		}
 		return null;
 	}, [selectionByTab, effectiveTabId, activeAccounts, defaultCoordinator, device, liveAccount, liveModel]);
+
+	const selectedAccount = activeAccounts.find(account => account.id === currentSelection?.accountId);
+	// A selection saved on an Antigravity effort row (`gemini-4-neon-high`) is its family's row.
+	const currentModel =
+		selectedAccount && currentSelection
+			? findAccountModel(selectedAccount.cachedModels, currentSelection.modelId, currentSelection.subProvider)
+			: undefined;
 
 	const grouped = useMemo(() => {
 		const q = query.trim().toLowerCase();
@@ -330,6 +339,14 @@ export function CoordinatorModelPicker() {
 
 	const highlighted = flatOptions[activeIndex];
 	const highlightedBackendName = highlighted ? ipcBackendDisplayName(highlighted.account.backend) : null;
+	// The model in use names the effort it holds; another row lists the efforts it offers.
+	const highlightedEfforts =
+		highlighted &&
+		highlighted.model === currentModel &&
+		heldEffort &&
+		highlighted.model.reasoningEfforts?.includes(heldEffort)
+			? heldEffort
+			: highlighted?.model.reasoningEfforts?.join(" / ");
 	const activeDetail = highlighted
 		? [
 				highlighted.account.label,
@@ -337,22 +354,14 @@ export function CoordinatorModelPicker() {
 					? highlightedBackendName
 					: null,
 				highlighted.model.id,
-				highlighted.model.reasoningEfforts?.join(" / "),
+				highlightedEfforts,
 				highlighted.model.contextWindow ? formatTokens(highlighted.model.contextWindow, { trimZero: true }) : null,
 			]
 				.filter(Boolean)
 				.join(" · ")
 		: "";
 
-	const selectedAccount = activeAccounts.find(account => account.id === currentSelection?.accountId);
-	const retiredSelection =
-		currentSelection &&
-		selectedAccount?.modelsSource === "live" &&
-		!selectedAccount.cachedModels.some(
-			model =>
-				model.id === currentSelection.modelId &&
-				(!currentSelection.subProvider || model.subProvider === currentSelection.subProvider),
-		);
+	const retiredSelection = currentSelection && selectedAccount?.modelsSource === "live" && !currentModel;
 	const showBusyHint = isStreaming && activeAccounts.length > 0;
 	const waiting = loading && !loaded && activeAccounts.length === 0;
 
@@ -475,10 +484,7 @@ export function CoordinatorModelPicker() {
 										const key = optionKeyFor(account.id, model);
 										const optionIndex = indexByKey.get(key);
 										const isActive = optionIndex !== undefined && optionIndex === activeIndex;
-										const isCurrent =
-											currentSelection?.accountId === account.id &&
-											currentSelection.modelId === model.id &&
-											(currentSelection.subProvider ?? null) === (model.subProvider ?? null);
+										const isCurrent = currentSelection?.accountId === account.id && model === currentModel;
 										const subMarkId = model.subProvider ?? ipcBackendProviderMarkId(account.backend);
 										return (
 											<OptionRow
@@ -547,7 +553,7 @@ export function CoordinatorModelPicker() {
 
 				{supportsThinking && activeAccounts.length > 0 && (
 					<div className="shrink-0 border-t border-(--sc-divider) px-3 py-2" data-model-picker-thinking>
-						<ThinkingLevelField variant="segmented" />
+						<ThinkingLevelField />
 					</div>
 				)}
 				{/* Speed beside effort: only where the model in use has a faster tier (no row otherwise). */}

@@ -4,7 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { RegisteredAccount } from "../../../shared/accounts";
 import { emptyOrchestrationConfig } from "../../../shared/orchestration";
-import { I18nProvider, loadLocale, setLanguageOverride } from "../../lib/i18n";
+import { I18nProvider, loadLocale, setLanguageOverride, translate } from "../../lib/i18n";
 import { FocusedRuntimeProvider } from "../../lib/tab-runtime-provider";
 import { accountsOrchestrationEn, accountsOrchestrationKo } from "../../locales/accounts-orchestration";
 import { useAccountsStore } from "../../stores/accounts";
@@ -312,6 +312,95 @@ describe("CoordinatorModelPicker", () => {
 		});
 		expect(useUiStore.getState().destination).toBe("settings");
 		expect(useUiStore.getState().settingsTab).toBe("orchestration");
+	});
+
+	it("lists each Antigravity family once, matches a saved effort row to it and offers every effort", async () => {
+		// Rust collapses agy's `gemini-4-neon-{low,medium,high,xhigh}` rows into one family row per model.
+		const agy: RegisteredAccount = {
+			...ACCOUNTS[0],
+			id: "acct_agy",
+			backend: { kind: "provider_cli", provider: "antigravity" },
+			label: "Antigravity CLI",
+			modelsSource: "live",
+			cachedModels: [
+				{
+					id: "gemini-4-neon",
+					name: "Gemini 4 Neon",
+					provider: "google",
+					reasoningEfforts: ["low", "medium", "high", "xhigh"],
+				},
+				{
+					id: "gemini-4-carbon",
+					name: "Gemini 4 Carbon",
+					provider: "google",
+					reasoningEfforts: ["low", "medium", "high"],
+				},
+				{ id: "gemini-pro-orchestrator", name: "Orchestrator (Carbon)", provider: "google" },
+			],
+		} as RegisteredAccount;
+		const setThinkingLevel = vi.fn(async (level: string) => ({
+			type: "response",
+			command: "set_thinking_level",
+			success: true,
+			data: { thinkingLevel: level, thinkingConfigured: level },
+		}));
+		Reflect.set(window, "omp", {
+			accounts: { list: vi.fn(async () => ({ accounts: [agy], revision: 1 })) },
+			orchestration: { get: vi.fn(async () => ({ config: emptyOrchestrationConfig(), revision: 1 })) },
+			tabs: { setSelection: vi.fn(async () => ({ ok: true })) },
+			rpc: { setThinkingLevel },
+		});
+		useTabsStore.setState({ activeTabId: "tab-agy" });
+		// A selection saved before the collapse names the effort row.
+		useAccountsStore
+			.getState()
+			.recordTabSelection("tab-agy", { accountId: "acct_agy", modelId: "gemini-4-neon-high", subProvider: null });
+		useModelStore.setState({
+			nativeBackend: true,
+			availableThinkingLevels: ["low", "medium", "high", "xhigh"],
+			thinkingLevel: "high",
+			thinkingConfigured: "high",
+		});
+		useUiStore.setState({ modelPickerOpen: true });
+		try {
+			await mount();
+			await act(async () => {});
+
+			const rows = [...document.body.querySelectorAll("[data-model-option]")] as HTMLElement[];
+			expect(rows.map(row => row.textContent)).toEqual([
+				"Gemini 4 Neon",
+				"Gemini 4 Carbon",
+				"Orchestrator (Carbon)",
+			]);
+			expect(rows.map(row => row.getAttribute("aria-selected"))).toEqual(["true", "false", "false"]);
+			expect(document.body.textContent).not.toContain(
+				translate("modelPicker.retired", { model: "gemini-4-neon-high" }),
+			);
+
+			const efforts = [...document.body.querySelectorAll("[data-thinking-option]")] as HTMLElement[];
+			expect(efforts.map(option => option.getAttribute("data-thinking-option"))).toEqual([
+				"low",
+				"medium",
+				"high",
+				"xhigh",
+			]);
+			const caption = () => document.body.querySelector("[data-thinking-caption]")?.textContent;
+			expect(caption()).toBe(translate("input.thinking.level.high"));
+			const detail = () => document.body.querySelector("[data-model-picker-detail]")?.textContent;
+			expect(detail()).toBe("Antigravity CLI · gemini-4-neon · high");
+
+			await act(async () => efforts[3]?.click());
+			expect(setThinkingLevel).toHaveBeenCalledWith("xhigh");
+			expect(caption()).toBe(translate("input.thinking.level.xhigh"));
+			expect(detail()).toBe("Antigravity CLI · gemini-4-neon · xhigh");
+
+			// Another family lists the efforts it offers.
+			Reflect.set(rows[1] as object, "scrollIntoView", () => {});
+			await act(async () => rows[1]?.dispatchEvent(new Event("mouseover", { bubbles: true })));
+			expect(detail()).toBe("Antigravity CLI · gemini-4-carbon · low / medium / high");
+		} finally {
+			useModelStore.getState().reset();
+		}
 	});
 
 	it("disambiguates two OMP sub-providers sharing the same model id", async () => {

@@ -265,6 +265,44 @@ const USAGE_FIXTURES: Record<string, () => UsageReport[]> = {
 const usageFixture = USAGE_FIXTURES[new URLSearchParams(location.search).get("usage") ?? ""];
 /** `?usageOverview=screenshot|empty`: the usage overview's own fixtures (./fixture-usage-overview.ts). */
 const USAGE_OVERVIEW_VARIANT = new URLSearchParams(location.search).get("usageOverview");
+/**
+ * `?accounts=antigravity`: an Antigravity CLI account first, its catalog as Rust collapses agy's effort rows (one row
+ * per model, its levels beside it), the default coordinator saved on an effort row from before the collapse
+ * (`gemini-4-neon-high`), and every tab an agy lane on Gemini 4 Neon at `high`.
+ */
+const ANTIGRAVITY_ACCOUNTS = new URLSearchParams(location.search).get("accounts") === "antigravity";
+const AGY_MODELS = [
+	{
+		id: "gemini-4-neon",
+		name: "Gemini 4 Neon",
+		provider: "google",
+		reasoning: true,
+		reasoningEfforts: ["low", "medium", "high", "xhigh"],
+	},
+	{
+		id: "gemini-4-carbon",
+		name: "Gemini 4 Carbon",
+		provider: "google",
+		reasoning: true,
+		reasoningEfforts: ["low", "medium", "high"],
+	},
+	{
+		id: "gemini-4-hydrogen",
+		name: "Gemini 4 Hydrogen",
+		provider: "google",
+		reasoning: true,
+		reasoningEfforts: ["low", "medium", "high", "xhigh"],
+	},
+	{ id: "gemini-pro-orchestrator-neon", name: "Orchestrator (Neon)", provider: "google", reasoning: false },
+	{ id: "gemini-pro-orchestrator", name: "Orchestrator (Carbon)", provider: "google", reasoning: false },
+	{
+		id: "claude-opus-5-5",
+		name: "Claude Opus 5.5",
+		provider: "google",
+		reasoning: true,
+		reasoningEfforts: ["low", "medium", "high"],
+	},
+];
 const FIRST_RUN_PROVIDERS = [
 	["anthropic", "Anthropic (Claude Pro/Max)"],
 	["cerebras", "Cerebras"],
@@ -562,6 +600,7 @@ export function createHarnessTransport(prefs: Record<string, unknown>): { transp
 	});
 
 	const longAppended: Record<string, unknown>[] = [];
+	let agyEffort = "high";
 	const rpc = ({ command, tabId = activeTabId }: RpcPayload) => {
 		if (stalePlan && tabId === "tab-1") {
 			if (command.type === "get_state")
@@ -578,6 +617,20 @@ export function createHarnessTransport(prefs: Record<string, unknown>): { transp
 				});
 				return respond(command);
 			}
+		}
+		if (ANTIGRAVITY_ACCOUNTS && command.type === "get_state")
+			return respond(command, {
+				...stateFixture(tabId),
+				backend: { kind: "provider_cli", provider: "antigravity" },
+				accountId: "acct_agy",
+				model: { id: "gemini-4-neon", name: "Gemini 4 Neon", provider: "google" },
+				availableThinkingLevels: AGY_MODELS[0].reasoningEfforts,
+				thinkingLevel: agyEffort,
+				thinkingConfigured: agyEffort,
+			});
+		if (ANTIGRAVITY_ACCOUNTS && command.type === "set_thinking_level") {
+			agyEffort = command.level;
+			return respond(command, { thinkingLevel: agyEffort, thinkingConfigured: agyEffort });
 		}
 		switch (command.type) {
 			case "get_state":
@@ -849,6 +902,26 @@ export function createHarnessTransport(prefs: Record<string, unknown>): { transp
 	const fixtureAccounts: RegisteredAccount[] = emptyAccountsParam
 		? []
 		: [
+				...(ANTIGRAVITY_ACCOUNTS
+					? [
+							{
+								id: "acct_agy",
+								kind: "provider_cli",
+								backend: { kind: "provider_cli", provider: "antigravity" },
+								label: "Antigravity CLI",
+								enabled: true,
+								identity: { email: "agy@example.com" },
+								storage: { kind: "managed_cli_home", isolated: true },
+								customBaseUrl: null,
+								modelsSource: "live",
+								cachedModels: AGY_MODELS,
+								status: { state: "ready" },
+								createdAtMs: nowMs - 7_200_000,
+								updatedAtMs: nowMs - 600_000,
+								lastVerifiedAtMs: nowMs - 600_000,
+							} as RegisteredAccount,
+						]
+					: []),
 				{
 					id: "acct_claude_personal",
 					kind: "provider_cli",
@@ -985,7 +1058,9 @@ export function createHarnessTransport(prefs: Record<string, unknown>): { transp
 	let fixtureOrchestration: OrchestrationConfig = emptyAccountsParam
 		? emptyOrchestrationConfig()
 		: {
-				defaultCoordinator: { accountId: "acct_claude_personal", modelId: "claude-sonnet-4-6", subProvider: null },
+				defaultCoordinator: ANTIGRAVITY_ACCOUNTS
+					? { accountId: "acct_agy", modelId: "gemini-4-neon-high", subProvider: null }
+					: { accountId: "acct_claude_personal", modelId: "claude-sonnet-4-6", subProvider: null },
 				worker: { accountId: "acct_codex_main", modelId: "gpt-5.4", subProvider: null },
 				review: { accountId: "acct_claude_work", modelId: "claude-opus-4-6", subProvider: null },
 				fastHelper: { accountId: "acct_gemini_api", modelId: "gemini-2.5-flash", subProvider: null },

@@ -1,5 +1,5 @@
 /**
- * Contract tests for the Run settings thinking-level field: it must offer
+ * Contract tests for the model picker's thinking-level field: it must offer
  * exactly the selectors the active model supports — off, auto, and the
  * model's own ladder — with the current selector chosen, and a change must
  * send that explicit value (never an unspecified "next" one). The receipt is
@@ -90,6 +90,11 @@ function held(): string | null | undefined {
 	return field()?.querySelector("[aria-checked=true]")?.getAttribute("data-thinking-option");
 }
 
+/** The caption under the row: the held level's description. */
+function caption(): string | null | undefined {
+	return document.querySelector("[data-thinking-caption]")?.textContent;
+}
+
 /** Tap one segment of the row. */
 async function choose(value: string): Promise<void> {
 	const option = field()?.querySelector(`[data-thinking-option="${value}"]`) as unknown as {
@@ -124,14 +129,52 @@ describe("ThinkingLevelField", () => {
 
 		expect(options()).toEqual(["off", "auto", "low", "medium", "high", "xhigh", "max"]);
 		expect(held()).toBe("medium");
-		// One line: short labels in the segments (the full name is each one's accessible name), and the chosen level's
-		// description behind the (i) glyph.
-		expect(container.textContent).toContain(translate("input.thinking.short.xhigh"));
-		expect(field()?.querySelector("[data-thinking-option=xhigh]")?.getAttribute("aria-label")).toBe(
-			translate("input.thinking.name.xhigh"),
-		);
-		expect(document.querySelector("[data-setting-info]")).not.toBeNull();
-		expect(container.textContent).toContain(translate("input.thinking.level.medium"));
+		expect(container.textContent).toContain(translate("input.thinking.name.xhigh"));
+		expect(caption()).toBe(translate("input.thinking.level.medium"));
+	});
+
+	it("captions every held level with its own description", async () => {
+		installMockOmp();
+		const levels = ["off", "auto", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
+		useModelStore.setState({
+			thinkingLevel: "off",
+			thinkingConfigured: "off",
+			availableThinkingLevels: ["minimal", "low", "medium", "high", "xhigh", "max"],
+		});
+		await mount(<ThinkingLevelField />);
+		for (const level of levels) {
+			await act(async () => useModelStore.setState({ thinkingConfigured: level }));
+			expect(held()).toBe(level);
+			expect(caption()).toBe(translate(`input.thinking.level.${level}`));
+		}
+		expect(new Set(levels.map(level => translate(`input.thinking.level.${level}`))).size).toBe(levels.length);
+	});
+
+	it("offers a provider CLI model's own ladder and never captions an unset level as off", async () => {
+		installMockOmp();
+		// An Antigravity family row: four efforts, none picked yet (its CLI's default applies).
+		useModelStore.setState({
+			nativeBackend: true,
+			thinkingLevel: undefined,
+			thinkingConfigured: undefined,
+			availableThinkingLevels: ["low", "medium", "high", "xhigh"],
+		});
+		await mount(<ThinkingLevelField />);
+
+		expect(options()).toEqual(["low", "medium", "high", "xhigh"]);
+		expect(held()).toBeUndefined();
+		expect(caption()).toBe(translate("input.thinking.level.default"));
+		expect(caption()).not.toBe(translate("input.thinking.level.off"));
+
+		await choose("high");
+		await flush();
+		expect(setThinkingLevelMock).toHaveBeenCalledWith("high");
+		expect(held()).toBe("high");
+		expect(caption()).toBe(translate("input.thinking.level.high"));
+
+		await choose("xhigh");
+		await flush();
+		expect(caption()).toBe(translate("input.thinking.level.xhigh"));
 	});
 
 	it("sends the explicitly picked value and applies the authoritative receipt", async () => {
@@ -158,7 +201,7 @@ describe("ThinkingLevelField", () => {
 			thinkingConfigured: "medium",
 			availableThinkingLevels: ["low", "medium", "high"],
 		});
-		await mount(<ThinkingLevelField variant="segmented" />);
+		await mount(<ThinkingLevelField />);
 
 		const radios = Array.from(document.querySelectorAll("[role=radio]")) as unknown as TestElement[];
 		expect(radios.map(radio => radio.textContent)).toEqual(["Off", "Auto", "Low", "Medium", "High"]);

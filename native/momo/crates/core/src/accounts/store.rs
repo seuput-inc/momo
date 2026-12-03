@@ -1296,6 +1296,15 @@ impl AccountRegistry {
                     }
                 }
             }
+            // A catalog stored before Antigravity's effort rows collapsed lists one row per effort.
+            if acct.backend == BackendId::ProviderCli(ProviderCliKind::Antigravity) {
+                let models =
+                    super::models::collapse_effort_variants(acct.cached_models.clone(), &[]);
+                if models != acct.cached_models {
+                    acct.cached_models = models;
+                    backfilled = true;
+                }
+            }
             if acct.catalog.models_source == super::types::ModelsSource::Live {
                 continue;
             }

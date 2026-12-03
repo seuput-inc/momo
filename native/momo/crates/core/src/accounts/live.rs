@@ -208,12 +208,26 @@ fn acp_models(session: &Value) -> Rows {
         .or_else(|| family.and_then(|f| f.get("options")))
         .ok_or(INVALID)?;
     let mut models = rows(list, BackendId::ProviderCli(ProviderCliKind::Antigravity))?;
+    let mut family_names = Vec::new();
     if let (Some(family), Some(thinking)) = (family, option("thought_level", "thinking_level")) {
         let levels = strings(&thinking["options"], "value").unwrap_or_default();
         let families = strings(&family["options"], "value").unwrap_or_default();
+        family_names = family["options"]
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|o| {
+                Some((
+                    o["value"].as_str()?.to_owned(),
+                    o["name"].as_str()?.to_owned(),
+                ))
+            })
+            .collect();
         for model in &mut models {
-            // agy may expose concrete family-effort IDs alongside the family selector. A
-            // reported level belongs to this concrete ID only if both selectors agree.
+            // agy lists concrete family-effort IDs alongside the family selector. A reported
+            // level belongs to this concrete ID only if both selectors agree; those rows then
+            // collapse into their family below.
             if model.reasoning_efforts.is_empty() {
                 if let Some(level) = levels.iter().find(|level| {
                     model
@@ -230,7 +244,10 @@ fn acp_models(session: &Value) -> Rows {
             model.reasoning |= !model.reasoning_efforts.is_empty();
         }
     }
-    Ok(models)
+    Ok(super::models::collapse_effort_variants(
+        models,
+        &family_names,
+    ))
 }
 
 pub(super) async fn cli(
@@ -448,6 +465,108 @@ pub(super) async fn direct(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The shape `agy acp` 1.5.22 answers `session/new` with: one row per effort beside the family and
+    /// `thought_level` selectors, plus rows that are not efforts at all.
+    #[test]
+    fn antigravity_effort_rows_collapse_into_one_family_row_and_other_models_stay() {
+        let row = |id: &str, name: &str| json!({"modelId": id, "name": name});
+        let session = json!({
+            "models": {"availableModels": [
+                row("gemini-4-neon-high", "Gemini 4 Neon (High)"),
+                row("gemini-4-neon-xhigh", "Gemini 4 Neon (XHigh)"),
+                row("gemini-4-neon-medium", "Gemini 4 Neon (Medium)"),
+                row("gemini-4-neon-low", "Gemini 4 Neon (Low)"),
+                row("gemini-4-carbon-medium", "Gemini 4 Carbon (Medium)"),
+                row("gemini-4-carbon-high", "Gemini 4 Carbon (High)"),
+                row("gemini-4-carbon-low", "Gemini 4 Carbon (Low)"),
+                row("gemini-pro-orchestrator-neon", "Orchestrator (Neon)"),
+                row("gemini-pro-orchestrator", "Orchestrator (Carbon)"),
+                row("gemini-3-flash", "Gemini 3 Flash"),
+                row("gemini-3-pro", "Gemini 3 Pro"),
+                row("o4-mini", "o4-mini"),
+                row("claude-opus-4-6", "Claude Opus 4.6"),
+                row("gemini-x-max", "Gemini X (Max)"),
+                row("claude-opus-5-5-low", "Claude Opus 5.5 (Low)"),
+                row("claude-opus-5-5-high", "Claude Opus 5.5 (High)"),
+                row("claude-opus-5-5-medium", "Claude Opus 5.5 (Medium)"),
+            ], "currentModelId": "gemini-4-neon-high"},
+            "configOptions": [
+                {"id": "model", "category": "model", "currentValue": "gemini-4-neon", "options": [
+                    {"value": "gemini-4-neon", "name": "Gemini 4 Neon"},
+                    {"value": "gemini-4-carbon", "name": "Gemini 4 Carbon"},
+                    {"value": "gemini-pro-orchestrator-neon", "name": "Orchestrator (Neon)"},
+                    {"value": "gemini-pro-orchestrator", "name": "Orchestrator (Carbon)"},
+                    {"value": "gemini-x", "name": "Gemini X"},
+                    {"value": "claude-opus-5-5", "name": "Claude Opus 5.5"},
+                ]},
+                {"id": "thought_level", "category": "thought_level", "currentValue": "high", "options": [
+                    {"value": "low", "name": "Low"},
+                    {"value": "medium", "name": "Medium"},
+                    {"value": "high", "name": "High"},
+                    {"value": "xhigh", "name": "Extra"},
+                ]},
+            ],
+        });
+        let models = acp_models(&session).unwrap();
+        let listed: Vec<(&str, &str, Vec<&str>, bool)> = models
+            .iter()
+            .map(|m| {
+                (
+                    m.id.as_str(),
+                    m.name.as_str(),
+                    m.reasoning_efforts.iter().map(String::as_str).collect(),
+                    m.reasoning,
+                )
+            })
+            .collect();
+        assert_eq!(
+            listed,
+            [
+                (
+                    "gemini-4-neon",
+                    "Gemini 4 Neon",
+                    vec!["low", "medium", "high", "xhigh"],
+                    true
+                ),
+                (
+                    "gemini-4-carbon",
+                    "Gemini 4 Carbon",
+                    vec!["low", "medium", "high"],
+                    true
+                ),
+                (
+                    "gemini-pro-orchestrator-neon",
+                    "Orchestrator (Neon)",
+                    vec![],
+                    false
+                ),
+                (
+                    "gemini-pro-orchestrator",
+                    "Orchestrator (Carbon)",
+                    vec![],
+                    false
+                ),
+                ("gemini-3-flash", "Gemini 3 Flash", vec![], false),
+                ("gemini-3-pro", "Gemini 3 Pro", vec![], false),
+                ("o4-mini", "o4-mini", vec![], false),
+                ("claude-opus-4-6", "Claude Opus 4.6", vec![], false),
+                // `max` is not one of agy's thought levels, so this is a model of its own.
+                ("gemini-x-max", "Gemini X (Max)", vec![], false),
+                (
+                    "claude-opus-5-5",
+                    "Claude Opus 5.5",
+                    vec!["low", "medium", "high"],
+                    true
+                ),
+            ]
+        );
+        // The family id is the wire id: no listed row still names an effort row.
+        assert!(
+            super::super::models::effort_variant_of(&models, "gemini-4-neon").is_none(),
+            "a listed family is never read as a variant"
+        );
+    }
 
     #[test]
     fn catalog_openai_only_lists_chat_models_and_preserves_known_metadata() {

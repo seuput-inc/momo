@@ -858,7 +858,7 @@ function LegacyOmpModelPicker() {
 				    model chip). Picking a model closes the dialog, so the row is for the current one. */}
 				{supportsThinking && (
 					<div className="border-t border-(--sc-divider) px-3 py-2" data-model-picker-thinking>
-						<ThinkingLevelField variant="segmented" />
+						<ThinkingLevelField />
 					</div>
 				)}
 				{/* Speed beside effort: only where the model in use has a faster tier (no row otherwise). */}

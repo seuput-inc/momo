@@ -107,6 +107,107 @@ fn model(
     }
 }
 
+/// Reasoning efforts in ladder order, the order a collapsed family lists its levels in.
+const EFFORT_LADDER: [&str; 8] = [
+    "off", "none", "minimal", "low", "medium", "high", "xhigh", "max",
+];
+
+fn ladder_rank(level: &str) -> usize {
+    EFFORT_LADDER
+        .iter()
+        .position(|known| *known == level)
+        .unwrap_or(EFFORT_LADDER.len())
+}
+
+/// The family id and level of a row the catalog tagged as one effort of a family: its only effort is the suffix of
+/// its id (`gemini-4-neon-high`, `["high"]` → `gemini-4-neon`, `high`).
+fn effort_variant_parts(model: &AccountModelDescriptor) -> Option<(&str, &str)> {
+    let [level] = model.reasoning_efforts.as_slice() else {
+        return None;
+    };
+    let family = model.id.strip_suffix(level.as_str())?.strip_suffix('-')?;
+    (!family.is_empty()).then_some((family, level.as_str()))
+}
+
+/// Antigravity lists one row per reasoning effort of a model (`gemini-4-neon-high` "Gemini 4 Neon (High)",
+/// `gemini-4-neon-low`, …) beside the family its ACP `model` selector names. Those rows, tagged with their one effort,
+/// become a single family row carrying every level in ladder order, so a picker lists the model once and the effort
+/// is chosen on its own. agy takes the family with `--effort` (`agy --model gemini-4-neon --effort high`, the same
+/// pair its ACP `model` and `thought_level` selectors set), so the family id is what a turn sends.
+/// `family_names` are the selector's display names; without one the name loses its `(Level)` suffix.
+pub(super) fn collapse_effort_variants(
+    models: Vec<AccountModelDescriptor>,
+    family_names: &[(String, String)],
+) -> Vec<AccountModelDescriptor> {
+    let mut out: Vec<AccountModelDescriptor> = Vec::with_capacity(models.len());
+    let mut families = Vec::new();
+    for model in models {
+        let Some((family, level)) = effort_variant_parts(&model) else {
+            out.push(model);
+            continue;
+        };
+        let (family, level) = (family.to_owned(), level.to_owned());
+        let at = match out
+            .iter()
+            .position(|row| row.id == family && row.sub_provider == model.sub_provider)
+        {
+            Some(at) => at,
+            None => {
+                let name = family_names
+                    .iter()
+                    .find(|(id, _)| *id == family)
+                    .map(|(_, name)| name.clone())
+                    .unwrap_or_else(|| {
+                        model
+                            .name
+                            .strip_suffix(')')
+                            .and_then(|rest| rest.rsplit_once(" ("))
+                            .map_or_else(|| model.name.clone(), |(base, _)| base.to_owned())
+                    });
+                out.push(AccountModelDescriptor {
+                    id: family,
+                    name,
+                    reasoning_efforts: Vec::new(),
+                    ..model.clone()
+                });
+                out.len() - 1
+            }
+        };
+        let row = &mut out[at];
+        if !row.reasoning_efforts.contains(&level) {
+            row.reasoning_efforts.push(level);
+        }
+        row.reasoning = true;
+        row.context_window = row.context_window.or(model.context_window);
+        families.push(at);
+    }
+    for at in families {
+        out[at]
+            .reasoning_efforts
+            .sort_by_key(|level| ladder_rank(level));
+    }
+    out
+}
+
+/// The family row and effort a model id saved before its catalog collapsed (`gemini-4-neon-high`) stands for:
+/// a row whose id plus `-<level>` is the saved id and which offers that level. `None` for an id the catalog lists.
+pub fn effort_variant_of<'a>(
+    models: &'a [AccountModelDescriptor],
+    id: &str,
+) -> Option<(&'a AccountModelDescriptor, &'a str)> {
+    if models.iter().any(|model| model.id == id) {
+        return None;
+    }
+    models.iter().find_map(|model| {
+        let level = id.strip_prefix(model.id.as_str())?.strip_prefix('-')?;
+        model
+            .reasoning_efforts
+            .iter()
+            .find(|known| *known == level)
+            .map(|known| (model, known.as_str()))
+    })
+}
+
 /// Codex writes the account's server catalog in its managed CODEX_HOME. Hidden models do not
 /// become picker rows and reasoning effort ("ultra") never implies a serving tier.
 pub(super) fn codex_cache_models(file: std::fs::File) -> Option<Vec<AccountModelDescriptor>> {
@@ -155,4 +256,90 @@ pub(super) fn codex_cache_models(file: std::fs::File) -> Option<Vec<AccountModel
         })
         .collect();
     (!rows.is_empty()).then_some(rows)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tagged(id: &str, name: &str, efforts: &[&str]) -> AccountModelDescriptor {
+        AccountModelDescriptor {
+            reasoning_efforts: efforts.iter().map(|e| (*e).to_owned()).collect(),
+            ..model(id, name, "google", None, !efforts.is_empty(), None)
+        }
+    }
+
+    /// A catalog stored before the collapse (one row per effort, each tagged with its level) loads as families.
+    #[test]
+    fn stored_effort_rows_collapse_in_ladder_order_without_family_names() {
+        let stored = vec![
+            tagged(
+                "gemini-4-hydrogen-xhigh",
+                "Gemini 4 Hydrogen (XHigh)",
+                &["xhigh"],
+            ),
+            tagged("gemini-4-hydrogen-low", "Gemini 4 Hydrogen (Low)", &["low"]),
+            tagged(
+                "gemini-4-hydrogen-high",
+                "Gemini 4 Hydrogen (High)",
+                &["high"],
+            ),
+            tagged("gemini-pro-orchestrator-argon", "Orchestrator (Argon)", &[]),
+            tagged(
+                "gemini-4-hydrogen-medium",
+                "Gemini 4 Hydrogen (Medium)",
+                &["medium"],
+            ),
+            // One effort that is not its id's suffix: a model of its own with one level.
+            tagged("claude-next", "Claude Next", &["high"]),
+        ];
+        let collapsed = collapse_effort_variants(stored, &[]);
+        assert_eq!(
+            collapsed,
+            [
+                tagged(
+                    "gemini-4-hydrogen",
+                    "Gemini 4 Hydrogen",
+                    &["low", "medium", "high", "xhigh"]
+                ),
+                tagged("gemini-pro-orchestrator-argon", "Orchestrator (Argon)", &[]),
+                tagged("claude-next", "Claude Next", &["high"]),
+            ]
+        );
+        // Collapsing again changes nothing, so a loaded catalog is rewritten once.
+        assert_eq!(collapse_effort_variants(collapsed.clone(), &[]), collapsed);
+    }
+
+    #[test]
+    fn a_saved_effort_row_id_names_its_family_and_level() {
+        let catalog = vec![
+            tagged(
+                "gemini-4-neon",
+                "Gemini 4 Neon",
+                &["low", "medium", "high", "xhigh"],
+            ),
+            tagged(
+                "gemini-4-carbon",
+                "Gemini 4 Carbon",
+                &["low", "medium", "high"],
+            ),
+            tagged("gemini-pro-orchestrator", "Orchestrator (Carbon)", &[]),
+        ];
+        let resolve = |id: &str| {
+            effort_variant_of(&catalog, id).map(|(family, level)| (family.id.as_str(), level))
+        };
+        assert_eq!(
+            resolve("gemini-4-neon-high"),
+            Some(("gemini-4-neon", "high"))
+        );
+        assert_eq!(
+            resolve("gemini-4-carbon-low"),
+            Some(("gemini-4-carbon", "low"))
+        );
+        // A level the family does not offer, a listed id and a different model stay as they are.
+        assert_eq!(resolve("gemini-4-carbon-xhigh"), None);
+        assert_eq!(resolve("gemini-4-neon"), None);
+        assert_eq!(resolve("gemini-pro-orchestrator-neon"), None);
+        assert_eq!(resolve("gemini-4-neon-fast"), None);
+    }
 }

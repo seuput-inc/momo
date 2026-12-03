@@ -2234,6 +2234,29 @@ mod tests {
         adapter.stop(&mut session).await.unwrap();
     }
 
+    /// A collapsed catalog row is a family; its effort travels beside it, the pair agy's ACP
+    /// `model` and `thought_level` selectors set (`agy --model gemini-4-carbon --effort low` ran
+    /// a real turn on agy 1.5.22 with `init.model` = `gemini-4-carbon`).
+    #[test]
+    fn a_family_model_and_its_effort_go_to_agy_as_model_and_effort_flags() {
+        let mut spec = SessionSpec::new("tab-agy", "/repo");
+        spec.model = Some("gemini-4-neon".to_owned());
+        let mut turn = TurnInput::text("hi");
+        turn.effort = Some("xhigh".to_owned());
+        let cmd = build_antigravity_command(
+            PathBuf::from("/usr/local/bin/agy"),
+            &spec,
+            Some(&turn),
+            None,
+            false,
+        );
+        let at = cmd.args.iter().position(|a| a == "--effort").unwrap();
+        assert_eq!(
+            cmd.args[at..at + 4],
+            ["--effort", "xhigh", "--model", "gemini-4-neon"]
+        );
+    }
+
     #[test]
     fn builds_antigravity_argv_with_resume_model_approval_and_windows_shim() {
         let mut spec = SessionSpec::new("tab-agy", "/repo");

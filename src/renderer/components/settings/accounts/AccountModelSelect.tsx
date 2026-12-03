@@ -6,7 +6,7 @@
  */
 
 import { useMemo } from "react";
-import { enabledAccounts, type RegisteredAccount } from "../../../../shared/accounts";
+import { enabledAccounts, findAccountModel, type RegisteredAccount } from "../../../../shared/accounts";
 import { type AccountModelRef, accountModelRefKey } from "../../../../shared/orchestration";
 import { Select } from "../../common";
 
@@ -62,7 +62,21 @@ export function AccountModelSelect({
 		return { groups: grouped, lookup: map, totalOptions: count };
 	}, [activeAccounts, excludeKeys, value]);
 
-	const currentKey = value ? accountModelRefKey(value) : "";
+	// A role saved on an Antigravity effort row (`gemini-4-neon-high`) shows as its family's option.
+	const currentModel = value
+		? findAccountModel(
+				activeAccounts.find(account => account.id === value.accountId)?.cachedModels ?? [],
+				value.modelId,
+				value.subProvider,
+			)
+		: undefined;
+	const currentKey = value
+		? accountModelRefKey(
+				currentModel
+					? { accountId: value.accountId, modelId: currentModel.id, subProvider: currentModel.subProvider ?? null }
+					: value,
+			)
+		: "";
 
 	return (
 		<Select

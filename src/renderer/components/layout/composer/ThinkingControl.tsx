@@ -1,7 +1,7 @@
 /**
- * Thinking level field for the composer's Run settings popover: an explicit
- * choice among every selector the ACTIVE MODEL supports — off, auto, and the
- * model's own effort ladder from get_state — never a blind cycler.
+ * Thinking level field for the model picker (its one home: the Run settings popover has none): an
+ * explicit choice among every selector the ACTIVE MODEL supports — off, auto, and the model's own
+ * effort ladder from get_state — never a blind cycler.
  *
  * Data comes from the model store (`thinkingConfigured`, `availableThinkingLevels`,
  * hydrated from get_state and thinking_level_changed events); selection goes
@@ -17,7 +17,7 @@
  * pickers import would make the dialogs' chunk export it and lose its facade (`scripts/pwa-plugin.ts`).
  */
 
-import { Brain, Gauge, Zap } from "lucide-react";
+import { Gauge, Zap } from "lucide-react";
 import { useId, useState } from "react";
 import { type RpcThinkingLevelState, THINKING_LEVEL_VALUES, type ThinkingLevel } from "../../../../shared/rpc-types";
 import { useT } from "../../../lib/i18n";
@@ -28,7 +28,6 @@ import { sessionRuntimeStore, useRuntimeTabId } from "../../../stores/session-ru
 import { useTabsStore } from "../../../stores/tabs";
 import { toastError } from "../../../stores/toast";
 import { SegmentedChoice } from "../../common";
-import { ChoiceRow } from "./ChoiceRow";
 
 export type ThinkingSelector = ThinkingLevel | "auto";
 
@@ -46,8 +45,8 @@ export function useThinkingSelector(): ThinkingSelector {
 	return configured ?? thinkingLevel ?? "off";
 }
 
-/** `row` (default): the Run sheet's one-line segmented row; `segmented`: the radio row with its label and caption (the model picker's effort row). */
-export function ThinkingLevelField({ variant = "row" }: { variant?: "row" | "segmented" }) {
+/** The model picker's effort row: the radio row with its label and the held level's caption. */
+export function ThinkingLevelField() {
 	const t = useT();
 	const rpc = useTabRpc();
 	const tabId = useRuntimeTabId();
@@ -102,44 +101,27 @@ export function ThinkingLevelField({ variant = "row" }: { variant?: "row" | "seg
 	const options = nativeBackend
 		? THINKING_LEVEL_VALUES.filter(level => available.includes(level))
 		: thinkingOptions(available);
-	if (variant === "segmented") {
-		return (
-			<div className="flex flex-col gap-1.5" data-thinking-level>
-				<span className="text-sc-sm font-medium text-(--sc-text)" id={`${hintId}-label`}>
-					{t("input.runSettings.thinking")}
-				</span>
-				<SegmentedChoice
-					aria-labelledby={`${hintId}-label`}
-					className="w-full"
-					fit="equal"
-					onChange={select}
-					optionAttr="data-thinking-option"
-					options={options.map(option => ({ value: option, label: t(`input.thinking.name.${option}`) }))}
-					value={current}
-				/>
-				<span className="text-sc-xs text-(--sc-text-muted)" id={hintId}>
-					{t(`input.thinking.level.${current}`)}
-				</span>
-			</div>
-		);
-	}
-
+	// A provider CLI's lane holds no level until one is picked (its CLI's own default then): nothing is held, and
+	// the caption says so instead of the "off" caption an empty selector fell back to.
+	const held = options.includes(current) ? current : null;
 	return (
-		<ChoiceRow
-			icon={Brain}
-			info={t(`input.thinking.level.${current}`)}
-			label={t("input.runSettings.thinking")}
-			onChange={select}
-			optionAttr="data-thinking-option"
-			options={options.map(option => ({
-				value: option,
-				label: t(`input.thinking.short.${option}`),
-				name: t(`input.thinking.name.${option}`),
-			}))}
-			rowAttrs={{ "data-thinking-level": true }}
-			selectOnArrow
-			value={current}
-		/>
+		<div className="flex flex-col gap-1.5" data-thinking-level>
+			<span className="text-sc-sm font-medium text-(--sc-text)" id={`${hintId}-label`}>
+				{t("input.runSettings.thinking")}
+			</span>
+			<SegmentedChoice
+				aria-labelledby={`${hintId}-label`}
+				className="w-full"
+				fit="equal"
+				onChange={select}
+				optionAttr="data-thinking-option"
+				options={options.map(option => ({ value: option, label: t(`input.thinking.name.${option}`) }))}
+				value={held}
+			/>
+			<span className="text-sc-xs text-(--sc-text-muted)" data-thinking-caption id={hintId}>
+				{held ? t(`input.thinking.level.${held}`) : t("input.thinking.level.default")}
+			</span>
+		</div>
 	);
 }
 
@@ -201,8 +183,11 @@ export function useThinkingName(): string {
 	const t = useT();
 	const thinking = useThinkingSelector();
 	const autoResolved = useModelStore(s => s.thinkingAutoResolved);
-	const supportsThinking = useModelStore(s => s.availableThinkingLevels.length > 0);
-	if (!supportsThinking) return t("input.thinking.name.off");
+	const available = useModelStore(s => s.availableThinkingLevels);
+	const nativeBackend = useModelStore(s => s.nativeBackend);
+	if (available.length === 0) return t("input.thinking.name.off");
+	// A provider CLI's lane with no level picked runs at its CLI's default, never "off" (see ThinkingLevelField).
+	if (nativeBackend && !(available as readonly string[]).includes(thinking)) return t("input.thinking.name.default");
 	return thinking === "auto" && autoResolved
 		? t("input.thinking.autoResolved", { level: t(`input.thinking.name.${autoResolved}`) })
 		: t(`input.thinking.name.${thinking}`);

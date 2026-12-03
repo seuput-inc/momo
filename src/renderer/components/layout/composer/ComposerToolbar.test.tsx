@@ -558,7 +558,7 @@ describe("tooltips with chords", () => {
 		expect(await tooltipOf(button())).toContain(translate("input.send.stopHintDesktop"));
 	});
 
-	it("shows Stop's Esc, the model's ⌥M, and the Run chip's thinking-cycle chord", async () => {
+	it("shows Stop's Esc and the model's ⌥M; the Run chip names no thinking chord, since thinking is not in it", async () => {
 		await act(async () => useSessionStore.setState({ isStreaming: true }));
 		await render({ stoppable: true, hasDraft: false, sendDisabled: true });
 		expect(await tooltipOf(container.querySelector("button[data-model-chip]"))).toContain(formatShortcut("⌥M"));
@@ -568,9 +568,9 @@ describe("tooltips with chords", () => {
 		expect(await tooltipOf(button())).toContain(formatShortcut("Esc"));
 		await act(async () => button().dispatchEvent(new Event("pointerout", { bubbles: true })));
 		const run = await tooltipOf(container.querySelector("button[data-run-settings-trigger]"));
-		// ⌃T hides thinking BLOCKS (thinking.toggle); the chip names the chords of what it controls.
+		// Thinking lives in the model picker now; the Run chip's tooltip is its state alone.
 		expect(run).not.toContain(formatShortcut("⌃T"));
-		expect(run).toContain(formatShortcut("⌥⇧T"));
+		expect(run).not.toContain(formatShortcut("⌥⇧T"));
 	});
 });
 

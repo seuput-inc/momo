@@ -132,11 +132,10 @@ describe("the Run sheet is one line per row", () => {
 			"input.more.interruptImmediateDesc",
 			"input.delegation.note",
 			"input.approval.yolo.desc",
-			"input.thinking.level.auto",
 		]) {
 			expect(text, key).toContain(translate(key));
 		}
-		expect(sheet.querySelectorAll("[data-setting-info]").length).toBeGreaterThanOrEqual(12);
+		expect(sheet.querySelectorAll("[data-setting-info]").length).toBeGreaterThanOrEqual(11);
 	});
 
 	it("lays the switches out as icon tiles, two to a row, each with its (i) glyph", async () => {
@@ -159,10 +158,16 @@ describe("the Run sheet is one line per row", () => {
 		expect(grids[0]?.querySelectorAll("[data-switch-tile]")).toHaveLength(3);
 	});
 
-	it("keeps thinking, approval and delegation as one segmented row each instead of a select and a caption", async () => {
+	it("keeps approval and delegation as one segmented row each instead of a select and a caption", async () => {
 		const sheet = await openSheet();
-		expect(sheet.querySelectorAll("[data-choice-row]")).toHaveLength(3);
-		expect(sheet.querySelector("[data-thinking-level] [role=radiogroup]")).not.toBeNull();
+		expect(sheet.querySelectorAll("[data-choice-row]")).toHaveLength(2);
+		// Thinking lives in the model picker beside its model, never here (the owner's call, 3 Dec 2026).
+		expect(sheet.querySelector("[data-thinking-level]")).toBeNull();
+		expect(sheet.textContent).not.toContain(translate("input.runSettings.thinking"));
+		// Mode, tool approval, Advanced and Model roles stay.
+		expect(sheet.querySelector("[data-composer-modes-section]")).not.toBeNull();
+		expect(sheet.textContent).toContain(translate("input.runSettings.advanced"));
+		expect(sheet.textContent).toContain(translate("input.runSettings.modelRoles"));
 		expect(sheet.querySelector("[data-approval-mode] [role=radiogroup]")).not.toBeNull();
 		expect(sheet.querySelector("[data-delegation-section] [role=radiogroup]")).not.toBeNull();
 		// The only select left is the compaction point's, one line with its value in the label.

@@ -4,7 +4,7 @@
  * without a faster tier, and picking another model in the select starts it at Standard again.
  */
 
-import type { RegisteredAccount } from "../../../../shared/accounts";
+import { findAccountModel, type RegisteredAccount } from "../../../../shared/accounts";
 import type { AccountModelRef, SpeedMode } from "../../../../shared/orchestration";
 import { useT } from "../../../lib/i18n";
 import { SegmentedChoice } from "../../common";
@@ -12,9 +12,8 @@ import { SegmentedChoice } from "../../common";
 /** Standard plus the tiers the role's model offers; empty when it offers none. */
 export function roleSpeedOptions(accounts: readonly RegisteredAccount[], ref: AccountModelRef | null): SpeedMode[] {
 	if (!ref) return [];
-	const model = accounts
-		.find(account => account.id === ref.accountId)
-		?.cachedModels.find(candidate => candidate.id === ref.modelId);
+	const account = accounts.find(candidate => candidate.id === ref.accountId);
+	const model = account && findAccountModel(account.cachedModels, ref.modelId, ref.subProvider);
 	const faster = (model?.speedModes ?? []).filter(mode => mode !== "standard");
 	return faster.length > 0 ? ["standard", ...faster] : [];
 }

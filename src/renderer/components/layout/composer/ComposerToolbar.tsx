@@ -46,6 +46,7 @@ import {
 	useState,
 } from "react";
 import { ipcBackendDisplayName, ipcBackendKey, ipcBackendProviderMarkId } from "../../../../shared/account-channels";
+import { findAccountModel } from "../../../../shared/accounts";
 import { useShellMode } from "../../../hooks/use-shell-mode";
 import { lazyChunk } from "../../../lib/chunk-load";
 import { useT } from "../../../lib/i18n";
@@ -239,11 +240,8 @@ export const ComposerToolbar = memo(function ComposerToolbar({
 		if (!matchedAccount) return null;
 		const matchedModel =
 			(candidateRef && candidateRef.accountId === matchedAccount.id
-				? (matchedAccount.cachedModels.find(
-						item =>
-							item.id === candidateRef.modelId &&
-							(item.subProvider ?? null) === (candidateRef.subProvider ?? null),
-					) ?? matchedAccount.cachedModels.find(item => item.id === candidateRef.modelId))
+				? (findAccountModel(matchedAccount.cachedModels, candidateRef.modelId, candidateRef.subProvider) ??
+					findAccountModel(matchedAccount.cachedModels, candidateRef.modelId))
 				: undefined) ?? matchedAccount.cachedModels[0];
 		const backendKey = ipcBackendKey(matchedAccount.backend);
 		const disambiguate =

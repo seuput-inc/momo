@@ -9,7 +9,7 @@
 
 import { ArrowDown, ArrowUp, Plus, Trash2 } from "lucide-react";
 import { useMemo, useState } from "react";
-import { enabledAccounts, type RegisteredAccount } from "../../../../shared/accounts";
+import { enabledAccounts, findAccountModel, type RegisteredAccount } from "../../../../shared/accounts";
 import {
 	type AccountModelRef,
 	accountModelRefKey,
@@ -95,7 +95,7 @@ function ChainEditor({
 				<div className="flex flex-col divide-y divide-(--sc-divider) rounded-(--sc-radius-md) border border-(--sc-border) bg-(--sc-surface-1)">
 					{chain.map((ref, index) => {
 						const account = accountById.get(ref.accountId);
-						const model = account?.cachedModels.find(m => m.id === ref.modelId);
+						const model = account && findAccountModel(account.cachedModels, ref.modelId, ref.subProvider);
 						const key = accountModelRefKey(ref);
 						return (
 							<div className="flex items-center gap-2.5 px-3 py-2" data-fallback-step={index} key={key}>

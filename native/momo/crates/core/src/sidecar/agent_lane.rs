@@ -1358,8 +1358,35 @@ impl AgentBackend {
         self.speed_support().any().then_some(self.speed)
     }
 
+    /// A model id saved before its account's catalog collapsed effort rows into one family row
+    /// (`gemini-4-neon-high`, from a resumed chat, a role or a tab selection) opens as that family
+    /// with that effort (`accounts::models::effort_variant_of`), so it keeps the model and level it ran on.
+    fn adopt_effort_variant(&mut self) {
+        let (Some(account_id), Some(model_id)) =
+            (self.account_id.as_deref(), self.model.as_deref())
+        else {
+            return;
+        };
+        let Some(account) = self
+            .accounts()
+            .get_account(account_id)
+            .filter(|account| account.enabled)
+        else {
+            return;
+        };
+        let Some((family, level)) =
+            crate::accounts::models::effort_variant_of(&account.cached_models, model_id)
+        else {
+            return;
+        };
+        let (family, level) = (family.id.clone(), level.to_owned());
+        self.model = Some(family);
+        self.set_effort(Some(level));
+    }
+
     /// Back to Standard when the model (or account) no longer offers the chosen tier.
     pub(super) fn clamp_model_options(&mut self) {
+        self.adopt_effort_variant();
         if self
             .effort
             .as_ref()
@@ -3093,6 +3120,49 @@ mod tests {
                 other => return other,
             }
         }
+    }
+
+    /// A chat, role or tab selection saved on an Antigravity effort row (`gemini-4-neon-high`) from a catalog stored
+    /// before the collapse opens on the family with that effort, and the family's whole ladder is offered.
+    #[test]
+    fn a_saved_effort_row_id_opens_as_its_family_with_that_effort() {
+        let profile = tempfile::tempdir().unwrap();
+        let registry = Arc::new(crate::accounts::AccountRegistry::new(profile.path()));
+        std::fs::create_dir_all(profile.path().join("accounts/antigravity/fixture")).unwrap();
+        let row = |id: &str, name: &str, level: &str| json!({"id": id, "name": name, "provider": "google", "reasoning": true, "reasoningEfforts": [level]});
+        std::fs::write(
+            registry.accounts_file(),
+            json!({"version": 2, "revision": 0, "accounts": [{
+                "id": "agy", "kind": "provider_cli",
+                "backend": {"kind": "provider_cli", "provider": "antigravity"},
+                "label": "Antigravity", "enabled": true,
+                "storageSpec": {"kind": "managed_cli_home", "isolated": true, "relative_dir": "antigravity/fixture",
+                    "env_var": "ANTIGRAVITY_GEMINI_DIR", "secret_ref": "antigravity"},
+                "status": {"state": "ready"}, "createdAtMs": 1, "updatedAtMs": 1,
+                "cachedModels": [
+                    row("gemini-4-neon-high", "Gemini 4 Neon (High)", "high"),
+                    row("gemini-4-neon-xhigh", "Gemini 4 Neon (XHigh)", "xhigh"),
+                    row("gemini-4-neon-medium", "Gemini 4 Neon (Medium)", "medium"),
+                    row("gemini-4-neon-low", "Gemini 4 Neon (Low)", "low"),
+                ],
+            }]})
+            .to_string(),
+        )
+        .unwrap();
+        let mut agent = AgentBackend::new(
+            BackendId::ProviderCli(crate::agent::ProviderCliKind::Antigravity),
+            Some("gemini-4-neon-low".to_owned()),
+            None,
+            None,
+        );
+        agent.accounts_override = Some(Arc::clone(&registry));
+        let agent = agent.with_account(Some("agy".to_owned()), None, BTreeMap::new());
+        assert_eq!(agent.model.as_deref(), Some("gemini-4-neon"));
+        assert_eq!(agent.effort.as_deref(), Some("low"));
+        assert_eq!(agent.effort_levels(), ["low", "medium", "high", "xhigh"]);
+        let stored = registry.get_account("agy").unwrap().cached_models;
+        assert_eq!(stored.len(), 1);
+        assert_eq!(stored[0].name, "Gemini 4 Neon");
     }
 
     struct MockDirectAdapter {

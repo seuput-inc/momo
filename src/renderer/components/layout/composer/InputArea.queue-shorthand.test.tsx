@@ -1632,7 +1632,7 @@ describe("InputArea run settings and modes", () => {
 	}
 
 	/** Tap one segment of a Run sheet row (`data-<row>-option`). */
-	async function choose(row: "thinking" | "approval", value: string): Promise<void> {
+	async function choose(row: "approval", value: string): Promise<void> {
 		const option = document.querySelector(`[data-${row}-option="${value}"]`) as unknown as TestElement | null;
 		if (!option) throw new Error(`${row} option ${value} missing`);
 		await click(option);
@@ -1654,7 +1654,8 @@ describe("InputArea run settings and modes", () => {
 			expect(document.querySelectorAll("button[data-composer-modes-trigger]").length).toBe(0);
 			const runSettings = document.querySelector("button[data-run-settings-trigger]");
 			expect(runSettings?.textContent).toContain(translate("input.runSettings.title"));
-			expect(runSettings?.getAttribute("aria-label" as never)).toContain(translate("input.thinking.name.high"));
+			// The effort is the model chip's; the Run chip no longer holds it.
+			expect(runSettings?.getAttribute("aria-label" as never)).not.toContain(translate("input.thinking.name.high"));
 			await act(async () => root.unmount());
 			container.remove();
 		}
@@ -1690,14 +1691,12 @@ describe("InputArea run settings and modes", () => {
 		expect(focus).toHaveBeenCalled();
 	});
 
-	it("applies a thinking level picked inside the run settings popover", async () => {
+	it("keeps no thinking row in the run settings popover: the model picker holds it", async () => {
 		await mount();
 		await openRunSettings();
-		await choose("thinking", "max");
-		await flush();
-
-		expect(setThinkingLevel).toHaveBeenCalledWith("max");
-		expect(useModelStore.getState().thinkingConfigured).toBe("max");
+		expect(document.querySelector("[data-thinking-level]")).toBeNull();
+		expect(document.querySelector("[data-thinking-option]")).toBeNull();
+		expect(document.querySelector("[data-approval-option]")).not.toBeNull();
 	});
 
 	it("persists a stricter tool approval picked inside the popover", async () => {
