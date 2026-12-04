@@ -544,6 +544,17 @@ async function attach(session: TitleSession, env: AutoTitleEnv): Promise<void> {
 	announceAutoTitle(session);
 }
 
+/** The ✨ requests running now, by main's `requestId`, and whether their caller called them off. */
+const regenerations = new Map<string, { cancelled: boolean }>();
+/** Ids called off before their request arrived (the two race on the socket); the newest few are enough. */
+const calledOffEarly = new Set<string>();
+const CALLED_OFF_EARLY_MAX = 64;
+
+function regenerationId(params: unknown): string | undefined {
+	const id = params && typeof params === "object" ? (params as { requestId?: unknown }).requestId : undefined;
+	return typeof id === "string" && id ? id : undefined;
+}
+
 /** `{enabled, evolve, suppressed}` as main's prefs say; anything else is refused rather than read as on. */
 function parseSettings(params: unknown): AutoTitleSettings {
 	if (typeof params !== "object" || params === null) throw new Error("auto_title_set needs {enabled, evolve}");
@@ -553,13 +564,16 @@ function parseSettings(params: unknown): AutoTitleSettings {
 	return normalizeAutoTitle(params);
 }
 
-/** The `regenerate_title` method: `/rename` without a title on the live session, saved as an automatic title. */
-export async function regenerate(session: TitleSession): Promise<TitleRegenerateResult> {
+/**
+ * The `regenerate_title` method: `/rename` without a title on the live session, saved as an automatic title.
+ * `cancelled` says the caller stopped waiting (`regenerate_title_cancel`): nothing is written then.
+ */
+export async function regenerate(session: TitleSession, cancelled = () => false): Promise<TitleRegenerateResult> {
 	const manager = session.sessionManager;
 	const sessionId = manager.getSessionId();
 	const name = session.sessionName;
 	const { title, revision } = await retitle(session);
-	if (title === undefined || manager.getSessionId() !== sessionId || manager.titleRevision !== revision)
+	if (cancelled() || title === undefined || manager.getSessionId() !== sessionId || manager.titleRevision !== revision)
 		return { title: null, reason: "superseded" };
 	if (!title) return { title: null, reason: "none" };
 	// The person may have typed a name while the model worked: that one wins, as a newer rename does in stock.
@@ -575,11 +589,36 @@ export const handlers: AutoTitleMethods = {
 		await attach(env.session() as unknown as TitleSession, env);
 		return { ...settings, requests };
 	},
-	/** The editor's auto button: a fresh automatic title for the live session. */
-	regenerate_title: async (_params, env) => {
-		const session = env.session() as unknown as TitleSession;
-		await attach(session, env);
-		return regenerate(session);
+	/**
+	 * The editor's auto button: a fresh automatic title for the live session. `requestId` (main's) lets its caller call
+	 * it off with `regenerate_title_cancel`.
+	 */
+	regenerate_title: async (params, env) => {
+		const id = regenerationId(params);
+		const call = { cancelled: id !== undefined && calledOffEarly.delete(id) };
+		if (id) regenerations.set(id, call);
+		try {
+			const session = env.session() as unknown as TitleSession;
+			await attach(session, env);
+			return await regenerate(session, () => call.cancelled);
+		} finally {
+			if (id && regenerations.get(id) === call) regenerations.delete(id);
+		}
+	},
+	/** The caller of a running ✨ stopped waiting (its timeout, a paired device's dropped link): its title is not written. */
+	regenerate_title_cancel: async params => {
+		const id = regenerationId(params);
+		if (!id) return { cancelled: false };
+		const call = regenerations.get(id);
+		if (call) call.cancelled = true;
+		else {
+			calledOffEarly.add(id);
+			for (const old of calledOffEarly) {
+				if (calledOffEarly.size <= CALLED_OFF_EARLY_MAX) break;
+				calledOffEarly.delete(old);
+			}
+		}
+		return { cancelled: true };
 	},
 	/**
 	 * The new task sheet's name for a worktree branch (Orca FB40, `SmartWorkspaceNameField.tsx`; FS91's rename): the
@@ -606,6 +645,8 @@ export function resetAutoTitleState(next: AutoTitleSettings = DEFAULT_AUTO_TITLE
 	live = undefined;
 	clock = now;
 	requests = 0;
+	regenerations.clear();
+	calledOffEarly.clear();
 }
 
 /** Tests: feed one event as the subscription would. */

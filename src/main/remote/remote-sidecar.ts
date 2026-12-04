@@ -30,8 +30,10 @@
  */
 import { EventEmitter } from "node:events";
 import { z } from "zod";
+import { ipcBackendsEqual } from "../../shared/account-channels";
+import { parseIpcAgentBackendId } from "../../shared/agent-backend-channels";
 import { codedError, ipcErrorCode } from "../../shared/ipc-error-codes";
-import type { HostCloseTurn, IpcScheduledRetry, RemoteLinkState } from "../../shared/ipc-types";
+import type { HostCloseTurn, IpcAgentBackendId, IpcScheduledRetry, RemoteLinkState } from "../../shared/ipc-types";
 import { isMomoWorktreeFolder } from "../../shared/project-origin";
 import { MAX_RPC_COMMAND_TIMEOUT_MS } from "../../shared/rpc-client";
 import type { RpcCommand, RpcResponse, SidecarStatus, SidecarStatusPayload } from "../../shared/rpc-types";
@@ -42,6 +44,7 @@ import type { SignInCallbackPage } from "../sign-in-callback";
 import {
 	HOST_COMMAND_TIMEOUT_MS,
 	LINK_SLACK_MS,
+	openTitleText,
 	SIGN_IN_CALLBACK_METHOD,
 	SignInCallbackReply,
 	TabBridgeArg,
@@ -49,6 +52,7 @@ import {
 	type TabEventMessage,
 	TabOpenAsksArg,
 	TabOpenResult,
+	TabResumeHandleArg,
 	TabRunArg,
 	TabScheduledRetryArg,
 	TabSessionArg,
@@ -70,6 +74,19 @@ export interface RemoteLink {
 	request<T>(method: string, params: unknown, timeoutMs?: number): Promise<T>;
 }
 
+/** A saved title `tab.open` may carry: its words, cut to what the host accepts, and their source, else none. */
+function savedTitle(text: unknown, source: unknown): { text: string; source: "user" | "auto" } | undefined {
+	return typeof text === "string" && text.trim() && (source === "user" || source === "auto")
+		? { text: openTitleText(text), source }
+		: undefined;
+}
+
+/** The conversation id a non-OMP resume handle names, if any. */
+function nativeIdOf(handle: unknown): string | undefined {
+	const id = handle && typeof handle === "object" ? (handle as { nativeId?: unknown }).nativeId : undefined;
+	return typeof id === "string" ? id : undefined;
+}
+
 export interface RemoteSidecarOptions {
 	link: RemoteLink;
 	/** This tab's id; the host scopes it to this device. */
@@ -77,6 +94,17 @@ export interface RemoteSidecarOptions {
 	cwd: string;
 	kind: "agent" | "chat";
 	fresh: boolean;
+	/**
+	 * A closed non-OMP tab reopening by its conversation id: its backend and resume handle (the saved title on it) ride
+	 * `tab.open` with that id, which the host checks before resuming it.
+	 */
+	backend?: IpcAgentBackendId;
+	resumeHandle?: unknown;
+	/**
+	 * A tab of another backend's title and who set it, as this computer's saved layout kept them: a name typed before
+	 * the conversation had a resume handle to carry it. It rides `tab.open`, so the host's lane starts with it.
+	 */
+	sessionTitle?: { text: string; source: string };
 	/** Status message while the host is unreachable, in the UI language. */
 	offlineMessage: () => string;
 	/** Called once from dispose(), so the owner can drop its routing entry. */
@@ -114,7 +142,7 @@ export interface RemoteSidecarOptions {
 
 type StatusDetail = Pick<
 	SidecarStatusPayload,
-	"message" | "restart" | "modelFallback" | "reconnecting" | "sessionHeld" | "slow" | "queued"
+	"message" | "restart" | "modelFallback" | "reconnecting" | "sessionHeld" | "slow" | "queued" | "needsAccount"
 >;
 
 /** A bring-up's steps: the link up, `tab.open` sent, `tab.start` sent, then the host's status that says the tab runs. */
@@ -176,6 +204,12 @@ export class RemoteSidecar extends EventEmitter implements SidecarLike {
 	readonly #reads = new Map<string, (wire: unknown) => unknown>();
 	readonly #kind: "agent" | "chat";
 	readonly #fresh: boolean;
+	/** The non-OMP conversation this tab reopens by on the host: as created, then as the host reports it. */
+	#native: { backend: IpcAgentBackendId; resumeHandle: unknown } | undefined;
+	/** The backend the host's lane runs this tab on, as created and then as the host's resume handles name it. */
+	#backend: IpcAgentBackendId | undefined;
+	/** The title `tab.open` hands a new host lane (`RemoteSidecarOptions.sessionTitle`), kept as the host renames it. */
+	#sessionTitle: { text: string; source: "user" | "auto" } | undefined;
 	readonly #offlineMessage: () => string;
 	readonly #onDispose: (() => void) | undefined;
 	readonly #deferClose: (rtab: string) => void;
@@ -241,6 +275,12 @@ export class RemoteSidecar extends EventEmitter implements SidecarLike {
 		this.#cwd = options.cwd;
 		this.#kind = options.kind;
 		this.#fresh = options.fresh;
+		this.#native =
+			options.backend && options.resumeHandle !== undefined
+				? { backend: options.backend, resumeHandle: options.resumeHandle }
+				: undefined;
+		this.#backend = options.backend;
+		this.#sessionTitle = savedTitle(options.sessionTitle?.text, options.sessionTitle?.source);
 		this.#offlineMessage = options.offlineMessage;
 		this.#onDispose = options.onDispose;
 		this.#deferClose = options.deferClose;
@@ -254,6 +294,10 @@ export class RemoteSidecar extends EventEmitter implements SidecarLike {
 
 	get device(): string {
 		return this.#link.deviceId;
+	}
+
+	get backend(): IpcAgentBackendId | undefined {
+		return this.#backend;
 	}
 
 	get offline(): boolean {
@@ -497,7 +541,25 @@ export class RemoteSidecar extends EventEmitter implements SidecarLike {
 				const { status, statusPayload, hostTurn } = parsed.data;
 				const initial =
 					(status === "ready" || status === "asleep") && hostTurn?.turn === 0 && hostTurn.omp === this.#omp;
-				this.#setStatus(status, statusPayload, false, initial ? hostTurn : undefined);
+				// The host's tab held for an account comes as `error` with `needsAccount` (app-protocol.ts).
+				const held = status === "error" && statusPayload.needsAccount === true;
+				this.#setStatus(held ? "waiting" : status, statusPayload, false, initial ? hostTurn : undefined);
+				return;
+			}
+			case "resumeHandle": {
+				const parsed = TabResumeHandleArg.safeParse(message.arg);
+				if (!parsed.success) return;
+				const handle = parsed.data;
+				const backend = handle ? parseIpcAgentBackendId(handle.backend) : undefined;
+				// A renamed conversation's handle carries its new title, and ⌘N leaves none: a later reopen sends this one.
+				this.#native = handle && backend && backend.kind !== "omp" ? { backend, resumeHandle: handle } : undefined;
+				// The pool records the tab's backend with its handle, or a closed tab's entry has a handle but no backend
+				// and its reopen (`nativeCliResume`) has nothing to check the handle against.
+				if (backend && !ipcBackendsEqual(backend, this.#backend)) {
+					this.#backend = backend;
+					this.emit("backendResolved", backend);
+				}
+				this.emit("resumeHandle", handle);
 				return;
 			}
 			case "session": {
@@ -592,6 +654,14 @@ export class RemoteSidecar extends EventEmitter implements SidecarLike {
 					if (decoded !== null) this.emit(message.name, decoded);
 				}
 				return;
+			case "sessionInfoUpdate": {
+				// As a local sidecar does: a host lane opened again (the host restarted) starts from the newest title.
+				const frame = message.arg as { title?: unknown; titleSource?: unknown } | null;
+				if (frame && typeof frame === "object" && "titleSource" in frame)
+					this.#sessionTitle = savedTitle(frame.title, frame.titleSource);
+				this.emit(message.name, message.arg);
+				return;
+			}
 			default:
 				this.emit(message.name, message.arg);
 		}
@@ -850,6 +920,13 @@ export class RemoteSidecar extends EventEmitter implements SidecarLike {
 				kind: this.#kind,
 				fresh: this.#fresh,
 				...(this.#resume ? { sessionPath: this.#resume } : {}),
+				// Only with the conversation id the handle names: any other session is a stock file there.
+				...(this.#resume && this.#native && nativeIdOf(this.#native.resumeHandle) === this.#resume
+					? this.#native
+					: {}),
+				...(this.#sessionTitle
+					? { sessionTitle: this.#sessionTitle.text, sessionTitleSource: this.#sessionTitle.source }
+					: {}),
 			})
 			.then(raw => {
 				const result = TabOpenResult.parse(raw);

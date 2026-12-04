@@ -31,6 +31,7 @@ mod accounting;
 mod hidden;
 pub(crate) mod ipc;
 mod leftovers;
+pub(crate) mod live_cli;
 mod pressure_record;
 pub(crate) mod workspaces;
 
@@ -152,6 +153,10 @@ pub(crate) enum Peer {
 struct Row {
     #[serde(skip)]
     rate: Option<f64>,
+    /// macOS: started by launchd for the app, which the system holds responsible for it (a WKWebView's WebContent,
+    /// GPU and Networking services, `sys::responsible_pid`): the app's though not its child.
+    #[serde(skip)]
+    adopted: bool,
     pid: u32,
     ppid: u32,
     /// Resident bytes (Windows: the working set); 0 when unreadable.

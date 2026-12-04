@@ -406,6 +406,10 @@ export type RpcCommand =
 	| { id?: string; type: "set_next_prompt_children"; children: NextPromptChild[] }
 	| { id?: string; type: "cancel_next_prompt"; scope: "suggest" | "inline" | "all" }
 	| { id?: string; type: "complete_inline"; draft: string; requestId: string }
+	// Main only, to a tab on another backend (no bridge; its lane makes the suggestions, core `sidecar/suggest.rs`): the
+	// switches (`next_prompt_set` on the bridge) and whether any window or device shows it (`next_prompt_shown`).
+	| { id?: string; type: "next_prompt_set"; suggestions: boolean; inline: boolean }
+	| { id?: string; type: "next_prompt_shown"; shown: boolean }
 	// Which device typed the next prompt of a tab several windows show: gui-bridge prompt-origin.ts (main only)
 	| { id?: string; type: "prompt_origin_set"; origin: { deviceId: string; name: string }; text: string }
 	// A person typed the message about to go in, meant to join the running turn (`steer`): gui-bridge typed-prompts.ts
@@ -1999,6 +2003,12 @@ export interface RpcSessionState {
 	/** Levels the active model supports (empty = no reasoning); the picker must not offer unsupported values. */
 	availableThinkingLevels?: ThinkingLevel[];
 	isStreaming: boolean;
+	/**
+	 * Momo's own, from a non-omp lane while its turn runs: the calls running now. A step's other calls without a
+	 * result have not started (they run one at a time), so a window that opens the tab mid-turn shows them waiting.
+	 * Absent from stock omp, whose unanswered trailing calls all run.
+	 */
+	runningToolCallIds?: string[];
 	isCompacting: boolean;
 	steeringMode: "all" | "one-at-a-time";
 	followUpMode: "all" | "one-at-a-time";
@@ -2600,6 +2610,8 @@ export interface AgentMessage {
 	stopReason?: string;
 	errorMessage?: string;
 	errorId?: number;
+	/** Stock's mark on an error its auto-retry answered past (`"recovered"`): the turn went on and did not fail. */
+	retryRecovery?: { status?: string };
 	timestamp?: string | number;
 	command?: string;
 	code?: string;
@@ -3243,6 +3255,11 @@ export interface SessionInfoUpdateFrame {
 	title?: string | null;
 	/** Momo's: the session's automatic title beside a title the person set; null: none (see `SessionInfo.autoTitle`). */
 	autoTitle?: string | null;
+	/**
+	 * Momo's, on a tab of another backend (the core names it, `sidecar/auto_title.rs`): who set `title`, `auto` or
+	 * `user`; null with a null title. The pool saves it with the tab's layout.
+	 */
+	titleSource?: string | null;
 	sessionId?: string;
 }
 

@@ -6,10 +6,11 @@ import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { codedError, ipcErrorCode } from "../../shared/ipc-error-codes";
 import type { RemoteLinkState } from "../../shared/ipc-types";
+import { nativeCliResume } from "../../shared/native-session";
 import type { RpcResponse, SidecarStatusPayload } from "../../shared/rpc-types";
 import type { BridgeConnectResult } from "../bridge-health";
 import { VIEW_ENDED_EVENT } from "../sidecar-types";
-import { SIGN_IN_CALLBACK_METHOD, TabEventMessage, type TabStatusArg } from "./app-protocol";
+import { MAX_OPEN_TITLE_CHARS, SIGN_IN_CALLBACK_METHOD, TabEventMessage, type TabStatusArg } from "./app-protocol";
 import { ImageBlobCache } from "./image-blob-cache";
 import { createReadEncoder } from "./link-events";
 import { PendingTabCloses, type RemoteLink, RemoteSidecar, type RemoteSidecarOptions } from "./remote-sidecar";
@@ -65,6 +66,9 @@ function setup(
 		cwd?: string;
 		signInRelay?: RemoteSidecarOptions["signInRelay"];
 		imageBlobs?: ImageBlobCache;
+		backend?: RemoteSidecarOptions["backend"];
+		resumeHandle?: unknown;
+		sessionTitle?: RemoteSidecarOptions["sessionTitle"];
 	} = {},
 ): {
 	link: FakeLink;
@@ -100,7 +104,186 @@ async function settle(): Promise<void> {
 	for (let i = 0; i < 5; i++) await Promise.resolve();
 }
 
+/** A Direct API conversation's real id (`get_state.sessionFile`): `direct:` and a UUID. */
+const DIRECT_ID = "direct:3f1c2a9e-8b7d-4c6e-9a51-0d2e4f6b8c13";
+
 describe("RemoteSidecar", () => {
+	it("follows the host's resume handle, so a renamed or ⌘N'd conversation reopens with the latest one", async () => {
+		const backend = { kind: "direct_api", provider: "anthropic" } as const;
+		const handle = (nativeId: string, title: string) => ({
+			backend,
+			nativeId,
+			cwd: "/p",
+			metadata: { sessionTitle: title, sessionTitleSource: "user" },
+		});
+		const { link, sidecar } = setup({ backend, resumeHandle: handle(DIRECT_ID, "A") });
+		const reported: unknown[] = [];
+		sidecar.on("resumeHandle", (h: unknown) => reported.push(h));
+		// The tab runs on the host; each re-open after a lost link sends what it reopens by now.
+		sidecar.restart(undefined, DIRECT_ID);
+		await settle();
+		const reopenParams = async () => {
+			link.sent.length = 0;
+			link.state = "offline";
+			sidecar.linkStateChanged("offline");
+			link.state = "online";
+			sidecar.linkStateChanged("online");
+			await settle();
+			return link.sent.find(request => request.method === "tab.open")?.params;
+		};
+
+		// Renamed A → B on the host: the pool hears B (its closed-tab entry), and a re-open sends B, never A.
+		sidecar.handleEvent({ rtab: "tab-1", name: "resumeHandle", arg: handle(DIRECT_ID, "B") });
+		expect(reported).toEqual([handle(DIRECT_ID, "B")]);
+		expect(await reopenParams()).toMatchObject({ sessionPath: DIRECT_ID, resumeHandle: handle(DIRECT_ID, "B") });
+
+		// ⌘N clears the handle: the old id is no conversation to reopen by any more.
+		sidecar.handleEvent({ rtab: "tab-1", name: "resumeHandle", arg: null });
+		expect(reported.at(-1)).toBeNull();
+		const cleared = await reopenParams();
+		expect(cleared).toBeDefined();
+		expect(cleared).not.toHaveProperty("resumeHandle");
+		expect(cleared).not.toHaveProperty("backend");
+
+		// The new conversation's first id: reopened by it.
+		const next = "direct:0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d";
+		sidecar.handleEvent({ rtab: "tab-1", name: "resumeHandle", arg: handle(next, "C") });
+		sidecar.handleEvent({ rtab: "tab-1", name: "session", arg: { sessionId: next, sessionFile: next } });
+		expect(await reopenParams()).toMatchObject({ sessionPath: next, backend, resumeHandle: handle(next, "C") });
+
+		// Something that is no handle changes nothing.
+		sidecar.handleEvent({ rtab: "tab-1", name: "resumeHandle", arg: { nativeId: 7 } });
+		expect(await reopenParams()).toMatchObject({ resumeHandle: handle(next, "C") });
+	});
+
+	it("learns a fresh Direct API tab's backend from its first handle, so its closed entry reopens by both", async () => {
+		const backend = { kind: "direct_api", provider: "anthropic" } as const;
+		const resumeHandle = { backend, nativeId: DIRECT_ID, cwd: "/p", metadata: {} };
+		const { sidecar } = setup();
+		expect(sidecar.backend).toBeUndefined();
+		const resolved: unknown[] = [];
+		const order: string[] = [];
+		sidecar.on("backendResolved", (b: unknown) => {
+			resolved.push(b);
+			order.push("backend");
+		});
+		sidecar.on("resumeHandle", () => order.push("handle"));
+		sidecar.start();
+		await settle();
+		sidecar.handleEvent({ rtab: "tab-1", name: "resumeHandle", arg: resumeHandle });
+		// The pool records the backend before the handle: the closed-tab entry has both.
+		expect(resolved).toEqual([backend]);
+		expect(order).toEqual(["backend", "handle"]);
+		expect(sidecar.backend).toEqual(backend);
+		// The same backend again is nothing new.
+		sidecar.handleEvent({ rtab: "tab-1", name: "resumeHandle", arg: { ...resumeHandle, metadata: { x: 1 } } });
+		expect(resolved).toHaveLength(1);
+
+		// Closed, then reopened from that entry: the host's check (`nativeCliResume`) passes on what it recorded.
+		const saved = { backend: sidecar.backend, resumeHandle };
+		expect(nativeCliResume(saved.backend, saved.resumeHandle, DIRECT_ID)).toMatchObject({
+			backend,
+			nativeId: DIRECT_ID,
+		});
+		const reopened = setup(saved);
+		reopened.sidecar.restart(undefined, DIRECT_ID);
+		await settle();
+		expect(reopened.link.sent[0]).toMatchObject({
+			method: "tab.open",
+			params: { sessionPath: DIRECT_ID, backend, resumeHandle },
+		});
+	});
+
+	it("hands the host the name a tab of another backend was given before its first message, as the host renames it", async () => {
+		const { link, sidecar } = setup({ sessionTitle: { text: "내 결제 작업", source: "user" } });
+		sidecar.start();
+		await settle();
+		expect(link.sent[0]).toMatchObject({
+			method: "tab.open",
+			params: { sessionTitle: "내 결제 작업", sessionTitleSource: "user" },
+		});
+		const reopen = async () => {
+			link.sent.length = 0;
+			link.state = "offline";
+			sidecar.linkStateChanged("offline");
+			link.state = "online";
+			sidecar.linkStateChanged("online");
+			await settle();
+			return link.sent.find(request => request.method === "tab.open")?.params;
+		};
+		sidecar.handleEvent({
+			rtab: "tab-1",
+			name: "sessionInfoUpdate",
+			arg: { type: "session_info_update", title: "결제 재시도", titleSource: "auto" },
+		});
+		expect(await reopen()).toMatchObject({ sessionTitle: "결제 재시도", sessionTitleSource: "auto" });
+		// Cleared on the host (⌘N): nothing to hand over.
+		sidecar.handleEvent({
+			rtab: "tab-1",
+			name: "sessionInfoUpdate",
+			arg: { type: "session_info_update", title: "", titleSource: null },
+		});
+		const cleared = await reopen();
+		expect(cleared).not.toHaveProperty("sessionTitle");
+		expect(cleared).not.toHaveProperty("sessionTitleSource");
+		// A source the host would refuse is never sent.
+		const odd = setup({ sessionTitle: { text: "x", source: "bogus" } });
+		odd.sidecar.start();
+		await settle();
+		expect(odd.link.sent[0]?.params).not.toHaveProperty("sessionTitle");
+	});
+
+	it("cuts a title longer than the host's tab.open takes, so a reconnect still reopens the tab", async () => {
+		const { link, sidecar } = setup({ sessionTitle: { text: "짧은 제목", source: "user" } });
+		sidecar.start();
+		await settle();
+		// 499 + 2 (an emoji's surrogate pair) + 10 UTF-16 units: the cut never splits the emoji.
+		const long = `${"가".repeat(499)}😀${"끝".repeat(10)}`;
+		sidecar.handleEvent({
+			rtab: "tab-1",
+			name: "sessionInfoUpdate",
+			arg: { type: "session_info_update", title: long, titleSource: "user" },
+		});
+		link.sent.length = 0;
+		link.state = "offline";
+		sidecar.linkStateChanged("offline");
+		link.state = "online";
+		sidecar.linkStateChanged("online");
+		await settle();
+		const reopened = link.sent.find(request => request.method === "tab.open")?.params as { sessionTitle?: string };
+		expect(reopened.sessionTitle).toBe("가".repeat(499));
+		expect(reopened.sessionTitle?.length).toBeLessThanOrEqual(MAX_OPEN_TITLE_CHARS);
+	});
+
+	it("reopens a closed CLI or direct API conversation on the host with its backend and the handle that names it", async () => {
+		const backend = { kind: "direct_api", provider: "anthropic" } as const;
+		const resumeHandle = {
+			backend,
+			nativeId: DIRECT_ID,
+			cwd: "/p",
+			metadata: { sessionTitle: "CSV 내보내기 필터", sessionTitleSource: "user" },
+		};
+		const reopened = setup({ backend, resumeHandle });
+		// The pool starts a restored tab by restarting it on its session.
+		reopened.sidecar.restart(undefined, DIRECT_ID);
+		await settle();
+		expect(reopened.link.sent[0]).toMatchObject({
+			method: "tab.open",
+			params: { rtab: "tab-1", sessionPath: DIRECT_ID, backend, resumeHandle },
+		});
+		// Another session on the same tab is a stock file there: the handle is not its.
+		const other = setup({ backend, resumeHandle });
+		other.sidecar.restart(undefined, "/s/next.jsonl");
+		await settle();
+		expect(other.link.sent[0]?.params).toEqual({
+			rtab: "tab-1",
+			cwd: "/p",
+			kind: "agent",
+			fresh: true,
+			sessionPath: "/s/next.jsonl",
+		});
+	});
+
 	it("opens and starts the tab on the host, then re-emits the host's events verbatim", async () => {
 		const { link, sidecar, statuses } = setup();
 		expect(sidecar.status).toBe("asleep");
@@ -595,6 +778,16 @@ describe("RemoteSidecar", () => {
 			hostStatus("error", { statusPayload: { message: "still open in another omp", sessionHeld: true } }),
 		);
 		expect(sidecar.statusPayload).toMatchObject({ status: "error", sessionHeld: true });
+	});
+
+	it("shows a host tab held for an account as waiting for one, not as failed", async () => {
+		const { sidecar } = setup();
+		sidecar.start();
+		await settle();
+		sidecar.handleEvent(hostStatus("error", { statusPayload: { needsAccount: true } }));
+		expect(sidecar.statusPayload).toEqual({ status: "waiting", cwd: "/canonical/p", needsAccount: true });
+		sidecar.handleEvent(hostStatus("error", { statusPayload: { message: "No workspace" } }));
+		expect(sidecar.statusPayload).toEqual({ status: "error", cwd: "/canonical/p", message: "No workspace" });
 	});
 
 	it("hands a host's session_deleted refusal to the pool as a deleted session, never an error tab", async () => {

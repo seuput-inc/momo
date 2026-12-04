@@ -18,6 +18,9 @@ use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use tokio::sync::{mpsc, oneshot, watch};
 
+#[path = "lane_suggest.rs"]
+mod lane_suggest;
+
 use super::agent_lane::{
     ActiveAgent, AgentBackend, DispatchOutcome, HibernatedAgent, PendingSwitchReply, StartedAgent,
 };
@@ -63,6 +66,34 @@ const QUEUE_STOCK_TIMEOUT: Duration = Duration::from_secs(120);
 /// `--model` of a spawn that boots on the configured default model (`DEFAULT_ROLE_MODEL_SELECTOR`).
 const DEFAULT_MODEL_SELECTOR: &str = "@default";
 const OWNED_TEXT: &str = "This session is still open in another omp process.";
+
+/// The `--model` stock omp gets for a model and the sub-provider it is picked under: `<subProvider>/<model>`, or the
+/// model as given when it already starts with `<subProvider>/` (case-insensitive, as `accounts-bridge.ts`
+/// `modelSpec`), is the default selector, or has no sub-provider. A model id that holds a `/` of its own
+/// (`anthropic/claude-sonnet-4-6` under `openrouter`) still gets the prefix, or omp would resolve its first segment
+/// as the provider. None for no model.
+pub(super) fn omp_model_selector(
+    model: Option<&str>,
+    sub_provider: Option<&str>,
+) -> Option<String> {
+    let raw = model.map(str::trim).filter(|s| !s.is_empty())?;
+    if raw == DEFAULT_MODEL_SELECTOR {
+        return Some(raw.to_owned());
+    }
+    match sub_provider
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && *s != "omp")
+    {
+        Some(sub)
+            if !raw
+                .to_ascii_lowercase()
+                .starts_with(&format!("{}/", sub.to_ascii_lowercase())) =>
+        {
+            Some(format!("{sub}/{raw}"))
+        }
+        _ => Some(raw.to_owned()),
+    }
+}
 
 /// Stock commands after which the sidecar's session identity is unknown until the next `get_state`.
 /// Commands that put the tab on another session (or reopen one): every one goes through the handoff authority.
@@ -136,6 +167,9 @@ pub(super) fn no_bridge() -> Fault {
 
 /// A stock command's answer is an event (`sidecar.answer`, in order with the frames); this settles the request behind it.
 pub(super) type StockReply = oneshot::Sender<Result<(), Fault>>;
+/// A ✨ (`regenerate_session_title`) request on a tab of another backend, answered once its title request ends: the
+/// command's seq, its response id and its caller.
+pub(super) type TitleAnswer = (u64, String, StockReply);
 pub type BridgeReply = oneshot::Sender<Result<Option<Box<RawValue>>, Fault>>;
 type QueueReply = oneshot::Sender<Result<Box<RawValue>, Fault>>;
 
@@ -445,6 +479,16 @@ pub enum Msg {
         reply: Option<StockReply>,
         result: Result<Value, Fault>,
     },
+    /// A title request for a tab on another backend ended (`auto_title`): `title` is its answer, `answer` the ✨
+    /// request waiting for it.
+    AgentTitle {
+        epoch: u64,
+        force: bool,
+        title: Option<String>,
+        answer: Option<TitleAnswer>,
+    },
+    /// A prompt-suggestion request of a tab on another backend ended (`lane_suggest.rs`).
+    AgentSuggestDone(Box<lane_suggest::SuggestDone>),
     AgentApprovalModeDone {
         generation: u64,
         seq: u64,
@@ -498,6 +542,9 @@ pub struct OpenParams {
     pub items_file: Option<String>,
     /// The journal of the person's queued messages (`held_queue.rs`); absent: kept in memory only (tests).
     pub held_queue_file: Option<String>,
+    /// Where a tab on another backend keeps its last prompt suggestion (`suggest_kept.rs`); absent: not kept (tests).
+    #[serde(default)]
+    pub suggest_file: Option<String>,
     pub start_slow_ms: Option<u64>,
     pub entry_id_timeout_ms: Option<u64>,
     pub tuning: Option<Tuning>,
@@ -549,6 +596,20 @@ pub struct OpenParams {
     /// Host OMP agent directory (`~/.omp/agent`) used to read/persist `tools.approvalMode` for non-OMP tabs.
     #[serde(default)]
     pub agent_dir: Option<String>,
+    /// A restored non-OMP tab's title that its saved layout kept (`auto_title`): a name typed before the session had a
+    /// handle to carry it. A title on `resume_handle` wins.
+    #[serde(default)]
+    pub session_title: Option<String>,
+    /// Who set `session_title` (`auto`/`user`; anything else counts as the person's).
+    #[serde(default)]
+    pub session_title_source: Option<String>,
+    /// A tab on another backend: pref `nextPromptSuggestions` and whether any window or device shows the tab, as main
+    /// knew them when it opened the lane (`suggest.rs`); a change comes later as `next_prompt_set` / `next_prompt_shown`.
+    /// Absent: on, shown.
+    #[serde(default)]
+    pub suggestions: Option<bool>,
+    #[serde(default)]
+    pub suggest_shown: Option<bool>,
 }
 
 #[derive(Clone, Default, PartialEq, Debug)]
@@ -877,6 +938,12 @@ pub struct Lane {
 
     /// Multi-backend runtime state (defaults to `BackendId::Omp` for legacy sidecar path).
     agent: AgentBackend,
+    /// Prompt suggestions of a tab on another backend (`suggest.rs`; omp's bridge makes an OMP tab's).
+    suggest: super::suggest::Suggest,
+    /// How long one suggestion request may take ([`super::suggest::TIMEOUT`]; a test shortens it).
+    suggest_timeout: Duration,
+    /// Where the last suggestion is kept across a relaunch (`suggest_kept.rs`).
+    suggest_file: Option<std::path::PathBuf>,
 }
 
 fn now_ms() -> u64 {
@@ -1018,7 +1085,8 @@ impl Lane {
                     params.model,
                     params.direct_api,
                     params.resume_handle,
-                );
+                )
+                .with_saved_title(params.session_title, params.session_title_source.as_deref());
                 agent.accounts_override = params
                     .accounts_dir
                     .as_deref()
@@ -1060,7 +1128,17 @@ impl Lane {
                 }
                 agent
             },
+            suggest: super::suggest::Suggest {
+                enabled: params.suggestions.unwrap_or(true),
+                shown: params.suggest_shown.unwrap_or(true),
+                ..super::suggest::Suggest::default()
+            },
+            suggest_timeout: super::suggest::TIMEOUT,
+            suggest_file: params.suggest_file.map(Into::into),
         };
+        if !is_omp {
+            lane.suggest_restore();
+        }
         // R14: An OMP lane's handoff lives in its authority (`handoff.rs`); an agent backend's adapter takes its own.
         if is_omp {
             lane.handoff.stage(params.initial_history);
@@ -1556,6 +1634,13 @@ impl Lane {
                 reply,
                 result,
             } => self.on_agent_command_done(generation, seq, reply, result),
+            Msg::AgentTitle {
+                epoch,
+                force,
+                title,
+                answer,
+            } => self.on_agent_title(epoch, force, title, answer),
+            Msg::AgentSuggestDone(done) => self.on_suggest_done(*done),
             Msg::AgentApprovalModeDone {
                 generation,
                 seq,
@@ -1857,6 +1942,11 @@ impl Lane {
             }
             Command::Send(frame) => {
                 if !self.agent.is_omp() {
+                    if let Ok(request) = serde_json::from_str::<Value>(frame.get())
+                        && self.suggest_command(&request).is_some()
+                    {
+                        return;
+                    }
                     let mut no_reply = None;
                     if let Err(fault) = self.agent.dispatch_command(
                         frame.get(),
@@ -2435,6 +2525,11 @@ impl Lane {
                     // the pool saves its handle now, so a quit before the first turn reopens this journal, not a new one.
                     self.emit("sidecar.resumeHandle", json!({ "resumeHandle": handle }));
                 }
+                // A session reopened with its title (a restart, a wake, a reopened tab) shows it at once.
+                if self.agent.title().is_some() {
+                    let frame = super::auto_title::title_frame(self.agent.session_title());
+                    self.emit_frame(value_frame(&frame), None);
+                }
                 let session_scope = self
                     .agent
                     .resume_handle
@@ -2565,15 +2660,20 @@ impl Lane {
     /// `new_session` (⌘N) on a tab of another backend: the backend starts again on a fresh conversation in the tab's own
     /// folder (`AgentBackend::begin_new_session`), and main hydrates the empty tab from the answer, as after omp's.
     fn agent_new_session(&mut self, seq: u64, request: &Value, reply: StockReply) {
+        let old_session = self.suggest_session();
         if let Err(fault) = self.agent.begin_new_session() {
             let _ = reply.send(Err(fault));
             return;
         }
+        // Nothing the old conversation was suggested for stays, in memory or on disk.
+        self.suggest_start_over(&old_session);
         self.set_tab_session(None, true);
         // The old conversation's handle goes from main and the pool too, before anything starts: a backend whose new
         // conversation has no handle until its first prompt (Antigravity) would otherwise reopen the old one after a
         // restart.
         self.emit("sidecar.resumeHandle", json!({ "resumeHandle": null }));
+        // And its title: the new conversation is untitled until its first turn names it.
+        self.emit_frame(value_frame(&super::auto_title::title_frame(None)), None);
         self.start_agent_backend();
         let id = request["id"]
             .as_str()
@@ -2699,7 +2799,12 @@ impl Lane {
             self.drop_superseded_event(&event);
             return;
         };
+        let turn_began = matches!(
+            event,
+            AgentEvent::TurnStarted { .. } | AgentEvent::TurnFinished { .. }
+        );
         self.emit_agent_frames(&translated);
+        self.suggest_on_event(&event);
         self.emit(
             "sidecar.agentEvent",
             json!({
@@ -2707,6 +2812,90 @@ impl Lane {
                 "event": event,
             }),
         );
+        // An untitled session is named once its first turn started (or, when the backend reports no start, ended),
+        // off the lane: the stream never waits for it.
+        if turn_began {
+            self.start_agent_title(None);
+        }
+    }
+
+    /// Starts the title request due for this tab's session (`AgentBackend::title_job`). `answer` is a ✨ request,
+    /// answered when the request ends, or at once when none can start.
+    fn start_agent_title(&mut self, mut answer: Option<TitleAnswer>) {
+        let Some(job) = self.agent.title_job(answer.is_some()) else {
+            if let Some(answer) = answer {
+                self.answer_title(answer, Err("none"));
+            }
+            return;
+        };
+        let inbox = self.inbox.clone();
+        tokio::spawn(async move {
+            let (epoch, force, cancel) = (job.epoch, job.force, job.cancel.clone());
+            let run = job.run();
+            tokio::pin!(run);
+            // A ✨ caller that gave up (its own deadline, a closed window) calls the request off: it stops its model
+            // and applies nothing, so no title changes after the caller was told it failed.
+            let title = match answer.as_mut() {
+                Some((_, _, reply)) => tokio::select! {
+                    title = &mut run => title,
+                    () = reply.closed() => {
+                        cancel.cancel();
+                        run.await
+                    }
+                },
+                None => run.await,
+            };
+            let _ = inbox.send(Msg::AgentTitle {
+                epoch,
+                force,
+                title,
+                answer,
+            });
+        });
+    }
+
+    fn on_agent_title(
+        &mut self,
+        epoch: u64,
+        force: bool,
+        title: Option<String>,
+        answer: Option<TitleAnswer>,
+    ) {
+        let outcome = self.agent.finish_title(epoch, force, title);
+        if outcome.is_ok() {
+            self.agent_title_named();
+        }
+        if let Some(answer) = answer {
+            self.answer_title(answer, outcome);
+        }
+    }
+
+    /// The bridge's `regenerate_title` answer (`TitleRegenerateResult`): the saved title, or why there is none.
+    fn answer_title(&mut self, (seq, id, reply): TitleAnswer, outcome: Result<String, &str>) {
+        let data = match outcome {
+            Ok(title) => json!({ "title": title }),
+            Err(reason) => json!({ "title": null, "reason": reason }),
+        };
+        let response = json!({
+            "id": id,
+            "type": "response",
+            "command": "regenerate_session_title",
+            "success": true,
+            "data": data,
+        });
+        self.answer_event(seq, Some(response.to_string().into_bytes()));
+        let _ = reply.send(Ok(()));
+    }
+
+    /// The tab's session got its title (or lost it): the pool saves the handle that carries it first, then every
+    /// window, the pool and a paired computer learn the title, so no window ever holds the new title beside the old
+    /// handle (a tab closed then would reopen under its old title).
+    fn agent_title_named(&mut self) {
+        if let Some(handle) = self.agent.take_changed_handle() {
+            self.emit("sidecar.resumeHandle", json!({ "resumeHandle": handle }));
+        }
+        let frame = super::auto_title::title_frame(self.agent.session_title());
+        self.emit_frame(value_frame(&frame), None);
     }
 
     /// A superseded turn's request is never shown, so nobody can approve it.
@@ -3050,25 +3239,10 @@ impl Lane {
                     .map(|_| DEFAULT_MODEL_SELECTOR.to_owned())
             })
             .or_else(|| {
-                let raw = self
-                    .agent
-                    .model
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())?;
-                if raw == DEFAULT_MODEL_SELECTOR || raw.contains('/') {
-                    return Some(raw.to_owned());
-                }
-                match self
-                    .agent
-                    .sub_provider
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty() && *s != "omp")
-                {
-                    Some(sub) => Some(format!("{sub}/{raw}")),
-                    None => Some(raw.to_owned()),
-                }
+                omp_model_selector(
+                    self.agent.model.as_deref(),
+                    self.agent.sub_provider.as_deref(),
+                )
             });
         let ask = self.ask(Ask::Launch {
             generation,
@@ -3583,11 +3757,32 @@ impl Lane {
             return;
         }
         if !self.agent.is_omp() {
-            if let Ok(request) = serde_json::from_str::<Value>(command.get())
-                && request["type"] == "new_session"
-            {
-                self.agent_new_session(seq, &request, reply);
-                return;
+            if let Ok(request) = serde_json::from_str::<Value>(command.get()) {
+                if request["type"] == "new_session" {
+                    self.agent_new_session(seq, &request, reply);
+                    return;
+                }
+                // ✨ on a tab with no bridge: the core names the session itself.
+                if request["type"] == "regenerate_session_title" {
+                    let id = request["id"]
+                        .as_str()
+                        .map_or_else(|| format!("gui-{seq}"), str::to_owned);
+                    self.start_agent_title(Some((seq, id, reply)));
+                    return;
+                }
+                // The bridge's next-prompt commands: this lane makes the suggestions itself (`suggest.rs`).
+                match self.suggest_command(&request) {
+                    Some(Ok(response)) => {
+                        self.answer_event(seq, Some(response.to_string().into_bytes()));
+                        let _ = reply.send(Ok(()));
+                        return;
+                    }
+                    Some(Err(fault)) => {
+                        let _ = reply.send(Err(fault));
+                        return;
+                    }
+                    None => {}
+                }
             }
             let mut reply = Some(reply);
             match self.agent.dispatch_command(
@@ -3603,6 +3798,11 @@ impl Lane {
                 Ok(DispatchOutcome::Immediate(response)) => {
                     if response["command"] == "set_model" {
                         self.emit_model_changed();
+                    }
+                    // A typed name: the handle that keeps it is saved first, then every window and a paired computer
+                    // learn it, as after omp's own rename.
+                    if response["command"] == "set_session_name" {
+                        self.agent_title_named();
                     }
                     if matches!(
                         response["command"].as_str(),
@@ -5127,6 +5327,9 @@ impl Lane {
     // formal/session-processes `Close`: the tab's tag ends only after the omps it stopped have exited.
     fn dispose(&mut self, stdin_grace: Duration) {
         self.disposed = true;
+        // A title request still on its way stops with its tab, its throwaway session too.
+        self.agent.cancel_title();
+        self.suggest.cancel();
         self.stop_agent();
         // Stock omp emits `session_shutdown` (ai-memory's `session-end` hook, which makes the handoff) only when its stdin
         // ends; SIGTERM kills it before. With a grace period its stdin closes first.
@@ -5167,6 +5370,8 @@ impl Lane {
     /// and the tab starts nothing again.
     fn stop_all(&mut self, end: bool) -> Stopped {
         self.quit = true;
+        self.agent.cancel_title();
+        self.suggest.cancel();
         self.stop_agent();
         self.restart_epoch += 1;
         self.prune_exiting();
@@ -5219,6 +5424,52 @@ pub async fn wait_all(exits: Vec<watch::Receiver<bool>>) {
 }
 
 #[cfg(test)]
+mod omp_model_selector_tests {
+    use super::omp_model_selector;
+
+    #[test]
+    fn a_slashed_model_keeps_its_sub_provider() {
+        assert_eq!(
+            omp_model_selector(Some("anthropic/claude-sonnet-4-6"), Some("openrouter")).as_deref(),
+            Some("openrouter/anthropic/claude-sonnet-4-6")
+        );
+        assert_eq!(
+            omp_model_selector(
+                Some("openrouter/anthropic/claude-sonnet-4-6"),
+                Some("openrouter")
+            )
+            .as_deref(),
+            Some("openrouter/anthropic/claude-sonnet-4-6")
+        );
+        assert_eq!(
+            omp_model_selector(
+                Some("OpenRouter/anthropic/claude-sonnet-4-6"),
+                Some("openrouter")
+            )
+            .as_deref(),
+            Some("OpenRouter/anthropic/claude-sonnet-4-6")
+        );
+        assert_eq!(
+            omp_model_selector(Some("claude-sonnet-4-6"), Some("anthropic")).as_deref(),
+            Some("anthropic/claude-sonnet-4-6")
+        );
+        assert_eq!(
+            omp_model_selector(Some("anthropic/claude-sonnet-4-6"), None).as_deref(),
+            Some("anthropic/claude-sonnet-4-6")
+        );
+        assert_eq!(
+            omp_model_selector(Some("@default"), Some("openrouter")).as_deref(),
+            Some("@default")
+        );
+        assert_eq!(
+            omp_model_selector(Some("x"), Some("omp")).as_deref(),
+            Some("x")
+        );
+        assert_eq!(omp_model_selector(None, Some("openrouter")), None);
+    }
+}
+
+#[cfg(test)]
 mod codex_r10_lane_tests {
     use super::*;
     use crate::agent::adapter::{AgentAdapter, AgentSession, BoxFuture};
@@ -5228,7 +5479,7 @@ mod codex_r10_lane_tests {
     };
     use crate::sidecar::agent_lane::StartedAgent;
 
-    fn bare_lane(
+    pub(super) fn bare_lane(
         tab: &str,
         inbox: mpsc::UnboundedSender<Msg>,
         events: Events,
@@ -5299,6 +5550,9 @@ mod codex_r10_lane_tests {
             omp_turn_active: false,
 
             agent,
+            suggest: super::super::suggest::Suggest::default(),
+            suggest_timeout: super::super::suggest::TIMEOUT,
+            suggest_file: None,
         }
     }
 

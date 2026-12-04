@@ -8,8 +8,8 @@
  * Groups, each set apart: open and view (split, new window, the open tab's split, mark as unread and close) · ports
  * (each port the tab's processes listen on: open it in the Preview, stop its process; Orca's worktree card ports,
  * `WorktreeCardPorts.tsx:127-238`) · edit (rename, pin, mute notifications, move up and down, move to project,
- * archive, move to another computer, hide from agents) · show in folder · diagnostics (one item; Option/Alt while
- * choosing it saves the anonymized bundle) · delete, last. Clicking a row already opens it, so the menu has no "Open"
+ * archive, move to another computer, hide from agents) · copy title, copy path (a Provider CLI session's ID), show
+ * in folder · diagnostics (one item; Option/Alt while choosing it saves the anonymized bundle) · delete, last. Clicking a row already opens it, so the menu has no "Open"
  * or "Open in new tab".
  */
 import {
@@ -83,6 +83,8 @@ export interface SessionMenuFacts {
 	agentHidden: boolean;
 	canMoveUp: boolean;
 	canMoveDown: boolean;
+	/** Its key is a Provider CLI / Direct API session ID, not a file: "Copy path" copies and names the ID. */
+	idOnly?: boolean;
 	/** What the open tab's processes listen on (`stores/session-ports.ts`); [] without a tab or an answer. */
 	ports?: readonly SessionPortProcess[];
 }
@@ -119,8 +121,10 @@ export interface SessionMenuActions {
 	 */
 	handOff?: { hosts: readonly { id: string; name: string }[]; run: (host: string) => void };
 	toggleAgentHidden?: () => void;
-	/** Copies its title as the row shows it. */
+	/** Copies its title as the row shows it: any row with a title, a tab's row before its first write too. */
 	copyTitle?: () => void;
+	/** Copies its session file's path (or, `idOnly`, its session ID). Absent for a tab's row before its first write. */
+	copyPath?: () => void;
 	/** Picks the session it nests under, by hand (Orca's parent picker). */
 	setParent?: () => void;
 	/** Lifts it out of the family it nests in, to a row of its own list. */
@@ -360,14 +364,22 @@ export function sessionMenuItems({
 		});
 
 	const other: ContextMenuItem[] = [];
-	if (facts.stored && actions.copyTitle)
+	// Every row with a title has its title, saved or not; only a path or ID needs the row to have one.
+	if (actions.copyTitle)
 		other.push({
 			id: "session-copy-title",
 			label: t("sidebar.menu.copyTitle"),
 			icon: Copy,
 			onSelect: actions.copyTitle,
 		});
-	if (facts.stored && actions.reveal)
+	if (actions.copyPath)
+		other.push({
+			id: "session-copy-path",
+			label: facts.idOnly ? t("sidebar.menu.copySessionId") : t("sidebar.menu.copyPath"),
+			icon: Copy,
+			onSelect: actions.copyPath,
+		});
+	if (facts.stored && !facts.idOnly && actions.reveal)
 		other.push({
 			id: "session-reveal",
 			label: t("sidebar.menu.reveal"),

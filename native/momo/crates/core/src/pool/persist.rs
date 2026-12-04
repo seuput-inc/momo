@@ -130,6 +130,11 @@ impl Ctx {
                 // the tab is spawned again.
                 if let Some(Some(title)) = &entry.title {
                     descriptor.insert("title".into(), Value::from(title.clone()));
+                    // A tab of another backend's title and who set it: a name typed before its session had a handle
+                    // comes back with the tab and is never named over.
+                    if let Some(source) = &entry.title_source {
+                        descriptor.insert("titleSource".into(), Value::from(source.clone()));
+                    }
                 }
                 if let Some(opener) = entry
                     .opened_by_session

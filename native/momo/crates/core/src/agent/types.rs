@@ -499,11 +499,17 @@ impl ResumeHandle {
         }
     }
 
-    /// Returns `false` when this is a profile-local Provider CLI handle whose recorded owning
-    /// account differs from `target_account_id` (prevents `no rollout found` across `CODEX_HOME`
-    /// or `CLAUDE_CONFIG_DIR` switches).
+    /// Returns `false` when this Provider CLI or Direct API handle records an owning account that
+    /// differs from `target_account_id`. A Provider CLI thread is private to its account's home
+    /// (`no rollout found` across `CODEX_HOME` or `CLAUDE_CONFIG_DIR` switches); a Direct API journal
+    /// resumed on another account would send that conversation to the other account's server. An
+    /// explicit switch hands the conversation over itself (`apply_selection`), never through the
+    /// handle. A handle with no recorded owner (older ones) stays usable.
     pub fn compatible_with_account(&self, target_account_id: Option<&str>) -> bool {
-        if self.backend.kind() != BackendKind::ProviderCli {
+        if !matches!(
+            self.backend.kind(),
+            BackendKind::ProviderCli | BackendKind::DirectApi
+        ) {
             return true;
         }
         match (self.account_id(), target_account_id) {
@@ -604,6 +610,17 @@ pub struct SessionSpec {
     pub speed: SpeedMode,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
+    /// A one-off session the backend keeps no history of (no Momo journal, no Claude Code transcript, no Codex
+    /// rollout, no omp session file): automatic session titles (`sidecar::auto_title`) and the lane's prompt-suggestion
+    /// request (`sidecar/suggest.rs`). A backend without such a switch ignores it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ephemeral: bool,
+    /// The model gets no tool at all and nothing it asks to run runs: Direct API sends no tool definitions, Claude Code
+    /// starts with `--tools ""`, no MCP server and no slash command, Codex with its shell tool, the MCP servers its
+    /// config declares and web search off, omp with `--no-tools`, and every approval or permission request any backend
+    /// raises is refused. Automatic titles and prompt suggestions, which only write text.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub disable_tools: bool,
 }
 
 impl SessionSpec {
@@ -627,6 +644,8 @@ impl SessionSpec {
             initial_history: Vec::new(),
             speed: SpeedMode::Standard,
             effort: None,
+            ephemeral: false,
+            disable_tools: false,
         }
     }
 

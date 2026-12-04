@@ -20,6 +20,12 @@ describe("selectLiveStep", () => {
 		expect(selectLiveStep(["a", "b"], map, true)).toEqual({ kind: "tool", id: "b" });
 	});
 
+	it("shows the call running now over a later call of its step still waiting to run", () => {
+		// Item 176 review: a step's two calls end together; the second waits while the first runs.
+		const map = tools({ a: { status: "running", startTime: 10 }, b: { status: "pending", startTime: 20 } });
+		expect(selectLiveStep(["a", "b"], map, false)).toEqual({ kind: "tool", id: "a" });
+	});
+
 	it("breaks start-time ties toward the later call in the group", () => {
 		const map = tools({ a: { status: "running", startTime: 5 }, b: { status: "running", startTime: 5 } });
 		expect(selectLiveStep(["a", "b"], map, false)).toEqual({ kind: "tool", id: "b" });

@@ -5,6 +5,7 @@ pub mod claude_cli;
 #[cfg(test)]
 mod cli_probe;
 pub mod codex_cli;
+mod codex_config;
 pub mod detect;
 pub mod direct_api;
 

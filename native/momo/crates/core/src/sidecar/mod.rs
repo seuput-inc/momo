@@ -26,6 +26,7 @@ use tokio::sync::{mpsc, oneshot};
 use crate::server::{Answer, Call, Events, Fault, Registry, Reply};
 
 mod agent_lane;
+mod auto_title;
 mod bot;
 mod bot_rules;
 pub mod bridge;
@@ -44,6 +45,8 @@ mod queue;
 mod queue_commands;
 mod stop;
 mod stream;
+mod suggest;
+mod suggest_kept;
 #[cfg(test)]
 mod tests;
 mod wsl_boundary;

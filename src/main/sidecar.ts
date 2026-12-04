@@ -21,6 +21,7 @@ import type { AccountRotationMode } from "../shared/account-rotation";
 import type { AgentBrowser } from "../shared/default-browser";
 import type { IpcAgentBackendId } from "../shared/ipc-types";
 import { parseModelRestoreFailure } from "../shared/model-restore";
+import { resumeOwnerOf } from "../shared/native-session";
 import type { SpeedMode } from "../shared/orchestration";
 import type {
 	AgentSessionEvent,
@@ -45,6 +46,7 @@ import { type AgentHostContext, agentHostCommand } from "./local/agent-host";
 import { promptHistoryWithoutOmp, switchAccountForModel } from "./local/settings";
 import { type BridgeClient, type LocalCommandContext, LocalCommandError, type OmpRuntime } from "./local/types";
 import { nativeBinPath } from "./native-bin";
+import { parseNativeSessionOwner } from "./native-session-delete";
 import {
 	type BuiltinLaunch,
 	type OmpLaunch,
@@ -345,10 +347,25 @@ export interface SidecarOptions {
 	 * against the host environment; hold in `waiting` (`needs_account`) until an account is bound.
 	 */
 	deferUntilAccount?: boolean;
+	/**
+	 * A held tab's own account, asked again on a restart: the account its resume handle records as its owner while it
+	 * is enabled here with the handle's backend (sidecar-factory.ts), else none and the tab keeps waiting.
+	 */
+	resolveHeldAccount?: () =>
+		| {
+				accountId: string;
+				backend: IpcAgentBackendId;
+				modelSpec: string;
+				subProvider: string | null;
+				env: Record<string, string>;
+		  }
+		| undefined;
 	/** Import a legacy stock session into its replacement backend on first open. */
 	restoreStockHistory?: boolean;
 	/** Backend-neutral resume handle persisted across hibernation and restarts. */
 	resumeHandle?: unknown;
+	/** A restored non-OMP tab's title and its source the saved layout kept (a title on `resumeHandle` wins). */
+	sessionTitle?: { text: string; source: string };
 	/** Optional model identifier for non-OMP backends. */
 	model?: string;
 	/** The orchestration role's speed tier for a lane that has no resume handle yet (the handle keeps the chat's own). */
@@ -524,6 +541,8 @@ export interface SidecarOptions {
 	ledgerFile?: string;
 	/** The journal of the person's queued messages (`<userData>/held-queue.json`, core `sidecar/held_queue.rs`); the lane writes it. Absent (tests): kept in memory. */
 	heldQueueFile?: string;
+	/** A tab on another backend's last prompt suggestion, kept across a relaunch (`<userData>/next-prompt-kept.json`, core `sidecar/suggest_kept.rs`); the lane writes it. Absent (tests): not kept. */
+	suggestFile?: string;
 	/** How long `agent_end` (and every frame behind it) may wait for its entry ids (the lane's default: 5 s). */
 	entryIdTimeoutMs?: number;
 	/** Test seam, the lane's clocks: `stopGraceMs`, `killWaitMs`, `stderrDrainMs`, `restartDelaysMs`. */
@@ -933,6 +952,12 @@ export class SidecarManager extends EventEmitter {
 	#desktopProcess: (DesktopSlotProcess & { owner: number }) | null = null;
 	/** The running omp's bridge; null while none runs. */
 	#bridge: BridgeRelay | null = null;
+	/** The spawned process is a tab on another backend (`executionHost: "agent"`): no bridge, the core's lane answers. */
+	#agentLane = false;
+	/** What the lane of a tab on another backend was last told of prompt suggestions (null: an OMP lane). */
+	#laneTold: { suggestions: boolean; shown: boolean } | null = null;
+	/** A {@link #tellLane} send is in flight. */
+	#laneTelling = false;
 	#batcher: EventBatcher | null = null;
 	/** Who shows the tab now (`setShown`): the pool's windows, paired devices, views. */
 	readonly #shownBy = new Set<string>();
@@ -979,6 +1004,8 @@ export class SidecarManager extends EventEmitter {
 	#titleSuppressed = false;
 	/** Last session identity `get_state` reported; null when a session change made it unknown. */
 	#session: SidecarSessionIdentity | null = null;
+	/** The native session id a tab on another backend last named as its `"session"` (its verified resume handle's). */
+	#nativeSession: string | null = null;
 	#disposed = false;
 	/** One-shot gate held until the first spawn's `ready` (see SidecarStartGate). */
 	#startGate: SidecarStartGate | null = null;
@@ -1006,6 +1033,8 @@ export class SidecarManager extends EventEmitter {
 		this.#accountId = options.accountId;
 		this.#subProvider = options.subProvider;
 		this.#accountEnv = options.accountEnv ? { ...options.accountEnv } : undefined;
+		// A reopened tab on another backend already holds its session: a later ⌘N must clear it for its listeners.
+		this.#nativeSession = this.#verifiedNativeId(options.resumeHandle);
 		this.#pendingDefaultBackend =
 			!this.#deferUntilAccount && options.backend === undefined && options.resolveInitialBackend !== undefined;
 		lanes.set(this.#tab, (name, data, bin, generation) => this.#onLane(name, data, bin, generation));
@@ -1124,11 +1153,14 @@ export class SidecarManager extends EventEmitter {
 			!this.#opened ||
 			((modelChanged || subProviderChanged) && this.#status !== "ready")
 		) {
-			// R7 P1-5: Never carry profile-private CLI/OMP resume handles across different accounts.
+			// R7 P1-5: Never carry profile-private CLI/OMP resume handles across different accounts. The account a
+			// handle records as its owner is not another one: a held tab picked onto it resumes its own thread.
 			const canPreserveSession =
 				selection.preserveSession === true &&
 				!backendChanged &&
-				(!accountChanged || selection.backend.kind === "direct_api");
+				(!accountChanged ||
+					selection.backend.kind === "direct_api" ||
+					resumeOwnerOf(this.#options.resumeHandle) === selection.accountId);
 			this.switchBackend(selection.backend, {
 				preserveSession: canPreserveSession,
 				preserveAccount: true,
@@ -1426,6 +1458,7 @@ export class SidecarManager extends EventEmitter {
 			this.#isNew = true;
 			this.#session = null;
 			this.#heldConversation = false;
+			this.#nativeSessionChanged(null);
 		}
 		if (!this.#opened) {
 			this.#openGen += 1;
@@ -1480,6 +1513,11 @@ export class SidecarManager extends EventEmitter {
 	/** The running omp's pid, for its process tree's measured footprint (memory-sampler.ts). */
 	get pid(): number | undefined {
 		return this.#pid;
+	}
+
+	/** The core lane this tab runs now (`sidecar.open`'s `tab`): a provider CLI's children are registered under it. */
+	get laneTab(): string {
+		return this.#tab;
 	}
 
 	/** The tab's process tag (`SessionProcesses`), once its first omp was started; its control row's ports read by it. */
@@ -1577,6 +1615,9 @@ export class SidecarManager extends EventEmitter {
 		this.#botLane = bot !== undefined;
 		if (bot) this.#sessionPath = bot.path;
 		const stops = core().stops;
+		// An OMP lane's bridge hears the suggestion switches; another backend's lane is told by `sidecar.open` below.
+		this.#laneTold = null;
+		this.#laneTelling = false;
 		const tuning = { ...(options.startQueue ?? { startsAtOnce: 0 }), ...options.tuning };
 		core()
 			.call(
@@ -1597,8 +1638,12 @@ export class SidecarManager extends EventEmitter {
 					bridge: Boolean(options.bridgeDir),
 					...(options.backend ? { backend: options.backend } : {}),
 					...(options.backend && options.backend.kind !== "omp" ? { agentDir: agentDir() } : {}),
+					...(options.backend && options.backend.kind !== "omp" ? this.#laneSuggestions() : {}),
 					...(this.#accountId ? { accountId: this.#accountId } : {}),
 					...(options.resumeHandle ? { resumeHandle: options.resumeHandle } : {}),
+					...(options.sessionTitle && options.backend && options.backend.kind !== "omp"
+						? { sessionTitle: options.sessionTitle.text, sessionTitleSource: options.sessionTitle.source }
+						: {}),
 					...(options.model ? { model: options.model } : {}),
 					...(options.speed && !options.resumeHandle ? { speed: options.speed } : {}),
 					...(options.effort && !options.resumeHandle ? { effort: options.effort } : {}),
@@ -1612,6 +1657,9 @@ export class SidecarManager extends EventEmitter {
 					...(options.wslProject ? { wslProject: options.wslProject } : {}),
 					...(options.ledgerFile ? { ledgerFile: options.ledgerFile } : {}),
 					...(options.heldQueueFile ? { heldQueueFile: options.heldQueueFile } : {}),
+					...(options.suggestFile && options.backend && options.backend.kind !== "omp"
+						? { suggestFile: options.suggestFile }
+						: {}),
 					startSlowMs: options.startSlowMs ?? START_SLOW_MS,
 					...(options.entryIdTimeoutMs === undefined ? {} : { entryIdTimeoutMs: options.entryIdTimeoutMs }),
 					tuning,
@@ -1909,9 +1957,12 @@ export class SidecarManager extends EventEmitter {
 					this.#options = { ...this.#options, resumeHandle: undefined };
 					this.#savedSessionFile = null;
 					this.emit("resumeHandle", null);
+					this.#nativeSessionChanged(null);
 				} else if (handle !== undefined) {
 					this.#options = { ...this.#options, resumeHandle: handle };
 					this.emit("resumeHandle", handle);
+					const nativeId = this.#verifiedNativeId(handle);
+					if (nativeId) this.#nativeSessionChanged(nativeId);
 				}
 				return;
 			}
@@ -1922,6 +1973,28 @@ export class SidecarManager extends EventEmitter {
 				lanes.delete(this.#tab);
 				return;
 		}
+	}
+
+	/** The native id `handle` names when it is this tab's backend's own handle (`parseNativeSessionOwner`), else null. */
+	#verifiedNativeId(handle: unknown): string | null {
+		const nativeId = (handle as { nativeId?: unknown } | null | undefined)?.nativeId;
+		if (typeof nativeId !== "string") return null;
+		return (
+			parseNativeSessionOwner(nativeId, { backend: this.#options.backend, resumeHandle: handle })?.resumeHandle
+				.nativeId ?? null
+		);
+	}
+
+	/**
+	 * A tab on another backend names its session only by its resume handle (its lane sends no `sidecar.session`): what
+	 * follows a session (a paired device's tab, its reopen after the grace close, the pool's owner) hears it as a
+	 * `"session"` whose id and file are the native id, and an empty one when ⌘N or a backend switch dropped it. A stock
+	 * omp's tab never names one here, so its own `sidecar.session` stays the only source of its `"session"`.
+	 */
+	#nativeSessionChanged(nativeId: string | null): void {
+		if (nativeId === this.#nativeSession) return;
+		this.#nativeSession = nativeId;
+		this.emit("session", nativeId ? { sessionId: nativeId, sessionFile: nativeId } : {});
 	}
 
 	/**
@@ -1995,7 +2068,7 @@ export class SidecarManager extends EventEmitter {
 			this.emit("events", events);
 		});
 		const client: RpcClient = new RpcClient({
-			send: (command, timeoutMs) => this.#command(command, timeoutMs),
+			send: (command, timeoutMs, signal) => this.#command(command, timeoutMs, signal),
 			local: (command, timeoutMs) => {
 				if (event.executionHost === "agent") {
 					const host = agentHostCommand(command, this.#agentHost(), timeoutMs);
@@ -2015,8 +2088,12 @@ export class SidecarManager extends EventEmitter {
 				if (!relay) return undefined;
 				const type = command.type;
 				const read = type === "get_turn_edits" ? new AbortController() : undefined;
-				const handler =
-					GUI_BRIDGE_COMMANDS[type] === true
+				// ✨ on an OMP tab carries an id its caller can call it off by (a timeout, a paired device's dropped link):
+				// the bridge then writes no title after the caller was told it failed.
+				const titleRequest = type === "regenerate_session_title" ? `title-${randomUUID()}` : undefined;
+				const handler = titleRequest
+					? () => relay.request("regenerate_title", { requestId: titleRequest })
+					: GUI_BRIDGE_COMMANDS[type] === true
 						? () => relay.guiCommand(type)
 						: read
 							? () => relay.turnEdits(read.signal)
@@ -2032,10 +2109,19 @@ export class SidecarManager extends EventEmitter {
 						await this.#barrier();
 						return response;
 					});
+				if (titleRequest)
+					return {
+						response,
+						cancel: () =>
+							void relay.request("regenerate_title_cancel", { requestId: titleRequest }).catch(() => {}),
+					};
 				return read ? { response, cancel: () => read.abort() } : response;
 			},
 		});
 		this.#rpcClient = client;
+		this.#agentLane = event.executionHost === "agent";
+		// A tab on another backend has no bridge to connect: its lane hears what changed since its open.
+		this.#tellLane();
 		this.#recovered("spawned");
 		this.#startStep("spawned");
 		this.emit("spawned");
@@ -2083,7 +2169,7 @@ export class SidecarManager extends EventEmitter {
 	 * with the frames omp wrote before and after the response, so the frames before it have been delivered when the
 	 * caller gets it and none behind it has. The request settles behind that event.
 	 */
-	async #command(command: RpcCommand, timeoutMs: number): Promise<RpcResponse> {
+	async #command(command: RpcCommand, timeoutMs: number, signal?: AbortSignal): Promise<RpcResponse> {
 		// `seq` is taken before the first await: messages leave in the order main makes them.
 		const seq = ++this.#seq;
 		const answered = Promise.withResolvers<RpcResponse>();
@@ -2098,7 +2184,8 @@ export class SidecarManager extends EventEmitter {
 		const call = core().call(
 			"sidecar.command",
 			{ tab: this.#tab, seq, command, ...(finite ? { timeoutMs } : {}) },
-			{ timeoutMs: finite ? timeoutMs : NO_DEADLINE_MS },
+			// A caller that stopped waiting (a paired device's ✨ whose link dropped) cancels it in the lane, as a timeout does.
+			{ timeoutMs: finite ? timeoutMs : NO_DEADLINE_MS, ...(signal ? { signal } : {}) },
 		);
 		try {
 			// Settled by the answer event, in its place among the frames: the request's own reply comes from another task
@@ -2268,6 +2355,18 @@ export class SidecarManager extends EventEmitter {
 				(type === "extension_ui_request" && (obj.method === "ask" || obj.method === "form"))
 			)
 				this.#batcher?.flushNow();
+			// A tab of another backend's title as the core last named it: a lane opened again (a restart of the core,
+			// ⌘N's untitled session) starts from it, not from the title the tab was restored with.
+			if (type === "session_info_update" && "titleSource" in obj && this.#options.backend?.kind !== "omp") {
+				const { title, titleSource } = obj as { title?: unknown; titleSource?: unknown };
+				this.#options = {
+					...this.#options,
+					sessionTitle:
+						typeof title === "string" && title && typeof titleSource === "string"
+							? { text: title, source: titleSource }
+							: undefined,
+				};
+			}
 			if (type === "host_tool_call" && source) this.emit("hostToolCall", obj, source);
 			else this.emit(FRAME_EVENTS[type], obj);
 		}
@@ -2957,15 +3056,82 @@ export class SidecarManager extends EventEmitter {
 	 * `next_prompt_set`); the bridge starts or stops suggesting and answers
 	 * with a `next_prompt_config` frame. Fire-and-forget like syncReplyLanguage:
 	 * an unconnected bridge syncs on connect, and an omp without the feature
-	 * refuses it and stays stock.
+	 * refuses it and stays stock. A tab on another backend has no bridge: its
+	 * lane in the core makes the suggestions (`sidecar/suggest.rs`) and is told
+	 * by {@link #tellLane}.
 	 */
 	syncNextPrompt(): void {
+		if (this.#laneTold) return this.#tellLane();
 		const settings = this.#options.nextPrompt?.();
 		if (settings) {
 			void this.#bridge
 				?.request("next_prompt_set", { suggestions: settings.suggestions, inline: settings.inline })
 				.catch(() => {});
 		}
+	}
+
+	/** A tab on another backend's suggestion switch and viewers, as `sidecar.open` hands them to its lane. */
+	#laneSuggestions(): { suggestions: boolean; suggestShown: boolean } {
+		const suggestShown = this.#shownBy.size > 0;
+		const suggestions = this.#options.nextPrompt?.().suggestions ?? true;
+		this.#laneTold = { suggestions, shown: suggestShown };
+		return { suggestions, suggestShown };
+	}
+
+	/**
+	 * What changed since the lane of a tab on another backend last heard it (at its open, or here), sent as the same
+	 * commands the bridge takes (`next_prompt_set`, `next_prompt_shown`) once it spawned; a change before that waits
+	 * for the spawn. The lane has heard a value only once it accepted the command: one in flight holds the next send
+	 * (then the newest goes), and a refused or lost one stays untold, sent again at the next change or spawn; a change
+	 * made while it was in flight is such a change, so it still goes once that send failed.
+	 */
+	#tellLane(): void {
+		const told = this.#laneTold;
+		const client = this.#rpcClient;
+		if (!told || !client || !this.#agentLane || this.#laneTelling) return;
+		const sends: Promise<void>[] = [];
+		const accepted = (response: RpcResponse) => {
+			if (!response.success) throw new Error(response.error);
+		};
+		const settings = this.#options.nextPrompt?.();
+		let sentSuggestions: boolean | undefined;
+		if (settings && settings.suggestions !== told.suggestions) {
+			const { suggestions, inline } = settings;
+			sentSuggestions = suggestions;
+			sends.push(
+				client.command({ type: "next_prompt_set", suggestions, inline }).then(response => {
+					accepted(response);
+					told.suggestions = suggestions;
+				}),
+			);
+		}
+		const shown = this.#shownBy.size > 0;
+		const sentShown = shown !== told.shown ? shown : undefined;
+		if (shown !== told.shown) {
+			sends.push(
+				client.command({ type: "next_prompt_shown", shown }).then(response => {
+					accepted(response);
+					told.shown = shown;
+				}),
+			);
+		}
+		if (sends.length === 0) return;
+		this.#laneTelling = true;
+		void Promise.allSettled(sends).then(results => {
+			// A lane opened since has its own record (and sends).
+			if (this.#laneTold !== told) return;
+			this.#laneTelling = false;
+			// What changed meanwhile goes now; after a refusal, at the next change or spawn (no loop on a lane that
+			// refuses): a value other than the one refused, set while it was in flight, is that change.
+			const suggestionsNow = this.#options.nextPrompt?.().suggestions;
+			const shownNow = this.#shownBy.size > 0;
+			const changedMeanwhile =
+				(suggestionsNow !== undefined &&
+					suggestionsNow !== told.suggestions &&
+					suggestionsNow !== sentSuggestions) ||
+				(shownNow !== told.shown && shownNow !== sentShown);
+			if (changedMeanwhile || results.every(result => result.status === "fulfilled")) this.#tellLane();
+		});
 	}
 
 	setShown(viewer: string, shown: boolean): void {
@@ -2977,6 +3143,7 @@ export class SidecarManager extends EventEmitter {
 
 	/** Fire-and-forget like syncNextPrompt: an unconnected bridge hears it on connect, an older omp refuses it. */
 	#syncShown(): void {
+		if (this.#laneTold) return this.#tellLane();
 		void this.#bridge?.request("next_prompt_shown", { shown: this.#shownBy.size > 0 }).catch(() => {});
 	}
 
@@ -3162,7 +3329,7 @@ export class SidecarManager extends EventEmitter {
 		) {
 			// The pool's first open of a saved file is normally spelled restart(undefined, file).
 			if (this.#deferUntilAccount) {
-				this.#setStatus("waiting", { needsAccount: true });
+				if (!this.#bindHeldAccount()) this.#setStatus("waiting", { needsAccount: true });
 				return;
 			}
 			this.#ensureOpen(resumeSessionPath);
@@ -3177,7 +3344,7 @@ export class SidecarManager extends EventEmitter {
 		}
 		if (this.#deferUntilAccount) {
 			// Strict 0-account deferral applies to restored tabs too: never spawn OMP without a registered account.
-			this.#setStatus("waiting", { needsAccount: true });
+			if (!this.#bindHeldAccount()) this.#setStatus("waiting", { needsAccount: true });
 			return;
 		}
 		this.#pendingDefaultBackend = false;
@@ -3239,6 +3406,33 @@ export class SidecarManager extends EventEmitter {
 		this.#statusFence = Math.max(this.#statusFence, seq);
 		this.#markGone();
 		if (this.#status !== "asleep") this.#predict("asleep");
+	}
+
+	/**
+	 * A held tab restarted after the account that owns its session was enabled again: bind that account and resume the
+	 * tab's own thread or journal, the pool's binding following it (`agentBackend`). False when none is there.
+	 */
+	#bindHeldAccount(): boolean {
+		const held = this.#options.resolveHeldAccount?.();
+		if (!held) return false;
+		// Its own session resumes: nothing read for another account to continue is handed over.
+		this.setPendingInitialHistory([]);
+		const bound = this.applyAccountSelection({
+			accountId: held.accountId,
+			backend: held.backend,
+			model: held.modelSpec,
+			subProvider: held.subProvider,
+			env: held.env,
+			preserveSession: true,
+		});
+		if (bound)
+			this.emit("agentBackend", {
+				backend: held.backend,
+				accountId: held.accountId,
+				model: held.modelSpec,
+				subProvider: held.subProvider,
+			});
+		return bound;
 	}
 
 	/**

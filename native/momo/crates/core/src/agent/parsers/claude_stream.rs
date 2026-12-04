@@ -27,6 +27,8 @@ pub struct ClaudeStreamParser {
     active_tool_calls: HashMap<u32, String>,
     tool_names: HashMap<String, String>,
     started_tool_ids: HashSet<String>,
+    /// Calls whose whole `tool_use` block arrived (the CLI's `assistant` message): they run from here.
+    whole_tool_ids: HashSet<String>,
     streamed_text_in_msg: bool,
     streamed_thinking_in_msg: bool,
     last_message_id: Option<String>,
@@ -54,6 +56,7 @@ impl ClaudeStreamParser {
         self.last_stop_reason = None;
         self.active_tool_calls.clear();
         self.started_tool_ids.clear();
+        self.whole_tool_ids.clear();
         self.streamed_text_in_msg = false;
         self.streamed_thinking_in_msg = false;
         self.last_message_id = None;
@@ -349,7 +352,10 @@ impl ClaudeStreamParser {
                             let call_id = id.to_owned();
                             let tool_name = name.to_owned();
                             self.tool_names.insert(call_id.clone(), tool_name.clone());
-                            if self.started_tool_ids.insert(call_id.clone()) {
+                            self.started_tool_ids.insert(call_id.clone());
+                            // The whole block, once: a call whose block streamed (`content_block_start`) was
+                            // announced without arguments, and this report says it is complete and runs now.
+                            if self.whole_tool_ids.insert(call_id.clone()) {
                                 let arguments = part.get("input").cloned().map(Box::new);
                                 events.push(AgentEvent::ToolCallStarted {
                                     call_id,
@@ -568,7 +574,15 @@ mod tests {
 
         // Complete assistant echo for the same message must NOT duplicate already-streamed items.
         let assistant_echo = r#"{"type":"assistant","session_id":"sess-42","message":{"id":"msg_1","role":"assistant","content":[{"type":"thinking","thinking":"Inspecting Cargo.toml"},{"type":"text","text":"Checking..."},{"type":"tool_use","id":"toolu_1","name":"Read","input":{"path":"Cargo.toml"}}]}}"#;
-        assert!(parser.parse_line(assistant_echo).unwrap().is_empty());
+        // The echo repeats no thinking or text; it reports the streamed call whole, once, so the call runs.
+        assert_eq!(
+            parser.parse_line(assistant_echo).unwrap(),
+            vec![AgentEvent::ToolCallStarted {
+                call_id: "toolu_1".to_owned(),
+                name: "Read".to_owned(),
+                arguments: Some(Box::new(json!({ "path": "Cargo.toml" }))),
+            }]
+        );
 
         let tool_result = r#"{"type":"user","session_id":"sess-42","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_1","content":[{"type":"text","text":"[workspace]"}],"is_error":false}]}}"#;
         assert_eq!(

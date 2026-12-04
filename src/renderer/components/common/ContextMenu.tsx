@@ -3,8 +3,9 @@
  *
  * - `ContextMenu`: portal-rendered at cursor/trigger coordinates, with full
  *   keyboard support (arrows navigate, Enter selects, Escape closes) and
- *   outside-press dismissal. Right-click surfaces open it at the pointer
- *   (anchorFromEvent).
+ *   outside-press, outside-scroll and window-resize dismissal. Right-click
+ *   surfaces open it at the pointer (anchorFromEvent), the context-menu key
+ *   and Shift+F10 under the focused element (anchorFromMenuKey).
  * - `MenuButton`: a button that opens the same menu under itself (⋯ menus,
  *   "more actions", overflow toolbars).
  * - `MenuSurface` / `MenuItemView`: the visuals, for the style guide.
@@ -77,6 +78,19 @@ export interface ContextMenuItem {
 export interface MenuSelectModifiers {
 	altKey: boolean;
 }
+
+/** Wheel events closer together than this are one scroll gesture (its momentum included). */
+export const WHEEL_GESTURE_GAP_MS = 150;
+
+/** When the person's wheel last turned in a document (`trackWheel`): a menu opening mid-scroll knows that scroll. */
+const wheelSeen = new WeakMap<Document, number>();
+function trackWheel(doc: Document): void {
+	if (wheelSeen.has(doc)) return;
+	wheelSeen.set(doc, Number.NEGATIVE_INFINITY);
+	doc.addEventListener("wheel", () => wheelSeen.set(doc, performance.now()), { capture: true, passive: true });
+}
+// From the start, so the first menu already knows a scroll under way when it opens.
+if (typeof document !== "undefined") trackWheel(document);
 
 export type MenuAlign = "start" | "end";
 export type MenuSide = "above" | "below" | "right";
@@ -253,6 +267,8 @@ export function ContextMenu({
 
 	const onCloseRef = useRef(onClose);
 	onCloseRef.current = onClose;
+	const sheetRef = useRef(sheet);
+	sheetRef.current = sheet;
 
 	useEffect(() => {
 		// Restore focus to the element that opened the menu — unmounting the
@@ -287,11 +303,34 @@ export function ContextMenu({
 				onCloseRef.current();
 			}
 		};
+		// A popover stands where its anchor was: scrolling what is under it (the person's wheel or trackpad, never the
+		// page's own scrolling, such as a transcript following its tail) or resizing the window moves the anchor away,
+		// so the menu closes, as a native menu does. The touch sheet sits at the bottom and stays.
+		// A trackpad's momentum keeps sending wheel events after the fingers lift: a stream already under way when the
+		// menu opened (its last event within WHEEL_GESTURE_GAP_MS of the opening, and each next one as close) is that
+		// scroll's tail, not a new one. A wheel that starts after the menu opened is new, however soon.
+		trackWheel(document);
+		let lastWheel = wheelSeen.get(document) ?? Number.NEGATIVE_INFINITY;
+		let inherited = performance.now() - lastWheel <= WHEEL_GESTURE_GAP_MS;
+		const onWheel = (event: WheelEvent) => {
+			const now = performance.now();
+			if (now - lastWheel > WHEEL_GESTURE_GAP_MS) inherited = false;
+			lastWheel = now;
+			if (inherited || sheetRef.current || menuRef.current?.contains(event.target as globalThis.Node | null)) return;
+			onCloseRef.current();
+		};
+		const onResize = () => {
+			if (!sheetRef.current) onCloseRef.current();
+		};
 		document.addEventListener("pointerdown", onDown);
 		document.addEventListener("keydown", onKey, true);
+		document.addEventListener("wheel", onWheel, { capture: true, passive: true });
+		window.addEventListener("resize", onResize);
 		return () => {
 			document.removeEventListener("pointerdown", onDown);
 			document.removeEventListener("keydown", onKey, true);
+			document.removeEventListener("wheel", onWheel, { capture: true });
+			window.removeEventListener("resize", onResize);
 			unregisterLayer();
 			const focused = document.activeElement;
 			const dropped = !focused || focused === document.body || panel?.contains(focused) === true;
@@ -416,6 +455,25 @@ export function anchorFromEvent(event: {
 	return { x: event.clientX, y: event.clientY };
 }
 
+/**
+ * The keyboard's way to a row menu (the context-menu key, Shift+F10): the anchor under the focused element, or null
+ * for any other key. Takes the key, so the browser's own menu never opens beside the row's.
+ */
+export function anchorFromMenuKey(event: {
+	key: string;
+	shiftKey: boolean;
+	currentTarget: Element;
+	preventDefault(): void;
+}): ContextMenuAnchor | null {
+	if (event.key !== "ContextMenu" && !(event.key === "F10" && event.shiftKey)) return null;
+	event.preventDefault();
+	const rect = event.currentTarget.getBoundingClientRect();
+	return {
+		x: Number.isFinite(rect.left) ? rect.left : 8,
+		y: (Number.isFinite(rect.bottom) ? rect.bottom : 40) + 4,
+	};
+}
+
 export interface MenuButtonProps {
 	"aria-current"?: "page";
 	items: ContextMenuItem[];
@@ -465,14 +523,9 @@ export function MenuButton({
 	// A press on the trigger while open closes the menu (outside press); the
 	// click that follows must not reopen it.
 	const swallowClickRef = useRef(false);
+	// A resized window closes the open menu (ContextMenu), so a rail that places More in another slot never leaves it
+	// hanging where the trigger was.
 	const open = anchor !== null;
-	// A resized rail can place More in a different slot while its menu is open.
-	useEffect(() => {
-		if (!open || side !== "right") return;
-		const dismiss = () => setAnchor(null);
-		window.addEventListener("resize", dismiss);
-		return () => window.removeEventListener("resize", dismiss);
-	}, [open, side]);
 	const triggerProps = {
 		...buttonAttributes,
 		"aria-expanded": open,

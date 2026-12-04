@@ -238,6 +238,10 @@ export const TAB_EVENT_NAMES = [
 	// when it does not), sent as it changes and on every `tab.open`; its Continue and Dismiss come back as
 	// `tab.continueCut`/`tab.dismissCut`. An older device drops the name; an older host never sends it.
 	"cutOff",
+	// A non-OMP tab's resume handle (TabResumeHandleArg; null when ⌘N cleared it), sent as the lane reports it (first
+	// id, a rename's title on it) and on every `tab.open`, so a device's closed tab reopens with the latest one. An older
+	// device drops the name; an older host never sends it.
+	"resumeHandle",
 ] as const;
 
 export type TabEventName = (typeof TAB_EVENT_NAMES)[number];
@@ -637,6 +641,21 @@ export const HostCloseTurnSchema = z
 	.object({ omp: z.string().min(1), turn: z.number().int().nonnegative().safe() })
 	.strict();
 
+/** The longest saved title `tab.open` carries (a typed name; automatic ones are a few words). */
+export const MAX_OPEN_TITLE_CHARS = 500;
+
+/** A saved title as `tab.open` carries it: trimmed and cut to `MAX_OPEN_TITLE_CHARS` without splitting a character. */
+export function openTitleText(text: string): string {
+	const trimmed = text.trim();
+	if (trimmed.length <= MAX_OPEN_TITLE_CHARS) return trimmed;
+	let cut = "";
+	for (const char of trimmed) {
+		if (cut.length + char.length > MAX_OPEN_TITLE_CHARS) break;
+		cut += char;
+	}
+	return cut.trimEnd();
+}
+
 /** `status` event argument: the payload plus what A cannot observe itself. */
 export const TabStatusArg = z.object({
 	status: z.enum(["asleep", "starting", "ready", "exited", "error", "restarting"]),
@@ -650,6 +669,11 @@ export const TabStatusArg = z.object({
 		slow: z.literal(true).optional(),
 		/** The host's tab waits its turn in the host's start queue. */
 		queued: z.literal(true).optional(),
+		/**
+		 * The host's tab waits for an account to be picked for it (`waiting`, sent as `error` so an older device still
+		 * shows it stopped); a newer device shows it waiting again.
+		 */
+		needsAccount: z.literal(true).optional(),
 	}),
 	processAlive: z.boolean(),
 	cwd: z.string(),
@@ -692,6 +716,12 @@ export const TabRunArg = z.object({
 		.optional(),
 });
 export type TabRunArg = z.infer<typeof TabRunArg>;
+
+/** `resumeHandle` event argument: a non-OMP lane's `ResumeHandle` as the core wrote it, or null for none. */
+export const TabResumeHandleArg = z
+	.object({ backend: z.object({ kind: z.string() }).passthrough(), nativeId: z.string().min(1) })
+	.passthrough()
+	.nullable();
 
 /** `session` event argument (SidecarSessionIdentity). */
 export const TabSessionArg = z.object({

@@ -855,6 +855,105 @@ fn orchestration_role_effort_is_kept_only_where_the_model_offers_it() {
     assert_eq!(read.effort.as_deref(), Some("high"));
 }
 
+/// A Claude Code catalog stored while the `default` alias named Opus 5.5 "Default (recommended)" loads as the model's
+/// own name, once, and is written back that way.
+#[test]
+fn a_stored_claude_default_alias_loads_as_its_model_name() {
+    let profile = tempfile::tempdir().unwrap();
+    fs::create_dir_all(profile.path().join("accounts/claude_code/fixture")).unwrap();
+    let reg = AccountRegistry::new(profile.path());
+    let opus = |name: &str| {
+        json!({"id": "claude-opus-5-5", "name": name, "provider": "anthropic", "reasoning": true,
+            "reasoningEfforts": ["low", "medium", "high", "xhigh", "max"]})
+    };
+    fs::write(
+        reg.accounts_file(),
+        json!({"version": 2, "revision": 0, "accounts": [{
+            "id": "claude", "kind": "provider_cli",
+            "backend": {"kind": "provider_cli", "provider": "claude_code"},
+            "label": "Claude Code", "enabled": true,
+            "storageSpec": {"kind": "managed_cli_home", "isolated": true, "relative_dir": "claude_code/fixture",
+                "env_var": "CLAUDE_CONFIG_DIR"},
+            "status": {"state": "ready"}, "createdAtMs": 1, "updatedAtMs": 1, "modelsSource": "live",
+            "cachedModels": [
+                opus("Default (recommended)"),
+                opus("Opus 5.5"),
+                {"id": "claude-sonnet-5-5", "name": "Sonnet 5.5", "provider": "anthropic", "reasoning": true},
+            ],
+        }]})
+        .to_string(),
+    )
+    .unwrap();
+    let listed = reg.list().unwrap();
+    let names: Vec<(&str, &str)> = listed.accounts[0]
+        .cached_models
+        .iter()
+        .map(|m| (m.id.as_str(), m.name.as_str()))
+        .collect();
+    assert_eq!(
+        names,
+        [
+            ("claude-opus-5-5", "Opus 5.5"),
+            ("claude-sonnet-5-5", "Sonnet 5.5")
+        ]
+    );
+    assert_eq!(
+        listed.accounts[0].cached_models[0].reasoning_efforts.len(),
+        5
+    );
+    // A chat or role saved on `default` before the catalog settled still finds Opus.
+    assert!(listed.accounts[0].cached_models[0].answers_to("default"));
+    let disk = fs::read_to_string(reg.accounts_file()).unwrap();
+    assert!(
+        !disk.contains("Default (recommended)"),
+        "the settled catalog is written back"
+    );
+}
+
+/// A role saved on Claude Code's `default` alias keeps its effort and Fast once the catalog folded that row into the
+/// model it names (`aliases`), even with that model listed after another.
+#[test]
+fn a_role_saved_on_the_claude_default_alias_keeps_its_effort_and_fast() {
+    let profile = tempfile::tempdir().unwrap();
+    fs::create_dir_all(profile.path().join("accounts/claude_code/fixture")).unwrap();
+    let reg = AccountRegistry::new(profile.path());
+    fs::write(
+        reg.accounts_file(),
+        json!({"version": 2, "revision": 0, "accounts": [{
+            "id": "claude", "kind": "provider_cli",
+            "backend": {"kind": "provider_cli", "provider": "claude_code"},
+            "label": "Claude Code", "enabled": true,
+            "storageSpec": {"kind": "managed_cli_home", "isolated": true, "relative_dir": "claude_code/fixture",
+                "env_var": "CLAUDE_CONFIG_DIR"},
+            "status": {"state": "ready"}, "createdAtMs": 1, "updatedAtMs": 1, "modelsSource": "live",
+            "cachedModels": [
+                {"id": "sonnet", "name": "Sonnet 5.5", "provider": "anthropic", "reasoningEfforts": ["low", "high"]},
+                {"id": "opus", "name": "Opus 5.5", "provider": "anthropic", "aliases": ["default"],
+                    "reasoningEfforts": ["low", "high", "max"], "serviceTiers": ["fast"]},
+            ],
+        }]})
+        .to_string(),
+    )
+    .unwrap();
+    let saved = reg.orchestration_update(OrchestrationConfig {
+        worker: Some(AccountModelRef {
+            account_id: "claude".into(),
+            model_id: "default".into(),
+            sub_provider: None,
+            speed: crate::agent::SpeedMode::Fast,
+            effort: Some("max".into()),
+        }),
+        ..OrchestrationConfig::default()
+    });
+    assert!(saved.ok, "{:?}", saved.error);
+    let worker = reg.orchestration_get().unwrap().config.worker.unwrap();
+    assert_eq!(worker.model_id, "default");
+    assert_eq!(worker.effort.as_deref(), Some("max"));
+    assert_eq!(worker.speed, crate::agent::SpeedMode::Fast);
+    let listed = reg.list().unwrap();
+    assert_eq!(listed.accounts[0].cached_models[1].aliases, ["default"]);
+}
+
 #[test]
 fn orchestration_crud_validates_accounts_and_remove_clears_dangling_refs() {
     let profile = tempfile::tempdir().unwrap();
@@ -2424,6 +2523,7 @@ async fn codex_r4_omp_raw_ids_case_insensitive_azure_scrub_cleanup_tombstone_and
                 service_tiers: None,
                 reasoning_efforts: Vec::new(),
                 speed_modes: Vec::new(),
+                aliases: Vec::new(),
             },
             AccountModelDescriptor {
                 id: "anthropic/claude-sonnet-4-6".to_owned(),
@@ -2435,6 +2535,7 @@ async fn codex_r4_omp_raw_ids_case_insensitive_azure_scrub_cleanup_tombstone_and
                 service_tiers: None,
                 reasoning_efforts: Vec::new(),
                 speed_modes: Vec::new(),
+                aliases: Vec::new(),
             },
         ])
         .unwrap()
@@ -2576,6 +2677,7 @@ async fn codex_r5_scoped_omp_sync_expanded_scrub_pre_commit_tombstone_and_cancel
                 service_tiers: None,
                 reasoning_efforts: Vec::new(),
                 speed_modes: Vec::new(),
+                aliases: Vec::new(),
             }]
         )
         .unwrap()
@@ -2813,6 +2915,7 @@ fn codex_r6_utf8_env_scrub_safe_tombstone_vs_active_account_and_openrouter_auto(
                     service_tiers: None,
                     reasoning_efforts: Vec::new(),
                     speed_modes: Vec::new(),
+                    aliases: Vec::new(),
                 },
                 AccountModelDescriptor {
                     id: "anthropic/claude-sonnet-4-6".to_owned(),
@@ -2824,6 +2927,7 @@ fn codex_r6_utf8_env_scrub_safe_tombstone_vs_active_account_and_openrouter_auto(
                     service_tiers: None,
                     reasoning_efforts: Vec::new(),
                     speed_modes: Vec::new(),
+                    aliases: Vec::new(),
                 },
             ],
         )
@@ -2923,7 +3027,8 @@ fn codex_r7_sweep_defers_on_read_error_unified_omp_env_scrub_and_cli_resume_acco
     assert_eq!(env.get("SAFE_CUSTOM_VAR").map(String::as_str), Some("keep"));
 
     // P1-5: Profile-private Provider CLI resume handles (e.g. Codex `threadId` in `CODEX_HOME`)
-    // MUST NOT be reused across different accounts, whereas Direct API handles remain portable!
+    // MUST NOT be reused across different accounts. Neither may a Direct API journal: resumed on
+    // another account it would reach that account's server. An owner-less (older) handle stays usable.
     let mut codex_handle =
         ResumeHandle::new(BackendId::ProviderCli(ProviderCliKind::Codex), "thread_123");
     codex_handle.set_account_id("acc_codex_a");
@@ -2933,8 +3038,11 @@ fn codex_r7_sweep_defers_on_read_error_unified_omp_env_scrub_and_cli_resume_acco
 
     let mut direct_handle =
         ResumeHandle::new(BackendId::DirectApi(DirectApiProvider::OpenAi), "direct:j1");
-    direct_handle.set_account_id("acc_openai_a");
     assert!(direct_handle.compatible_with_account(Some("acc_openai_b")));
+    direct_handle.set_account_id("acc_openai_a");
+    assert!(direct_handle.compatible_with_account(Some("acc_openai_a")));
+    assert!(!direct_handle.compatible_with_account(Some("acc_openai_b")));
+    assert!(!direct_handle.compatible_with_account(None));
 }
 
 #[tokio::test]
@@ -3147,6 +3255,7 @@ async fn codex_r9_aws_sso_isolation_sync_omp_ok_and_cancel_residual_cleanup() {
                 service_tiers: None,
                 reasoning_efforts: Vec::new(),
                 speed_modes: Vec::new(),
+                aliases: Vec::new(),
             }],
         )
         .unwrap();
@@ -3164,6 +3273,7 @@ async fn codex_r9_aws_sso_isolation_sync_omp_ok_and_cancel_residual_cleanup() {
                 service_tiers: None,
                 reasoning_efforts: Vec::new(),
                 speed_modes: Vec::new(),
+                aliases: Vec::new(),
             }],
         )
         .unwrap();
@@ -4125,6 +4235,74 @@ fn paired_codex_reads_only_the_printed_device_code() {
     assert_eq!(super::store::codex_device_code("a token ABCD-12345"), None);
 }
 
+/// What a remote sign-in's scanner forwards from `output`: the links it sends and the device code it keeps.
+async fn scan_remote_login(kind: ProviderCliKind, output: &str) -> (Vec<String>, Option<String>) {
+    let (tx, mut rx) = tokio::sync::mpsc::channel(8);
+    let code = Arc::new(std::sync::Mutex::new(None));
+    super::store::scan_stream_for_url(output.as_bytes(), tx, kind, true, Arc::clone(&code)).await;
+    let mut links = Vec::new();
+    while let Ok(link) = rx.try_recv() {
+        links.push(link);
+    }
+    let code = code.lock().unwrap().clone();
+    (links, code)
+}
+
+#[tokio::test]
+async fn remote_codex_sign_in_forwards_only_trusted_device_prompts() {
+    use super::store::allowed_login_link;
+    let codex = ProviderCliKind::Codex;
+
+    // ChatGPT's device flow: the fixed page, its code on the line after the prompt; nothing else passes.
+    let (links, code) = scan_remote_login(
+        codex,
+        "Open https://auth.openai.com/codex/device\nEnter this one-time code\n\x1b[94mABCD-12345\x1b[0m\n",
+    )
+    .await;
+    assert_eq!(links, ["https://auth.openai.com/codex/device"]);
+    assert_eq!(code.as_deref(), Some("ABCD-12345"));
+    for raw in [
+        "https://evil.example/codex/device",
+        "https://auth.openai.com/oauth/authorize",
+        "https://auth.openai.com:8443/codex/device",
+        "https://user@auth.openai.com/codex/device",
+        "http://auth.openai.com/codex/device",
+    ] {
+        assert!(!allowed_login_link(raw, codex), "{raw}");
+    }
+}
+
+#[tokio::test]
+async fn remote_claude_sign_in_accepts_the_console_origin_only() {
+    use super::store::allowed_login_link;
+    let claude = ProviderCliKind::ClaudeCode;
+    let console = "https://platform.claude.com/oauth/authorize?code=true&client_id=c&response_type=code&redirect_uri=https%3A%2F%2Fplatform.claude.com%2Foauth%2Fcode%2Fcallback&scope=org%3Acreate_api_key&state=s";
+    let (links, _) = scan_remote_login(
+        claude,
+        &format!("Browser didn't open? Use the url below to sign in (c to copy)\n\n{console}\n"),
+    )
+    .await;
+    assert_eq!(links, [console]);
+    for raw in [
+        "https://claude.ai/oauth/authorize?code=true",
+        "https://claude.com/cai/oauth/authorize?code=true",
+    ] {
+        assert!(allowed_login_link(raw, claude), "{raw}");
+    }
+    for raw in [
+        "https://evil.platform.claude.com/oauth/authorize",
+        "https://platform.claude.com.evil.example/oauth/authorize",
+        "https://platform.claude.com/cai/oauth/authorize",
+        "https://platform.claude.com/settings/keys",
+        "https://platform.claude.com:8443/oauth/authorize",
+        "https://console.anthropic.com/oauth/authorize",
+        "http://platform.claude.com/oauth/authorize",
+        "https://platform.claude.com/oauth/authorize?redirect_uri=http%3A%2F%2Flocalhost%3A1%2Fcallback",
+    ] {
+        assert!(!allowed_login_link(raw, claude), "{raw}");
+    }
+}
+
 #[tokio::test]
 async fn paired_cli_sign_in_uses_device_auth_or_manual_code_and_separates_owners() {
     let profile = tempfile::tempdir().unwrap();
@@ -4223,6 +4401,207 @@ read -r code && test "$code" = "fixture"
                 reg.get_account(&account_id).unwrap().status,
                 AccountStatus::Ready
             );
+        }
+    }
+}
+
+#[test]
+fn only_this_computers_windows_own_a_local_sign_in() {
+    let caller = |key: &str, device: Option<&str>, conn: Option<&str>| Caller {
+        key: key.into(),
+        window: None,
+        conn_id: conn.map(Into::into),
+        device_id: device.map(Into::into),
+        schedule_reservation_id: None,
+        native_window: None,
+    };
+    let owner = super::ipc::caller_login_owner;
+    assert_eq!(owner(&caller("w1", None, None)), "local");
+    assert_eq!(
+        owner(&caller("paired-account:mini", Some("mini"), None)),
+        "paired-account:mini"
+    );
+    assert_eq!(
+        owner(&caller("c7", Some("phone"), Some("7"))),
+        "device:phone"
+    );
+    assert_eq!(owner(&caller("c7", None, Some("7"))), "conn:7");
+}
+
+#[test]
+fn a_remote_sign_in_opens_no_browser_here_and_a_local_one_is_left_alone() {
+    use super::store::{CliLoginLaunch, INERT_BROWSER_ENV, cli_login_launch};
+    let kinds = [
+        ProviderCliKind::ClaudeCode,
+        ProviderCliKind::Codex,
+        ProviderCliKind::Antigravity,
+    ];
+    for windows in [false, true] {
+        let inert = if windows {
+            r"C:\Program Files\Momo\momo-core.exe"
+        } else {
+            "/usr/bin/true"
+        };
+        for kind in kinds {
+            let local = cli_login_launch(kind, false, windows, inert);
+            assert!(local.env.is_empty(), "{kind} local env: {:?}", local.env);
+            let remote = cli_login_launch(kind, true, windows, inert);
+            let mut env = BTreeMap::from([
+                ("BROWSER".to_owned(), inert.to_owned()),
+                ("NO_COLOR".to_owned(), "1".to_owned()),
+            ]);
+            if windows {
+                env.insert(INERT_BROWSER_ENV.into(), "1".into());
+            }
+            if kind == ProviderCliKind::Antigravity {
+                env.insert("SSH_CONNECTION".into(), "127.0.0.1 0 127.0.0.1 0".into());
+            }
+            let args: &[&str] = match kind {
+                ProviderCliKind::ClaudeCode => &["auth", "login"],
+                ProviderCliKind::Codex => &["login", "--device-auth"],
+                _ => &["acp", "--login"],
+            };
+            assert_eq!(
+                remote,
+                CliLoginLaunch {
+                    args: args.iter().map(|a| (*a).to_owned()).collect(),
+                    env,
+                },
+                "{kind} windows={windows}"
+            );
+            for launch in [&local, &remote] {
+                assert!(!launch.env.contains_key("HOME"));
+                assert!(!launch.env.contains_key("USERPROFILE"));
+            }
+        }
+        assert_eq!(
+            cli_login_launch(ProviderCliKind::Codex, false, windows, inert).args,
+            ["login"]
+        );
+    }
+}
+
+#[test]
+fn the_inert_browser_answers_only_a_lone_url_under_its_marker() {
+    use super::store::is_inert_browser_call;
+    use std::ffi::{OsStr, OsString};
+    let mark = Some(OsStr::new("1"));
+    let args = |list: &[&str]| list.iter().map(OsString::from).collect::<Vec<_>>();
+    assert!(is_inert_browser_call(
+        mark,
+        &args(&["https://claude.ai/oauth/authorize?x=1"])
+    ));
+    assert!(is_inert_browser_call(
+        mark,
+        &args(&["\"https://claude.ai/oauth/authorize\""])
+    ));
+    assert!(is_inert_browser_call(
+        mark,
+        &args(&["http://localhost:1/callback"])
+    ));
+    assert!(!is_inert_browser_call(None, &args(&["https://claude.ai/"])));
+    assert!(!is_inert_browser_call(mark, &args(&[])));
+    assert!(!is_inert_browser_call(mark, &args(&["--own"])));
+    assert!(!is_inert_browser_call(
+        mark,
+        &args(&["--supervise", "https://x"])
+    ));
+}
+
+/// Each fake CLI writes what it was started with, then fails, the way the real one would reach its browser step.
+fn record_login_launch_clis(bin: &std::path::Path, log: &std::path::Path) {
+    for (name, version) in [("claude", "2.1.330"), ("codex", "1.2.3"), ("agy", "1.5.21")] {
+        let out = log.join(format!("{name}.txt"));
+        #[cfg(unix)]
+        let body = format!(
+            "#!/bin/sh\ntest \"$*\" = --version && {{ echo {version}; exit 0; }}\n{{\n echo \"args=$*\"\n echo \"BROWSER=$BROWSER\"\n echo \"SSH_CONNECTION=$SSH_CONNECTION\"\n echo \"MARK=$MOMO_NO_LOGIN_BROWSER\"\n echo \"HOME=$HOME\"\n echo \"USERPROFILE=$USERPROFILE\"\n}} > '{0}.tmp'\nmv '{0}.tmp' '{0}'\nexit 1\n",
+            out.display()
+        );
+        #[cfg(windows)]
+        let body = format!(
+            "@echo off\nif \"%~1\"==\"--version\" (echo {version}& exit /b 0)\n>\"{0}.tmp\" echo args=%*\n>>\"{0}.tmp\" echo BROWSER=%BROWSER%\n>>\"{0}.tmp\" echo SSH_CONNECTION=%SSH_CONNECTION%\n>>\"{0}.tmp\" echo MARK=%MOMO_NO_LOGIN_BROWSER%\n>>\"{0}.tmp\" echo HOME=%HOME%\n>>\"{0}.tmp\" echo USERPROFILE=%USERPROFILE%\nmove /y \"{0}.tmp\" \"{0}\" >nul\nexit /b 1\n",
+            out.display()
+        );
+        create_fake_cli_bin(bin, name, &body);
+    }
+}
+
+#[tokio::test]
+async fn every_cli_sign_in_suppresses_this_computers_browser_only_for_a_remote_initiator() {
+    let profile = tempfile::tempdir().unwrap();
+    let bin = tempfile::tempdir().unwrap();
+    let log = tempfile::tempdir().unwrap();
+    record_login_launch_clis(bin.path(), log.path());
+    let mut env = empty_discovery_env();
+    env.path_dirs.push(bin.path().into());
+    let reg = Arc::new(isolated_registry(profile.path()).with_discovery_env(env));
+    let parent = |key: &str| std::env::var(key).unwrap_or_default();
+    #[cfg(windows)]
+    let inert = std::env::current_exe()
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    #[cfg(not(windows))]
+    let inert = "/usr/bin/true".to_owned();
+
+    for owner in ["local", "paired-account:mini", "device:phone"] {
+        let remote = owner != "local";
+        for (kind, name) in [
+            (ProviderCliKind::ClaudeCode, "claude"),
+            (ProviderCliKind::Codex, "codex"),
+            (ProviderCliKind::Antigravity, "agy"),
+        ] {
+            let file = log.path().join(format!("{name}.txt"));
+            let _ = fs::remove_file(&file);
+            reg.add_cli_start_for_caller(
+                AddCliStartRequest {
+                    backend: BackendId::ProviderCli(kind),
+                    label: "Launch".into(),
+                    mode: CliAddMode::FreshLogin,
+                },
+                owner,
+            )
+            .await;
+            let text = tokio::time::timeout(Duration::from_secs(10), async {
+                loop {
+                    if let Ok(text) = fs::read_to_string(&file) {
+                        break text;
+                    }
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            })
+            .await
+            .unwrap_or_else(|_| panic!("{name} for {owner} never started"));
+            let seen: BTreeMap<&str, &str> = text
+                .lines()
+                .filter_map(|line| line.trim_end().split_once('='))
+                .collect();
+            let case = format!("{name} for {owner}");
+            let args = match (kind, remote) {
+                (ProviderCliKind::ClaudeCode, _) => "auth login",
+                (ProviderCliKind::Codex, true) => "login --device-auth",
+                (ProviderCliKind::Codex, false) => "login",
+                _ => "acp --login",
+            };
+            assert_eq!(seen["args"], args, "{case}");
+            if remote {
+                assert_eq!(seen["BROWSER"], inert, "{case}");
+                assert_eq!(seen["MARK"], if cfg!(windows) { "1" } else { "" }, "{case}");
+            } else {
+                assert_eq!(seen["BROWSER"], parent("BROWSER"), "{case}");
+                assert_eq!(seen["MARK"], "", "{case}");
+            }
+            let ssh = if remote && kind == ProviderCliKind::Antigravity {
+                "127.0.0.1 0 127.0.0.1 0".to_owned()
+            } else {
+                parent("SSH_CONNECTION")
+            };
+            assert_eq!(seen["SSH_CONNECTION"], ssh, "{case}");
+            // Claude Code finds its macOS Keychain item through the real home: never replaced.
+            if kind != ProviderCliKind::Antigravity {
+                assert_eq!(seen["HOME"], parent("HOME"), "{case}");
+                assert_eq!(seen["USERPROFILE"], parent("USERPROFILE"), "{case}");
+            }
         }
     }
 }

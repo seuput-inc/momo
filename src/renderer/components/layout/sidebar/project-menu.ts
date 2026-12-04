@@ -4,8 +4,8 @@
  * the menu holds and in what order. An action the list does not support is absent, never a disabled item (a host
  * has no project rename).
  *
- * Groups, each set apart: new sessions · edit (rename, pin, move up and down, mute notifications, archive all) ·
- * Delete, last. There is ONE Delete: it takes the project out of its computer's project list, and its confirm
+ * Groups, each set apart: new sessions · open (the folder in Finder/Explorer, copy its path; Orca's worktree menu) ·
+ * edit (rename, pin, move up and down, mute notifications, archive all) · Delete, last. There is ONE Delete: it takes the project out of its computer's project list, and its confirm
  * (`ProjectDeleteDialog`) offers to delete the project's saved sessions with it. There is no separate "Remove from
  * sidebar".
  */
@@ -15,6 +15,8 @@ import {
 	ArrowUp,
 	Bell,
 	BellOff,
+	Copy,
+	FolderOpen,
 	FolderSearch,
 	GitBranchPlus,
 	Layers,
@@ -26,6 +28,7 @@ import {
 	Trash2,
 	UsersRound,
 } from "lucide-react";
+import { type KeymapPlatform, PLATFORM } from "../../../lib/keymap";
 import type { ContextMenuItem } from "../../common";
 
 /** What is true of the project; every list answers these the same way. */
@@ -43,6 +46,10 @@ export interface ProjectMenuFacts {
 export interface ProjectMenuActions {
 	newAgent?: () => void;
 	newWorktree?: () => void;
+	/** Opens the project's folder in Finder / Explorer (this computer's projects whose folder is there). */
+	openFolder?: () => void;
+	/** Copies the project's folder path. */
+	copyPath?: () => void;
 	rename?: () => void;
 	togglePin?: () => void;
 	executionHost?: () => void;
@@ -68,9 +75,11 @@ export interface ProjectMenuInput {
 	facts: ProjectMenuFacts;
 	actions: ProjectMenuActions;
 	t: Translate;
+	/** The platform whose file manager "Open in …" names. */
+	platform?: KeymapPlatform;
 }
 
-export function projectMenuItems({ facts, actions, t }: ProjectMenuInput): ContextMenuItem[] {
+export function projectMenuItems({ facts, actions, t, platform = PLATFORM }: ProjectMenuInput): ContextMenuItem[] {
 	const create: ContextMenuItem[] = [];
 	if (actions.newAgent)
 		create.push({
@@ -86,6 +95,17 @@ export function projectMenuItems({ facts, actions, t }: ProjectMenuInput): Conte
 			icon: GitBranchPlus,
 			onSelect: actions.newWorktree,
 		});
+
+	const open: ContextMenuItem[] = [];
+	if (actions.openFolder)
+		open.push({
+			id: "group-open-folder",
+			label: platform === "mac" ? t("sidebar.menu.openInFinder") : t("sidebar.menu.openInExplorer"),
+			icon: FolderOpen,
+			onSelect: actions.openFolder,
+		});
+	if (actions.copyPath)
+		open.push({ id: "group-copy-path", label: t("sidebar.menu.copyPath"), icon: Copy, onSelect: actions.copyPath });
 
 	const edit: ContextMenuItem[] = [];
 	if (actions.locate)
@@ -169,7 +189,7 @@ export function projectMenuItems({ facts, actions, t }: ProjectMenuInput): Conte
 		{ id: "group-delete", label: t("common.delete"), icon: Trash2, danger: true, onSelect: actions.remove },
 	];
 
-	return [create, edit, remove]
+	return [create, open, edit, remove]
 		.filter(group => group.length > 0)
 		.flatMap(group => group.map((item, index) => (index === 0 ? { ...item, separatorBefore: true } : item)));
 }

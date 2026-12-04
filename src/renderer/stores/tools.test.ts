@@ -103,6 +103,14 @@ describe("tools store history rebuild", () => {
 		expect(entryOf(store, "last")).toMatchObject({ status: "aborted" });
 	});
 
+	it("leaves a stopped step's call aborted when a new prompt starts the next turn", () => {
+		const store = createToolsStore();
+		const prompt: AgentMessage = { role: "user", content: [{ type: "text", text: "next" }], timestamp: 3 };
+		store.getState().hydrateMessages([call("stopped"), prompt], { turnIsLive: true, runningCallIds: [] });
+
+		expect(entryOf(store, "stopped")).toMatchObject({ status: "aborted" });
+	});
+
 	it("promotes the aborted placeholder when a late execution event arrives", () => {
 		const store = createToolsStore();
 		store.getState().hydrateMessages([call("read:0")]);

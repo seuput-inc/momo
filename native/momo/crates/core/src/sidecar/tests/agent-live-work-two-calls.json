@@ -1,0 +1,434 @@
+[
+  {
+    "type": "agent_start",
+    "sessionId": "direct:s3"
+  },
+  {
+    "type": "turn_start"
+  },
+  {
+    "type": "message_start",
+    "message": {
+      "role": "user",
+      "entryId": "direct:s3:e-1",
+      "content": [
+        {
+          "type": "text",
+          "text": "10초 기다린 뒤 README를 읽어줘"
+        }
+      ],
+      "timestamp": 1800000100000
+    }
+  },
+  {
+    "type": "message_end",
+    "message": {
+      "role": "user",
+      "entryId": "direct:s3:e-1",
+      "content": [
+        {
+          "type": "text",
+          "text": "10초 기다린 뒤 README를 읽어줘"
+        }
+      ],
+      "timestamp": 1800000100000
+    }
+  },
+  {
+    "type": "message_start",
+    "messageId": "agent-anthropic-1-1",
+    "message": {
+      "role": "assistant",
+      "content": [],
+      "timestamp": 1800000100001,
+      "entryId": "direct:s3:e-2"
+    }
+  },
+  {
+    "type": "message_update",
+    "messageId": "agent-anthropic-1-1",
+    "message": {
+      "role": "assistant",
+      "timestamp": 1800000100001
+    },
+    "assistantMessageEvent": {
+      "type": "toolcall_delta",
+      "contentIndex": 0,
+      "delta": "",
+      "partial": {
+        "role": "assistant",
+        "timestamp": 1800000100001,
+        "content": [
+          {
+            "type": "toolCall",
+            "id": "call_sleep",
+            "name": "run_command",
+            "arguments": {}
+          }
+        ]
+      }
+    }
+  },
+  {
+    "type": "message_update",
+    "messageId": "agent-anthropic-1-1",
+    "message": {
+      "role": "assistant",
+      "timestamp": 1800000100001
+    },
+    "assistantMessageEvent": {
+      "type": "toolcall_delta",
+      "contentIndex": 0,
+      "delta": "{\"command\":\"sleep 10\"}",
+      "partial": {
+        "role": "assistant",
+        "timestamp": 1800000100001,
+        "content": [
+          {
+            "type": "toolCall",
+            "id": "call_sleep",
+            "name": "run_command",
+            "arguments": {}
+          }
+        ]
+      }
+    }
+  },
+  {
+    "type": "message_update",
+    "messageId": "agent-anthropic-1-1",
+    "message": {
+      "role": "assistant",
+      "timestamp": 1800000100001
+    },
+    "assistantMessageEvent": {
+      "type": "toolcall_delta",
+      "contentIndex": 1,
+      "delta": "",
+      "partial": {
+        "role": "assistant",
+        "timestamp": 1800000100001,
+        "content": [
+          {
+            "type": "toolCall",
+            "id": "call_sleep",
+            "name": "run_command",
+            "arguments": {}
+          },
+          {
+            "type": "toolCall",
+            "id": "call_readme",
+            "name": "read_file",
+            "arguments": {}
+          }
+        ]
+      }
+    }
+  },
+  {
+    "type": "message_update",
+    "messageId": "agent-anthropic-1-1",
+    "message": {
+      "role": "assistant",
+      "timestamp": 1800000100001
+    },
+    "assistantMessageEvent": {
+      "type": "toolcall_delta",
+      "contentIndex": 1,
+      "delta": "{\"path\":\"README.md\"}",
+      "partial": {
+        "role": "assistant",
+        "timestamp": 1800000100001,
+        "content": [
+          {
+            "type": "toolCall",
+            "id": "call_sleep",
+            "name": "run_command",
+            "arguments": {}
+          },
+          {
+            "type": "toolCall",
+            "id": "call_readme",
+            "name": "read_file",
+            "arguments": {}
+          }
+        ]
+      }
+    }
+  },
+  {
+    "type": "message_end",
+    "messageId": "agent-anthropic-1-1",
+    "message": {
+      "role": "assistant",
+      "content": [
+        {
+          "type": "toolCall",
+          "id": "call_sleep",
+          "name": "run_command",
+          "arguments": {
+            "command": "sleep 10"
+          }
+        },
+        {
+          "type": "toolCall",
+          "id": "call_readme",
+          "name": "read_file",
+          "arguments": {
+            "path": "README.md"
+          }
+        }
+      ],
+      "timestamp": 1800000100001,
+      "entryId": "direct:s3:e-2",
+      "stopReason": "toolUse"
+    }
+  },
+  {
+    "type": "tool_execution_start",
+    "toolCallId": "call_sleep",
+    "toolName": "run_command",
+    "args": {
+      "command": "sleep 10"
+    }
+  },
+  {
+    "type": "tool_execution_end",
+    "toolCallId": "call_sleep",
+    "toolName": "run_command",
+    "result": {
+      "content": [
+        {
+          "type": "text",
+          "text": ""
+        }
+      ]
+    },
+    "isError": false
+  },
+  {
+    "type": "message_start",
+    "message": {
+      "role": "toolResult",
+      "entryId": "direct:s3:e-3",
+      "toolCallId": "call_sleep",
+      "toolName": "run_command",
+      "content": [
+        {
+          "type": "text",
+          "text": ""
+        }
+      ],
+      "isError": false,
+      "timestamp": 1800000100006
+    }
+  },
+  {
+    "type": "message_end",
+    "message": {
+      "role": "toolResult",
+      "entryId": "direct:s3:e-3",
+      "toolCallId": "call_sleep",
+      "toolName": "run_command",
+      "content": [
+        {
+          "type": "text",
+          "text": ""
+        }
+      ],
+      "isError": false,
+      "timestamp": 1800000100006
+    }
+  },
+  {
+    "type": "tool_execution_start",
+    "toolCallId": "call_readme",
+    "toolName": "read_file",
+    "args": {
+      "path": "README.md"
+    }
+  },
+  {
+    "type": "tool_execution_end",
+    "toolCallId": "call_readme",
+    "toolName": "read_file",
+    "result": {
+      "content": [
+        {
+          "type": "text",
+          "text": "# momo"
+        }
+      ]
+    },
+    "isError": false
+  },
+  {
+    "type": "message_start",
+    "message": {
+      "role": "toolResult",
+      "entryId": "direct:s3:e-4",
+      "toolCallId": "call_readme",
+      "toolName": "read_file",
+      "content": [
+        {
+          "type": "text",
+          "text": "# momo"
+        }
+      ],
+      "isError": false,
+      "timestamp": 1800000100008
+    }
+  },
+  {
+    "type": "message_end",
+    "message": {
+      "role": "toolResult",
+      "entryId": "direct:s3:e-4",
+      "toolCallId": "call_readme",
+      "toolName": "read_file",
+      "content": [
+        {
+          "type": "text",
+          "text": "# momo"
+        }
+      ],
+      "isError": false,
+      "timestamp": 1800000100008
+    }
+  },
+  {
+    "type": "message_start",
+    "messageId": "agent-anthropic-1-2",
+    "message": {
+      "role": "assistant",
+      "content": [],
+      "timestamp": 1800000100009,
+      "entryId": "direct:s3:e-5"
+    }
+  },
+  {
+    "type": "message_update",
+    "messageId": "agent-anthropic-1-2",
+    "message": {
+      "role": "assistant",
+      "timestamp": 1800000100009
+    },
+    "assistantMessageEvent": {
+      "type": "text_delta",
+      "contentIndex": 0,
+      "delta": "README를 읽었습니다."
+    }
+  },
+  {
+    "type": "message_end",
+    "messageId": "agent-anthropic-1-2",
+    "message": {
+      "role": "assistant",
+      "content": [
+        {
+          "type": "text",
+          "text": "README를 읽었습니다."
+        }
+      ],
+      "timestamp": 1800000100009,
+      "entryId": "direct:s3:e-5",
+      "stopReason": "stop"
+    }
+  },
+  {
+    "type": "turn_end",
+    "message": {
+      "role": "assistant",
+      "content": [
+        {
+          "type": "text",
+          "text": "README를 읽었습니다."
+        }
+      ],
+      "timestamp": 1800000100009,
+      "entryId": "direct:s3:e-5",
+      "stopReason": "stop"
+    }
+  },
+  {
+    "type": "agent_end",
+    "messages": [
+      {
+        "role": "user",
+        "entryId": "direct:s3:e-1",
+        "content": [
+          {
+            "type": "text",
+            "text": "10초 기다린 뒤 README를 읽어줘"
+          }
+        ],
+        "timestamp": 1800000100000
+      },
+      {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "toolCall",
+            "id": "call_sleep",
+            "name": "run_command",
+            "arguments": {
+              "command": "sleep 10"
+            }
+          },
+          {
+            "type": "toolCall",
+            "id": "call_readme",
+            "name": "read_file",
+            "arguments": {
+              "path": "README.md"
+            }
+          }
+        ],
+        "timestamp": 1800000100001,
+        "entryId": "direct:s3:e-2",
+        "stopReason": "toolUse"
+      },
+      {
+        "role": "toolResult",
+        "entryId": "direct:s3:e-3",
+        "toolCallId": "call_sleep",
+        "toolName": "run_command",
+        "content": [
+          {
+            "type": "text",
+            "text": ""
+          }
+        ],
+        "isError": false,
+        "timestamp": 1800000100006
+      },
+      {
+        "role": "toolResult",
+        "entryId": "direct:s3:e-4",
+        "toolCallId": "call_readme",
+        "toolName": "read_file",
+        "content": [
+          {
+            "type": "text",
+            "text": "# momo"
+          }
+        ],
+        "isError": false,
+        "timestamp": 1800000100008
+      },
+      {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "text",
+            "text": "README를 읽었습니다."
+          }
+        ],
+        "timestamp": 1800000100009,
+        "entryId": "direct:s3:e-5",
+        "stopReason": "stop"
+      }
+    ],
+    "isTerminal": true
+  }
+]

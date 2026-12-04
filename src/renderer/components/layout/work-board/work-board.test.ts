@@ -76,15 +76,16 @@ describe("work board breakpoint", () => {
 		expect(workBoardDocks(853, "tablet-landscape")).toBe(true);
 		expect(workBoardDocks(744, "tablet-landscape")).toBe(false);
 		expect(workBoardDocks(1024, "tablet-landscape")).toBe(true);
-		// The floor is the composer toolbar's label fold: the toolbar (the box less its 2 px border) must stay wider
-		// than components.css's `omp-toolbar` 500 px rule, or the model chip loses its name.
+		// The floor keeps the composer toolbar's label: the toolbar (the box less its 2 px border) stays wider than
+		// components.css's `omp-toolbar` rule that folds the model chip's name (320 px since the chip keeps its name and
+		// effort while the row has room), so a docked column never shows a nameless chip.
 		const fold = Number(
 			/@container omp-toolbar \(max-width: (\d+)px\)\s*\{[^}]*\}\s*\.omp-composer-fold-4 :is\(\.omp-composer-model-label/.exec(
 				stylesheet,
 			)?.[1],
 		);
-		expect(fold).toBe(500);
-		expect(WORK_BOARD_MIN_TRANSCRIPT - 2).toBe(fold + 1);
+		expect(fold).toBe(320);
+		expect(WORK_BOARD_MIN_TRANSCRIPT - 2).toBeGreaterThan(fold);
 		// The rule is a measurement: the narrowest pane that docks keeps at least the floor of text.
 		let narrowest = 0;
 		while (!workBoardDocks(narrowest, "tablet-landscape")) narrowest++;

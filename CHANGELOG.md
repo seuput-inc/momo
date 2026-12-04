@@ -1,5 +1,31 @@
 # Changelog
 
+## [0.7.4] - 2026-12-04
+
+모델 선택기에 공급자 탭이 돌아오고, Claude Code·Codex·Antigravity·직접 API 탭에서도 진행 상황, 자동 세션 제목, 다음 프롬프트 추천이 다시 동작합니다.
+
+- 모델 선택기 위쪽에 공급자 탭이 다시 표시되고, Claude는 "Default (recommended)" 대신 실제 모델 이름으로 표시됩니다. 입력창이 좁아도 공간이 남아 있는 한 모델 이름과 추론 강도가 보입니다.
+- 사용량을 간략 보기로 바꾸면 하단 상태 표시줄도 간략하게 표시되고, Antigravity 간략 보기에 Gemini와 Claude/GPT의 주간 사용량이 함께 표시됩니다.
+- 왼쪽 프로젝트·세션 목록의 우클릭 메뉴가 돌아왔습니다. 연결한 컴퓨터의 하위 세션이 실행 중일 때는 정리하거나 닫을 수 없습니다.
+- Claude Code, Codex, Antigravity, 직접 API 탭에서도 작업 중 진행 상황과 도구 호출이 작업 박스에 실시간으로 표시됩니다.
+- 하단 리소스 팝오버의 메모리 막대가 Momo, 다른 앱, 여유 공간으로 나뉘고, macOS 웹 화면과 Claude·Antigravity가 실행한 프로세스도 해당 채팅에 합산됩니다. 터미널을 누르면 같은 창의 해당 터미널로 바로 이동합니다.
+- Claude Code, Codex, Antigravity, 직접 API, OMP 탭과 연결한 컴퓨터의 탭에서 세션 제목이 자동으로 만들어지고 ✨ 버튼으로 다시 만들 수 있습니다.
+- 모든 백엔드의 탭에서 다음 프롬프트 추천이 다시 표시됩니다.
+- 연결한 컴퓨터의 계정에 대신 로그인할 때 그 컴퓨터에서 브라우저가 자동으로 열리지 않습니다.
+
+<!-- en -->
+
+The model picker has its provider tabs back, and Claude Code, Codex, Antigravity and direct API tabs again show live progress, automatic session titles and next-prompt suggestions.
+
+- Provider tabs are back at the top of the model picker, and Claude shows the actual model name instead of "Default (recommended)". A narrow composer keeps the model name and reasoning effort visible as long as there is room.
+- Switching usage to the compact view also makes the bottom status bar compact, and Antigravity's compact view shows the weekly usage of Gemini and Claude/GPT together.
+- Right-click menus are back in the project and session list on the left. A child session on a paired computer cannot be cleaned up or closed while it runs.
+- Claude Code, Codex, Antigravity and direct API tabs show progress and tool calls live in the work box while they work.
+- The memory bar in the bottom resources popover splits into Momo, other apps and free memory, and processes started by the macOS web view, Claude and Antigravity count toward their chat. Clicking a terminal jumps straight to it in the same window.
+- Claude Code, Codex, Antigravity, direct API and OMP tabs, including those on a paired computer, name their session automatically, and ✨ names it again.
+- Next-prompt suggestions are back on tabs of every backend.
+- Signing in to an account on a paired computer no longer opens a browser on that computer.
+
 ## [0.7.3] - 2026-12-04
 
 Momo가 Claude Code, Codex, Antigravity CLI를 직접 설치하고 업데이트하며, 사용량 표시줄에서 계정별 실제 사용량을 확인할 수 있습니다.

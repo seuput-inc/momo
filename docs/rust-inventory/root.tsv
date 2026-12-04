@@ -565,3 +565,4 @@ src/main/stock-helper-folder.test.ts	tooling	-	Vitest suite: stock helper folder
 src/main/update-installer-cache.test.ts	tooling	-	Vitest suite: setup cache cleanup, live holder lock and link refusals.
 src/main/update-installer-cache.ts	port	4	Windows only: clears the updater setup cache (%LOCALAPPDATA%/momo-updater) under a process lock after an install. Move with the shell that stages and launches the setup (U1).
 src/main/builtin-packs.test.ts	tooling	-	Vitest suite: built-in skill pack folder selection (bundled vs newer managed copy).
+src/main/rpc-client.test.ts	tooling	-	Vitest suite: a cancellable GUI-side handler called off when its caller's signal aborts, a settled one left alone.

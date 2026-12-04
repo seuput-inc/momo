@@ -4434,8 +4434,14 @@ html[data-gpu="software"] :is(.omp-context-ring, .omp-context-ring > circle) {
 }
 
 /* The ladder. Labels give way in order of how much the icon alone still says, by the TOOLBAR's width:
-   740 the Run chip (a count badge keeps two modes countable), 620 the Run chip's glyphs and the model's effort,
-   500 the model name (last). */
+   740 the Run chip (a count badge keeps two modes countable), 620 the Run chip's glyphs, 360 the model's effort,
+   320 the model name (last). Once the Run chip is its icon the row holds three icons, the model chip, the ring and
+   Send (~420 px with the whole name and effort), so in between the name gives way by truncating, never all at once
+   (the owner, 4 Dec 2026: "이정도 폭에도 모델명이랑 추론강도는 보여줘도 될꺼같은데"). */
+:where(html:not([data-shell="phone"])) .omp-composer-model-label {
+	min-width: 3em;
+}
+
 @container omp-toolbar (max-width: 740px) {
 	.omp-composer-fold-2 {
 		padding-inline: 0.375rem;
@@ -4452,17 +4458,34 @@ html[data-gpu="software"] :is(.omp-context-ring, .omp-context-ring > circle) {
 
 @container omp-toolbar (max-width: 620px) {
 	.omp-composer-glyphs,
+	html[data-shell="phone"] .omp-composer-effort {
+		display: none;
+	}
+}
+
+@container omp-toolbar (max-width: 360px) {
 	.omp-composer-effort {
 		display: none;
 	}
 }
 
-@container omp-toolbar (max-width: 500px) {
+@container omp-toolbar (max-width: 320px) {
 	.omp-composer-fold-4 {
 		padding-inline: 0.375rem;
 	}
 
 	.omp-composer-fold-4 :is(.omp-composer-model-label, .omp-composer-chevron) {
+		display: none;
+	}
+}
+
+@container omp-toolbar (max-width: 500px) {
+	/* The phone's scrolling row keeps its chip compact as before (mobile.css says when its name shows). */
+	html[data-shell="phone"] .omp-composer-fold-4 {
+		padding-inline: 0.375rem;
+	}
+
+	html[data-shell="phone"] .omp-composer-fold-4 .omp-composer-chevron {
 		display: none;
 	}
 
@@ -4478,15 +4501,18 @@ html[data-gpu="software"] :is(.omp-context-ring, .omp-context-ring > circle) {
 }
 
 /* Below this the bash/python and queue badges give their room back (wider up, they truncate): the draft's own
-   `!`/`->` prefix still says it, and the action button stays in the box. A row still too narrow for its controls (a
-   200 % zoom beside the docked sidebar leaves ~110 px) wraps instead of pushing the button past the window's edge: a
-   row that fits is unchanged, and the send cluster keeps the button last, at the right. */
+   `!`/`->` prefix still says it, and the action button stays in the box. */
 @container omp-toolbar (max-width: 440px) {
 	.omp-composer-badge {
 		display: none;
 	}
+}
 
-	/* The phone keeps its one sideways-scrolling row (mobile.css). */
+/* Down to here the model's name gives way by truncating (above). A row still too narrow for its controls (a 200 %
+   zoom beside the docked sidebar leaves ~110 px) wraps instead of pushing the button past the window's edge: a row
+   that fits is unchanged, and the send cluster keeps the button last, at the right. The phone keeps its one
+   sideways-scrolling row (mobile.css). */
+@container omp-toolbar (max-width: 320px) {
 	:where(html:not([data-shell="phone"])) .omp-composer-toolbar,
 	:where(html:not([data-shell="phone"])) .omp-composer-send-cluster {
 		flex-wrap: wrap;

@@ -4,7 +4,7 @@ import type { Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { UsageOverview } from "../../../../shared/usage-overview";
 import { I18nProvider } from "../../../lib/i18n";
-import { ompEntry, overviewOf, usageWindow } from "../../../test-support/usage-overview";
+import { antigravityEntry, ompEntry, overviewOf, usageWindow } from "../../../test-support/usage-overview";
 
 const { document, window, Event, HTMLElement, Node } = parseHTML("<html><body></body></html>");
 Object.assign(globalThis as Record<string, unknown>, {
@@ -66,6 +66,18 @@ describe("the phone sidebar's usage block", () => {
 		expect(panel?.querySelectorAll("[data-usage-entry]")).toHaveLength(2);
 		expect(panel?.querySelector("h2")).toBeNull();
 		expect(panel?.querySelector("[data-usage-manage]")).not.toBeNull();
+	});
+
+	it("follows Detailed / Compact: Antigravity's two weekly pools in Compact, all four windows in Detailed", async () => {
+		overview = overviewOf([antigravityEntry()]);
+		const block = await mount();
+		const row = () => block?.querySelector('[data-usage-entry="acct_agy"]');
+		expect(row()?.querySelectorAll("[data-usage-window]")).toHaveLength(4);
+		const compact = block?.querySelector('[data-usage-mode-option="compact"]') as unknown as { click: () => void };
+		await act(async () => compact.click());
+		const lines = [...(row()?.querySelectorAll("[data-usage-compact-window]") ?? [])];
+		expect(lines.map(line => line.getAttribute("data-usage-compact-window"))).toEqual(["7d:gemini", "7d:3p"]);
+		expect(row()?.querySelector("[data-usage-window]")).toBeNull();
 	});
 
 	it("folds the whole block to its header and remembers it", async () => {

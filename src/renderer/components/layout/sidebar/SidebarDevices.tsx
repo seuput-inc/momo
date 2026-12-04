@@ -30,7 +30,12 @@ import { reviewUnmerged } from "../../../../shared/agent-control";
 import { botRowOwners } from "../../../../shared/bot-row-owners";
 import { ipcErrorCode } from "../../../../shared/ipc-error-codes";
 import type { HostView, SessionKind } from "../../../../shared/ipc-types";
-import { canDeleteSessionRow, isNativeSessionId, nativeDeleteTargetOf } from "../../../../shared/native-session";
+import {
+	canDeleteSessionRow,
+	isNativeSessionId,
+	isNonFileSessionKey,
+	nativeDeleteTargetOf,
+} from "../../../../shared/native-session";
 import { sessionPathOptionsForPlatform } from "../../../../shared/session-path-match";
 import { unsavedSessionKey } from "../../../../shared/session-summary";
 import {
@@ -94,6 +99,7 @@ import { webPwa } from "../../../web/pwa";
 import { botMatches, remoteBotTree, withoutBotFolders, withoutBotWorkers } from "../../bots/bot-view";
 import {
 	anchorFromEvent,
+	anchorFromMenuKey,
 	Button,
 	Collapse,
 	ConfirmDialog,
@@ -557,9 +563,11 @@ function DeviceSessions({
 	const touchInput = useShellInput() === "touch";
 	// Which families the person hid: a hidden family's subagents leave the row's chip (`hasFamilyChip`).
 	const hiddenFamilies = useSidebarSubagentsStore(s => s.hidden);
-	const [rowMenu, setRowMenu] = useState<{ x: number; y: number; items: ContextMenuItem[]; label: string } | null>(
-		null,
-	);
+	// A session row's menu keeps the session, not its items: it is drawn from the live tab and host summary while open,
+	// so a session that starts running disables Close session at once. A project header's menu keeps its items.
+	const [rowMenu, setRowMenu] = useState<
+		({ x: number; y: number; label: string } & ({ items: ContextMenuItem[] } | { session: DeviceSession })) | null
+	>(null);
 	// Where the open row menu stood: the Move to project… list opens in its place.
 	const menuAnchor = useRef({ x: 0, y: 0 });
 	const [moveMenu, setMoveMenu] = useState<{ session: DeviceSession; x: number; y: number } | null>(null);
@@ -923,8 +931,17 @@ function DeviceSessions({
 				.join("\n"),
 			selected: selectionOf(tab?.id).selected,
 			onOpen: () => openSession(child),
-			buttonProps: { tabIndex: -1, "data-roving-item": key },
+			// The same row menu as the host's own rows: the child is the host's session, with the host's paths and rights.
+			buttonProps: {
+				tabIndex: -1,
+				"data-roving-item": key,
+				onKeyDown: event => {
+					const anchor = anchorFromMenuKey(event);
+					if (anchor) openRowMenu(child, anchor, title);
+				},
+			},
 			rowProps: {
+				onContextMenu: event => openRowMenu(child, anchorFromEvent(event), title),
 				"data-active": selectionOf(tab?.id).selected,
 				"data-session-path": child.path,
 				"data-folder-missing": missingFolders.has(child.path) || undefined,
@@ -1096,6 +1113,7 @@ function DeviceSessions({
 				agentHidden: false,
 				canMoveUp: canMoveWithin(list, session.path, -1),
 				canMoveDown: canMoveWithin(list, session.path, 1),
+				idOnly: isNonFileSessionKey(session.path),
 			},
 			actions: {
 				openSplit: () => void openInSplit(session),
@@ -1116,12 +1134,18 @@ function DeviceSessions({
 							},
 							unsplit: () => void useTabsStore.getState().unsplit(tab.id),
 							markUnread: () => useTabsStore.getState().markUnread(tab.id),
-							closeTab: () => void useTabsStore.getState().closeTab(tab.id),
+							// The host refuses it if a turn started after the menu was drawn (`tab.closeIfIdle`).
+							closeTab: () =>
+								void useTabsStore
+									.getState()
+									.closeTab(tab.id, undefined, { rejectIfBusy: true, notifyRefusal: true }),
 						}
 					: {}),
 				rename: () => startRename(session),
 				...(session.path.startsWith("tab:") ? {} : { links: () => setLinksFor(session.path) }),
 				copyTitle: () => void copyText(sessionDisplayLabel(session, t("sidebar.untitled"))),
+				// The path on the host (or a Provider CLI session's ID there); a tab's row before its first write has none.
+				...(session.path.startsWith("tab:") ? {} : { copyPath: () => void copyText(session.path) }),
 				togglePin: editable
 					? () =>
 							void changeLayout({
@@ -1191,6 +1215,10 @@ function DeviceSessions({
 			altHint: !touchInput,
 		});
 	};
+
+	/** Opens a row's menu at `anchor`. */
+	const openRowMenu = (session: DeviceSession, anchor: { x: number; y: number }, label: string) =>
+		setRowMenu({ ...anchor, session, label });
 
 	/**
 	 * The sessions a row's agent opened, as family rows: the host's own, then the tabs the host's windows hold on paired
@@ -1365,6 +1393,11 @@ function DeviceSessions({
 							);
 						},
 						onKeyDown: event => {
+							const anchor = anchorFromMenuKey(event);
+							if (anchor) {
+								openRowMenu(session, anchor, title);
+								return;
+							}
 							// Alt+↑/↓ moves the row in its list, as on this computer's own rows.
 							if (
 								event.altKey &&
@@ -1408,7 +1441,7 @@ function DeviceSessions({
 								label={t("sidebar.sessionMenu")}
 								onClick={event => {
 									const rect = event.currentTarget.getBoundingClientRect();
-									setRowMenu({ x: rect.left, y: rect.bottom + 4, items: menuFor(session), label: title });
+									openRowMenu(session, { x: rect.left, y: rect.bottom + 4 }, title);
 								}}
 								size="sm"
 								tabIndex={-1}
@@ -1422,8 +1455,7 @@ function DeviceSessions({
 						...reorder.rowDrag(session.path, list, tab ? { id: tab.id, shown: current } : undefined),
 						"data-device-session": session.path,
 						"data-flip-key": `session:${session.path}`,
-						onContextMenu: event =>
-							setRowMenu({ ...anchorFromEvent(event), items: menuFor(session), label: title }),
+						onContextMenu: event => openRowMenu(session, anchorFromEvent(event), title),
 						"data-active": active,
 						"data-current": (current && active) || undefined,
 						"data-pane-focus": (active && current && selectionOf(tab?.id).splitShown) || undefined,
@@ -1536,7 +1568,7 @@ function DeviceSessions({
 			{rowMenu && (
 				<ContextMenu
 					ariaLabel={rowMenu.label}
-					items={rowMenu.items.map(item => ({
+					items={("session" in rowMenu ? menuFor(rowMenu.session) : rowMenu.items).map(item => ({
 						...item,
 						onSelect: modifiers => {
 							menuAnchor.current = { x: rowMenu.x, y: rowMenu.y };
@@ -1617,6 +1649,12 @@ function DeviceSessions({
 								muted: false,
 							},
 							actions: {
+								// The row's + in the menu too: a session in a folder that is there, on a host that answers.
+								...(!group.missing && read
+									? { newAgent: () => void onOpen({ cwd: group.cwd, kind: "agent" }) }
+									: {}),
+								// The folder is on the host: its path copies, but no file manager here can open it.
+								copyPath: () => void copyText(group.cwd),
 								...(editable
 									? {
 											togglePin: () =>

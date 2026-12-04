@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex as StdMutex};
 
 use serde_json::json;
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot, watch};
 
 use super::adapter::{AgentAdapter, AgentSession, BoxFuture};
 use super::backends::detect::{
@@ -26,6 +26,9 @@ use super::types::{
 };
 
 const EVENT_CHANNEL_CAPACITY: usize = 256;
+/// How long `stop` waits for the omp it ended to be gone. On Windows a process still running in a folder keeps that
+/// folder from being removed, so a throwaway session's scratch folder goes only after its omp did.
+const STOP_EXIT_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// Builds the exact `omp --mode rpc-ui` invocation spec for a fresh or resumed session.
 pub fn build_omp_command(
@@ -37,7 +40,27 @@ pub fn build_omp_command(
 ) -> CliCommandSpec {
     let mut args = vec!["--mode".to_owned(), "rpc-ui".to_owned()];
 
-    if let Some(entry) = bridge_entry {
+    // A one-off session (`SessionSpec::ephemeral`: automatic titles, prompt suggestions) saves no session file; one
+    // whose model may use no tool (`SessionSpec::disable_tools`) gets stock's `--no-tools` (no built-in tool, MCP,
+    // extension, custom tool or memory) and no extension, skill, rule or LSP, and loads no bridge (stock refuses `-e`
+    // beside `--no-tools`).
+    if spec.ephemeral {
+        args.push("--no-session".to_owned());
+    }
+    if spec.disable_tools {
+        args.extend(
+            [
+                "--no-tools",
+                "--no-extensions",
+                "--no-skills",
+                "--no-rules",
+                "--no-lsp",
+            ]
+            .map(str::to_owned),
+        );
+    }
+
+    if let Some(entry) = bridge_entry.filter(|_| !spec.disable_tools) {
         args.push("-e".to_owned());
         args.push(entry.to_string_lossy().into_owned());
     }
@@ -54,6 +77,11 @@ pub fn build_omp_command(
     if let Some(model) = spec.model.as_deref().filter(|model| !model.is_empty()) {
         args.push("--model".to_owned());
         args.push(model.to_owned());
+    }
+
+    if let Some(level) = spec.effort.as_deref().filter(|level| !level.is_empty()) {
+        args.push("--thinking".to_owned());
+        args.push(level.to_owned());
     }
 
     // Stock omp's own launch flag (`--service-tier`, its OpenAI-family tier); a live tab changes speed through
@@ -109,6 +137,8 @@ struct OmpSessionState {
     kill_tx: Option<oneshot::Sender<()>>,
     resume_handle: Arc<StdMutex<Option<ResumeHandle>>>,
     cwd: PathBuf,
+    /// True once the omp and its process tree are gone.
+    exited: watch::Receiver<bool>,
 }
 
 /// Concrete [`AgentAdapter`] wrapping stock `omp` as an optional execution backend.
@@ -275,6 +305,7 @@ impl OmpAdapter {
 
         let sessions_ref = Arc::clone(&self.sessions);
         let session_id_for_wait = spec.session_id.clone();
+        let (exited_tx, exited) = watch::channel(false);
         tokio::spawn(async move {
             tokio::select! {
                 _ = child.wait() => tree.mark_reaped(),
@@ -282,6 +313,7 @@ impl OmpAdapter {
                     tree.terminate_and_wait(&mut child).await;
                 }
             }
+            exited_tx.send_replace(true);
             let _ = event_tx
                 .send(AgentEvent::SessionStateChanged {
                     state: SessionLifecycleState::Stopped,
@@ -301,6 +333,7 @@ impl OmpAdapter {
             kill_tx: Some(kill_tx),
             resume_handle: shared_handle,
             cwd: spec.cwd.clone(),
+            exited,
         };
         self.sessions
             .lock()
@@ -478,6 +511,9 @@ impl AgentAdapter for OmpAdapter {
                 if let Some(kill_tx) = state.kill_tx.take() {
                     let _ = kill_tx.send(());
                 }
+                // Returns once the omp is gone (bounded), so the caller may remove the folder it ran in.
+                let _ =
+                    tokio::time::timeout(STOP_EXIT_WAIT, state.exited.wait_for(|gone| *gone)).await;
             }
             session.set_pid(None);
             session.set_state(SessionLifecycleState::Stopped);
@@ -522,6 +558,95 @@ mod tests {
                 "--no-title",
             ]
         );
+    }
+
+    /// An automatic title asked of an OMP `fastHelper`: stock keeps no session file, offers no tool, extension, skill
+    /// or LSP, and no bridge loads.
+    #[test]
+    fn a_throwaway_session_saves_nothing_and_loads_no_tools_or_bridge() {
+        let mut spec = SessionSpec::new("momo-title-1", PathBuf::from("/tmp/momo-title-x"));
+        spec.model = Some("anthropic/claude-haiku-4-5".to_owned());
+        spec.ephemeral = true;
+        spec.disable_tools = true;
+        let bridge = PathBuf::from("/app/resources/gui-bridge/index.ts");
+        assert_eq!(
+            build_omp_command(PathBuf::from("omp"), &spec, None, Some(&bridge), false).args,
+            [
+                "--mode",
+                "rpc-ui",
+                "--no-session",
+                "--no-tools",
+                "--no-extensions",
+                "--no-skills",
+                "--no-rules",
+                "--no-lsp",
+                "--model",
+                "anthropic/claude-haiku-4-5",
+            ]
+        );
+    }
+
+    /// `stop` returns only after the omp is gone, so a throwaway title session's scratch folder (its working folder)
+    /// can be removed at once; on Windows a process still running there would keep it (a sharing violation).
+    #[tokio::test]
+    async fn stop_waits_for_the_omp_to_exit_before_returning() {
+        let bin = tempfile::tempdir().unwrap();
+        #[cfg(windows)]
+        let fake = {
+            let path = bin.path().join("fake-omp.cmd");
+            std::fs::write(&path, "@echo off\r\nping -n 60 127.0.0.1 >nul\r\n").unwrap();
+            path
+        };
+        #[cfg(not(windows))]
+        let fake = {
+            use std::os::unix::fs::PermissionsExt;
+            let path = bin.path().join("fake-omp.sh");
+            std::fs::write(&path, "#!/bin/sh\nsleep 60\n").unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            path
+        };
+        let scratch = tempfile::tempdir().unwrap();
+        let cwd = scratch.path().join("momo-title-run");
+        std::fs::create_dir(&cwd).unwrap();
+        let adapter = OmpAdapter::new().with_binary(fake);
+        let mut spec = SessionSpec::new("momo-title-7", &cwd);
+        spec.ephemeral = true;
+        let mut session = adapter.start(spec).await.unwrap();
+        let pid = session.pid().expect("the fake omp runs");
+        adapter.stop(&mut session).await.unwrap();
+        #[cfg(unix)]
+        assert!(
+            !crate::sys::alive(pid),
+            "the omp was reaped before stop returned"
+        );
+        #[cfg(windows)]
+        let _ = pid;
+        std::fs::remove_dir(&cwd).expect("nothing runs in the folder any more");
+    }
+
+    /// The prompt suggestion on an OMP fast helper: no session file, stock's `--no-tools` (and no extension, which stock
+    /// refuses beside it, even when the adapter has a bridge), no skills or rules, the role's effort as `--thinking`.
+    #[test]
+    fn a_one_off_session_without_tools_saves_nothing_and_loads_nothing() {
+        let bridge = PathBuf::from("/app/resources/gui-bridge/index.ts");
+        let mut spec = SessionSpec::new("momo-suggest", PathBuf::from("/tmp/momo-suggest-1"));
+        spec.model = Some("anthropic/claude-haiku-4-5".to_owned());
+        let normal =
+            build_omp_command(PathBuf::from("omp"), &spec, None, Some(&bridge), false).args;
+        for flag in ["--no-session", "--no-tools", "--thinking"] {
+            assert!(!normal.iter().any(|arg| arg == flag), "{flag}: {normal:?}");
+        }
+        assert!(normal.iter().any(|arg| arg == "-e"));
+        spec.ephemeral = true;
+        spec.disable_tools = true;
+        spec.effort = Some("low".to_owned());
+        let args = build_omp_command(PathBuf::from("omp"), &spec, None, Some(&bridge), false).args;
+        for flag in ["--no-session", "--no-tools", "--no-skills", "--no-rules"] {
+            assert!(args.iter().any(|arg| arg == flag), "{flag}: {args:?}");
+        }
+        assert!(!args.iter().any(|arg| arg == "-e"), "{args:?}");
+        let at = args.iter().position(|arg| arg == "--thinking").unwrap();
+        assert_eq!(args[at + 1], "low");
     }
 
     #[test]

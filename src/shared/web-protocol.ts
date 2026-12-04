@@ -10,9 +10,11 @@ import type { IpcErrorCode } from "./ipc-error-codes";
  * channels a page read its rows' live state from (`sessions:hosted`, `sessions:live`) with the session summaries, so
  * an older page against a newer host showed a session's run only once a tap opened its tab. 3: a large picture of a
  * transcript reaches the page as `ImageContent.blobUrl`, not as bytes inside a frame (main/web/page-images.ts); an
- * older page would draw such a picture as unavailable. 4: metered invokes need a logical request id.
+ * older page would draw such a picture as unavailable. 4: metered invokes need a logical request id. 5:
+ * `web:device.uiPrefs.set` takes one key (`{key, value}`), not the whole record: an older host would store the pair as
+ * the record and lose the device's other prefs, and a newer host refuses an older page's whole record.
  */
-export const WEB_PROTOCOL_VERSION = 4;
+export const WEB_PROTOCOL_VERSION = 5;
 
 /** Where a paired page fetches what the host keeps for it instead of sending it in a frame (`/blob/<token>`). */
 export const WEB_BLOB_URL_PREFIX = "/blob/";

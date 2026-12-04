@@ -130,12 +130,13 @@ pub(crate) fn account_claude_fast(
     backend: BackendId,
     model_id: &str,
 ) -> bool {
-    let tiers = account_id
+    let descriptor = account_id
         .and_then(crate::accounts::get_registered_account)
         .filter(|a| a.enabled && a.backend == backend)
-        .and_then(|a| a.cached_models.into_iter().find(|m| m.id == model_id))
-        .and_then(|m| m.service_tiers);
-    speed_support(backend, model_id, None, tiers.as_deref()).fast
+        .and_then(|a| a.cached_models.into_iter().find(|m| m.answers_to(model_id)));
+    let (model_id, tiers) =
+        descriptor.map_or((model_id.to_owned(), None), |m| (m.id, m.service_tiers));
+    speed_support(backend, &model_id, None, tiers.as_deref()).fast
 }
 
 /// The tier ids a provider reported for a model (Codex `serviceTiers[].id`, an OpenAI-compatible `/models` row's

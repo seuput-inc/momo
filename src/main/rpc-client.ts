@@ -45,8 +45,11 @@ export function promptDidNotInvokeAgent(response: RpcResponse): boolean {
 }
 
 export interface RpcClientOptions {
-	/** Sends a stock command to omp and resolves with its response; `Number.POSITIVE_INFINITY`: no deadline. */
-	send: (command: RpcCommand, timeoutMs: number) => Promise<RpcResponse>;
+	/**
+	 * Sends a stock command to omp and resolves with its response; `Number.POSITIVE_INFINITY`: no deadline. `signal`
+	 * calls the request off when its caller stopped waiting (the lane drops it, as on a timeout).
+	 */
+	send: (command: RpcCommand, timeoutMs: number, signal?: AbortSignal) => Promise<RpcResponse>;
 	timeout?: number;
 	/** Answers a GUI-side command, or returns undefined to forward it to omp. */
 	local?: (
@@ -70,15 +73,27 @@ export class RpcClient {
 
 	/**
 	 * Send a command (GUI-side handler first) and await its correlated response. Optional per-call timeout;
-	 * `Number.POSITIVE_INFINITY`: no deadline, for a GUI-side handler as for omp.
+	 * `Number.POSITIVE_INFINITY`: no deadline, for a GUI-side handler as for omp. `signal` reaches a stock command, and
+	 * calls a cancellable GUI-side handler off as its timeout does (a paired caller gone during ✨: no late title).
 	 */
-	command(cmd: RpcCommand, timeoutMs?: number): Promise<RpcResponse> {
+	command(cmd: RpcCommand, timeoutMs?: number, signal?: AbortSignal): Promise<RpcResponse> {
 		// Always a fresh id: renderer-chosen ids are only unique per window, except caller-allocated wire `gui-m-*` ids.
 		const id = typeof cmd.id === "string" && cmd.id.startsWith("gui-m-") ? cmd.id : `gui-${++this.#nextId}`;
 		const local = this.#local?.({ ...cmd, id }, timeoutMs);
-		if (!local) return this.stock(cmd, timeoutMs);
+		if (!local) return this.stock(cmd, timeoutMs, signal);
 		const timeout = timeoutMs ?? this.#timeout;
 		const response = "response" in local ? local.response : local;
+		if (signal && "cancel" in local) {
+			if (signal.aborted) local.cancel();
+			else {
+				const cancel = () => local.cancel();
+				signal.addEventListener("abort", cancel, { once: true });
+				response.then(
+					() => signal.removeEventListener("abort", cancel),
+					() => signal.removeEventListener("abort", cancel),
+				);
+			}
+		}
 		// setTimeout would read Infinity as 1 ms.
 		if (!Number.isFinite(timeout)) return response;
 		const { promise, resolve, reject } = Promise.withResolvers<RpcResponse>();
@@ -91,10 +106,10 @@ export class RpcClient {
 	}
 
 	/** Send straight to omp, bypassing GUI-side handlers. `Number.POSITIVE_INFINITY`: no deadline (only an answer or the omp's end settles it). */
-	async stock(cmd: RpcCommand, timeoutMs?: number): Promise<RpcResponse> {
+	async stock(cmd: RpcCommand, timeoutMs?: number, signal?: AbortSignal): Promise<RpcResponse> {
 		// The omp this client was made for is gone: a command no longer reaches the tab's next omp.
 		if (this.#retired) throw new Error("Sidecar disconnected");
-		return this.#send(cmd, timeoutMs ?? this.#timeout);
+		return this.#send(cmd, timeoutMs ?? this.#timeout, signal);
 	}
 
 	retire(): void {

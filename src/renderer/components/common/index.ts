@@ -27,6 +27,7 @@ export { Collapse } from "./Collapse";
 export { ConfirmDialog, type ConfirmDialogProps } from "./ConfirmDialog";
 export {
 	anchorFromEvent,
+	anchorFromMenuKey,
 	ContextMenu,
 	type ContextMenuAnchor,
 	type ContextMenuItem,

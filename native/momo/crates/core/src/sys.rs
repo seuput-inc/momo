@@ -458,6 +458,20 @@ pub fn procargs(pid: u32, buffer: &mut [u8]) -> Option<&[u8]> {
     (read == 0).then(|| &buffer[..size.min(buffer.len())])
 }
 
+/// The process macOS holds responsible for `pid` (`responsibility_get_pid_responsible_for_pid`, libSystem; what
+/// Activity Monitor groups an app's helpers by): a WKWebView's WebContent, GPU and Networking services are started by
+/// launchd (parent 1), yet the app that asked for them is responsible for them. None when the call names no process.
+#[cfg(target_os = "macos")]
+pub fn responsible_pid(pid: u32) -> Option<u32> {
+    unsafe extern "C" {
+        fn responsibility_get_pid_responsible_for_pid(pid: libc::pid_t) -> libc::pid_t;
+    }
+    let pid = libc::pid_t::try_from(pid).ok()?;
+    // SAFETY: the call takes a pid by value and returns one; it touches no memory of ours.
+    let responsible = unsafe { responsibility_get_pid_responsible_for_pid(pid) };
+    u32::try_from(responsible).ok().filter(|&found| found > 0)
+}
+
 /// `phys_footprint` of `pid` (`proc_pid_rusage`, `RUSAGE_INFO_V4`): what Activity Monitor's Memory column and
 /// `footprint` show, its compressed and swapped pages included. None for a process this user may not read (another
 /// user's, as launchd) and one that is gone.

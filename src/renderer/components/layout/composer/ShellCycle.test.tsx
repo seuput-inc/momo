@@ -66,7 +66,7 @@ function topLevelRule(selector: string): string {
 describe("narrow composer toolbar", () => {
 	it("keeps the model chip's glyph and folds its name last, by the toolbar's own width", () => {
 		expect(inputArea).toMatch(/data-model-chip[\s\S]{0,600}<Cpu/);
-		const narrow = containerBlocks("omp-toolbar (max-width: 500px)");
+		const narrow = containerBlocks("omp-toolbar (max-width: 320px)");
 		expect(narrow).toMatch(/\.omp-composer-fold-4[^{]*\.omp-composer-model-label/);
 		// The toolbar is its own container: nothing about it hangs on the workspace's width any more.
 		expect(topLevelRule(".omp-composer-box:has(> .omp-composer-toolbar)")).toContain("container: omp-toolbar");
@@ -74,12 +74,21 @@ describe("narrow composer toolbar", () => {
 			expect(containerBlocks(query)).not.toContain(".omp-composer");
 	});
 
-	it("folds the labels in three levels by the toolbar's width: run chip, glyphs and effort, model name", () => {
+	it("folds the labels by the toolbar's width: run chip, glyphs, then the model's effort and name only when tight", () => {
 		expect(containerBlocks("omp-toolbar (max-width: 740px)")).toContain(".omp-composer-fold-2");
-		expect(containerBlocks("omp-toolbar (max-width: 620px)")).toMatch(
-			/\.omp-composer-glyphs[\s\S]*\.omp-composer-effort/,
-		);
-		expect(containerBlocks("omp-toolbar (max-width: 500px)")).toContain(".omp-composer-fold-4");
+		expect(containerBlocks("omp-toolbar (max-width: 620px)")).toContain(".omp-composer-glyphs");
+		// A 490 px composer (the owner's screenshot, 4 Dec 2026) has room for the name and effort: neither folds there.
+		for (const width of [620, 500, 440]) {
+			const block = containerBlocks(`omp-toolbar (max-width: ${width}px)`);
+			expect(block.replace(/html\[data-shell="phone"\][^{]*\{[^}]*\}/g, "")).not.toMatch(
+				/\.omp-composer-effort|\.omp-composer-model-label/,
+			);
+		}
+		expect(containerBlocks("omp-toolbar (max-width: 360px)")).toContain(".omp-composer-effort");
+		expect(containerBlocks("omp-toolbar (max-width: 320px)")).toContain(".omp-composer-fold-4");
+		// In between the name truncates: the chip and its cluster can shrink (Button's own `shrink-0` overridden).
+		expect(inputArea).toMatch(/omp-composer-chip omp-composer-fold-4 min-w-0 max-w-64 shrink!/);
+		expect(inputArea).toMatch(/omp-composer-send-cluster flex min-w-0 shrink /);
 	});
 
 	it("paints an active chip by data-active, never by a utility class", () => {

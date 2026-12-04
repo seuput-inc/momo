@@ -325,6 +325,8 @@ export function isVisibleTranscriptMessage(message: AgentMessage): boolean {
 		return true;
 	}
 	if (message.errorMessage || message.steering) return true;
+	// A failed end says so even without an error message: the turn's card reads it as failed.
+	if (message.role === "assistant" && message.stopReason === "error") return true;
 	return messageContent(message).some(block => {
 		switch (block.type) {
 			case "text":
@@ -1007,7 +1009,11 @@ export function workTurns(
 			const { message } = row;
 			if (message.role === "user" && !message.steering) current = undefined;
 			else if (message.role === "assistant" && (message.stopReason === "error" || isRestartNotice(message)))
-				current.failedEnd = true;
+				// An error stock's auto-retry answered past is no end of the turn.
+				current.failedEnd = current.failedEnd || message.retryRecovery?.status !== "recovered";
+			else if (message.role === "assistant" && message.stopReason !== "aborted" && !message.errorMessage)
+				// A reply after the error answered the turn: it did not end failed.
+				current.failedEnd = false;
 		}
 	}
 	if (current) current.open = true;

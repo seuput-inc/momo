@@ -21,6 +21,7 @@ import { creditSpendEnabled } from "../shared/credit-spend";
 import { parseDefaultBrowser, resolveAgentBrowser } from "../shared/default-browser";
 import { eccEnabled } from "../shared/ecc";
 import type { IpcAgentBackendId } from "../shared/ipc-types";
+import { resumeOwnerOf } from "../shared/native-session";
 import type { SpeedMode } from "../shared/orchestration";
 import { pstackEnabled } from "../shared/pstack";
 import { deviceLanguageTag, replyLanguageName, resolveReplyLanguage } from "../shared/reply-language";
@@ -134,6 +135,8 @@ export interface LocalSidecarDeps {
 	ledgerFile?: string;
 	/** The journal of the person's queued messages (`SidecarOptions.heldQueueFile`). Absent: kept in memory (tests). */
 	heldQueueFile?: string;
+	/** Where a tab on another backend keeps its last prompt suggestion across a relaunch (`SidecarOptions.suggestFile`). Absent: not kept (tests). */
+	suggestFile?: string;
 	/** Test seam: the lanes' clocks (`SidecarOptions.tuning`). */
 	tuning?: SidecarOptions["tuning"];
 	/** Saved default execution backend for new local tabs when none is specified explicitly. */
@@ -234,6 +237,11 @@ export interface RestoredTabAccountSpec {
 	model?: string;
 	subProvider?: string | null;
 	role?: "defaultCoordinator" | "worker" | "review" | "fastHelper";
+	/**
+	 * A restored tab of another backend's title and who set it, as its saved layout kept them: a name typed before
+	 * the session had a resume handle to carry it (`sidecar/auto_title.rs`).
+	 */
+	sessionTitle?: { text: string; source: string };
 }
 
 export type LocalSidecarFactory = (
@@ -308,6 +316,8 @@ export function localSidecarFactory(deps: LocalSidecarDeps): LocalSidecarFactory
 		const existingChat = Boolean(
 			backend || botChat?.botChatSessionPath || (!fresh && !web && !origin && !isWorkerTab),
 		);
+		// The account a reopened conversation's handle records as its owner (`metadata.accountId`); none for OMP.
+		const handleOwner = savedBackend.kind === "omp" ? undefined : resumeOwnerOf(resumeHandle);
 		const selectAccount = () => {
 			if (hasRegisteredAccounts === false) return undefined;
 			if (restoredAccount?.accountId) {
@@ -320,6 +330,11 @@ export function localSidecarFactory(deps: LocalSidecarDeps): LocalSidecarFactory
 				// A CLI thread may be private to the removed account. Wait for an explicit switch.
 				if (savedBackend.kind !== "omp") return undefined;
 			}
+			// A conversation reopened by its handle (a paired device's closed tab on its host, a closed-tab entry) runs on
+			// the account that owns it (`metadata.accountId`), while that account is enabled here with the handle's
+			// backend. Without it the tab waits for an explicit pick: no other account (a role's, the default) resumes it,
+			// or a Direct API journal would go to that account's server and a CLI thread another home keeps would not open.
+			if (handleOwner) return ownerSelection(handleOwner, savedBackend);
 			if (!botChat && restoredAccount?.role) {
 				const role = deps.resolveRoleSelection?.(restoredAccount.role);
 				if (role) return role;
@@ -334,6 +349,10 @@ export function localSidecarFactory(deps: LocalSidecarDeps): LocalSidecarFactory
 				if (worker) return worker;
 			}
 			return deps.defaultCoordinatorSelection?.();
+		};
+		const ownerSelection = (owner: string, wanted: IpcAgentBackendId) => {
+			const selection = deps.resolveAccountSelection?.({ accountId: owner });
+			return selection && ipcBackendsEqual(selection.backend, wanted) ? selection : undefined;
 		};
 		const activeSelection = selectAccount();
 		const deferUntilAccount = hasRegisteredAccounts !== undefined && !activeSelection;
@@ -402,6 +421,10 @@ export function localSidecarFactory(deps: LocalSidecarDeps): LocalSidecarFactory
 				: {}),
 			...(effectiveBackend ? { backend: effectiveBackend } : {}),
 			...(deferUntilAccount ? { deferUntilAccount: true } : {}),
+			// A tab held for the account that owns its handle asks for it again on a restart (enabled again meanwhile).
+			...(deferUntilAccount && handleOwner
+				? { resolveHeldAccount: () => ownerSelection(handleOwner, savedBackend) }
+				: {}),
 			...(!deferUntilAccount && effectiveAccountId ? { accountId: effectiveAccountId } : {}),
 			...(!deferUntilAccount && effectiveModel ? { model: effectiveModel } : {}),
 			...(!deferUntilAccount && effectiveSubProvider !== undefined ? { subProvider: effectiveSubProvider } : {}),
@@ -411,9 +434,13 @@ export function localSidecarFactory(deps: LocalSidecarDeps): LocalSidecarFactory
 			...(!deferUntilAccount && activeSelection?.speed ? { speed: activeSelection.speed } : {}),
 			...(!deferUntilAccount && activeSelection?.effort ? { effort: activeSelection.effort } : {}),
 			orchestrationRole: requestedRole,
+			...(restoredAccount?.sessionTitle ? { sessionTitle: restoredAccount.sessionTitle } : {}),
 			...(resolveInitialBackend ? { resolveInitialBackend } : {}),
+			// Only the account that owns the handle resumes it (Rust's `compatible_with_account` checks the same).
 			...(resumeHandle !== undefined &&
-			(!activeSelection || !backend || ipcBackendsEqual(backend, activeSelection.backend))
+			(!activeSelection ||
+				((!backend || ipcBackendsEqual(backend, activeSelection.backend)) &&
+					(!handleOwner || handleOwner === activeSelection.accountId)))
 				? { resumeHandle }
 				: {}),
 			itemWorkerTab,
@@ -539,6 +566,7 @@ export function localSidecarFactory(deps: LocalSidecarDeps): LocalSidecarFactory
 			...(deps.startQueue ? { startQueue: deps.startQueue } : {}),
 			...(deps.ledgerFile ? { ledgerFile: deps.ledgerFile } : {}),
 			...(deps.heldQueueFile ? { heldQueueFile: deps.heldQueueFile } : {}),
+			...(deps.suggestFile ? { suggestFile: deps.suggestFile } : {}),
 			...(deps.tuning ? { tuning: deps.tuning } : {}),
 			...(deps.sessionProcesses ? { sessionProcesses: deps.sessionProcesses } : {}),
 			// Test seam: the slow-start parity surface (e2e/parity.e2e.ts) waits seconds, not START_SLOW_MS.

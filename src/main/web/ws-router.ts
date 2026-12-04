@@ -35,7 +35,7 @@ import { CORE_EXITED, type CoreProcess, core } from "../core/process";
 import { deliverOnce } from "../delivery-ledger";
 import { removedModeRefusal } from "../local/modes";
 import { machineModelNotStarted, type PeerQuota } from "../remote/peer-quota";
-import { commandUsesModel } from "../remote/quota-commands";
+import { commandUsesModel, isHostOnlyCommand } from "../remote/quota-commands";
 import type { BlobStore } from "./blobs";
 import type { WebDevice, WebDevices } from "./devices-store";
 import { IPC_POLICY, rpcCommandPermission } from "./ipc-policy";
@@ -619,6 +619,9 @@ export class WsRouter {
 			const needed = rpcCommandPermission(rpc.command);
 			if (needed && !device.grants.includes(needed))
 				throw codedError("web_forbidden", `${rpc.command.type} requires ${needed}`);
+			// Main's own prompt-suggestion plumbing to a tab on another backend (`HOST_ONLY_COMMANDS`).
+			if (isHostOnlyCommand(rpc.command.type))
+				throw codedError("web_forbidden", `${rpc.command.type} is set by this computer only`);
 			const refusal = removedModeRefusal(rpc.command);
 			if (refusal) return { type: "response", success: false, error: refusal, code: "mode_removed" };
 			if (rpc.command.type === "prompt" && rpc.command.deliveryId !== undefined) {

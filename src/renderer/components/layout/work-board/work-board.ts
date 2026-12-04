@@ -42,9 +42,9 @@ export function workBoardFits(paneWidth: number): boolean {
 
 /**
  * The narrowest transcript a sideways tablet keeps beside the docked board. Picked by what still reads (20 Oct 2026,
- * dev harness `?stress=1`, ko, 1 px steps): the composer's toolbar is the box less its 2 px border, and at 500 px
- * (`@container omp-toolbar (max-width: 500px)`, components.css) the model chip loses its name, so the box needs
- * 503. At 504 px the five-column table still fits without scrolling sideways (notes wrap to 3 lines; 5 at 466,
+ * dev harness `?stress=1`, ko, 1 px steps): the composer's toolbar is the box less its 2 px border; the model chip
+ * now keeps its name down to 320 px (`@container omp-toolbar (max-width: 320px)`, components.css), well inside this
+ * floor, which the transcript's own content still sets at 503. At 504 px the five-column table still fits without scrolling sideways (notes wrap to 3 lines; 5 at 466,
  * 8 at 419), a diff's 61-column paths fit, the work card's head stays one line and the toolbar one row.
  */
 export const WORK_BOARD_MIN_TRANSCRIPT = 503;

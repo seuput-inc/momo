@@ -2761,6 +2761,8 @@ async fn ensure_acp_session(
             ProviderCliKind::Antigravity,
             &runtime.binary,
         )?;
+        // Counted under this chat tab's row in the resources view until the child is reaped.
+        let live_cli = crate::procs::live_cli::register(&runtime.spec.session_id, child.id());
         let mut child_stdin = child.stdin.take().ok_or_else(|| AgentError::SpawnFailed {
             message: "agy acp child stdin pipe unavailable".to_owned(),
         })?;
@@ -2872,8 +2874,17 @@ async fn ensure_acp_session(
                             );
                             continue;
                         }
-                        if runtime_sup.current_approval_mode() == ApprovalMode::ReadOnly {
-                            let decision = if is_read_only_safe_permission(&params) {
+                        // A session whose model may use no tool (`SessionSpec::disable_tools`: automatic titles,
+                        // prompt suggestions) refuses every request, never shown or granted; read-only mode lets only
+                        // reads through.
+                        if runtime_sup.spec.disable_tools
+                            || runtime_sup.current_approval_mode() == ApprovalMode::ReadOnly
+                        {
+                            let decision = if runtime_sup.spec.disable_tools {
+                                ApprovalDecision::Deny {
+                                    reason: Some("This session runs no tools".to_owned()),
+                                }
+                            } else if is_read_only_safe_permission(&params) {
                                 ApprovalDecision::AllowOnce
                             } else {
                                 ApprovalDecision::Deny {
@@ -3016,6 +3027,7 @@ async fn ensure_acp_session(
                 shutdown_requested,
             )
             .await;
+            drop(live_cli);
 
             {
                 let mut slot = runtime_sup
@@ -3477,7 +3489,10 @@ impl AgentAdapter for AntigravityCliAdapter {
         let backend = self.id();
         let caps = self.capabilities();
         let sessions = Arc::clone(&self.sessions);
-        let journal_store = self.journal_store.clone();
+        // An ephemeral session (`SessionSpec::ephemeral`) leaves no journal of Momo's behind. agy itself keeps its
+        // conversation (ACP has no delete; `session/close` at stop is all it offers), so a one-off session's lives on
+        // only in agy's own list.
+        let journal_store = self.journal_store.clone().filter(|_| !spec.ephemeral);
         Box::pin(async move {
             // A CLI that is missing is installed now (a new chat, a resumed one, a bot or a worker alike).
             let (binary, is_windows, cli_hold) =
@@ -5095,6 +5110,86 @@ done"#,
         (dir, adapter, session, events)
     }
 
+    /// An Antigravity tab starts no process until its first turn; the `agy acp` child that turn starts, and what it
+    /// started, count once under the tab's chat row (the backend registers it under the sidecar's lane id, the read
+    /// lists the tab by its own id with that lane beside it) and not under the app, until the tab stops it.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn acp_child_counts_under_its_chat_from_its_first_turn_until_stopped() {
+        use crate::procs::live_cli::of_lane;
+        use crate::procs::workspaces::live_cli_reads::{chat, places, read, until_counted};
+
+        const TAB: &str = "ui-tab-agy-1";
+        const LANE: &str = "lane-uuid-agy-998";
+        const AGY: &str = "antigravity";
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().to_string_lossy().into_owned();
+        let body = format!(
+            "sleep 30 </dev/null >/dev/null 2>&1 &\n{}",
+            fake_acp_script(dir.path(), "edit")
+        );
+        let adapter = AntigravityCliAdapter::with_binary(fake_agy(dir.path(), "1.5.23", &body));
+        let mut spec = SessionSpec::new(LANE, dir.path());
+        spec.approval_mode = ApprovalMode::FullAccess;
+        let mut session = adapter.start(spec).await.unwrap();
+        let mut events = session.take_events().unwrap();
+        assert_eq!(session.pid(), None);
+        let before = read(TAB, LANE, AGY, &folder).await;
+        assert_eq!(
+            chat(&before, TAB).map(|s| s.footprint.process_count),
+            Some(0),
+            "{before:?}"
+        );
+
+        adapter
+            .send_turn(&session, TurnInput::text("edit the file"))
+            .await
+            .unwrap();
+        until_finished(&mut events).await;
+        let live = of_lane(LANE);
+        assert_eq!(
+            live.len(),
+            1,
+            "the ACP child outlives the turn as the lane's CLI"
+        );
+        assert!(of_lane(TAB).is_empty());
+        let acp = live[0];
+        let running = until_counted(TAB, LANE, AGY, &folder, 2).await;
+        assert_eq!(
+            places(&running, acp),
+            vec![format!("chat:{TAB}")],
+            "{running:?}"
+        );
+        let descendant = chat(&running, TAB)
+            .unwrap()
+            .footprint
+            .top_processes
+            .iter()
+            .find(|p| p.ppid == acp)
+            .expect("what the ACP child started is the chat's");
+        assert_eq!(
+            places(&running, descendant.pid),
+            vec![format!("chat:{TAB}")]
+        );
+
+        adapter.stop(&mut session).await.unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !of_lane(LANE).is_empty() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the stopped ACP child stayed registered"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        let after = read(TAB, LANE, AGY, &folder).await;
+        assert!(places(&after, acp).is_empty(), "{after:?}");
+        assert_eq!(
+            chat(&after, TAB).map(|s| s.footprint.process_count),
+            Some(0),
+            "{after:?}"
+        );
+    }
+
     #[cfg(unix)]
     #[tokio::test]
     async fn acp_full_access_runs_tools_without_prompts_or_mode_notice() {
@@ -5286,6 +5381,41 @@ done"#,
         adapter.stop(&mut session).await.unwrap();
     }
 
+    /// A session without tools (`SessionSpec::disable_tools`, the prompt suggestion) refuses every permission request
+    /// at once, even under Ask, and an ephemeral one keeps no journal of Momo's.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_session_without_tools_refuses_every_request_and_keeps_no_journal() {
+        let dir = tempfile::tempdir().unwrap();
+        let journal = dir.path().join("journal");
+        let store = Arc::new(JournalStore::new(&journal));
+        let body = fake_acp_script(dir.path(), "execute");
+        let adapter = AntigravityCliAdapter::with_binary(fake_agy(dir.path(), "1.5.23", &body))
+            .with_journal_store(Arc::clone(&store));
+        let mut spec = SessionSpec::new("momo-suggest", dir.path());
+        spec.approval_mode = ApprovalMode::Ask;
+        spec.ephemeral = true;
+        spec.disable_tools = true;
+        let mut session = adapter.start(spec).await.unwrap();
+        let mut events = session.take_events().unwrap();
+        adapter
+            .send_turn(&session, TurnInput::text("suggest"))
+            .await
+            .unwrap();
+        let seen = until_finished(&mut events).await;
+        assert!(
+            !seen
+                .iter()
+                .any(|e| matches!(e, AgentEvent::ApprovalRequested { .. })),
+            "no card for a session without tools: {seen:?}"
+        );
+        assert!(!dir.path().join("edited.txt").exists());
+        let rpc_log = std::fs::read_to_string(dir.path().join("rpc.log")).unwrap();
+        assert!(rpc_log.contains(r#""optionId":"reject-once""#), "{rpc_log}");
+        adapter.stop(&mut session).await.unwrap();
+        assert_eq!(std::fs::read_dir(&journal).map_or(0, Iterator::count), 0);
+    }
+
     #[cfg(unix)]
     #[tokio::test]
     async fn acp_read_only_auto_denies_mutating_requests_without_card() {
@@ -5312,6 +5442,39 @@ done"#,
         assert!(!dir.path().join("edited.txt").exists());
         let rpc_log = std::fs::read_to_string(dir.path().join("rpc.log")).unwrap();
         assert!(rpc_log.contains(r#""modeId":"plan""#), "{rpc_log}");
+        assert!(rpc_log.contains(r#""optionId":"reject-once""#), "{rpc_log}");
+        adapter.stop(&mut session).await.unwrap();
+    }
+
+    /// An automatic title's throwaway session: even in Ask, a tool request is refused at once, never shown as a card
+    /// and never run.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn acp_throwaway_session_refuses_every_tool_request_without_card() {
+        let dir = tempfile::tempdir().unwrap();
+        let body = fake_acp_script(dir.path(), "execute");
+        let adapter = AntigravityCliAdapter::with_binary(fake_agy(dir.path(), "1.5.23", &body));
+        let mut spec = SessionSpec::new("momo-title-1", dir.path());
+        spec.approval_mode = ApprovalMode::Ask;
+        spec.ephemeral = true;
+        spec.disable_tools = true;
+        let mut session = adapter.start(spec).await.unwrap();
+        let mut events = session.take_events().unwrap();
+
+        adapter
+            .send_turn(&session, TurnInput::text("name this chat"))
+            .await
+            .unwrap();
+        let seen = until_finished(&mut events).await;
+
+        assert!(
+            !seen
+                .iter()
+                .any(|e| matches!(e, AgentEvent::ApprovalRequested { .. })),
+            "{seen:?}"
+        );
+        assert!(!dir.path().join("edited.txt").exists());
+        let rpc_log = std::fs::read_to_string(dir.path().join("rpc.log")).unwrap();
         assert!(rpc_log.contains(r#""optionId":"reject-once""#), "{rpc_log}");
         adapter.stop(&mut session).await.unwrap();
     }

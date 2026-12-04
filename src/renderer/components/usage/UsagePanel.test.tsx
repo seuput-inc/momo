@@ -3,15 +3,18 @@ import { act } from "react";
 import type { Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { UsageReport } from "../../../shared/rpc-types";
-import type {
-	UsageHistory,
-	UsageOverview,
-	UsageRefreshRequest,
-	UsageSort,
-	UsageWindowInfo,
-} from "../../../shared/usage-overview";
+import type { UsageHistory, UsageOverview, UsageRefreshRequest, UsageSort } from "../../../shared/usage-overview";
 import { I18nProvider } from "../../lib/i18n";
-import { cliEntry, DAY, HOUR, ompEntry, overviewOf, usageWindow } from "../../test-support/usage-overview";
+import {
+	antigravityEntry,
+	antigravityWindows,
+	cliEntry,
+	DAY,
+	HOUR,
+	ompEntry,
+	overviewOf,
+	usageWindow,
+} from "../../test-support/usage-overview";
 
 const { document, window, Event, HTMLElement, Node } = parseHTML("<html><body></body></html>");
 Object.assign(globalThis as Record<string, unknown>, {
@@ -36,9 +39,10 @@ const getUsage = vi.fn(async (_refresh?: boolean) => ({
 	data: { reports },
 }));
 const prefsSet = vi.fn(async (_key: string, _value: unknown) => {});
+const prefsGet = vi.fn(async (_key?: string): Promise<unknown> => undefined);
 Reflect.set(window, "omp", {
 	rpc: { getUsage },
-	prefs: { get: vi.fn(async () => undefined), set: prefsSet },
+	prefs: { get: prefsGet, set: prefsSet },
 	usage: { overview: overviewCall, history: historyCall, refresh: refreshCall },
 });
 
@@ -98,41 +102,9 @@ async function openDetail(row: Element | undefined): Promise<Element | null> {
 	return detailPanel();
 }
 
-/** Antigravity's four pool windows as the core reads them from `agy -p /usage`, in agy's order. */
-function antigravityWindows(): UsageWindowInfo[] {
-	const pool = (id: string, kind: "weekly" | "five_hour", used: number, group: string, resetsIn?: number) => ({
-		id,
-		kind,
-		label: "",
-		used,
-		...(resetsIn ? { resetsAtMs: Date.now() + resetsIn } : {}),
-		durationMs: kind === "weekly" ? 7 * DAY : 5 * HOUR,
-		status: "ok" as const,
-		group,
-	});
-	return [
-		pool("7d:gemini", "weekly", 0.2, "Gemini", 5 * DAY + 2 * HOUR),
-		pool("5h:gemini", "five_hour", 0.01, "Gemini", 4 * HOUR),
-		pool("7d:3p", "weekly", 0.5, "Claude/GPT", 2 * DAY + 9 * HOUR),
-		pool("5h:3p", "five_hour", 0, "Claude/GPT"),
-	];
-}
-
 function withAntigravity(): UsageOverview {
 	const base = screenshot();
-	return overviewOf(
-		[
-			...base.entries.slice(0, 2),
-			cliEntry("acct_agy", "Antigravity", antigravityWindows(), {
-				backend: { kind: "provider_cli", provider: "antigravity" },
-				provider: "antigravity",
-				primary: "7d:3p",
-				source: "antigravity_cli",
-			}),
-			...base.entries.slice(2),
-		],
-		4,
-	);
+	return overviewOf([...base.entries.slice(0, 2), antigravityEntry(), ...base.entries.slice(2)], 4);
 }
 
 /** The screenshot's four: Claude Code weekly 51 % with Fable 14 %, Codex 5h 6 %, a failed read, an expired sign-in. */
@@ -173,6 +145,7 @@ afterEach(async () => {
 	reports = [];
 	history = { samples: [], sinceMs: 0 };
 	vi.clearAllMocks();
+	prefsGet.mockResolvedValue(undefined);
 });
 
 describe("the status bar's usage strip", () => {
@@ -189,6 +162,68 @@ describe("the status bar's usage strip", () => {
 			"auth_expired",
 		]);
 		expect(strip()?.textContent).toMatch(/^Usage/);
+	});
+
+	it("follows the popover's Compact choice: the leading share and reset, no model cap", async () => {
+		overview = screenshot();
+		await openPopover();
+		const claude = () => container.querySelector('[data-usage-chip="acct_claude"]');
+		expect(claude()?.textContent).toMatch(/51%5d 2[12]h· 14% Fable/);
+		await click(panel()?.querySelector('[data-usage-mode-option="compact"]'));
+		expect(claude()?.textContent).toMatch(/^51%5d 2[12]h$/);
+		expect(claude()?.querySelector("[data-usage-chip-model]")).toBeNull();
+		expect(container.querySelector('[data-usage-chip="acct_codex"]')?.textContent).toMatch(/^6%(29d|28d 23h)$/);
+		await click(panel()?.querySelector('[data-usage-mode-option="detailed"]'));
+		expect(claude()?.querySelector("[data-usage-chip-model]")?.textContent).toBe("· 14% Fable");
+	});
+
+	it("Compact shows Claude's week even when its 5h window is fuller; Detailed keeps the core's leading 5h", async () => {
+		overview = overviewOf([
+			cliEntry(
+				"acct_claude",
+				"Claude Code",
+				[
+					usageWindow("5h", 0.23, 2 * HOUR),
+					usageWindow("7d", 0.13, 4 * DAY + 3 * HOUR),
+					usageWindow("7d:fable", 0, 4 * DAY + 3 * HOUR),
+				],
+				{ primary: "5h" },
+			),
+		]);
+		await openPopover();
+		const chip = () => container.querySelector('[data-usage-chip="acct_claude"]');
+		const bar = () => chip()?.querySelector('[role="progressbar"]')?.getAttribute("aria-valuenow");
+		expect(chip()?.textContent).toMatch(/^23%(2h|1h 59m)· 0% Fable$/);
+		expect(bar()).toBe("0.23");
+		await click(panel()?.querySelector('[data-usage-mode-option="compact"]'));
+		expect(chip()?.textContent).toMatch(/^13%4d [23]h$/);
+		expect(bar()).toBe("0.13");
+		expect(rows()[0]?.querySelector("[data-usage-compact]")?.textContent).toMatch(/^Weekly13%4d [23]h$/);
+	});
+
+	it("keeps Compact's two pools when the window narrows, where Detailed falls back to the leading share", async () => {
+		overview = overviewOf([antigravityEntry()]);
+		await openPopover();
+		const chip = () => container.querySelector('[data-usage-chip="acct_agy"]');
+		const pools = () => chip()?.querySelector("[data-usage-chip-pools]")?.getAttribute("class") ?? "";
+		expect(pools()).toContain("max-[960px]:hidden");
+		expect(chip()?.querySelector(".min-\\[961px\\]\\:hidden")?.textContent).toBe("50%");
+		await click(panel()?.querySelector('[data-usage-mode-option="compact"]'));
+		expect(pools()).not.toContain("hidden");
+		expect(chip()?.querySelector(".min-\\[961px\\]\\:hidden")).toBeNull();
+		expect(chip()?.textContent).toBe("Gemini20%·Claude/GPT50%");
+	});
+
+	it("reads the saved mode again when it mounts after every usage surface was gone", async () => {
+		overview = screenshot();
+		await mount(<UsageStrip />);
+		expect(strip()?.getAttribute("data-usage-strip-mode")).toBe("detailed");
+		await act(async () => root.unmount());
+		// Another window chose Compact while nothing here listened.
+		prefsGet.mockResolvedValue({ mode: "compact", sort: { key: "usage", order: "desc" }, hidden: [] });
+		await mount(<UsageStrip />);
+		expect(strip()?.getAttribute("data-usage-strip-mode")).toBe("compact");
+		expect(useUsageOverviewStore.getState().mode).toBe("compact");
 	});
 
 	it("drops the countdowns, then every account but the first, as the window narrows", async () => {
@@ -429,6 +464,50 @@ describe("Antigravity's quota pools", () => {
 		expect(windows[3]?.textContent).toBe("Claude/GPT · 5h0%");
 		expect(windows.every(w => w.querySelector('[role="progressbar"]'))).toBe(true);
 		expect(detail?.querySelector("[data-usage-detail-updated]")?.textContent).toBe("Updated 1m ago · Read by agy");
+	});
+
+	it("Compact shows both pools' weekly windows, never the 5h ones, in the row and the strip; Detailed brings all four back", async () => {
+		overview = withAntigravity();
+		await openPopover();
+		const row = () => rows().find(item => item.getAttribute("data-usage-entry") === "acct_agy");
+		const chip = () => container.querySelector('[data-usage-chip="acct_agy"]');
+		await click(panel()?.querySelector('[data-usage-mode-option="compact"]'));
+		expect(strip()?.getAttribute("data-usage-strip-mode")).toBe("compact");
+		const lines = [...(row()?.querySelectorAll("[data-usage-compact-window]") ?? [])];
+		expect(lines.map(line => line.getAttribute("data-usage-compact-window"))).toEqual(["7d:gemini", "7d:3p"]);
+		expect(lines[0]?.textContent).toMatch(/^Gemini Weekly20%5d [12]h$/);
+		expect(lines[1]?.textContent).toMatch(/^Claude\/GPT Weekly50%2d [89]h$/);
+		expect(row()?.querySelectorAll('[role="progressbar"]')).toHaveLength(2);
+		expect(row()?.textContent).not.toContain("5h");
+		expect(chip()?.querySelector("[data-usage-chip-pools]")?.textContent).toBe("Gemini20%·Claude/GPT50%");
+		// The compact row still opens the account's detail panel, every window in it.
+		const detail = await openDetail(row());
+		expect(detail?.querySelectorAll("[data-usage-detail-window]")).toHaveLength(4);
+		await click(panel()?.querySelector('[data-usage-mode-option="detailed"]'));
+		expect(strip()?.getAttribute("data-usage-strip-mode")).toBe("detailed");
+		expect(row()?.querySelectorAll("[data-usage-window]")).toHaveLength(4);
+		expect(row()?.querySelector("[data-usage-compact]")).toBeNull();
+		expect(chip()?.querySelector("[data-usage-chip-pools]")?.textContent).toBe(
+			"Gemini1%5h·20%Weekly|Claude/GPT0%5h·50%Weekly",
+		);
+	});
+
+	it("Compact shows the one weekly pool an account reported, else its pools' other windows by name", async () => {
+		useUsageOverviewStore.getState().setMode("compact");
+		overview = overviewOf([antigravityEntry(antigravityWindows(["7d:gemini", "5h:gemini", "5h:3p"]), "7d:gemini")]);
+		await openPopover();
+		const compactIds = () =>
+			[...(rows()[0]?.querySelectorAll("[data-usage-compact-window]") ?? [])].map(line =>
+				line.getAttribute("data-usage-compact-window"),
+			);
+		const pools = () => container.querySelector("[data-usage-chip-pools]")?.textContent;
+		expect(compactIds()).toEqual(["7d:gemini"]);
+		expect(pools()).toBe("Gemini20%");
+		await act(async () => root.unmount());
+		overview = overviewOf([antigravityEntry(antigravityWindows(["5h:gemini", "5h:3p"]), "5h:gemini")]);
+		await openPopover();
+		expect(compactIds()).toEqual(["5h:gemini", "5h:3p"]);
+		expect(pools()).toBe("Gemini1%5h·Claude/GPT0%5h");
 	});
 
 	it("turns an account's usage off: out of the strip, never read, and back on from its panel", async () => {

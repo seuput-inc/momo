@@ -13,7 +13,7 @@ import {
 import { createServer } from "node:http";
 import { type AddressInfo, createServer as createNetServer, type Server, type Socket } from "node:net";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, sep } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { WebSocket, WebSocketServer } from "ws";
 import { fixtureProviderOptions } from "../../../e2e/models-config-fixture";
@@ -28,6 +28,7 @@ import type {
 	CustomProviderView,
 	HostDesktopState,
 	HostUpdateAction,
+	IpcAgentBackendId,
 	IpcBenchmarkRunOptions,
 	IpcBenchmarkRunResult,
 	IpcModelSetupRunResult,
@@ -78,6 +79,7 @@ import {
 	AUTOPILOT_NOTICE_EVENT,
 	decodeBinaryRead,
 	type KeptTab,
+	MAX_OPEN_TITLE_CHARS,
 	MemoryConclusionPullReply,
 	MemoryPullReply,
 	MOBILE_WEB_LINK_EVENT,
@@ -98,7 +100,13 @@ import {
 	TabStatusArg,
 } from "./app-protocol";
 import type { HostConnection } from "./host-server";
-import { HOST_WAIT_NOTICE_MS, type HostServicesDeps, LocalHostServices } from "./host-services";
+import {
+	HOST_WAIT_NOTICE_MS,
+	type HostNativeRestore,
+	type HostServicesDeps,
+	LocalHostServices,
+	type SavedSessionTitle,
+} from "./host-services";
 import type { HostedTabView } from "./hosted-view";
 import { ItemChallenge } from "./item-work";
 import { KeptCalls } from "./kept-calls";
@@ -128,6 +136,12 @@ class FakeHostSidecar extends EventEmitter {
 	judgeAssistSyncs = 0;
 	accountRotationSyncs = 0;
 	creditSpendSyncs = 0;
+	/** A tab on another backend: its backend, resume handle and account, as SidecarManager reports them. */
+	backend?: IpcAgentBackendId;
+	resumeHandle?: unknown;
+	accountId?: string;
+	model?: string;
+	subProvider?: string | null;
 	/** Who shows the tab now (`setShown`), as SidecarManager counts them. */
 	readonly shownBy = new Set<string>();
 	setShown(viewer: string, shown: boolean): void {
@@ -415,16 +429,24 @@ it("closes a fresh hosted bot tab and tells only the device that holds it", asyn
 function setup(graceMs = 60_000, extra: Partial<HostServicesDeps> = {}) {
 	const sidecars: FakeHostSidecar[] = [];
 	const origins: PromptOriginEnv[] = [];
+	/** What each sidecar was made to continue (`createSidecar`'s `restore`), in order. */
+	const restores: Array<HostNativeRestore | undefined> = [];
 	const machine = fakeMachine();
 	const local = fakeLocalTabs();
 	const deleteSession = vi.fn(async (_path: string) => {});
 	const renameStoredSession = vi.fn(async (_path: string, _name: string) => {});
 	const recordedCwd = vi.fn(async (_path: string): Promise<string | null> => null);
+	const resumes: Array<Pick<HostNativeRestore, "backend" | "resumeHandle"> | undefined> = [];
+	const titles: Array<SavedSessionTitle | undefined> = [];
 	const services = new LocalHostServices({
-		createSidecar: (cwd, kind, _fresh, origin) => {
+		createSidecar: (cwd, kind, _fresh, origin, _tab, restore, sessionTitle) => {
 			const sidecar = new FakeHostSidecar(cwd, kind);
+			if (restore) Object.assign(sidecar, { ...restore, cwd, kind });
 			sidecars.push(sidecar);
 			origins.push(origin);
+			restores.push(restore);
+			resumes.push(restore && { backend: restore.backend, resumeHandle: restore.resumeHandle });
+			titles.push(sessionTitle);
 			return sidecar as unknown as SidecarLike;
 		},
 		hostName: () => "Host B",
@@ -449,7 +471,19 @@ function setup(graceMs = 60_000, extra: Partial<HostServicesDeps> = {}) {
 		graceMs,
 		...extra,
 	});
-	return { services, sidecars, origins, local, deleteSession, renameStoredSession, machine, recordedCwd };
+	return {
+		services,
+		sidecars,
+		origins,
+		restores,
+		resumes,
+		titles,
+		local,
+		deleteSession,
+		renameStoredSession,
+		machine,
+		recordedCwd,
+	};
 }
 
 function fakeBots() {
@@ -1063,6 +1097,61 @@ describe("LocalHostServices", () => {
 		expect(sidecars[0]?.commands).toEqual([]);
 	});
 
+	it("refuses a paired computer's prompt-suggestion switch and shown state, which follow this computer only", async () => {
+		const { services, sidecars } = setup();
+		const x = new FakeConnection(peer("device-x"));
+		await services.call(x.peer, "tab.open", { rtab: "t1", cwd: workDir, fresh: true }, x);
+		await services.call(x.peer, "tab.start", { rtab: "t1" }, x);
+		for (const command of [
+			{ type: "next_prompt_set", suggestions: true, inline: true },
+			{ type: "next_prompt_shown", shown: true },
+		]) {
+			const refused = await services
+				.call(x.peer, "tab.command", { rtab: "t1", command }, x)
+				.catch((error: unknown) => error);
+			expect(ipcErrorCode(refused)).toBe("remote_blocked");
+		}
+		expect(sidecars[0]?.commands).toEqual([]);
+		// A device still says whether it shows the tab.
+		await services.call(x.peer, "tab.shown", { rtab: "t1", shown: false }, x);
+		expect(sidecars[0]?.shownBy.size).toBe(0);
+	});
+
+	it("takes only a device's answers through the side channel, never a command of this computer's own", async () => {
+		const { services, sidecars } = setup();
+		const x = new FakeConnection(peer("device-x"));
+		await services.call(x.peer, "tab.open", { rtab: "t1", cwd: workDir, fresh: true }, x);
+		await services.call(x.peer, "tab.start", { rtab: "t1" }, x);
+		// The side channel reaches the tab's omp or lane as is: a suggestion switch, a viewer or a prompt sent there
+		// would set this computer's suggestions or start a model request past `tab.command`'s checks.
+		for (const frame of [
+			{ type: "next_prompt_set", suggestions: true, inline: true },
+			{ type: "next_prompt_shown", shown: true },
+			{ type: "refresh_next_prompt" },
+			{ type: "prompt", message: "hi" },
+			{ id: "no-type" },
+		]) {
+			const refused = await services
+				.call(x.peer, "tab.sideChannel", { rtab: "t1", frame }, x)
+				.catch((error: unknown) => error);
+			expect(ipcErrorCode(refused)).toBe("remote_blocked");
+		}
+		expect(sidecars[0]?.sideFrames).toEqual([]);
+		expect(sidecars[0]?.commands).toEqual([]);
+		// Its answers still go.
+		for (const frame of [
+			{ type: "extension_ui_response", id: "ask-1", cancelled: true },
+			{ type: "host_tool_result", id: "ht-1" },
+			{ type: "host_uri_result", id: "hu-1", isError: true },
+		])
+			await services.call(x.peer, "tab.sideChannel", { rtab: "t1", frame }, x);
+		expect(sidecars[0]?.sideFrames.map(frame => (frame as { type: string }).type)).toEqual([
+			"extension_ui_response",
+			"host_tool_result",
+			"host_uri_result",
+		]);
+	});
+
 	it("never reopens a session deleted on this computer for a device whose layout still names it", async () => {
 		const { services, sidecars } = setup();
 		const x = new FakeConnection(peer("device-x"));
@@ -1093,6 +1182,218 @@ describe("LocalHostServices", () => {
 		} finally {
 			rmSync(home, { recursive: true, force: true });
 		}
+	});
+
+	it("reopens a device's closed CLI or direct API conversation by its checked handle, with the name it kept", async () => {
+		const { services, sidecars, resumes, recordedCwd } = setup();
+		const x = new FakeConnection(peer("device-x"));
+		const home = mkdtempSync(join(tmpdir(), "omp-host-native-home-"));
+		const open = (rtab: string, params: Record<string, unknown>) =>
+			services.call(x.peer, "tab.open", { rtab, cwd: workDir, ...params }, x);
+		try {
+			for (const [backend, nativeId] of [
+				[{ kind: "provider_cli", provider: "codex" }, "thread_abc"],
+				// A Direct API conversation's real id (`get_state.sessionFile`): `direct:` and a UUID.
+				[{ kind: "direct_api", provider: "anthropic" }, "direct:3f1c2a9e-8b7d-4c6e-9a51-0d2e4f6b8c13"],
+			] as const) {
+				const resumeHandle = {
+					backend,
+					nativeId,
+					cwd: home,
+					metadata: { sessionTitle: "CSV 내보내기 필터", sessionTitleSource: "user" },
+				};
+				const at = sidecars.length;
+				const opened = await open(nativeId, { kind: "agent", sessionPath: nativeId, backend, resumeHandle });
+				// Its handle's folder, never the device's guess; no stock file is read for its kind or folder.
+				expect(opened).toMatchObject({ cwd: realpathSync(home), kind: "agent", attached: false });
+				expect(sidecars[at]?.kind).toBe("agent");
+				// The host's lane gets the backend and the handle, whose metadata carries the kept name.
+				expect(resumes[at]).toEqual({ backend, resumeHandle });
+				await services.call(x.peer, "tab.start", { rtab: nativeId }, x);
+				expect(sidecars[at]?.started).toEqual([{ resume: nativeId }]);
+			}
+			expect(recordedCwd).not.toHaveBeenCalled();
+
+			// An id without a handle is no tab this computer closed for this device: nothing to continue it from.
+			const bare = await open("bare", { sessionPath: "thread_x" }).catch((error: unknown) => error);
+			expect(ipcErrorCode(bare)).toBe("session_not_open");
+
+			// Anything else that is no stock file is refused before a tab exists: a backend without a handle, another
+			// backend's or another conversation's handle, OMP, or a path dressed as an id.
+			const codex = { kind: "provider_cli", provider: "codex" } as const;
+			const handle = (nativeId: string, backend: object = codex) => ({ backend, nativeId, cwd: home });
+			const direct = { kind: "direct_api", provider: "anthropic" } as const;
+			const directId = "direct:3f1c2a9e-8b7d-4c6e-9a51-0d2e4f6b8c13";
+			for (const params of [
+				{ sessionPath: "thread_x", backend: codex },
+				{ sessionPath: "thread_x", backend: codex, resumeHandle: handle("thread_y") },
+				{
+					sessionPath: "thread_x",
+					backend: codex,
+					resumeHandle: handle("thread_x", { kind: "provider_cli", provider: "claude_code" }),
+				},
+				{ sessionPath: "thread_x", backend: { kind: "omp" }, resumeHandle: handle("thread_x", { kind: "omp" }) },
+				{ sessionPath: "../secret", backend: codex, resumeHandle: handle("../secret") },
+				{ sessionPath: "C:secret", backend: codex, resumeHandle: handle("C:secret") },
+				// Only Direct API's own `direct:<UUID>` may carry a colon.
+				{ sessionPath: "direct:../secret", backend: direct, resumeHandle: handle("direct:../secret", direct) },
+				{ sessionPath: "direct:momo-7", backend: direct, resumeHandle: handle("direct:momo-7", direct) },
+				{ sessionPath: directId, backend: codex, resumeHandle: handle(directId) },
+				// A recorded folder that is relative or climbs out is never one to run in.
+				{ sessionPath: "thread_x", backend: codex, resumeHandle: { ...handle("thread_x"), cwd: "project" } },
+				{
+					sessionPath: "thread_x",
+					backend: codex,
+					resumeHandle: { ...handle("thread_x"), cwd: `${home}${sep}..${sep}elsewhere` },
+				},
+			]) {
+				await expect(open("refused", params)).rejects.toThrow("Invalid tab.open parameters");
+			}
+			expect(sidecars).toHaveLength(2);
+
+			// A handle whose folder is gone is refused like a stored session's.
+			rmSync(home, { recursive: true, force: true });
+			const gone = await open("gone", {
+				sessionPath: "thread_g",
+				backend: codex,
+				resumeHandle: handle("thread_g"),
+			}).catch((error: unknown) => error);
+			expect(ipcErrorCode(gone)).toBe("session_folder_missing");
+			expect(sidecars).toHaveLength(2);
+		} finally {
+			rmSync(home, { recursive: true, force: true });
+		}
+	});
+
+	it("starts a device's restored tab with the name typed before its first message, and checks who set it", async () => {
+		const { services, sidecars, titles } = setup();
+		const x = new FakeConnection(peer("device-x"));
+		const open = (rtab: string, params: Record<string, unknown>) =>
+			services.call(x.peer, "tab.open", { rtab, cwd: workDir, kind: "agent", ...params }, x);
+		await open("named", { sessionTitle: "내 결제 작업", sessionTitleSource: "user" });
+		expect(titles[0]).toEqual({ text: "내 결제 작업", source: "user" });
+		await open("plain", {});
+		expect(titles[1]).toBeUndefined();
+		for (const params of [
+			{ sessionTitle: "x", sessionTitleSource: "bogus" },
+			{ sessionTitle: "x" },
+			{ sessionTitleSource: "user" },
+			{ sessionTitle: "   ", sessionTitleSource: "user" },
+			{ sessionTitle: 7, sessionTitleSource: "auto" },
+		]) {
+			await expect(open("refused", params)).rejects.toThrow("Invalid tab.open parameters");
+		}
+		expect(sidecars).toHaveLength(2);
+	});
+
+	it("cuts a long title a device sends to what a tab keeps, and still refuses a runaway one", async () => {
+		const { services, sidecars, titles } = setup();
+		const x = new FakeConnection(peer("device-x"));
+		const open = (rtab: string, sessionTitle: string) =>
+			services.call(
+				x.peer,
+				"tab.open",
+				{ rtab, cwd: workDir, kind: "agent", sessionTitle, sessionTitleSource: "auto" },
+				x,
+			);
+		// An older device sends the name whole: 499 + 2 (an emoji) + more UTF-16 units.
+		await open("long", `${"가".repeat(499)}😀 tail`);
+		expect(titles[0]).toEqual({ text: "가".repeat(499), source: "auto" });
+		await expect(open("runaway", "x".repeat(MAX_OPEN_TITLE_CHARS * 20 + 1))).rejects.toThrow(
+			"Invalid tab.open parameters",
+		);
+		expect(sidecars).toHaveLength(1);
+	});
+
+	it("tells a device a tab held for an account here as such, an older device still seeing it stopped", async () => {
+		const { services, sidecars } = setup();
+		const x = new FakeConnection(peer("device-x"));
+		await services.call(x.peer, "tab.open", { rtab: "held", cwd: workDir, kind: "agent" }, x);
+		const sidecar = sidecars[0];
+		if (!sidecar) throw new Error("expected a sidecar");
+		sidecar.emit("status", { status: "waiting", cwd: sidecar.cwd, needsAccount: true });
+		const status = x.tabEvents().findLast(event => event.name === "status");
+		expect(status?.arg).toMatchObject({ status: "error", statusPayload: { needsAccount: true } });
+		expect(TabStatusArg.parse(status?.arg).statusPayload.needsAccount).toBe(true);
+	});
+
+	it("tells the device each new resume handle of a CLI tab, also when it comes back, so its reopen sends the latest", async () => {
+		const { services, sidecars } = setup();
+		const x = new FakeConnection(peer("device-x"));
+		const codex = { kind: "provider_cli", provider: "codex" } as const;
+		const handle = (title: string) => ({
+			backend: codex,
+			nativeId: "thread_r",
+			metadata: { sessionTitle: title, sessionTitleSource: "user" },
+		});
+		await services.call(x.peer, "tab.open", { rtab: "r", cwd: workDir, fresh: true }, x);
+		const sidecar = sidecars[0]!;
+		sidecar.backend = codex;
+		sidecar.resumeHandle = handle("A");
+		const sent = (conn: FakeConnection) =>
+			conn
+				.tabEvents()
+				.filter(event => event.name === "resumeHandle")
+				.map(event => event.arg);
+		// A rename on this computer: the lane reports the renamed handle, and the device hears it.
+		sidecar.resumeHandle = handle("B");
+		sidecar.emit("resumeHandle", handle("B"));
+		expect(sent(x)).toEqual([handle("B")]);
+		// The device lost the link meanwhile: its re-open gets the handle the tab has now.
+		services.disconnected(x.peer, x);
+		const back = new FakeConnection(x.peer);
+		await services.call(back.peer, "tab.open", { rtab: "r", cwd: workDir }, back);
+		expect(sent(back)).toEqual([handle("B")]);
+		// ⌘N: no handle until the new conversation's first id, live and on the next re-open.
+		sidecar.resumeHandle = undefined;
+		sidecar.emit("resumeHandle", null);
+		expect(sent(back)).toEqual([handle("B"), null]);
+		services.disconnected(back.peer, back);
+		const again = new FakeConnection(x.peer);
+		await services.call(again.peer, "tab.open", { rtab: "r", cwd: workDir }, again);
+		expect(sent(again)).toEqual([null]);
+	});
+
+	it("calls a device's ✨ off on this computer when its link drops, and only a ✨", async () => {
+		const { services, sidecars } = setup();
+		const x = new FakeConnection(peer("device-x"));
+		await services.call(x.peer, "tab.open", { rtab: "t", cwd: workDir, fresh: true }, x);
+		const signals: Array<AbortSignal | undefined> = [];
+		vi.spyOn(sidecars[0]!.rpcClient, "command").mockImplementation(
+			(command: RpcCommand, _timeoutMs?: number, signal?: AbortSignal) => {
+				signals.push(signal);
+				if (command.type !== "regenerate_session_title")
+					return Promise.resolve({ type: "response", command: command.type, success: true } as RpcResponse);
+				// The lane answers a ✨ only when its title request ends; a caller that gave up calls it off.
+				return new Promise<RpcResponse>((_resolve, reject) =>
+					signal?.addEventListener("abort", () => reject(new Error("called off")), { once: true }),
+				);
+			},
+		);
+		const link = new AbortController();
+		const sparkle = services.call(
+			x.peer,
+			"tab.command",
+			{ rtab: "t", command: { type: "regenerate_session_title" } },
+			x,
+			link.signal,
+		);
+		await vi.waitFor(() => expect(signals).toHaveLength(1));
+		expect(signals[0]?.aborted).toBe(false);
+		// host-server aborts every open request of a link that dropped.
+		link.abort();
+		await expect(sparkle).rejects.toThrow("called off");
+		expect(signals[0]?.aborted).toBe(true);
+		// A turn's command keeps its disconnect grace: no signal reaches it.
+		const prompt = new AbortController();
+		await services.call(
+			x.peer,
+			"tab.command",
+			{ rtab: "t", command: { type: "prompt", message: "hi" } },
+			x,
+			prompt.signal,
+		);
+		expect(signals[1]).toBeUndefined();
 	});
 
 	it("opens and restarts in a directory alias with the host's cwd spelling", async () => {
@@ -2782,6 +3083,40 @@ describe("LocalHostServices", () => {
 			.call(second.peer, "tab.command", { rtab: "t1", command: { type: "get_state" } }, second)
 			.catch((error: unknown) => error);
 		expect(ipcErrorCode(gone)).toBe("unknown_tab");
+	});
+
+	it("a relaunched device takes back its tab on another backend by the native session id its layout keeps", async () => {
+		const { services, sidecars } = setup();
+		const before = new FakeConnection(peer("device-x"));
+		await services.call(before.peer, "tab.open", { rtab: "old", cwd: workDir, fresh: true }, before);
+		await services.call(before.peer, "tab.start", { rtab: "old" }, before);
+		sidecars[0]?.setStatus("ready");
+		// A Direct API tab's session is its native id, never a `.jsonl` file (remote-sidecar sends it as `sessionPath`).
+		sidecars[0]?.emit("session", { sessionId: "direct:abc", sessionFile: "direct:abc" });
+		services.disconnected(before.peer, before);
+
+		const after = new FakeConnection(peer("device-x"));
+		const reopened = await services.call(
+			after.peer,
+			"tab.open",
+			{ rtab: "new", cwd: workDir, sessionPath: "direct:abc" },
+			after,
+		);
+		expect(reopened).toEqual({ cwd: workDir, kind: "agent", attached: true });
+		expect(sidecars).toHaveLength(1);
+
+		// No tab here holds that id: nothing to open it from, and a fresh session would lose the conversation.
+		const gone = await services
+			.call(after.peer, "tab.open", { rtab: "other", cwd: workDir, sessionPath: "direct:gone" }, after)
+			.catch((error: unknown) => error);
+		expect(ipcErrorCode(gone)).toBe("session_not_open");
+		// A path is still never a native id.
+		const bad = await services
+			.call(after.peer, "tab.open", { rtab: "bad", cwd: workDir, sessionPath: "../x" }, after)
+			.catch((error: unknown) => error);
+		expect(bad).toBeInstanceOf(Error);
+		expect(ipcErrorCode(bad)).not.toBe("session_not_open");
+		expect(sidecars).toHaveLength(1);
 	});
 
 	it("a relaunched device's reopen under a new rtab takes over the tab its last connection left on that session", async () => {

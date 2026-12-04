@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { type AccountModelDescriptor, findAccountModel } from "./accounts";
+import { type AccountModelDescriptor, findAccountModel, roleModelEffort } from "./accounts";
 
 const AGY: AccountModelDescriptor[] = [
 	{
@@ -30,5 +30,27 @@ describe("findAccountModel", () => {
 		expect(findAccountModel(omp, "claude-sonnet-4-6", "bedrock")).toBe(omp[1]);
 		expect(findAccountModel(omp, "claude-sonnet-4-6", "vertex")).toBeUndefined();
 		expect(findAccountModel(omp, "claude-sonnet-4-6")).toBe(omp[0]);
+	});
+
+	it("names the row a saved Claude `default` alias was folded into, wherever that row sits", () => {
+		const claude: AccountModelDescriptor[] = [
+			{ id: "claude-sonnet-5-5", name: "Sonnet 5.5", provider: "anthropic", reasoningEfforts: ["low", "high"] },
+			{
+				id: "opus",
+				name: "Opus 5.5",
+				provider: "anthropic",
+				reasoningEfforts: ["low", "high", "max"],
+				speedModes: ["fast"],
+				aliases: ["default"],
+			},
+		];
+		expect(findAccountModel(claude, "default")).toBe(claude[1]);
+		const account = { id: "acct", cachedModels: claude } as never;
+		// The alias is the model itself, not an effort row: the saved effort stays the ref's own.
+		expect(roleModelEffort([account], { accountId: "acct", modelId: "default", effort: "max" })).toEqual({
+			model: claude[1],
+			effort: "max",
+		});
+		expect(roleModelEffort([account], { accountId: "acct", modelId: "default" }).effort).toBeUndefined();
 	});
 });

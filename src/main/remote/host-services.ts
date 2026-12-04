@@ -52,6 +52,7 @@ import {
 } from "../../../resources/gui-bridge/stock-helper/session-path";
 import { pairedAccountRequest } from "../../shared/account-channels";
 import { ACCOUNT_ROTATION_MODES } from "../../shared/account-rotation";
+import { parseIpcAgentBackendId } from "../../shared/agent-backend-channels";
 import { AGENT_CARD_PREFIX, type AgentReviewResult, reviewUnmerged } from "../../shared/agent-control";
 import { BOT_CREATE_REFUSED, type SharedBotsDelta } from "../../shared/bots";
 import { codedError, ipcErrorCode, isIpcErrorCode } from "../../shared/ipc-error-codes";
@@ -70,7 +71,12 @@ import {
 	parseItemsV2Reply,
 } from "../../shared/items-v2";
 import { ModelSetupRequestSchema, ModelSetupResearchPickSchema } from "../../shared/model-setup";
-import { isDeletableSessionPath, isNativeSessionId, type NativeSessionDeleteTarget } from "../../shared/native-session";
+import {
+	isDeletableSessionPath,
+	isNativeSessionId,
+	type NativeSessionDeleteTarget,
+	nativeCliResume,
+} from "../../shared/native-session";
 import type { OmpUpdateState } from "../../shared/omp-update";
 import { MAX_RPC_COMMAND_TIMEOUT_MS } from "../../shared/rpc-client";
 import {
@@ -120,7 +126,7 @@ import { answerSessionLinks, SessionLinksParams } from "../local/session-links";
 import type { BridgeClient } from "../local/types";
 import type { MachineServices } from "../machine-services";
 import type { ModelWaitTracker } from "../model-wait-count";
-import { resolveNativeDeleteOwner } from "../native-session-delete";
+import { parseNativeSessionOwner, resolveNativeDeleteOwner } from "../native-session-delete";
 import { noteOmpExit } from "../omp-exits";
 import { ompRestartDecision } from "../omp-restart";
 import type { PrefsStore } from "../prefs-store";
@@ -212,6 +218,7 @@ import {
 	ITEMS_V2_METHOD,
 	KEPT_TABS_METHOD,
 	type KeptTab,
+	MAX_OPEN_TITLE_CHARS,
 	MEMORY_METHODS,
 	MemoryConclusionPullParams,
 	type MemoryConclusionPullReply,
@@ -227,6 +234,7 @@ import {
 	MODELS_CHANGED_EVENT,
 	ModelOverrideInputSchema,
 	OMP_UPDATE_EVENT,
+	openTitleText,
 	PORT_TUNNEL_EVENT,
 	PORT_TUNNEL_METHODS,
 	PortTunnelCloseParams,
@@ -284,7 +292,7 @@ import type { PeerInfo } from "./peers-store";
 import { HostPortDials } from "./port-tunnels";
 import { PreviewRelayTunnels } from "./preview-relay-tunnels";
 import type { TabHolder } from "./protocol";
-import { commandUsesModel } from "./quota-commands";
+import { commandUsesModel, isHostOnlyCommand } from "./quota-commands";
 import { readJson } from "./secure-file";
 import { FrameTooLargeError } from "./wire";
 
@@ -373,11 +381,37 @@ export async function servePairedAccounts(deviceId: string, params: unknown, cli
 	return result.value;
 }
 
+/** A title and who set it, as a device's `tab.open` hands them to a new lane. */
+export interface SavedSessionTitle {
+	text: string;
+	source: "user" | "auto";
+}
+
+/**
+ * A device's tab on another backend that `tab.open` continues on its native session: one this computer closed (its
+ * grace ran out, the device closed it; `LocalHostServices.#closedNative`, with its account and model), else the
+ * conversation id the device names with its backend's own resume handle (`nativeOpen`), as this computer's own
+ * windows reopen one from their layout (tab-spawn.ts `localCliResume`). `cwd` is the folder the session records here.
+ */
+export interface HostNativeRestore {
+	cwd?: string;
+	kind: "agent" | "chat";
+	backend: IpcAgentBackendId;
+	resumeHandle: unknown;
+	accountId?: string;
+	model?: string;
+	subProvider?: string | null;
+}
+
+/** At most this many closed tabs' native sessions are kept for a device's reopen, the oldest going first. */
+const MAX_CLOSED_NATIVE = 200;
+
 export interface HostServicesDeps {
 	/**
 	 * This machine's sidecar factory — the one the local pool uses. `origin`
 	 * names the device the tab runs for, so its prompts are journalled as that
-	 * device's (A85, resources/gui-bridge/prompt-origin.ts).
+	 * device's (A85, resources/gui-bridge/prompt-origin.ts). `restore` continues
+	 * a native session of another backend on its backend, account and model.
 	 */
 	createSidecar: (
 		cwd: string,
@@ -385,6 +419,10 @@ export interface HostServicesDeps {
 		fresh: boolean,
 		origin: PromptOriginEnv,
 		tab: string,
+		/** A tab of another backend's native session the device reopens (`tab.open` checked it against its owner). */
+		restore?: HostNativeRestore,
+		/** The device's saved title of a tab of another backend that had no handle yet (`tab.open`). */
+		sessionTitle?: SavedSessionTitle,
 	) => SidecarLike;
 	allowsItemPeer?: (peer: PeerInfo) => boolean;
 	/** This computer's device name (Settings › Devices), for prompts typed on it. */
@@ -639,6 +677,14 @@ export type HostedAgentReview = (
 const Rtab = z.string().min(1).max(128);
 const AbsolutePath = z.string().min(1).refine(isAbsolute, "absolute path required");
 const SessionPath = z.string().endsWith(".jsonl");
+/**
+ * What a device names its tab's session by when it opens or re-attaches it: a stock `.jsonl` file, or the native
+ * session id of a tab on another backend (`direct:…`, a Claude Code or Codex id; `isNativeSessionId`), which `#open`
+ * takes only for a tab of this computer that holds it, never to start one.
+ */
+const OpenSessionRef = z
+	.string()
+	.refine(ref => ref.endsWith(".jsonl") || isNativeSessionId(ref), "valid session path or native session id required");
 const DeletableSessionPath = z
 	.string()
 	.refine(isDeletableSessionPath, "valid session path or native session id required");
@@ -662,14 +708,56 @@ function sameLocalSession(file: string | undefined, target: string, canonicalTar
 const ShownParams = z.object({ rtab: Rtab, shown: z.boolean() });
 /** The device's own `setShown` viewer of its tab here; this computer's windows and other devices' views count apart. */
 const DEVICE_VIEWER = "device";
-const OpenParams = z.object({
+/**
+ * A closed non-OMP tab's conversation id with the backend and resume handle that name it (tab-spawn.ts checks the
+ * same on the device): the one session reference besides a stock file a device may open here.
+ */
+function nativeOpen(params: { sessionPath?: string; backend?: unknown; resumeHandle?: unknown }) {
+	const { sessionPath } = params;
+	if (!sessionPath || sessionPath.endsWith(".jsonl")) return null;
+	const native = nativeCliResume(parseIpcAgentBackendId(params.backend), params.resumeHandle, sessionPath);
+	// Its recorded folder is one of this computer's: absolute here, too, or no reopen.
+	if (native?.cwd !== undefined && !isAbsolute(native.cwd)) return null;
+	return native && { ...native, resumeHandle: params.resumeHandle };
+}
+const OpenParams = z
+	.object({
+		rtab: Rtab,
+		cwd: AbsolutePath.optional(),
+		kind: z.enum(["agent", "chat"]).optional(),
+		fresh: z.boolean().optional(),
+		sessionPath: OpenSessionRef.optional(),
+		backend: z.unknown().optional(),
+		resumeHandle: z.unknown().optional(),
+		// A tab of another backend's name typed before its first message (the device's saved layout keeps it).
+		// A longer one (an older device sent it whole) is cut here; a runaway one is still refused.
+		sessionTitle: z
+			.string()
+			.trim()
+			.min(1)
+			.max(MAX_OPEN_TITLE_CHARS * 20)
+			.transform(openTitleText)
+			.optional(),
+		sessionTitleSource: z.enum(["user", "auto"]).optional(),
+	})
+	.refine(
+		params =>
+			!params.sessionPath ||
+			params.sessionPath.endsWith(".jsonl") ||
+			(params.backend === undefined && params.resumeHandle === undefined) ||
+			nativeOpen(params) !== null,
+		"a non-OMP conversation id comes with its own resume handle, or with none",
+	)
+	.refine(
+		params => (params.sessionTitle === undefined) === (params.sessionTitleSource === undefined),
+		"a session title comes with who set it",
+	);
+const RestartParams = z.object({
 	rtab: Rtab,
 	cwd: AbsolutePath.optional(),
-	kind: z.enum(["agent", "chat"]).optional(),
-	fresh: z.boolean().optional(),
-	sessionPath: SessionPath.optional(),
+	// The tab's own session only (checked against it): a stock file or the conversation id it resumed.
+	sessionPath: z.union([SessionPath, z.string().refine(isNativeSessionId)]).optional(),
 });
-const RestartParams = z.object({ rtab: Rtab, cwd: AbsolutePath.optional(), sessionPath: SessionPath.optional() });
 const AdoptCwdParams = z.object({ rtab: Rtab, cwd: AbsolutePath });
 const PresenceReportParams = z.object({ away: z.boolean() });
 const CommandParams = z.object({
@@ -682,6 +770,16 @@ const CommandParams = z.object({
 	fresh: z.boolean().optional(),
 });
 const SideChannelParams = z.object({ rtab: Rtab, frame: z.object({}).passthrough() });
+/**
+ * What a device sends through `tab.sideChannel`: its answers to what the tab asked of it (an ask or approval, a host
+ * tool or URI call). Anything else would reach the tab's omp or lane as a command of this computer's own
+ * (`next_prompt_set`, `next_prompt_shown`, a prompt) past `tab.command`'s checks, so it is refused.
+ */
+const DEVICE_ANSWER_FRAMES: ReadonlySet<unknown> = new Set([
+	"extension_ui_response",
+	"host_tool_result",
+	"host_uri_result",
+]);
 /** `versioned`: the global list with its version, what a `sessions.changed` delta applies to (`slimSessionLists`). */
 const SessionsListParams = z.object({
 	scope: Scope,
@@ -888,6 +986,12 @@ export class LocalHostServices implements HostServices {
 	 * rtab is told the view ended once, never given an omp of its own on a session its owner closed.
 	 */
 	readonly #endedViews = new Set<string>();
+	/**
+	 * The native sessions of the device tabs on another backend this computer closed, by device and native id, newest
+	 * last: the device's `tab.open` of that id continues it here (`#open`), and only that device's (another device or a
+	 * forged id finds nothing). A tab of this computer that a deletion closes is refused by its tombstone first.
+	 */
+	readonly #closedNative = new Map<string, HostNativeRestore>();
 	readonly #runningListeners = new Set<() => void>();
 	readonly #remoteOpenedListeners = new Set<() => void>();
 	readonly #windowHeldListeners = new Set<() => void>();
@@ -1670,6 +1774,10 @@ export class LocalHostServices implements HostServices {
 						"remote_blocked",
 						"Plugin panels and editors are approved on the computer that runs them.",
 					);
+				// The prompt-suggestion switch and viewers of a tab on another backend are this computer's own
+				// (`nextPromptSuggestions`, `tab.shown`): a device never sets them (`HOST_ONLY_COMMANDS`).
+				if (isHostOnlyCommand(input.command.type))
+					throw codedError("remote_blocked", `${input.command.type} is set by the computer that runs the tab.`);
 				const tab = this.#tab(peer, input.rtab);
 				if (
 					method === "host.item.command" ||
@@ -1681,11 +1789,20 @@ export class LocalHostServices implements HostServices {
 					if (tab.conn !== conn)
 						throw codedError("remote_blocked", "The managed worker belongs to another connection.");
 				}
-				return this.#command(peer, input, requestId);
+				// A ✨ a device stopped waiting for (its link dropped) is called off here, so no title lands after it was told
+				// it failed; a turn's command keeps running through a lost link.
+				const callerGone = input.command.type === "regenerate_session_title" ? signal : undefined;
+				return this.#command(peer, input, requestId, undefined, callerGone);
 			}
 			case "tab.sideChannel": {
 				const { rtab, frame } = parse(SideChannelParams, method, params);
-				await this.#answer(this.#tab(peer, rtab), frame, "device");
+				const tab = this.#tab(peer, rtab);
+				if (!DEVICE_ANSWER_FRAMES.has(frame.type))
+					throw codedError(
+						"remote_blocked",
+						"Only answers to the tab's own requests go through the side channel.",
+					);
+				await this.#answer(tab, frame, "device");
 				return null;
 			}
 			case KEPT_TABS_METHOD:
@@ -2630,6 +2747,8 @@ export class LocalHostServices implements HostServices {
 		void this.#deps.machine.abortModelSetup(benchCaller(deviceId));
 		for (const [key, tab] of this.#tabs) if (tab.peerId === deviceId) this.#closeTab(key);
 		for (const key of this.#endedViews) if (key.startsWith(this.#key(deviceId, ""))) this.#endedViews.delete(key);
+		for (const key of this.#closedNative.keys())
+			if (key.startsWith(this.#key(deviceId, ""))) this.#closedNative.delete(key);
 	}
 
 	disposeAll(): void {
@@ -2932,6 +3051,9 @@ export class LocalHostServices implements HostServices {
 			this.#emit(existing, "scheduledRetry", scheduledRetryArg(existing.scheduledRetry));
 			// Only a view has a cut-off row: the window's tab it shows (a device's own tab is never offered).
 			if (existing.viewing) this.#emit(existing, "cutOff", existing.cutOff ?? null);
+			// A non-OMP tab's handle may have changed while the device was away (a rename, its first id, ⌘N).
+			if (existing.sidecar.backend && existing.sidecar.backend.kind !== "omp")
+				this.#emit(existing, "resumeHandle", existing.sidecar.resumeHandle ?? null);
 			// The calls the omp still waits on, every one: a relaunched device (it adopts the tab under a new rtab) lost
 			// those its last process held, and the same device back from a lost link may never have had one handed to the
 			// connection that died (a sleeping computer's link stays up here until it is seen dead).
@@ -2973,7 +3095,15 @@ export class LocalHostServices implements HostServices {
 			this.#emit(tab, "cutOff", null);
 			return { cwd: view.cwd, kind: view.kind, attached: true, viewing: true };
 		}
-		if (!params.cwd) throw codedError("no_workspace", "No workspace");
+		// A native session id names a tab of another backend: one this computer holds was re-attached or adopted above,
+		// one it closed for this device continues on the backend, account and model it ran on, and one the device names
+		// with its backend's own resume handle continues on that backend. Any other has no file to read its folder or
+		// kind from, and a fresh session in its place would lose the conversation the device shows.
+		const restore =
+			params.sessionPath && !params.sessionPath.endsWith(".jsonl")
+				? this.#nativeRestore(peer, params.sessionPath, params, managed)
+				: undefined;
+		if (!restore?.cwd && !params.cwd) throw codedError("no_workspace", "No workspace");
 		const opens = this.#opening.get(key) ?? new Set<{ sessionPath?: string }>();
 		opens.add(params);
 		this.#opening.set(key, opens);
@@ -2981,12 +3111,15 @@ export class LocalHostServices implements HostServices {
 		let kind: "agent" | "chat";
 		try {
 			kind =
-				params.kind ?? (params.sessionPath ? await this.#deps.sessionIndex.kindFor(params.sessionPath) : "agent");
+				restore?.kind ??
+				params.kind ??
+				(params.sessionPath ? await this.#deps.sessionIndex.kindFor(params.sessionPath) : "agent");
 			this.#checkOpenSession(params.sessionPath);
-			// A stored agent session runs in the folder its file records here, never in the folder the device guessed
-			// (tab-spawn.ts does the same for this computer's own windows); a folder that is gone is refused.
-			const recorded =
-				params.sessionPath && kind === "agent"
+			// A stored agent session runs in the folder its file (or its handle) records here, never in the folder the
+			// device guessed (tab-spawn.ts does the same for this computer's own windows); a folder that is gone is refused.
+			const recorded = restore
+				? (restore.cwd ?? null)
+				: params.sessionPath && kind === "agent"
 					? await this.#deps.sessionIndex.recordedCwd(params.sessionPath)
 					: null;
 			this.#checkOpenSession(params.sessionPath);
@@ -3003,7 +3136,7 @@ export class LocalHostServices implements HostServices {
 								: `The folder this session belongs in no longer exists: ${recorded}`,
 						);
 					})
-				: await directory(params.cwd);
+				: await directory(params.cwd ?? "");
 			this.#checkOpenSession(params.sessionPath);
 			if ((await this.#deps.sessionIndex.orphanedBotFolders?.([cwd]))?.length)
 				throw codedError("session_deleted", "The bot was deleted");
@@ -3030,13 +3163,78 @@ export class LocalHostServices implements HostServices {
 		}
 		// A worktree being removed (worktree-orphans.ts) is not opened until git is done with it.
 		if (removalHolds(cwd)) throw codedError("worktree_removing", "That worktree is being removed");
-		const tab = this.#createTab(peer, params.rtab, cwd, kind, params.fresh === true, params.sessionPath, conn);
+		if (restore && params.sessionPath) this.#closedNative.delete(this.#key(peer.deviceId, params.sessionPath));
+		const tab = this.#createTab(
+			peer,
+			params.rtab,
+			cwd,
+			kind,
+			params.fresh === true && !restore,
+			params.sessionPath,
+			conn,
+			undefined,
+			restore,
+			params.sessionTitle && params.sessionTitleSource
+				? { text: params.sessionTitle, source: params.sessionTitleSource }
+				: undefined,
+		);
 		// The device's sign-in state may come from a tab of this rtab that is gone (closed after its grace, or
 		// this computer restarted mid-login): a new omp runs none.
 		this.#emit(tab, "signIn", { active: [] } satisfies TabSignInArg);
 		this.#emit(tab, "awaitingConnection", false);
 		this.#emit(tab, "scheduledRetry", null);
 		return { cwd: tab.sidecar.cwd, kind, attached: false };
+	}
+
+	/**
+	 * The native session `peer`'s tab on another backend held when this computer closed it, checked again as the owner
+	 * of the id (its backend's own resume handle names it), else the id with the backend and handle the device sent
+	 * (`nativeOpen`); `session_not_open` for any other id, or a managed worker's (its receipts name its session).
+	 */
+	#nativeRestore(
+		peer: PeerInfo,
+		nativeId: string,
+		params: z.infer<typeof OpenParams>,
+		managed: boolean,
+	): HostNativeRestore {
+		const notOpen = () =>
+			codedError("session_not_open", `That session is no longer open on ${this.#deps.hostName()}.`);
+		if (managed) throw notOpen();
+		const saved = this.#closedNative.get(this.#key(peer.deviceId, nativeId));
+		if (saved && parseNativeSessionOwner(nativeId, saved)) return saved;
+		// Not closed here for this device (this computer restarted since, or the device closed it on its own): the
+		// conversation id with the handle that names it, its recorded folder an absolute one of this computer's.
+		const native = nativeOpen(params);
+		if (!native) throw notOpen();
+		const kind = params.kind ?? "agent";
+		return {
+			kind,
+			backend: native.backend,
+			resumeHandle: native.resumeHandle,
+			...(kind === "agent" && native.cwd !== undefined ? { cwd: native.cwd } : {}),
+		};
+	}
+
+	/** A device's tab on another backend closes: its native session stays for that device's reopen (`#closedNative`). */
+	#keepClosedNative(tab: HostTab): void {
+		const { sidecar, sessionFile } = tab;
+		if (tab.viewing || tab.itemTab || !sessionFile || !sidecar.backend) return;
+		const owner = { backend: sidecar.backend, resumeHandle: sidecar.resumeHandle };
+		if (!parseNativeSessionOwner(sessionFile, owner)) return;
+		const key = this.#key(tab.peerId, sessionFile);
+		this.#closedNative.delete(key);
+		this.#closedNative.set(key, {
+			cwd: sidecar.cwd,
+			kind: sidecar.kind,
+			...owner,
+			...(sidecar.accountId ? { accountId: sidecar.accountId } : {}),
+			...(sidecar.model ? { model: sidecar.model } : {}),
+			...(sidecar.subProvider !== undefined ? { subProvider: sidecar.subProvider } : {}),
+		});
+		for (const oldest of this.#closedNative.keys()) {
+			if (this.#closedNative.size <= MAX_CLOSED_NATIVE) break;
+			this.#closedNative.delete(oldest);
+		}
 	}
 
 	/**
@@ -3212,9 +3410,13 @@ export class LocalHostServices implements HostServices {
 		conn: HostConnection | null,
 		/** Another tab's omp the device views instead of one of its own: a window's tab here, or another device's tab. */
 		view?: { sidecar: SidecarLike; of: "window" | HostTab },
+		/** A tab of another backend's native session `sessionPath` names (`#nativeRestore`). */
+		restore?: HostNativeRestore,
+		/** The device's saved title for a tab of another backend that had no handle yet. */
+		sessionTitle?: SavedSessionTitle,
 	): HostTab {
 		const origin: PromptOriginEnv = { deviceId: peer.deviceId, name: peer.name, hostName: this.#deps.hostName() };
-		const sidecar = view?.sidecar ?? this.#deps.createSidecar(cwd, kind, fresh, origin, rtab);
+		const sidecar = view?.sidecar ?? this.#deps.createSidecar(cwd, kind, fresh, origin, rtab, restore, sessionTitle);
 		const tab: HostTab = {
 			peerId: peer.deviceId,
 			rtab,
@@ -3590,7 +3792,8 @@ export class LocalHostServices implements HostServices {
 		const { sidecar } = tab;
 		const { status, cwd: _cwd, ...detail } = payload;
 		return {
-			// A paired device has no setup screen for this computer: a tab waiting for omp here is its failure to show.
+			// An older device knows no `waiting`: a tab held for an account here goes as `error` with `needsAccount`, which
+			// a newer device reads back as waiting for an account (remote-sidecar.ts).
 			status: status === "waiting" ? "error" : status,
 			statusPayload: detail,
 			processAlive: sidecar.processAlive,
@@ -3655,6 +3858,7 @@ export class LocalHostServices implements HostServices {
 		params: z.infer<typeof CommandParams>,
 		requestId?: string,
 		kickoffHome?: z.infer<typeof ObservedBotHome>,
+		signal?: AbortSignal,
 	): Promise<RpcResponse> {
 		// A message the device held while its link was down may come again (its answer was lost): omp gets it once
 		// (delivery-ledger.ts).
@@ -3826,12 +4030,12 @@ export class LocalHostServices implements HostServices {
 							peer.deviceId,
 							requestId ?? randomUUID(),
 							1,
-							() => this.#run(tab, client, command, params.timeoutMs, beforeSend, onDispatch),
+							() => this.#run(tab, client, command, params.timeoutMs, beforeSend, onDispatch, signal),
 							result => !replayMail && !result.success && result[MODEL_NOT_STARTED] === true,
 							undefined,
 							replayMail,
 						)
-					: this.#run(tab, client, command, params.timeoutMs, beforeSend, onDispatch),
+					: this.#run(tab, client, command, params.timeoutMs, beforeSend, onDispatch, signal),
 			);
 			if (first && response.success && checkedSession === tab.sessionFile)
 				await this.#itemReceipt(peer, checkedConn, first.tab, { op: "confirm", fingerprint: first.fingerprint });
@@ -3895,6 +4099,7 @@ export class LocalHostServices implements HostServices {
 		timeoutMs: number | undefined,
 		beforeSend?: () => void,
 		onDispatch?: (wireRequestId: string) => void,
+		signal?: AbortSignal,
 	): Promise<RpcResponse> {
 		// Another device's tab here answers for its view: its run, its omp.
 		const runs = typeof tab.viewing === "object" ? tab.viewing : tab;
@@ -3922,9 +4127,9 @@ export class LocalHostServices implements HostServices {
 		if (onDispatch) {
 			const wireRequestId = nextRpcRequestId();
 			onDispatch(wireRequestId);
-			return client.command({ ...command, id: wireRequestId }, timeoutMs);
+			return client.command({ ...command, id: wireRequestId }, timeoutMs, signal);
 		}
-		return client.command(command, timeoutMs);
+		return client.command(command, timeoutMs, signal);
 	}
 
 	/** A `login` started (`ended` undefined) or answered on the tab: the device learns what still runs. */
@@ -4255,6 +4460,7 @@ export class LocalHostServices implements HostServices {
 		clearTimeout(tab.botTimer);
 		clearTimeout(tab.hostWaitTimer);
 		tab.conn = null;
+		this.#keepClosedNative(tab);
 		// The windows here that show it close their tab first, quietly, while its omp still runs.
 		for (const view of [...tab.views]) view.end();
 		tab.sidecar.removeAllListeners();

@@ -1077,10 +1077,15 @@ impl Ctx {
             entry.model_id = model_id.map(str::to_owned);
             entry.sub_provider = sub_provider.map(str::to_owned);
             // R7 P1-5: Provider CLI & isolated OMP resume handles are profile-local (e.g. Codex
-            // `threadId` inside `CODEX_HOME`). Never carry them across different accounts!
+            // `threadId` inside `CODEX_HOME`). Never carry them across different accounts! The account a handle records
+            // as its owner is not another one: a held tab bound to it keeps its own thread.
             let can_preserve_handle = preserve_resume_handle
                 && same_backend
-                && bk.kind() == crate::agent::BackendKind::DirectApi;
+                && (bk.kind() == crate::agent::BackendKind::DirectApi
+                    || entry
+                        .resume_handle
+                        .as_ref()
+                        .is_some_and(|handle| handle.account_id() == Some(acct_id)));
             if account_changed && !can_preserve_handle {
                 entry.resume_handle = None;
             }
@@ -1909,6 +1914,13 @@ impl Ctx {
             }
             if let Some(pid) = facts[tab.as_str()].get("pid").filter(|pid| !pid.is_null()) {
                 item.insert("pid".into(), pid.clone());
+            }
+            // The lane its sidecar runs now: a provider CLI's children are registered under it (`procs::live_cli`).
+            if let Some(lane) = facts[tab.as_str()]
+                .get("laneTab")
+                .filter(|lane| lane.is_string())
+            {
+                item.insert("laneTab".into(), lane.clone());
             }
             item.insert("label".into(), Value::from(label));
             item.insert("quiet".into(), Value::from(quiet));

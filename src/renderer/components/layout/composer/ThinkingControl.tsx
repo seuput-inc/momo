@@ -50,7 +50,7 @@ function usePickedThinkingLevel(): ThinkingSelector | undefined {
 	return useModelStore(s => s.thinkingConfigured ?? s.thinkingLevel);
 }
 
-/** The model picker's effort row: the radio row with its label and the held level's caption. */
+/** The model picker's effort row: its label over the radio row, nothing under it (the labels say each level). */
 export function ThinkingLevelField() {
 	const t = useT();
 	const rpc = useTabRpc();
@@ -60,7 +60,7 @@ export function ThinkingLevelField() {
 	const current = useThinkingSelector();
 	const picked = usePickedThinkingLevel();
 	const nativeBackend = useModelStore(s => s.nativeBackend);
-	const hintId = useId();
+	const labelId = useId();
 
 	if (available.length === 0) {
 		return (
@@ -107,18 +107,17 @@ export function ThinkingLevelField() {
 	const options = nativeBackend
 		? THINKING_LEVEL_VALUES.filter(level => available.includes(level))
 		: thinkingOptions(available);
-	// A provider CLI's lane holds no level until one is picked (its CLI's own default then): nothing is held, and
-	// the caption says so instead of the "off" caption an empty selector fell back to, also on a model whose levels
-	// include "off" (unset is not "off").
+	// A provider CLI's lane holds no level until one is picked (its CLI's own default then): nothing is held, never
+	// "off", also on a model whose levels include "off" (unset is not "off"); the model chip says "Default".
 	const selected = nativeBackend ? picked : current;
 	const held = selected && options.includes(selected) ? selected : null;
 	return (
 		<div className="flex flex-col gap-1.5" data-thinking-level>
-			<span className="text-sc-sm font-medium text-(--sc-text)" id={`${hintId}-label`}>
+			<span className="text-sc-sm font-medium text-(--sc-text)" id={labelId}>
 				{t("input.runSettings.thinking")}
 			</span>
 			<SegmentedChoice
-				aria-labelledby={`${hintId}-label`}
+				aria-labelledby={labelId}
 				className="w-full"
 				fit="equal"
 				onChange={select}
@@ -126,9 +125,6 @@ export function ThinkingLevelField() {
 				options={options.map(option => ({ value: option, label: t(`input.thinking.name.${option}`) }))}
 				value={held}
 			/>
-			<span className="text-sc-xs text-(--sc-text-muted)" data-thinking-caption id={hintId}>
-				{held ? t(`input.thinking.level.${held}`) : t("input.thinking.level.default")}
-			</span>
 		</div>
 	);
 }
@@ -177,11 +173,12 @@ export function SpeedModeField() {
 				options={options.map(mode => ({ value: mode, label: t(`input.speed.name.${mode}`), icon: ICONS[mode] }))}
 				value={current}
 			/>
-			<span className="text-sc-xs text-(--sc-text-muted)">
-				{idle
-					? `${t(`input.speed.desc.${current}`)} ${t("input.runSettings.fastInactive")}`
-					: t(`input.speed.desc.${current}`)}
-			</span>
+			{/* Only a state to know: a tier left on that this model does not serve. Each tier names itself. */}
+			{idle && (
+				<span className="text-sc-xs text-(--sc-text-muted)" data-speed-inactive>
+					{t("input.runSettings.fastInactive")}
+				</span>
+			)}
 		</div>
 	);
 }

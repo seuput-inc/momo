@@ -82,8 +82,28 @@ describe("sessionMenuItems", () => {
 		expect(items.at(-1)?.danger).toBe(true);
 	});
 
-	it("has no Open, Open in new tab or Copy path", () => {
-		for (const id of ids({}, every)) expect(id).not.toMatch(/^session-(open|open-tab|copy-path)$/);
+	it("has no Open or Open in new tab", () => {
+		for (const id of ids({}, every)) expect(id).not.toMatch(/^session-(open|open-tab)$/);
+	});
+
+	it("copies a session file's path after its title, or a Provider CLI session's ID, which has no file to show", () => {
+		const copyPath = vi.fn();
+		const items = build({}, { ...every, copyPath });
+		expect(items.map(item => item.id).slice(-4)).toEqual([
+			"session-copy-title",
+			"session-copy-path",
+			"session-reveal",
+			"session-delete",
+		]);
+		expect(items.find(item => item.id === "session-copy-path")?.label).toBe("sidebar.menu.copyPath");
+		items.find(item => item.id === "session-copy-path")?.onSelect();
+		expect(copyPath).toHaveBeenCalledOnce();
+
+		const native = build({ idOnly: true }, { ...every, copyPath });
+		expect(native.find(item => item.id === "session-copy-path")?.label).toBe("sidebar.menu.copySessionId");
+		expect(native.some(item => item.id === "session-reveal")).toBe(false);
+		// A tab's row before its first write: the list gives no copyPath, so the item is absent.
+		expect(ids({ stored: false }, every)).not.toContain("session-copy-path");
 	});
 
 	it("leaves out an action the list does not support instead of disabling it", () => {
@@ -188,12 +208,13 @@ describe("sessionMenuItems", () => {
 		}
 	});
 
-	it("a row with no file yet (a new tab) has only what a tab can do: no edits, no delete", () => {
+	it("a row with no file yet (a new tab) has only what a tab can do, and its title: no edits, no delete", () => {
 		expect(ids({ stored: false, hasTab: true })).toEqual([
 			"session-split-right",
 			"session-split-bottom",
 			"session-close-tab",
 			"session-agent-hidden",
+			"session-copy-title",
 			"session-dump-bundle",
 		]);
 	});
@@ -204,6 +225,7 @@ describe("sessionMenuItems", () => {
 			"session-split-bottom",
 			"session-close-tab",
 			"session-agent-hidden",
+			"session-copy-title",
 			"session-dump-bundle",
 			"session-delete",
 		]);

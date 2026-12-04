@@ -663,3 +663,88 @@ describe("InputArea suggestion footer hint", () => {
 		expect(document.querySelector("[data-next-prompt-unavailable]")).not.toBeNull();
 	});
 });
+
+/**
+ * A tab on another backend (Claude Code, Codex CLI, Antigravity, a direct API): no bridge, the core's lane makes the
+ * suggestions (`native/momo/crates/core/src/sidecar/suggest.rs`) and reports `inline: false`. The composer reads them
+ * exactly as an OMP tab's.
+ */
+describe("InputArea suggestions of a tab on another backend", () => {
+	/** What the lane answers `get_next_prompt` with and sends as `next_prompt_config`. */
+	const LANE: Partial<NextPromptState> = { inline: false, model: { model: "claude-haiku-5-5", role: "fastHelper" } };
+
+	/** The lane's `next_prompt_update` after a clean `agent_end`, filed under the tab's session as the frame names it. */
+	async function laneSuggests(...candidates: string[]): Promise<void> {
+		await act(async () =>
+			useNextPromptStore.getState().recordUpdate("s1", {
+				type: "next_prompt_update",
+				status: "ready",
+				sessionId: "s1",
+				trigger: "turn",
+				id: "s1-1-1",
+				candidates,
+				used: { model: "claude-haiku-5-5", role: "fastHelper" },
+			}),
+		);
+	}
+
+	it("shows the best one after the turn ends and Tab accepts it", async () => {
+		await mount();
+		await setBuiltin(LANE);
+		await laneSuggests("테스트 돌려줘", "PR 열어줘", "로그 보여줘");
+		expect(placeholder()).toBe("테스트 돌려줘");
+		expect(chipButtons().map(chip => chip.textContent)).toEqual(
+			expect.arrayContaining([expect.stringContaining("PR 열어줘"), expect.stringContaining("로그 보여줘")]),
+		);
+		expect((await press({ key: "Tab" })).prevented).toBe(true);
+		expect(useComposerStore.getState().draft).toBe("테스트 돌려줘");
+	});
+
+	it("a click on a chip fills the composer", async () => {
+		await mount();
+		await setBuiltin(LANE);
+		await laneSuggests("Run the tests", "Open a PR");
+		await click(chipButtons()[0]);
+		expect(useComposerStore.getState().draft).toBe("Open a PR");
+	});
+
+	it("typing hides them at once and an emptied draft brings them back", async () => {
+		await mount();
+		await setBuiltin(LANE);
+		await laneSuggests("테스트 돌려줘", "PR 열어줘");
+		await typeInto("a");
+		// The placeholder only shows in an empty field; the chips go at once.
+		expect(chipButtons()).toHaveLength(0);
+		await typeInto("");
+		expect(placeholder()).toBe("테스트 돌려줘");
+		expect(chipButtons()).toHaveLength(1);
+	});
+
+	it("never takes over a Korean IME composition and makes no inline request", async () => {
+		await mount();
+		await setBuiltin(LANE);
+		await laneSuggests("테스트 돌려줘", "PR 열어줘");
+		vi.useFakeTimers();
+		await fire("onFocus");
+		await fire("onCompositionStart");
+		await typeInto("ㅌ");
+		expect(chipButtons()).toHaveLength(0);
+		// Tab during the composition is the IME's: the typed jamo stays, the suggestion is not filled in.
+		await press({ key: "Tab", nativeEvent: { isComposing: true } });
+		expect(useComposerStore.getState().draft).toBe("ㅌ");
+		await typeInto("테스트를 다시 돌려");
+		await fire("onCompositionEnd");
+		await advance(5000);
+		expect(useComposerStore.getState().draft).toBe("테스트를 다시 돌려");
+		expect(rpcCommand.mock.calls.some(([command]) => command.type === "complete_inline")).toBe(false);
+	});
+
+	it("a run start drops them until the next turn's update", async () => {
+		await mount();
+		await setBuiltin(LANE);
+		await laneSuggests("Run the tests");
+		await act(async () => useSessionStore.setState({ isStreaming: true }));
+		await act(async () => useSessionStore.setState({ isStreaming: false }));
+		expect(placeholder()).not.toBe("Run the tests");
+	});
+});

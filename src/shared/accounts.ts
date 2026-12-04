@@ -47,6 +47,8 @@ export const AccountModelDescriptorSchema = z.object({
 	serviceTiers: z.optional(z.nullable(z.array(z.string()))),
 	/** The faster tiers Rust offers for the model on its account (`speed_support`); absent/empty = Standard only. */
 	speedModes: z.optional(z.array(SpeedModeSchema)),
+	/** Other ids that name this row (Claude Code's `default` alias folded into the model it resolves to). */
+	aliases: z.optional(z.array(z.string())),
 });
 export type AccountModelDescriptor = z.infer<typeof AccountModelDescriptorSchema>;
 
@@ -194,8 +196,14 @@ export interface AccountsTabSelectionResponse {
 	error?: string | null;
 }
 
+/** Whether `modelId` names this row: its own id or one of its aliases (Rust `AccountModelDescriptor::answers_to`). */
+export function modelAnswersTo(model: AccountModelDescriptor, modelId: string): boolean {
+	return model.id === modelId || (model.aliases ?? []).includes(modelId);
+}
+
 /**
- * The catalog row a saved model id names (on `subProvider` when one is given). An Antigravity effort row's id saved
+ * The catalog row a saved model id names (on `subProvider` when one is given), its aliases included (a saved
+ * Claude `default` names the row it was folded into). An Antigravity effort row's id saved
  * before Rust collapsed those rows into their family (`gemini-4-neon-high`) names the family row that offers that
  * level (`gemini-4-neon`), the same match Rust's `accounts::models::effort_variant_of` makes when a lane opens it.
  */
@@ -206,7 +214,7 @@ export function findAccountModel(
 ): AccountModelDescriptor | undefined {
 	const rows = subProvider ? models.filter(model => (model.subProvider ?? null) === subProvider) : models;
 	return (
-		rows.find(model => model.id === modelId) ??
+		rows.find(model => modelAnswersTo(model, modelId)) ??
 		rows.find(
 			model =>
 				modelId.startsWith(`${model.id}-`) &&
@@ -226,7 +234,7 @@ export function roleModelEffort(
 ): { model: AccountModelDescriptor | undefined; effort: string | undefined } {
 	const account = accounts.find(candidate => candidate.id === ref.accountId);
 	const model = account && findAccountModel(account.cachedModels, ref.modelId, ref.subProvider);
-	const implied = model && model.id !== ref.modelId ? ref.modelId.slice(model.id.length + 1) : undefined;
+	const implied = model && !modelAnswersTo(model, ref.modelId) ? ref.modelId.slice(model.id.length + 1) : undefined;
 	return { model, effort: ref.effort ?? implied };
 }
 

@@ -150,7 +150,7 @@ export function shownAutoTitle(entries: readonly TitleJournalEntry[]): string | 
 export type TitleRegenerateFailure =
 	/** The conversation names no task yet (empty, greetings only) or the title model returned nothing. */
 	| "none"
-	/** A newer rename (or a session switch) replaced the request. */
+	/** A newer rename (or a session switch) replaced the request, or its caller stopped waiting for it. */
 	| "superseded";
 
 /** `regenerate_title` result: the title (already saved), or why there is none. */

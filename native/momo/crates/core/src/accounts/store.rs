@@ -1363,6 +1363,15 @@ impl AccountRegistry {
                     backfilled = true;
                 }
             }
+            // A Claude Code catalog stored before its `default` alias was settled shows "Default (recommended)".
+            if acct.backend == BackendId::ProviderCli(ProviderCliKind::ClaudeCode) {
+                let models =
+                    super::models::settle_stored_claude_aliases(acct.cached_models.clone());
+                if models != acct.cached_models {
+                    acct.cached_models = models;
+                    backfilled = true;
+                }
+            }
             if acct.catalog.models_source == super::types::ModelsSource::Live {
                 continue;
             }
@@ -2406,12 +2415,12 @@ impl AccountRegistry {
                 }
                 crate::agent::backends::detect::with_login_shell_path(&mut child_env).await;
 
-                let paired = owner_key.starts_with("paired-account:");
-                if paired {
-                    #[cfg(windows)]
-                    {
-                        // Use an actual executable path (including spaces) as the browser.
-                        let Ok(exe) = std::env::current_exe() else {
+                // Only a sign-in started at this computer's own windows may open a browser here.
+                let remote = owner_key != "local";
+                let inert_browser = if remote {
+                    match inert_login_browser() {
+                        Ok(browser) => browser,
+                        Err(_) => {
                             return AddCliStartResponse {
                                 login_id: Some(login_id),
                                 account: Some(stored.to_wire()),
@@ -2419,23 +2428,14 @@ impl AccountRegistry {
                                 status: "error".into(),
                                 error: Some("Could not configure unattended sign-in.".into()),
                             };
-                        };
-                        child_env.insert("BROWSER".into(), exe.to_string_lossy().into_owned());
-                        child_env.insert("MOMO_NO_LOGIN_BROWSER".into(), "1".into());
+                        }
                     }
-                    #[cfg(not(windows))]
-                    child_env.insert("BROWSER".into(), "/usr/bin/true".into());
-                    child_env.insert("NO_COLOR".into(), "1".into());
-                }
-                let login_args: Vec<String> = match cli_kind {
-                    ProviderCliKind::ClaudeCode => vec!["auth".into(), "login".into()],
-                    ProviderCliKind::Codex if paired => {
-                        vec!["login".into(), "--device-auth".into()]
-                    }
-                    ProviderCliKind::Codex => vec!["login".to_owned()],
-                    ProviderCliKind::Antigravity => vec!["acp".into(), "--login".into()],
-                    ProviderCliKind::GenericPty => Vec::new(),
+                } else {
+                    String::new()
                 };
+                let launch = cli_login_launch(cli_kind, remote, env.is_windows, &inert_browser);
+                child_env.extend(launch.env);
+                let login_args = launch.args;
                 let mut env_remove = Vec::with_capacity(AMBIENT_AUTH_ENV_VARS.len() + 1);
                 env_remove.push("CLAUDECODE");
                 env_remove.extend_from_slice(AMBIENT_AUTH_ENV_VARS);
@@ -2522,20 +2522,20 @@ impl AccountRegistry {
                         let ftx = found_tx.clone();
                         let code = device_code.clone();
                         tokio::spawn(async move {
-                            scan_stream_for_url(out, ftx, cli_kind, paired, code).await;
+                            scan_stream_for_url(out, ftx, cli_kind, remote, code).await;
                         });
                     }
                     if let Some(err) = stderr {
                         let ftx = found_tx.clone();
                         let code = device_code.clone();
                         tokio::spawn(async move {
-                            scan_stream_for_url(err, ftx, cli_kind, paired, code).await;
+                            scan_stream_for_url(err, ftx, cli_kind, remote, code).await;
                         });
                     }
                     drop(found_tx);
 
                     let deadline = tokio::time::sleep(Duration::from_secs(
-                        if paired && cli_kind == ProviderCliKind::Codex {
+                        if remote && cli_kind == ProviderCliKind::Codex {
                             900
                         } else {
                             600
@@ -2573,7 +2573,7 @@ impl AccountRegistry {
                                     }
                                 }
                             }
-                            _ = &mut deadline, if paired || cli_kind != ProviderCliKind::Codex => { tree.terminate_and_wait(&mut child).await; break; }
+                            _ = &mut deadline, if remote || cli_kind != ProviderCliKind::Codex => { tree.terminate_and_wait(&mut child).await; break; }
                             _ = &mut cancel_rx => {
                                 cancelled = true;
                                 tree.terminate_and_wait(&mut child).await;
@@ -4172,6 +4172,83 @@ pub(crate) fn agy_env(dir: &Path) -> BTreeMap<String, String> {
     ])
 }
 
+/// The arguments and extra environment of a CLI sign-in's child.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct CliLoginLaunch {
+    pub(super) args: Vec<String>,
+    pub(super) env: BTreeMap<String, String>,
+}
+
+/// How a CLI sign-in starts. A remote one (started from a paired computer or a paired page) finishes in the
+/// initiator's browser, so nothing may open a browser on this computer:
+/// - Claude Code opens its loopback URL with `BROWSER` when set (`url,OpenURL` through rundll32 or `open` otherwise),
+///   so `BROWSER` names an exit-0 no-op (`inert_browser`) and Momo forwards the printed manual URL instead.
+/// - Codex signs in with its device code (`--device-auth`), which opens no browser.
+/// - Antigravity's `agy acp --login` ignores `BROWSER` and runs `rundll32 url.dll,FileProtocolHandler` on Windows
+///   (`open` on macOS) unless it sees an SSH session, where it only prints the URL and reads the pasted code; the
+///   marker gives it that terminal flow, whose redirect is Google's hosted page either way.
+///
+/// `HOME`/`USERPROFILE` are never set here: Claude Code reads its macOS Keychain item through them.
+pub(super) fn cli_login_launch(
+    kind: ProviderCliKind,
+    remote: bool,
+    windows: bool,
+    inert_browser: &str,
+) -> CliLoginLaunch {
+    let args = match kind {
+        ProviderCliKind::ClaudeCode => vec!["auth".into(), "login".into()],
+        ProviderCliKind::Codex if remote => vec!["login".into(), "--device-auth".into()],
+        ProviderCliKind::Codex => vec!["login".into()],
+        ProviderCliKind::Antigravity => vec!["acp".into(), "--login".into()],
+        ProviderCliKind::GenericPty => Vec::new(),
+    };
+    let mut env = BTreeMap::new();
+    if remote {
+        env.insert("BROWSER".into(), inert_browser.into());
+        if windows {
+            env.insert(INERT_BROWSER_ENV.into(), "1".into());
+        }
+        env.insert("NO_COLOR".into(), "1".into());
+        if kind == ProviderCliKind::Antigravity {
+            env.insert("SSH_CONNECTION".into(), "127.0.0.1 0 127.0.0.1 0".into());
+        }
+    }
+    CliLoginLaunch { args, env }
+}
+
+/// Set in a remote sign-in's environment on Windows, where `BROWSER` is this executable: `main.rs` then exits 0 for
+/// the URL it is handed instead of starting a core.
+pub const INERT_BROWSER_ENV: &str = "MOMO_NO_LOGIN_BROWSER";
+
+/// The no-op a remote sign-in's `BROWSER` names (Windows has no `true`; a path with spaces is fine, as CLIs run it
+/// without a shell).
+fn inert_login_browser() -> Result<String, String> {
+    #[cfg(windows)]
+    {
+        std::env::current_exe()
+            .map(|exe| exe.to_string_lossy().into_owned())
+            .map_err(|err| err.to_string())
+    }
+    #[cfg(not(windows))]
+    {
+        Ok("/usr/bin/true".into())
+    }
+}
+
+/// Whether this process was started as the inert `BROWSER` of a remote sign-in: the variable is set and the one
+/// argument is the URL (some CLIs wrap it in quotes on Windows).
+pub fn is_inert_browser_call(
+    marker: Option<&std::ffi::OsStr>,
+    args: &[std::ffi::OsString],
+) -> bool {
+    if marker.is_none() || args.len() != 1 {
+        return false;
+    }
+    let arg = args[0].to_string_lossy();
+    let url = arg.trim().trim_matches('"');
+    url.starts_with("https://") || url.starts_with("http://")
+}
+
 pub(crate) fn read_agy_token(path: &Path) -> Option<String> {
     let meta = fs::symlink_metadata(path).ok()?;
     if !meta.is_file() || meta.len() > 65536 {
@@ -4382,11 +4459,12 @@ fn encrypt_antigravity_dir_credentials(
     result
 }
 
-async fn scan_stream_for_url<R: tokio::io::AsyncRead + Unpin>(
+/// Forwards the sign-in link a CLI prints (and, for a remote Codex sign-in, its device code).
+pub(super) async fn scan_stream_for_url<R: tokio::io::AsyncRead + Unpin>(
     reader: R,
     tx: tokio::sync::mpsc::Sender<String>,
     kind: ProviderCliKind,
-    paired: bool,
+    remote: bool,
     code: Arc<StdMutex<Option<String>>>,
 ) {
     let mut after_marker = false;
@@ -4396,7 +4474,7 @@ async fn scan_stream_for_url<R: tokio::io::AsyncRead + Unpin>(
         if read == 0 {
             break;
         }
-        if paired && kind == ProviderCliKind::Codex {
+        if remote && kind == ProviderCliKind::Codex {
             if after_marker && let Some(value) = codex_device_code(&line) {
                 *code.lock().unwrap_or_else(|p| p.into_inner()) = Some(value.to_owned());
                 after_marker = false;
@@ -4405,11 +4483,11 @@ async fn scan_stream_for_url<R: tokio::io::AsyncRead + Unpin>(
             }
         }
         if let Some(link) = extract_https_url(&line)
-            && ((kind != ProviderCliKind::Antigravity && !paired)
+            && ((kind != ProviderCliKind::Antigravity && !remote)
                 || allowed_login_link(&link, kind))
         {
             let _ = tx.send(link).await;
-            if !(paired && kind == ProviderCliKind::Codex) {
+            if !(remote && kind == ProviderCliKind::Codex) {
                 let _ = tokio::io::copy(&mut buf_reader, &mut tokio::io::sink()).await;
                 break;
             }
@@ -4438,27 +4516,30 @@ pub(super) fn codex_device_code(line: &str) -> Option<&str> {
         .then_some(text)
 }
 
-fn allowed_login_link(raw: &str, kind: ProviderCliKind) -> bool {
+/// Whether a remote sign-in may hand `raw` to its initiator. Origins compare with their port, so a link on another
+/// port of a known host never passes.
+pub(super) fn allowed_login_link(raw: &str, kind: ProviderCliKind) -> bool {
     let Ok(url) = url::Url::parse(raw) else {
         return false;
     };
-    if url.port().is_some() || !url.username().is_empty() || url.password().is_some() {
+    if url.scheme() != "https" || !url.username().is_empty() || url.password().is_some() {
         return false;
     }
+    let origin = url.origin().ascii_serialization();
     match kind {
         ProviderCliKind::Codex => {
-            url.origin().ascii_serialization() == "https://auth.openai.com"
-                && url.path() == "/codex/device"
+            origin == "https://auth.openai.com" && url.path() == "/codex/device"
         }
         ProviderCliKind::Antigravity => {
-            url.origin().ascii_serialization() == "https://accounts.google.com"
+            origin == "https://accounts.google.com"
                 && matches!(url.path(), "/o/oauth2/auth" | "/o/oauth2/v2/auth")
         }
         ProviderCliKind::ClaudeCode => {
-            matches!(
-                url.origin().ascii_serialization().as_str(),
-                "https://claude.ai" | "https://claude.com"
-            ) && matches!(url.path(), "/oauth/authorize" | "/cai/oauth/authorize")
+            // Subscription sign-in on claude.ai/claude.com; a Console sign-in (`forceLoginMethod: "console"`) on
+            // the official Console origin only.
+            (matches!(origin.as_str(), "https://claude.ai" | "https://claude.com")
+                && matches!(url.path(), "/oauth/authorize" | "/cai/oauth/authorize")
+                || origin == "https://platform.claude.com" && url.path() == "/oauth/authorize")
                 && !url
                     .query_pairs()
                     .any(|(k, v)| k == "redirect_uri" && !v.starts_with("https://"))
@@ -4543,10 +4624,10 @@ pub(crate) fn clamp_model_ref_speed(model_ref: &mut AccountModelRef, accounts: &
             let descriptor = acct
                 .cached_models
                 .iter()
-                .find(|model| model.id == model_ref.model_id);
+                .find(|model| model.answers_to(&model_ref.model_id));
             crate::agent::speed::speed_support(
                 acct.backend,
-                &model_ref.model_id,
+                descriptor.map_or(model_ref.model_id.as_str(), |d| d.id.as_str()),
                 model_ref
                     .sub_provider
                     .as_deref()
@@ -4570,7 +4651,7 @@ fn clamp_model_ref_effort(model_ref: &mut AccountModelRef, accounts: &[StoredAcc
     let models = &account.cached_models;
     let offered = models
         .iter()
-        .find(|model| model.id == model_ref.model_id)
+        .find(|model| model.answers_to(&model_ref.model_id))
         .or_else(|| {
             super::models::effort_variant_of(models, &model_ref.model_id).map(|(family, _)| family)
         })

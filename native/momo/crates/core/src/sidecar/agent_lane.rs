@@ -6,7 +6,7 @@
 //! run through this module via [`AdapterRegistry`], emitting normalized `sidecar.agentEvent`
 //! payloads and persisting [`ResumeHandle`] across `sidecar.sleep` / `sidecar.wake`.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
@@ -14,6 +14,7 @@ use std::sync::{Arc, Mutex as StdMutex};
 use serde_json::{Value, json};
 use tokio::sync::{Mutex as AsyncMutex, mpsc};
 
+use super::auto_title::{SessionTitle, TitleCancel, TitleJob, TitleSource, TitleTarget, TitleTask};
 use crate::agent::speed::{self, SpeedMode, SpeedSupport};
 use crate::agent::{
     AdapterRegistry, AgentAdapter, AgentCapabilities, AgentError, AgentEvent, AgentEventStream,
@@ -92,6 +93,20 @@ struct OpenApproval {
     kind: crate::agent::ApprovalKind,
 }
 
+/// A Direct API account's endpoint when it has a custom base URL (the adapter finds the key by the account).
+fn account_api_config(backend: BackendId, base_url: Option<String>) -> Option<DirectApiConfig> {
+    let BackendId::DirectApi(provider) = backend else {
+        return None;
+    };
+    base_url.map(|url| DirectApiConfig {
+        provider,
+        base_url: Some(url),
+        api_key_env: None,
+        max_output_tokens: None,
+        max_tool_rounds: None,
+    })
+}
+
 /// Card ids unique across lanes and lane restarts of this process, and across app restarts (the
 /// process's start time): a stale answer to an earlier card can never match a new one.
 fn next_card_id(session_id: &str) -> String {
@@ -155,6 +170,10 @@ pub(super) struct AgentTranscriptBridge {
     /// The turn generation (`TurnGenState`) of the running turn: an event of a newer one means the person replaced
     /// it (a `prompt` or a `steer` the backend ran as a new turn), and its own end, now stale, is never heard.
     turn_gen: u64,
+    /// The running turn's open assistant step. Stock streams one assistant message per model step (its thinking,
+    /// text and the calls it makes), ends it before those calls run, then sends each call's result as its own
+    /// message; the transcript's live work card is built from those ended steps. The fields below up to
+    /// `tool_calls` are the open step's.
     assistant_started: bool,
     message_id: String,
     assistant_entry_id: String,
@@ -164,9 +183,31 @@ pub(super) struct AgentTranscriptBridge {
     thinking: String,
     thinking_index: Option<u32>,
     text_index: Option<u32>,
+    /// The open step's calls, not running yet: their arguments may still stream (`toolcall_delta`).
     tool_calls: Vec<PendingBridgeToolCall>,
+    /// Steps opened in the running turn (its `messageId`s).
+    step_seq: u64,
+    /// The last assistant step's timestamp: each step gets a later one, because the renderer tells messages apart
+    /// by it (a second message with the same timestamp reads as a replay of the first).
+    last_step_ms: u64,
+    /// Calls of the running turn whose `tool_execution_start` went out (with the arguments they run with), and
+    /// those whose end did.
+    running_tools: HashMap<String, Value>,
+    ended_tools: HashSet<String>,
+    /// Calls of ended steps that have not started running (with their arguments): a step's calls run one at a time,
+    /// each when its backend runs it, never all when the step ends.
+    declared_tools: HashMap<String, Value>,
     tool_names: HashMap<String, String>,
+    /// The running turn's ended steps and tool results, in the order they happened. Each goes into `history` as it
+    /// ends, as stock appends a message to its session at `message_end`: a window that opens the tab mid-turn reads
+    /// the steps so far and the call running now from `get_transcript_page`.
     turn_messages: Vec<Value>,
+    /// The running turn's session scope (its entries' `entryId` prefix).
+    turn_scope: String,
+    /// The latest event time the bridge saw.
+    clock_ms: u64,
+    /// The last error the running turn reported: a turn that fails between steps ends with it.
+    turn_error: Option<String>,
     /// Prompts recorded (`record_user_message`) but not yet sent as frames. Provider CLIs and the
     /// direct API never echo the person's message, so the bridge sends it itself, as stock omp does,
     /// before anything of the turn it belongs to: a renderer that never hears it commits the reply at
@@ -193,8 +234,23 @@ impl AgentTranscriptBridge {
         self.thinking_index = None;
         self.text_index = None;
         self.tool_calls.clear();
+        self.step_seq = 0;
+        self.running_tools.clear();
+        self.ended_tools.clear();
+        self.declared_tools.clear();
         self.tool_names.clear();
         self.turn_messages.clear();
+        self.turn_error = None;
+    }
+
+    /// A new conversation in the same tab (⌘N): nothing of the old one stays, neither its history (handed to the next
+    /// backend start, read by a new session's automatic title and by the prompt suggestion) nor a prompt recorded but
+    /// not yet sent. Entry ids keep counting, so no id of the old conversation is ever reused.
+    pub(super) fn clear_conversation(&mut self) {
+        self.reset();
+        self.pending_users.clear();
+        self.history.clear();
+        self.version += 1;
     }
 
     /// R8 P1-6: Extracts profile-neutral `(role, content)` conversation turns from accumulated
@@ -245,12 +301,10 @@ impl AgentTranscriptBridge {
         self.version += 1;
     }
 
-    /// Commits an ended turn's reply and tool results under its prompts, above any prompt recorded for a later turn
-    /// while it ran (a reload reads each reply under the prompt that started it).
-    fn commit_turn(&mut self, entries: &[Value]) {
-        if entries.is_empty() {
-            return;
-        }
+    /// An ended step or tool result of the running turn: it goes into `history` now, under the turn's prompts and the
+    /// turn's earlier messages, above any prompt recorded for a later turn while it runs (a reload reads each reply
+    /// under the prompt that started it).
+    fn push_turn_message(&mut self, message: Value) {
         let at = self
             .history
             .iter()
@@ -260,8 +314,9 @@ impl AgentTranscriptBridge {
                     .any(|prompt| prompt.message["entryId"] == entry["entryId"])
             })
             .unwrap_or(self.history.len());
-        self.history.splice(at..at, entries.iter().cloned());
+        self.history.insert(at, message.clone());
         self.version += 1;
+        self.turn_messages.push(message);
     }
 
     /// Seeds transcript history from persisted adapter messages (e.g. Direct API journal resume)
@@ -371,14 +426,7 @@ impl AgentTranscriptBridge {
     /// stale now and never translated (`TurnGenState::accept_event`). The running one ends here, its prompts and what
     /// it said so far committed as one run; a replaced turn that never said anything ends as a run of its prompts
     /// alone. Both before anything of the new turn, which commits only its own prompts.
-    fn settle_superseded(
-        &mut self,
-        backend: BackendId,
-        session_id: &str,
-        turn_gen: u64,
-        now_ms: u64,
-        out: &mut Vec<Value>,
-    ) {
+    fn settle_superseded(&mut self, session_id: &str, turn_gen: u64, out: &mut Vec<Value>) {
         if self.turn_active && self.turn_gen < turn_gen {
             let running = self.turn_gen;
             self.flush_users(running, out);
@@ -394,7 +442,7 @@ impl AgentTranscriptBridge {
             .filter(|&own| own < turn_gen)
             .min()
         {
-            self.start_turn(backend, session_id, replaced, now_ms, out);
+            self.start_turn(session_id, replaced, out);
             self.finish_turn("aborted", out);
         }
     }
@@ -403,20 +451,18 @@ impl AgentTranscriptBridge {
     /// inside the running turn, or opening one (`TurnStarted` opens it itself). A turn it replaced ends first.
     pub(super) fn deliver_prompts(
         &mut self,
-        backend: BackendId,
         session_id: &str,
         turn_gen: u64,
-        now_ms: u64,
         out: &mut Vec<Value>,
     ) {
-        self.settle_superseded(backend, session_id, turn_gen, now_ms, out);
+        self.settle_superseded(session_id, turn_gen, out);
         if !self.has_prompts_for(turn_gen) {
             return;
         }
         if self.turn_active {
             self.flush_users(turn_gen, out);
         } else {
-            self.start_turn(backend, session_id, turn_gen, now_ms, out);
+            self.start_turn(session_id, turn_gen, out);
         }
     }
 
@@ -512,57 +558,231 @@ impl AgentTranscriptBridge {
         self.history.clone()
     }
 
-    fn start_turn(
-        &mut self,
-        backend: BackendId,
-        session_id: &str,
-        turn_gen: u64,
-        now_ms: u64,
-        out: &mut Vec<Value>,
-    ) {
+    /// The running turn's calls that run now (their `tool_execution_start` went out, their end did not), sorted.
+    pub(super) fn running_tool_call_ids(&self) -> Vec<String> {
+        let mut ids: Vec<String> = self.running_tools.keys().cloned().collect();
+        ids.sort_unstable();
+        ids
+    }
+
+    fn start_turn(&mut self, session_id: &str, turn_gen: u64, out: &mut Vec<Value>) {
         self.reset();
+        session_id.clone_into(&mut self.turn_scope);
         self.turn_seq += 1;
         self.turn_active = true;
         self.turn_gen = turn_gen;
-        self.timestamp_ms = now_ms;
-        self.message_id = format!("agent-{backend}-{}", self.turn_seq);
         out.push(json!({ "type": "agent_start", "sessionId": session_id }));
         out.push(json!({ "type": "turn_start" }));
         self.flush_users(turn_gen, out);
     }
 
-    /// Ends the running turn: its reply so far (`stop_reason`), then one `agent_end` committing its prompts, reply
-    /// and tool results.
+    /// Ends the running turn: its open step (`stop_reason`), then one `agent_end` committing its prompts, steps and
+    /// tool results in the order they happened. A turn stopped or failed after its work and before the model's next
+    /// step ends with that step, empty, as stock's does: the calls keep their own results and the card reads the turn
+    /// as stopped or failed. A turn that ended otherwise with no step open says so on its last step.
     fn finish_turn(&mut self, stop_reason: &str, out: &mut Vec<Value>) {
-        let mut committed = Vec::with_capacity(self.turn_messages.len() + 1);
         if self.assistant_started {
-            let final_msg = self.build_assistant_message(Some(stop_reason));
-            out.push(json!({
-                "type": "message_end",
-                "messageId": self.message_id,
-                "message": final_msg,
-            }));
-            committed.push(final_msg.clone());
-            committed.append(&mut self.turn_messages);
+            // Calls the turn never ran stay unrun: the renderer settles them as the run ends.
+            let final_msg = self.close_step(stop_reason, None, out);
             out.push(json!({
                 "type": "turn_end",
                 "message": final_msg,
             }));
+        } else if matches!(stop_reason, "aborted" | "error") && !self.turn_messages.is_empty() {
+            self.timestamp_ms = self.clock_ms.max(self.last_step_ms.saturating_add(1));
+            self.last_step_ms = self.timestamp_ms;
+            let scope = self.turn_scope.clone();
+            let mut message = json!({
+                "role": "assistant",
+                "entryId": self.alloc_entry_id(&scope),
+                "content": [],
+                "timestamp": self.timestamp_ms,
+                "stopReason": stop_reason,
+            });
+            if let Some(model) = &self.model {
+                message["model"] = json!(model);
+            }
+            // Stock's own words for a stopped request: the transcript folds that reply into the card it stopped. A
+            // failed one says why, or that it failed when its backend never said: an empty error step reads as nothing.
+            let error = match stop_reason {
+                "aborted" => "Request was aborted",
+                _ => self
+                    .turn_error
+                    .as_deref()
+                    .unwrap_or("The model request failed."),
+            };
+            message["errorMessage"] = json!(error);
+            out.push(json!({ "type": "message_start", "message": message }));
+            out.push(json!({ "type": "message_end", "message": message }));
+            out.push(json!({ "type": "turn_end", "message": message }));
+            self.push_turn_message(message);
         } else {
+            if let Some(last) = self
+                .turn_messages
+                .iter_mut()
+                .rev()
+                .find(|message| message["role"] == "assistant")
+            {
+                last["stopReason"] = json!(stop_reason);
+                let entry_id = last["entryId"].clone();
+                let ended = last.clone();
+                if let Some(entry) = self
+                    .history
+                    .iter_mut()
+                    .find(|entry| entry["entryId"] == entry_id)
+                {
+                    *entry = ended;
+                    self.version += 1;
+                }
+            }
             if self.turn_active {
                 out.push(json!({ "type": "turn_end" }));
             }
-            committed.append(&mut self.turn_messages);
         }
-        self.commit_turn(&committed);
-        let mut messages = std::mem::take(&mut self.turn_users);
-        messages.append(&mut committed);
+        // The commit holds the turn's prompts, steps and results in `history`'s order: a prompt sent mid-turn (a steer)
+        // sits where it came, after the steps before it, as a reload reads it.
+        let ids: HashSet<String> = std::mem::take(&mut self.turn_users)
+            .into_iter()
+            .chain(std::mem::take(&mut self.turn_messages))
+            .filter_map(|message| message["entryId"].as_str().map(str::to_owned))
+            .collect();
+        let messages: Vec<Value> = self
+            .history
+            .iter()
+            .filter(|entry| entry["entryId"].as_str().is_some_and(|id| ids.contains(id)))
+            .cloned()
+            .collect();
         out.push(json!({
             "type": "agent_end",
             "messages": messages,
             "isTerminal": true,
         }));
         self.reset();
+    }
+
+    /// Ends the open step as stock ends an assistant message: `message_end`, then the start of call `run` (the one its
+    /// backend runs now). Its other calls wait for their own runs (`declared_tools`). Returns the ended message
+    /// (`Null` when no step was open).
+    fn close_step(&mut self, stop_reason: &str, run: Option<&str>, out: &mut Vec<Value>) -> Value {
+        if !self.assistant_started {
+            return Value::Null;
+        }
+        let message = self.build_assistant_message(Some(stop_reason));
+        out.push(json!({
+            "type": "message_end",
+            "messageId": self.message_id,
+            "message": message,
+        }));
+        self.push_turn_message(message.clone());
+        for call in std::mem::take(&mut self.tool_calls) {
+            let args = call.finalized_arguments();
+            self.declared_tools.insert(call.call_id, args);
+        }
+        if let Some(call_id) = run {
+            self.start_declared(call_id, out);
+        }
+        self.assistant_started = false;
+        self.message_id.clear();
+        self.assistant_entry_id.clear();
+        self.timestamp_ms = 0;
+        self.text.clear();
+        self.thinking.clear();
+        self.thinking_index = None;
+        self.text_index = None;
+        message
+    }
+
+    /// A call of an ended step starts running: its `tool_execution_start`, with the arguments its step ended with.
+    fn start_declared(&mut self, call_id: &str, out: &mut Vec<Value>) {
+        let Some(args) = self.declared_tools.remove(call_id) else {
+            return;
+        };
+        let name = self
+            .tool_names
+            .get(call_id)
+            .cloned()
+            .unwrap_or_else(|| "tool".to_owned());
+        out.push(json!({
+            "type": "tool_execution_start",
+            "toolCallId": call_id,
+            "toolName": name,
+            "args": args,
+        }));
+        self.running_tools.insert(call_id.to_owned(), args);
+    }
+
+    /// Call `call_id` runs from here: its step ends first (a call it never announced gets a step of its own, so the
+    /// card has the call to show). A call already running or ended stays as it is.
+    fn run_call(
+        &mut self,
+        backend: BackendId,
+        session_id: &str,
+        turn_gen: u64,
+        call_id: &str,
+        now_ms: u64,
+        out: &mut Vec<Value>,
+    ) {
+        if self.running_tools.contains_key(call_id) || self.ended_tools.contains(call_id) {
+            return;
+        }
+        if self.declared_tools.contains_key(call_id) {
+            self.start_declared(call_id, out);
+            return;
+        }
+        if !self.tool_calls.iter().any(|call| call.call_id == call_id) {
+            if self.assistant_started && !self.tool_calls.is_empty() {
+                self.close_step("toolUse", None, out);
+            }
+            self.ensure_assistant_started(backend, session_id, turn_gen, now_ms, out);
+            let name = self
+                .tool_names
+                .get(call_id)
+                .cloned()
+                .unwrap_or_else(|| "tool".to_owned());
+            self.tool_calls.push(PendingBridgeToolCall {
+                call_id: call_id.to_owned(),
+                name,
+                initial_args: json!({}),
+                raw_args: String::new(),
+            });
+        }
+        self.close_step("toolUse", Some(call_id), out);
+    }
+
+    /// The open step's call at `position` as stock streams one: `toolcall_delta` with the block at its index in the
+    /// step's `partial` (the blocks before it as empty stand-ins; the arguments travel as the deltas).
+    fn toolcall_delta(&self, position: usize, delta: &str) -> Value {
+        let mut content = Vec::with_capacity(position + 3);
+        if !self.thinking.is_empty() {
+            content.push(json!({ "type": "thinking", "thinking": "" }));
+        }
+        if !self.text.is_empty() {
+            content.push(json!({ "type": "text", "text": "" }));
+        }
+        for call in self.tool_calls.iter().take(position + 1) {
+            content.push(json!({
+                "type": "toolCall",
+                "id": call.call_id,
+                "name": call.name,
+                "arguments": {},
+            }));
+        }
+        let index = content.len().saturating_sub(1);
+        json!({
+            "type": "message_update",
+            "messageId": self.message_id,
+            "message": self.build_delta_envelope(),
+            "assistantMessageEvent": {
+                "type": "toolcall_delta",
+                "contentIndex": index,
+                "delta": delta,
+                "partial": {
+                    "role": "assistant",
+                    "timestamp": self.timestamp_ms,
+                    "content": content,
+                },
+            }
+        })
     }
 
     /// Lightweight message metadata envelope sent on incremental `message_update` deltas (omits
@@ -627,22 +847,37 @@ impl AgentTranscriptBridge {
         out: &mut Vec<Value>,
     ) {
         if !self.turn_active {
-            self.start_turn(backend, session_id, turn_gen, now_ms, out);
+            self.start_turn(session_id, turn_gen, out);
         }
         if !self.assistant_started {
             self.assistant_started = true;
-            if self.timestamp_ms == 0 {
-                self.timestamp_ms = now_ms;
-            }
-            if self.assistant_entry_id.is_empty() {
-                self.assistant_entry_id = self.alloc_entry_id(session_id);
-            }
+            self.step_seq += 1;
+            self.message_id = format!("agent-{backend}-{}-{}", self.turn_seq, self.step_seq);
+            self.timestamp_ms = now_ms.max(self.last_step_ms.saturating_add(1));
+            self.last_step_ms = self.timestamp_ms;
+            self.assistant_entry_id = self.alloc_entry_id(session_id);
             out.push(json!({
                 "type": "message_start",
                 "messageId": self.message_id,
                 "message": self.build_assistant_message(None),
             }));
         }
+    }
+
+    /// Thinking or text after the open step's calls is the next model step: that step ends, its calls run as their
+    /// backend runs them.
+    fn open_reply_step(
+        &mut self,
+        backend: BackendId,
+        session_id: &str,
+        turn_gen: u64,
+        now_ms: u64,
+        out: &mut Vec<Value>,
+    ) {
+        if self.assistant_started && !self.tool_calls.is_empty() {
+            self.close_step("toolUse", None, out);
+        }
+        self.ensure_assistant_started(backend, session_id, turn_gen, now_ms, out);
     }
 
     fn resolve_thinking_index(&mut self, block_index: Option<u32>) -> u32 {
@@ -697,12 +932,13 @@ impl AgentTranscriptBridge {
         now_ms: u64,
     ) -> Vec<Value> {
         let mut frames = Vec::new();
+        self.clock_ms = self.clock_ms.max(now_ms);
         match event {
             AgentEvent::SessionStateChanged { .. } | AgentEvent::Usage { .. } => {}
             AgentEvent::TurnStarted { .. } => {
-                self.settle_superseded(backend, session_id, turn_gen, now_ms, &mut frames);
+                self.settle_superseded(session_id, turn_gen, &mut frames);
             }
-            _ => self.deliver_prompts(backend, session_id, turn_gen, now_ms, &mut frames),
+            _ => self.deliver_prompts(session_id, turn_gen, &mut frames),
         }
         match event {
             AgentEvent::TurnStarted { model, .. } => {
@@ -714,11 +950,11 @@ impl AgentTranscriptBridge {
                     // run already started, and its start time stays.
                     self.flush_users(turn_gen, &mut frames);
                 } else {
-                    self.start_turn(backend, session_id, turn_gen, now_ms, &mut frames);
+                    self.start_turn(session_id, turn_gen, &mut frames);
                 }
             }
             AgentEvent::TextDelta { text, block_index } => {
-                self.ensure_assistant_started(backend, session_id, turn_gen, now_ms, &mut frames);
+                self.open_reply_step(backend, session_id, turn_gen, now_ms, &mut frames);
                 self.text.push_str(text);
                 let content_index = self.resolve_text_index(*block_index);
                 frames.push(json!({
@@ -733,7 +969,7 @@ impl AgentTranscriptBridge {
                 }));
             }
             AgentEvent::ThinkingDelta { text, block_index } => {
-                self.ensure_assistant_started(backend, session_id, turn_gen, now_ms, &mut frames);
+                self.open_reply_step(backend, session_id, turn_gen, now_ms, &mut frames);
                 self.thinking.push_str(text);
                 let content_index = self.resolve_thinking_index(*block_index);
                 frames.push(json!({
@@ -752,39 +988,32 @@ impl AgentTranscriptBridge {
                 name,
                 arguments,
             } => {
-                self.ensure_assistant_started(backend, session_id, turn_gen, now_ms, &mut frames);
+                self.tool_names.insert(call_id.clone(), name.clone());
+                if self.running_tools.contains_key(call_id) || self.ended_tools.contains(call_id) {
+                    return frames;
+                }
                 let args = arguments
                     .as_deref()
-                    .filter(|v| v.is_object())
-                    .cloned()
-                    .unwrap_or_else(|| json!({}));
-                self.tool_names.insert(call_id.clone(), name.clone());
+                    .filter(|v| v.as_object().is_some_and(|map| !map.is_empty()))
+                    .cloned();
+                // A call of an ended step reported again runs now, with the arguments it was reported with.
+                if let Some(declared) = self.declared_tools.get_mut(call_id) {
+                    if let Some(args) = args {
+                        *declared = args;
+                    }
+                    self.start_declared(call_id, &mut frames);
+                    return frames;
+                }
+                // A backend that announces a call before its arguments stream (Claude's `tool_use` block, a direct
+                // API's) runs it once it reports the call again whole; the others report a call as it runs.
+                let announced = self.tool_calls.iter().any(|call| call.call_id == *call_id);
+                let runs = announced || args.is_some() || !streams_tool_arguments(backend);
                 if let Some(existing) = self.tool_calls.iter_mut().find(|c| c.call_id == *call_id) {
                     existing.name.clone_from(name);
-                    if !args.as_object().is_none_or(serde_json::Map::is_empty) {
-                        existing.initial_args = args.clone();
+                    if let Some(args) = args {
+                        existing.initial_args = args;
                     }
                 } else {
-                    self.tool_calls.push(PendingBridgeToolCall {
-                        call_id: call_id.clone(),
-                        name: name.clone(),
-                        initial_args: args.clone(),
-                        raw_args: String::new(),
-                    });
-                }
-                frames.push(json!({
-                    "type": "tool_execution_start",
-                    "toolCallId": call_id,
-                    "toolName": name,
-                    "args": args,
-                }));
-            }
-            AgentEvent::ToolCallDelta {
-                call_id,
-                arguments_delta,
-                output_delta,
-            } => {
-                if let Some(arg_delta) = arguments_delta {
                     self.ensure_assistant_started(
                         backend,
                         session_id,
@@ -792,40 +1021,78 @@ impl AgentTranscriptBridge {
                         now_ms,
                         &mut frames,
                     );
-                    if let Some(existing) =
-                        self.tool_calls.iter_mut().find(|c| c.call_id == *call_id)
-                    {
-                        existing.raw_args.push_str(arg_delta);
-                    } else {
-                        let name = self
-                            .tool_names
-                            .get(call_id)
-                            .cloned()
-                            .unwrap_or_else(|| "tool".to_owned());
-                        self.tool_calls.push(PendingBridgeToolCall {
-                            call_id: call_id.clone(),
-                            name,
-                            initial_args: json!({}),
-                            raw_args: arg_delta.clone(),
-                        });
+                    self.tool_calls.push(PendingBridgeToolCall {
+                        call_id: call_id.clone(),
+                        name: name.clone(),
+                        initial_args: args.unwrap_or_else(|| json!({})),
+                        raw_args: String::new(),
+                    });
+                    if !runs {
+                        frames.push(self.toolcall_delta(self.tool_calls.len() - 1, ""));
                     }
                 }
-                if let Some(delta) = output_delta {
+                if runs {
+                    self.close_step("toolUse", Some(call_id), &mut frames);
+                }
+            }
+            AgentEvent::ToolCallDelta {
+                call_id,
+                arguments_delta,
+                output_delta,
+            } => {
+                if let Some(arg_delta) = arguments_delta
+                    && !self.running_tools.contains_key(call_id)
+                    && !self.ended_tools.contains(call_id)
+                    && !self.declared_tools.contains_key(call_id)
+                {
+                    let position = match self.tool_calls.iter().position(|c| c.call_id == *call_id)
+                    {
+                        Some(position) => position,
+                        None => {
+                            self.ensure_assistant_started(
+                                backend,
+                                session_id,
+                                turn_gen,
+                                now_ms,
+                                &mut frames,
+                            );
+                            let name = self
+                                .tool_names
+                                .get(call_id)
+                                .cloned()
+                                .unwrap_or_else(|| "tool".to_owned());
+                            self.tool_calls.push(PendingBridgeToolCall {
+                                call_id: call_id.clone(),
+                                name,
+                                initial_args: json!({}),
+                                raw_args: String::new(),
+                            });
+                            self.tool_calls.len() - 1
+                        }
+                    };
+                    self.tool_calls[position].raw_args.push_str(arg_delta);
+                    frames.push(self.toolcall_delta(position, arg_delta));
+                }
+                if let Some(delta) = output_delta
+                    && !self.ended_tools.contains(call_id)
+                {
+                    // Output means the call runs.
+                    self.run_call(backend, session_id, turn_gen, call_id, now_ms, &mut frames);
                     let tool_name = self
                         .tool_names
                         .get(call_id)
                         .cloned()
                         .unwrap_or_else(|| "tool".to_owned());
-                    let current_args = self
-                        .tool_calls
-                        .iter()
-                        .find(|c| c.call_id == *call_id)
-                        .map_or_else(|| json!({}), PendingBridgeToolCall::finalized_arguments);
+                    let args = self
+                        .running_tools
+                        .get(call_id)
+                        .cloned()
+                        .unwrap_or_else(|| json!({}));
                     frames.push(json!({
                         "type": "tool_execution_update",
                         "toolCallId": call_id,
                         "toolName": tool_name,
-                        "args": current_args,
+                        "args": args,
                         "partialResult": {
                             "content": [{ "type": "text", "text": delta }],
                         },
@@ -838,6 +1105,17 @@ impl AgentTranscriptBridge {
                 output,
                 is_error,
             } => {
+                if let Some(name) = name {
+                    self.tool_names
+                        .entry(call_id.clone())
+                        .or_insert_with(|| name.clone());
+                }
+                if self.ended_tools.contains(call_id) {
+                    return frames;
+                }
+                self.run_call(backend, session_id, turn_gen, call_id, now_ms, &mut frames);
+                self.running_tools.remove(call_id);
+                self.ended_tools.insert(call_id.clone());
                 let tool_name = name
                     .clone()
                     .or_else(|| self.tool_names.get(call_id).cloned())
@@ -854,7 +1132,7 @@ impl AgentTranscriptBridge {
                     "isError": is_error,
                 }));
                 let entry_id = self.alloc_entry_id(session_id);
-                self.turn_messages.push(json!({
+                let message = json!({
                     "role": "toolResult",
                     "entryId": entry_id,
                     "toolCallId": call_id,
@@ -862,7 +1140,10 @@ impl AgentTranscriptBridge {
                     "content": [{ "type": "text", "text": text }],
                     "isError": is_error,
                     "timestamp": now_ms,
-                }));
+                });
+                frames.push(json!({ "type": "message_start", "message": message }));
+                frames.push(json!({ "type": "message_end", "message": message }));
+                self.push_turn_message(message);
             }
             AgentEvent::ApprovalRequested { summary, .. } => {
                 frames.push(json!({
@@ -874,6 +1155,9 @@ impl AgentTranscriptBridge {
                 }));
             }
             AgentEvent::Error { code, message, .. } => {
+                if notice_level(code) == "error" {
+                    self.turn_error = Some(message.clone());
+                }
                 frames.push(json!({
                     "type": "notice",
                     "level": notice_level(code),
@@ -898,6 +1182,16 @@ impl AgentTranscriptBridge {
         }
         frames
     }
+}
+
+/// Whether `backend` announces a call ([`AgentEvent::ToolCallStarted`] without arguments) before its arguments stream
+/// and it runs: Claude Code's `tool_use` block and a direct API's do, and report the call again whole before it runs.
+/// Codex and Antigravity report a call as it starts running.
+fn streams_tool_arguments(backend: BackendId) -> bool {
+    matches!(
+        backend,
+        BackendId::ProviderCli(crate::agent::ProviderCliKind::ClaudeCode) | BackendId::DirectApi(_)
+    )
 }
 
 /// Level of the notice an adapter's [`AgentEvent::Error`] becomes: Antigravity's codes ending in `_notice`
@@ -1211,6 +1505,13 @@ pub(super) struct AgentBackend {
     effort: Option<String>,
     /// The resume handle changed under a speed change and the pool has not heard it yet ([`Self::take_changed_handle`]).
     handle_changed: bool,
+    /// The session's title and who set it (`auto_title`), kept on the resume handle so the pool saves it with the tab.
+    title: Option<SessionTitle>,
+    /// The title request running for the current session: no second automatic one starts beside it, and dropping it
+    /// calls it off (a typed name, ⌘N, a newer ✨, the tab's close).
+    title_task: Option<TitleTask>,
+    /// Which session a title request names: a new session moves it on, and an answer for an older one is dropped.
+    title_epoch: u64,
 }
 
 impl AgentBackend {
@@ -1224,6 +1525,7 @@ impl AgentBackend {
             .as_ref()
             .and_then(speed::speed_of_handle)
             .unwrap_or_default();
+        let title = resume_handle.as_ref().and_then(SessionTitle::of_handle);
         Self {
             accounts_override: None,
             backend,
@@ -1260,7 +1562,25 @@ impl AgentBackend {
             bot: None,
             speed: saved_speed,
             handle_changed: false,
+            title,
+            title_task: None,
+            title_epoch: 0,
         }
+    }
+
+    /// A restored tab's title that its saved layout kept rather than a handle (a name typed before the backend gave
+    /// the session one); a title on the handle wins.
+    pub(super) fn with_saved_title(mut self, text: Option<String>, source: Option<&str>) -> Self {
+        if self.title.is_none()
+            && let Some(text) = text.map(|text| text.trim().to_owned())
+            && !text.is_empty()
+        {
+            self.title = Some(SessionTitle {
+                text,
+                source: TitleSource::parse(source),
+            });
+        }
+        self
     }
 
     pub(super) fn current_start_epoch(&self) -> u64 {
@@ -1337,7 +1657,7 @@ impl AgentBackend {
             .cached_models
             .into_iter()
             .find(|m| {
-                m.id == model_id
+                m.answers_to(model_id)
                     && (m.sub_provider.is_none()
                         || sub_provider.is_none()
                         || m.sub_provider.as_deref() == sub_provider)
@@ -1350,10 +1670,12 @@ impl AgentBackend {
         model_id: &str,
         sub_provider: Option<&str>,
     ) -> SpeedSupport {
-        let tiers = self
-            .descriptor(account_id, model_id, sub_provider)
-            .and_then(|m| m.service_tiers);
-        speed::speed_support(self.backend, model_id, sub_provider, tiers.as_deref())
+        // A saved alias (`default`) reads as the model it names: its tiers and, unreported, its id's Fast.
+        let (model_id, tiers) = match self.descriptor(account_id, model_id, sub_provider) {
+            Some(m) => (m.id, m.service_tiers),
+            None => (model_id.to_owned(), None),
+        };
+        speed::speed_support(self.backend, &model_id, sub_provider, tiers.as_deref())
     }
 
     fn effort_levels(&self) -> Vec<String> {
@@ -1452,6 +1774,7 @@ impl AgentBackend {
             handle.metadata.remove("effort");
         }
         self.stamp_worker_on(&mut handle);
+        SessionTitle::stamp(self.title.as_ref(), &mut handle);
         self.resume_handle = Some(handle.clone());
         self.handle_changed = false;
         handle
@@ -1551,6 +1874,134 @@ impl AgentBackend {
             return None;
         }
         self.resume_handle.clone()
+    }
+
+    /// The session's title, when it has one.
+    pub(super) fn title(&self) -> Option<&str> {
+        self.title.as_ref().map(|title| title.text.as_str())
+    }
+
+    /// The session's title and who set it.
+    pub(super) fn session_title(&self) -> Option<&SessionTitle> {
+        self.title.as_ref()
+    }
+
+    /// Calls off the title request running now, if any: its answer, should one still come, names nothing.
+    pub(super) fn cancel_title(&mut self) {
+        if self.title_task.take().is_some() {
+            self.title_epoch += 1;
+        }
+    }
+
+    /// Sets the session's title from `source` and puts it on the handle the pool saves. A title the person typed also
+    /// calls off any automatic one still on its way.
+    fn set_title(&mut self, text: String, source: TitleSource) {
+        if source == TitleSource::User {
+            self.cancel_title();
+        }
+        let title = SessionTitle { text, source };
+        if self.title.as_ref() == Some(&title) {
+            return;
+        }
+        self.title = Some(title);
+        if let Some(handle) = self.resume_handle.as_mut() {
+            SessionTitle::stamp(self.title.as_ref(), handle);
+            self.handle_changed = true;
+        }
+    }
+
+    /// The title request due now, if any. `force` (✨) asks even over a title and calls off one already running;
+    /// otherwise only an untitled session asks, once, while the prefs allow automatic titles and no request runs.
+    /// Either needs the session's first message to have words.
+    pub(super) fn title_job(&mut self, force: bool) -> Option<TitleJob> {
+        if !force && (self.title_task.is_some() || self.title.is_some()) {
+            return None;
+        }
+        let user_data = self.accounts().user_data().to_path_buf();
+        if !force && !super::auto_title::enabled_in(&user_data) {
+            return None;
+        }
+        let first = self
+            .transcript
+            .extract_history_messages()
+            .into_iter()
+            .find(|message| message.role == "user")?;
+        let input = super::auto_title::title_input(&first.content)?;
+        self.cancel_title();
+        let cancel = TitleCancel::new();
+        self.title_task = Some(TitleTask::new(self.title_epoch, cancel.clone()));
+        Some(TitleJob {
+            epoch: self.title_epoch,
+            input,
+            targets: self.title_targets(),
+            registry: self.effective_registry(),
+            timeout: super::auto_title::ASK_TIMEOUT,
+            budget: super::auto_title::JOB_BUDGET,
+            force,
+            user_data,
+            scratch_root: std::env::temp_dir(),
+            cancel,
+        })
+    }
+
+    /// A title request's answer: the session's automatic title now, or why it was dropped: `superseded` when it named a
+    /// session this tab no longer holds, was called off or a title the person typed came first, `disabled` when
+    /// Settings › Session titles went off meanwhile (an automatic request), `none` when there was no title.
+    pub(super) fn finish_title(
+        &mut self,
+        epoch: u64,
+        force: bool,
+        title: Option<String>,
+    ) -> Result<String, &'static str> {
+        if self
+            .title_task
+            .as_ref()
+            .is_none_or(|task| task.epoch != epoch)
+        {
+            return Err("superseded");
+        }
+        let cancelled = self.title_task.take().is_some_and(|task| task.cancelled());
+        if cancelled {
+            return Err("superseded");
+        }
+        if !force && !super::auto_title::enabled_in(self.accounts().user_data()) {
+            return Err("disabled");
+        }
+        let title = title.ok_or("none")?;
+        if !force && self.title.is_some() {
+            return Err("superseded");
+        }
+        self.set_title(title.clone(), TitleSource::Auto);
+        Ok(title)
+    }
+
+    /// Who a title is asked of: the `fastHelper` orchestration role, then the tab's own account and model.
+    fn title_targets(&self) -> Vec<TitleTarget> {
+        let accounts = self.accounts();
+        let mut targets = Vec::new();
+        if let Ok(orchestration) = accounts.orchestration_get()
+            && let Some(helper) = orchestration.config.fast_helper
+            && let Some(account) = accounts.get_account(&helper.account_id)
+            && let Ok(resolved) = accounts.resolve_session(&helper.account_id)
+        {
+            targets.push(TitleTarget {
+                backend: account.backend,
+                account_id: Some(helper.account_id),
+                model: Some(helper.model_id),
+                sub_provider: helper.sub_provider,
+                isolated_env: resolved.isolated_env,
+                api_config: account_api_config(account.backend, resolved.custom_base_url),
+            });
+        }
+        targets.push(TitleTarget {
+            backend: self.backend,
+            account_id: self.account_id.clone(),
+            model: self.model.clone(),
+            sub_provider: self.sub_provider.clone(),
+            isolated_env: self.own_isolated_env(),
+            api_config: self.own_api_config(),
+        });
+        super::auto_title::usable_targets(targets)
     }
 
     /// `get_state`'s speed fields, named as stock omp's (`fastModeEnabled`, `ultrafastEnabled`, …).
@@ -1810,13 +2261,8 @@ impl AgentBackend {
                             .offers_session_approval(&active.session_id, request_id)
                     });
                 let mut frames = Vec::new();
-                self.transcript.deliver_prompts(
-                    self.backend,
-                    session_id,
-                    turn_gen,
-                    now_ms,
-                    &mut frames,
-                );
+                self.transcript
+                    .deliver_prompts(session_id, turn_gen, &mut frames);
                 frames.push(self.open_approval(
                     session_id,
                     request_id,
@@ -2088,32 +2534,33 @@ impl AgentBackend {
             // A switched worker's pending Antigravity conversation (`hold_worker_mark`) still gets what was handed over.
             spec.initial_history.clone_from(&self.handoff_history);
         }
-        if !self.isolated_env.is_empty() {
-            spec.isolated_env = self.isolated_env.clone();
-        } else if let Some(account_id) = self.account_id.as_deref()
-            && let Ok(resolved) = self.accounts().resolve_session(account_id)
-        {
-            spec.isolated_env = resolved.isolated_env;
-        }
-        spec.api_config = self.direct_api.clone().or_else(|| {
-            if let BackendId::DirectApi(provider) = self.backend {
-                let base_url = self
-                    .account_id
-                    .as_deref()
-                    .and_then(|id| self.accounts().resolve_session(id).ok())
-                    .and_then(|resolved| resolved.custom_base_url);
-                base_url.map(|url| DirectApiConfig {
-                    provider,
-                    base_url: Some(url),
-                    api_key_env: None,
-                    max_output_tokens: None,
-                    max_tool_rounds: None,
-                })
-            } else {
-                None
-            }
-        });
+        spec.isolated_env = self.own_isolated_env();
+        spec.api_config = self.own_api_config();
         spec
+    }
+
+    /// The account's isolated environment the tab runs with.
+    fn own_isolated_env(&self) -> BTreeMap<String, String> {
+        if !self.isolated_env.is_empty() {
+            return self.isolated_env.clone();
+        }
+        self.account_id
+            .as_deref()
+            .and_then(|id| self.accounts().resolve_session(id).ok())
+            .map(|resolved| resolved.isolated_env)
+            .unwrap_or_default()
+    }
+
+    /// The Direct API endpoint the tab runs with: its own, else its account's custom base URL.
+    fn own_api_config(&self) -> Option<DirectApiConfig> {
+        self.direct_api.clone().or_else(|| {
+            let base_url = self
+                .account_id
+                .as_deref()
+                .and_then(|id| self.accounts().resolve_session(id).ok())
+                .and_then(|resolved| resolved.custom_base_url);
+            account_api_config(self.backend, base_url)
+        })
     }
 
     pub(super) fn is_streaming(&self) -> bool {
@@ -2273,11 +2720,19 @@ impl AgentBackend {
                         "fastModeActive": speed_state["fastModeActive"],
                         "ultrafastEnabled": speed_state["ultrafastEnabled"],
                 });
+                if let Some(title) = &self.title {
+                    data["sessionName"] = json!(title.text);
+                }
                 // `thinkingLevel: ThinkingLevel | undefined` and `thinkingConfigured?`: an unset effort is no key, never
                 // `null`, which neither type allows.
                 if let Some(effort) = &self.effort {
                     data["thinkingLevel"] = json!(effort);
                     data["thinkingConfigured"] = json!(effort);
+                }
+                // Which of the running turn's calls run now: a window that opens the tab mid-turn shows a step's
+                // calls that have not started yet as waiting, not running (`RpcSessionState.runningToolCallIds`).
+                if self.is_streaming() {
+                    data["runningToolCallIds"] = json!(self.transcript.running_tool_call_ids());
                 }
                 Ok(DispatchOutcome::Immediate(json!({
                     "id": req_id,
@@ -2285,6 +2740,24 @@ impl AgentBackend {
                     "command": "get_state",
                     "success": true,
                     "data": data,
+                })))
+            }
+            // A name the person typed (the title bar, a paired computer): the session keeps it, and no automatic title
+            // replaces it. The lane tells every window (`Lane::agent_title_named`).
+            "set_session_name" => {
+                let name = parsed["name"]
+                    .as_str()
+                    .map(crate::fs::order::js_trim)
+                    .filter(|name| !name.is_empty())
+                    .ok_or_else(|| {
+                        Fault::new("session_name_empty", "Session name cannot be empty")
+                    })?;
+                self.set_title(name.to_owned(), TitleSource::User);
+                Ok(DispatchOutcome::Immediate(json!({
+                    "id": req_id,
+                    "type": "response",
+                    "command": command,
+                    "success": true,
                 })))
             }
             "set_thinking_level" => {
@@ -3337,10 +3810,16 @@ impl AgentBackend {
         }
         self.resume_handle = None;
         self.handoff_history.clear();
-        self.transcript.reset();
+        // Nothing of the old conversation goes with the new one: not its history (its first message would name the
+        // new session, a backend would be handed it, the prompt suggestion would read it), not a prompt still queued.
+        self.transcript.clear_conversation();
         self.worker = false;
         self.worker_contract_pending = false;
         self.contract_sent = false;
+        // The new conversation is untitled; a request still on its way names the old one and is called off.
+        self.title = None;
+        self.cancel_title();
+        self.title_epoch += 1;
         Ok(())
     }
 
@@ -3499,6 +3978,42 @@ mod tests {
         let stored = registry.get_account("agy").unwrap().cached_models;
         assert_eq!(stored.len(), 1);
         assert_eq!(stored[0].name, "Gemini 4 Neon");
+    }
+
+    /// A chat or role saved on Claude Code's `default` alias, from before the catalog folded that row into the
+    /// model it names, still finds that row (`aliases`) when it is not the first listed: its effort and Fast survive.
+    #[test]
+    fn a_saved_claude_default_alias_keeps_its_effort_and_fast() {
+        let profile = tempfile::tempdir().unwrap();
+        let registry = registry_with_models(
+            profile.path(),
+            "claude",
+            "claude_code",
+            json!([
+                {"id": "sonnet", "name": "Sonnet 5.5", "provider": "anthropic", "reasoningEfforts": ["low", "high"]},
+                {"id": "opus", "name": "Opus 5.5", "provider": "anthropic", "aliases": ["default"],
+                    "reasoningEfforts": ["low", "high", "max"], "serviceTiers": ["fast"]},
+            ]),
+        );
+        let mut agent = AgentBackend::new(
+            BackendId::ProviderCli(crate::agent::ProviderCliKind::ClaudeCode),
+            Some("default".to_owned()),
+            None,
+            None,
+        );
+        agent.accounts_override = Some(Arc::clone(&registry));
+        let agent = agent
+            .with_account(Some("claude".to_owned()), None, BTreeMap::new())
+            .with_effort("max".to_owned())
+            .with_speed(SpeedMode::Fast);
+        assert_eq!(agent.model.as_deref(), Some("default"));
+        assert_eq!(agent.effort_levels(), ["low", "high", "max"]);
+        assert_eq!(agent.effort.as_deref(), Some("max"));
+        assert_eq!(agent.speed, SpeedMode::Fast);
+        assert_eq!(
+            registry.get_account("claude").unwrap().cached_models.len(),
+            2
+        );
     }
 
     /// A profile whose one enabled account of `provider` (`antigravity`, `codex`) lists `models`.
@@ -4544,6 +5059,41 @@ the task"
         assert_eq!(
             backend.standing_instructions().as_deref(),
             Some(super::super::bot_rules::worker_contract())
+        );
+    }
+
+    /// A Direct API journal whose owning account is disabled or gone never resumes on another account's lane: that
+    /// account's server would get the conversation. Its own account resumes it; an owner-less (older) handle still
+    /// resumes anywhere.
+    #[test]
+    fn a_direct_api_journal_resumes_only_on_the_account_that_owns_it() {
+        let direct = BackendId::DirectApi(crate::agent::types::DirectApiProvider::Anthropic);
+        let lane_on = |account: &str, handle: ResumeHandle| {
+            AgentBackend::new(direct, None, None, Some(handle)).with_account(
+                Some(account.to_owned()),
+                None,
+                BTreeMap::new(),
+            )
+        };
+        let mut owned = ResumeHandle::new(direct, "direct:3f1c2a9e-8b7d-4c6e-9a51-0d2e4f6b8c13");
+        owned.set_account_id("acc_direct_b");
+        let foreign = lane_on("acc_direct_a", owned.clone()).build_spec("tab", "/repo");
+        assert!(
+            foreign.resume.is_none(),
+            "B's journal must not reach A's server"
+        );
+        assert!(foreign.initial_history.is_empty());
+        let own = lane_on("acc_direct_b", owned.clone()).build_spec("tab", "/repo");
+        assert_eq!(
+            own.resume.map(|h| h.native_id),
+            Some(owned.native_id.clone())
+        );
+        let legacy = ResumeHandle::new(direct, "direct:legacy-1");
+        assert!(
+            lane_on("acc_direct_a", legacy)
+                .build_spec("tab", "/repo")
+                .resume
+                .is_some()
         );
     }
 
@@ -5738,9 +6288,9 @@ the task"
         let count = |kind: &str| frames.iter().filter(|f| f["type"] == kind).count();
         assert_eq!(count("agent_start"), 1);
         assert_eq!(count("turn_start"), 1);
-        // The reply carries the run's first start time and the model the turn start named.
+        // The reply carries the time its step opened and the model the turn start named.
         let reply = &frames.last().unwrap()["messages"][1];
-        assert_eq!(reply["timestamp"], 2_000);
+        assert_eq!(reply["timestamp"], 4_000);
         assert_eq!(reply["model"], "gemini-3-pro");
     }
 

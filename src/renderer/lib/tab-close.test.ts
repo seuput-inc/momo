@@ -213,6 +213,18 @@ describe("closeActiveTab", () => {
 });
 
 describe("performTabClose", () => {
+	it("keeps rejectIfBusy for a worktree tab: the cleanup prompt carries it, as a plain close does", async () => {
+		const worktree = { name: "fix", branch: "omp/gui/fix", baseCwd: "/work/base", path: "/wt/gui-fix-1234567" };
+		useTabsStore.setState({ tabs: [tab("a", { worktree }), tab("b")], activeTabId: "b" });
+
+		expect(performTabClose(tab("a", { worktree }), { rejectIfBusy: true })).toBe("worktree-prompt");
+		expect(useUiStore.getState().worktreeClosePrompt).toEqual({ tabId: "a", rejectIfBusy: true });
+		expect(omp.tabs.close).not.toHaveBeenCalled();
+
+		expect(performTabClose(tab("b"), { rejectIfBusy: true })).toBe("closed");
+		await vi.waitFor(() => expect(omp.tabs.close).toHaveBeenCalledWith("b", undefined, { rejectIfBusy: true }));
+	});
+
 	it("clears a pending arm left on another tab before closing", async () => {
 		useTabsStore.setState({ tabs: [tab("a"), tab("b")], activeTabId: "a" });
 		useUiStore.getState().armCloseTab("a");

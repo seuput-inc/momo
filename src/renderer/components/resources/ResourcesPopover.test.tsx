@@ -10,7 +10,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SpaceState } from "../../../shared/ipc-types";
 import { resourceUsageFixture, spaceStateFixture } from "../../dev-harness/fixture-resources";
 import { I18nProvider } from "../../lib/i18n";
-import { MemoryPane } from "./MemoryPane";
+import { useRemoteStore } from "../../stores/remote";
+import { setFocusedSessionRuntime } from "../../stores/session-runtime-context";
+import { useTabsStore } from "../../stores/tabs";
+import { useToastStore } from "../../stores/toast";
+import { useUiStore } from "../../stores/ui";
+import { goToTab, MemoryPane, memoryParts, momoCpu, sorted } from "./MemoryPane";
 import ResourcesPopover from "./ResourcesPopover";
 import { StoragePane } from "./StoragePane";
 
@@ -34,7 +39,14 @@ const sessions = {
 		view === "workspaces" ? workspaceUse() : space((view as { scan?: boolean } | undefined)?.scan === true),
 	),
 };
-Object.assign(window as unknown as Record<string, unknown>, { omp: { sessions } });
+/** This window's quick terminal lists these terminals (`terminal.request("~scratch", list)`). */
+let quickTerminals: string[] = [];
+const terminal = {
+	request: vi.fn(async (_tabId: string, _operation: unknown) => quickTerminals.map(id => ({ id }))),
+};
+Object.assign(window as unknown as Record<string, unknown>, { omp: { sessions, terminal } });
+/** A switch that shows the tab, as the store's does when no newer switch overtakes it. */
+const showing = () => vi.fn(async (id: string) => useTabsStore.setState({ activeTabId: id }));
 
 let root: Root | null = null;
 async function flush(): Promise<void> {
@@ -65,6 +77,11 @@ afterEach(async () => {
 	while (document.body.firstChild) document.body.removeChild(document.body.firstChild);
 	sessions.act.mockClear();
 	workspaceUse.mockClear();
+	workspaceUse.mockImplementation(async () => resourceUsageFixture());
+	terminal.request.mockClear();
+	quickTerminals = [];
+	useToastStore.setState({ toasts: [] });
+	useUiStore.setState({ quickTerminalOpen: false, terminalFocusId: null });
 	space.mockClear();
 	space.mockImplementation(async () => spaceStateFixture());
 	vi.useRealTimers();
@@ -108,6 +125,192 @@ describe("Resources popover › Memory", () => {
 		expect(all("[data-resource-group]")[0].getAttribute("data-resource-group")).toBe("bots");
 		await click(all("[data-resource-group='bots'] [data-resource-workspace] button")[0]);
 		expect(all("[data-resource-group='bots'] [data-resource-session]")).toHaveLength(1);
+	});
+
+	it("splits this computer's RAM into Momo, other and free from the live read, with Momo's CPU", async () => {
+		const usage = resourceUsageFixture();
+		const GB = 1024 ** 3;
+		expect(memoryParts({ totalBytes: 3 * GB, systemBytes: 16 * GB, availableBytes: 5 * GB })).toEqual({
+			momo: 3 * GB,
+			other: 8 * GB,
+			free: 5 * GB,
+		});
+		// Shared pages can make Momo's sum exceed what is in use: the bar never passes the machine.
+		expect(memoryParts({ totalBytes: 20 * GB, systemBytes: 16 * GB, availableBytes: 4 * GB })).toEqual({
+			momo: 12 * GB,
+			other: 0,
+			free: 4 * GB,
+		});
+		expect(memoryParts({ totalBytes: GB, systemBytes: null })).toBeNull();
+		usage.app.cpuPercent = 4;
+		usage.closed.cpuPercent = null;
+		expect(momoCpu(usage)).toBeCloseTo(4 + usage.workspaces.reduce((n, w) => n + (w.cpuPercent ?? 0), 0));
+		workspaceUse.mockResolvedValueOnce(usage);
+		await mount(<MemoryPane />);
+		expect(all("[data-resources-part]").map(part => part.textContent)).toEqual([
+			"Momo 2.9 GB",
+			"Other 7.7 GB",
+			"Free 5.4 GB",
+		]);
+		expect(all("[data-resources-cpu]")[0].textContent).toMatch(/^CPU \d+%$/);
+		expect(all("[data-resources-breakdown]")[0].textContent).toBe(
+			"App 690.0 MB · Agents 2.0 GB · Terminals 236.0 MB",
+		);
+	});
+
+	it("sorts by name, CPU and memory", async () => {
+		const rows = [
+			{ name: "beta", cpuPercent: 1, bytes: 30 },
+			{ label: "Alpha", cpuPercent: 9, bytes: 10 },
+			{ title: "gamma", cpuPercent: null, bytes: 20 },
+		];
+		expect(sorted(rows, "name").map(r => r.bytes)).toEqual([10, 30, 20]);
+		expect(sorted(rows, "cpu").map(r => r.bytes)).toEqual([10, 30, 20]);
+		expect(sorted(rows, "memory").map(r => r.bytes)).toEqual([30, 20, 10]);
+		await mount(<MemoryPane />);
+		await click(all("[data-resource-sort='name']")[0]);
+		expect(all("[data-resource-sort='name']")[0].getAttribute("aria-pressed")).toBe("true");
+		expect(all("[data-resource-group]").map(g => g.getAttribute("data-resource-group"))).toEqual([
+			"/work/momo",
+			"/work/website",
+		]);
+		expect(all("[data-resource-closed], [data-resource-app]").length).toBe(2);
+	});
+
+	it("sorts rows by the name they show: the bots' header and the loose folders' by their labels", async () => {
+		const rows = [
+			{ name: "zzz", bytes: 1 },
+			{ name: "", bytes: 2 },
+			{ name: "momo", bytes: 3 },
+		];
+		const shown = (r: { name: string; bytes: number }) => (r.bytes === 1 ? "Bots" : r.name || "Not in a project");
+		expect(sorted(rows, "name", shown).map(r => r.bytes)).toEqual([1, 3, 2]);
+		const usage = resourceUsageFixture();
+		usage.groups.push(
+			{ key: "aaa-bots", name: "zzz", bots: true, workspaces: [0], bytes: 1, cpuPercent: 0 },
+			{ key: "loose-folders", name: "", bots: false, workspaces: [1], bytes: 1, cpuPercent: 0 },
+		);
+		workspaceUse.mockImplementation(async () => usage);
+		await mount(<MemoryPane />);
+		await click(all("[data-resource-sort='name']")[0]);
+		expect(all("[data-resource-group]").map(g => g.getAttribute("data-resource-group"))).toEqual([
+			"bots",
+			"/work/momo",
+			"loose-folders",
+			"/work/website",
+		]);
+	});
+
+	it("lists a provider CLI chat and goes to its tab; a tab in no window of this one says so", async () => {
+		const switchTab = showing();
+		useTabsStore.setState({
+			tabs: [{ id: "tab-2", cwd: "/work/momo", status: "ready", kind: "agent", unreadDone: false }],
+			activeTabId: null,
+			switchTab,
+		} as never);
+		const navigated = vi.fn();
+		await mount(<MemoryPane onNavigate={navigated} />);
+		await click(all("[data-resource-workspace='/Users/me/.omp/wt/momo-settings-dark-mode'] button")[0]);
+		const chat = all("[data-resource-session='tab:tab-2']")[0];
+		expect(chat.textContent).toContain("Add dark mode to the settings page");
+		await click(chat.querySelector("[data-resource-go='tab-2']"));
+		expect(switchTab).toHaveBeenCalledWith("tab-2");
+		expect(navigated).toHaveBeenCalledTimes(1);
+		await click(all("[data-resource-workspace='/work/momo'] button")[0]);
+		await click(all("[data-resource-go='tab-1']")[0]);
+		expect(switchTab).toHaveBeenCalledTimes(1);
+		expect(navigated).toHaveBeenCalledTimes(1);
+		useTabsStore.setState({ tabs: [], activeTabId: null });
+	});
+
+	it("goes to a terminal by main's owner key: its tab's Terminal panel, this window's quick terminal, else says so", async () => {
+		const switchTab = showing();
+		useTabsStore.setState({
+			tabs: [{ id: "tab-1", cwd: "/work/momo", status: "ready", kind: "agent", unreadDone: false }],
+			activeTabId: null,
+			switchTab,
+		} as never);
+		const usage = resourceUsageFixture();
+		const [own] = usage.ptys;
+		usage.ptys = [
+			own,
+			{ ...own, id: "quick-shell", owner: "7:~scratch", attached: false, bytes: 2 },
+			{ ...own, id: "other-window", owner: "99:other-tab", attached: false, bytes: 1 },
+		];
+		workspaceUse.mockImplementation(async () => usage);
+		const navigated = vi.fn();
+		await mount(<MemoryPane pty onNavigate={navigated} />);
+		const go = (id: string) => all(`[data-resource-pty='${id}'] [data-resource-go]`)[0];
+		expect(go("fixture-terminal").getAttribute("data-resource-go")).toBe("7:tab-1");
+		expect(all("[data-resource-pty='quick-shell']")[0].textContent).toContain("Quick terminal");
+
+		await click(go("fixture-terminal"));
+		expect(switchTab).toHaveBeenCalledWith("tab-1");
+		expect(useUiStore.getState().terminalFocusId).toBe("fixture-terminal");
+		expect(useUiStore.getState().panelTab).toBe("terminal");
+		expect(navigated).toHaveBeenCalledTimes(1);
+
+		// Another window's quick terminal: not in this window's list.
+		await click(go("quick-shell"));
+		expect(terminal.request).toHaveBeenCalledWith("~scratch", { action: "list", budget: 1 });
+		expect(useUiStore.getState().quickTerminalOpen).toBe(false);
+		expect(useToastStore.getState().toasts.map(toast => toast.message)).toEqual([
+			"That tab is not open in this window.",
+		]);
+		quickTerminals = ["quick-shell"];
+		await click(go("quick-shell"));
+		expect(useUiStore.getState().quickTerminalOpen).toBe(true);
+		expect(useUiStore.getState().terminalFocusId).toBe("quick-shell");
+		expect(navigated).toHaveBeenCalledTimes(2);
+
+		useToastStore.setState({ toasts: [] });
+		await click(go("other-window"));
+		expect(switchTab).toHaveBeenCalledTimes(1);
+		expect(navigated).toHaveBeenCalledTimes(2);
+		expect(useToastStore.getState().toasts).toHaveLength(1);
+		useTabsStore.setState({ tabs: [], activeTabId: null });
+	});
+
+	it("leaves the window to a newer switch that overtook the jump: no Terminal panel, no close", async () => {
+		useUiStore.setState({ panelTab: "files", terminalFocusId: null });
+		const switchTab = vi.fn(async () => useTabsStore.setState({ activeTabId: "tab-9" }));
+		useTabsStore.setState({
+			tabs: [
+				{ id: "tab-1", cwd: "/work/momo", status: "ready", kind: "agent", unreadDone: false },
+				{ id: "tab-9", cwd: "/work/momo", status: "ready", kind: "agent", unreadDone: false },
+			],
+			activeTabId: null,
+			switchTab,
+		} as never);
+		expect(await goToTab("tab-1", "fixture-terminal")).toBe("superseded");
+		expect(useUiStore.getState().terminalFocusId).toBeNull();
+		expect(useUiStore.getState().panelTab).toBe("files");
+		const navigated = vi.fn();
+		await mount(<MemoryPane pty onNavigate={navigated} />);
+		await click(all("[data-resource-pty='fixture-terminal'] [data-resource-go]")[0]);
+		expect(switchTab).toHaveBeenCalledTimes(2);
+		expect(navigated).not.toHaveBeenCalled();
+		expect(useToastStore.getState().toasts).toHaveLength(0);
+		expect(useUiStore.getState().panelTab).toBe("files");
+		useTabsStore.setState({ tabs: [], activeTabId: null });
+	});
+
+	it("says whose resources it shows when the focused tab runs on a paired computer", async () => {
+		useRemoteStore.setState({
+			state: { hosts: [{ deviceId: "pc-b", name: "Office Mac", state: "online" }] } as never,
+		});
+		useTabsStore.setState({
+			tabs: [{ id: "r1", cwd: "/w", status: "ready", kind: "agent", unreadDone: false, device: "pc-b" }],
+			activeTabId: "r1",
+		});
+		setFocusedSessionRuntime("r1");
+		await mount(<MemoryPane />);
+		const notice = all("[data-resources-remote='pc-b']")[0];
+		expect(notice.textContent).toContain("Office Mac");
+		expect(all("[data-resources-part]")).toHaveLength(3);
+		setFocusedSessionRuntime(null);
+		useTabsStore.setState({ tabs: [], activeTabId: null });
+		useRemoteStore.getState().reset();
 	});
 
 	it("reads again every 2 seconds while it shows", async () => {
@@ -159,9 +362,9 @@ describe("Resources popover", () => {
 		await mount(<ResourcesPopover />);
 		expect(all("[data-resources-memory]")).toHaveLength(1);
 		await click(all("[data-resources-tab='pty']")[0]);
-		const row = all("[data-resource-pty]")[0];
+		const row = all("[data-resource-pty='fixture-terminal']")[0];
 		expect(row.textContent).toContain("4732");
-		await click(row.querySelector("button"));
+		await click(row.querySelector("[data-resource-close-pty]"));
 		expect(sessions.act).not.toHaveBeenCalled();
 		await click(all("button").find(el => el.textContent === "End processes"));
 		expect(sessions.act).toHaveBeenCalledWith({

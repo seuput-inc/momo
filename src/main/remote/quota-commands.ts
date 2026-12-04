@@ -76,6 +76,23 @@ export const CONDITIONAL_MODEL_COMMAND_TYPES = [
 	"set_autopilot",
 ] as const satisfies readonly RpcType[];
 
+/**
+ * Commands only main sends, to a tab on another backend (whose lane makes the prompt suggestions, core `suggest.rs`):
+ * the Settings switch `nextPromptSuggestions` and whether any window or device shows the tab. They follow this
+ * computer's preference and viewers, so a paired computer (`remote/host-services.ts`) or a paired page
+ * (`web/ws-router.ts`) that sends one is refused: neither may turn suggestions on, or make model requests, against the
+ * owner's switch. A device says whether it shows a tab with `tab.shown`.
+ */
+export const HOST_ONLY_COMMANDS: ReadonlySet<string> = new Set<RpcCommand["type"]>([
+	"next_prompt_set",
+	"next_prompt_shown",
+]);
+
+/** Whether `type` is one of {@link HOST_ONLY_COMMANDS}. */
+export function isHostOnlyCommand(type: string): boolean {
+	return HOST_ONLY_COMMANDS.has(type);
+}
+
 /** Commands that never call a model: reads, settings, git, files, queue edits, session moves. */
 export const QUOTA_FREE_COMMAND_TYPES = [
 	// Judge-model assists: whether a native judge would answer (bridge modes/judge-assist.ts, stock `hasNativeJudge`); no model call.
@@ -266,6 +283,9 @@ export const QUOTA_FREE_COMMAND_TYPES = [
 	"move_session",
 	"negotiate_protocol",
 	"new_session",
+	// Main tells a tab on another backend its prompt-suggestion switch and whether anyone shows it (core `suggest.rs`).
+	"next_prompt_set",
+	"next_prompt_shown",
 	"plugin_ui_consent",
 	"pr_checkout",
 	"pr_comment",

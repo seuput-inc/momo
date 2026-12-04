@@ -682,6 +682,9 @@ function commitHydration({
 	tools?.getState().hydrateMessages(messages?.getState().messages ?? [], {
 		turnIsLive: eventsUnchanged ? stateIsStreaming : session?.getState().isStreaming === true,
 		keepChangedSince: before.toolsRevision,
+		// Which of the turn's calls ran when the state was read. Live events that overtook the read keep
+		// their fresher entries (`keepChangedSince`); calls they never touched still wait as `pending`.
+		runningCallIds: stateIsStreaming ? wire?.runningToolCallIds : undefined,
 	});
 }
 

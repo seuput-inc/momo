@@ -5,7 +5,7 @@
  */
 import { ipcBackendDisplayName, ipcBackendProviderMarkId } from "../../../shared/account-channels";
 import type { ProviderInfo } from "../../../shared/rpc-types";
-import type { UsageEntry, UsageWindowInfo } from "../../../shared/usage-overview";
+import { primaryWindow, type UsageEntry, type UsageWindowInfo } from "../../../shared/usage-overview";
 import { formatSpan, formatSpanCompact } from "../../lib/format";
 import { shortProviderName } from "../settings/providers/provider-groups";
 
@@ -173,4 +173,22 @@ export function windowPools(
 export function resetCompact(resetsAt: number | undefined, now: number): string | null {
 	if (!resetsAt || resetsAt <= now) return null;
 	return formatSpanCompact(resetsAt - now);
+}
+
+/**
+ * The windows an entry shows in Compact (the popover row, the phone's sidebar block and the status bar strip): its
+ * weekly window, even when the core leads with a fuller 5h one (Claude at 23% of its 5h and 13% of its week shows the
+ * week), else its leading window; for an account with quota pools (Antigravity), each pool's weekly window, since the
+ * pools are spent apart and one alone would hide the other (no weekly read yet: the pools' measured windows).
+ */
+export function compactWindows(entry: UsageEntry): UsageWindowInfo[] {
+	const measured = entry.windows.filter(window => window.used !== undefined);
+	if (measured.length === 0) return [];
+	const weekly = measured.filter(window => window.kind === "weekly");
+	if (!measured.some(window => window.group)) {
+		const lead = weekly[0] ?? primaryWindow(entry);
+		return lead ? [lead] : [];
+	}
+	const pools = weekly.filter(window => window.group);
+	return pools.length > 0 ? pools : measured;
 }

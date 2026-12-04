@@ -77,6 +77,11 @@ export interface SidecarLike extends Pick<EventEmitter, "on" | "off" | "once" | 
 	readonly processAlive: boolean;
 	/** Local sidecars: the running omp's pid (its process tree is measured for idle release). */
 	readonly pid?: number;
+	/**
+	 * Local sidecars: the core lane it runs now (a new one on each reopen). A provider CLI backend registers the children
+	 * it starts under this id, so the resource read finds them by it.
+	 */
+	readonly laneTab?: string;
 	/** Local sidecars: the tab's process tag (`SessionProcesses`), once its first omp started. */
 	readonly processTag?: string;
 	currentBotChatId?(): Promise<string | null>;

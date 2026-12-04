@@ -261,6 +261,7 @@ export function ExecutionGroup({
 		agents: groupAgents,
 		superseded,
 		stopped: stoppedAt !== undefined,
+		turnFailed: lastOfWork && sharedScope?.failedEnd === true,
 	});
 	const totalSteps = Math.max(0, stepCount - skipped);
 	const plural = totalSteps === 1 ? "" : "s";
