@@ -175,6 +175,8 @@ pub(super) fn clean(draft: &Value) -> serde_json::Map<String, Value> {
     if let Some(session) = draft.get("wakeSession").filter(|v| !v.is_null()) {
         clean["wakeSession"] = string_of_value(session).into();
     }
+    // A draft's `routine` is dropped: only the host stamps one (`super::stamp_look_arounds`), so no caller of a save or
+    // create (a window, a paired device, an agent) makes or unmakes a bot's Look around.
     // A precheck command, as given; a save that names none keeps the schedule's, an empty one removes it.
     if let Some(precheck) = draft.get("precheck") {
         let command = precheck.as_str().map(trim).unwrap_or_default();

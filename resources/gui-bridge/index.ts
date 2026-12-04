@@ -27,6 +27,7 @@ import { ITEM_WORK, ItemToolFence, installItemToolFence } from "./item-work";
 import { A2UI_ENABLED } from "./modes/a2ui-contracts";
 import { bindEnv } from "./modes/shared";
 import type { RoleSettings } from "./momo-roles";
+import { installTurnScopeGuard } from "./turn-scope";
 import type { BridgeEnv, BridgeEvent, BridgeMethods } from "./types";
 import { registerWait } from "./waste-guards-wait";
 
@@ -357,6 +358,8 @@ export default async function guiBridge(pi: ExtensionAPI): Promise<void> {
 	if (descriptor !== undefined) processBind.fence ??= new ItemToolFence(descriptor);
 	const fence = processBind.fence;
 	installItemToolFence(pi, fence);
+	// A host-issued turn scope (a bot's Look around, turn-scope.ts) holds every bind's tool calls the same way.
+	installTurnScopeGuard(pi);
 	// A bot chat's host MCP scope from its spawn on (extensions/mcp-bot-scope.ts): a fresh chat has no journal and its
 	// first payload comes with the core's next bot pass, while stock connects every server and a turn can call one.
 	seedBotMcpScope(process.env[BOT_HOST_MCP_ENV]);

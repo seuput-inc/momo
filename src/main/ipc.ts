@@ -129,6 +129,7 @@ import {
 	type HostUpdateAction,
 	IPC_COMMANDS,
 	IPC_EVENTS,
+	type IpcAgentBackendId,
 	type IpcInstallBrowserRelayPayload,
 	type IpcInstallBrowserRelayResult,
 	type IpcSessionLinksChanged,
@@ -206,6 +207,7 @@ import { getMainLanguage, mainT } from "./i18n";
 import type { MainTextKey } from "./i18n-text";
 import { ghRunner, resolveBin } from "./local/git/exec";
 import { setSetupApproval, WORKTREE_PREPARE_BUDGET_MS } from "./local/git/worktree-seed";
+import { HOST_ISSUED, hostIssued, hostOnlyCommandRefusal } from "./local/host-only";
 import { removedModeRefusal } from "./local/modes";
 import { noteTypedPrompt } from "./local/prompt-origin";
 import { answerSessionLinks, onSessionLinksChanged, SessionLinksParams } from "./local/session-links";
@@ -329,6 +331,8 @@ function agentCaller(win: ClientWindow): IpcCaller {
 }
 
 export interface IpcDeps {
+	/** The backend a fresh worker tab would start on (`freshWorkerBackend`), for the control tools' pre-flight check. */
+	workerBackend?: () => IpcAgentBackendId | undefined;
 	openPageExternal(url: string): Promise<void>;
 	/** "Remove Momo from this computer": asks the running-work guard, removes the launchers, starts the app's removal. */
 	removeFromComputer(): Promise<IpcRemoveFromComputerResult | null>;
@@ -1184,6 +1188,17 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 				data: desktopSlot.state(),
 			};
 		}
+		// Main's own host alone starts or releases a chat's turn scope (local/host-only.ts).
+		const hostOnly = hostOnlyCommandRefusal(payload.command);
+		if (hostOnly && !hostIssued(payload))
+			return {
+				id: payload.command.id,
+				type: "response",
+				command: payload.command.type,
+				success: false,
+				error: hostOnly,
+				code: "forbidden",
+			};
 		const refusal = removedModeRefusal(payload.command);
 		if (refusal) {
 			return modelNotStarted({
@@ -1670,6 +1685,7 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 			dispatchRpcCommand(win, sidecar, tabId, {
 				command,
 				timeoutMs,
+				[HOST_ISSUED]: true,
 			} as IpcRpcCommandPayload) as Promise<RpcResponse>,
 		spawnTab: (win, payload) => spawnTabForWindow(agentSpawnDeps, win, payload),
 		// The host's own banner (batched like any tab notification, notification-batch.ts; a click opens the tab), the
@@ -2305,6 +2321,7 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 	// Momo control tools (src/main/agent-control): the same pool, dispatcher, spawn path and notifications the GUI uses.
 	const agentControl: AgentControlRuntime = new AgentControlRuntime({
 		fileEdits: fileEditReports,
+		workerBackend: deps.workerBackend,
 		workerWorktrees: (() => {
 			const ledger = worktreeProvenance(path.join(app.getPath("userData"), "disk-care", "provenance.json"));
 			return {
@@ -2337,6 +2354,7 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 			dispatchRpcCommand(win, sidecar, tabId, {
 				command,
 				timeoutMs,
+				[HOST_ISSUED]: true,
 			} as IpcRpcCommandPayload) as Promise<RpcResponse>,
 		spawnTab: (win, payload, opener, reservedTabId) =>
 			spawnTabForWindow(agentSpawnDeps, win, payload, opener, reservedTabId),

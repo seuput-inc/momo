@@ -412,3 +412,187 @@ fn a_run_reads_its_depth_and_how_many_sessions_below_it_are_live_with_no_limit()
     assert_eq!(of("a1"), json!({ "depth": 2, "deepest": 3, "live": 1 }));
     assert_eq!(of("a2"), json!({ "depth": 3, "deepest": 3, "live": 0 }));
 }
+
+/// `opener` whose main says a fresh worker would run on `backend`.
+fn opener_on(
+    receiver: Receiver,
+    backend: Value,
+) -> impl Fn(&str, &Value) -> Option<Value> + Send + 'static {
+    let inner = opener(receiver, Arc::default());
+    move |method, args| {
+        if method == "spawnBackend" {
+            return Some(backend.clone());
+        }
+        inner(method, args)
+    }
+}
+
+#[tokio::test]
+async fn a_managed_item_worker_on_a_backend_without_item_tools_is_refused_before_anything_is_made()
+{
+    let root = Scratch::new();
+    let receiver = Receiver::default();
+    let (control, asked, _) = ada(
+        &root,
+        Mails::default(),
+        opener_on(
+            receiver.clone(),
+            json!({ "kind": "provider_cli", "provider": "claude_code" }),
+        ),
+    )
+    .await;
+    *receiver.lock().unwrap() = Some(control.clone());
+    let item = add(&control, "Fix the flaky test", None).await;
+    let (mut args, call) = open(&item, "pre-1");
+    args["worktree"] = json!(true);
+    let refused = control.run("bot1", "momo_session_open", args, call).await;
+    assert!(refused.is_error, "{}", refused.text);
+    for word in [
+        "unsupported_capability",
+        "managed_items",
+        "claude_code",
+        "omp",
+    ] {
+        assert!(refused.text.contains(word), "{word}: {}", refused.text);
+    }
+    // 0 worktrees (main makes them inside `spawn`), 0 tabs, 0 prompts, and the item was never reserved.
+    assert_eq!(count(&asked, "spawn", None), 0);
+    assert_eq!(count(&asked, "command", Some("prompt")), 0);
+    assert_eq!(count(&asked, "command", Some("agent_control_worker")), 0);
+    assert!(control.items().get(&item).unwrap().work.is_none());
+    control.host.port().close();
+}
+
+#[tokio::test]
+async fn a_managed_item_worker_on_omp_still_opens_exactly_one_worker() {
+    let root = Scratch::new();
+    let receiver = Receiver::default();
+    let (control, asked, _) = ada(
+        &root,
+        Mails::default(),
+        opener_on(receiver.clone(), json!({ "kind": "omp" })),
+    )
+    .await;
+    *receiver.lock().unwrap() = Some(control.clone());
+    let item = add(&control, "Fix the flaky test", None).await;
+    let (args, call) = open(&item, "pre-2");
+    let opened = control.run("bot1", "momo_session_open", args, call).await;
+    assert!(!opened.is_error, "{}", opened.text);
+    assert_eq!(count(&asked, "spawnBackend", None), 1);
+    assert_eq!(count(&asked, "spawn", None), 1);
+    // The backend it was checked on is the one main must start it on (main checks again before it makes anything).
+    let spawned = asked
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|(method, _)| method == "spawn")
+        .map(|(_, args)| args["request"]["backend"].clone());
+    assert_eq!(spawned, Some(json!({ "kind": "omp" })));
+    assert_eq!(count(&asked, "command", Some("prompt")), 1);
+    assert_eq!(
+        control
+            .items()
+            .get(&item)
+            .unwrap()
+            .work
+            .as_ref()
+            .unwrap()
+            .generation,
+        1
+    );
+    control.host.port().close();
+}
+
+#[tokio::test]
+async fn a_managed_item_worker_whose_backend_cannot_be_confirmed_is_refused_before_anything_is_made()
+ {
+    let root = Scratch::new();
+    let receiver = Receiver::default();
+    // Main cannot say where a fresh worker would start (no account enabled, an older main, a failed lookup).
+    let (control, asked, _) = ada(
+        &root,
+        Mails::default(),
+        opener_on(receiver.clone(), Value::Null),
+    )
+    .await;
+    *receiver.lock().unwrap() = Some(control.clone());
+    let item = add(&control, "Fix the flaky test", None).await;
+    let (mut args, call) = open(&item, "pre-3");
+    args["worktree"] = json!(true);
+    let refused = control.run("bot1", "momo_session_open", args, call).await;
+    assert!(refused.is_error, "{}", refused.text);
+    assert!(
+        refused.text.contains("unsupported_capability")
+            && refused.text.contains("could not be confirmed"),
+        "{}",
+        refused.text
+    );
+    assert_eq!(count(&asked, "spawnBackend", None), 1);
+    assert_eq!(count(&asked, "spawn", None), 0);
+    assert_eq!(count(&asked, "command", Some("prompt")), 0);
+    assert!(control.items().get(&item).unwrap().work.is_none());
+    control.host.port().close();
+}
+
+#[tokio::test]
+async fn a_managed_item_worker_whose_backend_moved_on_after_its_check_leaves_no_reservation() {
+    let root = Scratch::new();
+    let receiver = Receiver::default();
+    // Checked on omp; by the time main is asked to spawn, its worker account moved to Claude Code and main answers
+    // that, making nothing (`agent-control/host.ts` `#spawn`).
+    let inner = opener_on(receiver.clone(), json!({ "kind": "omp" }));
+    let moved = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let moving = moved.clone();
+    let (control, asked, _) = ada(&root, Mails::default(), move |method: &str, args: &Value| {
+        if method == "spawn" && moving.load(Ordering::SeqCst) {
+            return Some(json!({
+                "backendChanged": "unsupported_capability: the backend this worker would start on changed after its check, so nothing was opened. Ask again."
+            }));
+        }
+        inner(method, args)
+    })
+    .await;
+    *receiver.lock().unwrap() = Some(control.clone());
+    let item = add(&control, "Fix the flaky test", None).await;
+    let (mut args, call) = open(&item, "pre-4");
+    args["worktree"] = json!(true);
+    let refused = control.run("bot1", "momo_session_open", args, call).await;
+    assert!(refused.is_error, "{}", refused.text);
+    assert!(
+        refused.text.contains("unsupported_capability") && refused.text.contains("changed"),
+        "{}",
+        refused.text
+    );
+    // Main was asked once with the pinned backend; nothing else ran, and the item's reservation is gone.
+    let spawned: Vec<Value> = asked
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(method, _)| method == "spawn")
+        .map(|(_, args)| args["request"]["backend"].clone())
+        .collect();
+    assert_eq!(spawned, vec![json!({ "kind": "omp" })]);
+    assert_eq!(count(&asked, "command", Some("prompt")), 0);
+    assert_eq!(count(&asked, "command", Some("agent_control_worker")), 0);
+    assert!(control.items().get(&item).unwrap().work.is_none());
+    assert!(control.mem().item_opens.is_empty());
+    // Asked again once main would start it on the checked backend: one worker, on the first generation, as if the
+    // refused open never was.
+    moved.store(false, Ordering::SeqCst);
+    let (args, call) = open(&item, "pre-5");
+    let opened = control.run("bot1", "momo_session_open", args, call).await;
+    assert!(!opened.is_error, "{}", opened.text);
+    assert_eq!(count(&asked, "command", Some("prompt")), 1);
+    assert_eq!(
+        control
+            .items()
+            .get(&item)
+            .unwrap()
+            .work
+            .as_ref()
+            .unwrap()
+            .generation,
+        1
+    );
+    control.host.port().close();
+}

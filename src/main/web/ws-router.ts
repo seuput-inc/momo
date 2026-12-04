@@ -33,6 +33,7 @@ import {
 import { ItemFeedViewers } from "../bots";
 import { CORE_EXITED, type CoreProcess, core } from "../core/process";
 import { deliverOnce } from "../delivery-ledger";
+import { hostOnlyCommandRefusal } from "../local/host-only";
 import { removedModeRefusal } from "../local/modes";
 import { machineModelNotStarted, type PeerQuota } from "../remote/peer-quota";
 import { commandUsesModel, isHostOnlyCommand } from "../remote/quota-commands";
@@ -622,6 +623,9 @@ export class WsRouter {
 			// Main's own prompt-suggestion plumbing to a tab on another backend (`HOST_ONLY_COMMANDS`).
 			if (isHostOnlyCommand(rpc.command.type))
 				throw codedError("web_forbidden", `${rpc.command.type} is set by this computer only`);
+			// A chat's turn scope is main's own host's alone (local/host-only.ts).
+			const hostOnly = hostOnlyCommandRefusal(rpc.command);
+			if (hostOnly) throw codedError("web_forbidden", hostOnly);
 			const refusal = removedModeRefusal(rpc.command);
 			if (refusal) return { type: "response", success: false, error: refusal, code: "mode_removed" };
 			if (rpc.command.type === "prompt" && rpc.command.deliveryId !== undefined) {

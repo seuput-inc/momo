@@ -124,6 +124,8 @@ function setup(
 		/** `AgentControlHostDeps.sendOutboxFile`. */
 		sendOutboxFile?: string;
 		botsFile?: string;
+		/** `AgentControlHostDeps.itemsFile`. */
+		itemsFile?: string;
 		/** `AgentControlHostDeps.sessionFatesFile`. */
 		sessionFatesFile?: string;
 		sessions?: AgentControlHostDeps["sessions"];
@@ -269,6 +271,7 @@ function setup(
 		mailOutboxFile: options.mailOutboxFile,
 		sendOutboxFile: options.sendOutboxFile,
 		botsFile: options.botsFile,
+		...(options.itemsFile ? { itemsFile: options.itemsFile } : {}),
 		uploads: options.uploads,
 		...(options.workerWorktrees ? { workerWorktrees: options.workerWorktrees } : {}),
 		sessionFatesFile: options.sessionFatesFile,
@@ -507,6 +510,7 @@ describe("AgentControlRuntime", () => {
 			const env = setup({
 				sweepMs: 0,
 				botsFile,
+				itemsFile: path.join(folder, "items.sqlite"),
 				outsideWindow: true,
 				tabs: [
 					{ tabId: caller, title: "Display title", sessionPath: saved, cwd: folder },
@@ -530,6 +534,52 @@ describe("AgentControlRuntime", () => {
 			};
 			return { ...env, sidecar, folder, delivered };
 		}
+
+		it("opens a managed item worker on the backend its check pinned, and nothing when the worker account moved on", async () => {
+			const { runtime, win, sidecar, deps, spawned, commands } = await botHost();
+			const omp = { kind: "omp" as const };
+			const claude = { kind: "provider_cli" as const, provider: "claude_code" as const };
+			// The core's pre-flight reads omp; the worker account moves to Claude Code before main makes anything.
+			const reads: (typeof omp | typeof claude)[] = [omp, claude];
+			deps.workerBackend = () => reads.shift() ?? omp;
+			const added = await runtime.run(
+				win,
+				caller,
+				T.item,
+				{ action: "add", title: "Fix it" },
+				{ id: "add", sidecar },
+			);
+			expect(added.isError, added.text).toBe(false);
+			const listed = await runtime.run(win, caller, T.item, { action: "list" }, { id: "list", sidecar });
+			const item = /\(id ([^)]+)\)/.exec(listed.text)?.[1];
+			if (!item) throw new Error(`No item id in: ${listed.text}`);
+			const show = async (id: string) =>
+				(await runtime.run(win, caller, T.item, { action: "show", item }, { id, sidecar })).text;
+			const unreserved = await show("show-0");
+			const open = (id: string) =>
+				runtime.run(
+					win,
+					caller,
+					T.open,
+					{ item, message: "Do it", worktree: { branch: "omp/agent/fix" } },
+					{ id, sidecar },
+				);
+			const refused = await open("open-1");
+			expect(refused.isError).toBe(true);
+			expect(refused.text).toContain("unsupported_capability");
+			// 0 reservations, 0 worktrees, 0 tabs, 0 prompts.
+			expect(spawned).toEqual([]);
+			expect(commands.some(entry => entry.command.type === "worktree_create")).toBe(false);
+			expect(commands.some(entry => entry.command.type === "prompt")).toBe(false);
+			expect(await show("show-1")).toBe(unreserved);
+			// Asked again with the account settled on omp: the tab is opened on exactly that backend.
+			deps.workerBackend = () => omp;
+			// (This fake bridge fences no item work, so the open stops after its tab was made: what reached `spawnTab` is
+			// what is checked.)
+			await open("open-2");
+			expect(spawned).toHaveLength(1);
+			expect(spawned[0]?.backend).toEqual(omp);
+		});
 
 		it("carries the saved chat and the recipient's current dispatch through open, group send and busy aside", async () => {
 			const { runtime, win, sidecar, delivered } = await botHost();

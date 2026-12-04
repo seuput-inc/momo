@@ -565,6 +565,19 @@ impl Engine {
             .position(|schedule| id_of(schedule) == id)
     }
 
+    /// Whether schedule `id` starts on an event (a connector's ask, a webhook, a mail, a feed) rather than a clock, as
+    /// it is stored; None for no such schedule. A Look around always runs on its clock.
+    pub(super) fn starts_on_event(&self, id: &str) -> Option<bool> {
+        let at = self.find(id)?;
+        Some(
+            self.schedules[at]
+                .get("frequency")
+                .and_then(|frequency| frequency.get("kind"))
+                .and_then(Value::as_str)
+                == Some("event"),
+        )
+    }
+
     fn enabled(&self, at: usize) -> bool {
         !self.schedules[at].contains_key("peerBotRequester")
             && rules::truthy(self.schedules[at].get("enabled"))
@@ -1777,6 +1790,60 @@ impl Engine {
         Ok(())
     }
 
+    /// Stamps each schedule that is a bot's Look around (`routine {kind: "look_around", bot}`): the one a bot's record
+    /// names (unstamped, or stamped ordinary by its save just before), or an unstamped one that wakes a bot's home chat
+    /// with the Look around's own prompt (saved before the core stamped them, or left behind by a removal that did not
+    /// land). An unstamped one that wakes a bot's home chat as its memory upkeep or one of its connectors is stamped
+    /// ordinary; any other unstamped one into a bot's home chat stays unmarked, which its wake refuses. The ids stamped.
+    pub(super) fn stamp_look_arounds(
+        &mut self,
+        bots: &[crate::agentctl::journal::bots::BotRecord],
+    ) -> Vec<String> {
+        use crate::agentctl::service::types::{
+            LOOK_AROUND_ROUTINE, LOOK_PROMPT_OPENING, NORMAL_ROUTINE,
+        };
+        let mut stamped = Vec::new();
+        for schedule in &mut self.schedules {
+            let unmarked = match schedule
+                .get("routine")
+                .map(|routine| routine.get("kind").and_then(Value::as_str))
+            {
+                None => true,
+                Some(Some(NORMAL_ROUTINE)) => false,
+                Some(_) => continue,
+            };
+            let id = schedule
+                .get("id")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned();
+            let wakes = schedule.get("wakeSession").and_then(Value::as_str);
+            let looks = schedule
+                .get("prompt")
+                .and_then(Value::as_str)
+                .is_some_and(|prompt| prompt.trim_start().starts_with(LOOK_PROMPT_OPENING));
+            let home = bots
+                .iter()
+                .find(|bot| wakes.is_some() && bot.home.as_deref() == wakes);
+            let look = bots
+                .iter()
+                .find(|bot| !id.is_empty() && bot.look_around.as_deref() == Some(id.as_str()))
+                .or_else(|| home.filter(|_| unmarked && looks));
+            let routine = match (look, home) {
+                (Some(bot), _) => json!({ "kind": LOOK_AROUND_ROUTINE, "bot": bot.id }),
+                (None, Some(bot))
+                    if unmarked && (bot.tidy.as_deref() == Some(id.as_str()) || asks(schedule)) =>
+                {
+                    json!({ "kind": NORMAL_ROUTINE })
+                }
+                _ => continue,
+            };
+            stamped.push(id);
+            schedule.insert("routine".into(), routine);
+        }
+        stamped
+    }
+
     pub(super) fn move_dormant_routine(
         &mut self,
         bot: &crate::agentctl::journal::bots::BotRecord,
@@ -1860,6 +1927,23 @@ impl Engine {
             None => None,
         };
         let mut clean = super::draft::clean(draft);
+        // The routine a schedule was made for is never a draft's (`draft::clean` drops it) and never changes: an edit
+        // keeps the one the host stamped, so a Look around stays one whatever a later save says
+        // (`agentctl/runtime/wake.rs`).
+        if let Some(kept) = existing
+            .and_then(|at| self.schedules[at].get("routine"))
+            .cloned()
+        {
+            clean.insert("routine".into(), kept);
+        }
+        // Saved with none: an ordinary schedule, said in so many words (a bot's Look around is stamped as one after its
+        // save by the host, `stamp_look_arounds`), so a wake of one saved before this mark is told apart from it.
+        if !clean.contains_key("routine") {
+            clean.insert(
+                "routine".into(),
+                json!({ "kind": crate::agentctl::service::types::NORMAL_ROUTINE }),
+            );
+        }
         // A saved edit keeps what the Settings dialog does not show: the session a wake-up goes to.
         if !clean.contains_key("wakeSession")
             && let Some(kept) = existing.and_then(|at| self.schedules[at].get("wakeSession"))

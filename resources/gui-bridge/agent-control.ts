@@ -32,6 +32,14 @@ import { latestBot } from "./modes/bots-core";
 import { completeOnSmol, type ModelLike, type NextPromptSession } from "./modes/next-prompt-engine";
 import { type PromptSectionContext, type PromptSectionHost, registerPromptSection } from "./prompt-sections";
 import { turnClock } from "./turn-clock";
+import {
+	clearScopedTurn,
+	startScopedTurn,
+	stopScopedTurn,
+	TURN_SCOPE_CLEAR,
+	TURN_SCOPE_START,
+	TURN_SCOPE_STOP,
+} from "./turn-scope";
 import WORKER from "./worker-contract.json" with { type: "json" };
 
 /**
@@ -56,6 +64,18 @@ interface ControlSession {
 			onPromptAdmitted: () => void;
 		},
 	): Promise<boolean>;
+	/**
+	 * Stock `AgentSession.promptCustomMessage`: with no `streamingBehavior` it starts a turn, or throws `AgentBusyError`
+	 * at its own check when one runs; `onPromptAdmitted` is called when the turn it starts is admitted.
+	 */
+	promptCustomMessage(
+		message: { customType: string; content: MailContent; display: boolean; details: Record<string, unknown> },
+		options: { onPromptAdmitted: () => void },
+	): Promise<boolean>;
+	/** Stock `AgentSession.hasAdmittedSubmission` (19.3+): a prompt is being set up and has not started its turn yet. */
+	hasAdmittedSubmission?: boolean;
+	/** Stock `AgentSession.abort`: aborts the current turn (an admitted prompt's setup too) and waits for idle. */
+	abort(): Promise<void>;
 	sessionManager: BotHomeManager & {
 		getEntries(): readonly unknown[];
 		flush(): Promise<void>;
@@ -424,6 +444,46 @@ export const methods: BridgeMethods = {
 		mailHost.sendMessage(message, { triggerTurn, ...(deliverAs ? { deliverAs } : {}) });
 		if (id) queuedMail.add(id);
 		return {};
+	},
+	/**
+	 * `{scope, bot, token, content, details}` → `{scope}`: a bot's Look around (the core's wake, `runtime/wake.rs`). The
+	 * scope and the wake-up's own turn start together, or neither: stock's `promptCustomMessage` with no streaming
+	 * behavior starts the turn or refuses (`AgentBusyError`) at its own check, so the wake-up is never steered into a
+	 * turn that started first, and a chat whose main agent works or sets up a prompt is refused before anything is sent
+	 * (turn-scope.ts). Answered once stock admitted the turn. Never journaled twice: a wake-up this omp already holds is
+	 * refused, not sent again.
+	 */
+	[TURN_SCOPE_START]: async (params, env) => {
+		const record = (params ?? {}) as Record<string, unknown>;
+		const content = mailContent(record.content);
+		if (!content) throw new Error("turn_scope.start needs content");
+		const details =
+			record.details && typeof record.details === "object" ? (record.details as Record<string, unknown>) : {};
+		const id = typeof details.id === "string" ? details.id : undefined;
+		if (!id) throw new Error("turn_scope.start needs the wake-up's id");
+		const session = env.session();
+		if (hasMailEntry(session.sessionManager.getEntries(), id) || queuedMail.has(id))
+			throw new Error("This wake-up was delivered already.");
+		const busy = session.isStreaming || session.hasAdmittedSubmission === true;
+		try {
+			return await startScopedTurn(record, busy, admitted => {
+				queuedMail.add(id);
+				return session.promptCustomMessage(
+					{ customType: MAIL_CUSTOM_TYPE, content, display: true, details },
+					{ onPromptAdmitted: admitted },
+				);
+			});
+		} catch (error) {
+			queuedMail.delete(id);
+			throw error;
+		}
+	},
+	/** `{token}` → `{released, end?}`: how the core's Look around's turn stands here (turn-scope.ts `clearScopedTurn`). */
+	[TURN_SCOPE_CLEAR]: async params => clearScopedTurn(params),
+	/** `{token}` → `{stopped}`: the core's stop of its Look around, that token's turn alone (turn-scope.ts `stopScopedTurn`). */
+	[TURN_SCOPE_STOP]: async (params, env) => {
+		const session = env.session();
+		return stopScopedTurn(params, () => void session.abort().catch(() => undefined));
 	},
 	"agent_control.item_mail": async (params, env) => {
 		const { item, generation, session, key, message } = (params ?? {}) as Record<string, unknown>;

@@ -16,7 +16,7 @@ use super::super::host::{Deadline, Host};
 use super::super::resolve::OpenOptions;
 use super::super::text::saved_id_of_path;
 use super::super::types::{
-    BotArgs, ControlTab, ScheduleDraft, ScheduleFrequency, SendArgs, TabStatus,
+    BotArgs, ControlTab, LOOK_PROMPT_OPENING, ScheduleDraft, ScheduleFrequency, SendArgs, TabStatus,
 };
 use super::bot_files;
 use super::bot_first_run::{ChatFacts, bot_command, first_run_home};
@@ -115,7 +115,7 @@ fn look_prompt(focus: &str) -> String {
         focus.trim()
     };
     format!(
-        "Look around: find what is waiting on your owner and suggest up to {PER_LOOK} next steps for their Suggestions list.\n\n\
+        "{LOOK_PROMPT_OPENING} and suggest up to {PER_LOOK} next steps for their Suggestions list.\n\n\
 This look only reads: read files, run read-only commands (gh pr view|list|checks|diff, gh issue view|list, git log|show|diff|status), momo_sessions, momo_item list. Change nothing: no edits, no commits, no sessions opened, no item or MEMORY.md changes.\n\n\
 Look for: {focus}\n\n\
 Also look at open sessions (momo_sessions) whose work fits your purpose and the focus above and that no bot has taken over. Suggest taking one over only when you can name a concrete next step and what your owner could stop keeping track of; its ask names the session to hand you.\n\n\
@@ -123,6 +123,31 @@ First run momo_bot {{\"action\":\"suggestions\"}}: it lists what is still sugges
 Then call momo_bot {{\"action\":\"suggest\",\"suggestions\":[{{\"title\":\"…\",\"why\":\"…\",\"ask\":\"…\",\"link\":\"…\"}}]}} once with every next step worth it: title says what to do, under {TITLE_MAX} characters; why is one sentence on why now; ask is the message your owner would send you to do it, written as them; link is the thread, issue or pull request it is about, if any. It replaces the list: name a still-true one again with the same title, and pass an empty list when nothing is worth it. Suggest only things with a concrete next step.\n\n\
 End with NO_REPLY; one short line for your owner may come before it."
     )
+}
+
+/// A changed bot context reached the chat's next turn (`agent_control_bot`'s `instructions`).
+pub(crate) const APPLIED_LIVE: &str = "applied_live";
+/// The chat's conversation keeps the rules it started with until the chat's next conversation (Claude Code, Codex CLI).
+pub(crate) const PENDING_NEXT_SESSION: &str = "pending_next_session";
+
+/// How the bot context just handed to `tab` takes effect: what its lane said (`sidecar/bot_rules.rs` `adoption`), else
+/// what its backend does with a changed instruction (omp's bridge builds the section into every turn).
+fn instruction_adoption(tab: &ControlTab, data: Option<&Value>) -> &'static str {
+    match data
+        .and_then(|data| data.get("instructions"))
+        .and_then(Value::as_str)
+    {
+        Some(PENDING_NEXT_SESSION) => PENDING_NEXT_SESSION,
+        Some(_) => APPLIED_LIVE,
+        None if tab
+            .backend
+            .unwrap_or(crate::agent::BackendId::Omp)
+            .supports(crate::agent::HarnessCapability::LiveInstructionUpdate) =>
+        {
+            APPLIED_LIVE
+        }
+        None => PENDING_NEXT_SESSION,
+    }
 }
 
 /// A new id: `<prefix>-` and 12 hex digits from the system's random generator.
@@ -1016,6 +1041,7 @@ impl AgentControl {
         {
             let mut mem = self.mem();
             mem.bot_sent.retain(|tab, _| live.contains(tab));
+            mem.bot_instructions.retain(|tab, _| live.contains(tab));
             mem.bot_first_asked.retain(|tab, _| live.contains(tab));
         }
         for tab in state.tabs.iter().filter(|tab| tab.device.is_none()) {
@@ -1049,6 +1075,17 @@ impl AgentControl {
             let Ok(answer) = answer else { continue };
             if answer.success {
                 self.mem().bot_sent.insert(tab.tab_id.clone(), text);
+                let adoption = instruction_adoption(tab, answer.data.as_ref());
+                let before = self
+                    .mem()
+                    .bot_instructions
+                    .insert(tab.tab_id.clone(), adoption);
+                if adoption == PENDING_NEXT_SESSION && before != Some(adoption) {
+                    eprintln!(
+                        "[bots] {}: {}'s changed rules take effect in the chat's next conversation ({PENDING_NEXT_SESSION})",
+                        tab.tab_id, bot.name
+                    );
+                }
                 if first_run && let Some(facts) = ChatFacts::of(answer.data.as_ref()) {
                     self.first_run_seen(bot, tab, facts).await;
                 }
@@ -1456,17 +1493,29 @@ impl AgentControl {
             look.focus = focus.trim().to_owned();
         }
         let look = look.normalized();
-        let bot = self.change_bot(&bot.id, |record| record.look_setting = Some(look.clone()))?;
-        self.mem().look_unarmed.remove(&bot.id);
         if !look.on {
-            if bot.look_around.is_some() {
-                self.bot_routine(&bot, Routine::LookAround, None).await?;
+            // Its schedule goes first; the setting says off only once it went, so a schedule that could not be removed
+            // never stays behind a bot that says its Look around is off. No pass arms it meanwhile.
+            self.mem().look_unarmed.insert(bot.id.clone());
+            let removed = match bot.look_around {
+                Some(_) => self
+                    .bot_routine(&bot, Routine::LookAround, None)
+                    .await
+                    .map(drop),
+                None => Ok(()),
             }
+            .and_then(|()| {
+                self.change_bot(&bot.id, |record| record.look_setting = Some(look.clone()))
+            });
+            self.mem().look_unarmed.remove(&bot.id);
+            removed?;
             return Ok(format!(
                 "Turned off the Look around of the bot {}.",
                 bot.name
             ));
         }
+        let bot = self.change_bot(&bot.id, |record| record.look_setting = Some(look.clone()))?;
+        self.mem().look_unarmed.remove(&bot.id);
         let when = look_when(&look);
         if bot.home.is_none() {
             return Ok(format!(
@@ -1498,6 +1547,18 @@ impl AgentControl {
     /// A bot whose Look around is on and that has a home chat but no schedule yet (a new bot's first chat) gets it;
     /// one that could not be saved is not tried again this launch until its setting changes.
     pub(crate) async fn arm_looks(&self) {
+        // Once a launch: the Look around schedules saved before the core stamped them are stamped now.
+        if !self.mem().looks_stamped {
+            let bots = self.bots().all().to_vec();
+            let stamped = self
+                .bots()
+                .schedules_file()
+                .and_then(|file| crate::schedules::stamp_look_arounds(&file, &bots));
+            match stamped {
+                Ok(_) => self.mem().looks_stamped = true,
+                Err(error) => eprintln!("[bots] Look around schedules not stamped yet: {error}"),
+            }
+        }
         let waiting: Vec<BotRecord> = self
             .bots()
             .all()
@@ -1615,9 +1676,17 @@ impl AgentControl {
             Routine::LookAround => record.look_around = schedule,
             Routine::Tidy => record.tidy = schedule,
         };
-        // One the owner already deleted in Settings is gone anyway.
-        if let Some(old) = held.as_deref() {
-            let _ = source.remove(old).await;
+        // One the owner already deleted in Settings is gone anyway; one that could not be deleted keeps its place on
+        // the record, so it stays what it is (a Look around stays read-only) and no second one is made beside it.
+        if let Some(old) = held.as_deref()
+            && let Err(error) = source.remove(old).await
+            && !schedule_gone(&error)
+        {
+            return fail(format!(
+                "The {label} of the bot {} was not changed: its schedule could not be removed ({}).",
+                bot.name,
+                error.message()
+            ));
         }
         let Some((frequency, prompt)) = draft else {
             self.change_bot(&bot.id, |record| keep(record, None))?;
@@ -1637,16 +1706,29 @@ impl AgentControl {
                 cwd: bot.folder.clone(),
                 frequency,
                 model: bot.model.clone(),
-                auto_approve: bot.auto_approve,
+                // A Look around only reads (`service/turn_scope.rs`): it never carries the bot's write approval.
+                auto_approve: bot.auto_approve && !matches!(routine, Routine::LookAround),
                 enabled: true,
                 wake_session: Some(home),
                 precheck: None,
                 results_to: None,
                 thinking: None,
                 worktree: None,
+                // Never a save's: the host stamps it below.
+                routine: None,
             })
             .await?;
-        self.change_bot(&bot.id, |record| keep(record, Some(row.id.clone())))?;
+        let bot = self.change_bot(&bot.id, |record| keep(record, Some(row.id.clone())))?;
+        // A Look around is stamped as one by the host itself (`crate::schedules::stamp_look_arounds`). Until a stamp
+        // lands (one that failed is tried again at the next launch's `arm_looks`), the bot's record names it, and a
+        // wake of it runs read-only all the same (`runtime/wake.rs`).
+        if matches!(routine, Routine::LookAround)
+            && let Err(error) = self.bots().schedules_file().and_then(|file| {
+                crate::schedules::stamp_look_arounds(&file, std::slice::from_ref(&bot))
+            })
+        {
+            eprintln!("[bots] {}: Look around not stamped yet: {error}", bot.name);
+        }
         Ok(Some(row.id))
     }
 
@@ -2694,4 +2776,9 @@ fn worker_json(worker: &BotWorker, tabs: &[ControlTab]) -> Value {
         value["tabId"] = json!(tab.tab_id);
     }
     value
+}
+
+/// A schedule removal that failed only because the schedule is gone already (its owner deleted it in Settings).
+fn schedule_gone(error: &Fail) -> bool {
+    error.message().contains("Schedule not found")
 }

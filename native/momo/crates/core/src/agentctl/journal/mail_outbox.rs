@@ -75,6 +75,36 @@ impl OutboxMail {
     }
 }
 
+/// The field a routine's wake-up kept in the outbox carries to say it holds no turn scope (`runtime/wake.rs`).
+pub const WAKE_SCOPE_FIELD: &str = "wakeScope";
+/// [`WAKE_SCOPE_FIELD`]'s one value: an ordinary wake-up, sent again as any report is.
+pub const WAKE_UNSCOPED: &str = "none";
+
+impl OutboxMail {
+    /// The wake-up of a turn a host-issued scope holds (`details.turnScope`, `runtime/wake.rs`).
+    pub fn turn_scoped(&self) -> bool {
+        self.details.get("turnScope").is_some()
+    }
+
+    /// A routine's wake-up (`runtime/wake.rs`): from `momo`, its id `wake-<run>`.
+    fn routine_wake(&self) -> bool {
+        self.id.starts_with("wake-")
+            && self.details.get("id").and_then(Value::as_str) == Some(self.id.as_str())
+            && self.details.get("from").and_then(Value::as_str) == Some("momo")
+    }
+
+    /// Never kept nor sent again: a scoped wake-up (sent again it would start a turn without its scope), and a routine's
+    /// wake-up that does not say it holds none. An older build kept a bot's Look around in the outbox as a plain
+    /// wake-up, with nothing that tells it from another routine's, so only one this build marked is sent again (a
+    /// routine's run fails anyway once its wake-up started no turn within its wait).
+    pub fn never_replayed(&self) -> bool {
+        self.turn_scoped()
+            || (self.routine_wake()
+                && self.details.get(WAKE_SCOPE_FIELD).and_then(Value::as_str)
+                    != Some(WAKE_UNSCOPED))
+    }
+}
+
 pub(crate) fn parse_entry(value: &Value) -> Option<OutboxMail> {
     let fields = object(value)?;
     let id = string(fields, "id").filter(|id| !id.is_empty())?;
@@ -133,7 +163,8 @@ impl State {
     fn trim(&mut self) {
         let oldest = (self.now)() - MAIL_OUTBOX_TTL_MS;
         let before = self.entries.len();
-        self.entries.retain(|entry| entry.at >= oldest);
+        self.entries
+            .retain(|entry| entry.at >= oldest && !entry.never_replayed());
         let mut changed = self.entries.len() != before;
         while self.entries.len() > MAIL_OUTBOX_MAX {
             self.entries.remove(0);
@@ -177,6 +208,12 @@ impl MailOutbox {
                     }
                 }
             }
+            // What an older build kept that is never sent again leaves the file at once.
+            let before = state.entries.len();
+            state.entries.retain(|entry| !entry.never_replayed());
+            if state.entries.len() != before {
+                state.save();
+            }
         }
         MailOutbox {
             state: Mutex::new(state),
@@ -189,8 +226,12 @@ impl MailOutbox {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    /// Keep an accepted report (the same id replaces its entry).
+    /// Keep an accepted report (the same id replaces its entry). A wake-up that starts a scoped turn (a Look around),
+    /// or a routine's that does not say it holds none, is never kept (`OutboxMail::never_replayed`).
     pub fn keep(&self, entry: OutboxMail) {
+        if entry.never_replayed() {
+            return;
+        }
         let mut state = self.state();
         state.entries.retain(|held| held.id != entry.id);
         state.entries.push(entry);

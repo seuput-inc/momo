@@ -256,7 +256,13 @@ import {
 } from "./shell-host/shell-calls";
 import { SidebarProjects } from "./sidebar-projects";
 import type { RecoveryStuck, SidecarManager } from "./sidecar";
-import { deviceLanguage, localSidecarFactory } from "./sidecar-factory";
+import {
+	deviceLanguage,
+	freshPeerTabBackend,
+	freshWorkerBackend,
+	type LocalSidecarDeps,
+	localSidecarFactory,
+} from "./sidecar-factory";
 import { SidecarPool } from "./sidecar-pool";
 import type { BotLaunch } from "./sidecar-types";
 import { installSlowSteps, loopMaxMs } from "./slow-steps";
@@ -1224,18 +1230,23 @@ const appStartup = app.whenReady().then(async () => {
 			}
 		},
 	});
-	const createLocalSidecar = localSidecarFactory({
-		bridgeDir,
+	// What picks a new tab's backend: the factory's, and the control tools' pre-flight check of a worker's backend.
+	const backendSelection = {
 		hasRegisteredAccounts: () => accountsBridge.hasEnabledAccounts(),
 		defaultCoordinatorSelection: () => accountsBridge.defaultCoordinatorSelection(),
-		defaultSelectionFor: backend => accountsBridge.defaultSelectionFor(backend),
-		resolveRoleSelection: role => accountsBridge.resolveRoleSelection(role),
-		resolveAccountSelection: ref => accountsBridge.resolveAccountSelection(ref),
+		resolveRoleSelection: (role: "defaultCoordinator" | "worker" | "review" | "fastHelper") =>
+			accountsBridge.resolveRoleSelection(role),
 		defaultBackend: () =>
 			accountsBridge.defaultCoordinatorBackend() ??
 			(accountsBridge.hasEnabledAccounts()
 				? parseIpcAgentBackendId(prefsStore().get(DEFAULT_AGENT_BACKEND_PREF))
 				: undefined),
+	} satisfies Partial<LocalSidecarDeps>;
+	const createLocalSidecar = localSidecarFactory({
+		bridgeDir,
+		...backendSelection,
+		defaultSelectionFor: backend => accountsBridge.defaultSelectionFor(backend),
+		resolveAccountSelection: ref => accountsBridge.resolveAccountSelection(ref),
 		awaitDetectedDefaultBackend: () =>
 			accountsBridge.hasEnabledAccounts() ? awaitInitialBackendDetection() : Promise.resolve(undefined),
 		...(process.platform === "win32"
@@ -1442,6 +1453,10 @@ const appStartup = app.whenReady().then(async () => {
 				);
 			// The host runs its own health check, session-kind record and bridge probe; only the probe's verdict comes
 			// back, for this machine's toast (no record and no repair here: the host keeps and repairs its own).
+			// A new worker carries the backend its spawn checked (`agent-control/host.ts` `#spawn`) to the host.
+			// The pool hands a worker's role in `restoredAccount` (`sidecar-pool.ts`).
+			const role = restoredAccount && "role" in restoredAccount ? restoredAccount.role : undefined;
+			const worker = fresh && (Boolean(parent) || role === "worker");
 			// A closed non-OMP tab's conversation reopens there by its backend and handle (the host checks both).
 			// A title typed before its first message rides `tab.open` too, so the host's new lane starts with it.
 			const sc = devices.createSidecar(
@@ -1450,7 +1465,7 @@ const appStartup = app.whenReady().then(async () => {
 				cwd,
 				kind,
 				fresh,
-				backend,
+				worker || resumeHandle !== undefined ? backend : undefined,
 				resumeHandle,
 				restoredAccount?.sessionTitle,
 			);
@@ -1674,7 +1689,7 @@ const appStartup = app.whenReady().then(async () => {
 	]);
 	sidecarPool.summaries = sessionSummaries;
 	const hostServices = new LocalHostServices({
-		createSidecar: (cwd, kind, fresh, origin, tab, restore, sessionTitle) =>
+		createSidecar: (cwd, kind, fresh, origin, tab, restore, sessionTitle, pinned) =>
 			createLocalSidecar(
 				cwd,
 				kind,
@@ -1685,7 +1700,7 @@ const appStartup = app.whenReady().then(async () => {
 				tab,
 				undefined,
 				undefined,
-				restore?.backend,
+				restore?.backend ?? pinned,
 				restore?.resumeHandle,
 				restore || sessionTitle
 					? {
@@ -1697,6 +1712,7 @@ const appStartup = app.whenReady().then(async () => {
 					: undefined,
 			),
 		allowsItemPeer: peer => devices.allowsItemPeer(peer),
+		peerTabBackend: () => freshPeerTabBackend(backendSelection),
 		// A paired computer's attached files land in the phones' upload folder (24 h); `webHost` is made later.
 		get uploads() {
 			return hostUploads();
@@ -3081,6 +3097,7 @@ const appStartup = app.whenReady().then(async () => {
 	});
 	registerIpcHandlers({
 		accountsBridge,
+		workerBackend: () => freshWorkerBackend(backendSelection),
 		openPageExternal,
 		removeFromComputer,
 		admitNotification,

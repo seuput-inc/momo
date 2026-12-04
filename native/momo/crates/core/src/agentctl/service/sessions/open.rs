@@ -9,10 +9,11 @@ use serde_json::{Value, json};
 use tokio::time::Instant;
 
 use super::{CloseHow, TabClose};
+use crate::agent::{CapabilityGap, HarnessCapability, RequiredCapabilities};
 use crate::agentctl::journal::items::ItemWork;
 use crate::agentctl::journal::send_outbox::{OutboxSend, receiver_key};
 use crate::agentctl::service::fail::{Fail, R, fail};
-use crate::agentctl::service::host::Deadline;
+use crate::agentctl::service::host::{BACKEND_CHANGED, Deadline};
 use crate::agentctl::service::js::one_line;
 use crate::agentctl::service::messages::sent_answer;
 use crate::agentctl::service::resolve::{DeviceScope, Wanted};
@@ -31,6 +32,9 @@ struct OpeningItem<'a> {
     control: &'a AgentControl,
     id: &'a str,
     effect: ItemOpen,
+    /// The work this open's fresh reservation replaced (`Some`), put back when main refuses the open before it made
+    /// anything; `None` for a resent open of a reservation already there.
+    replaced: Option<Option<ItemWork>>,
 }
 
 impl Drop for OpeningItem<'_> {
@@ -456,6 +460,58 @@ impl AgentControl {
             }
             _ => None,
         };
+        // Pre-flight: what the child needs from its backend is checked before an item is reserved, a branch or worktree
+        // made, a tab opened or a prompt sent, against the backend the computer that runs it would start it on (a
+        // paired host answers for itself), so a backend that cannot serve it leaves nothing behind. A backend that
+        // cannot be learned refuses too; a reopened session keeps the backend it has. The checked backend is pinned
+        // into the spawn (`SpawnRequest.backend`), which main refuses when its selection moved on since.
+        let required = if args.item.is_some() {
+            RequiredCapabilities::none().with(HarnessCapability::ManagedItems)
+        } else {
+            RequiredCapabilities::none()
+        };
+        let runs_on = device.clone().unwrap_or_else(|| caller.device.clone());
+        let mut pinned = None;
+        if !required.is_empty() && session_path.is_none() {
+            let backend = match self
+                .host
+                .spawn_backend(&caller.tab_id, runs_on.as_deref())
+                .await
+            {
+                Ok(Some(backend)) => backend,
+                Ok(None) | Err(_) => {
+                    return Err(Fail::Other {
+                        message: format!(
+                            "unsupported_capability: this request needs {} and the backend its worker would start on could not be confirmed{}, so nothing was opened.",
+                            required
+                                .0
+                                .iter()
+                                .map(|need| need.name())
+                                .collect::<Vec<_>>()
+                                .join(", "),
+                            runs_on
+                                .as_deref()
+                                .map(|device| format!(" on the paired computer {device}"))
+                                .unwrap_or_default()
+                        ),
+                        code: Some(CapabilityGap::CODE.to_owned()),
+                    });
+                }
+            };
+            if let Err(gap) = crate::agent::registry::preflight(
+                backend,
+                &required,
+                crate::agent::registry::DEFAULT_PREFERENCE_ORDER
+                    .iter()
+                    .copied(),
+            ) {
+                return Err(Fail::Other {
+                    message: gap.message(),
+                    code: Some(CapabilityGap::CODE.to_owned()),
+                });
+            }
+            pinned = Some(backend);
+        }
         let paired_item = args.item.is_some() && device.as_ref().is_some_and(Option::is_some);
         if paired_item {
             let Some(bot) = owner
@@ -562,11 +618,14 @@ impl AgentControl {
                         && work.accepted_tab.is_none()
                         && !self.mem().item_opens.contains_key(id)
                     {
-                        Some(ItemOpen {
-                            item: id.clone(),
-                            generation: work.generation,
-                            effect_key: work.effect_key.clone(),
-                        })
+                        Some((
+                            ItemOpen {
+                                item: id.clone(),
+                                generation: work.generation,
+                                effect_key: work.effect_key.clone(),
+                            },
+                            None,
+                        ))
                     } else {
                         None
                     }
@@ -589,6 +648,7 @@ impl AgentControl {
                     if let Some((w, r)) = current.and_then(|w| Some((w, w.request.as_ref()?))) {
                         retired.push((w.requested_by.clone(), r.id.clone()));
                     }
+                    let replaced = current.cloned();
                     let mut random = [0; 16];
                     crate::sys::random(&mut random).map_err(|e| Fail::other(e.to_string()))?;
                     let effect = ItemOpen {
@@ -612,10 +672,10 @@ impl AgentControl {
                             },
                         )
                         .map_err(Fail::Tool)?;
-                    Some(effect)
+                    Some((effect, Some(replaced)))
                 }
             };
-            let Some(effect) = reserved else {
+            let Some((effect, replaced)) = reserved else {
                 let opening = self.mem().item_opens.get(id).cloned();
                 drop(assignment);
                 if let Some(opening) = opening {
@@ -662,6 +722,7 @@ impl AgentControl {
                 control: self,
                 id,
                 effect,
+                replaced,
             })
         } else {
             None
@@ -691,6 +752,7 @@ impl AgentControl {
                     tag: tag.filter(|tag| !tag.is_empty()).map(str::to_owned),
                     task,
                     join: joined.is_some(),
+                    backend: pinned,
                 },
             )
             .await;
@@ -712,6 +774,24 @@ impl AgentControl {
                     reopened.device.as_deref(),
                     Wanted::Reopen,
                 ));
+            }
+            // Main's selection moved off the checked backend before it made anything (`agent-control/host.ts`
+            // `#spawn`): this open's fresh reservation goes too, so nothing of it is left.
+            Err(Fail::Other {
+                message,
+                code: Some(code),
+            }) if code == BACKEND_CHANGED => {
+                if let Some(open) = &opening_item
+                    && let Some(previous) = open.replaced.clone()
+                {
+                    self.items()
+                        .undo_work(open.id, &open.effect.effect_key, previous)
+                        .map_err(Fail::Tool)?;
+                }
+                return Err(Fail::Other {
+                    message,
+                    code: Some(CapabilityGap::CODE.to_owned()),
+                });
             }
             Err(error) => return Err(error),
         };

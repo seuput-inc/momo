@@ -72,7 +72,13 @@ import type {
 	RpcSafeRemoval,
 	TextContent,
 } from "../../shared/rpc-types";
-import type { ScheduleCreated, ScheduleDraft, SchedulesRequest, SchedulesState } from "../../shared/schedules";
+import type {
+	ScheduleCreated,
+	ScheduleDraft,
+	ScheduleRoutine,
+	SchedulesRequest,
+	SchedulesState,
+} from "../../shared/schedules";
 import type { SessionSummary } from "../../shared/session-summary";
 import type { FamilyEdits } from "../../shared/turn-edits";
 import type { HostBotsRoomPost, HostBotsUpdate, PeerBotHome, PeerBotIntent } from "../bots";
@@ -257,6 +263,11 @@ export interface SpawnRequest {
 	 * opener for it: it stays whoever's it was, never the caller's child.
 	 */
 	join?: true;
+	/**
+	 * The backend the core checked the child against (its pre-flight): the host refuses before anything is made when
+	 * the backend it would start the child on now is another one.
+	 */
+	backend?: import("../../shared/ipc-types").IpcAgentBackendId;
 }
 
 /** A session opened by `open`, handed to `beforeFirstPrompt` before its first message is sent. */
@@ -434,6 +445,10 @@ export interface AgentControlHost {
 	/** A command through the GUI's RPC dispatcher for `tabId` (local handlers, host link, quota). */
 	command(tabId: string, command: RpcCommand, timeoutMs?: number): Promise<RpcResponse>;
 	itemHostReady?(device: string): Promise<boolean>;
+	/** The backend a fresh child of the caller would start on; null when main cannot say. Asked before a child is made. */
+	spawnBackend?(callerTabId: string): import("../../shared/ipc-types").IpcAgentBackendId | null;
+	/** The backend a managed worker opened on paired host `device` would start on, as that host answers; null: unknown. */
+	itemHostBackend?(device: string): Promise<import("../../shared/ipc-types").IpcAgentBackendId | null>;
 	checkPeerItem?(ask: PeerItemAsk): Promise<boolean>;
 	/** One part of a paired worker's file from its execution host (`host.item.artifact`), for the owner's core. */
 	recallPairedArtifact?(ask: PairedArtifactAsk): Promise<unknown>;
@@ -616,6 +631,18 @@ export class SessionFolderMissing extends Error {
 	) {
 		super(
 			`The folder this saved session belongs in no longer exists (${folder}); it is not opened in any other folder.`,
+		);
+	}
+}
+
+/**
+ * The backend a worker would start on moved off the one the core's pre-flight checked and pinned (`SpawnRequest.backend`)
+ * before anything was made for it: the core puts back the item reservation it made for this open (`backendChanged`).
+ */
+export class BackendChanged extends Error {
+	constructor() {
+		super(
+			"unsupported_capability: the backend this worker would start on changed after its check, so nothing was opened. Ask again.",
 		);
 	}
 }
@@ -842,12 +869,17 @@ export class RuntimeClient {
 		fromTitle: string;
 		text: string;
 		stoppedCode: number;
+		scheduleId?: string;
+		routine?: ScheduleRoutine;
 	}): Promise<void> {
 		return this.#control.callRuntime("wake", args);
 	}
 
-	/** Stops a run waiting for its turn: who held the session, and whether its turn had started. */
-	wakeStop(runId: string): Promise<{ holder: string | null; started: boolean }> {
+	/**
+	 * Stops a run waiting for its turn: who held the session, whether its turn had started, and a Look around's scope
+	 * token (its turn is stopped by that token alone).
+	 */
+	wakeStop(runId: string): Promise<{ holder: string | null; started: boolean; token?: string | null }> {
 		return this.#control.callRuntime("wakeStop", { runId });
 	}
 }
@@ -1358,6 +1390,8 @@ export class AgentControl {
 					return host.command(tabId, command, noDeadline ? NO_DEADLINE : timeoutMs);
 				}),
 			itemHostReady: ({ device }: { device: string }) => host.itemHostReady?.(device) ?? false,
+			spawnBackend: ({ callerTabId }: { callerTabId: string }) => host.spawnBackend?.(callerTabId) ?? null,
+			itemHostBackend: ({ device }: { device: string }) => host.itemHostBackend?.(device) ?? null,
 			checkPeerItem: (ask: PeerItemAsk) => host.checkPeerItem?.(ask) ?? false,
 			recallPairedArtifact: (ask: PairedArtifactAsk) =>
 				coded(() => {
@@ -1371,6 +1405,7 @@ export class AgentControl {
 					} catch (error) {
 						if (error instanceof SessionFolderMissing)
 							return { folderMissing: { folder: error.folder, saved: error.saved } };
+						if (error instanceof BackendChanged) return { backendChanged: error.message };
 						throw error;
 					}
 				}),

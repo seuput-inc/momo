@@ -280,6 +280,25 @@ impl Items {
         })
     }
 
+    /// Puts back the work `previous` that a reservation of `effect_key` replaced, while that reservation is still the
+    /// item's and no tab accepted it (main refused the open before it made anything). Whether it was put back.
+    pub fn undo_work(
+        &mut self,
+        id: &str,
+        effect_key: &str,
+        previous: Option<ItemWork>,
+    ) -> Result<bool, String> {
+        let unaccepted = self
+            .get(id)
+            .and_then(|item| item.work.as_ref())
+            .is_some_and(|work| work.effect_key == effect_key && work.accepted_tab.is_none());
+        if !unaccepted {
+            return Ok(false);
+        }
+        self.persist_row(id, |item| item.work = previous)?;
+        Ok(true)
+    }
+
     pub fn change(
         &mut self,
         id: &str,

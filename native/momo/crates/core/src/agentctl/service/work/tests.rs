@@ -1310,6 +1310,8 @@ fn bots_main(
             }
             // The tab that holds the bot's chat now.
             "reach" => Ok(json!("bot1")),
+            // A fresh worker would start on omp (the open's capability check).
+            "spawnBackend" => Ok(json!({ "kind": "omp" })),
             _ => Ok(Value::Null),
         }
     }
@@ -2873,10 +2875,15 @@ async fn look_around_is_on_for_a_new_bot_every_four_hours_on_weekdays_and_follow
     })
     .await;
     assert!(control.bot_named("Ada").unwrap().look().on);
+    // A bot whose chats may write without asking still looks around without that approval (it only reads).
+    control
+        .bots()
+        .change(&id, |record| record.auto_approve = true);
     control.arm_looks().await;
     let first = created(&asked);
     assert_eq!(first.len(), 1);
     assert_eq!(first[0]["name"], "Ada: Look around");
+    assert_eq!(first[0]["autoApprove"], false);
     assert_eq!(first[0]["wakeSession"], "/s/bot.jsonl");
     assert_eq!(
         first[0]["frequency"],
@@ -2926,6 +2933,72 @@ async fn look_around_is_on_for_a_new_bot_every_four_hours_on_weekdays_and_follow
     assert!(!control.bot_named("Ada").unwrap().look().on);
     control.arm_looks().await;
     assert_eq!(created(&asked).len(), 2);
+}
+
+/// A Look around schedule is saved with no routine of the save's own (the host stamps it) and, while it cannot be
+/// removed, stays on the bot's record: no second one beside it, no change that left the old one running as an
+/// ordinary wake, and a turn-off that did not remove it leaves the setting on.
+#[tokio::test]
+async fn a_look_around_whose_schedule_cannot_be_removed_stays_the_bot_s_and_nothing_else_is_made() {
+    let root = Scratch::new();
+    let stuck = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let refuses = stuck.clone();
+    let (control, asked, id) = ada(&root, Mails::default(), move |method, args| match method {
+        "schedules.create" => {
+            let mut made = scheduled(
+                "sch-look",
+                args["draft"]["name"].as_str().unwrap(),
+                args["draft"]["frequency"].clone(),
+            );
+            made["wakeSession"] = args["draft"]["wakeSession"].clone();
+            Some(json!({ "id": "sch-look", "state": { "schedules": [made] } }))
+        }
+        // Main could not delete it (a full disk, a schedule service that went away): not "Schedule not found".
+        "schedules.command"
+            if args["request"]["action"] == "delete" && refuses.load(Ordering::SeqCst) =>
+        {
+            Some(json!(false))
+        }
+        _ => None,
+    })
+    .await;
+    control.arm_looks().await;
+    let first = created(&asked);
+    assert_eq!(first.len(), 1);
+    assert!(first[0].get("routine").is_none(), "{}", first[0]);
+
+    stuck.store(true, Ordering::SeqCst);
+    for change in [json!({ "every": "mornings" }), json!({ "on": false })] {
+        let refused = control
+            .bots_command(json!({ "action": "update", "id": id, "lookAround": change }))
+            .await
+            .unwrap_err();
+        assert!(
+            refused.message().contains("could not be removed"),
+            "{}",
+            refused.message()
+        );
+        assert_eq!(
+            control.bot_named("Ada").unwrap().look_around.as_deref(),
+            Some("sch-look")
+        );
+        assert!(control.bot_named("Ada").unwrap().look().on);
+        assert_eq!(created(&asked).len(), 1);
+    }
+    // A pass meanwhile makes no second one beside the schedule that stays.
+    control.arm_looks().await;
+    assert_eq!(created(&asked).len(), 1);
+    // Removed at last: the change goes through, the schedule first and then the setting.
+    stuck.store(false, Ordering::SeqCst);
+    control
+        .bots_command(json!({ "action": "update", "id": id, "lookAround": { "on": false } }))
+        .await
+        .unwrap();
+    assert!(deleted(&asked, "sch-look"));
+    assert_eq!(control.bot_named("Ada").unwrap().look_around, None);
+    assert!(!control.bot_named("Ada").unwrap().look().on);
+    control.arm_looks().await;
+    assert_eq!(created(&asked).len(), 1);
 }
 
 /// Orca's `bot-look-around-state.ts`: a look's list replaces the open one (a repeat keeps its id and age), a dismissed
@@ -5078,4 +5151,27 @@ async fn a_nested_folder_moves_beside_itself_unless_another_bots_folder_overlaps
             .to_string_lossy()
     );
     assert_eq!(relocations(&asked), 1);
+}
+
+/// A changed bot rule says whether the chat's live conversation took it: what its lane answered (Claude Code keeps a
+/// conversation's first rules), else what its backend does (omp builds the section into every turn).
+#[tokio::test]
+async fn a_bot_rule_change_records_whether_the_live_conversation_took_it() {
+    let root = Scratch::new();
+    let facts = Arc::new(Mutex::new(said(1, false, "none")));
+    let (control, _asked, _id) = ada(&root, Mails::default(), chat_facts(&facts)).await;
+    control.bots_tick().await;
+    // omp's bridge says nothing of it: its section is rebuilt every turn.
+    assert_eq!(
+        control.mem().bot_instructions.get("bot1"),
+        Some(&"applied_live")
+    );
+    *facts.lock().unwrap() = json!({ "changed": true, "ownerTurns": 1, "streaming": false, "instructions": "pending_next_session" });
+    // The context changed (as an edit of its rules makes it): the next pass hands it over again.
+    control.mem().bot_sent.remove("bot1");
+    control.bots_tick().await;
+    assert_eq!(
+        control.mem().bot_instructions.get("bot1"),
+        Some(&"pending_next_session")
+    );
 }

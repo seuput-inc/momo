@@ -50,7 +50,7 @@ import {
 	canonicalLocalPath,
 	resolveSessionPathWithinRoot,
 } from "../../../resources/gui-bridge/stock-helper/session-path";
-import { pairedAccountRequest } from "../../shared/account-channels";
+import { ipcBackendsEqual, pairedAccountRequest } from "../../shared/account-channels";
 import { ACCOUNT_ROTATION_MODES } from "../../shared/account-rotation";
 import { parseIpcAgentBackendId } from "../../shared/agent-backend-channels";
 import { AGENT_CARD_PREFIX, type AgentReviewResult, reviewUnmerged } from "../../shared/agent-control";
@@ -121,6 +121,7 @@ import { discardOpenedWorktree, savedWorktreesForSpawn } from "../disk/saved-wor
 import { type ExtensionApplyPlan, extensionApplyDecision, mergeApplyPlans } from "../extension-reload";
 import { coreGit } from "../local/git/exec";
 import { createWorktree, tablessWorktreeBridge } from "../local/git/worktree";
+import { hostOnlyCommandRefusal } from "../local/host-only";
 import { removedModeRefusal } from "../local/modes";
 import { noteTypedPrompt } from "../local/prompt-origin";
 import { answerSessionLinks, SessionLinksParams } from "../local/session-links";
@@ -425,8 +426,15 @@ export interface HostServicesDeps {
 		restore?: HostNativeRestore,
 		/** The device's saved title of a tab of another backend that had no handle yet (`tab.open`). */
 		sessionTitle?: SavedSessionTitle,
+		/** A new managed worker's backend its owner checked and pinned: the tab starts on it, never on another. */
+		backend?: IpcAgentBackendId,
 	) => SidecarLike;
 	allowsItemPeer?: (peer: PeerInfo) => boolean;
+	/**
+	 * The backend a tab a paired computer opens here starts on (`freshPeerTabBackend`): what its control tools check a
+	 * managed worker against before anything is made for it. Undefined while no account is enabled.
+	 */
+	peerTabBackend?: () => IpcAgentBackendId | undefined;
 	/** This computer's device name (Settings › Devices), for prompts typed on it. */
 	hostName: () => string;
 	sessionIndex: Pick<
@@ -708,6 +716,8 @@ function sameLocalSession(file: string | undefined, target: string, canonicalTar
 const ShownParams = z.object({ rtab: Rtab, shown: z.boolean() });
 /** The device's own `setShown` viewer of its tab here; this computer's windows and other devices' views count apart. */
 const DEVICE_VIEWER = "device";
+/** The backend the owner checked a managed worker against and pinned (`SpawnRequest.backend`); absent: none pinned. */
+const PinnedBackend = z.unknown().optional();
 /**
  * A closed non-OMP tab's conversation id with the backend and resume handle that name it (tab-spawn.ts checks the
  * same on the device): the one session reference besides a stock file a device may open here.
@@ -727,7 +737,7 @@ const OpenParams = z
 		kind: z.enum(["agent", "chat"]).optional(),
 		fresh: z.boolean().optional(),
 		sessionPath: OpenSessionRef.optional(),
-		backend: z.unknown().optional(),
+		backend: PinnedBackend,
 		resumeHandle: z.unknown().optional(),
 		// A tab of another backend's name typed before its first message (the device's saved layout keeps it).
 		// A longer one (an older device sent it whole) is cut here; a runaway one is still refused.
@@ -891,7 +901,7 @@ const GitWorktreeCreateParams = z.object({
 	requestId: z.string().min(1).max(100).optional(),
 });
 const ItemWorktree = GitWorktreeCreateParams.extend({ itemTab: ItemTab });
-const ItemAccept = z.object({ effect: ItemEffect });
+const ItemAccept = z.object({ effect: ItemEffect, backend: PinnedBackend });
 const ItemVerdict = z.object({ request: z.string().uuid(), allowed: z.boolean(), mailKey: z.string().nullable() });
 /** `runChargesFile`: Autopilot runs devices started here, by worktree root (the run's session, when known). */
 const RunChargesSchema = z.record(
@@ -1630,8 +1640,18 @@ export class LocalHostServices implements HostServices {
 			case "host.item.fence":
 				await this.#itemReceipt(peer, conn, "capability", { op: "ready" });
 				return 1;
+			// The backend a managed worker opened here would run on, for the owner's pre-flight check: null when this
+			// computer cannot say (no account enabled), which refuses the worker there.
+			case "host.item.backend":
+				await this.#itemReceipt(peer, conn, "capability", { op: "ready" });
+				return this.#deps.peerTabBackend?.() ?? null;
 			case "host.item.accept": {
-				const { effect } = parse(ItemAccept, method, params);
+				const { effect, backend } = parse(ItemAccept, method, params);
+				// A worker checked on another backend than one opened here now starts on: nothing is accepted for it.
+				if (backend !== undefined) {
+					await this.#itemReceipt(peer, conn, "capability", { op: "ready" });
+					if (this.#backendMoved(backend)) return { backendChanged: true };
+				}
 				return this.#itemReceipt(peer, conn, `item-${effect.effectKey}`, { op: "accept", effect });
 			}
 			case "host.item.worktree": {
@@ -3025,6 +3045,27 @@ export class LocalHostServices implements HostServices {
 		if (sessionDeleteInProgress(sessionPath)) throw codedError("session_running", "Session is being deleted");
 	}
 
+	/** Whether a tab opened here now would start on another backend than `pinned` (one that cannot be read included). */
+	#backendMoved(pinned: unknown): boolean {
+		const wanted = parseIpcAgentBackendId(pinned);
+		return !wanted || !ipcBackendsEqual(this.#deps.peerTabBackend?.(), wanted);
+	}
+
+	/**
+	 * The backend a new tab whose owner pinned the one it checked starts on: that one, whatever this computer's default
+	 * moved to since its accept (the owner made its reservation and worktree for it), so nothing is refused or left
+	 * behind mid-open. Undefined for none pinned or a tab that exists; one that cannot be read is refused.
+	 */
+	#pinnedBackend(key: string, pinned: unknown): IpcAgentBackendId | undefined {
+		if (pinned === undefined || this.#tabs.has(key)) return undefined;
+		const wanted = parseIpcAgentBackendId(pinned);
+		if (wanted) return wanted;
+		throw codedError(
+			"remote_blocked",
+			"unsupported_capability: the backend this worker was checked on cannot be read here, so nothing was opened.",
+		);
+	}
+
 	async #open(
 		peer: PeerInfo,
 		params: z.infer<typeof OpenParams>,
@@ -3034,6 +3075,7 @@ export class LocalHostServices implements HostServices {
 		this.#checkOpenSession(params.sessionPath);
 		const key = this.#key(peer.deviceId, params.rtab);
 		const managed = ItemTab.safeParse(params.rtab).success;
+		const pinned = this.#pinnedBackend(key, params.backend);
 		if (managed) {
 			const opens = this.#opening.get(key) ?? new Set<{ sessionPath?: string }>();
 			opens.add(params);
@@ -3215,6 +3257,7 @@ export class LocalHostServices implements HostServices {
 			params.sessionTitle && params.sessionTitleSource
 				? { text: params.sessionTitle, source: params.sessionTitleSource }
 				: undefined,
+			restore ? undefined : pinned,
 		);
 		// The device's sign-in state may come from a tab of this rtab that is gone (closed after its grace, or
 		// this computer restarted mid-login): a new omp runs none.
@@ -3465,9 +3508,10 @@ export class LocalHostServices implements HostServices {
 		restore?: HostNativeRestore,
 		/** The device's saved title for a tab of another backend that had no handle yet. */
 		sessionTitle?: SavedSessionTitle,
+		pinned?: IpcAgentBackendId,
 	): HostTab {
 		const origin: PromptOriginEnv = { deviceId: peer.deviceId, name: peer.name, hostName: this.#deps.hostName() };
-		const sidecar = view?.sidecar ?? this.#deps.createSidecar(cwd, kind, fresh, origin, rtab, restore, sessionTitle);
+		const sidecar = view?.sidecar ?? this.#deps.createSidecar(cwd, kind, fresh, origin, rtab, restore, sessionTitle, pinned);
 		const tab: HostTab = {
 			peerId: peer.deviceId,
 			rtab,
@@ -3918,6 +3962,9 @@ export class LocalHostServices implements HostServices {
 			const key = `delivery:${hash("sha256", JSON.stringify([peer.deviceId, deliveryId]))}`;
 			return deliverOnce(key, () => this.#command(peer, { ...params, command: rest }, key));
 		}
+		// A chat's turn scope is its own host's alone: a paired device never starts or releases one (local/host-only.ts).
+		const hostOnly = hostOnlyCommandRefusal(params.command);
+		if (hostOnly) throw codedError("remote_not_allowed", hostOnly);
 		// A command of a removed mode is refused before it is counted or reaches omp (local/modes.ts).
 		const refusal = removedModeRefusal(params.command);
 		if (refusal)

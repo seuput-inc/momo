@@ -17,7 +17,8 @@ use tokio::sync::mpsc;
 
 use super::types::{
     AgentCapabilities, AgentError, AgentEvent, ApprovalDecision, ApprovalMode, BackendId,
-    BackendKind, InstalledBackend, ResumeHandle, SessionLifecycleState, SessionSpec, TurnInput,
+    BackendKind, HarnessCapability, InstalledBackend, ResumeHandle, SessionLifecycleState,
+    SessionSpec, TurnInput,
 };
 
 /// Object-safe heap-allocated future returned by [`AgentAdapter`] methods.
@@ -215,6 +216,12 @@ pub trait AgentAdapter: Send + Sync {
 
     /// Static capability profile advertised by this adapter.
     fn capabilities(&self) -> AgentCapabilities;
+
+    /// Whether Momo can hold this adapter's sessions to `capability` ([`HarnessCapability`]), checked before a tab,
+    /// a worktree or a prompt is made for a request that needs it (`AdapterRegistry::preflight`).
+    fn supports(&self, capability: HarnessCapability) -> bool {
+        self.id().supports(capability)
+    }
 
     /// Probes whether this backend is installed, authenticated, or ready on this machine.
     fn detect_installed(&self) -> BoxFuture<'_, InstalledBackend>;

@@ -10,6 +10,8 @@
 import { access } from "node:fs/promises";
 import { basename, isAbsolute, posix, relative, resolve, sep } from "node:path";
 import type { AutopilotAction, AutopilotStatus } from "../../../resources/gui-bridge/modes/autopilot-contracts";
+import { ipcBackendsEqual } from "../../shared/account-channels";
+import { parseIpcAgentBackendId } from "../../shared/agent-backend-channels";
 import {
 	AGENT_CARD_PREFIX,
 	AGENT_CLOSED_CHILDREN_PREF,
@@ -46,6 +48,7 @@ import { codedError } from "../../shared/ipc-error-codes";
 import type {
 	AutoCloseTurn,
 	HostView,
+	IpcAgentBackendId,
 	IpcSpawnTabPayload,
 	IpcSpawnTabResult,
 	IpcTabInfo,
@@ -115,6 +118,7 @@ import {
 	AgentControl,
 	type AgentControlHost,
 	type AutopilotSource,
+	BackendChanged,
 	type ControlAsk,
 	type ControlTab,
 	type HostTab,
@@ -313,6 +317,8 @@ export interface AgentControlHostDeps {
 		made(path: string, owner: string): Promise<void>;
 		released(owner: string): Promise<void>;
 	};
+	/** The backend a fresh worker tab would start on (`freshWorkerBackend`); absent: the core cannot check before it opens one. */
+	workerBackend?: () => IpcAgentBackendId | undefined;
 	/** Where sent messages wait for their receiver's journal (`send-outbox`); absent: kept in memory only. */
 	sendOutboxFile?: string | null;
 	/** Where the control-tool calls that change something are recorded (`call-journal`); absent: in memory only. */
@@ -649,6 +655,10 @@ export class AgentControlRuntime {
 				fromTitle: schedule.name.replace(AGENT_SCHEDULE_PREFIX, "").trim() || "Scheduled wake",
 				text: schedule.prompt,
 				stoppedCode: SUPERVISOR_STOPPED_CODE,
+				// The core knows a bot's Look around by this id and holds that run to reading (`turn_scope.rs`).
+				scheduleId: schedule.id,
+				// What the schedule says it was made for: a Look around that is no longer its bot's wakes nothing.
+				routine: schedule.routine,
 			});
 		} catch (error) {
 			// Nothing woke: the run fails, and the mail is not left to turn up in this session later.
@@ -660,8 +670,15 @@ export class AgentControlRuntime {
 			done,
 			stop: () => {
 				void this.control.runtime.wakeStop(runId).then(
-					({ holder, started }) => {
-						if (holder && started) {
+					({ holder, started, token }) => {
+						// A Look around's run: its own turn alone is stopped, by its scope's token, started or not yet
+						// (the bridge aborts it as it is admitted); never a turn that came after it.
+						if (holder && token) {
+							recordTurnStop({ command: "abort", tab: holder, by: "schedule", surface: "routine-stop" });
+							void this.#hostCommand(holder, { type: "agent_turn_scope", action: "stop", token }).catch(
+								() => undefined,
+							);
+						} else if (holder && started) {
 							recordTurnStop({ command: "abort", tab: holder, by: "schedule", surface: "routine-stop" });
 							void this.#hostCommand(holder, { type: "abort" }).catch(() => undefined);
 						}
@@ -1102,15 +1119,26 @@ export class AgentControlRuntime {
 			throw new Error(
 				"A worktree on another device needs that device's repository: pass its absolute folder (the checkout to branch from).",
 			);
+		// The backend the core's pre-flight checked: nothing (an item reserved, a branch or worktree made, a tab) is made
+		// when this computer, or the paired host, would start the child on another one now.
+		// The tab itself is opened on it (`spawnTab`'s `backend`; a paired host refuses an accept or open for another).
+		if (request.backend) {
+			const now = device ? await this.#hostBackend(device) : this.#deps.workerBackend?.();
+			if (!ipcBackendsEqual(now, request.backend)) throw new BackendChanged();
+		}
 		let reservedTabId: string | undefined;
 		if (request.itemOpen) {
 			if (outside || caller.device) throw new Error("Only a local board chat can assign this item.");
 			reservedTabId = device ? `item-${request.itemOpen.effectKey}` : nextSnowflake();
-			if (
-				device &&
-				(await this.#remote().request(device, "host.item.accept", { effect: request.itemOpen })) !== true
-			)
-				throw new Error("The worker host did not acknowledge the item reservation.");
+			if (device) {
+				const accepted = await this.#remote().request(device, "host.item.accept", {
+					effect: request.itemOpen,
+					...(request.backend ? { backend: request.backend } : {}),
+				});
+				if (typeof accepted === "object" && accepted !== null && "backendChanged" in accepted)
+					throw new BackendChanged();
+				if (accepted !== true) throw new Error("The worker host did not acknowledge the item reservation.");
+			}
 			if (!(await this.control.acceptItemOpen(callerTabId, request.itemOpen, reservedTabId)))
 				throw new Error("This managed open was already accepted. No second worker was started.");
 		}
@@ -1145,6 +1173,7 @@ export class AgentControlRuntime {
 				...(worktree ? { worktree } : {}),
 				...(device ? { device } : {}),
 				...(request.task ? { task: request.task } : {}),
+				...(request.backend ? { backend: request.backend } : {}),
 			},
 			request.join || request.tag || outside ? undefined : callerTabId,
 			reservedTabId,
@@ -1585,6 +1614,7 @@ export class AgentControlRuntime {
 				return sent;
 			},
 			itemHostReady: async device => (await this.#remote().request(device, "host.item.fence", {})) === 1,
+			itemHostBackend: device => this.#hostBackend(device),
 			checkPeerItem: async ask => (await deps.remote?.checkPeerItem?.(ask)) === true,
 			// The owner's core fetches a paired worker's result part by part; the host's core checks its receipt,
 			// worktree and path, this one the dispatch, size and SHA-256.
@@ -1598,6 +1628,7 @@ export class AgentControlRuntime {
 					),
 				),
 			spawn: (callerTabId, request) => this.#spawn(callerTabId, request),
+			spawnBackend: () => this.#deps.workerBackend?.() ?? null,
 			autopilot: this.#autopilotSource(),
 			start: tabId => void deps.pool.startTab(tabId),
 			setTask: (tabId, task) => deps.pool.setTabTask(tabId, task),
@@ -1947,6 +1978,14 @@ export class AgentControlRuntime {
 		});
 		if (!response.success) throw new Error(response.error ?? "The report could not be delivered.");
 		return typeof response.data === "object" && response.data !== null ? (response.data as MailAnswer) : undefined;
+	}
+
+	/** The backend a managed worker opened on paired host `device` would start on (`host.item.backend`); null: unknown. */
+	async #hostBackend(device: string): Promise<IpcAgentBackendId | null> {
+		const answer = await this.#remote()
+			.request(device, "host.item.backend", {})
+			.catch(() => null);
+		return parseIpcAgentBackendId(answer) ?? null;
 	}
 
 	async #hostCommand(tabId: string, command: RpcCommand, timeoutMs = CARD_TIMEOUT_MS): Promise<RpcResponse> {

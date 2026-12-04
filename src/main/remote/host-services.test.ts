@@ -431,6 +431,8 @@ function setup(graceMs = 60_000, extra: Partial<HostServicesDeps> = {}) {
 	const origins: PromptOriginEnv[] = [];
 	/** What each sidecar was made to continue (`createSidecar`'s `restore`), in order. */
 	const restores: Array<HostNativeRestore | undefined> = [];
+	/** The backend each tab was pinned to, when one was. */
+	const backends: unknown[] = [];
 	const machine = fakeMachine();
 	const local = fakeLocalTabs();
 	const deleteSession = vi.fn(async (_path: string) => {});
@@ -439,7 +441,7 @@ function setup(graceMs = 60_000, extra: Partial<HostServicesDeps> = {}) {
 	const resumes: Array<Pick<HostNativeRestore, "backend" | "resumeHandle"> | undefined> = [];
 	const titles: Array<SavedSessionTitle | undefined> = [];
 	const services = new LocalHostServices({
-		createSidecar: (cwd, kind, _fresh, origin, _tab, restore, sessionTitle) => {
+		createSidecar: (cwd, kind, _fresh, origin, _tab, restore, sessionTitle, backend) => {
 			const sidecar = new FakeHostSidecar(cwd, kind);
 			if (restore) Object.assign(sidecar, { ...restore, cwd, kind });
 			sidecars.push(sidecar);
@@ -447,6 +449,7 @@ function setup(graceMs = 60_000, extra: Partial<HostServicesDeps> = {}) {
 			restores.push(restore);
 			resumes.push(restore && { backend: restore.backend, resumeHandle: restore.resumeHandle });
 			titles.push(sessionTitle);
+			if (backend) backends.push(backend);
 			return sidecar as unknown as SidecarLike;
 		},
 		hostName: () => "Host B",
@@ -474,6 +477,7 @@ function setup(graceMs = 60_000, extra: Partial<HostServicesDeps> = {}) {
 	return {
 		services,
 		sidecars,
+		backends,
 		origins,
 		restores,
 		resumes,
@@ -506,6 +510,79 @@ function fakeBots() {
 describe("managed item receiver", () => {
 	const effect = { item: "immutable-9", generation: 1, effectKey: "a".repeat(32) };
 	const rtab = `item-${effect.effectKey}`;
+
+	it("tells an allowed owner the backend a worker opened here would run on, and nothing to anyone else", async () => {
+		const bots = fakeBots();
+		bots.peerItemReceipt.mockImplementation(async () => true);
+		const conn = new FakeConnection(peer("owner"));
+		let allowed = false;
+		let backend: { kind: "omp" } | { kind: "provider_cli"; provider: "claude_code" } | undefined = {
+			kind: "provider_cli",
+			provider: "claude_code",
+		};
+		const { services, sidecars } = setup(60_000, {
+			bots: () => bots,
+			allowsItemPeer: () => allowed,
+			peerTabBackend: () => backend,
+		});
+		onTestFinished(() => services.disposeAll());
+		const ask = () => services.call(conn.peer, "host.item.backend", {}, conn);
+		await expect(ask()).rejects.toThrow();
+		allowed = true;
+		await expect(ask()).resolves.toEqual({ kind: "provider_cli", provider: "claude_code" });
+		// No account enabled here: unknown, which the owner's check refuses.
+		backend = undefined;
+		await expect(ask()).resolves.toBeNull();
+		expect(sidecars).toHaveLength(0);
+	});
+
+	it("accepts a managed worker only while it would start here on the backend the owner checked, and opens it on that one", async () => {
+		const bots = fakeBots();
+		bots.peerItemReceipt.mockImplementation(async (_peer, _tab, step) =>
+			step.op === "read" ? { ...effect, session: null } : true,
+		);
+		const conn = new FakeConnection(peer("owner"));
+		const omp = { kind: "omp" as const };
+		const claude = { kind: "provider_cli" as const, provider: "claude_code" as const };
+		let backend: typeof omp | typeof claude | undefined = claude;
+		const { services, sidecars, backends } = setup(60_000, {
+			bots: () => bots,
+			allowsItemPeer: () => true,
+			peerTabBackend: () => backend,
+		});
+		onTestFinished(() => services.disposeAll());
+		const call = (method: string, input: unknown) => services.call(conn.peer, method, input, conn);
+		const accepts = () => bots.peerItemReceipt.mock.calls.filter(([, , step]) => step.op === "accept").length;
+		// Checked on omp; this computer's account moved to Claude Code: nothing accepted, no tab.
+		await expect(call("host.item.accept", { effect, backend: omp })).resolves.toEqual({ backendChanged: true });
+		expect(accepts()).toBe(0);
+		// Unknown here (no account enabled) or unreadable: refused the same way.
+		backend = undefined;
+		await expect(call("host.item.accept", { effect, backend: omp })).resolves.toEqual({ backendChanged: true });
+		backend = omp;
+		await expect(call("host.item.accept", { effect, backend: { kind: "nonsense" } })).resolves.toEqual({
+			backendChanged: true,
+		});
+		expect(accepts()).toBe(0);
+		expect(sidecars).toHaveLength(0);
+		// Back on omp: accepted. This computer's default moves to Claude Code before the open (the owner made its
+		// reservation and worktree meanwhile): the worker opens once, on the omp it was checked and accepted on.
+		await expect(call("host.item.accept", { effect, backend: omp })).resolves.toBe(true);
+		expect(accepts()).toBe(1);
+		backend = claude;
+		await call("host.item.open", { rtab, cwd: workDir, backend: omp });
+		expect(sidecars).toHaveLength(1);
+		expect(backends).toEqual([omp]);
+		// One that cannot be read is refused with no tab.
+		await expect(
+			call("host.item.open", { rtab: `item-${"b".repeat(32)}`, cwd: workDir, backend: { kind: "nonsense" } }),
+		).rejects.toThrow("unsupported_capability");
+		expect(sidecars).toHaveLength(1);
+		// A re-open of the tab it already has is not refused when the account moves on later.
+		backend = claude;
+		await expect(call("host.item.open", { rtab, cwd: workDir, backend: omp })).resolves.toBeDefined();
+		expect(sidecars).toHaveLength(1);
+	});
 
 	it("rejects unknown and revoked peers and never constructs a tab before a committed open", async () => {
 		const bots = fakeBots();
@@ -7822,6 +7899,16 @@ describe("a removed mode a device asks for", () => {
 			success: false,
 			code: "mode_removed",
 		});
+		expect(sidecar.commands).toEqual([]);
+		// A chat's turn scope is main's own host's alone: a device can neither start nor release one.
+		const token = "0123456789abcdef0123456789abcdef";
+		for (const command of [
+			{ type: "agent_turn_scope", action: "clear", token },
+			{ type: "agent_turn_scope", action: "start", scope: "read_only_look_around", bot: "b", token },
+		])
+			expect(ipcErrorCode(await send(command).catch((error: unknown) => error)), command.action).toBe(
+				"remote_not_allowed",
+			);
 		expect(sidecar.commands).toEqual([]);
 		// Off goes on to the tab, where the local handler answers it without stock (local/modes.ts).
 		await send({ type: "set_plan_mode", enabled: false });

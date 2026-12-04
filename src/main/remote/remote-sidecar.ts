@@ -920,6 +920,7 @@ export class RemoteSidecar extends EventEmitter implements SidecarLike {
 				kind: this.#kind,
 				fresh: this.#fresh,
 				...(this.#resume ? { sessionPath: this.#resume } : {}),
+				...(!this.#resume && this.#fresh && this.#backend ? { backend: this.#backend } : {}),
 				// Only with the conversation id the handle names: any other session is a stock file there.
 				...(this.#resume && this.#native && nativeIdOf(this.#native.resumeHandle) === this.#resume
 					? this.#native

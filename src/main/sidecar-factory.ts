@@ -291,6 +291,53 @@ export function resolveEffectiveBackend(
 	return opts.savedDefault ?? opts.detectedDefault;
 }
 
+/**
+ * The backend a tab a paired computer opens on this one starts on (`LocalHostServices.createSidecar`: a fresh tab with
+ * that device as its origin, no parent), as `localSidecarFactory` resolves it: the default coordinator's account, else
+ * stock omp. Undefined while no account is enabled (such a tab waits for one).
+ */
+export function freshPeerTabBackend(
+	deps: Pick<LocalSidecarDeps, "hasRegisteredAccounts" | "defaultCoordinatorSelection">,
+): IpcAgentBackendId | undefined {
+	const hasRegisteredAccounts = deps.hasRegisteredAccounts?.();
+	const selection = hasRegisteredAccounts === false ? undefined : deps.defaultCoordinatorSelection?.();
+	if (hasRegisteredAccounts !== undefined && !selection) return undefined;
+	return selection?.backend ?? { kind: "omp" };
+}
+
+/**
+ * The backend a fresh worker tab (one another session's agent opens: a parent and nothing restored) starts on, as
+ * `localSidecarFactory` resolves it: the worker role's account, else the default coordinator's, else the saved or
+ * detected default, else stock omp. Undefined while no account is enabled (such a tab waits for one). Read before the
+ * tab exists, so a request its backend cannot serve is refused with nothing made (the core's `spawnBackend`).
+ */
+export function freshWorkerBackend(
+	deps: Pick<
+		LocalSidecarDeps,
+		| "hasRegisteredAccounts"
+		| "resolveRoleSelection"
+		| "defaultCoordinatorSelection"
+		| "defaultBackend"
+		| "detectedDefaultBackend"
+	>,
+): IpcAgentBackendId | undefined {
+	const hasRegisteredAccounts = deps.hasRegisteredAccounts?.();
+	const selection =
+		hasRegisteredAccounts === false
+			? undefined
+			: (deps.resolveRoleSelection?.("worker") ?? deps.defaultCoordinatorSelection?.());
+	// A worker held for an account (none enabled) starts on nothing yet: which backend it gets is not known.
+	if (hasRegisteredAccounts !== undefined && !selection) return undefined;
+	return (
+		resolveEffectiveBackend(selection?.backend, {
+			fresh: true,
+			savedDefault: selection?.backend ?? deps.defaultBackend?.(),
+			detectedDefault: (deps.detectedDefaultBackend ?? detectedDefaultAgentBackend)(),
+			hasRegisteredAccounts,
+		}) ?? { kind: "omp" }
+	);
+}
+
 export function localSidecarFactory(deps: LocalSidecarDeps): LocalSidecarFactory {
 	const { bridgeDir, bridgeHealth, sessionKinds } = deps;
 	let reportedPriorityFailure = false;
@@ -318,8 +365,20 @@ export function localSidecarFactory(deps: LocalSidecarDeps): LocalSidecarFactory
 		);
 		// The account a reopened conversation's handle records as its owner (`metadata.accountId`); none for OMP.
 		const handleOwner = savedBackend.kind === "omp" ? undefined : resumeOwnerOf(resumeHandle);
+		// A new worker another session's agent opens carries the backend the core's pre-flight checked
+		// (`agent-control/host.ts` `#spawn`): it starts on that one, or waits for an account of it, never on another. So
+		// does a paired owner's new managed worker opened here (`origin`, `remote/host-services.ts` `#open`), on the
+		// account a tab a paired computer opens takes (`freshPeerTabBackend`) when that is of it.
+		const peerWorker = Boolean(origin && itemWorkerTab);
+		const pinned = fresh && (isWorkerTab || peerWorker) && !restoredAccount?.accountId ? backend : undefined;
 		const selectAccount = () => {
 			if (hasRegisteredAccounts === false) return undefined;
+			if (pinned) {
+				const role = isWorkerTab
+					? (deps.resolveRoleSelection?.("worker") ?? deps.defaultCoordinatorSelection?.())
+					: deps.defaultCoordinatorSelection?.();
+				return role && ipcBackendsEqual(role.backend, pinned) ? role : deps.defaultSelectionFor?.(pinned);
+			}
 			if (restoredAccount?.accountId) {
 				const saved = deps.resolveAccountSelection?.({
 					accountId: restoredAccount.accountId,

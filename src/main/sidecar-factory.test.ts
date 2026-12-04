@@ -4,11 +4,12 @@ import * as path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import type { AutoTitleSettings } from "../../resources/gui-bridge/modes/auto-title-contracts";
 import type { NextPromptSettings } from "../../resources/gui-bridge/modes/next-prompt-contracts";
+import type { IpcAgentBackendId } from "../shared/ipc-types";
 import { BridgeHealth } from "./bridge-health";
 import { setControlEndpoint } from "./control-socket/env";
 import { SessionKindStore } from "./session-kinds";
 import type { SidecarOptions } from "./sidecar";
-import { localSidecarFactory } from "./sidecar-factory";
+import { freshPeerTabBackend, freshWorkerBackend, localSidecarFactory } from "./sidecar-factory";
 import type { BotLaunch } from "./sidecar-types";
 
 const ALWAYS = [
@@ -985,5 +986,141 @@ describe("localSidecarFactory", () => {
 		const phoneOpts = created.at(-1);
 		expect(phoneOpts?.accountId).toBe("acc_claude_web");
 		expect(phoneOpts?.backend).toEqual(claudeBackend);
+	});
+
+	it("starts a new worker on the backend its spawn checked even after the worker account moved to another", () => {
+		const claude = { kind: "provider_cli" as const, provider: "claude_code" as const };
+		const omp = { kind: "omp" as const };
+		const selection = (backend: IpcAgentBackendId, accountId: string) => ({
+			accountId,
+			backend,
+			modelSpec: "model",
+			subProvider: null,
+			env: {},
+		});
+		let worker = selection(claude, "acc_claude");
+		let ompAccount: ReturnType<typeof selection> | undefined = selection(omp, "acc_omp");
+		const create = localSidecarFactory({
+			bridgeDir: "/bridge",
+			builtinDir: "/builtin",
+			proxyEnv: async () => ({}),
+			bridgeHealth: new BridgeHealth(() => {}),
+			sessionKinds: new SessionKindStore(path.join(os.tmpdir(), "omp-gui-factory-pinned-worker.json")),
+			replyLanguagePref: () => undefined,
+			userProfilePref: () => undefined,
+			nextPromptPrefs: () => ({ suggestions: true, inline: true }),
+			autoTitlePrefs: () => ({ enabled: true, evolve: true, suppressed: false }),
+			judgeAssistPref: () => true,
+			delegationPref: () => undefined,
+			accountRotationPref: () => undefined,
+			accountRotationLedger: "/ledger.json",
+			launchFlags: () => [],
+			hasRegisteredAccounts: () => true,
+			resolveRoleSelection: role => (role === "worker" ? worker : undefined),
+			defaultCoordinatorSelection: () => worker,
+			defaultSelectionFor: backend => (backend.kind === "omp" ? ompAccount : undefined),
+		});
+		const spawn = (backend?: IpcAgentBackendId) => {
+			create("/w", "agent", true, undefined, false, undefined, "t", "parent", undefined, backend);
+			return created.at(-1);
+		};
+		// Checked on claude, still claude: the worker account.
+		expect(spawn(claude)).toMatchObject({ accountId: "acc_claude", backend: claude });
+		// Checked on omp while the worker account is claude: an omp account, never claude.
+		expect(spawn(omp)).toMatchObject({ accountId: "acc_omp", backend: omp });
+		// No account of the checked backend any more: it waits for one, still on it.
+		ompAccount = undefined;
+		const waiting = spawn(omp);
+		expect(waiting?.deferUntilAccount).toBe(true);
+		expect(waiting?.backend).toEqual(omp);
+		// Unpinned, it follows the worker account as before.
+		worker = selection(omp, "acc_worker_omp");
+		expect(spawn()).toMatchObject({ accountId: "acc_worker_omp", backend: omp });
+
+		// A paired owner's managed worker opened here (an origin, its item tab, no parent) checked on omp while this
+		// computer's default moved to claude after its accept: it still starts on omp.
+		ompAccount = selection(omp, "acc_omp");
+		worker = selection(claude, "acc_claude");
+		const origin = { deviceId: "owner", name: "Owner", hostName: "Host" };
+		const peerOpen = (backend?: IpcAgentBackendId) => {
+			create("/w", "agent", true, origin, false, undefined, "item-abc", undefined, undefined, backend);
+			return created.at(-1);
+		};
+		expect(peerOpen(omp)).toMatchObject({ accountId: "acc_omp", backend: omp });
+		expect(peerOpen(claude)).toMatchObject({ accountId: "acc_claude", backend: claude });
+		// Nothing pinned: the default coordinator's, as every tab a paired computer opens here.
+		expect(peerOpen()).toMatchObject({ accountId: "acc_claude", backend: claude });
+	});
+});
+
+describe("freshWorkerBackend", () => {
+	const selection = (backend: IpcAgentBackendId) => ({
+		accountId: `acc_${backend.kind}`,
+		backend,
+		modelSpec: "model",
+		subProvider: null,
+		env: {},
+	});
+	const claude = { kind: "provider_cli" as const, provider: "claude_code" as const };
+	const none = () => undefined;
+
+	it("names the worker role's backend first, else the default coordinator's", () => {
+		expect(
+			freshWorkerBackend({
+				hasRegisteredAccounts: () => true,
+				resolveRoleSelection: role => (role === "worker" ? selection(claude) : undefined),
+				defaultCoordinatorSelection: () => selection({ kind: "omp" }),
+				detectedDefaultBackend: none,
+			}),
+		).toEqual(claude);
+		expect(
+			freshWorkerBackend({
+				hasRegisteredAccounts: () => true,
+				resolveRoleSelection: none,
+				defaultCoordinatorSelection: () => selection(claude),
+				detectedDefaultBackend: none,
+			}),
+		).toEqual(claude);
+	});
+
+	it("knows none while no account is enabled, and is stock omp without accounts or defaults", () => {
+		expect(
+			freshWorkerBackend({ hasRegisteredAccounts: () => false, detectedDefaultBackend: () => claude }),
+		).toBeUndefined();
+		expect(freshWorkerBackend({ detectedDefaultBackend: none })).toEqual({ kind: "omp" });
+		expect(freshWorkerBackend({ defaultBackend: () => claude, detectedDefaultBackend: none })).toEqual(claude);
+	});
+});
+
+describe("freshPeerTabBackend", () => {
+	const claude = { kind: "provider_cli" as const, provider: "claude_code" as const };
+	const selection = (backend: IpcAgentBackendId) => ({
+		accountId: `acc_${backend.kind}`,
+		backend,
+		modelSpec: "model",
+		subProvider: null,
+		env: {},
+	});
+
+	it("names the default coordinator's backend a paired computer's tab starts on, else stock omp", () => {
+		expect(
+			freshPeerTabBackend({
+				hasRegisteredAccounts: () => true,
+				defaultCoordinatorSelection: () => selection(claude),
+			}),
+		).toEqual(claude);
+		expect(freshPeerTabBackend({})).toEqual({ kind: "omp" });
+	});
+
+	it("knows none while no account is enabled or none is chosen, so the owner's check refuses the worker", () => {
+		expect(
+			freshPeerTabBackend({
+				hasRegisteredAccounts: () => false,
+				defaultCoordinatorSelection: () => selection(claude),
+			}),
+		).toBeUndefined();
+		expect(
+			freshPeerTabBackend({ hasRegisteredAccounts: () => true, defaultCoordinatorSelection: () => undefined }),
+		).toBe(undefined);
 	});
 });

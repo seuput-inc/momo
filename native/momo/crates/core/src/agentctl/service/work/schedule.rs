@@ -403,6 +403,7 @@ impl AgentControl {
                 results_to,
                 thinking: args.thinking.clone().filter(|level| !level.is_empty()),
                 worktree: args.worktree.filter(|worktree| *worktree),
+                routine: None,
             })
             .await?;
         let when = describe_frequency(&row.frequency);

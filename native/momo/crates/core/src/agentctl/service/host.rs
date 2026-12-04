@@ -30,6 +30,9 @@ use crate::agentctl::rules::mail::MailDelivery;
 use crate::pool::AutoCloseTurn;
 use crate::ports::Port;
 
+/// The code of a spawn main refused because the worker would start on another backend than the one checked for it.
+pub const BACKEND_CHANGED: &str = "backend_changed";
+
 /// Who opened a tab (`host.parentOf`): the opener's tab, and the tag the open carried (`autopilot-child`).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -792,7 +795,36 @@ impl Host {
         self.ask("command", args).await
     }
 
-    /// `spawn(callerTabId, request)`. A stored session whose folder is gone fails with `Fail::FolderMissing`.
+    /// The backend a fresh child of `caller_tab_id` would run on (main's worker selection, as its tab spawn resolves
+    /// it), asked before anything is made for the child: on this computer (`device` None) or on that paired host
+    /// (`itemHostBackend`, the host's own answer). `Ok(None)` when it cannot be known (no account is enabled, an older
+    /// host); an error when main could not be asked. Either refuses a child that needs something of its backend.
+    pub async fn spawn_backend(
+        &self,
+        caller_tab_id: &str,
+        device: Option<&str>,
+    ) -> R<Option<crate::agent::BackendId>> {
+        match device {
+            None => {
+                self.ask::<Option<crate::agent::BackendId>>(
+                    "spawnBackend",
+                    json!({ "callerTabId": caller_tab_id }),
+                )
+                .await
+            }
+            Some(device) => {
+                self.ask::<Option<crate::agent::BackendId>>(
+                    "itemHostBackend",
+                    json!({ "device": device }),
+                )
+                .await
+            }
+        }
+    }
+
+    /// `spawn(callerTabId, request)`. A stored session whose folder is gone fails with `Fail::FolderMissing`; a
+    /// worker whose pinned backend is no longer the one it would start on fails with code [`BACKEND_CHANGED`], main
+    /// having made nothing for it.
     pub async fn spawn(&self, caller_tab_id: &str, request: &SpawnRequest) -> R<Spawned> {
         let answer: Value = self
             .ask(
@@ -810,6 +842,12 @@ impl Host {
                 saved: missing
                     .get("saved")
                     .and_then(|saved| serde_json::from_value::<SavedFolder>(saved.clone()).ok()),
+            });
+        }
+        if let Some(changed) = answer.get("backendChanged") {
+            return Err(Fail::Other {
+                message: changed.as_str().unwrap_or_default().to_owned(),
+                code: Some(BACKEND_CHANGED.to_owned()),
             });
         }
         serde_json::from_value(answer)

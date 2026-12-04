@@ -8,11 +8,30 @@
 import { z } from "zod";
 import { ATTACHMENT_MAX_BYTES } from "../../../resources/gui-bridge/agent-control-contracts";
 import { BOT_METHOD, type BotContext } from "../../../resources/gui-bridge/modes/bots-contracts";
+import {
+	READ_ONLY_LOOK_AROUND,
+	TURN_SCOPE_CLEAR,
+	TURN_SCOPE_START,
+	TURN_SCOPE_STOP,
+} from "../../../resources/gui-bridge/turn-scope";
 import { BOT_HOST_MCP_MAX, BOT_HOST_MCP_NAME_MAX } from "../../shared/bot-limits";
 import type { LocalHandler } from "./types";
 
 const confirmCommand = z.object({ title: z.string().min(1).max(200), message: z.string().min(1).max(2000) });
 const noteCommand = z.object({ text: z.string().min(1).max(500) });
+const scopeToken = z.string().regex(/^[0-9a-f]{16,128}$/);
+const turnScopeCommand = z.discriminatedUnion("action", [
+	z.object({
+		action: z.literal("start"),
+		scope: z.literal(READ_ONLY_LOOK_AROUND),
+		bot: z.string().min(1).max(100),
+		token: scopeToken,
+		content: z.string().min(1).max(200_000),
+		details: z.record(z.string(), z.unknown()),
+	}),
+	z.object({ action: z.literal("clear"), token: scopeToken }),
+	z.object({ action: z.literal("stop"), token: scopeToken }),
+]);
 const workerCommand = z.object({ from: z.string().min(1).max(200), managed: z.literal(true).optional() });
 const botItem = z.object({
 	number: z.number().int().min(1),
@@ -125,6 +144,19 @@ export const handlers: Record<string, LocalHandler> = {
 	/** The session was opened by another session's agent: its bridge journals it and adds the worker contract. */
 	agent_control_worker: async (command, ctx) => {
 		return ctx.bridge.request("agent_control.worker", workerCommand.parse(command));
+	},
+	/**
+	 * The core's Look around wake (`runtime/wake.rs`): `start` holds this tab's omp to reading and sends the wake-up in
+	 * the same step, refused while it works; `clear` releases the scope its token names once no turn runs; `stop` aborts
+	 * that token's turn alone, never another (the bridge's turn-scope.ts). Host-only: main refuses it from a window, a
+	 * page and a paired device (`hostOnlyCommandRefusal`).
+	 */
+	agent_turn_scope: async (command, ctx) => {
+		const parsed = turnScopeCommand.parse(command);
+		if (parsed.action === "clear") return ctx.bridge.request(TURN_SCOPE_CLEAR, { token: parsed.token });
+		if (parsed.action === "stop") return ctx.bridge.request(TURN_SCOPE_STOP, { token: parsed.token });
+		const { action: _action, ...start } = parsed;
+		return ctx.bridge.request(TURN_SCOPE_START, start);
 	},
 	/** Whether the person's own typed message started this tab's current run (gui-bridge turn-origin.ts). */
 	agent_control_turn: async (_command, ctx) => {

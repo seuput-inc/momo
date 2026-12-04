@@ -180,6 +180,20 @@ export type RpcCommand =
 	// A bot chat's context (main/agent-control's core, gui-bridge modes/bots.ts `agent_control.bot`)
 	| { id?: string; type: "agent_control_bot"; context: BotContext; kickoff?: string }
 	| { id?: string; type: "agent_control_turn" }
+	// A host-issued turn scope (the core's Look around wake, gui-bridge turn-scope.ts): its start with the wake-up, its
+	// release by token, and the stop of that token's turn alone. Host-only: refused from a window, a page and a paired device (`hostOnlyCommandRefusal`).
+	| {
+			id?: string;
+			type: "agent_turn_scope";
+			action: "start";
+			scope: "read_only_look_around";
+			bot: string;
+			token: string;
+			content: string;
+			details: Record<string, unknown>;
+	  }
+	| { id?: string; type: "agent_turn_scope"; action: "clear"; token: string }
+	| { id?: string; type: "agent_turn_scope"; action: "stop"; token: string }
 	| { id?: string; type: "agent_control_judge"; system: string; user: string }
 	| {
 			id?: string;

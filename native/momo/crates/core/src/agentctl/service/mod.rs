@@ -32,6 +32,7 @@ pub mod sessions;
 pub mod state;
 pub mod text;
 pub mod tuning;
+pub mod turn_scope;
 pub mod types;
 pub mod util;
 pub mod work;
@@ -180,13 +181,24 @@ pub struct Mem {
     legacy_bot_audience: (bool, bool),
     /// The bot context last handed to each bot chat's omp (JSON), so it goes again only when it changed.
     pub bot_sent: HashMap<String, String>,
+    /// How each bot chat took its last changed bot context (`work/bots.rs` `instruction_adoption`): `applied_live`, or
+    /// `pending_next_session` where the conversation keeps the rules it started with.
+    pub bot_instructions: HashMap<String, &'static str>,
     /// Bot chats whose bridge has no `agent_control.bot` (an older omp or bridge): logged once each.
     pub bot_unsupported: HashSet<String>,
     /// First-run home chats (`bot_first_run.rs`) by the last finished turn they were asked after (`lastRun.id`); one
     /// absent is asked again at the next bot pass.
     pub bot_first_asked: HashMap<String, Option<u64>>,
+    /// Chats (by session file) whose current turn the core holds to a scope (`turn_scope.rs`): a bot's Look around.
+    pub turn_scopes: HashMap<String, turn_scope::ScopedTurn>,
+    /// Scopes whose run ended, held until their tab's boundary released them (`turn_scope.rs`).
+    pub scope_releases: HashMap<String, turn_scope::ScopeRelease>,
+    /// The scope questions asked again until answered (`turn_scope.rs` `reconcile_scope`), each woken early by its key.
+    pub scope_probes: HashMap<String, Arc<tokio::sync::Notify>>,
     /// Bots whose Look around schedule could not be saved this launch (`arm_looks`): not tried again every pass.
     pub look_unarmed: HashSet<String>,
+    /// The Look around schedules were stamped this launch (`arm_looks`, `crate::schedules::stamp_look_arounds`).
+    pub looks_stamped: bool,
     /// `<bot id>\n<folder>` moves whose directory rename failed this launch (`bot_move.rs`): tried again next launch.
     pub folder_unmoved: HashSet<String>,
     /// Bots whose memory upkeep routine was brought to this version's prompt this launch (`arm_tidies`).
@@ -766,6 +778,18 @@ impl AgentControl {
                     HostBotCall::Message(id)
                 });
             }
+        }
+        // A turn the core scoped (a bot's Look around) runs only what its scope allows, whatever the chat's own
+        // permissions are: checked before anything else of the call, its replay included.
+        if let Some(reason) = tabs
+            .iter()
+            .find(|tab| tab.tab_id == caller_tab_id)
+            .and_then(|caller| self.scope_refusal(caller, known_tool, &args))
+        {
+            return ToolOutcome {
+                text: format!("{tool} failed: {reason}"),
+                is_error: true,
+            };
         }
         self.name_untitled(&mut tabs).await;
         let caller = tabs.iter().find(|tab| tab.tab_id == caller_tab_id).cloned();

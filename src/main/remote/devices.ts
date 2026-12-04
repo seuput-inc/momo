@@ -831,7 +831,8 @@ export class RemoteDevices {
 			cwd,
 			kind,
 			fresh,
-			...(backend && backend.kind !== "omp" && resumeHandle !== undefined ? { backend, resumeHandle } : {}),
+			...(backend ? { backend } : {}),
+			...(backend && backend.kind !== "omp" && resumeHandle !== undefined ? { resumeHandle } : {}),
 			...(sessionTitle ? { sessionTitle } : {}),
 			offlineMessage: this.#deps.offlineMessage,
 			// Through the device's current link: Connect pressed again makes a new one and moves the tab onto it.

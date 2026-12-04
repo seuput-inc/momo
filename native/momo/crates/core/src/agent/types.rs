@@ -92,6 +92,37 @@ impl BackendId {
         }
     }
 
+    /// Whether this backend provides `capability` ([`HarnessCapability`]): what Momo's host can hold it to, not only
+    /// what its CLI or API offers.
+    pub const fn supports(self, capability: HarnessCapability) -> bool {
+        let caps = self.capabilities();
+        match capability {
+            // Only omp's bridge holds the item tools and the item fence (`agent_control_worker` `managed`).
+            HarnessCapability::ManagedItems => matches!(self, Self::Omp),
+            HarnessCapability::Steer => caps.mid_turn_steer,
+            HarnessCapability::InteractiveApproval => caps.tool_approvals,
+            // omp's bridge builds the bot section into every turn's prompt and a direct API sends `system` with
+            // every request; Claude Code and Codex CLI keep a conversation's first instructions
+            // (`sidecar/bot_rules.rs`), Antigravity and a PTY take none.
+            HarnessCapability::LiveInstructionUpdate => {
+                matches!(self, Self::Omp | Self::DirectApi(_))
+            }
+            // A whole Look around: the scope and its wake-up taken in one step by omp's bridge (`turn-scope.ts` guard,
+            // `agent-control.ts` delivery) and the bot's `momo_bot suggest`. A direct API's tool loop holds the scope
+            // (`holds_turn_scope`) but takes no wake-up mail and has no `momo_bot`; a provider CLI runs its tools.
+            HarnessCapability::ReadOnlyLookAround => matches!(self, Self::Omp),
+            HarnessCapability::PtyWorker => {
+                matches!(self, Self::ProviderCli(ProviderCliKind::GenericPty))
+            }
+        }
+    }
+
+    /// Whether a turn of this backend can be held to a host-issued [`TurnPermissionScope`] at its tool boundary (omp's
+    /// bridge guard, a direct API's own tool loop): the half of [`HarnessCapability::ReadOnlyLookAround`] a lane checks.
+    pub const fn holds_turn_scope(self) -> bool {
+        matches!(self, Self::Omp | Self::DirectApi(_))
+    }
+
     /// Returns the coarse backend family.
     pub const fn kind(self) -> BackendKind {
         match self {
@@ -698,6 +729,10 @@ pub struct TurnInput {
     pub speed: Option<SpeedMode>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
+    /// A host-issued restriction on this one turn ([`TurnPermissionScope`]); never set from model output or prompt
+    /// text. It narrows the session's approval mode for this turn only and is gone with it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub permission_scope: Option<TurnPermissionScope>,
 }
 
 impl TurnInput {
@@ -713,7 +748,152 @@ impl TurnInput {
             system_prompt: None,
             speed: None,
             effort: None,
+            permission_scope: None,
         }
+    }
+}
+
+/// A restriction the host lays on one turn, apart from the session's [`ApprovalMode`]: the turn may do less than the
+/// session allows, never more. Issued only by Momo's core (a bot's Look around wake), never by a model or a prompt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TurnPermissionScope {
+    /// A bot's background Look around: read-only inspection and recording that bot's suggestions, nothing else
+    /// (`agent/permission_scope.rs`).
+    ReadOnlyLookAround,
+}
+
+impl TurnPermissionScope {
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::ReadOnlyLookAround => "read_only_look_around",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        (value == "read_only_look_around").then_some(Self::ReadOnlyLookAround)
+    }
+}
+
+/// What a session or one of its turns may need from its backend beyond running a prompt, checked before anything is
+/// created for it (`AdapterRegistry::preflight`): a child tab, a worktree or a first prompt never exist for a request
+/// its backend cannot serve.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HarnessCapability {
+    /// A board item's worker: omp's bridge holds the item tools and the item fence.
+    ManagedItems,
+    /// Input steered into a running turn.
+    Steer,
+    /// An approval card that holds the action until the person answers.
+    InteractiveApproval,
+    /// A changed standing instruction (a bot's rules) reaches the live conversation's next turn.
+    LiveInstructionUpdate,
+    /// A turn held to [`TurnPermissionScope::ReadOnlyLookAround`] at the host's tool boundary.
+    ReadOnlyLookAround,
+    /// The backend runs as an interactive terminal program (a PTY).
+    PtyWorker,
+}
+
+impl HarnessCapability {
+    pub const ALL: [HarnessCapability; 6] = [
+        Self::ManagedItems,
+        Self::Steer,
+        Self::InteractiveApproval,
+        Self::LiveInstructionUpdate,
+        Self::ReadOnlyLookAround,
+        Self::PtyWorker,
+    ];
+
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::ManagedItems => "managed_items",
+            Self::Steer => "steer",
+            Self::InteractiveApproval => "interactive_approval",
+            Self::LiveInstructionUpdate => "live_instruction_update",
+            Self::ReadOnlyLookAround => "read_only_look_around",
+            Self::PtyWorker => "pty_worker",
+        }
+    }
+}
+
+/// The [`HarnessCapability`]s a request needs, in a fixed order.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RequiredCapabilities(pub Vec<HarnessCapability>);
+
+impl RequiredCapabilities {
+    pub fn none() -> Self {
+        Self::default()
+    }
+
+    pub fn with(mut self, capability: HarnessCapability) -> Self {
+        if !self.0.contains(&capability) {
+            self.0.push(capability);
+            self.0.sort();
+        }
+        self
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// The ones `backend` lacks.
+    pub fn missing_on(&self, backend: BackendId) -> Vec<HarnessCapability> {
+        self.0
+            .iter()
+            .copied()
+            .filter(|capability| !backend.supports(*capability))
+            .collect()
+    }
+}
+
+/// A request refused before anything was made for it: what `backend` lacks and which backends have all of it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CapabilityGap {
+    pub backend: BackendId,
+    pub missing: Vec<HarnessCapability>,
+    pub supported_by: Vec<BackendId>,
+}
+
+impl CapabilityGap {
+    pub const CODE: &'static str = "unsupported_capability";
+
+    /// One line a person or an agent can act on; starts with the code, names the capability, the backend and where
+    /// it runs.
+    pub fn message(&self) -> String {
+        let missing: Vec<&str> = self.missing.iter().map(|cap| cap.name()).collect();
+        let names: Vec<String> = self
+            .supported_by
+            .iter()
+            .map(|backend| {
+                format!(
+                    "{} ({backend})",
+                    crate::agent::backend_display_name(*backend)
+                )
+            })
+            .collect();
+        format!(
+            "{}: this request needs {} that {} ({}) does not provide; {}.",
+            Self::CODE,
+            missing.join(", "),
+            crate::agent::backend_display_name(self.backend),
+            self.backend,
+            if names.is_empty() {
+                "no registered backend provides it".to_owned()
+            } else {
+                format!("it runs on {}", names.join(", "))
+            }
+        )
+    }
+
+    pub fn to_json(&self) -> Value {
+        serde_json::json!({
+            "code": Self::CODE,
+            "backend": self.backend.canonical_name(),
+            "missing": self.missing.iter().map(|cap| cap.name()).collect::<Vec<_>>(),
+            "supportedBy": self.supported_by.iter().map(|backend| backend.canonical_name()).collect::<Vec<_>>(),
+        })
     }
 }
 
