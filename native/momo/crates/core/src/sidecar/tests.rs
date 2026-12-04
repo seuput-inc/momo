@@ -17,6 +17,7 @@ use crate::server::{registry, serve};
 const FAKE: &str = "MOMO_FAKE_OMP";
 const LIMITS: &str = "{\"type\":\"ready\",\"supportedProtocolVersions\":[1,2],\"maxFrameBytes\":1048576,\"maxReassembledFrameBytes\":67108864}";
 
+mod agent_live_work;
 mod wsl_state;
 
 #[test]

@@ -2299,6 +2299,17 @@ impl AgentAdapter for DirectApiAdapter {
                         let (output, is_error) = if let Some(denied_json) = policy_denial {
                             (denied_json, true)
                         } else {
+                            // The call is whole and runs now: its card turns from streaming to running.
+                            let _ = tx
+                                .send((
+                                    my_gen,
+                                    AgentEvent::ToolCallStarted {
+                                        call_id: call.call_id.clone(),
+                                        name: call.name.clone(),
+                                        arguments: Some(Box::new(call.arguments.clone())),
+                                    },
+                                ))
+                                .await;
                             let exec_result = tokio::select! {
                                 res = tool_executor.execute(invocation) => Some(res),
                                 _ = &mut cancel_rx => None,

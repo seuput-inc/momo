@@ -603,7 +603,10 @@ export const createToolsStore = () => {
 									streamingArgs,
 									result: null,
 									isError: false,
-									startTime: Date.now(),
+									// The streaming message's clock, as its message_end's entries: the live work card keeps the
+									// calls that started with this message (`startTime >= its timestamp`), and on a paired
+									// computer that clock is the host's, not this window's.
+									startTime: timestampMs(event.message.timestamp, Date.now()),
 									endTime: null,
 								});
 							}
