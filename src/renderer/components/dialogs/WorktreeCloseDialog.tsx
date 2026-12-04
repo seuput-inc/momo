@@ -12,14 +12,17 @@
  * The remove RPC also rides the tab's sidecar; the tab closes right after,
  * so the sidecar's cwd-inside-removed-dir never matters.
  * A close a menu guarded (`rejectIfBusy`, a family row's Close session) keeps its rule here: once the tab runs, Keep
- * and Delete wait (the checkout is not removed under a running turn), and the close asks main to refuse a busy tab.
+ * and Delete wait (the checkout is not removed under a running turn) — as soon as either the tab's own signal or the
+ * summary of the computer that runs it says it runs — and the close asks main to refuse a busy tab.
  */
 
 import { useEffect, useState } from "react";
 import type { RemovalIdentity, RemovalWork } from "../../../shared/ipc-types";
 import type { RpcGitStatus } from "../../../shared/rpc-types";
 import { useT } from "../../lib/i18n";
+import { sessionRun } from "../../lib/session-run";
 import { tabSignalPresentation } from "../../lib/tab-signal";
+import { LOCAL_SUMMARIES, useHostedSessionsStore } from "../../stores/hosted-sessions";
 import { useTabsStore } from "../../stores/tabs";
 import { toastError } from "../../stores/toast";
 import { useUiStore } from "../../stores/ui";
@@ -37,6 +40,15 @@ export function WorktreeCloseDialog() {
 	const closePrompt = useUiStore(state => state.closeWorktreeClosePrompt);
 	const tab = useTabsStore(state => state.tabs.find(entry => entry.id === prompt?.tabId));
 	const closeTab = useTabsStore(state => state.closeTab);
+	// The summary of the computer that runs the session can say it runs before this tab's own signal does.
+	const hostRuns = useHostedSessionsStore(state => {
+		const sessionPath = tab?.sessionPath;
+		if (!sessionPath) return false;
+		const summary = state.summaries[tab.device ?? LOCAL_SUMMARIES]?.sessions.find(
+			entry => entry.sessionPath === sessionPath,
+		);
+		return sessionRun(summary).signal?.active === true;
+	});
 
 	const [query, setQuery] = useState<QueryState>({ phase: "loading" });
 	const [busy, setBusy] = useState(false);
@@ -96,7 +108,7 @@ export function WorktreeCloseDialog() {
 		(status !== null && (status.staged > 0 || status.unstaged > 0 || status.untracked > 0));
 	const words = refusal ?? (dirty && !pinned ? previewError : null);
 	const guarded = prompt.rejectIfBusy === true;
-	const running = guarded && tab.status !== "asleep" && tabSignalPresentation(tab).active;
+	const running = guarded && ((tab.status !== "asleep" && tabSignalPresentation(tab).active) || hostRuns);
 
 	const finish = () => {
 		if (running) return;
