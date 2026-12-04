@@ -198,7 +198,9 @@ pub(super) struct Known<'a> {
 /// appear in it, in order, where that place fits the `index` read up to in the cursor's source (live to saved: at
 /// most `HEAD_SLACK` rows past it, since saving only collapses; saved to live: at most that many before it). None:
 /// they appear nowhere it fits, or in more than one such place (repeated messages), so where to go on cannot be
-/// told; nothing read yet goes on from the first message.
+/// told; nothing read yet goes on from the first message. Words alone vouch for that place only at the very index
+/// read with no compaction before it: a place shifted from it, or behind a compaction's summary, needs every message
+/// of the run to carry when it was made (else a later message of the same words could stand in for one collapsed).
 fn aligned(known: &Known<'_>, mark: &Mark, index: usize) -> Option<usize> {
     if mark.last == NONE {
         return (index == 0 && known.start == 0).then_some(0);
@@ -218,7 +220,20 @@ fn aligned(known: &Known<'_>, mark: &Mark, index: usize) -> Option<usize> {
             Source::Saved => at + HEAD_SLACK >= index,
         });
     let at = found.next()?;
-    found.next().is_none().then_some(at)
+    if found.next().is_some() {
+        return None;
+    }
+    let begin = at - length - known.start;
+    let collapsed = known.known[..begin]
+        .iter()
+        .any(|message| message.role == "compactionSummary");
+    let stamped = known.known[begin..begin + length].iter().all(|message| {
+        message
+            .timestamp
+            .as_ref()
+            .is_some_and(|made| !made.is_null())
+    });
+    ((at == index && !collapsed) || stamped).then_some(at)
 }
 
 /// The forward page: the messages from the cursor on that fit `limit` and `READ_MAX_CHARS`.
@@ -598,12 +613,17 @@ mod tests {
     fn transcript(count: usize) -> Vec<AgentMessage> {
         (0..count)
             .map(|index| {
-                message(
+                stamped(
                     if index % 2 == 0 { "user" } else { "assistant" },
                     &format!("m{index}"),
+                    index as u64 + 1,
                 )
             })
             .collect()
+    }
+
+    fn stamped(role: &str, text: &str, at: u64) -> AgentMessage {
+        serde_json::from_value(json!({ "role": role, "content": text, "timestamp": at })).unwrap()
     }
 
     fn page<'a>(
@@ -765,16 +785,16 @@ mod tests {
     #[test]
     fn repeated_messages_go_on_from_live_to_saved_with_none_twice_and_none_skipped() {
         let live = vec![
-            message("user", "start"),
-            message("assistant", "working"),
-            message("assistant", "same"),
-            message("assistant", "same"),
-            message("user", "next"),
+            stamped("user", "start", 1),
+            stamped("assistant", "working", 2),
+            stamped("assistant", "same", 3),
+            stamped("assistant", "same", 4),
+            stamped("user", "next", 5),
         ];
         // The saved file holds one more row at its head, and one message more since.
-        let mut saved = vec![message("user", "header")];
+        let mut saved = vec![stamped("user", "header", 0)];
         saved.extend(live.iter().cloned());
-        saved.push(message("assistant", "done"));
+        saved.push(stamped("assistant", "done", 6));
         let live_page = page(Source::Live, 0, live.len(), &live);
         let saved_page = Known {
             tab: NONE.into(),
@@ -889,6 +909,42 @@ mod tests {
         let rest = forward(&saved_page, &cursor, 100);
         assert_eq!(rest["continuityUnverified"], false, "{rest}");
         assert_eq!(texts(&rest), ["[assistant] 끝"]);
+    }
+
+    #[test]
+    fn an_unstamped_message_one_row_on_behind_a_compaction_is_no_proof_of_where_to_go_on() {
+        // Live read one "계속" that carries no time it was made.
+        let live = vec![message("user", "계속")];
+        let cursor = at(
+            forward(&page(Source::Live, 0, 1, &live), &at("0"), 10)["nextCursor"]
+                .as_str()
+                .unwrap(),
+        );
+        // A compaction collapsed it; a later "계속" (no time either) sits one row on, behind the summary.
+        let saved = vec![
+            message("compactionSummary", "요약"),
+            message("user", "계속"),
+            message("assistant", "답변"),
+        ];
+        let saved_page = Known {
+            tab: NONE.into(),
+            ..page(Source::Saved, 0, 3, &saved)
+        };
+        let rest = forward(&saved_page, &cursor, 100);
+        assert_eq!(rest["continuityUnverified"], true, "{rest}");
+        assert_eq!(rest["rolledOver"], true);
+        // Not gone on past the later "계속" as if it were the one read: from the newest page, which holds it (the
+        // summary row shows no item).
+        assert_eq!(indexes(&rest), [1, 2]);
+        // At the very index read, with no compaction before it, the words still do.
+        let same = vec![message("user", "계속"), message("assistant", "답변")];
+        let same_page = Known {
+            tab: NONE.into(),
+            ..page(Source::Saved, 0, 2, &same)
+        };
+        let next = forward(&same_page, &cursor, 100);
+        assert_eq!(next["continuityUnverified"], false, "{next}");
+        assert_eq!(indexes(&next), [1]);
     }
 
     #[test]
