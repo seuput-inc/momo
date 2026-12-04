@@ -992,6 +992,40 @@ async fn an_interrupted_request_of_a_hidden_session_says_nothing_of_it() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn an_interrupted_open_that_never_learned_its_session_says_nothing_of_it() {
+    let mut main = Main::new(Tuning::default());
+    let cli = caller_named("cli", 1);
+    // Main failed a fresh open before it named a session: nothing tells whom the record is about.
+    main.run = json!("throw");
+    let open = json!({
+        "method": "tool", "tool": "momo_session_open",
+        "args": { "message": "build it", "folder": "/secret-repo" }, "requestId": "fresh",
+    });
+    assert_eq!(
+        routed(&mut main, &cli, open.clone(), 4).await["code"],
+        json!("unavailable")
+    );
+    let again = routed(&mut main, &cli, open, 4).await;
+    assert_eq!(again["code"], json!("request_outcome_unknown"), "{again}");
+    assert!(!again.to_string().contains("boom"), "{again}");
+    assert!(!again.to_string().contains("secret-repo"), "{again}");
+    let shown = routed(
+        &mut main,
+        &cli,
+        json!({ "method": "request", "action": "show", "requestId": "fresh" }),
+        4,
+    )
+    .await;
+    assert_eq!(shown["result"]["state"], json!("failed"), "{shown}");
+    assert_eq!(shown["result"]["outcomeUnknown"], json!(true));
+    assert_eq!(shown["result"]["receiptWithheld"], json!(true));
+    assert_eq!(shown["result"]["target"], Value::Null);
+    assert!(!shown.to_string().contains("boom"), "{shown}");
+    assert!(!shown.to_string().contains("secret-repo"), "{shown}");
+    assert_eq!(sends(&main, "momo_session_open"), 0);
+}
+
+#[tokio::test(start_paused = true)]
 async fn an_empty_request_id_is_refused_before_anything_runs() {
     let mut main = Main::new(Tuning::default());
     main.sessions.add("t1", SessionState::Idle);

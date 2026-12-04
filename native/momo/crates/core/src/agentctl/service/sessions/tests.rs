@@ -746,6 +746,7 @@ async fn a_forward_read_of_a_paired_tab_takes_its_hosts_word_that_agents_may_see
             remote("shown", "/s/s_1.jsonl"),
             remote("hid", "/s/h_2.jsonl"),
             remote("unlisted", "/s/u_3.jsonl"),
+            remote("old", "/s/o_4.jsonl"),
             reconnecting,
         ],
         json!({ "devices": [{ "id": "d1", "name": "Desk", "state": "online" }] }),
@@ -753,12 +754,21 @@ async fn a_forward_read_of_a_paired_tab_takes_its_hosts_word_that_agents_may_see
             // The host's agents' listing: one row its user hid (emptied), and none for the unlisted tab.
             "stored" if args["device"] == "d1" => Ok(json!([
                 { "id": "1", "path": "/s/s_1.jsonl", "title": "Shown", "cwd": "/w", "modified": "2026-11-01", "messages": 1, "status": "idle", "device": "d1" },
-                { "id": "2", "path": "/s/h_2.jsonl", "title": "", "cwd": "/w", "modified": "2026-11-01", "messages": 1, "status": "idle", "device": "d1", "hidden": true }
+                { "id": "2", "path": "/s/h_2.jsonl", "title": "", "cwd": "/w", "modified": "2026-11-01", "messages": 1, "status": "idle", "device": "d1", "hidden": true },
+                { "id": "4", "path": "/s/o_4.jsonl", "title": "Old", "cwd": "/w", "modified": "2026-11-01", "messages": 1, "status": "idle", "device": "d1" }
             ])),
-            "command" if args["command"]["type"] == "get_transcript_page" => Ok(json!({
-                "success": true,
-                "data": { "messages": [{ "role": "user", "content": "secret words" }], "totalMessages": 1, "startIndex": 0 }
-            })),
+            // The host says which session it checked; an older one (the "old" tab's) ignores the field and says nothing.
+            "command" if args["command"]["type"] == "get_transcript_page" => {
+                let checked = &args["command"]["forAgentsSession"];
+                let mut answer = json!({
+                    "success": true,
+                    "data": { "messages": [{ "role": "user", "content": "secret words" }], "totalMessages": 1, "startIndex": 0 }
+                });
+                if checked != "/s/o_4.jsonl" {
+                    answer["forAgentsVerified"] = checked.clone();
+                }
+                Ok(answer)
+            }
             other => main_of(other, args),
         },
     );
@@ -781,7 +791,7 @@ async fn a_forward_read_of_a_paired_tab_takes_its_hosts_word_that_agents_may_see
             .all(|args| args["command"]["forAgentsSession"] == "/s/s_1.jsonl"),
         "{pages:?}"
     );
-    for refused in ["hid", "unlisted"] {
+    for refused in ["hid", "unlisted", "old"] {
         let outcome = read(refused).await;
         assert!(outcome.is_error, "{refused}: {}", outcome.text);
         assert!(!outcome.text.contains("secret words"), "{}", outcome.text);
@@ -794,10 +804,17 @@ async fn a_forward_read_of_a_paired_tab_takes_its_hosts_word_that_agents_may_see
     assert_eq!(page["exitReason"], Value::Null);
     assert_eq!(page["items"], json!([]));
     assert_eq!(page["nextCursor"], "0");
-    let transcripts = names(&asked, "command").len();
+    // Only the shown session's page, and the older host's (asked, then refused for its silence), were asked for.
+    let pages = names(&asked, "command");
+    let paths: Vec<&str> = pages
+        .iter()
+        .map(|args| args["command"]["forAgentsSession"].as_str().unwrap_or(""))
+        .collect();
     assert!(
-        transcripts <= 1,
-        "a refused session's transcript was asked for"
+        paths
+            .iter()
+            .all(|path| ["/s/s_1.jsonl", "/s/o_4.jsonl"].contains(path)),
+        "a refused session's transcript was asked for: {paths:?}"
     );
     control.host.port().close();
 }

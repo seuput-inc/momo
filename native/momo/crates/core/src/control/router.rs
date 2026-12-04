@@ -750,8 +750,12 @@ fn about(record: &requests::Record) -> Vec<String> {
 }
 
 /// Whether every session `names` holds still resolves for the caller (read only): one hidden from agents, one gone,
-/// or a lookup that fails withholds everything the record says (fail closed).
+/// or a lookup that fails withholds everything the record says (fail closed). A record that names no session (an
+/// `open` cut off before it learned which session it made) cannot be checked, so it is withheld too.
 async fn visible(link: &Link, caller: &Arc<Caller>, names: &[String]) -> bool {
+    if names.is_empty() {
+        return false;
+    }
     for name in names {
         if lookup(link, caller, Some(name)).await.is_err() {
             return false;

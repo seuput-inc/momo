@@ -7,8 +7,12 @@
 //! last before it (its length, one hex digit, then seven of its hash). `0` (or `start`) reads from the first message,
 //! `end` from now on. The same session from the other source (its tab let go and only its saved file answers, or the
 //! reverse) goes on right after the one place that run of messages appears, so repeated messages are neither read
-//! twice nor skipped: the indexes of the two need not line up. Where that run appears nowhere or more than once, the
-//! read says so (`continuityUnverified`, with `rolledOver`) and starts at the newest page rather than guess. Another session in the same tab (the tab switched sessions) reads
+//! twice nor skipped: the indexes of the two need not line up. A message is known by its role, its words and when it
+//! was made, and that place must fit what was read: a saved file collapses compacted history, so it never holds more
+//! than one row (its head, or a compaction's summary) before that point beyond what the live transcript held, and the
+//! live transcript never holds fewer than one row less than the saved file. Where that run appears nowhere, more than
+//! once, or only where it cannot fit, the read says so (`continuityUnverified`, with `rolledOver`) and starts at the
+//! newest page rather than guess. Another session in the same tab (the tab switched sessions) reads
 //! that session from its first message with `rolledOver` and `sessionSwitched`. A cursor of anything else restarts at
 //! the newest page with `rolledOver`.
 
@@ -149,10 +153,23 @@ pub(super) fn tab_sig(tab_id: &str) -> String {
     signature(&["tab", tab_id])
 }
 
-/// One message, as the cursor remembers what was read last.
+/// One message, as the cursor remembers what was read last: its role, its words and when it was made (so a later
+/// message of the same words is another message).
 fn entry_sig(message: &AgentMessage) -> String {
-    signature(&[&message.role, &render_message(message).unwrap_or_default()])
+    let made = message
+        .timestamp
+        .as_ref()
+        .map_or_else(String::new, Value::to_string);
+    signature(&[
+        &message.role,
+        &render_message(message).unwrap_or_default(),
+        &made,
+    ])
 }
+
+/// How many rows more than the other source one may hold before the same point: a saved file's head, or the
+/// summary a compaction leaves in place of what it collapsed.
+const HEAD_SLACK: usize = 1;
 
 /// How many messages read last a cursor remembers, in order.
 const WINDOW: usize = 8;
@@ -178,8 +195,10 @@ pub(super) struct Known<'a> {
 }
 
 /// Where the same session read from the other source goes on: right after the one place the messages read last
-/// appear in it, in order. None: they appear nowhere, or in more than one place (repeated messages), so where to go
-/// on cannot be told; nothing read yet goes on from the first message.
+/// appear in it, in order, where that place fits the `index` read up to in the cursor's source (live to saved: at
+/// most `HEAD_SLACK` rows past it, since saving only collapses; saved to live: at most that many before it). None:
+/// they appear nowhere it fits, or in more than one such place (repeated messages), so where to go on cannot be
+/// told; nothing read yet goes on from the first message.
 fn aligned(known: &Known<'_>, mark: &Mark, index: usize) -> Option<usize> {
     if mark.last == NONE {
         return (index == 0 && known.start == 0).then_some(0);
@@ -193,7 +212,11 @@ fn aligned(known: &Known<'_>, mark: &Mark, index: usize) -> Option<usize> {
         .windows(length)
         .enumerate()
         .filter(|(_, run)| run_mark(run) == mark.last)
-        .map(|(offset, _)| known.start + offset + length);
+        .map(|(offset, _)| known.start + offset + length)
+        .filter(|&at| match mark.source {
+            Source::Live => at <= index + HEAD_SLACK,
+            Source::Saved => at + HEAD_SLACK >= index,
+        });
     let at = found.next()?;
     found.next().is_none().then_some(at)
 }
@@ -791,6 +814,81 @@ mod tests {
         let out = forward(&ambiguous, &cursor, 100);
         assert_eq!(out["continuityUnverified"], true, "{out}");
         assert_eq!(out["rolledOver"], true);
+    }
+
+    #[test]
+    fn a_compaction_that_dropped_what_was_read_never_jumps_to_a_later_message_of_the_same_words() {
+        let made = |role: &str, text: &str, at: u64| -> AgentMessage {
+            serde_json::from_value(json!({ "role": role, "content": text, "timestamp": at }))
+                .unwrap()
+        };
+        let texts = |out: &Value| -> Vec<String> {
+            out["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|item| item["text"].as_str().unwrap().to_owned())
+                .collect()
+        };
+        for stamped in [true, false] {
+            let row = |role: &str, text: &str, at: u64| {
+                if stamped {
+                    made(role, text, at)
+                } else {
+                    message(role, text)
+                }
+            };
+            // Live read its first message, a short "계속".
+            let live = vec![row("user", "계속", 1)];
+            let live_page = page(Source::Live, 0, 1, &live);
+            let first = forward(&live_page, &at("0"), 10);
+            assert_eq!(texts(&first), ["[user] 계속"]);
+            let cursor = at(first["nextCursor"].as_str().unwrap());
+            // A compaction collapsed it since; a later "계속" stays in the saved file after messages never read.
+            let saved = vec![
+                row("compactionSummary", "요약", 5),
+                row("assistant", "작업 중", 6),
+                row("user", "결과는?", 7),
+                row("user", "계속", 8),
+                row("assistant", "끝", 9),
+            ];
+            let saved_page = Known {
+                tab: NONE.into(),
+                ..page(Source::Saved, 0, saved.len(), &saved)
+            };
+            let rest = forward(&saved_page, &cursor, 100);
+            assert_eq!(
+                rest["continuityUnverified"], true,
+                "stamped {stamped}: {rest}"
+            );
+            assert_eq!(rest["rolledOver"], true, "stamped {stamped}");
+            assert_eq!(rest["sourceChanged"], true);
+        }
+        // Stamped, the same words at another time are another message even where the place would fit.
+        let live = vec![made("user", "계속", 1)];
+        let cursor = at(
+            forward(&page(Source::Live, 0, 1, &live), &at("0"), 10)["nextCursor"]
+                .as_str()
+                .unwrap(),
+        );
+        let saved = vec![made("user", "계속", 2), made("assistant", "끝", 3)];
+        let saved_page = Known {
+            tab: NONE.into(),
+            ..page(Source::Saved, 0, 2, &saved)
+        };
+        assert_eq!(
+            forward(&saved_page, &cursor, 100)["continuityUnverified"],
+            true
+        );
+        // The same message (same time) goes on with nothing twice and nothing skipped.
+        let saved = vec![made("user", "계속", 1), made("assistant", "끝", 3)];
+        let saved_page = Known {
+            tab: NONE.into(),
+            ..page(Source::Saved, 0, 2, &saved)
+        };
+        let rest = forward(&saved_page, &cursor, 100);
+        assert_eq!(rest["continuityUnverified"], false, "{rest}");
+        assert_eq!(texts(&rest), ["[assistant] 끝"]);
     }
 
     #[test]

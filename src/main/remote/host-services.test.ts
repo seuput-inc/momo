@@ -6769,7 +6769,8 @@ describe("LocalHostServices an agent's read of an open tab's page", () => {
 				x,
 			);
 
-		await expect(read("/s/one.jsonl")).resolves.toMatchObject({ success: true });
+		// The host says it checked, naming the session: the asking computer hands on no page without it.
+		await expect(read("/s/one.jsonl")).resolves.toMatchObject({ success: true, forAgentsVerified: "/s/one.jsonl" });
 		// What the agent was let read is the host's to check, never omp's to see.
 		expect(seen).toEqual([{ type: "get_transcript_page", fromEnd: true, limit: 200 }]);
 
@@ -6783,7 +6784,7 @@ describe("LocalHostServices an agent's read of an open tab's page", () => {
 		await expect(read("/s/one.jsonl")).rejects.toThrow(/\[remote_blocked\]/);
 		await expect(read("")).rejects.toThrow(/\[remote_blocked\]/);
 		expect(seen).toHaveLength(1);
-		await expect(read("/s/two.jsonl")).resolves.toMatchObject({ success: true });
+		await expect(read("/s/two.jsonl")).resolves.toMatchObject({ success: true, forAgentsVerified: "/s/two.jsonl" });
 	});
 
 	it("reads nothing where it cannot tell which sessions agents may see", async () => {
@@ -6805,10 +6806,10 @@ describe("LocalHostServices an agent's read of an open tab's page", () => {
 			),
 		).rejects.toThrow(/\[remote_blocked\]/);
 		expect(command).not.toHaveBeenCalled();
-		// The device's own read names no session and goes as ever.
-		await expect(services.call(x.peer, "tab.command", { rtab: "t1", command: page }, x)).resolves.toMatchObject({
-			success: true,
-		});
+		// The device's own read names no session, goes as ever and vouches for nothing.
+		const own = (await services.call(x.peer, "tab.command", { rtab: "t1", command: page }, x)) as RpcResponse;
+		expect(own.success).toBe(true);
+		expect(own).not.toHaveProperty("forAgentsVerified");
 	});
 });
 

@@ -1675,6 +1675,9 @@ export class LocalHostServices implements HostServices {
 					);
 				const tab = this.#tab(peer, parsed.rtab);
 				const input = this.#agentPageRead(tab, parsed);
+				// An agent's page read checked here says so, naming the session it checked: the asking computer hands on
+				// no page a host did not vouch for (an older host ignores `forAgentsSession` and never says it).
+				const verified = input === parsed ? undefined : parsed.command.forAgentsSession;
 				if (
 					method === "host.item.command" ||
 					tab.itemTab ||
@@ -1685,7 +1688,8 @@ export class LocalHostServices implements HostServices {
 					if (tab.conn !== conn)
 						throw codedError("remote_blocked", "The managed worker belongs to another connection.");
 				}
-				return this.#command(peer, input, requestId);
+				const answer = await this.#command(peer, input, requestId);
+				return typeof verified === "string" && answer.success ? { ...answer, forAgentsVerified: verified } : answer;
 			}
 			case "tab.sideChannel": {
 				const { rtab, frame } = parse(SideChannelParams, method, params);

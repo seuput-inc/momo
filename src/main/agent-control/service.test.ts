@@ -5521,7 +5521,14 @@ describe("situation matrix", () => {
 					this.sent.push({ tabId, command });
 					return offline();
 				}
-				if (command.type !== "abort") return base(tabId, command);
+				if (command.type !== "abort") {
+					// A host of this version checks an agent's page read and says so (`forAgentsVerified`).
+					const answer = await base(tabId, command);
+					const checked = (command as { forAgentsSession?: unknown }).forAgentsSession;
+					return typeof checked === "string" && answer.success
+						? ({ ...answer, forAgentsVerified: checked } as RpcResponse)
+						: answer;
+				}
 				this.sent.push({ tabId, command });
 				const limit = timeoutMs ?? 8_000;
 				const answer = Promise.withResolvers<RpcResponse>();

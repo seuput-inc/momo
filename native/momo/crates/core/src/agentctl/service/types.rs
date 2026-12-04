@@ -565,6 +565,14 @@ pub struct RpcResponse {
     pub id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub details: Option<Value>,
+    /// A paired host's word that it checked an agent's page read (`forAgentsSession`): the session it found the tab
+    /// still holding and its agents still let see. An older host never says it.
+    #[serde(
+        default,
+        rename = "forAgentsVerified",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub for_agents_verified: Option<String>,
 }
 
 impl RpcResponse {
@@ -662,6 +670,10 @@ pub struct AgentMessage {
     pub synthetic: Option<bool>,
     #[serde(default)]
     pub attribution: Option<String>,
+    /// When the message was made (kept as given: both sources carry the journal's own value), so two messages of
+    /// the same words are told apart.
+    #[serde(default)]
+    pub timestamp: Option<Value>,
 }
 
 fn command_reported_done<'de, D: Deserializer<'de>>(deserializer: D) -> Result<bool, D::Error> {

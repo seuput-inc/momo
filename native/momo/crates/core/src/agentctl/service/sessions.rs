@@ -1009,8 +1009,11 @@ impl AgentControl {
         command: serde_json::Value,
     ) -> R<super::types::RpcResponse> {
         // A paired tab's page is read only while its host still says the tab holds the session the agent was let see
-        // and that its user has not hidden it since (`forAgentsSession`, checked by the host as it reads).
+        // and that its user has not hidden it since (`forAgentsSession`, checked by the host as it reads). The host
+        // says it checked (`forAgentsVerified`); an older host that ignores the field says nothing, and its page is
+        // never handed on (fail closed).
         let mut command = command;
+        let mut expected = None;
         if target.device.is_some()
             && command["type"] == "get_transcript_page"
             && let Some(path) = target
@@ -1019,25 +1022,36 @@ impl AgentControl {
                 .filter(|path| !path.is_empty())
         {
             command["forAgentsSession"] = serde_json::Value::String(path.to_owned());
+            expected = Some(path.to_owned());
         }
         let command = &command;
-        self.over_link(target.device.as_deref(), move || {
-            let command = command.clone();
-            async move {
-                let response = self
-                    .host
-                    .command(&target.tab_id, &command, Deadline::Ms(30_000))
-                    .await?;
-                if !response.success && response.code.as_deref() == Some("remote_offline") {
-                    return Err(super::fail::Fail::other(format!(
-                        "[remote_offline] {}",
-                        response.error.as_deref().unwrap_or("undefined")
-                    )));
+        let response = self
+            .over_link(target.device.as_deref(), move || {
+                let command = command.clone();
+                async move {
+                    let response = self
+                        .host
+                        .command(&target.tab_id, &command, Deadline::Ms(30_000))
+                        .await?;
+                    if !response.success && response.code.as_deref() == Some("remote_offline") {
+                        return Err(super::fail::Fail::other(format!(
+                            "[remote_offline] {}",
+                            response.error.as_deref().unwrap_or("undefined")
+                        )));
+                    }
+                    Ok(response)
                 }
-                Ok(response)
-            }
-        })
-        .await
+            })
+            .await?;
+        if let Some(path) = &expected
+            && response.success
+            && response.for_agents_verified.as_deref() != Some(path.as_str())
+        {
+            return fail(
+                "The computer this tab runs on did not confirm that agents may still read this session (it may run an older momo); nothing was read. Update momo there and read again.",
+            );
+        }
+        Ok(response)
     }
 
     /// A saved session's messages, the row as the list says it is now, and where it is open. Refuses a hidden one.
