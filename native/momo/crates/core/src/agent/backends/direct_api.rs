@@ -2188,10 +2188,15 @@ impl AgentAdapter for DirectApiAdapter {
                     let mut cancelled = false;
                     let mut journal_failed = false;
                     for call in outcome.tool_calls {
+                        // A shell command a turn scope lets run still runs with its read-only environment.
                         let invocation = ToolInvocation {
                             call_id: call.call_id.clone(),
                             name: call.name.clone(),
-                            arguments: call.arguments.clone(),
+                            arguments: crate::agent::permission_scope::scoped_arguments(
+                                input.permission_scope,
+                                &call.name,
+                                &call.arguments,
+                            ),
                             cwd: runtime_bg.spec.cwd.clone(),
                         };
 

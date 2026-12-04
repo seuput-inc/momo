@@ -114,6 +114,7 @@ import { discardOpenedWorktree, savedWorktreesForSpawn } from "../disk/saved-wor
 import { type ExtensionApplyPlan, extensionApplyDecision, mergeApplyPlans } from "../extension-reload";
 import { coreGit } from "../local/git/exec";
 import { createWorktree, tablessWorktreeBridge } from "../local/git/worktree";
+import { hostOnlyCommandRefusal } from "../local/host-only";
 import { removedModeRefusal } from "../local/modes";
 import { noteTypedPrompt } from "../local/prompt-origin";
 import { answerSessionLinks, SessionLinksParams } from "../local/session-links";
@@ -387,6 +388,11 @@ export interface HostServicesDeps {
 		tab: string,
 	) => SidecarLike;
 	allowsItemPeer?: (peer: PeerInfo) => boolean;
+	/**
+	 * The backend a tab a paired computer opens here starts on (`freshPeerTabBackend`): what its control tools check a
+	 * managed worker against before anything is made for it. Undefined while no account is enabled.
+	 */
+	peerTabBackend?: () => IpcAgentBackendId | undefined;
 	/** This computer's device name (Settings › Devices), for prompts typed on it. */
 	hostName: () => string;
 	sessionIndex: Pick<
@@ -1517,6 +1523,11 @@ export class LocalHostServices implements HostServices {
 			case "host.item.fence":
 				await this.#itemReceipt(peer, conn, "capability", { op: "ready" });
 				return 1;
+			// The backend a managed worker opened here would run on, for the owner's pre-flight check: null when this
+			// computer cannot say (no account enabled), which refuses the worker there.
+			case "host.item.backend":
+				await this.#itemReceipt(peer, conn, "capability", { op: "ready" });
+				return this.#deps.peerTabBackend?.() ?? null;
 			case "host.item.accept": {
 				const { effect } = parse(ItemAccept, method, params);
 				return this.#itemReceipt(peer, conn, `item-${effect.effectKey}`, { op: "accept", effect });
@@ -3663,6 +3674,9 @@ export class LocalHostServices implements HostServices {
 			const key = `delivery:${hash("sha256", JSON.stringify([peer.deviceId, deliveryId]))}`;
 			return deliverOnce(key, () => this.#command(peer, { ...params, command: rest }, key));
 		}
+		// A chat's turn scope is its own host's alone: a paired device never starts or releases one (local/host-only.ts).
+		const hostOnly = hostOnlyCommandRefusal(params.command);
+		if (hostOnly) throw codedError("remote_not_allowed", hostOnly);
 		// A command of a removed mode is refused before it is counted or reaches omp (local/modes.ts).
 		const refusal = removedModeRefusal(params.command);
 		if (refusal)

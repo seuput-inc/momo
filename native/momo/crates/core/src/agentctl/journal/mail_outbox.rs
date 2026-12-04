@@ -75,6 +75,13 @@ impl OutboxMail {
     }
 }
 
+impl OutboxMail {
+    /// The wake-up of a turn a host-issued scope holds (`details.turnScope`, `runtime/wake.rs`).
+    pub fn turn_scoped(&self) -> bool {
+        self.details.get("turnScope").is_some()
+    }
+}
+
 pub(crate) fn parse_entry(value: &Value) -> Option<OutboxMail> {
     let fields = object(value)?;
     let id = string(fields, "id").filter(|id| !id.is_empty())?;
@@ -133,7 +140,8 @@ impl State {
     fn trim(&mut self) {
         let oldest = (self.now)() - MAIL_OUTBOX_TTL_MS;
         let before = self.entries.len();
-        self.entries.retain(|entry| entry.at >= oldest);
+        self.entries
+            .retain(|entry| entry.at >= oldest && !entry.turn_scoped());
         let mut changed = self.entries.len() != before;
         while self.entries.len() > MAIL_OUTBOX_MAX {
             self.entries.remove(0);
@@ -189,8 +197,12 @@ impl MailOutbox {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    /// Keep an accepted report (the same id replaces its entry).
+    /// Keep an accepted report (the same id replaces its entry). A wake-up that starts a scoped turn (a Look around)
+    /// is never kept: it is sent once with its scope, and sent again later it would start a turn without one.
     pub fn keep(&self, entry: OutboxMail) {
+        if entry.turn_scoped() {
+            return;
+        }
         let mut state = self.state();
         state.entries.retain(|held| held.id != entry.id);
         state.entries.push(entry);

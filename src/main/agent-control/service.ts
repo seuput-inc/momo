@@ -72,7 +72,13 @@ import type {
 	RpcSafeRemoval,
 	TextContent,
 } from "../../shared/rpc-types";
-import type { ScheduleCreated, ScheduleDraft, SchedulesRequest, SchedulesState } from "../../shared/schedules";
+import type {
+	ScheduleCreated,
+	ScheduleDraft,
+	ScheduleRoutine,
+	SchedulesRequest,
+	SchedulesState,
+} from "../../shared/schedules";
 import type { SessionSummary } from "../../shared/session-summary";
 import type { FamilyEdits } from "../../shared/turn-edits";
 import type { HostBotsRoomPost, HostBotsUpdate, PeerBotHome, PeerBotIntent } from "../bots";
@@ -255,6 +261,11 @@ export interface SpawnRequest {
 	 * opener for it: it stays whoever's it was, never the caller's child.
 	 */
 	join?: true;
+	/**
+	 * The backend the core checked the child against (its pre-flight): the host refuses before anything is made when
+	 * the backend it would start the child on now is another one.
+	 */
+	backend?: import("../../shared/ipc-types").IpcAgentBackendId;
 }
 
 /** A session opened by `open`, handed to `beforeFirstPrompt` before its first message is sent. */
@@ -434,6 +445,8 @@ export interface AgentControlHost {
 	itemHostReady?(device: string): Promise<boolean>;
 	/** The backend a fresh child of the caller would start on; null when main cannot say. Asked before a child is made. */
 	spawnBackend?(callerTabId: string): import("../../shared/ipc-types").IpcAgentBackendId | null;
+	/** The backend a managed worker opened on paired host `device` would start on, as that host answers; null: unknown. */
+	itemHostBackend?(device: string): Promise<import("../../shared/ipc-types").IpcAgentBackendId | null>;
 	checkPeerItem?(ask: PeerItemAsk): Promise<boolean>;
 	/** One part of a paired worker's file from its execution host (`host.item.artifact`), for the owner's core. */
 	recallPairedArtifact?(ask: PairedArtifactAsk): Promise<unknown>;
@@ -843,6 +856,7 @@ export class RuntimeClient {
 		text: string;
 		stoppedCode: number;
 		scheduleId?: string;
+		routine?: ScheduleRoutine;
 	}): Promise<void> {
 		return this.#control.callRuntime("wake", args);
 	}
@@ -1352,6 +1366,7 @@ export class AgentControl {
 				}),
 			itemHostReady: ({ device }: { device: string }) => host.itemHostReady?.(device) ?? false,
 			spawnBackend: ({ callerTabId }: { callerTabId: string }) => host.spawnBackend?.(callerTabId) ?? null,
+			itemHostBackend: ({ device }: { device: string }) => host.itemHostBackend?.(device) ?? null,
 			checkPeerItem: (ask: PeerItemAsk) => host.checkPeerItem?.(ask) ?? false,
 			recallPairedArtifact: (ask: PairedArtifactAsk) =>
 				coded(() => {

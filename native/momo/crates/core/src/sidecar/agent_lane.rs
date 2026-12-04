@@ -3153,11 +3153,7 @@ impl AgentBackend {
                         ));
                     }
                 };
-                if scope.is_some()
-                    && !self
-                        .backend
-                        .supports(crate::agent::HarnessCapability::ReadOnlyLookAround)
-                {
+                if scope.is_some() && !self.backend.holds_turn_scope() {
                     return Err(Fault::new(
                         "unsupported_capability",
                         format!(

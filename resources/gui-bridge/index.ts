@@ -27,7 +27,7 @@ import { ITEM_WORK, ItemToolFence, installItemToolFence } from "./item-work";
 import { A2UI_ENABLED } from "./modes/a2ui-contracts";
 import { bindEnv } from "./modes/shared";
 import type { RoleSettings } from "./momo-roles";
-import { installTurnScopeGuard, releaseTurnScope, setTurnScope, TURN_SCOPE_METHOD } from "./turn-scope";
+import { installTurnScopeGuard } from "./turn-scope";
 import type { BridgeEnv, BridgeEvent, BridgeMethods } from "./types";
 import { registerWait } from "./waste-guards-wait";
 
@@ -506,9 +506,7 @@ export default async function guiBridge(pi: ExtensionAPI): Promise<void> {
 					? fence?.attach(socket, params) === true
 					: method === "item_work.verdict"
 						? fence?.answer(socket, params) === true
-						: method === TURN_SCOPE_METHOD
-							? setTurnScope(socket, params)
-							: await respond(method, params);
+						: await respond(method, params);
 			write(socket, { id, ok: true, result });
 		} catch (err) {
 			const error = err instanceof Error ? err.message : String(err);
@@ -534,7 +532,6 @@ export default async function guiBridge(pi: ExtensionAPI): Promise<void> {
 		});
 		socket.on("close", () => {
 			fence?.disconnect(socket);
-			releaseTurnScope(socket);
 			clients.delete(socket);
 		});
 		socket.on("error", () => clients.delete(socket));

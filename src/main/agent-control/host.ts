@@ -10,6 +10,8 @@
 import { access } from "node:fs/promises";
 import { basename, isAbsolute, posix, relative, resolve, sep } from "node:path";
 import type { AutopilotAction, AutopilotStatus } from "../../../resources/gui-bridge/modes/autopilot-contracts";
+import { ipcBackendsEqual } from "../../shared/account-channels";
+import { parseIpcAgentBackendId } from "../../shared/agent-backend-channels";
 import {
 	AGENT_CARD_PREFIX,
 	AGENT_CLOSED_CHILDREN_PREF,
@@ -651,6 +653,8 @@ export class AgentControlRuntime {
 				stoppedCode: SUPERVISOR_STOPPED_CODE,
 				// The core knows a bot's Look around by this id and holds that run to reading (`turn_scope.rs`).
 				scheduleId: schedule.id,
+				// What the schedule says it was made for: a Look around that is no longer its bot's wakes nothing.
+				routine: schedule.routine,
 			});
 		} catch (error) {
 			// Nothing woke: the run fails, and the mail is not left to turn up in this session later.
@@ -1091,6 +1095,15 @@ export class AgentControlRuntime {
 			throw new Error(
 				"A worktree on another device needs that device's repository: pass its absolute folder (the checkout to branch from).",
 			);
+		// The backend the core's pre-flight checked: nothing (an item reserved, a branch or worktree made, a tab) is made
+		// when this computer, or the paired host, would start the child on another one now.
+		if (request.backend) {
+			const now = device ? await this.#hostBackend(device) : this.#deps.workerBackend?.();
+			if (!ipcBackendsEqual(now, request.backend))
+				throw new Error(
+					"unsupported_capability: the backend this worker would start on changed after its check, so nothing was opened. Ask again.",
+				);
+		}
 		let reservedTabId: string | undefined;
 		if (request.itemOpen) {
 			if (outside || caller.device) throw new Error("Only a local board chat can assign this item.");
@@ -1562,6 +1575,7 @@ export class AgentControlRuntime {
 				return sent;
 			},
 			itemHostReady: async device => (await this.#remote().request(device, "host.item.fence", {})) === 1,
+			itemHostBackend: device => this.#hostBackend(device),
 			checkPeerItem: async ask => (await deps.remote?.checkPeerItem?.(ask)) === true,
 			// The owner's core fetches a paired worker's result part by part; the host's core checks its receipt,
 			// worktree and path, this one the dispatch, size and SHA-256.
@@ -1925,6 +1939,14 @@ export class AgentControlRuntime {
 		});
 		if (!response.success) throw new Error(response.error ?? "The report could not be delivered.");
 		return typeof response.data === "object" && response.data !== null ? (response.data as MailAnswer) : undefined;
+	}
+
+	/** The backend a managed worker opened on paired host `device` would start on (`host.item.backend`); null: unknown. */
+	async #hostBackend(device: string): Promise<IpcAgentBackendId | null> {
+		const answer = await this.#remote()
+			.request(device, "host.item.backend", {})
+			.catch(() => null);
+		return parseIpcAgentBackendId(answer) ?? null;
 	}
 
 	async #hostCommand(tabId: string, command: RpcCommand, timeoutMs = CARD_TIMEOUT_MS): Promise<RpcResponse> {

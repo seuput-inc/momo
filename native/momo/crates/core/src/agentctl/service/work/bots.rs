@@ -16,7 +16,8 @@ use super::super::host::{Deadline, Host};
 use super::super::resolve::OpenOptions;
 use super::super::text::saved_id_of_path;
 use super::super::types::{
-    BotArgs, ControlTab, ScheduleDraft, ScheduleFrequency, SendArgs, TabStatus,
+    BotArgs, ControlTab, LOOK_AROUND_ROUTINE, ScheduleDraft, ScheduleFrequency, ScheduleRoutine,
+    SendArgs, TabStatus,
 };
 use super::bot_files;
 use super::bot_first_run::{ChatFacts, bot_command, first_run_home};
@@ -1652,9 +1653,17 @@ impl AgentControl {
             Routine::LookAround => record.look_around = schedule,
             Routine::Tidy => record.tidy = schedule,
         };
-        // One the owner already deleted in Settings is gone anyway.
-        if let Some(old) = held.as_deref() {
-            let _ = source.remove(old).await;
+        // One the owner already deleted in Settings is gone anyway; one that could not be deleted keeps its place on
+        // the record, so it stays what it is (a Look around stays read-only) and no second one is made beside it.
+        if let Some(old) = held.as_deref()
+            && let Err(error) = source.remove(old).await
+            && !schedule_gone(&error)
+        {
+            return fail(format!(
+                "The {label} of the bot {} was not changed: its schedule could not be removed ({}).",
+                bot.name,
+                error.message()
+            ));
         }
         let Some((frequency, prompt)) = draft else {
             self.change_bot(&bot.id, |record| keep(record, None))?;
@@ -1682,6 +1691,10 @@ impl AgentControl {
                 results_to: None,
                 thinking: None,
                 worktree: None,
+                routine: matches!(routine, Routine::LookAround).then(|| ScheduleRoutine {
+                    kind: LOOK_AROUND_ROUTINE.to_owned(),
+                    bot: bot.id.clone(),
+                }),
             })
             .await?;
         self.change_bot(&bot.id, |record| keep(record, Some(row.id.clone())))?;
@@ -2732,4 +2745,9 @@ fn worker_json(worker: &BotWorker, tabs: &[ControlTab]) -> Value {
         value["tabId"] = json!(tab.tab_id);
     }
     value
+}
+
+/// A schedule removal that failed only because the schedule is gone already (its owner deleted it in Settings).
+fn schedule_gone(error: &Fail) -> bool {
+    error.message().contains("Schedule not found")
 }

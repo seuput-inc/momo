@@ -74,3 +74,48 @@ describe("main's agent_control_bot handler", () => {
 		expect(request.mock.calls[0]?.[1]).not.toHaveProperty("hostMcp");
 	});
 });
+
+describe("main's agent_turn_scope handler", () => {
+	const token = "0123456789abcdef0123456789abcdef";
+
+	it("hands the scope and its wake-up to the bridge in one request, and a clear with its token alone", async () => {
+		const { ctx, request } = context();
+		const start = {
+			type: "agent_turn_scope",
+			action: "start",
+			scope: "read_only_look_around",
+			bot: "b1",
+			token,
+			content: "Look around",
+			details: { id: "wake-1", turnScope: "read_only_look_around" },
+		};
+		await handlers.agent_turn_scope(start, ctx);
+		await handlers.agent_turn_scope({ type: "agent_turn_scope", action: "clear", token }, ctx);
+		expect(request.mock.calls).toEqual([
+			[
+				"turn_scope.start",
+				{ scope: "read_only_look_around", bot: "b1", token, content: "Look around", details: start.details },
+			],
+			["turn_scope.clear", { token }],
+		]);
+	});
+
+	it("refuses another scope, a clear without its token and a short token before the bridge hears them", async () => {
+		const { ctx, request } = context();
+		for (const command of [
+			{
+				type: "agent_turn_scope",
+				action: "start",
+				scope: "anything_goes",
+				bot: "b1",
+				token,
+				content: "x",
+				details: {},
+			},
+			{ type: "agent_turn_scope", action: "clear" },
+			{ type: "agent_turn_scope", action: "clear", token: "short" },
+		])
+			await expect(handlers.agent_turn_scope(command, ctx), JSON.stringify(command)).rejects.toThrow();
+		expect(request).not.toHaveBeenCalled();
+	});
+});

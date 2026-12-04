@@ -32,6 +32,7 @@ import { latestBot } from "./modes/bots-core";
 import { completeOnSmol, type ModelLike, type NextPromptSession } from "./modes/next-prompt-engine";
 import { type PromptSectionContext, type PromptSectionHost, registerPromptSection } from "./prompt-sections";
 import { turnClock } from "./turn-clock";
+import { clearScopedTurn, startScopedTurn, TURN_SCOPE_CLEAR, TURN_SCOPE_START } from "./turn-scope";
 import WORKER from "./worker-contract.json" with { type: "json" };
 
 /**
@@ -425,6 +426,39 @@ export const methods: BridgeMethods = {
 		if (id) queuedMail.add(id);
 		return {};
 	},
+	/**
+	 * `{scope, bot, token, content, details}` → `{scope}`: a bot's Look around (the core's wake, `runtime/wake.rs`). The
+	 * scope and its wake-up land together, or neither: refused while the main agent works (never an aside into another
+	 * turn) or another scope holds; the wake-up starts the turn the scope ends with (turn-scope.ts). Never journaled
+	 * twice: a wake-up this omp already holds is refused, not sent again.
+	 */
+	[TURN_SCOPE_START]: async (params, env) => {
+		const record = (params ?? {}) as Record<string, unknown>;
+		const given = mailContent(record.content);
+		if (!given) throw new Error("turn_scope.start needs content");
+		let content = given;
+		if (!mailHost) throw new Error("This omp cannot receive reports (no extension sendMessage).");
+		const host = mailHost;
+		const details =
+			record.details && typeof record.details === "object" ? (record.details as Record<string, unknown>) : {};
+		const id = typeof details.id === "string" ? details.id : undefined;
+		if (!id) throw new Error("turn_scope.start needs the wake-up's id");
+		const session = env.session();
+		if (hasMailEntry(session.sessionManager.getEntries(), id) || queuedMail.has(id))
+			throw new Error("This wake-up was delivered already.");
+		return startScopedTurn(record, session.isStreaming, () => {
+			// Stock's idle mail wake skips before_agent_start; carry the receiver's clock with that message instead.
+			const clock = turnClock();
+			if (typeof content === "string")
+				content += `
+${clock}`;
+			else content.push({ type: "text", text: clock });
+			host.sendMessage({ customType: MAIL_CUSTOM_TYPE, content, display: true, details }, { triggerTurn: true });
+			queuedMail.add(id);
+		});
+	},
+	/** `{token}` → `{released}`: the core's release of its Look around's scope (turn-scope.ts `clearScopedTurn`). */
+	[TURN_SCOPE_CLEAR]: async (params, env) => clearScopedTurn(params, env.session().isStreaming),
 	"agent_control.item_mail": async (params, env) => {
 		const { item, generation, session, key, message } = (params ?? {}) as Record<string, unknown>;
 		if (

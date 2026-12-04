@@ -462,6 +462,10 @@ pub struct SpawnRequest {
     pub task: Option<String>,
     #[serde(skip_serializing_if = "is_false")]
     pub join: bool,
+    /// The backend the core checked the child against: main opens the child only on it, and refuses before anything
+    /// is made when its own selection resolves another one now.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub backend: Option<crate::agent::BackendId>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -1030,6 +1034,20 @@ pub struct ScheduleDraft {
     /// A fresh run starts in a new worktree of `cwd` each time.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worktree: Option<bool>,
+    /// The bot routine the core made this schedule for (`{kind: "look_around", bot}`): kept by every later save, so a
+    /// Look around stays one however its bot's record changes (`runtime/wake.rs`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub routine: Option<ScheduleRoutine>,
+}
+
+/// `ScheduleRoutine.kind` of a bot's Look around.
+pub const LOOK_AROUND_ROUTINE: &str = "look_around";
+
+/// `ScheduleDraft.routine`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ScheduleRoutine {
+    pub kind: String,
+    pub bot: String,
 }
 
 /// `ScheduleDraft.resultsTo`.

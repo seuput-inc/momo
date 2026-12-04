@@ -267,6 +267,17 @@ export interface ScheduleDraft {
 	 * `cwd` itself. Disk care removes it once its work landed.
 	 */
 	worktree?: boolean;
+	/**
+	 * The bot routine the core made this schedule for (a bot's Look around): written when it is made, kept by every
+	 * later save. A Look around that is no longer its bot's wakes nothing (`agentctl/runtime/wake.rs`).
+	 */
+	routine?: ScheduleRoutine;
+}
+
+/** `ScheduleDraft.routine`: a bot's Look around, by the bot's id. */
+export interface ScheduleRoutine {
+	kind: "look_around";
+	bot: string;
 }
 
 /** Where a fresh run's answer goes (`ScheduleDraft.resultsTo`). */

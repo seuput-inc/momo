@@ -175,6 +175,17 @@ pub(super) fn clean(draft: &Value) -> serde_json::Map<String, Value> {
     if let Some(session) = draft.get("wakeSession").filter(|v| !v.is_null()) {
         clean["wakeSession"] = string_of_value(session).into();
     }
+    // The bot routine the core made it for (a Look around): only a known kind with its bot.
+    if let Some(routine) = draft.get("routine")
+        && routine.get("kind").and_then(Value::as_str) == Some("look_around")
+        && let Some(bot) = routine
+            .get("bot")
+            .and_then(Value::as_str)
+            .map(trim)
+            .filter(|bot| !bot.is_empty())
+    {
+        clean["routine"] = json!({"kind": "look_around", "bot": bot});
+    }
     // A precheck command, as given; a save that names none keeps the schedule's, an empty one removes it.
     if let Some(precheck) = draft.get("precheck") {
         let command = precheck.as_str().map(trim).unwrap_or_default();

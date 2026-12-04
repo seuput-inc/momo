@@ -473,6 +473,31 @@ describe("managed item receiver", () => {
 	const effect = { item: "immutable-9", generation: 1, effectKey: "a".repeat(32) };
 	const rtab = `item-${effect.effectKey}`;
 
+	it("tells an allowed owner the backend a worker opened here would run on, and nothing to anyone else", async () => {
+		const bots = fakeBots();
+		bots.peerItemReceipt.mockImplementation(async () => true);
+		const conn = new FakeConnection(peer("owner"));
+		let allowed = false;
+		let backend: { kind: "omp" } | { kind: "provider_cli"; provider: "claude_code" } | undefined = {
+			kind: "provider_cli",
+			provider: "claude_code",
+		};
+		const { services, sidecars } = setup(60_000, {
+			bots: () => bots,
+			allowsItemPeer: () => allowed,
+			peerTabBackend: () => backend,
+		});
+		onTestFinished(() => services.disposeAll());
+		const ask = () => services.call(conn.peer, "host.item.backend", {}, conn);
+		await expect(ask()).rejects.toThrow();
+		allowed = true;
+		await expect(ask()).resolves.toEqual({ kind: "provider_cli", provider: "claude_code" });
+		// No account enabled here: unknown, which the owner's check refuses.
+		backend = undefined;
+		await expect(ask()).resolves.toBeNull();
+		expect(sidecars).toHaveLength(0);
+	});
+
 	it("rejects unknown and revoked peers and never constructs a tab before a committed open", async () => {
 		const bots = fakeBots();
 		const conn = new FakeConnection(peer("owner"));
@@ -7319,6 +7344,16 @@ describe("a removed mode a device asks for", () => {
 			success: false,
 			code: "mode_removed",
 		});
+		expect(sidecar.commands).toEqual([]);
+		// A chat's turn scope is main's own host's alone: a device can neither start nor release one.
+		const token = "0123456789abcdef0123456789abcdef";
+		for (const command of [
+			{ type: "agent_turn_scope", action: "clear", token },
+			{ type: "agent_turn_scope", action: "start", scope: "read_only_look_around", bot: "b", token },
+		])
+			expect(ipcErrorCode(await send(command).catch((error: unknown) => error)), command.action).toBe(
+				"remote_not_allowed",
+			);
 		expect(sidecar.commands).toEqual([]);
 		// Off goes on to the tab, where the local handler answers it without stock (local/modes.ts).
 		await send({ type: "set_plan_mode", enabled: false });

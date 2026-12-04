@@ -900,13 +900,8 @@ mod tests {
 
         let look = RequiredCapabilities::none().with(HarnessCapability::ReadOnlyLookAround);
         let gap = reg.preflight(claude, &look).unwrap_err();
-        assert_eq!(gap.supported_by[0], BackendId::Omp);
-        assert!(
-            gap.supported_by
-                .iter()
-                .all(|b| matches!(b, BackendId::Omp | BackendId::DirectApi(_)))
-        );
-        assert!(gap.supported_by.len() == 6, "{:?}", gap.supported_by);
+        // Only omp holds every tool call of a turn to its scope (the Direct API holds a lane turn, not a mail wake).
+        assert_eq!(gap.supported_by, vec![BackendId::Omp]);
     }
 
     #[test]

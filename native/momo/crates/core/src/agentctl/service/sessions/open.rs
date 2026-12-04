@@ -457,34 +457,57 @@ impl AgentControl {
             }
             _ => None,
         };
-        // Pre-flight: what the child needs from its backend is checked before an item is reserved, a worktree made, a
-        // tab opened or a prompt sent, so a backend that cannot serve it leaves nothing behind. A paired host's own
-        // check is `itemHostReady` below; a reopened session keeps the backend it has.
+        // Pre-flight: what the child needs from its backend is checked before an item is reserved, a branch or worktree
+        // made, a tab opened or a prompt sent, against the backend the computer that runs it would start it on (a
+        // paired host answers for itself), so a backend that cannot serve it leaves nothing behind. A backend that
+        // cannot be learned refuses too; a reopened session keeps the backend it has. The checked backend is pinned
+        // into the spawn (`SpawnRequest.backend`), which main refuses when its selection moved on since.
         let required = if args.item.is_some() {
             RequiredCapabilities::none().with(HarnessCapability::ManagedItems)
         } else {
             RequiredCapabilities::none()
         };
-        let local = device
-            .clone()
-            .unwrap_or_else(|| caller.device.clone())
-            .is_none();
-        if !required.is_empty()
-            && local
-            && session_path.is_none()
-            && let Some(backend) = self.host.spawn_backend(&caller.tab_id).await
-            && let Err(gap) = crate::agent::registry::preflight(
+        let runs_on = device.clone().unwrap_or_else(|| caller.device.clone());
+        let mut pinned = None;
+        if !required.is_empty() && session_path.is_none() {
+            let backend = match self
+                .host
+                .spawn_backend(&caller.tab_id, runs_on.as_deref())
+                .await
+            {
+                Ok(Some(backend)) => backend,
+                Ok(None) | Err(_) => {
+                    return Err(Fail::Other {
+                        message: format!(
+                            "unsupported_capability: this request needs {} and the backend its worker would start on could not be confirmed{}, so nothing was opened.",
+                            required
+                                .0
+                                .iter()
+                                .map(|need| need.name())
+                                .collect::<Vec<_>>()
+                                .join(", "),
+                            runs_on
+                                .as_deref()
+                                .map(|device| format!(" on the paired computer {device}"))
+                                .unwrap_or_default()
+                        ),
+                        code: Some(CapabilityGap::CODE.to_owned()),
+                    });
+                }
+            };
+            if let Err(gap) = crate::agent::registry::preflight(
                 backend,
                 &required,
                 crate::agent::registry::DEFAULT_PREFERENCE_ORDER
                     .iter()
                     .copied(),
-            )
-        {
-            return Err(Fail::Other {
-                message: gap.message(),
-                code: Some(CapabilityGap::CODE.to_owned()),
-            });
+            ) {
+                return Err(Fail::Other {
+                    message: gap.message(),
+                    code: Some(CapabilityGap::CODE.to_owned()),
+                });
+            }
+            pinned = Some(backend);
         }
         let paired_item = args.item.is_some() && device.as_ref().is_some_and(Option::is_some);
         if paired_item {
@@ -721,6 +744,7 @@ impl AgentControl {
                     tag: tag.filter(|tag| !tag.is_empty()).map(str::to_owned),
                     task,
                     join: joined.is_some(),
+                    backend: pinned,
                 },
             )
             .await;

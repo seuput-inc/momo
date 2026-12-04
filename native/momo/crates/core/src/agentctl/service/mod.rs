@@ -191,6 +191,8 @@ pub struct Mem {
     pub bot_first_asked: HashMap<String, Option<u64>>,
     /// Chats (by session file) whose current turn the core holds to a scope (`turn_scope.rs`): a bot's Look around.
     pub turn_scopes: HashMap<String, turn_scope::ScopedTurn>,
+    /// Scopes whose run ended, held until their tab's boundary released them (`turn_scope.rs`).
+    pub scope_releases: HashMap<String, turn_scope::ScopeRelease>,
     /// Bots whose Look around schedule could not be saved this launch (`arm_looks`): not tried again every pass.
     pub look_unarmed: HashSet<String>,
     /// `<bot id>\n<folder>` moves whose directory rename failed this launch (`bot_move.rs`): tried again next launch.

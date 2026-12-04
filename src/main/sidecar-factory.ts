@@ -284,6 +284,20 @@ export function resolveEffectiveBackend(
 }
 
 /**
+ * The backend a tab a paired computer opens on this one starts on (`LocalHostServices.createSidecar`: a fresh tab with
+ * that device as its origin, no parent), as `localSidecarFactory` resolves it: the default coordinator's account, else
+ * stock omp. Undefined while no account is enabled (such a tab waits for one).
+ */
+export function freshPeerTabBackend(
+	deps: Pick<LocalSidecarDeps, "hasRegisteredAccounts" | "defaultCoordinatorSelection">,
+): IpcAgentBackendId | undefined {
+	const hasRegisteredAccounts = deps.hasRegisteredAccounts?.();
+	const selection = hasRegisteredAccounts === false ? undefined : deps.defaultCoordinatorSelection?.();
+	if (hasRegisteredAccounts !== undefined && !selection) return undefined;
+	return selection?.backend ?? { kind: "omp" };
+}
+
+/**
  * The backend a fresh worker tab (one another session's agent opens: a parent and nothing restored) starts on, as
  * `localSidecarFactory` resolves it: the worker role's account, else the default coordinator's, else the saved or
  * detected default, else stock omp. Undefined while no account is enabled (such a tab waits for one). Read before the

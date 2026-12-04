@@ -1310,6 +1310,8 @@ fn bots_main(
             }
             // The tab that holds the bot's chat now.
             "reach" => Ok(json!("bot1")),
+            // A fresh worker would start on omp (the open's capability check).
+            "spawnBackend" => Ok(json!({ "kind": "omp" })),
             _ => Ok(Value::Null),
         }
     }
@@ -2931,6 +2933,66 @@ async fn look_around_is_on_for_a_new_bot_every_four_hours_on_weekdays_and_follow
     assert!(!control.bot_named("Ada").unwrap().look().on);
     control.arm_looks().await;
     assert_eq!(created(&asked).len(), 2);
+}
+
+/// A Look around schedule is made as one (`routine`, the bot's id) and, while it cannot be removed, stays on the
+/// bot's record: no second one beside it and no change that left the old one running as an ordinary wake.
+#[tokio::test]
+async fn a_look_around_whose_schedule_cannot_be_removed_stays_the_bot_s_and_nothing_else_is_made() {
+    let root = Scratch::new();
+    let stuck = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let refuses = stuck.clone();
+    let (control, asked, id) = ada(&root, Mails::default(), move |method, args| match method {
+        "schedules.create" => {
+            let mut made = scheduled(
+                "sch-look",
+                args["draft"]["name"].as_str().unwrap(),
+                args["draft"]["frequency"].clone(),
+            );
+            made["wakeSession"] = args["draft"]["wakeSession"].clone();
+            Some(json!({ "id": "sch-look", "state": { "schedules": [made] } }))
+        }
+        // Main could not delete it (a full disk, a schedule service that went away): not "Schedule not found".
+        "schedules.command"
+            if args["request"]["action"] == "delete" && refuses.load(Ordering::SeqCst) =>
+        {
+            Some(json!(false))
+        }
+        _ => None,
+    })
+    .await;
+    control.arm_looks().await;
+    let first = created(&asked);
+    assert_eq!(first.len(), 1);
+    assert_eq!(
+        first[0]["routine"],
+        json!({ "kind": "look_around", "bot": id })
+    );
+
+    stuck.store(true, Ordering::SeqCst);
+    for change in [json!({ "every": "mornings" }), json!({ "on": false })] {
+        let refused = control
+            .bots_command(json!({ "action": "update", "id": id, "lookAround": change }))
+            .await
+            .unwrap_err();
+        assert!(
+            refused.message().contains("could not be removed"),
+            "{}",
+            refused.message()
+        );
+        assert_eq!(
+            control.bot_named("Ada").unwrap().look_around.as_deref(),
+            Some("sch-look")
+        );
+        assert_eq!(created(&asked).len(), 1);
+    }
+    // Removed at last: the change goes through.
+    stuck.store(false, Ordering::SeqCst);
+    control
+        .bots_command(json!({ "action": "update", "id": id, "lookAround": { "on": false } }))
+        .await
+        .unwrap();
+    assert_eq!(control.bot_named("Ada").unwrap().look_around, None);
 }
 
 /// Orca's `bot-look-around-state.ts`: a look's list replaces the open one (a repeat keeps its id and age), a dismissed

@@ -368,6 +368,7 @@ impl AgentControl {
                         results_to: None,
                         thinking: None,
                         worktree: None,
+                        routine: None,
                     })
                     .await?
             }

@@ -480,6 +480,14 @@ async fn a_managed_item_worker_on_omp_still_opens_exactly_one_worker() {
     assert!(!opened.is_error, "{}", opened.text);
     assert_eq!(count(&asked, "spawnBackend", None), 1);
     assert_eq!(count(&asked, "spawn", None), 1);
+    // The backend it was checked on is the one main must start it on (main checks again before it makes anything).
+    let spawned = asked
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|(method, _)| method == "spawn")
+        .map(|(_, args)| args["request"]["backend"].clone());
+    assert_eq!(spawned, Some(json!({ "kind": "omp" })));
     assert_eq!(count(&asked, "command", Some("prompt")), 1);
     assert_eq!(
         control
@@ -492,5 +500,36 @@ async fn a_managed_item_worker_on_omp_still_opens_exactly_one_worker() {
             .generation,
         1
     );
+    control.host.port().close();
+}
+
+#[tokio::test]
+async fn a_managed_item_worker_whose_backend_cannot_be_confirmed_is_refused_before_anything_is_made()
+ {
+    let root = Scratch::new();
+    let receiver = Receiver::default();
+    // Main cannot say where a fresh worker would start (no account enabled, an older main, a failed lookup).
+    let (control, asked, _) = ada(
+        &root,
+        Mails::default(),
+        opener_on(receiver.clone(), Value::Null),
+    )
+    .await;
+    *receiver.lock().unwrap() = Some(control.clone());
+    let item = add(&control, "Fix the flaky test", None).await;
+    let (mut args, call) = open(&item, "pre-3");
+    args["worktree"] = json!(true);
+    let refused = control.run("bot1", "momo_session_open", args, call).await;
+    assert!(refused.is_error, "{}", refused.text);
+    assert!(
+        refused.text.contains("unsupported_capability")
+            && refused.text.contains("could not be confirmed"),
+        "{}",
+        refused.text
+    );
+    assert_eq!(count(&asked, "spawnBackend", None), 1);
+    assert_eq!(count(&asked, "spawn", None), 0);
+    assert_eq!(count(&asked, "command", Some("prompt")), 0);
+    assert!(control.items().get(&item).unwrap().work.is_none());
     control.host.port().close();
 }

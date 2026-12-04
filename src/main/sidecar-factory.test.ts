@@ -9,7 +9,7 @@ import { BridgeHealth } from "./bridge-health";
 import { setControlEndpoint } from "./control-socket/env";
 import { SessionKindStore } from "./session-kinds";
 import type { SidecarOptions } from "./sidecar";
-import { freshWorkerBackend, localSidecarFactory } from "./sidecar-factory";
+import { freshPeerTabBackend, freshWorkerBackend, localSidecarFactory } from "./sidecar-factory";
 import type { BotLaunch } from "./sidecar-types";
 
 const ALWAYS = [
@@ -905,5 +905,38 @@ describe("freshWorkerBackend", () => {
 		).toBeUndefined();
 		expect(freshWorkerBackend({ detectedDefaultBackend: none })).toEqual({ kind: "omp" });
 		expect(freshWorkerBackend({ defaultBackend: () => claude, detectedDefaultBackend: none })).toEqual(claude);
+	});
+});
+
+describe("freshPeerTabBackend", () => {
+	const claude = { kind: "provider_cli" as const, provider: "claude_code" as const };
+	const selection = (backend: IpcAgentBackendId) => ({
+		accountId: `acc_${backend.kind}`,
+		backend,
+		modelSpec: "model",
+		subProvider: null,
+		env: {},
+	});
+
+	it("names the default coordinator's backend a paired computer's tab starts on, else stock omp", () => {
+		expect(
+			freshPeerTabBackend({
+				hasRegisteredAccounts: () => true,
+				defaultCoordinatorSelection: () => selection(claude),
+			}),
+		).toEqual(claude);
+		expect(freshPeerTabBackend({})).toEqual({ kind: "omp" });
+	});
+
+	it("knows none while no account is enabled or none is chosen, so the owner's check refuses the worker", () => {
+		expect(
+			freshPeerTabBackend({
+				hasRegisteredAccounts: () => false,
+				defaultCoordinatorSelection: () => selection(claude),
+			}),
+		).toBeUndefined();
+		expect(
+			freshPeerTabBackend({ hasRegisteredAccounts: () => true, defaultCoordinatorSelection: () => undefined }),
+		).toBe(undefined);
 	});
 });

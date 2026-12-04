@@ -256,7 +256,13 @@ import {
 } from "./shell-host/shell-calls";
 import { SidebarProjects } from "./sidebar-projects";
 import type { RecoveryStuck, SidecarManager } from "./sidecar";
-import { deviceLanguage, freshWorkerBackend, type LocalSidecarDeps, localSidecarFactory } from "./sidecar-factory";
+import {
+	deviceLanguage,
+	freshPeerTabBackend,
+	freshWorkerBackend,
+	type LocalSidecarDeps,
+	localSidecarFactory,
+} from "./sidecar-factory";
 import { SidecarPool } from "./sidecar-pool";
 import type { BotLaunch } from "./sidecar-types";
 import { installSlowSteps, loopMaxMs } from "./slow-steps";
@@ -1664,6 +1670,7 @@ const appStartup = app.whenReady().then(async () => {
 		createSidecar: (cwd, kind, fresh, origin, tab) =>
 			createLocalSidecar(cwd, kind, fresh, origin, undefined, undefined, tab),
 		allowsItemPeer: peer => devices.allowsItemPeer(peer),
+		peerTabBackend: () => freshPeerTabBackend(backendSelection),
 		// A paired computer's attached files land in the phones' upload folder (24 h); `webHost` is made later.
 		get uploads() {
 			return hostUploads();

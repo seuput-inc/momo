@@ -1256,3 +1256,39 @@ fn a_redelivery_pass_skips_a_held_receiver() {
     assert_eq!(outbox.kept_for("/s/bot.jsonl").len(), 1);
     assert!(outbox.kept_for("/s/other.jsonl").is_empty());
 }
+
+#[test]
+fn a_look_around_wake_up_is_never_kept_to_be_sent_again_nor_one_an_older_build_kept() {
+    let dir = Dir::new();
+    let file = dir.file("mail-outbox.json");
+    let now = crate::clock::now_ms();
+    let mail = |id: &str, scoped: bool| {
+        let mut details = json!({ "id": id });
+        if scoped {
+            details["turnScope"] = json!("read_only_look_around");
+        }
+        json!({
+            "id": id,
+            "sessionPath": "/s/boss.jsonl",
+            "content": "Look",
+            "details": details,
+            "delivery": { "triggerTurn": true, "aside": false },
+            "at": now,
+        })
+    };
+    // An older build kept a Look around's wake-up: a later pass would start a turn without its scope.
+    std::fs::write(
+        &file,
+        Value::Array(vec![mail("old-look", true)]).to_string(),
+    )
+    .unwrap();
+    let outbox = MailOutbox::new(Some(file.clone()));
+    outbox.keep(mail_entry(&mail("look", true)));
+    outbox.keep(mail_entry(&mail("report", false)));
+    let ids: Vec<String> = outbox.pending().into_iter().map(|entry| entry.id).collect();
+    assert_eq!(ids, vec!["report"]);
+    // Nor does the file keep it for the next launch.
+    let saved: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    assert_eq!(saved.as_array().unwrap().len(), 1);
+    assert_eq!(saved[0]["id"], "report");
+}

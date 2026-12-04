@@ -878,6 +878,35 @@ describe("model quota", () => {
 		expect(r.invoke).toHaveBeenCalledOnce();
 	});
 
+	it("refuses a chat's turn scope from a page before counting it or running it", async () => {
+		const r = await rig();
+		const token = "0123456789abcdef0123456789abcdef";
+		await r.frame({
+			t: "inv",
+			id: 1,
+			ch: IPC_COMMANDS.RPC_COMMAND_FOR_TAB,
+			a: [{ tabId: "t", command: { type: "agent_turn_scope", action: "clear", token }, timeoutMs: 1 }],
+		});
+		await r.frame({
+			t: "inv",
+			id: 2,
+			ch: IPC_COMMANDS.RPC_COMMAND,
+			a: [
+				{
+					command: { type: "agent_turn_scope", action: "start", scope: "read_only_look_around", bot: "b", token },
+					timeoutMs: 1,
+				},
+			],
+		});
+		await r.settle();
+		expect(r.invoke).not.toHaveBeenCalled();
+		expect(r.quota.reserve).not.toHaveBeenCalled();
+		expect(r.socket.frames("res")).toMatchObject([
+			{ id: 1, ok: false, e: { code: "web_forbidden" } },
+			{ id: 2, ok: false, e: { code: "web_forbidden" } },
+		]);
+	});
+
 	it("charges a finished turn's tokens to the device that drove the tab, even while its page is hidden", async () => {
 		const r = await rig();
 		await r.frame({ t: "inv", id: 1, ch: IPC_COMMANDS.RPC_COMMAND_FOR_TAB, a: [{ tabId: "tab-9", ...prompt }] });

@@ -2174,3 +2174,56 @@ fn a_waits_deadline_during_a_test_run_comes_once_that_run_ended() {
     assert_eq!(play.launches.len(), 2);
     assert_eq!(play.runs()[0]["outcome"], "deadline_expired");
 }
+
+#[test]
+fn a_look_around_schedule_stays_its_bot_s_whatever_a_later_save_says() {
+    let mut engine = engine(std::sync::Arc::default());
+    engine.load(None, 0);
+    let draft = |routine: Value| {
+        let mut draft = serde_json::json!({
+            "name": "Ada: Look around", "prompt": "Look", "cwd": "/work",
+            "frequency": { "kind": "interval", "minutes": 60 }, "model": null, "autoApprove": false,
+            "enabled": true, "wakeSession": "/s/boss.jsonl",
+        });
+        if !routine.is_null() {
+            draft["routine"] = routine;
+        }
+        draft
+    };
+    let routine_of = |engine: &Engine, id: &str| {
+        engine.state()["schedules"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|schedule| schedule["id"] == id)
+            .unwrap()
+            .get("routine")
+            .cloned()
+    };
+    let look = serde_json::json!({ "kind": "look_around", "bot": " bot-1 " });
+    let id = engine.create(&draft(look), None, 0).unwrap();
+    let kept = serde_json::json!({ "kind": "look_around", "bot": "bot-1" });
+    assert_eq!(routine_of(&engine, &id), Some(kept.clone()));
+    // An edit that drops it or names another bot changes nothing.
+    for routine in [
+        Value::Null,
+        serde_json::json!({ "kind": "look_around", "bot": "bot-2" }),
+    ] {
+        let save = serde_json::json!({ "action": "save", "id": id, "draft": draft(routine) });
+        engine.command(&save, None, None, 0).unwrap();
+        assert_eq!(routine_of(&engine, &id), Some(kept.clone()));
+    }
+    // An ordinary schedule never becomes one by an edit, and an unknown kind is never saved.
+    let plain = engine.create(&draft(Value::Null), None, 0).unwrap();
+    let save = serde_json::json!({ "action": "save", "id": plain, "draft": draft(serde_json::json!({ "kind": "look_around", "bot": "bot-1" })) });
+    engine.command(&save, None, None, 0).unwrap();
+    assert_eq!(routine_of(&engine, &plain), None);
+    let odd = engine
+        .create(
+            &draft(serde_json::json!({ "kind": "anything", "bot": "bot-1" })),
+            None,
+            0,
+        )
+        .unwrap();
+    assert_eq!(routine_of(&engine, &odd), None);
+}

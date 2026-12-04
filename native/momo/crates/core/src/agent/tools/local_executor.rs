@@ -551,6 +551,21 @@ async fn exec_run_command(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
+    // A turn held to reading (`permission_scope::scoped_arguments`): git writes no lock and runs no helper.
+    if args
+        .get(crate::agent::permission_scope::READ_ONLY_ENV_ARG)
+        .and_then(Value::as_bool)
+        == Some(true)
+    {
+        for name in crate::agent::permission_scope::READ_ONLY_ENV_REMOVED {
+            cmd.env_remove(name);
+        }
+        cmd.envs(
+            crate::agent::permission_scope::read_only_shell_env()
+                .iter()
+                .copied(),
+        );
+    }
 
     #[cfg(unix)]
     crate::sys::own_group(cmd.as_std_mut());
@@ -759,6 +774,29 @@ mod tests {
                 .output
                 .contains("[truncated: showing 2 of 4 entries]")
         );
+    }
+
+    #[tokio::test]
+    async fn a_command_of_a_turn_held_to_reading_runs_with_git_kept_from_locks_and_helpers() {
+        let ws = tempfile::tempdir().unwrap();
+        let executor = LocalToolExecutor::with_root(ws.path());
+        #[cfg(windows)]
+        let command = "echo [%GIT_OPTIONAL_LOCKS%][%GIT_CONFIG_KEY_1%]";
+        #[cfg(not(windows))]
+        let command = "echo [$GIT_OPTIONAL_LOCKS][$GIT_CONFIG_KEY_1]";
+        let input = json!({ "command": command });
+        let scope = Some(crate::agent::types::TurnPermissionScope::ReadOnlyLookAround);
+        // What a direct API's held turn executes, whatever the model sent.
+        let held = crate::agent::permission_scope::scoped_arguments(scope, "run_command", &input);
+        let res = executor
+            .execute(invoke(ws.path(), "run_command", held))
+            .await
+            .unwrap();
+        assert!(!res.is_error, "{}", res.output);
+        assert!(res.output.contains("[0][diff.external]"), "{}", res.output);
+        // An ordinary turn's command runs as it always did.
+        let free = crate::agent::permission_scope::scoped_arguments(None, "run_command", &input);
+        assert_eq!(free, input);
     }
 
     #[tokio::test]

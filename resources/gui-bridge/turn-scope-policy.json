@@ -1,21 +1,70 @@
 {
 	"scope": "read_only_look_around",
 	"refusal": "This Look around only reads: {what} is refused for this turn (read_only_look_around). Read, then record what you found with momo_bot {\"action\":\"suggest\"}.",
-	"readTools": ["read", "grep", "glob", "find", "lsp", "ast_grep", "web_search", "read_file", "list_dir"],
+	"shellHint": "Read-only git runs as `git --no-optional-locks -c core.fsmonitor=false log|show --no-ext-diff --no-textconv --no-show-signature …`, `… diff --no-ext-diff --no-textconv …` or `… status`, and gh as `gh pr view|list|checks|diff …` or `gh issue view|list …`, with no shell operators.",
+	"readTools": ["read", "grep", "glob", "find", "ast_grep", "web_search", "read_file", "list_dir"],
+	"actionTools": {
+		"lsp": {
+			"actions": [
+				"capabilities",
+				"definition",
+				"diagnostics",
+				"hover",
+				"implementation",
+				"references",
+				"status",
+				"symbols",
+				"type_definition",
+				"document_symbols",
+				"workspace_symbols",
+				"incoming_calls",
+				"outgoing_calls"
+			],
+			"refusedArgs": ["apply", "new_name", "payload"]
+		}
+	},
 	"shellTools": ["bash", "run_command"],
+	"shellMetacharacters": "&|;<>()$`\\%^!{}[]*?~#\r\n",
 	"shellCommands": [
-		["git", "log"],
-		["git", "show"],
-		["git", "diff"],
-		["git", "status"],
-		["gh", "pr", "view"],
-		["gh", "pr", "list"],
-		["gh", "pr", "checks"],
-		["gh", "pr", "diff"],
-		["gh", "issue", "view"],
-		["gh", "issue", "list"]
+		{
+			"prefix": ["git", "--no-optional-locks", "-c", "core.fsmonitor=false", "log"],
+			"requires": ["--no-ext-diff", "--no-textconv", "--no-show-signature"]
+		},
+		{
+			"prefix": ["git", "--no-optional-locks", "-c", "core.fsmonitor=false", "show"],
+			"requires": ["--no-ext-diff", "--no-textconv", "--no-show-signature"]
+		},
+		{
+			"prefix": ["git", "--no-optional-locks", "-c", "core.fsmonitor=false", "diff"],
+			"requires": ["--no-ext-diff", "--no-textconv"]
+		},
+		{ "prefix": ["git", "--no-optional-locks", "-c", "core.fsmonitor=false", "status"], "requires": [] },
+		{ "prefix": ["gh", "pr", "view"], "requires": [] },
+		{ "prefix": ["gh", "pr", "list"], "requires": [] },
+		{ "prefix": ["gh", "pr", "checks"], "requires": [] },
+		{ "prefix": ["gh", "pr", "diff"], "requires": [] },
+		{ "prefix": ["gh", "issue", "view"], "requires": [] },
+		{ "prefix": ["gh", "issue", "list"], "requires": [] }
 	],
-	"shellArgsRefused": ["--output", "--ext-diff", "--exec", "--web"],
+	"shellArgsRefused": [
+		"-c",
+		"-C",
+		"-O",
+		"-w",
+		"--config-env",
+		"--exec",
+		"--exec-path",
+		"--ext-diff",
+		"--git-dir",
+		"--open-files-in-pager",
+		"--output",
+		"--paginate",
+		"--show-signature",
+		"--textconv",
+		"--upload-pack",
+		"--web",
+		"--work-tree"
+	],
 	"controlTools": {
 		"momo_sessions": null,
 		"momo_session_read": null,

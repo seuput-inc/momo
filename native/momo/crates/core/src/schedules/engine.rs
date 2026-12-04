@@ -1860,6 +1860,20 @@ impl Engine {
             None => None,
         };
         let mut clean = super::draft::clean(draft);
+        // The routine a schedule was made for never changes: an edit keeps the saved one and adds none, so a Look
+        // around stays one whatever a later save says (`agentctl/runtime/wake.rs`).
+        match existing
+            .and_then(|at| self.schedules[at].get("routine"))
+            .cloned()
+        {
+            Some(kept) => {
+                clean.insert("routine".into(), kept);
+            }
+            None if existing.is_some() => {
+                clean.shift_remove("routine");
+            }
+            None => {}
+        }
         // A saved edit keeps what the Settings dialog does not show: the session a wake-up goes to.
         if !clean.contains_key("wakeSession")
             && let Some(kept) = existing.and_then(|at| self.schedules[at].get("wakeSession"))

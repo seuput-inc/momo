@@ -107,15 +107,20 @@ impl BackendId {
             HarnessCapability::LiveInstructionUpdate => {
                 matches!(self, Self::Omp | Self::DirectApi(_))
             }
-            // Held at the host's tool boundary: omp's bridge `tool_call` guard (`gui-bridge/turn-scope.ts`) and the
-            // direct API's own tool loop (`backends/direct_api.rs`). A provider CLI runs its tools itself.
-            HarnessCapability::ReadOnlyLookAround => {
-                matches!(self, Self::Omp | Self::DirectApi(_))
-            }
+            // A whole Look around: the scope and its wake-up taken in one step by omp's bridge (`turn-scope.ts` guard,
+            // `agent-control.ts` delivery) and the bot's `momo_bot suggest`. A direct API's tool loop holds the scope
+            // (`holds_turn_scope`) but takes no wake-up mail and has no `momo_bot`; a provider CLI runs its tools.
+            HarnessCapability::ReadOnlyLookAround => matches!(self, Self::Omp),
             HarnessCapability::PtyWorker => {
                 matches!(self, Self::ProviderCli(ProviderCliKind::GenericPty))
             }
         }
+    }
+
+    /// Whether a turn of this backend can be held to a host-issued [`TurnPermissionScope`] at its tool boundary (omp's
+    /// bridge guard, a direct API's own tool loop): the half of [`HarnessCapability::ReadOnlyLookAround`] a lane checks.
+    pub const fn holds_turn_scope(self) -> bool {
+        matches!(self, Self::Omp | Self::DirectApi(_))
     }
 
     /// Returns the coarse backend family.

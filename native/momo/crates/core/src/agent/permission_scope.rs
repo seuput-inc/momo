@@ -3,9 +3,9 @@
 //! `tool_call` guard), the direct API's tool loop (`backends/direct_api.rs`) and the core's control-tool boundary
 //! (`agentctl::service::AgentControl::run`). Both sides check the cases in `permission_scope_cases.json`.
 //!
-//! [`TurnPermissionScope::ReadOnlyLookAround`] lets a turn read (files, searches, a short list of read-only
-//! `git`/`gh` commands without any shell operator, redirection or substitution) and record the bot's suggestions;
-//! every write, mutating command, external post, worker launch and anything not named is refused.
+//! [`TurnPermissionScope::ReadOnlyLookAround`] lets a turn read (files, searches, read-only LSP queries, a short list
+//! of `git`/`gh` commands in their safe form with no character a shell or `cmd.exe` interprets) and record the bot's
+//! suggestions; every write, mutating command, external post, worker launch and anything not named is refused.
 
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
@@ -23,12 +23,33 @@ const POLICY_JSON: &str =
 struct Policy {
     scope: String,
     refusal: String,
+    /// How the read-only commands are written, added to a refused command's words.
+    shell_hint: String,
     read_tools: Vec<String>,
+    /// A tool that both reads and writes, by its `action`: the actions that only read, and arguments that write.
+    action_tools: BTreeMap<String, ActionTool>,
     shell_tools: Vec<String>,
-    shell_commands: Vec<Vec<String>>,
+    /// Characters a POSIX shell or `cmd.exe` gives a meaning: refused anywhere in a command, quoted or not.
+    shell_metacharacters: String,
+    shell_commands: Vec<ShellCommand>,
     shell_args_refused: Vec<String>,
     /// A control tool and the actions it may take (`None`: any, it only reads).
     control_tools: BTreeMap<String, Option<Vec<String>>>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ActionTool {
+    actions: Vec<String>,
+    refused_args: Vec<String>,
+}
+
+#[derive(Deserialize)]
+struct ShellCommand {
+    /// The words it starts with, the safe global options of `git` included.
+    prefix: Vec<String>,
+    /// Words it must hold besides (a diff that runs no helper).
+    requires: Vec<String>,
 }
 
 fn policy() -> &'static Policy {
@@ -57,10 +78,30 @@ pub fn tool_refusal(scope: TurnPermissionScope, tool: &str, input: &Value) -> Op
             if policy.read_tools.iter().any(|name| name == tool) {
                 return None;
             }
+            if let Some(gated) = policy.action_tools.get(tool) {
+                let action = input.get("action").and_then(Value::as_str);
+                let reads = action.is_some_and(|action| gated.actions.iter().any(|a| a == action));
+                let writes = gated.refused_args.iter().any(|arg| {
+                    input
+                        .get(arg)
+                        .is_some_and(|value| !matches!(value, Value::Null | Value::Bool(false)))
+                });
+                return (!reads || writes).then(|| {
+                    refusal(&match action {
+                        Some(action) => format!("{tool} {action}"),
+                        None => tool.to_owned(),
+                    })
+                });
+            }
             if policy.shell_tools.iter().any(|name| name == tool) {
                 let command = input.get("command").and_then(Value::as_str).unwrap_or("");
-                return (!read_only_command(command))
-                    .then(|| refusal(&format!("the command `{}`", one_line(command))));
+                return (!read_only_command(command)).then(|| {
+                    format!(
+                        "{} {}",
+                        refusal(&format!("the command `{}`", one_line(command))),
+                        policy.shell_hint
+                    )
+                });
             }
             control_refusal(scope, tool, input.get("action").and_then(Value::as_str))
         }
@@ -93,6 +134,41 @@ pub fn control_refusal(
     }
 }
 
+/// The arguments a tool call `scope` lets run executes with: a shell command gets [`read_only_shell_env`]
+/// (`READ_ONLY_ENV_ARG`), whatever the model sent.
+pub fn scoped_arguments(scope: Option<TurnPermissionScope>, tool: &str, input: &Value) -> Value {
+    let mut input = input.clone();
+    if scope.is_some()
+        && policy().shell_tools.iter().any(|name| name == tool)
+        && let Some(fields) = input.as_object_mut()
+    {
+        fields.insert(READ_ONLY_ENV_ARG.to_owned(), Value::Bool(true));
+    }
+    input
+}
+
+/// The argument that has a direct API's `run_command` run with [`read_only_shell_env`].
+pub const READ_ONLY_ENV_ARG: &str = "momo_read_only_env";
+
+/// What a command under a read-only scope runs with, besides the words the policy allows: git takes no lock, runs no
+/// external diff, fsmonitor hook or system config, and Windows finds no program in the working folder first.
+pub fn read_only_shell_env() -> &'static [(&'static str, &'static str)] {
+    &[
+        ("GIT_OPTIONAL_LOCKS", "0"),
+        ("GIT_CONFIG_NOSYSTEM", "1"),
+        ("GIT_PAGER", "cat"),
+        ("GIT_CONFIG_COUNT", "2"),
+        ("GIT_CONFIG_KEY_0", "core.fsmonitor"),
+        ("GIT_CONFIG_VALUE_0", "false"),
+        ("GIT_CONFIG_KEY_1", "diff.external"),
+        ("GIT_CONFIG_VALUE_1", ""),
+        ("NoDefaultCurrentDirectoryInExePath", "1"),
+    ]
+}
+
+/// Variables a command under a read-only scope runs without.
+pub const READ_ONLY_ENV_REMOVED: &[&str] = &["GIT_EXTERNAL_DIFF", "GIT_DIR", "GIT_WORK_TREE"];
+
 fn one_line(text: &str) -> String {
     let line: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
     if line.chars().count() > 80 {
@@ -102,10 +178,15 @@ fn one_line(text: &str) -> String {
     }
 }
 
-/// The words of a POSIX shell command line, or None when it holds anything but plain words: an operator, a
-/// redirection, a substitution, an escape or an unclosed quote. Single quotes take everything literally; double
-/// quotes refuse `$`, `` ` `` and `\`, which expand there.
+/// The words of a command line, or None when it holds a character a POSIX shell or `cmd.exe` gives a meaning
+/// (`shellMetacharacters`, quoted or not) or an unclosed quote. Quotes only group words.
 fn plain_words(command: &str) -> Option<Vec<String>> {
+    if command
+        .chars()
+        .any(|c| policy().shell_metacharacters.contains(c))
+    {
+        return None;
+    }
     let mut words = Vec::new();
     let mut word = String::new();
     let mut in_word = false;
@@ -118,27 +199,15 @@ fn plain_words(command: &str) -> Option<Vec<String>> {
                     in_word = false;
                 }
             }
-            '\'' => {
+            '\'' | '"' => {
                 in_word = true;
                 loop {
                     match chars.next()? {
-                        '\'' => break,
+                        inner if inner == c => break,
                         inner => word.push(inner),
                     }
                 }
             }
-            '"' => {
-                in_word = true;
-                loop {
-                    match chars.next()? {
-                        '"' => break,
-                        '$' | '`' | '\\' => return None,
-                        inner => word.push(inner),
-                    }
-                }
-            }
-            ';' | '&' | '|' | '<' | '>' | '(' | ')' | '$' | '`' | '\\' | '\n' | '\r' | '{'
-            | '}' | '*' | '?' | '~' | '#' | '!' => return None,
             other => {
                 in_word = true;
                 word.push(other);
@@ -151,22 +220,34 @@ fn plain_words(command: &str) -> Option<Vec<String>> {
     Some(words)
 }
 
-/// Whether `command` is one of the policy's read-only commands, given as plain words.
+/// Whether `command` is one of the policy's read-only commands: plain words, a listed start, the words it requires,
+/// and none of the refused arguments after its start.
 pub fn read_only_command(command: &str) -> bool {
     let policy = policy();
     let Some(words) = plain_words(command) else {
         return false;
     };
-    let listed = policy.shell_commands.iter().any(|prefix| {
-        words.len() >= prefix.len() && prefix.iter().zip(&words).all(|(want, got)| want == got)
-    });
+    let Some(listed) = policy.shell_commands.iter().find(|listed| {
+        words.len() >= listed.prefix.len()
+            && listed
+                .prefix
+                .iter()
+                .zip(&words)
+                .all(|(want, got)| want == got)
+    }) else {
+        return false;
+    };
+    let rest = &words[listed.prefix.len()..];
     listed
-        && !words.iter().any(|word| {
+        .requires
+        .iter()
+        .all(|required| rest.iter().any(|word| word == required))
+        && !rest.iter().any(|word| {
             policy.shell_args_refused.iter().any(|refused| {
                 word == refused
                     || word
                         .strip_prefix(refused.as_str())
-                        .is_some_and(|rest| rest.starts_with('='))
+                        .is_some_and(|tail| tail.starts_with('='))
             })
         })
 }
