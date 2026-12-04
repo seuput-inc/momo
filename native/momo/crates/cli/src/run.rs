@@ -189,9 +189,7 @@ fn request_text(result: Option<&Value>) -> String {
         get("action")
     );
     if let Some(receipt) = field(result, "receipt").and_then(Value::as_str) {
-        out.push_str(&format!(
-            "\n{receipt}"
-        ));
+        out.push_str(&format!("\n{receipt}"));
     }
     if let Some(error) = field(result, "error").filter(|error| error.is_object()) {
         out.push_str(&format!(
@@ -212,14 +210,8 @@ fn request_text(result: Option<&Value>) -> String {
                 .join(" ")
         });
         match argv {
-            Some(argv) => out.push_str(&format!(
-                "\nnext: {argv} ({})",
-                js_str(step.get("why"))
-            )),
-            None => out.push_str(&format!(
-                "\nnext: {}",
-                js_str(step.get("why"))
-            )),
+            Some(argv) => out.push_str(&format!("\nnext: {argv} ({})", js_str(step.get("why")))),
+            None => out.push_str(&format!("\nnext: {}", js_str(step.get("why")))),
         }
     }
     out
@@ -257,9 +249,7 @@ fn terminal_text(result: Option<&Value>) -> String {
                 )
             })
             .collect::<Vec<_>>()
-            .join(
-                "\n",
-            );
+            .join("\n");
     }
     let Some(doc) = result else {
         return "undefined".into();
@@ -282,9 +272,7 @@ fn terminal_text(result: Option<&Value>) -> String {
                 ""
             }
         ));
-        return out.join(
-            "\n",
-        );
+        return out.join("\n");
     }
     format!("terminal {} {}", js_str(doc.get("id")), status(doc))
 }
@@ -337,9 +325,7 @@ fn forward_text(doc: &Value) -> String {
             ""
         }
     ));
-    out.join(
-        "\n",
-    )
+    out.join("\n")
 }
 
 fn set_path(target: &mut Map<String, Value>, path: &[&str], value: Value) {
@@ -927,12 +913,7 @@ pub fn run(argv: &[String], io: &mut Io) -> i32 {
             return EXIT_OK;
         };
         if command.json {
-            put(
-                io.stdout,
-                &format!(
-                    "{doc}\n"
-                ),
-            );
+            put(io.stdout, &format!("{doc}\n"));
         } else {
             put(io.stdout, &line(forward_text(&doc)));
         }
