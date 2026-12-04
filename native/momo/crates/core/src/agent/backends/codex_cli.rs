@@ -258,10 +258,35 @@ pub fn build_codex_exec_command(
         args.push("-c".to_owned());
         args.push(format!("service_tier={}", toml_basic_string(tier)));
     }
+    if spec.ephemeral {
+        // A throwaway session (automatic titles) offers the model no shell, web search or image tool; its empty
+        // scratch folder and the read-only sandbox hold whatever is left.
+        for feature in [
+            "shell_tool",
+            "unified_exec",
+            "web_search_request",
+            "view_image_tool",
+        ] {
+            args.extend(["-c".to_owned(), format!("features.{feature}=false")]);
+        }
+    }
     if effective_resume.is_some() {
         args.push("resume".to_owned());
     }
     args.push("--json".to_owned());
+    if spec.ephemeral {
+        // No rollout in Codex's own history, no trust check of the scratch folder (not a Git repository: Codex 0.173
+        // exits 1 without it), and none of the user's config.toml (its MCP servers, tools and hooks); sign-in still
+        // comes from CODEX_HOME.
+        args.extend(
+            [
+                "--ephemeral",
+                "--skip-git-repo-check",
+                "--ignore-user-config",
+            ]
+            .map(str::to_owned),
+        );
+    }
 
     let effective_model = turn
         .model_override
@@ -2434,7 +2459,8 @@ impl AgentAdapter for CodexCliAdapter {
         let mode = self.transport_for(spec.approval_mode);
         let caps = Self::capabilities_for(mode);
         let sessions = Arc::clone(&self.sessions);
-        let journal_store = self.journal_store.clone();
+        // A throwaway session keeps no journal.
+        let journal_store = self.journal_store.clone().filter(|_| !spec.ephemeral);
         let app_server = self.app_server.clone();
         Box::pin(async move {
             // A CLI that is missing is installed now (a new chat, a resumed one, a bot or a worker alike).
@@ -3269,6 +3295,63 @@ mod tests {
             None,
         )
         .map(|built| built.args)
+    }
+
+    /// An automatic title's throwaway session runs in a scratch folder that is no Git repository: Codex skips its
+    /// repository check, writes no rollout, reads none of the user's config and offers no shell, web or image tool.
+    /// An ordinary session gets none of that.
+    #[test]
+    fn a_throwaway_exec_skips_the_git_check_keeps_no_rollout_and_gets_no_tools() {
+        let mut spec = SessionSpec::new("momo-title-1", "/tmp/momo-title-x");
+        spec.model = Some("gpt-5.4-mini".to_owned());
+        spec.approval_mode = ApprovalMode::ReadOnly;
+        spec.ephemeral = true;
+        let args = build_codex_exec_command(
+            PathBuf::from("codex"),
+            &spec,
+            &TurnInput::text("hi"),
+            None,
+            false,
+            None,
+        )
+        .unwrap()
+        .args;
+        assert_eq!(
+            args,
+            [
+                "exec",
+                "--sandbox",
+                "read-only",
+                "-c",
+                "features.shell_tool=false",
+                "-c",
+                "features.unified_exec=false",
+                "-c",
+                "features.web_search_request=false",
+                "-c",
+                "features.view_image_tool=false",
+                "--json",
+                "--ephemeral",
+                "--skip-git-repo-check",
+                "--ignore-user-config",
+                "--model",
+                "gpt-5.4-mini",
+                "-C",
+                "/tmp/momo-title-x",
+                "-",
+            ]
+        );
+        for mode in [ApprovalMode::ReadOnly, ApprovalMode::AutoApprove] {
+            let plain = exec_argv(mode, None).unwrap();
+            for flag in [
+                "--ephemeral",
+                "--skip-git-repo-check",
+                "--ignore-user-config",
+                "features.shell_tool=false",
+            ] {
+                assert!(!plain.iter().any(|a| a == flag), "{flag} in {plain:?}");
+            }
+        }
     }
 
     /// Fast and Ultrafast reach Codex as its own `service_tier` (`priority` / `ultrafast`): `-c` on the parent

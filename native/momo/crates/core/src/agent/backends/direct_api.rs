@@ -1815,7 +1815,8 @@ impl AgentAdapter for DirectApiAdapter {
         let backend = self.id();
         let caps = self.capabilities();
         let sessions = Arc::clone(&self.sessions);
-        let journal_store = self.journal_store.clone();
+        // A throwaway session keeps no journal.
+        let journal_store = self.journal_store.clone().filter(|_| !spec.ephemeral);
         Box::pin(async move {
             if let Some(resume) = &spec.resume
                 && resume.backend != backend
@@ -1960,6 +1961,13 @@ impl AgentAdapter for DirectApiAdapter {
             .map(|rt| self.resolve_api_key(&rt.spec));
         Box::pin(async move {
             let runtime = runtime?;
+            // A throwaway session (automatic titles) offers the model no tool: the request carries none, and a tool
+            // call it makes anyway ends the turn below (`tools.is_empty()`), never run.
+            let tools = if runtime.spec.ephemeral {
+                Vec::new()
+            } else {
+                tools
+            };
             let api_key = match api_key_res {
                 Some(res) => res?,
                 None => None,
@@ -2915,6 +2923,69 @@ mod tests {
                 .as_str()
                 .unwrap()
                 .contains("hello from momo workspace")
+        );
+    }
+
+    /// An automatic title's throwaway session: the request carries no tool, a tool call the model makes anyway is
+    /// never run (one round, the file never read), and no journal is written.
+    #[tokio::test]
+    async fn a_throwaway_session_sends_no_tools_and_never_runs_a_tool_call() {
+        let ws = tempfile::tempdir().unwrap();
+        fs::write(ws.path().join("hello.txt"), "secret\n").unwrap();
+        let journals = tempfile::tempdir().unwrap();
+        let round = concat!(
+            "event: message_start\n",
+            "data: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_t\",\"model\":\"claude-haiku-4-5\",\"usage\":{\"input_tokens\":20}}}\n\n",
+            "event: content_block_start\n",
+            "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"tu_1\",\"name\":\"read_file\"}}\n\n",
+            "event: content_block_delta\n",
+            "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"path\\\":\\\"hello.txt\\\"}\"}}\n\n",
+            "event: message_delta\n",
+            "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"tool_use\"},\"usage\":{\"output_tokens\":10}}\n\n",
+            "event: message_stop\n",
+            "data: {\"type\":\"message_stop\"}\n\n",
+        )
+        .to_owned();
+        let transport = Arc::new(ScriptedSseTransport::new(vec![round.clone(), round]));
+        let executor = Arc::new(LocalToolExecutor::with_root(ws.path()));
+        assert!(!executor.list_tools().is_empty());
+        let adapter = DirectApiAdapter::new(DirectApiProvider::Anthropic, executor)
+            .with_api_key("sk-ant-title-test")
+            .with_transport(Arc::clone(&transport) as Arc<dyn SseTransport>)
+            .with_journal_store(Arc::new(JournalStore::new(journals.path())));
+        let mut spec = SessionSpec::new("momo-title-1", ws.path());
+        spec.approval_mode = ApprovalMode::ReadOnly;
+        spec.ephemeral = true;
+        let mut session = adapter.start(spec).await.unwrap();
+        let mut rx = session.take_events().unwrap();
+        adapter
+            .send_turn(&session, TurnInput::text("Name this chat"))
+            .await
+            .unwrap();
+        let mut events = Vec::new();
+        while let Some(ev) = rx.recv().await {
+            let done = matches!(ev, AgentEvent::TurnFinished { .. });
+            events.push(ev);
+            if done {
+                break;
+            }
+        }
+        let requests = transport.captured();
+        assert_eq!(requests.len(), 1, "no second round runs a tool's result");
+        assert!(
+            requests[0].body.get("tools").is_none(),
+            "{}",
+            requests[0].body
+        );
+        assert!(!events.iter().any(|ev| matches!(
+            ev,
+            AgentEvent::ToolCallFinished { output: Some(out), .. } if out.contains("secret")
+        )));
+        assert!(
+            fs::read_dir(journals.path())
+                .map(|entries| entries.count() == 0)
+                .unwrap_or(true),
+            "no journal of a throwaway session"
         );
     }
 

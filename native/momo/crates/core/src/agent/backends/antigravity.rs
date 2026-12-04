@@ -2861,6 +2861,21 @@ async fn ensure_acp_session(
                 if let (Some(method), Some(id)) = (non_empty_str(obj, "method"), id_val) {
                     if method == "session/request_permission" {
                         let params = obj.get("params").cloned().unwrap_or(Value::Null);
+                        // A throwaway session (automatic titles) uses no tool: every request is refused here, never
+                        // shown or granted.
+                        if runtime_sup.spec.ephemeral {
+                            let _ = send_acp_frame(
+                                &stdin_tx_sup,
+                                &acp_permission_response_frame(
+                                    id.clone(),
+                                    &params,
+                                    &ApprovalDecision::Deny {
+                                        reason: Some("This session uses no tools".to_owned()),
+                                    },
+                                ),
+                            );
+                            continue;
+                        }
                         if runtime_sup.replaying_history.load(Ordering::SeqCst) {
                             let _ = send_acp_frame(
                                 &stdin_tx_sup,
@@ -3477,7 +3492,9 @@ impl AgentAdapter for AntigravityCliAdapter {
         let backend = self.id();
         let caps = self.capabilities();
         let sessions = Arc::clone(&self.sessions);
-        let journal_store = self.journal_store.clone();
+        // A throwaway session keeps no journal. agy itself keeps its conversation (ACP has no delete; `session/close`
+        // at stop is all it offers), so an automatic title's lives on only in agy's own list.
+        let journal_store = self.journal_store.clone().filter(|_| !spec.ephemeral);
         Box::pin(async move {
             // A CLI that is missing is installed now (a new chat, a resumed one, a bot or a worker alike).
             let (binary, is_windows, cli_hold) =
@@ -5312,6 +5329,38 @@ done"#,
         assert!(!dir.path().join("edited.txt").exists());
         let rpc_log = std::fs::read_to_string(dir.path().join("rpc.log")).unwrap();
         assert!(rpc_log.contains(r#""modeId":"plan""#), "{rpc_log}");
+        assert!(rpc_log.contains(r#""optionId":"reject-once""#), "{rpc_log}");
+        adapter.stop(&mut session).await.unwrap();
+    }
+
+    /// An automatic title's throwaway session: even in Ask, a tool request is refused at once, never shown as a card
+    /// and never run.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn acp_throwaway_session_refuses_every_tool_request_without_card() {
+        let dir = tempfile::tempdir().unwrap();
+        let body = fake_acp_script(dir.path(), "execute");
+        let adapter = AntigravityCliAdapter::with_binary(fake_agy(dir.path(), "1.5.23", &body));
+        let mut spec = SessionSpec::new("momo-title-1", dir.path());
+        spec.approval_mode = ApprovalMode::Ask;
+        spec.ephemeral = true;
+        let mut session = adapter.start(spec).await.unwrap();
+        let mut events = session.take_events().unwrap();
+
+        adapter
+            .send_turn(&session, TurnInput::text("name this chat"))
+            .await
+            .unwrap();
+        let seen = until_finished(&mut events).await;
+
+        assert!(
+            !seen
+                .iter()
+                .any(|e| matches!(e, AgentEvent::ApprovalRequested { .. })),
+            "{seen:?}"
+        );
+        assert!(!dir.path().join("edited.txt").exists());
+        let rpc_log = std::fs::read_to_string(dir.path().join("rpc.log")).unwrap();
         assert!(rpc_log.contains(r#""optionId":"reject-once""#), "{rpc_log}");
         adapter.stop(&mut session).await.unwrap();
     }

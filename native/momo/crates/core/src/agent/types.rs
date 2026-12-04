@@ -604,6 +604,11 @@ pub struct SessionSpec {
     pub speed: SpeedMode,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
+    /// A throwaway session (automatic session titles, `sidecar::auto_title`): it leaves nothing behind (no Momo
+    /// journal, no session in the backend's own history where the backend can skip it) and the model gets no tool,
+    /// and a tool call it makes anyway is never run.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ephemeral: bool,
 }
 
 impl SessionSpec {
@@ -627,6 +632,7 @@ impl SessionSpec {
             initial_history: Vec::new(),
             speed: SpeedMode::Standard,
             effort: None,
+            ephemeral: false,
         }
     }
 

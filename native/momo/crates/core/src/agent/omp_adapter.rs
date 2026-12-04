@@ -37,7 +37,20 @@ pub fn build_omp_command(
 ) -> CliCommandSpec {
     let mut args = vec!["--mode".to_owned(), "rpc-ui".to_owned()];
 
-    if let Some(entry) = bridge_entry {
+    if spec.ephemeral {
+        // A throwaway session (automatic titles): stock saves no session file, and offers no tool (`--no-tools` with
+        // no `--tools` list), extension, skill or LSP; no bridge rides along.
+        args.extend(
+            [
+                "--no-session",
+                "--no-tools",
+                "--no-extensions",
+                "--no-skills",
+                "--no-lsp",
+            ]
+            .map(str::to_owned),
+        );
+    } else if let Some(entry) = bridge_entry {
         args.push("-e".to_owned());
         args.push(entry.to_string_lossy().into_owned());
     }
@@ -520,6 +533,30 @@ mod tests {
                 "--model",
                 "anthropic/claude-sonnet-4",
                 "--no-title",
+            ]
+        );
+    }
+
+    /// An automatic title asked of an OMP `fastHelper`: stock keeps no session file, offers no tool, extension, skill
+    /// or LSP, and no bridge loads.
+    #[test]
+    fn a_throwaway_session_saves_nothing_and_loads_no_tools_or_bridge() {
+        let mut spec = SessionSpec::new("momo-title-1", PathBuf::from("/tmp/momo-title-x"));
+        spec.model = Some("anthropic/claude-haiku-4-5".to_owned());
+        spec.ephemeral = true;
+        let bridge = PathBuf::from("/app/resources/gui-bridge/index.ts");
+        assert_eq!(
+            build_omp_command(PathBuf::from("omp"), &spec, None, Some(&bridge), false).args,
+            [
+                "--mode",
+                "rpc-ui",
+                "--no-session",
+                "--no-tools",
+                "--no-extensions",
+                "--no-skills",
+                "--no-lsp",
+                "--model",
+                "anthropic/claude-haiku-4-5",
             ]
         );
     }
