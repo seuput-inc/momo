@@ -24,7 +24,7 @@ import type { RpcGitStatus } from "../../../shared/rpc-types";
 import { useT } from "../../lib/i18n";
 import { sessionRun } from "../../lib/session-run";
 import { tabSignalPresentation } from "../../lib/tab-signal";
-import { LOCAL_SUMMARIES, useHostedSessionsStore } from "../../stores/hosted-sessions";
+import { tabSummary, useHostedSessionsStore } from "../../stores/hosted-sessions";
 import { useTabsStore } from "../../stores/tabs";
 import { toastError } from "../../stores/toast";
 import { useUiStore } from "../../stores/ui";
@@ -43,14 +43,10 @@ export function WorktreeCloseDialog() {
 	const tab = useTabsStore(state => state.tabs.find(entry => entry.id === prompt?.tabId));
 	const closeTab = useTabsStore(state => state.closeTab);
 	// The summary of the computer that runs the session can say it runs before this tab's own signal does.
-	const hostRuns = useHostedSessionsStore(state => {
-		const sessionPath = tab?.sessionPath;
-		if (!sessionPath) return false;
-		const summary = state.summaries[tab.device ?? LOCAL_SUMMARIES]?.sessions.find(
-			entry => entry.sessionPath === sessionPath,
-		);
-		return sessionRun(summary).signal?.active === true;
-	});
+	// A tab whose omp has named no file yet is found by its id, the host's `rtab` (`tabSummary`).
+	const hostRuns = useHostedSessionsStore(
+		state => tab !== undefined && sessionRun(tabSummary(state, tab)).signal?.active === true,
+	);
 
 	const [query, setQuery] = useState<QueryState>({ phase: "loading" });
 	const [busy, setBusy] = useState(false);

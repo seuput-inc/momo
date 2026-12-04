@@ -8,6 +8,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { RpcCommand, RpcResponse } from "../../../shared/rpc-types";
+import { unsavedSessionKey } from "../../../shared/session-summary";
 import { I18nProvider, translate } from "../../lib/i18n";
 import { LOCAL_SUMMARIES, useHostedSessionsStore } from "../../stores/hosted-sessions";
 import { useTabsStore } from "../../stores/tabs";
@@ -234,6 +235,57 @@ describe("WorktreeCloseDialog", () => {
 		expect(close).not.toHaveBeenCalled();
 		expect(commandForTab.mock.calls.some(([, command]) => command.type === "worktree_remove")).toBe(false);
 		expect(useUiStore.getState().worktreeClosePrompt).toEqual({ tabId: "a", rejectIfBusy: true });
+	});
+
+	it("holds both choices for an unsaved remote child once its host's summary says it runs", async () => {
+		const commandForTab = vi.fn(async (_tabId: string, command: RpcCommand): Promise<RpcResponse> => {
+			if (command.type === "worktree_removal_preview") return ok(command, { identity: IDENTITY, work: workOf() });
+			if (command.type === "get_git_status")
+				return ok(command, { isRepo: true, branch: "omp/gui/fix", staged: 0, unstaged: 0, untracked: 0 });
+			if (command.type === "worktree_remove") return ok(command, { removed: true });
+			return { type: "response", command: command.type, success: false, error: "not under test" };
+		});
+		stubTabs(commandForTab);
+		// A paired host's child tab whose omp has named no session file yet.
+		useTabsStore.setState(state => ({
+			tabs: state.tabs.map(entry => (entry.id === "a" ? { ...entry, device: "host-1" } : entry)),
+		}));
+		useUiStore.setState({ worktreeClosePrompt: { tabId: "a", rejectIfBusy: true } });
+		await mountDialog();
+		const close = (window as unknown as { omp: { tabs: { close: ReturnType<typeof vi.fn> } } }).omp.tabs.close;
+		expect(document.querySelector("[data-worktree-close-running]")).toBeNull();
+
+		// The host summarizes it under its own tab id (`rtab`, this tab's id) and says it runs; the tab here is ready.
+		act(() =>
+			useHostedSessionsStore.setState({
+				summaries: {
+					"host-1": {
+						version: "t.1",
+						sessions: [
+							{
+								sessionPath: unsavedSessionKey("a"),
+								tabId: "a",
+								cwd: WORKTREE_PATH,
+								kind: "agent",
+								status: "running",
+								agents: [],
+							},
+						],
+					},
+				},
+			}),
+		);
+		await flush();
+		expect(useTabsStore.getState().tabs.find(entry => entry.id === "a")?.status).toBe("ready");
+		expect(document.querySelector("[data-worktree-close-running]")).not.toBeNull();
+		const button = (label: string) =>
+			Array.from(document.querySelectorAll("button")).find(entry => entry.textContent?.includes(label));
+		expect(button(translate("worktreeClose.keep"))?.disabled).toBe(true);
+		expect(button(translate("worktreeClose.delete"))?.disabled).toBe(true);
+		await clickButton(translate("worktreeClose.keep"));
+		await clickButton(translate("worktreeClose.delete"));
+		expect(close).not.toHaveBeenCalled();
+		expect(commandForTab.mock.calls.some(([, command]) => command.type === "worktree_remove")).toBe(false);
 	});
 
 	it("Delete & close of a guarded close removes the checkout, then closes the tab with rejectIfBusy", async () => {
