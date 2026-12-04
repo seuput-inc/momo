@@ -9,6 +9,7 @@
 import { useEffect } from "react";
 import { create } from "zustand";
 import type { MobileWebRequest, MobileWebState, WebBlockedInfo, WebDeviceInfo } from "../../shared/mobile-web";
+import { pageMayUse } from "../web/runtime";
 import { toastError } from "./toast";
 
 export interface MobileWebStore {
@@ -45,13 +46,19 @@ export const useMobileWebStore = create<MobileWebStore>()(set => ({
 	reset: () => set({ state: null, devices: null, blocked: null, loadError: null, revision: 0, devicesRevision: 0 }),
 }));
 
-/** Read the state, the devices and the blocks from main; a push that lands meanwhile wins over the reply. */
+/**
+ * Read the state, the devices and the blocks from main; a push that lands meanwhile wins over the reply. The device
+ * and block lists are the computer's (`pairing-admin`, ipc-policy.ts): a paired web page, which is never granted that,
+ * reads only the state and never asks for what the host refuses (`web_forbidden` on every visit of Devices &
+ * connections, live QA Dec 2026).
+ */
 export async function loadMobileWeb(): Promise<void> {
 	const { revision, devicesRevision } = useMobileWebStore.getState();
+	const admin = pageMayUse("pairing-admin");
 	const [state, devices, blocked] = await Promise.allSettled([
 		window.omp.mobileWeb.getState(),
-		window.omp.mobileWeb.devices.list(),
-		window.omp.mobileWeb.devices.blocked(),
+		admin ? window.omp.mobileWeb.devices.list() : null,
+		admin ? window.omp.mobileWeb.devices.blocked() : null,
 	]);
 	const store = useMobileWebStore.getState();
 	if (state.status === "fulfilled") {
@@ -59,8 +66,9 @@ export async function loadMobileWeb(): Promise<void> {
 	} else if (store.revision === revision) {
 		store.setLoadError(state.reason);
 	}
-	if (devices.status === "fulfilled" && store.devicesRevision === devicesRevision) store.applyDevices(devices.value);
-	if (blocked.status === "fulfilled") store.applyBlocked(blocked.value);
+	if (devices.status === "fulfilled" && devices.value && store.devicesRevision === devicesRevision)
+		store.applyDevices(devices.value);
+	if (blocked.status === "fulfilled" && blocked.value) store.applyBlocked(blocked.value);
 }
 
 /** Send one request; the reply is the new state, a failure is a toast. */
@@ -105,22 +113,25 @@ export function useMobileWebSync(): void {
 	useEffect(() => {
 		const api = window.omp.mobileWeb;
 		const offState = api.onState(state => useMobileWebStore.getState().applyState(state));
+		const admin = pageMayUse("pairing-admin");
 		const offDevices = api.devices.onChanged(devices => {
 			useMobileWebStore.getState().applyDevices(devices);
+			if (!admin) return;
 			void api.devices.blocked().then(
 				blocked => useMobileWebStore.getState().applyBlocked(blocked),
 				() => {},
 			);
 		});
 		void loadMobileWeb();
-		void api.command({ action: "watch", on: true }).then(
-			state => useMobileWebStore.getState().applyState(state),
-			() => {},
-		);
+		if (admin)
+			void api.command({ action: "watch", on: true }).then(
+				state => useMobileWebStore.getState().applyState(state),
+				() => {},
+			);
 		return () => {
 			offState();
 			offDevices();
-			void api.command({ action: "watch", on: false }).catch(() => {});
+			if (admin) void api.command({ action: "watch", on: false }).catch(() => {});
 		};
 	}, []);
 }
