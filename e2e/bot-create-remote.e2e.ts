@@ -91,9 +91,8 @@ test("creating a template bot writes only to the selected loopback profile (desk
 		expect(path.dirname(await fs.realpath(bot.folder))).toBe(path.join(owner.root, BOTS_FOLDER));
 		expect(await fs.realpath(home)).toContain(`${owner.env.PI_CODING_AGENT_DIR}${path.sep}`);
 		expect(await fs.readFile(path.join(bot.folder, "SOUL.md"), "utf8")).toContain("dependencies");
-		expect(
-			await fs.readFile(path.join(bot.folder, ".omp", "skills", "dependency-upgrade", "SKILL.md"), "utf8"),
-		).not.toBe("");
+		expect(await fs.readFile(path.join(bot.folder, "skills", "dependency-upgrade", "SKILL.md"), "utf8")).not.toBe("");
+		await expect(fs.lstat(path.join(bot.folder, ".omp", "skills"))).rejects.toMatchObject({ code: "ENOENT" });
 		// A fresh template has no memory facts. Save one through the app rather than pre-seeding either profile.
 		const memory = "Use Monday for dependency reports.";
 		await host.evaluate(
