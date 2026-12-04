@@ -389,12 +389,18 @@ export const createToolsStore = () => {
 				}
 			}
 			const trailingIndex = trailingMessage ? messages.lastIndexOf(trailingMessage) : -1;
+			const running = options?.runningCallIds;
+			// A steer committed while the step's calls run does not end the step, as
+			// long as the host still runs one of them; a prompt after a step that ended
+			// starts a new turn and leaves that step's calls aborted.
+			const stepRuns = trailingUnanswered.some(key => running?.includes(callIdOfEntryKey(key)));
 			if (
 				options?.turnIsLive &&
 				trailingIndex >= 0 &&
-				messages.slice(trailingIndex + 1).every(message => message.role === "toolResult")
+				messages
+					.slice(trailingIndex + 1)
+					.every(message => message.role === "toolResult" || (stepRuns && message.role === "user"))
 			) {
-				const running = options.runningCallIds;
 				for (const key of trailingUnanswered) {
 					const entry = tools.get(key);
 					if (!entry) continue;

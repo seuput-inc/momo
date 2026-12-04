@@ -67,6 +67,8 @@ let streaming = false;
 let served: AgentMessage[] = [];
 /** What `get_state` says runs now (`runningToolCallIds`): a non-omp lane's, absent from stock's. */
 let runningIds: string[] | undefined;
+/** Runs as `get_transcript_page` is asked: live events that reach the window while the transcript is read. */
+let onTranscriptRead: (() => void) | undefined;
 let root: Root | undefined;
 let host: HTMLElement;
 
@@ -106,7 +108,12 @@ function installOmp(): void {
 	Object.assign(window, {
 		omp: {
 			events,
-			rpc: { command: async (command: RpcCommand) => respond(command) },
+			rpc: {
+				command: async (command: RpcCommand) => {
+					if (command.type === "get_transcript_page") onTranscriptRead?.();
+					return respond(command);
+				},
+			},
 			sidecar: { getStatus: async () => ({ status: "ready", cwd: "/repo" }) },
 			sessions: { consumePendingOpen: async () => null },
 			system: { notify: () => {} },
@@ -175,6 +182,7 @@ afterEach(async () => {
 	streaming = false;
 	served = [];
 	runningIds = undefined;
+	onTranscriptRead = undefined;
 	deliver = () => {};
 	useMessagesStore.getState().reset();
 	useSessionStore.getState().reset();
@@ -312,6 +320,11 @@ function endedMessages(frames: AgentSessionEvent[]): AgentMessage[] {
 function toolEntries() {
 	const state = useToolsStore.getState();
 	return new Map([...state.finishedTools, ...state.liveTools]);
+}
+
+/** The status of call `id`'s latest entry. */
+function statusOf(id: string) {
+	return toolEntries().get(useToolsStore.getState().entryKeyForCallId(id))?.status;
 }
 
 /** The entry the running card previews live (`selectLiveStep` over every call the store holds). */
@@ -494,6 +507,112 @@ describe("a window that opens a step's two calls mid-turn", () => {
 		]);
 		const ids = entryOrder();
 		expect(new Set(ids).size).toBe(ids.length);
+	});
+});
+
+describe("a window that opens a step's two calls after a prompt sent mid-turn", () => {
+	// Item 176 delta review round 3, BLOCKER 1: the person steers while `sleep 10` runs; the steer is committed after
+	// the step, and the step's calls still run.
+	const frames = fixture("agent-live-work-two-calls.json");
+	const first = upTo(frames, isType("tool_execution_start"));
+	const steer: AgentMessage = {
+		role: "user",
+		content: [{ type: "text", text: "README 다음에 LICENSE도 읽어줘" }],
+		timestamp: 1800000100003,
+		entryId: "direct:s3:e-steer",
+	};
+
+	it("shows the call the host runs as running and the other waiting", async () => {
+		served = [...endedMessages(frames.slice(0, first)), steer];
+		streaming = true;
+		runningIds = ["call_sleep"];
+		await open();
+		await act(async () => hydrateSession());
+		expect(statusOf("call_sleep")).toBe("running");
+		expect(statusOf("call_readme")).toBe("pending");
+		expect(liveStepEntry()?.args).toEqual({ command: "sleep 10" });
+		const card = [...host.querySelectorAll("section.omp-execution-group")].find(section =>
+			section.textContent?.includes("sleep 10"),
+		);
+		expect(card?.getAttribute("data-state")).toBe("running");
+	});
+});
+
+describe("a window whose transcript read live events overtook", () => {
+	// Item 176 delta review round 3, BLOCKER 2: while the window reads the tab, the first of three calls ends and
+	// the second starts. The third, `TODO.md`, has not started and must not show as running.
+	const at = Date.now() - 1_000;
+	const call = (id: string, name: string, args: Record<string, unknown>) => ({
+		type: "toolCall" as const,
+		id,
+		name,
+		arguments: args,
+	});
+	const user: AgentMessage = {
+		role: "user",
+		content: [{ type: "text", text: "테스트하고 TODO를 읽어줘" }],
+		timestamp: at,
+		entryId: "direct:s4:e-1",
+	};
+	const step: AgentMessage = {
+		role: "assistant",
+		content: [
+			call("call_1", "run_command", { command: "bun run lint" }),
+			call("call_2", "run_command", { command: "bun run test" }),
+			call("call_3", "read_file", { path: "TODO.md" }),
+		],
+		timestamp: at + 1,
+		stopReason: "toolUse",
+		entryId: "direct:s4:e-2",
+	};
+	const result: AgentMessage = {
+		role: "toolResult",
+		toolCallId: "call_1",
+		toolName: "run_command",
+		content: [{ type: "text", text: "ok" }],
+		isError: false,
+		timestamp: at + 2,
+		entryId: "direct:s4:e-3",
+	};
+
+	it("keeps the events' calls and the untouched call waiting", async () => {
+		served = [user, step];
+		streaming = true;
+		runningIds = ["call_1"];
+		const overtake = () =>
+			deliver(
+				[
+					{
+						type: "tool_execution_end",
+						toolCallId: "call_1",
+						toolName: "run_command",
+						result: { content: [{ type: "text", text: "ok" }] },
+						isError: false,
+					},
+					{ type: "message_start", message: result },
+					{ type: "message_end", message: result },
+					{
+						type: "tool_execution_start",
+						toolCallId: "call_2",
+						toolName: "run_command",
+						args: { command: "bun run test" },
+					},
+				] as AgentSessionEvent[],
+				useTabsStore.getState().activeTabId ?? "",
+			);
+		await open();
+		await act(async () => hydrateSession());
+		expect([statusOf("call_1"), statusOf("call_2"), statusOf("call_3")]).toEqual(["running", "pending", "pending"]);
+		// The tab is read again (the window returns to it) and the events reach it while the transcript is read.
+		onTranscriptRead = overtake;
+		await act(async () => hydrateSession());
+		expect(statusOf("call_1")).toBe("done");
+		expect(statusOf("call_2")).toBe("running");
+		expect(statusOf("call_3")).toBe("pending");
+		expect(liveStepEntry()?.args).toEqual({ command: "bun run test" });
+		expect(transcript().running).toBe(true);
+		expect(transcript().cardText).toContain("bun run test");
+		expect(transcript().cardText).not.toContain("TODO.md");
 	});
 });
 
