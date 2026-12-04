@@ -1,5 +1,27 @@
 # Changelog
 
+## [0.7.6] - 2026-12-05
+
+모든 백엔드에서 턴마다 추론 강도를 자동으로 고르고, 이미지로 질문하고, Git 워크트리를 만들고 정리할 수 있습니다.
+
+- 새 봇은 `~/.momo/bots`에, 봇의 스킬은 `<bot>/skills`에, 채팅은 `~/momo/chats`에 저장합니다. 새 워크트리는 `~/momo/workspaces/<repo>/<name>`에 만들고, 기본 브랜치 접두사로 직접 시작한 작업에는 `momo/`, 에이전트 작업에는 `momo/agent/`를 씁니다. 기존 `~/.omp/bots`의 봇과 `~/.omp/wt/gui-*` 워크트리도 계속 사용할 수 있습니다.
+- omp가 설치되지 않은 컴퓨터에서도 Claude Code, Codex, Antigravity, 직접 API 탭에서 워크트리를 만들고 Git 상태와 diff를 확인하고 변경을 스테이징하거나 커밋할 수 있습니다. 새 워크트리와 예전 워크트리 모두 탭을 닫을 때 보관하거나 삭제할 수 있고, 삭제할 변경 사항이 있으면 먼저 보여 줍니다.
+- OMP와 마찬가지로 제공자 CLI와 직접 API에서도 추론 강도의 기본값이 ‘자동’입니다. 입력창과 설정 › 오케스트레이션에서 ‘자동’ 또는 모델이 지원하는 고정 단계를 고를 수 있고, 중복되던 ‘기본값’ 항목을 없앴습니다.
+- 이미지를 지원하는 모델을 쓰면 Antigravity, Claude Code, Codex, 직접 API, OMP에 그림 한 장이나 여러 장을 글과 함께 또는 그림만 보낼 수 있습니다. 요청이 전달되기 전에 거절되면 오류와 함께 초안이 바로 복원돼 수정하고 다시 보낼 수 있습니다.
+- CLI에서 `momo agent-context`로 사용 가능한 명령을 확인하고, `momo skills get`으로 스킬을 읽고, `momo worktree ps`와 `momo worktree show`로 작업공간을 조회할 수 있습니다. `momo request show ID`는 요청 처리 결과를 보여 주고, `momo read SESSION --cursor CURSOR`는 지난번에 읽은 곳부터 대화를 이어 읽습니다. `momo terminal list|read|wait`로 터미널 목록과 출력을 보거나 종료를 기다릴 수 있습니다.
+- 봇의 ‘둘러보기’는 읽기 전용으로 실행되고, 백엔드가 필요한 기능을 지원하지 않으면 시작 전에 이유를 알려 줍니다. CLI 세션의 JSONL 기록에는 입력 접수와 턴 종료를 확인할 수 있는 체크포인트가 남습니다.
+
+<!-- en -->
+
+Every backend can now choose reasoning effort per turn, take questions with images, and create and clean up Git worktrees.
+
+- New bots live in `~/.momo/bots`, their skills in `<bot>/skills`, and chats in `~/momo/chats`. New worktrees use `~/momo/workspaces/<repo>/<name>`. Branches default to `momo/` for tasks you start and `momo/agent/` for agent tasks. Existing bots in `~/.omp/bots` and worktrees in `~/.omp/wt/gui-*` remain accessible.
+- Claude Code, Codex, Antigravity and direct API tabs can create worktrees, inspect Git status and diffs, stage changes and commit even without omp installed. When closing a tab, you can keep or delete either a new or a legacy worktree. Momo shows changes that deletion would discard.
+- Provider CLIs and direct APIs now default to Auto reasoning effort, as OMP does. In the composer and Settings › Orchestration, choose Auto or a fixed level supported by the model. The duplicate Default option is gone.
+- With an image-capable model, send one or more images with text or on their own through Antigravity, Claude Code, Codex, direct APIs or OMP. If a request is rejected before dispatch, the composer shows the error and restores the draft immediately so you can edit and resend.
+- In the CLI, use `momo agent-context` to see the available commands, `momo skills get` to read a skill, and `momo worktree ps` or `momo worktree show` to inspect workspaces. `momo request show ID` reports the outcome of a request. `momo read SESSION --cursor CURSOR` reads forward from where you left off. Use `momo terminal list|read|wait` to list terminals, read their output or wait for an exit.
+- Bot Look Around runs read-only. If a backend lacks a required capability, Momo gives the reason before starting. CLI session journals now include JSONL checkpoints for input acceptance and turn completion.
+
 ## [0.7.5] - 2026-12-05
 
 Claude 모델 선택기가 실제 버전 이름을 보여 주고, 연결한 컴퓨터에서 다른 백엔드 탭을 열 때 나던 오류와 omp 19.4.1 호환성 문제를 고쳤습니다.
