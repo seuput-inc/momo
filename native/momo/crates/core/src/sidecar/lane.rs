@@ -503,6 +503,9 @@ pub struct OpenParams {
     pub items_file: Option<String>,
     /// The journal of the person's queued messages (`held_queue.rs`); absent: kept in memory only (tests).
     pub held_queue_file: Option<String>,
+    /// Where a tab on another backend keeps its last prompt suggestion (`suggest_kept.rs`); absent: not kept (tests).
+    #[serde(default)]
+    pub suggest_file: Option<String>,
     pub start_slow_ms: Option<u64>,
     pub entry_id_timeout_ms: Option<u64>,
     pub tuning: Option<Tuning>,
@@ -893,6 +896,8 @@ pub struct Lane {
     suggest: super::suggest::Suggest,
     /// How long one suggestion request may take ([`super::suggest::TIMEOUT`]; a test shortens it).
     suggest_timeout: Duration,
+    /// Where the last suggestion is kept across a relaunch (`suggest_kept.rs`).
+    suggest_file: Option<std::path::PathBuf>,
 }
 
 fn now_ms() -> u64 {
@@ -1082,7 +1087,11 @@ impl Lane {
                 ..super::suggest::Suggest::default()
             },
             suggest_timeout: super::suggest::TIMEOUT,
+            suggest_file: params.suggest_file.map(Into::into),
         };
+        if !is_omp {
+            lane.suggest_restore();
+        }
         // R14: An OMP lane's handoff lives in its authority (`handoff.rs`); an agent backend's adapter takes its own.
         if is_omp {
             lane.handoff.stage(params.initial_history);
@@ -2593,10 +2602,13 @@ impl Lane {
     /// `new_session` (⌘N) on a tab of another backend: the backend starts again on a fresh conversation in the tab's own
     /// folder (`AgentBackend::begin_new_session`), and main hydrates the empty tab from the answer, as after omp's.
     fn agent_new_session(&mut self, seq: u64, request: &Value, reply: StockReply) {
+        let old_session = self.suggest_session();
         if let Err(fault) = self.agent.begin_new_session() {
             let _ = reply.send(Err(fault));
             return;
         }
+        // Nothing the old conversation was suggested for stays, in memory or on disk.
+        self.suggest_start_over(&old_session);
         self.set_tab_session(None, true);
         // The old conversation's handle goes from main and the pool too, before anything starts: a backend whose new
         // conversation has no handle until its first prompt (Antigravity) would otherwise reopen the old one after a
@@ -3614,8 +3626,6 @@ impl Lane {
         if !self.agent.is_omp() {
             if let Ok(request) = serde_json::from_str::<Value>(command.get()) {
                 if request["type"] == "new_session" {
-                    self.suggest.cancel();
-                    self.suggest.last = None;
                     self.agent_new_session(seq, &request, reply);
                     return;
                 }
@@ -5347,6 +5357,7 @@ mod codex_r10_lane_tests {
             agent,
             suggest: super::super::suggest::Suggest::default(),
             suggest_timeout: super::super::suggest::TIMEOUT,
+            suggest_file: None,
         }
     }
 

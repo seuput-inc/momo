@@ -197,6 +197,16 @@ impl AgentTranscriptBridge {
         self.turn_messages.clear();
     }
 
+    /// A new conversation (⌘N): nothing of the old one stays, neither its history (handed to the next backend start
+    /// and read by the prompt suggestion) nor a prompt recorded but not yet sent. Entry ids keep counting, so no id of
+    /// the old conversation is ever reused.
+    pub(super) fn start_over(&mut self) {
+        self.reset();
+        self.pending_users.clear();
+        self.history.clear();
+        self.version += 1;
+    }
+
     /// R8 P1-6: Extracts profile-neutral `(role, content)` conversation turns from accumulated
     /// history so a cross-account/cross-runtime switch can hand off prior context onto a fresh
     /// CLI thread or Direct API session after discarding a profile-private resume handle.
@@ -3337,7 +3347,7 @@ impl AgentBackend {
         }
         self.resume_handle = None;
         self.handoff_history.clear();
-        self.transcript.reset();
+        self.transcript.start_over();
         self.worker = false;
         self.worker_contract_pending = false;
         self.contract_sent = false;

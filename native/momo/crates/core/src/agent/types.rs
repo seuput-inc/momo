@@ -608,6 +608,12 @@ pub struct SessionSpec {
     /// journal): the lane's prompt-suggestion request (`sidecar/suggest.rs`). A backend without such a switch ignores it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub ephemeral: bool,
+    /// The model gets no tool at all and nothing it asks to run runs: Direct API sends no tool definitions, Claude Code
+    /// starts with `--tools ""` and no MCP server, Codex with its shell tool, MCP servers and web search off, and every
+    /// approval or permission request any backend raises is refused. The lane's prompt-suggestion request
+    /// (`sidecar/suggest.rs`), which only writes text.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub disable_tools: bool,
 }
 
 impl SessionSpec {
@@ -632,6 +638,7 @@ impl SessionSpec {
             speed: SpeedMode::Standard,
             effort: None,
             ephemeral: false,
+            disable_tools: false,
         }
     }
 

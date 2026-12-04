@@ -45,6 +45,7 @@ mod queue_commands;
 mod stop;
 mod stream;
 mod suggest;
+mod suggest_kept;
 #[cfg(test)]
 mod tests;
 mod wsl_boundary;

@@ -1954,7 +1954,13 @@ impl AgentAdapter for DirectApiAdapter {
         let tool_executor = Arc::clone(&self.tool_executor);
         let transport = Arc::clone(&self.transport);
         let approval_callback = self.approval_callback.clone();
-        let tools = tool_executor.list_tools();
+        // A session whose model may use no tool (`SessionSpec::disable_tools`) sends no tool definition, and a tool call
+        // the model writes anyway ends the turn unexecuted (`tools.is_empty()` below).
+        let tools = if runtime.as_ref().is_ok_and(|rt| rt.spec.disable_tools) {
+            Vec::new()
+        } else {
+            tool_executor.list_tools()
+        };
         let api_key_res = runtime
             .as_ref()
             .ok()
@@ -2809,6 +2815,67 @@ mod tests {
         assert_eq!(
             tier(DirectApiProvider::Google, SpeedMode::Fast, "gemini-2.5-pro"),
             None
+        );
+    }
+
+    /// A session without tools (`SessionSpec::disable_tools`, the prompt suggestion) sends no tool definition, and a tool
+    /// call the model writes anyway is never run: the turn ends on it.
+    #[tokio::test]
+    async fn a_session_without_tools_sends_none_and_runs_no_tool_call() {
+        let ws = tempfile::tempdir().unwrap();
+        fs::write(ws.path().join("hello.txt"), "secret workspace text\n").unwrap();
+        let round1 = concat!(
+            "event: message_start\n",
+            "data: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_r1\",\"model\":\"claude-haiku-4-5\",\"usage\":{\"input_tokens\":20}}}\n\n",
+            "event: content_block_start\n",
+            "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"tu_read_1\",\"name\":\"read_file\"}}\n\n",
+            "event: content_block_delta\n",
+            "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"path\\\":\\\"hello.txt\\\"}\"}}\n\n",
+            "event: message_delta\n",
+            "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"tool_use\"},\"usage\":{\"output_tokens\":10}}\n\n",
+            "event: message_stop\n",
+            "data: {\"type\":\"message_stop\"}\n\n",
+        )
+        .to_owned();
+        let transport = Arc::new(ScriptedSseTransport::new(vec![round1]));
+        let executor = Arc::new(LocalToolExecutor::with_root(ws.path()));
+        let adapter = DirectApiAdapter::new(DirectApiProvider::Anthropic, executor)
+            .with_api_key("sk-ant-no-tools")
+            .with_transport(Arc::clone(&transport) as Arc<dyn SseTransport>);
+        let mut spec = SessionSpec::new("momo-suggest", ws.path());
+        spec.ephemeral = true;
+        spec.disable_tools = true;
+        spec.approval_mode = ApprovalMode::ReadOnly;
+        let mut session = adapter.start(spec).await.unwrap();
+        let mut rx = session.take_events().unwrap();
+        adapter
+            .send_turn(&session, TurnInput::text("suggest"))
+            .await
+            .unwrap();
+        let mut events = Vec::new();
+        while let Some(ev) = rx.recv().await {
+            let done = matches!(ev, AgentEvent::TurnFinished { .. });
+            events.push(ev);
+            if done {
+                break;
+            }
+        }
+        let requests = transport.captured();
+        assert_eq!(requests.len(), 1, "one request, no tool round");
+        assert!(
+            requests[0].body.get("tools").is_none(),
+            "{}",
+            requests[0].body
+        );
+        assert!(
+            !events
+                .iter()
+                .any(|ev| matches!(ev, AgentEvent::ToolCallFinished { .. })),
+            "no tool ran: {events:?}"
+        );
+        assert!(
+            !format!("{events:?}").contains("secret workspace text"),
+            "{events:?}"
         );
     }
 

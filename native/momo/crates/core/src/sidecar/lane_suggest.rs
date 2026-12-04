@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 use tokio::sync::watch;
 
 use super::super::suggest::{self, Failure, Own};
+use super::super::suggest_kept;
 use super::{Lane, Msg, now_ms, value_frame};
 use crate::agent::{AgentEvent, TurnFinishReason};
 use crate::server::Fault;
@@ -38,6 +39,43 @@ impl Lane {
         (file, id)
     }
 
+    /// A lane opening on a session whose last suggestion was kept (`suggest_kept.rs`): `get_next_prompt` answers it at
+    /// once, and its moment counts as suggested, so showing the tab asks nothing until a new turn ends.
+    pub(super) fn suggest_restore(&mut self) {
+        let (_, session) = self.suggest_identity();
+        if let Some(last) = suggest_kept::kept(self.suggest_file.as_deref(), &session) {
+            self.suggest.last = Some(last);
+            self.suggest.moment = 1;
+            self.suggest.asked = Some(1);
+        }
+    }
+
+    /// The kept suggestion is stale (a turn starts, a prompt is sent, the switch goes off): a request under way stops
+    /// and nothing of it stays, in memory or on disk.
+    fn suggest_stale(&mut self) {
+        self.suggest.cancel();
+        self.suggest.last = None;
+        let (_, session) = self.suggest_identity();
+        suggest_kept::forget(self.suggest_file.as_deref(), &session);
+    }
+
+    /// ⌘N: the old conversation's suggestion state goes (`session` is its identity, taken before the new session
+    /// dropped its handle); the children main reports stay, they are the board's.
+    pub(super) fn suggest_start_over(&mut self, session: &str) {
+        self.suggest.cancel();
+        suggest_kept::forget(self.suggest_file.as_deref(), session);
+        self.suggest.last = None;
+        self.suggest.moment = 0;
+        self.suggest.asked = None;
+        self.suggest.unavailable = None;
+        self.suggest.drafting = false;
+    }
+
+    /// The session identity [`Self::suggest_start_over`] takes.
+    pub(super) fn suggest_session(&self) -> String {
+        self.suggest_identity().1
+    }
+
     fn emit_suggest_frame(&mut self, mut frame: Value) {
         let (file, id) = self.suggest_identity();
         frame["sessionId"] = json!(id);
@@ -57,7 +95,7 @@ impl Lane {
     pub(super) fn suggest_command(&mut self, request: &Value) -> Option<Result<Value, Fault>> {
         let ty = request.get("type").and_then(Value::as_str)?;
         if TURN_COMMANDS.contains(&ty) {
-            self.suggest.cancel();
+            self.suggest_stale();
             return None;
         }
         let data = match ty {
@@ -67,10 +105,12 @@ impl Lane {
                 if enabled != self.suggest.enabled {
                     self.suggest.enabled = enabled;
                     if enabled {
-                        self.suggest_ask("switch", false);
+                        // Back on (`next_prompt_set` in `next-prompt-engine.ts`): the moment is asked again, even one
+                        // asked before the switch went off.
+                        self.suggest.asked = None;
+                        self.suggest_ask("refresh", true);
                     } else {
-                        self.suggest.cancel();
-                        self.suggest.last = None;
+                        self.suggest_stale();
                         self.emit_suggest_frame(
                             json!({ "type": "next_prompt_update", "status": "cleared" }),
                         );
@@ -139,12 +179,10 @@ impl Lane {
     /// under way; a clean finish is a new moment to suggest for.
     pub(super) fn suggest_on_event(&mut self, event: &AgentEvent) {
         match event {
-            AgentEvent::TurnStarted { .. } => {
-                self.suggest.cancel();
-                self.suggest.last = None;
-            }
+            AgentEvent::TurnStarted { .. } => self.suggest_stale(),
+            // Only a turn that genuinely completed: an `Unknown` end (a backend that could not tell) is no clean end.
             AgentEvent::TurnFinished {
-                reason: TurnFinishReason::Completed | TurnFinishReason::Unknown,
+                reason: TurnFinishReason::Completed,
                 ..
             } => {
                 self.suggest.moment += 1;
@@ -260,6 +298,7 @@ impl Lane {
                 if let Some(file) = file {
                     last["sessionFile"] = json!(file);
                 }
+                suggest_kept::keep(self.suggest_file.as_deref(), &session, &last);
                 self.suggest.last = Some(last);
                 self.emit_suggest_frame(json!({
                     "type": "next_prompt_update",
@@ -278,11 +317,12 @@ impl Lane {
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
     use serde_json::value::RawValue;
-    use tokio::sync::{mpsc, oneshot};
+    use tokio::sync::{Notify, mpsc, oneshot};
 
     use super::super::codex_r10_lane_tests::bare_lane;
     use super::*;
@@ -303,13 +343,16 @@ mod tests {
         Never,
     }
 
-    /// A backend whose sessions answer a turn as `answer` says, recording every spec it started and every stop.
+    /// A backend whose sessions answer a turn as `answer` says, recording every spec it started, every prompt it was
+    /// sent and every stop, and telling `sent` when a turn was sent.
     struct Fake {
         id: BackendId,
         answer: Answer,
         specs: Mutex<Vec<SessionSpec>>,
+        prompts: Mutex<Vec<String>>,
         stops: Mutex<u32>,
         senders: Mutex<Vec<mpsc::Sender<AgentEvent>>>,
+        sent: Notify,
     }
 
     impl Fake {
@@ -318,9 +361,19 @@ mod tests {
                 id,
                 answer,
                 specs: Mutex::new(Vec::new()),
+                prompts: Mutex::new(Vec::new()),
                 stops: Mutex::new(0),
                 senders: Mutex::new(Vec::new()),
+                sent: Notify::new(),
             })
+        }
+
+        fn stops(&self) -> u32 {
+            *self.stops.lock().unwrap()
+        }
+
+        fn started(&self) -> usize {
+            self.specs.lock().unwrap().len()
         }
     }
 
@@ -352,9 +405,11 @@ mod tests {
         fn send_turn<'a>(
             &'a self,
             _session: &'a AgentSession,
-            _input: TurnInput,
+            input: TurnInput,
         ) -> BoxFuture<'a, Result<(), AgentError>> {
             Box::pin(async move {
+                self.prompts.lock().unwrap().push(input.prompt.clone());
+                self.sent.notify_one();
                 let tx = self.senders.lock().unwrap().last().cloned().unwrap();
                 match self.answer {
                     Answer::Lines => {
@@ -408,20 +463,31 @@ mod tests {
         frames: mpsc::UnboundedReceiver<crate::wire::Frame>,
         _keep: mpsc::UnboundedSender<crate::wire::Frame>,
         fake: Arc<Fake>,
+        /// The backend an OMP fast helper role runs on.
+        omp: Arc<Fake>,
         _accounts: tempfile::TempDir,
     }
 
     fn rig(backend: BackendId, answer: Answer) -> Rig {
+        rig_with(backend, answer, |_| {})
+    }
+
+    /// A lane on `backend` whose accounts folder `accounts` fills before the registry reads it.
+    fn rig_with(backend: BackendId, answer: Answer, accounts: impl FnOnce(&Path)) -> Rig {
         let (inbox, rx) = mpsc::unbounded_channel();
         let (events, keep, frames) = Events::capture();
         let fake = Fake::new(backend, answer);
+        let omp = Fake::new(BackendId::Omp, Answer::Lines);
         let mut registry = AdapterRegistry::new();
         registry.register(fake.clone());
+        registry.register(omp.clone());
         let mut agent = AgentBackend::new(backend, Some("model-x".into()), None, None);
         agent.registry = Some(Arc::new(registry));
-        // An empty accounts folder: no fast helper role, so the tab's own backend and model run the request.
-        let accounts = tempfile::tempdir().unwrap();
-        agent.accounts_override = Some(crate::accounts::registry_for_dir(accounts.path()));
+        // An empty accounts folder unless `accounts` fills it: no fast helper role, so the tab's own backend and model
+        // run the request.
+        let dir = tempfile::tempdir().unwrap();
+        accounts(dir.path());
+        agent.accounts_override = Some(crate::accounts::registry_for_dir(dir.path()));
         let mut lane = bare_lane("tab-suggest", inbox, events, agent);
         lane.quiet = false;
         lane.agent.transcript.hydrate_history(
@@ -437,7 +503,8 @@ mod tests {
             frames,
             _keep: keep,
             fake,
-            _accounts: accounts,
+            omp,
+            _accounts: dir,
         }
     }
 
@@ -445,6 +512,14 @@ mod tests {
         AgentEvent::TurnFinished {
             turn_id: None,
             reason: TurnFinishReason::Completed,
+            resume_handle: None,
+        }
+    }
+
+    fn started() -> AgentEvent {
+        AgentEvent::TurnStarted {
+            turn_id: None,
+            model: None,
             resume_handle: None,
         }
     }
@@ -466,15 +541,25 @@ mod tests {
         out
     }
 
+    /// Hands the lane the next suggestion answer (other messages, such as a tab's own backend start, are skipped).
     async fn deliver(rig: &mut Rig) {
-        let msg = tokio::time::timeout(Duration::from_secs(5), rig.rx.recv())
+        loop {
+            let msg = tokio::time::timeout(Duration::from_secs(5), rig.rx.recv())
+                .await
+                .expect("the request ends")
+                .expect("inbox open");
+            if let Msg::AgentSuggestDone(done) = msg {
+                rig.lane.on_suggest_done(*done);
+                return;
+            }
+        }
+    }
+
+    /// Waits until the fake was sent the request's turn: its one-off session has started.
+    async fn until_sent(fake: &Fake) {
+        tokio::time::timeout(Duration::from_secs(5), fake.sent.notified())
             .await
-            .expect("the request ends")
-            .expect("inbox open");
-        let Msg::AgentSuggestDone(done) = msg else {
-            panic!("expected a suggestion answer");
-        };
-        rig.lane.on_suggest_done(*done);
+            .expect("the request's turn is sent");
     }
 
     fn command(lane: &mut Lane, json: &str) -> Value {
@@ -506,14 +591,15 @@ mod tests {
             ready["used"],
             json!({ "model": "model-x", "role": "session" })
         );
-        // One-off, read-only, kept nowhere, in a folder of its own, and stopped.
+        // One-off, read-only, without tools, kept nowhere, in a folder of its own, and stopped.
         let specs = rig.fake.specs.lock().unwrap().clone();
         assert_eq!(specs.len(), 1);
         assert!(specs[0].ephemeral);
+        assert!(specs[0].disable_tools);
         assert_eq!(specs[0].approval_mode, crate::agent::ApprovalMode::ReadOnly);
         assert!(specs[0].resume.is_none() && specs[0].initial_history.is_empty());
         assert_ne!(specs[0].cwd, std::path::PathBuf::from("/repo"));
-        assert_eq!(*rig.fake.stops.lock().unwrap(), 1);
+        assert_eq!(rig.fake.stops(), 1);
         // The composer hydrates it back (`get_next_prompt` → `last`).
         let state = command(&mut rig.lane, r#"{"type":"get_next_prompt"}"#);
         assert_eq!(state["data"]["suggestions"], true);
@@ -535,16 +621,21 @@ mod tests {
         deliver(&mut rig).await;
         let frames = suggest_frames(&mut rig.frames);
         assert!(frames.iter().any(|f| f["status"] == "ready"));
-        assert!(rig.fake.specs.lock().unwrap()[0].ephemeral);
+        let spec = rig.fake.specs.lock().unwrap()[0].clone();
+        assert!(spec.ephemeral && spec.disable_tools);
     }
 
     #[tokio::test]
-    async fn an_aborted_or_failed_turn_suggests_nothing() {
+    async fn only_a_turn_that_completed_suggests() {
         let mut rig = rig(
             BackendId::ProviderCli(ProviderCliKind::Codex),
             Answer::Lines,
         );
-        for reason in [TurnFinishReason::Interrupted, TurnFinishReason::Error] {
+        for reason in [
+            TurnFinishReason::Interrupted,
+            TurnFinishReason::Error,
+            TurnFinishReason::Unknown,
+        ] {
             rig.lane.suggest_on_event(&AgentEvent::TurnFinished {
                 turn_id: None,
                 reason,
@@ -552,22 +643,20 @@ mod tests {
             });
         }
         assert!(rig.lane.suggest.running.is_none());
-        assert!(rig.fake.specs.lock().unwrap().is_empty());
+        assert_eq!(rig.fake.started(), 0);
     }
 
+    /// Cancelled before its task ran: the request never starts a session, so nothing is stopped.
     #[tokio::test]
-    async fn a_new_turn_or_a_keystroke_cancels_the_request_and_drops_its_answer() {
+    async fn a_request_cancelled_before_it_starts_starts_nothing() {
         let mut rig = rig(
             BackendId::ProviderCli(ProviderCliKind::ClaudeCode),
             Answer::Never,
         );
         rig.lane.suggest_on_event(&finished());
         assert!(rig.lane.suggest.running.is_some());
-        rig.lane.suggest_on_event(&AgentEvent::TurnStarted {
-            turn_id: None,
-            model: None,
-            resume_handle: None,
-        });
+        // Synchronously, before the request's task had a chance to run.
+        rig.lane.suggest_on_event(&started());
         assert!(rig.lane.suggest.running.is_none());
         deliver(&mut rig).await;
         assert!(
@@ -575,21 +664,39 @@ mod tests {
                 .iter()
                 .all(|f| f["status"] != "ready")
         );
-        assert_eq!(
-            *rig.fake.stops.lock().unwrap(),
-            1,
-            "the one-off session is stopped"
+        assert_eq!(rig.fake.started(), 0, "no session was started");
+        assert_eq!(rig.fake.stops(), 0, "nothing to stop");
+    }
+
+    /// Cancelled once its session runs: the session is stopped and the answer dropped.
+    #[tokio::test]
+    async fn a_new_turn_or_a_keystroke_cancels_a_running_request_and_stops_its_session() {
+        let mut rig = rig(
+            BackendId::ProviderCli(ProviderCliKind::ClaudeCode),
+            Answer::Never,
         );
+        rig.lane.suggest_on_event(&finished());
+        until_sent(&rig.fake).await;
+        rig.lane.suggest_on_event(&started());
+        assert!(rig.lane.suggest.running.is_none());
+        deliver(&mut rig).await;
+        assert!(
+            suggest_frames(&mut rig.frames)
+                .iter()
+                .all(|f| f["status"] != "ready")
+        );
+        assert_eq!(rig.fake.stops(), 1, "the one-off session is stopped");
 
         // A keystroke: the draft command stops the next request too; an emptied draft asks again.
         rig.lane.suggest_on_event(&finished());
-        assert!(rig.lane.suggest.running.is_some());
+        until_sent(&rig.fake).await;
         command(
             &mut rig.lane,
             r#"{"type":"set_next_prompt_draft","empty":false}"#,
         );
         assert!(rig.lane.suggest.running.is_none());
         deliver(&mut rig).await;
+        assert_eq!(rig.fake.stops(), 2);
         command(
             &mut rig.lane,
             r#"{"type":"set_next_prompt_draft","empty":true}"#,
@@ -614,10 +721,11 @@ mod tests {
             Answer::Never,
         );
         rig.lane.suggest_on_event(&finished());
+        until_sent(&rig.fake).await;
         rig.lane.dispose(Duration::from_millis(1));
         assert!(rig.lane.suggest.running.is_none());
         deliver(&mut rig).await;
-        assert_eq!(*rig.fake.stops.lock().unwrap(), 1);
+        assert_eq!(rig.fake.stops(), 1);
     }
 
     #[tokio::test]
@@ -644,7 +752,7 @@ mod tests {
             r#"{"type":"refresh_next_prompt","reason":"refresh"}"#,
         );
         assert!(rig.lane.suggest.running.is_none());
-        assert!(rig.fake.specs.lock().unwrap().is_empty());
+        assert_eq!(rig.fake.started(), 0);
         // Back on: the moment it skipped is asked.
         command(
             &mut rig.lane,
@@ -656,6 +764,39 @@ mod tests {
                 .iter()
                 .any(|f| f["status"] == "ready")
         );
+    }
+
+    /// Off and back on in the same conversation: the moment already suggested is asked again, as the bridge does.
+    #[tokio::test]
+    async fn the_switch_back_on_asks_again_for_a_moment_already_suggested() {
+        let mut rig = rig(
+            BackendId::ProviderCli(ProviderCliKind::ClaudeCode),
+            Answer::Lines,
+        );
+        rig.lane.suggest_on_event(&finished());
+        deliver(&mut rig).await;
+        assert_eq!(rig.fake.started(), 1);
+        command(
+            &mut rig.lane,
+            r#"{"type":"next_prompt_set","suggestions":false,"inline":true}"#,
+        );
+        assert!(
+            command(&mut rig.lane, r#"{"type":"get_next_prompt"}"#)["data"]
+                .get("last")
+                .is_none()
+        );
+        command(
+            &mut rig.lane,
+            r#"{"type":"next_prompt_set","suggestions":true,"inline":true}"#,
+        );
+        assert!(rig.lane.suggest.running.is_some(), "asked at once");
+        deliver(&mut rig).await;
+        assert_eq!(rig.fake.started(), 2);
+        let ready = suggest_frames(&mut rig.frames)
+            .into_iter()
+            .rfind(|f| f["status"] == "ready")
+            .unwrap();
+        assert_eq!(ready["trigger"], "refresh");
     }
 
     #[tokio::test]
@@ -703,7 +844,7 @@ mod tests {
         deliver(&mut rig).await;
         let frame = suggest_frames(&mut rig.frames).pop().unwrap();
         assert_eq!(frame["reason"], "offline");
-        assert_eq!(*rig.fake.stops.lock().unwrap(), 1);
+        assert_eq!(rig.fake.stops(), 1);
         let state = command(&mut rig.lane, r#"{"type":"get_next_prompt"}"#);
         assert_eq!(state["data"]["unavailable"], "offline");
     }
@@ -735,5 +876,210 @@ mod tests {
         let raw = RawValue::from_string(r#"{"type":"get_next_prompt","id":"g1"}"#.into()).unwrap();
         rig.lane.stock(9, &raw, None, reply);
         answered.await.unwrap().unwrap();
+    }
+
+    /// ⌘N: the next conversation's suggestion reads that conversation only, never a reply of the one before.
+    #[tokio::test]
+    async fn a_new_session_leaves_nothing_of_the_old_conversation_in_the_next_request() {
+        let mut rig = rig(
+            BackendId::ProviderCli(ProviderCliKind::ClaudeCode),
+            Answer::Lines,
+        );
+        rig.lane.agent.transcript.start_over();
+        rig.lane.agent.transcript.hydrate_history(
+            "tab-suggest",
+            vec![
+                json!({ "role": "user", "content": "CSV 내보내기 만들어줘" }),
+                json!({ "role": "assistant", "content": [{ "type": "text", "text": "CSV 내보내기 버튼을 추가했습니다." }] }),
+            ],
+        );
+        rig.lane.suggest_on_event(&finished());
+        deliver(&mut rig).await;
+        assert!(rig.lane.suggest.last.is_some());
+
+        let (reply, answered) = oneshot::channel();
+        let raw = RawValue::from_string(r#"{"type":"new_session","id":"n1"}"#.into()).unwrap();
+        rig.lane.stock(10, &raw, None, reply);
+        answered.await.unwrap().unwrap();
+        assert!(rig.lane.suggest.last.is_none(), "the old suggestion went");
+        assert_eq!(rig.lane.suggest.moment, 0);
+        assert!(
+            rig.lane
+                .agent
+                .transcript
+                .extract_history_messages()
+                .is_empty(),
+            "no message of the old conversation stays"
+        );
+        assert!(
+            rig.lane
+                .agent
+                .build_spec("tab-suggest", "/repo")
+                .initial_history
+                .is_empty(),
+            "nothing of it is handed to the next start"
+        );
+
+        // The new conversation's first turn (its transcript fills only because the old one was emptied).
+        rig.lane.agent.transcript.hydrate_history(
+            "tab-suggest",
+            vec![
+                json!({ "role": "user", "content": "로그인 오류 봐줘" }),
+                json!({ "role": "assistant", "content": [{ "type": "text", "text": "로그인 오류는 토큰 만료 때문이었습니다." }] }),
+            ],
+        );
+        rig.lane.suggest_on_event(&finished());
+        deliver(&mut rig).await;
+        let prompts = rig.fake.prompts.lock().unwrap().clone();
+        let last = prompts.last().unwrap();
+        assert!(last.contains("로그인 오류"), "{last}");
+        assert!(!last.contains("CSV"), "the old conversation leaked: {last}");
+    }
+
+    /// A relaunch: the lane that opens on the session answers its kept suggestion at once and asks nothing for it;
+    /// a turn starting lets it go.
+    #[tokio::test]
+    async fn the_last_suggestion_outlives_a_relaunch_until_a_turn_starts() {
+        let kept = tempfile::tempdir().unwrap();
+        let file = kept.path().join("next-prompt-kept.json");
+        let mut first = rig(
+            BackendId::ProviderCli(ProviderCliKind::ClaudeCode),
+            Answer::Lines,
+        );
+        first.lane.suggest_file = Some(file.clone());
+        first.lane.suggest_on_event(&finished());
+        deliver(&mut first).await;
+        let made = first.lane.suggest.last.clone().unwrap();
+
+        let mut reopened = rig(
+            BackendId::ProviderCli(ProviderCliKind::ClaudeCode),
+            Answer::Lines,
+        );
+        reopened.lane.suggest_file = Some(file.clone());
+        reopened.lane.suggest_restore();
+        let state = command(&mut reopened.lane, r#"{"type":"get_next_prompt"}"#);
+        assert_eq!(state["data"]["last"], made);
+        command(
+            &mut reopened.lane,
+            r#"{"type":"next_prompt_shown","shown":true}"#,
+        );
+        reopened.lane.suggest_ask("shown", false);
+        assert!(
+            reopened.lane.suggest.running.is_none(),
+            "the kept moment is not asked again"
+        );
+
+        reopened.lane.suggest_on_event(&started());
+        let mut again = rig(
+            BackendId::ProviderCli(ProviderCliKind::ClaudeCode),
+            Answer::Lines,
+        );
+        again.lane.suggest_file = Some(file);
+        again.lane.suggest_restore();
+        assert!(again.lane.suggest.last.is_none(), "a turn made it stale");
+    }
+
+    /// Writes one account and the fast helper role on it into an accounts folder.
+    fn fast_helper_on(dir: &Path, account: Value, model: &str, effort: Option<&str>) {
+        std::fs::create_dir_all(dir.join("accounts/omp/fixture")).unwrap();
+        let reg = crate::accounts::AccountRegistry::new(dir);
+        std::fs::write(
+            reg.accounts_file(),
+            json!({ "version": 2, "revision": 0, "accounts": [account] }).to_string(),
+        )
+        .unwrap();
+        let saved = reg.orchestration_update(crate::accounts::OrchestrationConfig {
+            fast_helper: Some(crate::accounts::AccountModelRef {
+                account_id: "omp-fast".into(),
+                model_id: model.into(),
+                sub_provider: None,
+                speed: Default::default(),
+                effort: effort.map(str::to_owned),
+            }),
+            ..crate::accounts::OrchestrationConfig::default()
+        });
+        assert!(saved.ok, "{:?}", saved.error);
+    }
+
+    fn omp_account(state: &str) -> Value {
+        json!({
+            "id": "omp-fast", "kind": "omp", "backend": {"kind": "omp"}, "label": "OMP",
+            "enabled": true, "identity": {},
+            "storageSpec": {"kind": "omp_profile", "isolated": true, "relative_dir": "omp/fixture"},
+            "cachedModels": [{"id": "anthropic/claude-haiku-4-5", "name": "Haiku", "provider": "anthropic",
+                "reasoning": true, "reasoningEfforts": ["low", "high"]}],
+            "status": {"state": state}, "createdAtMs": 1, "updatedAtMs": 1
+        })
+    }
+
+    /// A fast helper role on an OMP account runs the request on that account's omp (with its effort), never on the
+    /// tab's own account.
+    #[tokio::test]
+    async fn an_omp_fast_helper_runs_the_request() {
+        let mut rig = rig_with(
+            BackendId::ProviderCli(ProviderCliKind::ClaudeCode),
+            Answer::Lines,
+            |dir| {
+                fast_helper_on(
+                    dir,
+                    omp_account("ready"),
+                    "anthropic/claude-haiku-4-5",
+                    Some("low"),
+                )
+            },
+        );
+        rig.lane.suggest_on_event(&finished());
+        deliver(&mut rig).await;
+        assert_eq!(rig.fake.started(), 0, "the tab's own account is not billed");
+        let spec = rig.omp.specs.lock().unwrap()[0].clone();
+        assert_eq!(spec.backend, Some(BackendId::Omp));
+        assert_eq!(spec.account_id.as_deref(), Some("omp-fast"));
+        assert_eq!(spec.model.as_deref(), Some("anthropic/claude-haiku-4-5"));
+        assert_eq!(spec.effort.as_deref(), Some("low"));
+        assert!(spec.ephemeral && spec.disable_tools);
+        assert!(spec.isolated_env.contains_key("OMP_AGENT_DIR"));
+        let ready = suggest_frames(&mut rig.frames)
+            .into_iter()
+            .find(|f| f["status"] == "ready")
+            .unwrap();
+        assert_eq!(
+            ready["used"],
+            json!({ "model": "anthropic/claude-haiku-4-5", "role": "fastHelper" })
+        );
+    }
+
+    /// A fast helper that is set but cannot run (its account signed out, removed or off) is a quiet `unavailable`
+    /// naming why, and never falls back to the tab's own account; only an unset role uses the tab's.
+    #[tokio::test]
+    async fn an_unavailable_fast_helper_is_reported_never_replaced_by_the_tabs_account() {
+        let mut rig = rig_with(
+            BackendId::ProviderCli(ProviderCliKind::ClaudeCode),
+            Answer::Lines,
+            |dir| {
+                fast_helper_on(
+                    dir,
+                    omp_account("needs_auth"),
+                    "anthropic/claude-haiku-4-5",
+                    None,
+                )
+            },
+        );
+        rig.lane.suggest_on_event(&finished());
+        let frame = suggest_frames(&mut rig.frames).pop().unwrap();
+        assert_eq!(frame["status"], "unavailable");
+        assert_eq!(frame["reason"], "no_credentials");
+        assert_eq!(rig.fake.started() + rig.omp.started(), 0);
+
+        let mut off = omp_account("ready");
+        off["enabled"] = json!(false);
+        let mut rig = rig_with(
+            BackendId::ProviderCli(ProviderCliKind::ClaudeCode),
+            Answer::Lines,
+            |dir| fast_helper_on(dir, off, "anthropic/claude-haiku-4-5", None),
+        );
+        rig.lane.suggest_on_event(&finished());
+        let frame = suggest_frames(&mut rig.frames).pop().unwrap();
+        assert_eq!(frame["reason"], "no_model");
+        assert_eq!(rig.fake.started() + rig.omp.started(), 0);
     }
 }

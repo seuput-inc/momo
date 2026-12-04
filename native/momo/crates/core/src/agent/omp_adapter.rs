@@ -37,7 +37,17 @@ pub fn build_omp_command(
 ) -> CliCommandSpec {
     let mut args = vec!["--mode".to_owned(), "rpc-ui".to_owned()];
 
-    if let Some(entry) = bridge_entry {
+    // A one-off session (`SessionSpec::ephemeral`) saves no session file; one whose model may use no tool
+    // (`SessionSpec::disable_tools`) gets stock's `--no-tools` (no built-in tool, MCP, extension, custom tool or
+    // memory) and no skills or rules, and loads no extension (stock refuses `-e` beside `--no-tools`).
+    if spec.ephemeral {
+        args.push("--no-session".to_owned());
+    }
+    if spec.disable_tools {
+        args.extend(["--no-tools", "--no-skills", "--no-rules"].map(str::to_owned));
+    }
+
+    if let Some(entry) = bridge_entry.filter(|_| !spec.disable_tools) {
         args.push("-e".to_owned());
         args.push(entry.to_string_lossy().into_owned());
     }
@@ -54,6 +64,11 @@ pub fn build_omp_command(
     if let Some(model) = spec.model.as_deref().filter(|model| !model.is_empty()) {
         args.push("--model".to_owned());
         args.push(model.to_owned());
+    }
+
+    if let Some(level) = spec.effort.as_deref().filter(|level| !level.is_empty()) {
+        args.push("--thinking".to_owned());
+        args.push(level.to_owned());
     }
 
     // Stock omp's own launch flag (`--service-tier`, its OpenAI-family tier); a live tab changes speed through
@@ -522,6 +537,31 @@ mod tests {
                 "--no-title",
             ]
         );
+    }
+
+    /// The prompt suggestion on an OMP fast helper: no session file, stock's `--no-tools` (and no extension, which stock
+    /// refuses beside it, even when the adapter has a bridge), no skills or rules, the role's effort as `--thinking`.
+    #[test]
+    fn a_one_off_session_without_tools_saves_nothing_and_loads_nothing() {
+        let bridge = PathBuf::from("/app/resources/gui-bridge/index.ts");
+        let mut spec = SessionSpec::new("momo-suggest", PathBuf::from("/tmp/momo-suggest-1"));
+        spec.model = Some("anthropic/claude-haiku-4-5".to_owned());
+        let normal =
+            build_omp_command(PathBuf::from("omp"), &spec, None, Some(&bridge), false).args;
+        for flag in ["--no-session", "--no-tools", "--thinking"] {
+            assert!(!normal.iter().any(|arg| arg == flag), "{flag}: {normal:?}");
+        }
+        assert!(normal.iter().any(|arg| arg == "-e"));
+        spec.ephemeral = true;
+        spec.disable_tools = true;
+        spec.effort = Some("low".to_owned());
+        let args = build_omp_command(PathBuf::from("omp"), &spec, None, Some(&bridge), false).args;
+        for flag in ["--no-session", "--no-tools", "--no-skills", "--no-rules"] {
+            assert!(args.iter().any(|arg| arg == flag), "{flag}: {args:?}");
+        }
+        assert!(!args.iter().any(|arg| arg == "-e"), "{args:?}");
+        let at = args.iter().position(|arg| arg == "--thinking").unwrap();
+        assert_eq!(args[at + 1], "low");
     }
 
     #[test]

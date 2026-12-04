@@ -16,16 +16,20 @@
 //! have): the same limits, the reply language of the user's own messages, never an excerpt of what the user typed,
 //! a line in the assistant's voice or one restating the user's last message dropped.
 
+#[path = "suggest_voice.rs"]
+mod voice;
+
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::{Value, json};
-use tokio::sync::watch;
+use tokio::sync::{oneshot, watch};
 
-use crate::accounts::AccountRegistry;
-use crate::agent::adapter::AgentAdapter;
+use crate::accounts::{AccountRegistry, AccountStatus};
+use crate::agent::adapter::{AgentAdapter, AgentSession};
 use crate::agent::registry::AdapterRegistry;
+use crate::agent::speed::SpeedMode;
 use crate::agent::types::{
     AgentError, AgentEvent, ApprovalMode, BackendId, DirectApiConfig, HistoryMessage, SessionSpec,
     TurnFinishReason, TurnInput,
@@ -232,7 +236,7 @@ pub(super) struct Helper {
     pub used: Value,
 }
 
-/// What the tab itself runs on: the fallback when no fast helper is set or it cannot run here.
+/// What the tab itself runs on: the fallback when no fast helper role is set.
 pub(super) struct Own {
     pub backend: BackendId,
     pub account_id: Option<String>,
@@ -242,62 +246,143 @@ pub(super) struct Own {
     pub direct_api: Option<DirectApiConfig>,
 }
 
-/// The fast helper role's account and model when it resolves to a backend this core runs, else the tab's own.
+/// One candidate to run a request on: an account's backend, model and serving options.
+struct Chosen {
+    backend: BackendId,
+    account_id: Option<String>,
+    model: Option<String>,
+    sub_provider: Option<String>,
+    isolated_env: std::collections::BTreeMap<String, String>,
+    direct_api: Option<DirectApiConfig>,
+    speed: SpeedMode,
+    effort: Option<String>,
+}
+
+/// The fast helper role (`OrchestrationConfig.fastHelper`) as this computer can run it now.
+enum FastHelper {
+    /// No role is set: the tab's own account and model run the request.
+    Unconfigured,
+    Ready(Arc<dyn AgentAdapter>, Chosen),
+    /// A role is set but cannot run now (its account removed, disabled, signed out, its CLI missing): the request is a
+    /// quiet `unavailable`, never billed to the tab's own account instead.
+    Unavailable(Failure),
+}
+
+fn fast_helper(registry: &AdapterRegistry, accounts: &AccountRegistry) -> FastHelper {
+    let config = match accounts.orchestration_get() {
+        Ok(config) => config.config,
+        Err(error) => {
+            return FastHelper::Unavailable(Failure::new(
+                "error",
+                format!("the fast helper role could not be read: {error}"),
+            ));
+        }
+    };
+    let Some(role) = config.fast_helper else {
+        return FastHelper::Unconfigured;
+    };
+    let unavailable =
+        |reason, detail: String| FastHelper::Unavailable(Failure::new(reason, detail));
+    let Some(account) = accounts.get_account(&role.account_id) else {
+        return unavailable(
+            "no_model",
+            "the fast helper's account was removed".to_owned(),
+        );
+    };
+    if !account.enabled {
+        return unavailable(
+            "no_model",
+            "the fast helper's account is turned off".to_owned(),
+        );
+    }
+    match &account.status {
+        AccountStatus::Ready => {}
+        AccountStatus::NeedsAuth => {
+            return unavailable(
+                "no_credentials",
+                "the fast helper's account needs signing in again".to_owned(),
+            );
+        }
+        AccountStatus::BinaryMissing => {
+            return unavailable(
+                "no_model",
+                format!(
+                    "{} is not installed",
+                    crate::agent::backend_display_name(account.backend)
+                ),
+            );
+        }
+        AccountStatus::Error { message } => return unavailable("error", message.clone()),
+    }
+    let resolved = match accounts.resolve_session(&role.account_id) {
+        Ok(resolved) => resolved,
+        Err(error) => return unavailable("no_model", error),
+    };
+    let Some(adapter) = registry.get(resolved.backend) else {
+        return unavailable(
+            "no_model",
+            format!("Agent backend `{}` is not registered", resolved.backend),
+        );
+    };
+    let direct_api = match resolved.backend {
+        BackendId::DirectApi(provider) => {
+            resolved
+                .custom_base_url
+                .clone()
+                .map(|base_url| DirectApiConfig {
+                    provider,
+                    base_url: Some(base_url),
+                    api_key_env: None,
+                    max_output_tokens: None,
+                    max_tool_rounds: None,
+                })
+        }
+        _ => None,
+    };
+    FastHelper::Ready(
+        adapter,
+        Chosen {
+            backend: resolved.backend,
+            account_id: Some(resolved.account_id),
+            model: Some(role.model_id),
+            sub_provider: role.sub_provider,
+            isolated_env: resolved.isolated_env,
+            direct_api,
+            speed: role.speed,
+            effort: role.effort,
+        },
+    )
+}
+
+/// The fast helper role's account and model (an OMP account's too, through stock omp without the bridge), else, when
+/// no role is set, the tab's own. A role that is set but cannot run is a [`Failure`], never the tab's account instead.
 pub(super) fn helper(
     registry: &AdapterRegistry,
     accounts: &AccountRegistry,
     own: Own,
     cwd: PathBuf,
 ) -> Result<Helper, Failure> {
-    let fast = accounts
-        .orchestration_get()
-        .ok()
-        .and_then(|config| config.config.fast_helper)
-        .and_then(|role| {
-            let resolved = accounts.resolve_session(&role.account_id).ok()?;
-            // An OMP account runs in omp, whose own bridge suggests; here only a backend this core drives can.
-            if resolved.backend == BackendId::Omp {
-                return None;
-            }
-            let adapter = registry.get(resolved.backend)?;
-            let api_config = match resolved.backend {
-                BackendId::DirectApi(provider) => {
-                    resolved
-                        .custom_base_url
-                        .clone()
-                        .map(|base_url| DirectApiConfig {
-                            provider,
-                            base_url: Some(base_url),
-                            api_key_env: None,
-                            max_output_tokens: None,
-                            max_tool_rounds: None,
-                        })
-                }
-                _ => None,
-            };
-            Some((
-                adapter,
-                Own {
-                    backend: resolved.backend,
-                    account_id: Some(resolved.account_id),
-                    model: Some(role.model_id),
-                    sub_provider: role.sub_provider,
-                    isolated_env: resolved.isolated_env,
-                    direct_api: api_config,
-                },
-                "fastHelper",
-            ))
-        });
-    let (adapter, chosen, role) = match fast {
-        Some(found) => found,
-        None => {
+    let (adapter, chosen, role) = match fast_helper(registry, accounts) {
+        FastHelper::Ready(adapter, chosen) => (adapter, chosen, "fastHelper"),
+        FastHelper::Unavailable(failure) => return Err(failure),
+        FastHelper::Unconfigured => {
             let adapter = registry.get(own.backend).ok_or_else(|| {
                 Failure::new(
                     "no_model",
                     format!("Agent backend `{}` is not registered", own.backend),
                 )
             })?;
-            (adapter, own, "session")
+            let chosen = Chosen {
+                backend: own.backend,
+                account_id: own.account_id,
+                model: own.model,
+                sub_provider: own.sub_provider,
+                isolated_env: own.isolated_env,
+                direct_api: own.direct_api,
+                speed: SpeedMode::Standard,
+                effort: None,
+            };
+            (adapter, chosen, "session")
         }
     };
     let mut spec = SessionSpec::new(format!("momo-suggest-{}", now_ms()), cwd);
@@ -307,9 +392,12 @@ pub(super) fn helper(
     spec.sub_provider = chosen.sub_provider;
     spec.isolated_env = chosen.isolated_env;
     spec.api_config = chosen.direct_api;
+    spec.speed = chosen.speed;
+    spec.effort = chosen.effort;
     spec.approval_mode = ApprovalMode::ReadOnly;
     spec.allow_session_grants = false;
     spec.ephemeral = true;
+    spec.disable_tools = true;
     let model = chosen
         .model
         .filter(|model| !model.is_empty())
@@ -321,8 +409,17 @@ pub(super) fn helper(
     })
 }
 
+/// How long stopping the one-off session may take before it is left to end on its own.
+const STOP_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Stops the one-off session, never waiting longer than [`STOP_TIMEOUT`].
+async fn stop(adapter: &Arc<dyn AgentAdapter>, session: &mut AgentSession) {
+    let _ = tokio::time::timeout(STOP_TIMEOUT, adapter.stop(session)).await;
+}
+
 /// Runs one request: starts the one-off session, sends `prompt`, gathers the reply until its turn ends, and stops the
-/// session whatever happened. `cancel` turning true or [`TIMEOUT`] passing ends it early.
+/// session whatever happened. `cancel` turning true or `timeout` passing ends it early; a request cancelled before its
+/// session started never starts one.
 pub(super) async fn generate(
     helper: Helper,
     prompt: String,
@@ -332,12 +429,19 @@ pub(super) async fn generate(
     let Helper {
         adapter, mut spec, ..
     } = helper;
+    let cancelled_failure = || Failure::new("error", "cancelled");
+    if *cancel.borrow_and_update() {
+        return Err(cancelled_failure());
+    }
     // An empty folder of its own: no AGENTS.md or CLAUDE.md of the project rides along, nothing is there to touch.
     let folder = tempfile::Builder::new()
         .prefix("momo-suggest-")
         .tempdir()
         .map_err(|error| Failure::new("error", error.to_string()))?;
     spec.cwd = folder.path().to_path_buf();
+    let mut turn = TurnInput::text(prompt);
+    turn.speed = Some(spec.speed);
+    turn.effort.clone_from(&spec.effort);
     let deadline = tokio::time::Instant::now() + timeout;
     let cancelled = async move {
         while !*cancel.borrow_and_update() {
@@ -347,20 +451,34 @@ pub(super) async fn generate(
         }
     };
     tokio::pin!(cancelled);
+    // The start runs on its own: a session that starts after the request was cancelled or timed out is stopped there
+    // at once, never left running.
+    let (started_tx, started_rx) = oneshot::channel();
+    let starter = Arc::clone(&adapter);
+    tokio::spawn(async move {
+        if let Err(Ok(mut session)) = started_tx.send(starter.start(spec).await) {
+            stop(&starter, &mut session).await;
+        }
+    });
+    // `biased`: a cancel already signalled wins over a start that is ready at the same time.
     let mut session = tokio::select! {
-        started = adapter.start(spec) => started.map_err(|error| Failure::of(&error))?,
-        () = &mut cancelled => return Err(Failure::new("error", "cancelled")),
+        biased;
+        () = &mut cancelled => return Err(cancelled_failure()),
         () = tokio::time::sleep_until(deadline) => return Err(Failure::new("offline", "timed out")),
+        started = started_rx => match started {
+            Ok(started) => started.map_err(|error| Failure::of(&error))?,
+            Err(_) => return Err(Failure::new("error", "the backend's start ended")),
+        },
     };
     let Some(mut events) = session.take_events() else {
-        let _ = adapter.stop(&mut session).await;
+        stop(&adapter, &mut session).await;
         return Err(Failure::new("error", "the backend gave no event stream"));
     };
     let result = {
         let session = &session;
         let run = async {
             adapter
-                .send_turn(session, TurnInput::text(prompt))
+                .send_turn(session, turn)
                 .await
                 .map_err(|error| Failure::of(&error))?;
             let mut text = String::new();
@@ -378,8 +496,9 @@ pub(super) async fn generate(
                             )),
                         };
                     }
-                    // Nothing is approved for a one-off request: one that wants to act gets no suggestion.
-                    AgentEvent::ApprovalRequested { .. } => {
+                    // The request runs no tool (`SessionSpec::disable_tools`): one that wants to act gets no
+                    // suggestion, and its session stops before anything runs.
+                    AgentEvent::ApprovalRequested { .. } | AgentEvent::ToolCallStarted { .. } => {
                         return Err(Failure::new("refused", "the model asked to use a tool"));
                     }
                     AgentEvent::Error { code, message, .. }
@@ -400,12 +519,13 @@ pub(super) async fn generate(
             Err(Failure::new("error", "the backend ended before its reply"))
         };
         tokio::select! {
-            result = run => result,
-            () = &mut cancelled => Err(Failure::new("error", "cancelled")),
+            biased;
+            () = &mut cancelled => Err(cancelled_failure()),
             () = tokio::time::sleep_until(deadline) => Err(Failure::new("offline", "timed out")),
+            result = run => result,
         }
     };
-    let _ = adapter.stop(&mut session).await;
+    stop(&adapter, &mut session).await;
     drop(folder);
     result
 }
@@ -424,10 +544,7 @@ fn clip(text: &str, max: usize) -> String {
     }
 }
 
-/// A Hangul syllable or jamo.
-fn hangul(c: char) -> bool {
-    matches!(c, '\u{AC00}'..='\u{D7A3}' | '\u{1100}'..='\u{11FF}' | '\u{3130}'..='\u{318F}')
-}
+use voice::{Register, SentMessages, hangul};
 
 /// Korean, Chinese or Japanese script: a word is one or two characters there.
 fn cjk(c: char) -> bool {
@@ -461,46 +578,22 @@ pub(super) fn writes_korean(history: &[HistoryMessage]) -> bool {
     korean > 0 && korean * 2 >= other
 }
 
-/// The Korean register of the user's latest messages (`userRegister`): `Some(true)` polite (존댓말), `Some(false)`
-/// casual (반말), none when neither is the majority.
-pub(super) fn register(history: &[HistoryMessage]) -> Option<bool> {
-    let (mut polite, mut casual) = (0usize, 0usize);
-    for text in typed(history).iter().rev().take(REGISTER_MESSAGES) {
-        let line = text.lines().next().unwrap_or_default();
-        let end: String = line
-            .trim_end_matches(|c: char| !hangul(c) && !c.is_alphanumeric())
-            .chars()
-            .collect();
-        let Some(last) = end.chars().last().filter(|c| hangul(*c)) else {
-            continue;
-        };
-        if end.ends_with("니다") || end.ends_with("니까") || matches!(last, '요' | '죠') {
-            polite += 1;
-        } else if matches!(
-            last,
-            '해' | '줘'
-                | '래'
-                | '지'
-                | '음'
-                | '임'
-                | '야'
-                | '냐'
-                | '자'
-                | '봐'
-                | '어'
-                | '아'
-                | '까'
-                | '고'
-                | '게'
-        ) {
-            casual += 1;
-        }
-    }
-    match polite.cmp(&casual) {
-        std::cmp::Ordering::Greater => Some(true),
-        std::cmp::Ordering::Less => Some(false),
-        std::cmp::Ordering::Equal => None,
-    }
+/// The Korean register of the user's latest messages (`userRegister`): the majority over their latest
+/// [`REGISTER_MESSAGES`] messages that end in one (each read on its first line, else its last); none on a tie.
+fn register(history: &[HistoryMessage]) -> Option<Register> {
+    let ends: Vec<&str> = typed(history)
+        .into_iter()
+        .rev()
+        .filter_map(|text| {
+            let first = text.lines().next().unwrap_or_default();
+            let last = text.lines().last().unwrap_or_default();
+            [first, last]
+                .into_iter()
+                .find(|line| voice::register_of(line).is_some())
+        })
+        .take(REGISTER_MESSAGES)
+        .collect();
+    voice::majority(ends)
 }
 
 /// The request for the moment `history` ends at, or none when there is no reply to follow up. It quotes the
@@ -534,8 +627,10 @@ pub(super) fn request(history: &[HistoryMessage], children: &[Child]) -> Option<
     });
     if korean {
         match register(history) {
-            Some(true) => out.push_str("register: 존댓말 (polite, ending in 요 or 니다)\n"),
-            Some(false) => out.push_str("register: 반말 (casual, never 요 or 니다)\n"),
+            Some(Register::Polite) => {
+                out.push_str("register: 존댓말 (polite, ending in 요 or 니다)\n")
+            }
+            Some(Register::Casual) => out.push_str("register: 반말 (casual, never 요 or 니다)\n"),
             None => {}
         }
     }
@@ -680,10 +775,13 @@ fn fit(line: &str) -> Option<String> {
 }
 
 /// The model's reply → up to [`MAX_CANDIDATES`] one-line candidates, best first, deduplicated (`cleanCandidates` in
-/// small). A line in the assistant's voice, naming the request's own tags, restating the user's last message or over
-/// the limit is dropped.
+/// small). A line in the assistant's voice, naming the request's own tags or over the limit is dropped; a Korean line
+/// is held to the user's register (`matchRegister`: a casual user's polite end becomes 반말 or the line goes), and a
+/// line restating a message the user already sent (`SentMessages.isCopy`) is dropped.
 pub(super) fn candidates(reply: &str, history: &[HistoryMessage]) -> Vec<String> {
-    let last_typed = typed(history).last().map(|text| folded(text));
+    let typed = typed(history);
+    let sent = SentMessages::new(typed.iter().copied());
+    let register = register(history);
     let mut out: Vec<String> = Vec::new();
     let mut seen: Vec<String> = Vec::new();
     for raw in reply.lines() {
@@ -711,11 +809,12 @@ pub(super) fn candidates(reply: &str, history: &[HistoryMessage]) -> Vec<String>
         {
             continue;
         }
-        let Some(line) = fit(line) else {
+        // Before the length limit: 반말 is shorter, so a converted line may fit where the polite one did not.
+        let Some(line) = voice::match_register(line, register).and_then(|line| fit(&line)) else {
             continue;
         };
         let key = folded(&line);
-        if key.is_empty() || seen.contains(&key) || last_typed.as_deref() == Some(key.as_str()) {
+        if key.is_empty() || seen.contains(&key) || sent.is_copy(&line) {
             continue;
         }
         seen.push(key);
@@ -793,9 +892,9 @@ mod tests {
             ("user", "고마워요"),
             ("user", "테스트 돌려줘"),
         ]);
-        assert_eq!(register(&polite), Some(true));
+        assert_eq!(register(&polite), Some(Register::Polite));
         let casual = said(&[("user", "이거 확인해줘"), ("user", "테스트 돌려봐")]);
-        assert_eq!(register(&casual), Some(false));
+        assert_eq!(register(&casual), Some(Register::Casual));
         assert_eq!(register(&said(&[("user", "README")])), None);
     }
 
