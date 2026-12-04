@@ -13,7 +13,9 @@
  * so the sidecar's cwd-inside-removed-dir never matters.
  * A close a menu guarded (`rejectIfBusy`, a family row's Close session) keeps its rule here: once the tab runs, Keep
  * and Delete wait (the checkout is not removed under a running turn) — as soon as either the tab's own signal or the
- * summary of the computer that runs it says it runs — and the close asks main to refuse a busy tab.
+ * summary of the computer that runs it says it runs — and the close asks main to refuse a busy tab. The removal
+ * still rides the tab's sidecar before that close, so this is no host-side lock: a turn starting within a round trip
+ * of the click can still meet it (deferred).
  */
 
 import { useEffect, useState } from "react";
