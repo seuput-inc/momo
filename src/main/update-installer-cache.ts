@@ -46,7 +46,7 @@ const MARKER_TEMP = /^[0-9a-f-]{36}\.tmp$/;
 export interface PrunedInstallerCache {
 	readonly removed: string[];
 	readonly bytes: number;
-	readonly failed: { readonly file: string; readonly reason: string }[];
+	readonly failed: { readonly file: string; readonly reason: string; readonly code?: string }[];
 	/** Nothing was looked at: another Momo process holds the lock, or the cache or `pending\` is not a real folder. */
 	readonly skipped?: "locked" | "unsafe";
 }
@@ -92,6 +92,17 @@ function pendingRole(name: string, key: (name: string) => string): Role | undefi
 
 function errorCode(error: unknown): string | undefined {
 	return (error as NodeJS.ErrnoException | undefined)?.code;
+}
+
+/**
+ * Why a file could not go that passes while the app runs: on Windows a setup that just ran, or a virus scan, backup or
+ * indexer reading it, holds it open (`EBUSY`, `EPERM`, sometimes `EACCES`) for a while after the install.
+ */
+const TRANSIENT_CODES = new Set(["EBUSY", "EPERM", "EACCES"]);
+
+/** A file of the pass could not go only because something held it for now: a later pass while the app runs may remove it. */
+export function transientPruneFailure(pruned: PrunedInstallerCache): boolean {
+	return pruned.failed.some(failure => failure.code !== undefined && TRANSIENT_CODES.has(failure.code));
 }
 
 function reasonOf(error: unknown): string {
@@ -244,14 +255,14 @@ const NOTHING: PrunedInstallerCache = { removed: [], bytes: 0, failed: [] };
 /** Removes `file` if it is a plain file; true once it is gone (or never was). A file that cannot be looked at stays. */
 async function removeFile(
 	file: string,
-	out: { removed: string[]; failed: { file: string; reason: string }[]; bytes: number },
+	out: { removed: string[]; failed: { file: string; reason: string; code?: string }[]; bytes: number },
 ): Promise<boolean> {
 	let stat: Stats;
 	try {
 		stat = await fs.lstat(file);
 	} catch (error) {
 		if (errorCode(error) === "ENOENT") return true;
-		out.failed.push({ file, reason: reasonOf(error) });
+		out.failed.push({ file, reason: reasonOf(error), code: errorCode(error) });
 		return false;
 	}
 	if (!stat.isFile()) return false;
@@ -261,7 +272,7 @@ async function removeFile(
 		out.bytes += stat.size;
 		return true;
 	} catch (error) {
-		out.failed.push({ file, reason: reasonOf(error) });
+		out.failed.push({ file, reason: reasonOf(error), code: errorCode(error) });
 		return false;
 	}
 }
@@ -277,7 +288,7 @@ async function prune(
 	version: string,
 	key: (name: string) => string,
 ): Promise<PrunedInstallerCache> {
-	const out = { removed: [] as string[], failed: [] as { file: string; reason: string }[], bytes: 0 };
+	const out = { removed: [] as string[], failed: [] as { file: string; reason: string; code?: string }[], bytes: 0 };
 	for (const name of await names(root)) {
 		if (key(name) === key(NSIS_SELF_COPY) || LOCK_TOMB.test(name)) await removeFile(path.join(root, name), out);
 	}

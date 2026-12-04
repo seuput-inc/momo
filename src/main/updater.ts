@@ -99,6 +99,7 @@ import {
 	type PrunedInstallerCache,
 	prepareInstallerDownload,
 	pruneInstallerCache,
+	transientPruneFailure,
 } from "./update-installer-cache";
 import {
 	type InstallHelperMode,
@@ -451,7 +452,7 @@ function windowsInstallerFile(): string {
  */
 let cachePass: Promise<void> = Promise.resolve();
 
-function logPruned(pruned: PrunedInstallerCache): void {
+function logPruned(pruned: PrunedInstallerCache, retry = 0): void {
 	if (pruned.skipped) {
 		logUpdate("download", { event: "cache-prune-skipped", reason: pruned.skipped });
 		return;
@@ -463,17 +464,51 @@ function logPruned(pruned: PrunedInstallerCache): void {
 		files: pruned.removed.length,
 		bytes: pruned.bytes,
 		...(failure ? { kept: pruned.failed.length, reason: failureReason(failure.reason) } : {}),
+		...(retry > 0 ? { retry } : {}),
 	});
 }
 
-/** Takes the setups this version has no more use for out of the cache (`update-installer-cache.ts`), and logs it. */
-function pruneWindowsInstallers(): Promise<void> {
+/**
+ * When the start's pass is tried again after a setup could not go because something held it (`EBUSY`/`EPERM`/`EACCES`:
+ * the setup that just ran, or a scan reading the 300 MB file). Before, that pass never ran again, and the setup stayed
+ * on disk until the next start, which may be weeks away.
+ */
+export const PRUNE_RETRY_MS = [10_000, 60_000, 5 * 60_000, 15 * 60_000] as const;
+
+/** The waiting retry of the start's pass; cleared at quit. */
+let pruneRetry: ReturnType<typeof setTimeout> | undefined;
+
+function cancelPruneRetry(): void {
+	if (pruneRetry !== undefined) clearTimeout(pruneRetry);
+	pruneRetry = undefined;
+}
+
+/** Tries the start's pass again after `PRUNE_RETRY_MS[retry]`, while the app runs; after the last one the next start tries. */
+function schedulePruneRetry(retry: number): void {
+	const delay = PRUNE_RETRY_MS[retry];
+	cancelPruneRetry();
+	if (delay === undefined) return;
+	pruneRetry = setTimeout(() => {
+		pruneRetry = undefined;
+		void pruneWindowsInstallers(retry + 1);
+	}, delay);
+	pruneRetry.unref?.();
+}
+
+/**
+ * Takes the setups this version has no more use for out of the cache (`update-installer-cache.ts`), and logs it. A
+ * file something held for now is tried again a few times while the app runs (`PRUNE_RETRY_MS`). A retry goes through
+ * the same queue and lock as every pass, so it never touches a download under way, and a newer setup still stays.
+ */
+function pruneWindowsInstallers(retry = 0): Promise<void> {
 	const pass = async () => {
 		const pruned = await pruneInstallerCache(windowsUpdaterCache(), appVersion()).catch((error: unknown) => {
 			logUpdate("download", { event: "cache-prune-failed", reason: failureReason(error) });
 			return undefined;
 		});
-		if (pruned) logPruned(pruned);
+		if (!pruned) return;
+		logPruned(pruned, retry);
+		if (transientPruneFailure(pruned)) schedulePruneRetry(retry);
 	};
 	cachePass = cachePass.then(pass);
 	return cachePass;
@@ -1426,6 +1461,7 @@ export function setupUpdater(probe: AutoInstallProbe): UpdaterIpcHandlers {
 	// Windows: an approved quit installs a downloaded update silently (`installAtQuit`, at the process's `quit`, after
 	// `will-quit` wrote the install marker).
 	if (installMode === "automatic") {
+		app.on("will-quit", cancelPruneRetry);
 		app.on("will-quit", () => {
 			if (installTrigger === undefined && current.state === "downloaded" && !heldStartFailed() && !current.local)
 				noteInstallHelper("nsis", quitInstallTrigger());

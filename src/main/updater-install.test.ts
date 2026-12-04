@@ -619,6 +619,92 @@ describe("the setup cache once this version started", () => {
 		expect(fs.existsSync(path.join(root(), "momo-updater.lock"))).toBe(false);
 	});
 
+	it("tries again while the app runs when the setup that just installed is still held (EBUSY), and removes it", async () => {
+		leave("0.44.0");
+		// The background checks the long waits reach find nothing newer.
+		mocks.lookupRelease.mockResolvedValue(releaseOf("0.44.0"));
+		const rm = fs.promises.rm.bind(fs.promises);
+		let held = 2;
+		const busy = vi.spyOn(fs.promises, "rm").mockImplementation(async (file, options) => {
+			if (path.basename(String(file)) === "momo-windows-setup.exe" && held > 0) {
+				held -= 1;
+				throw Object.assign(new Error("EBUSY: resource busy or locked, unlink"), { code: "EBUSY" });
+			}
+			return rm(file, options);
+		});
+		try {
+			const pruned = () => mocks.runtimeLog.filter(report => report.details.event === "cache-pruned");
+			updater.noteAppStarted();
+			await vi.waitFor(() => expect(pruned()).toHaveLength(1));
+			// The setup stays with its marker, so a later pass still knows it is the installed one.
+			expect(pruned()[0]?.details).toMatchObject({ kept: 1, reason: expect.stringContaining("EBUSY") });
+			expect(fs.existsSync(setup())).toBe(true);
+			expect(fs.existsSync(`${setup()}.version`)).toBe(true);
+			// Still held at the first retry; the second removes it.
+			await vi.advanceTimersByTimeAsync(updater.PRUNE_RETRY_MS[0]);
+			await vi.waitFor(() => expect(pruned()).toHaveLength(2));
+			expect(pruned()[1]?.details).toMatchObject({ retry: 1, kept: 1 });
+			await vi.advanceTimersByTimeAsync(updater.PRUNE_RETRY_MS[1]);
+			await vi.waitFor(() => expect(pruned()).toHaveLength(3));
+			expect(pruned()[2]?.details).toMatchObject({ retry: 2, files: 2 });
+			expect(pruned()[2]?.details).not.toHaveProperty("kept");
+			expect(fs.existsSync(setup())).toBe(false);
+			expect(fs.existsSync(`${setup()}.version`)).toBe(false);
+			// Nothing is left to try: no further pass runs.
+			await vi.advanceTimersByTimeAsync(updater.PRUNE_RETRY_MS[2] + updater.PRUNE_RETRY_MS[3]);
+			expect(pruned()).toHaveLength(3);
+		} finally {
+			busy.mockRestore();
+		}
+	});
+
+	it("stops trying after the last retry, and a quit cancels a waiting one", async () => {
+		leave("0.44.0");
+		// The background checks the long waits reach find nothing newer.
+		mocks.lookupRelease.mockResolvedValue(releaseOf("0.44.0"));
+		const rm = fs.promises.rm.bind(fs.promises);
+		const busy = vi.spyOn(fs.promises, "rm").mockImplementation(async (file, options) => {
+			if (path.basename(String(file)) === "momo-windows-setup.exe")
+				throw Object.assign(new Error("EBUSY: resource busy or locked, unlink"), { code: "EBUSY" });
+			return rm(file, options);
+		});
+		try {
+			const pruned = () => mocks.runtimeLog.filter(report => report.details.event === "cache-pruned");
+			updater.noteAppStarted();
+			await vi.waitFor(() => expect(pruned()).toHaveLength(1));
+			for (const [index, delay] of updater.PRUNE_RETRY_MS.entries()) {
+				await vi.advanceTimersByTimeAsync(delay);
+				await vi.waitFor(() => expect(pruned()).toHaveLength(index + 2));
+			}
+			await vi.advanceTimersByTimeAsync(60 * 60_000);
+			expect(pruned()).toHaveLength(updater.PRUNE_RETRY_MS.length + 1);
+			expect(fs.existsSync(setup())).toBe(true);
+
+			// A fresh updater whose retry waits when the app quits: it never runs.
+			vi.resetModules();
+			mocks.appEvents.clear();
+			mocks.runtimeLog.length = 0;
+			const again = await import("./updater");
+			again.setupUpdater({
+				enabled: () => false,
+				resumes: () => true,
+				busy: () => false,
+				asking: () => false,
+				compacting: () => false,
+				opening: () => false,
+				backgroundWork: async () => NO_BACKGROUND_WORK,
+				proxy: async () => undefined,
+			});
+			again.noteAppStarted();
+			await vi.waitFor(() => expect(pruned()).toHaveLength(1));
+			for (const listener of mocks.appEvents.get("will-quit") ?? []) listener();
+			await vi.advanceTimersByTimeAsync(updater.PRUNE_RETRY_MS[0] * 2);
+			expect(pruned()).toHaveLength(1);
+		} finally {
+			busy.mockRestore();
+		}
+	});
+
 	it("keeps a newer setup still to install", async () => {
 		leave("0.45.0");
 		updater.noteAppStarted();
