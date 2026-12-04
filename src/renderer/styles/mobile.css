@@ -327,6 +327,19 @@ html[data-input="touch"] :is([data-outbox-item], [data-restored-item], .omp-atta
 	display: none;
 }
 
+/* The session list keeps a usable height in the drawer whatever stands around it (the update card, an opened Get
+   started guide, the usage limits footer): those sit outside the list's scroller, fixed, and left it 8 px on a 390 ×
+   844 phone (live QA, Dec 2026). The list never shrinks below 40 % of the screen (at most 280 px, seven rows); what no
+   longer fits scrolls the drawer as one column, as a phone held sideways does below. */
+.omp-drawer .omp-session-sidebar {
+	overflow-x: hidden;
+	overflow-y: auto;
+}
+
+.omp-drawer .omp-session-sidebar > [data-tour="sessions"] {
+	min-height: min(40dvh, 280px);
+}
+
 /* ── Top bar ───────────────────────────────────────────────────────────────────────────────────────────── */
 html[data-shell] .omp-topbar {
 	box-sizing: content-box;
@@ -1353,13 +1366,15 @@ html[data-shell="phone"] .omp-composer-fold-2[data-active] .omp-composer-control
 }
 
 /* Transcript rhythm on a phone: a turn boundary is 24 px, not the desktop's 42; prompts hug their replies. The action
-   row (copy, branch) still has its own 24 px: the 16 px reserve plus the next turn's 8 px gap. */
+   row (copy, more: 24 px buttons 2 px off the turn's foot) sits inside the turn's own bottom padding, so that padding
+   is the buttons and 8 px more: the next turn's gap is outside the turn and never held them (a 16 px reserve put them
+   8 px over the reply's meta line, "2.7s", live QA Dec 2026). */
 html[data-shell="phone"] .omp-transcript-editorial {
 	--omp-turn-gap: var(--sc-space-2);
 	--omp-prompt-gap: var(--sc-space-1);
 	--omp-reply-pad-top: var(--sc-space-1);
 	--omp-reply-pad-bottom: var(--sc-space-2);
-	--omp-actions-reserve: var(--sc-space-4);
+	--omp-actions-reserve: calc(var(--omp-actions-button) + var(--sc-space-2));
 }
 
 html[data-shell="phone"] .omp-user-bubble {
@@ -2534,6 +2549,7 @@ html[data-input="touch"] .omp-session-sidebar [data-sidebar-group-new][data-side
 
 	html[data-shell="phone"] .omp-session-sidebar > [data-tour="sessions"] {
 		flex: none;
+		min-height: 0;
 		overflow: visible;
 	}
 }
