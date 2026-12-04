@@ -274,3 +274,61 @@ export async function spawnTabForWindow(
 			: { tabId }
 		: null;
 }
+
+/**
+ * Where `sessions.openNewWindow` starts a session's window, and with which kind (`spawnWindow`; the window's omp must
+ * spawn with its session's kind). A stored session's kind is its file's and it runs in the folder its file records,
+ * both read on the computer that holds it; a chat runs in the default workspace. A paired host's conversation id names
+ * no file there (a host row's child on another backend): it keeps the caller's kind and its host's `tab.open` resolves
+ * it, as `spawnTabForWindow` leaves it, so a host is never asked a file kind or folder of it (a v0.7.4 host refuses).
+ */
+export async function newWindowSession(
+	deps: Pick<SpawnTabDeps, "sessionIndex" | "initialCwd" | "defaultWorkspace" | "remote" | "savedWorktrees">,
+	target: {
+		sessionPath?: string;
+		device?: string;
+		kind?: SessionKind;
+		/** The project asked for, used unless the session's file names its own. */
+		cwd?: string;
+		/** The caller's folder on `device`, else null. */
+		callerCwd: string | null;
+	},
+): Promise<{ cwd: string; kind: SessionKind | undefined }> {
+	const { sessionPath, device } = target;
+	const hostNative = device !== undefined && sessionPath !== undefined && isNativeSessionId(sessionPath);
+	const kind: SessionKind | undefined = !sessionPath
+		? undefined
+		: hostNative
+			? target.kind === "chat"
+				? "chat"
+				: "agent"
+			: device
+				? await deps.remote.kindFor(device, sessionPath)
+				: await deps.sessionIndex.kindFor(sessionPath);
+	const remoteWork = (host: string) => deps.remote.defaultWorkspace(host);
+	// A chat runs outside any project, in the default workspace.
+	const cwd =
+		kind === "chat"
+			? device
+				? await remoteWork(device)
+				: await deps.defaultWorkspace()
+			: (target.cwd ?? target.callerCwd ?? (device ? await remoteWork(device) : await deps.initialCwd()));
+	// Its boot switch_session runs in the window's omp, which stock refuses for a session recorded in another folder: a
+	// stored session's window starts where its file says (spawnTabForWindow's rule), never elsewhere.
+	const folder =
+		sessionPath && kind !== "chat" && !hostNative
+			? device
+				? await deps.remote.sessionFolder?.(device, sessionPath, false).catch(() => null)
+				: await sessionFolderState(
+						{ recordedCwd: path => deps.sessionIndex.recordedCwd(path), savedWorktrees: deps.savedWorktrees },
+						sessionPath,
+						false,
+					)
+			: null;
+	if (folder?.missing)
+		throw codedError(
+			"session_folder_missing",
+			`The folder this session belongs in no longer exists: ${folder.folder}`,
+		);
+	return { cwd: folder?.folder ?? cwd, kind };
+}

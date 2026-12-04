@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { describe, expect, it, type Mock, vi } from "vitest";
 import type { IpcSpawnTabResult, SessionKind } from "../shared/ipc-types";
 import type { SidecarLike } from "./sidecar-types";
-import { type SpawnTabDeps, spawnTabForWindow } from "./tab-spawn";
+import { newWindowSession, type SpawnTabDeps, spawnTabForWindow } from "./tab-spawn";
 import type { ClientWindow } from "./web/client-window";
 
 /** Minimal window (only the identity fields the guard touches). */
@@ -645,5 +645,65 @@ describe("spawnTabForWindow on a paired host", () => {
 			spawnTabForWindow(deps, fakeWindow(), { device: "host-b", sessionPath: "C:/s/x.jsonl", restoreSaved: true }),
 		).rejects.toThrow("timed out");
 		expect(acquire).toHaveBeenCalledTimes(3);
+	});
+});
+
+describe("newWindowSession (sessions.openNewWindow)", () => {
+	const V074_REFUSAL = 'Invalid sessions.kindFor parameters: Invalid string: must end with ".jsonl"';
+
+	it("opens a host's child on another backend in a new window without asking a v0.7.4 host for a file kind", async () => {
+		const { deps, kindFor, recordedCwd, remoteKindFor } = harness();
+		const sessionFolder = vi.fn();
+		deps.remote.sessionFolder = sessionFolder;
+		remoteKindFor.mockRejectedValue(new Error(V074_REFUSAL));
+		// The sidebar's remote child row: its Claude Code session id, its folder on the host and its kind.
+		const claudeId = "6f1c2a9e-8b7d-4c6e-9a51-0d2e4f6b8c13";
+		expect(
+			await newWindowSession(deps, {
+				sessionPath: claudeId,
+				device: "host-c",
+				kind: "agent",
+				cwd: "/Users/c/project",
+				callerCwd: null,
+			}),
+		).toEqual({ cwd: "/Users/c/project", kind: "agent" });
+		// A chat keeps its kind and runs in the host's Work workspace; an older caller sends none (an agent).
+		expect(
+			await newWindowSession(deps, { sessionPath: "thread_abc", device: "host-c", kind: "chat", callerCwd: null }),
+		).toEqual({ cwd: "/host/work", kind: "chat" });
+		expect(
+			await newWindowSession(deps, { sessionPath: "momo-pending-0a1b", device: "host-c", callerCwd: "/Users/c/x" }),
+		).toEqual({ cwd: "/Users/c/x", kind: "agent" });
+		expect(remoteKindFor).not.toHaveBeenCalled();
+		expect(sessionFolder).not.toHaveBeenCalled();
+		expect(kindFor).not.toHaveBeenCalled();
+		expect(recordedCwd).not.toHaveBeenCalled();
+	});
+
+	it("still reads a stored file's kind and folder on the computer that holds it", async () => {
+		const { deps, kindFor, remoteKindFor } = harness();
+		deps.remote.sessionFolder = async () => ({ folder: "/Users/c/wt", missing: false, saved: null });
+		// The file's kind wins over the row's.
+		expect(
+			await newWindowSession(deps, {
+				sessionPath: "/Users/c/s.jsonl",
+				device: "host-c",
+				kind: "chat",
+				cwd: "/Users/c/project",
+				callerCwd: null,
+			}),
+		).toEqual({ cwd: "/Users/c/wt", kind: "agent" });
+		expect(remoteKindFor).toHaveBeenCalledWith("host-c", "/Users/c/s.jsonl");
+		deps.remote.sessionFolder = async () => ({ folder: "/Users/c/gone", missing: true, saved: null });
+		await expect(
+			newWindowSession(deps, { sessionPath: "/Users/c/s.jsonl", device: "host-c", callerCwd: null }),
+		).rejects.toThrow("[session_folder_missing]");
+		// This computer's own: its index, and its caller's folder when the file records none.
+		kindFor.mockResolvedValueOnce("agent");
+		expect(await newWindowSession(deps, { sessionPath: "/s/a.jsonl", callerCwd: "/here" })).toEqual({
+			cwd: "/here",
+			kind: "agent",
+		});
+		expect(await newWindowSession(deps, { callerCwd: null })).toEqual({ cwd: "/initial", kind: undefined });
 	});
 });

@@ -2098,7 +2098,12 @@ export function Sidebar({ desktopChrome = false, rail = false }: { desktopChrome
 							openWindow: then(
 								() =>
 									void window.omp.sessions
-										.openInNewWindow({ sessionPath, cwd: tab.cwd, ...(here ? {} : { device: tab.device }) })
+										.openInNewWindow({
+											sessionPath,
+											cwd: tab.cwd,
+											kind: tab.kind,
+											...(here ? {} : { device: tab.device }),
+										})
 										.then(
 											ok => {
 												if (!ok) toast({ variant: "error", message: t("sidebar.openFailed") });
