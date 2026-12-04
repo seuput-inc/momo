@@ -882,7 +882,8 @@ fn claude_catalog_copy(fetched_at: u64) -> serde_json::Value {
             model("claude-opus-5", "Opus 5", "Opus", "overflow"),
             newer,
         ],
-        "provider_alias_targets": {"opus": {"default": "claude-opus-5-5"}}}}})
+        "provider_alias_targets": {"opus": {"default": "claude-opus-5-5"},
+            "sonnet": {"default": "claude-sonnet-5-5"}}}}})
 }
 
 /// A refresh completes Claude Code's catalog from the account's newest catalog copy only when Claude Code answered
@@ -1011,6 +1012,67 @@ async fn a_claude_refresh_completes_only_a_builtin_list_from_the_newest_copy() {
         refresh().await,
         ["Opus 5.5", "Fable 5.2", "Sonnet 5.5", "Haiku 5.5"]
     );
+}
+
+/// A catalog v0.7.4 stored from an older Claude Code (no resolved ids, no description kept): its rows' ids are the bare
+/// aliases (`opus` "Opus"). The account's catalog copy names those aliases, so the first load after the update heals
+/// it to the versioned models, each alias still answering; a custom model option ("Work", no alias of the copy) beside
+/// a settled catalog completes nothing.
+#[test]
+fn a_stored_v074_alias_id_claude_catalog_heals_from_the_copy_alias_targets() {
+    let load = |stored: serde_json::Value| {
+        let profile = tempfile::tempdir().unwrap();
+        let dir = profile.path().join("accounts/claude_code/fixture");
+        fs::create_dir_all(dir.join("cache/model-catalog")).unwrap();
+        fs::write(
+            dir.join("cache/model-catalog/org-hash-cc.json"),
+            claude_catalog_copy(1_796_310_639_609).to_string(),
+        )
+        .unwrap();
+        let reg = AccountRegistry::new(profile.path());
+        fs::write(
+            reg.accounts_file(),
+            json!({"version": 2, "revision": 0, "accounts": [{
+                "id": "claude", "kind": "provider_cli",
+                "backend": {"kind": "provider_cli", "provider": "claude_code"},
+                "label": "Claude Code", "enabled": true,
+                "storageSpec": {"kind": "managed_cli_home", "isolated": true, "relative_dir": "claude_code/fixture",
+                    "env_var": "CLAUDE_CONFIG_DIR"},
+                "status": {"state": "ready"}, "createdAtMs": 1, "updatedAtMs": 1, "modelsSource": "live",
+                "modelsCliVersion": "2.1.336", "cachedModels": stored}]})
+            .to_string(),
+        )
+        .unwrap();
+        reg.list().unwrap().accounts[0].cached_models.clone()
+    };
+    let healed = load(json!([
+        {"id": "opus", "name": "Opus", "provider": "anthropic"},
+        {"id": "sonnet", "name": "Sonnet", "provider": "anthropic"},
+    ]));
+    let listed: Vec<(&str, &str)> = healed
+        .iter()
+        .map(|m| (m.id.as_str(), m.name.as_str()))
+        .collect();
+    assert_eq!(
+        listed,
+        [
+            ("claude-opus-5-5", "Opus 5.5"),
+            ("claude-sonnet-5-5", "Sonnet 5.5"),
+            ("claude-fable-5-2", "Fable 5.2"),
+            ("claude-haiku-5-5", "Haiku 5.5"),
+            ("claude-fable-5-1", "Fable 5.1"),
+            ("claude-haiku-4-5-20251001", "Haiku 4.5"),
+            ("claude-sonnet-5", "Sonnet 5"),
+            ("claude-opus-5", "Opus 5"),
+        ]
+    );
+    assert!(healed[0].answers_to("opus") && healed[1].answers_to("sonnet"));
+    let custom = load(json!([
+        {"id": "claude-opus-5-5", "name": "Opus 5.5", "provider": "anthropic"},
+        {"id": "my-custom-id", "name": "Work", "provider": "anthropic"},
+    ]));
+    let names: Vec<&str> = custom.iter().map(|m| m.name.as_str()).collect();
+    assert_eq!(names, ["Opus 5.5", "Work"]);
 }
 
 /// A settled catalog (versioned names) loads as stored: the catalog copy completes only a v0.7.4 built-in one, so a

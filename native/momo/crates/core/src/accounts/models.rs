@@ -280,10 +280,13 @@ pub(super) fn claude_row_name(name: &str, id: &str, description: Option<&str>) -
     }
     claude_name_from_id(id).or_else(|| {
         let named = model_name_from_description(description?)?;
-        let family = name.trim().to_lowercase();
-        (names_a_version(&named)
-            && (is_alias_label(name) || named.to_lowercase().starts_with(&family)))
-        .then_some(named)
+        // The same family with its version right after it ("Opus" → "Opus 5.5", not "Work" → "Work with 1M context").
+        let family = format!("{} ", name.trim().to_lowercase());
+        let same_family = named
+            .to_lowercase()
+            .strip_prefix(&family)
+            .is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit()));
+        (names_a_version(&named) && (is_alias_label(name) || same_family)).then_some(named)
     })
 }
 
@@ -391,12 +394,24 @@ fn merge_same_model(models: Vec<AccountModelDescriptor>) -> Vec<AccountModelDesc
 /// that model, so an update shows the versioned names without waiting for a refresh.
 /// Whether a stored Claude Code catalog came from Claude Code's built-in list (Momo v0.7.4 kept its family-only names:
 /// "Opus", "Fable"), the one case a load completes it from the account's catalog copy.
-pub(super) fn stored_claude_catalog_is_builtin(models: &[AccountModelDescriptor]) -> bool {
+/// An older CLI's row kept its bare alias as its id (`opus` "Opus", no description stored): it counts when the
+/// account's catalog copy names that alias (`provider_alias_targets`).
+pub(super) fn stored_claude_catalog_is_builtin(
+    models: &[AccountModelDescriptor],
+    copy: Option<&ClaudeCatalogCopy>,
+) -> bool {
     models.iter().any(|m| {
         let ids: Vec<&str> = std::iter::once(m.id.as_str())
             .chain(m.aliases.iter().map(String::as_str))
             .collect();
         is_bare_claude_family(&m.name, &ids, None)
+            || !names_a_version(&m.name)
+                && !is_alias_label(&m.name)
+                && copy.is_some_and(|copy| {
+                    copy.alias_targets
+                        .iter()
+                        .any(|(alias, _)| alias.eq_ignore_ascii_case(&m.id))
+                })
     })
 }
 
@@ -408,9 +423,13 @@ pub(super) fn is_bare_claude_family(name: &str, ids: &[&str], description: Optio
     if name.is_empty() || names_a_version(name) || is_alias_label(name) {
         return false;
     }
+    // The version follows the family at once ("Opus 5.5"), never a later number ("Work with 1M context").
     let family = format!("{} ", name.to_lowercase());
-    let versioned =
-        |full: String| names_a_version(&full) && full.to_lowercase().starts_with(&family);
+    let versioned = |full: String| {
+        full.to_lowercase()
+            .strip_prefix(&family)
+            .is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit()))
+    };
     ids.iter()
         .any(|id| claude_name_from_id(untagged(id)).is_some_and(versioned))
         || description

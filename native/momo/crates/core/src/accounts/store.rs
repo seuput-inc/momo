@@ -1413,14 +1413,16 @@ impl AccountRegistry {
             // A Claude Code catalog stored by v0.7.4 from the built-in list names its rows by family alone and lacks
             // the older versions; it is completed once, and a settled catalog is left as stored.
             if acct.backend == BackendId::ProviderCli(ProviderCliKind::ClaudeCode) {
-                let builtin = super::models::stored_claude_catalog_is_builtin(&acct.cached_models);
+                let copy =
+                    self.claude_cache_models(acct, acct.catalog.models_cli_version.as_deref());
+                let builtin = super::models::stored_claude_catalog_is_builtin(
+                    &acct.cached_models,
+                    copy.as_ref(),
+                );
                 let mut models =
                     super::models::settle_stored_claude_aliases(acct.cached_models.clone());
-                if builtin
-                    && let Some(cache) =
-                        self.claude_cache_models(acct, acct.catalog.models_cli_version.as_deref())
-                {
-                    models = super::models::complete_claude_catalog(models, &cache);
+                if builtin && let Some(copy) = &copy {
+                    models = super::models::complete_claude_catalog(models, copy);
                 }
                 if models != acct.cached_models {
                     acct.cached_models = models;

@@ -831,12 +831,15 @@ mod tests {
             {"value": "opus", "resolvedModel": "claude-opus-5-5", "displayName": "Opus 5.5"},
             {"value": "my-custom-id", "displayName": "Work", "description": "Custom model"},
             {"value": "my-custom-id-2", "resolvedModel": "my-custom-id-2", "displayName": "Work · fast"},
+            // A number later in its description is no version of "Work".
+            {"value": "my-custom-id-3", "displayName": "Work", "description": "Work with 1M context · Internal"},
         ]);
         assert!(!claude_list_is_builtin(&server));
         let stored = rows(&server, BackendId::ProviderCli(ProviderCliKind::ClaudeCode)).unwrap();
-        assert!(stored.iter().any(|m| m.name == "Work"));
+        // The custom rows keep their own names.
+        assert_eq!(stored.iter().filter(|m| m.name == "Work").count(), 2);
         assert!(!super::super::models::stored_claude_catalog_is_builtin(
-            &stored
+            &stored, None
         ));
         // The built-in list is still told, live and stored, with or without resolved ids.
         let builtin = json!([
@@ -847,7 +850,7 @@ mod tests {
         let mut v074 = stored.clone();
         v074[0].name = "Opus".into();
         assert!(super::super::models::stored_claude_catalog_is_builtin(
-            &v074
+            &v074, None
         ));
     }
 
