@@ -198,6 +198,7 @@ import {
 import { searchWorkspace } from "../workspace-search";
 import { sessionOpenFolders } from "../worktree-orphans";
 import { removalHolds } from "../worktree-removals";
+import { agentSessionList } from "./agent-session-list";
 import {
 	AGENT_REVIEW_EVENT,
 	AUTOPILOT_NOTICE_EVENT,
@@ -440,7 +441,7 @@ export interface HostServicesDeps {
 		| "sessionsDir"
 		| "readMessages"
 	> &
-		Partial<Pick<SessionIndex, "pace" | "heldSessionsChanged" | "orphanedBotFolders">>;
+		Partial<Pick<SessionIndex, "pace" | "heldSessionsChanged" | "orphanedBotFolders" | "listKnown">>;
 	/** Session files this computer's user hid from agents (Sidebar › Hide from other agents); a device's agent never reads them. */
 	agentHidden?: () => ReadonlySet<string>;
 	sessionMoved?: (from: string, to: string) => void;
@@ -784,6 +785,8 @@ const SessionsListParams = z.object({
 	scope: Scope,
 	cwd: AbsolutePath.optional(),
 	versioned: z.literal(true).optional(),
+	/** An agent's listing (`agent-session-list.ts`): the rows the user hid from agents here come emptied and marked. */
+	forAgents: z.literal(true).optional(),
 });
 const SessionsSearchParams = z.object({ query: z.string(), scope: Scope, cwd: AbsolutePath.optional() });
 const SessionPathParams = z.object({ sessionPath: SessionPath });
@@ -1772,19 +1775,23 @@ export class LocalHostServices implements HostServices {
 			}
 			case "host.item.command":
 			case "tab.command": {
-				const input = parse(CommandParams, method, params);
+				const parsed = parse(CommandParams, method, params);
 				// The panels and editors a plugin brings run on this computer: only its own windows and a paired page
 				// holding `extensions-admin` approve them (`local/plugin-ui.ts`), never another computer.
-				if (input.command.type === "plugin_ui_consent")
+				if (parsed.command.type === "plugin_ui_consent")
 					throw codedError(
 						"remote_blocked",
 						"Plugin panels and editors are approved on the computer that runs them.",
 					);
 				// The prompt-suggestion switch and viewers of a tab on another backend are this computer's own
 				// (`nextPromptSuggestions`, `tab.shown`): a device never sets them (`HOST_ONLY_COMMANDS`).
-				if (isHostOnlyCommand(input.command.type))
-					throw codedError("remote_blocked", `${input.command.type} is set by the computer that runs the tab.`);
-				const tab = this.#tab(peer, input.rtab);
+				if (isHostOnlyCommand(parsed.command.type))
+					throw codedError("remote_blocked", `${parsed.command.type} is set by the computer that runs the tab.`);
+				const tab = this.#tab(peer, parsed.rtab);
+				const input = this.#agentPageRead(tab, parsed);
+				// An agent's page read checked here says so, naming the session it checked: the asking computer hands on
+				// no page a host did not vouch for (an older host ignores `forAgentsSession` and never says it).
+				const verified = input === parsed ? undefined : parsed.command.forAgentsSession;
 				if (
 					method === "host.item.command" ||
 					tab.itemTab ||
@@ -1798,7 +1805,8 @@ export class LocalHostServices implements HostServices {
 				// A ✨ a device stopped waiting for (its link dropped) is called off here, so no title lands after it was told
 				// it failed; a turn's command keeps running through a lost link.
 				const callerGone = input.command.type === "regenerate_session_title" ? signal : undefined;
-				return this.#command(peer, input, requestId, undefined, callerGone);
+				const answer = await this.#command(peer, input, requestId, undefined, callerGone);
+				return typeof verified === "string" && answer.success ? { ...answer, forAgentsVerified: verified } : answer;
 			}
 			case "tab.sideChannel": {
 				const { rtab, frame } = parse(SideChannelParams, method, params);
@@ -1851,7 +1859,21 @@ export class LocalHostServices implements HostServices {
 				return null;
 			}
 			case "sessions.list": {
-				const { scope, cwd, versioned } = parse(SessionsListParams, method, params);
+				const { scope, cwd, versioned, forAgents } = parse(SessionsListParams, method, params);
+				if (forAgents) {
+					// Never the shared list's snapshot: an agent's read must not stand for what the devices last heard. While the
+					// index has read nothing it says so (`ready: false`) instead of an empty list that would vouch for nothing.
+					// An index that cannot say whether it has read anything vouches for nothing either.
+					const known = (await this.#deps.sessionIndex.listKnown?.()) ?? null;
+					const rows =
+						known === null
+							? null
+							: this.#decorated(
+									scope === "global" ? known : await this.#deps.sessionIndex.list(scope, cwd),
+									false,
+								);
+					return agentSessionList(rows, this.#deps.agentHidden?.() ?? new Set());
+				}
 				// One folder's rows: decorated, but the shared list's snapshot stays what that list last said, or a change
 				// read here first would never reach the devices holding the shared list.
 				if (scope === "local") return this.#decorated(await this.#deps.sessionIndex.list(scope, cwd), false);
@@ -4456,6 +4478,29 @@ export class LocalHostServices implements HostServices {
 	#fsRoot(peer: PeerInfo, rtab: string | undefined, cwd: string | undefined): string | null {
 		const tab = rtab ? this.#tabs.get(this.#key(peer.deviceId, rtab)) : undefined;
 		return tab?.sidecar.cwd ?? cwd ?? null;
+	}
+
+	/**
+	 * An agent's page read of a tab here (`forAgentsSession`: the session file the asking computer last saw this
+	 * user let agents see). It is checked as the page is read: the tab must still hold that session, and this user
+	 * must not have hidden it from agents since; a tab that switched sessions, a hidden one, or a computer that
+	 * cannot say (no hidden list) refuses it, so nothing the asker did not vouch for crosses. The field never
+	 * reaches omp.
+	 */
+	#agentPageRead<T extends z.infer<typeof CommandParams>>(tab: { sessionFile: string | undefined }, input: T): T {
+		if (!("forAgentsSession" in input.command)) return input;
+		const { forAgentsSession: expected, ...command } = input.command;
+		if (command.type !== "get_transcript_page" || typeof expected !== "string" || expected.length === 0)
+			throw codedError("remote_blocked", "An agent's read names the session it may read.");
+		if (tab.sessionFile !== expected)
+			throw codedError(
+				"remote_blocked",
+				"This tab no longer holds the session the agent was let read; nothing was read.",
+			);
+		const hidden = this.#deps.agentHidden?.();
+		if (!hidden || hidden.has(expected))
+			throw codedError("remote_blocked", "The user hid this session from other agents; nothing was read.");
+		return { ...input, command };
 	}
 
 	#closeTabIfIdle(key: string): boolean {

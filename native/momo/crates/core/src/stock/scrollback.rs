@@ -72,6 +72,9 @@ struct Row<'a> {
     exit_code: Option<i64>,
     #[serde(borrow, skip_serializing_if = "Option::is_none")]
     error: Option<&'a RawValue>,
+    /// Which run of its shell this is, as the worker said it (`momo terminal` binds a read or wait to it).
+    #[serde(borrow, skip_serializing_if = "Option::is_none")]
+    incarnation: Option<&'a RawValue>,
     cols: u32,
     rows: u32,
     /// The viewer's offset was older than the kept scrollback: its output starts at the oldest kept unit (H139).

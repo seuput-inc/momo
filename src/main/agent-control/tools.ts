@@ -169,8 +169,9 @@ export const AGENT_CONTROL_DEFINITIONS: readonly HostToolDefinition[] = [
 			properties: {
 				scope: {
 					type: "string",
-					enum: ["window", "app", "stored"],
-					description: "window (default), app (every window), or stored (saved sessions, open or not).",
+					enum: ["window", "app", "stored", "worktrees"],
+					description:
+						"window (default), app (every window), stored (saved sessions, open or not), or worktrees (one JSON row per computer and checkout folder sessions ran in, newest activity first, with a copyable address; read-only).",
 				},
 				device: { ...DEVICE, description: `${DEVICE.description} Only that device's sessions.` },
 				folder: { type: "string", description: "Only sessions whose folder contains this text." },
@@ -185,6 +186,15 @@ export const AGENT_CONTROL_DEFINITIONS: readonly HostToolDefinition[] = [
 					description: "Text to find in titles (and, with scope stored, in the conversations).",
 				},
 				limit: { type: "integer", minimum: 1, maximum: 100, description: "Rows at most; default 30." },
+				since: {
+					type: "string",
+					description: "With scope worktrees: only checkouts active within this age, such as 30m, 2h, 7d or 1w.",
+				},
+				select: {
+					type: "string",
+					description:
+						"With scope worktrees: only the checkouts this names, before limit cuts: an address <computer>:<path> (exactly one), else a path, worktree name, branch or folder name.",
+				},
 			},
 			additionalProperties: false,
 		},
@@ -347,6 +357,11 @@ export const AGENT_CONTROL_DEFINITIONS: readonly HostToolDefinition[] = [
 					type: "string",
 					description:
 						"The cursor a previous page returned, for the page before it. A cursor the session has outgrown (it wrote more since, or its tab closed) returns its newest page instead, saying so.",
+				},
+				after: {
+					type: "string",
+					description:
+						"Read forward instead (not with before): 0 from the first message, end from now on, or the nextCursor a forward read returned. Answers JSON with items, nextCursor, state, stopReason and exitReason; rolledOver says messages were skipped or the cursor's source changed.",
 				},
 			},
 			required: ["session"],
@@ -1105,13 +1120,18 @@ export type OpenOne = z.infer<typeof openOne>;
 export const ARGS = {
 	[T.list]: z
 		.object({
-			scope: z.enum(["window", "app", "stored"]).optional(),
+			scope: z.enum(["window", "app", "stored", "worktrees"]).optional(),
 			device: deviceArg.optional(),
 			folder: z.string().trim().min(1).max(4096).optional(),
 			status: z.enum(["running", "waiting", "idle"]).optional(),
 			mine: z.boolean().optional(),
 			query: z.string().trim().min(1).max(500).optional(),
 			limit: z.number().int().min(1).max(100).optional(),
+			since: z
+				.string()
+				.regex(/^\d{1,9}[smhdw]$/)
+				.optional(),
+			select: z.string().trim().min(1).max(4096).optional(),
 		})
 		.strict(),
 	[T.open]: z
@@ -1176,8 +1196,12 @@ export const ARGS = {
 			session: sessionArg,
 			limit: z.number().int().min(1).max(READ_MAX_MESSAGES).optional(),
 			before: z.string().min(1).max(500).optional(),
+			after: z.string().min(1).max(500).optional(),
 		})
-		.strict(),
+		.strict()
+		.refine(args => args.before === undefined || args.after === undefined, {
+			message: "give before or after, not both",
+		}),
 	[T.answer]: z
 		.object({
 			session: sessionArg,

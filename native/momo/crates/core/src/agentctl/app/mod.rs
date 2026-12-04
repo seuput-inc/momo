@@ -20,7 +20,7 @@ pub mod guard;
 pub mod ports;
 pub mod schema;
 pub mod settings;
-mod text;
+pub(crate) mod text;
 mod wire;
 
 #[cfg(test)]

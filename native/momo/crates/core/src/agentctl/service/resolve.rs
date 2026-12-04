@@ -29,6 +29,14 @@ use crate::agentctl::journal::session_fates::{FateState, FatedSession, SessionFa
 /// Which computer a lookup is about: `None` any, `Some(None)` this one (`null`), `Some(Some(device))` that host.
 pub type DeviceScope = Option<Option<ControlDevice>>;
 
+/// How a text names the computer a paired tab runs on.
+fn label_of_device(tab: &ControlTab) -> String {
+    match tab.device_name.as_deref().filter(|name| !name.is_empty()) {
+        Some(name) => name.to_owned(),
+        None => "The paired computer".to_owned(),
+    }
+}
+
 /// What `find` came to: the session, or that it was deleted, and the devices whose saved lists could not be read.
 #[derive(Debug, Default)]
 pub struct Found {
@@ -291,6 +299,59 @@ impl AgentControl {
             );
         }
         Ok(())
+    }
+
+    /// A paired host's tab is never marked hidden here: only its host knows what its user hid from agents. Before
+    /// anything of it is read, the host's agents' listing must list its session as one agents may see. A host that
+    /// cannot say so now (offline, its index not read yet, an older host, a session it does not list) fails closed.
+    pub async fn host_shows(&self, tab: &ControlTab) -> R<()> {
+        let Some(device) = tab.device.as_deref() else {
+            return Ok(());
+        };
+        let where_ = label_of_device(tab);
+        let Some(path) = tab.session_path.as_deref().filter(|path| !path.is_empty()) else {
+            return fail(format!(
+                "{where_} has not said which saved session this tab holds, so whether its user lets agents see it is not known; nothing was read."
+            ));
+        };
+        let rows = self.host.stored(Some(device), None).await.map_err(|error| {
+            Fail::Tool(format!(
+                "{where_} could not say whether its user lets agents see this session ({}); nothing was read. Try again in a moment.",
+                error.message()
+            ))
+        })?;
+        match rows.iter().find(|row| row.path == path) {
+            Some(row) if !row.hidden => Ok(()),
+            Some(_) => fail(
+                "The user hid this session from other agents. Ask them to show it or to tell you what they need from it.",
+            ),
+            None => fail(format!(
+                "{where_} does not list this session among those agents may see; nothing was read."
+            )),
+        }
+    }
+
+    /// A saved session no tab holds, as its computer's index says now: what a name found may be a closed tab's
+    /// remembered row, whose `hidden` was true only when it closed. It must be listed now and not hidden from agents;
+    /// an index that cannot say (not read yet, offline, an older host) fails closed.
+    pub async fn stored_shows(&self, row: &StoredSession) -> R<()> {
+        let rows = self
+            .host
+            .stored(row.device.as_deref(), None)
+            .await
+            .map_err(|error| {
+                Fail::Tool(format!(
+                    "Whether the user lets agents see this session could not be read now ({}).",
+                    error.message()
+                ))
+            })?;
+        match rows.iter().find(|entry| entry.path == row.path) {
+            Some(entry) if !entry.hidden => Ok(()),
+            Some(_) => fail(
+                "The user hid this session from other agents. Ask them to show it or to tell you what they need from it.",
+            ),
+            None => fail("This session is not among those agents may see now."),
+        }
     }
 
     /// `#liveTab`: the tab that has a saved session open now. A listed row's `tabId` is only what was true when it was

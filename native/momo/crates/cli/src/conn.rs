@@ -10,8 +10,8 @@ use crate::protocol::MAX_FRAME_BYTES;
 pub type Frame = Map<String, Value>;
 
 pub struct Conn {
-    reader: Box<dyn Read>,
-    writer: Box<dyn Write>,
+    reader: Box<dyn Read + Send>,
+    writer: Box<dyn Write + Send>,
     buf: Vec<u8>,
     scanned: usize,
     units: usize,
@@ -21,7 +21,9 @@ pub struct Conn {
 
 /// The response a request gets when the connection ends before its answer.
 pub fn gone(id: u64) -> Frame {
-    match json!({ "id": id, "ok": false, "error": { "code": "unavailable", "message": "Momo closed the connection" } })
+    // `disconnected`: the connection dropped mid-request, which says nothing of whether the request ran (no exit, no
+    // timeout).
+    match json!({ "id": id, "ok": false, "error": { "code": "unavailable", "reason": "disconnected", "message": "Momo closed the connection" } })
     {
         Value::Object(map) => map,
         _ => Map::new(),
@@ -58,7 +60,7 @@ impl Conn {
         }
     }
 
-    fn new(reader: Box<dyn Read>, writer: Box<dyn Write>) -> Conn {
+    fn new(reader: Box<dyn Read + Send>, writer: Box<dyn Write + Send>) -> Conn {
         Conn {
             reader,
             writer,

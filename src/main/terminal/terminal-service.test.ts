@@ -118,12 +118,20 @@ describe("stock terminal lifecycle", () => {
 	it("restarts and closes an exited stock PTY without calling its invalid kill operation", async () => {
 		const { service, processes } = fixture();
 		const [one] = service.request("one", { action: "create", cols: 80, rows: 24 }, options);
+		const first = one.incarnation;
+		expect(first).toEqual(expect.any(String));
 		processes[0].done.resolve({ exitCode: 0 });
 		await Promise.resolve();
+		// An exited shell keeps the run it was (`momo terminal wait` binds to it) until a restart makes a new one.
+		expect(service.request("one", { action: "list" }, options)[0]).toMatchObject({
+			exited: true,
+			incarnation: first,
+		});
 		vi.mocked(processes[0].pty.kill).mockImplementation(() => {
 			throw new Error("PTY session is not running");
 		});
 		service.request("one", { action: "restart", id: one.id }, options);
+		expect(service.request("one", { action: "list" }, options)[0].incarnation).not.toBe(first);
 		expect(processes[0].pty.kill).not.toHaveBeenCalled();
 		processes[1].done.resolve({ exitCode: 0 });
 		await Promise.resolve();

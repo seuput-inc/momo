@@ -285,7 +285,13 @@ import {
 import { closeWindowTab, type TabReleaseDeps } from "./tab-release";
 import { newWindowSession, type SessionFolderState, type SpawnTabRemote, spawnTabForWindow } from "./tab-spawn";
 import { TERMINAL_READ_TOOL } from "./terminal/agent-tool";
-import { closeTabTerminals, readTabTerminals, registerTerminalIpc } from "./terminal/ipc";
+import {
+	type AgentTerminalsQuery,
+	agentTerminals,
+	closeTabTerminals,
+	readTabTerminals,
+	registerTerminalIpc,
+} from "./terminal/ipc";
 import { parseTrackersAccountsRequest, parseTrackersRequest, type TrackerAccounts } from "./tracker-accounts";
 import { transcriptionTargets } from "./transcription-target";
 import { personsPrompt, type RelaunchContinuation, trackMove } from "./turn-resume";
@@ -2394,6 +2400,7 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 		deviceName: id => remoteDevices.state().hosts.find(host => host.deviceId === id)?.name ?? id,
 		sessions: {
 			list: () => sessionIndex.list("global"),
+			listKnown: () => sessionIndex.listKnown(),
 			relist: () => sessionIndex.relist(),
 			search: (query, paths) => sessionIndex.searchContent(query, paths),
 			read: sessionPath => sessionIndex.readMessages(sessionPath),
@@ -2558,7 +2565,9 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 	// The control socket (src/main/control-socket): anything on this computer drives the same service as the tools.
 	void startControlSocket({
 		userData: app.getPath("userData"),
-		backend: createControlBackend(agentControl, sidecarPool),
+		backend: createControlBackend(agentControl, sidecarPool, (tabs, query) =>
+			agentTerminals(tabs, query as AgentTerminalsQuery),
+		),
 		log: line => console.warn(`[control-socket] ${line}`),
 	}).then(handle => {
 		if (handle) app.once("will-quit", () => void handle.close());

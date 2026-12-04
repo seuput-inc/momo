@@ -5,7 +5,7 @@ import { describe, expect, it, vi } from "vitest";
 import { codedError } from "../../shared/ipc-error-codes";
 import type { TerminalOperation, TerminalSnapshot } from "../../shared/terminal-types";
 import { TERMINAL_READ_DEFINITION } from "./agent-tool";
-import { readTabTerminals } from "./ipc";
+import { agentTerminals, readTabTerminals } from "./ipc";
 import { terminalTestHelper } from "./test-helper";
 
 const tab = { tabId: "t", webContentsId: 1, device: "host", cwd: "/" };
@@ -83,5 +83,71 @@ describe("gui_terminal_read", () => {
 	it("is registered read-only with a JSON schema stock accepts", () => {
 		expect(TERMINAL_READ_DEFINITION.name).toBe("gui_terminal_read");
 		expect(TERMINAL_READ_DEFINITION.parameters).toMatchObject({ type: "object", additionalProperties: false });
+	});
+});
+
+describe("agentTerminals (momo terminal, read only)", () => {
+	const snapshot = (id: string, extra: Partial<TerminalSnapshot> = {}): TerminalSnapshot => ({
+		id,
+		output: "",
+		offset: 5,
+		exited: false,
+		...extra,
+	});
+
+	it("lists only visible tabs' terminals, asks output only from the offsets given, and never writes", async () => {
+		const request = vi.fn(async (owner: unknown, _cwd: string, operation: TerminalOperation) => {
+			expect(operation.action).toBe("list");
+			if (owner === "1:a") return [snapshot("p1", { title: "build", shell: "zsh", output: "ok \ud800", gap: true })];
+			if (owner === "2:b") return [snapshot("p2", { exited: true, exitCode: 3, incarnation: "run-2" })];
+			return [snapshot("secret")];
+		});
+		const owners = ["1:a", "2:b", "3:hidden", "1:~scratch"];
+		const tabs = [
+			{ tabId: "a", title: "Alpha" },
+			{ tabId: "b", title: "Beta" },
+		];
+		const listed = await agentTerminals(tabs, { offsets: { p1: 2 } }, { owners, request });
+		expect(request.mock.calls.map(call => [call[0], call[2]])).toEqual([
+			["1:a", { action: "list", offsets: { p1: 2 } }],
+			["2:b", { action: "list", offsets: { p1: 2 } }],
+		]);
+		expect(listed.terminals).toEqual([
+			{
+				terminal: "p1",
+				tab: "a",
+				sessionTitle: "Alpha",
+				name: "build",
+				shell: "zsh",
+				exited: false,
+				exitCode: null,
+				error: null,
+				incarnation: null,
+				offset: 5,
+				output: "ok �",
+				gap: true,
+			},
+			{
+				terminal: "p2",
+				tab: "b",
+				sessionTitle: "Beta",
+				name: null,
+				shell: null,
+				exited: true,
+				exitCode: 3,
+				error: null,
+				// An exited shell keeps the run it was, so a wait bound to it tells a restart from its exit.
+				incarnation: "run-2",
+				offset: 5,
+				output: "",
+				gap: false,
+			},
+		]);
+		expect(typeof listed.host).toBe("string");
+
+		request.mockClear();
+		const one = await agentTerminals(tabs, { tab: "b", offsets: {} }, { owners, request });
+		expect(request.mock.calls.map(call => call[0])).toEqual(["2:b"]);
+		expect(one.terminals).toHaveLength(1);
 	});
 });

@@ -75,6 +75,7 @@ import { deletedSessions } from "../deleted-sessions";
 import { discardOpenedWorktree } from "../disk/saved-worktrees";
 import { createWorktree, tablessWorktreeBridge, WORKTREE_COMMAND_BUDGETS_MS } from "../local/git/worktree";
 import { describePreparation, MERGE_HOOKS_BUDGET_MS, SETUP_TIMEOUT_MS } from "../local/git/worktree-seed";
+import { type AgentSessionRow, agentSessionRows } from "../remote/agent-session-list";
 import {
 	GIT_METHODS,
 	GIT_REQUEST_TIMEOUT_MS,
@@ -231,6 +232,8 @@ export interface AgentControlHostDeps {
 	/** This computer's session index (stored sessions the control tools list, search and read). */
 	sessions?: {
 		list(): Promise<SessionInfo[]>;
+		/** Every session, or null while the index has read nothing (no usable omp yet). */
+		listKnown?(): Promise<SessionInfo[] | null>;
 		search(query: string, paths: string[]): Promise<SessionContentMatch[]>;
 		read(sessionPath: string): Promise<AgentMessage[]>;
 		pace?(sessionPath: string): Promise<Pace | undefined>;
@@ -862,6 +865,17 @@ export class AgentControlRuntime {
 		return this.control.openTarget(caller.id, name);
 	}
 
+	/**
+	 * What the control socket may say of `name` for an outside caller, read only (nothing opened or joined): the tab
+	 * that holds it, or why it is refused. No name: only whether the control tools are on.
+	 */
+	async lookupOutside(caller: OutsideCaller, name?: string): Promise<unknown> {
+		if (name === undefined) return this.control.lookupTarget(caller.id);
+		const entered = this.#enterOutside(caller);
+		if (entered) throw new Error(entered);
+		return this.control.lookupTarget(caller.id, name);
+	}
+
 	/** Visible tabs at this pool edge, before a later activity can change them. */
 	controlTabs(): ControlTabSnapshot[] {
 		const tabs: ControlTabSnapshot[] = [];
@@ -996,6 +1010,8 @@ export class AgentControlRuntime {
 				? { processTag: sidecar.processTag, ...(sidecar.pid !== undefined ? { ompPid: sidecar.pid } : {}) }
 				: {}),
 			...(info.message && (info.status === "error" || info.status === "exited") ? { failure: info.message } : {}),
+			// A paired tab's link dropped and is being made again: no exit (the remote sidecar's own status).
+			...(info.device && sidecar?.statusPayload?.reconnecting === true ? { reconnecting: true as const } : {}),
 			...(info.status === "starting" && (info.queued || info.slow)
 				? { startWait: info.queued ? ("queued" as const) : ("slow" as const) }
 				: {}),
@@ -1286,6 +1302,11 @@ export class AgentControlRuntime {
 		};
 	}
 
+	/** The control tools at all (Settings › Tools & extensions): the control socket's terminals keep to it too. */
+	controlEnabled(): boolean {
+		return this.#controlEnabled();
+	}
+
 	/** The control tools at all (Settings › Tools & extensions). */
 	#controlEnabled(): boolean {
 		return agentControlEnabled(this.#deps.prefs.get(AGENT_CONTROL_PREF));
@@ -1425,15 +1446,17 @@ export class AgentControlRuntime {
 				(deps.remote?.hosts() ?? []).map(host => ({ id: host.deviceId, name: host.name, state: host.state })),
 			stored: async (device, query) => {
 				const hidden = this.#hiddenPaths();
-				let rows: SessionInfo[];
+				let rows: AgentSessionRow[];
 				let matches: SessionContentMatch[] | null = null;
 				if (device) {
 					const remote = deps.remote;
 					if (!remote) throw new Error("Paired devices are not available here.");
-					rows = (await remote.request<SessionInfo[]>(device, "sessions.list", { scope: "global" })).map(row => ({
-						...row,
-						device,
-					}));
+					// The agents' list (`agent-session-list.ts`): the host marks what its user hid from agents.
+					const answer = await remote.request<unknown>(device, "sessions.list", {
+						scope: "global",
+						forAgents: true,
+					});
+					rows = agentSessionRows(answer, deps.deviceName(device)).map(row => ({ ...row, device }));
 					if (query)
 						matches = await remote.request<SessionContentMatch[]>(device, "sessions.search", {
 							query,
@@ -1442,7 +1465,11 @@ export class AgentControlRuntime {
 				} else {
 					const sessions = deps.sessions;
 					if (!sessions) throw new Error("Stored sessions are not available here.");
-					rows = await sessions.list();
+					// An index that has read nothing cannot vouch for a session open here: an error, so the listing is partial.
+					const known = sessions.listKnown ? await sessions.listKnown() : await sessions.list();
+					if (known === null)
+						throw new Error("This computer has not read its saved sessions yet; try again in a moment.");
+					rows = known;
 					if (query)
 						matches = await sessions.search(
 							query,
@@ -1470,7 +1497,8 @@ export class AgentControlRuntime {
 				return rows.flatMap(row => {
 					const named =
 						needle !== undefined && `${row.title ?? ""} ${row.firstMessage}`.toLowerCase().includes(needle);
-					if (matches && !snippets.has(row.path) && !named) return [];
+					// A row its host hid from agents never matches a search: a hit would tell what it holds.
+					if (matches && (row.agentHidden || (!snippets.has(row.path) && !named))) return [];
 					const tab = deps.pool.sessionOwner(row.path, device)?.tabId;
 					const open = tab ? undefined : elsewhere(row);
 					const snippet = snippets.get(row.path);
@@ -1485,7 +1513,7 @@ export class AgentControlRuntime {
 							modified: row.modified,
 							messages: row.messageCount,
 							status: row.status,
-							hidden: !device && hidden.has(row.path),
+							hidden: device ? row.agentHidden === true : hidden.has(row.path),
 							...(device ? { device, deviceName: deps.deviceName(device) } : {}),
 							...(tab ? { tabId: tab } : open ? { elsewhere: open } : {}),
 							...(snippet ? { snippet } : {}),

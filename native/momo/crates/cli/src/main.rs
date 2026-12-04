@@ -3,12 +3,20 @@
 
 mod args;
 mod conn;
+mod discovery;
+#[cfg(test)]
+mod e2e_tests;
 mod endpoint;
+mod input;
 mod json;
 mod number;
 mod protocol;
 mod run;
+#[cfg(test)]
+mod skill_files;
+mod skills;
 mod sys;
+mod worktrees;
 
 use std::collections::HashMap;
 use std::io::{self, Write};

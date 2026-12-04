@@ -583,6 +583,449 @@ async fn a_saved_session_reads_from_its_file_and_restarts_from_a_cursor_past_its
 }
 
 #[tokio::test]
+async fn a_forward_read_of_an_open_session_walks_back_to_its_cursor_and_never_repeats() {
+    let (control, _) = rig(
+        7_380,
+        vec![tab("a", "/s/x_1.jsonl"), tab("b", "/s/y_2.jsonl")],
+        json!({}),
+        |method, args| match method {
+            "command" if args["command"]["type"] == "get_transcript_page" => {
+                let page = if args["command"]["cursor"] == "back" {
+                    json!({ "messages": [
+                        { "role": "user", "content": "m0" }, { "role": "assistant", "content": "m1" }
+                    ], "totalMessages": 4, "startIndex": 0 })
+                } else {
+                    json!({ "messages": [
+                        { "role": "user", "content": "m2" },
+                        { "role": "assistant", "content": "m3", "stopReason": "stop" }
+                    ], "totalMessages": 4, "startIndex": 2, "prevCursor": "back" })
+                };
+                Ok(json!({ "success": true, "data": page }))
+            }
+            other => main_of(other, args),
+        },
+    );
+    let read = |args: Value| {
+        let control = &control;
+        async move {
+            let outcome = control.run("a", "momo_session_read", args, None).await;
+            assert!(!outcome.is_error, "{}", outcome.text);
+            serde_json::from_str::<Value>(&outcome.text).unwrap()
+        }
+    };
+    let first = read(json!({ "session": "b", "after": "0", "limit": 3 })).await;
+    let texts: Vec<&str> = first["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item["text"].as_str().unwrap())
+        .collect();
+    assert_eq!(texts.len(), 3);
+    assert!(
+        texts[0].contains("m0") && texts[2].contains("m2"),
+        "{texts:?}"
+    );
+    assert_eq!(first["source"], "live");
+    assert_eq!(first["truncated"], true);
+    assert_eq!(first["rolledOver"], false);
+    assert_eq!(first["state"], "idle");
+    assert_eq!(first["stopReason"], "stop");
+    assert_eq!(first["exitReason"], Value::Null);
+    let next = first["nextCursor"].as_str().unwrap().to_owned();
+    assert!(next.starts_with("l3."), "{next}");
+    let second = read(json!({ "session": "b", "after": next })).await;
+    assert_eq!(second["items"].as_array().unwrap().len(), 1);
+    assert_eq!(second["items"][0]["index"], 3);
+    assert_eq!(second["truncated"], false);
+
+    let both = control
+        .run(
+            "a",
+            "momo_session_read",
+            json!({ "session": "b", "after": "0", "before": "x" }),
+            None,
+        )
+        .await;
+    assert!(
+        both.is_error && both.text.contains("not both"),
+        "{}",
+        both.text
+    );
+    let bad = control
+        .run(
+            "a",
+            "momo_session_read",
+            json!({ "session": "b", "after": "nope" }),
+            None,
+        )
+        .await;
+    assert!(
+        bad.is_error && bad.text.contains("is no read cursor"),
+        "{}",
+        bad.text
+    );
+    control.host.port().close();
+}
+
+#[tokio::test]
+async fn a_forward_read_of_a_saved_session_says_a_live_cursor_was_released_and_hides_hidden_ones() {
+    let row = json!({ "id": "sid", "path": "/s/z_sid.jsonl", "title": "Old", "cwd": "/w", "modified": "2026-11-01", "messages": 2, "status": "idle" });
+    let hidden = json!({ "id": "hid", "path": "/s/h_hid.jsonl", "title": "Secret", "cwd": "/w", "modified": "2026-11-01", "messages": 1, "status": "idle", "hidden": true });
+    let listed = json!([row, hidden]);
+    let (control, _) = rig(
+        7_381,
+        vec![tab("a", "/s/x_1.jsonl")],
+        json!({}),
+        move |method, args| match method {
+            "stored" => Ok(listed.clone()),
+            "storedMessages" => Ok(json!([
+                { "role": "user", "content": "one" },
+                { "role": "assistant", "content": "two" }
+            ])),
+            other => main_of(other, args),
+        },
+    );
+    let outcome = control
+        .run(
+            "a",
+            "momo_session_read",
+            json!({ "session": "sid", "after": "0" }),
+            None,
+        )
+        .await;
+    assert!(!outcome.is_error, "{}", outcome.text);
+    let page: Value = serde_json::from_str(&outcome.text).unwrap();
+    assert_eq!(page["source"], "saved");
+    assert_eq!(page["items"].as_array().unwrap().len(), 2);
+    assert_eq!(page["released"], false);
+    assert_eq!(page["disconnected"], false);
+    assert!(page["nextCursor"].as_str().unwrap().starts_with("s2."));
+
+    // A cursor a live read gave: the tab let go, and only the saved file answers now.
+    let outcome = control
+        .run(
+            "a",
+            "momo_session_read",
+            json!({ "session": "sid", "after": "l1.99999999.11111111.00000000" }),
+            None,
+        )
+        .await;
+    let page: Value = serde_json::from_str(&outcome.text).unwrap();
+    assert_eq!(page["released"], true);
+    assert_eq!(page["rolledOver"], true);
+    assert_eq!(page["sourceChanged"], true);
+
+    let outcome = control
+        .run(
+            "a",
+            "momo_session_read",
+            json!({ "session": "hid", "after": "0" }),
+            None,
+        )
+        .await;
+    assert!(outcome.is_error, "{}", outcome.text);
+    assert!(!outcome.text.contains("one"), "{}", outcome.text);
+    control.host.port().close();
+}
+
+#[tokio::test]
+async fn a_forward_read_of_a_paired_tab_takes_its_hosts_word_that_agents_may_see_it() {
+    let remote = |id: &str, path: &str| {
+        let mut tab = tab(id, path);
+        tab["device"] = json!("d1");
+        tab["deviceName"] = json!("Desk");
+        tab
+    };
+    let mut reconnecting = remote("gone", "/s/g_7.jsonl");
+    reconnecting["status"] = json!("starting");
+    reconnecting["reconnecting"] = json!(true);
+    let (control, asked) = rig(
+        7_382,
+        vec![
+            tab("a", "/s/x_1.jsonl"),
+            remote("shown", "/s/s_1.jsonl"),
+            remote("hid", "/s/h_2.jsonl"),
+            remote("unlisted", "/s/u_3.jsonl"),
+            remote("old", "/s/o_4.jsonl"),
+            reconnecting,
+        ],
+        json!({ "devices": [{ "id": "d1", "name": "Desk", "state": "online" }] }),
+        |method, args| match method {
+            // The host's agents' listing: one row its user hid (emptied), and none for the unlisted tab.
+            "stored" if args["device"] == "d1" => Ok(json!([
+                { "id": "1", "path": "/s/s_1.jsonl", "title": "Shown", "cwd": "/w", "modified": "2026-11-01", "messages": 1, "status": "idle", "device": "d1" },
+                { "id": "2", "path": "/s/h_2.jsonl", "title": "", "cwd": "/w", "modified": "2026-11-01", "messages": 1, "status": "idle", "device": "d1", "hidden": true },
+                { "id": "4", "path": "/s/o_4.jsonl", "title": "Old", "cwd": "/w", "modified": "2026-11-01", "messages": 1, "status": "idle", "device": "d1" }
+            ])),
+            // The host says which session it checked; an older one (the "old" tab's) ignores the field and says nothing.
+            "command" if args["command"]["type"] == "get_transcript_page" => {
+                let checked = &args["command"]["forAgentsSession"];
+                let mut answer = json!({
+                    "success": true,
+                    "data": { "messages": [{ "role": "user", "content": "secret words" }], "totalMessages": 1, "startIndex": 0 }
+                });
+                if checked != "/s/o_4.jsonl" {
+                    answer["forAgentsVerified"] = checked.clone();
+                }
+                Ok(answer)
+            }
+            other => main_of(other, args),
+        },
+    );
+    let read = |session: &str| {
+        control.run(
+            "a",
+            "momo_session_read",
+            json!({ "session": session, "after": "0" }),
+            None,
+        )
+    };
+    let shown = read("shown").await;
+    assert!(!shown.is_error, "{}", shown.text);
+    assert!(shown.text.contains("secret words"));
+    // The page read names the session it was let read, for the host to check as it reads.
+    let pages = names(&asked, "command");
+    assert!(
+        pages
+            .iter()
+            .all(|args| args["command"]["forAgentsSession"] == "/s/s_1.jsonl"),
+        "{pages:?}"
+    );
+    for refused in ["hid", "unlisted", "old"] {
+        let outcome = read(refused).await;
+        assert!(outcome.is_error, "{refused}: {}", outcome.text);
+        assert!(!outcome.text.contains("secret words"), "{}", outcome.text);
+    }
+    // The link to the host is down (the remote sidecar reconnects): no exit, no failed read, nothing read.
+    let down = read("gone").await;
+    assert!(!down.is_error, "{}", down.text);
+    let page: Value = serde_json::from_str(&down.text).unwrap();
+    assert_eq!(page["disconnected"], true);
+    assert_eq!(page["exitReason"], Value::Null);
+    assert_eq!(page["items"], json!([]));
+    assert_eq!(page["nextCursor"], "0");
+    // Only the shown session's page, and the older host's (asked, then refused for its silence), were asked for.
+    let pages = names(&asked, "command");
+    let paths: Vec<&str> = pages
+        .iter()
+        .map(|args| args["command"]["forAgentsSession"].as_str().unwrap_or(""))
+        .collect();
+    assert!(
+        paths
+            .iter()
+            .all(|path| ["/s/s_1.jsonl", "/s/o_4.jsonl"].contains(path)),
+        "a refused session's transcript was asked for: {paths:?}"
+    );
+    control.host.port().close();
+}
+
+#[tokio::test]
+async fn the_control_sockets_lookup_reads_only_and_refuses_what_agents_may_not_see() {
+    let mut hidden = tab("h", "/s/h_1.jsonl");
+    hidden["hidden"] = json!(true);
+    let mut paired = tab("r", "/s/r_1.jsonl");
+    paired["device"] = json!("d1");
+    let outside = json!({
+        "outsideCallers": { "outside:cli#1": { "tabId": "outside:cli#1", "title": "cli", "cwd": "/w", "status": "ready", "busy": false, "asks": [], "hidden": false } },
+        "outsideWindow": "w",
+        "devices": [{ "id": "d1", "name": "Desk", "state": "online" }],
+    });
+    let (control, asked) = rig(
+        7_384,
+        vec![tab("b", "/s/b_1.jsonl"), hidden, paired],
+        outside.clone(),
+        |method, args| match method {
+            "stored" if args["device"] == "d1" => Ok(json!([
+                { "id": "1", "path": "/s/r_1.jsonl", "title": "", "cwd": "/w", "modified": "2026-11-01", "messages": 1, "status": "idle", "device": "d1", "hidden": true }
+            ])),
+            other => main_of(other, args),
+        },
+    );
+    let found = control
+        .lookup_target("outside:cli#1", Some("b"))
+        .await
+        .unwrap();
+    assert_eq!(found, json!({ "tab": "b", "device": null }));
+    for name in ["h", "r", "nope"] {
+        let refused = control
+            .lookup_target("outside:cli#1", Some(name))
+            .await
+            .unwrap();
+        assert_eq!(
+            refused["refused"]["code"], "session_not_found",
+            "{name}: {refused}"
+        );
+    }
+    assert_eq!(
+        control.lookup_target("outside:cli#1", None).await.unwrap(),
+        json!({})
+    );
+    // Nothing was opened, joined or reached to answer.
+    let methods: Vec<String> = asked
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|(method, _)| method.clone())
+        .collect();
+    assert!(
+        methods.iter().all(|method| method == "stored"),
+        "{methods:?}"
+    );
+    control.host.port().close();
+
+    let mut off = state_of(vec![tab("b", "/s/b_1.jsonl")], outside);
+    off["enabled"] = json!(false);
+    let (control, _) = rig_with(7_385, off, |method, args, _| main_of(method, args));
+    for name in [None, Some("b")] {
+        let refused = control.lookup_target("outside:cli#1", name).await.unwrap();
+        assert_eq!(refused["refused"]["code"], "control_off", "{refused}");
+    }
+    control.host.port().close();
+}
+
+#[tokio::test]
+async fn a_session_closed_while_shown_and_hidden_since_is_refused_by_the_lookup() {
+    let outside = json!({
+        "outsideCallers": { "outside:cli#1": { "tabId": "outside:cli#1", "title": "cli", "cwd": "/w", "status": "ready", "busy": false, "asks": [], "hidden": false } },
+        "outsideWindow": "w",
+    });
+    // What the index says of the closed session now: hidden, shown, or nothing (not read yet).
+    let now = Arc::new(Mutex::new(Some(true)));
+    let index = Arc::clone(&now);
+    let (control, _) = rig(
+        7_386,
+        vec![tab("b", "/s/b_1.jsonl")],
+        outside,
+        move |method, args| match method {
+            "stored" => match *index.lock().unwrap() {
+                Some(hidden) => Ok(json!([
+                    { "id": "g1", "path": "/s/g_g1.jsonl", "title": "Gone", "cwd": "/w", "modified": "2026-11-01", "messages": 1, "status": "idle", "hidden": hidden }
+                ])),
+                None => Err(
+                    "This computer has not read its saved sessions yet; try again in a moment."
+                        .into(),
+                ),
+            },
+            other => main_of(other, args),
+        },
+    );
+    // It closed while agents could see it: its fate remembers it shown.
+    control.fates().closed(
+        crate::agentctl::journal::session_fates::FatedSession {
+            ids: vec!["gonetab1".into()],
+            path: Some("/s/g_g1.jsonl".into()),
+            device: None,
+            title: "Gone".into(),
+            hidden: false,
+            cwd: "/w".into(),
+            opened_by_session: None,
+            opened_by_device: None,
+        },
+        "test",
+    );
+    let hidden = control
+        .lookup_target("outside:cli#1", Some("gonetab1"))
+        .await
+        .unwrap();
+    assert_eq!(hidden["refused"]["code"], "session_not_found", "{hidden}");
+    *now.lock().unwrap() = None;
+    let unknown = control
+        .lookup_target("outside:cli#1", Some("gonetab1"))
+        .await
+        .unwrap();
+    assert_eq!(unknown["refused"]["code"], "session_not_found", "{unknown}");
+    *now.lock().unwrap() = Some(false);
+    let shown = control
+        .lookup_target("outside:cli#1", Some("gonetab1"))
+        .await
+        .unwrap();
+    assert!(shown.get("refused").is_none(), "{shown}");
+    control.host.port().close();
+}
+
+#[tokio::test]
+async fn a_forward_read_of_a_tab_on_an_offline_device_answers_disconnected_at_once() {
+    let mut paired = tab("r", "/s/r_1.jsonl");
+    paired["device"] = json!("d1");
+    paired["deviceName"] = json!("Desk");
+    let (control, asked) = rig(
+        7_387,
+        vec![tab("a", "/s/x_1.jsonl"), paired],
+        json!({ "devices": [{ "id": "d1", "name": "Desk", "state": "offline" }] }),
+        main_of,
+    );
+    let cursor = "l3.abcdef01.11111111.00000000";
+    let read = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        control.run(
+            "a",
+            "momo_session_read",
+            json!({ "session": "r", "after": cursor }),
+            None,
+        ),
+    )
+    .await
+    .expect("answered without waiting for the device");
+    assert!(!read.is_error, "{}", read.text);
+    let page: Value = serde_json::from_str(&read.text).unwrap();
+    assert_eq!(page["disconnected"], true);
+    assert_eq!(page["nextCursor"], cursor);
+    assert_eq!(page["items"], json!([]));
+    assert_eq!(page["exitReason"], Value::Null);
+    assert_eq!(page["session"], "r");
+    assert!(
+        names(&asked, "command").is_empty(),
+        "nothing is read from an offline device"
+    );
+    // A bad cursor is still refused as one.
+    let bad = control
+        .run(
+            "a",
+            "momo_session_read",
+            json!({ "session": "r", "after": "nope" }),
+            None,
+        )
+        .await;
+    assert!(
+        bad.is_error && bad.text.contains("is no read cursor"),
+        "{}",
+        bad.text
+    );
+    control.host.port().close();
+}
+
+#[tokio::test]
+async fn a_forward_read_of_a_paired_tab_whose_host_cannot_say_is_refused() {
+    let mut paired = tab("r", "/s/r_1.jsonl");
+    paired["device"] = json!("d1");
+    let (control, _) = rig(
+        7_383,
+        vec![tab("a", "/s/x_1.jsonl"), paired],
+        json!({ "devices": [{ "id": "d1", "name": "Desk", "state": "online" }] }),
+        |method, args| match method {
+            "stored" => {
+                Err("Desk has not read its saved sessions yet; try again in a moment.".into())
+            }
+            "command" => Ok(
+                json!({ "success": true, "data": { "messages": [{ "role": "user", "content": "secret words" }], "totalMessages": 1 } }),
+            ),
+            other => main_of(other, args),
+        },
+    );
+    let outcome = control
+        .run(
+            "a",
+            "momo_session_read",
+            json!({ "session": "r", "after": "0" }),
+            None,
+        )
+        .await;
+    assert!(outcome.is_error, "{}", outcome.text);
+    assert!(!outcome.text.contains("secret words"), "{}", outcome.text);
+    control.host.port().close();
+}
+
+#[tokio::test]
 async fn a_result_without_wait_answers_at_once_and_marks_what_was_collected() {
     let (control, _) = rig(
         7_307,
@@ -1133,4 +1576,436 @@ async fn a_child_reads_stopping_on_its_opener_s_board_while_its_stop_waits_and_n
     assert_eq!(after[0]["tabId"], "c1");
     assert_eq!(stopping(&after), Value::Null);
     control.host.port().close();
+}
+
+/// Main for the worktree listing: two paired devices with the same folder, `mini` as given.
+fn worktree_state(mini: &str) -> Value {
+    let mut desk_tab = tab("dt", "/s/t_desktab1.jsonl");
+    desk_tab["cwd"] = json!("/repo");
+    desk_tab["device"] = json!("d1");
+    desk_tab["deviceName"] = json!("Desk");
+    desk_tab["status"] = json!("running");
+    desk_tab["busy"] = json!(true);
+    desk_tab["worktree"] =
+        json!({ "name": "feat", "branch": "feat", "baseCwd": "/repo", "path": "/repo/app" });
+    state_of(
+        vec![tab("a", "/s/x_1.jsonl"), desk_tab],
+        json!({ "devices": [
+            { "id": "d1", "name": "Desk", "state": "online" },
+            { "id": "d2", "name": "Mini", "state": mini },
+        ] }),
+    )
+}
+
+fn worktree_main(method: &str, args: &Value) -> Result<Value, String> {
+    let recent = crate::agentctl::app::text::iso_ms(
+        crate::agentctl::journal::system_clock()() - 3_600_000.0,
+    );
+    match (method, args["device"].as_str()) {
+        ("stored", Some("d1")) => Ok(
+            json!([{ "id": "d1old", "path": "/s/o_d1old.jsonl", "title": "Old", "cwd": "/repo/app", "modified": "2020-01-01T00:00:00Z", "messages": 2, "status": "idle", "device": "d1" }]),
+        ),
+        ("stored", Some("d2")) => Ok(
+            json!([{ "id": "d2new", "path": "/s/n_d2new.jsonl", "title": "Fix", "cwd": "/repo/app", "modified": recent, "messages": 2, "status": "idle", "device": "d2" }]),
+        ),
+        ("stored", None) => Ok(json!([])),
+        _ => main_of(method, args),
+    }
+}
+
+fn worktrees_of(text: &str) -> Value {
+    serde_json::from_str(text).unwrap_or_else(|_| panic!("not JSON: {text}"))
+}
+
+#[tokio::test]
+async fn worktrees_keep_two_devices_with_the_same_folder_apart_by_address() {
+    let (control, asked) = rig_with(7_402, worktree_state("online"), |method, args, _| {
+        worktree_main(method, args)
+    });
+    let outcome = control
+        .run(
+            "a",
+            "momo_sessions",
+            json!({ "scope": "worktrees", "since": "7d" }),
+            None,
+        )
+        .await;
+    assert!(!outcome.is_error, "{}", outcome.text);
+    let answer = worktrees_of(&outcome.text);
+    let addresses: Vec<&str> = answer["worktrees"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["address"].as_str().unwrap())
+        .collect();
+    // Desk's tab works now (first); Mini's saved one is an hour old; this computer's tab "a" has no saved time.
+    assert_eq!(addresses, ["d1:/repo/app", "d2:/repo/app"], "{answer}");
+    let desk = &answer["worktrees"][0];
+    assert_eq!(desk["branch"], "feat");
+    assert_eq!(desk["repo"], "repo");
+    assert_eq!(desk["kind"], "worktree");
+    assert_eq!(desk["deviceName"], "Desk");
+    assert_eq!(desk["latest"]["state"], "working");
+    // Desk's 2020 session is in the same checkout; it stays listed under its row.
+    assert_eq!(desk["sessions"].as_array().unwrap().len(), 2);
+    let mini = &answer["worktrees"][1];
+    assert_eq!(mini["deviceName"], "Mini");
+    assert_eq!(mini["latest"]["session"], "d2new");
+    assert_eq!(mini["latest"]["state"], "saved");
+    assert_eq!(mini["owner"]["kind"], "user");
+    assert_eq!(answer["partial"], false);
+    assert_eq!(answer["truncated"], false);
+    assert_eq!(answer["total"], 2);
+    // Read-only: nothing but the saved-session reads went to main; no tab was focused, opened or commanded.
+    let methods: Vec<String> = asked
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|(m, _)| m.clone())
+        .collect();
+    assert!(
+        methods.iter().all(|m| m == "stored" || m == "args.parse"),
+        "{methods:?}"
+    );
+
+    // Without since every checkout is listed; limit cuts and says so.
+    let outcome = control
+        .run(
+            "a",
+            "momo_sessions",
+            json!({ "scope": "worktrees", "limit": 1 }),
+            None,
+        )
+        .await;
+    let answer = worktrees_of(&outcome.text);
+    assert_eq!(answer["total"], 3, "{answer}");
+    assert_eq!(answer["shown"], 1);
+    assert_eq!(answer["truncated"], true);
+    assert!(answer["notices"][0].as_str().unwrap().starts_with("2 more"));
+    control.host.port().close();
+}
+
+#[tokio::test]
+async fn worktrees_say_which_device_is_missing_from_a_partial_answer() {
+    let (control, asked) = rig_with(7_403, worktree_state("offline"), |method, args, _| {
+        worktree_main(method, args)
+    });
+    let outcome = control
+        .run("a", "momo_sessions", json!({ "scope": "worktrees" }), None)
+        .await;
+    assert!(!outcome.is_error, "{}", outcome.text);
+    let answer = worktrees_of(&outcome.text);
+    assert_eq!(answer["partial"], true);
+    let notice = answer["notices"][0].as_str().unwrap();
+    assert!(
+        notice.starts_with("Mini (d2) is offline") && notice.contains("partial result"),
+        "{notice}"
+    );
+    assert_eq!(
+        answer["devices"][2],
+        json!({ "id": "d2", "name": "Mini", "state": "offline", "listed": false })
+    );
+    assert!(
+        names(&asked, "stored")
+            .iter()
+            .all(|args| args["device"] != "d2")
+    );
+    // A named offline device answers at once with the notice instead of waiting for its link.
+    let outcome = control
+        .run(
+            "a",
+            "momo_sessions",
+            json!({ "scope": "worktrees", "device": "Mini" }),
+            None,
+        )
+        .await;
+    let answer = worktrees_of(&outcome.text);
+    assert_eq!(answer["total"], 0);
+    assert_eq!(answer["partial"], true);
+    let outcome = control
+        .run(
+            "a",
+            "momo_sessions",
+            json!({ "scope": "worktrees", "since": "soon" }),
+            None,
+        )
+        .await;
+    assert!(outcome.is_error);
+    assert!(
+        outcome.text.contains("30m, 2h, 7d or 1w"),
+        "{}",
+        outcome.text
+    );
+    control.host.port().close();
+}
+
+#[test]
+fn since_reads_an_age() {
+    use super::worktrees::since_ms;
+    assert_eq!(since_ms("30m"), Some(1_800_000.0));
+    assert_eq!(since_ms("2h"), Some(7_200_000.0));
+    assert_eq!(since_ms("7d"), Some(604_800_000.0));
+    assert_eq!(since_ms("1w"), Some(604_800_000.0));
+    assert_eq!(since_ms("90s"), Some(90_000.0));
+    for bad in ["", "d", "7", "7y", "-1d", "1.5h"] {
+        assert_eq!(since_ms(bad), None, "{bad}");
+    }
+}
+
+#[tokio::test]
+async fn worktrees_never_name_a_session_hidden_from_agents_or_one_nothing_can_vouch_for() {
+    const MARK: &str = "SECRET-PLAN-7731";
+    let recent =
+        crate::agentctl::app::text::iso_ms(crate::agentctl::journal::system_clock()() - 60_000.0);
+    // A tab here viewing d1's hidden session, d1's own tab on it, and an offline d2's tab nobody can vouch for.
+    let mut view = tab("v", "/s/h_hidden1.jsonl");
+    view["cwd"] = json!("/repo/app");
+    view["device"] = json!("d1");
+    view["title"] = json!(MARK);
+    let state = state_of(
+        vec![tab("a", "/s/x_1.jsonl"), view],
+        json!({
+            "devices": [
+                { "id": "d1", "name": "Desk", "state": "online" },
+                { "id": "d2", "name": "Mini", "state": "offline" },
+            ],
+            "summaries": {
+                "d1": [
+                    { "sessionPath": "/s/h_hidden1.jsonl", "tabId": "t1", "cwd": "/repo/app", "status": "running", "title": MARK, "agents": [] },
+                    { "sessionPath": "/s/v_shown1.jsonl", "tabId": "t2", "cwd": "/repo/app", "status": "running", "title": "Shown work", "agents": [] },
+                ],
+                "d2": [
+                    { "sessionPath": "/s/u_unknown.jsonl", "tabId": "t3", "cwd": "/repo/app", "status": "running", "title": MARK, "agents": [] },
+                ],
+            },
+        }),
+    );
+    let (control, _) = rig_with(7_404, state, move |method, args, _| {
+        match (method, args["device"].as_str()) {
+            ("stored", Some("d1")) => Ok(json!([
+                { "id": "hidden1", "path": "/s/h_hidden1.jsonl", "title": "", "firstMessage": "", "cwd": "/repo/app", "modified": recent, "messages": 2, "status": "idle", "device": "d1", "hidden": true },
+                { "id": "shown1", "path": "/s/v_shown1.jsonl", "title": "Shown work", "cwd": "/repo/app", "modified": recent, "messages": 2, "status": "idle", "device": "d1" },
+            ])),
+            _ => main_of(method, args),
+        }
+    });
+    let outcome = control
+        .run("a", "momo_sessions", json!({ "scope": "worktrees" }), None)
+        .await;
+    assert!(!outcome.is_error, "{}", outcome.text);
+    assert!(!outcome.text.contains(MARK), "{}", outcome.text);
+    assert!(!outcome.text.contains("hidden1"), "{}", outcome.text);
+    let answer = worktrees_of(&outcome.text);
+    let desk: Vec<&Value> = answer["worktrees"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|row| row["device"] == "d1")
+        .collect();
+    assert_eq!(desk.len(), 1, "{answer}");
+    assert_eq!(desk[0]["latest"]["title"], "Shown work");
+    let titles: Vec<&str> = desk[0]["sessions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|session| session["title"].as_str().unwrap())
+        .collect();
+    assert_eq!(titles, ["Shown work"]);
+    // d2 did not answer: its open tab is left out, and the answer says it is partial.
+    assert!(
+        answer["worktrees"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|row| row["device"] != "d2")
+    );
+    assert_eq!(answer["partial"], true);
+    control.host.port().close();
+}
+
+#[tokio::test]
+async fn worktrees_tell_no_title_a_paired_host_did_not_vouch_for() {
+    const MARK: &str = "UNVOUCHED-PLAN-5512";
+    // d1's list answered but holds neither session (an index that read nothing, or a session not saved yet): a tab
+    // here viewing one and a session open there both count, without their titles.
+    let mut view = tab("v", "/s/n_new1.jsonl");
+    view["cwd"] = json!("/repo/app");
+    view["device"] = json!("d1");
+    view["title"] = json!(MARK);
+    let state = state_of(
+        vec![tab("a", "/s/x_1.jsonl"), view],
+        json!({
+            "devices": [{ "id": "d1", "name": "Desk", "state": "online" }],
+            "summaries": {
+                "d1": [
+                    { "sessionPath": "/s/o_other1.jsonl", "tabId": "t1", "cwd": "/repo/app", "status": "running", "title": MARK, "autoTitle": MARK, "agents": [] },
+                ],
+            },
+        }),
+    );
+    let (control, _) = rig_with(7_407, state, move |method, args, _| {
+        match (method, args["device"].as_str()) {
+            ("stored", Some("d1")) => Ok(json!([])),
+            _ => main_of(method, args),
+        }
+    });
+    let outcome = control
+        .run("a", "momo_sessions", json!({ "scope": "worktrees" }), None)
+        .await;
+    assert!(!outcome.is_error, "{}", outcome.text);
+    assert!(!outcome.text.contains(MARK), "{}", outcome.text);
+    let answer = worktrees_of(&outcome.text);
+    let desk: Vec<&Value> = answer["worktrees"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|row| row["device"] == "d1")
+        .collect();
+    assert_eq!(desk.len(), 1, "{answer}");
+    assert_eq!(desk[0]["latest"]["title"], "", "{answer}");
+    let sessions = desk[0]["sessions"].as_array().unwrap();
+    assert_eq!(sessions.len(), 2, "{answer}");
+    assert!(
+        sessions.iter().all(|session| session["title"] == ""),
+        "{answer}"
+    );
+    control.host.port().close();
+}
+
+#[tokio::test]
+async fn worktree_select_finds_a_row_past_the_first_page_and_sees_every_name_it_shares() {
+    let now = crate::agentctl::journal::system_clock()();
+    // 101 checkouts, newest first: #1 is /a/app and #101 /b/app, both named "app".
+    let rows: Vec<Value> = (0..101)
+        .map(|at| {
+            let cwd = match at {
+                0 => "/a/app".to_owned(),
+                100 => "/b/app".to_owned(),
+                _ => format!("/w/r{at}"),
+            };
+            json!({ "id": format!("s{at}"), "path": format!("/s/s_{at}.jsonl"), "title": format!("T{at}"), "cwd": cwd,
+                    "modified": crate::agentctl::app::text::iso_ms(now - 60_000.0 * (at as f64 + 1.0)),
+                    "messages": 2, "status": "idle" })
+        })
+        .collect();
+    let mut here = tab("a", "/s/x_1.jsonl");
+    here["hidden"] = json!(true);
+    let (control, _) = rig_with(
+        7_405,
+        state_of(vec![here], json!({})),
+        move |method, args, _| match method {
+            "stored" => Ok(json!(rows)),
+            _ => main_of(method, args),
+        },
+    );
+    let list = |args: Value| {
+        let control = &control;
+        async move {
+            let outcome = control.run("a", "momo_sessions", args, None).await;
+            assert!(!outcome.is_error, "{}", outcome.text);
+            worktrees_of(&outcome.text)
+        }
+    };
+    let page = list(json!({ "scope": "worktrees", "limit": 100 })).await;
+    assert_eq!(page["total"], 101);
+    assert!(
+        page["worktrees"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|row| row["path"] != "/b/app")
+    );
+    // Its exact address finds #101; the short name both share names both, so the CLI can refuse it as ambiguous.
+    let exact = list(json!({ "scope": "worktrees", "limit": 100, "select": "local:/b/app" })).await;
+    assert_eq!(exact["total"], 1, "{exact}");
+    assert_eq!(exact["worktrees"][0]["latest"]["session"], "s100");
+    let short = list(json!({ "scope": "worktrees", "limit": 100, "select": "app" })).await;
+    let addresses: Vec<&str> = short["worktrees"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["address"].as_str().unwrap())
+        .collect();
+    assert_eq!(addresses, ["local:/a/app", "local:/b/app"]);
+    let none = list(json!({ "scope": "worktrees", "select": "nope" })).await;
+    assert_eq!(none["total"], 0);
+    control.host.port().close();
+}
+
+#[tokio::test]
+async fn worktrees_read_one_windows_folder_however_it_is_written_and_keep_a_drive_root() {
+    let recent =
+        crate::agentctl::app::text::iso_ms(crate::agentctl::journal::system_clock()() - 60_000.0);
+    let mut open = tab("a", "/s/x_1.jsonl");
+    open["cwd"] = json!("C:\\Repo\\App");
+    let (control, _) = rig_with(
+        7_406,
+        state_of(vec![open], json!({})),
+        move |method, args, _| match method {
+            "stored" => Ok(json!([
+                { "id": "s1", "path": "/s/a_s1.jsonl", "title": "Slash", "cwd": "C:/Repo/App", "modified": recent, "messages": 2, "status": "idle" },
+                { "id": "s2", "path": "/s/b_s2.jsonl", "title": "Lower", "cwd": "c:\\repo\\app\\", "modified": recent, "messages": 2, "status": "idle" },
+                { "id": "s3", "path": "/s/c_s3.jsonl", "title": "Root", "cwd": "C:\\", "modified": recent, "messages": 2, "status": "idle" },
+            ])),
+            _ => main_of(method, args),
+        },
+    );
+    let outcome = control
+        .run("a", "momo_sessions", json!({ "scope": "worktrees" }), None)
+        .await;
+    let answer = worktrees_of(&outcome.text);
+    let rows = answer["worktrees"].as_array().unwrap();
+    assert_eq!(rows.len(), 2, "{answer}");
+    // The open tab and both saved spellings are one checkout. The two saved ones tie on time, so the folder is the
+    // one written first in order (`C:/Repo/App`), on every read.
+    let app = rows
+        .iter()
+        .find(|row| row["sessions"].as_array().unwrap().len() == 3)
+        .expect("one row for the three spellings");
+    assert_eq!(app["path"], "C:/Repo/App", "{answer}");
+    assert_eq!(app["repo"], "App", "{answer}");
+    for _ in 0..5 {
+        let again = control
+            .run("a", "momo_sessions", json!({ "scope": "worktrees" }), None)
+            .await;
+        assert_eq!(worktrees_of(&again.text)["worktrees"], answer["worktrees"]);
+    }
+    let root = rows
+        .iter()
+        .find(|row| row["sessions"].as_array().unwrap().len() == 1)
+        .unwrap();
+    assert_eq!(root["path"], "C:\\");
+    assert_eq!(root["address"], "local:C:\\");
+    // Selecting either spelling finds the one row.
+    for select in ["local:c:/repo/app", "C:\\Repo\\App\\", "local:C:\\"] {
+        let outcome = control
+            .run(
+                "a",
+                "momo_sessions",
+                json!({ "scope": "worktrees", "select": select }),
+                None,
+            )
+            .await;
+        assert_eq!(
+            worktrees_of(&outcome.text)["total"],
+            1,
+            "{select}: {}",
+            outcome.text
+        );
+    }
+    control.host.port().close();
+}
+
+#[test]
+fn a_path_key_is_one_folder_however_it_is_written() {
+    use super::worktrees::path_key;
+    assert_eq!(path_key("C:\\Repo\\App"), path_key("C:/Repo/App"));
+    assert_eq!(path_key("C:\\Repo\\App\\"), path_key("c:/repo/app"));
+    assert_eq!(path_key("C:\\"), "c:/");
+    assert_eq!(path_key("C:/"), "c:/");
+    assert_ne!(path_key("C:\\"), path_key("C:"));
+    assert_eq!(path_key("/repo/app/"), "/repo/app");
+    assert_eq!(path_key("/"), "/");
+    // A Unix path keeps its case.
+    assert_ne!(path_key("/Repo"), path_key("/repo"));
 }

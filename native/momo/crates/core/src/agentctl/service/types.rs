@@ -192,6 +192,10 @@ pub struct ControlTab {
     pub session_held: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub failure: Option<String>,
+    /// A paired tab whose link to its computer dropped and is being made again (the remote sidecar's `starting`
+    /// with `reconnecting`): no exit.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub reconnecting: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub start_wait: Option<StartWait>,
     #[serde(default)]
@@ -561,6 +565,14 @@ pub struct RpcResponse {
     pub id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub details: Option<Value>,
+    /// A paired host's word that it checked an agent's page read (`forAgentsSession`): the session it found the tab
+    /// still holding and its agents still let see. An older host never says it.
+    #[serde(
+        default,
+        rename = "forAgentsVerified",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub for_agents_verified: Option<String>,
 }
 
 impl RpcResponse {
@@ -658,6 +670,10 @@ pub struct AgentMessage {
     pub synthetic: Option<bool>,
     #[serde(default)]
     pub attribution: Option<String>,
+    /// When the message was made (kept as given: both sources carry the journal's own value), so two messages of
+    /// the same words are told apart.
+    #[serde(default)]
+    pub timestamp: Option<Value>,
 }
 
 fn command_reported_done<'de, D: Deserializer<'de>>(deserializer: D) -> Result<bool, D::Error> {
@@ -1365,6 +1381,12 @@ pub struct ListArgs {
     pub query: Option<String>,
     #[serde(default)]
     pub limit: Option<usize>,
+    /// With scope `worktrees`: only rows active within this age (`30m`, `2h`, `7d`, `1w`).
+    #[serde(default)]
+    pub since: Option<String>,
+    /// With scope `worktrees`: only the checkouts this names (`worktrees::selects`), matched before `limit` cuts.
+    #[serde(default)]
+    pub select: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
@@ -1441,6 +1463,9 @@ pub struct ReadArgs {
     pub limit: Option<usize>,
     #[serde(default)]
     pub before: Option<String>,
+    /// A forward cursor (`momo_session_read`'s `after`): the read returns JSON from it on.
+    #[serde(default)]
+    pub after: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]

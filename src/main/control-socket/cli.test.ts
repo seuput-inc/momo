@@ -24,6 +24,9 @@ class Backend implements ControlBackend {
 	async resolve(): Promise<SessionStatus> {
 		throw new Error("no such session");
 	}
+	async lookup(_caller: OutsideCaller, name?: string): Promise<unknown> {
+		return name === undefined ? {} : { refused: { code: "session_not_found", message: "no such session" } };
+	}
 	snapshots(): [] {
 		return [];
 	}
@@ -136,7 +139,12 @@ describe("momo CLI", () => {
 		expect(run.code).toBe(1);
 		expect(JSON.parse(run.stdout)).toEqual({
 			ok: false,
-			error: { code: "session_not_found", message: "no such session" },
+			error: {
+				code: "session_not_found",
+				message: "no such session",
+				reason: "session_not_found",
+				nextSteps: [{ argv: ["momo", "sessions", "--json"], why: "The sessions you can reach." }],
+			},
 		});
 		expect(run.stderr).toBe("momo: session_not_found: no such session\n");
 	});

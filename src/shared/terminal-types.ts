@@ -8,6 +8,8 @@ export interface TerminalSnapshot {
 	exited: boolean;
 	exitCode?: number;
 	error?: string;
+	/** Which run of its shell this is (a restart makes a new one; it stays after the shell exits). */
+	incarnation?: string;
 	/** The PTY's current size; absent from a host that predates the viewer lease. */
 	cols?: number;
 	rows?: number;

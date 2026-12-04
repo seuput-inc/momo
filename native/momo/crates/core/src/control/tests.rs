@@ -151,6 +151,51 @@ struct Main {
     run: Value,
     calls: Vec<Value>,
     resolves: Vec<Value>,
+    /// The side-panel terminals main lists (`Ask::Terminals`), and how many lists it was asked for.
+    terminals: Vec<FakeTerminal>,
+    terminal_asks: usize,
+    /// The control tools turned off (Settings), and the sessions the user hid from agents since.
+    off: bool,
+    hidden: Vec<String>,
+    /// The names main was asked to look up (`Ask::Lookup`, read only).
+    lookups: Vec<Value>,
+}
+
+/// A terminal as the stand-in main keeps it: its whole stream, and from where its scrollback is still kept.
+#[derive(Clone)]
+struct FakeTerminal {
+    id: &'static str,
+    tab: &'static str,
+    stream: String,
+    kept_from: u64,
+    exited: bool,
+    exit_code: Option<i64>,
+    /// Which run of its shell this is (a restart makes a new one), and why its shell never started.
+    incarnation: &'static str,
+    error: Option<&'static str>,
+}
+
+impl FakeTerminal {
+    fn row(&self, from: Option<u64>) -> Value {
+        let units: Vec<u16> = self.stream.encode_utf16().collect();
+        let end = units.len() as u64;
+        let (output, gap) = match from {
+            None => (String::new(), false),
+            Some(from) => {
+                let start = from.clamp(self.kept_from, end);
+                (
+                    String::from_utf16(&units[start as usize..]).unwrap(),
+                    from < self.kept_from,
+                )
+            }
+        };
+        json!({
+            "terminal": self.id, "tab": self.tab, "sessionTitle": format!("title of {}", self.tab),
+            "shell": "pwsh", "exited": self.exited, "exitCode": self.exit_code,
+            "offset": end, "output": output, "gap": gap,
+            "incarnation": self.incarnation, "error": self.error,
+        })
+    }
 }
 
 impl Main {
@@ -170,6 +215,11 @@ impl Main {
             run: Value::Null,
             calls: Vec::new(),
             resolves: Vec::new(),
+            terminals: Vec::new(),
+            terminal_asks: 0,
+            off: false,
+            hidden: Vec::new(),
+            lookups: Vec::new(),
         }
     }
 
@@ -204,6 +254,46 @@ impl Main {
                 }
                 Ask::Poll => self.push(Push::Views),
                 Ask::Release { .. } => {}
+                Ask::Terminals { call, query, .. } => {
+                    self.terminal_asks += 1;
+                    let query: Value = serde_json::from_str(query.get()).unwrap();
+                    let rows: Vec<Value> = self
+                        .terminals
+                        .iter()
+                        .filter(|terminal| query["tab"].is_null() || query["tab"] == terminal.tab)
+                        .map(|terminal| terminal.row(query["offsets"][terminal.id].as_u64()))
+                        .collect();
+                    self.push(Push::Reply {
+                        call,
+                        result: Ok(raw(json!({ "terminals": rows }).to_string())),
+                        began: None,
+                    });
+                }
+                Ask::Lookup { call, name, .. } => {
+                    let name: Option<String> =
+                        name.map(|name| serde_json::from_str(name.get()).unwrap());
+                    self.lookups.push(json!(name));
+                    let refused = |code: &str, message: String| json!({ "refused": { "code": code, "message": message } });
+                    let answer = match name {
+                        _ if self.off => {
+                            refused("control_off", "Momo control tools are turned off".into())
+                        }
+                        None => json!({}),
+                        Some(name) if self.hidden.contains(&name) => refused(
+                            "session_not_found",
+                            "The user hid this session from other agents.".into(),
+                        ),
+                        Some(name) if self.sessions.get(&name).is_some() => json!({ "tab": name }),
+                        Some(name) => {
+                            refused("session_not_found", format!("No session named \"{name}\"."))
+                        }
+                    };
+                    self.push(Push::Reply {
+                        call,
+                        result: Ok(raw(answer.to_string())),
+                        began: None,
+                    });
+                }
                 Ask::Resolve { call, caller, name } => {
                     let name: String = serde_json::from_str(name.get()).unwrap();
                     self.resolves
@@ -723,4 +813,882 @@ async fn a_closed_pipe_takes_no_client() {
             "round {round}: a client connected after the close"
         );
     }
+}
+
+fn caller_named(name: &str, connection: u64) -> Arc<Caller> {
+    Arc::new(Caller {
+        id: format!("outside:{name}#{connection}"),
+        name: name.into(),
+        title: format!("outside process \"{name}\" (self-declared)"),
+        cwd: "/work".into(),
+    })
+}
+
+/// One request through the router as `caller`, main answering every ask and time moving `beat` ms between looks:
+/// the answer as `{ok,result|error}`, or `pending` when it has none after `beats` looks.
+async fn routed(main: &mut Main, caller: &Arc<Caller>, request: Value, beats: usize) -> Value {
+    let mut request = request;
+    request["id"] = json!(1);
+    let frame = Frame::parse(&request.to_string()).unwrap();
+    let connection = Connection {
+        caller: Arc::clone(caller),
+        number: 1,
+        sink: Arc::new(Nowhere),
+    };
+    let mut answering = tokio::spawn(router::handle(
+        Arc::clone(&main.link),
+        connection,
+        "1".into(),
+        frame,
+    ));
+    for _ in 0..beats {
+        settle().await;
+        main.serve();
+        settle().await;
+        if answering.is_finished() {
+            break;
+        }
+        tokio::time::advance(Duration::from_millis(250)).await;
+    }
+    if !answering.is_finished() {
+        answering.abort();
+        let _ = answering.await;
+        settle().await;
+        main.serve();
+        return json!("pending");
+    }
+    let answer = (&mut answering).await.unwrap();
+    settle().await;
+    main.serve();
+    match answer {
+        Ok(result) => {
+            json!({ "ok": true, "result": serde_json::from_str::<Value>(&result).unwrap() })
+        }
+        Err(failure) => json!({ "ok": false, "code": failure.code, "message": failure.message }),
+    }
+}
+
+fn sends(main: &Main, tool: &str) -> usize {
+    main.calls
+        .iter()
+        .filter(|call| call["tool"] == tool)
+        .count()
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_replayed_send_returns_its_first_receipt_and_sends_nothing_again() {
+    let mut main = Main::new(Tuning::default());
+    main.sessions.add("t1", SessionState::Working);
+    let cli = caller_named("cli", 1);
+    let send = json!({ "method": "send", "session": "t1", "message": "hi", "requestId": "r-1" });
+    let first = routed(&mut main, &cli, send.clone(), 4).await;
+    assert_eq!(first["ok"], json!(true), "{first}");
+    let receipt = first["result"]["receipt"].as_str().unwrap().to_owned();
+    assert_eq!(sends(&main, "momo_session_send"), 1);
+    // A later connection of the same caller name (the CLI makes one per run) replays it.
+    let again = routed(&mut main, &caller_named("cli", 2), send.clone(), 4).await;
+    assert_eq!(again["ok"], json!(true), "{again}");
+    assert_eq!(again["result"]["replayed"], json!(true));
+    assert_eq!(again["result"]["receiptWithheld"], json!(false));
+    assert_eq!(again["result"]["receipt"], json!(receipt), "{again}");
+    assert_eq!(sends(&main, "momo_session_send"), 1);
+    // The same id with another message is refused, and nothing is sent.
+    let mut other = send.clone();
+    other["message"] = json!("something else");
+    let conflict = routed(&mut main, &cli, other, 4).await;
+    assert_eq!(conflict["code"], json!("request_conflict"), "{conflict}");
+    assert_eq!(sends(&main, "momo_session_send"), 1);
+    // A session hidden (or gone) since: the replay still sends nothing and no longer shows the receipt.
+    main.hidden.push("t1".into());
+    let hidden = routed(&mut main, &cli, send.clone(), 4).await;
+    assert_eq!(hidden["result"]["receiptWithheld"], json!(true), "{hidden}");
+    assert!(
+        !hidden["result"]["receipt"]
+            .as_str()
+            .unwrap()
+            .contains(&receipt)
+    );
+    assert!(!hidden.to_string().contains("t1"), "{hidden}");
+    // Nor does `request show`, whichever caller label asks: no session, receipt or target.
+    let shown = routed(
+        &mut main,
+        &caller_named("cli", 3),
+        json!({ "method": "request", "action": "show", "requestId": "r-1" }),
+        4,
+    )
+    .await;
+    assert_eq!(shown["result"]["receiptWithheld"], json!(true), "{shown}");
+    assert_eq!(shown["result"]["target"], Value::Null);
+    assert_eq!(shown["result"]["receipt"], Value::Null);
+    assert!(!shown.to_string().contains("t1"), "{shown}");
+    main.sessions.0.clear();
+    let gone = routed(&mut main, &cli, send, 4).await;
+    assert_eq!(gone["result"]["receiptWithheld"], json!(true), "{gone}");
+    assert_eq!(sends(&main, "momo_session_send"), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_failed_request_of_a_hidden_session_says_nothing_of_it() {
+    let mut main = Main::new(Tuning::default());
+    main.sessions.add("t1", SessionState::Idle);
+    let cli = caller_named("cli", 1);
+    main.run = json!({ "text": "Not delivered to t1 in /secret/folder", "isError": true });
+    let send = json!({ "method": "send", "session": "t1", "message": "hi", "requestId": "fh" });
+    assert_eq!(
+        routed(&mut main, &cli, send.clone(), 4).await["code"],
+        json!("tool_failed")
+    );
+    main.hidden.push("t1".into());
+    let again = routed(&mut main, &cli, send, 4).await;
+    assert_eq!(again["code"], json!("request_failed"), "{again}");
+    assert!(
+        !again["message"]
+            .as_str()
+            .unwrap()
+            .contains("/secret/folder"),
+        "{again}"
+    );
+    let shown = routed(
+        &mut main,
+        &cli,
+        json!({ "method": "request", "action": "show", "requestId": "fh" }),
+        4,
+    )
+    .await;
+    assert_eq!(shown["result"]["state"], json!("failed"), "{shown}");
+    assert!(!shown.to_string().contains("/secret/folder"), "{shown}");
+    assert!(!shown.to_string().contains("t1"), "{shown}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_interrupted_request_of_a_hidden_session_says_nothing_of_it() {
+    let mut main = Main::new(Tuning::default());
+    main.sessions.add("t1", SessionState::Idle);
+    let cli = caller_named("cli", 1);
+    // Main failed the call: how it ended is unknown, and the record keeps main's words ("boom").
+    main.run = json!("throw");
+    let send = json!({ "method": "send", "session": "t1", "message": "hi", "requestId": "ih" });
+    assert_eq!(
+        routed(&mut main, &cli, send.clone(), 4).await["code"],
+        json!("unavailable")
+    );
+    let shown = json!({ "method": "request", "action": "show", "requestId": "ih" });
+    let visible = routed(&mut main, &cli, shown.clone(), 4).await;
+    assert!(visible.to_string().contains("boom"), "{visible}");
+    // Hidden since (or no longer verifiable): neither the replay nor show tells main's words or the target.
+    main.hidden.push("t1".into());
+    let again = routed(&mut main, &cli, send, 4).await;
+    assert_eq!(again["code"], json!("request_outcome_unknown"), "{again}");
+    assert!(
+        !again["message"].as_str().unwrap().contains("boom"),
+        "{again}"
+    );
+    let hidden = routed(&mut main, &cli, shown, 4).await;
+    assert_eq!(hidden["result"]["receiptWithheld"], json!(true), "{hidden}");
+    assert_eq!(hidden["result"]["target"], Value::Null);
+    assert!(!hidden.to_string().contains("boom"), "{hidden}");
+    assert!(!hidden.to_string().contains("t1"), "{hidden}");
+    assert_eq!(sends(&main, "momo_session_send"), 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_interrupted_open_that_never_learned_its_session_says_nothing_of_it() {
+    let mut main = Main::new(Tuning::default());
+    let cli = caller_named("cli", 1);
+    // Main failed a fresh open before it named a session: nothing tells whom the record is about.
+    main.run = json!("throw");
+    let open = json!({
+        "method": "tool", "tool": "momo_session_open",
+        "args": { "message": "build it", "folder": "/secret-repo" }, "requestId": "fresh",
+    });
+    assert_eq!(
+        routed(&mut main, &cli, open.clone(), 4).await["code"],
+        json!("unavailable")
+    );
+    let again = routed(&mut main, &cli, open, 4).await;
+    assert_eq!(again["code"], json!("request_outcome_unknown"), "{again}");
+    assert!(!again.to_string().contains("boom"), "{again}");
+    assert!(!again.to_string().contains("secret-repo"), "{again}");
+    let shown = routed(
+        &mut main,
+        &cli,
+        json!({ "method": "request", "action": "show", "requestId": "fresh" }),
+        4,
+    )
+    .await;
+    assert_eq!(shown["result"]["state"], json!("failed"), "{shown}");
+    assert_eq!(shown["result"]["outcomeUnknown"], json!(true));
+    assert_eq!(shown["result"]["receiptWithheld"], json!(true));
+    assert_eq!(shown["result"]["target"], Value::Null);
+    assert!(!shown.to_string().contains("boom"), "{shown}");
+    assert!(!shown.to_string().contains("secret-repo"), "{shown}");
+    assert_eq!(sends(&main, "momo_session_open"), 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_empty_request_id_is_refused_before_anything_runs() {
+    let mut main = Main::new(Tuning::default());
+    main.sessions.add("t1", SessionState::Idle);
+    let cli = caller_named("cli", 1);
+    for id in ["", "   "] {
+        let send = json!({ "method": "send", "session": "t1", "message": "hi", "requestId": id });
+        let refused = routed(&mut main, &cli, send, 4).await;
+        assert_eq!(refused["code"], json!("bad_request"), "{refused}");
+        let open = json!({
+            "method": "tool", "tool": "momo_session_open", "args": {}, "requestId": id,
+        });
+        let refused = routed(&mut main, &cli, open, 4).await;
+        assert_eq!(refused["code"], json!("bad_request"), "{refused}");
+    }
+    assert!(main.calls.is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_journal_that_cannot_be_kept_runs_nothing() {
+    let dir = crate::fs::disk::make_temp_dir("momo-router-requests-").unwrap();
+    let mut main = Main::new(Tuning::default());
+    main.sessions.add("t1", SessionState::Idle);
+    let cli = caller_named("cli", 1);
+    let clock: super::requests::Clock = Arc::new(|| 5_000.0);
+    // A file where its folder must be: the reservation cannot be written, so nothing is sent.
+    std::fs::write(dir.join("x"), b"a file").unwrap();
+    main.link.keep_requests(super::requests::Requests::new(
+        Some(dir.join("x").join("requests.json")),
+        Arc::clone(&clock),
+    ));
+    let send = json!({ "method": "send", "session": "t1", "message": "hi", "requestId": "w" });
+    let refused = routed(&mut main, &cli, send.clone(), 4).await;
+    assert_eq!(
+        refused["code"],
+        json!("request_journal_unavailable"),
+        "{refused}"
+    );
+    assert_eq!(sends(&main, "momo_session_send"), 0);
+    let open = json!({
+        "method": "tool", "tool": "momo_session_open", "args": {}, "requestId": "w2",
+    });
+    let refused = routed(&mut main, &cli, open, 4).await;
+    assert_eq!(
+        refused["code"],
+        json!("request_journal_unavailable"),
+        "{refused}"
+    );
+    assert_eq!(sends(&main, "momo_session_open"), 0);
+    // A journal file that cannot be read: every id is refused, and the file is left as it was.
+    let file = dir.join("requests.json");
+    std::fs::write(&file, b"{damaged").unwrap();
+    main.link
+        .keep_requests(super::requests::Requests::new(Some(file.clone()), clock));
+    let damaged = routed(&mut main, &cli, send, 4).await;
+    assert_eq!(
+        damaged["code"],
+        json!("request_journal_unavailable"),
+        "{damaged}"
+    );
+    let shown = routed(
+        &mut main,
+        &cli,
+        json!({ "method": "request", "action": "show", "requestId": "w" }),
+        4,
+    )
+    .await;
+    assert_eq!(
+        shown["code"],
+        json!("request_journal_unavailable"),
+        "{shown}"
+    );
+    assert_eq!(sends(&main, "momo_session_send"), 0);
+    assert_eq!(std::fs::read(&file).unwrap(), b"{damaged");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Runs `request` through the router while main answers, and after `before` beats lets `then` change main.
+async fn routed_while(
+    main: &mut Main,
+    caller: &Arc<Caller>,
+    request: Value,
+    before: usize,
+    then: impl FnOnce(&mut Main),
+    after: usize,
+) -> Value {
+    let mut request = request;
+    request["id"] = json!(1);
+    let frame = Frame::parse(&request.to_string()).unwrap();
+    let connection = Connection {
+        caller: Arc::clone(caller),
+        number: 1,
+        sink: Arc::new(Nowhere),
+    };
+    let answering = tokio::spawn(router::handle(
+        Arc::clone(&main.link),
+        connection,
+        "1".into(),
+        frame,
+    ));
+    for _ in 0..before {
+        settle().await;
+        main.serve();
+        tokio::time::advance(Duration::from_millis(250)).await;
+    }
+    assert!(!answering.is_finished(), "answered before main changed");
+    then(main);
+    for _ in 0..after {
+        settle().await;
+        main.serve();
+        if answering.is_finished() {
+            break;
+        }
+        tokio::time::advance(Duration::from_millis(250)).await;
+    }
+    match answering.await.unwrap() {
+        Ok(result) => {
+            json!({ "ok": true, "result": serde_json::from_str::<Value>(&result).unwrap() })
+        }
+        Err(failure) => json!({ "ok": false, "code": failure.code, "message": failure.message }),
+    }
+}
+
+fn ended() -> Op {
+    Op::Fire(super::Activity {
+        kind: "idle".into(),
+        tab_id: "t1".into(),
+        request_id: None,
+        text: None,
+        stop_reason: Some("stop".into()),
+    })
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_replayed_send_with_a_wait_waits_and_sends_nothing_again() {
+    let mut main = Main::new(Tuning::default());
+    main.sessions.add("t1", SessionState::Idle);
+    let cli = caller_named("cli", 1);
+    let send = json!({ "method": "send", "session": "t1", "message": "hi", "requestId": "sw" });
+    let first = routed(&mut main, &cli, send.clone(), 4).await;
+    let receipt = first["result"]["receipt"].clone();
+    // The turn it started still runs: the replay waits for it, and times out as a send's wait does.
+    main.sessions.set("t1", SessionState::Working);
+    let mut waited = send.clone();
+    waited["wait"] = json!({ "until": "done", "timeoutMs": 1_000 });
+    let late = routed(&mut main, &cli, waited.clone(), 12).await;
+    assert_eq!(late["code"], json!("timeout"), "{late}");
+    assert!(late["message"].as_str().unwrap().contains("not sent again"));
+    // The turn ends while the replay waits: done, with the receipt as it was.
+    let mut open = send.clone();
+    open["wait"] = json!({ "until": "done", "timeoutMs": 60_000 });
+    let done = routed_while(
+        &mut main,
+        &cli,
+        open,
+        4,
+        |main| {
+            main.apply(&Op::State(SessionState::Idle));
+            main.apply(&ended());
+        },
+        8,
+    )
+    .await;
+    assert_eq!(done["result"]["replayed"], json!(true), "{done}");
+    assert_eq!(done["result"]["receipt"], receipt);
+    assert_eq!(done["result"]["waited"]["matched"], json!("done"));
+    assert_eq!(done["result"]["waited"]["state"], json!("idle"));
+    assert_eq!(sends(&main, "momo_session_send"), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_replayed_send_waiting_for_done_never_takes_blocked_or_a_quiet_idle_for_done() {
+    let mut main = Main::new(Tuning::default());
+    main.sessions.add("t1", SessionState::Idle);
+    let cli = caller_named("cli", 1);
+    let send = json!({ "method": "send", "session": "t1", "message": "hi", "requestId": "bd" });
+    routed(&mut main, &cli, send.clone(), 4).await;
+    // Paused on the person's approval: blocked is no done, so the wait runs out.
+    main.sessions.set("t1", SessionState::Blocked);
+    let mut done = send.clone();
+    done["wait"] = json!({ "until": "done", "timeoutMs": 3_000 });
+    let blocked = routed(&mut main, &cli, done.clone(), 20).await;
+    assert_eq!(blocked["code"], json!("timeout"), "{blocked}");
+    // Asked for blocked, it is met at once.
+    let mut until_blocked = send.clone();
+    until_blocked["wait"] = json!({ "until": "blocked", "timeoutMs": 3_000 });
+    let met = routed(&mut main, &cli, until_blocked, 4).await;
+    assert_eq!(
+        met["result"]["waited"]["matched"],
+        json!("blocked"),
+        "{met}"
+    );
+    // Idle with no turn end heard (it ended before, or never started): unverified, never done.
+    main.sessions.set("t1", SessionState::Idle);
+    let mut quiet = send.clone();
+    quiet["wait"] = json!({ "until": "done", "timeoutMs": 60_000 });
+    let idle = routed(&mut main, &cli, quiet.clone(), 40).await;
+    assert_eq!(
+        idle["result"]["waited"]["matched"],
+        json!("unverified"),
+        "{idle}"
+    );
+    assert_eq!(idle["result"]["waited"]["state"], json!("idle"));
+    // Idle right after the send, then the turn starts and ends within the start wait: done.
+    let started = routed_while(
+        &mut main,
+        &cli,
+        quiet,
+        2,
+        |main| {
+            main.apply(&Op::State(SessionState::Working));
+            main.apply(&Op::State(SessionState::Idle));
+            main.apply(&ended());
+        },
+        8,
+    )
+    .await;
+    assert_eq!(
+        started["result"]["waited"]["matched"],
+        json!("done"),
+        "{started}"
+    );
+    assert_eq!(sends(&main, "momo_session_send"), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_replayed_open_returns_its_first_receipt_and_opens_nothing_again() {
+    let mut main = Main::new(Tuning::default());
+    let cli = caller_named("cli", 1);
+    let open = json!({
+        "method": "tool", "tool": "momo_session_open",
+        "args": { "message": "build it", "folder": "/repo" }, "requestId": "o-1",
+    });
+    let first = routed(&mut main, &cli, open.clone(), 4).await;
+    assert_eq!(first["result"]["isError"], json!(false), "{first}");
+    assert_eq!(first["result"]["requestId"], json!("o-1"));
+    // Key order is no other call.
+    let reordered = json!({
+        "method": "tool", "tool": "momo_session_open", "requestId": "o-1",
+        "args": { "folder": "/repo", "message": "build it" },
+    });
+    let again = routed(&mut main, &caller_named("cli", 2), reordered, 4).await;
+    assert_eq!(again["result"]["replayed"], json!(true), "{again}");
+    assert_eq!(sends(&main, "momo_session_open"), 1);
+    let mut elsewhere = open.clone();
+    elsewhere["args"]["folder"] = json!("/other");
+    let conflict = routed(&mut main, &cli, elsewhere, 4).await;
+    assert_eq!(conflict["code"], json!("request_conflict"));
+    assert_eq!(sends(&main, "momo_session_open"), 1);
+    // A request id goes with open and send only.
+    let bad = routed(
+        &mut main,
+        &cli,
+        json!({ "method": "tool", "tool": "momo_notify", "args": {}, "requestId": "n" }),
+        4,
+    )
+    .await;
+    assert_eq!(bad["code"], json!("bad_request"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn request_ids_are_kept_apart_by_caller_name() {
+    let mut main = Main::new(Tuning::default());
+    main.sessions.add("t1", SessionState::Idle);
+    let send = json!({ "method": "send", "session": "t1", "message": "hi", "requestId": "same" });
+    let alice = caller_named("alice", 1);
+    let bob = caller_named("bob", 2);
+    assert_eq!(
+        routed(&mut main, &alice, send.clone(), 4).await["ok"],
+        json!(true)
+    );
+    let show = json!({ "method": "request", "action": "show", "requestId": "same" });
+    let shown = routed(&mut main, &alice, show.clone(), 4).await;
+    assert_eq!(shown["result"]["state"], json!("completed"), "{shown}");
+    assert_eq!(shown["result"]["action"], json!("send"));
+    assert_eq!(shown["result"]["target"], json!({ "session": "t1" }));
+    assert!(shown["result"]["receipt"].is_string());
+    assert_eq!(
+        shown["result"]["nextSteps"][0]["argv"],
+        json!(["momo", "state", "t1"])
+    );
+    // Another name never sees it, and its own use of the id is its own call.
+    let unknown = routed(&mut main, &bob, show, 4).await;
+    assert_eq!(unknown["code"], json!("request_unknown"), "{unknown}");
+    let bobs = routed(&mut main, &bob, send, 4).await;
+    assert_eq!(bobs["ok"], json!(true));
+    assert!(bobs["result"].get("replayed").is_none());
+    assert_eq!(sends(&main, "momo_session_send"), 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_request_that_never_reached_main_runs_again_and_one_still_running_is_told_so() {
+    let mut main = Main::new(Tuning::default());
+    main.sessions.add("t1", SessionState::Blocked);
+    let cli = caller_named("cli", 1);
+    let send = json!({ "method": "send", "session": "t1", "message": "hi", "requestId": "b" });
+    // Refused before main ran anything: the id is free again.
+    let blocked = routed(&mut main, &cli, send.clone(), 4).await;
+    assert_eq!(blocked["code"], json!("agent_blocked"));
+    let show = json!({ "method": "request", "action": "show", "requestId": "b" });
+    assert_eq!(
+        routed(&mut main, &cli, show.clone(), 4).await["code"],
+        json!("request_unknown")
+    );
+    let mut forced = send.clone();
+    forced["force"] = json!(true);
+    // Main never answers this one: it stays in progress, and a second call sends nothing.
+    main.run = json!("never");
+    assert_eq!(
+        routed(&mut main, &cli, forced.clone(), 4).await,
+        json!("pending")
+    );
+    let running = routed(&mut main, &cli, forced.clone(), 4).await;
+    assert_eq!(running["code"], json!("request_in_progress"), "{running}");
+    let mut other = forced;
+    other["message"] = json!("something else");
+    let conflict = routed(&mut main, &cli, other, 4).await;
+    assert_eq!(conflict["code"], json!("request_conflict"), "{conflict}");
+    let shown = routed(&mut main, &cli, show, 4).await;
+    assert_eq!(shown["result"]["state"], json!("in_progress"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_failed_or_unanswered_request_is_never_run_again() {
+    let mut main = Main::new(Tuning::default());
+    main.sessions.add("t1", SessionState::Idle);
+    let cli = caller_named("cli", 1);
+    main.run = json!({ "text": "Not delivered", "isError": true });
+    let send = json!({ "method": "send", "session": "t1", "message": "hi", "requestId": "f" });
+    assert_eq!(
+        routed(&mut main, &cli, send.clone(), 4).await["code"],
+        json!("tool_failed")
+    );
+    let again = routed(&mut main, &cli, send, 4).await;
+    assert_eq!(again["code"], json!("request_failed"), "{again}");
+    assert!(again["message"].as_str().unwrap().contains("Not delivered"));
+    // Main failed the call: whether it took effect is unknown.
+    main.run = json!("throw");
+    let open =
+        json!({ "method": "tool", "tool": "momo_session_open", "args": {}, "requestId": "u" });
+    assert_eq!(
+        routed(&mut main, &cli, open.clone(), 4).await["code"],
+        json!("unavailable")
+    );
+    let unknown = routed(&mut main, &cli, open, 4).await;
+    assert_eq!(
+        unknown["code"],
+        json!("request_outcome_unknown"),
+        "{unknown}"
+    );
+    let shown = routed(
+        &mut main,
+        &cli,
+        json!({ "method": "request", "action": "show", "requestId": "u" }),
+        4,
+    )
+    .await;
+    assert_eq!(shown["result"]["state"], json!("failed"));
+    assert_eq!(shown["result"]["outcomeUnknown"], json!(true));
+    assert_eq!(sends(&main, "momo_session_send"), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_expired_request_id_is_told_apart_from_an_unknown_one() {
+    let mut main = Main::new(Tuning::default());
+    main.sessions.add("t1", SessionState::Idle);
+    let time = Arc::new(Mutex::new(5_000.0_f64));
+    let clock = Arc::clone(&time);
+    main.link.keep_requests(super::requests::Requests::new(
+        None,
+        Arc::new(move || *clock.lock().unwrap()),
+    ));
+    let cli = caller_named("cli", 1);
+    let send = json!({ "method": "send", "session": "t1", "message": "hi", "requestId": "old" });
+    assert_eq!(
+        routed(&mut main, &cli, send.clone(), 4).await["ok"],
+        json!(true)
+    );
+    *time.lock().unwrap() += super::requests::RECEIPT_TTL_MS + 1.0;
+    let expired = routed(&mut main, &cli, send, 4).await;
+    assert_eq!(expired["code"], json!("request_expired"), "{expired}");
+    let shown = routed(
+        &mut main,
+        &cli,
+        json!({ "method": "request", "action": "show", "requestId": "old" }),
+        4,
+    )
+    .await;
+    assert_eq!(shown["result"]["state"], json!("expired"), "{shown}");
+    assert_eq!(shown["result"]["receipt"], Value::Null);
+    let never = routed(
+        &mut main,
+        &cli,
+        json!({ "method": "request", "action": "show", "requestId": "never" }),
+        4,
+    )
+    .await;
+    assert_eq!(never["code"], json!("request_unknown"));
+    assert_eq!(sends(&main, "momo_session_send"), 1);
+}
+
+fn terminal(id: &'static str, tab: &'static str, stream: &str) -> FakeTerminal {
+    FakeTerminal {
+        id,
+        tab,
+        stream: stream.into(),
+        kept_from: 0,
+        exited: false,
+        exit_code: None,
+        incarnation: "inc-1",
+        error: None,
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn terminals_are_listed_and_read_forward_with_nothing_twice() {
+    let mut main = Main::new(Tuning::default());
+    main.sessions.add("t1", SessionState::Idle);
+    main.sessions.add("t2", SessionState::Idle);
+    main.terminals = vec![
+        terminal("aaaa-1", "t1", "one\ntwo\nthree\n"),
+        terminal("bbbb-2", "t2", "other\n"),
+    ];
+    let cli = caller_named("cli", 1);
+    let list = routed(
+        &mut main,
+        &cli,
+        json!({ "method": "terminal", "action": "list" }),
+        4,
+    )
+    .await;
+    let rows = list["result"]["terminals"].as_array().unwrap().clone();
+    assert_eq!(rows.len(), 2, "{list}");
+    assert_eq!(rows[0]["id"], json!("aaaa-1"));
+    assert_eq!(rows[0]["session"], json!("t1"));
+    assert_eq!(rows[0]["status"], json!("running"));
+    assert_eq!(rows[0]["incarnation"], json!("inc-1"));
+    let one = routed(
+        &mut main,
+        &cli,
+        json!({ "method": "terminal", "action": "list", "session": "t2" }),
+        4,
+    )
+    .await;
+    assert_eq!(one["result"]["terminals"].as_array().unwrap().len(), 1);
+    assert!(
+        main.resolves.is_empty(),
+        "list --session opened or joined a tab"
+    );
+    assert!(main.lookups.contains(&json!("t2")));
+    let hidden = routed(
+        &mut main,
+        &cli,
+        json!({ "method": "terminal", "action": "list", "session": "nope" }),
+        4,
+    )
+    .await;
+    assert_eq!(hidden["code"], json!("session_not_found"));
+    let remote = routed(
+        &mut main,
+        &cli,
+        json!({ "method": "terminal", "action": "list", "device": "laptop" }),
+        4,
+    )
+    .await;
+    assert_eq!(remote["code"], json!("device_unsupported"));
+    // From the start, two lines at a time; output written between reads comes once.
+    let read = |cursor: u64| json!({ "method": "terminal", "action": "read", "terminal": "aaaa", "cursor": cursor, "lines": 2 });
+    let first = routed(&mut main, &cli, read(0), 4).await;
+    assert_eq!(first["result"]["lines"], json!(["one", "two"]), "{first}");
+    assert_eq!(first["result"]["truncated"], json!(true));
+    assert_eq!(first["result"]["source"], json!("terminal"));
+    let next = first["result"]["nextCursor"].as_u64().unwrap();
+    main.terminals[0].stream.push_str("four\n");
+    let second = routed(&mut main, &cli, read(next), 4).await;
+    assert_eq!(second["result"]["lines"], json!(["three", "four"]));
+    let end = second["result"]["nextCursor"].as_u64().unwrap();
+    let third = routed(&mut main, &cli, read(end), 4).await;
+    assert_eq!(third["result"]["lines"], json!([]));
+    assert_eq!(third["result"]["nextCursor"], json!(end));
+    // A cursor older than the kept scrollback says so.
+    main.terminals[0].kept_from = 8;
+    let behind = routed(&mut main, &cli, read(0), 4).await;
+    assert_eq!(behind["result"]["rolledOver"], json!(true));
+    assert_eq!(behind["result"]["lines"], json!(["three", "four"]));
+    // No cursor: the newest lines, and the end to continue from.
+    let tail = routed(
+        &mut main,
+        &cli,
+        json!({ "method": "terminal", "action": "read", "terminal": "aaaa-1", "lines": 1 }),
+        4,
+    )
+    .await;
+    assert_eq!(tail["result"]["lines"], json!(["four"]));
+    assert_eq!(tail["result"]["nextCursor"], json!(end));
+    let missing = routed(
+        &mut main,
+        &cli,
+        json!({ "method": "terminal", "action": "read", "terminal": "zzzz" }),
+        4,
+    )
+    .await;
+    assert_eq!(missing["code"], json!("terminal_not_found"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_terminal_wait_tells_an_exit_a_close_and_a_timeout_apart() {
+    let mut main = Main::new(Tuning::default());
+    main.terminals = vec![terminal("aaaa-1", "t1", "")];
+    let cli = caller_named("cli", 1);
+    let wait =
+        json!({ "method": "terminal", "action": "wait", "terminal": "aaaa-1", "timeoutMs": 2_000 });
+    // Still running when the time is up: a timeout, never an exit.
+    let timed_out = routed(&mut main, &cli, wait.clone(), 20).await;
+    assert_eq!(timed_out["code"], json!("timeout"), "{timed_out}");
+    // Already exited: at once, with its code.
+    main.terminals[0].exited = true;
+    main.terminals[0].exit_code = Some(2);
+    let exited = routed(&mut main, &cli, wait.clone(), 4).await;
+    assert_eq!(exited["result"]["status"], json!("exited"), "{exited}");
+    assert_eq!(exited["result"]["exitCode"], json!(2));
+    assert_eq!(exited["result"]["matched"], json!("exit"));
+    // Closed while waited on (its tab released): no exit code is made up.
+    main.terminals[0].exited = false;
+    let mut waiting = wait.clone();
+    waiting["timeoutMs"] = json!(60_000);
+    waiting["id"] = json!(1);
+    let frame = Frame::parse(&waiting.to_string()).unwrap();
+    let connection = Connection {
+        caller: Arc::clone(&cli),
+        number: 1,
+        sink: Arc::new(Nowhere),
+    };
+    let answering = tokio::spawn(router::handle(
+        Arc::clone(&main.link),
+        connection,
+        "1".into(),
+        frame,
+    ));
+    for _ in 0..3 {
+        settle().await;
+        main.serve();
+        tokio::time::advance(Duration::from_millis(500)).await;
+    }
+    assert!(!answering.is_finished());
+    main.terminals.clear();
+    for _ in 0..3 {
+        settle().await;
+        main.serve();
+        tokio::time::advance(Duration::from_millis(500)).await;
+    }
+    let closed = answering.await.unwrap().unwrap_err();
+    assert_eq!(closed.code, "terminal_closed");
+    let bad = routed(
+        &mut main,
+        &cli,
+        json!({ "method": "terminal", "action": "wait", "terminal": "aaaa-1", "for": "output" }),
+        4,
+    )
+    .await;
+    assert_eq!(bad["code"], json!("bad_request"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn terminals_are_closed_while_the_control_tools_are_off() {
+    let mut main = Main::new(Tuning::default());
+    main.sessions.add("t1", SessionState::Idle);
+    main.terminals = vec![terminal("aaaa-1", "t1", "one\n")];
+    main.off = true;
+    let cli = caller_named("cli", 1);
+    for request in [
+        json!({ "method": "terminal", "action": "list" }),
+        json!({ "method": "terminal", "action": "read", "terminal": "aaaa-1" }),
+        json!({ "method": "terminal", "action": "wait", "terminal": "aaaa-1" }),
+    ] {
+        let refused = routed(&mut main, &cli, request, 4).await;
+        assert_eq!(refused["code"], json!("control_off"), "{refused}");
+    }
+    assert_eq!(main.terminal_asks, 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_terminal_read_or_wait_is_bound_to_one_run_of_its_shell() {
+    let mut main = Main::new(Tuning::default());
+    main.terminals = vec![terminal("aaaa-1", "t1", "one\n")];
+    let cli = caller_named("cli", 1);
+    let read = json!({ "method": "terminal", "action": "read", "terminal": "aaaa-1", "incarnation": "inc-1" });
+    let same = routed(&mut main, &cli, read.clone(), 4).await;
+    assert_eq!(same["result"]["incarnation"], json!("inc-1"), "{same}");
+    // The shell restarted: a read of the old run is refused, not answered with the new one's output.
+    main.terminals[0].incarnation = "inc-2";
+    let restarted = routed(&mut main, &cli, read, 4).await;
+    assert_eq!(
+        restarted["code"],
+        json!("terminal_restarted"),
+        "{restarted}"
+    );
+    // A wait on the run it began with: a restart then the new shell's exit is no exit of it.
+    main.terminals[0].incarnation = "inc-1";
+    let wait = json!({ "method": "terminal", "action": "wait", "terminal": "aaaa-1", "timeoutMs": 60_000 });
+    let frame = {
+        let mut wait = wait.clone();
+        wait["id"] = json!(1);
+        Frame::parse(&wait.to_string()).unwrap()
+    };
+    let connection = Connection {
+        caller: Arc::clone(&cli),
+        number: 1,
+        sink: Arc::new(Nowhere),
+    };
+    let answering = tokio::spawn(router::handle(
+        Arc::clone(&main.link),
+        connection,
+        "1".into(),
+        frame,
+    ));
+    for _ in 0..3 {
+        settle().await;
+        main.serve();
+        tokio::time::advance(Duration::from_millis(500)).await;
+    }
+    assert!(!answering.is_finished());
+    main.terminals[0].incarnation = "inc-2";
+    main.terminals[0].exited = true;
+    main.terminals[0].exit_code = Some(0);
+    for _ in 0..3 {
+        settle().await;
+        main.serve();
+        tokio::time::advance(Duration::from_millis(500)).await;
+    }
+    let restarted = answering.await.unwrap().unwrap_err();
+    assert_eq!(restarted.code, "terminal_restarted");
+    // An exited shell keeps its incarnation: a wait bound to it reports its exit.
+    let mut bound = wait;
+    bound["incarnation"] = json!("inc-2");
+    let exited = routed(&mut main, &cli, bound, 4).await;
+    assert_eq!(exited["result"]["matched"], json!("exit"), "{exited}");
+    assert_eq!(exited["result"]["incarnation"], json!("inc-2"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_terminal_that_never_started_is_no_exit() {
+    let mut main = Main::new(Tuning::default());
+    let mut failed = terminal("aaaa-1", "t1", "");
+    failed.exited = true;
+    failed.error = Some("spawn pwsh ENOENT");
+    main.terminals = vec![failed];
+    let cli = caller_named("cli", 1);
+    let wait = routed(
+        &mut main,
+        &cli,
+        json!({ "method": "terminal", "action": "wait", "terminal": "aaaa-1", "for": "exit" }),
+        4,
+    )
+    .await;
+    assert_eq!(wait["ok"], json!(false), "{wait}");
+    assert_eq!(wait["code"], json!("terminal_failed"));
+    assert!(wait["message"].as_str().unwrap().contains("ENOENT"));
+    let list = routed(
+        &mut main,
+        &cli,
+        json!({ "method": "terminal", "action": "list" }),
+        4,
+    )
+    .await;
+    assert_eq!(list["result"]["terminals"][0]["status"], json!("failed"));
 }

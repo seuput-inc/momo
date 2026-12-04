@@ -4404,6 +4404,28 @@ describe("LocalHostServices", () => {
 		expect(sidecars[0]?.disposed).toBe(true);
 	});
 
+	it("answers an agent's list with hidden rows emptied, and says so while its index has read nothing", async () => {
+		const row = (path: string, title: string) => ({ path, id: path, title, cwd: workDir, firstMessage: title });
+		let known: ReturnType<typeof row>[] | null = null;
+		const { services } = setup(60_000, {
+			sessionIndex: {
+				list: async () => known ?? [],
+				listKnown: async () => known,
+			} as unknown as HostServicesDeps["sessionIndex"],
+		});
+		const device = new FakeConnection(peer("device-agent"));
+		const ask = () => services.call(device.peer, "sessions.list", { scope: "global", forAgents: true }, device);
+		expect(await ask()).toEqual({ forAgents: true, ready: false, sessions: [] });
+		known = [row("/hidden/session.jsonl", "SECRET-TITLE"), row("/s/shown.jsonl", "Shown")];
+		const answer = (await ask()) as { ready: boolean; sessions: (SessionInfo & { agentHidden?: true })[] };
+		expect(answer.ready).toBe(true);
+		expect(JSON.stringify(answer)).not.toContain("SECRET-TITLE");
+		expect(answer.sessions.map(entry => [entry.path, entry.agentHidden ?? false])).toEqual([
+			["/hidden/session.jsonl", true],
+			["/s/shown.jsonl", false],
+		]);
+	});
+
 	it("sends a device that keeps a numbered copy what changed, and the version with its read", async () => {
 		vi.useFakeTimers();
 		const row = (path: string, size: number) => ({
@@ -7137,6 +7159,72 @@ describe("LocalHostServices a get_autopilot answer on the link", () => {
 		);
 		expect(decode(other.success ? other.data : null)).toEqual(status(32));
 		expect(JSON.stringify(other).length).toBeGreaterThan(JSON.stringify(first).length - 100);
+	});
+});
+
+describe("LocalHostServices an agent's read of an open tab's page", () => {
+	it("reads only while the tab still holds the session the agent was let read and agents may still see it", async () => {
+		let hidden = new Set<string>();
+		const { services, sidecars } = setup(60_000, { agentHidden: () => hidden });
+		const x = new FakeConnection(peer("device-x"));
+		await services.call(x.peer, "tab.open", { rtab: "t1", cwd: workDir, sessionPath: "/s/one.jsonl" }, x);
+		await services.call(x.peer, "tab.start", { rtab: "t1" }, x);
+		const sidecar = sidecars[0];
+		if (!sidecar) throw new Error("no sidecar");
+		const seen: RpcCommand[] = [];
+		sidecar.rpcClient.command = async (command: RpcCommand): Promise<RpcResponse> => {
+			seen.push(command);
+			return { type: "response", command: command.type, success: true, data: { messages: [] } };
+		};
+		const read = (forAgentsSession: unknown) =>
+			services.call(
+				x.peer,
+				"tab.command",
+				{ rtab: "t1", command: { type: "get_transcript_page", fromEnd: true, limit: 200, forAgentsSession } },
+				x,
+			);
+
+		// The host says it checked, naming the session: the asking computer hands on no page without it.
+		await expect(read("/s/one.jsonl")).resolves.toMatchObject({ success: true, forAgentsVerified: "/s/one.jsonl" });
+		// What the agent was let read is the host's to check, never omp's to see.
+		expect(seen).toEqual([{ type: "get_transcript_page", fromEnd: true, limit: 200 }]);
+
+		// Hidden since the lookup, or nothing to tell: nothing is read.
+		hidden = new Set(["/s/one.jsonl"]);
+		await expect(read("/s/one.jsonl")).rejects.toThrow(/\[remote_blocked\]/);
+		hidden = new Set();
+
+		// The tab went on to another session since the lookup: nothing is read.
+		sidecar.emit("session", { sessionId: "s2", sessionFile: "/s/two.jsonl" });
+		await expect(read("/s/one.jsonl")).rejects.toThrow(/\[remote_blocked\]/);
+		await expect(read("")).rejects.toThrow(/\[remote_blocked\]/);
+		expect(seen).toHaveLength(1);
+		await expect(read("/s/two.jsonl")).resolves.toMatchObject({ success: true, forAgentsVerified: "/s/two.jsonl" });
+	});
+
+	it("reads nothing where it cannot tell which sessions agents may see", async () => {
+		const { services, sidecars } = setup(60_000, { agentHidden: undefined });
+		const x = new FakeConnection(peer("device-x"));
+		await services.call(x.peer, "tab.open", { rtab: "t1", cwd: workDir, sessionPath: "/s/one.jsonl" }, x);
+		await services.call(x.peer, "tab.start", { rtab: "t1" }, x);
+		const sidecar = sidecars[0];
+		if (!sidecar) throw new Error("no sidecar");
+		const command = vi.fn(async (): Promise<RpcResponse> => ({ type: "response", command: "x", success: true }));
+		sidecar.rpcClient.command = command;
+		const page = { type: "get_transcript_page", fromEnd: true, limit: 200 };
+		await expect(
+			services.call(
+				x.peer,
+				"tab.command",
+				{ rtab: "t1", command: { ...page, forAgentsSession: "/s/one.jsonl" } },
+				x,
+			),
+		).rejects.toThrow(/\[remote_blocked\]/);
+		expect(command).not.toHaveBeenCalled();
+		// The device's own read names no session, goes as ever and vouches for nothing.
+		const own = (await services.call(x.peer, "tab.command", { rtab: "t1", command: page }, x)) as RpcResponse;
+		expect(own.success).toBe(true);
+		expect(own).not.toHaveProperty("forAgentsVerified");
 	});
 });
 

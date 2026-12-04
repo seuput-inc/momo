@@ -103,6 +103,27 @@ export class TestBackend implements ControlBackend {
 		return outcome;
 	}
 
+	/** The rows `terminals` answers, as main lists this computer's terminals; every query it was asked, in order. */
+	terminalRows: unknown[] = [];
+	readonly terminalQueries: unknown[] = [];
+
+	async terminals(_caller: OutsideCaller, query: unknown): Promise<unknown> {
+		this.terminalQueries.push(query);
+		return { host: "test", terminals: this.terminalRows };
+	}
+
+	/** Every name `lookup` was asked for (`undefined`: only whether the tools are on), and whether they are off. */
+	readonly lookedUp: (string | undefined)[] = [];
+	controlOff = false;
+
+	async lookup(_caller: OutsideCaller, name?: string): Promise<unknown> {
+		this.lookedUp.push(name);
+		if (this.controlOff) return { refused: { code: "control_off", message: "Momo control tools are turned off" } };
+		if (name === undefined) return {};
+		if (!this.sessions.has(name)) return { refused: { code: "session_not_found", message: `No session "${name}"` } };
+		return { tab: name, device: null };
+	}
+
 	async resolve(_caller: OutsideCaller, name: string): Promise<SessionStatus> {
 		this.resolved.push(name);
 		this.#changes.notify();
