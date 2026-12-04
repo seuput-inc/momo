@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { IPC_COMMANDS, IPC_EVENTS } from "../../shared/ipc-types";
-import type { WebClientFrame, WebServerFrame } from "../../shared/web-protocol";
+import { WEB_DEVICE_CHANNELS } from "../../shared/web-host";
+import { WEB_PROTOCOL_VERSION, type WebClientFrame, type WebServerFrame } from "../../shared/web-protocol";
 import { loadLocale, setLanguageOverride, translate } from "../lib/i18n";
 import { UnpairedError } from "./session";
 import {
@@ -761,6 +762,32 @@ describe("WsTransport", () => {
 		expect(transport.state).toBe("outdated");
 		await expect(transport.invoke(IPC_COMMANDS.MODEL_SETUP_RUN, {})).rejects.toThrow();
 		expect(last().framesOf("inv")).toEqual([]);
+	});
+
+	it("speaks protocol 5, and neither a v4 page on a v5 host nor a v5 page on a v4 host writes a device pref", async () => {
+		expect(WEB_PROTOCOL_VERSION).toBe(5);
+		const hello = (version: number): WebServerFrame => ({
+			...(HELLO() as Extract<WebServerFrame, { t: "hello" }>),
+			protocol: version,
+			minClient: version,
+		});
+		for (const [page, host] of [
+			[4, 5],
+			[5, 4],
+		] as const) {
+			const { transport, last, log, clock } = setup({ protocol: page });
+			transport.start();
+			await settle();
+			// Asked before the host's hello: held, never sent, and failed once the wait for a link runs out.
+			const early = transport.invoke(WEB_DEVICE_CHANNELS.UI_PREFS_SET, { key: "usagePopover", value: {} });
+			last().serve(hello(host));
+			expect(transport.state).toBe("outdated");
+			expect(log.outdated).toBe(1);
+			clock.advance(60_000);
+			await expect(early).rejects.toThrow();
+			await expect(transport.invoke(WEB_DEVICE_CHANNELS.UI_PREFS_SET, { key: "theme" })).rejects.toThrow();
+			expect(last().framesOf("inv")).toEqual([]);
+		}
 	});
 
 	it("closes a socket that never says hello and tries again", async () => {
