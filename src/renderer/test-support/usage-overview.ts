@@ -62,3 +62,37 @@ export function ompEntry(
 export function overviewOf(entries: UsageEntry[], accountCount = Math.max(1, entries.length)): UsageOverview {
 	return { entries, accountCount, generatedAtMs: Date.now(), sort: { key: "usage", order: "desc" } };
 }
+
+/**
+ * Antigravity's four pool windows as the core reads them from `agy -p /usage`, in agy's order (`only` keeps those ids,
+ * an account that reported fewer pools).
+ */
+export function antigravityWindows(only?: readonly string[]): UsageWindowInfo[] {
+	const pool = (id: string, kind: "weekly" | "five_hour", used: number, group: string, resetsIn?: number) => ({
+		id,
+		kind,
+		label: "",
+		used,
+		...(resetsIn ? { resetsAtMs: Date.now() + resetsIn } : {}),
+		durationMs: kind === "weekly" ? 7 * DAY : 5 * HOUR,
+		status: "ok" as const,
+		group,
+	});
+	const all = [
+		pool("7d:gemini", "weekly", 0.2, "Gemini", 5 * DAY + 2 * HOUR),
+		pool("5h:gemini", "five_hour", 0.01, "Gemini", 4 * HOUR),
+		pool("7d:3p", "weekly", 0.5, "Claude/GPT", 2 * DAY + 9 * HOUR),
+		pool("5h:3p", "five_hour", 0, "Claude/GPT"),
+	];
+	return only ? all.filter(window => only.includes(window.id)) : all;
+}
+
+/** An Antigravity CLI account with its pool windows, led by the Claude/GPT weekly pool as the core leads it. */
+export function antigravityEntry(windows = antigravityWindows(), primary = "7d:3p"): UsageEntry {
+	return cliEntry("acct_agy", "Antigravity", windows, {
+		backend: { kind: "provider_cli", provider: "antigravity" },
+		provider: "antigravity",
+		primary,
+		source: "antigravity_cli",
+	});
+}

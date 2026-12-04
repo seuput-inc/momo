@@ -141,6 +141,7 @@ async function bootApp(): Promise<void> {
 		transport,
 		fetch: (input, init) => fetch(input, init),
 		chrome: new WebChrome({ document, navigator }),
+		devicePages: typeof BroadcastChannel === "undefined" ? undefined : new BroadcastChannel("momo:device-prefs"),
 		channels,
 		t: translate,
 		browser: {

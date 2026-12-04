@@ -21,14 +21,11 @@ const OVERVIEW_EVERY_MS = 60_000;
 
 let holders = 0;
 let stopLoop: (() => void) | null = null;
-let hydrated = false;
 
 function startLoop(): () => void {
 	const store = useUsageOverviewStore.getState;
-	if (!hydrated) {
-		hydrated = true;
-		void store().hydrate();
-	}
+	// Each start reads the saved prefs again: a change another window made while nothing here listened is followed.
+	void store().hydrate();
 	void store().autoRefresh();
 	const timer = setInterval(() => {
 		if (typeof document === "undefined" || document.visibilityState === "visible") void store().autoRefresh();
@@ -85,5 +82,4 @@ export function resetUsageOverviewFeedForTest(): void {
 	stopLoop?.();
 	stopLoop = null;
 	holders = 0;
-	hydrated = false;
 }

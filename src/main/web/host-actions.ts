@@ -31,7 +31,7 @@ export const DEVICE_UI_PREFS_MAX_BYTES = 64 * 1024;
 const SAVE_INLINE_MAX_CHARS = 1_000_000;
 
 export interface HostActionsDeps {
-	devices: Pick<WebDevices, "setUiPrefs">;
+	devices: Pick<WebDevices, "get" | "setUiPrefs">;
 	userData: string;
 	blobs: Pick<BlobStore, "addFile" | "release">;
 	/** The folder a tab works in on this computer, for a relative path; null when unknown. */
@@ -265,8 +265,13 @@ export function createHostActions(deps: HostActionsDeps): WebChannelTable {
 		[WEB_DEVICE_CHANNELS.UI_PREFS_SET]: {
 			dir: "invoke",
 			permission: "device-self",
+			// One key at a time (`{key, value}`, no value removes it), merged into the record as it stands now, so two
+			// pages of the device writing different keys at once keep both.
 			handler: (context, args) => {
-				const prefs = parse(z.record(z.string(), z.unknown()), args[0]);
+				const { key, value } = parse(z.object({ key: z.string().min(1), value: z.unknown().optional() }), args[0]);
+				const prefs = { ...(deps.devices.get(context.deviceId) ?? context.device).uiPrefs };
+				if (value === undefined) delete prefs[key];
+				else prefs[key] = value;
 				if (JSON.stringify(prefs).length > DEVICE_UI_PREFS_MAX_BYTES) {
 					throw codedError("invalid_content", "Preferences are too large");
 				}

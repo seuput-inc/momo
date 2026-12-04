@@ -4,8 +4,9 @@
  *
  * Header: title, refresh (the core reads every CLI account's usage with its own sign-in and the focused tab's omp
  * probes its providers again, then the overview is read; the arrow turns while it runs) and the order (most used,
- * least used, by name; remembered). A Detailed / Compact switch (remembered): Detailed draws every window of a row
- * under it, each with its bar; Compact keeps each row to one line with its leading share, bar and countdown. A row (or
+ * least used, by name; remembered). A Detailed / Compact switch (remembered; the status bar strip follows it too):
+ * Detailed draws every window of a row under it, each with its bar; Compact keeps each row to its leading window's
+ * share, bar and countdown (an account with pools, Antigravity: each pool's weekly window, a line each). A row (or
  * its ›) opens that account's detail panel beside the list (`UsageProviderDetail`, its own chunk; in place of the list
  * where there is no room): every window's full bar and reset, when it was read, turn its usage off, Insights and
  * Settings › Accounts. The footer opens Insights › Usage and Settings › Accounts. No registered account is a quiet
@@ -41,6 +42,7 @@ import { Button, EmptyState, IconButton, ListRow, ProgressBar, SegmentedChoice }
 import { CreditsFigure } from "../settings/providers/AccountQuota";
 import { ProviderMark } from "../settings/providers/ProviderMark";
 import {
+	compactWindows,
 	entryDistinction,
 	entryIdentity,
 	failureText,
@@ -109,7 +111,6 @@ function EntryRow({
 	selected: boolean;
 	onOpen: (entry: UsageEntry) => void;
 }) {
-	const lead = primaryWindow(entry);
 	const measured = off ? [] : entry.windows.filter(window => window.used !== undefined);
 	const state = entryStateText(entry, t, off);
 	const attention = !off && usageNeedsAttention(entry);
@@ -154,21 +155,32 @@ function EntryRow({
 				))}
 			</span>
 		) : undefined;
+	// Compact: the leading window's name, bar, share and countdown trail the title; an account with pools gives each
+	// pool's weekly window a line of its own, the columns lined up.
+	const compactShown = mode === "compact" ? compactWindows(entry) : [];
 	const compact =
-		mode === "compact" && lead && measured.length > 0 ? (
-			<span className="flex shrink-0 items-center gap-1.5 text-sc-xs tabular-nums" data-usage-compact>
-				<span className="text-(--sc-text-muted)">{windowLabel(lead, t)}</span>
-				<ProgressBar
-					ariaLabel={windowLabel(lead, t)}
-					className="w-12 shrink-0"
-					height={4}
-					value={Math.min(1, lead.used ?? 0)}
-					valueText=""
-				/>
-				<span className="font-medium text-(--sc-text)">{percentText(lead.used)}</span>
-				{resetCompact(lead.resetsAtMs, now) && (
-					<span className="text-(--sc-text-muted)">{resetCompact(lead.resetsAtMs, now)}</span>
-				)}
+		measured.length > 0 && compactShown.length > 0 ? (
+			<span
+				className="grid shrink-0 grid-cols-[repeat(4,auto)] items-center gap-x-1.5 gap-y-0.5 text-sc-xs tabular-nums"
+				data-usage-compact
+			>
+				{compactShown.map(window => {
+					const label = windowLabel(window, t);
+					return (
+						<span className="contents" data-usage-compact-window={window.id} key={window.id}>
+							<span className="justify-self-end text-(--sc-text-muted)">{label}</span>
+							<ProgressBar
+								ariaLabel={label}
+								className="w-12 shrink-0"
+								height={4}
+								value={Math.min(1, window.used ?? 0)}
+								valueText=""
+							/>
+							<span className="justify-self-end font-medium text-(--sc-text)">{percentText(window.used)}</span>
+							<span className="text-(--sc-text-muted)">{resetCompact(window.resetsAtMs, now)}</span>
+						</span>
+					);
+				})}
 			</span>
 		) : null;
 	return (

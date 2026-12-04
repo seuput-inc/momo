@@ -2,8 +2,10 @@
  * The status bar's usage item: "사용" / "Usage", then per measured account its mark, a short bar, the leading
  * window's share and reset ("51% 5d 22h"), and the tightest model cap beside it ("· 14% Fable"); an account with
  * quota pools (Antigravity) names each pool's windows instead ("Gemini 1% 5h · 20% 주간 | Claude/GPT 0% 5h · 50% 주간");
- * a warning with the mark for each account whose sign-in expired or whose last read failed, then the refresh. A click
- * toggles the usage popover (`UsagePanel`). A narrow window drops the countdowns first, then every account but the
+ * a warning with the mark for each account whose sign-in expired or whose last read failed, then the refresh. It follows
+ * the popover's Detailed / Compact choice: Compact shows the weekly window even when a 5h one is fuller ("13% 4d 2h"),
+ * drops the model cap, and names each pool's weekly share alone ("Gemini 20% · Claude/GPT 50%"; a pool with no weekly
+ * read keeps its window's name), which a narrow window keeps. A click toggles the usage popover (`UsagePanel`). A narrow window drops the countdowns first, then every account but the
  * first. Accounts whose usage the person turned off are left out. No registered account shows the label alone; its
  * popover prompts to add one.
  */
@@ -19,7 +21,7 @@ import { useUsageOverviewStore } from "../../stores/usage-overview";
 import { Button, Popover, ProgressBar } from "../common";
 import { ProviderMark } from "../settings/providers/ProviderMark";
 import { stripFigures, UsagePanel, UsageRefresh } from "./UsagePanel";
-import { entryIdentity, percentText, resetCompact, windowLabel, windowPools } from "./usage-display";
+import { compactWindows, entryIdentity, percentText, resetCompact, windowLabel, windowPools } from "./usage-display";
 
 /** Measured accounts the strip names before "+N". */
 export const STRIP_ACCOUNTS = 3;
@@ -62,6 +64,18 @@ function PoolFigures({ entry, t }: { entry: UsageEntry; t: Translate }) {
 	));
 }
 
+/** Compact: each pool's weekly share alone ("Gemini 20% · Claude/GPT 50%"); any other window keeps its name. */
+function CompactPoolFigures({ entry, t }: { entry: UsageEntry; t: Translate }) {
+	return compactWindows(entry).map((window, index) => (
+		<span className="inline-flex items-center gap-1" data-usage-chip-pool={window.group ?? ""} key={window.id}>
+			{index > 0 && <span>·</span>}
+			{window.group && <span className="text-(--sc-text)">{window.group}</span>}
+			<span className="text-(--sc-text)">{percentText(window.used)}</span>
+			{window.kind !== "weekly" && <span>{windowLabel({ ...window, group: undefined }, t)}</span>}
+		</span>
+	));
+}
+
 export function UsageStrip() {
 	const t = useT();
 	const anchor = useRef<HTMLButtonElement>(null);
@@ -69,6 +83,7 @@ export function UsageStrip() {
 	useUsageOverviewFeed();
 	const overview = useUsageOverviewStore(s => s.overview);
 	const hidden = useUsageOverviewStore(s => s.hidden);
+	const compact = useUsageOverviewStore(s => s.mode) === "compact";
 	const providers = useModelStore(s => s.providers);
 	const now = useNowTick(true);
 	const { shown, more, attention } = stripParts(overview?.entries ?? [], hidden);
@@ -84,6 +99,7 @@ export function UsageStrip() {
 				aria-label={t("usageView.stripLabel")}
 				className={cx(SEGMENT, "min-w-0")}
 				data-status-usage
+				data-usage-strip-mode={compact ? "compact" : "detailed"}
 				onClick={() => (open ? close() : setOpen(true))}
 				ref={anchor}
 				size="sm"
@@ -93,8 +109,12 @@ export function UsageStrip() {
 				{shown.map((entry, index) => {
 					const identity = entryIdentity(entry, providers);
 					const { lead, model } = stripFigures(entry);
-					const reset = resetCompact(entry.nextResetMs, now);
 					const pooled = entry.windows.some(window => window.group);
+					// Compact reads its own windows (the weekly one before a fuller 5h one); Detailed the core's leading one.
+					const figures = compact ? compactWindows(entry) : [];
+					const shownLead = compact ? figures[0] : lead;
+					const barUsed = compact ? Math.max(0, ...figures.map(window => window.used ?? 0)) : (lead?.used ?? 0);
+					const reset = resetCompact(compact ? shownLead?.resetsAtMs : entry.nextResetMs, now);
 					return (
 						<span
 							className={cx(
@@ -110,21 +130,27 @@ export function UsageStrip() {
 								ariaLabel={identity.name}
 								className="w-8 shrink-0 max-[560px]:hidden"
 								height={4}
-								value={Math.min(1, lead?.used ?? 0)}
+								value={Math.min(1, barUsed)}
 								valueText=""
 							/>
 							{pooled ? (
-								<span className="inline-flex items-center gap-1.5 max-[960px]:hidden" data-usage-chip-pools>
-									<PoolFigures entry={entry} t={t} />
+								// A narrow window keeps Compact's pools ("Gemini 20% · Claude/GPT 50%"): a lone share would not say whose.
+								<span
+									className={cx("inline-flex items-center gap-1.5", !compact && "max-[960px]:hidden")}
+									data-usage-chip-pools
+								>
+									{compact ? <CompactPoolFigures entry={entry} t={t} /> : <PoolFigures entry={entry} t={t} />}
 								</span>
 							) : (
 								<>
-									<span className="text-(--sc-text)">{percentText(lead?.used)}</span>
+									<span className="text-(--sc-text)">{percentText(shownLead?.used)}</span>
 									{reset && <span className="max-[960px]:hidden">{reset}</span>}
 								</>
 							)}
-							{pooled && <span className="text-(--sc-text) min-[961px]:hidden">{percentText(lead?.used)}</span>}
-							{!pooled && model && (
+							{pooled && !compact && (
+								<span className="text-(--sc-text) min-[961px]:hidden">{percentText(lead?.used)}</span>
+							)}
+							{!pooled && !compact && model && (
 								<span className="max-[960px]:hidden" data-usage-chip-model>
 									· {percentText(model.used)} {windowLabel(model, t)}
 								</span>
