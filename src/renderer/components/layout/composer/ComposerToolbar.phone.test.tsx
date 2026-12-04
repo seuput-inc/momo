@@ -270,7 +270,7 @@ describe("phone toolbar", () => {
 	it("draws an OMP account's model by its provider's mark and drops the brand word that mark draws", async () => {
 		const { useAccountsStore } = await import("../../../stores/accounts");
 		const { useOrchestrationStore } = await import("../../../stores/orchestration");
-		const previous = Reflect.get(window, "omp") as Record<string, unknown>;
+		const previous = Reflect.get(window, "omp") as unknown as Record<string, unknown>;
 		const sonnet = {
 			id: "claude-sonnet-5-5",
 			name: "Claude Sonnet 5.5",
