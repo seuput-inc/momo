@@ -55,6 +55,9 @@ export function useProviderCatalog({
 	const t = useT();
 	const status = useSessionStore(state => state.status);
 	const sidecarReady = status === "ready";
+	// Only an omp that failed is an error here. One not up yet (asleep, starting, restarting, or the tab waiting for
+	// an account, as after the accounts were deleted and one added again) is a wait: the read runs once it is ready.
+	const sidecarFailed = status === "error" || status === "exited";
 	// A command for a starting tab is held until its omp is ready, so a sign-in can be asked for already.
 	const loginReady = sidecarReady || status === "starting";
 	const providers = useModelStore(state => state.providers);
@@ -72,7 +75,7 @@ export function useProviderCatalog({
 			const version = ++requestVersion.current;
 			setError(null);
 			if (!sidecarReady) {
-				setError(t("providers.notConnected"));
+				if (sidecarFailed) setError(t("providers.notConnected"));
 				return undefined;
 			}
 			setLoading(true);
@@ -99,7 +102,7 @@ export function useProviderCatalog({
 				if (version === requestVersion.current) setLoading(false);
 			}
 		},
-		[device, refreshProviders, sidecarReady, t],
+		[device, refreshProviders, sidecarReady, sidecarFailed, t],
 	);
 
 	// A read can be superseded by a tab switch; the store guard replaces the

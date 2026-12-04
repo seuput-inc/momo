@@ -1184,13 +1184,24 @@ impl AccountRegistry {
     async fn discover_catalog(self: &Arc<Self>, id: &str, force: bool) -> Result<bool, String> {
         use super::types::{CatalogStamp, ModelsSource};
         let account = self.get_account(id).ok_or("Account not found.")?;
-        let session = self.resolve_session(id)?;
-        if matches!(
+        let mut session = self.resolve_session(id)?;
+        let host_omp = matches!(
             account.storage,
             AccountStorageSummary::OmpProfile { isolated: false }
-        ) {
-            // The running host session supplies this catalog.
-            return Ok(false);
+        );
+        if host_omp {
+            // A running host session supplies this catalog once it has read one (its extensions' models included).
+            // Until then (the account just added, or added again while every tab waits on the account it had) the
+            // host's own omp is asked, as for an isolated profile, in the host's home.
+            if account.catalog.models_source == ModelsSource::Live {
+                return Ok(false);
+            }
+            let home = self
+                .effective_host_home()
+                .ok_or("Model discovery needs the host home.")?;
+            session
+                .isolated_env
+                .insert("HOME".into(), home.to_string_lossy().into_owned());
         }
         let fresh = !force
             && account.catalog.models_source == ModelsSource::Live
@@ -1278,6 +1289,10 @@ impl AccountRegistry {
                     && a.custom_base_url == account.custom_base_url
             })
             .ok_or(CATALOG_CHANGED)?;
+        // A host session's catalog that arrived meanwhile is the fuller one: the probe's answer is not written over it.
+        if host_omp && acct.catalog.models_source == ModelsSource::Live {
+            return Ok(false);
+        }
         if acct.backend == BackendId::ProviderCli(ProviderCliKind::Codex)
             && let Some(cache) = self.codex_models(acct)
         {

@@ -4546,15 +4546,37 @@ async fn direct_accounts_read_their_endpoint_and_credentials() {
 
 #[tokio::test]
 async fn catalog_shared_omp_refresh_preserves_session_models() {
+    use super::types::AccountModelDescriptor;
     let profile = tempfile::tempdir().unwrap();
     let registry = Arc::new(isolated_registry(profile.path()));
-    let account = registry
+    let added = registry
         .add_omp(AddOmpRequest {
             label: "Shared OMP".into(),
             mode: OmpAddMode::ExistingHost,
         })
         .account
         .unwrap();
+    // A running host session read its catalog: from then on that session supplies it.
+    assert!(
+        registry
+            .sync_omp_models_for_account(
+                Some(&added.id),
+                vec![AccountModelDescriptor {
+                    id: "claude-sonnet-4-6".to_owned(),
+                    name: "Claude Sonnet 4.6".to_owned(),
+                    provider: "omp".to_owned(),
+                    sub_provider: Some("anthropic".to_owned()),
+                    reasoning: true,
+                    context_window: Some(200_000),
+                    service_tiers: None,
+                    reasoning_efforts: Vec::new(),
+                    speed_modes: Vec::new(),
+                    aliases: Vec::new(),
+                }],
+            )
+            .unwrap()
+    );
+    let account = registry.get_account(&added.id).unwrap();
     let mut job = registry.start_catalog(account.id.clone(), true);
     let result = tokio::time::timeout(Duration::from_secs(2), job.wait_for(Option::is_some))
         .await
@@ -4564,6 +4586,53 @@ async fn catalog_shared_omp_refresh_preserves_session_models() {
         .unwrap();
     assert_eq!(result, Ok(()));
     assert_eq!(registry.get_account(&account.id).unwrap(), account);
+}
+
+/// Deleting every account and adding the host OMP account again left it on its one fallback model: no tab binds to it
+/// by itself (each had an account before), so no host session ever read its catalog. The host's omp is asked instead.
+#[cfg(unix)]
+#[tokio::test]
+async fn catalog_shared_omp_without_a_session_asks_the_host_omp_in_the_host_home() {
+    use super::types::ModelsSource;
+    let profile = tempfile::tempdir().unwrap();
+    let bin = tempfile::tempdir().unwrap();
+    let host_home = profile.path().join("fixture-host");
+    fs::create_dir_all(&host_home).unwrap();
+    create_fake_cli_bin(
+        bin.path(),
+        "omp",
+        &format!(
+            "#!/bin/sh\ntest \"$HOME\" = \"{}\" || exit 3\nif [ \"$1\" = --version ]; then echo 19.4.1; exit 0; fi\ntest \"$1 $2\" = \"models refresh\" || exit 4\necho '{{\"models\":[{{\"id\":\"claude-opus-5-5\",\"provider\":\"anthropic\"}},{{\"id\":\"gpt-6.2\",\"provider\":\"openai\"}}]}}'\n",
+            host_home.display()
+        ),
+    );
+    let mut env = empty_discovery_env();
+    env.path_dirs.push(bin.path().into());
+    let registry = Arc::new(isolated_registry(profile.path()).with_discovery_env(env));
+    let added = registry
+        .add_omp(AddOmpRequest {
+            label: "Shared OMP".into(),
+            mode: OmpAddMode::ExistingHost,
+        })
+        .account
+        .unwrap();
+    assert_eq!(added.catalog.models_source, ModelsSource::Fallback);
+    let mut job = registry.start_catalog(added.id.clone(), false);
+    let result = tokio::time::timeout(Duration::from_secs(10), job.wait_for(Option::is_some))
+        .await
+        .unwrap()
+        .unwrap()
+        .clone()
+        .unwrap();
+    assert_eq!(result, Ok(()));
+    let account = registry.get_account(&added.id).unwrap();
+    assert_eq!(account.catalog.models_source, ModelsSource::Live);
+    let ids: Vec<&str> = account
+        .cached_models
+        .iter()
+        .map(|m| m.id.as_str())
+        .collect();
+    assert_eq!(ids, ["claude-opus-5-5", "gpt-6.2"]);
 }
 
 #[tokio::test]
