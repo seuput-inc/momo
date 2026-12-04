@@ -44,8 +44,11 @@ export function tabNeedsCloseConfirm(tab: SessionTab, live: LiveTabRuntime): boo
  *  its window instead. */
 export type TabCloseOutcome = "closed" | "worktree-prompt" | "armed" | "window" | "nothing";
 
-/** Execute a close the user already committed to (chip ✓, or ⌘W on an armed tab). */
-export function performTabClose(tab: SessionTab): TabCloseOutcome {
+/**
+ * Execute a close the user already committed to (chip ✓, or ⌘W on an armed tab). `rejectIfBusy`: main refuses it if
+ * the tab's run started meanwhile (a menu drawn while it was idle), and the tab stays.
+ */
+export function performTabClose(tab: SessionTab, options?: { rejectIfBusy?: boolean }): TabCloseOutcome {
 	const ui = useUiStore.getState();
 	ui.cancelCloseTab();
 	if (tab.worktree && !tab.worktree.lifecycle) {
@@ -55,7 +58,7 @@ export function performTabClose(tab: SessionTab): TabCloseOutcome {
 	const drop = tab.sessionId ? [] : unsentNotes(tab);
 	void useTabsStore
 		.getState()
-		.closeTab(tab.id, undefined, { notifyRefusal: true })
+		.closeTab(tab.id, undefined, { notifyRefusal: true, ...(options?.rejectIfBusy ? { rejectIfBusy: true } : {}) })
 		.then(() => {
 			if (drop.length > 0 && !useTabsStore.getState().tabs.some(entry => entry.id === tab.id))
 				useReviewNotesStore.getState().remove(drop);

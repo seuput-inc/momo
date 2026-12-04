@@ -121,7 +121,7 @@ export interface SessionMenuActions {
 	 */
 	handOff?: { hosts: readonly { id: string; name: string }[]; run: (host: string) => void };
 	toggleAgentHidden?: () => void;
-	/** Copies its title as the row shows it. */
+	/** Copies its title as the row shows it: any row with a title, a tab's row before its first write too. */
 	copyTitle?: () => void;
 	/** Copies its session file's path (or, `idOnly`, its session ID). Absent for a tab's row before its first write. */
 	copyPath?: () => void;
@@ -364,7 +364,8 @@ export function sessionMenuItems({
 		});
 
 	const other: ContextMenuItem[] = [];
-	if (facts.stored && actions.copyTitle)
+	// Every row with a title has its title, saved or not; only a path or ID needs the row to have one.
+	if (actions.copyTitle)
 		other.push({
 			id: "session-copy-title",
 			label: t("sidebar.menu.copyTitle"),

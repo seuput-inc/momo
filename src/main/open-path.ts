@@ -46,6 +46,11 @@ export async function openLocalPath(
 export interface PathTabs {
 	deviceOf(tabId?: string): string | undefined;
 	workspaceOf(tabId?: string): string | null;
+	/**
+	 * The caller is one of this computer's own app windows (not a paired page, not an agent): only its sidebar lists
+	 * this computer's projects and saved sessions, so only it may name `THIS_COMPUTER_PATH_TAB`.
+	 */
+	nativeWindow: boolean;
 }
 
 /**
@@ -54,21 +59,27 @@ export interface PathTabs {
  * outside it). A path from a paired host's tab (`tabId`, else the active tab) means nothing here
  * (`remote_path_native`; the renderer falls back to the forwarded preview), and a missing file fails loudly, since both
  * shell calls fail silently. `THIS_COMPUTER_PATH_TAB` names a path of this computer's own lists (a project folder, a
- * saved session file): resolved here whichever tab is active, and only an absolute one, as no workspace is its.
+ * saved session file), from one of this computer's own windows: resolved here whichever tab is active, and only one
+ * absolute as written ("~/" and relative paths are refused before anything expands), as no workspace is its. From any
+ * other caller (a paired page with desktop control) it is no tab at all: the active tab's rules hold, so the marker
+ * never lifts a paired page past the ownership check.
  */
 export async function existingLocalPath(
 	target: unknown,
 	tabId: string | undefined,
 	tabs: PathTabs,
 ): Promise<{ ok: true; path: string } | IpcOpenPathResult> {
-	const thisComputer = tabId === THIS_COMPUTER_PATH_TAB;
-	if (!thisComputer && tabs.deviceOf(tabId)) {
+	const marked = tabId === THIS_COMPUTER_PATH_TAB;
+	const thisComputer = marked && tabs.nativeWindow;
+	const tab = marked ? undefined : tabId;
+	if (!thisComputer && tabs.deviceOf(tab)) {
 		return { ok: false, error: "The file is on another device", code: "remote_path_native" };
 	}
 	if (typeof target !== "string" || !target.trim()) return { ok: false, error: "Empty path", code: "empty_path" };
+	if (thisComputer && !path.isAbsolute(target)) return { ok: false, error: "No workspace", code: "no_workspace" };
 	let resolved = target.startsWith("~/") ? path.join(os.homedir(), target.slice(2)) : target;
 	if (!path.isAbsolute(resolved)) {
-		const rootAbs = thisComputer ? null : tabs.workspaceOf(tabId);
+		const rootAbs = thisComputer ? null : tabs.workspaceOf(tab);
 		if (!rootAbs) return { ok: false, error: "No workspace", code: "no_workspace" };
 		const within = resolveWithin(rootAbs, resolved);
 		if (!within) return { ok: false, error: "Path escapes the workspace", code: "path_escapes_workspace" };

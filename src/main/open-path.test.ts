@@ -152,12 +152,18 @@ describe("openLocalPath", () => {
 });
 
 describe("existingLocalPath", () => {
-	/** A window whose active tab runs on a paired host; tab "t-local" runs here in `dir`. */
-	const hostTabActive = (): PathTabs => ({
-		deviceOf: tab =>
-			tab === "t-local" ? undefined : tab === undefined || tab === "t-host" ? "dev-studio" : undefined,
-		workspaceOf: tab => (tab === "t-local" ? dir : null),
-	});
+	/**
+	 * A window whose active tab runs on a paired host; tab "t-local" runs here in `dir`. `nativeWindow` false: a paired
+	 * page with desktop control (or an agent), whose active tab may as well be local (`localActive`).
+	 */
+	const hostTabActive = ({ nativeWindow = true, localActive = false } = {}): PathTabs => {
+		const local = (tab?: string) => tab === "t-local" || (tab === undefined && localActive);
+		return {
+			deviceOf: tab => (local(tab) ? undefined : tab === undefined || tab === "t-host" ? "dev-studio" : undefined),
+			workspaceOf: tab => (local(tab) ? dir : null),
+			nativeWindow,
+		};
+	};
 
 	it("refuses a path while a paired host's tab is active or named: it is the host's file", async () => {
 		const target = file("notes.md");
@@ -182,6 +188,31 @@ describe("existingLocalPath", () => {
 		expect(await existingLocalPath(path.join(dir, "gone"), THIS_COMPUTER_PATH_TAB, hostTabActive())).toMatchObject({
 			ok: false,
 			code: "file_not_found",
+		});
+	});
+
+	it("refuses a home-relative path for this computer's lists before expanding it", async () => {
+		for (const target of ["~/", "~/.zshrc"])
+			expect(await existingLocalPath(target, THIS_COMPUTER_PATH_TAB, hostTabActive())).toMatchObject({
+				ok: false,
+				code: "no_workspace",
+			});
+	});
+
+	it("never lets a paired page's marker lift the ownership check: the active tab's rules hold", async () => {
+		const target = file("notes.md");
+		const page = hostTabActive({ nativeWindow: false });
+		// Its active tab is the host's: the marker does not make an arbitrary path of this computer openable.
+		expect(await existingLocalPath(target, THIS_COMPUTER_PATH_TAB, page)).toMatchObject({
+			ok: false,
+			code: "remote_path_native",
+		});
+		// Its active tab is this computer's: as without the marker (a relative path resolves in that tab's workspace).
+		const localPage = hostTabActive({ nativeWindow: false, localActive: true });
+		expect(await existingLocalPath(target, THIS_COMPUTER_PATH_TAB, localPage)).toEqual({ ok: true, path: target });
+		expect(await existingLocalPath("notes.md", THIS_COMPUTER_PATH_TAB, localPage)).toEqual({
+			ok: true,
+			path: path.join(dir, "notes.md"),
 		});
 	});
 

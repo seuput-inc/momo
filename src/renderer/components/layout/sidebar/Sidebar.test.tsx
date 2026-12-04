@@ -3264,6 +3264,95 @@ describe("Sidebar families: the sessions an agent opened", () => {
 		);
 	});
 
+	/** Pairs this computer with "studio" (online), as the remote store reads it. */
+	const pairStudio = () =>
+		useRemoteStore.getState().apply({
+			tailnet: "ready",
+			host: {
+				enabled: false,
+				name: "laptop",
+				port: null,
+				addresses: [],
+				listenError: null,
+				peers: [],
+				keepAwake: true,
+				keepingAwake: false,
+				usedBy: [],
+			},
+			hosts: [{ deviceId: "dev-studio", name: "studio", state: "online" }],
+			forgotten: [],
+		});
+
+	it("a remote child's open menu follows its run: Close session disables once it starts, and its close is refused if busy", async () => {
+		const PATH = "C:\\s\\remote.jsonl";
+		const CWD = "C:\\work\\app";
+		const omp = mountFamily({
+			hosted: { "dev-studio": [summary(PATH, { cwd: CWD })] },
+			tabsExtra: [
+				{
+					id: "tw",
+					cwd: CWD,
+					status: "ready",
+					kind: "agent",
+					unreadDone: false,
+					sessionPath: PATH,
+					device: "dev-studio",
+					task: "Build it on Windows",
+					openedBy: "t1",
+				},
+			],
+		});
+		pairStudio();
+		await mount(<Sidebar />);
+		const remote = () => familyRows().find(row => row.textContent?.includes("Build it on Windows"));
+		const close = () => menuItem("Close session");
+
+		await rightClick(remote(), 70, 80);
+		expect(close().getAttribute("aria-disabled")).toBeNull();
+		// Another view starts a turn on it while the menu stays open.
+		act(() => setSummaries([summary(PATH, { cwd: CWD, status: "running" })], "dev-studio"));
+		await flush();
+		expect(remote()?.getAttribute("data-signal")).toBe("running");
+		expect(close().getAttribute("aria-disabled")).toBe("true");
+		await fire(close(), "onClick");
+		expect(omp.tabs.close).not.toHaveBeenCalled();
+
+		// Idle again: the close goes, and main still refuses it if a run started in between.
+		act(() => setSummaries([summary(PATH, { cwd: CWD })], "dev-studio"));
+		await flush();
+		expect(close().getAttribute("aria-disabled")).toBeNull();
+		await fire(close(), "onClick");
+		expect(omp.tabs.close).toHaveBeenCalledWith("tw", undefined, { rejectIfBusy: true });
+	});
+
+	it("a remote child before its first write copies its title, with no path to copy and no window to open", async () => {
+		mountFamily({
+			tabsExtra: [
+				{
+					id: "tu",
+					cwd: "C:\\work\\app",
+					status: "ready",
+					kind: "agent",
+					unreadDone: false,
+					device: "dev-studio",
+					task: "Draft it on Windows",
+					openedBy: "t1",
+				},
+			],
+		});
+		pairStudio();
+		const writeText = stubClipboard();
+		await mount(<Sidebar />);
+		const unsaved = familyRows().find(row => row.textContent?.includes("Draft it on Windows"));
+		await rightClick(unsaved, 70, 80);
+		const labels = menuItemLabels();
+		expect(labels).toContain("Copy title");
+		expect(labels).not.toContain("Copy path");
+		expect(labels).not.toContain("Open in new window");
+		await fire(menuItem("Copy title"), "onClick");
+		expect(writeText).toHaveBeenCalledWith("Draft it on Windows");
+	});
+
 	it("nests a session a paired device's own session opened there under that session's row in the device's list", async () => {
 		const HOST_BOSS = "C:\\s\\host-boss.jsonl";
 		mountFamily({
@@ -5241,13 +5330,52 @@ describe("Sidebar device sections", () => {
 			const onDesk = family()?.querySelector('[data-session-path="C:\\\\s\\\\on-desk.jsonl"]');
 			expect(await rightClick(onDesk, 50, 60)).toBe(true);
 			const deskLabels = menuItemLabels();
-			expect(deskLabels).toContain("Copy path");
+			expect(deskLabels).toEqual(expect.arrayContaining(["Copy path", "Open in new window"]));
 			expect(deskLabels).not.toContain("Rename session");
 			expect(deskLabels).not.toContain("Show in folder");
 			await fire(menuItem("Copy path"), "onClick");
 			expect(writeText).toHaveBeenLastCalledWith("C:\\s\\on-desk.jsonl");
 			expect(await menuKey(onDesk?.querySelector("button"))).toBe(true);
 			expect(menuItemLabels()).toEqual(deskLabels);
+		});
+
+		it("a host's child on a third computer this one is not paired with copies its path but opens in no window", async () => {
+			await mountHost(hostRows(path => ({ openedBySession: path === BOSS ? null : BOSS })));
+			act(() => {
+				const remote = useRemoteStore.getState().state;
+				if (!remote) throw new Error("no remote state");
+				useRemoteStore.getState().apply({
+					...remote,
+					hosts: [
+						{
+							deviceId: "dev-studio",
+							name: "studio",
+							state: "online",
+							remoteOpened: [
+								{
+									tabId: "tz",
+									device: "dev-desk",
+									sessionPath: "C:\\s\\on-desk.jsonl",
+									cwd: "C:\\work",
+									kind: "agent",
+									openedBySession: BOSS,
+									status: "running",
+									task: "Build on the desk",
+								},
+							],
+						},
+					],
+				});
+				useSidebarSubagentsStore.setState({ expanded: new Set([BOSS_KEY]) });
+			});
+			await flush();
+			const onDesk = device()?.querySelector(
+				`[data-sidebar-family="${BOSS_KEY}"] [data-session-path="C:\\\\s\\\\on-desk.jsonl"]`,
+			);
+			await rightClick(onDesk, 50, 60);
+			const labels = menuItemLabels();
+			expect(labels).toEqual(expect.arrayContaining(["Copy title", "Copy path"]));
+			expect(labels).not.toContain("Open in new window");
 		});
 
 		// Only the host's live summary says the child failed (its omp is in error; no review item, no childProblem, an

@@ -526,6 +526,7 @@ function existingLocalPathFor(
 	return existingLocalPath(target, tabId, {
 		deviceOf: tab => targetFor(deps, caller, tab)?.device,
 		workspaceOf: tab => cwdFor(deps, caller, tab),
+		nativeWindow: caller.browserWindow !== null && caller.connId === undefined,
 	});
 }
 

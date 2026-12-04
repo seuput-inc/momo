@@ -95,7 +95,7 @@ import { snapshotNs, snapshots } from "../../../lib/snapshot-cache";
 import { askTabAccount, useTabAccounts } from "../../../lib/tab-accounts";
 import { performTabClose } from "../../../lib/tab-close";
 import { useTabRpc } from "../../../lib/tab-rpc";
-import { isTabFailed } from "../../../lib/tab-signal";
+import { isTabFailed, tabSignalPresentation } from "../../../lib/tab-signal";
 import { chromePlatform } from "../../../lib/window-chrome";
 import { pickWorkspaceDirectory } from "../../../lib/workspace-dirs";
 import { ensureAgentReviewSubscription, useAgentReviewStore } from "../../../stores/agent-review";
@@ -494,7 +494,6 @@ export function Sidebar({ desktopChrome = false, rail = false }: { desktopChrome
 		anchor: ContextMenuAnchor;
 		tab: SessionTab;
 		here: boolean;
-		busy: boolean;
 	} | null>(null);
 	// The rows ⌘/Shift-click picked (stored sessions of this computer), whose menu acts on them all.
 	const [picked, setPicked] = useState<ReadonlySet<string>>(NO_PICKS);
@@ -1952,6 +1951,15 @@ export function Sidebar({ desktopChrome = false, rail = false }: { desktopChrome
 	 * computer holds (`remoteOpenedTab`): one this computer's agent opened there, one a device's own agent opened (in
 	 * its section), or one a host's agent opened here (`here`, in that host's section). Named by its device.
 	 */
+	/** A remote family row's run: the row rule over the summary of the computer it runs on (this one, for a session a host opened here). */
+	const remoteChildRun = (tab: SessionTab, here: boolean) =>
+		summaryRowState(
+			tab.sessionPath
+				? allSummaries[here ? LOCAL_SUMMARIES : (tab.device ?? "")]?.sessions.find(
+						summary => summary.sessionPath === tab.sessionPath,
+					)
+				: undefined,
+		);
 	const remoteFamilyChildFor = (tab: SessionTab): FamilyOpened => {
 		// Two paired devices can keep a session at the same path: the row's identity names the device too.
 		const id = `device:${tab.device ?? ""}:${tab.sessionPath ?? `tab:${tab.id}`}`;
@@ -1966,14 +1974,7 @@ export function Sidebar({ desktopChrome = false, rail = false }: { desktopChrome
 			isTabFailed(tab) ||
 			tab.lastRun?.stopReason === "error" ||
 			tab.lastRun?.stopReason === "aborted";
-		// The row rule over the summary of the computer it runs on (this one, for a session a host opened here).
-		const run = summaryRowState(
-			tab.sessionPath
-				? allSummaries[here ? LOCAL_SUMMARIES : (tab.device ?? "")]?.sessions.find(
-						summary => summary.sessionPath === tab.sessionPath,
-					)
-				: undefined,
-		);
+		const run = remoteChildRun(tab, here);
 		const waiting = run.waiting || review?.waiting === true;
 		const status = openedChildStatus({
 			waiting,
@@ -2025,11 +2026,11 @@ export function Sidebar({ desktopChrome = false, rail = false }: { desktopChrome
 				onFocus: () => setFocusKey(key),
 				onKeyDown: event => {
 					const anchor = anchorFromMenuKey(event);
-					if (anchor) openRemoteChildMenu(tab, here, anchor, run.signal?.active === true);
+					if (anchor) openRemoteChildMenu(tab, here, anchor);
 				},
 			},
 			rowProps: {
-				onContextMenu: event => openRemoteChildMenu(tab, here, anchorFromEvent(event), run.signal?.active === true),
+				onContextMenu: event => openRemoteChildMenu(tab, here, anchorFromEvent(event)),
 				"data-active": selectionOf(tab.id).selected,
 				"data-session-path": tab.sessionPath ?? `tab:${tab.id}`,
 				"data-sidebar-opened-session": true,
@@ -2043,17 +2044,29 @@ export function Sidebar({ desktopChrome = false, rail = false }: { desktopChrome
 	/**
 	 * A remote family row's menu. A session a host's agent opened here is this computer's: its listed row's own menu
 	 * (Show in folder included). One on a paired device is that device's: open in a window there, the tab's items while a
-	 * tab here holds it, copy its title and its path (or ID) there; no folder of this computer is shown for it.
+	 * tab here holds it, copy its title and its path (or ID) there; no folder of this computer is shown for it. Open in
+	 * new window only where this computer reaches that device (paired and online): a host's child on a third computer
+	 * this one is not paired with copies, and opens from its row. Drawn from the live tab and summary on every render, so
+	 * a child that starts running while the menu is open disables Close session at once; the close itself still asks
+	 * main to refuse a busy tab (`rejectIfBusy`).
 	 */
-	const openRemoteChildMenu = (tab: SessionTab, here: boolean, anchor: ContextMenuAnchor, busy: boolean) => {
+	const openRemoteChildMenu = (tab: SessionTab, here: boolean, anchor: ContextMenuAnchor) => {
 		const listed = here && tab.sessionPath ? allSessions.find(row => row.path === tab.sessionPath) : undefined;
 		if (listed) setSessionMenu({ anchor, session: listed });
-		else setRemoteChildMenu({ anchor, tab, here, busy });
+		else setRemoteChildMenu({ anchor, tab, here });
 	};
-	const remoteChildMenuItems = (tab: SessionTab, here: boolean, busy: boolean): ContextMenuItem[] => {
-		const { split, tabs: open, activeTabId: focusedId } = useTabsStore.getState();
-		const held = open.some(entry => entry.id === tab.id);
+	const remoteChildMenuItems = (opened: SessionTab, here: boolean): ContextMenuItem[] => {
+		const { split, activeTabId: focusedId } = useTabsStore.getState();
+		const open = tabs;
+		const live = open.find(entry => entry.id === opened.id);
+		const held = live !== undefined;
+		const tab = live ?? opened;
+		const busy =
+			remoteChildRun(tab, here).signal?.active === true ||
+			(live !== undefined && live.status !== "asleep" && tabSignalPresentation(live).active);
 		const sessionPath = tab.sessionPath;
+		const shownTitle = tab.title || tab.task;
+		const reachable = here || hosts.some(host => host.deviceId === tab.device && host.state === "online");
 		const then = (run: () => void) => () => {
 			setRemoteChildMenu(null);
 			run();
@@ -2079,7 +2092,8 @@ export function Sidebar({ desktopChrome = false, rail = false }: { desktopChrome
 				idOnly: sessionPath !== undefined && isNonFileSessionKey(sessionPath),
 			},
 			actions: {
-				...(sessionPath
+				...(shownTitle ? { copyTitle: then(() => void copyText(shownTitle)) } : {}),
+				...(sessionPath && reachable
 					? {
 							openWindow: then(
 								() =>
@@ -2092,7 +2106,10 @@ export function Sidebar({ desktopChrome = false, rail = false }: { desktopChrome
 											error => toastError({ title: t("sidebar.openFailed"), error }),
 										),
 							),
-							copyTitle: then(() => void copyText(tab.title || tab.task || t("sidebar.newSession"))),
+						}
+					: {}),
+				...(sessionPath
+					? {
 							copyPath: then(() => void copyText(sessionPath)),
 							// Only a file on this computer opens in this computer's file manager.
 							...(here ? { reveal: then(() => void revealPath(sessionPath)) } : {}),
@@ -2107,7 +2124,7 @@ export function Sidebar({ desktopChrome = false, rail = false }: { desktopChrome
 								})(),
 							unsplit: then(() => void useTabsStore.getState().unsplit(tab.id)),
 							markUnread: then(() => useTabsStore.getState().markUnread(tab.id)),
-							closeTab: then(() => performTabClose(tab)),
+							closeTab: then(() => performTabClose(tab, { rejectIfBusy: true })),
 						}
 					: {}),
 			},
@@ -3407,7 +3424,7 @@ export function Sidebar({ desktopChrome = false, rail = false }: { desktopChrome
 					x={remoteChildMenu.anchor.x}
 					y={remoteChildMenu.anchor.y}
 					onClose={() => setRemoteChildMenu(null)}
-					items={remoteChildMenuItems(remoteChildMenu.tab, remoteChildMenu.here, remoteChildMenu.busy)}
+					items={remoteChildMenuItems(remoteChildMenu.tab, remoteChildMenu.here)}
 				/>
 			)}
 

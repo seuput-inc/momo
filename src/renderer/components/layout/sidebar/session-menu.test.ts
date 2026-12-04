@@ -208,12 +208,13 @@ describe("sessionMenuItems", () => {
 		}
 	});
 
-	it("a row with no file yet (a new tab) has only what a tab can do: no edits, no delete", () => {
+	it("a row with no file yet (a new tab) has only what a tab can do, and its title: no edits, no delete", () => {
 		expect(ids({ stored: false, hasTab: true })).toEqual([
 			"session-split-right",
 			"session-split-bottom",
 			"session-close-tab",
 			"session-agent-hidden",
+			"session-copy-title",
 			"session-dump-bundle",
 		]);
 	});
@@ -224,6 +225,7 @@ describe("sessionMenuItems", () => {
 			"session-split-bottom",
 			"session-close-tab",
 			"session-agent-hidden",
+			"session-copy-title",
 			"session-dump-bundle",
 			"session-delete",
 		]);

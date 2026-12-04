@@ -1873,7 +1873,8 @@ export type IpcFsFormatResult =
 
 /**
  * `system.openPath` / `revealPath`'s tab for a path of this computer's own lists (a project folder, a saved session
- * file): resolved on this computer whichever tab is active, even one on a paired host; absolute paths only.
+ * file), from this computer's own app window: resolved on this computer whichever tab is active, even one on a paired
+ * host; paths absolute as written only. From a paired page it names no tab (the active tab's rules hold).
  */
 export const THIS_COMPUTER_PATH_TAB = "~this-computer";
 
