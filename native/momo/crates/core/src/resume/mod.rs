@@ -20,7 +20,7 @@ mod jsre;
 mod machine;
 mod probe;
 mod text;
-pub(crate) use text::retry_after_ms;
+pub(crate) use text::{is_limit_error, retry_after_ms};
 mod util;
 
 use facts::{Fact, MarkerData};

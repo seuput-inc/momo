@@ -1520,6 +1520,12 @@ impl Ctx {
                     if let Some(prompt) = &entry.unsaved_prompt {
                         fact.insert("unsavedPrompt".into(), Value::from(prompt.clone()));
                     }
+                    if entry
+                        .backend
+                        .is_some_and(|backend| backend != crate::agent::BackendId::Omp)
+                    {
+                        fact.insert("nonOmpBackend".into(), Value::Bool(true));
+                    }
                     if let Some(opener) =
                         entry.opened_by.as_ref().filter(|opener| !opener.is_empty())
                     {

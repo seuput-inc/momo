@@ -2009,6 +2009,11 @@ export interface RpcSessionState {
 	 * Absent from stock omp, whose unanswered trailing calls all run.
 	 */
 	runningToolCallIds?: string[];
+	/**
+	 * Momo's own, from a non-omp lane (core `agent/turn_state.rs`): the turn's state as the backend's events showed it,
+	 * what Momo cannot do there (`unsupported`) and what the backend does not say (`unknown`, `null`). Absent from omp.
+	 */
+	turnState?: RpcTurnState;
 	isCompacting: boolean;
 	steeringMode: "all" | "one-at-a-time";
 	followUpMode: "all" | "one-at-a-time";
@@ -2052,6 +2057,51 @@ export interface RpcSessionState {
 	agentsPausedAt?: number;
 	/** Session kind. Absent = agent; a chat is the same full agent outside any project. */
 	kind?: "chat";
+}
+
+/** Whether Momo can use a feature on a non-omp backend; `unknown`: the backend has it or not and does not say. */
+export type RpcTurnSupport = "supported" | "unsupported" | "unknown";
+
+/** A non-omp turn's state (`RpcSessionState.turnState`). */
+export interface RpcTurnState {
+	phase:
+		| "idle"
+		| "starting"
+		| "thinking"
+		| "responding"
+		| "tool_running"
+		| "awaiting_approval"
+		| "compacting"
+		| "rate_limited"
+		| "cancelling"
+		| "error"
+		| "aborted";
+	active: boolean;
+	turnGeneration: number | null;
+	turnId: string | null;
+	pendingApprovals: number;
+	cancelRequested: boolean;
+	/** Observed compaction; `null` where the backend never reports compaction. */
+	compacting: boolean | null;
+	/** When the backend last confirmed a compaction finished (epoch ms). */
+	lastCompactionAt: number | null;
+	rateLimit: {
+		code: string;
+		message: string;
+		/** The backend waits and retries by itself; otherwise the limit ended the turn. */
+		retrying: boolean;
+		retryAfterMs?: number;
+		atMs: number;
+	} | null;
+	lastError: { code: string; message: string } | null;
+	lastOutcome: "completed" | "aborted" | "error" | "interrupted" | null;
+	capabilities: {
+		compact: RpcTurnSupport;
+		autoCompaction: RpcTurnSupport;
+		autoRetry: RpcTurnSupport;
+		messageQueue: RpcTurnSupport;
+		compactionObservable: boolean;
+	};
 }
 
 /** Authoritative selector/effective pair returned after set_thinking_level. */
