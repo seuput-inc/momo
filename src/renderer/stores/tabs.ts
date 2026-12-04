@@ -402,6 +402,11 @@ export function tabAwaitsAccount(tabId: string): boolean {
 	return useTabsStore.getState().tabs.find(tab => tab.id === tabId)?.needsAccount === true;
 }
 
+/** `tabAwaitsAccount` for a surface, the active tab when `tabId` is null: a read it makes waits on this turning false. */
+export function useTabAwaitsAccount(tabId: string | null | undefined): boolean {
+	return useTabsStore(state => state.tabs.find(tab => tab.id === (tabId ?? state.activeTabId))?.needsAccount === true);
+}
+
 export function visibleTabIds(state: Pick<TabsStore, "activeTabId" | "split">): string[] {
 	if (state.split) return splitTabIds(state.split);
 	return state.activeTabId ? [state.activeTabId] : [];

@@ -43,7 +43,7 @@ import { useMessagesStore } from "../../../stores/messages";
 import { useSessionStore } from "../../../stores/session";
 import { sessionRuntimeStore, useRuntimeTabId } from "../../../stores/session-runtime-context";
 import { useSubagentsStore } from "../../../stores/subagents";
-import { useTabsStore } from "../../../stores/tabs";
+import { useTabAwaitsAccount, useTabsStore } from "../../../stores/tabs";
 import { toastError } from "../../../stores/toast";
 import { selectTodoCardVisible, useTodoStore } from "../../../stores/todo";
 import { type ToolEntry, useToolsStore } from "../../../stores/tools";
@@ -260,10 +260,11 @@ export function WorkBoard({ pane, inline = false }: { pane: HTMLElement; inline?
 	const activeTabId = useTabsStore(state => state.activeTabId);
 	const tabId = runtimeTabId ?? activeTabId;
 	const spend = useSessionSpend();
+	const awaitsAccount = useTabAwaitsAccount(tabId);
 	useEffect(() => {
 		ensureAgentReviewSubscription();
-		if (tabId) void useAgentReviewStore.getState().refresh(tabId);
-	}, [tabId]);
+		if (tabId && !awaitsAccount) void useAgentReviewStore.getState().refresh(tabId);
+	}, [tabId, awaitsAccount]);
 	const boardCwd = useSessionStore(state => state.cwd);
 	const boardProject = useProjectNames(useMemo(() => (boardCwd ? [boardCwd] : []), [boardCwd]));
 	// Only a linked worktree gets a line: `acme-web · Parallel work` instead of its folder name; a run `acme-web` and its rocket.

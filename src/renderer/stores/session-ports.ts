@@ -11,6 +11,7 @@ import { useEffect } from "react";
 import { create } from "zustand";
 import type { SessionPortProcess } from "../../shared/rpc-types";
 import { pollWhileVisible } from "../lib/visible-poll";
+import { useTabsStore } from "./tabs";
 
 /** How often the tabs a surface holds are read while the window shows (Orca's 30 s). */
 export const SESSION_PORTS_POLL_MS = 30_000;
@@ -28,9 +29,22 @@ export const useSessionPortsStore = create<SessionPortsState>()(set => ({
 
 const NONE: SessionPortProcess[] = [];
 
-/** Keeps the ports of `tabIds` read while the window shows: now, then every `SESSION_PORTS_POLL_MS`. */
+/**
+ * Keeps the ports of `tabIds` read while the window shows: now, then every `SESSION_PORTS_POLL_MS`. A tab waiting for
+ * an account is left out until it has one: no omp runs behind it, so no process carries its tag.
+ */
 export function useSessionPortsPoll(tabIds: readonly string[]): void {
-	const key = [...tabIds].sort().join(" ");
+	const waiting = useTabsStore(state =>
+		state.tabs
+			.filter(tab => tab.needsAccount)
+			.map(tab => tab.id)
+			.join(" "),
+	);
+	const skipped = new Set(waiting.split(" "));
+	const key = tabIds
+		.filter(id => !skipped.has(id))
+		.sort()
+		.join(" ");
 	useEffect(() => {
 		if (!key) return;
 		const ids = key.split(" ");
