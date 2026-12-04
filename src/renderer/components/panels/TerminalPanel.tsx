@@ -67,7 +67,7 @@ import {
 } from "../../lib/terminal-appearance";
 import { markTabOnBell } from "../../lib/terminal-bell";
 import { trackTerminalGpu } from "../../lib/terminal-gpu";
-import { orderedTerminalInput } from "../../lib/terminal-input";
+import { writeTerminalInput } from "../../lib/terminal-input";
 import {
 	applyModifiers,
 	FONT_SCALE_DEFAULT,
@@ -326,8 +326,7 @@ export function TerminalViewport({
 	const [finding, setFinding] = useState(false);
 	const [menuAt, setMenuAt] = useState<(ContextMenuAnchor & { selection: boolean }) | null>(null);
 	const write = useCallback(
-		(data: string) =>
-			window.omp.terminal.request(tabId, { action: "write", id, data }).catch(error => onError(String(error))),
+		(data: string) => writeTerminalInput(tabId, id, data).catch(error => onError(String(error))),
 		[tabId, id, onError],
 	);
 	const copy = useCallback(async () => {
@@ -377,8 +376,11 @@ export function TerminalViewport({
 						cols: () => view.terminal.cols,
 					})
 				: null;
-			// Typing, motions and pastes share one ordered line to the PTY (terminal-input.ts).
-			const type = orderedTerminalInput(data => request({ action: "write", id, data }));
+			// Every input to this PTY shares one ordered line, whichever screen or control sent it (terminal-input.ts).
+			const type = (data: string) =>
+				void writeTerminalInput(tabId, id, data).catch(error => {
+					if (!stopped) onError(error instanceof Error ? error.message : String(error));
+				});
 			const input = view.terminal.onData(data => {
 				echo?.input(data);
 				type(latest.current.transform?.(data) ?? data);
@@ -896,6 +898,21 @@ export function TerminalSet({ tabId, scratch = false }: { tabId: string; scratch
 		},
 		[tabId],
 	);
+	/** Input for one of this set's terminals, in line behind whatever else is going to it (terminal-input.ts). */
+	const writeInput = useCallback(
+		async (target: string, data: string) => {
+			try {
+				const result = await writeTerminalInput(tabId, target, data);
+				setSessions(result);
+				setError(null);
+				return result;
+			} catch (cause) {
+				setError(cause instanceof Error ? cause.message : String(cause));
+				return null;
+			}
+		},
+		[tabId],
+	);
 	// biome-ignore lint/correctness/useExhaustiveDependencies: attempt explicitly retries worker startup.
 	useEffect(() => {
 		let cancelled = false;
@@ -977,7 +994,7 @@ export function TerminalSet({ tabId, scratch = false }: { tabId: string; scratch
 		const created = row?.id;
 		if (!row || !created) return;
 		const input = typeof extra.input === "function" ? extra.input(row) : extra.input;
-		if (input) void request({ action: "write", id: created, data: input });
+		if (input) void writeInput(created, input);
 		keyboardSwitch.current = false;
 		// A pane's own menu splits that pane, whichever has the focus.
 		setLayout(current =>
@@ -1002,7 +1019,7 @@ export function TerminalSet({ tabId, scratch = false }: { tabId: string; scratch
 	}, [selected]);
 	const sendKey = (key: TerminalKey) => {
 		if (key.data === undefined || !selected) return;
-		void request({ action: "write", id: selected, data: transform(key.data) });
+		void writeInput(selected, transform(key.data));
 	};
 	const claim = async () => {
 		if (!selected) return;
@@ -1067,7 +1084,7 @@ export function TerminalSet({ tabId, scratch = false }: { tabId: string; scratch
 	};
 	const paste = async () => {
 		try {
-			if (selected) await request({ action: "write", id: selected, data: await navigator.clipboard.readText() });
+			if (selected) await writeInput(selected, await navigator.clipboard.readText());
 		} catch (cause) {
 			setError(String(cause));
 		}
@@ -1083,7 +1100,7 @@ export function TerminalSet({ tabId, scratch = false }: { tabId: string; scratch
 	const [commandsOpen, setCommandsOpen] = useState(false);
 	useEffect(() => ensureTerminalCommands(), []);
 	const runCommand = (command: string) => {
-		if (selected && !active?.exited) void request({ action: "write", id: selected, data: commandInput(command) });
+		if (selected && !active?.exited) void writeInput(selected, commandInput(command));
 		else void add(undefined, undefined, { input: commandInput(command) });
 	};
 	const commandItems: ContextMenuItem[] = [

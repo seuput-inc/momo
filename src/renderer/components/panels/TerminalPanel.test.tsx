@@ -4,6 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { TERMINAL_OUTPUT_BUDGET, TERMINAL_POLL_MAX_WAIT_MS } from "../../../shared/terminal-types";
 import { resetShellModeForTests } from "../../hooks/use-shell-mode";
+import { FILE_DRAG_TYPE } from "../../lib/file-drag";
 import { I18nProvider, translate } from "../../lib/i18n";
 import { WRITE_CHECK_MS } from "../../lib/terminal-poll";
 import { useTabsStore } from "../../stores/tabs";
@@ -156,7 +157,7 @@ describe("TerminalPanel", () => {
 			},
 			fit: vi.fn(),
 		};
-		await mount(
+		const screen = (
 			<TerminalViewport
 				tabId="tab"
 				id="term"
@@ -164,8 +165,9 @@ describe("TerminalPanel", () => {
 				onError={vi.fn()}
 				mount={() => view}
 				handle={{ current: null }}
-			/>,
+			/>
 		);
+		await mount(screen);
 		for (const key of ["c", "l", "e", "a", "r", "\r"]) data.callback(key);
 		expect(writes).toEqual(["c"]);
 		answers.shift()?.();
@@ -174,6 +176,21 @@ describe("TerminalPanel", () => {
 		answers.shift()?.();
 		await act(async () => {});
 		expect(writes.join("")).toBe("clear\r");
+
+		// The line is the PTY's, not the screen's: a screen mounted again while `a` is in flight queues `c` behind `b`.
+		data.callback("a");
+		data.callback("b");
+		await act(async () => root?.unmount());
+		container.remove();
+		await mount(screen);
+		data.callback("c");
+		expect(writes.slice(2)).toEqual(["a"]);
+		answers.shift()?.();
+		await act(async () => {});
+		expect(writes.slice(2)).toEqual(["a", "bc"]);
+		answers.shift()?.();
+		await act(async () => {});
+		expect(writes.slice(2).join("")).toBe("abc");
 	});
 	it("starts clean after a replay past the cut and asks for a redraw only while the screen stays blank", async () => {
 		vi.useFakeTimers();
@@ -608,6 +625,40 @@ describe("TerminalPanel on a phone", () => {
 		expect(written().at(-1)).toBe("\u0003");
 		await act(async () => terminals[0]?.data("c"));
 		expect(written().at(-1)).toBe("c");
+	});
+
+	it("puts the key bar, the toolbar's paste and a dropped path in the same line as typing", async () => {
+		const answers: Array<() => void> = [];
+		const request = phone(operation => {
+			if (operation.action === "write") return new Promise(resolve => answers.push(() => resolve([snapshot()])));
+			return operation.action === "list" && operation.waitMs ? new Promise(() => {}) : [snapshot()];
+		});
+		vi.stubGlobal("navigator", { clipboard: { readText: async () => "P" } });
+		await mount(<TerminalPanel />);
+		await settle();
+		const written = () => operations(request, "write").map(operation => operation.data);
+		await act(async () => terminals[0]?.data("t"));
+		await press('[data-terminal-key="esc"]');
+		await act(async () => {
+			container
+				.querySelector(`[aria-label="${translate("panel.terminal.paste")}"]`)
+				?.dispatchEvent(new window.Event("click", { bubbles: true }));
+		});
+		await act(async () => {
+			const drop = new window.Event("drop", { bubbles: true, cancelable: true });
+			Object.defineProperty(drop, "dataTransfer", {
+				value: { files: [], types: [FILE_DRAG_TYPE], getData: () => JSON.stringify({ path: "/p/a.txt" }) },
+			});
+			container.querySelector("[data-terminal-screen]")?.dispatchEvent(drop);
+		});
+		await settle();
+		// Only the first write left; everything after it waits in order.
+		expect(written()).toEqual(["t"]);
+		await act(async () => answers.shift()?.());
+		await settle();
+		expect(written()).toEqual(["t", "\u001bP/p/a.txt "]);
+		await act(async () => answers.shift()?.());
+		await settle();
 	});
 
 	it("holds the text size to 50–200 % and applies it to xterm", async () => {
