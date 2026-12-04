@@ -2,7 +2,7 @@ import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 import { expect, type Page, test } from "@playwright/test";
-import { BOTS_FOLDER } from "../src/shared/bots";
+import { BOTS_FOLDER } from "../src/shared/momo-paths";
 import { exitApp } from "./harness";
 import { connectHost, freePort, launchRemote, makeRemoteProfile, type RemoteInstance } from "./remote-harness";
 

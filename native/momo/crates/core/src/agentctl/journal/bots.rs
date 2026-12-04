@@ -222,7 +222,8 @@ pub(crate) struct BotStorage {
 pub(crate) struct BotFolders {
     // One canonicalization per distinct cwd in a list or layout read.
     keys: std::cell::RefCell<std::collections::HashMap<String, String>>,
-    root: String,
+    /// The managed bots folders (`paths::managed_bot_roots`): the root a new bot goes to, and beside it the legacy one.
+    roots: Vec<String>,
     folders: std::collections::HashMap<String, String>,
     chats: std::collections::HashMap<String, String>,
 }
@@ -237,7 +238,7 @@ impl BotStorage {
         };
         let mut known = BotFolders {
             keys: Default::default(),
-            root: key(&self.root),
+            roots: managed_bot_root_keys(&self.root),
             folders: Default::default(),
             chats: Default::default(),
         };
@@ -258,6 +259,15 @@ impl BotStorage {
         }
         Some(known)
     }
+}
+
+/// The path keys of the bots folders a bots root manages (`paths::managed_bot_roots`), the root's own first.
+pub(crate) fn managed_bot_root_keys(root: &str) -> Vec<String> {
+    use crate::agentctl::service::host::canonical_local_path_key as key;
+    crate::paths::managed_bot_roots(std::path::Path::new(root))
+        .iter()
+        .map(|each| key(&each.to_string_lossy()))
+        .collect()
 }
 
 /// Both keys have already been canonicalized on the owning computer.
@@ -288,27 +298,30 @@ impl BotFolders {
             .or_insert_with(|| crate::agentctl::service::host::canonical_local_path_key(folder))
             .as_str();
         // A journal travels with a conversation moved to a project. A stamp alone never owns it.
-        let separator = if self.root.contains('\\') && !self.root.starts_with('/') {
-            '\\'
-        } else {
-            '/'
-        };
-        let managed = below_bots_root(key, &self.root);
+        let managed = self.roots.iter().find(|root| below_bots_root(key, root));
         let mut parent = key;
         loop {
             if let Some(id) = self.folders.get(parent) {
                 // Conflicting provenance in a bot folder must not authorize either bot to delete the row.
                 return Some(stamp.is_none_or(|stamp| stamp == id).then_some(id.as_str()));
             }
+            let Some(root) = managed else {
+                break;
+            };
+            let separator = if root.contains('\\') && !root.starts_with('/') {
+                '\\'
+            } else {
+                '/'
+            };
             let Some((next, _)) = parent.rsplit_once(separator) else {
                 break;
             };
-            if !managed || next.len() <= self.root.len() {
+            if next.len() <= root.len() {
                 break;
             }
             parent = next;
         }
-        (key == self.root || managed).then_some(None)
+        (managed.is_some() || self.roots.iter().any(|root| key == root)).then_some(None)
     }
 }
 

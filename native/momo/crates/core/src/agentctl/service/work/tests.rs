@@ -3363,7 +3363,9 @@ async fn a_bot_exported_to_a_package_file_comes_back_as_a_new_bot() {
             .unwrap()
             .contains("reviews pull requests")
     );
-    assert!(copied.join(".omp/skills/review/SKILL.md").is_file());
+    // A skill an older bot kept in `.omp/skills` comes back in the new bot's runtime-neutral `skills/`.
+    assert!(copied.join("skills/review/SKILL.md").is_file());
+    assert!(!copied.join(".omp").exists());
     assert!(
         std::fs::read_to_string(copied.join("memory/repos.md"))
             .unwrap()
@@ -3515,7 +3517,7 @@ async fn the_owners_create_carries_the_purpose_and_a_refused_seed_makes_no_bot()
         .find(|bot| bot["name"] == "Rex")
         .unwrap();
     assert_eq!(rex["specialty"], json!("Reviews pull requests."));
-    assert!(root.0.join("rex/.omp/skills/pr-review/SKILL.md").is_file());
+    assert!(root.0.join("rex/skills/pr-review/SKILL.md").is_file());
     let refused = control
         .bots_command(json!({ "action": "create", "name": "Bad", "skills": [{ "name": "../x", "content": "x" }] }))
         .await;
@@ -4012,7 +4014,7 @@ async fn paired_create_uses_the_hosts_folder_and_returns_its_copy() {
         "# Ada!\n\nReview.\n"
     );
     assert_eq!(
-        std::fs::read_to_string(folder.join(".omp/skills/audit/SKILL.md")).unwrap(),
+        std::fs::read_to_string(folder.join("skills/audit/SKILL.md")).unwrap(),
         "Inspect."
     );
     assert!(from(request.clone()).await.is_err());
@@ -4832,6 +4834,64 @@ async fn a_rename_moves_the_bots_folder_its_sessions_and_routines_and_tells_its_
                 .to_string()
                 .contains("You were renamed from Ada to Bea")
     }));
+}
+
+/// New bots go to `~/.momo/bots/<slug>` with their skills in `skills/<name>/SKILL.md`; a bot an older Momo made in
+/// `~/.omp/bots` stays managed there: a rename moves its folder inside that folder, never to `~/.momo/bots`.
+#[tokio::test]
+async fn new_bots_land_under_momo_bots_and_a_legacy_omp_bot_stays_managed() {
+    let root = Scratch::new();
+    let home = root.0.clone();
+    let files = Files {
+        bots_root: Some(crate::paths::bots_root(&home)),
+        ..bot_files(&root)
+    };
+    let legacy = crate::paths::legacy_bots_root(&home).join("old");
+    std::fs::create_dir_all(&legacy).unwrap();
+    let (control, _asked) = rig_files(
+        bot_world(&legacy.to_string_lossy()),
+        Caps::default(),
+        &files,
+        bots_main(Mails::default(), |_, _| None),
+    );
+    control
+        .bots_command(json!({
+            "action": "create",
+            "name": "Rex",
+            "skills": [{ "name": "pr-review", "content": "# Review" }],
+        }))
+        .await
+        .unwrap();
+    let rex = control.bot_named("Rex").unwrap();
+    assert_eq!(
+        Path::new(&rex.folder),
+        crate::paths::bots_root(&home).join("rex")
+    );
+    assert!(
+        Path::new(&rex.folder)
+            .join("skills/pr-review/SKILL.md")
+            .is_file()
+    );
+    assert!(!Path::new(&rex.folder).join(".omp").exists());
+
+    let (text, is_error) = run(
+        &control,
+        "momo_bot",
+        json!({ "action": "create", "name": "Old", "folder": legacy.to_string_lossy() }),
+    )
+    .await;
+    assert!(!is_error, "{text}");
+    let old = control.bot_named("Old").unwrap();
+    control
+        .bots_command(json!({ "action": "update", "id": old.id, "name": "Elder" }))
+        .await
+        .unwrap();
+    let elder = control.bot_named(&old.id).unwrap();
+    assert_eq!(
+        Path::new(&elder.folder),
+        crate::paths::legacy_bots_root(&home).join("elder")
+    );
+    assert!(!legacy.exists());
 }
 
 /// While a chat in its folder runs a turn the folder waits; the pass after the turn ends moves it.

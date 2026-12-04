@@ -19,7 +19,7 @@ export interface DeleteProfile {
 	desktop: string;
 	project: string;
 	agent: string;
-	/** The GUI's chat workspace (default-workspace.ts): `<agent>/../work`. */
+	/** Where the seeded chats work (chats by their kind; the GUI's own chat workspace is `~/momo/chats`, default-workspace.ts). */
 	work: string;
 	env: Record<string, string>;
 }

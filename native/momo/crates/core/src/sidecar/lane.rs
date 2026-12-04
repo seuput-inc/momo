@@ -593,7 +593,11 @@ pub struct OpenParams {
     /// Explicit approval mode (`tools.approvalMode` string or `ApprovalMode` variant) for non-OMP tabs.
     #[serde(default)]
     pub approval_mode: Option<String>,
-    /// Host OMP agent directory (`~/.omp/agent`) used to read/persist `tools.approvalMode` for non-OMP tabs.
+    /// Momo's `prefs.json`, which keeps the approval mode of non-OMP tabs (`prefs::powers::momo_approval_mode`).
+    #[serde(default)]
+    pub prefs_file: Option<String>,
+    /// The external omp's agent folder (`~/.omp/agent`), read once for an approval mode an older Momo kept in its
+    /// `config.yml` while Momo's own pref is unset; never written.
     #[serde(default)]
     pub agent_dir: Option<String>,
     /// A restored non-OMP tab's title that its saved layout kept (`auto_title`): a name typed before the session had a
@@ -1103,10 +1107,20 @@ impl Lane {
                 if let Some(dir) = params.agent_dir.as_deref().filter(|d| !d.trim().is_empty()) {
                     agent.agent_dir = Some(std::path::PathBuf::from(dir));
                 }
+                if let Some(file) = params
+                    .prefs_file
+                    .as_deref()
+                    .filter(|f| !f.trim().is_empty())
+                {
+                    agent.approval_prefs = Some(std::path::PathBuf::from(file));
+                }
                 if let Some(raw) = params.approval_mode.as_deref() {
                     let _ = agent.set_open_approval_mode(raw);
-                } else if !is_omp && let Some(dir) = agent.agent_dir.as_deref() {
-                    match crate::prefs::powers::read_approval_mode(dir) {
+                } else if !is_omp && (agent.approval_prefs.is_some() || agent.agent_dir.is_some()) {
+                    match crate::prefs::powers::momo_approval_mode(
+                        agent.approval_prefs.as_deref(),
+                        agent.agent_dir.as_deref(),
+                    ) {
                         crate::prefs::powers::ApprovalModeConfig::Set(val) => {
                             let _ = agent.set_approval_setting(&val);
                         }

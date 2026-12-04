@@ -42,7 +42,7 @@ pub fn new_address() -> String {
         random = nanos.to_le_bytes();
     }
     let suffix: String = random.iter().map(|byte| format!("{byte:02x}")).collect();
-    let name = format!("omp-gui-{}-{suffix}", std::process::id());
+    let name = crate::paths::bridge_name(std::process::id(), &suffix);
     if cfg!(windows) {
         format!("\\\\.\\pipe\\{name}")
     } else {
@@ -798,12 +798,12 @@ mod tests {
         let pid = std::process::id();
         if cfg!(windows) {
             assert!(
-                a.starts_with(&format!("\\\\.\\pipe\\omp-gui-{pid}-")),
+                a.starts_with(&format!("\\\\.\\pipe\\momo-bridge-{pid}-")),
                 "{a}"
             );
         } else {
             assert!(
-                a.contains(&format!("omp-gui-{pid}-")) && a.ends_with(".sock"),
+                a.contains(&format!("momo-bridge-{pid}-")) && a.ends_with(".sock"),
                 "{a}"
             );
             assert!(a.len() < 104);

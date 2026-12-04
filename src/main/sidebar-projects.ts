@@ -19,6 +19,7 @@ import * as path from "node:path";
 import { inBotRoot } from "../shared/bot-row-owners";
 import { codedError } from "../shared/ipc-error-codes";
 import type { SessionInfo } from "../shared/ipc-types";
+import { isChatWorkspace } from "../shared/momo-paths";
 import {
 	type AutopilotRun,
 	autopilotRunOf,
@@ -235,9 +236,10 @@ export class SidebarProjects {
 
 	/** The person opened or added a folder: it is listed (its project, for a worktree) as theirs, removed or not before. */
 	async add(path: string): Promise<void> {
-		if (!path || inBotRoot(path, this.#deps.botsRoot) || path === this.#deps.defaultWorkspace()) return;
+		const workspace = this.#deps.defaultWorkspace();
+		if (!path || inBotRoot(path, this.#deps.botsRoot) || isChatWorkspace(path, workspace)) return;
 		const project = (await this.#projectOf(path)) ?? path;
-		if (project === this.#deps.defaultWorkspace()) return;
+		if (isChatWorkspace(project, workspace)) return;
 		// Another local profile's project stays that profile's: adding it here would show nothing. The core is asked too
 		// (its view gives a folder nobody owns to the active profile): one this list no longer names may still be
 		// another profile's.
@@ -325,7 +327,7 @@ export class SidebarProjects {
 				session.botChatId ||
 				inBotRoot(session.cwd, this.#deps.botsRoot) ||
 				session.kind === "chat" ||
-				session.cwd === workspace ||
+				isChatWorkspace(session.cwd, workspace) ||
 				!session.cwd ||
 				!content
 			)
@@ -358,10 +360,10 @@ export class SidebarProjects {
 					(known != null && known !== cwd ? known : undefined) ??
 					this.#state.worktrees[cwd] ??
 					(await this.#projectByRepoHash(cwd, [...found.keys()]));
-				if (was !== undefined && was !== workspace) worktrees[cwd] = was;
+				if (was !== undefined && !isChatWorkspace(was, workspace)) worktrees[cwd] = was;
 				continue;
 			}
-			if (project === workspace) continue;
+			if (isChatWorkspace(project, workspace)) continue;
 			if (project !== cwd) {
 				worktrees[cwd] = project;
 				const kind = await this.#kindOf(cwd);
@@ -384,7 +386,7 @@ export class SidebarProjects {
 				project = await this.#projectOfFolder(listedPath, cwdOf);
 				this.#resolved.set(listedPath, project);
 			}
-			if (project && project !== listedPath && project !== workspace) moved.set(listedPath, project);
+			if (project && project !== listedPath && !isChatWorkspace(project, workspace)) moved.set(listedPath, project);
 		}
 		for (const [from, to] of moved) {
 			worktrees[from] = to;

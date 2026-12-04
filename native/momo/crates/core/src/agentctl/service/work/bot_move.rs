@@ -1,5 +1,6 @@
 //! A renamed bot's folder follows its name. Every rename leaves a rename record (`BotRecord.renamed_from`); a bot with
-//! one whose folder is a real folder inside the bots folder (`~/.omp/bots`, read through every link) moves to
+//! one whose folder is a real folder inside a bots folder (`~/.momo/bots`, or the legacy `~/.omp/bots` an older Momo
+//! made bots in, `paths::managed_bot_roots`; read through every link) moves to
 //! `<its parent>/<slug of the name>`, at once or, while a chat there runs a turn, at a later bot pass. A folder outside
 //! the bots folder is a project of the owner's and never moves; nor does one whose target is taken, one whose path
 //! holds a link, or one that is, holds or sits in another bot's folder. No folder moves only because its name differs from the bot's: a `-2` left by a clash
@@ -234,7 +235,15 @@ impl AgentControl {
         });
         let unmanaged = match &self.bots_root {
             None => Some("this app has no bots folder".to_owned()),
-            Some(root) => unmovable(root, &bot.folder),
+            // A bot in the legacy `~/.omp/bots` moves inside it, as one in `~/.momo/bots` does inside that.
+            Some(root) => {
+                let roots = crate::paths::managed_bot_roots(root);
+                let inside = roots
+                    .iter()
+                    .find(|each| Path::new(&bot.folder).starts_with(each))
+                    .unwrap_or(root);
+                unmovable(inside, &bot.folder)
+            }
         }
         .or_else(|| {
             shared.then(|| "another bot's folder is it, holds it or sits in it".to_owned())

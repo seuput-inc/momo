@@ -2,8 +2,8 @@ import { useEffect, useState } from "react";
 import { snapshotNs, snapshots } from "../../../lib/snapshot-cache";
 
 /**
- * A paired host's no-project workspace (`~/.omp/work` there), which puts its sessions among its chats
- * (`isChatSession`) as the host's own sidebar does. Its last answer (snapshot cache, `panel` kind, the host's namespace)
+ * A paired host's no-project workspace (`~/momo/chats` there, `~/.omp/work` on an older host), which puts its
+ * sessions among its chats (`isChatSession`) as the host's own sidebar does. Its last answer (snapshot cache, `panel` kind, the host's namespace)
  * paints first; `read` asks the host again (only while it is linked). Null for this computer or before any answer:
  * the kind alone decides. An answer is kept with its device, so a late one for another host is never used.
  */

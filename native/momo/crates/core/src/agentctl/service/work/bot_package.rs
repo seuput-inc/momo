@@ -1,7 +1,8 @@
 //! A bot as one local package file (Orca's `main/bots/sharing/bot-package-archive.ts` and the `bot.json` of
 //! `shared/bots/bot-package.ts`, re-implemented for files on this computer only; Orca Cloud's share links stay out):
 //! the owner exports a bot to a file and imports one, here or on another computer. The package is one JSON document:
-//! its name, `SOUL.md`, its own skills (`.omp/skills/<name>/SKILL.md`), its memory topic files (`memory/<topic>.md`),
+//! its name, `SOUL.md`, its own skills (`skills/<name>/SKILL.md`, an older bot's `.omp/skills` too), its memory topic
+//! files (`memory/<topic>.md`),
 //! and its Look around, notification and item settings. `MEMORY.md` (what it keeps about its owner), its
 //! chats, items and history stay home, as in Orca's package; one whose text holds a credential is refused.
 
@@ -89,16 +90,20 @@ fn part_name_ok(name: &str) -> bool {
 /// The package of `bot`, read from its folder; refused when a text in it looks like it holds a credential.
 pub fn export(bot: &BotRecord) -> R<Package> {
     let folder = Path::new(&bot.folder);
-    let skills_dir = folder.join(".omp").join("skills");
-    let skills: Vec<PackageSkill> = names(&skills_dir, |path| path.join("SKILL.md").is_file())
-        .into_iter()
-        .filter(|name| part_name_ok(name))
-        .take(SKILLS_MAX)
-        .filter_map(|name| {
-            let content = read_text(&skills_dir.join(&name).join("SKILL.md"))?;
-            Some(PackageSkill { name, content })
-        })
-        .collect();
+    // `skills/` first; a skill only an older bot's `.omp/skills` holds comes along too.
+    let mut skills: Vec<PackageSkill> = Vec::new();
+    for skills_dir in crate::paths::bot_skill_dirs(folder) {
+        for name in names(&skills_dir, |path| path.join("SKILL.md").is_file()) {
+            if !part_name_ok(&name) || skills.iter().any(|skill| skill.name == name) {
+                continue;
+            }
+            if let Some(content) = read_text(&skills_dir.join(&name).join("SKILL.md")) {
+                skills.push(PackageSkill { name, content });
+            }
+        }
+    }
+    skills.sort_by(|a, b| a.name.cmp(&b.name));
+    skills.truncate(SKILLS_MAX);
     let memory_dir = folder.join("memory");
     let memory: Vec<PackageTopic> = names(&memory_dir, |path| {
         path.is_file() && path.extension().is_some_and(|ext| ext == "md")

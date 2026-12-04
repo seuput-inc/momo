@@ -46,16 +46,14 @@ pub(super) fn initial_cwd(input: InitialCwd) -> Result<Reply, Fault> {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct Workspace {
-    agent_dir: PathBuf,
+    home: PathBuf,
     create: bool,
 }
 
+/// The workspace of chats without a project (`paths::chats_dir`, `~/momo/chats`); made when `create`. Nothing of
+/// omp's folder is made here.
 pub(super) fn workspace(input: Workspace) -> Result<Reply, Fault> {
-    let dir = input
-        .agent_dir
-        .parent()
-        .unwrap_or(&input.agent_dir)
-        .join("work");
+    let dir = crate::paths::chats_dir(&input.home);
     if input.create {
         std::fs::create_dir_all(&dir).map_err(|err| {
             let error = NodeError::new(&err, "mkdir", dir.to_str());
@@ -63,4 +61,30 @@ pub(super) fn workspace(input: Workspace) -> Result<Reply, Fault> {
         })?;
     }
     Reply::json(&dir)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_chats_workspace_is_momo_s_and_never_makes_omp_s_folder() {
+        let home = std::env::temp_dir().join(format!("momo-launch-ws-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).unwrap();
+        let look = workspace(Workspace {
+            home: home.clone(),
+            create: false,
+        });
+        assert!(look.is_ok());
+        assert!(!home.join("momo").exists());
+        workspace(Workspace {
+            home: home.clone(),
+            create: true,
+        })
+        .unwrap();
+        assert!(home.join("momo").join("chats").is_dir());
+        assert!(!home.join(".omp").exists());
+        std::fs::remove_dir_all(&home).unwrap();
+    }
 }

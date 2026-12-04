@@ -543,6 +543,12 @@ export interface SidecarOptions {
 	heldQueueFile?: string;
 	/** A tab on another backend's last prompt suggestion, kept across a relaunch (`<userData>/next-prompt-kept.json`, core `sidecar/suggest_kept.rs`); the lane writes it. Absent (tests): not kept. */
 	suggestFile?: string;
+	/**
+	 * Momo's `<userData>/prefs.json`: a tab on another backend keeps its approval mode there (core
+	 * `prefs::powers::momo_approval_mode`), never in omp's `config.yml`, which it only reads once while the pref is unset.
+	 * Absent (tests): not kept.
+	 */
+	prefsFile?: string;
 	/** How long `agent_end` (and every frame behind it) may wait for its entry ids (the lane's default: 5 s). */
 	entryIdTimeoutMs?: number;
 	/** Test seam, the lane's clocks: `stopGraceMs`, `killWaitMs`, `stderrDrainMs`, `restartDelaysMs`. */
@@ -1638,6 +1644,9 @@ export class SidecarManager extends EventEmitter {
 					bridge: Boolean(options.bridgeDir),
 					...(options.backend ? { backend: options.backend } : {}),
 					...(options.backend && options.backend.kind !== "omp" ? { agentDir: agentDir() } : {}),
+					...(options.prefsFile && options.backend && options.backend.kind !== "omp"
+						? { prefsFile: options.prefsFile }
+						: {}),
 					...(options.backend && options.backend.kind !== "omp" ? this.#laneSuggestions() : {}),
 					...(this.#accountId ? { accountId: this.#accountId } : {}),
 					...(options.resumeHandle ? { resumeHandle: options.resumeHandle } : {}),

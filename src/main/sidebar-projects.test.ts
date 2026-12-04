@@ -95,6 +95,24 @@ describe("SidebarProjects", () => {
 		expect(paths(h.projects)).toEqual([]);
 		expect(paths(h.reopen())).toEqual([]);
 	});
+	it("keeps an older Momo's ~/.omp/bots and ~/.omp/work out of the projects beside ~/momo", async () => {
+		const legacyBot = "/home/me/.omp/bots/old";
+		const h = harness(
+			{ projects: [{ path: legacyBot, addedAt: 1 }] },
+			{ botsRoot: "/home/me/.momo/bots", defaultWorkspace: () => "/home/me/momo/chats" },
+		);
+		h.setSessions([
+			session(legacyBot, "2026-10-01T00:00:00Z"),
+			session("/home/me/.momo/bots/rex", "2026-10-01T00:00:00Z"),
+			session("/home/me/.omp/work", "2026-10-02T00:00:00Z"),
+			session("/home/me/momo/chats", "2026-10-02T00:00:00Z"),
+			session("/work/beta", "2026-10-02T00:00:00Z"),
+		]);
+		await h.projects.add("/home/me/.omp/work");
+		await h.projects.sync();
+		expect(paths(h.projects)).toEqual(["/work/beta"]);
+	});
+
 	it("lists every folder that already has sessions on its first pass, a worktree's under its project", async () => {
 		const h = harness();
 		h.setSessions([

@@ -497,8 +497,12 @@ pub fn replace(file: &str, mut value: Map<String, Value>) -> Result<(), Fault> {
     Ok(())
 }
 
-/// The agent-power migration (`powers.rs`) on `file`, once per profile; its report, or `None` when it had run.
-pub fn migrate_powers(file: &str, agent_dir: &Path) -> Result<Option<powers::Report>, Fault> {
+/// The agent-power migration (`powers.rs`) on `file`, once per profile; its report, or `None` when it had run. Without
+/// omp's agent folder only the prefs part runs.
+pub fn migrate_powers(
+    file: &str,
+    agent_dir: Option<&Path>,
+) -> Result<Option<powers::Report>, Fault> {
     let prefs = prefs(file)?;
     let mut state = prefs.current()?;
     let report = powers::migrate(&mut state.store, agent_dir)?;
@@ -558,7 +562,8 @@ struct Replace {
 #[serde(rename_all = "camelCase")]
 struct Powers {
     file: String,
-    agent_dir: PathBuf,
+    /// omp's agent folder, absent when omp is not there: its `config.yml` is then left alone.
+    agent_dir: Option<PathBuf>,
 }
 
 /// A key owner's call: what the page or a peer sent stays raw, for its owner to check.
@@ -611,8 +616,9 @@ fn call(_: u64, method: &str, raw: &RawValue) -> Outcome {
         "replace" => {
             params::<Replace>(raw).and_then(|r| replace(&r.file, r.value).map(|()| Value::Null))
         }
-        "migratePowers" => params::<Powers>(raw)
-            .and_then(|p| migrate_powers(&p.file, &p.agent_dir).map(|report| json!(report))),
+        "migratePowers" => params::<Powers>(raw).and_then(|p| {
+            migrate_powers(&p.file, p.agent_dir.as_deref()).map(|report| json!(report))
+        }),
         "launchProfile" => params::<Owned>(raw)
             .and_then(|o| launch_profile::get(&o.file, &o.cwd).map(Value::Object)),
         "updateLaunchProfile" => params::<Owned>(raw)

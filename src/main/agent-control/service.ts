@@ -676,7 +676,7 @@ export interface AgentControlFiles {
 	/** Bot registry and legacy items import path (beside items.sqlite3); absent: in memory only. */
 	bots?: string | null;
 	items?: string | null;
-	/** Where a new bot's folder goes (`~/.omp/bots`). */
+	/** Where a new bot's folder goes (`~/.momo/bots`; the core also manages an older Momo's `~/.omp/bots`). */
 	botsRoot?: string | null;
 }
 

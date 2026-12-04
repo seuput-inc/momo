@@ -4,7 +4,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { expect, test } from "@playwright/test";
 import type { ElectronApplication, Page } from "playwright";
-import { BOTS_FOLDER } from "../src/shared/bots";
+import { BOTS_FOLDER } from "../src/shared/momo-paths";
 import { exitApp, launchApp, untilAnswered } from "./harness";
 
 // A bot's rename reaches more than its prompt (the owner's report, Nov 2026: the folder stayed under the old name, its

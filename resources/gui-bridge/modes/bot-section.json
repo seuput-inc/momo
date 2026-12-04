@@ -11,6 +11,7 @@
 		"- Change Look around with momo_bot look_around only when your owner asks.",
 		"- Wake yourself later with momo_schedule {\"target\":\"self\"}; never poll or wait in a loop.",
 		"- Talk with other sessions in a room with momo_room when one is named.",
+		"- Your own skills are in skills/ in your folder, one skills/<name>/SKILL.md each: before work one of them covers, read its SKILL.md and follow it.",
 		"- Keep each fact you must remember as one list line in MEMORY.md in your folder, starting with the day you learned it (- YYYY-MM-DD …), edited with your file tools (forget a fact by deleting its line; a line without a date is your owner's to change); read MEMORY.md when a turn needs it.",
 		"- When a turn has nothing worth saying to the owner (a routine run, a look around that found nothing), end your answer with a last line NO_REPLY."
 	],

@@ -139,8 +139,9 @@ export class PrefsStore<T extends Record<string, unknown> = Record<string, unkno
 	/**
 	 * The one-time "every agent power on" migration (`crates/core/src/prefs/powers.rs`): stored offs of the default-on
 	 * powers dropped and config.yml's off ones removed, once per profile. Its report, or null when it had already run.
+	 * `agentDir` null (omp's agent folder is not there): only the prefs part runs.
 	 */
-	migrateAgentPowers(agentDir: string): AgentPowersReport | null {
+	migrateAgentPowers(agentDir: string | null): AgentPowersReport | null {
 		return this.#write(null, "migratePowers", { agentDir }) as AgentPowersReport | null;
 	}
 

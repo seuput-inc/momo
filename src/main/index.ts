@@ -106,7 +106,7 @@ import { WORKTREE_BRANCH_PREFIX_PREF, worktreeBranchPrefix } from "../shared/wor
 import { accountRotationDeps } from "./account-rotation";
 import { ACCOUNTS_INITIALIZED_PREF, AccountsCoreBridge } from "./accounts-bridge";
 import { agentDesktopToRun } from "./agent-desktop";
-import { agentDir, botStorage } from "./agent-paths";
+import { agentDir } from "./agent-paths";
 import { MemoryCare } from "./ai-memory/care";
 import { AiMemoryClient } from "./ai-memory/client";
 import { configureModelRuns, ompLaunch } from "./ai-memory/core-asks";
@@ -189,6 +189,7 @@ import { onMcpChange } from "./mcp-live";
 import { MEDIA_SCHEME, MediaStreams } from "./media-stream";
 import { listProcesses, readMemory, SAMPLE_TIMEOUT_MS, testMemoryReading, watchProcesses } from "./memory-sampler";
 import { startMemoryWatch } from "./memory-watch";
+import { botStorage } from "./momo-paths";
 import { configureNativeBin, nativeBinPath } from "./native-bin";
 import { quietBotTurn } from "./notify-triage";
 import { createOmpAccountSwitchHandler } from "./omp-account-switch";
@@ -442,7 +443,8 @@ let mainPrefsStore: PrefsStore<MainPrefs> | null = null;
 function prefsStore(): PrefsStore<MainPrefs> {
 	if (!mainPrefsStore) {
 		mainPrefsStore = prefsFile<MainPrefs>("prefs");
-		const powers = mainPrefsStore.migrateAgentPowers(agentDir());
+		// omp's config.yml is part of it only when omp's agent folder is there: a computer without omp gets none made.
+		const powers = mainPrefsStore.migrateAgentPowers(existsSync(agentDir()) ? agentDir() : null);
 		if (powers) {
 			writeRuntimeLog({
 				// A clean migration is no failure: only one that could not edit config.yml is a background-task error.
@@ -1312,6 +1314,7 @@ const appStartup = app.whenReady().then(async () => {
 		ledgerFile: ompProcesses.file,
 		heldQueueFile: join(app.getPath("userData"), "held-queue.json"),
 		suggestFile: join(app.getPath("userData"), "next-prompt-kept.json"),
+		prefsFile: join(app.getPath("userData"), "prefs.json"),
 		sessionProcesses,
 	});
 	initDeletedSessions(join(app.getPath("userData"), "deleted-sessions.json"));

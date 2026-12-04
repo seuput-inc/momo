@@ -39,6 +39,7 @@ pub mod notify_focus;
 pub mod omp;
 pub mod owner;
 pub mod pages;
+pub mod paths;
 pub mod pool;
 pub mod ports;
 pub mod prefs;

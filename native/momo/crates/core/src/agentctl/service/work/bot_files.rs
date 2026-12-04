@@ -2,7 +2,8 @@
 //! `settings/bots/bot-home-files.ts`): the soul, skills and memory files of a bot and the bots an import can bring over.
 //!
 //! Only these files: `SOUL.md`, `MEMORY.md`, `memory/<name>.md`, `memory/history/<name>.md` in the
-//! bot's folder, and `.omp/skills/<name>/SKILL.md` written once at create. Nothing outside the folder.
+//! bot's folder, and `skills/<name>/SKILL.md` (`paths::bot_skills_dir`, whatever runtime its chats run on) written once
+//! at create. Nothing outside the folder.
 
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
@@ -144,7 +145,7 @@ pub(super) fn seed_skill(skill: &Value) -> R<(&str, &str)> {
 }
 
 /// What a new bot starts with: `SOUL.md` from `soul`, else from `purpose` (its first paragraph, which is what the state
-/// reads as its specialty), and each skill's `.omp/skills/<name>/SKILL.md`. A file already there is kept.
+/// reads as its specialty), and each skill's `skills/<name>/SKILL.md`. A file already there is kept.
 pub fn seed(
     folder: &Path,
     name: &str,
@@ -165,9 +166,7 @@ pub fn seed(
     for skill in skills {
         let (skill_name, content) = seed_skill(skill)?;
         seeded.push((
-            folder
-                .join(".omp")
-                .join("skills")
+            crate::paths::bot_skills_dir(folder)
                 .join(skill_name)
                 .join("SKILL.md"),
             content.to_owned(),
@@ -483,7 +482,8 @@ mod tests {
             crate::agentctl::journal::bots::specialty(&dir.0).as_deref(),
             Some("Reviews pull requests.")
         );
-        let skill = dir.0.join(".omp/skills/pr-review/SKILL.md");
+        let skill = dir.0.join("skills/pr-review/SKILL.md");
+        assert!(!dir.0.join(".omp").exists());
         assert!(skill.is_file());
         // A second seed keeps what is there.
         seed(&dir.0, "Ada", Some("Something else."), None, &[]).unwrap();

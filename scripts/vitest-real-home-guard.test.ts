@@ -23,6 +23,9 @@ const probe = (...parts: string[]) => join(realHome, ...parts, "__momo_guard_pro
 
 const PROTECTED: Array<[string, string]> = [
 	["~/.omp", probe(".omp")],
+	["~/.momo", probe(".momo")],
+	["~/.momo/bots", probe(".momo", "bots")],
+	["~/momo/chats", probe("momo", "chats")],
 	["~/.pi", probe(".pi")],
 	["~/.config/omp", probe(".config", "omp")],
 	["~/Library/Application Support/momo", probe("Library", "Application Support", "momo")],

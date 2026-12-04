@@ -29,6 +29,8 @@ export interface RealHomeGuardState {
 	roots: string[];
 	/** Folders inside a protected root a test may write: this checkout and the OS temp folder. */
 	exempt: string[];
+	/** Momo's own folders, refused even inside an exempt folder (`momoRoots`). */
+	momo: string[];
 	/** Stacks of the writes refused since the last `afterEach`. */
 	violations: string[];
 }
@@ -56,10 +58,20 @@ function realHomes(): string[] {
 	return homes;
 }
 
-/** The real home, whole: `~/.omp`, `~/.ssh`, `~/Documents` and Momo's userData alike. */
+/** The real home, whole: `~/.omp`, `~/.momo`, `~/momo`, `~/.ssh`, `~/Documents` and Momo's userData alike. */
 export function protectedRoots(): string[] {
 	const roots = [...realHomes()];
 	if (process.env.APPDATA) roots.push(join(process.env.APPDATA, "momo"));
+	return [...new Set(roots.map(normalize))];
+}
+
+/**
+ * Momo's own folders in the real home (`src/shared/momo-paths.ts`): its bots under `~/.momo` and its chats in
+ * `~/momo/chats`. Refused even inside an exempt folder, so a checkout cloned at `~/momo` never lets a test write the
+ * real chats folder.
+ */
+export function momoRoots(): string[] {
+	const roots = realHomes().flatMap(home => [join(home, ".momo"), join(home, "momo", "chats")]);
 	return [...new Set(roots.map(normalize))];
 }
 
@@ -87,8 +99,9 @@ export function assertOutsideRealHome(state: RealHomeGuardState, operation: stri
 	const path = targetPath(target);
 	if (path === null) return;
 	const normalized = normalize(path);
-	const root = state.roots.find(candidate => normalized.startsWith(candidate));
-	if (!root || state.exempt.some(candidate => normalized.startsWith(candidate))) return;
+	const momo = state.momo.find(candidate => normalized.startsWith(candidate));
+	const root = momo ?? state.roots.find(candidate => normalized.startsWith(candidate));
+	if (!root || (!momo && state.exempt.some(candidate => normalized.startsWith(candidate)))) return;
 	const error = new Error(
 		`[vitest real-home guard] ${operation}(${path}) would write the real home state under ${root}; give the test a temp HOME (${ALLOW_REAL_HOME_ENV}=1 opts a real-omp suite out)`,
 	);
@@ -153,7 +166,12 @@ function guard(
 }
 
 function install(): RealHomeGuardState {
-	const state: RealHomeGuardState = { roots: protectedRoots(), exempt: exemptRoots(), violations: [] };
+	const state: RealHomeGuardState = {
+		roots: protectedRoots(),
+		exempt: exemptRoots(),
+		momo: momoRoots(),
+		violations: [],
+	};
 	for (const [name, positions] of Object.entries(GUARDED_TARGETS)) {
 		guard(state, fs, name, positions, `fs.${name}`);
 		guard(state, fs, `${name}Sync`, positions, `fs.${name}Sync`);

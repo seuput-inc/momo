@@ -260,7 +260,8 @@ pub struct Inner {
     /// What bots posted through their connectors (`connector-replies.json` beside `items.json`), so a reply posts at
     /// most once; never held across a post or with another lock.
     pub(crate) replies: Mutex<ConnectorReplies>,
-    /// Where a new bot's folder goes (`~/.omp/bots`); None: a bot needs its folder named.
+    /// Where a new bot's folder goes (`~/.momo/bots`, `paths::bots_root`; the legacy `~/.omp/bots` beside it stays
+    /// managed); None: a bot needs its folder named.
     pub(crate) bots_root: Option<PathBuf>,
     /// Where each bot's launch settings overlay goes (`bot-config/<id>.yml` beside `items.json`); None: none is kept.
     pub(crate) bot_config_dir: Option<PathBuf>,
@@ -364,7 +365,7 @@ pub struct Files {
     /// The bots registry and the legacy items import path; absent: in memory only.
     pub bots: Option<PathBuf>,
     pub items: Option<PathBuf>,
-    /// Where a new bot's folder goes (`~/.omp/bots`).
+    /// Where a new bot's folder goes (`~/.momo/bots`, `paths::bots_root`).
     pub bots_root: Option<PathBuf>,
 }
 
