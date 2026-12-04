@@ -304,6 +304,41 @@ const AGY_MODELS = [
 		reasoningEfforts: ["low", "medium", "high"],
 	},
 ];
+/**
+ * `?accounts=claude`: every tab a Claude Code lane on Opus 5.5, its accounts' catalogs as Claude Code 2.1 lists them
+ * once Rust settles its `default` alias ("Default (recommended)" names no row). `?accounts=single`: that Claude Code
+ * account alone (one provider: the model picker shows no provider tabs).
+ */
+const CLAUDE_ACCOUNTS_PARAM = new URLSearchParams(location.search).get("accounts");
+const CLAUDE_ACCOUNTS = CLAUDE_ACCOUNTS_PARAM === "claude" || CLAUDE_ACCOUNTS_PARAM === "single";
+const SINGLE_ACCOUNT = CLAUDE_ACCOUNTS_PARAM === "single";
+const CLAUDE_EFFORTS = ["low", "medium", "high", "xhigh", "max"];
+const CLAUDE_CLI_MODELS = [
+	["claude-opus-5-5", "Opus 5.5", true],
+	["claude-fable-5-2", "Fable 5.2", true],
+	["claude-sonnet-5-5", "Sonnet 5.5", false],
+	["claude-haiku-5-5", "Haiku 5.5", false],
+].map(([id, name, fast]) => ({
+	id: id as string,
+	name: name as string,
+	provider: "anthropic",
+	reasoning: true,
+	reasoningEfforts: CLAUDE_EFFORTS,
+	contextWindow: 200_000,
+	...(fast ? { serviceTiers: ["fast"] } : {}),
+}));
+/** `?omp=multi`: the OMP account runs models on four sub-providers (the model picker gives each its own tab). */
+const OMP_SUB_PROVIDERS = new URLSearchParams(location.search).get("omp") === "multi";
+const OMP_SUB_PROVIDER_MODELS = (
+	[
+		["anthropic", "claude-opus-5-5", "Claude Opus 5.5"],
+		["anthropic", "claude-sonnet-5-5", "Claude Sonnet 5.5"],
+		["openai", "gpt-6.2", "GPT-6.2"],
+		["openai", "gpt-6.2-mini", "GPT-6.2 mini"],
+		["google", "gemini-4-neon", "Gemini 4 Neon"],
+		["openrouter", "deepseek/deepseek-v4", "DeepSeek V4"],
+	] as const
+).map(([subProvider, id, name]) => ({ id, name, provider: "omp", subProvider, contextWindow: 200_000 }));
 const FIRST_RUN_PROVIDERS = [
 	["anthropic", "Anthropic (Claude Pro/Max)"],
 	["cerebras", "Cerebras"],
@@ -630,7 +665,20 @@ export function createHarnessTransport(prefs: Record<string, unknown>): { transp
 				thinkingLevel: agyEffort,
 				thinkingConfigured: agyEffort,
 			});
-		if (ANTIGRAVITY_ACCOUNTS && command.type === "set_thinking_level") {
+		if (CLAUDE_ACCOUNTS && command.type === "get_state")
+			return respond(command, {
+				...stateFixture(tabId),
+				backend: { kind: "provider_cli", provider: "claude_code" },
+				accountId: "acct_claude_personal",
+				model: { id: "claude-opus-5-5", name: "Opus 5.5", provider: "anthropic" },
+				availableThinkingLevels: CLAUDE_EFFORTS,
+				thinkingLevel: agyEffort,
+				thinkingConfigured: agyEffort,
+				fastModeSupported: true,
+				fastModeEnabled: false,
+				fastModeActive: false,
+			});
+		if ((ANTIGRAVITY_ACCOUNTS || CLAUDE_ACCOUNTS) && command.type === "set_thinking_level") {
 			agyEffort = command.level;
 			return respond(command, { thinkingLevel: agyEffort, thinkingConfigured: agyEffort });
 		}
@@ -933,22 +981,24 @@ export function createHarnessTransport(prefs: Record<string, unknown>): { transp
 					identity: { email: "personal@example.com", planTier: "Max" },
 					storage: { kind: "managed_cli_home", isolated: true },
 					customBaseUrl: null,
-					cachedModels: [
-						{
-							id: "claude-sonnet-4-6",
-							name: "Claude Sonnet 4.6",
-							provider: "anthropic",
-							reasoning: true,
-							contextWindow: 200_000,
-						},
-						{
-							id: "claude-opus-4-6",
-							name: "Claude Opus 4.6",
-							provider: "anthropic",
-							reasoning: true,
-							contextWindow: 200_000,
-						},
-					],
+					cachedModels: CLAUDE_ACCOUNTS
+						? CLAUDE_CLI_MODELS
+						: [
+								{
+									id: "claude-sonnet-4-6",
+									name: "Claude Sonnet 4.6",
+									provider: "anthropic",
+									reasoning: true,
+									contextWindow: 200_000,
+								},
+								{
+									id: "claude-opus-4-6",
+									name: "Claude Opus 4.6",
+									provider: "anthropic",
+									reasoning: true,
+									contextWindow: 200_000,
+								},
+							],
 					status: { state: "ready" },
 					createdAtMs: nowMs - 86_400_000,
 					updatedAtMs: nowMs - 3_600_000,
@@ -963,22 +1013,24 @@ export function createHarnessTransport(prefs: Record<string, unknown>): { transp
 					identity: { email: "work@example.com", orgName: "Acme Corp", planTier: "Team" },
 					storage: { kind: "managed_cli_home", isolated: true },
 					customBaseUrl: null,
-					cachedModels: [
-						{
-							id: "claude-opus-4-6",
-							name: "Claude Opus 4.6",
-							provider: "anthropic",
-							reasoning: true,
-							contextWindow: 200_000,
-						},
-						{
-							id: "claude-sonnet-4-6",
-							name: "Claude Sonnet 4.6",
-							provider: "anthropic",
-							reasoning: true,
-							contextWindow: 200_000,
-						},
-					],
+					cachedModels: CLAUDE_ACCOUNTS
+						? CLAUDE_CLI_MODELS
+						: [
+								{
+									id: "claude-opus-4-6",
+									name: "Claude Opus 4.6",
+									provider: "anthropic",
+									reasoning: true,
+									contextWindow: 200_000,
+								},
+								{
+									id: "claude-sonnet-4-6",
+									name: "Claude Sonnet 4.6",
+									provider: "anthropic",
+									reasoning: true,
+									contextWindow: 200_000,
+								},
+							],
 					status: { state: "ready" },
 					createdAtMs: nowMs - 43_200_000,
 					updatedAtMs: nowMs - 1_800_000,
@@ -1056,27 +1108,52 @@ export function createHarnessTransport(prefs: Record<string, unknown>): { transp
 					lastVerifiedAtMs: nowMs - 600_000,
 				},
 			];
+	if (SINGLE_ACCOUNT)
+		fixtureAccounts.splice(0, Infinity, ...fixtureAccounts.filter(a => a.id === "acct_claude_personal"));
+	if (OMP_SUB_PROVIDERS) {
+		const omp = fixtureAccounts.find(item => item.id === "acct_omp_host");
+		if (omp) omp.cachedModels = OMP_SUB_PROVIDER_MODELS;
+	}
+	const single = (modelId: string) => ({ accountId: "acct_claude_personal", modelId, subProvider: null });
 	let orchestrationRevision = 1;
 	let fixtureOrchestration: OrchestrationConfig = emptyAccountsParam
 		? emptyOrchestrationConfig()
-		: {
-				defaultCoordinator: ANTIGRAVITY_ACCOUNTS
-					? { accountId: "acct_agy", modelId: "gemini-4-neon-high", subProvider: null }
-					: { accountId: "acct_claude_personal", modelId: "claude-sonnet-4-6", subProvider: null },
-				worker: { accountId: "acct_codex_main", modelId: "gpt-5.4", subProvider: null },
-				review: { accountId: "acct_claude_work", modelId: "claude-opus-4-6", subProvider: null },
-				fastHelper: { accountId: "acct_gemini_api", modelId: "gemini-2.5-flash", subProvider: null },
-				fallback: {
-					enabled: true,
-					triggers: ["rate_limit", "quota_exhausted", "overloaded"],
-					defaultChain: [
-						{ accountId: "acct_claude_work", modelId: "claude-sonnet-4-6", subProvider: null },
-						{ accountId: "acct_codex_main", modelId: "gpt-5.4", subProvider: null },
-						{ accountId: "acct_gemini_api", modelId: "gemini-2.5-pro", subProvider: null },
-					],
-					roleChains: {},
-				},
-			};
+		: SINGLE_ACCOUNT
+			? {
+					// The one account left runs every role and the only fallback step.
+					defaultCoordinator: single("claude-opus-5-5"),
+					worker: single("claude-sonnet-5-5"),
+					review: single("claude-opus-5-5"),
+					fastHelper: single("claude-haiku-5-5"),
+					fallback: {
+						enabled: true,
+						triggers: ["rate_limit", "quota_exhausted", "overloaded"],
+						defaultChain: [single("claude-sonnet-5-5")],
+						roleChains: {},
+					},
+				}
+			: {
+					defaultCoordinator: ANTIGRAVITY_ACCOUNTS
+						? { accountId: "acct_agy", modelId: "gemini-4-neon-high", subProvider: null }
+						: {
+								accountId: "acct_claude_personal",
+								modelId: CLAUDE_ACCOUNTS ? "claude-opus-5-5" : "claude-sonnet-4-6",
+								subProvider: null,
+							},
+					worker: { accountId: "acct_codex_main", modelId: "gpt-5.4", subProvider: null },
+					review: { accountId: "acct_claude_work", modelId: "claude-opus-4-6", subProvider: null },
+					fastHelper: { accountId: "acct_gemini_api", modelId: "gemini-2.5-flash", subProvider: null },
+					fallback: {
+						enabled: true,
+						triggers: ["rate_limit", "quota_exhausted", "overloaded"],
+						defaultChain: [
+							{ accountId: "acct_claude_work", modelId: "claude-sonnet-4-6", subProvider: null },
+							{ accountId: "acct_codex_main", modelId: "gpt-5.4", subProvider: null },
+							{ accountId: "acct_gemini_api", modelId: "gemini-2.5-pro", subProvider: null },
+						],
+						roleChains: {},
+					},
+				};
 	const invoke = async (channel: string, ...args: unknown[]): Promise<unknown> => {
 		calls.push({ channel, args: channel === IPC_COMMANDS.MODELS_PROVIDER_UPSERT ? [] : args });
 		// Each case reads the one payload shape its channel carries.

@@ -89,6 +89,18 @@ pub struct AccountModelDescriptor {
     /// ([`StoredAccount::to_wire`]), never trusted from a stored file.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub speed_modes: Vec<crate::agent::speed::SpeedMode>,
+    /// Other ids the provider listed for this same model and a chat, role or tab may have saved (Claude Code's
+    /// `default` alias when its row was settled into this one, `accounts::models::settle_alias_rows`): a lookup by
+    /// one of them finds this row, and the saved id stays what the CLI is sent.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub aliases: Vec<String>,
+}
+
+impl AccountModelDescriptor {
+    /// Whether `id` names this row: its own id or one of its aliases.
+    pub fn answers_to(&self, id: &str) -> bool {
+        self.id == id || self.aliases.iter().any(|alias| alias == id)
+    }
 }
 
 /// Wire-safe summary describing how an account stores its credentials/profile.

@@ -1363,6 +1363,15 @@ impl AccountRegistry {
                     backfilled = true;
                 }
             }
+            // A Claude Code catalog stored before its `default` alias was settled shows "Default (recommended)".
+            if acct.backend == BackendId::ProviderCli(ProviderCliKind::ClaudeCode) {
+                let models =
+                    super::models::settle_stored_claude_aliases(acct.cached_models.clone());
+                if models != acct.cached_models {
+                    acct.cached_models = models;
+                    backfilled = true;
+                }
+            }
             if acct.catalog.models_source == super::types::ModelsSource::Live {
                 continue;
             }
@@ -4615,10 +4624,10 @@ pub(crate) fn clamp_model_ref_speed(model_ref: &mut AccountModelRef, accounts: &
             let descriptor = acct
                 .cached_models
                 .iter()
-                .find(|model| model.id == model_ref.model_id);
+                .find(|model| model.answers_to(&model_ref.model_id));
             crate::agent::speed::speed_support(
                 acct.backend,
-                &model_ref.model_id,
+                descriptor.map_or(model_ref.model_id.as_str(), |d| d.id.as_str()),
                 model_ref
                     .sub_provider
                     .as_deref()
@@ -4642,7 +4651,7 @@ fn clamp_model_ref_effort(model_ref: &mut AccountModelRef, accounts: &[StoredAcc
     let models = &account.cached_models;
     let offered = models
         .iter()
-        .find(|model| model.id == model_ref.model_id)
+        .find(|model| model.answers_to(&model_ref.model_id))
         .or_else(|| {
             super::models::effort_variant_of(models, &model_ref.model_id).map(|(family, _)| family)
         })

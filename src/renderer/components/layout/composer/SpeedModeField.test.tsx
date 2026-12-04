@@ -108,8 +108,8 @@ describe("SpeedModeField", () => {
 			{ value: "fast", text: names[1], checked: true },
 			{ value: "ultrafast", text: names[2], checked: false },
 		]);
-		expect(host.textContent).toContain(translate("input.speed.label"));
-		expect(host.textContent).toContain(translate("input.speed.desc.fast"));
+		// The label and the tiers' names, no caption under them.
+		expect(host.textContent).toBe([translate("input.speed.label"), ...names].join(""));
 	});
 
 	it("hides Ultrafast where only Fast exists (a Claude model)", async () => {
@@ -157,6 +157,8 @@ describe("SpeedModeField", () => {
 	it("says when the chosen tier is not realized on this model", async () => {
 		useModelStore.setState({ fastModeSupported: true, fastModeEnabled: true, fastModeActive: false });
 		const host = await mount();
-		expect(host.textContent).toContain(translate("input.runSettings.fastInactive"));
+		expect(host.querySelector("[data-speed-inactive]")?.textContent).toBe(
+			translate("input.runSettings.fastInactive"),
+		);
 	});
 });

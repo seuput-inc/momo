@@ -95,11 +95,6 @@ function held(): string | null | undefined {
 	return field()?.querySelector("[aria-checked=true]")?.getAttribute("data-thinking-option");
 }
 
-/** The caption under the row: the held level's description. */
-function caption(): string | null | undefined {
-	return document.querySelector("[data-thinking-caption]")?.textContent;
-}
-
 /** Tap one segment of the row. */
 async function choose(value: string): Promise<void> {
 	const option = field()?.querySelector(`[data-thinking-option="${value}"]`) as unknown as {
@@ -135,10 +130,16 @@ describe("ThinkingLevelField", () => {
 		expect(options()).toEqual(["off", "auto", "low", "medium", "high", "xhigh", "max"]);
 		expect(held()).toBe("medium");
 		expect(container.textContent).toContain(translate("input.thinking.name.xhigh"));
-		expect(caption()).toBe(translate("input.thinking.level.medium"));
+		// No caption under the row: the label and the level names are the whole field.
+		expect(document.querySelector("[data-thinking-level]")?.textContent).toBe(
+			[
+				translate("input.runSettings.thinking"),
+				...options().map(level => translate(`input.thinking.name.${level}`)),
+			].join(""),
+		);
 	});
 
-	it("captions every held level with its own description", async () => {
+	it("holds every level it is given", async () => {
 		installMockOmp();
 		const levels = ["off", "auto", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
 		useModelStore.setState({
@@ -150,12 +151,10 @@ describe("ThinkingLevelField", () => {
 		for (const level of levels) {
 			await act(async () => useModelStore.setState({ thinkingConfigured: level }));
 			expect(held()).toBe(level);
-			expect(caption()).toBe(translate(`input.thinking.level.${level}`));
 		}
-		expect(new Set(levels.map(level => translate(`input.thinking.level.${level}`))).size).toBe(levels.length);
 	});
 
-	it("offers a provider CLI model's own ladder and never captions an unset level as off", async () => {
+	it("offers a provider CLI model's own ladder and never holds an unset level as off", async () => {
 		installMockOmp();
 		// An Antigravity family row: four efforts, none picked yet (its CLI's default applies).
 		useModelStore.setState({
@@ -168,18 +167,14 @@ describe("ThinkingLevelField", () => {
 
 		expect(options()).toEqual(["low", "medium", "high", "xhigh"]);
 		expect(held()).toBeUndefined();
-		expect(caption()).toBe(translate("input.thinking.level.default"));
-		expect(caption()).not.toBe(translate("input.thinking.level.off"));
 
 		await choose("high");
 		await flush();
 		expect(setThinkingLevelMock).toHaveBeenCalledWith("high");
 		expect(held()).toBe("high");
-		expect(caption()).toBe(translate("input.thinking.level.high"));
 
 		await choose("xhigh");
 		await flush();
-		expect(caption()).toBe(translate("input.thinking.level.xhigh"));
 	});
 
 	it("keeps xhigh, max and ultra apart on a Codex model that reports all three and sends each as itself", async () => {
@@ -203,7 +198,6 @@ describe("ThinkingLevelField", () => {
 			await flush();
 			expect(setThinkingLevelMock).toHaveBeenLastCalledWith(level);
 			expect(held()).toBe(level);
-			expect(caption()).toBe(translate(`input.thinking.level.${level}`));
 		}
 		expect(setThinkingLevelMock.mock.calls.map(([level]) => level)).toEqual(["xhigh", "max", "ultra"]);
 	});
@@ -226,14 +220,12 @@ describe("ThinkingLevelField", () => {
 
 		expect(options()).toEqual(["off", "low", "high"]);
 		expect(held()).toBeUndefined();
-		expect(caption()).toBe(translate("input.thinking.level.default"));
 		expect(name()).toBe(translate("input.thinking.name.default"));
 
 		await choose("off");
 		await flush();
 		expect(setThinkingLevelMock).toHaveBeenCalledWith("off");
 		expect(held()).toBe("off");
-		expect(caption()).toBe(translate("input.thinking.level.off"));
 		expect(name()).toBe(translate("input.thinking.name.off"));
 	});
 
@@ -272,7 +264,6 @@ describe("ThinkingLevelField", () => {
 			"true",
 			"false",
 		]);
-		expect(container.textContent).toContain(translate("input.thinking.level.medium"));
 
 		// One tab stop: the chosen one. A click sends the explicit value; ArrowRight moves to the next.
 		await act(async () => (radios[4] as unknown as { click(): void }).click());
