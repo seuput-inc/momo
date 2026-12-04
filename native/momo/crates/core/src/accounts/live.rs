@@ -220,6 +220,24 @@ fn rows(list: &Value, backend: BackendId) -> Rows {
     })
 }
 
+/// Whether Claude Code answered `initialize` from its built-in list (its server catalog unreachable): a row other than
+/// its `default` alias is named by family alone ("Opus", the version only in `resolvedModel` and the description).
+/// The server catalog names every model with its version ("Opus 5.5", "Fable 5.1").
+fn claude_list_is_builtin(list: &Value) -> bool {
+    list.as_array().is_some_and(|rows| {
+        rows.iter().any(|v| {
+            let name = ["displayName", "display_name", "name"]
+                .iter()
+                .find_map(|k| v[k].as_str())
+                .unwrap_or_default();
+            v["hidden"] != true
+                && v["value"] != "default"
+                && !super::models::is_alias_label(name)
+                && !super::models::names_a_version(name)
+        })
+    })
+}
+
 fn acp_models(session: &Value) -> Rows {
     let options = session["configOptions"]
         .as_array()
@@ -285,7 +303,7 @@ pub(super) async fn cli(
     home: &Path,
     env: &BTreeMap<String, String>,
     windows: bool,
-) -> Rows {
+) -> Result<(Vec<Model>, bool), String> {
     let args: &[&str] = match backend {
         BackendId::ProviderCli(ProviderCliKind::Antigravity) => &["acp"],
         BackendId::ProviderCli(ProviderCliKind::Codex) => &["app-server"],
@@ -326,7 +344,7 @@ pub(super) async fn cli(
         mut stdout: BufReader<tokio::io::Take<tokio::process::ChildStdout>>,
         child: &mut tokio::process::Child,
         cwd: &Path,
-    ) -> Rows {
+    ) -> Result<(Vec<Model>, bool), String> {
         match backend {
             BackendId::Omp => {
                 drop(stdin);
@@ -343,6 +361,7 @@ pub(super) async fn cli(
                     &serde_json::from_str::<Value>(&text).map_err(|_| INVALID)?["models"],
                     backend,
                 )
+                .map(|models| (models, false))
             }
             _ => {
                 let codex = backend == BackendId::ProviderCli(ProviderCliKind::Codex);
@@ -384,10 +403,11 @@ pub(super) async fn cli(
                             request = json!({"jsonrpc":"2.0","id":2,"method":"session/new","params":{"cwd":cwd,"mcpServers":[]}});
                             continue;
                         }
-                        return acp_models(result);
+                        return acp_models(result).map(|models| (models, false));
                     }
                     if !codex {
-                        return rows(&reply["response"]["response"]["models"], backend);
+                        let list = &reply["response"]["response"]["models"];
+                        return Ok((rows(list, backend)?, claude_list_is_builtin(list)));
                     }
                     let result = reply.get("result").ok_or(INVALID)?;
                     if page_id == 1 {
@@ -398,7 +418,7 @@ pub(super) async fn cli(
                     } else {
                         out.extend(rows(&result["data"], backend)?);
                         let Some(cursor) = result["nextCursor"].as_str() else {
-                            return Ok(out);
+                            return Ok((out, false));
                         };
                         if !cursors.insert(cursor.to_owned()) {
                             return Err(INVALID.into());
@@ -779,6 +799,128 @@ mod tests {
                 "Opus 5"
             ]
         );
+    }
+
+    /// Claude Code's built-in list is told from its server catalog: only the built-in one names a row by family alone.
+    #[test]
+    fn claude_builtin_list_is_told_from_the_server_catalog() {
+        let builtin = json!([
+            {"value": "default", "resolvedModel": "claude-opus-5-5", "displayName": "Default (recommended)"},
+            {"value": "opus", "resolvedModel": "claude-opus-5-5", "displayName": "Opus"},
+        ]);
+        let server = json!([
+            {"value": "default", "resolvedModel": "claude-opus-5-5", "displayName": "Default (recommended)"},
+            {"value": "opus", "resolvedModel": "claude-opus-5-5", "displayName": "Opus 5.5"},
+            {"value": "claude-haiku-4-5-20251001", "displayName": "Haiku 4.5", "overflow": true},
+        ]);
+        assert!(claude_list_is_builtin(&builtin));
+        assert!(!claude_list_is_builtin(&server));
+    }
+
+    /// Two concrete ids of one version (the `default` alias resolving to `claude-haiku-4-5`, a dated snapshot
+    /// `claude-haiku-4-5-20251001`) both read "Haiku 4.5" and both stay: a name never merges two runnable ids.
+    #[test]
+    fn claude_rows_of_two_concrete_ids_never_merge_by_name() {
+        let backend = BackendId::ProviderCli(ProviderCliKind::ClaudeCode);
+        let models = rows(
+            &json!([
+                {"value": "default", "resolvedModel": "claude-haiku-4-5", "displayName": "Default (recommended)",
+                 "description": "Haiku 4.5 · Fastest"},
+                {"value": "claude-haiku-4-5-20251001", "resolvedModel": "claude-haiku-4-5-20251001",
+                 "displayName": "Haiku 4.5"},
+            ]),
+            backend,
+        )
+        .unwrap();
+        let ids: Vec<&str> = models.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(ids, ["claude-haiku-4-5", "claude-haiku-4-5-20251001"]);
+        assert!(models[0].answers_to("default"));
+        assert!(!models[1].answers_to("default"));
+    }
+
+    /// The `default` alias folded into its model's row hands over what only it reported: Fast and the effort levels.
+    #[test]
+    fn a_folded_claude_alias_keeps_the_capabilities_it_reported() {
+        let backend = BackendId::ProviderCli(ProviderCliKind::ClaudeCode);
+        let models = rows(
+            &json!([
+                {"value": "default", "resolvedModel": "claude-opus-5-5", "displayName": "Default (recommended)",
+                 "description": "Opus 5.5 · Best", "supportsFastMode": true,
+                 "supportedEffortLevels": ["low", "medium", "high", "xhigh", "max"]},
+                {"value": "opus", "resolvedModel": "claude-opus-5-5", "displayName": "Opus 5.5"},
+                // Two rows of one id: the second's report fills what the first left out.
+                {"value": "sonnet", "resolvedModel": "claude-sonnet-5-5", "displayName": "Sonnet 5.5"},
+                {"value": "claude-sonnet-5-5", "resolvedModel": "claude-sonnet-5-5", "displayName": "Sonnet 5.5",
+                 "supportedEffortLevels": ["low", "high"], "supportsFastMode": false},
+            ]),
+            backend,
+        )
+        .unwrap();
+        assert_eq!(models.len(), 2);
+        assert_eq!(models[0].name, "Opus 5.5");
+        assert_eq!(models[0].service_tiers, Some(vec!["fast".to_owned()]));
+        assert_eq!(models[0].reasoning_efforts.len(), 5);
+        assert!(
+            models[0].reasoning && models[0].answers_to("default") && models[0].answers_to("opus")
+        );
+        assert_eq!(models[1].reasoning_efforts, ["low", "high"]);
+        assert_eq!(
+            models[1].service_tiers,
+            Some(vec![]),
+            "an explicit no-Fast stays no"
+        );
+        assert!(models[1].answers_to("sonnet"));
+    }
+
+    /// An older Claude Code that reports no `resolvedModel` lists Opus 5.5 as `opus`; the catalog copy names it
+    /// `claude-opus-5-5` (its `opus` alias target). Completed, that is one row under the canonical id that still
+    /// answers to `opus`, not a second Opus 5.5.
+    #[test]
+    fn an_unresolved_claude_alias_row_is_the_copy_model_it_stands_for() {
+        let backend = BackendId::ProviderCli(ProviderCliKind::ClaudeCode);
+        let list = json!([
+            {"value": "opus", "displayName": "Opus", "description": "Opus 5.5 · Best for everyday, complex tasks"},
+            {"value": "sonnet", "displayName": "Sonnet", "description": "Sonnet 5.5 · Efficient"},
+        ]);
+        assert!(claude_list_is_builtin(&list));
+        let live = rows(&list, backend).unwrap();
+        let copy = |id: &str, name: &str| Model {
+            id: id.into(),
+            name: name.into(),
+            provider: "anthropic".into(),
+            sub_provider: None,
+            reasoning: false,
+            reasoning_efforts: vec![],
+            context_window: Some(1_000_000),
+            service_tiers: None,
+            speed_modes: vec![],
+            aliases: vec![],
+        };
+        let completed = super::super::models::complete_claude_catalog(
+            live,
+            &super::super::models::ClaudeCatalogCopy {
+                fetched_at: 1,
+                models: vec![
+                    copy("claude-opus-5-5", "Opus 5.5"),
+                    copy("claude-sonnet-5-5", "Sonnet 5.5"),
+                    copy("claude-opus-5", "Opus 5"),
+                ],
+                alias_targets: vec![("opus".into(), "claude-opus-5-5".into())],
+            },
+        );
+        let listed: Vec<(&str, &str)> = completed
+            .iter()
+            .map(|m| (m.id.as_str(), m.name.as_str()))
+            .collect();
+        assert_eq!(
+            listed,
+            [
+                ("claude-opus-5-5", "Opus 5.5"),
+                ("claude-sonnet-5-5", "Sonnet 5.5"),
+                ("claude-opus-5", "Opus 5")
+            ]
+        );
+        assert!(completed[0].answers_to("opus") && completed[1].answers_to("sonnet"));
     }
 
     /// A catalog whose flagship is listed only under the alias shows the model's name and keeps an id `claude

@@ -885,6 +885,172 @@ fn claude_catalog_copy(fetched_at: u64) -> serde_json::Value {
         "provider_alias_targets": {"opus": {"default": "claude-opus-5-5"}}}}})
 }
 
+/// A refresh completes Claude Code's catalog from the account's newest catalog copy only when Claude Code answered
+/// from its built-in list. Its server catalog is the account's list as it is now: a model the copy still lists but the
+/// server left out (here Opus 4.1) never comes back, and a model the newest copy hides or dropped never comes back
+/// from an older copy either.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_claude_refresh_completes_only_a_builtin_list_from_the_newest_copy() {
+    let profile = tempfile::tempdir().unwrap();
+    let bin = tempfile::tempdir().unwrap();
+    let mut env = empty_discovery_env();
+    env.path_dirs.push(bin.path().into());
+    let registry = Arc::new(isolated_registry(profile.path()).with_discovery_env(env));
+    let dir = profile.path().join("accounts/claude_code/fixture");
+    fs::create_dir_all(dir.join("cache/model-catalog")).unwrap();
+    // The newest copy lists Opus 4.1 and hides Sonnet 4; an older one still lists the model the newest dropped.
+    let mut copy = claude_catalog_copy(1_796_310_639_609);
+    let models = copy["catalog"]["config"]["models"].as_array_mut().unwrap();
+    models.push(json!({"id": "claude-opus-4-1", "name": "Opus 4.1", "section": "overflow"}));
+    models.push(json!({"id": "claude-sonnet-4", "name": "Sonnet 4", "hidden": true}));
+    fs::write(
+        dir.join("cache/model-catalog/org-new-cc.json"),
+        copy.to_string(),
+    )
+    .unwrap();
+    fs::write(
+        dir.join("cache/model-catalog/org-old-cc.json"),
+        json!({"fetchedAt": 1, "catalog": {"config": {"models": [
+            {"id": "claude-sonnet-4", "name": "Sonnet 4"}, {"id": "claude-opus-3", "name": "Opus 3"}]}}})
+        .to_string(),
+    )
+    .unwrap();
+    let answer = bin.path().join("answer.json");
+    create_fake_cli_bin(
+        bin.path(),
+        "claude",
+        &format!(
+            "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 2.1.336; exit 0; fi\nread -r req && cat '{}'\n",
+            answer.display()
+        ),
+    );
+    let respond = |models: serde_json::Value| {
+        fs::write(
+            &answer,
+            json!({"type": "control_response", "response": {"request_id": "catalog",
+                "response": {"models": models}}})
+            .to_string()
+                + "\n",
+        )
+        .unwrap();
+    };
+    fs::write(
+        registry.accounts_file(),
+        json!({"version": 2, "revision": 0, "accounts": [{
+            "id": "claude", "kind": "provider_cli",
+            "backend": {"kind": "provider_cli", "provider": "claude_code"},
+            "label": "Claude Code", "enabled": true,
+            "storageSpec": {"kind": "managed_cli_home", "isolated": true, "relative_dir": "claude_code/fixture",
+                "env_var": "CLAUDE_CONFIG_DIR", "secret_ref": "claude_code"},
+            "status": {"state": "ready"}, "createdAtMs": 1, "updatedAtMs": 1,
+            "cachedModels": [{"id": "claude-opus-5-5", "name": "Opus 5.5", "provider": "anthropic"}]}]})
+        .to_string(),
+    )
+    .unwrap();
+    let refresh = || async {
+        let mut rx = registry.start_catalog("claude".into(), true);
+        let result = rx.wait_for(Option::is_some).await.unwrap().clone().unwrap();
+        assert_eq!(result, Ok(()));
+        registry
+            .get_account("claude")
+            .unwrap()
+            .cached_models
+            .into_iter()
+            .map(|m| m.name)
+            .collect::<Vec<_>>()
+    };
+    let row = |value: &str, resolved: &str, name: &str| {
+        json!({"value": value, "resolvedModel": resolved, "displayName": name,
+            "description": format!("{name} · For complex work")})
+    };
+    // The server catalog: versioned names, Opus 4.1 retired.
+    respond(json!([
+        row("default", "claude-opus-5-5", "Default (recommended)"),
+        row("opus", "claude-opus-5-5", "Opus 5.5"),
+        row("fable", "claude-fable-5-2", "Fable 5.2"),
+        row("claude-opus-5", "claude-opus-5", "Opus 5"),
+    ]));
+    assert_eq!(refresh().await, ["Opus 5.5", "Fable 5.2", "Opus 5"]);
+    // The built-in list: family names alone, completed from the newest copy only.
+    respond(json!([
+        {"value": "default", "resolvedModel": "claude-opus-5-5", "displayName": "Default (recommended)",
+         "description": "Use the default model (currently Opus 5.5) · $4/$20 per Mtok"},
+        {"value": "opus", "resolvedModel": "claude-opus-5-5", "displayName": "Opus",
+         "description": "Opus 5.5 · Best for everyday, complex tasks"},
+        {"value": "claude-fable-5-2[1m]", "resolvedModel": "claude-fable-5-2", "displayName": "Fable",
+         "description": "Fable 5.2 · Most capable"},
+        {"value": "sonnet", "resolvedModel": "claude-sonnet-5-5", "displayName": "Sonnet",
+         "description": "Sonnet 5.5 · Efficient"},
+        {"value": "haiku", "resolvedModel": "claude-haiku-5-5", "displayName": "Haiku",
+         "description": "Haiku 5.5 · Fastest"},
+    ]));
+    assert_eq!(
+        refresh().await,
+        [
+            "Opus 5.5",
+            "Fable 5.2",
+            "Sonnet 5.5",
+            "Haiku 5.5",
+            "Fable 5.1",
+            "Haiku 4.5",
+            "Sonnet 5",
+            "Opus 5",
+            "Opus 4.1"
+        ]
+    );
+    // A newest copy that adds nothing still decides: the older copy's models stay out.
+    fs::write(
+        dir.join("cache/model-catalog/org-new-cc.json"),
+        json!({"fetchedAt": 1_796_400_000_000_u64, "catalog": {"config": {"models": [
+            {"id": "claude-opus-5-5", "name": "Opus 5.5"}]}}})
+        .to_string(),
+    )
+    .unwrap();
+    assert_eq!(
+        refresh().await,
+        ["Opus 5.5", "Fable 5.2", "Sonnet 5.5", "Haiku 5.5"]
+    );
+}
+
+/// A settled catalog (versioned names) loads as stored: the catalog copy completes only a v0.7.4 built-in one, so a
+/// model a server refresh left out is not brought back by the next start.
+#[test]
+fn a_settled_claude_catalog_loads_without_the_copy() {
+    let profile = tempfile::tempdir().unwrap();
+    let dir = profile.path().join("accounts/claude_code/fixture");
+    fs::create_dir_all(dir.join("cache/model-catalog")).unwrap();
+    fs::write(
+        dir.join("cache/model-catalog/org-hash-cc.json"),
+        claude_catalog_copy(1_796_310_639_609).to_string(),
+    )
+    .unwrap();
+    let reg = AccountRegistry::new(profile.path());
+    fs::write(
+        reg.accounts_file(),
+        json!({"version": 2, "revision": 0, "accounts": [{
+            "id": "claude", "kind": "provider_cli",
+            "backend": {"kind": "provider_cli", "provider": "claude_code"},
+            "label": "Claude Code", "enabled": true,
+            "storageSpec": {"kind": "managed_cli_home", "isolated": true, "relative_dir": "claude_code/fixture",
+                "env_var": "CLAUDE_CONFIG_DIR"},
+            "status": {"state": "ready"}, "createdAtMs": 1, "updatedAtMs": 1, "modelsSource": "live",
+            "cachedModels": [
+                {"id": "claude-opus-5-5", "name": "Opus 5.5", "provider": "anthropic", "aliases": ["opus"]},
+                {"id": "claude-sonnet-5-5", "name": "Sonnet 5.5", "provider": "anthropic"},
+            ],
+        }]})
+        .to_string(),
+    )
+    .unwrap();
+    let names: Vec<String> = reg.list().unwrap().accounts[0]
+        .cached_models
+        .iter()
+        .map(|m| m.name.clone())
+        .collect();
+    assert_eq!(names, ["Opus 5.5", "Sonnet 5.5"]);
+}
+
 /// The catalog Momo v0.7.4 stored on a computer whose Claude Code answered from its built-in list: four rows named
 /// by family alone and no older version. After the update it loads, before any refresh, as every versioned model the
 /// account's catalog copy lists, each once under its versioned name, and is written back that way; the names a chat
