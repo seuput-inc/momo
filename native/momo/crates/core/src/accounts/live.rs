@@ -221,8 +221,9 @@ fn rows(list: &Value, backend: BackendId) -> Rows {
 }
 
 /// Whether Claude Code answered `initialize` from its built-in list (its server catalog unreachable): a row other than
-/// its `default` alias is named by family alone ("Opus", the version only in `resolvedModel` and the description).
-/// The server catalog names every model with its version ("Opus 5.5", "Fable 5.1").
+/// its `default` alias is named by its Claude family alone ("Opus", the version only in `resolvedModel` and the
+/// description; `models::is_bare_claude_family`). The server catalog names every model with its version ("Opus 5.5",
+/// "Fable 5.1"); a custom model option's own name ("Work") says nothing either way.
 fn claude_list_is_builtin(list: &Value) -> bool {
     list.as_array().is_some_and(|rows| {
         rows.iter().any(|v| {
@@ -230,10 +231,13 @@ fn claude_list_is_builtin(list: &Value) -> bool {
                 .iter()
                 .find_map(|k| v[k].as_str())
                 .unwrap_or_default();
+            let ids: Vec<&str> = ["resolvedModel", "value"]
+                .iter()
+                .filter_map(|k| v[k].as_str())
+                .collect();
             v["hidden"] != true
                 && v["value"] != "default"
-                && !super::models::is_alias_label(name)
-                && !super::models::names_a_version(name)
+                && super::models::is_bare_claude_family(name, &ids, v["description"].as_str())
         })
     })
 }
@@ -815,6 +819,73 @@ mod tests {
         ]);
         assert!(claude_list_is_builtin(&builtin));
         assert!(!claude_list_is_builtin(&server));
+    }
+
+    /// A custom model option's name ("Work", `ANTHROPIC_CUSTOM_MODEL_OPTION_NAME`) beside a server catalog's versioned
+    /// rows is not the built-in list: only a Claude family named alone is, stored or live.
+    #[test]
+    fn a_custom_model_name_is_not_the_builtin_list() {
+        let server = json!([
+            {"value": "default", "resolvedModel": "claude-opus-5-5", "displayName": "Default (recommended)",
+             "description": "Opus 5.5 · Best"},
+            {"value": "opus", "resolvedModel": "claude-opus-5-5", "displayName": "Opus 5.5"},
+            {"value": "my-custom-id", "displayName": "Work", "description": "Custom model"},
+            {"value": "my-custom-id-2", "resolvedModel": "my-custom-id-2", "displayName": "Work · fast"},
+        ]);
+        assert!(!claude_list_is_builtin(&server));
+        let stored = rows(&server, BackendId::ProviderCli(ProviderCliKind::ClaudeCode)).unwrap();
+        assert!(stored.iter().any(|m| m.name == "Work"));
+        assert!(!super::super::models::stored_claude_catalog_is_builtin(
+            &stored
+        ));
+        // The built-in list is still told, live and stored, with or without resolved ids.
+        let builtin = json!([
+            {"value": "opus", "displayName": "Opus", "description": "Opus 5.5 · Best"},
+            {"value": "my-custom-id", "displayName": "Work"},
+        ]);
+        assert!(claude_list_is_builtin(&builtin));
+        let mut v074 = stored.clone();
+        v074[0].name = "Opus".into();
+        assert!(super::super::models::stored_claude_catalog_is_builtin(
+            &v074
+        ));
+    }
+
+    /// A stale catalog copy that still maps `opus` to Opus 5 never makes the live "Opus 5.5" row (an older CLI's
+    /// `opus`, no resolved id) run Opus 5: that row keeps running `opus` and Opus 5 is a row of its own.
+    #[test]
+    fn a_stale_copy_alias_target_never_moves_a_live_row_to_another_version() {
+        let backend = BackendId::ProviderCli(ProviderCliKind::ClaudeCode);
+        let live = rows(
+            &json!([{"value": "opus", "displayName": "Opus", "description": "Opus 5.5 · Best for everyday"}]),
+            backend,
+        )
+        .unwrap();
+        let completed = super::super::models::complete_claude_catalog(
+            live,
+            &super::super::models::ClaudeCatalogCopy {
+                fetched_at: 1,
+                models: vec![Model {
+                    id: "claude-opus-5".into(),
+                    name: "Opus 5".into(),
+                    provider: "anthropic".into(),
+                    sub_provider: None,
+                    reasoning: true,
+                    reasoning_efforts: vec![],
+                    context_window: None,
+                    service_tiers: None,
+                    speed_modes: vec![],
+                    aliases: vec![],
+                }],
+                alias_targets: vec![("opus".into(), "claude-opus-5".into())],
+            },
+        );
+        let listed: Vec<(&str, &str)> = completed
+            .iter()
+            .map(|m| (m.id.as_str(), m.name.as_str()))
+            .collect();
+        assert_eq!(listed, [("opus", "Opus 5.5"), ("claude-opus-5", "Opus 5")]);
+        assert!(!completed[1].answers_to("opus"));
     }
 
     /// Two concrete ids of one version (the `default` alias resolving to `claude-haiku-4-5`, a dated snapshot

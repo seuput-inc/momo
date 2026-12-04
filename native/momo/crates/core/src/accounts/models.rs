@@ -392,9 +392,30 @@ fn merge_same_model(models: Vec<AccountModelDescriptor>) -> Vec<AccountModelDesc
 /// Whether a stored Claude Code catalog came from Claude Code's built-in list (Momo v0.7.4 kept its family-only names:
 /// "Opus", "Fable"), the one case a load completes it from the account's catalog copy.
 pub(super) fn stored_claude_catalog_is_builtin(models: &[AccountModelDescriptor]) -> bool {
-    models
-        .iter()
-        .any(|m| !names_a_version(&m.name) && !is_alias_label(&m.name))
+    models.iter().any(|m| {
+        let ids: Vec<&str> = std::iter::once(m.id.as_str())
+            .chain(m.aliases.iter().map(String::as_str))
+            .collect();
+        is_bare_claude_family(&m.name, &ids, None)
+    })
+}
+
+/// Whether `name` is a Claude model's family alone, as Claude Code's built-in list names a row ("Opus" for
+/// `claude-opus-5-5`): a name with no version that one of the row's ids (`claude-opus-5-5`) or its description
+/// ("Opus 5.5 · …") gives a version to. Any other name without a version (a custom model option named "Work") is not.
+pub(super) fn is_bare_claude_family(name: &str, ids: &[&str], description: Option<&str>) -> bool {
+    let name = name.trim();
+    if name.is_empty() || names_a_version(name) || is_alias_label(name) {
+        return false;
+    }
+    let family = format!("{} ", name.to_lowercase());
+    let versioned =
+        |full: String| names_a_version(&full) && full.to_lowercase().starts_with(&family);
+    ids.iter()
+        .any(|id| claude_name_from_id(untagged(id)).is_some_and(versioned))
+        || description
+            .and_then(model_name_from_description)
+            .is_some_and(versioned)
 }
 
 pub(super) fn settle_stored_claude_aliases(
@@ -580,8 +601,11 @@ pub(super) fn complete_claude_catalog(
                 .iter()
                 .any(|(name, target)| name == alias && *target == known.id)
         };
+        // A row whose own version differs (the live `opus` is "Opus 5.5", a stale copy still maps it to Opus 5) keeps
+        // the alias it runs, and the copy's model gets a row of its own.
         if let Some(row) = models.iter_mut().find(|m| {
             !is_concrete_claude_id(&m.id)
+                && (!names_a_version(&m.name) || m.name.eq_ignore_ascii_case(&known.name))
                 && (stands_for(&m.id)
                     || m.aliases.iter().any(|a| stands_for(a))
                     || m.name.eq_ignore_ascii_case(&known.name))
