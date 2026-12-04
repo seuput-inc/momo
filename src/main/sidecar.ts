@@ -45,6 +45,7 @@ import { type AgentHostContext, agentHostCommand } from "./local/agent-host";
 import { promptHistoryWithoutOmp, switchAccountForModel } from "./local/settings";
 import { type BridgeClient, type LocalCommandContext, LocalCommandError, type OmpRuntime } from "./local/types";
 import { nativeBinPath } from "./native-bin";
+import { parseNativeSessionOwner } from "./native-session-delete";
 import {
 	type BuiltinLaunch,
 	type OmpLaunch,
@@ -987,6 +988,8 @@ export class SidecarManager extends EventEmitter {
 	#titleSuppressed = false;
 	/** Last session identity `get_state` reported; null when a session change made it unknown. */
 	#session: SidecarSessionIdentity | null = null;
+	/** The native session id a tab on another backend last named as its `"session"` (its verified resume handle's). */
+	#nativeSession: string | null = null;
 	#disposed = false;
 	/** One-shot gate held until the first spawn's `ready` (see SidecarStartGate). */
 	#startGate: SidecarStartGate | null = null;
@@ -1014,6 +1017,8 @@ export class SidecarManager extends EventEmitter {
 		this.#accountId = options.accountId;
 		this.#subProvider = options.subProvider;
 		this.#accountEnv = options.accountEnv ? { ...options.accountEnv } : undefined;
+		// A reopened tab on another backend already holds its session: a later ⌘N must clear it for its listeners.
+		this.#nativeSession = this.#verifiedNativeId(options.resumeHandle);
 		this.#pendingDefaultBackend =
 			!this.#deferUntilAccount && options.backend === undefined && options.resolveInitialBackend !== undefined;
 		lanes.set(this.#tab, (name, data, bin, generation) => this.#onLane(name, data, bin, generation));
@@ -1434,6 +1439,7 @@ export class SidecarManager extends EventEmitter {
 			this.#isNew = true;
 			this.#session = null;
 			this.#heldConversation = false;
+			this.#nativeSessionChanged(null);
 		}
 		if (!this.#opened) {
 			this.#openGen += 1;
@@ -1924,9 +1930,12 @@ export class SidecarManager extends EventEmitter {
 					this.#options = { ...this.#options, resumeHandle: undefined };
 					this.#savedSessionFile = null;
 					this.emit("resumeHandle", null);
+					this.#nativeSessionChanged(null);
 				} else if (handle !== undefined) {
 					this.#options = { ...this.#options, resumeHandle: handle };
 					this.emit("resumeHandle", handle);
+					const nativeId = this.#verifiedNativeId(handle);
+					if (nativeId) this.#nativeSessionChanged(nativeId);
 				}
 				return;
 			}
@@ -1937,6 +1946,28 @@ export class SidecarManager extends EventEmitter {
 				lanes.delete(this.#tab);
 				return;
 		}
+	}
+
+	/** The native id `handle` names when it is this tab's backend's own handle (`parseNativeSessionOwner`), else null. */
+	#verifiedNativeId(handle: unknown): string | null {
+		const nativeId = (handle as { nativeId?: unknown } | null | undefined)?.nativeId;
+		if (typeof nativeId !== "string") return null;
+		return (
+			parseNativeSessionOwner(nativeId, { backend: this.#options.backend, resumeHandle: handle })?.resumeHandle
+				.nativeId ?? null
+		);
+	}
+
+	/**
+	 * A tab on another backend names its session only by its resume handle (its lane sends no `sidecar.session`): what
+	 * follows a session (a paired device's tab, its reopen after the grace close, the pool's owner) hears it as a
+	 * `"session"` whose id and file are the native id, and an empty one when ⌘N or a backend switch dropped it. A stock
+	 * omp's tab never names one here, so its own `sidecar.session` stays the only source of its `"session"`.
+	 */
+	#nativeSessionChanged(nativeId: string | null): void {
+		if (nativeId === this.#nativeSession) return;
+		this.#nativeSession = nativeId;
+		this.emit("session", nativeId ? { sessionId: nativeId, sessionFile: nativeId } : {});
 	}
 
 	/**
