@@ -205,6 +205,7 @@ src/main/bridge-todo-wait.test.ts	tooling	-	Vitest suite: a session waiting on a
 src/main/bridge-turn-clock-stock.test.ts	tooling	-	Checks the executing host's time and stable request prefix on stock omp.
 src/main/bridge-turn-origin-stock.test.ts	tooling	-	Vitest suite: is the person only for a run their typed message started, while it runs and after.
 src/main/bridge-turn-origin.test.ts	tooling	-	Vitest suite: who started the main agent's run.
+src/main/bridge-turn-scope.test.ts	tooling	-	Vitest tests of the stock bridge read-only turn scope and lifecycle.
 src/main/bridge-turn-stages-stock.test.ts	tooling	-	Vitest suite: writes no line for a normal turn and names the stage of each way a turn waits.
 src/main/bridge-turn-stages.test.ts	tooling	-	Vitest suite: TurnStageRecorder.
 src/main/bridge-usage-live-stock.test.ts	tooling	-	Vitest suite: reads Settings' accounts from the base-URL entry every other usage reader shares, refreshes stale ones through invalidate, and never blanks a failed one.

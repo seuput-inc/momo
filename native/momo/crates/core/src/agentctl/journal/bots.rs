@@ -368,6 +368,11 @@ impl Bots {
         Bots { file, bots }
     }
 
+    /// The profile owning this bot registry and its account selections.
+    pub fn profile(&self) -> Option<&Path> {
+        self.file.as_deref()?.parent()
+    }
+
     pub fn all(&self) -> &[BotRecord] {
         &self.bots
     }

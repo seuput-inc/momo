@@ -86,7 +86,7 @@ pub(crate) mod spawn;
 #[cfg(test)]
 mod tests;
 
-pub(crate) use setup::resolve_default_backend_from_accounts;
+pub(crate) use setup::{resolve_default_backend_from_accounts, selected_agent_backend};
 
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap};

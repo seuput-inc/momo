@@ -202,23 +202,39 @@ impl Runtime {
         }
         // A Look around runs only where Momo can hold it to reading: refused before anything is reached or sent.
         let read_only = RequiredCapabilities::none().with(HarnessCapability::ReadOnlyLookAround);
-        if let Some(bot) = &look
-            && let Err(gap) = crate::agent::registry::preflight(
-                bot.effective_backend(),
+        if let Some(bot) = &look {
+            let backend = bot.backend
+                .or_else(|| owner_of(&self.host().state(), session_path).and_then(|tab| tab.backend))
+                .or_else(|| {
+                    let profile = self.control.bots().profile()?.to_owned();
+                    let accounts = crate::accounts::AccountRegistry::load_accounts_readonly(&profile);
+                    let roles = crate::accounts::AccountRegistry::load_orchestration_readonly(&profile);
+                    bot.effective_backend(
+                        crate::tools::selected_agent_backend(profile.to_str()?),
+                        &accounts,
+                        Some(&roles),
+                    )
+                })
+                .ok_or_else(|| refused(
+                    format!("The Look around of the bot {} needs an enabled backend for read_only_look_around.", bot.name),
+                    crate::agent::CapabilityGap::CODE,
+                ))?;
+            if let Err(gap) = crate::agent::registry::preflight(
+                backend,
                 &read_only,
                 crate::agent::registry::DEFAULT_PREFERENCE_ORDER
                     .iter()
                     .copied(),
-            )
-        {
-            return Err(refused(
-                format!(
-                    "The Look around of the bot {} did not start: {}",
-                    bot.name,
-                    gap.message()
-                ),
-                crate::agent::CapabilityGap::CODE,
-            ));
+            ) {
+                return Err(refused(
+                    format!(
+                        "The Look around of the bot {} did not start: {}",
+                        bot.name,
+                        gap.message()
+                    ),
+                    crate::agent::CapabilityGap::CODE,
+                ));
+            }
         }
         // Watched from before the delivery, so a turn that starts and ends at once is never missed.
         {

@@ -3506,7 +3506,8 @@ export class LocalHostServices implements HostServices {
 		pinned?: IpcAgentBackendId,
 	): HostTab {
 		const origin: PromptOriginEnv = { deviceId: peer.deviceId, name: peer.name, hostName: this.#deps.hostName() };
-		const sidecar = view?.sidecar ?? this.#deps.createSidecar(cwd, kind, fresh, origin, rtab, restore, sessionTitle, pinned);
+		const sidecar =
+			view?.sidecar ?? this.#deps.createSidecar(cwd, kind, fresh, origin, rtab, restore, sessionTitle, pinned);
 		const tab: HostTab = {
 			peerId: peer.deviceId,
 			rtab,

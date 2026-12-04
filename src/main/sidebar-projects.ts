@@ -230,7 +230,8 @@ export class SidebarProjects {
 	async add(asked: string): Promise<void> {
 		this.#realPaths();
 		const path = asked ? canonicalCwd(asked) : asked;
-		if (!path || inBotRoot(path, this.#deps.botsRoot) || isChatWorkspace(path, this.#deps.defaultWorkspace())) return;
+		const workspace = this.#deps.defaultWorkspace();
+		if (!path || inBotRoot(path, this.#deps.botsRoot) || isChatWorkspace(path, workspace)) return;
 		const project = (await this.#projectOf(path)) ?? path;
 		if (isChatWorkspace(project, workspace)) return;
 		// Another local profile's project stays that profile's: adding it here would show nothing. The core is asked too

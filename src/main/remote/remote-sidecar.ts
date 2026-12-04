@@ -204,6 +204,8 @@ export class RemoteSidecar extends EventEmitter implements SidecarLike {
 	readonly #reads = new Map<string, (wire: unknown) => unknown>();
 	readonly #kind: "agent" | "chat";
 	readonly #fresh: boolean;
+	/** The backend a fresh worker was checked against, including when reconnecting to its saved stock session. */
+	readonly #pinned: IpcAgentBackendId | undefined;
 	/** The non-OMP conversation this tab reopens by on the host: as created, then as the host reports it. */
 	#native: { backend: IpcAgentBackendId; resumeHandle: unknown } | undefined;
 	/** The backend the host's lane runs this tab on, as created and then as the host's resume handles name it. */
@@ -275,6 +277,7 @@ export class RemoteSidecar extends EventEmitter implements SidecarLike {
 		this.#cwd = options.cwd;
 		this.#kind = options.kind;
 		this.#fresh = options.fresh;
+		this.#pinned = options.fresh && options.resumeHandle === undefined ? options.backend : undefined;
 		this.#native =
 			options.backend && options.resumeHandle !== undefined
 				? { backend: options.backend, resumeHandle: options.resumeHandle }
@@ -920,7 +923,7 @@ export class RemoteSidecar extends EventEmitter implements SidecarLike {
 				kind: this.#kind,
 				fresh: this.#fresh,
 				...(this.#resume ? { sessionPath: this.#resume } : {}),
-				...(!this.#resume && this.#fresh && this.#backend ? { backend: this.#backend } : {}),
+				...(this.#pinned && (!this.#resume || this.#resume.endsWith(".jsonl")) ? { backend: this.#pinned } : {}),
 				// Only with the conversation id the handle names: any other session is a stock file there.
 				...(this.#resume && this.#native && nativeIdOf(this.#native.resumeHandle) === this.#resume
 					? this.#native

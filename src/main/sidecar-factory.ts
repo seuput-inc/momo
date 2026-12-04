@@ -372,7 +372,8 @@ export function localSidecarFactory(deps: LocalSidecarDeps): LocalSidecarFactory
 		// does a paired owner's new managed worker opened here (`origin`, `remote/host-services.ts` `#open`), on the
 		// account a tab a paired computer opens takes (`freshPeerTabBackend`) when that is of it.
 		const peerWorker = Boolean(origin && itemWorkerTab);
-		const pinned = fresh && (isWorkerTab || peerWorker) && !restoredAccount?.accountId ? backend : undefined;
+		const pinned =
+			fresh && !handleOwner && (isWorkerTab || peerWorker) && !restoredAccount?.accountId ? backend : undefined;
 		const selectAccount = () => {
 			if (hasRegisteredAccounts === false) return undefined;
 			if (pinned) {

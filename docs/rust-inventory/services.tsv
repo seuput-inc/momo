@@ -145,6 +145,8 @@ src/main/local/composer.test.ts	exception	Tests merging stock state with bridge 
 src/main/local/composer.ts	mixed	omp.pluginCount runs stock's plugin list in the tab's workspace and returns only the count. sidecar.guiBridge forwards maintenance abort, forced tool, context report and share preview. Stock owns live composer state; main combines its optional replies and maps busy clears to errors (§1.3b,d).
 src/main/local/copy-targets.test.ts	exception	Tests message and command ranking, fenced quote exclusion and handoff fallback for copy targets.
 src/main/local/desktop-slot.ts	port	The dispatcher rejects an unknown method before contacting the bridge; the live grant or revoke receives the caller's params. The allowlist has no independent I/O (§1.3b).
+src/main/local/host-only.test.ts	exception	Tests refusal of turn scope commands from non-host callers.
+src/main/local/host-only.ts	port	Authenticate host-issued turn scope commands at the dispatcher boundary.
 src/main/local/mcp-action.test.ts	exception	Tests updates and owner notifications for a configured MCP server.
 src/main/local/extensions.ts	mixed	Hub's spawn-bound dispatcher takes the ten no-argument lookups: get_skills, get_hooks, get_context_files, get_prompt_templates, get_mcp_servers, get_plugins, get_marketplaces, get_gui_themes, get_agent_definitions, get_agent_authoring. Strip only type/id, not extra fields. sessions.journalTail checks the saved prefix; stock selects the child and reads its messages. MCP changes notify other sessions only after success.
 src/main/local/git.ts	mixed	sidecar.guiBridge reads worktree lifecycle settings from the requesting spawn. Main dispatches SCM and PR commands and verifies repository ownership before restoring a worktree.

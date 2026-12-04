@@ -67,7 +67,7 @@ fn play_main(
 }
 
 fn tab(id: &str, path: &str) -> Value {
-    json!({ "tabId": id, "title": id, "cwd": "/w", "status": "ready", "busy": false, "asks": [], "hidden": false, "sessionPath": path })
+    json!({ "tabId": id, "title": id, "cwd": "/w", "status": "ready", "backend": { "kind": "omp" }, "busy": false, "asks": [], "hidden": false, "sessionPath": path })
 }
 
 fn state(tabs: Vec<Value>) -> Value {
@@ -736,7 +736,7 @@ async fn a_wake_of_a_paused_bot_s_chat_is_refused_and_reaches_nothing() {
 }
 
 /// A bot Ada whose home chat `/s/boss.jsonl` is held by the tab `boss` in its folder `/w`, with write approval on and the
-/// Look around schedule `look-1`; `backend` is its configured backend (None: omp).
+/// Look around schedule `look-1`; `backend` is its configured backend (None: resolved from the running tab or enabled accounts).
 fn look_bots(backend: Option<Value>) -> (std::path::PathBuf, std::path::PathBuf) {
     let dir = crate::fs::disk::make_temp_dir("momo-look-").unwrap();
     let file = dir.join("bots.json");
@@ -1347,6 +1347,27 @@ async fn a_look_around_whose_start_answer_was_lost_still_releases_its_token_and_
     assert!(control.mem().turn_scopes.contains_key("/s/boss.jsonl"));
     runtime.drop_scopes();
     assert!(control.mem().turn_scopes.is_empty());
+    control.host.port().close();
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn a_look_around_with_no_known_backend_or_enabled_account_never_opens_a_tab() {
+    let (dir, file) = look_bots(None);
+    let (control, runtime, told) = rig(
+        7_515,
+        state(vec![]),
+        Files {
+            bots: Some(file),
+            ..with_outbox()
+        },
+        look_main,
+    );
+    let error = look(&runtime, "no-account").await.unwrap_err();
+    assert!(
+        matches!(error, crate::agentctl::service::fail::Fail::Other { code: Some(code), .. } if code == "unsupported_capability")
+    );
+    assert!(told_of(&told, "reach").is_empty());
     control.host.port().close();
     let _ = std::fs::remove_dir_all(dir);
 }

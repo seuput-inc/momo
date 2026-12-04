@@ -898,8 +898,8 @@ async fn download(
 
 // ---- detection and the pipelines -------------------------------------------------------------------------------
 
-fn selected_agent_backend(tools: &Tools) -> Option<crate::agent::BackendId> {
-    let prefs_file = paths::host_join(&[&tools.opts.user_data, "prefs.json"]);
+pub(crate) fn selected_agent_backend(user_data: &str) -> Option<crate::agent::BackendId> {
+    let prefs_file = paths::host_join(&[user_data, "prefs.json"]);
     let value = crate::prefs::get(&prefs_file, "defaultAgentBackend").ok()??;
     serde_json::from_value(value).ok()
 }
@@ -920,7 +920,7 @@ async fn detect(tools: &Rc<Tools>) {
         Some(detect) => detect().await,
         None => detect::machine(tools).await,
     };
-    let selected_backend = selected_agent_backend(tools);
+    let selected_backend = selected_agent_backend(&tools.opts.user_data);
     let user_data_path = std::path::Path::new(&tools.opts.user_data);
     let registered_accounts =
         crate::accounts::AccountRegistry::load_accounts_readonly(user_data_path);

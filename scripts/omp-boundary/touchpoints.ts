@@ -1900,6 +1900,26 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 		tests: ["src/main/bridge-agent-mail-stock.test.ts", "src/main/bridge-capabilities.test.ts"],
 	},
 	{
+		id: "B70",
+		area: "bridge",
+		contract: "internal",
+		summary:
+			"Starts one read-only Look around turn after checking for an admitted submission and tracks its terminal agent_end.",
+		files: [
+			"resources/gui-bridge/agent-control.ts",
+			"resources/gui-bridge/index.ts",
+			"resources/gui-bridge/turn-scope.ts",
+		],
+		stock: [
+			"AgentSession.promptCustomMessage",
+			"AgentSession.hasAdmittedSubmission",
+			"AgentSession.abort",
+			"tool_call",
+			"agent_end",
+		],
+		tests: ["src/main/bridge-turn-scope.test.ts", "src/main/local/host-only.test.ts"],
+	},
+	{
 		id: "H01",
 		area: "helper",
 		contract: "internal",
