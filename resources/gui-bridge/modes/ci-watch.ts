@@ -36,6 +36,9 @@ import {
 } from "./ci-watch-core";
 import { boundEnv, errorMessage } from "./shared";
 
+/** The host gh reads Actions on whatever `GH_HOST` says (stock gh-common's former `GITHUB_HOST`). */
+const GITHUB_COM = "github.com";
+
 interface Stock {
 	runs: typeof GhRunWatch;
 	common: typeof GhCommon;
@@ -152,7 +155,8 @@ async function detect(output: string): Promise<void> {
 	const stock = await loadStock();
 	if (!stock) return;
 	// gh serves github.com and the host it defaults to (`GH_HOST`); a push anywhere else has no Actions gh could read.
-	const hosts = new Set([stock.common.GITHUB_HOST, stock.common.defaultGhHost()]);
+	// github.com is named here: omp 19.4 dropped gh-common's `GITHUB_HOST` constant for `defaultGhHost()` alone.
+	const hosts = new Set([GITHUB_COM, stock.common.defaultGhHost()]);
 	for (const target of [...parseGitPush(output, hosts), ...parsePrCreate(output, stock.common)]) record(target);
 }
 

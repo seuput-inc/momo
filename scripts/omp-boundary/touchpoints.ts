@@ -967,6 +967,7 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 			"Skills, hooks and prompt templates through stock's managed-skills writer, capability/context-file/hook registries, prompt-templates and manage-skill tool.",
 		files: [
 			"resources/gui-bridge/extensions/skills.ts",
+			"resources/gui-bridge/extensions/discovery-core.ts",
 			"resources/gui-bridge/capabilities.ts",
 			"resources/gui-bridge/health.ts",
 		],
@@ -987,7 +988,12 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 			"@oh-my-pi/pi-coding-agent/skillshare/installer",
 			"@oh-my-pi/pi-coding-agent/skillshare/manifest",
 		],
-		tests: ["src/main/agents-md.test.ts", "src/main/bridge-context-files.test.ts", "e2e/agent-studio-stock.e2e.ts"],
+		tests: [
+			"src/main/agents-md.test.ts",
+			"src/main/bridge-context-files.test.ts",
+			"src/main/bridge-prompt-template-args.test.ts",
+			"e2e/agent-studio-stock.e2e.ts",
+		],
 	},
 	{
 		id: "B27",
