@@ -4429,3 +4429,53 @@ describe("bot deletion tab pruning and close deadlock guards (P1-2 / P1-3)", () 
 		}
 	});
 });
+
+/**
+ * A tab on another backend (Provider CLI, Direct API) has no omp to name it: the core generates the title and pushes
+ * it as the tab's status (`session_info_update` → the pool's TAB_STATUS). The strip chip and the sidebar row of a
+ * local tab, and of a paired host's tab, follow it live; ⌘N's null title brings the untitled label back.
+ */
+describe("a generated title on another backend's tab", () => {
+	const claude = { kind: "provider_cli", provider: "claude_code" } as const;
+	const shown = (tabId: string) => {
+		const { tabs } = useTabsStore.getState();
+		const tab = tabs.find(entry => entry.id === tabId);
+		if (!tab) throw new Error(`no tab ${tabId}`);
+		return {
+			chip: tabChipLabel(tab, tabs),
+			row: tabDisplayParts(tab, tabs, undefined, "Untitled").title,
+		};
+	};
+
+	it("names the strip chip and sidebar row of a local and a paired host's tab, and ⌘N clears it", () => {
+		seedTabs();
+		const status = (tabId: string, extra: Record<string, unknown>) =>
+			useTabsStore.getState().applyTabStatus({
+				kind: "agent",
+				tabId,
+				cwd: "/alpha",
+				status: "ready",
+				backend: claude,
+				sessionPath: "3f1c2a9e-claude-session",
+				...extra,
+			});
+		status("t0", {});
+		status("t1", { device: "host-1" });
+		expect(shown("t0").chip).toBe("alpha");
+		expect(shown("t1").chip).toBe("alpha #2");
+
+		status("t0", { title: "로그인 오류 수정" });
+		status("t1", { device: "host-1", title: "Empty CSV export" });
+		expect(shown("t0")).toEqual({ chip: "로그인 오류 수정", row: "로그인 오류 수정" });
+		expect(shown("t1")).toEqual({ chip: "Empty CSV export", row: "Empty CSV export" });
+
+		// A later push without a title (a status flip) keeps it.
+		status("t0", { status: "running" });
+		expect(shown("t0").chip).toBe("로그인 오류 수정");
+
+		// ⌘N: the new conversation is untitled again.
+		status("t0", { title: null });
+		expect(shown("t0").chip).toBe("alpha");
+		expect(shown("t1").chip).toBe("Empty CSV export");
+	});
+});

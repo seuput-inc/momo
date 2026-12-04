@@ -14,6 +14,7 @@ use std::sync::{Arc, Mutex as StdMutex};
 use serde_json::{Value, json};
 use tokio::sync::{Mutex as AsyncMutex, mpsc};
 
+use super::auto_title::{SessionTitle, TitleJob, TitleSource, TitleTarget};
 use crate::agent::speed::{self, SpeedMode, SpeedSupport};
 use crate::agent::{
     AdapterRegistry, AgentAdapter, AgentCapabilities, AgentError, AgentEvent, AgentEventStream,
@@ -90,6 +91,20 @@ struct OpenApproval {
     session_option: Option<String>,
     /// The action kind requested, re-checked against active policy at response time (B3).
     kind: crate::agent::ApprovalKind,
+}
+
+/// A Direct API account's endpoint when it has a custom base URL (the adapter finds the key by the account).
+fn account_api_config(backend: BackendId, base_url: Option<String>) -> Option<DirectApiConfig> {
+    let BackendId::DirectApi(provider) = backend else {
+        return None;
+    };
+    base_url.map(|url| DirectApiConfig {
+        provider,
+        base_url: Some(url),
+        api_key_env: None,
+        max_output_tokens: None,
+        max_tool_rounds: None,
+    })
 }
 
 /// Card ids unique across lanes and lane restarts of this process, and across app restarts (the
@@ -1211,6 +1226,12 @@ pub(super) struct AgentBackend {
     effort: Option<String>,
     /// The resume handle changed under a speed change and the pool has not heard it yet ([`Self::take_changed_handle`]).
     handle_changed: bool,
+    /// The session's title and who set it (`auto_title`), kept on the resume handle so the pool saves it with the tab.
+    title: Option<SessionTitle>,
+    /// A title request runs for the current session: no second one starts beside it.
+    title_pending: bool,
+    /// Which session a title request names: a new session moves it on, and an answer for an older one is dropped.
+    title_epoch: u64,
 }
 
 impl AgentBackend {
@@ -1224,6 +1245,7 @@ impl AgentBackend {
             .as_ref()
             .and_then(speed::speed_of_handle)
             .unwrap_or_default();
+        let title = resume_handle.as_ref().and_then(SessionTitle::of_handle);
         Self {
             accounts_override: None,
             backend,
@@ -1260,6 +1282,9 @@ impl AgentBackend {
             bot: None,
             speed: saved_speed,
             handle_changed: false,
+            title,
+            title_pending: false,
+            title_epoch: 0,
         }
     }
 
@@ -1452,6 +1477,7 @@ impl AgentBackend {
             handle.metadata.remove("effort");
         }
         self.stamp_worker_on(&mut handle);
+        SessionTitle::stamp(self.title.as_ref(), &mut handle);
         self.resume_handle = Some(handle.clone());
         self.handle_changed = false;
         handle
@@ -1551,6 +1577,105 @@ impl AgentBackend {
             return None;
         }
         self.resume_handle.clone()
+    }
+
+    /// The session's title, when it has one.
+    pub(super) fn title(&self) -> Option<&str> {
+        self.title.as_ref().map(|title| title.text.as_str())
+    }
+
+    /// Sets the session's title from `source` and puts it on the handle the pool saves. A title the person typed also
+    /// drops any automatic one still on its way.
+    fn set_title(&mut self, text: String, source: TitleSource) {
+        if source == TitleSource::User {
+            self.title_epoch += 1;
+            self.title_pending = false;
+        }
+        let title = SessionTitle { text, source };
+        if self.title.as_ref() == Some(&title) {
+            return;
+        }
+        self.title = Some(title);
+        if let Some(handle) = self.resume_handle.as_mut() {
+            SessionTitle::stamp(self.title.as_ref(), handle);
+            self.handle_changed = true;
+        }
+    }
+
+    /// The title request due now, if any. `force` (✨) asks even over a title; otherwise only an untitled session asks,
+    /// once, while the prefs allow automatic titles. Either needs the session's first message to have words, and no
+    /// other request running.
+    pub(super) fn title_job(&mut self, force: bool) -> Option<TitleJob> {
+        if self.title_pending || (!force && self.title.is_some()) {
+            return None;
+        }
+        if !force && !super::auto_title::enabled_in(self.accounts().user_data()) {
+            return None;
+        }
+        let first = self
+            .transcript
+            .extract_history_messages()
+            .into_iter()
+            .find(|message| message.role == "user")?;
+        let input = super::auto_title::title_input(&first.content)?;
+        self.title_pending = true;
+        Some(TitleJob {
+            epoch: self.title_epoch,
+            input,
+            targets: self.title_targets(),
+            registry: self.effective_registry(),
+            timeout: super::auto_title::ASK_TIMEOUT,
+            force,
+        })
+    }
+
+    /// A title request's answer: the session's automatic title now, or why it was dropped: `superseded` when it named a
+    /// session this tab no longer holds or a title the person typed came first, `none` when there was no title.
+    pub(super) fn finish_title(
+        &mut self,
+        epoch: u64,
+        force: bool,
+        title: Option<String>,
+    ) -> Result<String, &'static str> {
+        if epoch != self.title_epoch {
+            return Err("superseded");
+        }
+        self.title_pending = false;
+        let title = title.ok_or("none")?;
+        if !force && self.title.is_some() {
+            return Err("superseded");
+        }
+        self.set_title(title.clone(), TitleSource::Auto);
+        Ok(title)
+    }
+
+    /// Who a title is asked of: the `fastHelper` orchestration role, then the tab's own account and model.
+    fn title_targets(&self) -> Vec<TitleTarget> {
+        let accounts = self.accounts();
+        let mut targets = Vec::new();
+        if let Ok(orchestration) = accounts.orchestration_get()
+            && let Some(helper) = orchestration.config.fast_helper
+            && let Some(account) = accounts.get_account(&helper.account_id)
+            && let Ok(resolved) = accounts.resolve_session(&helper.account_id)
+        {
+            targets.push(TitleTarget {
+                backend: account.backend,
+                account_id: Some(helper.account_id),
+                model: Some(helper.model_id),
+                sub_provider: helper.sub_provider,
+                isolated_env: resolved.isolated_env,
+                api_config: account_api_config(account.backend, resolved.custom_base_url),
+            });
+        }
+        targets.push(TitleTarget {
+            backend: self.backend,
+            account_id: self.account_id.clone(),
+            model: self.model.clone(),
+            sub_provider: self.sub_provider.clone(),
+            isolated_env: self.own_isolated_env(),
+            api_config: self.own_api_config(),
+        });
+        super::auto_title::usable_targets(targets)
     }
 
     /// `get_state`'s speed fields, named as stock omp's (`fastModeEnabled`, `ultrafastEnabled`, …).
@@ -2088,32 +2213,33 @@ impl AgentBackend {
             // A switched worker's pending Antigravity conversation (`hold_worker_mark`) still gets what was handed over.
             spec.initial_history.clone_from(&self.handoff_history);
         }
-        if !self.isolated_env.is_empty() {
-            spec.isolated_env = self.isolated_env.clone();
-        } else if let Some(account_id) = self.account_id.as_deref()
-            && let Ok(resolved) = self.accounts().resolve_session(account_id)
-        {
-            spec.isolated_env = resolved.isolated_env;
-        }
-        spec.api_config = self.direct_api.clone().or_else(|| {
-            if let BackendId::DirectApi(provider) = self.backend {
-                let base_url = self
-                    .account_id
-                    .as_deref()
-                    .and_then(|id| self.accounts().resolve_session(id).ok())
-                    .and_then(|resolved| resolved.custom_base_url);
-                base_url.map(|url| DirectApiConfig {
-                    provider,
-                    base_url: Some(url),
-                    api_key_env: None,
-                    max_output_tokens: None,
-                    max_tool_rounds: None,
-                })
-            } else {
-                None
-            }
-        });
+        spec.isolated_env = self.own_isolated_env();
+        spec.api_config = self.own_api_config();
         spec
+    }
+
+    /// The account's isolated environment the tab runs with.
+    fn own_isolated_env(&self) -> BTreeMap<String, String> {
+        if !self.isolated_env.is_empty() {
+            return self.isolated_env.clone();
+        }
+        self.account_id
+            .as_deref()
+            .and_then(|id| self.accounts().resolve_session(id).ok())
+            .map(|resolved| resolved.isolated_env)
+            .unwrap_or_default()
+    }
+
+    /// The Direct API endpoint the tab runs with: its own, else its account's custom base URL.
+    fn own_api_config(&self) -> Option<DirectApiConfig> {
+        self.direct_api.clone().or_else(|| {
+            let base_url = self
+                .account_id
+                .as_deref()
+                .and_then(|id| self.accounts().resolve_session(id).ok())
+                .and_then(|resolved| resolved.custom_base_url);
+            account_api_config(self.backend, base_url)
+        })
     }
 
     pub(super) fn is_streaming(&self) -> bool {
@@ -2273,6 +2399,9 @@ impl AgentBackend {
                         "fastModeActive": speed_state["fastModeActive"],
                         "ultrafastEnabled": speed_state["ultrafastEnabled"],
                 });
+                if let Some(title) = &self.title {
+                    data["sessionName"] = json!(title.text);
+                }
                 // `thinkingLevel: ThinkingLevel | undefined` and `thinkingConfigured?`: an unset effort is no key, never
                 // `null`, which neither type allows.
                 if let Some(effort) = &self.effort {
@@ -2285,6 +2414,24 @@ impl AgentBackend {
                     "command": "get_state",
                     "success": true,
                     "data": data,
+                })))
+            }
+            // A name the person typed (the title bar, a paired computer): the session keeps it, and no automatic title
+            // replaces it. The lane tells every window (`Lane::agent_title_named`).
+            "set_session_name" => {
+                let name = parsed["name"]
+                    .as_str()
+                    .map(crate::fs::order::js_trim)
+                    .filter(|name| !name.is_empty())
+                    .ok_or_else(|| {
+                        Fault::new("session_name_empty", "Session name cannot be empty")
+                    })?;
+                self.set_title(name.to_owned(), TitleSource::User);
+                Ok(DispatchOutcome::Immediate(json!({
+                    "id": req_id,
+                    "type": "response",
+                    "command": command,
+                    "success": true,
                 })))
             }
             "set_thinking_level" => {
@@ -3341,6 +3488,10 @@ impl AgentBackend {
         self.worker = false;
         self.worker_contract_pending = false;
         self.contract_sent = false;
+        // The new conversation is untitled; an answer still on its way names the old one and is dropped.
+        self.title = None;
+        self.title_pending = false;
+        self.title_epoch += 1;
         Ok(())
     }
 

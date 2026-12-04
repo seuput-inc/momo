@@ -136,6 +136,9 @@ pub(super) fn no_bridge() -> Fault {
 
 /// A stock command's answer is an event (`sidecar.answer`, in order with the frames); this settles the request behind it.
 pub(super) type StockReply = oneshot::Sender<Result<(), Fault>>;
+/// A ✨ (`regenerate_session_title`) request on a tab of another backend, answered once its title request ends: the
+/// command's seq, its response id and its caller.
+pub(super) type TitleAnswer = (u64, String, StockReply);
 pub type BridgeReply = oneshot::Sender<Result<Option<Box<RawValue>>, Fault>>;
 type QueueReply = oneshot::Sender<Result<Box<RawValue>, Fault>>;
 
@@ -444,6 +447,14 @@ pub enum Msg {
         seq: u64,
         reply: Option<StockReply>,
         result: Result<Value, Fault>,
+    },
+    /// A title request for a tab on another backend ended (`auto_title`): `title` is its answer, `answer` the ✨
+    /// request waiting for it.
+    AgentTitle {
+        epoch: u64,
+        force: bool,
+        title: Option<String>,
+        answer: Option<TitleAnswer>,
     },
     AgentApprovalModeDone {
         generation: u64,
@@ -1556,6 +1567,12 @@ impl Lane {
                 reply,
                 result,
             } => self.on_agent_command_done(generation, seq, reply, result),
+            Msg::AgentTitle {
+                epoch,
+                force,
+                title,
+                answer,
+            } => self.on_agent_title(epoch, force, title, answer),
             Msg::AgentApprovalModeDone {
                 generation,
                 seq,
@@ -2435,6 +2452,11 @@ impl Lane {
                     // the pool saves its handle now, so a quit before the first turn reopens this journal, not a new one.
                     self.emit("sidecar.resumeHandle", json!({ "resumeHandle": handle }));
                 }
+                // A session reopened with its title (a restart, a wake, a reopened tab) shows it at once.
+                if self.agent.title().is_some() {
+                    let frame = super::auto_title::title_frame(self.agent.title());
+                    self.emit_frame(value_frame(&frame), None);
+                }
                 let session_scope = self
                     .agent
                     .resume_handle
@@ -2574,6 +2596,8 @@ impl Lane {
         // conversation has no handle until its first prompt (Antigravity) would otherwise reopen the old one after a
         // restart.
         self.emit("sidecar.resumeHandle", json!({ "resumeHandle": null }));
+        // And its title: the new conversation is untitled until its first turn names it.
+        self.emit_frame(value_frame(&super::auto_title::title_frame(None)), None);
         self.start_agent_backend();
         let id = request["id"]
             .as_str()
@@ -2699,6 +2723,10 @@ impl Lane {
             self.drop_superseded_event(&event);
             return;
         };
+        let turn_began = matches!(
+            event,
+            AgentEvent::TurnStarted { .. } | AgentEvent::TurnFinished { .. }
+        );
         self.emit_agent_frames(&translated);
         self.emit(
             "sidecar.agentEvent",
@@ -2707,6 +2735,76 @@ impl Lane {
                 "event": event,
             }),
         );
+        // An untitled session is named once its first turn started (or, when the backend reports no start, ended),
+        // off the lane: the stream never waits for it.
+        if turn_began {
+            self.start_agent_title(None);
+        }
+    }
+
+    /// Starts the title request due for this tab's session (`AgentBackend::title_job`). `answer` is a ✨ request,
+    /// answered when the request ends, or at once when none can start.
+    fn start_agent_title(&mut self, answer: Option<TitleAnswer>) {
+        let Some(job) = self.agent.title_job(answer.is_some()) else {
+            if let Some(answer) = answer {
+                self.answer_title(answer, Err("none"));
+            }
+            return;
+        };
+        let inbox = self.inbox.clone();
+        tokio::spawn(async move {
+            let (epoch, force) = (job.epoch, job.force);
+            let title = job.run().await;
+            let _ = inbox.send(Msg::AgentTitle {
+                epoch,
+                force,
+                title,
+                answer,
+            });
+        });
+    }
+
+    fn on_agent_title(
+        &mut self,
+        epoch: u64,
+        force: bool,
+        title: Option<String>,
+        answer: Option<TitleAnswer>,
+    ) {
+        let outcome = self.agent.finish_title(epoch, force, title);
+        if outcome.is_ok() {
+            self.agent_title_named();
+        }
+        if let Some(answer) = answer {
+            self.answer_title(answer, outcome);
+        }
+    }
+
+    /// The bridge's `regenerate_title` answer (`TitleRegenerateResult`): the saved title, or why there is none.
+    fn answer_title(&mut self, (seq, id, reply): TitleAnswer, outcome: Result<String, &str>) {
+        let data = match outcome {
+            Ok(title) => json!({ "title": title }),
+            Err(reason) => json!({ "title": null, "reason": reason }),
+        };
+        let response = json!({
+            "id": id,
+            "type": "response",
+            "command": "regenerate_session_title",
+            "success": true,
+            "data": data,
+        });
+        self.answer_event(seq, Some(response.to_string().into_bytes()));
+        let _ = reply.send(Ok(()));
+    }
+
+    /// The tab's session got its title (or lost it): every window, the pool and a paired computer learn it, and the
+    /// pool saves the handle that carries it.
+    fn agent_title_named(&mut self) {
+        let frame = super::auto_title::title_frame(self.agent.title());
+        self.emit_frame(value_frame(&frame), None);
+        if let Some(handle) = self.agent.take_changed_handle() {
+            self.emit("sidecar.resumeHandle", json!({ "resumeHandle": handle }));
+        }
     }
 
     /// A superseded turn's request is never shown, so nobody can approve it.
@@ -3583,11 +3681,19 @@ impl Lane {
             return;
         }
         if !self.agent.is_omp() {
-            if let Ok(request) = serde_json::from_str::<Value>(command.get())
-                && request["type"] == "new_session"
-            {
-                self.agent_new_session(seq, &request, reply);
-                return;
+            if let Ok(request) = serde_json::from_str::<Value>(command.get()) {
+                if request["type"] == "new_session" {
+                    self.agent_new_session(seq, &request, reply);
+                    return;
+                }
+                // ✨ on a tab with no bridge: the core names the session itself.
+                if request["type"] == "regenerate_session_title" {
+                    let id = request["id"]
+                        .as_str()
+                        .map_or_else(|| format!("gui-{seq}"), str::to_owned);
+                    self.start_agent_title(Some((seq, id, reply)));
+                    return;
+                }
             }
             let mut reply = Some(reply);
             match self.agent.dispatch_command(
@@ -3603,6 +3709,12 @@ impl Lane {
                 Ok(DispatchOutcome::Immediate(response)) => {
                     if response["command"] == "set_model" {
                         self.emit_model_changed();
+                    }
+                    // A typed name: every window and a paired computer learn it, as after omp's own rename; the
+                    // handle that keeps it is saved just below.
+                    if response["command"] == "set_session_name" {
+                        let frame = super::auto_title::title_frame(self.agent.title());
+                        self.emit_frame(value_frame(&frame), None);
                     }
                     if matches!(
                         response["command"].as_str(),
