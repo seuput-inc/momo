@@ -28,7 +28,7 @@ use tokio::sync::{mpsc, oneshot};
 use super::detect::{
     CliCommandSpec, DiscoveryEnv, STDERR_TAIL_LIMIT_BYTES, TurnCancelSlot, build_tokio_command,
     detect_cli, detect_cli_in, finish_cli_child, format_nonzero_exit, resolve_effective_cli_env,
-    spawn_cli_child,
+    spawn_cli_child, spawn_managed_child,
 };
 use crate::agent::adapter::{AgentAdapter, AgentSession, BoxFuture};
 use crate::agent::journal::{CliTranscriptJournal, JournalStore};
@@ -145,13 +145,33 @@ pub(crate) async fn probe_agy_version(
         is_windows,
     );
     let mut cmd = build_tokio_command(&spec, None, env, &[]);
-    cmd.stdin(std::process::Stdio::null());
-    let output = tokio::time::timeout(AGY_VERSION_PROBE_TIMEOUT, cmd.output())
+    cmd.stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null());
+    // A managed tree, as the model catalog's own probe: a wrapper that leaves a child holding stdout open past the
+    // timeout is ended with that child, never left running under PID 1.
+    let (mut child, mut tree) = spawn_managed_child(&mut cmd, "version probe").ok()?;
+    let mut text = String::new();
+    let read = match child.stdout.take() {
+        Some(stdout) => tokio::time::timeout(
+            AGY_VERSION_PROBE_TIMEOUT,
+            tokio::io::AsyncReadExt::read_to_string(
+                &mut tokio::io::AsyncReadExt::take(stdout, AGY_VERSION_PROBE_LIMIT),
+                &mut text,
+            ),
+        )
         .await
-        .ok()?
-        .ok()?;
-    parse_agy_version(&String::from_utf8_lossy(&output.stdout))
+        .ok()
+        .and_then(Result::ok),
+        None => None,
+    };
+    tree.terminate_and_wait(&mut child).await;
+    read?;
+    parse_agy_version(&text)
 }
+
+/// The most `--version` output read: a version line, never a stream.
+const AGY_VERSION_PROBE_LIMIT: u64 = 64 * 1024;
 
 const AGY_VERSION_PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 /// How long an ACP handshake (`initialize`, `session/new`, `session/resume`, `session/set_mode`) may take.
@@ -6615,5 +6635,64 @@ done"#,
         assert!(t1_interrupted, "Turn 1 must finish as Interrupted");
         assert_eq!(texts.concat(), "REPLACED_INIT_OK");
         adapter.stop(&mut session).await.unwrap();
+    }
+
+    /// A `--version` wrapper that starts a child holding stdout open past the probe's timeout: the probe ends the
+    /// whole tree, so neither the wrapper nor its child outlives it (a hung host `omp --version` left one under PID 1).
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_version_probe_ends_a_wrapper_child_that_outlives_its_timeout() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempfile::tempdir().unwrap();
+        let pid_file = dir.path().join("child.pid");
+        let path = dir.path().join("omp");
+        std::fs::write(
+            &path,
+            format!(
+                "#!/bin/sh\necho 19.4.1\n/bin/sleep 60 &\necho $! > \"{}\"\nwait\n",
+                pid_file.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let started = std::time::Instant::now();
+        assert_eq!(
+            probe_agy_version(&path, false, &BTreeMap::new()).await,
+            None
+        );
+        assert!(started.elapsed() < AGY_VERSION_PROBE_TIMEOUT + std::time::Duration::from_secs(3));
+        let pid = std::fs::read_to_string(&pid_file)
+            .unwrap()
+            .trim()
+            .to_owned();
+        let alive = || {
+            // `ps` names a process that still runs; a reaped one (or a zombie on its way out) is not running.
+            std::process::Command::new("ps")
+                .args(["-o", "stat=", "-p", &pid])
+                .output()
+                .is_ok_and(|out| {
+                    let stat = String::from_utf8_lossy(&out.stdout);
+                    !stat.trim().is_empty() && !stat.trim().starts_with('Z')
+                })
+        };
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        while alive() && std::time::Instant::now() < deadline {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        assert!(
+            !alive(),
+            "the wrapper's child {pid} outlived the version probe"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_version_probe_reads_a_plain_version() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = fake_agy(dir.path(), "1.5.21", "exit 0");
+        assert_eq!(
+            probe_agy_version(&path, false, &BTreeMap::new()).await,
+            Some((1, 5, 21))
+        );
     }
 }
