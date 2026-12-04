@@ -15,14 +15,21 @@ import { StockRpc } from "../../test-stock-rpc";
 import type { LocalCommandContext } from "../types";
 import { handlers as workspace } from "../workspace";
 import { gitSync, initRepo, pathExists } from "./test-repos";
-import { createWorktree, removeWorktree, stockWorktreeLocation } from "./worktree";
+import { createWorktree, removeWorktree } from "./worktree";
 
 describe.skipIf(!existsSync(omp))("installed stock worktree bridge", () => {
-	it("uses stock paths, recognises old and stock checkouts, moves stock sessions, and writes PR push metadata", async () => {
+	it("makes worktrees without stock, recognises old and stock checkouts, moves stock sessions, and writes PR push metadata", async () => {
 		const scratch = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "momo-stock-git-")));
 		onTestFinished(() => fs.rm(scratch, { recursive: true, force: true }));
+		const savedMomoHome = process.env.OMP_GUI_TEST_MOMO_HOME;
+		process.env.OMP_GUI_TEST_MOMO_HOME = scratch;
+		onTestFinished(() => {
+			if (savedMomoHome === undefined) delete process.env.OMP_GUI_TEST_MOMO_HOME;
+			else process.env.OMP_GUI_TEST_MOMO_HOME = savedMomoHome;
+		});
 		const agent = path.join(scratch, "agent");
-		const root = path.join(scratch, "wt");
+		// Stock's default worktree folder under this home (`~/.omp/wt`): Momo removes what stock makes there.
+		const root = path.join(scratch, ".omp", "wt");
 		const repo = path.join(scratch, "repo");
 		const origin = path.join(scratch, "origin");
 		const bin = path.join(scratch, "bin");
@@ -130,26 +137,24 @@ describe.skipIf(!existsSync(omp))("installed stock worktree bridge", () => {
 					return response.data as T;
 				},
 			};
-			const location = await stockWorktreeLocation(bridge, repo);
-			expect(location.root).toBe(root);
-			const created = await createWorktree(repo, { name: "gui" }, bridge);
-			expect(created.path).toBe(path.join(root, `gui-gui-${location.hash}`));
-			await removeWorktree({ path: created.path }, bridge, repo);
+			const created = await createWorktree(repo, { name: "gui" });
+			expect(created.path).toBe(path.join(scratch, "momo", "workspaces", "repo", "gui"));
+			await removeWorktree({ path: created.path });
 			expect(await pathExists(created.path)).toBe(false);
 			const stock = await bridge.request<{ path: string }>("worktree_lifecycle_create");
-			await removeWorktree({ path: stock.path }, bridge, repo);
+			await removeWorktree({ path: stock.path });
 			// The user's branch prefix replaces stock's `wt/` and keeps the timestamp; a malformed one is refused.
 			const prefixed = await bridge.request<{ path: string; branch: string }>("worktree_lifecycle_create", {
 				branchPrefix: "alice/",
 			});
 			expect(prefixed.branch).toMatch(/^alice\/\d/);
-			await removeWorktree({ path: prefixed.path }, bridge, repo);
+			await removeWorktree({ path: prefixed.path });
 			await expect(bridge.request("worktree_lifecycle_create", { branchPrefix: "a b" })).rejects.toThrow(
 				"branchPrefix",
 			);
 			const legacy = path.join(root, "gui-legacy-7654321");
 			gitSync(repo, "worktree", "add", "-q", "-b", "omp/gui/legacy", legacy);
-			await removeWorktree({ path: legacy }, bridge, repo);
+			await removeWorktree({ path: legacy });
 			expect(await pathExists(legacy)).toBe(false);
 			const checkout = await bridge.request<{ path: string; branch: string }>("git.pr_checkout", {
 				number: 42,
@@ -164,7 +169,7 @@ describe.skipIf(!existsSync(omp))("installed stock worktree bridge", () => {
 			})) {
 				expect(gitSync(repo, "config", `branch.pr-42.${key}`)).toBe(value);
 			}
-			await removeWorktree({ path: checkout.path }, bridge, repo);
+			await removeWorktree({ path: checkout.path });
 			gitSync(repo, "branch", "-f", "pr-42", "main");
 			await expect(bridge.request("git.pr_checkout", { number: 42, repo: "test/repo" })).rejects.toThrow(
 				"force=true",

@@ -965,12 +965,32 @@ impl Host {
         from: &str,
         to: &str,
         sessions: &[String],
+        preflight: bool,
     ) -> R<std::collections::HashMap<String, String>> {
         self.ask(
             "bots.relocate",
-            json!({ "from": from, "to": to, "sessions": sessions }),
+            json!({ "from": from, "to": to, "sessions": sessions, "preflight": preflight }),
         )
         .await
+    }
+
+    pub async fn restore_bot_session(&self, session: &str, cwd: &str) -> R<String> {
+        self.ask(
+            "bots.restoreSession",
+            json!({ "session": session, "cwd": cwd }),
+        )
+        .await
+    }
+
+    pub async fn restart_folder_tabs(
+        &self,
+        from: &str,
+        to: &str,
+        folder: &str,
+        actual: &std::collections::HashMap<String, String>,
+        reverse: &std::collections::HashMap<String, String>,
+    ) -> R<()> {
+        self.ask("bots.restartTabs", json!({ "from": from, "to": to, "folder": folder, "paths": actual.iter().chain(reverse).collect::<std::collections::HashMap<_,_>>() })).await
     }
 
     /// `stored(device, query)`: saved sessions on this computer or a paired host.

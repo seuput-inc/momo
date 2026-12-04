@@ -2,7 +2,8 @@
 //! `settings/bots/bot-home-files.ts`): the soul, skills and memory files of a bot and the bots an import can bring over.
 //!
 //! Only these files: `SOUL.md`, `MEMORY.md`, `memory/<name>.md`, `memory/history/<name>.md` in the
-//! bot's folder, and `.omp/skills/<name>/SKILL.md` written once at create. Nothing outside the folder.
+//! bot's folder, and `skills/<name>/SKILL.md` (`paths::bot_skills_dir`, whatever runtime its chats run on) written once
+//! at create. Nothing outside the folder.
 
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
@@ -22,20 +23,85 @@ pub const PURPOSE_MAX: usize = 200;
 /// The most sources `importSources` lists.
 const SOURCES_MAX: usize = 20;
 
-fn write(path: &Path, bytes: &[u8]) -> R<()> {
-    match write_atomic_if(path, bytes, None, 0o777, &|| true) {
-        Ok(_) => Ok(()),
-        Err(fault) => fail(format!(
-            "Could not write {}: {}",
-            path.display(),
-            fault.message
-        )),
+/// The bot's folder itself is a real folder: not a link, a junction or another reparse point (`lstat`), so nothing read
+/// or written below it is led elsewhere by its own name.
+pub(super) fn real_bot_folder(folder: &Path) -> bool {
+    std::fs::symlink_metadata(crate::paths::without_trailing_separators(folder))
+        .is_ok_and(|meta| meta.is_dir() && !crate::fs::disk::linked(&meta))
+}
+
+/// Never opens through a link at the last part of the path (`O_NOFOLLOW`); on Windows the caller's `lstat` checks and
+/// `create_new` (which never follows a link) stand in.
+pub(super) fn no_follow(options: &mut std::fs::OpenOptions) -> &mut std::fs::OpenOptions {
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::custom_flags(options, libc::O_NOFOLLOW);
+    options
+}
+
+/// Makes `rel` (`/`-separated) inside `folder` with `text` unless something is already there. Each folder on the way
+/// is made one at a time and must be a real one (no link or junction) inside the folder's real place, and the file is
+/// made new, so an existing file, or a link where it would go, is kept as it is and nothing is written through it.
+fn seed_file(folder: &Path, rel: &str, text: &str) -> R<()> {
+    use std::io::Write;
+    let outside = || {
+        fail(format!(
+            "{rel} goes through a link; Momo writes no file outside the bot's folder."
+        ))
+    };
+    if !real_bot_folder(folder) {
+        return fail(format!(
+            "{} is a link or no folder; Momo writes no file outside the bot's folder.",
+            folder.display()
+        ));
+    }
+    let real = match std::fs::canonicalize(folder) {
+        Ok(real) => real,
+        Err(error) => return fail(format!("Could not read {}: {error}", folder.display())),
+    };
+    let parts: Vec<&str> = rel.split('/').collect();
+    let (name, dirs) = parts.split_last().expect("a file name");
+    let mut at = folder.to_path_buf();
+    for part in dirs {
+        at.push(part);
+        match std::fs::create_dir(&at) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(error) => return fail(format!("Could not make {}: {error}", at.display())),
+        }
+        match std::fs::symlink_metadata(&at) {
+            Ok(meta) if meta.is_dir() && !crate::fs::disk::linked(&meta) => {}
+            _ => return outside(),
+        }
+    }
+    if !std::fs::canonicalize(&at).is_ok_and(|place| place.starts_with(&real)) {
+        return outside();
+    }
+    let path = at.join(name);
+    let made = no_follow(std::fs::OpenOptions::new().write(true).create_new(true)).open(&path);
+    match made {
+        Ok(mut file) => file
+            .write_all(text.as_bytes())
+            .or_else(|error| fail(format!("Could not write {}: {error}", path.display()))),
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
+        Err(error) => fail(format!("Could not write {}: {error}", path.display())),
     }
 }
 
 /// `rel` (`/`-separated) inside `folder`, refused when any part of it below the folder is a link (what a bot's files
 /// reach stays inside its folder) or an existing last part is no regular file.
 pub(super) fn inside(folder: &Path, rel: &str) -> R<PathBuf> {
+    // The folder itself first, as every entry to a bot's files checks it (`real_bot_folder`); one not made yet holds
+    // nothing to read.
+    match std::fs::symlink_metadata(crate::paths::without_trailing_separators(folder)) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Ok(_) if real_bot_folder(folder) => {}
+        _ => {
+            return fail(format!(
+                "{} is a link or no folder; Momo changes no file outside the bot's folder.",
+                folder.display()
+            ));
+        }
+    }
     let mut path = folder.to_path_buf();
     let parts: Vec<&str> = rel.split('/').collect();
     for (at, part) in parts.iter().enumerate() {
@@ -144,7 +210,7 @@ pub(super) fn seed_skill(skill: &Value) -> R<(&str, &str)> {
 }
 
 /// What a new bot starts with: `SOUL.md` from `soul`, else from `purpose` (its first paragraph, which is what the state
-/// reads as its specialty), and each skill's `.omp/skills/<name>/SKILL.md`. A file already there is kept.
+/// reads as its specialty), and each skill's `skills/<name>/SKILL.md`. A file already there is kept.
 pub fn seed(
     folder: &Path,
     name: &str,
@@ -161,15 +227,11 @@ pub fn seed(
     if skills.len() > SKILLS_MAX {
         return fail(format!("A new bot takes at most {SKILLS_MAX} skills."));
     }
-    let mut seeded: Vec<(PathBuf, String)> = Vec::new();
+    let mut seeded: Vec<(String, String)> = Vec::new();
     for skill in skills {
         let (skill_name, content) = seed_skill(skill)?;
         seeded.push((
-            folder
-                .join(".omp")
-                .join("skills")
-                .join(skill_name)
-                .join("SKILL.md"),
+            format!("{}/{skill_name}/SKILL.md", crate::paths::BOT_SKILLS),
             content.to_owned(),
         ));
     }
@@ -182,12 +244,10 @@ pub fn seed(
         if text.len() > FILE_MAX {
             return fail("SOUL.md is too long.");
         }
-        seeded.push((folder.join("SOUL.md"), text));
+        seeded.push(("SOUL.md".to_owned(), text));
     }
-    for (path, text) in seeded {
-        if !path.exists() {
-            write(&path, text.as_bytes())?;
-        }
+    for (rel, text) in seeded {
+        seed_file(folder, &rel, &text)?;
     }
     Ok(())
 }
@@ -483,7 +543,8 @@ mod tests {
             crate::agentctl::journal::bots::specialty(&dir.0).as_deref(),
             Some("Reviews pull requests.")
         );
-        let skill = dir.0.join(".omp/skills/pr-review/SKILL.md");
+        let skill = dir.0.join("skills/pr-review/SKILL.md");
+        assert!(!dir.0.join(".omp").exists());
         assert!(skill.is_file());
         // A second seed keeps what is there.
         seed(&dir.0, "Ada", Some("Something else."), None, &[]).unwrap();
@@ -502,6 +563,98 @@ mod tests {
             .is_err()
         );
         assert!(seed(&dir.0, "Ada", Some(&"x".repeat(PURPOSE_MAX + 1)), None, &[]).is_err());
+    }
+
+    #[test]
+    fn a_seed_never_writes_through_a_linked_skills_folder_or_skill_file() {
+        let dir = scratch();
+        let bot = dir.0.join("bot");
+        let elsewhere = dir.0.join("elsewhere");
+        std::fs::create_dir_all(&bot).unwrap();
+        std::fs::create_dir_all(elsewhere.join("pr-review")).unwrap();
+        let skills = vec![json!({ "name": "pr-review", "content": "# Review" })];
+        // `skills/` a link to a folder elsewhere: the seed is refused and nothing lands there.
+        if crate::fs::disk::test_symlink(&elsewhere, &bot.join("skills")) {
+            assert!(seed(&bot, "Ada", None, None, &skills).is_err());
+            assert!(!elsewhere.join("pr-review/SKILL.md").exists());
+            std::fs::remove_dir_all(&bot).unwrap();
+            std::fs::create_dir_all(&bot).unwrap();
+        }
+        // The bot's folder itself a link: refused, nothing lands where it leads.
+        let linked_bot = dir.0.join("linked-bot");
+        if crate::fs::disk::test_symlink(&elsewhere, &linked_bot) {
+            let refused = seed(&linked_bot, "Ada", Some("Reviews."), None, &skills).unwrap_err();
+            assert!(
+                refused.message().contains("is a link"),
+                "{}",
+                refused.message()
+            );
+            assert!(!elsewhere.join("SOUL.md").exists());
+            assert!(!elsewhere.join("skills").exists());
+        }
+        // The same link named with a trailing separator, which `lstat` would follow.
+        let slash = PathBuf::from(format!(
+            "{}{}",
+            linked_bot.display(),
+            std::path::MAIN_SEPARATOR
+        ));
+        if linked_bot.is_symlink() {
+            assert!(seed(&slash, "Ada", Some("Reviews."), None, &skills).is_err());
+            assert!(inside(&slash, "SOUL.md").is_err());
+            assert!(!elsewhere.join("SOUL.md").exists());
+        }
+        // `skills/pr-review` a link: refused too.
+        std::fs::create_dir_all(bot.join("skills")).unwrap();
+        if crate::fs::disk::test_symlink(
+            &elsewhere.join("pr-review"),
+            &bot.join("skills/pr-review"),
+        ) {
+            assert!(seed(&bot, "Ada", None, None, &skills).is_err());
+            assert!(!elsewhere.join("pr-review/SKILL.md").exists());
+        }
+        // A `SKILL.md` or `SOUL.md` that is a link stays one, its target untouched.
+        let target = elsewhere.join("target.md");
+        std::fs::write(&target, "mine").unwrap();
+        let fresh = dir.0.join("fresh");
+        std::fs::create_dir_all(fresh.join("skills/pr-review")).unwrap();
+        if crate::fs::disk::test_symlink(&target, &fresh.join("skills/pr-review/SKILL.md"))
+            && crate::fs::disk::test_symlink(&target, &fresh.join("SOUL.md"))
+        {
+            seed(&fresh, "Ada", Some("Reviews."), None, &skills).unwrap();
+            assert_eq!(std::fs::read_to_string(&target).unwrap(), "mine");
+            assert!(fresh.join("SOUL.md").is_symlink());
+        }
+    }
+
+    #[test]
+    fn the_owners_file_requests_never_reach_through_a_linked_bot_folder() {
+        let dir = scratch();
+        let elsewhere = dir.0.join("elsewhere");
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        std::fs::write(elsewhere.join("MEMORY.md"), "- theirs\n").unwrap();
+        let link = dir.0.join("bot");
+        if !crate::fs::disk::test_symlink(&elsewhere, &link) {
+            return;
+        }
+        let slash = PathBuf::from(format!("{}{}", link.display(), std::path::MAIN_SEPARATOR));
+        for folder in [&link, &slash] {
+            assert!(inside(folder, "MEMORY.md").is_err());
+            assert!(read_text(folder, "MEMORY.md").is_err());
+            assert!(file_request(folder, &json!({ "file": "MEMORY.md" })).is_err());
+            assert!(
+                file_request(
+                    folder,
+                    &json!({ "file": "MEMORY.md", "content": "- mine\n" })
+                )
+                .is_err()
+            );
+        }
+        assert_eq!(
+            std::fs::read_to_string(elsewhere.join("MEMORY.md")).unwrap(),
+            "- theirs\n"
+        );
+        // A bot folder not made yet holds nothing yet.
+        assert!(inside(&dir.0.join("not-yet"), "MEMORY.md").is_ok());
     }
 
     #[test]

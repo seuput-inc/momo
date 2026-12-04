@@ -568,8 +568,8 @@ export type RpcCommand =
 	| { id?: string; type: "remove_directory"; path: string }
 	| { id?: string; type: "move_session"; path: string }
 	// Git worktrees (tab × worktree binding, plan/20). get_git_status feeds the
-	// footer git segment; worktree_create materializes branch <branchPrefix ?? omp/gui/><name> at
-	// ~/.omp/wt/gui-<name>-<hash7> (prefix rules: shared/worktree-branch.ts); worktree_remove refuses dirty unless force.
+	// footer git segment; worktree_create materializes branch <branchPrefix ?? momo/><name> at
+	// ~/momo/workspaces/<repo>/<name> (prefix rules: shared/worktree-branch.ts); worktree_remove refuses dirty unless force.
 	| { id?: string; type: "get_git_status" }
 	| { id?: string; type: "get_git_changes" }
 	// Changes since the session started (its own commits included): the work board's "Changed" row. Answered in main.

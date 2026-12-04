@@ -137,6 +137,8 @@ export interface LocalSidecarDeps {
 	heldQueueFile?: string;
 	/** Where a tab on another backend keeps its last prompt suggestion across a relaunch (`SidecarOptions.suggestFile`). Absent: not kept (tests). */
 	suggestFile?: string;
+	/** Momo's `prefs.json`, where a tab on another backend keeps its approval mode (`SidecarOptions.prefsFile`). Absent: not kept (tests). */
+	prefsFile?: string;
 	/** Test seam: the lanes' clocks (`SidecarOptions.tuning`). */
 	tuning?: SidecarOptions["tuning"];
 	/** Saved default execution backend for new local tabs when none is specified explicitly. */
@@ -626,6 +628,7 @@ export function localSidecarFactory(deps: LocalSidecarDeps): LocalSidecarFactory
 			...(deps.ledgerFile ? { ledgerFile: deps.ledgerFile } : {}),
 			...(deps.heldQueueFile ? { heldQueueFile: deps.heldQueueFile } : {}),
 			...(deps.suggestFile ? { suggestFile: deps.suggestFile } : {}),
+			...(deps.prefsFile ? { prefsFile: deps.prefsFile } : {}),
 			...(deps.tuning ? { tuning: deps.tuning } : {}),
 			...(deps.sessionProcesses ? { sessionProcesses: deps.sessionProcesses } : {}),
 			// Test seam: the slow-start parity surface (e2e/parity.e2e.ts) waits seconds, not START_SLOW_MS.

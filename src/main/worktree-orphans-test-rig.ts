@@ -1,6 +1,6 @@
 /**
- * The world the orphaned-worktree tests share (never imported by app code): a repository, a stand-in for stock's
- * worktree root and the open folders. The tests are split over files so they run side by side: on a Windows runner the
+ * The world the orphaned-worktree tests share (never imported by app code): a repository, Momo's worktree folders
+ * under a home of the test's own (`~/momo/workspaces`, an older Momo's `~/.omp/wt`) and the open folders. The tests are split over files so they run side by side: on a Windows runner the
  * one file took 79 s.
  */
 import * as fs from "node:fs/promises";
@@ -16,20 +16,17 @@ export const HASH = "abcdef1";
 
 export let root: string;
 export let repo: string;
+/** An older Momo's worktree folder (`~/.omp/wt`), whose `gui-` folders are still Momo's. */
 export let wtRoot: string;
+/** `~/momo/workspaces`, where Momo puts a worktree now (`<repo>/<name>`). */
+export let workspacesRoot: string;
 export let home: string | undefined;
+let momoHome: string | undefined;
 export let open: string[];
 
-/** `git.worktree_location` as omp answers it: the worktree root and the repo's hash. */
-export const bridge = {
-	request: async <T>(method: string): Promise<T> => {
-		if (method !== "git.worktree_location") throw new Error(`unexpected bridge call ${method}`);
-		return { root: wtRoot, hash: HASH } as T;
-	},
-};
-export const deps = { bridge, openFolders: () => open };
+export const deps = { openFolders: () => open };
 
-/** A worktree on a new branch off main, in `parent` (default: the worktree root) named like Momo's own. */
+/** A worktree on a new branch off main, in `parent` (default: the older worktree folder) named like Momo's own. */
 export function addWorktree(name: string, options: { parent?: string; folder?: string } = {}): string {
 	const target = path.join(options.parent ?? wtRoot, options.folder ?? `gui-${name}-${HASH}`);
 	gitSync(repo, "worktree", "add", "-q", "-b", `omp/gui/${name}`, target, "main");
@@ -50,7 +47,8 @@ export async function scene(): Promise<Record<string, string>> {
 	dirs.squashed = addWorktree("squashed");
 	dirs.unlanded = addWorktree("unlanded");
 	dirs.dirty = addWorktree("dirty");
-	dirs.untouched = addWorktree("untouched");
+	// Where Momo puts one now: `~/momo/workspaces/<repo>/<name>`.
+	dirs.untouched = addWorktree("untouched", { parent: path.join(workspacesRoot, "repo"), folder: "untouched" });
 	await fs.mkdir(path.join(root, "elsewhere"), { recursive: true });
 	dirs.outside = addWorktree("outside", { parent: path.join(root, "elsewhere") });
 	dirs.notGui = addWorktree("plain", { folder: "feature-plain" });
@@ -91,9 +89,12 @@ export function installOrphansRig(): void {
 	beforeEach(async () => {
 		root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "omp-orphans-")));
 		home = process.env.HOME;
+		momoHome = process.env.OMP_GUI_TEST_MOMO_HOME;
 		process.env.HOME = path.join(root, "home");
+		process.env.OMP_GUI_TEST_MOMO_HOME = path.join(root, "home");
 		repo = path.join(root, "repo");
-		wtRoot = path.join(root, "wt");
+		wtRoot = path.join(root, "home", ".omp", "wt");
+		workspacesRoot = path.join(root, "home", "momo", "workspaces");
 		open = [];
 		await initRepo(repo);
 		await fs.mkdir(wtRoot, { recursive: true });
@@ -102,6 +103,8 @@ export function installOrphansRig(): void {
 	afterEach(async () => {
 		if (home === undefined) delete process.env.HOME;
 		else process.env.HOME = home;
+		if (momoHome === undefined) delete process.env.OMP_GUI_TEST_MOMO_HOME;
+		else process.env.OMP_GUI_TEST_MOMO_HOME = momoHome;
 		await fs.rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
 	});
 }

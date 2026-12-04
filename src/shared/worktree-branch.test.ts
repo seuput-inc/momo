@@ -1,7 +1,13 @@
 import { describe, expect, it } from "vitest";
-import { worktreeBranchPrefix } from "./worktree-branch";
+import { GUI_WORKTREE_BRANCH_PREFIX, worktreeBranchPrefix } from "./worktree-branch";
 
 describe("worktreeBranchPrefix", () => {
+	it("defaults a worktree tab's branch to momo/, and keeps the older omp/gui/ as a prefix the person may set", () => {
+		expect(GUI_WORKTREE_BRANCH_PREFIX).toBe("momo/");
+		expect(worktreeBranchPrefix(GUI_WORKTREE_BRANCH_PREFIX)).toBe("momo/");
+		expect(worktreeBranchPrefix("omp/gui/")).toBe("omp/gui/");
+	});
+
 	it("keeps prefixes git accepts before a branch name", () => {
 		for (const prefix of ["alice/", "feat-", "team/alice/", "wip_", "v1.2/", " alice/ "]) {
 			expect(worktreeBranchPrefix(prefix)).toBe(prefix.trim());

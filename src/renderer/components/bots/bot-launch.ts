@@ -87,7 +87,7 @@ export function importKickoff(source: BotImportPick): string {
 		`Bring over the bot "${source.name}" from ${app} instead of the usual first-run setup. Its files are in ${source.folder}; read them there, read-only (SOUL.md, IDENTITY.md, AGENTS.md, USER.md, MEMORY.md, memory/, skills/, config files).`,
 		"1. Write your own SOUL.md from who it was and how it worked.",
 		"2. Write MEMORY.md from what it remembered, one fact per line.",
-		"3. Copy the skills you can use into .omp/skills/<name>/SKILL.md.",
+		"3. Copy the skills you can use into skills/<name>/SKILL.md in your folder.",
 		"4. Keys, tokens and logins stay behind: never copy a secret.",
 		"Then say in a few lines what you brought over, what you left and what the owner should set up again.",
 	].join("\n");

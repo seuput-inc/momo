@@ -8,7 +8,9 @@
  * untouched empty tab is replaced instead of left behind).
  */
 
-import { readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { parseHTML } from "linkedom";
 import { act, type ReactElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -6235,7 +6237,13 @@ describe("Sidebar device sections", () => {
 		async (_history, seenAlive) => {
 			const omp = installWithRemote();
 			const APP = "/Users/kim/code/app";
-			const wt = (name: string) => `/Users/kim/.omp/wt/gui-${name}-3795397`;
+			// The host's `~/momo/workspaces/app`, marked as the app's (`.momo-repo`): a removed worktree's project is read there.
+			const home = mkdtempSync(join(tmpdir(), "sidebar-host-home-"));
+			onTestFinished(() => rmSync(home, { recursive: true, force: true }));
+			const workspace = join(home, "momo", "workspaces", "app");
+			mkdirSync(workspace, { recursive: true });
+			writeFileSync(join(workspace, ".momo-repo"), `${APP}\n`);
+			const wt = (name: string) => join(workspace, name);
 			const row = (name: string, title: string, extra: Partial<SessionInfo> = {}) =>
 				session(`/Users/kim/.omp/agent/sessions/${name}/one.jsonl`, wt(name), {
 					title,
@@ -6260,11 +6268,8 @@ describe("Sidebar device sections", () => {
 				write: () => {},
 				sessions: async () => hostSessions,
 				defaultWorkspace: () => "/Users/kim/.omp/work",
-				projectOf: async cwd => (removed.has(cwd) ? null : cwd.startsWith("/Users/kim/.omp/wt/") ? APP : cwd),
+				projectOf: async cwd => (removed.has(cwd) ? null : cwd.startsWith(workspace) ? APP : cwd),
 				exists: async path => !removed.has(path),
-				// Stock names the app's worktrees `/Users/kim/.omp/wt/gui-<name>-3795397`.
-				worktreeLocation: async project =>
-					project === APP ? { root: "/Users/kim/.omp/wt", hash: "3795397" } : null,
 				onState: () => {},
 			});
 			if (seenAlive) await host.sync();

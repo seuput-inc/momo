@@ -580,7 +580,7 @@ function DeviceSessions({
 	const deviceGroupFolds = useSidebarFolds(s => s.deviceGroups);
 	const sectionFolds = useSidebarFolds(s => s.groups);
 	const deviceTabs = useMemo(() => allTabs.filter(tab => tab.device === host.deviceId), [allTabs, host.deviceId]);
-	// The host's own rule (Sidebar.tsx): a session in its no-project workspace (`~/.omp/work`, where a session opened
+	// The host's own rule (Sidebar.tsx): a session in its no-project workspace (`~/momo/chats`, where a session opened
 	// there without a folder starts) is one of its chats, so it is here too.
 	const hostWorkspace = useHostWorkspace(host.deviceId, read);
 	// The host's own project list: its empty projects show here too, and one removed there (or here) is gone from both.

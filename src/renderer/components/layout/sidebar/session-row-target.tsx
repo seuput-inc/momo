@@ -10,6 +10,7 @@ import type { GithubBranchPr } from "../../../../shared/github";
 import {
 	AGENT_BRANCH_PREFIX,
 	AUTOPILOT_BRANCH_PREFIX,
+	LEGACY_AGENT_BRANCH_PREFIX,
 	type ProjectOrigin,
 	type WorktreeKind,
 	worktreeKindOf,
@@ -119,10 +120,10 @@ export function branchPrWords(
 }
 
 /** The worktree prefixes every agent's and Autopilot's branch shares; the row draws `…/` for them (the tooltip keeps it). */
-const SHARED_PREFIXES = [AGENT_BRANCH_PREFIX, AUTOPILOT_BRANCH_PREFIX];
+const SHARED_PREFIXES = [AGENT_BRANCH_PREFIX, LEGACY_AGENT_BRANCH_PREFIX, AUTOPILOT_BRANCH_PREFIX];
 
 /**
- * What a row's line shows of a branch: past a prefix nearly every agent branch shares (`omp/agent/`, `autopilot/`) only
+ * What a row's line shows of a branch: past a prefix nearly every agent branch shares (`momo/agent/`, an older `omp/agent/`, `autopilot/`) only
  * `…/` and the part that tells it from its siblings. A detached head and any other branch read whole.
  */
 export function shownHead(text: string, head: SessionHead): string {

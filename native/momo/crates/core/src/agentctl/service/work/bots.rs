@@ -445,15 +445,18 @@ impl AgentControl {
     }
 
     /// The flags each chat of `bot` starts with (main adds them to every spawn in its folder): the approval mode its
-    /// owner picked (`--approval-mode`, stock's runtime override), and a settings overlay naming its skill projects'
-    /// skill folders (`--config`, `skills.customDirectories`). Shortcut: the overlay stands in for a global
-    /// `skills.customDirectories` in the bot's chats; merge the two when someone needs both.
+    /// owner picked (`--approval-mode`, stock's runtime override), and a settings overlay naming its own `skills/` and
+    /// its skill projects' skill folders (`--config`, `skills.customDirectories`). Shortcut: the overlay stands in for a
+    /// global `skills.customDirectories` in the bot's chats; merge the two when someone needs both.
     fn bot_launch(&self, bot: &BotRecord, prepare: bool) -> Vec<String> {
         let mut flags: Vec<String> = Vec::new();
         if let Some(mode) = &bot.chat_approval {
             flags.extend(["--approval-mode".to_owned(), mode.clone()]);
         }
-        if !bot.skill_projects.is_empty()
+        // The bot's own `skills/` (runtime-neutral; omp itself finds only an older bot's `.omp/skills`).
+        let own_skills = crate::paths::bot_skills_dir(Path::new(&bot.folder));
+        let own_skills = own_skills.is_dir().then_some(own_skills);
+        if (own_skills.is_some() || !bot.skill_projects.is_empty())
             && let Some(dir) = &self.bot_config_dir
         {
             let file = dir.join(format!("{}.yml", bot.id));
@@ -461,10 +464,10 @@ impl AgentControl {
                 flags.extend(["--config".to_owned(), file.to_string_lossy().into_owned()]);
                 return flags;
             }
-            let folders: Vec<String> = bot
-                .skill_projects
+            let folders: Vec<String> = own_skills
                 .iter()
-                .flat_map(|project| {
+                .map(|own| own.to_string_lossy().into_owned())
+                .chain(bot.skill_projects.iter().flat_map(|project| {
                     [".omp", ".claude", ".agents"].map(|kind| {
                         Path::new(project)
                             .join(kind)
@@ -472,7 +475,7 @@ impl AgentControl {
                             .to_string_lossy()
                             .into_owned()
                     })
-                })
+                }))
                 .collect();
             let text = json!({ "skills": { "customDirectories": folders } }).to_string();
             if std::fs::read_to_string(&file).ok().as_deref() != Some(text.as_str()) {
@@ -587,7 +590,7 @@ impl AgentControl {
             .tell("botQuietFolders", &Folders { folders });
     }
 
-    /// Makes a bot: its folder (`~/.omp/bots/<slug>`, made unique, unless one is named) exists afterwards. Its first run
+    /// Makes a bot: its folder (`~/.momo/bots/<slug>`, made unique, unless one is named) exists afterwards. Its first run
     /// starts: once its home chat exists, Momo speaks first there (`bot_first_run.rs`).
     pub(crate) fn create_bot(
         &self,
@@ -623,7 +626,8 @@ impl AgentControl {
                 if !Path::new(folder).is_absolute() {
                     return fail("folder must be an absolute path.");
                 }
-                PathBuf::from(folder)
+                // `link/` names the link's own folder to `lstat`, never where it leads.
+                crate::paths::without_trailing_separators(Path::new(folder))
             }
             None => self.default_bot_folder(bots, name)?,
         };
@@ -637,7 +641,9 @@ impl AgentControl {
         let made = if custom.is_some() {
             std::fs::create_dir_all(&folder)
         } else {
-            std::fs::create_dir_all(folder.parent().expect("bot folder beneath root"))
+            // Never through a link from the home folder down to the bots folder.
+            crate::paths::make_real_bots_root(folder.parent().expect("bot folder beneath root"))
+                .map_err(std::io::Error::other)
                 .and_then(|()| std::fs::create_dir(&folder))
         };
         if let Err(error) = made {

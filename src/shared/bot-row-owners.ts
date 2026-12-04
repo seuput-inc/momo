@@ -3,6 +3,7 @@
  * views on the phone's first screen (`bots/bot-view.ts`) read only this, so the row rules stay in the session list's
  * own chunk.
  */
+import { managedBotRoots } from "./momo-paths";
 import { normalizeSessionPathKey, type SessionPathMatchOptions } from "./session-path-match";
 
 /**
@@ -42,15 +43,26 @@ export function botRowOwners(
 	};
 }
 
-export function inBotRoot(cwd: string, root?: string, options?: SessionPathMatchOptions): boolean {
-	if (!root || !cwd) return false;
-	const base = normalizeSessionPathKey(root, options);
+/**
+ * The managed bots folder `cwd` is in (its path key), of a computer whose bots root is `root`: the root itself, or
+ * beside a canonical `~/.momo/bots` the legacy `~/.omp/bots` an older Momo made bots in (`managedBotRoots`).
+ */
+function botRootOf(cwd: string, root?: string, options?: SessionPathMatchOptions): string | undefined {
+	if (!root || !cwd) return undefined;
 	const path = normalizeSessionPathKey(cwd, options);
-	const sep = base.startsWith("/") ? "/" : "\\";
-	if (path === base) return true;
-	const prefix = base.endsWith(sep) ? base : base + sep;
-	// The viewer cannot resolve host symlinks. An unresolved parent is insufficient evidence of ownership.
-	return path.startsWith(prefix) && !path.slice(prefix.length).split(sep).includes("..");
+	return managedBotRoots(root)
+		.map(each => normalizeSessionPathKey(each, options))
+		.find(base => {
+			const sep = base.startsWith("/") ? "/" : "\\";
+			if (path === base) return true;
+			const prefix = base.endsWith(sep) ? base : base + sep;
+			// The viewer cannot resolve host symlinks. An unresolved parent is insufficient evidence of ownership.
+			return path.startsWith(prefix) && !path.slice(prefix.length).split(sep).includes("..");
+		});
+}
+
+export function inBotRoot(cwd: string, root?: string, options?: SessionPathMatchOptions): boolean {
+	return botRootOf(cwd, root, options) !== undefined;
 }
 
 /** The bot folder a chat file a bot lists belongs to. */
@@ -72,8 +84,7 @@ export function botFolderOf(
 	const chat = botChatFolder(owners, session.path);
 	if (chat || !owners?.folders.size) return chat;
 	let cwd = normalizeSessionPathKey(session.cwd, owners.options);
-	const boundary =
-		root && inBotRoot(cwd, root, owners.options) ? normalizeSessionPathKey(root, owners.options).length : cwd.length;
+	const boundary = botRootOf(cwd, root, owners.options)?.length ?? cwd.length;
 	const separator = cwd.startsWith("/") ? "/" : "\\";
 	while (cwd) {
 		const folder = owners.folders.get(cwd);

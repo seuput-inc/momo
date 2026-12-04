@@ -58,10 +58,11 @@ pub struct Report {
     pub error: Option<String>,
 }
 
-/// The migration on `store`, with the agent folder's `config.yml`; `None` when it had already run.
+/// The migration on `store`, with the agent folder's `config.yml` when omp's agent folder is there (`None`: omp is not
+/// used, and its config is neither read nor made); `None` when it had already run.
 pub(super) fn migrate(
     store: &mut Map<String, Value>,
-    agent_dir: &Path,
+    agent_dir: Option<&Path>,
 ) -> Result<Option<Report>, Fault> {
     if read_key(store, MIGRATED)?
         .and_then(|done| done.as_f64())
@@ -80,9 +81,11 @@ pub(super) fn migrate(
             report.prefs.push((*key).to_owned());
         }
     }
-    match reset_stock_powers(&agent_dir.join("config.yml")) {
-        Ok(removed) => report.stock = removed,
-        Err(error) => report.error = Some(error),
+    if let Some(agent_dir) = agent_dir {
+        match reset_stock_powers(&agent_dir.join("config.yml")) {
+            Ok(removed) => report.stock = removed,
+            Err(error) => report.error = Some(error),
+        }
     }
     write_key(store, MIGRATED, Value::from(VERSION))?;
     Ok(Some(report))
@@ -194,55 +197,78 @@ pub(crate) fn read_approval_mode(agent_dir: &Path) -> ApprovalModeConfig {
     }
 }
 
-/// Persists `tools.approvalMode` in `<agent_dir>/config.yml`, preserving comments and other keys.
-pub(crate) fn write_approval_mode(agent_dir: &Path, value: &str) -> Result<(), String> {
+/// The `prefs.json` approval mode copied from an older omp config that named none: the product default (yolo).
+const APPROVAL_MODE_DEFAULT: &str = "default";
+/// The `prefs.json` approval mode copied from an older omp config's `read-only`, which stays strict.
+const APPROVAL_MODE_READ_ONLY: &str = "read-only";
+/// The `prefs.json` approval mode a repaired `prefs.json` without one starts with (`super::recover`), and the one an
+/// unreadable or unknown older omp mode is kept as: strict, never yolo.
+pub(crate) const APPROVAL_MODE_STRICT: &str = "always-ask";
+
+/// What a stored `APPROVAL_MODE_PREF` value means.
+fn stored_approval_mode(value: &Value) -> ApprovalModeConfig {
+    let pref = crate::paths::APPROVAL_MODE_PREF;
+    match value {
+        Value::String(raw) if raw == APPROVAL_MODE_DEFAULT => ApprovalModeConfig::Unset,
+        Value::String(raw) if raw == APPROVAL_MODE_READ_ONLY => ApprovalModeConfig::LegacyReadOnly,
+        Value::String(raw) => match crate::agent::ApprovalMode::normalize_setting_value(raw) {
+            Some(canonical) => ApprovalModeConfig::Set(canonical.to_owned()),
+            None => ApprovalModeConfig::Invalid(format!(
+                "prefs.json `{pref}` has unrecognized value `{raw}`"
+            )),
+        },
+        _ => ApprovalModeConfig::Invalid(format!("prefs.json `{pref}` is not a string")),
+    }
+}
+
+/// The value an older omp config's approval mode is kept as in `prefs.json`, so it is read once and removing omp later
+/// never loosens it.
+fn kept_approval_mode(legacy: ApprovalModeConfig) -> Value {
+    Value::String(match legacy {
+        ApprovalModeConfig::Unset => APPROVAL_MODE_DEFAULT.to_owned(),
+        ApprovalModeConfig::Set(mode) => mode,
+        ApprovalModeConfig::LegacyReadOnly => APPROVAL_MODE_READ_ONLY.to_owned(),
+        ApprovalModeConfig::Invalid(_) => APPROVAL_MODE_STRICT.to_owned(),
+    })
+}
+
+/// The approval mode of chats on a backend other than omp. Momo keeps it in its own `prefs.json`
+/// (`paths::APPROVAL_MODE_PREF`). While that is unset and omp's folder is known, omp's `<agent_dir>/config.yml` is read
+/// once (an older Momo kept it there) and what it says is kept in the pref, a mode, `read-only`, or `default` when it
+/// names none, in the same read, change and write under the file's lock: two tabs opening at once copy it once, and a
+/// mode the person set meanwhile is never replaced. Nothing of omp's folder is written or made.
+pub(crate) fn momo_approval_mode(
+    prefs_file: Option<&Path>,
+    agent_dir: Option<&Path>,
+) -> ApprovalModeConfig {
+    let Some(file) = prefs_file.and_then(Path::to_str) else {
+        return agent_dir.map_or(ApprovalModeConfig::Unset, read_approval_mode);
+    };
+    let stored = super::update(file, crate::paths::APPROVAL_MODE_PREF, |current| {
+        match (current, agent_dir) {
+            (None, Some(agent_dir)) => Some(kept_approval_mode(read_approval_mode(agent_dir))),
+            _ => None,
+        }
+    });
+    match stored {
+        Ok(Some(value)) => stored_approval_mode(&value),
+        Ok(None) => ApprovalModeConfig::Unset,
+        Err(fault) => ApprovalModeConfig::Invalid(fault.message),
+    }
+}
+
+/// Persists the approval mode of chats on a backend other than omp in Momo's `prefs.json`.
+pub(crate) fn write_momo_approval_mode(prefs_file: &Path, value: &str) -> Result<(), String> {
     let canonical = crate::agent::ApprovalMode::normalize_setting_value(value)
         .ok_or_else(|| format!("invalid approval mode `{value}`"))?;
-    let file = agent_dir.join("config.yml");
-    let existing = match std::fs::read(&file) {
-        Ok(bytes) => Some(String::from_utf8_lossy(&bytes).into_owned()),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-        Err(error) => return Err(format!("{}: {error}", file.display())),
-    };
-    let updated = match existing.as_deref() {
-        Some(text) => {
-            let doc = yaml::parse(text)
-                .map_err(|error| format!("config.yml is not valid YAML: {error}"))?;
-            if let Some(root) = doc.as_mapping() {
-                if let Some(YamlNode::Mapping(tools)) = root.get("tools") {
-                    tools.set("approvalMode", canonical);
-                } else {
-                    root.set(
-                        "tools",
-                        yaml_edit::YamlNode::Mapping(yaml_edit::Mapping::new()),
-                    );
-                    if let Some(YamlNode::Mapping(tools)) = root.get("tools") {
-                        tools.set("approvalMode", canonical);
-                    }
-                }
-                doc.to_string()
-            } else {
-                let kept = text.trim_end();
-                if kept.is_empty() {
-                    format!("tools:\n  approvalMode: {canonical}\n")
-                } else {
-                    format!("{kept}\ntools:\n  approvalMode: {canonical}\n")
-                }
-            }
-        }
-        None => format!("tools:\n  approvalMode: {canonical}\n"),
-    };
-    let (target, mode) = if existing.is_some() {
-        let target =
-            std::fs::canonicalize(&file).map_err(|error| format!("{}: {error}", file.display()))?;
-        let mode = file_mode(&target)?;
-        (target, mode)
-    } else {
-        (file, Some(0o600))
-    };
-    write_atomic_if(&target, updated.as_bytes(), mode, 0o700, &|| true)
-        .map_err(|fault| fault.message)?;
-    Ok(())
+    let file = prefs_file
+        .to_str()
+        .ok_or_else(|| format!("{}: not a usable path", prefs_file.display()))?;
+    super::update(file, crate::paths::APPROVAL_MODE_PREF, |_| {
+        Some(Value::String(canonical.to_owned()))
+    })
+    .map(|_| ())
+    .map_err(|fault| fault.message)
 }
 
 #[cfg(unix)]
@@ -279,7 +305,7 @@ mod tests {
     fn a_fresh_profile_records_that_it_ran() {
         let dir = folder("fresh");
         let mut prefs = Map::new();
-        let report = migrate(&mut prefs, &dir).unwrap().unwrap();
+        let report = migrate(&mut prefs, Some(dir.as_path())).unwrap().unwrap();
         assert_eq!(
             report,
             Report {
@@ -299,16 +325,29 @@ mod tests {
             "agentControlApprove": false, "pstack": false, "ecc": false, "language": "ko",
             "proxyUrl": "x",
         }));
-        assert_eq!(migrate(&mut prefs, &dir).unwrap().unwrap().prefs.len(), 6);
+        assert_eq!(
+            migrate(&mut prefs, Some(dir.as_path()))
+                .unwrap()
+                .unwrap()
+                .prefs
+                .len(),
+            6
+        );
         assert_eq!(
             prefs,
             store(json!({ "language": "ko", "proxyUrl": "x", "agentPowersMigrated": 1 }))
         );
         prefs.insert("pstack".into(), json!(false));
-        assert_eq!(migrate(&mut prefs, &dir).unwrap(), None);
+        assert_eq!(migrate(&mut prefs, Some(dir.as_path())).unwrap(), None);
         assert_eq!(prefs["pstack"], json!(false));
         let mut kept = store(json!({ "ecc": true, "agentControlApprove": true }));
-        assert!(migrate(&mut kept, &dir).unwrap().unwrap().prefs.is_empty());
+        assert!(
+            migrate(&mut kept, Some(dir.as_path()))
+                .unwrap()
+                .unwrap()
+                .prefs
+                .is_empty()
+        );
         assert_eq!(kept["ecc"], json!(true));
     }
 
@@ -326,7 +365,9 @@ mod tests {
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
         }
-        let report = migrate(&mut Map::new(), &dir).unwrap().unwrap();
+        let report = migrate(&mut Map::new(), Some(dir.as_path()))
+            .unwrap()
+            .unwrap();
         assert_eq!(report.stock, ["computer.enabled", "tools.approvalMode"]);
         assert_eq!(
             std::fs::read_to_string(&file).unwrap(),
@@ -343,7 +384,7 @@ mod tests {
         let on = "computer:\n  enabled: true\ntools:\n  approvalMode: yolo\n";
         std::fs::write(&file, on).unwrap();
         assert!(
-            migrate(&mut Map::new(), &dir)
+            migrate(&mut Map::new(), Some(dir.as_path()))
                 .unwrap()
                 .unwrap()
                 .stock
@@ -351,7 +392,7 @@ mod tests {
         );
         assert_eq!(std::fs::read_to_string(&file).unwrap(), on);
         assert_eq!(
-            migrate(&mut Map::new(), &dir.join("absent"))
+            migrate(&mut Map::new(), Some(dir.join("absent").as_path()))
                 .unwrap()
                 .unwrap()
                 .stock,
@@ -360,12 +401,182 @@ mod tests {
     }
 
     #[test]
+    fn without_omp_only_the_prefs_part_runs() {
+        let mut prefs = store(json!({ "ecc": false }));
+        let report = migrate(&mut prefs, None).unwrap().unwrap();
+        assert_eq!(report.prefs, ["ecc"]);
+        assert!(report.stock.is_empty() && report.error.is_none());
+        assert_eq!(prefs, store(json!({ "agentPowersMigrated": 1 })));
+    }
+
+    #[test]
+    fn a_non_omp_approval_mode_lives_in_momo_prefs_and_never_writes_omp_config() {
+        let home = folder("approval-home");
+        let user_data = home.join("userData");
+        std::fs::create_dir_all(&user_data).unwrap();
+        let prefs = user_data.join("prefs.json");
+        let agent_dir = home.join(".omp").join("agent");
+        // A clean home: nothing set anywhere is the product default, and omp's folder is not made.
+        assert_eq!(
+            momo_approval_mode(Some(&prefs), Some(&agent_dir)),
+            ApprovalModeConfig::Unset
+        );
+        write_momo_approval_mode(&prefs, "always-ask").unwrap();
+        assert_eq!(
+            momo_approval_mode(Some(&prefs), Some(&agent_dir)),
+            ApprovalModeConfig::Set("always-ask".to_owned())
+        );
+        super::super::flush(std::time::Duration::from_secs(5));
+        let saved: Value = serde_json::from_str(&std::fs::read_to_string(&prefs).unwrap()).unwrap();
+        assert_eq!(saved[crate::paths::APPROVAL_MODE_PREF], "always-ask");
+        assert!(!home.join(".omp").exists());
+        std::fs::remove_dir_all(&home).unwrap();
+    }
+
+    #[test]
+    fn an_older_omp_config_is_read_once_while_the_momo_pref_is_unset() {
+        let home = folder("approval-legacy");
+        let prefs = home.join("prefs.json");
+        let agent_dir = home.join("agent");
+        std::fs::create_dir_all(&agent_dir).unwrap();
+        let config = agent_dir.join("config.yml");
+        std::fs::write(&config, "tools:\n  approvalMode: always-ask\n").unwrap();
+        assert_eq!(
+            momo_approval_mode(Some(&prefs), Some(&agent_dir)),
+            ApprovalModeConfig::Set("always-ask".to_owned())
+        );
+        // Copied into Momo's pref: a later change of omp's config no longer reaches these chats.
+        std::fs::write(&config, "tools:\n  approvalMode: yolo\n").unwrap();
+        assert_eq!(
+            momo_approval_mode(Some(&prefs), Some(&agent_dir)),
+            ApprovalModeConfig::Set("always-ask".to_owned())
+        );
+        assert_eq!(
+            std::fs::read_to_string(&config).unwrap(),
+            "tools:\n  approvalMode: yolo\n"
+        );
+        super::super::flush(std::time::Duration::from_secs(5));
+        std::fs::remove_dir_all(&home).unwrap();
+    }
+
+    #[test]
+    fn an_older_read_only_or_absent_mode_is_kept_so_removing_omp_never_loosens_it() {
+        let home = folder("approval-kept");
+        let agent_dir = home.join("agent");
+        std::fs::create_dir_all(&agent_dir).unwrap();
+        let config = agent_dir.join("config.yml");
+        // `read-only`, then omp's config gone: the next non-omp tab is still read-only.
+        let prefs = home.join("ro").join("prefs.json");
+        std::fs::write(&config, "tools:\n  approvalMode: read-only\n").unwrap();
+        assert_eq!(
+            momo_approval_mode(Some(&prefs), Some(&agent_dir)),
+            ApprovalModeConfig::LegacyReadOnly
+        );
+        std::fs::remove_file(&config).unwrap();
+        assert_eq!(
+            momo_approval_mode(Some(&prefs), Some(&agent_dir)),
+            ApprovalModeConfig::LegacyReadOnly
+        );
+        assert_eq!(
+            momo_approval_mode(Some(&prefs), None),
+            ApprovalModeConfig::LegacyReadOnly
+        );
+        // No mode named: `default` is kept, so a config written later is never read.
+        let bare = home.join("bare").join("prefs.json");
+        assert_eq!(
+            momo_approval_mode(Some(&bare), Some(&agent_dir)),
+            ApprovalModeConfig::Unset
+        );
+        std::fs::write(&config, "tools:\n  approvalMode: always-ask\n").unwrap();
+        assert_eq!(
+            momo_approval_mode(Some(&bare), Some(&agent_dir)),
+            ApprovalModeConfig::Unset
+        );
+        // An unknown older mode stays strict once omp is gone.
+        let unknown = home.join("unknown").join("prefs.json");
+        std::fs::write(&config, "tools:\n  approvalMode: odd\n").unwrap();
+        assert!(matches!(
+            momo_approval_mode(Some(&unknown), Some(&agent_dir)),
+            ApprovalModeConfig::Set(mode) if mode == "always-ask"
+        ));
+        std::fs::remove_file(&config).unwrap();
+        assert_eq!(
+            momo_approval_mode(Some(&unknown), Some(&agent_dir)),
+            ApprovalModeConfig::Set("always-ask".to_owned())
+        );
+        super::super::flush(std::time::Duration::from_secs(5));
+        std::fs::remove_dir_all(&home).unwrap();
+    }
+
+    #[test]
+    fn tabs_opening_together_copy_the_older_mode_once_and_never_over_the_persons_choice() {
+        let home = folder("approval-race");
+        let agent_dir = home.join("agent");
+        std::fs::create_dir_all(&agent_dir).unwrap();
+        std::fs::write(
+            agent_dir.join("config.yml"),
+            "tools:\n  approvalMode: write\n",
+        )
+        .unwrap();
+        let prefs = home.join("prefs.json");
+        let seen: Vec<ApprovalModeConfig> = std::thread::scope(|scope| {
+            let tabs: Vec<_> = (0..8)
+                .map(|_| scope.spawn(|| momo_approval_mode(Some(&prefs), Some(&agent_dir))))
+                .collect();
+            tabs.into_iter().map(|tab| tab.join().unwrap()).collect()
+        });
+        assert!(
+            seen.iter()
+                .all(|mode| *mode == ApprovalModeConfig::Set("write".to_owned()))
+        );
+        // The person's choice stands; the older config is not copied over it.
+        write_momo_approval_mode(&prefs, "always-ask").unwrap();
+        std::fs::write(
+            agent_dir.join("config.yml"),
+            "tools:\n  approvalMode: yolo\n",
+        )
+        .unwrap();
+        assert_eq!(
+            momo_approval_mode(Some(&prefs), Some(&agent_dir)),
+            ApprovalModeConfig::Set("always-ask".to_owned())
+        );
+        super::super::flush(std::time::Duration::from_secs(5));
+        std::fs::remove_dir_all(&home).unwrap();
+    }
+
+    #[test]
+    fn a_repaired_prefs_file_without_a_mode_is_strict_never_yolo() {
+        let home = folder("approval-corrupt");
+        let agent_dir = home.join("agent");
+        std::fs::create_dir_all(&agent_dir).unwrap();
+        std::fs::write(
+            agent_dir.join("config.yml"),
+            "tools:\n  approvalMode: yolo\n",
+        )
+        .unwrap();
+        let prefs = home.join("prefs.json");
+        std::fs::write(&prefs, "{ not json").unwrap();
+        assert_eq!(
+            momo_approval_mode(Some(&prefs), Some(&agent_dir)),
+            ApprovalModeConfig::Set("always-ask".to_owned())
+        );
+        // A fresh profile (no prefs.json yet) without omp keeps the product default.
+        let fresh = home.join("fresh").join("prefs.json");
+        assert_eq!(
+            momo_approval_mode(Some(&fresh), None),
+            ApprovalModeConfig::Unset
+        );
+        super::super::flush(std::time::Duration::from_secs(5));
+        std::fs::remove_dir_all(&home).unwrap();
+    }
+
+    #[test]
     fn a_malformed_config_yml_is_reported_and_left_alone() {
         let dir = folder("malformed");
         let file = dir.join("config.yml");
         std::fs::write(&file, "a: [unclosed\n").unwrap();
         let mut prefs = store(json!({ "pstack": false }));
-        let report = migrate(&mut prefs, &dir).unwrap().unwrap();
+        let report = migrate(&mut prefs, Some(dir.as_path())).unwrap().unwrap();
         assert_eq!(report.prefs, ["pstack"]);
         assert!(
             report
@@ -378,15 +589,9 @@ mod tests {
     }
 
     #[test]
-    fn approval_mode_round_trips_in_config_yml_preserving_comments() {
+    fn an_older_config_yml_approval_mode_reads_back_and_fails_closed() {
         let dir = folder("approval-mode");
         assert_eq!(read_approval_mode(&dir), ApprovalModeConfig::Unset);
-        write_approval_mode(&dir, "write").unwrap();
-        assert_eq!(
-            read_approval_mode(&dir),
-            ApprovalModeConfig::Set("write".to_owned())
-        );
-
         let file = dir.join("config.yml");
         std::fs::write(
             &file,
@@ -397,14 +602,6 @@ mod tests {
             read_approval_mode(&dir),
             ApprovalModeConfig::Set("always-ask".to_owned())
         );
-        write_approval_mode(&dir, "yolo").unwrap();
-        assert_eq!(
-            read_approval_mode(&dir),
-            ApprovalModeConfig::Set("yolo".to_owned())
-        );
-        let after = std::fs::read_to_string(&file).unwrap();
-        assert!(after.contains("# keep comment"), "{after}");
-        assert!(after.contains("theme: dark"), "{after}");
 
         // B5: Malformed YAML and unrecognized values fail closed (`Invalid`), never `Unset`.
         std::fs::write(&file, "tools: [unclosed\n").unwrap();
@@ -417,11 +614,12 @@ mod tests {
             read_approval_mode(&dir),
             ApprovalModeConfig::Invalid(_)
         ));
-        // #7: Legacy `"read-only"` on disk restores as `LegacyReadOnly` (never downgraded to Ask),
-        // while `write_approval_mode` still rejects writing non-stock `"read-only"` to shared config.yml.
+        // #7: Legacy `"read-only"` on disk restores as `LegacyReadOnly` (never downgraded to Ask), while Momo's pref
+        // takes only a stock value.
         std::fs::write(&file, "tools:\n  approvalMode: read-only\n").unwrap();
         assert_eq!(read_approval_mode(&dir), ApprovalModeConfig::LegacyReadOnly);
-        assert!(write_approval_mode(&dir, "read-only").is_err());
-        assert!(write_approval_mode(&dir, "invalid-mode").is_err());
+        let prefs = dir.join("prefs.json");
+        assert!(write_momo_approval_mode(&prefs, "read-only").is_err());
+        assert!(write_momo_approval_mode(&prefs, "invalid-mode").is_err());
     }
 }

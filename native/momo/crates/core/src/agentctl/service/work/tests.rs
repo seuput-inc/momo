@@ -3436,7 +3436,9 @@ async fn a_bot_exported_to_a_package_file_comes_back_as_a_new_bot() {
             .unwrap()
             .contains("reviews pull requests")
     );
-    assert!(copied.join(".omp/skills/review/SKILL.md").is_file());
+    // A skill an older bot kept in `.omp/skills` comes back in the new bot's runtime-neutral `skills/`.
+    assert!(copied.join("skills/review/SKILL.md").is_file());
+    assert!(!copied.join(".omp").exists());
     assert!(
         std::fs::read_to_string(copied.join("memory/repos.md"))
             .unwrap()
@@ -3588,7 +3590,7 @@ async fn the_owners_create_carries_the_purpose_and_a_refused_seed_makes_no_bot()
         .find(|bot| bot["name"] == "Rex")
         .unwrap();
     assert_eq!(rex["specialty"], json!("Reviews pull requests."));
-    assert!(root.0.join("rex/.omp/skills/pr-review/SKILL.md").is_file());
+    assert!(root.0.join("rex/skills/pr-review/SKILL.md").is_file());
     let refused = control
         .bots_command(json!({ "action": "create", "name": "Bad", "skills": [{ "name": "../x", "content": "x" }] }))
         .await;
@@ -4085,7 +4087,7 @@ async fn paired_create_uses_the_hosts_folder_and_returns_its_copy() {
         "# Ada!\n\nReview.\n"
     );
     assert_eq!(
-        std::fs::read_to_string(folder.join(".omp/skills/audit/SKILL.md")).unwrap(),
+        std::fs::read_to_string(folder.join("skills/audit/SKILL.md")).unwrap(),
         "Inspect."
     );
     assert!(from(request.clone()).await.is_err());
@@ -4626,7 +4628,7 @@ fn relocations(asked: &Asked) -> usize {
         .lock()
         .unwrap()
         .iter()
-        .filter(|(method, _)| method == "bots.relocate")
+        .filter(|(method, args)| method == "bots.relocate" && args["preflight"] != json!(true))
         .count()
 }
 
@@ -4894,17 +4896,321 @@ async fn a_rename_moves_the_bots_folder_its_sessions_and_routines_and_tells_its_
         "a schedule elsewhere keeps its title"
     );
     let asked = asked.lock().unwrap();
-    assert!(
-        asked
-            .iter()
-            .any(|(method, args)| method == "bots.relocate" && args["from"] == json!(folder))
-    );
+    assert!(asked.iter().any(|(method, args)| method == "bots.relocate"
+        && args["preflight"] != json!(true)
+        && args["from"] == json!(folder)));
     assert!(asked.iter().any(|(method, args)| {
         method == "mail"
             && args
                 .to_string()
                 .contains("You were renamed from Ada to Bea")
     }));
+}
+
+/// New bots go to `~/.momo/bots/<slug>` with their skills in `skills/<name>/SKILL.md`; a bot an older Momo made in
+/// `~/.omp/bots` stays managed there: a rename moves its folder inside that folder, never to `~/.momo/bots`.
+#[tokio::test]
+async fn new_bots_land_under_momo_bots_and_a_legacy_omp_bot_stays_managed() {
+    let root = Scratch::new();
+    let home = root.0.clone();
+    let files = Files {
+        bots_root: Some(crate::paths::bots_root(&home)),
+        ..bot_files(&root)
+    };
+    let legacy = crate::paths::legacy_bots_root(&home).join("old");
+    std::fs::create_dir_all(&legacy).unwrap();
+    let (control, _asked) = rig_files(
+        bot_world(&legacy.to_string_lossy()),
+        Caps::default(),
+        &files,
+        bots_main(Mails::default(), |_, _| None),
+    );
+    control
+        .bots_command(json!({
+            "action": "create",
+            "name": "Rex",
+            "skills": [{ "name": "pr-review", "content": "# Review" }],
+        }))
+        .await
+        .unwrap();
+    let rex = control.bot_named("Rex").unwrap();
+    assert_eq!(
+        Path::new(&rex.folder),
+        crate::paths::bots_root(&home).join("rex")
+    );
+    assert!(
+        Path::new(&rex.folder)
+            .join("skills/pr-review/SKILL.md")
+            .is_file()
+    );
+    assert!(!Path::new(&rex.folder).join(".omp").exists());
+
+    let (text, is_error) = run(
+        &control,
+        "momo_bot",
+        json!({ "action": "create", "name": "Old", "folder": legacy.to_string_lossy() }),
+    )
+    .await;
+    assert!(!is_error, "{text}");
+    let old = control.bot_named("Old").unwrap();
+    control
+        .bots_command(json!({ "action": "update", "id": old.id, "name": "Elder" }))
+        .await
+        .unwrap();
+    let elder = control.bot_named(&old.id).unwrap();
+    assert_eq!(
+        Path::new(&elder.folder),
+        crate::paths::legacy_bots_root(&home).join("elder")
+    );
+    assert!(!legacy.exists());
+}
+
+/// The bot `name` made in `folder` (an older Momo's `~/.omp/bots/<slug>` or anywhere) on a computer whose bots root is
+/// `<home>/.momo/bots`, its chat `bot1` idle in that folder.
+async fn legacy_bot(
+    root: &Scratch,
+    home: &Path,
+    folder: &Path,
+    name: &str,
+) -> (AgentControl, Asked, String) {
+    std::fs::create_dir_all(folder).unwrap();
+    let files = Files {
+        bots_root: Some(crate::paths::bots_root(home)),
+        ..bot_files(root)
+    };
+    let (control, asked) = rig_files(
+        bot_world(&folder.to_string_lossy()),
+        Caps::default(),
+        &files,
+        bots_main(Mails::default(), |_, _| None),
+    );
+    let (text, is_error) = run(
+        &control,
+        "momo_bot",
+        json!({ "action": "create", "name": name, "folder": folder.to_string_lossy() }),
+    )
+    .await;
+    assert!(!is_error, "{text}");
+    let id = control.bot_named(name).unwrap().id;
+    (control, asked, id)
+}
+
+/// An idle bot an older Momo made in `~/.omp/bots/<slug>` moves to `~/.momo/bots/<slug>` at a bot pass, by the rename's
+/// durable intent: its files whole, its chats' sessions along, nothing left behind or set aside.
+#[tokio::test]
+async fn an_idle_legacy_bot_moves_to_momo_bots_with_its_files_and_chats() {
+    let root = Scratch::new();
+    let home = root.0.join("home");
+    let legacy = crate::paths::legacy_bots_root(&home).join("old");
+    let (control, asked, id) = legacy_bot(&root, &home, &legacy, "Old").await;
+    std::fs::write(legacy.join("SOUL.md"), "I am Old.").unwrap();
+    std::fs::create_dir_all(legacy.join("notes")).unwrap();
+    std::fs::write(legacy.join("notes").join("a.md"), "kept").unwrap();
+    control.bots_tick().await;
+    let target = crate::paths::bots_root(&home).join("old");
+    let bot = control.bot_named(&id).unwrap();
+    assert_eq!(Path::new(&bot.folder), target);
+    assert_eq!((bot.moving.clone(), bot.renamed_from.clone()), (None, None));
+    assert_eq!(
+        std::fs::read_to_string(target.join("SOUL.md")).unwrap(),
+        "I am Old."
+    );
+    assert_eq!(
+        std::fs::read_to_string(target.join("notes").join("a.md")).unwrap(),
+        "kept"
+    );
+    assert!(!legacy.exists());
+    let left: Vec<_> = std::fs::read_dir(crate::paths::legacy_bots_root(&home))
+        .unwrap()
+        .collect();
+    assert!(left.is_empty(), "nothing set aside in the legacy folder");
+    assert_eq!(
+        bot.home.as_deref(),
+        Some(moved_to(&target.to_string_lossy(), "/s/bot.jsonl").as_str())
+    );
+    assert_eq!(relocations(&asked), 1);
+    // Once moved, a later pass does nothing more.
+    control.bots_tick().await;
+    assert_eq!(relocations(&asked), 1);
+}
+
+/// A legacy bot stays where it is, whole, while a chat there runs a turn (it moves once the turn ends), when its target
+/// is taken, when the rename fails (a folder held open, another volume), and when its folder is a link; a bot in a
+/// folder the owner picked never moves.
+#[tokio::test]
+async fn a_legacy_bot_stays_whole_when_it_may_not_move() {
+    // A running turn: it waits, then moves.
+    let root = Scratch::new();
+    let home = root.0.join("home");
+    let legacy = crate::paths::legacy_bots_root(&home).join("busy");
+    let (control, asked, id) = legacy_bot(&root, &home, &legacy, "Busy").await;
+    let mut busy = bot_world(&legacy.to_string_lossy());
+    busy["tabs"][1]["busy"] = json!(true);
+    crate::ports::apply_state(control.host.port(), 1, &busy.to_string()).unwrap();
+    control.bots_tick().await;
+    assert_eq!(
+        control.bot_named(&id).unwrap().folder,
+        legacy.to_string_lossy()
+    );
+    assert!(legacy.is_dir());
+    assert_eq!(relocations(&asked), 0);
+    crate::ports::apply_state(
+        control.host.port(),
+        2,
+        &bot_world(&legacy.to_string_lossy()).to_string(),
+    )
+    .unwrap();
+    control.bots_tick().await;
+    assert_eq!(
+        Path::new(&control.bot_named(&id).unwrap().folder),
+        crate::paths::bots_root(&home).join("busy")
+    );
+
+    // A taken target: both folders stay as they are.
+    let root = Scratch::new();
+    let home = root.0.join("home");
+    let legacy = crate::paths::legacy_bots_root(&home).join("ada");
+    let taken = crate::paths::bots_root(&home).join("ada");
+    std::fs::create_dir_all(&taken).unwrap();
+    std::fs::write(taken.join("mine.txt"), "someone else's").unwrap();
+    let (control, asked, id) = legacy_bot(&root, &home, &legacy, "Ada").await;
+    std::fs::write(legacy.join("SOUL.md"), "I am Ada.").unwrap();
+    control.bots_tick().await;
+    control.bots_tick().await;
+    assert_eq!(
+        control.bot_named(&id).unwrap().folder,
+        legacy.to_string_lossy()
+    );
+    assert_eq!(
+        std::fs::read_to_string(legacy.join("SOUL.md")).unwrap(),
+        "I am Ada."
+    );
+    assert_eq!(
+        std::fs::read_to_string(taken.join("mine.txt")).unwrap(),
+        "someone else's"
+    );
+    assert_eq!(relocations(&asked), 0);
+
+    // A rename that fails: the intent is dropped and the folder stays, with no copy anywhere.
+    let root = Scratch::new();
+    let home = root.0.join("home");
+    let legacy = crate::paths::legacy_bots_root(&home).join("cy");
+    let (control, asked, id) = legacy_bot(&root, &home, &legacy, "Cy").await;
+    std::fs::write(legacy.join("SOUL.md"), "I am Cy.").unwrap();
+    super::bot_move::FAIL_RENAME.with(|fail| fail.set(true));
+    control.bots_tick().await;
+    let bot = control.bot_named(&id).unwrap();
+    assert_eq!(
+        (bot.folder.as_str(), bot.moving),
+        (&*legacy.to_string_lossy(), None)
+    );
+    assert_eq!(
+        std::fs::read_to_string(legacy.join("SOUL.md")).unwrap(),
+        "I am Cy."
+    );
+    assert!(!crate::paths::bots_root(&home).join("cy").exists());
+    assert_eq!(relocations(&asked), 0);
+    // Not tried again this launch.
+    control.bots_tick().await;
+    assert_eq!(
+        control.bot_named(&id).unwrap().folder,
+        legacy.to_string_lossy()
+    );
+
+    // A folder the owner picked, even one named like a bot, never moves.
+    let root = Scratch::new();
+    let home = root.0.join("home");
+    let own = root.0.join("work").join("dee");
+    let (control, asked, id) = legacy_bot(&root, &home, &own, "Dee").await;
+    control.bots_tick().await;
+    assert_eq!(
+        control.bot_named(&id).unwrap().folder,
+        own.to_string_lossy()
+    );
+    assert!(own.is_dir() && !crate::paths::bots_root(&home).join("dee").exists());
+    assert_eq!(relocations(&asked), 0);
+
+    // A legacy bot folder that is a link to a folder elsewhere stays, and so does what it leads to.
+    let root = Scratch::new();
+    let home = root.0.join("home");
+    let elsewhere = root.0.join("elsewhere");
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    std::fs::write(elsewhere.join("SOUL.md"), "I am Eve.").unwrap();
+    std::fs::create_dir_all(crate::paths::legacy_bots_root(&home)).unwrap();
+    let linked = crate::paths::legacy_bots_root(&home).join("eve");
+    if crate::fs::disk::test_symlink(&elsewhere, &linked) {
+        let (control, asked, id) = legacy_bot(&root, &home, &linked, "Eve").await;
+        control.bots_tick().await;
+        assert_eq!(
+            control.bot_named(&id).unwrap().folder,
+            linked.to_string_lossy()
+        );
+        assert_eq!(
+            std::fs::read_to_string(elsewhere.join("SOUL.md")).unwrap(),
+            "I am Eve."
+        );
+        assert!(!crate::paths::bots_root(&home).join("eve").exists());
+        assert_eq!(relocations(&asked), 0);
+    }
+}
+
+/// A `~/.momo` or `~/.omp` that is a link to a folder elsewhere is never a bots folder: no bot is made through it, a bot
+/// in it never moves, and its chats are never a bot's managed ones.
+#[tokio::test]
+async fn a_bots_root_reached_through_a_link_is_never_managed() {
+    use crate::agentctl::journal::bots::managed_bot_root_keys;
+    let root = Scratch::new();
+    let home = root.0.join("home");
+    let elsewhere = root.0.join("elsewhere");
+    std::fs::create_dir_all(elsewhere.join("bots").join("old")).unwrap();
+    std::fs::create_dir_all(&home).unwrap();
+    if !crate::fs::disk::test_symlink(&elsewhere, &home.join(".momo"))
+        || !crate::fs::disk::test_symlink(&elsewhere, &home.join(".omp"))
+    {
+        return;
+    }
+    let canonical = crate::paths::bots_root(&home);
+    assert!(managed_bot_root_keys(&canonical.to_string_lossy()).is_empty());
+    let files = Files {
+        bots_root: Some(canonical),
+        ..bot_files(&root)
+    };
+    let legacy = crate::paths::legacy_bots_root(&home).join("old");
+    let (control, _asked) = rig_files(
+        bot_world(&legacy.to_string_lossy()),
+        Caps::default(),
+        &files,
+        bots_main(Mails::default(), |_, _| None),
+    );
+    let refused = control
+        .bots_command(json!({ "action": "create", "name": "Rex" }))
+        .await
+        .unwrap_err();
+    assert!(
+        refused.message().contains("is a link"),
+        "{}",
+        refused.message()
+    );
+    assert!(!elsewhere.join("bots").join("rex").exists());
+
+    let (text, is_error) = run(
+        &control,
+        "momo_bot",
+        json!({ "action": "create", "name": "Old", "folder": legacy.to_string_lossy() }),
+    )
+    .await;
+    assert!(!is_error, "{text}");
+    let old = control.bot_named("Old").unwrap();
+    control
+        .bots_command(json!({ "action": "update", "id": old.id, "name": "Elder" }))
+        .await
+        .unwrap();
+    assert_eq!(
+        control.bot_named(&old.id).unwrap().folder,
+        legacy.to_string_lossy()
+    );
+    assert!(elsewhere.join("bots").join("old").is_dir());
+    assert!(!elsewhere.join("bots").join("elder").exists());
 }
 
 /// While a chat in its folder runs a turn the folder waits; the pass after the turn ends moves it.
@@ -4974,6 +5280,7 @@ async fn a_move_cut_off_by_a_crash_finishes_on_the_next_start() {
             record.name = "Bea".to_owned();
             record.sessions.push("/s/other.jsonl".to_owned());
             record.moving = Some(crate::agentctl::journal::bots::FolderMove {
+                sessions: None,
                 from: from.clone(),
                 to: to.clone(),
             });
@@ -4982,29 +5289,13 @@ async fn a_move_cut_off_by_a_crash_finishes_on_the_next_start() {
     }
     let book = Arc::new(Mutex::new(vec![routine("r1", "Bea: Look around", &from)]));
     let schedules = schedule_book(book.clone());
-    let incomplete = std::sync::atomic::AtomicBool::new(true);
     let (control, asked) = rig_files(
         bot_world(&from),
         Caps::default(),
         &kept_files(&root),
-        bots_main(Mails::default(), move |method, args| {
-            if method == "bots.relocate"
-                && incomplete.swap(false, std::sync::atomic::Ordering::SeqCst)
-            {
-                return Some(
-                    json!({"/s/bot.jsonl": moved_to(args["to"].as_str().unwrap(), "/s/bot.jsonl")}),
-                );
-            }
-            schedules(method, args)
-        }),
+        bots_main(Mails::default(), schedules),
     );
     assert_eq!(control.bot_named("Bea").unwrap().folder, to);
-    control.bots_tick().await;
-    let partial = control.bot_named("Bea").unwrap();
-    assert!(partial.moving.is_some());
-    assert_eq!(partial.home.as_deref(), Some("/s/bot.jsonl"));
-    assert!(partial.sessions.iter().any(|s| s == "/s/other.jsonl"));
-    assert_eq!(book.lock().unwrap()[0]["cwd"], json!(from));
     control.bots_tick().await;
     let bot = control.bot_named("Bea").unwrap();
     assert_eq!(bot.moving, None);
@@ -5026,6 +5317,7 @@ async fn a_move_cut_off_by_a_crash_finishes_on_the_next_start() {
             .unwrap()
             .iter()
             .any(|(method, args)| method == "bots.relocate"
+                && args["preflight"] != json!(true)
                 && args["sessions"] == json!(["/s/bot.jsonl", "/s/other.jsonl"])),
         "the chat open on the old folder moves along"
     );

@@ -17,7 +17,7 @@ import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, dirname, join } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { redactDiagnosticsText } from "../resources/gui-bridge/redactor";
 import { editArgumentPaths } from "../src/renderer/components/tools/edit-args";
 import { TURN_EDIT_TOOLS } from "../src/shared/turn-edits";
@@ -290,17 +290,36 @@ function slices(file: string): CorpusSlice[] {
 const SLICE_MESSAGES = 24;
 
 /**
- * Whether a journal's folder is this repository's: its main checkout or one of its Momo worktrees (`~/.omp/wt/<name>-<repo
- * id>`, the id this checkout's own folder ends with when it is one). Other projects' sessions never enter the corpus.
+ * Whether a journal's folder is this repository's: its main checkout or one of its Momo worktrees
+ * (`~/momo/workspaces/<repo>/<name>`, in a `<repo>` folder whose `.momo-repo` names the main checkout; an older Momo's
+ * `~/.omp/wt/<name>-<repo id>`, the id this checkout's own folder ends with when it is one). Other projects' sessions
+ * never enter the corpus.
  */
 function ourFolder(): (cwd: string) => boolean {
 	const main = dirname(
 		execFileSync("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], { encoding: "utf8" }).trim(),
 	);
 	const repoId = /-[0-9a-f]{7}$/.exec(basename(process.cwd()))?.[0];
+	const workspaces = join(homedir(), "momo", "workspaces");
+	const ours = new Set<string>();
+	let entries: string[] = [];
+	try {
+		entries = readdirSync(workspaces);
+	} catch {
+		// No worktree of Momo's yet.
+	}
+	for (const entry of entries) {
+		const folder = join(workspaces, entry);
+		try {
+			if (resolve(readFileSync(join(folder, ".momo-repo"), "utf8").trim()) === resolve(main)) ours.add(folder);
+		} catch {
+			// Not a repository's folder.
+		}
+	}
 	return cwd =>
 		cwd === main ||
 		cwd.startsWith(`${main}/`) ||
+		ours.has(resolve(dirname(cwd))) ||
 		(repoId !== undefined && /\/\.omp\/wt\/[^/]+$/.test(cwd) && cwd.endsWith(repoId));
 }
 

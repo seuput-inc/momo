@@ -1498,8 +1498,10 @@ pub(super) struct AgentBackend {
     /// Live `(approval_mode, allow_session_grants)` shared with in-flight start / switch /
     /// lazy-start tasks so a policy change during startup is applied before any prompt runs (#9).
     approval_policy_shared: Arc<StdMutex<(ApprovalMode, bool)>>,
-    /// Host OMP agent directory (`~/.omp/agent`) for persisting `tools.approvalMode` on non-OMP tabs.
+    /// The external omp's agent folder (`~/.omp/agent`): only read, once, for an approval mode an older Momo kept there.
     pub agent_dir: Option<PathBuf>,
+    /// Momo's `prefs.json`, where `tools.approvalMode` of non-OMP tabs persists (`paths::APPROVAL_MODE_PREF`).
+    pub approval_prefs: Option<PathBuf>,
     /// Approval cards open for the active session, by card id: the backend holds each action
     /// until the person's answer reaches it (`answer_approval`) or the card is withdrawn and the
     /// action declined (`withdraw_approvals`).
@@ -1590,6 +1592,7 @@ impl AgentBackend {
             approval_update_lock: Arc::new(AsyncMutex::new(())),
             approval_policy_shared: Arc::new(StdMutex::new((ApprovalMode::Ask, true))),
             agent_dir: None,
+            approval_prefs: None,
             approvals: HashMap::new(),
             turn_state: Arc::new(StdMutex::new(TurnGenState::default())),
             start_epoch: Arc::new(AtomicU64::new(0)),
@@ -3884,7 +3887,7 @@ impl AgentBackend {
                     let session = Arc::clone(&active.session);
                     let update_lock = Arc::clone(&self.approval_update_lock);
                     let policy_shared = Arc::clone(&self.approval_policy_shared);
-                    let agent_dir = self.agent_dir.clone();
+                    let approval_prefs = self.approval_prefs.clone();
                     let canonical_bg = canonical.clone();
                     let reply = reply.take();
                     tokio::spawn(async move {
@@ -3901,9 +3904,9 @@ impl AgentBackend {
                             .await
                         {
                             Ok(()) => {
-                                if let Some(dir) = agent_dir.as_deref()
-                                    && let Err(err) = crate::prefs::powers::write_approval_mode(
-                                        dir,
+                                if let Some(file) = approval_prefs.as_deref()
+                                    && let Err(err) = crate::prefs::powers::write_momo_approval_mode(
+                                        file,
                                         &canonical_bg,
                                     )
                                 {
@@ -3940,8 +3943,9 @@ impl AgentBackend {
                     });
                     return Ok(DispatchOutcome::Deferred);
                 }
-                if let Some(dir) = self.agent_dir.as_deref()
-                    && let Err(err) = crate::prefs::powers::write_approval_mode(dir, &canonical)
+                if let Some(file) = self.approval_prefs.as_deref()
+                    && let Err(err) =
+                        crate::prefs::powers::write_momo_approval_mode(file, &canonical)
                 {
                     return Err(Fault::new("io", err));
                 }
@@ -8994,11 +8998,14 @@ the task"
         let dir = tempfile::tempdir().unwrap();
         let agy = BackendId::ProviderCli(crate::agent::ProviderCliKind::Antigravity);
         let mut backend = AgentBackend::new(agy, None, None, None);
-        backend.agent_dir = Some(dir.path().to_path_buf());
+        let prefs = dir.path().join("prefs.json");
+        backend.agent_dir = Some(dir.path().join(".omp").join("agent"));
+        backend.approval_prefs = Some(prefs.clone());
         let (inbox, _rx) = mpsc::unbounded_channel();
         let mut no_reply = None;
 
-        // set_setting("tools.approvalMode", "yolo") switches to FullAccess and persists to config.yml.
+        // set_setting("tools.approvalMode", "yolo") switches to FullAccess and persists to Momo's prefs, never to omp's
+        // config.yml.
         let outcome = backend
             .dispatch_command(
                 &json!({
@@ -9023,12 +9030,13 @@ the task"
         assert_eq!(resp["data"]["value"], "yolo");
         assert_eq!(backend.approval_mode, ApprovalMode::FullAccess);
         assert_eq!(
-            crate::prefs::powers::read_approval_mode(dir.path()),
+            crate::prefs::powers::momo_approval_mode(Some(&prefs), None),
             crate::prefs::powers::ApprovalModeConfig::Set("yolo".to_owned())
         );
+        assert!(!dir.path().join(".omp").exists());
 
         // B7: Non-stock "read-only" is rejected on `set_setting("tools.approvalMode")` and leaves
-        // both in-memory state and `config.yml` untouched.
+        // both in-memory state and the stored mode untouched.
         let ro_err = backend
             .dispatch_command(
                 &json!({
@@ -9099,9 +9107,10 @@ the task"
         assert_eq!(get_resp["data"]["values"]["tools.approvalMode"], "yolo");
 
         // B6: Failed disk persistence leaves in-memory state unchanged (transactional).
-        let bad_dir = dir.path().join("not-a-dir");
-        std::fs::write(&bad_dir, "blocking file").unwrap();
-        backend.agent_dir = Some(bad_dir);
+        // A prefs.json that is a folder cannot be read, on every platform.
+        let bad_prefs = dir.path().join("blocked").join("prefs.json");
+        std::fs::create_dir_all(&bad_prefs).unwrap();
+        backend.approval_prefs = Some(bad_prefs);
         let io_err = backend
             .dispatch_command(
                 &json!({
@@ -9184,11 +9193,12 @@ the task"
         assert_eq!(withdrawn[0]["targetId"], open_card[0]["id"]);
         assert_eq!(log.recv().await.unwrap(), "req-withdraw:deny");
 
-        // B6: Active backend failure during `set_setting` does NOT mutate lane state or config.yml.
+        // B6: Active backend failure during `set_setting` does NOT mutate lane state or the stored mode.
         let active_dir = tempfile::tempdir().unwrap();
-        crate::prefs::powers::write_approval_mode(active_dir.path(), "yolo").unwrap();
+        let active_prefs = active_dir.path().join("prefs.json");
+        crate::prefs::powers::write_momo_approval_mode(&active_prefs, "yolo").unwrap();
         let (mut failing_lane, _flog) = approval_backend(true);
-        failing_lane.agent_dir = Some(active_dir.path().to_path_buf());
+        failing_lane.approval_prefs = Some(active_prefs.clone());
         failing_lane.set_approval_setting("yolo");
         // MockApprovalAdapter uses default `set_approval_mode` -> Err(unsupported_capability).
         let (finbox, mut frx) = mpsc::unbounded_channel();
@@ -9219,7 +9229,7 @@ the task"
         assert!(result.is_err(), "unsupported adapter must fail set_setting");
         assert_eq!(failing_lane.approval_setting_value(), "yolo");
         assert_eq!(
-            crate::prefs::powers::read_approval_mode(active_dir.path()),
+            crate::prefs::powers::momo_approval_mode(Some(&active_prefs), None),
             crate::prefs::powers::ApprovalModeConfig::Set("yolo".to_owned())
         );
 

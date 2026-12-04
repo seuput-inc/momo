@@ -8,8 +8,9 @@
  */
 
 import { access } from "node:fs/promises";
-import { basename, isAbsolute, posix, relative, resolve, sep } from "node:path";
+import { basename, isAbsolute, join, posix, relative, resolve, sep } from "node:path";
 import type { AutopilotAction, AutopilotStatus } from "../../../resources/gui-bridge/modes/autopilot-contracts";
+import { isWithinSessionsRoot } from "../../../resources/gui-bridge/stock-helper/session-path";
 import { ipcBackendsEqual } from "../../shared/account-channels";
 import { parseIpcAgentBackendId } from "../../shared/agent-backend-channels";
 import {
@@ -57,6 +58,7 @@ import type {
 	SessionInfo,
 } from "../../shared/ipc-types";
 import { IPC_COMMANDS } from "../../shared/ipc-types";
+import { AGENT_BRANCH_PREFIX } from "../../shared/project-origin";
 import { MAX_RPC_COMMAND_TIMEOUT_MS } from "../../shared/rpc-client";
 import {
 	type AgentMessage,
@@ -72,11 +74,12 @@ import {
 } from "../../shared/rpc-types";
 import type { SessionSummary, VersionedSummaries } from "../../shared/session-summary";
 import type { FamilyEdits } from "../../shared/turn-edits";
+import { agentDir } from "../agent-paths";
 import type { HostBotsRoomPost, HostBotsUpdate } from "../bots";
 import { CoreError, core } from "../core/process";
 import { deletedSessions } from "../deleted-sessions";
 import { discardOpenedWorktree } from "../disk/saved-worktrees";
-import { createWorktree, tablessWorktreeBridge, WORKTREE_COMMAND_BUDGETS_MS } from "../local/git/worktree";
+import { createWorktree, WORKTREE_COMMAND_BUDGETS_MS } from "../local/git/worktree";
 import { describePreparation, MERGE_HOOKS_BUDGET_MS, SETUP_TIMEOUT_MS } from "../local/git/worktree-seed";
 import { type AgentSessionRow, agentSessionRows } from "../remote/agent-session-list";
 import {
@@ -94,6 +97,7 @@ import { SUPERVISOR_STOPPED_CODE } from "../setup/supervisor";
 import type { ControlTabInfo, SidecarPool, TabActivity } from "../sidecar-pool";
 import type { SidecarLike } from "../sidecar-types";
 import { nextSnowflake } from "../snowflake";
+import { stockHelperRequest } from "../stock-helper";
 import { recordTurnStop } from "../turn-stop-log";
 import { type ClientWindow, isWebWindow } from "../web/client-window";
 import type { FileEditReports, FileEditTarget } from "../web/file-edit-reports";
@@ -140,7 +144,7 @@ import {
 
 /** A confirmation card waits for the person this long. */
 export const CARD_TIMEOUT_MS = 10 * 60_000;
-const WORKTREE_PREFIX = "omp/agent/";
+const WORKTREE_PREFIX = AGENT_BRANCH_PREFIX;
 /** A receiver's bridge answers which messages its journal holds within this (a socket request, no omp command queue). */
 const SENT_MARKS_TIMEOUT_MS = 8_000;
 /** After a new session's first prompt was answered, long enough for its turn to reach the relaunch marker. */
@@ -199,6 +203,70 @@ function tabsIn(pool: Pick<SidecarPool, "controlTabs">, folder: string) {
 		}
 	}
 	return [...tabs.values()];
+}
+
+export async function relocateBot(
+	deps: Pick<AgentControlHostDeps, "pool" | "moveSession" | "sessions">,
+	from: string,
+	to: string,
+	sessions: string[],
+	preflight = false,
+): Promise<Record<string, string>> {
+	const moveStored = deps.moveSession;
+	const rows = tabsIn(deps.pool, from);
+	if (rows.some(row => relative(from, row.cwd) || (row.backend && row.backend.kind !== "omp")))
+		throw new Error("A chat in this folder cannot be relocated.");
+	if (!preflight && rows.some(row => row.sessionPath && !sessions.includes(row.sessionPath)))
+		throw new Error("A chat changed after the folder move was checked.");
+	const moved: Record<string, string> = {};
+	let stored: SessionInfo[] | null = null;
+	for (const sessionPath of new Set([...sessions, ...rows.flatMap(row => row.sessionPath ?? [])])) {
+		if (!moveStored) throw new Error("Sessions cannot be moved on this computer.");
+		const sessionsRoot = join(agentDir(), "sessions");
+		if (!isWithinSessionsRoot(sessionPath, sessionsRoot)) throw new Error("Not a movable omp session.");
+		if (preflight) {
+			moved[sessionPath] = await stockHelperRequest<string>("sessions.planMove", {
+				sessionsRoot,
+				sessionPath,
+				cwd: to,
+			});
+			continue;
+		}
+		const exists = await access(sessionPath).then(
+			() => true,
+			(error: NodeJS.ErrnoException) => {
+				if (error.code === "ENOENT") return false;
+				throw error;
+			},
+		);
+		let file: string;
+		if (exists) {
+			file = await moveStored(sessionPath, to);
+		} else {
+			// A prior pass may have moved the journal before it updated the registry.
+			stored ??= (await deps.sessions?.list()) ?? [];
+			const name = basename(sessionPath);
+			const found = stored.filter(
+				info => info.cwd === to && basename(info.path) === name && name.endsWith(`_${info.id}.jsonl`),
+			);
+			if (found.length !== 1) throw new Error(`Cannot locate the moved session ${sessionPath} in ${to}.`);
+			file = found[0].path;
+			await access(file);
+		}
+		moved[sessionPath] = file;
+	}
+	if (preflight) {
+		if (new Set(Object.values(moved)).size !== Object.keys(moved).length)
+			throw new Error("Two sessions share a destination.");
+		return moved;
+	}
+	for (const [source, file] of Object.entries(moved)) {
+		const owner = deps.pool.sessionOwner(source);
+		if (owner) deps.pool.sidecarOf(owner.tabId)?.restart(to, file);
+	}
+	// A new chat there nobody wrote to yet holds no session: it starts again in `to`.
+	for (const row of rows) if (!row.sessionPath) deps.pool.sidecarOf(row.tabId)?.restart(to);
+	return moved;
 }
 
 /** What a session does now, by its summary (the one rows read); unknown before its omp is up. */
@@ -391,7 +459,7 @@ function gitRef(worktree: WorktreeRef): WorktreeRef {
 	return { path: worktree.path, branch: worktree.branch, baseCwd: worktree.baseCwd };
 }
 
-/** `omp/agent/<name>` from a branch the agent chose: the prefix (through the last `/`) and the name. */
+/** `momo/agent/<name>` from a branch the agent chose: the prefix (through the last `/`) and the name. */
 export function splitBranch(branch: string | undefined, slug: string): { branchPrefix: string; name: string } {
 	if (!branch) return { branchPrefix: WORKTREE_PREFIX, name: slug };
 	const at = branch.lastIndexOf("/");
@@ -1224,7 +1292,7 @@ export class AgentControlRuntime {
 		input: WorktreeInput,
 		itemTab?: string,
 	): Promise<RpcWorktreeCreateResult> {
-		if (!device) return createWorktree(input.baseCwd, input, tablessWorktreeBridge);
+		if (!device) return createWorktree(input.baseCwd, input);
 		const reply = await this.#remote().request<unknown>(
 			device,
 			itemTab ? "host.item.worktree" : GIT_METHODS.worktreeCreate,
@@ -1722,44 +1790,20 @@ export class AgentControlRuntime {
 				)
 					throw new Error(`A chat started in ${folder} while it was being released.`);
 			},
-			relocateBot: async (from, to, sessions) => {
-				const moveStored = deps.moveSession;
-				if (!moveStored) throw new Error("Sessions cannot be moved on this computer.");
-				const rows = tabsIn(deps.pool, from).filter(row => !relative(from, row.cwd));
-				const moved: Record<string, string> = {};
-				let stored: SessionInfo[] | null = null;
-				for (const sessionPath of new Set([...sessions, ...rows.flatMap(row => row.sessionPath ?? [])])) {
-					const exists = await access(sessionPath).then(
-						() => true,
-						(error: NodeJS.ErrnoException) => {
-							if (error.code === "ENOENT") return false;
-							throw error;
-						},
-					);
-					let file: string;
-					if (exists) {
-						file = await moveStored(sessionPath, to);
-					} else {
-						// A prior pass may have moved the journal before it updated the registry.
-						stored ??= (await deps.sessions?.list()) ?? [];
-						const name = basename(sessionPath);
-						const found = stored.filter(
-							info => info.cwd === to && basename(info.path) === name && name.endsWith(`_${info.id}.jsonl`),
-						);
-						if (found.length !== 1) throw new Error(`Cannot locate the moved session ${sessionPath} in ${to}.`);
-						file = found[0].path;
-						await access(file);
-					}
-					moved[sessionPath] = file;
-				}
-				for (const [source, file] of Object.entries(moved)) {
-					const owner = deps.pool.sessionOwner(source);
-					if (owner) deps.pool.sidecarOf(owner.tabId)?.restart(to, file);
-				}
-				// A new chat there nobody wrote to yet holds no session: it starts again in `to`.
-				for (const row of rows) if (!row.sessionPath) deps.pool.sidecarOf(row.tabId)?.restart(to);
-				return moved;
+			restoreBotSession: async (session, cwd) => {
+				if (!deps.moveSession) throw new Error("Sessions cannot be moved on this computer.");
+				return deps.moveSession(session, cwd);
 			},
+			restartBotTabs: (from, to, folder, paths) => {
+				for (const root of [from, to]) {
+					for (const row of tabsIn(deps.pool, root)) {
+						if (relative(root, row.cwd)) continue;
+						const path = row.sessionPath;
+						deps.pool.sidecarOf(row.tabId)?.restart(folder, path ? (paths[path] ?? path) : undefined);
+					}
+				}
+			},
+			relocateBot: (from, to, sessions, preflight) => relocateBot(deps, from, to, sessions, preflight),
 			branchFacts: (worktree, device) =>
 				this.#git<BranchFacts>(device, GIT_METHODS.facts, { worktree: gitRef(worktree) }, () =>
 					branchFacts(worktree),

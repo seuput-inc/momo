@@ -454,7 +454,7 @@ export const ko: Record<string, string> = {
 	"settings.worktrees": "워크트리",
 	"settings.worktreeBranchPrefix": "워크트리 브랜치 접두사",
 	"settings.worktreeBranchPrefix.desc":
-		"새 워크트리 탭과 세션 워크트리의 브랜치가 이 이름으로 시작해요. 비워 두면 omp/gui/와 wt/를 써요.",
+		"새 워크트리 탭과 세션 워크트리의 브랜치가 이 이름으로 시작해요. 비워 두면 momo/와 wt/를 써요.",
 	"settings.worktreeBranchPrefix.example": "예: {branch}",
 	"settings.worktreeBranchPrefix.invalid":
 		"영문, 숫자, . _ - /만 쓰고 /, -, _ 중 하나로 끝내세요. 폴더 이름은 점으로 시작할 수 없어요.",
@@ -5320,10 +5320,8 @@ export const ko: Record<string, string> = {
 	"bridgeHealth.feature.modelChoice": "대체 모델이 답하는 동안 입력창에 선택한 모델 유지",
 	"bridgeHealth.feature.inputHistory": "공유 프롬프트 기록",
 	"bridgeHealth.feature.accountPools": "에이전트 계정 풀",
-	"bridgeHealth.feature.worktreeLocation": "워크트리 위치",
 	"bridgeHealth.feature.prCheckout": "풀 리퀘스트를 워크트리로 체크아웃",
 	"bridgeHealth.feature.worktreeLifecycle": "세션별 워크트리",
-	"bridgeHealth.feature.worktreeBase": "세션 밖에서 읽는 워크트리 위치",
 	"bridgeHealth.feature.resetPasses": "초기화권",
 	"bridgeHealth.feature.streamMetadata": "읽기 묶음과 토큰 속도",
 	"bridgeHealth.feature.agentBrowser": "미리보기에서 에이전트 브라우징",

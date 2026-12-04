@@ -6,7 +6,6 @@ import { LocalCommandError } from "./local/types";
 import { listOrphanWorktrees, removeOrphanWorktree } from "./worktree-orphans";
 import {
 	addWorktree,
-	bridge,
 	byBranch,
 	commitIn,
 	deps,
@@ -116,7 +115,6 @@ describe("removeOrphanWorktree", () => {
 			let reads = 0;
 			// The tab opens between the removal's listing (its first look at the open sessions) and git's deletion.
 			const racing = {
-				bridge,
 				openFolders: () => {
 					const now = [...open];
 					if (++reads === 1) queueMicrotask(() => open.push(target));

@@ -8,6 +8,7 @@
 import { agentMessageSender } from "./agent-control";
 import { type BotRowOwners, botChatFolder, botFolderOf, orphanBotRow } from "./bot-row-owners";
 import type { SessionInfo, SessionKind } from "./ipc-types";
+import { isChatWorkspace } from "./momo-paths";
 import { isMomoWorktreeFolder, type WorktreeKind } from "./project-origin";
 import {
 	findSessionTab,
@@ -192,11 +193,11 @@ export interface SidebarRows {
 export const CHATS_ORDER_KEY = "\u0000chats";
 
 /**
- * A chat, or a session in that machine's no-project workspace (`~/.omp/work`), is one of its chats (the Chats
- * section); everything else sits under its project.
+ * A chat, or a session in that machine's no-project workspace (`~/momo/chats`, or the `~/.omp/work` an older Momo
+ * used, `isChatWorkspace`), is one of its chats (the Chats section); everything else sits under its project.
  */
 export function isChatSession(session: { kind?: SessionKind; cwd: string }, workspace: string | null): boolean {
-	return session.kind === "chat" || (workspace !== null && session.cwd === workspace);
+	return session.kind === "chat" || isChatWorkspace(session.cwd, workspace);
 }
 
 /**

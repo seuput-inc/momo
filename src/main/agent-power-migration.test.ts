@@ -1,6 +1,6 @@
 // The one-time "every agent power on" migration, run by the core (crates/core/src/prefs/powers.rs) on a real prefs
 // file: what a launch's `prefsStore()` sees, read the way each consumer resolves its switch.
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
@@ -95,5 +95,13 @@ describe("the agent-power migration", () => {
 		expect(report?.error).toContain("config.yml is not valid YAML");
 		expect(readFileSync(join(agentDir, "config.yml"), "utf8")).toBe("a: [unclosed\n");
 		expect(store.migrateAgentPowers(agentDir)).toBeNull();
+	});
+
+	it("without omp's agent folder migrates only the prefs and makes nothing of omp's", () => {
+		const { store, agentDir } = profile({ [ECC_PREF]: false });
+		rmSync(agentDir, { recursive: true });
+		expect(store.migrateAgentPowers(null)).toEqual({ prefs: [ECC_PREF], stock: [] });
+		expect(resolved(store)).toEqual(ALL_ON);
+		expect(existsSync(agentDir)).toBe(false);
 	});
 });

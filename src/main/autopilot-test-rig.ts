@@ -280,13 +280,8 @@ export function build(
 			if (command.type !== "worktree_create") throw new Error("unexpected dispatch");
 			if (command.branch) {
 				// A branch the caller names goes through the real `worktree_create`.
-				const bridge = { request: async <T>() => ({ root: path.join(tmp, "wts"), hash: "abc1234" }) as T };
 				try {
-					const made = await createWorktree(
-						main,
-						{ name: command.name, baseCwd: main, branch: command.branch },
-						bridge,
-					);
+					const made = await createWorktree(main, { name: command.name, baseCwd: main, branch: command.branch });
 					return { type: "response", success: true, data: made } as RpcResponse;
 				} catch (error) {
 					return { type: "response", success: false, error: String(error) } as RpcResponse;

@@ -1014,7 +1014,7 @@ pub(super) async fn drop_landed_remote(
     let (fetch_urls, push_urls) = (urls(false).await?, urls(true).await?);
     let push_elsewhere = fetch_urls.len() != 1 || fetch_urls != push_urls;
     let RemoteBase { base, protected } = if accepted_on_dev.is_some() {
-        if !branch.starts_with("omp/agent/") {
+        if !super::agent_branch(branch) {
             return kept(RemoteOutcome::Base, "not an agent work branch".to_owned());
         }
         let primary = read::primary_root(git, cwd).await?;

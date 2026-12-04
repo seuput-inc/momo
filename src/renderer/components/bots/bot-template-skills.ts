@@ -1,7 +1,7 @@
 /**
  * The small skills the bot templates come with (Orca ships its own thirteen, `bot-template-view.ts:12-32`; these are
- * written anew for omp): each becomes `.omp/skills/<id>/SKILL.md` in the new bot's folder, which omp loads as a project
- * skill. Agent-facing, so English.
+ * written anew for omp): each becomes `skills/<id>/SKILL.md` in the new bot's folder, which its chats load on every
+ * runtime (the core's `bot_launch` and the bot section). Agent-facing, so English.
  */
 
 const skill = (name: string, description: string, body: string) =>

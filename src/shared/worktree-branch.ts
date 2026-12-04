@@ -1,12 +1,13 @@
 /**
  * Settings › Project folders › Worktree branch prefix (C82): what new worktree
- * branches start with. Unset keeps the defaults: `omp/gui/<name>` for a
- * worktree tab and stock's `wt/<timestamp>` for a session worktree
- * (`worktree.onStart`). Read in the renderer (preview, worktree_create), in
+ * branches start with. Unset keeps the defaults: `momo/<name>` for a
+ * worktree tab (an older Momo's were `omp/gui/<name>`; a prefix the person set,
+ * that one included, stays theirs) and stock's `wt/<timestamp>` for a session
+ * worktree (`worktree.onStart`). Read in the renderer (preview, worktree_create), in
  * main (the session-worktree start) and checked again where the branch is made.
  */
 export const WORKTREE_BRANCH_PREFIX_PREF = "worktreeBranchPrefix";
-export const GUI_WORKTREE_BRANCH_PREFIX = "omp/gui/";
+export const GUI_WORKTREE_BRANCH_PREFIX = "momo/";
 export const WORKTREE_BRANCH_PREFIX_MAX = 40;
 
 /**

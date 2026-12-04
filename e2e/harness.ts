@@ -17,7 +17,7 @@ import { writeFakeOmp } from "../src/main/test-fake-omp";
 import { withoutGitSelectors } from "../src/shared/git-env";
 import type { SetupItemId } from "../src/shared/setup";
 import { seedOmpAccount } from "./fixture/account-seed";
-import { exitShellApp, launchShell } from "./fixture/shell-launch";
+import { exitShellApp, launchShell, testMomoHome } from "./fixture/shell-launch";
 
 /** Whether this computer draws the Mica backdrop (Windows 11 22H2, build 22621): only there does a window get it. */
 export function windowsDrawsMica(): boolean {
@@ -169,6 +169,8 @@ export async function appLaunchOptions(
 	for (const [key, value] of Object.entries(env)) {
 		if (value !== undefined && key !== "ELECTRON_RUN_AS_NODE") launchEnv[key] = value;
 	}
+	// Momo's own folders stay in the test's home, as `launchShell` keeps them; a launch that skips it gets the same.
+	launchEnv.OMP_GUI_TEST_MOMO_HOME = testMomoHome(launchEnv, options.desktop);
 	const entry = assertAppBuilt();
 	return {
 		args: [entry, options.project, `--user-data-dir=${options.desktop}`, ...(options.args ?? [])],

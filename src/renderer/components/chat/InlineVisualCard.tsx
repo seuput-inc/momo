@@ -193,7 +193,6 @@ function SandboxedVisualFrame({ html, title, themeCss, fillModal = false }: Visu
 interface LoadedVisualState {
 	status: "loading" | "ready" | "error";
 	html: string;
-	resolvedPath?: string;
 }
 
 export interface InlineVisualCardProps {
@@ -231,17 +230,14 @@ export const InlineVisualCard = memo(function InlineVisualCard({ spec, className
 				if (!cancelled) setLoaded({ status: "error", html: "" });
 				return;
 			}
-			const candidates = [spec.file, `.omp/visuals/${spec.file}`];
-			for (const candidate of candidates) {
-				try {
-					const res = await fsApi.read(candidate, MAX_VISUAL_FILE_BYTES, tabId ?? undefined);
-					if (res?.ok && !res.binary && typeof res.content === "string" && res.content.trim().length > 0) {
-						if (!cancelled) setLoaded({ status: "ready", html: res.content, resolvedPath: candidate });
-						return;
-					}
-				} catch {
-					// Try next candidate path before marking unavailable.
+			try {
+				const res = await fsApi.read(spec.file, MAX_VISUAL_FILE_BYTES, tabId ?? undefined);
+				if (res?.ok && !res.binary && typeof res.content === "string" && res.content.trim().length > 0) {
+					if (!cancelled) setLoaded({ status: "ready", html: res.content });
+					return;
 				}
+			} catch {
+				// Unreadable: marked unavailable below.
 			}
 			if (!cancelled) setLoaded({ status: "error", html: "" });
 		};
@@ -253,7 +249,7 @@ export const InlineVisualCard = memo(function InlineVisualCard({ spec, className
 	}, [spec, tabId]);
 
 	const title = spec.title ?? (spec.kind === "file" ? spec.file : "Visual");
-	const canOpenFile = spec.kind === "file" && (loaded.resolvedPath ?? spec.file);
+	const canOpenFile = spec.kind === "file" && spec.file;
 
 	const openInViewer = () => {
 		if (!canOpenFile) return;
@@ -290,7 +286,7 @@ export const InlineVisualCard = memo(function InlineVisualCard({ spec, className
 					</FigureHeader>
 					<div className="px-3.5 py-3 text-sc-sm text-(--sc-text-muted)">
 						{spec.kind === "file" ? (
-							<FileLineChip path={loaded.resolvedPath ?? spec.file} />
+							<FileLineChip path={spec.file} />
 						) : (
 							<span className="font-mono text-sc-xs text-(--sc-text-secondary)">{title}</span>
 						)}

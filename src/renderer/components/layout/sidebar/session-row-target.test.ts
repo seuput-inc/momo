@@ -13,6 +13,11 @@ describe("a row's branch on a short line", () => {
 		expect(headParts(branch("omp/agent/settings-panel-dark"))).toMatchObject({ tail: "-dark", floor: "…/s…-dark" });
 	});
 
+	it("shortens today's and an older Momo's agent prefix alike", () => {
+		expect(headParts(branch("momo/agent/settings-panel-light"))).toMatchObject({ body: "…/settings-panel" });
+		expect(headParts(branch("omp/agent/settings-panel-light"))).toMatchObject({ body: "…/settings-panel" });
+	});
+
 	it("cuts the end of a name whose last segment is a date stamp or too long to keep", () => {
 		expect(headParts(branch("omp/agent/session-rows-ui-20261119"))).toEqual({
 			body: "…/session-rows-ui-20261119",

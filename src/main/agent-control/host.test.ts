@@ -30,9 +30,10 @@ import { gitSync, initRepo } from "../local/git/test-repos";
 import { WORKTREE_COMMAND_BUDGETS_MS } from "../local/git/worktree";
 import { SchedulesCommandParams, SchedulesCreateParams } from "../remote/app-protocol";
 import type { ScheduleService } from "../schedules";
+import * as stock from "../stock-helper";
 import type { ClientWindow } from "../web/client-window";
 import { FileEditReports, type FileEdits, type FileEditTarget } from "../web/file-edit-reports";
-import { type AgentControlHostDeps, AgentControlRuntime, splitBranch } from "./host";
+import { type AgentControlHostDeps, AgentControlRuntime, relocateBot, splitBranch } from "./host";
 import type { ToolOutcome } from "./service";
 
 const ok = (data: unknown = {}): RpcResponse => ({ type: "response", success: true, data }) as RpcResponse;
@@ -241,7 +242,7 @@ function setup(
 			commands.push({ tabId, command, win: target });
 			if (command.type === "agent_control_mail") log.push(`mail:${tabId}`);
 			if (command.type === "worktree_create")
-				return ok({ path: "/wt/agent-1", branch: "omp/agent/agent-1", baseCwd: "/repo" });
+				return ok({ path: "/wt/agent-1", branch: "momo/agent/agent-1", baseCwd: "/repo" });
 			if (command.type === "agent_control_confirm") return ok({ approved: true });
 			if (command.type === "agent_control_attachment") {
 				const read = options.reads?.[command.path ?? ""];
@@ -315,6 +316,39 @@ function setup(
 }
 
 describe("AgentControlRuntime", () => {
+	it("checks every bot journal before a rename and bypasses stock for an empty bot", async () => {
+		const root = await fs.mkdtemp(path.join(os.tmpdir(), "momo-bot-move-"));
+		onTestFinished(() => fs.rm(root, { recursive: true, force: true }));
+		vi.stubEnv("PI_CODING_AGENT_DIR", root);
+		onTestFinished(() => {
+			vi.unstubAllEnvs();
+		});
+		const { deps } = setup();
+		const helper = vi.spyOn(stock, "stockHelperRequest").mockRejectedValue(new Error("omp unavailable"));
+		onTestFinished(() => helper.mockRestore());
+		const from = path.join(root, "old"),
+			to = path.join(root, "new");
+		for (const preflight of [true, false]) expect(await relocateBot(deps, from, to, [], preflight)).toEqual({});
+		const moveSession = vi.fn().mockRejectedValue(new Error("omp unavailable"));
+		const host = { ...deps, moveSession };
+		for (const id of ["direct:123", "cli-thread", path.join(root, "outside.jsonl")]) {
+			for (const preflight of [true, false])
+				await expect(relocateBot(host, from, to, [id], preflight)).rejects.toThrow("Not a movable");
+		}
+		const native = setup({
+			tabs: [{ tabId: "native", cwd: from, backend: { kind: "direct_api", provider: "open_ai" } }],
+		}).deps;
+		await expect(relocateBot(native, from, to, [], true)).rejects.toThrow("cannot be relocated");
+		expect(helper).not.toHaveBeenCalled();
+		expect(moveSession).not.toHaveBeenCalled();
+		const journal = path.join(root, "sessions", "first.jsonl");
+		await fs.mkdir(path.dirname(journal));
+		await fs.writeFile(journal, JSON.stringify({ type: "session", id: "first", cwd: from }));
+		await expect(relocateBot(host, from, to, [journal], true)).rejects.toThrow("omp unavailable");
+		expect(moveSession).not.toHaveBeenCalled();
+		await expect(relocateBot(host, from, to, [journal])).rejects.toThrow("omp unavailable");
+	});
+
 	it("does not delete a bot worker when stopping its turn fails", async () => {
 		const { runtime, deps } = setup();
 		vi.mocked(deps.stopSessionTurns).mockRejectedValue(new Error("still running"));
@@ -384,8 +418,8 @@ describe("AgentControlRuntime", () => {
 		expect(deps.deleteSession).not.toHaveBeenCalled();
 	});
 
-	it("splits an agent-chosen branch into prefix and name, defaulting to omp/agent/", () => {
-		expect(splitBranch(undefined, "agent-1")).toEqual({ branchPrefix: "omp/agent/", name: "agent-1" });
+	it("splits an agent-chosen branch into prefix and name, defaulting to momo/agent/", () => {
+		expect(splitBranch(undefined, "agent-1")).toEqual({ branchPrefix: "momo/agent/", name: "agent-1" });
 		expect(splitBranch("feat/login/part-a", "x")).toEqual({ branchPrefix: "feat/login/", name: "part-a" });
 		expect(splitBranch("solo", "x")).toEqual({ branchPrefix: "", name: "solo" });
 	});
@@ -675,15 +709,15 @@ describe("AgentControlRuntime", () => {
 		});
 	});
 
-	it("opens a session in a worktree through worktree_create with the omp/agent/ prefix and binds the tab to it", async () => {
+	it("opens a session in a worktree through worktree_create with the momo/agent/ prefix and binds the tab to it", async () => {
 		const { runtime, win, commands, spawned } = setup();
 		const outcome = await runtime.run(win, "main0001", T.open, { worktree: true });
 		expect(outcome.isError).toBe(true); // the fake pool never reports the new tab, so readiness fails: the spawn path is what is checked
 		const create = commands.find(entry => entry.command.type === "worktree_create");
-		expect(create?.command).toMatchObject({ baseCwd: "/repo", baseRef: null, branchPrefix: "omp/agent/" });
+		expect(create?.command).toMatchObject({ baseCwd: "/repo", baseRef: null, branchPrefix: "momo/agent/" });
 		expect(spawned[0]).toMatchObject({
 			cwd: "/wt/agent-1",
-			worktree: { path: "/wt/agent-1", branch: "omp/agent/agent-1" },
+			worktree: { path: "/wt/agent-1", branch: "momo/agent/agent-1" },
 		});
 		expect(runtime.parentOf("new00003")).toEqual({ callerTabId: "main0001" });
 	});

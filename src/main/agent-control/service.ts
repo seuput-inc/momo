@@ -243,7 +243,7 @@ export interface ControlDevice {
 export interface SpawnRequest {
 	itemOpen?: { item: string; generation: number; effectKey: string };
 	folder?: string;
-	/** A git worktree for the new session (`omp/agent/<slug>` branch off `base`, default the caller's HEAD). */
+	/** A git worktree for the new session (`momo/agent/<slug>` branch off `base`, default the caller's HEAD). */
 	worktree?: { branch?: string; base?: string };
 	/** Where it runs: absent = the caller's machine, null = this computer, an id = that paired host. */
 	device?: string | null;
@@ -499,7 +499,9 @@ export interface AgentControlHost {
 	 * holds) there, starting a chat that holds one again on it in `to`, and restart a chat there that has no session yet.
 	 * Answers each session's file now, by its file before; rejects while one cannot move yet, to be asked again.
 	 */
-	relocateBot(from: string, to: string, sessions: string[]): Promise<Record<string, string>>;
+	restoreBotSession(session: string, folder: string): Promise<string>;
+	restartBotTabs(from: string, to: string, folder: string, paths: Record<string, string>): void;
+	relocateBot(from: string, to: string, sessions: string[], preflight?: boolean): Promise<Record<string, string>>;
 	/** Git facts of a session's worktree, read on `device` (absent = this computer). Rejects with a readable message. */
 	branchFacts(worktree: WorktreeRef, device?: string): Promise<BranchFacts>;
 	/**
@@ -705,7 +707,7 @@ export interface AgentControlFiles {
 	/** Bot registry and legacy items import path (beside items.sqlite3); absent: in memory only. */
 	bots?: string | null;
 	items?: string | null;
-	/** Where a new bot's folder goes (`~/.omp/bots`). */
+	/** Where a new bot's folder goes (`~/.momo/bots`; the core also manages an older Momo's `~/.omp/bots`). */
 	botsRoot?: string | null;
 }
 
@@ -1454,8 +1456,34 @@ export class AgentControl {
 			}) => coded(async () => (await host.cleanupBotSession(session, device ?? undefined, release)) ?? null),
 			"bots.release": ({ folder }: { folder: string }) =>
 				coded(async () => (await host.releaseFolder(folder)) ?? null),
-			"bots.relocate": ({ from, to, sessions }: { from: string; to: string; sessions: string[] }) =>
-				coded(() => host.relocateBot(from, to, sessions)),
+			"bots.restoreSession": ({ session, cwd }: { session: string; cwd: string }) =>
+				coded(() => host.restoreBotSession(session, cwd)),
+			"bots.restartTabs": ({
+				from,
+				to,
+				folder,
+				paths,
+			}: {
+				from: string;
+				to: string;
+				folder: string;
+				paths: Record<string, string>;
+			}) =>
+				coded(async () => {
+					host.restartBotTabs(from, to, folder, paths);
+					return null;
+				}),
+			"bots.relocate": ({
+				from,
+				to,
+				sessions,
+				preflight,
+			}: {
+				from: string;
+				to: string;
+				sessions: string[];
+				preflight?: boolean;
+			}) => coded(() => host.relocateBot(from, to, sessions, preflight)),
 			confirm: ({ callerTabId, title, message }: { callerTabId: string; title: string; message: string }) =>
 				coded(() => host.confirm(callerTabId, title, message)),
 			answer: ({

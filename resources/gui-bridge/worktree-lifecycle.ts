@@ -12,25 +12,12 @@
  * covers these internals; there is no older-version implementation fallback.
  * Literal specifiers, so omp maps them onto its loaded singletons (see health.ts).
  */
-import * as path from "node:path";
 import type { ToolSession } from "@oh-my-pi/pi-coding-agent/tools/index";
 import { guard } from "./health";
 import type { BridgeMethods } from "./types";
 
 // One guard per action (capabilities.ts): a missing internal refuses only the methods that use it.
 export const methods: BridgeMethods = {
-	...guard("worktreeLocation", {
-		/** Naming and authorization use the running stock process's worktree.base and Bun hash. */
-		"git.worktree_location": async (params, env) => {
-			const primaryRoot = (params as { primaryRoot?: unknown } | null)?.primaryRoot;
-			if (typeof primaryRoot !== "string" || !path.isAbsolute(primaryRoot) || primaryRoot.includes("\0")) {
-				throw new Error("primaryRoot must be an absolute path");
-			}
-			env.session();
-			const { getWorktreesDir, hashPath } = await import("./omp/pi-utils");
-			return { root: getWorktreesDir(), hash: hashPath(primaryRoot) };
-		},
-	}),
 	...guard("prCheckout", {
 		"git.pr_checkout": async (params, env) => {
 			const input = params as { number?: unknown; repo?: unknown } | null;

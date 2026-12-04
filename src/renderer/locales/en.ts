@@ -454,7 +454,7 @@ export const en: Record<string, string> = {
 	"settings.worktrees": "Worktrees",
 	"settings.worktreeBranchPrefix": "Worktree branch prefix",
 	"settings.worktreeBranchPrefix.desc":
-		"New worktree tabs and session worktrees start their branch with this. Leave it empty for omp/gui/ and wt/.",
+		"New worktree tabs and session worktrees start their branch with this. Leave it empty for momo/ and wt/.",
 	"settings.worktreeBranchPrefix.example": "Example: {branch}",
 	"settings.worktreeBranchPrefix.invalid":
 		"Use letters, digits, . _ - and /, end with /, - or _, and don't start a folder with a dot.",
@@ -5336,10 +5336,8 @@ export const en: Record<string, string> = {
 	"bridgeHealth.feature.modelChoice": "Your model stays on the composer while a fallback model answers",
 	"bridgeHealth.feature.inputHistory": "Shared prompt history",
 	"bridgeHealth.feature.accountPools": "Agent account pools",
-	"bridgeHealth.feature.worktreeLocation": "Worktree location",
 	"bridgeHealth.feature.prCheckout": "Check out a pull request into a worktree",
 	"bridgeHealth.feature.worktreeLifecycle": "Per-session worktrees",
-	"bridgeHealth.feature.worktreeBase": "Worktree location outside a session",
 	"bridgeHealth.feature.resetPasses": "Reset passes",
 	"bridgeHealth.feature.streamMetadata": "Read grouping and token rate",
 	"bridgeHealth.feature.agentBrowser": "Agent browsing in the preview",

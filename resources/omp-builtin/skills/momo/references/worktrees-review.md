@@ -1,6 +1,6 @@
 # Competing attempts in worktrees: compare, then merge
 
-1. Open each attempt with `worktree: true` (branch `omp/agent/<slug>`, its own checkout beside the repo, made on the computer the session runs on: with `device`, on that paired device next to its absolute `folder`). Its brief says: commit on your branch when done, run the tests, put the result in your final answer.
+1. Open each attempt with `worktree: true` (branch `momo/agent/<slug>`, its own checkout beside the repo, made on the computer the session runs on: with `device`, on that paired device next to its absolute `folder`). Its brief says: commit on your branch when done, run the tests, put the result in your final answer.
 2. Wait for all: `momo_session_result` with `sessions` and `wait`.
 3. `momo_compare` (`sessions`, default your worktree children): branch, commits ahead of the parent, changed files with +/−, uncommitted work, whether merging it would conflict and in which files (`git merge-tree`, nothing touched), the checks each transcript ran and the final answer. With `criteria` a judge model ranks them and names a winner: skill://momo/references/across.md. It runs no tests itself. Read a thin one with `momo_session_read`.
 4. Read each child's work inside its own worktree. A path in its answer that points into the main checkout is not where its work is; never edit there on its behalf.

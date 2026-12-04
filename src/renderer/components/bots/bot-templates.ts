@@ -1,7 +1,7 @@
 /**
  * The bot templates (Orca's catalog, `shared/bots/bot-template-catalog/*.ts` and `bot-templates.ts:1-130`, written
  * anew): what each starts with. A template is copied once into the new bot and never updated: its soul (`SOUL.md`:
- * what it watches, does and reports), its skills (`.omp/skills`), its routines (saved off, in Settings › Schedules,
+ * what it watches, does and reports), its skills (`skills/`), its routines (saved off, in Settings › Schedules,
  * once its home chat exists) and the events and connectors its first chat offers to set up. Its words for the person
  * (name, line, first chat, example) are locale keys `bots.template.<id>.*`; what the bot reads stays English.
  *

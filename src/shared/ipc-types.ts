@@ -2054,7 +2054,7 @@ export type SessionKind = "agent" | "chat";
  * spawn like `kind` (or, for `worktree.onStart`, before the tab's first
  * session reports ready); main-held so it survives renderer reloads. `name` is
  * the user-facing slug (chip label for untitled tabs), `branch` the created
- * omp/gui/<name> (or omp's wt/<timestamp>) ref, `baseCwd` the repo checkout the
+ * momo/<name> (or omp's wt/<timestamp>) ref, `baseCwd` the repo checkout the
  * worktree forked from, `path` the checkout itself — the one directory the
  * close prompt may remove (the tab's cwd follows session switches).
  */

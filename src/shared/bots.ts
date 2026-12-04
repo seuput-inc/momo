@@ -1,8 +1,8 @@
 /**
  * Bots and their items (Orca's local-first bot model on stock omp sessions; the owner's decision, 25 Nov 2026,
- * reversing the bot's removal in 0a5d4f0d7). A bot is a folder on this computer (`~/.omp/bots/<slug>` unless the
- * owner picks one) whose sessions are its chats: every session whose folder is the bot's is one of them, its home chat
- * the one the registry names. `SOUL.md` in the folder says who it is (the bot writes it on its first run); `MEMORY.md`
+ * reversing the bot's removal in 0a5d4f0d7). A bot is a folder on this computer (`~/.momo/bots/<slug>` unless the
+ * owner picks one, `momo-paths.ts`) whose sessions are its chats: every session whose folder is the bot's is one of
+ * them, its home chat the one the registry names. `SOUL.md` in the folder says who it is (the bot writes it on its first run); `MEMORY.md`
  * there is what it remembers. Items are what a bot works on for its owner and what it needs from them; a group is
  * bots the owner put together, talking with the owner in the group's room. The core's agent control holds all of it
  * (`native/momo/crates/core/src/agentctl`); this file is the contract main, the renderer and the tests share.
@@ -30,8 +30,6 @@ export interface ItemsV2Change {
 	reseed: boolean;
 }
 
-/** Where a new bot's folder goes, under the home folder, unless the owner picks one. */
-export const BOTS_FOLDER = ".omp/bots";
 /** Days an open item may go untouched before it reads as stale, unless the bot says otherwise. */
 export const ITEM_STALE_DAYS = 7;
 /** Days a closed item stays in the state after it closed. */
@@ -390,7 +388,7 @@ export interface Room {
 export const ROOM_NAME_MAX = 80;
 export const ROOM_POST_MAX = 20_000;
 
-/** A skill a new bot starts with: written once as `.omp/skills/<name>/SKILL.md` in its folder. */
+/** A skill a new bot starts with: written once as `skills/<name>/SKILL.md` in its folder (core `paths::bot_skills_dir`). */
 export interface BotSeedSkill {
 	/** a-z, 0-9 and `-`. */
 	name: string;

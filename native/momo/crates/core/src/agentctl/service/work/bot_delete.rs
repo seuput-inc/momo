@@ -9,7 +9,7 @@ use sha2::{Digest, Sha256};
 use super::super::AgentControl;
 use super::super::fail::{Fail, R, fail};
 use crate::agent::{AdapterRegistry, BackendId};
-use crate::agentctl::journal::bots::{BotRecord, below_bots_root};
+use crate::agentctl::journal::bots::{BotRecord, below_bots_root, managed_bot_root_keys};
 use crate::agentctl::service::host::canonical_local_path_key as path_key;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -219,12 +219,22 @@ impl AgentControl {
         let state = self.host.state();
         let mut plan = DeletePlan::default();
         let folder = path_key(&bot.folder);
+        // `~/.momo/bots`, or the `~/.omp/bots` an older Momo made bots in.
         let managed = self
             .bots_root
             .as_deref()
             .and_then(Path::to_str)
-            .is_some_and(|root| below_bots_root(&folder, &path_key(root)));
-        let here = |cwd: &str| !cwd.is_empty() && path_key(cwd) == folder;
+            .is_some_and(|root| {
+                managed_bot_root_keys(root)
+                    .iter()
+                    .any(|root| below_bots_root(&folder, root))
+            });
+        // A bot in a managed bots folder reached through a link owns no session by its folder alone: the link may lead
+        // into a project whose sessions are the owner's own.
+        let through_link = self.bots_root.as_deref().is_some_and(|root| {
+            crate::paths::bot_folder_through_link(root, Path::new(&bot.folder))
+        });
+        let here = |cwd: &str| !through_link && !cwd.is_empty() && path_key(cwd) == folder;
         let chat = |cwd: &str, stamp: Option<&str>, path: &str| {
             here(cwd)
                 || bot.has_session(path)

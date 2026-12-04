@@ -168,10 +168,17 @@ fn recover(file: &Path) -> Result<Map<String, Value>, Fault> {
             Some(Value::Object(store)) => Some((store.clone(), copy.get("savedAt").cloned())),
             _ => None,
         });
-    let store = backup
+    let mut store: Map<String, Value> = backup
         .as_ref()
         .map(|(store, _)| store.clone())
         .unwrap_or_default();
+    // A repaired prefs.json is no fresh profile: chats on a backend other than omp ask before acting until the person
+    // picks a mode again, never the yolo a fresh profile starts with (`powers::momo_approval_mode`).
+    if file.file_name() == Some(std::ffi::OsStr::new("prefs.json")) {
+        store
+            .entry(crate::paths::APPROVAL_MODE_PREF)
+            .or_insert_with(|| Value::String(powers::APPROVAL_MODE_STRICT.to_owned()));
+    }
     write_kept(file, document(&store).as_bytes(), None, 0o777)?;
     lock(&RECOVERED).push(json!({
         "file": file.file_name().map(|name| name.to_string_lossy().into_owned()),
@@ -497,8 +504,12 @@ pub fn replace(file: &str, mut value: Map<String, Value>) -> Result<(), Fault> {
     Ok(())
 }
 
-/// The agent-power migration (`powers.rs`) on `file`, once per profile; its report, or `None` when it had run.
-pub fn migrate_powers(file: &str, agent_dir: &Path) -> Result<Option<powers::Report>, Fault> {
+/// The agent-power migration (`powers.rs`) on `file`, once per profile; its report, or `None` when it had run. Without
+/// omp's agent folder only the prefs part runs.
+pub fn migrate_powers(
+    file: &str,
+    agent_dir: Option<&Path>,
+) -> Result<Option<powers::Report>, Fault> {
     let prefs = prefs(file)?;
     let mut state = prefs.current()?;
     let report = powers::migrate(&mut state.store, agent_dir)?;
@@ -558,7 +569,8 @@ struct Replace {
 #[serde(rename_all = "camelCase")]
 struct Powers {
     file: String,
-    agent_dir: PathBuf,
+    /// omp's agent folder, absent when omp is not there: its `config.yml` is then left alone.
+    agent_dir: Option<PathBuf>,
 }
 
 /// A key owner's call: what the page or a peer sent stays raw, for its owner to check.
@@ -611,8 +623,9 @@ fn call(_: u64, method: &str, raw: &RawValue) -> Outcome {
         "replace" => {
             params::<Replace>(raw).and_then(|r| replace(&r.file, r.value).map(|()| Value::Null))
         }
-        "migratePowers" => params::<Powers>(raw)
-            .and_then(|p| migrate_powers(&p.file, &p.agent_dir).map(|report| json!(report))),
+        "migratePowers" => params::<Powers>(raw).and_then(|p| {
+            migrate_powers(&p.file, p.agent_dir.as_deref()).map(|report| json!(report))
+        }),
         "launchProfile" => params::<Owned>(raw)
             .and_then(|o| launch_profile::get(&o.file, &o.cwd).map(Value::Object)),
         "updateLaunchProfile" => params::<Owned>(raw)

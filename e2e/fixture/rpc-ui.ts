@@ -2792,13 +2792,6 @@ export function runRpcUi(): void {
 			sampledAt: Date.now(),
 		}),
 		"workspace.directories": () => ({ directories: [] }),
-		"git.worktree_location": params => ({
-			root: process.env.OMP_WORKTREE_DIR ?? nodePath.join(process.env.PI_CODING_AGENT_DIR ?? "", "wt"),
-			hash: Bun.hash(nodePath.resolve(String(params.primaryRoot)))
-				.toString(16)
-				.padStart(16, "0")
-				.slice(-7),
-		}),
 		"workspace.resolve_path": params => ({ path: nodePath.resolve(process.cwd(), String(params.path)) }),
 		image_generation_sync: () => ({}),
 		reply_language_set: params => ({ language: typeof params.language === "string" ? params.language : null }),

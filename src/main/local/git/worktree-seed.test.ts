@@ -9,7 +9,6 @@ import * as runtimeLog from "../../runtime-log";
 import { StepStalledError } from "../../serial-chain";
 import { superviseWorktreeHook } from "../../setup/supervisor";
 import { itWithFileSymlinks } from "../../test-symlinks";
-import type { BridgeClient } from "../types";
 import * as exec from "./exec";
 import { gitSync, initRepo, pathExists } from "./test-repos";
 import { createWorktree } from "./worktree";
@@ -32,25 +31,18 @@ const SEED_MAX_BYTES = 50 * 1024 * 1024;
 
 let scratch: string;
 let repo: string;
-let wtRoot: string;
-const savedWorktreeDir = process.env.OMP_WORKTREE_DIR;
-const bridge: Pick<BridgeClient, "request"> = {
-	async request<T>() {
-		return { root: wtRoot, hash: "abc1234" } as T;
-	},
-};
+const savedMomoHome = process.env.OMP_GUI_TEST_MOMO_HOME;
 
 beforeEach(async () => {
 	scratch = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "omp-wt-seed-")));
 	repo = path.join(scratch, "repo");
-	wtRoot = path.join(scratch, "wt");
-	process.env.OMP_WORKTREE_DIR = wtRoot;
+	process.env.OMP_GUI_TEST_MOMO_HOME = scratch;
 	await initRepo(repo);
 });
 
 afterEach(async () => {
-	if (savedWorktreeDir === undefined) delete process.env.OMP_WORKTREE_DIR;
-	else process.env.OMP_WORKTREE_DIR = savedWorktreeDir;
+	if (savedMomoHome === undefined) delete process.env.OMP_GUI_TEST_MOMO_HOME;
+	else process.env.OMP_GUI_TEST_MOMO_HOME = savedMomoHome;
 	await fs.rm(scratch, { recursive: true, force: true });
 });
 
@@ -576,10 +568,7 @@ describe.skipIf(process.platform === "win32")("worktree setup hook", () => {
 		await approveMainSetup();
 
 		const args = { name: "hooked", request: { caller: "local", id: repo } };
-		const [made, repeat] = await Promise.all([
-			createWorktree(repo, args, bridge),
-			createWorktree(repo, args, bridge),
-		]);
+		const [made, repeat] = await Promise.all([createWorktree(repo, args), createWorktree(repo, args)]);
 		expect(repeat.path).toBe(made.path);
 
 		expect(made.seed?.copied).toBe(1);
@@ -594,7 +583,7 @@ describe.skipIf(process.platform === "win32")("worktree setup hook", () => {
 		await fs.writeFile(path.join(repo, WORKTREE_HOOK_SCRIPTS.setup), "echo broken >&2\nexit 3\n");
 		await approveMainSetup();
 
-		const made = await createWorktree(repo, { name: "broken" }, bridge);
+		const made = await createWorktree(repo, { name: "broken" });
 
 		expect(await pathExists(made.path)).toBe(true);
 		expect(made.setup).toMatchObject({ ok: false, exitCode: 3, timedOut: false });
@@ -675,13 +664,6 @@ describe.skipIf(process.platform === "win32")("worktree setup approval (W01)", (
 			},
 		};
 	}
-	/** A session's `[Momo]` card that would say yes: it must never be the one asked. */
-	const sessionCard: Pick<BridgeClient, "request"> = {
-		async request<T>(method: string) {
-			if (method === "agent_control.confirm") throw new Error("a session card was asked");
-			return { root: wtRoot, hash: "abc1234" } as T;
-		},
-	};
 	const trace = (worktree: string) => pathExists(path.join(worktree, "ran.txt"));
 	async function branchWith(name: string, text: string) {
 		const main = gitSync(repo, "branch", "--show-current");
@@ -704,7 +686,7 @@ describe.skipIf(process.platform === "win32")("worktree setup approval (W01)", (
 		await branchWith("changed", long);
 
 		// The first create in a repository Momo has not seen asks too, on the host (defect 22); Allow runs it there.
-		const approved = await createWorktree(repo, { name: "approved" }, sessionCard);
+		const approved = await createWorktree(repo, { name: "approved" });
 		expect(approved.setup).toMatchObject({ ok: false, held: "ask", exitCode: null });
 		const firstSight = await dialog.question();
 		expect(firstSight.question.text).toBe("echo approved > ran.txt\n");
@@ -713,7 +695,7 @@ describe.skipIf(process.platform === "win32")("worktree setup approval (W01)", (
 		expect(await fs.readFile(path.join(approved.path, "ran.txt"), "utf8")).toBe("approved\n");
 		dialog.told.length = 0;
 
-		const held = await createWorktree(repo, { name: "held", baseRef: "changed" }, sessionCard);
+		const held = await createWorktree(repo, { name: "held", baseRef: "changed" });
 		expect(held.setup).toMatchObject({ ok: false, held: "ask", exitCode: null });
 		const first = await dialog.question();
 		expect(first.question.text).toBe(long);
@@ -727,7 +709,7 @@ describe.skipIf(process.platform === "win32")("worktree setup approval (W01)", (
 		expect(dialog.pending()).toBe(0);
 
 		// A no is not remembered: the next create asks again; Allow runs it there and says so on the host.
-		const again = await createWorktree(repo, { name: "again", baseRef: "changed" }, sessionCard);
+		const again = await createWorktree(repo, { name: "again", baseRef: "changed" });
 		expect(again.setup).toMatchObject({ held: "ask" });
 		(await dialog.question()).answer(true);
 		await setupQuestionsSettled();
@@ -735,10 +717,10 @@ describe.skipIf(process.platform === "win32")("worktree setup approval (W01)", (
 		expect(dialog.told).toEqual([{ worktree: again.path, ok: true, error: undefined }]);
 
 		// Same content again: runs at once. The earlier choice for the main checkout's script still holds.
-		expect((await createWorktree(repo, { name: "retry", baseRef: "changed" }, sessionCard)).setup).toMatchObject({
+		expect((await createWorktree(repo, { name: "retry", baseRef: "changed" })).setup).toMatchObject({
 			ok: true,
 		});
-		expect((await createWorktree(repo, { name: "before" }, sessionCard)).setup).toMatchObject({ ok: true });
+		expect((await createWorktree(repo, { name: "before" })).setup).toMatchObject({ ok: true });
 	});
 
 	it("approves only the bytes that were shown: a script changed before Allow is asked about again, not run", async () => {
@@ -815,9 +797,9 @@ describe.skipIf(process.platform === "win32")("worktree setup approval (W01)", (
 	it("does not approve a setup draft by saving it", async () => {
 		const dialog = hostDialog();
 		// Seen first without a hook; then a draft is saved (a paired device's request could save one).
-		expect((await createWorktree(repo, { name: "plain" }, sessionCard)).setup).toBeUndefined();
+		expect((await createWorktree(repo, { name: "plain" })).setup).toBeUndefined();
 		await saveSetupScript(repo, "echo drafted > ran.txt\n");
-		const made = await createWorktree(repo, { name: "drafted" }, sessionCard);
+		const made = await createWorktree(repo, { name: "drafted" });
 		expect(made.setup).toMatchObject({ held: "ask" });
 		(await dialog.question()).answer(false);
 		await setupQuestionsSettled();

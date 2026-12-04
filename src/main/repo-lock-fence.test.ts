@@ -13,19 +13,19 @@ import { randomUUID } from "node:crypto";
 import { promises } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { timeoutForCommand } from "../shared/rpc-client";
 import { fs } from "./fenced-fs";
 import { primaryRoot, repoRoot } from "./local/git/changes";
 import { gh, REPO_LOCK_HOLD_MS, withRepoLock } from "./local/git/exec";
 import * as scm from "./local/git/scm";
 import { gitSync } from "./local/git/test-repos";
-import { createWorktree } from "./local/git/worktree";
+import { createWorktree, setRecordedFoldersSource } from "./local/git/worktree";
 import { WORKTREE_PREPARE_BUDGET_MS } from "./local/git/worktree-seed";
 import { ChainBusyError, SerialChain, STALLED_DRAIN_MAX_MS, StepStalledError, trackEffect } from "./serial-chain";
 import { DIES_WITH_TEST } from "./test-fake-omp";
 import { removeOrphanWorktree } from "./worktree-orphans";
-import { bridge, deps, installOrphansRig, repo, root, SLOW, scene, wtRoot } from "./worktree-orphans-test-rig";
+import { deps, installOrphansRig, repo, root, SLOW, scene, workspacesRoot, wtRoot } from "./worktree-orphans-test-rig";
 
 installOrphansRig();
 
@@ -391,30 +391,26 @@ describe("every caller of withRepoLock that touches the disk", () => {
 		"worktree create: a stopped native add cannot create a branch or checkout under the next holder",
 		async () => {
 			const key = await primaryRoot(repo);
-			const branch = "omp/gui/late";
-			const refDir = path.join(repo, ".git", "refs", "heads", "omp", "gui");
+			const branch = "momo/late";
+			const refDir = path.join(repo, ".git", "refs", "heads", "momo");
 			const refLock = path.join(refDir, "late.lock");
+			const folder = path.join(workspacesRoot, "repo");
 			await promises.mkdir(refDir, { recursive: true });
 			await promises.writeFile(refLock, "");
 			gitSync(repo, "config", "core.filesRefLockTimeout", "-1");
-			// The core recreates this root inside the held request. The competing ref lock stops git making the branch.
-			await promises.rmdir(wtRoot);
+			// The core makes the repository's worktrees folder inside the held request. The competing ref lock stops git
+			// making the branch.
 			const requested = Promise.withResolvers<void>();
 			const location = Promise.withResolvers<void>();
 			const stopped = vi.fn();
-			const old = caught(
-				createWorktree(
-					repo,
-					{ name: "late" },
-					{
-						async request<T>(method: string) {
-							requested.resolve();
-							await location.promise;
-							return bridge.request<T>(method);
-						},
-					},
-				),
-			).then(stopped);
+			// The create's last read before the core's held request: time spent there counts against its budget too.
+			setRecordedFoldersSource(async () => {
+				requested.resolve();
+				await location.promise;
+				return [];
+			});
+			onTestFinished(() => setRecordedFoldersSource(async () => []));
+			const old = caught(createWorktree(repo, { name: "late" })).then(stopped);
 			try {
 				const limit = timeoutForCommand({ type: "worktree_create", name: "late" });
 				if (limit === undefined) throw new Error("worktree_create has no RPC budget");
@@ -423,7 +419,7 @@ describe("every caller of withRepoLock that touches the disk", () => {
 				await requested.promise;
 				await vi.advanceTimersByTimeAsync(spentMs);
 				location.resolve();
-				await vi.waitFor(() => promises.access(wtRoot), { timeout: 20_000, interval: 20 });
+				await vi.waitFor(() => promises.access(folder), { timeout: 20_000, interval: 20 });
 				const next = withRepoLock(key, async () => {
 					await promises.unlink(refLock);
 					gitSync(repo, "branch", branch);
@@ -433,7 +429,7 @@ describe("every caller of withRepoLock that touches the disk", () => {
 				await old;
 				await next;
 				expect(gitSync(repo, "rev-parse", branch)).toBe(gitSync(repo, "rev-parse", "HEAD"));
-				expect(await promises.readdir(wtRoot)).toEqual([]);
+				expect(await promises.readdir(folder)).toEqual([".momo-repo"]);
 			} finally {
 				location.resolve();
 				await promises.rm(refLock, { force: true });

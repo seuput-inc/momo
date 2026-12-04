@@ -27,7 +27,7 @@ interface Pending {
  * name stays short; `os.tmpdir()` there is the per-user `/var/folders/…/T`.
  */
 export function newBridgeAddress(): string {
-	const name = `omp-gui-${process.pid}-${randomBytes(4).toString("hex")}`;
+	const name = `momo-bridge-${process.pid}-${randomBytes(4).toString("hex")}`;
 	return process.platform === "win32" ? `\\\\.\\pipe\\${name}` : join(tmpdir(), `${name}.sock`);
 }
 

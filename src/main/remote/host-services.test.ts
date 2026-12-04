@@ -6719,28 +6719,24 @@ describe("LocalHostServices host.git.*: a device's agent working on a session th
 		);
 	});
 
-	it("makes a worktree with no session running here, named by stock's location as worktree_create's is", async () => {
-		const root = join(workDir, "wt");
-		const asked: unknown[] = [];
-		const { services, local } = setup(undefined, {
-			worktreeLocation: {
-				request: async <T>(method: string, request?: unknown) => {
-					asked.push({ method, request });
-					return { root, hash: "abc1234" } as T;
-				},
-			},
+	it("makes a worktree with no session running here, in Momo's own worktrees folder as worktree_create's is", async () => {
+		const savedMomoHome = process.env.OMP_GUI_TEST_MOMO_HOME;
+		process.env.OMP_GUI_TEST_MOMO_HOME = workDir;
+		onTestFinished(() => {
+			if (savedMomoHome === undefined) delete process.env.OMP_GUI_TEST_MOMO_HOME;
+			else process.env.OMP_GUI_TEST_MOMO_HOME = savedMomoHome;
 		});
-		// No omp runs on this computer: the location never comes from a session.
+		const { services, local } = setup();
+		// No omp runs on this computer: nothing asks a session where the worktree goes.
 		expect(local.tab.status).toBe("asleep");
 		const x = new FakeConnection(peer("device-x"));
 		const repo = join(workDir, "repo");
 		await initRepo(repo);
-		const params = { baseCwd: repo, name: "part-a", branchPrefix: "omp/agent/", baseRef: "HEAD" };
+		const params = { baseCwd: repo, name: "part-a", branchPrefix: "momo/agent/", baseRef: "HEAD" };
 		const made = await services.call(x.peer, "host.git.worktreeCreate", params, x);
-		expect(made).toMatchObject({ path: join(root, "gui-part-a-abc1234"), branch: "omp/agent/part-a", baseCwd: repo });
-		// Stock's location is keyed by git's own path of the main checkout (the long form of a Windows 8.3 TEMP).
-		expect(asked).toEqual([{ method: "git.worktree_location", request: { primaryRoot: realpathSync.native(repo) } }]);
-		expect(gitSync(join(root, "gui-part-a-abc1234"), "branch", "--show-current")).toBe("omp/agent/part-a");
+		const folder = join(workDir, "momo", "workspaces", "repo", "part-a");
+		expect(made).toMatchObject({ path: folder, branch: "momo/agent/part-a", baseCwd: repo });
+		expect(gitSync(folder, "branch", "--show-current")).toBe("momo/agent/part-a");
 		await expect(
 			services.call(x.peer, "host.git.worktreeCreate", { ...params, name: "Bad Name!" }, x),
 		).rejects.toThrow(/Invalid worktree name/);

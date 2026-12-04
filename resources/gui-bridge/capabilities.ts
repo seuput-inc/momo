@@ -161,10 +161,8 @@ export const FEATURES = {
 	claudeApiRoute: "Verified Claude API key selection for a session",
 	inputHistory: "Shared prompt history",
 	accountPools: "Agent account pools",
-	worktreeLocation: "Where a repository's worktrees are kept",
 	prCheckout: "Checking out a pull request into a worktree",
 	worktreeLifecycle: "Per-session worktrees (worktree.onStart / onExit)",
-	worktreeBase: "Worktree folder read outside a session (for a paired device's agent)",
 	resetPasses: "Saved rate-limit resets (reset passes)",
 	streamMetadata: "Stock read grouping and live token rate",
 	agentBrowser: "Agent browsing in the Preview panel (stock browser relay)",
@@ -2189,8 +2187,6 @@ export const REQUIREMENTS: Readonly<Record<FeatureId, FeatureRequirement>> = {
 			"@oh-my-pi/pi-ai": ["resolveCredentialIdentityKey()"],
 		},
 	},
-	/** git.worktree_location: naming and authorization by the running omp's `worktree.base` and its path hash. */
-	worktreeLocation: { modules: { [UTILS]: ["getWorktreesDir()", "hashPath()"] } },
 	/** git.pr_checkout: stock's own checkout of a pull request into a worktree. */
 	prCheckout: {
 		session: ["settings", "sessionManager.getCwd()", "sessionManager.getSessionFile()"],
@@ -2212,17 +2208,6 @@ export const REQUIREMENTS: Readonly<Record<FeatureId, FeatureRequirement>> = {
 				"defaultSessionWorktreeBranch()",
 			],
 			[UTILS]: ["getWorktreesDir()"],
-		},
-	},
-	/**
-	 * No bridge method uses these: stock-helper/worktrees.ts reads the worktree location without a session
-	 * (`worktree.base` read-only, applied as stock's effect does) for a worktree a paired device's agent makes here.
-	 */
-	worktreeBase: {
-		modules: {
-			[`${AGENT}/task/settings`]: ["cfgWorktreeBase.get()"],
-			[`${AGENT}/config/settings`]: ["Settings.loadReadOnly()"],
-			[UTILS]: ["getWorktreesDir()", "hashPath()", "setWorktreesDir()"],
 		},
 	},
 	resetPasses: {

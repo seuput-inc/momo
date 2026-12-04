@@ -123,21 +123,17 @@ export const handlers: Record<string, LocalHandler> = {
 	worktree_create: (command, ctx) => {
 		const requestId = str(command.requestId);
 		return withWorktreeWait(requestId, "create", ctx, waitId =>
-			createWorktree(
-				ctx.cwd,
-				{
-					name: str(command.name) ?? "",
-					baseCwd: str(command.baseCwd),
-					baseRef: command.baseRef === null ? null : str(command.baseRef) || "HEAD",
-					branchPrefix: str(command.branchPrefix),
-					branch: worktreeBranchSource(command.branch),
-					sparse: str(command.sparse) || undefined,
-					...(command.prepare === false ? { prepare: false } : {}),
-					...(requestId && requestId.length <= 100 ? { request: { caller: "local", id: requestId } } : {}),
-					waitId,
-				},
-				ctx.bridge,
-			),
+			createWorktree(ctx.cwd, {
+				name: str(command.name) ?? "",
+				baseCwd: str(command.baseCwd),
+				baseRef: command.baseRef === null ? null : str(command.baseRef) || "HEAD",
+				branchPrefix: str(command.branchPrefix),
+				branch: worktreeBranchSource(command.branch),
+				sparse: str(command.sparse) || undefined,
+				...(command.prepare === false ? { prepare: false } : {}),
+				...(requestId && requestId.length <= 100 ? { request: { caller: "local", id: requestId } } : {}),
+				waitId,
+			}),
 		);
 	},
 	// The new task sheet's own step after `worktree_create {prepare: false}`: the seed and the setup hook.
@@ -166,24 +162,19 @@ export const handlers: Record<string, LocalHandler> = {
 	// A new task's placeholder branch named for its work once its session has a title, while never published (FS91).
 	worktree_rename_branch: (command, ctx) =>
 		renameUnpushedBranch(ctx.cwd, str(command.from) ?? "", str(command.to) ?? ""),
-	worktree_remove: (command, ctx) =>
-		removeWorktree(
-			{
-				path: str(command.path) ?? "",
-				force: command.force === true,
-				branch: str(command.branch),
-				approvedIdentity: record(command.approvedIdentity) as RemovalIdentity | undefined,
-				approvedWork: record(command.approvedWork) as RemovalWork | undefined,
-			},
-			ctx.bridge,
-			ctx.cwd,
-		),
+	worktree_remove: command =>
+		removeWorktree({
+			path: str(command.path) ?? "",
+			force: command.force === true,
+			branch: str(command.branch),
+			approvedIdentity: record(command.approvedIdentity) as RemovalIdentity | undefined,
+			approvedWork: record(command.approvedWork) as RemovalWork | undefined,
+		}),
 	// The close dialog pins what a forced close would remove when it opens; Force delete approves exactly that.
-	worktree_removal_preview: (command, ctx) =>
-		previewWorktreeRemoval({ path: str(command.path) ?? "", branch: str(command.branch) }, ctx.bridge, ctx.cwd),
+	worktree_removal_preview: command =>
+		previewWorktreeRemoval({ path: str(command.path) ?? "", branch: str(command.branch) }),
 	// Orphaned worktrees (src/main/worktree-orphans.ts): which folders sessions hold is the whole app's, not this tab's.
-	get_orphan_worktrees: (_command, ctx) =>
-		listOrphanWorktrees(ctx.cwd, { bridge: ctx.bridge, openFolders: sessionOpenFolders }),
+	get_orphan_worktrees: (_command, ctx) => listOrphanWorktrees(ctx.cwd, { openFolders: sessionOpenFolders }),
 	// The person asked for this removal, through the one removal (`disk/removal.rs`): nothing is saved first, anything
 	// it would lose keeps it, an earlier Momo's saved branches and records are never touched, and a computer that
 	// cannot tell which programs use the folder keeps it (Resources › Storage asks the person about that by name).
@@ -197,7 +188,7 @@ export const handlers: Record<string, LocalHandler> = {
 		return removeOrphanWorktree(
 			ctx.cwd,
 			str(command.path) ?? "",
-			{ bridge: ctx.bridge, openFolders: sessionOpenFolders },
+			{ openFolders: sessionOpenFolders },
 			{ prepare: guardBeforeRemove(folders), savedDir: savedWorktreeStore().dir },
 		);
 	},

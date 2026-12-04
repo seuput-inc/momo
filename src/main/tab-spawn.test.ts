@@ -270,6 +270,30 @@ describe("spawnTabForWindow refusal contracts", () => {
 		);
 	});
 
+	it("reopens a chat an older Momo ran in ~/.omp/work there, and any other stored chat in ~/momo/chats", async () => {
+		const home = await realpath(await mkdtemp(join(tmpdir(), "momo-chat-reopen-")));
+		try {
+			const chats = join(home, "momo", "chats");
+			const legacy = join(home, ".omp", "work");
+			await Promise.all([mkdir(chats, { recursive: true }), mkdir(legacy, { recursive: true })]);
+			const { deps, kindFor, recordedCwd } = harness();
+			deps.defaultWorkspace = () => chats;
+			kindFor.mockResolvedValue("chat");
+			recordedCwd.mockResolvedValue(legacy);
+			expect(await spawnTabForWindow(deps, fakeWindow(), { sessionPath: "/s/old.jsonl" })).toEqual({
+				tabId: expect.any(String),
+				cwd: legacy,
+			});
+			recordedCwd.mockResolvedValue(join(home, "project"));
+			expect(await spawnTabForWindow(deps, fakeWindow(), { sessionPath: "/s/moved.jsonl" })).toEqual({
+				tabId: expect.any(String),
+				cwd: chats,
+			});
+		} finally {
+			await rm(home, { recursive: true, force: true });
+		}
+	});
+
 	it("passes a worktree binding through to acquire (plan/20)", async () => {
 		const { deps, acquire } = harness();
 		const worktree = {

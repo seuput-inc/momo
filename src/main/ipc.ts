@@ -177,7 +177,6 @@ import {
 } from "./agent-browsers";
 import { AgentControlRuntime, CARD_TIMEOUT_MS } from "./agent-control/host";
 import type { AnswerStep } from "./agent-control/target-answer";
-import { botStorage } from "./agent-paths";
 import { quitApproved, requestQuit } from "./app-quit";
 import { Autopilot, type AutopilotCommand, type AutopilotNotice } from "./autopilot";
 import { routeHostAutopilotNotice } from "./autopilot-notice-route";
@@ -217,6 +216,7 @@ import { type LocalMachine, type MachineServices, machineFor as pickMachine } fr
 import type { MailAccounts } from "./mail-accounts";
 import type { MediaStreams } from "./media-stream";
 import { modelsPath } from "./models-config";
+import { botStorage } from "./momo-paths";
 import { parseNativeSessionOwner, resolveNativeDeleteOwner } from "./native-session-delete";
 import { createNotebookIpc } from "./notebook";
 import { type NoticeKind, NotificationBatcher, type ShownInfo, type ShownNotice } from "./notification-batch";

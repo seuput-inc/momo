@@ -90,7 +90,7 @@ describe("WorktreeBranchPrefixRow", () => {
 	it("refuses a prefix git would reject and keeps the stored one", async () => {
 		const input = await mount();
 		expect(document.body.textContent).toContain(
-			translate("settings.worktreeBranchPrefix.example", { branch: "omp/gui/fix-login" }),
+			translate("settings.worktreeBranchPrefix.example", { branch: "momo/fix-login" }),
 		);
 		await type(input, "../evil");
 		await blur(input);

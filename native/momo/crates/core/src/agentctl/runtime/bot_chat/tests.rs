@@ -27,6 +27,125 @@ fn a_missing_path_or_renderer_launch_options_do_not_request_a_new_bot_chat() {
 }
 
 #[tokio::test]
+async fn legacy_folder_preflight_and_rollback_keep_chat_launch_available() {
+    for (n, case) in [
+        "native-pin",
+        "missing-helper",
+        "empty",
+        "partial",
+        "rename-native",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let old = crate::paths::legacy_bots_root(dir.path()).join("ada");
+        let new = crate::paths::bots_root(dir.path()).join("ada");
+        let sessions = dir.path().join(".omp/agent/sessions");
+        std::fs::create_dir_all(&old).unwrap();
+        std::fs::create_dir_all(&sessions).unwrap();
+        let first = sessions.join("first.jsonl");
+        let moved = sessions.join("moved.jsonl");
+        header(first.to_str().unwrap(), old.to_str().unwrap(), "first");
+        let port = 97_210 + n as u64;
+        let files = Files {
+            bots_root: Some(crate::paths::bots_root(dir.path())),
+            ..Files::default()
+        };
+        let (control, _, calls) = rig(port, json!({}), files, {
+            let (old, new, first, moved) = (old.clone(), new.clone(), first.clone(), moved.clone());
+            move |method, args| match method {
+                "bots.relocate" => {
+                    let paths = args["sessions"].as_array().unwrap();
+                    if paths.is_empty() {
+                        assert_eq!(case, "empty");
+                        return Ok(json!({}));
+                    }
+                    if args["preflight"] == true {
+                        assert!(old.is_dir() && !new.exists());
+                        if case == "partial" {
+                            return Ok(
+                                json!({ (first.to_str().unwrap()): moved, (first.with_file_name("second.jsonl").to_str().unwrap()): moved.with_file_name("second-moved.jsonl") }),
+                            );
+                        }
+                        assert_eq!(paths.len(), 1);
+                        if case == "missing-helper" {
+                            assert!(first.is_file());
+                        } else {
+                            assert_eq!(paths[0], "direct:123");
+                        }
+                        Err("session cannot move".into())
+                    } else {
+                        assert_eq!(case, "partial");
+                        assert!(!old.exists() && new.is_dir());
+                        std::fs::rename(&first, &moved).unwrap();
+                        Err("second session disappeared".into())
+                    }
+                }
+                "bots.restoreSession" => {
+                    assert_eq!(args["session"], json!(moved));
+                    assert!(old.is_dir());
+                    std::fs::rename(&moved, &first).unwrap();
+                    Ok(json!(first))
+                }
+                _ => Ok(Value::Null),
+            }
+        });
+        let mut bot = BotRecord {
+            id: ADA.into(),
+            name: "Ada".into(),
+            folder: old.to_str().unwrap().into(),
+            ..Default::default()
+        };
+        match case {
+            "native-pin" | "rename-native" => {
+                bot.chat_pins.push(crate::agentctl::journal::bots::ChatPin {
+                    path: "direct:123".into(),
+                    id: "123".into(),
+                })
+            }
+            "missing-helper" | "partial" => bot.home = Some(first.to_str().unwrap().into()),
+            _ => {}
+        }
+        if case == "partial" {
+            let second = first.with_file_name("second.jsonl");
+            header(second.to_str().unwrap(), old.to_str().unwrap(), "second");
+            bot.sessions.push(second.to_str().unwrap().into());
+        }
+        if case == "rename-native" {
+            bot.renamed_from = Some("Ada".into());
+            bot.name = "Bea".into();
+        }
+        control.bots().add(bot);
+        if case == "rename-native" {
+            control.follow_name(ADA).await.unwrap();
+        } else {
+            control.relocate_legacy(ADA).await.unwrap();
+        }
+        let expected = if case == "empty" { &new } else { &old };
+        assert!(expected.is_dir());
+        assert_ne!(old.exists(), new.exists());
+        assert!(control.bots().find(ADA).unwrap().moving.is_none());
+        assert_eq!(request(port, ADA, None).unwrap()["cwd"], json!(expected));
+        assert!(first.is_file() && !moved.exists());
+        assert_eq!(
+            std::fs::read_dir(old.parent().unwrap()).unwrap().count(),
+            usize::from(case != "empty")
+        );
+        if matches!(case, "native-pin" | "missing-helper" | "rename-native") {
+            assert!(
+                !calls
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .any(|(m, _)| m == "bots.release")
+            );
+        }
+        control.host.port().close();
+    }
+}
+
+#[tokio::test]
 async fn local_launch_pins_only_its_stock_pair_and_keeps_the_delivery_home() {
     let dir = tempfile::tempdir().unwrap();
     let cwd = dir.path().to_str().unwrap();

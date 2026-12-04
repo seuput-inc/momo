@@ -16,6 +16,13 @@ dropGitSelectors();
 // Fixture checkouts must not contend with the real check that already owns this test worker's slot.
 process.env.MOMO_HEAVY_DIR = join(tmpdir(), `worktree-test-pool-${process.pid}-${process.env.VITEST_WORKER_ID ?? 0}`);
 
+// Nor the real home's Momo folders: a worktree a test makes goes to `<this>/momo/workspaces`, a bot to `<this>/.momo/bots`
+// (src/main/momo-paths.ts), never the person's. A test that names its own home sets it again.
+process.env.OMP_GUI_TEST_MOMO_HOME ||= join(
+	tmpdir(),
+	`momo-test-home-${process.pid}-${process.env.VITEST_WORKER_ID ?? 0}`,
+);
+
 // Nor the plumbing of the Momo session a run is launched from (its bridge socket, computer-use engine, memory file,
 // ...): a stock test's omp inherits `process.env`, and one left on that session's agent-desktop engine without the
 // MCP server waited 10 s for it at its first prompt and built a different system prompt (src/main/omp-launch.ts).

@@ -244,7 +244,7 @@ const AREAS: readonly Area[] = [
 	{ name: "input-history", features: ["inputHistory"], load: () => import("./input-history") },
 	{
 		name: "worktree-lifecycle",
-		features: ["worktreeLocation", "prCheckout", "worktreeLifecycle"],
+		features: ["prCheckout", "worktreeLifecycle"],
 		load: () => import("./worktree-lifecycle"),
 	},
 	{ name: "stream-metadata", features: ["streamMetadata"], load: () => import("./stream-metadata") },

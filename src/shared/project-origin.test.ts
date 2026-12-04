@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { autopilotChildBranch } from "../../resources/gui-bridge/modes/autopilot-contracts";
 import {
 	autopilotRunOf,
+	isMomoWorktreeFolder,
 	type ProjectOrigin,
 	pathBaseName,
 	projectDisplayName,
@@ -16,7 +17,10 @@ const labels: WorktreeKindLabels = { autopilot: "오토파일럿", agent: "병�
 describe("worktreeKindOf", () => {
 	it("tells an Autopilot run and a parallel child from the branch", () => {
 		expect(worktreeKindOf("autopilot/2026-10-17")).toBe("autopilot");
+		expect(worktreeKindOf("momo/agent/agent-5wxp8i")).toBe("agent");
+		// An older Momo's agent branch is still an agent's; a worktree tab's branch, old or new, is not.
 		expect(worktreeKindOf("omp/agent/agent-5wxp8i")).toBe("agent");
+		expect(worktreeKindOf("momo/feature")).toBe("other");
 		expect(worktreeKindOf("omp/gui/feature")).toBe("other");
 		expect(worktreeKindOf(null)).toBe("other");
 	});
@@ -34,6 +38,19 @@ describe("autopilotRunOf", () => {
 			expect(autopilotRunOf(autopilotChildBranch(run, cycle, area))).toEqual({ run, child: true });
 		expect(autopilotRunOf("omp/agent/agent-5wxp8i")).toBeNull();
 		expect(autopilotRunOf(null)).toBeNull();
+	});
+});
+
+describe("isMomoWorktreeFolder", () => {
+	it("knows a worktree in ~/momo/workspaces/<repo> and an older Momo's gui-<name>-<hash7>, nothing else", () => {
+		expect(isMomoWorktreeFolder("/Users/me/momo/workspaces/app/fix-login")).toBe(true);
+		expect(isMomoWorktreeFolder("C:\\Users\\me\\Momo\\Workspaces\\app-1a2b3c4\\fix\\")).toBe(true);
+		expect(isMomoWorktreeFolder("/Users/me/.omp/wt/gui-fix-login-1234567")).toBe(true);
+		expect(isMomoWorktreeFolder("/Users/me/momo/workspaces/app")).toBe(false);
+		expect(isMomoWorktreeFolder("/Users/me/momo/workspaces/app/fix/src")).toBe(false);
+		expect(isMomoWorktreeFolder("/Users/me/momo/chats")).toBe(false);
+		expect(isMomoWorktreeFolder("/work/acme-web")).toBe(false);
+		expect(worktreeFolderSlug("/Users/me/momo/workspaces/app/fix-login")).toBe("fix-login");
 	});
 });
 

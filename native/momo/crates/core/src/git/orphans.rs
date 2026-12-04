@@ -1,12 +1,12 @@
 //! Orphaned worktrees (was the git logic of `src/main/worktree-orphans.ts`): the linked worktrees Momo made
-//! (`<worktree root>/gui-<name>-<hash7>`) that no open session uses, each with what git says about its work, and the
-//! removal of one that holds nothing the user could lose. Main keeps what is its own and passes it in: where the
-//! worktree root is (omp's `git.worktree_location`) and its real path, read on main's fenced files under the
-//! repository lock; the folders open sessions use (`realFolder` of each); the removal claim, which states are
-//! removable and the refusals' words. Nothing is saved before a removal: ignored files no other copy holds keep it.
+//! (`~/momo/workspaces/<repo>/<name>`, and an older Momo's `~/.omp/wt/gui-<name>-<hash7>`) that no open session uses,
+//! each with what git says about its work, and the removal of one that holds nothing the user could lose. Main keeps
+//! what is its own and passes it in: the real paths of both worktree folders (`Roots`), read on main's fenced files
+//! under the repository lock; the folders open sessions use (`realFolder` of each); the removal claim, which states
+//! are removable and the refusals' words. Nothing is saved before a removal: ignored files no other copy holds keep it.
 
 use std::ffi::{OsStr, OsString};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
@@ -22,8 +22,36 @@ use crate::server::Fault;
 /// How many worktrees are read at once: each read is a handful of git processes.
 const INSPECT_CONCURRENCY: usize = 4;
 
+/// The real paths of the folders Momo's worktrees are in; either may be missing (never made, unreadable).
+#[derive(Deserialize, Clone, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct Roots {
+    /// `~/momo/workspaces`: `<repo>/<name>` below it.
+    pub workspaces: Option<String>,
+    /// An older Momo's `~/.omp/wt`: `gui-<name>-<hash7>` below it.
+    pub legacy: Option<String>,
+}
+
 fn gui_name(name: &OsStr) -> bool {
-    name.as_encoded_bytes().starts_with(b"gui-")
+    name.as_encoded_bytes()
+        .starts_with(crate::paths::LEGACY_WORKTREE_PREFIX.as_bytes())
+}
+
+/// Whether the real folder `real` is one Momo made: `<workspaces>/<repo>/<name>`, or `gui-…` inside the legacy root.
+fn momo_made(roots: &Roots, real: &str) -> bool {
+    let in_workspace = roots.workspaces.as_deref().is_some_and(|workspaces| {
+        Path::new(real)
+            .parent()
+            .and_then(Path::parent)
+            .is_some_and(|repo_parent| {
+                inside(workspaces, real)
+                    && crate::paths::same_folder(repo_parent, Path::new(workspaces))
+            })
+    });
+    in_workspace
+        || roots.legacy.as_deref().is_some_and(|legacy| {
+            inside(legacy, real) && Path::new(real).file_name().is_some_and(gui_name)
+        })
 }
 
 // The old readdir checked names, not file types. An unreadable root contributed nothing.
@@ -37,16 +65,24 @@ fn visit_gui_entries(root: &str, mut visit: impl FnMut(OsString)) -> std::io::Re
     Ok(())
 }
 
-pub(super) async fn project_with_entries(
-    root: String,
-    primary: String,
-) -> Result<Option<String>, Fault> {
-    blocking(move || {
-        let mut found = false;
-        (visit_gui_entries(&root, |_| found = true).is_ok() && found)
-            .then(|| branches::real(&primary).unwrap_or(primary))
-    })
-    .await
+/// The worktree folders below `~/momo/workspaces`: every folder of every real repository folder in it.
+fn workspace_entries(root: &str) -> Vec<PathBuf> {
+    let folders = |at: &Path| -> Vec<PathBuf> {
+        let Ok(entries) = std::fs::read_dir(at) else {
+            return Vec::new();
+        };
+        let mut found: Vec<PathBuf> = entries
+            .flatten()
+            .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+            .map(|entry| entry.path())
+            .collect();
+        found.sort_unstable();
+        found
+    };
+    folders(Path::new(root))
+        .iter()
+        .flat_map(|repo| folders(repo))
+        .collect()
 }
 
 #[derive(Serialize)]
@@ -68,21 +104,38 @@ pub(super) async fn project(git: &Git, folder: &str) -> Result<Option<Project>, 
     .await
 }
 
-pub(super) async fn repositories(git: &Git, root: String) -> Result<Vec<String>, Fault> {
-    let (root, names) = blocking(move || {
-        let mut names = Vec::new();
-        if visit_gui_entries(&root, |name| names.push(name)).is_err() {
-            names.clear();
+/// The main checkouts (real paths) of the repositories with a worktree folder Momo made: each repository folder of
+/// `~/momo/workspaces` and each `gui-` folder of the legacy root, placed by git. A folder git cannot place holds
+/// nothing a rule may judge.
+pub(super) async fn repositories(git: &Git, roots: Roots) -> Result<Vec<String>, Fault> {
+    let folders = blocking(move || {
+        let mut folders: Vec<String> = Vec::new();
+        if let Some(legacy) = &roots.legacy {
+            let mut names = Vec::new();
+            if visit_gui_entries(legacy, |name| names.push(name)).is_err() {
+                names.clear();
+            }
+            // libuv's scandir sorts raw names on POSIX and keeps the system order on Windows.
+            #[cfg(unix)]
+            names.sort_unstable();
+            folders.extend(
+                names
+                    .iter()
+                    .map(|name| resolve(legacy, &name.to_string_lossy())),
+            );
         }
-        // libuv's scandir sorts raw names on POSIX and keeps the system order on Windows.
-        #[cfg(unix)]
-        names.sort_unstable();
-        (root, names)
+        if let Some(workspaces) = &roots.workspaces {
+            folders.extend(
+                workspace_entries(workspaces)
+                    .into_iter()
+                    .map(|folder| folder.to_string_lossy().into_owned()),
+            );
+        }
+        folders
     })
     .await?;
     let mut repos = Vec::new();
-    for name in names {
-        let folder = resolve(&root, &name.to_string_lossy());
+    for folder in folders {
         if let Some(project) = project(git, &folder).await?
             && !repos.contains(&project.real)
         {
@@ -154,13 +207,14 @@ pub struct Candidates {
 }
 
 /// Momo's linked worktrees of the repository at `primary`, unread (one `git worktree list`): not locked, a real
-/// folder strictly inside `root` named `gui-…`, `only` that one when asked, and none an open folder is or is inside
-/// (those are `inUse`). Without a `root`, every linked worktree of the repository wherever its folder is and whoever
-/// made it (disk care drops build output there and removes none); the main checkout is never one.
+/// folder Momo made (`momo_made`: `<workspaces>/<repo>/<name>` or a legacy `gui-…`), `only` that one when asked, and
+/// none an open folder is or is inside (those are `inUse`). Without `roots`, every linked worktree of the repository
+/// wherever its folder is and whoever made it (disk care drops build output there and removes none); the main
+/// checkout is never one.
 pub async fn candidates(
     git: &Git,
     primary: &str,
-    root: Option<String>,
+    roots: Option<Roots>,
     open: Vec<String>,
     only: Option<String>,
     include_locked: bool,
@@ -178,9 +232,7 @@ pub async fn candidates(
             let Ok(real) = branches::real(&entry.path) else {
                 continue;
             };
-            let ours = root.as_ref().is_none_or(|root| {
-                inside(root, &real) && Path::new(&real).file_name().is_some_and(gui_name)
-            });
+            let ours = roots.as_ref().is_none_or(|roots| momo_made(roots, &real));
             if !ours || only.as_ref().is_some_and(|only| *only != real) {
                 continue;
             }
@@ -549,6 +601,55 @@ mod tests {
         ] {
             assert_eq!(gui_name(OsStr::new(name)), expected, "{name}");
         }
+    }
+
+    /// Momo's worktrees are `<workspaces>/<repo>/<name>` and an older Momo's `gui-…` in `~/.omp/wt`; nothing else in
+    /// either folder (a repository folder itself, a deeper folder, a hand-made legacy folder) is one.
+    #[test]
+    fn knows_momo_worktrees_in_both_folders() {
+        let home = std::env::temp_dir().join("momo-orphans-home");
+        let at = |path: PathBuf| path.to_string_lossy().into_owned();
+        let workspaces = crate::paths::workspaces_root(&home);
+        let legacy = crate::paths::legacy_worktrees_root(&home);
+        let roots = Roots {
+            workspaces: Some(at(workspaces.clone())),
+            legacy: Some(at(legacy.clone())),
+        };
+        assert!(momo_made(&roots, &at(workspaces.join("app").join("fix"))));
+        assert!(momo_made(
+            &roots,
+            &at(workspaces.join("app-1a2b3c4").join("fix"))
+        ));
+        assert!(momo_made(&roots, &at(legacy.join("gui-fix-1234567"))));
+        assert!(!momo_made(&roots, &at(workspaces.join("app"))));
+        assert!(!momo_made(
+            &roots,
+            &at(workspaces.join("app").join("fix").join("src"))
+        ));
+        assert!(!momo_made(&roots, &at(legacy.join("fix"))));
+        assert!(!momo_made(&roots, &at(home.join("work").join("app"))));
+        // Without the legacy root only the new folder counts, and the other way round.
+        let new_only = Roots {
+            legacy: None,
+            ..roots.clone()
+        };
+        assert!(!momo_made(&new_only, &at(legacy.join("gui-fix-1234567"))));
+        let legacy_only = Roots {
+            workspaces: None,
+            ..roots
+        };
+        assert!(!momo_made(
+            &legacy_only,
+            &at(workspaces.join("app").join("fix"))
+        ));
+        #[cfg(windows)]
+        assert!(momo_made(
+            &Roots {
+                workspaces: Some(at(workspaces.clone())),
+                legacy: None
+            },
+            &at(home.join("Momo").join("Workspaces").join("app").join("fix"))
+        ));
     }
 
     #[cfg(unix)]

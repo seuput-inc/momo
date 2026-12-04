@@ -7,7 +7,7 @@ src/main/agent-browsers.test.ts	tooling	-	Vitest suite: findChromiumBrowsers.
 src/main/agent-browsers.ts	mixed	2	The core owns executable discovery, browsers.status, its automatic selection, cache and reprobe change detection. Shell (§1.3c,d) supplies login PATH, install places, the platform's native-host browsers and sends the reprobe notification to live sessions.
 src/main/agent-desktop.test.ts	tooling	-	Vitest suite: the agent-desktop a session runs.
 src/main/agent-desktop.ts	native-client	2	setup.pickAgentDesktop checks the bundle, probes the managed executable once per file identity and selects the copy. The client maps this result and the existing shared pref/bridge contract to session spawn args and env.
-src/main/agent-paths.ts	port	1	SessionIndex, LogWatcher and defaultWorkspace need the current agent profile path when they construct their services. agentDir joins the environment or home path synchronously; it performs no directory I/O.
+src/main/agent-paths.ts	port	1	SessionIndex, LogWatcher and the model config need the external omp runtime's agent profile path when they construct their services. agentDir joins the environment or home path synchronously; it performs no directory I/O. Momo's own folders are momo-paths.ts.
 src/main/agent-power-migration.test.ts	tooling	-	Vitest suite: the agent-power migration of crates/core/src/prefs/powers.rs, run through the real core (native parity).
 src/main/agent-worktrees.test.ts	tooling	-	Exercises list and orphan-only clear through the core against an isolated stock CLI.
 src/main/agent-worktrees.ts	native-client	1	Forwards the resolved executable, environment and cwd once to omp.worktrees. Rust starts stock and interprets its reply; stock decides which worktrees are orphaned.
@@ -233,7 +233,8 @@ src/main/console-window-watch.test.ts	tooling	-	Vitest suite: console window wat
 src/main/console-window-watch.ts	mixed	2	procs.consoles enumerates and attributes each new Windows console to its process tree or tag. Main keeps known handles and the log budget across core loss; after enumeration it resolves a tag against the then-live session and clips log text in JS UTF-16 units (§1.3a,c).
 src/main/core-saves.test.ts	tooling	-	Vitest suite: the core's stores on a full disk.
 src/main/core-saves.ts	native-client	2	routeCoreSaves consumes store.saveFailed/store.saved from crates/core/src/disk/saves.rs and clears reported names on core exit; retries stay in Rust.
-src/main/default-workspace.ts	native-client	1	fs.defaultWorkspace resolves the work directory beside the profile and creates it on demand.
+src/main/default-workspace.test.ts	tooling	-	Vitest suite: the chats workspace on a clean home.
+src/main/default-workspace.ts	native-client	1	fs.defaultWorkspace resolves Momo's chats workspace (~/momo/chats, core paths.rs) and creates it on demand.
 src/main/deleted-sessions.ts	native-client	2	Client of crates/core/src/sessions/deleted.rs (hub kind deleted): the core keeps and saves the tombstones (write_kept) and answers the pool, the layout restore and the turn resume itself; main asks it synchronously for the session index (one which per list), a paired device and the agent tools. Goes with those callers.
 src/main/delivery-ledger.test.ts	tooling	-	Vitest suite: deliverOnce.
 src/main/delivery-ledger.ts	port	2	§1.3: ipc.ts and remote/host-services.ts share the in-flight transport Promise itself on duplicate delivery. Receiver: remote-web, with those transports.
@@ -332,6 +333,7 @@ src/main/model-wait-count.test.ts	tooling	-	Vitest suite: countTogether.
 src/main/model-wait-count.ts	port	3	Hub batch, §1.3(c): remote/host-services.ts reads modelWait.snapshot.local to serve host counts; sidecar-pool.ts forwards onChange's together counts while processing the same event. Move the tracker with those event and snapshot consumers.
 src/main/models-config.test.ts	tooling	-	Vitest suite: models.yml through the real core and the installed stock omp (stock roster, edits, normalization, the text editor's checked save).
 src/main/models-config.ts	native-client	2	Client of crates/core/src/models/file, which owns models.yml: yaml-edit edits the text in place (comments and layout kept), stock's Bun.YAML parse and ModelsConfigSchema (stock lane models.validate {text}) read and normalize every text it reads or writes, and an edit is written only when stock reads it back as the intended config. One edit lock, content stamp, symlink-aware atomic write. Goes with the IPC router and the last Node caller.
+src/main/momo-paths.ts	port	1	botStorage and the window layout read need the bots root synchronously while main constructs its services; it joins the home path with the names the core's paths.rs owns and performs no I/O.
 src/main/native-bin.ts	port	1	configureNativeBin and nativeBinPath resolve packaged or development paths to momo and momo-core; this is runtime path selection, not binary staging.
 src/main/native-labels.test.ts	tooling	-	Vitest suite: native menu roles.
 src/main/notebook-core-exit.test.ts	tooling	-	Vitest suite: a real core and a real ipykernel (MOMO_NOTEBOOK_PYTHON_BIN); no kernel or bridge outlives the quit or a killed core.
@@ -463,7 +465,6 @@ src/main/stock-helper-history.test.ts	tooling	-	Vitest suite: stock helper histo
 src/main/stock-helper-images.test.ts	tooling	-	Vitest suite: turns a BMP and an AVIF into a format models take, and refuses bytes that are no picture.
 src/main/stock-helper-memory.test.ts	tooling	-	Vitest suite: memory.promptFacts.
 src/main/stock-helper-sessions.test.ts	tooling	-	Vitest suite: stock helper first-prompt fill.
-src/main/stock-helper-worktrees.test.ts	tooling	-	Vitest suite: answers stock's worktree base and repo hash, from the user's config and OMP_WORKTREE_DIR over it.
 src/main/stock-helper.test.ts	tooling	-	Vitest suite: StockHelper request timeout.
 src/main/stock-helper.ts	mixed	2	Stock lanes, worker scheduling, install stamp paths and recycling are in core/src/stock. Main still gets the installed omp and login PATH, strips inherited control variables and synchronously refuses requests while omp is unavailable.
 src/main/subagent-frames.test.ts	tooling	-	Vitest suite: createSubagentFrameBatcher.

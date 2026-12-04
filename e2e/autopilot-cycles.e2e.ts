@@ -10,6 +10,7 @@
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { expect, test } from "@playwright/test";
+import { isWorkspaceWorktreeFolder } from "../src/shared/momo-paths";
 import {
 	agentTools,
 	cleanupAp,
@@ -62,7 +63,7 @@ for (const language of variants(["en", "ko"] as const))
 				const { tabId, cwd, branch } = await startFromSheet(page, language);
 				expect(branch).toMatch(/^autopilot\/\d{4}-\d{2}-\d{2}/);
 				expect(git(cwd, "branch", "--show-current")).toBe(branch);
-				expect(cwd.startsWith(path.join(profile.root, "wt"))).toBe(true);
+				expect(isWorkspaceWorktreeFolder(cwd)).toBe(true);
 				expect(git(profile.project, "branch", "--show-current")).toBe("main");
 
 				const run = await waitForStatus(page, tabId, s => (s.cycles?.length ?? 0) >= 3, "three cycles");

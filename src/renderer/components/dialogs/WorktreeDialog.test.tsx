@@ -1,6 +1,6 @@
 /**
  * The new task sheet: the branch it previews and asks for carries the Worktree branch prefix from Settings
- * (`worktreeBranchPrefix`), else omp/gui/; it prefetches the remote default branch when it opens; a submit hands the
+ * (`worktreeBranchPrefix`), else momo/; it prefetches the remote default branch when it opens; a submit hands the
  * task to `stores/new-tasks.ts`, whose create carries the task's id as its request id (a Retry after a failure sends
  * the same one) and leaves the seed and setup to its own `worktree_prepare` step; and it toasts what the base fetch
  * brought.
@@ -65,7 +65,7 @@ function reactProps(element: Element): Record<string, (event: object) => void> {
 	return key ? (element as unknown as Record<string, Record<string, (event: object) => void>>)[key] : {};
 }
 
-const MADE = { path: "/wt/gui-login-abc1234", branch: "omp/gui/login", baseCwd: "/home/u/app" };
+const MADE = { path: "/home/u/momo/workspaces/app/login", branch: "momo/login", baseCwd: "/home/u/app" };
 
 /** A tab client that answers the worktree commands as main does, failing `worktree_create` `failCreates` times. */
 function fakeRpc(failCreates = 0, createCapacity?: Promise<void>) {
@@ -169,10 +169,10 @@ describe("the new task sheet", () => {
 		expect(useNewTasksStore.getState().tasks).toEqual({});
 	});
 
-	it("falls back to omp/gui/ when no prefix is set, and sends none", async () => {
+	it("falls back to momo/ when no prefix is set, and sends none", async () => {
 		const { commands } = await mount(undefined);
 		await typeName("Login");
-		expect(document.body.textContent).toContain(translate("worktree.branchPreview", { branch: "omp/gui/login" }));
+		expect(document.body.textContent).toContain(translate("worktree.branchPreview", { branch: "momo/login" }));
 		await submit();
 		const [create] = commands.filter(command => command.type === "worktree_create");
 		expect(create).toMatchObject({ type: "worktree_create", name: "Login" });
@@ -318,7 +318,7 @@ describe("a new task's steps", () => {
 describe("announcePreparation", () => {
 	it("toasts what the fetch brought even when nothing else was prepared, and warns when it could not fetch", () => {
 		useToastStore.setState({ toasts: [] });
-		const made = { path: "/wt/x", branch: "omp/gui/x", baseCwd: "/home/u/app" };
+		const made = { path: "/wt/x", branch: "momo/x", baseCwd: "/home/u/app" };
 		announcePreparation(
 			{ ...made, base: { ref: "origin/main", fetched: true, behind: 3, subjects: ["a", "b", "c"] } },
 			translate,

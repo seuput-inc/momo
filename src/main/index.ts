@@ -106,7 +106,7 @@ import { WORKTREE_BRANCH_PREFIX_PREF, worktreeBranchPrefix } from "../shared/wor
 import { accountRotationDeps } from "./account-rotation";
 import { ACCOUNTS_INITIALIZED_PREF, AccountsCoreBridge } from "./accounts-bridge";
 import { agentDesktopToRun } from "./agent-desktop";
-import { agentDir, botStorage } from "./agent-paths";
+import { agentDir } from "./agent-paths";
 import { MemoryCare } from "./ai-memory/care";
 import { AiMemoryClient } from "./ai-memory/client";
 import { configureModelRuns, ompLaunch } from "./ai-memory/core-asks";
@@ -162,13 +162,7 @@ import { spawnDetachedOffThread } from "./installer-spawn";
 import { type IpcDeps, registerIpcHandlers } from "./ipc";
 import { primaryRoot } from "./local/git/changes";
 import { coreGit, coreHeld, shellRunner } from "./local/git/exec";
-import {
-	createWorktree,
-	setBranchRenamedListener,
-	setRecordedFoldersSource,
-	stockWorktreeLocation,
-	tablessWorktreeBridge,
-} from "./local/git/worktree";
+import { createWorktree, setBranchRenamedListener, setRecordedFoldersSource } from "./local/git/worktree";
 import { archiveHookRefusal } from "./local/git/worktree-seed";
 import { renameStoredSession } from "./local/session-files";
 import {
@@ -189,6 +183,7 @@ import { onMcpChange } from "./mcp-live";
 import { MEDIA_SCHEME, MediaStreams } from "./media-stream";
 import { listProcesses, readMemory, SAMPLE_TIMEOUT_MS, testMemoryReading, watchProcesses } from "./memory-sampler";
 import { startMemoryWatch } from "./memory-watch";
+import { botStorage } from "./momo-paths";
 import { configureNativeBin, nativeBinPath } from "./native-bin";
 import { quietBotTurn } from "./notify-triage";
 import { createOmpAccountSwitchHandler } from "./omp-account-switch";
@@ -454,7 +449,8 @@ let mainPrefsStore: PrefsStore<MainPrefs> | null = null;
 function prefsStore(): PrefsStore<MainPrefs> {
 	if (!mainPrefsStore) {
 		mainPrefsStore = prefsFile<MainPrefs>("prefs");
-		const powers = mainPrefsStore.migrateAgentPowers(agentDir());
+		// omp's config.yml is part of it only when omp's agent folder is there: a computer without omp gets none made.
+		const powers = mainPrefsStore.migrateAgentPowers(existsSync(agentDir()) ? agentDir() : null);
 		if (powers) {
 			writeRuntimeLog({
 				// A clean migration is no failure: only one that could not edit config.yml is a background-task error.
@@ -1329,6 +1325,7 @@ const appStartup = app.whenReady().then(async () => {
 		ledgerFile: ompProcesses.file,
 		heldQueueFile: join(app.getPath("userData"), "held-queue.json"),
 		suggestFile: join(app.getPath("userData"), "next-prompt-kept.json"),
+		prefsFile: join(app.getPath("userData"), "prefs.json"),
 		sessionProcesses,
 	});
 	initDeletedSessions(join(app.getPath("userData"), "deleted-sessions.json"));
@@ -1367,8 +1364,6 @@ const appStartup = app.whenReady().then(async () => {
 			},
 		},
 		defaultWorkspace: () => sidebarWorkspace,
-		// A removed worktree's project, read off its `gui-<name>-<hash7>` folder name (stock's root and repo hash).
-		worktreeLocation: project => stockWorktreeLocation(tablessWorktreeBridge, project),
 		worktreeBindings: () => sidecarPool.worktreeBindings(),
 		scratchSessions: folder => sessionScratch.sessionsOf(folder),
 		// Which listed projects another local profile owns (the core's profile files, crates/core/src/profiles).
@@ -2500,7 +2495,7 @@ const appStartup = app.whenReady().then(async () => {
 				.replace(/[^a-z0-9]+/g, "-");
 			const stamp = new Date().toISOString().replace(/\D/g, "").slice(0, 12);
 			const name = `routine-${slug.replace(/^-+|-+$/g, "").slice(0, 24) || "run"}-${stamp}`;
-			const made = await createWorktree(schedule.cwd, { name, baseCwd: schedule.cwd }, tablessWorktreeBridge);
+			const made = await createWorktree(schedule.cwd, { name, baseCwd: schedule.cwd });
 			// Written down as this schedule's run's, in the worktree's own git dir: the automation rule goes by that,
 			// never by the path a later worktree may reuse (disk/provenance.rs). A failure leaves it nobody's.
 			await worktreeProvenance(provenanceFile())
@@ -2941,7 +2936,6 @@ const appStartup = app.whenReady().then(async () => {
 		if (device === undefined) void scratchCare.sessionDeleted(sessionPath);
 	});
 	const care = new DiskCare({
-		bridge: tablessWorktreeBridge,
 		openFolders: sessionOpenFolders,
 		projects: () => {
 			const { projects, removed } = sidebarProjects.state();

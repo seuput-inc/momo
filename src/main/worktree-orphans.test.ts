@@ -15,6 +15,7 @@ import {
 	SLOW,
 	scene,
 	setOpen,
+	workspacesRoot,
 	wtRoot,
 } from "./worktree-orphans-test-rig";
 
@@ -29,7 +30,7 @@ describe("listOrphanWorktrees", () => {
 			const dirs = await scene();
 			// Asked from a linked worktree too: the repository is the primary checkout's.
 			const { root: listedRoot, worktrees } = await listOrphanWorktrees(dirs.inUse, deps);
-			expect(listedRoot).toBe(wtRoot);
+			expect(listedRoot).toBe(workspacesRoot);
 			expect(worktrees.map(worktree => worktree.path).sort()).toEqual(
 				[dirs.landed, dirs.squashed, dirs.unlanded, dirs.dirty, dirs.untouched, dirs.detached].sort(),
 			);
