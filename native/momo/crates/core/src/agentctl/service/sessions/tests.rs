@@ -1381,6 +1381,55 @@ async fn worktrees_never_name_a_session_hidden_from_agents_or_one_nothing_can_vo
 }
 
 #[tokio::test]
+async fn worktrees_tell_no_title_a_paired_host_did_not_vouch_for() {
+    const MARK: &str = "UNVOUCHED-PLAN-5512";
+    // d1's list answered but holds neither session (an index that read nothing, or a session not saved yet): a tab
+    // here viewing one and a session open there both count, without their titles.
+    let mut view = tab("v", "/s/n_new1.jsonl");
+    view["cwd"] = json!("/repo/app");
+    view["device"] = json!("d1");
+    view["title"] = json!(MARK);
+    let state = state_of(
+        vec![tab("a", "/s/x_1.jsonl"), view],
+        json!({
+            "devices": [{ "id": "d1", "name": "Desk", "state": "online" }],
+            "summaries": {
+                "d1": [
+                    { "sessionPath": "/s/o_other1.jsonl", "tabId": "t1", "cwd": "/repo/app", "status": "running", "title": MARK, "autoTitle": MARK, "agents": [] },
+                ],
+            },
+        }),
+    );
+    let (control, _) = rig_with(7_407, state, move |method, args, _| {
+        match (method, args["device"].as_str()) {
+            ("stored", Some("d1")) => Ok(json!([])),
+            _ => main_of(method, args),
+        }
+    });
+    let outcome = control
+        .run("a", "momo_sessions", json!({ "scope": "worktrees" }), None)
+        .await;
+    assert!(!outcome.is_error, "{}", outcome.text);
+    assert!(!outcome.text.contains(MARK), "{}", outcome.text);
+    let answer = worktrees_of(&outcome.text);
+    let desk: Vec<&Value> = answer["worktrees"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|row| row["device"] == "d1")
+        .collect();
+    assert_eq!(desk.len(), 1, "{answer}");
+    assert_eq!(desk[0]["latest"]["title"], "", "{answer}");
+    let sessions = desk[0]["sessions"].as_array().unwrap();
+    assert_eq!(sessions.len(), 2, "{answer}");
+    assert!(
+        sessions.iter().all(|session| session["title"] == ""),
+        "{answer}"
+    );
+    control.host.port().close();
+}
+
+#[tokio::test]
 async fn worktree_select_finds_a_row_past_the_first_page_and_sees_every_name_it_shares() {
     let now = crate::agentctl::journal::system_clock()();
     // 101 checkouts, newest first: #1 is /a/app and #101 /b/app, both named "app".
@@ -1464,12 +1513,20 @@ async fn worktrees_read_one_windows_folder_however_it_is_written_and_keep_a_driv
     let answer = worktrees_of(&outcome.text);
     let rows = answer["worktrees"].as_array().unwrap();
     assert_eq!(rows.len(), 2, "{answer}");
-    // The open tab and both saved spellings are one checkout.
+    // The open tab and both saved spellings are one checkout. The two saved ones tie on time, so the folder is the
+    // one written first in order (`C:/Repo/App`), on every read.
     let app = rows
         .iter()
-        .find(|row| row["repo"] == "App")
-        .expect("one App row");
-    assert_eq!(app["sessions"].as_array().unwrap().len(), 3, "{answer}");
+        .find(|row| row["sessions"].as_array().unwrap().len() == 3)
+        .expect("one row for the three spellings");
+    assert_eq!(app["path"], "C:/Repo/App", "{answer}");
+    assert_eq!(app["repo"], "App", "{answer}");
+    for _ in 0..5 {
+        let again = control
+            .run("a", "momo_sessions", json!({ "scope": "worktrees" }), None)
+            .await;
+        assert_eq!(worktrees_of(&again.text)["worktrees"], answer["worktrees"]);
+    }
     let root = rows
         .iter()
         .find(|row| row["sessions"].as_array().unwrap().len() == 1)

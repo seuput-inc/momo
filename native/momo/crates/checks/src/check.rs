@@ -503,8 +503,23 @@ pub fn attach(id: Option<&str>) -> i32 {
 }
 
 pub fn status(id: Option<&str>, all: bool, json: bool) -> i32 {
-    let Ok(store) = open_store() else {
-        return 1;
+    let store = match open_store() {
+        Ok(store) => store,
+        Err(e) => {
+            return crate::cli::refuse(
+                json,
+                1,
+                "check_store_unreadable",
+                &format!(
+                    "cannot read the check runs at {}: {e}",
+                    checks_dir().display()
+                ),
+                &[(
+                    &["momo", "checks", "status"],
+                    "This computer's pool and check runs.",
+                )],
+            );
+        }
     };
     let runs: Vec<Run> = if let Some(id) = id {
         find_run(&store, Some(id)).into_iter().collect()

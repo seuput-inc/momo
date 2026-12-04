@@ -232,6 +232,8 @@ export interface AgentControlHostDeps {
 	/** This computer's session index (stored sessions the control tools list, search and read). */
 	sessions?: {
 		list(): Promise<SessionInfo[]>;
+		/** Every session, or null while the index has read nothing (no usable omp yet). */
+		listKnown?(): Promise<SessionInfo[] | null>;
 		search(query: string, paths: string[]): Promise<SessionContentMatch[]>;
 		read(sessionPath: string): Promise<AgentMessage[]>;
 		pace?(sessionPath: string): Promise<Pace | undefined>;
@@ -1445,7 +1447,11 @@ export class AgentControlRuntime {
 				} else {
 					const sessions = deps.sessions;
 					if (!sessions) throw new Error("Stored sessions are not available here.");
-					rows = await sessions.list();
+					// An index that has read nothing cannot vouch for a session open here: an error, so the listing is partial.
+					const known = sessions.listKnown ? await sessions.listKnown() : await sessions.list();
+					if (known === null)
+						throw new Error("This computer has not read its saved sessions yet; try again in a moment.");
+					rows = known;
 					if (query)
 						matches = await sessions.search(
 							query,

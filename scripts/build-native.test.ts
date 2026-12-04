@@ -73,16 +73,35 @@ it("refuses a link in the built-in skills, which would embed a file from elsewhe
 		fs.writeFileSync(path.join(skills, "momo/SKILL.md"), "real");
 		fs.writeFileSync(path.join(outside, "SKILL.md"), "secret");
 		expect(() => sourceSha256(root)).not.toThrow();
-		// A folder link (a junction on Windows, which needs no privilege) and a file link.
+		// A folder link (a junction on Windows, which needs no privilege) inside the skills.
 		fs.symlinkSync(outside, path.join(skills, "elsewhere"), "junction");
 		expect(() => sourceSha256(root)).toThrow(/skills\/elsewhere is a symbolic link/);
 		fs.rmSync(path.join(skills, "elsewhere"));
+		// The skills folder itself, or a folder above it, linked out of the checkout.
+		const real = path.join(root, "resources/omp-builtin/real-skills");
+		fs.renameSync(skills, real);
+		fs.mkdirSync(path.join(outside, "momo"), { recursive: true });
+		fs.writeFileSync(path.join(outside, "momo/SKILL.md"), "secret");
+		fs.symlinkSync(outside, skills, "junction");
+		expect(() => sourceSha256(root)).toThrow(/omp-builtin\/skills is a symbolic link/);
+		fs.rmSync(skills);
+		const builtin = path.join(root, "resources/omp-builtin");
+		fs.renameSync(builtin, path.join(root, "resources/real-builtin"));
+		fs.mkdirSync(path.join(outside, "skills"), { recursive: true });
+		fs.symlinkSync(outside, builtin, "junction");
+		expect(() => sourceSha256(root)).toThrow(/resources\/omp-builtin is a symbolic link/);
+		fs.rmSync(builtin);
+		fs.renameSync(path.join(root, "resources/real-builtin"), builtin);
+		fs.renameSync(real, skills);
+		expect(() => sourceSha256(root)).not.toThrow();
+		// A SKILL.md that links to a file elsewhere.
+		fs.rmSync(path.join(skills, "momo/SKILL.md"));
 		try {
-			fs.symlinkSync(path.join(outside, "SKILL.md"), path.join(skills, "momo/linked.md"), "file");
+			fs.symlinkSync(path.join(outside, "SKILL.md"), path.join(skills, "momo/SKILL.md"), "file");
 		} catch {
-			return; // Windows without the right to make file links: the folder case above covered it.
+			return; // Windows without the right to make file links: build.rs's own test and other platforms cover it.
 		}
-		expect(() => sourceSha256(root)).toThrow(/momo\/linked.md is a symbolic link/);
+		expect(() => sourceSha256(root)).toThrow(/momo\/SKILL.md is a symbolic link/);
 	} finally {
 		fs.rmSync(root, { recursive: true, force: true });
 		fs.rmSync(outside, { recursive: true, force: true });

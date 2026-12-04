@@ -402,7 +402,7 @@ export interface HostServicesDeps {
 		| "sessionsDir"
 		| "readMessages"
 	> &
-		Partial<Pick<SessionIndex, "pace" | "heldSessionsChanged" | "orphanedBotFolders">>;
+		Partial<Pick<SessionIndex, "pace" | "heldSessionsChanged" | "orphanedBotFolders" | "listKnown">>;
 	/** Session files this computer's user hid from agents (Sidebar › Hide from other agents); a device's agent never reads them. */
 	agentHidden?: () => ReadonlySet<string>;
 	sessionMoved?: (from: string, to: string) => void;
@@ -1733,8 +1733,17 @@ export class LocalHostServices implements HostServices {
 			case "sessions.list": {
 				const { scope, cwd, versioned, forAgents } = parse(SessionsListParams, method, params);
 				if (forAgents) {
-					// Never the shared list's snapshot: an agent's read must not stand for what the devices last heard.
-					const rows = this.#decorated(await this.#deps.sessionIndex.list(scope, cwd), false);
+					// Never the shared list's snapshot: an agent's read must not stand for what the devices last heard. While the
+					// index has read nothing it says so (`ready: false`) instead of an empty list that would vouch for nothing.
+					// An index that cannot say whether it has read anything vouches for nothing either.
+					const known = (await this.#deps.sessionIndex.listKnown?.()) ?? null;
+					const rows =
+						known === null
+							? null
+							: this.#decorated(
+									scope === "global" ? known : await this.#deps.sessionIndex.list(scope, cwd),
+									false,
+								);
 					return agentSessionList(rows, this.#deps.agentHidden?.() ?? new Set());
 				}
 				// One folder's rows: decorated, but the shared list's snapshot stays what that list last said, or a change

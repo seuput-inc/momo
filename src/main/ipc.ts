@@ -2408,6 +2408,7 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 		deviceName: id => remoteDevices.state().hosts.find(host => host.deviceId === id)?.name ?? id,
 		sessions: {
 			list: () => sessionIndex.list("global"),
+			listKnown: () => sessionIndex.listKnown(),
 			relist: () => sessionIndex.relist(),
 			search: (query, paths) => sessionIndex.searchContent(query, paths),
 			read: sessionPath => sessionIndex.readMessages(sessionPath),

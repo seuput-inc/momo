@@ -39,7 +39,7 @@ const ok = (data: unknown = {}): RpcResponse => ({ type: "response", success: tr
 
 const sleep = (ms: number) => new Promise<void>(done => setTimeout(done, ms));
 /** A paired host's answer to an agent's `sessions.list` (`agent-session-list.ts`). */
-const forAgents = (sessions: unknown[]) => ({ forAgents: true, sessions });
+const forAgents = (sessions: unknown[]) => ({ forAgents: true, ready: true, sessions });
 
 /** The waits of the service that a test of the host does not mean to wait out (see `service.test.ts`). */
 const SHORT_WAITS: NonNullable<AgentControlHostDeps["tuning"]> = {
@@ -1238,6 +1238,39 @@ describe("AgentControlRuntime", () => {
 			expect(JSON.stringify(doc.worktrees)).not.toContain("OLD-HOST-TITLE");
 			expect(doc.partial).toBe(true);
 			expect(doc.notices.join("\n")).toContain("older Momo");
+		});
+
+		it("takes no title on trust from a host whose index has not read its sessions, nor one its list does not hold", async () => {
+			const MARK = "UNREADY-PLAN-4410";
+			let ready = false;
+			const request = vi.fn(async (_device: string, method: string) =>
+				method === "sessions.list"
+					? ready
+						? forAgents([row("/far", "listed", { title: "Listed work" })])
+						: { forAgents: true, ready: false, sessions: [] }
+					: null,
+			);
+			// Open there: one session its list holds, and one it does not (not saved yet, or never vouched for).
+			const live = summariesOf([
+				{ sessionPath: "/far/listed.jsonl", status: "running", title: "Listed work" },
+				{ sessionPath: "/far/unknown.jsonl", status: "running", title: MARK },
+			]);
+			const { runtime, win } = setup({
+				remote: {
+					hosts: () => [{ deviceId: "dev-1", name: "SeuPut", state: "online" }],
+					request: request as never,
+				},
+				summaries: device => (device === "dev-1" ? live : null),
+			});
+			const unready = JSON.parse((await runtime.run(win, "main0001", T.list, { scope: "worktrees" })).text);
+			expect(JSON.stringify(unready)).not.toContain(MARK);
+			expect(unready.partial).toBe(true);
+			expect(unready.notices.join("\n")).toContain("has not read its saved sessions");
+			ready = true;
+			const doc = JSON.parse((await runtime.run(win, "main0001", T.list, { scope: "worktrees" })).text);
+			expect(JSON.stringify(doc)).not.toContain(MARK);
+			const far = doc.worktrees.find((worktree: { device: string }) => worktree.device === "dev-1");
+			expect(far.sessions.map((session: { title: string }) => session.title).sort()).toEqual(["", "Listed work"]);
 		});
 
 		it("says what a session open in a paired computer's own tab does there: its step, an open ask, or nothing", async () => {

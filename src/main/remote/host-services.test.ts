@@ -3989,6 +3989,28 @@ describe("LocalHostServices", () => {
 		expect(sidecars[0]?.disposed).toBe(true);
 	});
 
+	it("answers an agent's list with hidden rows emptied, and says so while its index has read nothing", async () => {
+		const row = (path: string, title: string) => ({ path, id: path, title, cwd: workDir, firstMessage: title });
+		let known: ReturnType<typeof row>[] | null = null;
+		const { services } = setup(60_000, {
+			sessionIndex: {
+				list: async () => known ?? [],
+				listKnown: async () => known,
+			} as unknown as HostServicesDeps["sessionIndex"],
+		});
+		const device = new FakeConnection(peer("device-agent"));
+		const ask = () => services.call(device.peer, "sessions.list", { scope: "global", forAgents: true }, device);
+		expect(await ask()).toEqual({ forAgents: true, ready: false, sessions: [] });
+		known = [row("/hidden/session.jsonl", "SECRET-TITLE"), row("/s/shown.jsonl", "Shown")];
+		const answer = (await ask()) as { ready: boolean; sessions: (SessionInfo & { agentHidden?: true })[] };
+		expect(answer.ready).toBe(true);
+		expect(JSON.stringify(answer)).not.toContain("SECRET-TITLE");
+		expect(answer.sessions.map(entry => [entry.path, entry.agentHidden ?? false])).toEqual([
+			["/hidden/session.jsonl", true],
+			["/s/shown.jsonl", false],
+		]);
+	});
+
 	it("sends a device that keeps a numbered copy what changed, and the version with its read", async () => {
 		vi.useFakeTimers();
 		const row = (path: string, size: number) => ({

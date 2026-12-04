@@ -10,7 +10,10 @@
 //!
 //! A session the user hid from agents never shows here, by title, first message or step: a hidden tab, a saved row
 //! its computer marks hidden (a paired host marks its own, `agent-session-list.ts`), and a tab open elsewhere whose
-//! computer's list says it is hidden or did not answer (nothing can say it is not) are all left out.
+//! computer's list says it is hidden or did not answer (nothing can say it is not) are all left out. Fail closed: a
+//! paired host's tab or a session open elsewhere lends its title only when its computer's saved list holds it as
+//! shown; one the list does not hold (not saved yet, or an index that could not be read) counts without its title.
+//! A computer that cannot read its saved list answers an error, so its rows are missing and the answer is partial.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::Duration;
@@ -172,6 +175,16 @@ impl Entry {
     }
 }
 
+/// Newest activity first; a tie goes by folder as written, then session, so the same entries always give the same
+/// row (its folder, latest session and order), never the order a map was read in.
+fn newest_first(a: &Entry, b: &Entry, now: f64) -> std::cmp::Ordering {
+    b.activity(now)
+        .unwrap_or(f64::MIN)
+        .total_cmp(&a.activity(now).unwrap_or(f64::MIN))
+        .then_with(|| a.folder.cmp(&b.folder))
+        .then_with(|| a.session.cmp(&b.session))
+}
+
 /// What a computer's answer added: its saved sessions, or why there are none.
 struct Reach {
     device: Option<ControlDevice>,
@@ -240,7 +253,8 @@ impl AgentControl {
 
         // The saved sessions by computer and file: their time, and the rows no tab or summary covers. A hidden one
         // is only remembered as hidden; the computers whose list answered are the ones whose tabs can be told apart.
-        let mut saved: HashMap<(String, String), &StoredSession> = HashMap::new();
+        // Ordered, so rows that tie on time come out the same on every read.
+        let mut saved: BTreeMap<(String, String), &StoredSession> = BTreeMap::new();
         let mut hidden: HashSet<(String, String)> = HashSet::new();
         let mut listed: HashSet<String> = HashSet::new();
         for reach in &reached {
@@ -262,10 +276,14 @@ impl AgentControl {
                 }
             }
         }
-        // Whether nothing says the session at `path` on `computer` is hidden from agents.
+        // Whether `computer`'s list answered and does not mark the session at `path` hidden from agents.
         let shown = |computer: &str, path: Option<&str>| {
             listed.contains(computer)
                 && path.is_none_or(|path| !hidden.contains(&(computer.to_owned(), path.to_owned())))
+        };
+        // Whether `computer`'s list holds the session at `path` as shown: only then may its title be told.
+        let vouched = |computer: &str, path: Option<&str>| {
+            path.is_some_and(|path| saved.contains_key(&(computer.to_owned(), path.to_owned())))
         };
         let modified_of = |computer: &str, path: Option<&str>| {
             path.and_then(|path| saved.get(&(computer.to_owned(), path.to_owned())))
@@ -301,7 +319,10 @@ impl AgentControl {
                 session: saved_id_of_path(tab.session_path.as_deref())
                     .unwrap_or_else(|| tab.tab_id.clone()),
                 tab: Some(tab.tab_id.clone()),
-                title: if tab.title.is_empty() {
+                // This computer's own tab says whether it is hidden; a paired host's needs its list to vouch.
+                title: if computer != LOCAL && !vouched(&computer, tab.session_path.as_deref()) {
+                    String::new()
+                } else if tab.title.is_empty() {
                     tab.task.clone().unwrap_or_default()
                 } else {
                     tab.title.clone()
@@ -337,12 +358,16 @@ impl AgentControl {
                         .or_else(|| saved_id_of_path(Some(&summary.session_path)))
                         .unwrap_or_else(|| summary.tab_id.clone()),
                     tab: None,
-                    title: summary
-                        .title
-                        .clone()
-                        .filter(|title| !title.is_empty())
-                        .or_else(|| summary.auto_title.clone())
-                        .unwrap_or_default(),
+                    title: if vouched(id, Some(&summary.session_path)) {
+                        summary
+                            .title
+                            .clone()
+                            .filter(|title| !title.is_empty())
+                            .or_else(|| summary.auto_title.clone())
+                            .unwrap_or_default()
+                    } else {
+                        String::new()
+                    },
                     state: state_name(state),
                     modified: modified_of(id, Some(&summary.session_path)),
                     live: true,
@@ -381,11 +406,7 @@ impl AgentControl {
         let shown_folder = |entries: &[Entry]| {
             entries
                 .iter()
-                .max_by(|a, b| {
-                    a.activity(now)
-                        .unwrap_or(f64::MIN)
-                        .total_cmp(&b.activity(now).unwrap_or(f64::MIN))
-                })
+                .min_by(|a, b| newest_first(a, b, now))
                 .map_or_else(String::new, |entry| display_path(&entry.folder))
         };
         let local_folders: Vec<String> = groups
@@ -426,11 +447,7 @@ impl AgentControl {
         let mut rows: Vec<(Option<f64>, Value)> = Vec::new();
         for ((computer, key), mut entries) in groups {
             let folder = shown_folder(&entries);
-            entries.sort_by(|a, b| {
-                b.activity(now)
-                    .unwrap_or(f64::MIN)
-                    .total_cmp(&a.activity(now).unwrap_or(f64::MIN))
-            });
+            entries.sort_by(|a, b| newest_first(a, b, now));
             let last = entries
                 .iter()
                 .filter_map(|entry| entry.activity(now))

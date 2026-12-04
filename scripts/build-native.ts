@@ -91,8 +91,21 @@ function sourceFiles(root: string): string[] {
 		}
 	}
 	walk("native/momo");
-	// The `momo` CLI embeds the built-in skills (`momo skills get`, crates/cli/build.rs).
-	walk("resources/omp-builtin/skills", "resources/omp-builtin/skills");
+	// The `momo` CLI embeds the built-in skills (`momo skills get`, crates/cli/build.rs): the checkout's own folder (no
+	// link from the checkout down to it, and inside it), then only real files in it.
+	const skills = "resources/omp-builtin/skills";
+	let prefix = "";
+	for (const part of skills.split("/")) {
+		prefix = prefix ? `${prefix}/${part}` : part;
+		if (fs.lstatSync(path.join(root, prefix)).isSymbolicLink()) {
+			throw new BuildError(`${prefix} is a symbolic link; the built-in skills must be the checkout's own folder.`);
+		}
+	}
+	const fromCheckout = path.relative(fs.realpathSync(root), fs.realpathSync(path.join(root, skills)));
+	if (fromCheckout === "" || fromCheckout.startsWith("..") || path.isAbsolute(fromCheckout)) {
+		throw new BuildError(`${skills} resolves outside the checkout.`);
+	}
+	walk(skills, skills);
 	for (const dir of [".cargo", "native/.cargo"]) {
 		if (fs.existsSync(path.join(root, dir))) walk(dir);
 	}

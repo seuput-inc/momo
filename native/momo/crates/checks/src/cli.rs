@@ -222,20 +222,44 @@ pub fn parse_local(name: &str, rest: &[String]) -> Option<Result<Parsed, String>
     Some(parse_form(spec, rest))
 }
 
-fn parse_form(spec: &'static LocalSpec, rest: &[String]) -> Result<Parsed, String> {
+/// The form `rest` names by its first word (else the form without one), and the words after that word.
+fn form_of<'r>(
+    spec: &'static LocalSpec,
+    rest: &'r [String],
+) -> Option<(&'static LocalForm, &'r [String])> {
     let first = rest.first().map(String::as_str);
-    let (form, rest) = match spec
+    match spec
         .forms
         .iter()
         .find(|form| !form.action.is_empty() && Some(form.action) == first)
     {
-        Some(form) => (form, &rest[1..]),
-        None => match spec.forms.iter().find(|form| form.action.is_empty()) {
-            Some(form) => (form, rest),
-            None => {
-                return Err(format!("{} takes {}", spec.name, spec.actions().join(", ")));
-            }
-        },
+        Some(form) => Some((form, &rest[1..])),
+        None => spec
+            .forms
+            .iter()
+            .find(|form| form.action.is_empty())
+            .map(|form| (form, rest)),
+    }
+}
+
+/// Whether `name rest` asks for its answer as JSON: its form has `--json` and it is among that form's own words. A
+/// form that runs a command (`check CMD --json`) has none, so a `--json` there is the command's.
+pub fn wants_json(name: &str, rest: &[String]) -> bool {
+    LOCAL_SPECS
+        .iter()
+        .find(|spec| spec.name == name)
+        .and_then(|spec| form_of(spec, rest))
+        .is_some_and(|(form, words)| {
+            // The table's own `json` flag, read as the parser reads it.
+            !form.command_tail
+                && form.flags.contains(&"json")
+                && words.iter().any(|w| w.strip_prefix("--") == Some("json"))
+        })
+}
+
+fn parse_form(spec: &'static LocalSpec, rest: &[String]) -> Result<Parsed, String> {
+    let Some((form, rest)) = form_of(spec, rest) else {
+        return Err(format!("{} takes {}", spec.name, spec.actions().join(", ")));
     };
     let label = if form.action.is_empty() {
         spec.name.to_owned()
@@ -328,7 +352,15 @@ pub fn dispatch(argv: &[String]) -> Option<i32> {
     }
     let parsed = match parse_local(name, rest)? {
         Ok(parsed) => parsed,
-        Err(message) => return Some(usage(&message)),
+        Err(message) => {
+            return Some(refuse(
+                wants_json(name, rest),
+                EXIT_USAGE,
+                "bad_arguments",
+                &message,
+                &[(&["momo", "help", name.as_str()], "This command's usage.")],
+            ));
+        }
     };
     match name.as_str() {
         "run" => Some(run(&parsed)),
@@ -403,6 +435,33 @@ pub fn resolve_windows(
         .split(';')
         .filter(|d| !d.is_empty())
         .find_map(|dir| candidates(Path::new(dir).join(name)))
+}
+
+/// A local command that cannot do what it was asked: the message on stderr and, when `--json` was asked for, the same
+/// refusal every `momo` command prints with `--json` on stdout (`{ok:false,error:{code,message,reason,nextSteps}}`).
+/// `exit` is kept: 2 for usage (code `usage`), else 1 (code `failed`).
+pub(crate) fn refuse(
+    json: bool,
+    exit: i32,
+    reason: &str,
+    message: &str,
+    next: &[(&[&str], &str)],
+) -> i32 {
+    eprintln!("momo: {message}");
+    if json {
+        let steps: Vec<serde_json::Value> = next
+            .iter()
+            .map(|(argv, why)| serde_json::json!({ "argv": argv, "why": why }))
+            .collect();
+        let shown = serde_json::json!({ "ok": false, "error": {
+            "code": if exit == EXIT_USAGE { "usage" } else { "failed" },
+            "message": message,
+            "reason": reason,
+            "nextSteps": steps,
+        } });
+        let _ = writeln!(io::stdout().lock(), "{shown}");
+    }
+    exit
 }
 
 fn usage(message: &str) -> i32 {
@@ -723,8 +782,16 @@ fn heavy_command(parsed: &Parsed) -> i32 {
             let pool = match pool(&[]) {
                 Ok(p) => p,
                 Err(e) => {
-                    eprintln!("momo: {e}");
-                    return EXIT_FAILED;
+                    return refuse(
+                        json,
+                        EXIT_FAILED,
+                        "heavy_pool_unreadable",
+                        &format!("cannot read this computer's heavy pool: {e}"),
+                        &[(
+                            &["momo", "checks", "status"],
+                            "This computer's pool and check runs.",
+                        )],
+                    );
                 }
             };
             let status = pool.status();
@@ -1075,6 +1142,21 @@ mod spec_tests {
                 .unwrap()
                 .is_err()
         );
+    }
+
+    #[test]
+    fn only_a_form_with_its_own_json_flag_answers_as_json() {
+        assert!(wants_json("check", &words("status --json --typo")));
+        assert!(wants_json("heavy", &words("status --typo --json")));
+        // `check CMD --json`: the flag is the command's, passed on as is.
+        assert!(!wants_json("check", &words("my-cmd --json")));
+        assert!(!wants_json("check", &words("-- my-cmd --json")));
+        let parsed = parse_local("check", &words("my-cmd --json"))
+            .unwrap()
+            .unwrap();
+        assert_eq!(parsed.positionals, words("my-cmd --json"));
+        assert!(!wants_json("keep", &words("start --json")));
+        assert!(!wants_json("check", &words("status")));
     }
 
     #[test]
