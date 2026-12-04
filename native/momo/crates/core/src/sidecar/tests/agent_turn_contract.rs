@@ -826,3 +826,143 @@ async fn an_open_chat_hears_a_compaction_start_and_end_live() {
         "{stopped:?}"
     );
 }
+
+/// Sends a `steer` the backend runs as a new turn, as the lane does: the capability says so up front (`mid_turn_steer:
+/// false`, the turn begins on the lane) or the backend refuses a mid-turn steer (`runtime_fallback`, the turn begins
+/// on the command's task and the lane follows it on `Msg::AgentPromptTurn`). The frames the open chat hears for it.
+async fn steer_as_a_new_turn(backend: &mut AgentBackend, text: &str) -> Vec<Value> {
+    let _ = backend.take_outbox();
+    let (result, mut rx) = dispatch(backend, json!({"type": "steer", "message": text}));
+    assert!(matches!(result, Ok(DispatchOutcome::Deferred)));
+    let mut heard = backend.take_outbox();
+    while let Some(msg) = rx.recv().await {
+        match msg {
+            Msg::AgentPromptTurn { .. } => heard.extend(backend.sync_turn_observer()),
+            Msg::AgentCommandDone { result, .. } => {
+                assert!(result.is_ok(), "{result:?}");
+                break;
+            }
+            _ => {}
+        }
+    }
+    heard
+}
+
+fn with_runtime_fallback(backend: &mut AgentBackend) {
+    backend
+        .active
+        .as_mut()
+        .expect("started")
+        .capabilities
+        .mid_turn_steer = true;
+}
+
+/// B6: a `steer` that replaces a turn waiting on an approval closes that card in the open chat at once (the
+/// replaced turn's end never reaches the lane) and answers its request as cancelled, never leaving a dead card.
+#[tokio::test]
+async fn a_steer_that_replaces_a_turn_withdraws_its_open_approval_card_at_once() {
+    for runtime_fallback in [false, true] {
+        let (mut backend, log) = started_backend(CLAUDE);
+        if runtime_fallback {
+            with_runtime_fallback(&mut backend);
+        }
+        let first = prompt(&mut backend, &log, "first").await;
+        deliver(&mut backend, Some(first), &turn_started(first)).unwrap();
+        let opened = deliver(&mut backend, Some(first), &approval("perm-a")).unwrap();
+        let card = opened
+            .iter()
+            .find(|f| f["method"] == "select")
+            .expect("a card opens")["id"]
+            .clone();
+
+        let heard = steer_as_a_new_turn(&mut backend, "do this instead").await;
+        let withdrawn: Vec<&Value> = heard.iter().filter(|f| f["method"] == "cancel").collect();
+        assert_eq!(withdrawn.len(), 1, "fallback={runtime_fallback}: {heard:?}");
+        assert_eq!(withdrawn[0]["type"], "extension_ui_request");
+        assert_eq!(withdrawn[0]["targetId"], card);
+        assert_eq!(state(&mut backend)["turnState"]["pendingApprovals"], 0);
+        // The replaced request is answered, never left waiting in the backend.
+        let answered = async {
+            while !log.lock().unwrap().contains(&"perm-a:cancelled".to_owned()) {
+                tokio::task::yield_now().await;
+            }
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(5), answered)
+            .await
+            .expect("the replaced request is declined");
+        // The replaced turn's late end changes nothing and closes nothing twice.
+        assert!(
+            deliver(
+                &mut backend,
+                Some(first),
+                &turn_finished(first, TurnFinishReason::Interrupted)
+            )
+            .is_none()
+        );
+    }
+}
+
+/// B10: a `steer` that replaces a compacting turn ends that compaction in the open chat at once
+/// (`auto_compaction_end`, nothing to reload), so no window keeps the compaction row and the pool no longer counts
+/// the tab busy compacting.
+#[tokio::test]
+async fn a_steer_that_replaces_a_compacting_turn_ends_its_compaction_at_once() {
+    for runtime_fallback in [false, true] {
+        let (mut backend, log) = started_backend(CLAUDE);
+        if runtime_fallback {
+            with_runtime_fallback(&mut backend);
+        }
+        let first = prompt(&mut backend, &log, "long").await;
+        deliver(&mut backend, Some(first), &turn_started(first)).unwrap();
+        deliver(&mut backend, Some(first), &compaction("compacting")).unwrap();
+        assert_eq!(state(&mut backend)["isCompacting"], true);
+
+        let heard = steer_as_a_new_turn(&mut backend, "stop and do this").await;
+        let ends: Vec<&Value> = heard
+            .iter()
+            .filter(|f| f["type"] == "auto_compaction_end")
+            .collect();
+        assert_eq!(ends.len(), 1, "fallback={runtime_fallback}: {heard:?}");
+        assert_eq!(ends[0]["transcriptRewritten"], false);
+        assert_eq!(ends[0]["aborted"], false);
+        assert_eq!(ends[0]["skipped"], true);
+        let now = state(&mut backend);
+        assert_eq!(now["isCompacting"], false);
+        assert_eq!(now["turnState"]["compacting"], false);
+        // Nothing ends it again.
+        let second = now["turnState"]["turnGeneration"].as_u64().unwrap();
+        let started = deliver(&mut backend, Some(second), &turn_started(second)).unwrap();
+        assert!(!started.iter().any(|f| f["type"] == "auto_compaction_end"));
+    }
+}
+
+/// B9: Claude Code's `status: null` (the end of a compaction) from a replaced turn arrives late: it never ends the
+/// compaction the current turn runs; the current turn's own does.
+#[tokio::test]
+async fn a_replaced_turns_late_status_null_never_ends_the_current_turns_compaction() {
+    let (mut backend, log) = started_backend(CLAUDE);
+    let first = prompt(&mut backend, &log, "first").await;
+    deliver(&mut backend, Some(first), &turn_started(first)).unwrap();
+    let second = prompt(&mut backend, &log, "second").await;
+    deliver(&mut backend, Some(second), &turn_started(second)).unwrap();
+    deliver(&mut backend, Some(second), &compaction("compacting")).unwrap();
+
+    let status_null = claude_events(&[
+        r#"{"type":"system","subtype":"status","status":null,"session_id":"sess"}"#,
+    ]);
+    assert_eq!(status_null.len(), 1, "{status_null:?}");
+    assert!(
+        deliver(&mut backend, Some(first), &status_null[0]).is_none(),
+        "dropped by the gate"
+    );
+    let still = state(&mut backend);
+    assert_eq!(still["isCompacting"], true);
+    assert_eq!(still["turnState"]["phase"], "compacting");
+
+    let ended = deliver(&mut backend, Some(second), &status_null[0]).unwrap();
+    assert!(
+        ended.iter().any(|f| f["type"] == "auto_compaction_end"),
+        "{ended:?}"
+    );
+    assert_eq!(state(&mut backend)["isCompacting"], false);
+}

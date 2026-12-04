@@ -2091,6 +2091,8 @@ export interface RpcTurnState {
 		/** The backend waits and retries by itself; otherwise the limit ended the turn. */
 		retrying: boolean;
 		retryAfterMs?: number;
+		/** When the provider said the limit resets (epoch ms). */
+		resetsAtMs?: number;
 		atMs: number;
 	} | null;
 	lastError: { code: string; message: string } | null;

@@ -201,8 +201,10 @@ impl TurnObserver {
     }
 
     /// A prompt went to the backend as turn generation `turn_gen`: whatever the last turn left (its rate limit, its
-    /// error, a cancel) belongs to it.
-    pub fn begin_turn(&mut self, turn_gen: Option<u64>, turn_id: Option<String>) {
+    /// error, a cancel, a compaction it ran) belongs to it. Returns whether that compaction was running (it ended
+    /// unconfirmed with the turn it ran in).
+    pub fn begin_turn(&mut self, turn_gen: Option<u64>, turn_id: Option<String>) -> bool {
+        let was_compacting = self.compacting;
         self.turn_active = true;
         self.turn_gen = turn_gen;
         self.turn_id = turn_id;
@@ -214,6 +216,7 @@ impl TurnObserver {
         self.last_error = None;
         self.cancel_requested = false;
         self.phase = TurnPhase::Starting;
+        was_compacting
     }
 
     /// The person stopped the running turn: until its end comes it is cancelling, and the approvals it waited on are

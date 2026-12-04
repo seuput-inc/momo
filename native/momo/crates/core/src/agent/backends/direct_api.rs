@@ -1183,19 +1183,73 @@ impl RoundCollector {
 }
 
 /// How long a provider's failed reply says to wait before trying again, in ms: its `retry-after-ms` header, else its
-/// `Retry-After` in seconds. `None` when it says neither (a `Retry-After` date is not read).
+/// `Retry-After` (delay-seconds, or an HTTP-date counted from now). `None` when it says neither.
 fn retry_after_header_ms(headers: &hyper::HeaderMap) -> Option<u64> {
-    let read = |name: &str| {
+    retry_after_header_ms_at(headers, now_unix_ms())
+}
+
+/// [`retry_after_header_ms`] at `now_ms`: a date already past is no wait.
+fn retry_after_header_ms_at(headers: &hyper::HeaderMap, now_ms: u64) -> Option<u64> {
+    let header = |name: &str| {
         headers
             .get(name)
             .and_then(|value| value.to_str().ok())
             .map(str::trim)
-            .and_then(|value| value.parse::<f64>().ok())
+    };
+    let number = |value: &str| {
+        value
+            .parse::<f64>()
+            .ok()
             .filter(|value| value.is_finite() && *value >= 0.0)
     };
-    read("retry-after-ms")
-        .or_else(|| read("retry-after").map(|seconds| seconds * 1000.0))
+    header("retry-after-ms")
+        .and_then(number)
+        .or_else(|| {
+            let value = header("retry-after")?;
+            number(value)
+                .map(|seconds| seconds * 1000.0)
+                .or_else(|| http_date_ms(value).map(|at| at.saturating_sub(now_ms) as f64))
+        })
         .map(|ms| ms.round() as u64)
+}
+
+/// The instant (Unix ms) of an RFC 7231 IMF-fixdate (`Fri, 04 Dec 2026 12:34:56 GMT`), the HTTP-date form servers
+/// send; `None` for anything else.
+fn http_date_ms(value: &str) -> Option<u64> {
+    let (_weekday, rest) = value.split_once(", ")?;
+    let fields: Vec<&str> = rest.split(' ').collect();
+    let [day, month, year, clock, "GMT"] = fields.as_slice() else {
+        return None;
+    };
+    let digits = |text: &str, len: usize| {
+        (text.len() == len && text.bytes().all(|b| b.is_ascii_digit()))
+            .then(|| text.parse::<i64>().ok())
+            .flatten()
+    };
+    let (day, year) = (digits(day, 2)?, digits(year, 4)?);
+    let month = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ]
+    .iter()
+    .position(|name| name == month)? as i64
+        + 1;
+    let clock: Vec<&str> = clock.split(':').collect();
+    let [hour, minute, second] = clock.as_slice() else {
+        return None;
+    };
+    let (hour, minute, second) = (digits(hour, 2)?, digits(minute, 2)?, digits(second, 2)?);
+    if !(1..=31).contains(&day) || hour > 23 || minute > 59 || second > 60 {
+        return None;
+    }
+    // Days since 1970-01-01 (Howard Hinnant's `days_from_civil`).
+    let shifted = if month <= 2 { year - 1 } else { year };
+    let era = shifted.div_euclid(400);
+    let of_era = shifted - era * 400;
+    let of_year = (153 * ((month + 9) % 12) + 2) / 5 + day - 1;
+    let days = era * 146_097 + of_era * 365 + of_era / 4 - of_era / 100 + of_year - 719_468;
+    u64::try_from(((days * 24 + hour) * 60 + minute) * 60 + second)
+        .ok()
+        .map(|secs| secs * 1000)
 }
 
 /// The error a provider's non-success HTTP reply becomes. A wait the reply named rides in the message as
@@ -1251,38 +1305,61 @@ fn unanswered_tool_calls(messages: &[ConversationMessage]) -> Vec<(String, Strin
     out
 }
 
-/// `messages` with every tool call answered, `None` when each already is: a call without a result (a journal an
-/// older Momo left after a stop mid-tool) gets [`UNANSWERED_TOOL_RESULT`] right after the results its assistant
-/// message has, so a request never sends a `tool_use` without its `tool_result` (a provider rejects it).
+/// Whether every tool call of `messages` has its result in the tool results right after its assistant message, the
+/// adjacency a provider requires (`tool_use` then its `tool_result`, nothing between).
+fn tool_results_adjacent(messages: &[ConversationMessage]) -> bool {
+    messages.iter().enumerate().all(|(index, message)| {
+        if message.role != ConversationRole::Assistant || message.tool_calls.is_empty() {
+            return true;
+        }
+        let following: std::collections::HashSet<&str> = messages[index + 1..]
+            .iter()
+            .take_while(|next| next.role == ConversationRole::Tool)
+            .filter_map(|next| next.tool_call_id.as_deref())
+            .collect();
+        message
+            .tool_calls
+            .iter()
+            .all(|call| following.contains(call.call_id.as_str()))
+    })
+}
+
+/// `messages` with every tool call answered right after its assistant message, `None` when each already is. A
+/// result recorded later (a message steered in while the tool ran, then the tool's result or the stop's cancelled
+/// one) moves up to its call; a call with no result at all (a journal an older Momo left) gets
+/// [`UNANSWERED_TOOL_RESULT`]. A request never sends a `tool_use` without its `tool_result` right after it (a
+/// provider rejects it); the messages between keep their order after the results.
 fn paired_tool_history(messages: &[ConversationMessage]) -> Option<Vec<ConversationMessage>> {
-    if unanswered_tool_calls(messages).is_empty() {
+    if tool_results_adjacent(messages) {
         return None;
     }
+    let mut moved = vec![false; messages.len()];
     let mut out = Vec::with_capacity(messages.len() + 1);
-    let mut index = 0;
-    while index < messages.len() {
-        let message = &messages[index];
-        out.push(message.clone());
-        index += 1;
-        if message.role != ConversationRole::Assistant || message.tool_calls.is_empty() {
+    for (index, message) in messages.iter().enumerate() {
+        if moved[index] {
             continue;
         }
-        while index < messages.len() && messages[index].role == ConversationRole::Tool {
-            out.push(messages[index].clone());
-            index += 1;
+        out.push(message.clone());
+        if message.role != ConversationRole::Assistant {
+            continue;
         }
         for call in &message.tool_calls {
-            let answered = messages.iter().any(|m| {
-                m.role == ConversationRole::Tool
-                    && m.tool_call_id.as_deref() == Some(call.call_id.as_str())
+            let result = (index + 1..messages.len()).find(|&at| {
+                !moved[at]
+                    && messages[at].role == ConversationRole::Tool
+                    && messages[at].tool_call_id.as_deref() == Some(call.call_id.as_str())
             });
-            if !answered {
-                out.push(ConversationMessage::tool_result(
+            match result {
+                Some(at) => {
+                    moved[at] = true;
+                    out.push(messages[at].clone());
+                }
+                None => out.push(ConversationMessage::tool_result(
                     call.call_id.clone(),
                     call.name.clone(),
                     UNANSWERED_TOOL_RESULT,
                     true,
-                ));
+                )),
             }
         }
     }
@@ -4550,6 +4627,71 @@ mod tests {
         assert_eq!(results[0]["isError"], true);
     }
 
+    /// B2: a message steered in while a tool runs, then a stop, leaves `tool_use -> steer -> cancelled result` in the
+    /// history; the next request still sends the call's result right after the call, before the steered message.
+    #[tokio::test]
+    async fn a_steer_mid_tool_then_a_stop_keeps_the_result_right_after_its_call() {
+        let ws = tempfile::tempdir().unwrap();
+        let transport = Arc::new(ScriptedSseTransport::new(vec![
+            tool_use_round("tu_steer"),
+            text_round("Fine."),
+        ]));
+        let adapter = DirectApiAdapter::new(DirectApiProvider::Anthropic, Arc::new(HangingTool))
+            .with_api_key("sk-ant-steer-test")
+            .with_transport(Arc::clone(&transport) as Arc<dyn SseTransport>);
+        let mut session = adapter
+            .start(SessionSpec::new("tab-steer", ws.path()))
+            .await
+            .unwrap();
+        let mut events = session.take_events().unwrap();
+        adapter
+            .send_turn(&session, TurnInput::text("read it"))
+            .await
+            .unwrap();
+        loop {
+            let ev = tokio::time::timeout(std::time::Duration::from_secs(10), events.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            if matches!(&ev, AgentEvent::ToolCallStarted { call_id, arguments: Some(_), .. } if call_id == "tu_steer")
+            {
+                break;
+            }
+        }
+        adapter
+            .steer(&session, TurnInput::text("also check the tests"))
+            .await
+            .unwrap();
+        adapter.interrupt(&session).await.unwrap();
+        until_finished(&mut events).await;
+        adapter
+            .send_turn(&session, TurnInput::text("next"))
+            .await
+            .unwrap();
+        until_finished(&mut events).await;
+
+        let requests = transport.captured();
+        assert_eq!(requests.len(), 2);
+        let wire = requests[1].body["messages"].as_array().unwrap();
+        let call_at = wire
+            .iter()
+            .position(|m| m.to_string().contains("\"tool_use\""))
+            .expect("the call is sent");
+        let answer = &wire[call_at + 1];
+        assert_eq!(answer["role"], "user");
+        assert_eq!(answer["content"][0]["type"], "tool_result", "{wire:?}");
+        assert_eq!(answer["content"][0]["tool_use_id"], "tu_steer");
+        assert_eq!(answer["content"][0]["content"], CANCELLED_TOOL_RESULT);
+        let rest: Vec<String> = wire[call_at + 2..].iter().map(Value::to_string).collect();
+        assert_eq!(rest.len(), 2, "{wire:?}");
+        assert!(rest[0].contains("also check the tests"), "{rest:?}");
+        assert!(rest[1].contains("next"), "{rest:?}");
+        assert!(
+            !rest.iter().any(|m| m.contains("tool_result")),
+            "the result is never sent again after the steer: {rest:?}"
+        );
+    }
+
     /// B2: a turn that reaches its tool-round limit answers the calls it never ran, so the next request is valid.
     #[tokio::test]
     async fn the_tool_round_cap_answers_the_calls_it_never_ran() {
@@ -4652,6 +4794,35 @@ mod tests {
         );
         assert!(paired_tool_history(&messages[..3]).is_some());
         assert!(paired_tool_history(&messages[..1]).is_none());
+
+        // A result present but after another message is not adjacent: it moves up to its call.
+        let steered = vec![
+            messages[0].clone(),
+            ConversationMessage::assistant_with_tools(
+                String::new(),
+                vec![RecordedToolCall {
+                    call_id: "tu_c".to_owned(),
+                    name: "read_file".to_owned(),
+                    arguments: json!({"path": "c"}),
+                }],
+            ),
+            ConversationMessage::user_with_attachments("steer".to_owned(), Vec::new()),
+            ConversationMessage::tool_result("tu_c", "read_file", "c", false),
+        ];
+        let fixed = paired_tool_history(&steered).expect("a result after the steer is repaired");
+        let roles: Vec<ConversationRole> = fixed.iter().map(|m| m.role).collect();
+        assert_eq!(
+            roles,
+            vec![
+                ConversationRole::User,
+                ConversationRole::Assistant,
+                ConversationRole::Tool,
+                ConversationRole::User,
+            ]
+        );
+        assert_eq!(fixed[2].content, "c");
+        assert_eq!(fixed[3].content, "steer");
+        assert!(paired_tool_history(&fixed).is_none());
     }
 
     /// B8: a provider's 429 says how long to wait (`retry-after-ms`, or `Retry-After` seconds): the error carries it,
@@ -4673,11 +4844,26 @@ mod tests {
             "retry-after",
             "Wed, 21 Oct 2015 07:28:00 GMT".parse().unwrap(),
         );
+        let then = http_date_ms("Wed, 21 Oct 2015 07:28:00 GMT").unwrap();
+        assert_eq!(then, 1_445_412_480_000);
         assert_eq!(
-            retry_after_header_ms(&dated),
-            None,
-            "a date is not guessed at"
+            retry_after_header_ms_at(&dated, then - 90_000),
+            Some(90_000),
+            "an HTTP-date counts from now"
         );
+        assert_eq!(
+            retry_after_header_ms_at(&dated, then + 5_000),
+            Some(0),
+            "a date already past is no wait"
+        );
+        assert_eq!(
+            http_date_ms("Fri, 04 Dec 2026 12:34:56 GMT"),
+            Some(1_796_387_696_000)
+        );
+        let mut garbled = hyper::HeaderMap::new();
+        garbled.insert("retry-after", "soon".parse().unwrap());
+        assert_eq!(retry_after_header_ms(&garbled), None);
+        assert_eq!(http_date_ms("Fri, 04 Dec 2026 12:34:56 PST"), None);
 
         let error = provider_http_error(429, "rate_limit_error", Some(30_000));
         assert!(error.is_retryable());

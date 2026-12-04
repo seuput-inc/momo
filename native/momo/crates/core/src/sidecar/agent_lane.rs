@@ -1375,14 +1375,16 @@ impl TurnGenState {
     }
 
     fn accept_event(&mut self, msg_turn_gen: Option<u64>, event: &AgentEvent) -> bool {
-        // A session state is the session's, except a compaction: that runs in a turn, and a replaced turn's late one
-        // never marks the turn that runs now.
-        if let AgentEvent::SessionStateChanged { detail, .. } = event {
-            let compaction = matches!(
-                detail.as_deref(),
-                Some(DETAIL_COMPACTING | DETAIL_COMPACTED)
-            );
-            return !compaction || msg_turn_gen.is_none_or(|gen_id| gen_id == self.turn_gen);
+        // A session state is the session's, except a compaction or a running status (Claude Code's `status: null`
+        // that ends a compaction): those run in a turn, and a replaced turn's late one never marks or ends the
+        // turn that runs now.
+        if let AgentEvent::SessionStateChanged { state, detail } = event {
+            let of_turn = *state == crate::agent::SessionLifecycleState::Running
+                || matches!(
+                    detail.as_deref(),
+                    Some(DETAIL_COMPACTING | DETAIL_COMPACTED)
+                );
+            return !of_turn || msg_turn_gen.is_none_or(|gen_id| gen_id == self.turn_gen);
         }
         if let Some(gen_id) = msg_turn_gen {
             if gen_id != self.turn_gen {
@@ -2210,9 +2212,24 @@ impl AgentBackend {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .begin_turn(requested_turn_id);
-        self.turn_observer
-            .begin_turn(Some(turn_gen), Some(turn_id.clone()));
+        let closed = self.follow_turn(turn_gen, Some(turn_id.clone()));
+        self.outbox.extend(closed);
         (turn_gen, turn_id)
+    }
+
+    /// The observer follows turn generation `turn_gen` from now. A turn it replaces (a `steer` run as a new turn, the
+    /// backend cancelling the running one) is over for the open chat at once: the approval cards it held close
+    /// (their requests answered as cancelled) and a compaction it ran ends unconfirmed, so no window keeps a dead
+    /// card or a compaction row, and the pool no longer counts the tab busy compacting.
+    fn follow_turn(&mut self, turn_gen: u64, turn_id: Option<String>) -> Vec<Value> {
+        let was_compacting = self.turn_observer.begin_turn(Some(turn_gen), turn_id);
+        let mut frames = self.withdraw_approvals();
+        if was_compacting {
+            frames.extend(compaction_frames(Some(CompactionChange::Ended {
+                confirmed: false,
+            })));
+        }
+        frames
     }
 
     fn current_turn_gen(&self) -> u64 {
@@ -2288,7 +2305,7 @@ impl AgentBackend {
         session_id: &str,
         now_ms: u64,
     ) -> Vec<Value> {
-        self.sync_turn_observer();
+        let mut frames = self.sync_turn_observer();
         // An approval the backend answers by itself (no card: a direct API tab's Ask policy denies the call and goes
         // on) holds nothing: only one the person answers waits.
         let held =
@@ -2298,14 +2315,15 @@ impl AgentBackend {
         } else {
             None
         };
-        let mut frames = compaction_frames(compaction);
+        frames.extend(compaction_frames(compaction));
         frames.extend(self.translate_observed(event, turn_gen, session_id, now_ms));
         frames
     }
 
     /// A turn the lane began on another task (a `steer` run as a new turn) is the one the observer follows from now:
-    /// its own id, no approval of the replaced turn's.
-    fn sync_turn_observer(&mut self) {
+    /// its own id, no approval of the replaced turn's. Returns the frames that close what the replaced turn left
+    /// open ([`Self::follow_turn`]).
+    pub(super) fn sync_turn_observer(&mut self) -> Vec<Value> {
         let (turn_gen, in_flight, turn_id) = {
             let state = self
                 .turn_state
@@ -2318,8 +2336,9 @@ impl AgentBackend {
             )
         };
         if in_flight && turn_gen > 0 && self.turn_observer.turn_gen() != Some(turn_gen) {
-            self.turn_observer.begin_turn(Some(turn_gen), turn_id);
+            return self.follow_turn(turn_gen, turn_id);
         }
+        Vec::new()
     }
 
     fn translate_observed(
@@ -2781,7 +2800,8 @@ impl AgentBackend {
             // Momo runs neither on this backend, while whether a CLI does on its own is `turnState.capabilities`
             // (`unknown`); `queuedMessageCount` is 0 because the lane holds no queue.
             "get_state" => {
-                self.sync_turn_observer();
+                let closed = self.sync_turn_observer();
+                self.outbox.extend(closed);
                 let speed_state = self.speed_state();
                 let mut data = json!({
                         "sessionId": self.resume_handle.as_ref().map(|h| h.native_id.as_str()).unwrap_or(tab),

@@ -112,10 +112,12 @@ pub fn build_claude_command(
         args.push("stream-json".to_owned());
     }
 
+    // A Momo-named conversation (`momo-pending-*`, recovered or new) is no Claude Code session yet: the turn starts
+    // a new one, whose id then replaces Momo's.
     let effective_resume = resume_id
         .filter(|id| !id.is_empty())
         .or_else(|| spec.resume.as_ref().map(|handle| handle.native_id.as_str()))
-        .filter(|id| !id.is_empty());
+        .filter(|id| !id.is_empty() && !is_pending_native_id(id));
     if let Some(id) = effective_resume {
         args.push("--resume".to_owned());
         args.push(id.to_owned());
@@ -1647,6 +1649,112 @@ mod tests {
         assert_eq!(
             reopened.resume_handle().map(|h| h.native_id.as_str()),
             Some(saved.native_id.as_str())
+        );
+    }
+
+    /// B3: after the crash above, the reopened tab's next message starts a new Claude Code session (no `--resume` of
+    /// the Momo-named id Claude Code never heard of), and the conversation moves to the id Claude Code then reports.
+    #[tokio::test]
+    async fn a_follow_up_after_a_crash_before_the_session_was_named_starts_claude_code_fresh() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(JournalStore::new(dir.path().join("journals")));
+        let silent = silent_claude(dir.path());
+        let adapter = ClaudeCliAdapter::with_binary(&silent).with_journal_store(Arc::clone(&store));
+        let session = adapter
+            .start(SessionSpec::new("tab-follow-up", dir.path()))
+            .await
+            .unwrap();
+        let saved = session.resume_handle().cloned().expect("named at start");
+        let mut first = TurnInput::text("first, then a crash");
+        first.turn_gen = Some(1);
+        adapter.send_turn(&session, first).await.unwrap();
+
+        let argv_log = dir.path().join("claude-args.log");
+        let ndjson = dir.path().join("named.ndjson");
+        std::fs::write(
+            &ndjson,
+            concat!(
+                "{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"cl-named-after-crash\"}\n",
+                "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"ok\"}]}}\n",
+                "{\"type\":\"result\",\"subtype\":\"success\",\"session_id\":\"cl-named-after-crash\"}\n"
+            ),
+        )
+        .unwrap();
+        #[cfg(windows)]
+        let logging = {
+            let path = dir.path().join("fake-claude-logging.cmd");
+            std::fs::write(
+                &path,
+                format!(
+                    "@echo off\r\necho %*>>\"{}\"\r\ntype \"{}\"\r\n",
+                    argv_log.display(),
+                    ndjson.display()
+                ),
+            )
+            .unwrap();
+            path
+        };
+        #[cfg(not(windows))]
+        let logging = {
+            use std::os::unix::fs::PermissionsExt;
+            let path = dir.path().join("fake-claude-logging.sh");
+            std::fs::write(
+                &path,
+                format!(
+                    "#!/bin/sh\nprintf '%s\n' \"$*\" >> '{}'\ncat >/dev/null\ncat '{}'\n",
+                    argv_log.display(),
+                    ndjson.display()
+                ),
+            )
+            .unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            path
+        };
+
+        let restarted =
+            ClaudeCliAdapter::with_binary(&logging).with_journal_store(Arc::clone(&store));
+        let mut reopened = restarted
+            .resume(saved.clone(), SessionSpec::new("tab-follow-up", dir.path()))
+            .await
+            .unwrap();
+        let mut events = reopened.take_events().unwrap();
+        let mut follow_up = TurnInput::text("and now?");
+        follow_up.turn_gen = Some(2);
+        restarted.send_turn(&reopened, follow_up).await.unwrap();
+        loop {
+            let ev = tokio::time::timeout(std::time::Duration::from_secs(15), events.recv())
+                .await
+                .expect("the follow-up ends")
+                .expect("events");
+            if matches!(ev, AgentEvent::TurnFinished { .. }) {
+                break;
+            }
+        }
+
+        let argv = std::fs::read_to_string(&argv_log).unwrap();
+        assert_eq!(argv.lines().count(), 1, "{argv}");
+        assert!(!argv.contains("--resume"), "{argv}");
+        assert!(!argv.contains(&saved.native_id), "{argv}");
+        let handle = restarted.hibernate(&mut reopened).await.unwrap();
+        assert_eq!(handle.native_id, "cl-named-after-crash");
+        let named = restarted.resume(handle, SessionSpec::new("tab-follow-up", dir.path()));
+        let named = named.await.unwrap();
+        let texts: Vec<String> = restarted
+            .session_messages(&named)
+            .await
+            .iter()
+            .filter(|m| m["role"] == "user")
+            .map(|m| {
+                m["content"][0]["text"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_owned()
+            })
+            .collect();
+        assert_eq!(
+            texts,
+            ["first, then a crash", "and now?"],
+            "the conversation moved whole"
         );
     }
 

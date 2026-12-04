@@ -1613,6 +1613,9 @@ impl Lane {
                     self.agent
                         .transcript
                         .assign_prompt_turn(&entry_id, turn_gen);
+                    // A `steer` the backend ran as a new turn: what the replaced turn left open closes now.
+                    let closed = self.agent.sync_turn_observer();
+                    self.emit_agent_frames(&closed);
                 }
             }
             Msg::AgentPromptUnsent {

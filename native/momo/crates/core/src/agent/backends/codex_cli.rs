@@ -1076,8 +1076,11 @@ impl AppServerTurnTracker {
             }
             AgentEvent::TurnFinished { turn_id, .. } => {
                 let effective_id = turn_id.clone().or(line_turn_id);
+                // A finished turn's id stays known (the map keeps the last 64): a late event bearing it (a
+                // `thread/compacted` after the next turn started) is that turn's, which the lane drops, never the
+                // turn that runs now.
                 if let Some(ref tid) = effective_id
-                    && let Some(known) = self.by_turn_id.remove(tid)
+                    && let Some(&known) = self.by_turn_id.get(tid)
                 {
                     if self.in_flight == Some(known) {
                         self.in_flight = None;
@@ -6227,6 +6230,25 @@ done"#,
                 &compacted,
             ),
             Some(2)
+        );
+        // Turn A ends and turn B starts: A's late `thread/compacted` is still A's, never B's.
+        let ended = AgentEvent::TurnFinished {
+            turn_id: Some("turn-old".to_owned()),
+            reason: TurnFinishReason::Completed,
+            resume_handle: None,
+        };
+        assert_eq!(
+            tracker.resolve_event(r#"{"method":"turn/completed"}"#, &ended),
+            Some(1)
+        );
+        tracker.in_flight = Some(Some(2));
+        assert_eq!(
+            tracker.resolve_event(
+                r#"{"method":"thread/compacted","params":{"threadId":"thr","turnId":"turn-old"}}"#,
+                &compacted,
+            ),
+            Some(1),
+            "a finished turn's late compaction keeps its generation"
         );
         let ready = AgentEvent::SessionStateChanged {
             state: SessionLifecycleState::Ready,
