@@ -227,7 +227,20 @@ export function CoordinatorModelPicker() {
 	const providers = useMemo(() => providerTabsOf(activeAccounts), [activeAccounts]);
 	const showTabs = providers.length > 1;
 	const currentTab = selectedAccount && currentModel ? modelTabOf(selectedAccount, currentModel) : undefined;
-	const viewTab = providers.find(item => item.id === (pickedTab ?? currentTab)) ?? providers[0];
+	// With the model in use gone from its catalog, the picker still opens on the account's own tab (its endpoint, its
+	// OMP sub-provider), so the replacement runs where the chat runs; another tab only when that account lists nothing.
+	const homeTab =
+		currentTab ??
+		(selectedAccount
+			? (
+					providers.find(
+						tab =>
+							tab.accounts.includes(selectedAccount) &&
+							(tab.subProvider === undefined || tab.subProvider === currentSelection?.subProvider),
+					) ?? providers.find(tab => tab.accounts.includes(selectedAccount))
+				)?.id
+			: undefined);
+	const viewTab = providers.find(item => item.id === (pickedTab ?? homeTab)) ?? providers[0];
 	const activeTab = showTabs ? viewTab?.id : undefined;
 	/** A search looks through every provider; otherwise the list is the chosen tab's. */
 	const searching = query.trim().length > 0;

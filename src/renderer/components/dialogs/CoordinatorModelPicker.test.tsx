@@ -1210,6 +1210,48 @@ describe("CoordinatorModelPicker", () => {
 				expect(picked().at(-1)).toEqual(["api_b", "shared-model"]);
 			});
 
+			const compatibleAt = (id: string, url: string, models: string[]) =>
+				({
+					...ACCOUNTS[0],
+					id,
+					label: id,
+					kind: "direct_api",
+					backend: { kind: "direct_api", provider: "open_ai_compatible" },
+					storage: { kind: "encrypted_secret" },
+					customBaseUrl: url,
+					status: { state: "ready" },
+					modelsSource: "live",
+					cachedModels: models.map(model => ({ id: model, name: model, provider: "open_ai_compatible" })),
+				}) as RegisteredAccount;
+
+			it("a chat whose model left its server's catalog opens on that server's tab and picks the replacement there", async () => {
+				const a = compatibleAt("api_a", "https://a.example.com/v1", ["shared-model"]);
+				const b = compatibleAt("api_b", "https://b.example.com/v1", ["shared-model"]);
+				await openWith([a, b], { accountId: "api_b", modelId: "b-only-model" });
+				expect(
+					document.body
+						.querySelector("[data-model-provider-tabs] [role=tab][aria-selected=true]")
+						?.getAttribute("data-tab-id"),
+				).toBe("direct_api:open_ai_compatible@https://b.example.com/v1");
+				await clickRow("shared-model");
+				expect(picked()).toEqual([["api_b", "shared-model"]]);
+			});
+
+			it("two endpoints on one host read apart by their path", async () => {
+				const a = compatibleAt("api_a", "https://gateway.example/team/a", ["shared-model"]);
+				const b = compatibleAt("api_b", "https://gateway.example/team/b/", ["shared-model"]);
+				const c = compatibleAt("api_c", "https://other.example/v1", ["shared-model"]);
+				await openWith([a, b, c], { accountId: "api_a", modelId: "shared-model" });
+				const tabs = [...document.body.querySelectorAll("[data-model-provider-tabs] [role=tab]")];
+				const names = [
+					"OpenAI-Compatible API · gateway.example/team/a",
+					"OpenAI-Compatible API · gateway.example/team/b",
+					"OpenAI-Compatible API · other.example",
+				];
+				expect(tabs.map(tab => tab.querySelector(".truncate")?.textContent)).toEqual(names);
+				expect(tabs.map(tab => tab.textContent)).toEqual(names);
+			});
+
 			it("a refused move (busy) puts the account choice and list back on the account in use", async () => {
 				await openWith([personal, work], undefined, { ok: false, error: "busy" });
 				await choose("work");

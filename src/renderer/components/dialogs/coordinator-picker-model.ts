@@ -9,8 +9,9 @@
  *
  * Tabs: one per Provider CLI and Direct API provider whatever the number of accounts; OMP splits by the sub-provider
  * its models run on (Anthropic, OpenAI, Google, OpenRouter, …), each its own tab. An account on its own endpoint
- * (`customBaseUrl`) is a tab of its own (the host beside the name when it shares one), so Auto never moves a chat to
- * another server: the same boundary the core's rotation keeps (`usage/rotation.rs` `scope_matches`).
+ * (`customBaseUrl`) is a tab of its own (the host beside the name when it shares one, the path too on a shared host),
+ * so Auto never moves a chat to another server: the same boundary the core's rotation keeps (`usage/rotation.rs`
+ * `scope_matches`). A chat whose model left its account's catalog opens on that account's tab all the same.
  *
  * Auto reads usage as the rotation does (`usage/rotation.rs`): the account-wide windows only (a model's own cap, such
  * as Fable's, says nothing about another model), a window `exhausted` with or without a share, and for OMP the
@@ -72,9 +73,12 @@ export function modelTabOf(account: RegisteredAccount, model: AccountModelDescri
 	return endpoint ? `${base}@${endpoint}` : base;
 }
 
-function hostOf(endpoint: string): string {
+/** Where an endpoint is, as short as tells it apart: its host, or with `path` its host and path. */
+function placeOf(endpoint: string, path: boolean): string {
 	try {
-		return new URL(endpoint).host || endpoint;
+		const url = new URL(endpoint);
+		if (!url.host) return endpoint;
+		return path ? `${url.host}${url.pathname.replace(/\/+$/, "")}` : url.host;
 	} catch {
 		return endpoint;
 	}
@@ -120,12 +124,23 @@ export function providerTabsOf(accounts: readonly RegisteredAccount[]): PickerTa
 			});
 		}
 	}
-	// Two endpoints of one provider read apart by their host.
-	const shared = new Set(tabs.filter(tab => tabs.some(other => other !== tab && other.label === tab.label)));
-	for (const tab of shared) {
-		const endpoint = endpointOf(tab.account);
-		if (endpoint) tab.label = `${tab.label} · ${hostOf(endpoint)}`;
+	// Two endpoints of one provider read apart by their host; on one host, by its path too; failing that, by the account.
+	const ways = [
+		(endpoint: string) => placeOf(endpoint, false),
+		(endpoint: string) => placeOf(endpoint, true),
+		(endpoint: string, tab: PickerTab) => `${placeOf(endpoint, true)} · ${tab.account.label}`,
+	];
+	const names = new Map(tabs.map(tab => [tab, tab.label]));
+	for (const way of ways) {
+		const counts = new Map<string, number>();
+		for (const name of names.values()) counts.set(name, (counts.get(name) ?? 0) + 1);
+		for (const tab of tabs) {
+			const endpoint = endpointOf(tab.account);
+			if (endpoint && (counts.get(names.get(tab) ?? "") ?? 0) > 1)
+				names.set(tab, `${tab.label} · ${way(endpoint, tab)}`);
+		}
 	}
+	for (const tab of tabs) tab.label = names.get(tab) ?? tab.label;
 	return tabs;
 }
 
