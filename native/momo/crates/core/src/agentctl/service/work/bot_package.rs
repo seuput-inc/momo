@@ -303,13 +303,17 @@ mod tests {
         // The bot's folder itself a link to the real one: nothing is read through it.
         let link = dir.join("link");
         if crate::fs::disk::test_symlink(&folder, &link) {
-            let package = export(&BotRecord {
-                folder: link.to_string_lossy().into_owned(),
-                ..bot.clone()
-            })
-            .unwrap();
-            assert!(package.skills.is_empty() && package.memory.is_empty());
-            assert_eq!(package.soul, None);
+            // Also named with a trailing separator, which `lstat` would follow.
+            let slash = format!("{}{}", link.display(), std::path::MAIN_SEPARATOR);
+            for named in [link.to_string_lossy().into_owned(), slash] {
+                let package = export(&BotRecord {
+                    folder: named,
+                    ..bot.clone()
+                })
+                .unwrap();
+                assert!(package.skills.is_empty() && package.memory.is_empty());
+                assert_eq!(package.soul, None);
+            }
         }
         let package = export(&bot).unwrap();
         let names: Vec<&str> = package

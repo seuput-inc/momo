@@ -601,7 +601,8 @@ impl AgentControl {
                 if !Path::new(folder).is_absolute() {
                     return fail("folder must be an absolute path.");
                 }
-                PathBuf::from(folder)
+                // `link/` names the link's own folder to `lstat`, never where it leads.
+                crate::paths::without_trailing_separators(Path::new(folder))
             }
             None => self.default_bot_folder(bots, name)?,
         };

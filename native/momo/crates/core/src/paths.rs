@@ -124,13 +124,42 @@ pub fn make_real_bots_root(root: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// `path` without trailing separators (a root keeps its own): `lstat` of `link/` would follow the link.
+pub fn without_trailing_separators(path: &Path) -> PathBuf {
+    path.components().collect()
+}
+
+/// Whether two parts of a path name one folder: on macOS and Windows, whose disks ignore case, whatever their case.
+fn same_part(a: std::path::Component, b: std::path::Component) -> bool {
+    #[cfg(any(target_os = "macos", windows))]
+    {
+        a.as_os_str().to_string_lossy().to_lowercase()
+            == b.as_os_str().to_string_lossy().to_lowercase()
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
+    {
+        a == b
+    }
+}
+
+/// `path` below `base`, part by part as `same_part` compares them; None when `path` is not inside `base`.
+fn below_folder(path: &Path, base: &Path) -> Option<PathBuf> {
+    let mut rest = path.components();
+    for part in base.components() {
+        if !rest.next().is_some_and(|own| same_part(own, part)) {
+            return None;
+        }
+    }
+    Some(rest.as_path().to_path_buf())
+}
+
 /// Whether the bot folder `folder` sits in one of the bots folders `root` manages (by its path) and some folder from the
 /// home folder down to it is a link, a junction or no folder: its chats' folder may then lead into any project, so a
 /// session is never its chat by working there. A part not made yet stops the walk; a folder outside the managed bots
 /// folders (one the owner picked) is never such a one.
 pub fn bot_folder_through_link(root: &Path, folder: &Path) -> bool {
     managed_bot_roots(root).iter().any(|managed| {
-        let Ok(rest) = folder.strip_prefix(managed) else {
+        let Some(rest) = below_folder(folder, managed) else {
             return false;
         };
         let (base, parts) = bots_root_chain(managed);
@@ -240,9 +269,39 @@ mod tests {
         // A folder the owner picked outside the bots folders is theirs, links or not.
         assert!(!bot_folder_through_link(&root, &elsewhere));
         if crate::fs::disk::test_symlink(&elsewhere, &root.join("linked")) {
-            assert!(bot_folder_through_link(&root, &root.join("linked")));
+            let linked = root.join("linked");
+            assert!(bot_folder_through_link(&root, &linked));
+            // A trailing separator names the same folder.
+            let slash = PathBuf::from(format!("{}{}", linked.display(), std::path::MAIN_SEPARATOR));
+            assert!(bot_folder_through_link(&root, &slash));
+            // macOS and Windows disks ignore case: `.Momo/Bots` or another spelling of home is the same folder.
+            #[cfg(any(target_os = "macos", windows))]
+            {
+                let mixed = home.join(".Momo").join("Bots").join("LINKED");
+                assert!(bot_folder_through_link(&root, &mixed));
+                let upper = PathBuf::from(linked.to_string_lossy().to_uppercase());
+                assert!(bot_folder_through_link(&root, &upper));
+            }
         }
         let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn trailing_separators_go_and_a_root_stays() {
+        assert_eq!(
+            without_trailing_separators(Path::new("/a/b/")),
+            Path::new("/a/b")
+        );
+        assert_eq!(
+            without_trailing_separators(Path::new("/a/b//")),
+            Path::new("/a/b")
+        );
+        assert_eq!(without_trailing_separators(Path::new("/")), Path::new("/"));
+        #[cfg(windows)]
+        assert_eq!(
+            without_trailing_separators(Path::new("C:\\Users\\ada\\")),
+            Path::new("C:\\Users\\ada")
+        );
     }
 
     #[test]

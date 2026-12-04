@@ -26,7 +26,7 @@ const SOURCES_MAX: usize = 20;
 /// The bot's folder itself is a real folder: not a link, a junction or another reparse point (`lstat`), so nothing read
 /// or written below it is led elsewhere by its own name.
 pub(super) fn real_bot_folder(folder: &Path) -> bool {
-    std::fs::symlink_metadata(folder)
+    std::fs::symlink_metadata(crate::paths::without_trailing_separators(folder))
         .is_ok_and(|meta| meta.is_dir() && !crate::fs::disk::linked(&meta))
 }
 
@@ -90,6 +90,18 @@ fn seed_file(folder: &Path, rel: &str, text: &str) -> R<()> {
 /// `rel` (`/`-separated) inside `folder`, refused when any part of it below the folder is a link (what a bot's files
 /// reach stays inside its folder) or an existing last part is no regular file.
 pub(super) fn inside(folder: &Path, rel: &str) -> R<PathBuf> {
+    // The folder itself first, as every entry to a bot's files checks it (`real_bot_folder`); one not made yet holds
+    // nothing to read.
+    match std::fs::symlink_metadata(crate::paths::without_trailing_separators(folder)) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Ok(_) if real_bot_folder(folder) => {}
+        _ => {
+            return fail(format!(
+                "{} is a link or no folder; Momo changes no file outside the bot's folder.",
+                folder.display()
+            ));
+        }
+    }
     let mut path = folder.to_path_buf();
     let parts: Vec<&str> = rel.split('/').collect();
     for (at, part) in parts.iter().enumerate() {
@@ -580,6 +592,17 @@ mod tests {
             assert!(!elsewhere.join("SOUL.md").exists());
             assert!(!elsewhere.join("skills").exists());
         }
+        // The same link named with a trailing separator, which `lstat` would follow.
+        let slash = PathBuf::from(format!(
+            "{}{}",
+            linked_bot.display(),
+            std::path::MAIN_SEPARATOR
+        ));
+        if linked_bot.is_symlink() {
+            assert!(seed(&slash, "Ada", Some("Reviews."), None, &skills).is_err());
+            assert!(inside(&slash, "SOUL.md").is_err());
+            assert!(!elsewhere.join("SOUL.md").exists());
+        }
         // `skills/pr-review` a link: refused too.
         std::fs::create_dir_all(bot.join("skills")).unwrap();
         if crate::fs::disk::test_symlink(
@@ -601,6 +624,37 @@ mod tests {
             assert_eq!(std::fs::read_to_string(&target).unwrap(), "mine");
             assert!(fresh.join("SOUL.md").is_symlink());
         }
+    }
+
+    #[test]
+    fn the_owners_file_requests_never_reach_through_a_linked_bot_folder() {
+        let dir = scratch();
+        let elsewhere = dir.0.join("elsewhere");
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        std::fs::write(elsewhere.join("MEMORY.md"), "- theirs\n").unwrap();
+        let link = dir.0.join("bot");
+        if !crate::fs::disk::test_symlink(&elsewhere, &link) {
+            return;
+        }
+        let slash = PathBuf::from(format!("{}{}", link.display(), std::path::MAIN_SEPARATOR));
+        for folder in [&link, &slash] {
+            assert!(inside(folder, "MEMORY.md").is_err());
+            assert!(read_text(folder, "MEMORY.md").is_err());
+            assert!(file_request(folder, &json!({ "file": "MEMORY.md" })).is_err());
+            assert!(
+                file_request(
+                    folder,
+                    &json!({ "file": "MEMORY.md", "content": "- mine\n" })
+                )
+                .is_err()
+            );
+        }
+        assert_eq!(
+            std::fs::read_to_string(elsewhere.join("MEMORY.md")).unwrap(),
+            "- theirs\n"
+        );
+        // A bot folder not made yet holds nothing yet.
+        assert!(inside(&dir.0.join("not-yet"), "MEMORY.md").is_ok());
     }
 
     #[test]
