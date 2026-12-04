@@ -42,6 +42,7 @@ fn row(id: &str, provider: &str, v: &Value, known: Option<&Model>) -> Model {
                 .map(|(level, _)| level.clone()),
         );
     }
+    efforts.retain(|level| level != "auto");
     let fast = v["supportsFastMode"]
         .as_bool()
         .or(v["supports_fast_mode"].as_bool())
@@ -195,6 +196,10 @@ fn rows(list: &Value, backend: BackendId) -> Rows {
             model.aliases.push(value.to_owned());
         }
         if backend == BackendId::Omp {
+            if let Some(levels) = strings(&v["thinking"]["efforts"], "value") {
+                model.reasoning_efforts = levels;
+            }
+            super::models::omp_picker_efforts(&mut model.reasoning_efforts);
             model.sub_provider = Some(provider);
         }
         if backend == BackendId::DirectApi(DirectApiProvider::OpenRouter) {
@@ -261,7 +266,8 @@ fn acp_models(session: &Value) -> Rows {
     let mut models = rows(list, BackendId::ProviderCli(ProviderCliKind::Antigravity))?;
     let mut family_names = Vec::new();
     if let (Some(family), Some(thinking)) = (family, option("thought_level", "thinking_level")) {
-        let levels = strings(&thinking["options"], "value").unwrap_or_default();
+        let mut levels = strings(&thinking["options"], "value").unwrap_or_default();
+        levels.retain(|level| !level.is_empty() && level != "auto");
         let families = strings(&family["options"], "value").unwrap_or_default();
         family_names = family["options"]
             .as_array()

@@ -252,9 +252,14 @@ describe("OrchestrationSection", () => {
 			subProvider: null,
 			effort: "xhigh",
 		});
-		await pick(effort("review"), "");
-		expect(savedConfig.review).toEqual({ accountId: "acct_agy", modelId: "gemini-4-neon", subProvider: null });
-		expect(effort("review").value).toBe("");
+		await pick(effort("review"), "auto");
+		expect(savedConfig.review).toEqual({
+			accountId: "acct_agy",
+			modelId: "gemini-4-neon",
+			subProvider: null,
+			effort: "auto",
+		});
+		expect(effort("review").value).toBe("auto");
 
 		// The legacy step shows its level and keeps the family out of the add-step select.
 		expect(container?.querySelector("[data-fallback-step] [data-fallback-effort]")?.textContent).toBe("High");

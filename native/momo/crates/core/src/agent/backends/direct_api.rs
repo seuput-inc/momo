@@ -2949,6 +2949,39 @@ mod tests {
     }
 
     #[test]
+    fn sends_concrete_effort_in_each_providers_field_and_omits_it_on_fallback() {
+        for (provider, field) in [
+            (DirectApiProvider::Anthropic, "/output_config/effort"),
+            (DirectApiProvider::OpenAi, "/reasoning/effort"),
+            (DirectApiProvider::Google, "/reasoning_effort"),
+            (DirectApiProvider::OpenRouter, "/reasoning/effort"),
+            (DirectApiProvider::OpenAiCompatible, "/reasoning_effort"),
+        ] {
+            let mut spec = SessionSpec::new("turn", "/repo");
+            spec.api_config = Some(DirectApiConfig {
+                provider,
+                base_url: Some("https://api.example.com/v1".into()),
+                api_key_env: None,
+                max_output_tokens: None,
+                max_tool_rounds: None,
+            });
+            for level in [None, Some("low"), Some("high")] {
+                spec.effort = level.map(str::to_owned);
+                let req = build_http_request(
+                    provider,
+                    &spec,
+                    &[ConversationMessage::user("hello")],
+                    &[],
+                    Some("test"),
+                    Some("model"),
+                )
+                .unwrap();
+                assert_eq!(req.body.pointer(field).and_then(Value::as_str), level);
+            }
+        }
+    }
+
+    #[test]
     fn builds_provider_payloads_including_tool_results_and_redacts_secrets() {
         let tools = MockEchoTool.list_tools();
         let messages = [

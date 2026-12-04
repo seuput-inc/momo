@@ -128,7 +128,7 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 		summary:
 			"Starts a session with `omp --mode rpc-ui -e <extension> --session --config --model` plus extra extension roots.",
 		files: ["src/main/omp-launch.ts", "src/main/sidecar.ts", "resources/gui-bridge/wsl/launch.ts"],
-		stock: ["omp://rpc.md", "--mode rpc-ui", "-e", "--session", "--session-dir", "--config", "--model"],
+		stock: ["omp://rpc.md", "--mode rpc-ui", "-e", "--session", "--session-dir", "--config", "--model", "--thinking"],
 		tests: [
 			"src/main/omp-launch.test.ts",
 			"src/main/sidecar.test.ts",
@@ -1042,11 +1042,12 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 		area: "bridge",
 		contract: "internal",
 		summary:
-			"Live setting schema and catalog: `orderedSettings()` from config/all-settings, stock's settings-defs and settings page labels, config file names and agent dir, and the live model registry.",
+			"Live setting schema and catalog: `orderedSettings()` from config/all-settings, stock's settings-defs and settings page labels, config file names and agent dir, and the live model registry including model.thinking.efforts.",
 		files: [
 			"resources/gui-bridge/settings.ts",
 			"resources/gui-bridge/codex-picker.ts",
 			"resources/gui-bridge/codex-picker-contracts.ts",
+			"src/main/local/settings.ts",
 			"src/main/test-codex-picker.ts",
 			"resources/gui-bridge/capabilities.ts",
 			"resources/gui-bridge/health.ts",

@@ -360,28 +360,38 @@ describe("model chip", () => {
 		);
 	});
 
-	it("drops the brand word the mark draws and shows Auto alone; name and tooltip keep both in full", async () => {
-		useModelStore.setState({
-			model: { provider: "anthropic", id: "claude-sonnet-5-5", name: "Claude Sonnet 5.5" },
-			availableThinkingLevels: ["low", "medium", "high"],
-			thinkingLevel: "high",
-			thinkingConfigured: "auto",
-			thinkingAutoResolved: "high",
-		});
-		await render();
-		const chip = container.querySelector("button[data-model-chip]") as unknown as HTMLElement;
-		expect(chip.querySelector(".omp-composer-model-label")?.textContent).toBe("Sonnet 5.5");
-		expect(chip.querySelector(".omp-composer-effort")?.textContent).toBe(
-			`· ${translate("input.thinking.name.auto")}`,
-		);
-		const resolved = translate("input.thinking.autoResolved", { level: translate("input.thinking.name.high") });
-		expect(chip.querySelector(".sr-only")?.textContent).toBe(
-			translate("input.modelLabelThinking", { model: "Claude Sonnet 5.5", level: resolved }),
-		);
-		const tip = await tooltipOf(chip);
-		expect(tip).toContain("Claude Sonnet 5.5");
-		expect(tip).toContain(resolved);
-	});
+	it.each(["ko", "en"] as const)(
+		"shows Auto alone and the resolved effort in its accessible name and tooltip in %s",
+		async lang => {
+			await loadLocale(lang);
+			setLanguageOverride(lang);
+			try {
+				useModelStore.setState({
+					model: { provider: "anthropic", id: "claude-sonnet-5-5", name: "Claude Sonnet 5.5" },
+					availableThinkingLevels: ["low", "medium", "high"],
+					nativeBackend: true,
+					thinkingLevel: "high",
+					thinkingConfigured: "auto",
+					thinkingAutoResolved: "high",
+				});
+				await render();
+				const chip = container.querySelector("button[data-model-chip]") as unknown as HTMLElement;
+				expect(chip.querySelector(".omp-composer-model-label")?.textContent).toBe("Sonnet 5.5");
+				expect(chip.querySelector(".omp-composer-effort")?.textContent).toBe(
+					`· ${translate("input.thinking.name.auto")}`,
+				);
+				const resolved = translate("input.thinking.autoResolved", { level: translate("input.thinking.name.high") });
+				expect(chip.querySelector(".sr-only")?.textContent).toBe(
+					translate("input.modelLabelThinking", { model: "Claude Sonnet 5.5", level: resolved }),
+				);
+				const tip = await tooltipOf(chip);
+				expect(tip).toContain("Claude Sonnet 5.5");
+				expect(tip).toContain(resolved);
+			} finally {
+				await act(async () => setLanguageOverride(null));
+			}
+		},
+	);
 
 	it("marks a Fast or Ultrafast chat on the chip and says so in its name and tooltip", async () => {
 		useModelStore.setState({

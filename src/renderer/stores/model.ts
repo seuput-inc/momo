@@ -238,8 +238,10 @@ export const createModelStore = (command: TabCommand = activeTabCommand) =>
 				set(current => ({
 					...snapshotModelSelection(state),
 					thinkingAutoResolved:
-						state.thinkingConfigured === "auto" && state.thinkingLevel === current.thinkingAutoResolved
-							? current.thinkingAutoResolved
+						state.thinkingConfigured === "auto" &&
+						((state.backend && state.backend.kind !== "omp") ||
+							state.thinkingLevel === current.thinkingAutoResolved)
+							? state.thinkingLevel
 							: undefined,
 					tokensPerSecond: state.tokensPerSecond,
 				})),

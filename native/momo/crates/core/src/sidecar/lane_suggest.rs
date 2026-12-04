@@ -7,7 +7,8 @@ use std::time::Instant;
 use serde_json::{Value, json};
 use tokio::sync::watch;
 
-use super::super::suggest::{self, Failure, Own};
+use super::super::single_shot::{self, Failure, Own};
+use super::super::suggest;
 use super::super::suggest_kept;
 use super::{Lane, Msg, now_ms, value_frame};
 use crate::agent::{AgentEvent, TurnFinishReason};
@@ -219,10 +220,11 @@ impl Lane {
         };
         let moment = self.suggest.moment;
         self.suggest.asked = Some(moment);
-        let helper = match suggest::helper(
+        let helper = match single_shot::helper(
             &agent.effective_registry(),
             &agent.accounts(),
             own,
+            false,
             std::env::temp_dir(),
         ) {
             Ok(helper) => helper,
@@ -242,7 +244,7 @@ impl Lane {
         let timeout = self.suggest_timeout;
         tokio::spawn(async move {
             let started = Instant::now();
-            let result = suggest::generate(helper, prompt, cancelled, timeout)
+            let result = single_shot::generate(helper, prompt, cancelled, timeout)
                 .await
                 .map(|reply| suggest::candidates(&reply, &history));
             let ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
@@ -342,6 +344,7 @@ mod tests {
     /// How the fake backend answers a one-off request.
     #[derive(Clone, Copy)]
     enum Answer {
+        Level,
         Lines,
         Error,
         Never,
@@ -354,10 +357,11 @@ mod tests {
         answer: Answer,
         specs: Mutex<Vec<SessionSpec>>,
         prompts: Mutex<Vec<String>>,
+        inputs: Mutex<Vec<TurnInput>>,
         stops: Mutex<u32>,
         /// The ids of the sessions stopped, in order.
         stopped: Mutex<Vec<String>>,
-        senders: Mutex<Vec<mpsc::Sender<AgentEvent>>>,
+        senders: Mutex<std::collections::HashMap<String, mpsc::Sender<AgentEvent>>>,
         sent: Notify,
     }
 
@@ -368,9 +372,10 @@ mod tests {
                 answer,
                 specs: Mutex::new(Vec::new()),
                 prompts: Mutex::new(Vec::new()),
+                inputs: Mutex::default(),
                 stops: Mutex::new(0),
                 stopped: Mutex::new(Vec::new()),
-                senders: Mutex::new(Vec::new()),
+                senders: Mutex::default(),
                 sent: Notify::new(),
             })
         }
@@ -402,7 +407,10 @@ mod tests {
         fn start(&self, spec: SessionSpec) -> BoxFuture<'_, Result<AgentSession, AgentError>> {
             Box::pin(async move {
                 let (tx, rx) = mpsc::channel(16);
-                self.senders.lock().unwrap().push(tx);
+                self.senders
+                    .lock()
+                    .unwrap()
+                    .insert(spec.session_id.clone(), tx);
                 let session =
                     AgentSession::new(spec.session_id.clone(), self.id, self.capabilities(), rx);
                 self.specs.lock().unwrap().push(spec);
@@ -411,17 +419,22 @@ mod tests {
         }
         fn send_turn<'a>(
             &'a self,
-            _session: &'a AgentSession,
+            session: &'a AgentSession,
             input: TurnInput,
         ) -> BoxFuture<'a, Result<(), AgentError>> {
             Box::pin(async move {
                 self.prompts.lock().unwrap().push(input.prompt.clone());
+                self.inputs.lock().unwrap().push(input);
                 self.sent.notify_one();
-                let tx = self.senders.lock().unwrap().last().cloned().unwrap();
+                let tx = self.senders.lock().unwrap()[session.id()].clone();
                 match self.answer {
-                    Answer::Lines => {
-                        for text in ["테스트 돌려줘\n", "1. PR 열어줘\n", "로그 보여줘"]
-                        {
+                    Answer::Lines | Answer::Level => {
+                        let lines: &[&str] = if matches!(self.answer, Answer::Level) {
+                            &["high"]
+                        } else {
+                            &["테스트 돌려줘\n", "1. PR 열어줘\n", "로그 보여줘"]
+                        };
+                        for &text in lines {
                             let _ = tx
                                 .send(AgentEvent::TextDelta {
                                     text: text.into(),
@@ -514,6 +527,311 @@ mod tests {
             omp,
             _accounts: dir,
         }
+    }
+
+    fn judge_rig(answer: Answer, light: bool) -> Rig {
+        let mut rig = rig_with(
+            BackendId::ProviderCli(ProviderCliKind::Codex),
+            answer,
+            |dir| {
+                let mut models = vec![
+                    json!({"id":"model-x","name":"Target","provider":"openai","reasoningEfforts":["high","low"]}),
+                ];
+                if light {
+                    models.push(json!({"id":"family-mini","name":"Mini","provider":"openai","reasoningEfforts":["minimal","high"]}));
+                }
+                let reg = crate::accounts::AccountRegistry::new(dir);
+                std::fs::create_dir_all(dir.join("accounts/codex/fixture")).unwrap();
+                std::fs::write(reg.accounts_file(), json!({"version":2,"revision":0,"accounts":[{
+                "id":"codex","kind":"provider_cli","backend":{"kind":"provider_cli","provider":"codex"},"label":"Codex","enabled":true,
+                "storageSpec":{"kind":"managed_cli_home","isolated":true,"relative_dir":"codex/fixture","env_var":"CODEX_HOME","secret_ref":"codex"},
+                "status":{"state":"ready"},"createdAtMs":1,"updatedAtMs":1,"cachedModels":models}]}).to_string()).unwrap();
+            },
+        );
+        rig.lane.agent.account_id = Some("codex".into());
+        rig.lane.agent.clamp_model_options();
+        rig.lane.suggest.enabled = false;
+        immediate(
+            &mut rig.lane,
+            json!({"type":"set_session_name","name":"Judge test"}),
+        );
+        rig
+    }
+
+    fn immediate(lane: &mut Lane, request: Value) -> Value {
+        let result = lane
+            .agent
+            .dispatch_request(
+                &request,
+                &lane.tab,
+                &lane.cwd,
+                2,
+                lane.generation,
+                0,
+                lane.inbox.clone(),
+                &mut None,
+                true,
+            )
+            .unwrap();
+        let crate::sidecar::agent_lane::DispatchOutcome::Immediate(ack) = result else {
+            panic!("command was held behind the helper");
+        };
+        assert_eq!(ack["success"], true);
+        ack
+    }
+
+    async fn drain_turns(rig: &mut Rig) {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while rig.lane.agent.judge.admitted.is_some() || !rig.lane.agent.judge.queue.is_empty()
+            {
+                rig.lane.handle(rig.rx.recv().await.unwrap());
+            }
+        })
+        .await
+        .expect("all admitted turns finish");
+    }
+
+    #[tokio::test]
+    async fn user_and_delegated_worker_tasks_judge_only_the_body_and_send_concrete_effort() {
+        let body = "debug the intermittent deadlock";
+        for light in [true, false] {
+            let mut rig = judge_rig(Answer::Level, light);
+            let text = if light {
+                rig.lane.agent.mark_worker();
+                crate::agentctl::service::wrap::wrap_agent_message(body, "coordinator", None)
+            } else {
+                body.into()
+            };
+            immediate(
+                &mut rig.lane,
+                json!({"type":"prompt","message":text,"turnId":"t"}),
+            );
+            drain_turns(&mut rig).await;
+            let specs = rig.fake.specs.lock().unwrap();
+            let helper = specs
+                .iter()
+                .find(|s| s.ephemeral && s.disable_tools)
+                .unwrap();
+            assert_eq!(
+                helper.model.as_deref(),
+                Some(if light { "family-mini" } else { "model-x" })
+            );
+            let prompts = rig.fake.prompts.lock().unwrap();
+            assert!(prompts[0].ends_with(body) && !prompts[0].contains("momo-agent-message"));
+            assert_eq!(
+                rig.fake
+                    .inputs
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .map(|input| input.effort.clone())
+                    .collect::<Vec<_>>(),
+                [
+                    Some(if light { "minimal" } else { "low" }.into()),
+                    Some("high".into())
+                ]
+            );
+            let lane = &mut rig.lane;
+            assert_eq!(lane.agent.thinking_configured.as_deref(), Some("auto"));
+            assert_eq!(lane.agent.thinking_level.as_deref(), Some("high"));
+            assert!(!lane.agent.start_judge(
+                &json!({"message":"again","turnId":"t"}),
+                3,
+                1,
+                lane.inbox.clone(),
+                &mut None
+            ));
+        }
+    }
+
+    #[tokio::test]
+    async fn concurrent_prompts_are_acknowledged_before_judging_and_delivered_in_order() {
+        let mut rig = judge_rig(Answer::Level, true);
+        for text in ["first task", "second task"] {
+            immediate(&mut rig.lane, json!({"type":"prompt","message":text}));
+        }
+        let state = immediate(&mut rig.lane, json!({"type":"get_state"}));
+        assert_eq!(state["data"]["queuedMessageCount"], 1);
+        assert_eq!(state["data"]["isStreaming"], true);
+        drain_turns(&mut rig).await;
+        let prompts = rig.fake.prompts.lock().unwrap();
+        assert_eq!(prompts.len(), 4);
+        assert_eq!([&prompts[1], &prompts[3]], ["first task", "second task"]);
+    }
+
+    #[tokio::test]
+    async fn auto_effort_rejects_invalid_images_before_ack_and_delivers_queued_images_with_judged_effort()
+     {
+        let mut rig = judge_rig(Answer::Level, true);
+        assert_eq!(rig.lane.agent.thinking_configured.as_deref(), Some("auto"));
+        let prompt = |text: &str, data: &str| {
+            json!({
+                "type": "prompt", "message": text,
+                "images": [{"type": "image", "mimeType": "image/png", "data": data}]
+            })
+        };
+        for (index, (text, data)) in [("first", "AQ=="), ("second", "Ag==")]
+            .into_iter()
+            .enumerate()
+        {
+            let lane = &mut rig.lane;
+            let epoch = lane.agent.judge.epoch;
+            let result = lane.agent.dispatch_request(
+                &prompt("invalid", "!"),
+                &lane.tab,
+                &lane.cwd,
+                1,
+                lane.generation,
+                0,
+                lane.inbox.clone(),
+                &mut None,
+                true,
+            );
+            assert!(matches!(result, Err(fault) if fault.code == "invalid_spec"));
+            assert_eq!(lane.agent.judge.epoch, epoch);
+            assert_eq!(lane.agent.judge.admitted.is_some(), index != 0);
+            assert!(lane.agent.judge.queue.is_empty());
+            immediate(lane, prompt(text, data));
+        }
+        assert_eq!(rig.lane.agent.judge.queue.len(), 1);
+        drain_turns(&mut rig).await;
+        let inputs = rig.fake.inputs.lock().unwrap();
+        assert_eq!(inputs.len(), 4);
+        for ([judge, user], (text, data)) in inputs
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .zip([("first", "AQ=="), ("second", "Ag==")])
+        {
+            assert!(judge.attachments.is_empty());
+            assert_eq!(user.prompt, text);
+            assert_eq!(user.effort.as_deref(), Some("high"));
+            assert_eq!(user.attachments.len(), 1);
+            assert_eq!(user.attachments[0].mime_type, "image/png");
+            assert_eq!(user.attachments[0].data_base64.as_deref(), Some(data));
+        }
+    }
+
+    #[tokio::test]
+    async fn abort_during_a_slow_judge_restores_queue_and_discards_its_answer() {
+        let mut rig = judge_rig(Answer::Never, true);
+        immediate(
+            &mut rig.lane,
+            json!({"type":"prompt","message":"first task"}),
+        );
+        immediate(
+            &mut rig.lane,
+            json!({"type":"prompt","message":"second task"}),
+        );
+        until_sent(&rig.fake).await;
+        let ack = immediate(&mut rig.lane, json!({"type":"abort_and_restore_queue"}));
+        assert_eq!(ack["data"]["followUp"], json!([{"text":"second task"}]));
+        drain_turns(&mut rig).await;
+        while let Ok(msg) = rig.rx.try_recv() {
+            rig.lane.handle(msg);
+        }
+        assert_eq!(rig.fake.prompts.lock().unwrap().len(), 1);
+        assert_eq!(rig.lane.agent.thinking_level, None);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn failed_or_late_judgment_keeps_previous_effort_or_omits_it() {
+        for (answer, prior) in [
+            (Answer::Never, Some("low")),
+            (Answer::Error, None),
+            (Answer::Lines, Some("unsupported")),
+        ] {
+            let mut rig = judge_rig(answer, true);
+            let lane = &mut rig.lane;
+            lane.agent.thinking_level = prior.map(str::to_owned);
+            assert!(lane.agent.start_judge(
+                &json!({"message":"task"}),
+                2,
+                1,
+                lane.inbox.clone(),
+                &mut None
+            ));
+            rig.fake.sent.notified().await;
+            let start = tokio::time::Instant::now();
+            let Msg::AgentJudged(done) = rig.rx.recv().await.unwrap() else {
+                panic!("judge result")
+            };
+            if matches!(answer, Answer::Never) {
+                assert_eq!(start.elapsed(), Duration::from_secs(12));
+            }
+            assert!(lane.agent.finish_judge(&done));
+            assert_eq!(
+                lane.agent.thinking_level.as_deref(),
+                prior.filter(|p| *p == "low")
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn unavailable_judge_model_keeps_the_prior_effort() {
+        let mut rig = judge_rig(Answer::Never, true);
+        rig.lane.agent.registry = Some(Arc::new(AdapterRegistry::new()));
+        rig.lane.agent.thinking_level = Some("low".into());
+        assert!(rig.lane.agent.start_judge(
+            &json!({"message":"task"}),
+            1,
+            1,
+            rig.lane.inbox.clone(),
+            &mut None
+        ));
+        let Msg::AgentJudged(done) = rig.rx.recv().await.unwrap() else {
+            panic!("judge result")
+        };
+        assert!(rig.lane.agent.finish_judge(&done));
+        assert_eq!(rig.lane.agent.thinking_level.as_deref(), Some("low"));
+    }
+
+    #[tokio::test]
+    async fn shortcuts_skip_helper_and_stale_answers_never_replace_a_new_selection() {
+        let mut rig = judge_rig(Answer::Never, true);
+        let lane = &mut rig.lane;
+        for (keyword, level) in [("Please ULTRATHINK!", "high"), ("chillax", "low")] {
+            assert!(lane.agent.start_judge(
+                &json!({"message":keyword}),
+                2,
+                1,
+                lane.inbox.clone(),
+                &mut None
+            ));
+            let Msg::AgentJudged(done) = rig.rx.recv().await.unwrap() else {
+                panic!("judge result")
+            };
+            assert!(lane.agent.finish_judge(&done));
+            assert_eq!(lane.agent.thinking_level.as_deref(), Some(level));
+        }
+        assert_eq!(rig.fake.started(), 0);
+        assert!(lane.agent.start_judge(
+            &json!({"message":"ultrathinking"}),
+            3,
+            1,
+            lane.inbox.clone(),
+            &mut None
+        ));
+        rig.fake.sent.notified().await;
+        lane.agent
+            .dispatch_command(
+                r#"{"type":"set_thinking_level","level":"high"}"#,
+                &lane.tab,
+                &lane.cwd,
+                4,
+                1,
+                0,
+                lane.inbox.clone(),
+                &mut None,
+            )
+            .unwrap();
+        let Msg::AgentJudged(done) = rig.rx.recv().await.unwrap() else {
+            panic!("judge result")
+        };
+        assert!(lane.agent.finish_judge(&done));
+        assert_eq!(lane.agent.thinking_level.as_deref(), Some("high"));
+        assert_eq!(lane.agent.thinking_configured.as_deref(), Some("high"));
+        assert!(!lane.agent.finish_judge(&done));
     }
 
     fn finished() -> AgentEvent {
@@ -1029,6 +1347,40 @@ mod tests {
                 "reasoning": true, "reasoningEfforts": ["low", "high"]}],
             "status": {"state": state}, "createdAtMs": 1, "updatedAtMs": 1
         })
+    }
+
+    #[tokio::test]
+    async fn configured_fast_helper_takes_precedence_and_never_classifies_itself() {
+        let rig = rig_with(
+            BackendId::ProviderCli(ProviderCliKind::ClaudeCode),
+            Answer::Never,
+            |dir| {
+                fast_helper_on(
+                    dir,
+                    omp_account("ready"),
+                    "anthropic/claude-haiku-4-5",
+                    Some("auto"),
+                );
+            },
+        );
+        let agent = &rig.lane.agent;
+        let helper = single_shot::helper(
+            &agent.effective_registry(),
+            &agent.accounts(),
+            Own {
+                backend: agent.backend,
+                model: agent.model.clone(),
+                account_id: None,
+                sub_provider: None,
+                isolated_env: Default::default(),
+                direct_api: None,
+            },
+            true,
+            std::env::temp_dir(),
+        )
+        .unwrap();
+        assert_eq!(helper.spec.backend, Some(BackendId::Omp));
+        assert_eq!(helper.spec.effort.as_deref(), Some("off"));
     }
 
     /// A fast helper role on an OMP account runs the request on that account's omp (with its effort), never on the

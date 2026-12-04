@@ -66,6 +66,17 @@ describe("get_state", () => {
 		});
 	});
 
+	it("keeps stock auto while the bridge is offline", async () => {
+		const ctx = fakeContext({
+			connected: false,
+			stock: { get_state: { ...STOCK_STATE, configuredThinkingLevel: "auto" } },
+		});
+		await expect(handlers.get_state({ type: "get_state" }, ctx)).resolves.toMatchObject({
+			thinkingLevel: "high",
+			thinkingConfigured: "auto",
+		});
+	});
+
 	it("runs stock /fast ultra through the bridge", async () => {
 		const ctx = fakeContext({
 			bridge: { "composer.set_ultrafast": { enabled: true, active: true, ultrafast: true } },

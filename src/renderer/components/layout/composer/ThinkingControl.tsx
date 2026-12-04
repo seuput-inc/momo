@@ -22,6 +22,7 @@ import { useId, useState } from "react";
 import { type RpcThinkingLevelState, THINKING_LEVEL_VALUES, type ThinkingLevel } from "../../../../shared/rpc-types";
 import { useT } from "../../../lib/i18n";
 import { useTabRpc } from "../../../lib/tab-rpc";
+import { effortLabel } from "../../../lib/thinking-label";
 import { type ModelStore, type SpeedMode, speedModeOf, speedModeOptions, useModelStore } from "../../../stores/model";
 import { useSessionStore } from "../../../stores/session";
 import { sessionRuntimeStore, useRuntimeTabId } from "../../../stores/session-runtime-context";
@@ -35,14 +36,15 @@ export type ThinkingSelector = ThinkingLevel | "auto";
 export function thinkingOptions(available: readonly ThinkingLevel[]): ThinkingSelector[] {
 	// Defensive: keep only known levels, never offer a value the model rejected.
 	const ladder = THINKING_LEVEL_VALUES.filter(level => level !== "off" && available.includes(level));
-	return ["off", "auto", ...ladder];
+	return ladder.length >= 2 ? ["off", "auto", ...ladder] : ["off", ...ladder];
 }
 
 /** The selector the composer shows: what the user configured, else the effective level. */
 export function useThinkingSelector(): ThinkingSelector {
 	const thinkingLevel = useModelStore(s => s.thinkingLevel);
 	const configured = useModelStore(s => s.thinkingConfigured);
-	return configured ?? thinkingLevel ?? "off";
+	const adjustable = useModelStore(s => s.nativeBackend && s.availableThinkingLevels.length >= 2);
+	return configured ?? thinkingLevel ?? (adjustable ? "auto" : "off");
 }
 
 /** The level a lane holds as set: none (undefined) until one is picked, never defaulted to "off". */
@@ -104,12 +106,12 @@ export function ThinkingLevelField() {
 			});
 	};
 
-	const options = nativeBackend
-		? THINKING_LEVEL_VALUES.filter(level => available.includes(level))
+	const options: readonly ThinkingSelector[] = nativeBackend
+		? available.length >= 2
+			? ["auto", ...available]
+			: available
 		: thinkingOptions(available);
-	// A provider CLI's lane holds no level until one is picked (its CLI's own default then): nothing is held, never
-	// "off", also on a model whose levels include "off" (unset is not "off"); the model chip says "Default".
-	const selected = nativeBackend ? picked : current;
+	const selected = nativeBackend && available.length < 2 ? picked : current;
 	const held = selected && options.includes(selected) ? selected : null;
 	return (
 		<div className="flex flex-col gap-1.5" data-thinking-level>
@@ -122,7 +124,7 @@ export function ThinkingLevelField() {
 				fit="equal"
 				onChange={select}
 				optionAttr="data-thinking-option"
-				options={options.map(option => ({ value: option, label: t(`input.thinking.name.${option}`) }))}
+				options={options.map(option => ({ value: option, label: effortLabel(t, option) }))}
 				value={held}
 			/>
 		</div>
@@ -193,11 +195,11 @@ export function useThinkingName(): string {
 	const nativeBackend = useModelStore(s => s.nativeBackend);
 	if (available.length === 0) return t("input.thinking.name.off");
 	// A provider CLI's lane with no level picked runs at its CLI's default, never "off" (see ThinkingLevelField).
-	if (nativeBackend && !(picked && (available as readonly string[]).includes(picked)))
+	if (nativeBackend && available.length < 2 && !(picked && (available as readonly string[]).includes(picked)))
 		return t("input.thinking.name.default");
 	return thinking === "auto" && autoResolved
-		? t("input.thinking.autoResolved", { level: t(`input.thinking.name.${autoResolved}`) })
-		: t(`input.thinking.name.${thinking}`);
+		? t("input.thinking.autoResolved", { level: effortLabel(t, autoResolved) })
+		: effortLabel(t, thinking);
 }
 
 /** The speed tiers that are on: what the Run chip shows as a glyph and spells in its name. */

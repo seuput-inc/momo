@@ -652,6 +652,7 @@ impl AccountRegistry {
                 if sub.is_none() && !prov.eq_ignore_ascii_case("omp") {
                     sub = Some(prov.clone());
                 }
+                super::models::omp_picker_efforts(&mut m.reasoning_efforts);
                 m.id = clean_id;
                 m.provider = prov;
                 m.sub_provider = sub;
@@ -4657,6 +4658,12 @@ fn validate_model_ref(
             model_ref.account_id
         ));
     }
+    if model_ref.effort.as_deref() == Some("auto")
+        && !role_effort_model(model_ref, accounts)
+            .is_some_and(|m| super::models::supports_auto(&m.reasoning_efforts))
+    {
+        return Err("unsupported_level".to_owned());
+    }
     Ok(())
 }
 
@@ -4721,20 +4728,33 @@ fn clamp_model_ref_effort(model_ref: &mut AccountModelRef, accounts: &[StoredAcc
     let Some(effort) = model_ref.effort.as_deref() else {
         return;
     };
-    let Some(account) = accounts.iter().find(|acct| acct.id == model_ref.account_id) else {
+    if effort == "auto" {
         return;
-    };
-    let models = &account.cached_models;
-    let offered = models
-        .iter()
-        .find(|model| model.answers_to(&model_ref.model_id))
-        .or_else(|| {
-            super::models::effort_variant_of(models, &model_ref.model_id).map(|(family, _)| family)
-        })
+    } // validated before clamping
+    let offered = role_effort_model(model_ref, accounts)
         .map(|model| model.reasoning_efforts.iter().any(|level| level == effort));
     if offered == Some(false) {
         model_ref.effort = None;
     }
+}
+
+fn role_effort_model<'a>(
+    r: &AccountModelRef,
+    accounts: &'a [StoredAccount],
+) -> Option<&'a super::AccountModelDescriptor> {
+    let models = &accounts
+        .iter()
+        .find(|a| a.id == r.account_id)?
+        .cached_models;
+    models
+        .iter()
+        .find(|m| {
+            m.answers_to(&r.model_id)
+                && (r.sub_provider.is_none()
+                    || m.sub_provider.is_none()
+                    || m.sub_provider == r.sub_provider)
+        })
+        .or_else(|| super::models::effort_variant_of(models, &r.model_id).map(|(family, _)| family))
 }
 
 fn clamp_orchestration_options(config: &mut OrchestrationConfig, accounts: &[StoredAccount]) {

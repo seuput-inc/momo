@@ -336,7 +336,7 @@ pub struct AccountModelRef {
         skip_serializing_if = "crate::agent::speed::SpeedMode::is_standard"
     )]
     pub speed: crate::agent::speed::SpeedMode,
-    /// The role's reasoning effort (one of the model's `reasoning_efforts`); absent = the CLI's default. Kept only
+    /// The role's fixed level or `auto`; unset selects auto when several concrete levels are available. Kept only
     /// while the model offers it (`store::clamp_orchestration_options`); a lane opens with it (`sidecar.open {effort}`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,

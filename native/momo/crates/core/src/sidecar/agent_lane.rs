@@ -1538,7 +1538,9 @@ pub(super) struct AgentBackend {
     /// The chat's serving speed (`agent::speed`), always one the current model offers. Saved on the resume handle
     /// (`metadata.speed`), so the pool keeps it with the tab across restarts, sleeps and reopens.
     pub speed: SpeedMode,
-    effort: Option<String>,
+    pub(super) thinking_configured: Option<String>,
+    pub(super) thinking_level: Option<String>,
+    pub(super) judge: super::thinking::Judge,
     /// The resume handle changed under a speed change and the pool has not heard it yet ([`Self::take_changed_handle`]).
     handle_changed: bool,
     /// The session's title and who set it (`auto_title`), kept on the resume handle so the pool saves it with the tab.
@@ -1556,6 +1558,22 @@ pub(super) struct AgentBackend {
     /// Frames a command produced besides its answer (the approval cards a Stop closed): the lane sends them right
     /// after the command ([`Self::take_outbox`]).
     outbox: Vec<Value>,
+}
+
+fn stamp_effort(handle: &mut ResumeHandle, configured: Option<&String>, resolved: Option<&String>) {
+    for (key, value) in [
+        ("effort", configured),
+        (
+            "resolvedEffort",
+            resolved.filter(|_| configured.is_some_and(|e| e == "auto")),
+        ),
+    ] {
+        if let Some(value) = value {
+            handle.metadata.insert(key.into(), value.clone());
+        } else {
+            handle.metadata.remove(key);
+        }
+    }
 }
 
 impl AgentBackend {
@@ -1578,7 +1596,12 @@ impl AgentBackend {
             sub_provider: None,
             isolated_env: BTreeMap::new(),
             direct_api,
-            effort: resume_handle
+            judge: Default::default(),
+            thinking_level: resume_handle
+                .as_ref()
+                .and_then(|h| h.metadata.get("resolvedEffort"))
+                .cloned(),
+            thinking_configured: resume_handle
                 .as_ref()
                 .and_then(|h| h.metadata.get("effort").cloned()),
             worker: resume_handle
@@ -1673,7 +1696,7 @@ impl AgentBackend {
     }
 
     /// A fresh tab's reasoning effort from its orchestration role (`sidecar.open {effort}`): it replaces a level a
-    /// saved effort-row id implied, and is dropped when the model does not offer it (the CLI's default then).
+    /// saved effort-row id implied, and is dropped when the model does not offer it (auto when the model has a choice).
     pub(super) fn with_effort(mut self, effort: String) -> Self {
         self.set_effort(Some(effort));
         self.clamp_model_options();
@@ -1731,24 +1754,43 @@ impl AgentBackend {
         speed::speed_support(self.backend, &model_id, sub_provider, tiers.as_deref())
     }
 
+    pub(super) fn turn_levels(&self, request: &Value) -> Vec<String> {
+        let model = request["model"]
+            .as_str()
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+            .or(self.model.as_deref());
+        let sub = request
+            .get("subProvider")
+            .map_or(self.sub_provider.as_deref(), Value::as_str);
+        let mut levels = self
+            .descriptor(self.account_id.as_deref(), model.unwrap_or_default(), sub)
+            .map(|m| m.reasoning_efforts)
+            .unwrap_or_default();
+        levels.retain(|l| !l.is_empty() && l != "auto");
+        levels.sort_by_key(|l| crate::accounts::models::ladder_rank(l));
+        levels.dedup();
+        levels
+    }
+
     fn effort_levels(&self) -> Vec<String> {
-        self.descriptor(
-            self.account_id.as_deref(),
-            self.model.as_deref().unwrap_or_default(),
-            self.sub_provider.as_deref(),
-        )
-        .map(|m| m.reasoning_efforts)
-        .unwrap_or_default()
+        self.turn_levels(&Value::Null)
     }
 
     fn set_effort(&mut self, effort: Option<String>) {
-        self.effort = effort;
+        self.thinking_level = effort.clone().filter(|e| e != "auto");
+        self.thinking_configured = effort;
+        self.judge.invalidate_choice();
+        self.stamp_effort();
+    }
+
+    pub(super) fn stamp_effort(&mut self) {
         if let Some(handle) = self.resume_handle.as_mut() {
-            if let Some(level) = &self.effort {
-                handle.metadata.insert("effort".into(), level.clone());
-            } else {
-                handle.metadata.remove("effort");
-            }
+            stamp_effort(
+                handle,
+                self.thinking_configured.as_ref(),
+                self.thinking_level.as_ref(),
+            );
             self.handle_changed = true;
         }
     }
@@ -1781,18 +1823,34 @@ impl AgentBackend {
         };
         let (family, level) = (family.id.clone(), level.to_owned());
         self.model = Some(family);
-        self.set_effort(Some(level));
+        if self
+            .thinking_configured
+            .as_deref()
+            .is_none_or(|e| e == "auto")
+        {
+            self.set_effort(Some(level));
+        }
     }
 
     /// Back to Standard when the model (or account) no longer offers the chosen tier.
     pub(super) fn clamp_model_options(&mut self) {
         self.adopt_effort_variant();
-        if self
-            .effort
-            .as_ref()
-            .is_some_and(|e| !self.effort_levels().contains(e))
-        {
-            self.set_effort(None);
+        self.judge.cancel();
+        let levels = self.effort_levels();
+        let configured = self
+            .thinking_configured
+            .clone()
+            .filter(|e| e != "auto" && levels.contains(e))
+            .or_else(|| crate::accounts::models::supports_auto(&levels).then(|| "auto".into()));
+        let resolved = self.thinking_level.take().filter(|e| {
+            self.thinking_configured.as_deref() == Some("auto")
+                && configured.as_deref() == Some("auto")
+                && levels.contains(e)
+        });
+        self.set_effort(configured);
+        if resolved.is_some() {
+            self.thinking_level = resolved;
+            self.stamp_effort();
         }
         let clamped = self.speed_support().clamp(self.speed);
         if clamped != self.speed {
@@ -1821,11 +1879,11 @@ impl AgentBackend {
     /// Takes a new resume handle from the backend, carrying the chat's speed, effort and worker mark on it.
     pub(super) fn adopt_handle(&mut self, mut handle: ResumeHandle) -> ResumeHandle {
         speed::stamp_handle(&mut handle, self.speed);
-        if let Some(level) = &self.effort {
-            handle.metadata.insert("effort".into(), level.clone());
-        } else {
-            handle.metadata.remove("effort");
-        }
+        stamp_effort(
+            &mut handle,
+            self.thinking_configured.as_ref(),
+            self.thinking_level.as_ref(),
+        );
         self.stamp_worker_on(&mut handle);
         SessionTitle::stamp(self.title.as_ref(), &mut handle);
         self.resume_handle = Some(handle.clone());
@@ -2244,15 +2302,14 @@ impl AgentBackend {
         frames
     }
 
-    fn current_turn_gen(&self) -> u64 {
+    pub(super) fn current_turn_gen(&self) -> u64 {
         self.turn_state
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .turn_gen
     }
 
-    #[cfg(test)]
-    fn active_turn_in_flight(&self) -> bool {
+    pub(super) fn active_turn_in_flight(&self) -> bool {
         self.turn_state
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -2657,7 +2714,7 @@ impl AgentBackend {
     }
 
     /// The account's isolated environment the tab runs with.
-    fn own_isolated_env(&self) -> BTreeMap<String, String> {
+    pub(super) fn own_isolated_env(&self) -> BTreeMap<String, String> {
         if !self.isolated_env.is_empty() {
             return self.isolated_env.clone();
         }
@@ -2669,7 +2726,7 @@ impl AgentBackend {
     }
 
     /// The Direct API endpoint the tab runs with: its own, else its account's custom base URL.
-    fn own_api_config(&self) -> Option<DirectApiConfig> {
+    pub(super) fn own_api_config(&self) -> Option<DirectApiConfig> {
         self.direct_api.clone().or_else(|| {
             let base_url = self
                 .account_id
@@ -2681,9 +2738,11 @@ impl AgentBackend {
     }
 
     pub(super) fn is_streaming(&self) -> bool {
-        self.active
-            .as_ref()
-            .is_some_and(|a| a.streaming.load(Ordering::Relaxed))
+        self.judge.admitted.is_some()
+            || self
+                .active
+                .as_ref()
+                .is_some_and(|a| a.streaming.load(Ordering::Relaxed))
     }
 
     pub(super) fn pid(&self) -> Option<u32> {
@@ -2793,6 +2852,24 @@ impl AgentBackend {
     ) -> Result<DispatchOutcome, Fault> {
         let parsed: Value = serde_json::from_str(raw_json)
             .map_err(|error| Fault::new("invalid_params", error.to_string()))?;
+        self.dispatch_request(
+            &parsed, tab, cwd, seq, generation, now_ms, inbox, reply, true,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn dispatch_request(
+        &mut self,
+        parsed: &Value,
+        tab: &str,
+        cwd: &str,
+        seq: u64,
+        generation: u64,
+        now_ms: u64,
+        inbox: mpsc::UnboundedSender<super::lane::Msg>,
+        reply: &mut Option<tokio::sync::oneshot::Sender<Result<(), Fault>>>,
+        judge: bool,
+    ) -> Result<DispatchOutcome, Fault> {
         let command = parsed
             .get("type")
             .and_then(Value::as_str)
@@ -2828,7 +2905,7 @@ impl AgentBackend {
                         "autoCompactionEnabled": false,
                         "autoRetryEnabled": false,
                         "messageCount": self.transcript.history.len(),
-                        "queuedMessageCount": 0,
+                        "queuedMessageCount": self.judge.queue.len(),
                         "todoPhases": [],
                         "agentsPaused": false,
                         "backend": self.backend,
@@ -2849,9 +2926,11 @@ impl AgentBackend {
                 }
                 // `thinkingLevel: ThinkingLevel | undefined` and `thinkingConfigured?`: an unset effort is no key, never
                 // `null`, which neither type allows.
-                if let Some(effort) = &self.effort {
-                    data["thinkingLevel"] = json!(effort);
+                if let Some(effort) = &self.thinking_configured {
                     data["thinkingConfigured"] = json!(effort);
+                }
+                if let Some(level) = &self.thinking_level {
+                    data["thinkingLevel"] = json!(level);
                 }
                 // Which of the running turn's calls run now: a window that opens the tab mid-turn shows a step's
                 // calls that have not started yet as waiting, not running (`RpcSessionState.runningToolCallIds`).
@@ -2888,19 +2967,28 @@ impl AgentBackend {
                 let level = parsed["level"]
                     .as_str()
                     .ok_or_else(|| Fault::new("invalid_params", "Missing thinking level"))?;
-                if !self.effort_levels().iter().any(|l| l == level) {
+                let levels = self.effort_levels();
+                if !(if level == "auto" {
+                    crate::accounts::models::supports_auto(&levels)
+                } else {
+                    levels.iter().any(|l| l == level)
+                }) {
                     return Err(Fault::new(
                         "unsupported_level",
                         "This model does not offer that thinking level",
                     ));
                 }
                 self.set_effort(Some(level.to_owned()));
+                let mut data = json!({"thinkingConfigured":level});
+                if let Some(e) = &self.thinking_level {
+                    data["thinkingLevel"] = json!(e);
+                }
                 Ok(DispatchOutcome::Immediate(
-                    json!({"id": req_id, "type":"response","command":command,"success":true,"data":{"thinkingLevel":level,"thinkingConfigured":level}}),
+                    json!({"id": req_id, "type":"response","command":command,"success":true,"data":data}),
                 ))
             }
             "set_fast_mode" | "set_ultrafast_mode" => {
-                let data = self.speed_command(command == "set_ultrafast_mode", &parsed)?;
+                let data = self.speed_command(command == "set_ultrafast_mode", parsed)?;
                 Ok(DispatchOutcome::Immediate(json!({
                     "id": req_id,
                     "type": "response",
@@ -3005,6 +3093,7 @@ impl AgentBackend {
 
                     let registry = self.effective_registry();
                     let policy_shared = Arc::clone(&self.approval_policy_shared);
+                    self.judge.cancel();
                     let (my_epoch, latest_epoch, start_gate) = self.begin_start();
                     let structured_model = self.structured_model_info_for(
                         Some(&target_account_id),
@@ -3160,7 +3249,7 @@ impl AgentBackend {
                 })))
             }
             "get_transcript_page" => {
-                let page = self.transcript.transcript_page(&parsed)?;
+                let page = self.transcript.transcript_page(parsed)?;
                 Ok(DispatchOutcome::Immediate(json!({
                     "id": req_id,
                     "type": "response",
@@ -3178,7 +3267,10 @@ impl AgentBackend {
                     "messages": self.transcript.all_messages(),
                 },
             }))),
-            "prompt" => {
+            "prompt" | "steer"
+                if command == "prompt"
+                    || (judge && self.judge.admitted.is_some() && self.judge.waiting()) =>
+            {
                 // A bot's chat needs a backend that takes standing instructions per turn; one without
                 // (Antigravity) is refused rather than run without its rules or with them in the owner's words.
                 if self.bot.is_some() && !super::bot_rules::takes_instructions(self.backend) {
@@ -3187,15 +3279,86 @@ impl AgentBackend {
                         super::bot_rules::refusal(crate::agent::backend_display_name(self.backend)),
                     ));
                 }
+                let text = parsed
+                    .get("message")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned();
+                let attachments = parse_turn_attachments(parsed, self.backend)?;
+                if text.trim().is_empty() && attachments.is_empty() {
+                    return Err(Fault::new(
+                        "invalid_params",
+                        "A prompt needs text or an attachment.",
+                    ));
+                }
+                let accepted = || {
+                    DispatchOutcome::Immediate(
+                        json!({"id":req_id,"type":"response","command":command,"success":true}),
+                    )
+                };
+                if judge
+                    && (self.judge.booting
+                        || self.judge.admitted.is_some()
+                        || (self.active_turn_in_flight()
+                            && (self.thinking_configured.as_deref() == Some("auto")
+                                || !self.judge.queue.is_empty())))
+                {
+                    let mut queued = parsed.clone();
+                    queued["type"] = json!("prompt");
+                    self.judge.queue.push_back((seq, queued));
+                    return Ok(accepted());
+                }
                 // R7 P1-8: Never spawn a second concurrent adapter while an account switch or
                 // initial adapter start is already in flight for this tab!
-                if self.start_in_flight {
+                if self.start_in_flight && !self.judge.booting {
                     return Err(Fault::new(
                         "busy",
                         "Account switch or backend startup is already in progress.",
                     ));
                 }
-                let attachments = parse_turn_attachments(&parsed, self.backend)?;
+                if self.active.is_none() {
+                    if self.account_id.is_none() {
+                        return Err(Fault::new(
+                            "session_not_ready",
+                            "Agent backend is not started",
+                        ));
+                    }
+                    if self.effective_registry().get(self.backend).is_none() {
+                        return Err(Fault::new(
+                            "no_matching_backend",
+                            format!("Agent backend `{}` is not registered", self.backend),
+                        ));
+                    }
+                }
+                if judge && self.start_judge(parsed, seq, generation, inbox.clone(), &mut None) {
+                    if self.active.is_none() && !self.start_in_flight {
+                        self.judge.booting = true;
+                        self.spawn_start(tab.to_owned(), cwd.to_owned(), generation, inbox.clone());
+                    }
+                    let turn = self.begin_turn(parsed["turnId"].as_str().map(str::to_owned));
+                    let scope = self
+                        .resume_handle
+                        .as_ref()
+                        .map_or(tab, |h| h.native_id.as_str());
+                    self.transcript.record_user_message(
+                        scope,
+                        &text,
+                        &attachments,
+                        Some(turn.0),
+                        now_ms,
+                    );
+                    let _ = inbox.send(super::lane::Msg::AgentEvent {
+                        generation,
+                        turn_gen: Some(turn.0),
+                        event: Box::new(AgentEvent::TurnStarted {
+                            turn_id: Some(turn.1.clone()),
+                            model: self.model.clone(),
+                            resume_handle: None,
+                        }),
+                    });
+                    self.judge.admitted = Some(turn);
+                    return Ok(accepted());
+                }
                 let active_triple = self.active.as_ref().map(|active| {
                     (
                         Arc::clone(&active.adapter),
@@ -3231,29 +3394,29 @@ impl AgentBackend {
                         "Agent backend is not started",
                     ));
                 }
-                let text = parsed
-                    .get("message")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_owned();
-
                 let requested_turn_id = parsed
                     .get("turnId")
                     .and_then(Value::as_str)
                     .map(str::to_owned);
-                let (turn_gen, turn_id) = self.begin_turn(requested_turn_id);
-                let session_scope = self
-                    .resume_handle
-                    .as_ref()
-                    .map_or(tab, |h| h.native_id.as_str())
-                    .to_owned();
-                self.transcript.record_user_message(
-                    &session_scope,
-                    &text,
-                    &attachments,
-                    Some(turn_gen),
-                    now_ms,
-                );
+                let (turn_gen, turn_id) =
+                    if let Some(turn) = self.judge.admitted.as_ref().filter(|_| !judge) {
+                        turn.clone()
+                    } else {
+                        let (turn_gen, turn_id) = self.begin_turn(requested_turn_id);
+                        let session_scope = self
+                            .resume_handle
+                            .as_ref()
+                            .map_or(tab, |h| h.native_id.as_str())
+                            .to_owned();
+                        self.transcript.record_user_message(
+                            &session_scope,
+                            &text,
+                            &attachments,
+                            Some(turn_gen),
+                            now_ms,
+                        );
+                        (turn_gen, turn_id)
+                    };
                 if let Some((_, _, streaming)) = &active_triple {
                     streaming.store(true, Ordering::Relaxed);
                 }
@@ -3283,7 +3446,10 @@ impl AgentBackend {
                 input.sub_provider = effective_sub_provider.clone();
                 input.sub_provider_override = Some(effective_sub_provider);
                 input.speed = self.turn_speed();
-                input.effort.clone_from(&self.effort);
+                input.effort = self
+                    .thinking_level
+                    .clone()
+                    .filter(|level| self.turn_levels(parsed).contains(level));
                 let reply = reply.take();
                 tokio::spawn(async move {
                     let mut submitted = false;
@@ -3435,7 +3601,7 @@ impl AgentBackend {
                 Ok(DispatchOutcome::Deferred)
             }
             "steer" => {
-                let attachments = parse_turn_attachments(&parsed, self.backend)?;
+                let attachments = parse_turn_attachments(parsed, self.backend)?;
                 let (adapter, session, streaming, supports_mid_turn_steer) = {
                     let active = self.active.as_ref().ok_or_else(|| {
                         Fault::new("session_not_ready", "Agent backend is not started")
@@ -3444,7 +3610,7 @@ impl AgentBackend {
                         Arc::clone(&active.adapter),
                         Arc::clone(&active.session),
                         Arc::clone(&active.streaming),
-                        active.capabilities.mid_turn_steer,
+                        judge && active.capabilities.mid_turn_steer,
                     )
                 };
                 let text = parsed
@@ -3452,7 +3618,12 @@ impl AgentBackend {
                     .and_then(Value::as_str)
                     .unwrap_or_default()
                     .to_owned();
-
+                if judge
+                    && !supports_mid_turn_steer
+                    && self.start_judge(parsed, seq, generation, inbox.clone(), reply)
+                {
+                    return Ok(DispatchOutcome::Deferred);
+                }
                 let requested_turn_id = parsed
                     .get("turnId")
                     .and_then(Value::as_str)
@@ -3482,7 +3653,10 @@ impl AgentBackend {
                 input.sub_provider = effective_sub_provider.clone();
                 input.sub_provider_override = Some(effective_sub_provider);
                 input.speed = self.turn_speed();
-                input.effort.clone_from(&self.effort);
+                input.effort = self
+                    .thinking_level
+                    .clone()
+                    .filter(|level| self.turn_levels(parsed).contains(level));
                 let turn_state = Arc::clone(&self.turn_state);
                 let expected_turn_gen = self.current_turn_gen();
                 let preallocated_fallback = if !supports_mid_turn_steer {
@@ -3525,6 +3699,9 @@ impl AgentBackend {
                         });
                     }
                 };
+                let auto_request = (supports_mid_turn_steer
+                    && self.thinking_configured.as_deref() == Some("auto"))
+                .then(|| (parsed.clone(), self.judge.epoch));
                 let reply = reply.take();
                 tokio::spawn(async move {
                     enum SteerOutcome {
@@ -3547,6 +3724,19 @@ impl AgentBackend {
                                 SteerOutcome::Sent
                             }
                             Err(AgentError::UnsupportedCapability { .. }) => {
+                                if let Some((request, epoch)) = auto_request {
+                                    // The adapter declined an in-place steer. Its replacement is a new user turn.
+                                    drop_prompt();
+                                    let _ = inbox.send(super::lane::Msg::AgentSteerReplacement {
+                                        request,
+                                        generation,
+                                        turn_gen: expected_turn_gen,
+                                        epoch,
+                                        seq,
+                                        reply,
+                                    });
+                                    return;
+                                }
                                 let fallback_turn = {
                                     let mut state = turn_state
                                         .lock()
@@ -3643,7 +3833,7 @@ impl AgentBackend {
             "extension_ui_response" => {
                 // An answer for a card this lane no longer holds (answered elsewhere, withdrawn)
                 // has nothing left to reach.
-                self.answer_approval(&parsed);
+                self.answer_approval(parsed);
                 Ok(DispatchOutcome::Immediate(json!({
                     "id": req_id,
                     "type": "response",
@@ -3661,6 +3851,42 @@ impl AgentBackend {
                 ),
             )),
             "abort" | "abort_and_restore_queue" => {
+                let restored = (command == "abort_and_restore_queue").then(|| {
+                    let entries: Vec<_> = self
+                        .judge
+                        .queue
+                        .drain(..)
+                        .map(|(_, req)| {
+                            let mut entry = json!({"text":req["message"]});
+                            if let Some(images) = req.get("images") {
+                                entry["images"] = images.clone();
+                            }
+                            entry
+                        })
+                        .collect();
+                    json!({"steering":[], "followUp":entries})
+                });
+                if self.judge.cancel() {
+                    if let Some((turn_gen, turn_id)) = &self.judge.admitted {
+                        let _ = inbox.send(super::lane::Msg::AgentEvent {
+                            generation,
+                            turn_gen: Some(*turn_gen),
+                            event: Box::new(AgentEvent::TurnFinished {
+                                turn_id: Some(turn_id.clone()),
+                                reason: TurnFinishReason::Interrupted,
+                                resume_handle: None,
+                            }),
+                        });
+                        return Ok(DispatchOutcome::Immediate(
+                            json!({"id":req_id,"type":"response","command":command,"success":true,"data":restored}),
+                        ));
+                    }
+                    if !self.is_streaming() {
+                        return Ok(DispatchOutcome::Immediate(
+                            json!({"id":req_id,"type":"response","command":command,"success":true,"data":restored}),
+                        ));
+                    }
+                }
                 let active = self.active.as_ref().ok_or_else(|| {
                     Fault::new("sidecar_disconnected", "Agent backend is not started")
                 })?;
@@ -3686,6 +3912,7 @@ impl AgentBackend {
                             "type": "response",
                             "command": cmd_name,
                             "success": true,
+                            "data": restored,
                         })),
                         Err(error) => Err(Fault::new(error.code(), error.to_string())),
                     };
@@ -3984,7 +4211,9 @@ impl AgentBackend {
                 "A new session cannot start while a turn or a backend start is running.",
             ));
         }
+        self.judge.cancel();
         self.resume_handle = None;
+        self.set_effort(self.thinking_configured.clone());
         self.handoff_history.clear();
         // Nothing of the old conversation goes with the new one: not its history (its first message would name the
         // new session, a backend would be handed it, the prompt suggestion would read it), not a prompt still queued.
@@ -4013,6 +4242,7 @@ impl AgentBackend {
         inbox: mpsc::UnboundedSender<super::lane::Msg>,
         reply: Option<tokio::sync::oneshot::Sender<Result<(), Fault>>>,
     ) -> Vec<Value> {
+        self.judge.cancel();
         let Some(active) = self.active.as_ref() else {
             if let Some(reply) = reply {
                 let _ = reply.send(Ok(()));
@@ -4055,6 +4285,10 @@ impl AgentBackend {
     /// tab stops, restarts or quits, so nobody can answer them); returns their cards' `cancel`
     /// frames.
     pub(super) fn stop(&mut self) -> Vec<Value> {
+        self.judge.cancel();
+        self.judge.admitted = None;
+        self.judge.queue.clear();
+        self.judge.booting = false;
         self.start_epoch.fetch_add(1, Ordering::SeqCst);
         self.start_in_flight = false;
         {
@@ -4154,10 +4388,15 @@ mod tests {
             None,
         );
         agent.accounts_override = Some(Arc::clone(&registry));
-        let agent = agent.with_account(Some("agy".to_owned()), None, BTreeMap::new());
+        let mut agent = agent.with_account(Some("agy".to_owned()), None, BTreeMap::new());
         assert_eq!(agent.model.as_deref(), Some("gemini-4-neon"));
-        assert_eq!(agent.effort.as_deref(), Some("low"));
+        assert_eq!(agent.thinking_configured.as_deref(), Some("low"));
         assert_eq!(agent.effort_levels(), ["low", "medium", "high", "xhigh"]);
+        agent.set_effort(Some("auto".into()));
+        agent.model = Some("gemini-4-neon-high".into());
+        agent.clamp_model_options();
+        assert_eq!(agent.model.as_deref(), Some("gemini-4-neon"));
+        assert_eq!(agent.thinking_configured.as_deref(), Some("high"));
         let stored = registry.get_account("agy").unwrap().cached_models;
         assert_eq!(stored.len(), 1);
         assert_eq!(stored[0].name, "Gemini 4 Neon");
@@ -4191,7 +4430,7 @@ mod tests {
             .with_speed(SpeedMode::Fast);
         assert_eq!(agent.model.as_deref(), Some("default"));
         assert_eq!(agent.effort_levels(), ["low", "high", "max"]);
-        assert_eq!(agent.effort.as_deref(), Some("max"));
+        assert_eq!(agent.thinking_configured.as_deref(), Some("max"));
         assert_eq!(agent.speed, SpeedMode::Fast);
         assert_eq!(
             registry.get_account("claude").unwrap().cached_models.len(),
@@ -4254,7 +4493,7 @@ mod tests {
         };
         let argv = |agent: &AgentBackend| {
             let mut turn = TurnInput::text("hi");
-            turn.effort.clone_from(&agent.effort);
+            turn.effort.clone_from(&agent.thinking_level);
             crate::agent::backends::build_antigravity_command(
                 PathBuf::from("/usr/local/bin/agy"),
                 &agent.build_spec("tab-role", "/repo"),
@@ -4267,7 +4506,7 @@ mod tests {
 
         let role = open("gemini-4-neon", Some("xhigh"));
         assert_eq!(role.model.as_deref(), Some("gemini-4-neon"));
-        assert_eq!(role.effort.as_deref(), Some("xhigh"));
+        assert_eq!(role.thinking_configured.as_deref(), Some("xhigh"));
         let args = argv(&role);
         let at = args.iter().position(|a| a == "--effort").unwrap();
         assert_eq!(
@@ -4277,7 +4516,7 @@ mod tests {
 
         let legacy = open("gemini-4-neon-high", None);
         assert_eq!(legacy.model.as_deref(), Some("gemini-4-neon"));
-        assert_eq!(legacy.effort.as_deref(), Some("high"));
+        assert_eq!(legacy.thinking_configured.as_deref(), Some("high"));
         let args = argv(&legacy);
         let at = args.iter().position(|a| a == "--effort").unwrap();
         assert_eq!(
@@ -4287,11 +4526,13 @@ mod tests {
 
         // The role's own effort wins over the level a legacy id named; one the model lacks leaves the CLI default.
         assert_eq!(
-            open("gemini-4-neon-high", Some("low")).effort.as_deref(),
+            open("gemini-4-neon-high", Some("low"))
+                .thinking_configured
+                .as_deref(),
             Some("low")
         );
         let unoffered = open("gemini-4-neon", Some("ultra"));
-        assert_eq!(unoffered.effort, None);
+        assert_eq!(unoffered.thinking_configured.as_deref(), Some("auto"));
         assert!(!argv(&unoffered).iter().any(|a| a == "--effort"));
     }
 
@@ -4336,7 +4577,69 @@ mod tests {
                 panic!("set_thinking_level {level} was not answered");
             };
             assert_eq!(answer["data"]["thinkingLevel"], level);
-            assert_eq!(agent.effort.as_deref(), Some(level));
+            assert_eq!(agent.thinking_configured.as_deref(), Some(level));
+        }
+    }
+
+    #[test]
+    fn thinking_selection_survives_restore_and_clamps_when_switching_models() {
+        let dir = tempfile::tempdir().unwrap();
+        let registry = registry_with_models(
+            dir.path(),
+            "codex",
+            "codex",
+            json!([
+                {"id":"multi","name":"A","provider":"openai","reasoningEfforts":["low","high"]},
+                {"id":"other","name":"B","provider":"openai","reasoningEfforts":["minimal","medium"]},
+                {"id":"single","name":"C","provider":"openai","reasoningEfforts":["high"]},
+                {"id":"empty","name":"D","provider":"openai","reasoning":true}
+            ]),
+        );
+        let backend = BackendId::ProviderCli(crate::agent::ProviderCliKind::Codex);
+        for saved in [None, Some("auto"), Some("high")] {
+            let mut handle = ResumeHandle::new(backend, "chat");
+            if let Some(level) = saved {
+                handle.metadata.insert("effort".into(), level.into());
+            }
+            let mut agent = AgentBackend::new(backend, Some("multi".into()), None, Some(handle));
+            agent.accounts_override = Some(registry.clone());
+            let mut agent = agent.with_account(Some("codex".into()), None, BTreeMap::new());
+            assert_eq!(agent.thinking_configured.as_deref(), saved.or(Some("auto")));
+            assert_eq!(
+                agent.thinking_level.as_deref(),
+                saved.filter(|s| *s != "auto")
+            );
+            let (inbox, _rx) = mpsc::unbounded_channel();
+            let select = |a: &mut AgentBackend| {
+                a.dispatch_command(
+                    r#"{"type":"set_thinking_level","level":"auto"}"#,
+                    "t",
+                    "/",
+                    1,
+                    1,
+                    1,
+                    inbox.clone(),
+                    &mut None,
+                )
+            };
+            assert!(select(&mut agent).is_ok());
+            assert_eq!(
+                agent
+                    .adopt_handle(ResumeHandle::new(backend, "resumed"))
+                    .metadata["effort"],
+                "auto"
+            );
+            agent.thinking_level = Some("high".into());
+            agent.model = Some("other".into());
+            agent.clamp_model_options();
+            assert_eq!(agent.thinking_configured.as_deref(), Some("auto"));
+            assert_eq!(agent.thinking_level, None);
+            for model in ["single", "empty"] {
+                agent.model = Some(model.into());
+                agent.clamp_model_options();
+                assert_eq!(agent.thinking_configured, None);
+                assert_eq!(&*select(&mut agent).unwrap_err().code, "unsupported_level");
+            }
         }
     }
 

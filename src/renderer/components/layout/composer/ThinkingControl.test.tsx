@@ -156,7 +156,7 @@ describe("ThinkingLevelField", () => {
 
 	it("offers a provider CLI model's own ladder and never holds an unset level as off", async () => {
 		installMockOmp();
-		// An Antigravity family row: four efforts, none picked yet (its CLI's default applies).
+		// An unset Antigravity family uses automatic effort.
 		useModelStore.setState({
 			nativeBackend: true,
 			thinkingLevel: undefined,
@@ -165,8 +165,8 @@ describe("ThinkingLevelField", () => {
 		});
 		await mount(<ThinkingLevelField />);
 
-		expect(options()).toEqual(["low", "medium", "high", "xhigh"]);
-		expect(held()).toBeUndefined();
+		expect(options()).toEqual(["auto", "low", "medium", "high", "xhigh"]);
+		expect(held()).toBe("auto");
 
 		await choose("high");
 		await flush();
@@ -175,6 +175,19 @@ describe("ThinkingLevelField", () => {
 
 		await choose("xhigh");
 		await flush();
+	});
+
+	it.each([true, false])("omits auto on a single fixed level (standalone %s)", async nativeBackend => {
+		installMockOmp();
+		useModelStore.setState({
+			nativeBackend,
+			thinkingConfigured: undefined,
+			thinkingLevel: undefined,
+			availableThinkingLevels: ["low"],
+		});
+		await mount(<ThinkingLevelField />);
+		expect(options()).toEqual(nativeBackend ? ["low"] : ["off", "low"]);
+		expect(held()).toBe(nativeBackend ? undefined : "off");
 	});
 
 	it("keeps xhigh, max and ultra apart on a Codex model that reports all three and sends each as itself", async () => {
@@ -188,7 +201,7 @@ describe("ThinkingLevelField", () => {
 		});
 		await mount(<ThinkingLevelField />);
 
-		expect(options()).toEqual(["low", "medium", "high", "xhigh", "max", "ultra"]);
+		expect(options()).toEqual(["auto", "low", "medium", "high", "xhigh", "max", "ultra"]);
 		const labels = ["xhigh", "max", "ultra"].map(
 			level => field()?.querySelector(`[data-thinking-option="${level}"]`)?.textContent,
 		);
@@ -218,9 +231,9 @@ describe("ThinkingLevelField", () => {
 		);
 		const name = () => document.querySelector("[data-thinking-name]")?.textContent;
 
-		expect(options()).toEqual(["off", "low", "high"]);
-		expect(held()).toBeUndefined();
-		expect(name()).toBe(translate("input.thinking.name.default"));
+		expect(options()).toEqual(["auto", "off", "low", "high"]);
+		expect(held()).toBe("auto");
+		expect(name()).toBe(translate("input.thinking.name.auto"));
 
 		await choose("off");
 		await flush();

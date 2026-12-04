@@ -6296,6 +6296,11 @@ done"#,
             })
             .collect();
         assert_eq!(reply2, "gemini-4-carbon:xhigh");
+        let mut next = TurnInput::text("same session, lower effort");
+        next.model_override = Some("gemini-4-carbon".into());
+        next.effort = Some("low".into());
+        adapter.send_turn(&session, next).await.unwrap();
+        assert!(until_finished(&mut events).await.iter().any(|event| matches!(event, AgentEvent::TextDelta { text, .. } if text == "gemini-4-carbon:low")));
         adapter.stop(&mut session).await.unwrap();
 
         let logged = std::fs::read_to_string(&rpc_log).unwrap();

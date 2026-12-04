@@ -52,6 +52,10 @@ const FULL: OmpLaunch = {
 };
 
 describe("omp launch", () => {
+	it("hands a fresh role session its effort and lets restored sessions keep their own", () => {
+		expect(ompArgs({ ...FULL, effort: "low" }).slice(-2)).toEqual(["--thinking", "low"]);
+		expect(ompArgs({ ...FULL, open: { session: "existing" }, effort: "auto" })).not.toContain("--thinking");
+	});
 	// A variable a spawn sets but never strips from what it inherits leaks one Momo session's plumbing (its bridge
 	// socket, delegation, memory file) into a tab started from that session's shell; a stale entry hides a removed one.
 	it("strips exactly the variables a spawn sets for its session from what it inherits", () => {

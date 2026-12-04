@@ -853,6 +853,25 @@ fn orchestration_role_effort_is_kept_only_where_the_model_offers_it() {
     )
     .unwrap();
     assert_eq!(read.effort.as_deref(), Some("high"));
+    let mut changed = config;
+    changed.review = Some(role("gemini-4-neon", Some("auto")));
+    assert!(reg.orchestration_update(changed.clone()).ok);
+    assert_eq!(
+        AccountRegistry::new(profile.path())
+            .orchestration_get()
+            .unwrap()
+            .config
+            .review
+            .unwrap()
+            .effort
+            .as_deref(),
+        Some("auto")
+    );
+    changed.review = Some(role("model-with-no-levels", Some("auto")));
+    assert_eq!(
+        reg.orchestration_update(changed).error.as_deref(),
+        Some("unsupported_level")
+    );
 }
 
 /// Claude Code 2.1.336's copy of the account's server catalog (`cache/model-catalog/<org>-<hash>-cc.json`), in its
@@ -2937,7 +2956,7 @@ async fn codex_r4_omp_raw_ids_case_insensitive_azure_scrub_cleanup_tombstone_and
                 reasoning: true,
                 context_window: Some(200_000),
                 service_tiers: None,
-                reasoning_efforts: Vec::new(),
+                reasoning_efforts: vec!["low".into(), "high".into()],
                 speed_modes: Vec::new(),
                 aliases: Vec::new(),
             },
@@ -2946,6 +2965,10 @@ async fn codex_r4_omp_raw_ids_case_insensitive_azure_scrub_cleanup_tombstone_and
     );
     let updated_omp = reg.get_account(&omp_acct.id).unwrap();
     assert_eq!(updated_omp.cached_models.len(), 1);
+    assert_eq!(
+        updated_omp.cached_models[0].reasoning_efforts,
+        ["off", "low", "high"]
+    );
     assert_eq!(updated_omp.cached_models[0].id, "claude-sonnet-4-6");
     assert_eq!(updated_omp.cached_models[0].provider, "anthropic");
     assert_eq!(

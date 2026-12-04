@@ -488,6 +488,15 @@ pub enum Msg {
         answer: Option<TitleAnswer>,
     },
     /// A prompt-suggestion request of a tab on another backend ended (`lane_suggest.rs`).
+    AgentSteerReplacement {
+        request: Value,
+        generation: u64,
+        turn_gen: u64,
+        epoch: u64,
+        seq: u64,
+        reply: Option<StockReply>,
+    },
+    AgentJudged(Box<super::thinking::Judged>),
     AgentSuggestDone(Box<lane_suggest::SuggestDone>),
     AgentApprovalModeDone {
         generation: u64,
@@ -1657,6 +1666,32 @@ impl Lane {
                 title,
                 answer,
             } => self.on_agent_title(epoch, force, title, answer),
+            Msg::AgentSteerReplacement {
+                request,
+                generation,
+                turn_gen,
+                epoch,
+                seq,
+                mut reply,
+            } => {
+                if !self.is_live(generation)
+                    || self.agent.current_turn_gen() != turn_gen
+                    || self.agent.judge.epoch != epoch
+                {
+                    if let Some(r) = reply {
+                        let _ = r.send(Err(Fault::new("busy", "Steer was superseded")));
+                    }
+                } else if !self.agent.start_judge(
+                    &request,
+                    seq,
+                    generation,
+                    self.inbox.clone(),
+                    &mut reply,
+                ) {
+                    self.dispatch_held_turn(request, seq, reply);
+                }
+            }
+            Msg::AgentJudged(done) => self.agent_judged(done),
             Msg::AgentSuggestDone(done) => self.on_suggest_done(*done),
             Msg::AgentApprovalModeDone {
                 generation,
@@ -2441,6 +2476,7 @@ impl Lane {
             return;
         }
         self.agent.start_in_flight = false;
+        let judge_boot = std::mem::take(&mut self.agent.judge.booting);
         match result {
             Ok(mut started) => {
                 // R8/R9 P1-2, P1-8 & P1-11: Commit replacement account metadata ONLY on successful
@@ -2513,6 +2549,12 @@ impl Lane {
                             "error",
                             Detail::message(format!("Account `{acct}` is disabled or removed.")),
                         );
+                        if judge_boot {
+                            self.fail_admitted_prompt(&Fault::new(
+                                "account_disabled",
+                                "Account disabled during startup",
+                            ));
+                        }
                         if let Some(sr) = switch_reply {
                             self.on_agent_command_done(
                                 generation,
@@ -2625,6 +2667,11 @@ impl Lane {
                     }),
                 );
                 self.set_status("ready", Detail::default());
+                if let Some(judged) = self.agent.judge.ready.take() {
+                    self.agent_judged(judged);
+                } else if judge_boot {
+                    self.start_next_prompt();
+                }
                 // R9 P1-2: Reply `success` to `set_model` ONLY AFTER final attachment has committed!
                 if let Some(sr) = switch_reply {
                     self.emit_model_changed();
@@ -2642,10 +2689,93 @@ impl Lane {
                 if self.agent.active.is_none() {
                     self.set_status("error", Detail::message(fault.message.clone()));
                 }
+                if judge_boot {
+                    self.fail_admitted_prompt(&fault);
+                    self.start_next_prompt();
+                }
                 if let Some(sr) = switch_reply {
                     self.on_agent_command_done(generation, sr.seq, sr.reply, Err(fault));
                 }
             }
+        }
+    }
+
+    fn agent_judged(&mut self, mut done: Box<super::thinking::Judged>) {
+        if self.agent.judge.booting
+            && self.is_live(done.generation)
+            && self.agent.judge.epoch == done.epoch
+        {
+            self.agent.judge.ready = Some(done);
+            return;
+        }
+        if !self.is_live(done.generation) || !self.agent.finish_judge(&done) {
+            if let Some(reply) = done.reply.take() {
+                let _ = reply.send(Err(Fault::new("superseded", "Turn was superseded")));
+            }
+        } else {
+            if self.agent.thinking_configured.as_deref() == Some("auto") {
+                let mut frame = json!({"type":"thinking_level_changed","configured":"auto"});
+                if let Some(level) = &self.agent.thinking_level {
+                    frame["thinkingLevel"] = json!(level);
+                    frame["resolved"] = json!(level);
+                }
+                self.emit_frame(value_frame(&frame), None);
+            }
+            if let Some(handle) = self.agent.take_changed_handle() {
+                self.emit("sidecar.resumeHandle", json!({"resumeHandle":handle}));
+            }
+            self.dispatch_held_turn(done.request, done.seq, done.reply);
+        }
+    }
+
+    fn fail_admitted_prompt(&mut self, fault: &Fault) {
+        if let Some((turn_gen, turn_id)) = self.agent.judge.admitted.clone() {
+            self.agent.judge.cancel();
+            self.on_agent_event(
+                self.generation,
+                Some(turn_gen),
+                AgentEvent::Error {
+                    code: fault.code.to_string(),
+                    message: fault.message.clone(),
+                    retryable: false,
+                },
+            );
+            self.on_agent_event(
+                self.generation,
+                Some(turn_gen),
+                AgentEvent::TurnFinished {
+                    turn_id: Some(turn_id),
+                    reason: crate::agent::TurnFinishReason::Error,
+                    resume_handle: None,
+                },
+            );
+        }
+    }
+
+    fn dispatch_held_turn(&mut self, request: Value, seq: u64, mut reply: Option<StockReply>) {
+        if reply.as_ref().is_some_and(StockReply::is_closed) {
+            return;
+        }
+        let result = self.agent.dispatch_request(
+            &request,
+            &self.tab,
+            &self.cwd,
+            seq,
+            self.generation,
+            now_ms(),
+            self.inbox.clone(),
+            &mut reply,
+            false,
+        );
+        match result {
+            Ok(DispatchOutcome::Deferred) => {}
+            Ok(DispatchOutcome::Immediate(value)) => {
+                self.on_agent_command_done(self.generation, seq, reply, Ok(value))
+            }
+            Err(fault) if reply.is_none() && self.agent.judge.admitted.is_some() => {
+                self.fail_admitted_prompt(&fault)
+            }
+            Err(fault) => self.on_agent_command_done(self.generation, seq, reply, Err(fault)),
         }
     }
 
@@ -2836,6 +2966,35 @@ impl Lane {
         // off the lane: the stream never waits for it.
         if turn_began {
             self.start_agent_title(None);
+        }
+        if matches!(event, AgentEvent::TurnFinished { .. }) {
+            self.agent.judge.admitted = None;
+            self.start_next_prompt();
+        }
+    }
+
+    fn start_next_prompt(&mut self) {
+        if self.agent.judge.booting || self.agent.active_turn_in_flight() {
+            return;
+        }
+        while let Some((seq, next)) = self.agent.judge.queue.pop_front() {
+            match self.agent.dispatch_request(
+                &next,
+                &self.tab,
+                &self.cwd,
+                seq,
+                self.generation,
+                now_ms(),
+                self.inbox.clone(),
+                &mut None,
+                true,
+            ) {
+                Ok(_) => break,
+                Err(fault) => {
+                    let notice = json!({"type":"notice","level":"error","code":fault.code,"message":fault.message});
+                    self.emit_frame(value_frame(&notice), None);
+                }
+            }
         }
     }
 
@@ -5293,6 +5452,10 @@ impl Lane {
             return;
         }
         if !self.agent.is_omp() {
+            if self.agent.judge.admitted.is_some() {
+                let _ = reply.send(Err(Fault::new("busy", "A turn is running.")));
+                return;
+            }
             if self.agent.active.is_some() {
                 self.restart_count = 0;
                 let withdrawn =

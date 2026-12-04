@@ -18,10 +18,10 @@ import {
 	type FallbackTrigger,
 } from "../../../../shared/orchestration";
 import { useT } from "../../../lib/i18n";
+import { effortLabel } from "../../../lib/thinking-label";
 import { BackendMark } from "../../agent-backends/BackendMark";
 import { Badge, Button, Card, Collapse, DisclosureButton, IconButton, Switch } from "../../common";
 import { AccountModelSelect } from "../accounts/AccountModelSelect";
-import { effortLabel } from "./RoleEffortChoice";
 
 export interface OrchestrationFallbackCardProps {
 	accounts: readonly RegisteredAccount[];
