@@ -11,6 +11,7 @@ vi.mock("../stores/tabs", () => ({
 	captureTabExtensionUiRequests: () => new Map(),
 	restoreTabExtensionUiRequests: () => {},
 	settleTabExtensionUiRequests: () => true,
+	tabAwaitsAccount: () => false,
 }));
 vi.mock("../hooks/session-hydration", () => ({
 	hydrateTabSession: async () => {},
