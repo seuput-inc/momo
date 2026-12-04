@@ -1815,7 +1815,8 @@ impl AgentAdapter for DirectApiAdapter {
         let backend = self.id();
         let caps = self.capabilities();
         let sessions = Arc::clone(&self.sessions);
-        let journal_store = self.journal_store.clone();
+        // An ephemeral session (`SessionSpec::ephemeral`) leaves no journal behind.
+        let journal_store = self.journal_store.clone().filter(|_| !spec.ephemeral);
         Box::pin(async move {
             if let Some(resume) = &spec.resume
                 && resume.backend != backend
@@ -3341,6 +3342,25 @@ mod tests {
             })
             .count();
         assert_eq!(ask_denied_count, 2);
+    }
+
+    #[tokio::test]
+    async fn an_ephemeral_session_writes_no_journal() {
+        let dir = tempfile::tempdir().unwrap();
+        let ws = tempfile::tempdir().unwrap();
+        let adapter =
+            DirectApiAdapter::new(DirectApiProvider::Anthropic, Arc::new(NoopToolExecutor))
+                .with_api_key("sk-ant-ephemeral")
+                .with_journal_dir(dir.path());
+        let mut spec = SessionSpec::new("momo-suggest", ws.path());
+        spec.ephemeral = true;
+        adapter.start(spec).await.unwrap();
+        assert_eq!(fs::read_dir(dir.path()).map_or(0, Iterator::count), 0);
+        adapter
+            .start(SessionSpec::new("tab-kept", ws.path()))
+            .await
+            .unwrap();
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
     }
 
     #[tokio::test]

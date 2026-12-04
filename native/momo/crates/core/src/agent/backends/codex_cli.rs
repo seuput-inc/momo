@@ -1750,7 +1750,7 @@ impl CodexSessionRuntime {
             model: self.spec.model.as_deref(),
             policy,
             developer_instructions: instructions,
-            ephemeral: false,
+            ephemeral: self.spec.ephemeral,
             service_tier: self.spec.speed.openai_service_tier(),
         };
         let frame = match existing_resume.as_ref() {
@@ -1813,7 +1813,7 @@ impl CodexSessionRuntime {
             model: self.spec.model.as_deref(),
             policy,
             developer_instructions: Some(text),
-            ephemeral: false,
+            ephemeral: self.spec.ephemeral,
             service_tier: self.spec.speed.openai_service_tier(),
         };
         let result = self

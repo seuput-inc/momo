@@ -406,6 +406,10 @@ export type RpcCommand =
 	| { id?: string; type: "set_next_prompt_children"; children: NextPromptChild[] }
 	| { id?: string; type: "cancel_next_prompt"; scope: "suggest" | "inline" | "all" }
 	| { id?: string; type: "complete_inline"; draft: string; requestId: string }
+	// Main only, to a tab on another backend (no bridge; its lane makes the suggestions, core `sidecar/suggest.rs`): the
+	// switches (`next_prompt_set` on the bridge) and whether any window or device shows it (`next_prompt_shown`).
+	| { id?: string; type: "next_prompt_set"; suggestions: boolean; inline: boolean }
+	| { id?: string; type: "next_prompt_shown"; shown: boolean }
 	// Which device typed the next prompt of a tab several windows show: gui-bridge prompt-origin.ts (main only)
 	| { id?: string; type: "prompt_origin_set"; origin: { deviceId: string; name: string }; text: string }
 	// A person typed the message about to go in, meant to join the running turn (`steer`): gui-bridge typed-prompts.ts

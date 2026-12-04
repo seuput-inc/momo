@@ -143,6 +143,9 @@ pub fn build_claude_command(
 
     args.push("--permission-mode".to_owned());
     args.push(claude_permission_mode(spec.approval_mode).to_owned());
+    if spec.ephemeral {
+        args.push("--no-session-persistence".to_owned());
+    }
 
     if let Some(file) = instructions {
         args.push("--append-system-prompt-file".to_owned());
@@ -945,6 +948,25 @@ mod tests {
                 "--max-turns",
                 "12",
             ]
+        );
+    }
+
+    #[test]
+    fn an_ephemeral_session_keeps_no_claude_code_transcript() {
+        let mut spec = SessionSpec::new("momo-suggest", "/tmp/momo-suggest-1");
+        let build = |spec: &SessionSpec| {
+            build_claude_command(PathBuf::from("claude"), spec, None, None, false, None).args
+        };
+        assert!(
+            !build(&spec)
+                .iter()
+                .any(|arg| arg == "--no-session-persistence")
+        );
+        spec.ephemeral = true;
+        assert!(
+            build(&spec)
+                .iter()
+                .any(|arg| arg == "--no-session-persistence")
         );
     }
 

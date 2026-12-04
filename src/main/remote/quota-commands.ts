@@ -266,6 +266,9 @@ export const QUOTA_FREE_COMMAND_TYPES = [
 	"move_session",
 	"negotiate_protocol",
 	"new_session",
+	// Main tells a tab on another backend its prompt-suggestion switch and whether anyone shows it (core `suggest.rs`).
+	"next_prompt_set",
+	"next_prompt_shown",
 	"plugin_ui_consent",
 	"pr_checkout",
 	"pr_comment",

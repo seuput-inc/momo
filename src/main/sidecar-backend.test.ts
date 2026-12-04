@@ -292,6 +292,50 @@ describe("SidecarManager multi-backend wiring", () => {
 		}
 	}, 60_000);
 
+	it("tells a tab on another backend's lane its prompt-suggestion switch and viewers, then only what changes", async () => {
+		const prefs = { suggestions: true, inline: true };
+		const sidecar = new SidecarManager({
+			omp: async () => ({ ok: false, error: "omp not needed" }),
+			cwd: "/repo",
+			fresh: true,
+			backend: CODEX_BACKEND,
+			nextPrompt: () => ({ ...prefs }),
+		});
+		sidecar.start();
+		const openCall = coreState.calls.find(c => c.method === "sidecar.open");
+		// The lane starts from what main knew at its open: on, and nobody shows the tab yet.
+		expect(openCall?.params).toMatchObject({ suggestions: true, suggestShown: false });
+		const tab = String(openCall?.params.tab);
+		const told = () =>
+			coreState.calls
+				.filter(c => c.method === "sidecar.command")
+				.map(c => c.params.command as { type: string })
+				.filter(command => command.type.startsWith("next_prompt_"));
+
+		// A window shows it before the spawn: the lane hears it once it spawned, never through a bridge.
+		sidecar.setShown("windows", true);
+		expect(told()).toEqual([]);
+		coreState.mockCore.emit("sidecar.spawned", { tab, cmd: 2, spawnId: 1, wrapped: false, executionHost: "agent" });
+		await vi.waitFor(() => expect(told()).toEqual([{ type: "next_prompt_shown", shown: true }]));
+
+		// Unchanged pushes send nothing; a change sends the bridge's own command.
+		sidecar.syncNextPrompt();
+		sidecar.setShown("device", true);
+		expect(told()).toHaveLength(1);
+		prefs.suggestions = false;
+		sidecar.syncNextPrompt();
+		sidecar.setShown("windows", false);
+		sidecar.setShown("device", false);
+		await vi.waitFor(() =>
+			expect(told()).toEqual([
+				{ type: "next_prompt_shown", shown: true },
+				{ type: "next_prompt_set", suggestions: false, inline: true },
+				{ type: "next_prompt_shown", shown: false },
+			]),
+		);
+		sidecar.dispose();
+	});
+
 	it("delivers non-OMP translated transcript frames and agentEvent to live subscribers", async () => {
 		const sidecar = new SidecarManager({
 			omp: async () => ({ ok: false, error: "omp not needed" }),

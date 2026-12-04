@@ -933,6 +933,10 @@ export class SidecarManager extends EventEmitter {
 	#desktopProcess: (DesktopSlotProcess & { owner: number }) | null = null;
 	/** The running omp's bridge; null while none runs. */
 	#bridge: BridgeRelay | null = null;
+	/** The spawned process is a tab on another backend (`executionHost: "agent"`): no bridge, the core's lane answers. */
+	#agentLane = false;
+	/** What the lane of a tab on another backend was last told of prompt suggestions (null: an OMP lane). */
+	#laneTold: { suggestions: boolean; shown: boolean } | null = null;
 	#batcher: EventBatcher | null = null;
 	/** Who shows the tab now (`setShown`): the pool's windows, paired devices, views. */
 	readonly #shownBy = new Set<string>();
@@ -1577,6 +1581,8 @@ export class SidecarManager extends EventEmitter {
 		this.#botLane = bot !== undefined;
 		if (bot) this.#sessionPath = bot.path;
 		const stops = core().stops;
+		// An OMP lane's bridge hears the suggestion switches; another backend's lane is told by `sidecar.open` below.
+		this.#laneTold = null;
 		const tuning = { ...(options.startQueue ?? { startsAtOnce: 0 }), ...options.tuning };
 		core()
 			.call(
@@ -1597,6 +1603,7 @@ export class SidecarManager extends EventEmitter {
 					bridge: Boolean(options.bridgeDir),
 					...(options.backend ? { backend: options.backend } : {}),
 					...(options.backend && options.backend.kind !== "omp" ? { agentDir: agentDir() } : {}),
+					...(options.backend && options.backend.kind !== "omp" ? this.#laneSuggestions() : {}),
 					...(this.#accountId ? { accountId: this.#accountId } : {}),
 					...(options.resumeHandle ? { resumeHandle: options.resumeHandle } : {}),
 					...(options.model ? { model: options.model } : {}),
@@ -2036,6 +2043,9 @@ export class SidecarManager extends EventEmitter {
 			},
 		});
 		this.#rpcClient = client;
+		this.#agentLane = event.executionHost === "agent";
+		// A tab on another backend has no bridge to connect: its lane hears what changed since its open.
+		this.#tellLane();
 		this.#recovered("spawned");
 		this.#startStep("spawned");
 		this.emit("spawned");
@@ -2957,14 +2967,51 @@ export class SidecarManager extends EventEmitter {
 	 * `next_prompt_set`); the bridge starts or stops suggesting and answers
 	 * with a `next_prompt_config` frame. Fire-and-forget like syncReplyLanguage:
 	 * an unconnected bridge syncs on connect, and an omp without the feature
-	 * refuses it and stays stock.
+	 * refuses it and stays stock. A tab on another backend has no bridge: its
+	 * lane in the core makes the suggestions (`sidecar/suggest.rs`) and is told
+	 * by {@link #tellLane}.
 	 */
 	syncNextPrompt(): void {
+		if (this.#laneTold) return this.#tellLane();
 		const settings = this.#options.nextPrompt?.();
 		if (settings) {
 			void this.#bridge
 				?.request("next_prompt_set", { suggestions: settings.suggestions, inline: settings.inline })
 				.catch(() => {});
+		}
+	}
+
+	/** A tab on another backend's suggestion switch and viewers, as `sidecar.open` hands them to its lane. */
+	#laneSuggestions(): { suggestions: boolean; suggestShown: boolean } {
+		const suggestShown = this.#shownBy.size > 0;
+		const suggestions = this.#options.nextPrompt?.().suggestions ?? true;
+		this.#laneTold = { suggestions, shown: suggestShown };
+		return { suggestions, suggestShown };
+	}
+
+	/**
+	 * What changed since the lane of a tab on another backend last heard it (at its open, or here), sent as the same
+	 * commands the bridge takes (`next_prompt_set`, `next_prompt_shown`) once it spawned; a change before that waits
+	 * for the spawn.
+	 */
+	#tellLane(): void {
+		const told = this.#laneTold;
+		const client = this.#rpcClient;
+		if (!told || !client || !this.#agentLane) return;
+		const settings = this.#options.nextPrompt?.();
+		if (settings && settings.suggestions !== told.suggestions) {
+			told.suggestions = settings.suggestions;
+			const command = {
+				type: "next_prompt_set",
+				suggestions: settings.suggestions,
+				inline: settings.inline,
+			} as const;
+			void client.command(command).catch(() => {});
+		}
+		const shown = this.#shownBy.size > 0;
+		if (shown !== told.shown) {
+			told.shown = shown;
+			void client.command({ type: "next_prompt_shown", shown }).catch(() => {});
 		}
 	}
 
@@ -2977,6 +3024,7 @@ export class SidecarManager extends EventEmitter {
 
 	/** Fire-and-forget like syncNextPrompt: an unconnected bridge hears it on connect, an older omp refuses it. */
 	#syncShown(): void {
+		if (this.#laneTold) return this.#tellLane();
 		void this.#bridge?.request("next_prompt_shown", { shown: this.#shownBy.size > 0 }).catch(() => {});
 	}
 

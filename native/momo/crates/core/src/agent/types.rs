@@ -604,6 +604,10 @@ pub struct SessionSpec {
     pub speed: SpeedMode,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
+    /// A one-off session the backend keeps no history of (no Claude Code transcript, no Codex rollout, no Direct API
+    /// journal): the lane's prompt-suggestion request (`sidecar/suggest.rs`). A backend without such a switch ignores it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ephemeral: bool,
 }
 
 impl SessionSpec {
@@ -627,6 +631,7 @@ impl SessionSpec {
             initial_history: Vec::new(),
             speed: SpeedMode::Standard,
             effort: None,
+            ephemeral: false,
         }
     }
 
