@@ -61,6 +61,19 @@ export interface TerminalShell {
 export const TERMINAL_SHELL_PREF = "terminalShell";
 /** The quick terminal's stand-in tab id: a window's own terminals in the home folder, kept by no session. */
 export const SCRATCH_TERMINAL_TAB = "~scratch";
+/**
+ * The key main keeps a tab's terminals under (`terminal/ipc.ts`; the core's resource read matches it): the owner window's
+ * webContents id and the tab id, `SCRATCH_TERMINAL_TAB` for that window's quick terminal. A paired device's terminals
+ * are keyed `peer:<deviceId>:<tabId>` instead.
+ */
+export function terminalOwnerKey(windowId: number, tabId: string): string {
+	return `${windowId}:${tabId}`;
+}
+/** The window and tab a local terminal owner key names; null for a paired device's key or any other string. */
+export function parseTerminalOwner(owner: string): { windowId: number; tabId: string } | null {
+	const match = /^(\d+):(.+)$/.exec(owner);
+	return match ? { windowId: Number(match[1]), tabId: match[2] } : null;
+}
 /** A web viewer's `list` is held at most this long when nothing new has been written. */
 export const TERMINAL_POLL_MAX_WAIT_MS = 1000;
 /** The most output (UTF-16 units) one reply carries to a web viewer: the viewer acknowledges it by asking again. */

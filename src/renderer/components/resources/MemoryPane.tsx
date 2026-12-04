@@ -15,6 +15,7 @@ import type {
 	ResourceUsage,
 	ResourceWorkspace,
 } from "../../../shared/ipc-types";
+import { parseTerminalOwner, SCRATCH_TERMINAL_TAB } from "../../../shared/terminal-types";
 import { basename, formatBytes } from "../../lib/format";
 import { useT } from "../../lib/i18n";
 import { pollWhileVisible } from "../../lib/visible-poll";
@@ -41,6 +42,16 @@ function sessionName(session: ResourceSession): string {
 	return session.label || basename(session.sessionPath) || session.tag.slice(0, 8);
 }
 
+/** The name a group row shows: the bots' header, else its repository's, else the loose folders'. */
+export function groupName(t: Translate, group: Pick<ResourceUsage["groups"][number], "bots" | "name">): string {
+	return group.bots ? t("resources.bots") : group.name || t("resources.memory.loose");
+}
+
+/** The name a workspace row shows: its own, else its folder's path, else the loose folders'. */
+export function workspaceName(t: Translate, workspace: Pick<ResourceWorkspace, "name" | "path">): string {
+	return workspace.name || workspace.path || t("resources.memory.loose");
+}
+
 export type Sort = "name" | "cpu" | "memory";
 interface Sortable {
 	cpuPercent?: number | null;
@@ -50,12 +61,17 @@ interface Sortable {
 	label?: string;
 	title?: string;
 }
-/** Name A to Z (a row's name, a chat's title, a terminal's title), CPU or memory largest first (Orca's sort). */
-export function sorted<T extends Sortable>(rows: readonly T[], sort: Sort): T[] {
-	if (sort === "name") {
-		const name = (r: T) => r.name || r.label || r.title || "";
-		return [...rows].sort((a, b) => name(a).localeCompare(name(b), undefined, { sensitivity: "base" }));
-	}
+/**
+ * Name A to Z, CPU or memory largest first (Orca's sort). By name, each row is placed by the name it shows (`nameOf`;
+ * by default a row's name, a chat's title or a terminal's title).
+ */
+export function sorted<T extends Sortable>(
+	rows: readonly T[],
+	sort: Sort,
+	nameOf: (row: T) => string = r => r.name || r.label || r.title || "",
+): T[] {
+	if (sort === "name")
+		return [...rows].sort((a, b) => nameOf(a).localeCompare(nameOf(b), undefined, { sensitivity: "base" }));
 	const value = (r: T) => (sort === "cpu" ? (r.cpuPercent ?? -1) : (r.bytes ?? r.totalBytes ?? 0));
 	return [...rows].sort((a, b) => value(b) - value(a));
 }
@@ -84,18 +100,44 @@ export function momoCpu(usage: ResourceUsage): number | null {
 }
 
 /**
- * Shows a tab of this window (a chat's, or the one a terminal belongs to; with `terminal` its Terminal panel on that
- * terminal). False when the tab is not in this window (another window's, or gone since the read).
+ * Where a row's jump ended: `shown`; `elsewhere` when its tab or terminal is not this window's (another window's, a
+ * paired device's, or gone since the read); `superseded` when a newer switch took the window while this one waited.
  */
-export async function goToTab(tabId: string, terminal?: string): Promise<boolean> {
+export type Jump = "shown" | "elsewhere" | "superseded";
+
+/**
+ * Shows a tab of this window (a chat's, or the one a terminal belongs to; with `terminal` its Terminal panel on that
+ * terminal).
+ */
+export async function goToTab(tabId: string, terminal?: string): Promise<Jump> {
 	const tabs = useTabsStore.getState();
-	if (!tabs.tabs.some(tab => tab.id === tabId && !tab.ghost)) return false;
+	if (!tabs.tabs.some(tab => tab.id === tabId && !tab.ghost)) return "elsewhere";
 	await tabs.switchTab(tabId);
+	// `switchTab` yields to a newer switch (another click, a key) and still returns: that tab stays, nothing opens here.
+	if (useTabsStore.getState().activeTabId !== tabId) return "superseded";
 	if (terminal) {
 		useUiStore.setState({ terminalFocusId: terminal });
 		useUiStore.getState().setPanelTab("terminal");
 	}
-	return true;
+	return "shown";
+}
+
+/**
+ * Shows the terminal `id` by its owner key (`<windowId>:<tabId>`, `parseTerminalOwner`): its tab's Terminal panel, or
+ * the quick terminal when it is one of this window's. Every window keys its quick terminal `~scratch`, so the window
+ * asks its own quick terminal for its list: another window's terminal is not in it.
+ */
+export async function goToTerminal(owner: string, id: string): Promise<Jump> {
+	const parsed = parseTerminalOwner(owner);
+	if (!parsed) return "elsewhere";
+	if (parsed.tabId !== SCRATCH_TERMINAL_TAB) return goToTab(parsed.tabId, id);
+	const listed = await window.omp.terminal
+		.request(SCRATCH_TERMINAL_TAB, { action: "list", budget: 1 })
+		.catch(() => null);
+	if (!listed?.some(terminal => terminal.id === id)) return "elsewhere";
+	useUiStore.setState({ terminalFocusId: id });
+	useUiStore.getState().setQuickTerminalOpen(true);
+	return "shown";
 }
 function processRows(t: Translate, processes: readonly ResourceProcess[], depth: number, sort: Sort) {
 	return sorted(processes, sort).map(process => (
@@ -163,11 +205,11 @@ export function MemoryPane({
 	const [sort, setSort] = useState<Sort>("memory");
 	const t = useT();
 	const remote = useFocusedHost();
-	const go = (tabId: string, terminal?: string) => {
-		goToTab(tabId, terminal).then(
-			shown => {
-				if (shown) onNavigate?.();
-				else toast({ variant: "warning", message: t("resources.tabElsewhere") });
+	const went = (jump: Promise<Jump>) => {
+		jump.then(
+			result => {
+				if (result === "shown") onNavigate?.();
+				else if (result === "elsewhere") toast({ variant: "warning", message: t("resources.tabElsewhere") });
 			},
 			() => toast({ variant: "warning", message: t("resources.tabElsewhere") }),
 		);
@@ -267,11 +309,13 @@ export function MemoryPane({
 							: t("resources.memory.loose")
 				}
 				key={key}
-				name={workspace.name || workspace.path || t("resources.memory.loose")}
+				name={workspaceName(t, workspace)}
 				onToggle={() => toggle(key)}
 				open={open.has(key)}
 			>
-				{sorted([...workspace.sessions, ...(workspace.terminals ?? []).map(i => usage.ptys[i])], sort).map(row => {
+				{sorted([...workspace.sessions, ...(workspace.terminals ?? []).map(i => usage.ptys[i])], sort, row =>
+					"incarnation" in row ? row.title : sessionName(row),
+				).map(row => {
 					if ("incarnation" in row)
 						return (
 							<ResourceRow
@@ -279,7 +323,7 @@ export function MemoryPane({
 									<IconButton
 										icon={<ArrowUpRight />}
 										label={t("resources.goToTerminal")}
-										onClick={() => go(row.owner, row.id)}
+										onClick={() => went(goToTerminal(row.owner, row.id))}
 										size="sm"
 									/>
 								}
@@ -299,7 +343,7 @@ export function MemoryPane({
 							data-resource-go={session.tabId}
 							icon={<ArrowUpRight />}
 							label={t("resources.goToTab")}
-							onClick={() => go(session.tabId!)}
+							onClick={() => went(goToTab(session.tabId!))}
 							size="sm"
 						/>
 					) : null;
@@ -443,7 +487,11 @@ export function MemoryPane({
 								detail={[
 									row.shell,
 									row.pid,
-									row.attached ? t("resources.attached") : t("resources.detached"),
+									parseTerminalOwner(row.owner)?.tabId === SCRATCH_TERMINAL_TAB
+										? t("quickTerminal.title")
+										: row.attached
+											? t("resources.attached")
+											: t("resources.detached"),
 									row.ownerLabel,
 									row.cwd,
 								]
@@ -459,7 +507,7 @@ export function MemoryPane({
 											data-resource-go={row.owner}
 											icon={<ArrowUpRight />}
 											label={t("resources.goToTerminal")}
-											onClick={() => go(row.owner, row.id)}
+											onClick={() => went(goToTerminal(row.owner, row.id))}
 										/>
 										<IconButton
 											size="sm"
@@ -527,12 +575,13 @@ export function MemoryPane({
 								{ type: "closed" as const, name: t("resources.memory.closed"), ...usage.closed },
 							],
 							sort,
+							g => (g.type === "repo" ? groupName(t, g) : g.name),
 						).map(g =>
 							g.type === "repo" ? (
 								<ResourceRow
 									key={g.bots ? "bots" : `repo:${g.key}`}
 									attrs={{ "data-resource-group": g.bots ? "bots" : g.key }}
-									name={g.bots ? t("resources.bots") : g.name || t("resources.memory.loose")}
+									name={groupName(t, g)}
 									cpuPercent={g.cpuPercent}
 									bytes={g.bytes}
 									open={!open.has(`repo:${g.key}${g.bots}`)}
@@ -541,6 +590,7 @@ export function MemoryPane({
 									{sorted(
 										g.workspaces.map(index => usage.workspaces[index]),
 										sort,
+										w => workspaceName(t, w),
 									).map(w => workspaceRow(w, g.key))}
 								</ResourceRow>
 							) : g.type === "app" ? (

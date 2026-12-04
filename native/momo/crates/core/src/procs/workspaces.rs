@@ -616,6 +616,40 @@ fn add_backend_tabs(params: &mut Params) {
     }
 }
 
+/// The window's quick terminal's tab key (`SCRATCH_TERMINAL_TAB` of `src/shared/terminal-types.ts`): no session keeps it.
+const SCRATCH_TERMINAL_TAB: &str = "~scratch";
+
+/// The tab a local PTY's owner key names: main keys a tab's terminals `<windowId>:<tabId>` (`terminal/ipc.ts`). None for
+/// a window's quick terminal (`<windowId>:~scratch`) and a paired device's (`peer:<deviceId>:<tabId>`).
+fn owner_tab(owner: &str) -> Option<&str> {
+    let (window, tab) = owner.split_once(':')?;
+    (!window.is_empty()
+        && window.bytes().all(|b| b.is_ascii_digit())
+        && !tab.is_empty()
+        && tab != SCRATCH_TERMINAL_TAB)
+        .then_some(tab)
+}
+
+/// Each terminal's tab or session, by its owner key's tab id (or its session file): whether one is open, its name and
+/// folder.
+fn attach_ptys(ptys: &mut [PtyUse], tabs: &[RuntimeTab], sessions: &[SessionMeta]) {
+    for pty in ptys {
+        let owner = owner_tab(&pty.owner);
+        let tab = owner.and_then(|owner| tabs.iter().find(|t| t.tab_id == owner));
+        let session = sessions.iter().find(|s| {
+            (owner.is_some() && s.tab_id.as_deref() == owner)
+                || (pty.session.is_some() && s.session_path == pty.session)
+        });
+        pty.attached = tab.is_some() || session.is_some();
+        pty.owner_label = tab
+            .map(|t| t.label.clone())
+            .or_else(|| session.and_then(|s| s.label.clone()));
+        pty.workspace = tab
+            .and_then(|t| t.cwd.clone())
+            .or_else(|| session.and_then(|s| s.cwd.clone()));
+    }
+}
+
 async fn workspace_footprints(call: Call) -> Result<Reply, Fault> {
     let mut params: Params = call.params()?;
     for session in &mut params.sessions {
@@ -682,10 +716,22 @@ async fn footprints(
     for (i, row) in rows.iter().enumerate() {
         children.entry(row.ppid).or_default().push(i);
     }
+    // A session is rooted at its omp (or the lane's process) and at every provider CLI its tab runs right now: a
+    // Claude Code or Antigravity tab starts its CLI per turn, after the lane reported no pid.
     let roots: HashMap<_, _> = params
         .sessions
         .iter()
-        .filter_map(|s| Some((s.omp_pid?, &s.tag)))
+        .flat_map(|s| {
+            let live = s
+                .tab_id
+                .as_deref()
+                .map(super::live_cli::of_tab)
+                .unwrap_or_default();
+            s.omp_pid
+                .into_iter()
+                .chain(live)
+                .map(move |pid| (pid, &s.tag))
+        })
         .collect();
     let mut tagged = VecDeque::new();
     for (i, row) in rows.iter_mut().enumerate() {
@@ -766,20 +812,7 @@ async fn footprints(
         }
     }
     let rates = rates(&cpu_times);
-    for pty in &mut ptys {
-        let tab = params.tabs.iter().find(|t| t.tab_id == pty.owner);
-        let session = params.sessions.iter().find(|s| {
-            s.tab_id.as_ref() == Some(&pty.owner)
-                || (pty.session.is_some() && s.session_path == pty.session)
-        });
-        pty.attached = tab.is_some() || session.is_some();
-        pty.owner_label = tab
-            .map(|t| t.label.clone())
-            .or_else(|| session.and_then(|s| s.label.clone()));
-        pty.workspace = tab
-            .and_then(|t| t.cwd.clone())
-            .or_else(|| session.and_then(|s| s.cwd.clone()));
-    }
+    attach_ptys(&mut ptys, &params.tabs, &params.sessions);
     for (i, row) in rows.iter_mut().enumerate() {
         row.rate = row
             .started_ms
@@ -1259,5 +1292,185 @@ mod tests {
         assert_eq!(workspace.bytes, (300 + 20 + 120) << 20);
         assert_eq!(report.app.bytes, 40 << 20);
         assert_eq!(report.agent_bytes, (300 + 20 + 120) << 20);
+    }
+
+    /// A terminal names its tab by main's owner key `<windowId>:<tabId>`: such a terminal is that tab's (its name and
+    /// folder); a window's quick terminal and a tab no window has open are nobody's.
+    #[test]
+    fn terminals_find_their_tab_by_the_window_owner_key() {
+        let params: Params = serde_json::from_value(serde_json::json!({
+            "tabs": [{"tabId": "tab-1", "cwd": "/work/app", "label": "Fix the build", "alive": true}]
+        }))
+        .unwrap();
+        let pty = |id: &str, owner: &str| -> PtyUse {
+            serde_json::from_value(serde_json::json!({
+                "id": id, "incarnation": "live", "pid": 903, "owner": owner, "title": "shell",
+                "shell": "zsh", "cwd": "/"
+            }))
+            .unwrap()
+        };
+        let mut ptys = vec![
+            pty("own", "7:tab-1"),
+            pty("scratch", "7:~scratch"),
+            pty("elsewhere", "99:other-tab"),
+            pty("peer", "peer:device-1:tab-1"),
+        ];
+        attach_ptys(&mut ptys, &params.tabs, &params.sessions);
+        let seen: Vec<_> = ptys
+            .iter()
+            .map(|p| {
+                (
+                    p.id.as_str(),
+                    p.attached,
+                    p.owner_label.as_deref(),
+                    p.workspace.as_deref(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            seen,
+            vec![
+                ("own", true, Some("Fix the build"), Some("/work/app")),
+                ("scratch", false, None, None),
+                ("elsewhere", false, None, None),
+                ("peer", false, None, None),
+            ]
+        );
+        assert_eq!(owner_tab("7:tab-1"), Some("tab-1"));
+        assert_eq!(owner_tab("tab-1"), None);
+    }
+
+    /// The real lazy path of a Claude Code tab: the lane reports its start with no pid, the backend starts `claude`
+    /// only for a turn, and while that turn runs the CLI and what it started count once, under the tab's chat row and
+    /// not under the app that spawned them; once the turn's process exited, the next read no longer has it.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_claude_tabs_cli_counts_once_under_its_chat_only_while_it_runs() {
+        use crate::agent::adapter::AgentAdapter;
+        use crate::agent::backends::claude_cli::ClaudeCliAdapter;
+        use crate::agent::types::{SessionSpec, TurnInput};
+        use std::os::unix::fs::PermissionsExt;
+
+        const TAB: &str = "tab-live-cli-footprint";
+        let dir = tempfile::tempdir().unwrap();
+        let release = dir.path().join("release");
+        let script = dir.path().join("fake-claude.sh");
+        std::fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\ncat >/dev/null\nsleep 30 &\nwhile [ ! -f '{}' ]; do sleep 0.05; done\nkill $!\nexit 0\n",
+                release.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let folder = dir.path().to_string_lossy().into_owned();
+        let params = || -> Params {
+            serde_json::from_value(serde_json::json!({
+                "appPid": std::process::id(),
+                "tabs": [{"tabId": TAB, "cwd": folder, "label": "Claude", "alive": true,
+                          "backend": {"kind": "provider_cli", "provider": "claude_code"}}],
+                "workspaces": [{"path": folder}],
+            }))
+            .unwrap()
+        };
+        let read = |mut params: Params| async move {
+            add_backend_tabs(&mut params);
+            footprints(params, crate::server::Scope::detached(), Vec::new())
+                .await
+                .unwrap()
+        };
+        let places = |report: &WorkspaceReport, pid: u32| -> Vec<String> {
+            let mut places = Vec::new();
+            for session in report.workspaces.iter().flat_map(|w| &w.sessions) {
+                let found = session
+                    .footprint
+                    .top_processes
+                    .iter()
+                    .filter(|p| p.pid == pid);
+                places.extend(found.map(|_| session.footprint.tag.clone()));
+            }
+            let app = report.app.top_processes.iter().filter(|p| p.pid == pid);
+            places.extend(app.map(|_| "app".to_owned()));
+            for group in &report.closed.groups {
+                let found = group.top_processes.iter().filter(|p| p.pid == pid);
+                places.extend(found.map(|_| group.tag.clone()));
+            }
+            places
+        };
+
+        let adapter = ClaudeCliAdapter::with_binary(&script);
+        let mut session = adapter
+            .start(SessionSpec::new(TAB, dir.path()))
+            .await
+            .unwrap();
+        let mut events = session.take_events().unwrap();
+        assert_eq!(
+            session.pid(),
+            None,
+            "a Claude Code tab starts no process before a turn"
+        );
+        assert!(super::super::live_cli::of_tab(TAB).is_empty());
+
+        adapter
+            .send_turn(&session, TurnInput::text("hello"))
+            .await
+            .unwrap();
+        let live = super::super::live_cli::of_tab(TAB);
+        assert_eq!(
+            live.len(),
+            1,
+            "the turn's claude is registered under its tab"
+        );
+        let cli = live[0];
+        let mut running = None;
+        for _ in 0..50 {
+            let report = read(params()).await;
+            let chat = report
+                .workspaces
+                .iter()
+                .flat_map(|w| &w.sessions)
+                .find(|s| s.footprint.tab_id.as_deref() == Some(TAB));
+            if chat.is_some_and(|s| s.footprint.process_count >= 2) {
+                running = Some(report);
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+        let running =
+            running.expect("the turn's claude and its child were never counted under the chat");
+        assert_eq!(
+            places(&running, cli),
+            vec![format!("tab:{TAB}")],
+            "{running:?}"
+        );
+        assert!(
+            !running.app.top_processes.iter().any(|p| p.ppid == cli),
+            "nothing the CLI started is the app's: {running:?}"
+        );
+
+        std::fs::write(&release, b"").unwrap();
+        // The turn's process exits (this stand-in writes no result, so no turn end is told): once it is reaped it is
+        // no longer the tab's.
+        tokio::time::timeout(std::time::Duration::from_secs(15), async {
+            while !super::super::live_cli::of_tab(TAB).is_empty() {
+                while events.try_recv().is_ok() {}
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("the exited CLI stayed registered under its tab");
+        let after = read(params()).await;
+        assert!(places(&after, cli).is_empty(), "{after:?}");
+        let chat = after
+            .workspaces
+            .iter()
+            .flat_map(|w| &w.sessions)
+            .find(|s| s.footprint.tab_id.as_deref() == Some(TAB));
+        assert_eq!(
+            chat.map(|s| s.footprint.process_count),
+            Some(0),
+            "{after:?}"
+        );
     }
 }

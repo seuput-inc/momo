@@ -725,8 +725,21 @@ The owner, on v0.7.3: the bottom Resources item "does not work like Orca's". Fou
   everything else in use, free (`memoryParts`); the app/agents/terminals split stays as a line under it, with Momo's
   CPU now beside the total (`momoCpu`).
 - **Rows led nowhere.** A chat row and a terminal row (Resources and PTY tabs) go to their tab, a terminal's opening
-  the Terminal panel on it (`goToTab`); a tab not in this window says so. The popover closes on the jump.
-- **Name sort** joins CPU and memory, as Orca's header has it.
+  the Terminal panel on it (`goToTab`); a tab not in this window says so. The popover closes on the jump. A terminal is
+  found by main's owner key `<windowId>:<tabId>` (`terminalOwnerKey`/`parseTerminalOwner` in `shared/terminal-types.ts`,
+  the core's `owner_tab` for its attached/name/folder): a window's quick terminal (`<windowId>:~scratch`) opens the
+  quick terminal on it when this window's quick terminal lists it (`goToTerminal`); another window's, a paired device's
+  (`peer:…`) or a gone tab's says so. Closing a PTY still names it by id and incarnation. A jump a newer tab switch
+  overtook (`switchTab` yields and returns) leaves that tab: no Terminal panel, no close (`Jump = "superseded"`).
+- **Name sort** joins CPU and memory, as Orca's header has it, by the name each row shows (the bots' header, the loose
+  folders' label).
+- **A Claude Code or Antigravity chat's CLI counted as Momo's.** Those backends start their CLI only for a turn
+  (`claude -p` per turn, one `agy acp` from the first turn on), after the lane reported the tab's start with no pid, so
+  the session row had no root and the running CLI tree fell to the app row. Each adapter now registers the child it
+  spawns for a chat tab under that tab (`procs::live_cli`, held until the child is reaped), and
+  `procs.workspaceFootprints` roots the tab's session at those pids too: the tree counts once, under the chat, and is
+  gone on the next read after it exits (`a_claude_tabs_cli_counts_once_under_its_chat_only_while_it_runs`,
+  `acp_child_is_the_tabs_live_cli_from_its_first_turn_until_stopped`). The CLI's environment is untouched.
 - **A paired computer's tab** in focus: the popover says it shows this computer and that the other computer's tabs are
   not counted (`resources.thisComputer`), instead of silently reading local numbers.
 - Provider CLI tabs (`claude`, `codex`, `agy acp`) with no omp tab at all were already sessions of their own

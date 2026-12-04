@@ -13,8 +13,9 @@ import { I18nProvider } from "../../lib/i18n";
 import { useRemoteStore } from "../../stores/remote";
 import { setFocusedSessionRuntime } from "../../stores/session-runtime-context";
 import { useTabsStore } from "../../stores/tabs";
+import { useToastStore } from "../../stores/toast";
 import { useUiStore } from "../../stores/ui";
-import { MemoryPane, memoryParts, momoCpu, sorted } from "./MemoryPane";
+import { goToTab, MemoryPane, memoryParts, momoCpu, sorted } from "./MemoryPane";
 import ResourcesPopover from "./ResourcesPopover";
 import { StoragePane } from "./StoragePane";
 
@@ -38,7 +39,14 @@ const sessions = {
 		view === "workspaces" ? workspaceUse() : space((view as { scan?: boolean } | undefined)?.scan === true),
 	),
 };
-Object.assign(window as unknown as Record<string, unknown>, { omp: { sessions } });
+/** This window's quick terminal lists these terminals (`terminal.request("~scratch", list)`). */
+let quickTerminals: string[] = [];
+const terminal = {
+	request: vi.fn(async (_tabId: string, _operation: unknown) => quickTerminals.map(id => ({ id }))),
+};
+Object.assign(window as unknown as Record<string, unknown>, { omp: { sessions, terminal } });
+/** A switch that shows the tab, as the store's does when no newer switch overtakes it. */
+const showing = () => vi.fn(async (id: string) => useTabsStore.setState({ activeTabId: id }));
 
 let root: Root | null = null;
 async function flush(): Promise<void> {
@@ -69,6 +77,11 @@ afterEach(async () => {
 	while (document.body.firstChild) document.body.removeChild(document.body.firstChild);
 	sessions.act.mockClear();
 	workspaceUse.mockClear();
+	workspaceUse.mockImplementation(async () => resourceUsageFixture());
+	terminal.request.mockClear();
+	quickTerminals = [];
+	useToastStore.setState({ toasts: [] });
+	useUiStore.setState({ quickTerminalOpen: false, terminalFocusId: null });
 	space.mockClear();
 	space.mockImplementation(async () => spaceStateFixture());
 	vi.useRealTimers();
@@ -164,8 +177,32 @@ describe("Resources popover › Memory", () => {
 		expect(all("[data-resource-closed], [data-resource-app]").length).toBe(2);
 	});
 
+	it("sorts rows by the name they show: the bots' header and the loose folders' by their labels", async () => {
+		const rows = [
+			{ name: "zzz", bytes: 1 },
+			{ name: "", bytes: 2 },
+			{ name: "momo", bytes: 3 },
+		];
+		const shown = (r: { name: string; bytes: number }) => (r.bytes === 1 ? "Bots" : r.name || "Not in a project");
+		expect(sorted(rows, "name", shown).map(r => r.bytes)).toEqual([1, 3, 2]);
+		const usage = resourceUsageFixture();
+		usage.groups.push(
+			{ key: "aaa-bots", name: "zzz", bots: true, workspaces: [0], bytes: 1, cpuPercent: 0 },
+			{ key: "loose-folders", name: "", bots: false, workspaces: [1], bytes: 1, cpuPercent: 0 },
+		);
+		workspaceUse.mockImplementation(async () => usage);
+		await mount(<MemoryPane />);
+		await click(all("[data-resource-sort='name']")[0]);
+		expect(all("[data-resource-group]").map(g => g.getAttribute("data-resource-group"))).toEqual([
+			"bots",
+			"/work/momo",
+			"loose-folders",
+			"/work/website",
+		]);
+	});
+
 	it("lists a provider CLI chat and goes to its tab; a tab in no window of this one says so", async () => {
-		const switchTab = vi.fn(async () => {});
+		const switchTab = showing();
 		useTabsStore.setState({
 			tabs: [{ id: "tab-2", cwd: "/work/momo", status: "ready", kind: "agent", unreadDone: false }],
 			activeTabId: null,
@@ -186,22 +223,75 @@ describe("Resources popover › Memory", () => {
 		useTabsStore.setState({ tabs: [], activeTabId: null });
 	});
 
-	it("goes to a terminal: its tab, the Terminal panel on that terminal", async () => {
-		const switchTab = vi.fn(async () => {});
+	it("goes to a terminal by main's owner key: its tab's Terminal panel, this window's quick terminal, else says so", async () => {
+		const switchTab = showing();
 		useTabsStore.setState({
 			tabs: [{ id: "tab-1", cwd: "/work/momo", status: "ready", kind: "agent", unreadDone: false }],
 			activeTabId: null,
 			switchTab,
 		} as never);
-		await mount(<MemoryPane pty />);
-		expect(all("[data-resource-pty]").map(row => row.getAttribute("data-resource-pty"))).toEqual([
-			"fixture-dev-server",
-			"fixture-terminal",
-		]);
-		await click(all("[data-resource-pty='fixture-terminal'] [data-resource-go='tab-1']")[0]);
+		const usage = resourceUsageFixture();
+		const [own] = usage.ptys;
+		usage.ptys = [
+			own,
+			{ ...own, id: "quick-shell", owner: "7:~scratch", attached: false, bytes: 2 },
+			{ ...own, id: "other-window", owner: "99:other-tab", attached: false, bytes: 1 },
+		];
+		workspaceUse.mockImplementation(async () => usage);
+		const navigated = vi.fn();
+		await mount(<MemoryPane pty onNavigate={navigated} />);
+		const go = (id: string) => all(`[data-resource-pty='${id}'] [data-resource-go]`)[0];
+		expect(go("fixture-terminal").getAttribute("data-resource-go")).toBe("7:tab-1");
+		expect(all("[data-resource-pty='quick-shell']")[0].textContent).toContain("Quick terminal");
+
+		await click(go("fixture-terminal"));
 		expect(switchTab).toHaveBeenCalledWith("tab-1");
 		expect(useUiStore.getState().terminalFocusId).toBe("fixture-terminal");
 		expect(useUiStore.getState().panelTab).toBe("terminal");
+		expect(navigated).toHaveBeenCalledTimes(1);
+
+		// Another window's quick terminal: not in this window's list.
+		await click(go("quick-shell"));
+		expect(terminal.request).toHaveBeenCalledWith("~scratch", { action: "list", budget: 1 });
+		expect(useUiStore.getState().quickTerminalOpen).toBe(false);
+		expect(useToastStore.getState().toasts.map(toast => toast.message)).toEqual([
+			"That tab is not open in this window.",
+		]);
+		quickTerminals = ["quick-shell"];
+		await click(go("quick-shell"));
+		expect(useUiStore.getState().quickTerminalOpen).toBe(true);
+		expect(useUiStore.getState().terminalFocusId).toBe("quick-shell");
+		expect(navigated).toHaveBeenCalledTimes(2);
+
+		useToastStore.setState({ toasts: [] });
+		await click(go("other-window"));
+		expect(switchTab).toHaveBeenCalledTimes(1);
+		expect(navigated).toHaveBeenCalledTimes(2);
+		expect(useToastStore.getState().toasts).toHaveLength(1);
+		useTabsStore.setState({ tabs: [], activeTabId: null });
+	});
+
+	it("leaves the window to a newer switch that overtook the jump: no Terminal panel, no close", async () => {
+		useUiStore.setState({ panelTab: "files", terminalFocusId: null });
+		const switchTab = vi.fn(async () => useTabsStore.setState({ activeTabId: "tab-9" }));
+		useTabsStore.setState({
+			tabs: [
+				{ id: "tab-1", cwd: "/work/momo", status: "ready", kind: "agent", unreadDone: false },
+				{ id: "tab-9", cwd: "/work/momo", status: "ready", kind: "agent", unreadDone: false },
+			],
+			activeTabId: null,
+			switchTab,
+		} as never);
+		expect(await goToTab("tab-1", "fixture-terminal")).toBe("superseded");
+		expect(useUiStore.getState().terminalFocusId).toBeNull();
+		expect(useUiStore.getState().panelTab).toBe("files");
+		const navigated = vi.fn();
+		await mount(<MemoryPane pty onNavigate={navigated} />);
+		await click(all("[data-resource-pty='fixture-terminal'] [data-resource-go]")[0]);
+		expect(switchTab).toHaveBeenCalledTimes(2);
+		expect(navigated).not.toHaveBeenCalled();
+		expect(useToastStore.getState().toasts).toHaveLength(0);
+		expect(useUiStore.getState().panelTab).toBe("files");
 		useTabsStore.setState({ tabs: [], activeTabId: null });
 	});
 

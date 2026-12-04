@@ -31,6 +31,7 @@ mod accounting;
 mod hidden;
 pub(crate) mod ipc;
 mod leftovers;
+pub(crate) mod live_cli;
 mod pressure_record;
 pub(crate) mod workspaces;
 

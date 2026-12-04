@@ -2761,6 +2761,8 @@ async fn ensure_acp_session(
             ProviderCliKind::Antigravity,
             &runtime.binary,
         )?;
+        // Counted under this chat tab's row in the resources view until the child is reaped.
+        let live_cli = crate::procs::live_cli::register(&runtime.spec.session_id, child.id());
         let mut child_stdin = child.stdin.take().ok_or_else(|| AgentError::SpawnFailed {
             message: "agy acp child stdin pipe unavailable".to_owned(),
         })?;
@@ -3016,6 +3018,7 @@ async fn ensure_acp_session(
                 shutdown_requested,
             )
             .await;
+            drop(live_cli);
 
             {
                 let mut slot = runtime_sup
@@ -5093,6 +5096,45 @@ done"#,
         let mut session = adapter.start(spec).await.unwrap();
         let events = session.take_events().unwrap();
         (dir, adapter, session, events)
+    }
+
+    /// An Antigravity tab starts no process until its first turn; the `agy acp` child that turn starts stays
+    /// registered under the tab (the resources view counts it under that chat) until the tab stops it.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn acp_child_is_the_tabs_live_cli_from_its_first_turn_until_stopped() {
+        const TAB: &str = "tab-agy-live-cli";
+        let dir = tempfile::tempdir().unwrap();
+        let body = fake_acp_script(dir.path(), "edit");
+        let adapter = AntigravityCliAdapter::with_binary(fake_agy(dir.path(), "1.5.23", &body));
+        let mut spec = SessionSpec::new(TAB, dir.path());
+        spec.approval_mode = ApprovalMode::FullAccess;
+        let mut session = adapter.start(spec).await.unwrap();
+        let mut events = session.take_events().unwrap();
+        assert_eq!(session.pid(), None);
+        assert!(crate::procs::live_cli::of_tab(TAB).is_empty());
+
+        adapter
+            .send_turn(&session, TurnInput::text("edit the file"))
+            .await
+            .unwrap();
+        until_finished(&mut events).await;
+        let live = crate::procs::live_cli::of_tab(TAB);
+        assert_eq!(
+            live.len(),
+            1,
+            "the ACP child outlives the turn as the tab's CLI"
+        );
+
+        adapter.stop(&mut session).await.unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !crate::procs::live_cli::of_tab(TAB).is_empty() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the stopped ACP child stayed registered"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
     }
 
     #[cfg(unix)]

@@ -156,7 +156,9 @@ describe("the desktop status bar", () => {
 			],
 			activeTabId: "tab-1",
 		});
-		const switchTab = vi.spyOn(useTabsStore.getState(), "switchTab").mockResolvedValue();
+		const switchTab = vi
+			.spyOn(useTabsStore.getState(), "switchTab")
+			.mockImplementation(async id => useTabsStore.setState({ activeTabId: id }));
 		const use = (window as unknown as { omp: { sessions: { use: ReturnType<typeof vi.fn> } } }).omp.sessions.use;
 		use.mockClear();
 		// The popover's 2-second read runs on these timers: while it shows they fire, once it closes nothing does.

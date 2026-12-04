@@ -127,7 +127,8 @@ export function resourceUsageFixture(): ResourceUsage {
 		{
 			id: "fixture-terminal",
 			incarnation: "fixture-run",
-			owner: "tab-1",
+			// Main's owner key: the owner window's webContents id and the tab id (`terminalOwnerKey`).
+			owner: "7:tab-1",
 			ownerLabel: "Fix the flaky sidebar test",
 			pid: 4732,
 			session: null,
@@ -141,7 +142,7 @@ export function resourceUsageFixture(): ResourceUsage {
 		{
 			id: "fixture-dev-server",
 			incarnation: "fixture-run-2",
-			owner: "tab-3",
+			owner: "7:tab-3",
 			ownerLabel: "Migrate the blog to Astro",
 			pid: 4811,
 			session: null,

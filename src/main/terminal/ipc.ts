@@ -8,6 +8,7 @@ import {
 	type TerminalOperation,
 	type TerminalShell,
 	type TerminalSnapshot,
+	terminalOwnerKey,
 } from "../../shared/terminal-types";
 import { controlEnvFor } from "../control-socket/env";
 import type { CorePort, PortHandlers } from "../core/ports";
@@ -28,7 +29,7 @@ export function tabsWithTerminals(): string[] {
 	return [...owners].map(owner => owner.slice(owner.indexOf(":") + 1));
 }
 export function closeTabTerminals(windowId: number, tabId: string): void {
-	const owner = `${windowId}:${tabId}`;
+	const owner = terminalOwnerKey(windowId, tabId);
 	if (owners.delete(owner)) disposeTerminals(owner);
 }
 /** Reads on the machine that owns this tab's PTYs. Unopened local tabs do not start a worker. */
@@ -67,7 +68,7 @@ export async function readTabTerminals(
 		if (!bin) throw new Error("Missing terminal.read response");
 		return JSON.parse(Buffer.from(bin.buffer, bin.byteOffset, bin.byteLength).toString()) as string | null;
 	}
-	const owner = `${tab.webContentsId}:${tab.tabId}`;
+	const owner = terminalOwnerKey(tab.webContentsId, tab.tabId);
 	return owners.has(owner) ? readTerminalOutput(owner, tab.cwd, read) : null;
 }
 export interface TerminalIpcPortCall {
@@ -126,7 +127,7 @@ export function registerTerminalIpc(
 			// The tab's PTYs are one set whichever window shows it (multi-viewer), keyed by its owner window;
 			// the owner's page going away closes them, a viewer's does not.
 			const ownerWin = target?.winId ?? viewer;
-			const owner = `${ownerWin}:${tabId}`;
+			const owner = terminalOwnerKey(ownerWin, tabId);
 			if (!owners.has(owner)) {
 				owners.add(owner);
 				if (caller.sender.id === ownerWin)
