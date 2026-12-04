@@ -627,15 +627,28 @@ async function focusTab(
 	}
 }
 
+/** The listed row fields a tab's name reads: its stored title and first prompt, and the automatic title. */
+type TabRow = Pick<SessionInfo, "title" | "autoTitle"> & Partial<Pick<SessionInfo, "firstMessage">>;
+
+/** A tab's row in the list its computer keeps (`useTabListRows`), when it has one. */
+export type TabRowOf = (tab: SessionTab) => TabRow | undefined;
+
+/** The name a listed row gives an untitled tab, as the sidebar and the focused tab show it: "" when it gives none. */
+function listedName(row: TabRow | undefined): string {
+	if (!row?.title?.trim() && !row?.firstMessage?.trim()) return "";
+	return sessionDisplayTitle({ title: row.title, firstMessage: row.firstMessage ?? "" }, "");
+}
+
 /**
  * Chip label for the tab strip (F-HYDRATE): session title when known, else
- * the cwd basename (both empty → the localized "New session"). Identical
+ * the listed row's stored title or first prompt (what the sidebar and the focused tab show for a session with no
+ * automatic title yet), else the cwd basename (both empty → the localized "New session"). Identical
  * UNTITLED labels disambiguate with a short index suffix ("gui #2") — the
  * common same-cwd parallel-tabs case. Titled tabs are never suffixed: an
  * explicit title is itself the disambiguator, and the suffix disappears as
  * soon as a title arrives.
  */
-export function tabChipLabel(tab: SessionTab, tabs: readonly SessionTab[]): string {
+export function tabChipLabel(tab: SessionTab, tabs: readonly SessionTab[], rowOf?: TabRowOf): string {
 	// `||` everywhere: empty-string titles (never-generated auto-title slot) fall through like null. A worktree
 	// tab that is a parallel child reads as its project and kind (`acme-web · Parallel work`), an Autopilot run as its project:
 	// the cwd basename is the hash-suffixed dir (gui-<name>-<hash7>), unreadable, and the worktree name is a date
@@ -651,11 +664,14 @@ export function tabChipLabel(tab: SessionTab, tabs: readonly SessionTab[]): stri
 			return `${pathBaseName(worktree.baseCwd)} · ${translate("project.worktree.agent")}`;
 		return worktree?.name || basename(entry.cwd) || translate("sidebar.newSession");
 	};
-	const base = tab.title || tab.task || untitledBase(tab);
-	if (tab.title || tab.task) return shownSessionName(base);
+	const named = (entry: SessionTab) => Boolean(entry.title || entry.task) || listedName(rowOf?.(entry)) !== "";
+	if (tab.title || tab.task) return shownSessionName(tab.title || tab.task || "");
+	const listed = listedName(rowOf?.(tab));
+	if (listed) return listed;
+	const base = untitledBase(tab);
 	let occurrence = 0;
 	for (const entry of tabs) {
-		if (entry.title || entry.task) continue;
+		if (named(entry)) continue;
 		if (untitledBase(entry) !== base) continue;
 		occurrence += 1;
 		if (entry.id === tab.id) break;
@@ -683,16 +699,15 @@ export function tabAutoTitle(tab: SessionTab, listed?: Pick<SessionInfo, "title"
 	return listed && shown && shownSessionName(listed.title ?? "") === shown ? listed.autoTitle : undefined;
 }
 
-/** The listed row fields a tab's name reads: the automatic title. */
-type TabRow = Pick<SessionInfo, "title" | "autoTitle">;
-
 /**
  * `tabChipLabel` as parts: the tab's own title with its automatic title beside it. Untitled and task names stand
- * alone. `listed` is the session's row in the list the tab's computer keeps.
+ * alone. `rowOf` finds a tab's row in the list its computer keeps.
  */
-export function tabChipParts(tab: SessionTab, tabs: readonly SessionTab[], listed?: TabRow): TitleParts {
-	const label = tabChipLabel(tab, tabs);
-	return shownSessionName(tab.title ?? "") ? sessionTitleParts(label, tabAutoTitle(tab, listed)) : { title: label };
+export function tabChipParts(tab: SessionTab, tabs: readonly SessionTab[], rowOf?: TabRowOf): TitleParts {
+	const label = tabChipLabel(tab, tabs, rowOf);
+	return shownSessionName(tab.title ?? "")
+		? sessionTitleParts(label, tabAutoTitle(tab, rowOf?.(tab)))
+		: { title: label };
 }
 
 /**
@@ -705,7 +720,7 @@ export function tabDisplayParts(
 	tabs: readonly SessionTab[],
 	indexedSession: Pick<SessionInfo, "title" | "firstMessage" | "autoTitle"> | undefined,
 	untitled: string,
-	listed?: TabRow,
+	rowOf?: TabRowOf,
 ): TitleParts {
 	return indexedSession
 		? sessionDisplayParts(
@@ -715,7 +730,7 @@ export function tabDisplayParts(
 				},
 				untitled,
 			)
-		: tabChipParts(tab, tabs, listed);
+		: tabChipParts(tab, tabs, rowOf);
 }
 
 /**
