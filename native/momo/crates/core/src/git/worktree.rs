@@ -2205,6 +2205,39 @@ mod add_tests {
     }
 
     #[tokio::test]
+    async fn standalone_git_creates_a_workspace_and_removes_a_legacy_checkout() {
+        let primary = monorepo("standalone");
+        let made = add(params(&primary, None, vec![]), Scope::detached())
+            .await
+            .unwrap();
+        assert_eq!(made.branch, "momo/task");
+        assert!(Path::new(&made.path).is_dir());
+        let legacy_root = primary.with_file_name(".omp").join("wt");
+        let legacy = legacy_root.join("gui-legacy-1234567");
+        std::fs::create_dir_all(&legacy_root).unwrap();
+        let path = legacy.to_str().unwrap();
+        sh(
+            &primary,
+            &["worktree", "add", "-qb", "gui/legacy", path, "HEAD"],
+        );
+        let git = crate::git::run::tests::git();
+        let cleared = removal(
+            &git,
+            path,
+            &[legacy_root.to_str().unwrap().into()],
+            false,
+            Some("gui/legacy"),
+        )
+        .await
+        .unwrap();
+        remove(&git, &cleared.primary, &cleared.path, cleared.expect, None)
+            .await
+            .unwrap();
+        assert!(!legacy.exists());
+        assert!(Path::new(&made.path).is_dir());
+    }
+
+    #[tokio::test]
     async fn allocates_worktrees_around_ref_files_and_directories() {
         for first_agent in [false, true] {
             let primary = monorepo(if first_agent {

@@ -482,7 +482,7 @@ export function createWindowClasses(host: Host, app: AppEvents, sessionFor: (par
 	/** What a quit does to the windows: each closes (the quit is approved, so the last one too); false when one stayed. */
 	async function closeAll(): Promise<boolean> {
 		const open = [...windows.values()];
-		const gone = open.map(win => new Promise<void>(resolve => win.once("closed", () => resolve())));
+		const gone = open.map(win => new Promise<void>(resolve => win.prependOnceListener("closed", () => resolve())));
 		for (const win of open) win.close();
 		let timer: NodeJS.Timeout | undefined;
 		const timeout = new Promise<void>(resolve => {

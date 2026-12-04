@@ -28,7 +28,7 @@ use tokio::task::JoinHandle;
 
 use super::activity::{Activity, ActivityKind, Outcome};
 use super::{Runtime, runtime_of};
-use crate::agent::{HarnessCapability, RequiredCapabilities, TurnPermissionScope};
+use crate::agent::{HarnessCapability, TurnPermissionScope};
 use crate::agentctl::journal::mail_outbox::{OutboxMail, WAKE_SCOPE_FIELD, WAKE_UNSCOPED};
 use crate::agentctl::rules::mail::{Mail, MailDelivery, MailKind, mail_details, mail_text};
 use crate::agentctl::service::fail::{Fail, R};
@@ -201,40 +201,11 @@ impl Runtime {
             ));
         }
         // A Look around runs only where Momo can hold it to reading: refused before anything is reached or sent.
-        let read_only = RequiredCapabilities::none().with(HarnessCapability::ReadOnlyLookAround);
         if let Some(bot) = &look {
-            let backend = bot.backend
-                .or_else(|| owner_of(&self.host().state(), session_path).and_then(|tab| tab.backend))
-                .or_else(|| {
-                    let profile = self.control.bots().profile()?.to_owned();
-                    let accounts = crate::accounts::AccountRegistry::load_accounts_readonly(&profile);
-                    let roles = crate::accounts::AccountRegistry::load_orchestration_readonly(&profile);
-                    bot.effective_backend(
-                        crate::tools::selected_agent_backend(profile.to_str()?),
-                        &accounts,
-                        Some(&roles),
-                    )
-                })
-                .ok_or_else(|| refused(
-                    format!("The Look around of the bot {} needs an enabled backend for read_only_look_around.", bot.name),
-                    crate::agent::CapabilityGap::CODE,
-                ))?;
-            if let Err(gap) = crate::agent::registry::preflight(
-                backend,
-                &read_only,
-                crate::agent::registry::DEFAULT_PREFERENCE_ORDER
-                    .iter()
-                    .copied(),
-            ) {
-                return Err(refused(
-                    format!(
-                        "The Look around of the bot {} did not start: {}",
-                        bot.name,
-                        gap.message()
-                    ),
-                    crate::agent::CapabilityGap::CODE,
-                ));
-            }
+            self.control.look_backend(bot, Some(session_path))?.ok_or_else(|| refused(
+                format!("The Look around of the bot {} needs an enabled backend for read_only_look_around.", bot.name),
+                crate::agent::CapabilityGap::CODE,
+            ))?;
         }
         // Watched from before the delivery, so a turn that starts and ends at once is never missed.
         {

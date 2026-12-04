@@ -1520,10 +1520,12 @@ impl AgentControl {
                 bot.name
             ));
         }
-        let bot = self.change_bot(&bot.id, |record| record.look_setting = Some(look.clone()))?;
+        let mut bot = bot;
+        bot.look_setting = Some(look.clone());
         self.mem().look_unarmed.remove(&bot.id);
         let when = look_when(&look);
         if bot.home.is_none() {
+            self.change_bot(&bot.id, |record| record.look_setting = Some(look))?;
             return Ok(format!(
                 "The bot {} will look around {when} once it has a home chat; what it finds goes to its Suggestions list.",
                 bot.name
@@ -1536,18 +1538,87 @@ impl AgentControl {
         ))
     }
 
+    /// The pinned backend, the home tab's backend, then the account pool. A known backend must support this
+    /// read-only routine both when saving it and when waking the session.
+    pub(crate) fn look_backend(
+        &self,
+        bot: &BotRecord,
+        session: Option<&str>,
+    ) -> R<Option<crate::agent::BackendId>> {
+        let backend = bot
+            .backend
+            .or_else(|| {
+                let session = session?;
+                self.host
+                    .state()
+                    .tabs
+                    .iter()
+                    .find(|tab| {
+                        tab.device.is_none() && tab.session_path.as_deref() == Some(session)
+                    })?
+                    .backend
+            })
+            .or_else(|| {
+                let profile = self.bots().profile()?.to_owned();
+                bot.effective_backend(
+                    crate::tools::selected_agent_backend(profile.to_str()?),
+                    &crate::accounts::AccountRegistry::load_accounts_readonly(&profile),
+                    Some(&crate::accounts::AccountRegistry::load_orchestration_readonly(&profile)),
+                )
+            });
+        if let Some(backend) = backend {
+            crate::agent::registry::preflight(
+                backend,
+                &crate::agent::RequiredCapabilities::none()
+                    .with(crate::agent::HarnessCapability::ReadOnlyLookAround),
+                crate::agent::registry::DEFAULT_PREFERENCE_ORDER
+                    .iter()
+                    .copied(),
+            )
+            .map_err(|gap| Fail::Other {
+                message: format!(
+                    "The Look around of the bot {} did not start: {}",
+                    bot.name,
+                    gap.message()
+                ),
+                code: Some(crate::agent::CapabilityGap::CODE.into()),
+            })?;
+        }
+        Ok(backend)
+    }
+
     /// Saves the bot's Look around schedule as its setting says; the schedule's id.
     async fn save_look(&self, bot: &BotRecord) -> R<String> {
         let look = bot.look();
         let frequency = ScheduleFrequency::Cron { expr: look.cron() };
-        let schedule = self
-            .bot_routine(
-                bot,
-                Routine::LookAround,
-                Some((frequency, look_prompt(&look.focus))),
-            )
-            .await?;
-        Ok(schedule.unwrap_or_default())
+        let saved = match self.look_backend(bot, bot.home.as_deref()) {
+            Ok(_) => {
+                self.bot_routine(
+                    bot,
+                    Routine::LookAround,
+                    Some((frequency, look_prompt(&look.focus))),
+                )
+                .await
+            }
+            Err(error) => Err(error),
+        };
+        match saved {
+            Ok(schedule) => {
+                self.change_bot(&bot.id, |record| record.look_setting = Some(look))?;
+                Ok(schedule.unwrap_or_default())
+            }
+            Err(error) => {
+                self.change_bot(&bot.id, |record| {
+                    if record.look_around.is_none() {
+                        record.look_setting = Some(LookSetting {
+                            on: false,
+                            ..record.look()
+                        });
+                    }
+                })?;
+                Err(error)
+            }
+        }
     }
 
     /// A bot whose Look around is on and that has a home chat but no schedule yet (a new bot's first chat) gets it;
@@ -1723,7 +1794,16 @@ impl AgentControl {
                 // Never a save's: the host stamps it below.
                 routine: None,
             })
-            .await?;
+            .await;
+        let row = match row {
+            Ok(row) => row,
+            Err(error) => {
+                if held.is_some() {
+                    self.change_bot(&bot.id, |record| keep(record, None))?;
+                }
+                return Err(error);
+            }
+        };
         let bot = self.change_bot(&bot.id, |record| keep(record, Some(row.id.clone())))?;
         // A Look around is stamped as one by the host itself (`crate::schedules::stamp_look_arounds`). Until a stamp
         // lands (one that failed is tried again at the next launch's `arm_looks`), the bot's record names it, and a

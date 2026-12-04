@@ -25,6 +25,7 @@ import type {
 } from "../../shared/schedules";
 import type { SessionSummary, VersionedSummaries } from "../../shared/session-summary";
 import { createControlBackend } from "../control-socket/backend";
+import { core } from "../core/process";
 import { deletedSessions, initDeletedSessions } from "../deleted-sessions";
 import { gitSync, initRepo } from "../local/git/test-repos";
 import { WORKTREE_COMMAND_BUDGETS_MS } from "../local/git/worktree";
@@ -101,9 +102,10 @@ function fakeFileEdits(): FakeFileEdits {
 
 /** Every runtime a test made: its service in the core is closed after the test. */
 const runtimes: AgentControlRuntime[] = [];
-afterEach(() => {
-	for (const runtime of runtimes.splice(0)) runtime.control.close();
-});
+async function closeRuntimes() {
+	await Promise.all(runtimes.splice(0).map(runtime => runtime.control.close()));
+}
+afterEach(closeRuntimes);
 
 function setup(
 	options: {
@@ -318,7 +320,7 @@ function setup(
 describe("AgentControlRuntime", () => {
 	it("checks every bot journal before a rename and bypasses stock for an empty bot", async () => {
 		const root = await fs.mkdtemp(path.join(os.tmpdir(), "momo-bot-move-"));
-		onTestFinished(() => fs.rm(root, { recursive: true, force: true }));
+		onTestFinished(() => fs.rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
 		vi.stubEnv("PI_CODING_AGENT_DIR", root);
 		onTestFinished(() => {
 			vi.unstubAllEnvs();
@@ -532,7 +534,11 @@ describe("AgentControlRuntime", () => {
 
 		async function botHost() {
 			const folder = await fs.mkdtemp(path.join(os.tmpdir(), "omp-bot-origin-"));
-			onTestFinished(() => fs.rm(folder, { recursive: true, force: true }));
+			onTestFinished(async () => {
+				await closeRuntimes();
+				await core().stop();
+				await fs.rm(folder, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+			});
 			const botsFile = path.join(folder, "bots.json");
 			await fs.writeFile(
 				botsFile,
@@ -1712,7 +1718,8 @@ describe("AgentControlRuntime", () => {
 				],
 			]);
 		} finally {
-			await fs.rm(root, { recursive: true, force: true });
+			await closeRuntimes();
+			await fs.rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
 		}
 	}, 30_000);
 
@@ -1780,7 +1787,8 @@ describe("AgentControlRuntime", () => {
 			await expect.poll(() => closed, { timeout: 10_000 }).toEqual([expect.objectContaining({ cwd: repo })]);
 			await expect(fs.stat(worktree.path)).rejects.toThrow();
 		} finally {
-			await fs.rm(root, { recursive: true, force: true });
+			await closeRuntimes();
+			await fs.rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
 		}
 	}, 30_000);
 
@@ -1892,7 +1900,7 @@ describe("AgentControlRuntime", () => {
 			expect((await stop(second, "15bece0493c7d5ff")).isError).toBe(true);
 		} finally {
 			initDeletedSessions(null);
-			await fs.rm(dir, { recursive: true, force: true });
+			await fs.rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
 		}
 	});
 
@@ -2079,7 +2087,7 @@ describe("AgentControlRuntime", () => {
 
 			// The parent's omp is killed mid-turn and the app relaunches (its service goes with it): its session comes
 			// back in a tab with a new id.
-			before.runtime.control.close();
+			await before.runtime.control.close();
 			const after = setup({
 				tabs: [{ tabId: "main0009", title: "Boss", sessionPath: "/s/boss.jsonl" }],
 				sweepMs: 50,
@@ -2103,7 +2111,8 @@ describe("AgentControlRuntime", () => {
 			expect(asks.length).toBe(asked);
 			expect(received).toEqual(["main0001", "main0009"]);
 		} finally {
-			await fs.rm(dir, { recursive: true, force: true });
+			await closeRuntimes();
+			await fs.rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
 		}
 	});
 
@@ -2147,7 +2156,7 @@ describe("AgentControlRuntime", () => {
 			expect(prompted.map(entry => entry.tabId)).toEqual(["busy0002"]);
 
 			// Momo relaunches (an update): that omp ends with what it held; the child's session is back in a new tab.
-			before.runtime.control.close();
+			await before.runtime.control.close();
 			const after = setup({
 				tabs: [
 					{ tabId: "main0009", title: "Boss", sessionPath: "/s/boss.jsonl" },
@@ -2174,7 +2183,8 @@ describe("AgentControlRuntime", () => {
 			await expect.poll(async () => JSON.parse(await fs.readFile(file, "utf8")), { timeout: 5_000 }).toEqual([]);
 			expect(prompted).toHaveLength(2);
 		} finally {
-			await fs.rm(dir, { recursive: true, force: true });
+			await closeRuntimes();
+			await fs.rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
 		}
 	});
 
@@ -2208,7 +2218,8 @@ describe("AgentControlRuntime", () => {
 			await expect.poll(() => received, { timeout: 5_000 }).toContain("main0001");
 			expect(new Set(received)).toEqual(new Set(["main0001"]));
 		} finally {
-			await fs.rm(dir, { recursive: true, force: true });
+			await closeRuntimes();
+			await fs.rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
 		}
 	});
 });

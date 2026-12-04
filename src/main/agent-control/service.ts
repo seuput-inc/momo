@@ -933,11 +933,12 @@ export class AgentControl {
 	}
 
 	/** Closes the service in the core: what it still waits on fails. */
-	close(): void {
+	async close(): Promise<void> {
 		this.#closed = true;
 		this.#unobserve();
 		this.#port.close();
-		core()
+		await this.#opened?.catch(() => undefined);
+		await core()
 			.call("agentControl.close", { port: this.#port.id })
 			.catch(() => undefined);
 	}
@@ -1192,6 +1193,7 @@ export class AgentControl {
 	}
 
 	#open(): Promise<void> {
+		if (this.#closed) return Promise.reject(new Error("Agent control is closed"));
 		this.#opened ??= this.#start().then(
 			() => undefined,
 			error => {

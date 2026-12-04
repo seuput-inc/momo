@@ -2935,6 +2935,28 @@ async fn look_around_is_on_for_a_new_bot_every_four_hours_on_weekdays_and_follow
     assert_eq!(created(&asked).len(), 2);
 }
 
+#[tokio::test]
+async fn a_codex_bot_cannot_arm_or_enable_a_read_only_look_around() {
+    let root = Scratch::new();
+    let (control, asked, id) = ada(&root, Mails::default(), |_, _| None).await;
+    control.bots().change(&id, |bot| {
+        bot.backend = Some(crate::agent::BackendId::ProviderCli(
+            crate::agent::ProviderCliKind::Codex,
+        ));
+        bot.home = Some("native-thread".into());
+    });
+    control.arm_looks().await;
+    let rejected = control
+        .bots_command(json!({"action":"update","id":id,"lookAround":{"on":true}}))
+        .await
+        .unwrap_err();
+    assert!(rejected.message().contains("read_only_look_around"));
+    let bot = control.bot_named("Ada").unwrap();
+    assert!(!bot.look().on);
+    assert!(bot.look_around.is_none());
+    assert!(created(&asked).is_empty());
+}
+
 /// A Look around schedule is saved with no routine of the save's own (the host stamps it) and, while it cannot be
 /// removed, stays on the bot's record: no second one beside it, no change that left the old one running as an
 /// ordinary wake, and a turn-off that did not remove it leaves the setting on.

@@ -82,6 +82,13 @@ describe("removeWorktree", () => {
 		await removeWorktree({ path: old.path });
 		expect(await pathExists(old.path)).toBe(false);
 	});
+	it("uses an explicit slashless CLI branch verbatim", async () => {
+		await initRepo(outside);
+		for (const name of ["probe", "Release.v2"]) {
+			const made = await createWorktree(outside, { name, branchPrefix: "", prepare: false });
+			expect(gitSync(made.path, "branch", "--show-current")).toBe(name);
+		}
+	});
 	it("gives a second repository of the same folder name its own <repo>-<hash7> folder", async () => {
 		await initRepo(outside);
 		const twin = path.join(scratch, "elsewhere", "app");

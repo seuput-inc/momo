@@ -65,6 +65,7 @@ it("refuses a link in the built-in skills, which would embed a file from elsewhe
 			"scripts/worker-budget.ts",
 			"resources/gui-bridge/wsl/probe-tools.sh",
 			"resources/gui-bridge/modes/bot-section.json",
+			"resources/gui-bridge/turn-scope-policy.json",
 			"resources/gui-bridge/worker-contract.json",
 			"src/shared/omp-minimum.json",
 		]) {

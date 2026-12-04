@@ -554,8 +554,9 @@ let schedulesClosed: Promise<void> = Promise.resolve();
 let logsClosed: Promise<void> = Promise.resolve();
 /** The quit's stop of every omp (`sidecar.stopAll`), started with the tabs' disposal: the core ends only after it answered. */
 let ompsStopped: Promise<void> = Promise.resolve();
-/** The core and the processes it started, after the omps and schedule writes have settled. */
-let coreStopped: Promise<void> = Promise.resolve();
+/** These helper processes start stopping in teardown, before the core ends in the final settle hook. */
+let statsStopped = Promise.resolve();
+let mcpHubStopped = Promise.resolve();
 /** The quit's last save of the side panel's terminals (`terminal/history.ts`, bounded): the core ends only after it. */
 let terminalsSaved: Promise<void> = Promise.resolve();
 
@@ -3471,8 +3472,6 @@ installQuitGuard(
 	() => (sidecarPool ? sidecarPool.tabInventory() : []),
 	() => {
 		// Each step is named to the hang watchdog first: a stalled quit then names the step that never returned.
-		let statsStopped = Promise.resolve();
-		let mcpHubStopped = Promise.resolve();
 		const steps: Array<[string, () => void]> = [
 			[
 				"connectivity",
@@ -3539,20 +3538,6 @@ installQuitGuard(
 					logsClosed = logWatcher?.stop() ?? Promise.resolve();
 				},
 			],
-			[
-				"core",
-				() => {
-					coreStopped = Promise.allSettled([
-						schedulesClosed,
-						ompsStopped,
-						logsClosed,
-						statsStopped,
-						mcpHubStopped,
-						terminalsSaved,
-					]).then(() => shutdownCore());
-					void coreStopped.catch((error: unknown) => console.warn(`[quit] core stop failed: ${String(error)}`));
-				},
-			],
 		];
 		for (const [name, run] of steps) {
 			markMainStep("quit", `teardown:${name}`);
@@ -3577,7 +3562,15 @@ installQuitGuard(
 	},
 	// Main must not exit until the core and the processes it started have ended too.
 	async () => {
-		const results = await Promise.allSettled([ompsStopped, schedulesClosed, logsClosed, coreStopped, terminalsSaved]);
+		// Window close and will-quit listeners still use the core. End it only after both hooks finished.
+		const results = await Promise.allSettled([
+			ompsStopped,
+			schedulesClosed,
+			logsClosed,
+			Promise.allSettled([statsStopped, mcpHubStopped]),
+			terminalsSaved,
+		]);
+		await shutdownCore();
 		const failure = results.find(result => result.status === "rejected");
 		if (failure?.status === "rejected") throw failure.reason;
 	},

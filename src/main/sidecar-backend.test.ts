@@ -5,14 +5,15 @@
  * - Non-OMP `sidecar.spawned` (`executionHost: "agent"`) + translated transcript frames deliver
  *   live assistant text and turn completion to `"events"` subscribers.
  */
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ipcErrorCode } from "../shared/ipc-error-codes";
 import type { IpcAgentBackendId } from "../shared/ipc-types";
 import type { AgentSessionEvent } from "../shared/rpc-types";
-import { CoreError } from "./core/process";
+import { type CoreCallOptions, CoreError } from "./core/process";
+import { gitSync, initRepo, pathExists, stockShapedWorktree } from "./local/git/test-repos";
 import { nativeBinPath } from "./native-bin";
 
 type CoreListener = (data: unknown, bin: Uint8Array | null, generation: number) => void;
@@ -24,7 +25,8 @@ const coreState = vi.hoisted(() => {
 	/** What a core method answers instead of `{}` (by method name). */
 	const answers = new Map<string, unknown>();
 	/** A real momo-core the prompt history methods go to, when a test starts one. */
-	const real: { core: { call(method: string, params: unknown): Promise<unknown> } | null } = { core: null };
+	const real: { core: { call(method: string, params: unknown, options?: CoreCallOptions): Promise<unknown> } | null } =
+		{ core: null };
 	const mockCore = {
 		generation: 1,
 		stops: 0,
@@ -36,9 +38,10 @@ const coreState = vi.hoisted(() => {
 			}
 			set.add(listener);
 		},
-		call: vi.fn((method: string, params: Record<string, unknown>) => {
+		call: vi.fn((method: string, params: Record<string, unknown>, options?: CoreCallOptions) => {
 			calls.push({ method, params });
-			if (method.startsWith("agent.history") && real.core) return real.core.call(method, params);
+			if (real.core && !method.startsWith("sidecar.") && !method.startsWith("accounts."))
+				return real.core.call(method, params, options);
 			if (method === "sidecar.open" || method === "sidecar.openBot") {
 				return new Promise<void>(resolve => {
 					openResolvers.push(resolve);
@@ -141,6 +144,12 @@ describe("SidecarManager multi-backend wiring", () => {
 					code: "unsupported_capability",
 				});
 			}
+			coreState.mockCore.call.mockRejectedValueOnce(new CoreError("unsupported_capability", "Cannot compact"));
+			await expect(sidecar.rpcClient!.command({ type: "compact" })).resolves.toMatchObject({
+				success: false,
+				code: "unsupported_capability",
+				error: "Cannot compact",
+			});
 			coreState.mockCore.call.mockRejectedValueOnce(new CoreError("core_exited", "lost reply"));
 			await expect(sidecar.rpcClient!.stock({ type: "prompt", message: "look" })).rejects.toThrow("lost reply");
 		} finally {
@@ -2262,6 +2271,35 @@ describe("a provider CLI tab's host-level commands", () => {
 	}
 
 	const laneCommands = () => coreState.calls.filter(c => c.method === "sidecar.command");
+
+	it("creates a workspace from a Codex tab and removes a legacy worktree from Claude without omp", async () => {
+		const home = await realpath(await mkdtemp(join(tmpdir(), "momo-native-worktree-")));
+		const repo = join(home, "repo");
+		vi.stubEnv("OMP_GUI_TEST_MOMO_HOME", home);
+		const started = new RealCoreProcess({ binary: () => nativeBinPath("momo-core") });
+		started.userDataDir = home;
+		coreState.real.core = started;
+		try {
+			await initRepo(repo);
+			const codex = clientOf(readyTab(repo, CODEX_BACKEND));
+			const made = await codex.command({ type: "worktree_create", name: "ui-probe", prepare: false });
+			const workspace = join(home, "momo", "workspaces", "repo", "ui-probe");
+			expect(made).toMatchObject({ success: true, data: { path: workspace, branch: "momo/ui-probe" } });
+			expect(gitSync(workspace, "branch", "--show-current")).toBe("momo/ui-probe");
+			const legacy = await stockShapedWorktree(repo, join(home, ".omp", "wt"), "gui-legacy");
+			const claude = clientOf(readyTab(repo, CLAUDE));
+			const target = { path: legacy.path, branch: legacy.branch };
+			expect(await claude.command({ type: "worktree_removal_preview", ...target })).toMatchObject({ success: true });
+			expect(await claude.command({ type: "worktree_remove", ...target })).toMatchObject({ success: true });
+			expect(await pathExists(legacy.path)).toBe(false);
+			expect(laneCommands()).toEqual([]);
+		} finally {
+			coreState.real.core = null;
+			await started.stop();
+			vi.unstubAllEnvs();
+			await rm(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+		}
+	}, 60_000);
 
 	/** One registered Claude Code account with its cached models, as the core's `accounts.list` answers. */
 	const ACCOUNTS = {

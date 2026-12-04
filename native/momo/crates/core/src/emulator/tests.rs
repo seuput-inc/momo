@@ -23,9 +23,22 @@ fn scratch(name: &str) -> PathBuf {
 #[cfg(unix)]
 fn script(dir: &Path, name: &str, body: &str) {
     use std::os::unix::fs::PermissionsExt;
-    let file = dir.join(name);
-    std::fs::write(&file, format!("#!/bin/sh\nD='{}'\n{body}", dir.display())).unwrap();
-    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let pending = dir.join(format!("{name}.tmp"));
+    // Only this single-purpose child opens the inode for writing. Another test forking at the same
+    // time cannot inherit a writable descriptor and make exec of the published file fail with ETXTBSY.
+    let status = std::process::Command::new("/bin/sh")
+        .args(["-c", r#"printf '%s' "$1" > "$0""#])
+        .arg(&pending)
+        .arg(format!("#!/bin/sh\nD='{}'\n{body}", dir.display()))
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let file = std::fs::File::open(&pending).unwrap();
+    file.set_permissions(std::fs::Permissions::from_mode(0o755))
+        .unwrap();
+    file.sync_all().unwrap();
+    drop(file);
+    std::fs::rename(pending, dir.join(name)).unwrap();
 }
 
 /// The test's folder first on PATH, then only the system's own tools (never a real adb, scrcpy or Homebrew).

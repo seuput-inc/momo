@@ -43,6 +43,7 @@ import { withoutFrameBookkeeping } from "./frame-bookkeeping";
 import { mainT } from "./i18n";
 import { localHandlerFor, localResponse, runLocalCommand } from "./local";
 import { type AgentHostContext, agentHostCommand } from "./local/agent-host";
+import { workspaceWorktrees } from "./local/git";
 import { promptHistoryWithoutOmp, switchAccountForModel } from "./local/settings";
 import { type BridgeClient, type LocalCommandContext, LocalCommandError, type OmpRuntime } from "./local/types";
 import { nativeBinPath } from "./native-bin";
@@ -2080,6 +2081,14 @@ export class SidecarManager extends EventEmitter {
 			send: (command, timeoutMs, signal) => this.#command(command, timeoutMs, signal),
 			local: (command, timeoutMs) => {
 				if (event.executionHost === "agent") {
+					if (Object.hasOwn(workspaceWorktrees, command.type)) {
+						return localResponse(command, () =>
+							workspaceWorktrees[command.type](command, {
+								cwd: this.cwd,
+								worktreeWait: frame => this.emit("worktreeWait", frame),
+							}),
+						);
+					}
 					const host = agentHostCommand(command, this.#agentHost(), timeoutMs);
 					if (host) return host;
 					if (command.type === "set_model") {
@@ -2205,7 +2214,7 @@ export class SidecarManager extends EventEmitter {
 			if (error.code === "timeout") throw new RpcTimeoutError(timeoutMs, command.type);
 			// A refusal before dispatch is a command answer, including when a paired device called it.
 			if (
-				(command.type === "prompt" || command.type === "steer" || command.type === "follow_up") &&
+				["prompt", "steer", "follow_up", "compact"].includes(command.type) &&
 				[
 					"unsupported_capability",
 					"unsupported_backend_command",

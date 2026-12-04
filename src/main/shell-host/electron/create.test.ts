@@ -391,6 +391,17 @@ describe("the quit hooks the shell calls", () => {
 		expect(order).toEqual(["closed"]);
 	});
 
+	it("finishes an approved close when a teardown listener throws after its window is gone", async () => {
+		const win = new electron.BrowserWindow({});
+		win.on("closed", () => {
+			throw new Error("core is shutting down");
+		});
+		const answer = hook("close");
+		await settle();
+		await shell.event("win.event", { winId: win.id, name: "closed" });
+		expect(await answer).toBe(true);
+	}, 1_000);
+
 	it("will finishes the stable write between the will-quit listeners on either side of it", async () => {
 		const { app } = electron;
 		const saved = Promise.withResolvers<void>();

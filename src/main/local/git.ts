@@ -83,7 +83,7 @@ function prListFilter(raw: unknown): RpcPrListFilter {
 async function withWorktreeWait<T>(
 	requestId: string | undefined,
 	step: WorktreeWaitFrame["step"],
-	ctx: LocalCommandContext,
+	ctx: WorktreeContext,
 	run: (waitId?: string) => Promise<T>,
 ): Promise<T> {
 	if (!requestId || requestId.length > 100 || !ctx.worktreeWait) return run();
@@ -100,26 +100,11 @@ async function withWorktreeWait<T>(
 	}
 }
 
-export const handlers: Record<string, LocalHandler> = {
-	get_git_status: (_command, ctx) => getGitStatus(ctx.cwd),
-	get_git_changes: (_command, ctx) => getGitChanges(ctx.cwd),
-	// The work board's "Not in main yet" row: a session branch's commits and uncommitted work (git/unlanded.ts).
-	get_git_unlanded: (_command, ctx) => getGitUnlanded(ctx.cwd),
-	// One watch per checkout for the whole app answers every window's and tab's check (git-fingerprints.ts).
-	get_git_fingerprint: (command, ctx) => gitFingerprints.read(ctx.cwd, str(command.root)),
-	get_git_diff: (command, ctx) => getGitDiff(ctx.cwd, str(command.path) ?? "", str(command.against)),
-	// A changed submodule's expansion and one of its files' diffs (core git/submodule.rs).
-	get_git_submodule: (command, ctx) => getGitSubmodule(ctx.cwd, str(command.path) ?? "", str(command.against)),
-	get_git_submodule_diff: (command, ctx) =>
-		getGitSubmoduleDiff(ctx.cwd, {
-			submodule: str(command.submodule) ?? "",
-			path: str(command.path) ?? "",
-			pointer: command.pointer === true,
-			against: str(command.against),
-		}),
-	get_git_compare: (_command, ctx) => getGitCompare(ctx.cwd),
-	get_git_image: (command, ctx) => getGitImage(ctx.cwd, str(command.path) ?? "", str(command.against)),
-	git_set_base: (command, ctx) => scm.setBase(ctx.cwd, str(command.base) ?? null),
+type WorktreeContext = Pick<LocalCommandContext, "cwd" | "worktreeWait">;
+export const workspaceWorktrees: Record<
+	string,
+	(command: Parameters<LocalHandler>[0], ctx: WorktreeContext) => Promise<unknown>
+> = {
 	worktree_create: (command, ctx) => {
 		const requestId = str(command.requestId);
 		return withWorktreeWait(requestId, "create", ctx, waitId =>
@@ -156,9 +141,6 @@ export const handlers: Record<string, LocalHandler> = {
 	// The person saves the draft they read and edited; never over an existing script.
 	worktree_setup_save: async (command, ctx) =>
 		saveSetupScript(await primaryRoot(str(command.baseCwd) ?? ctx.cwd), str(command.text) ?? ""),
-	// A name for a new task from its first prompt, by the session's title model (bridge modes/auto-title-engine.ts).
-	worktree_name_suggest: (command, ctx) =>
-		ctx.bridge.request("suggest_title", { text: (str(command.text) ?? "").slice(0, 4000) }),
 	// A new task's placeholder branch named for its work once its session has a title, while never published (FS91).
 	worktree_rename_branch: (command, ctx) =>
 		renameUnpushedBranch(ctx.cwd, str(command.from) ?? "", str(command.to) ?? ""),
@@ -203,6 +185,32 @@ export const handlers: Record<string, LocalHandler> = {
 			if (!mine) throw new LocalCommandError(`No saved worktree ${id} in this repository.`, "not_saved");
 			return restoreSavedWorktree(id, savedWorktreeStore());
 		}),
+};
+
+export const handlers: Record<string, LocalHandler> = {
+	...workspaceWorktrees,
+	get_git_status: (_command, ctx) => getGitStatus(ctx.cwd),
+	get_git_changes: (_command, ctx) => getGitChanges(ctx.cwd),
+	// The work board's "Not in main yet" row: a session branch's commits and uncommitted work (git/unlanded.ts).
+	get_git_unlanded: (_command, ctx) => getGitUnlanded(ctx.cwd),
+	// One watch per checkout for the whole app answers every window's and tab's check (git-fingerprints.ts).
+	get_git_fingerprint: (command, ctx) => gitFingerprints.read(ctx.cwd, str(command.root)),
+	get_git_diff: (command, ctx) => getGitDiff(ctx.cwd, str(command.path) ?? "", str(command.against)),
+	// A changed submodule's expansion and one of its files' diffs (core git/submodule.rs).
+	get_git_submodule: (command, ctx) => getGitSubmodule(ctx.cwd, str(command.path) ?? "", str(command.against)),
+	get_git_submodule_diff: (command, ctx) =>
+		getGitSubmoduleDiff(ctx.cwd, {
+			submodule: str(command.submodule) ?? "",
+			path: str(command.path) ?? "",
+			pointer: command.pointer === true,
+			against: str(command.against),
+		}),
+	get_git_compare: (_command, ctx) => getGitCompare(ctx.cwd),
+	get_git_image: (command, ctx) => getGitImage(ctx.cwd, str(command.path) ?? "", str(command.against)),
+	git_set_base: (command, ctx) => scm.setBase(ctx.cwd, str(command.base) ?? null),
+	// A name for a new task from its first prompt, by the session's title model (bridge modes/auto-title-engine.ts).
+	worktree_name_suggest: (command, ctx) =>
+		ctx.bridge.request("suggest_title", { text: (str(command.text) ?? "").slice(0, 4000) }),
 	pr_repo: (_command, ctx) => prRepo(ctx.cwd),
 	// Agents › GitHub: issues, Actions, releases, notifications, repositories (request validated in github.ts).
 	github: (command, ctx) => githubCommand(ctx.cwd, command.request, command.background === true),

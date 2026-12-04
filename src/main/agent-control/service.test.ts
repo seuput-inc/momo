@@ -558,9 +558,10 @@ class FakeHost implements AgentControlHost {
 
 /** Every service a test opened: closed after it, so the core holds none. */
 const opened: AgentControl[] = [];
-afterEach(() => {
-	for (const service of opened.splice(0)) service.close();
-});
+async function closeServices() {
+	await Promise.all(opened.splice(0).map(service => service.close()));
+}
+afterEach(closeServices);
 
 /**
  * The waits the service makes, shortened: the TypeScript tests moved fake timers over them (link waits of 15 s, a
@@ -4087,7 +4088,8 @@ describe("autoClose: opened sessions whose work landed", () => {
 			await service.autoClose("main0001");
 			expect(closes(host)).toHaveLength(0);
 		} finally {
-			rmSync(dir, { recursive: true, force: true });
+			await closeServices();
+			rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
 		}
 	});
 });
@@ -5907,8 +5909,9 @@ describe("a control call a paired host re-sends after this computer relaunched r
 	beforeEach(() => {
 		dir = mkdtempSync(join(tmpdir(), "agent-control-calls-"));
 	});
-	afterEach(() => {
-		rmSync(dir, { recursive: true, force: true });
+	afterEach(async () => {
+		await closeServices();
+		rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
 	});
 	const file = () => join(dir, "agent-control-calls.json");
 	type Record_ = { key: string; at: number; acked?: boolean; result?: unknown } & Record<string, unknown>;
@@ -6074,8 +6077,9 @@ describe("messages that outlive the omp they were handed to", () => {
 	beforeEach(() => {
 		dir = mkdtempSync(join(tmpdir(), "agent-send-outbox-"));
 	});
-	afterEach(() => {
-		rmSync(dir, { recursive: true, force: true });
+	afterEach(async () => {
+		await closeServices();
+		rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
 	});
 	/** What launches share: the file the send outbox keeps (`send-outbox.json`). */
 	const outboxFile = () => join(dir, "send-outbox.json");
@@ -6271,8 +6275,9 @@ describe("an id keeps naming its session after its tab is gone, and says when th
 	beforeEach(() => {
 		dir = mkdtempSync(join(tmpdir(), "agent-session-fates-"));
 	});
-	afterEach(() => {
-		rmSync(dir, { recursive: true, force: true });
+	afterEach(async () => {
+		await closeServices();
+		rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
 	});
 	const kid: Partial<FakeTab> = { tabId: "kid00002", title: "Fix the parser", sessionPath: "/s/kid.jsonl" };
 	const said = [{ role: "assistant", content: "the whole table" } as AgentMessage];
@@ -6644,7 +6649,8 @@ describe("a cleanup refused while the person was in the session", () => {
 			expect(told).toHaveLength(1);
 			expect(told[0]?.content).toContain('momo_session_stop {"session":"seen0002","close":true}');
 		} finally {
-			rmSync(dir, { recursive: true, force: true });
+			await closeServices();
+			rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
 		}
 	});
 });
