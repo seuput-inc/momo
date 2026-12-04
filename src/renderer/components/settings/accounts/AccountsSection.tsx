@@ -24,6 +24,7 @@ import * as accountOps from "../../../stores/account-ops";
 import { hasAccountsApi, registerAccountOps } from "../../../stores/accounts";
 import { registerOrchestrationOps } from "../../../stores/orchestration";
 import { refreshAccountModels } from "../../../stores/refresh-account-models";
+import { useTabsStore } from "../../../stores/tabs";
 import { toast, toastError } from "../../../stores/toast";
 import { useUsageOverviewStore } from "../../../stores/usage-overview";
 import { Banner, Button, Card, EmptyState, IconButton, SkeletonRows, Switch } from "../../common";
@@ -330,6 +331,11 @@ export function AccountsSection({ sub, device, deviceName }: AccountTargetProps)
 				deviceName={device ? (deviceName ?? device) : undefined}
 				onAdded={() => {
 					void reloadOrchestration(true);
+					// The tab that waited for this account starts on it now: its omp reads the account's live models.
+					if (!device)
+						void import("../../../lib/bind-waiting-tab")
+							.then(({ bindWaitingTab }) => bindWaitingTab(useTabsStore.getState().activeTabId))
+							.catch(() => undefined);
 				}}
 				onClose={() => {
 					setWizardOpen(false);

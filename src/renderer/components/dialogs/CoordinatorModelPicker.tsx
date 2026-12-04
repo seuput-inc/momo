@@ -84,6 +84,7 @@ import {
 	providerTabsOf,
 	rowKeyOf,
 	shortAccountLabels,
+	startingSelection,
 } from "./coordinator-picker-model";
 
 const DESKTOP_FLEX_BODY =
@@ -203,17 +204,8 @@ export function CoordinatorModelPicker() {
 		if (device && liveAccount && liveModel)
 			return { accountId: liveAccount, modelId: liveModel.id, subProvider: liveModel.subProvider };
 		const tabRef = selectionByTab[effectiveTabId];
-		if (tabRef && activeAccounts.some(a => a.id === tabRef.accountId)) return tabRef;
-		if (device) return null;
-		if (defaultCoordinator && activeAccounts.some(a => a.id === defaultCoordinator.accountId)) {
-			return defaultCoordinator;
-		}
-		const first = activeAccounts[0];
-		const firstModel = first?.cachedModels[0];
-		if (first && firstModel) {
-			return { accountId: first.id, modelId: firstModel.id, subProvider: firstModel.subProvider ?? null };
-		}
-		return null;
+		if (device) return tabRef && activeAccounts.some(a => a.id === tabRef.accountId) ? tabRef : null;
+		return startingSelection(tabRef, activeAccounts, defaultCoordinator);
 	}, [selectionByTab, effectiveTabId, activeAccounts, defaultCoordinator, device, liveAccount, liveModel]);
 
 	const selectedAccount = activeAccounts.find(account => account.id === currentSelection?.accountId);

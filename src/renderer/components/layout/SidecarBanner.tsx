@@ -7,6 +7,7 @@
  */
 
 import { RefreshCw } from "lucide-react";
+import { useEffect } from "react";
 import { useT } from "../../lib/i18n";
 import { useAccountsStore } from "../../stores/accounts";
 import { useHostView } from "../../stores/remote";
@@ -46,6 +47,14 @@ export function SidecarBanner() {
 	// Show banner when the sidecar is down, respawning itself, or a health check
 	// failed on a nominally "ready" process.
 	const show = needsAccount || restarting || status === "error" || status === "exited" || sidecarError !== null;
+	// Once an account exists, a tab opened before it takes what its picker shows checked (lib/bind-waiting-tab.ts).
+	const bindTabId = useTabsStore(s => tabId ?? s.activeTabId);
+	useEffect(() => {
+		if (!needsAccount || !hasAccount || !local || !bindTabId) return;
+		void import("../../lib/bind-waiting-tab")
+			.then(({ bindWaitingTab }) => bindWaitingTab(bindTabId))
+			.catch(() => undefined);
+	}, [needsAccount, hasAccount, local, bindTabId]);
 
 	// A remote tab whose link is down is reconnecting, not broken: its pane's
 	// RemoteTabBanner says so, and a restart here could not reach the host.

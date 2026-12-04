@@ -10,6 +10,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { I18nProvider, translate } from "../../lib/i18n";
 import { useAccountsStore } from "../../stores/accounts";
+import { useOrchestrationStore } from "../../stores/orchestration";
 import { type SessionStore, useSessionStore } from "../../stores/session";
 import {
 	SessionRuntimeProvider,
@@ -160,6 +161,48 @@ describe("SidecarBanner", () => {
 		expect(container.textContent).not.toContain(translate("sidecar.title"));
 		expect(container.textContent).not.toContain(translate("sidecar.failedStart"));
 		expect(container.querySelector("[role='alert']")).toBeNull();
+	});
+
+	it("starts a tab opened before any account on the model its picker shows checked, once an account exists", async () => {
+		const setSelection = vi.fn(async () => ({ ok: true }));
+		Object.assign(window.omp, { tabs: { setSelection } });
+		useOrchestrationStore.setState({ loaded: true });
+		useAccountsStore.setState({
+			accounts: [
+				{
+					id: "omp",
+					label: "OMP",
+					kind: "omp",
+					backend: { kind: "omp" },
+					enabled: true,
+					cachedModels: [{ id: "claude-sonnet-4-6", name: "Claude Sonnet 4.6", provider: "anthropic" }],
+					storage: { kind: "omp_profile", isolated: false },
+					createdAtMs: 1,
+					updatedAtMs: 1,
+					status: { state: "ready" },
+				} as never,
+			],
+		});
+		useTabsStore.setState({
+			tabs: [{ id: "held", cwd: "/project", status: "waiting", needsAccount: true, title: "held" } as never],
+			activeTabId: "held",
+		});
+		const runtime = ensureTabRuntime("held");
+		sessionRuntimeStore<SessionStore>("held", "session")!.getState().setSidecarError(null, null, false, false, true);
+		await mount(
+			<SessionRuntimeProvider runtime={runtime}>
+				<SidecarBanner />
+			</SessionRuntimeProvider>,
+		);
+		await vi.waitFor(() => expect(setSelection).toHaveBeenCalledTimes(1));
+		expect(setSelection).toHaveBeenCalledWith({
+			tabId: "held",
+			accountId: "omp",
+			modelId: "claude-sonnet-4-6",
+			subProvider: null,
+		});
+		Reflect.deleteProperty(window.omp, "tabs");
+		useOrchestrationStore.getState().reset();
 	});
 
 	it("reports an in-progress restart attempt instead of hiding it", async () => {
