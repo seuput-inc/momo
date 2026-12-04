@@ -4,7 +4,7 @@ const mocks = vi.hoisted(() => ({
 	reconcileTabs: vi.fn<(options?: { resync?: boolean }) => Promise<boolean>>(),
 	state: {
 		activeTabId: "a" as string | null,
-		tabs: [] as { id: string; status: string }[],
+		tabs: [] as { id: string; status: string; needsAccount?: boolean }[],
 	},
 	visible: ["a"] as string[],
 	recoverTabSession: vi.fn(async (_tabId: string, _required: "core" | "all") => true),
@@ -23,6 +23,7 @@ vi.mock("../stores/tabs", () => ({
 	captureTabExtensionUiRequests: mocks.capture,
 	settleTabExtensionUiRequests: mocks.settle,
 	restoreTabExtensionUiRequests: mocks.restore,
+	tabAwaitsAccount: (tabId: string) => mocks.state.tabs.find(tab => tab.id === tabId)?.needsAccount === true,
 }));
 vi.mock("../hooks/session-hydration", () => ({
 	recoverTabSession: mocks.recoverTabSession,
@@ -68,6 +69,20 @@ describe("resyncPage (one in-place catch-up pass after a reconnect that missed e
 		expect(mocks.refreshHeldSessionLists).toHaveBeenCalledOnce();
 		// The sessions each shown tab opened: main's pushes of that list went down with the socket.
 		expect(mocks.refreshReview.mock.calls.map(call => call[0])).toEqual(["a", "b", "c"]);
+	});
+
+	it("asks no opened-sessions list of a tab waiting for an account, so its omp-less read cannot fail the pass", async () => {
+		mocks.refreshReview.mockImplementation(async (tabId: string) => {
+			if (tabId === "c") throw new Error("Sidecar not connected");
+		});
+		mocks.state.tabs = [
+			{ id: "a", status: "running" },
+			{ id: "b", status: "ready" },
+			{ id: "c", status: "waiting", needsAccount: true },
+		];
+		expect(await resyncPage()).toBe(true);
+		expect(mocks.refreshReview.mock.calls.map(call => call[0])).toEqual(["a", "b"]);
+		mocks.refreshReview.mockImplementation(async () => {});
 	});
 
 	it("fails without reading anything else when the host cannot list the tabs (the link dropped again)", async () => {

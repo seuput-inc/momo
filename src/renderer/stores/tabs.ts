@@ -172,6 +172,7 @@ export interface SessionTab {
 	awaitingConnection?: boolean;
 	/** `status` is `error` only because another omp still holds the session: a wait that ends by itself, not a failure. */
 	sessionHeld?: true;
+	/** The tab waits for an account: no omp runs, so nothing that asks its omp (jobs, ports, opened sessions) is read. */
 	needsAccount?: boolean;
 	/** `status` is `starting` and the tab waits its turn in its computer's start queue (main's `queued`). */
 	queued?: true;
@@ -394,6 +395,11 @@ function panesAfterRemoval(
 	const remaining = mapSplitLeaves(split, leaf => (keys.has(leafKey(leaf)) ? null : leaf));
 	const kept = new Set(remaining && !("tabId" in remaining) ? splitLeaves(remaining).map(leafKey) : []);
 	return { remaining, removed: splitLeaves(split).filter(leaf => !kept.has(leafKey(leaf))) };
+}
+
+/** Whether `tabId` waits for an account: no omp runs behind it, so a read of it can only fail ("Sidecar not connected"). */
+export function tabAwaitsAccount(tabId: string): boolean {
+	return useTabsStore.getState().tabs.find(tab => tab.id === tabId)?.needsAccount === true;
 }
 
 export function visibleTabIds(state: Pick<TabsStore, "activeTabId" | "split">): string[] {

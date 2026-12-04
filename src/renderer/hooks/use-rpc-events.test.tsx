@@ -474,6 +474,25 @@ it("still tells a reloaded window's restored tab that its omp is ready, so its t
 	expect(sessionRuntimeStore<SessionStore>("t0", "session")?.getState().status).toBe("ready");
 });
 
+it("lands an accountless tab's status with its account reason, so its pane never paints a failed start", async () => {
+	const { emitTabStatus } = installTabRoutedMockOmp();
+	vi.spyOn(window.omp.sidecar, "getStatus").mockResolvedValue({ status: "starting", cwd: "/alpha" });
+	useTabsStore.setState({
+		tabs: [{ id: "t0", kind: "agent", cwd: "/alpha", status: "starting", unreadDone: false }],
+		activeTabId: "t0",
+	});
+	ensureTabRuntime("t0");
+	setFocusedSessionRuntime("t0");
+	await mount(<RpcEventsProbe />);
+	// The core's lane refuses an unbound start as `error` with `needsAccount` (lane.rs `Detail::needs_account`).
+	emitTabStatus({ status: "error", cwd: "/alpha", needsAccount: true } as IpcSidecarStatusPayload, "t0");
+	await flush();
+	const session = sessionRuntimeStore<SessionStore>("t0", "session")!.getState();
+	expect(session.status).toBe("error");
+	expect(session.sidecarNeedsAccount).toBe(true);
+	expect(session.sidecarError).toBeNull();
+});
+
 const assistantMessage: AgentMessage = { role: "assistant", content: [], timestamp: Date.now() };
 
 afterEach(async () => {

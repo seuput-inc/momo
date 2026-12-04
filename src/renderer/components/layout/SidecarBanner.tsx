@@ -34,7 +34,12 @@ export function SidecarBanner() {
 	const device = useTabsStore(s => s.tabs.find(tab => tab.id === tabId)?.device);
 	const host = useHostView(device);
 
-	const needsAccount = useSessionStore(s => s.sidecarNeedsAccount);
+	// The tab list says so too (`needsAccount` on its entry): a status push can reach this pane's runtime before the
+	// account reason does (a placeholder tab replaced on first load), and an accountless tab is never a failed start.
+	const tabNeedsAccount = useTabsStore(
+		s => s.tabs.find(tab => tab.id === (tabId ?? s.activeTabId))?.needsAccount === true,
+	);
+	const needsAccount = useSessionStore(s => s.sidecarNeedsAccount) || tabNeedsAccount;
 	const hasAccount = useAccountsStore(state => state.accounts.some(account => account.enabled));
 	const local = device === undefined;
 	const restarting = status === "restarting";

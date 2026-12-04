@@ -142,6 +142,26 @@ describe("SidecarBanner", () => {
 		expect(container.textContent).toBe("");
 	});
 
+	it("shows the no-account guidance, never a failed start, while only the tab list knows the tab waits for an account", async () => {
+		// First load: the placeholder's status push set `error` in the pane before the account reason reached it.
+		useTabsStore.setState({
+			tabs: [{ id: "first", cwd: "/project", status: "error", needsAccount: true, title: "first" } as never],
+			activeTabId: "first",
+		});
+		const runtime = ensureTabRuntime("first");
+		const session = sessionRuntimeStore<SessionStore>("first", "session")!;
+		session.getState().setStatus("error", "/project");
+		await mount(
+			<SessionRuntimeProvider runtime={runtime}>
+				<SidecarBanner />
+			</SessionRuntimeProvider>,
+		);
+		expect(container.textContent).toContain(translate("sidecar.noAccount"));
+		expect(container.textContent).not.toContain(translate("sidecar.title"));
+		expect(container.textContent).not.toContain(translate("sidecar.failedStart"));
+		expect(container.querySelector("[role='alert']")).toBeNull();
+	});
+
 	it("reports an in-progress restart attempt instead of hiding it", async () => {
 		useSessionStore.getState().setStatus("restarting", "/tmp/project");
 		useSessionStore.getState().setSidecarError("Exit code 3 — dyld: Library not loaded", {

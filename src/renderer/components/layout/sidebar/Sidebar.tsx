@@ -544,7 +544,8 @@ export function Sidebar({ desktopChrome = false, rail = false }: { desktopChrome
 	// Remote tabs (a paired host's sessions) live in their device sections; this list is this device's.
 	const localTabs = useMemo(() => tabs.filter(tab => tab.device === undefined), [tabs]);
 	// What each open tab's processes listen on: its row's tooltip and menu (stores/session-ports.ts).
-	useSessionPortsPoll(localTabs.map(tab => tab.id));
+	// A tab waiting for an account runs no omp, so it has no processes to read.
+	useSessionPortsPoll(localTabs.filter(tab => !tab.needsAccount).map(tab => tab.id));
 	const portsByTab = useSessionPortsStore(s => s.byTab);
 	const activeTabRemote = activeTab?.device !== undefined;
 	// What every row shows of the sessions this computer runs (its windows' tabs, and those it runs for paired devices),

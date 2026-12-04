@@ -23,6 +23,7 @@ import {
 	captureTabExtensionUiRequests,
 	restoreTabExtensionUiRequests,
 	settleTabExtensionUiRequests,
+	tabAwaitsAccount,
 	useTabsStore,
 	visibleTabIds,
 } from "../stores/tabs";
@@ -45,7 +46,10 @@ export async function resyncPage(options?: { strict?: boolean }): Promise<boolea
 			loadRemoteState(),
 			loadHostedSessions(),
 			refreshHeldSessionLists(),
-			...visibleTabIds(state).map(tabId => useAgentReviewStore.getState().refresh(tabId)),
+			// A tab waiting for an account runs no omp to ask (its read fails "Sidecar not connected" and would fail the pass).
+			...visibleTabIds(state)
+				.filter(tabId => !tabAwaitsAccount(tabId))
+				.map(tabId => useAgentReviewStore.getState().refresh(tabId)),
 		]),
 	]);
 	const settled = settleTabExtensionUiRequests(open, before);
