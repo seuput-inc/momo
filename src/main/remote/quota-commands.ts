@@ -87,6 +87,8 @@ export const QUOTA_FREE_COMMAND_TYPES = [
 	// A bot chat's context journaled in its omp (bridge `agent_control.bot`): no model.
 	"agent_control_bot",
 	"agent_control_turn",
+	// A Look around's read-only turn scope held or cleared in the tab's omp (bridge turn-scope.ts): no model.
+	"agent_turn_scope",
 	// Which messages a session's journal holds (main's durable sends): a journal read, no model.
 	"agent_control_sent",
 	// One attachment's bytes read where the session's omp runs (`momo_session_send` / `momo_report`): a file or

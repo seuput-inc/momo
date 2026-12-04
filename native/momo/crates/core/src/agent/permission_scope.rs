@@ -184,7 +184,7 @@ mod tests {
         allowed: bool,
     }
 
-    /// The cases omp's bridge checks too (`resources/gui-bridge/turn-scope.test.ts`).
+    /// The cases omp's bridge checks too (`src/main/bridge-turn-scope.test.ts`).
     #[test]
     fn the_read_only_look_around_scope_allows_reads_and_suggestions_only() {
         let cases: Vec<Case> =

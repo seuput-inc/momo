@@ -8,11 +8,16 @@
 import { z } from "zod";
 import { ATTACHMENT_MAX_BYTES } from "../../../resources/gui-bridge/agent-control-contracts";
 import { BOT_METHOD, type BotContext } from "../../../resources/gui-bridge/modes/bots-contracts";
+import { READ_ONLY_LOOK_AROUND, TURN_SCOPE_METHOD } from "../../../resources/gui-bridge/turn-scope";
 import { BOT_HOST_MCP_MAX, BOT_HOST_MCP_NAME_MAX } from "../../shared/bot-limits";
 import type { LocalHandler } from "./types";
 
 const confirmCommand = z.object({ title: z.string().min(1).max(200), message: z.string().min(1).max(2000) });
 const noteCommand = z.object({ text: z.string().min(1).max(500) });
+const turnScopeCommand = z.object({
+	scope: z.literal(READ_ONLY_LOOK_AROUND).nullable(),
+	bot: z.string().min(1).max(100).optional(),
+});
 const workerCommand = z.object({ from: z.string().min(1).max(200), managed: z.literal(true).optional() });
 const botItem = z.object({
 	number: z.number().int().min(1),
@@ -125,6 +130,14 @@ export const handlers: Record<string, LocalHandler> = {
 	/** The session was opened by another session's agent: its bridge journals it and adds the worker contract. */
 	agent_control_worker: async (command, ctx) => {
 		return ctx.bridge.request("agent_control.worker", workerCommand.parse(command));
+	},
+	/**
+	 * The core's Look around wake holds this tab's omp to reading until its run ends (`scope: null`): the bridge's
+	 * `tool_call` guard (turn-scope.ts). Answers the scope the bridge now holds.
+	 */
+	agent_turn_scope: async (command, ctx) => {
+		const { scope, bot } = turnScopeCommand.parse(command);
+		return ctx.bridge.request(TURN_SCOPE_METHOD, bot === undefined ? { scope } : { scope, bot });
 	},
 	/** Whether the person's own typed message started this tab's current run (gui-bridge turn-origin.ts). */
 	agent_control_turn: async (_command, ctx) => {

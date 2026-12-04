@@ -365,20 +365,21 @@ impl Runtime {
         };
         // The Look around's scope ends with its run, so the chat's next turn has its own permissions: the core's hold
         // at once, the tab's (a scope its turn never took) by a command after it.
-        if wake.scoped && self.control.unscope_turn(&wake.session_path, run_id) {
-            if let Some(tab) = wake.tab_id.clone() {
-                let control = self.control.clone();
-                tokio::spawn(async move {
-                    let _ = control
-                        .host
-                        .command(
-                            &tab,
-                            &json!({ "type": "agent_turn_scope", "scope": null }),
-                            Deadline::Ms(LOOK_SCOPE_MS),
-                        )
-                        .await;
-                });
-            }
+        if wake.scoped
+            && self.control.unscope_turn(&wake.session_path, run_id)
+            && let Some(tab) = wake.tab_id.clone()
+        {
+            let control = self.control.clone();
+            tokio::spawn(async move {
+                let _ = control
+                    .host
+                    .command(
+                        &tab,
+                        &json!({ "type": "agent_turn_scope", "scope": null }),
+                        Deadline::Ms(LOOK_SCOPE_MS),
+                    )
+                    .await;
+            });
         }
         wake.cancel();
         let mut done = json!({ "runId": run_id, "code": code });
