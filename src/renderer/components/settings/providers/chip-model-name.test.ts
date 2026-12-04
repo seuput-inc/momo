@@ -59,7 +59,7 @@ describe("compactModelLabels", () => {
 			]),
 		).toEqual({
 			"anthropic/claude-haiku-4-5": { name: "Haiku 4.5" },
-			"anthropic/claude-haiku-4-5-20251001": { name: "Haiku 4.5", suffix: "20251001" },
+			"anthropic/claude-haiku-4-5-20251001": { name: "Haiku 4.5", suffix: "2025-10-01" },
 			"anthropic/claude-fable-5": { name: "Fable 5" },
 			"anthropic/claude-fable-5-1": { name: "Fable 5", suffix: "1" },
 		});

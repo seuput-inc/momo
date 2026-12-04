@@ -4,6 +4,7 @@ import { isLiveSubagentStatus } from "../components/panels/subagent-graph";
 import { type TabRpc, useTabRpc } from "../lib/tab-rpc";
 import { onSessionRuntimesChange, sessionRuntime } from "../stores/session-runtime-context";
 import type { SubagentsStore } from "../stores/subagents";
+import { tabAwaitsAccount } from "../stores/tabs";
 import type { TodoStore } from "../stores/todo";
 import { TabPoll, useTabPoll, useTabPollKey } from "./use-tab-poll";
 
@@ -85,7 +86,8 @@ const jobsPoll = new TabPoll<JobsFeed>(NO_FEED, (rpc, publish, tabId) => {
 	let listed = true;
 	const refresh = async () => {
 		const client = rpc();
-		if (pending || !client || document.visibilityState === "hidden") return;
+		// A tab waiting for an account runs no omp: its read could only fail. The poll reads once one is bound.
+		if (pending || !client || document.visibilityState === "hidden" || tabAwaitsAccount(tabId)) return;
 		pending = true;
 		const read = await readJobs(client);
 		pending = false;

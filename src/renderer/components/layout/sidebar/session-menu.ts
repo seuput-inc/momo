@@ -299,9 +299,11 @@ export function sessionMenuItems({
 				disabledReason: t("bots.hand.openFirst"),
 				onSelect: actions.handToBot,
 			});
+		// An archived session always offers Restore, its tab open or not: restoring only lists it again, and an open
+		// one that offered nothing but a disabled Archive stayed in the archive for good (live QA, Dec 2026).
 		if (actions.toggleArchive)
 			edit.push(
-				facts.archived && !facts.hasTab
+				facts.archived
 					? {
 							id: "session-restore",
 							label: t("sidebar.menu.restore"),

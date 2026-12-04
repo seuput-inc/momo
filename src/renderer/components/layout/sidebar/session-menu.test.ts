@@ -182,11 +182,15 @@ describe("sessionMenuItems", () => {
 		expect(hint("mac", false)).toBeUndefined();
 	});
 
-	it("offers Restore for an archived session no tab holds, Archive otherwise", () => {
+	it("offers Restore for an archived session, its tab open or not, and Archive otherwise", () => {
 		expect(ids({ archived: true })).toContain("session-restore");
 		expect(ids({ archived: true })).not.toContain("session-archive");
-		expect(ids({ archived: true, hasTab: true })).toContain("session-archive");
+		// An archived session opened in a tab: Restore, enabled, never only the disabled Archive.
+		const open = build({ archived: true, hasTab: true });
+		expect(open.find(item => item.id === "session-restore")?.disabled).toBeFalsy();
+		expect(open.map(item => item.id)).not.toContain("session-archive");
 		expect(ids({ archived: false })).toContain("session-archive");
+		expect(build({ archived: false, hasTab: true }).find(item => item.id === "session-archive")?.disabled).toBe(true);
 	});
 
 	it("keeps pins on top: a move that would cross the pinned edge is disabled, not absent", () => {

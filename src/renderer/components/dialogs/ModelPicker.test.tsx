@@ -513,6 +513,18 @@ describe("ModelPicker compact layout", () => {
 		expect(option.querySelectorAll("span").length).toBeLessThanOrEqual(3);
 	});
 
+	it("tells an alias from its dated snapshot by the date: both stay, never two rows alike", async () => {
+		await mount([
+			{ provider: "anthropic", id: "claude-opus-4-5", name: "Claude Opus 4.5" },
+			{ provider: "anthropic", id: "claude-opus-4-5-20251101", name: "Claude Opus 4.5" },
+			{ provider: "anthropic", id: "claude-sonnet-4-5", name: "Claude Sonnet 4.5" },
+			{ provider: "anthropic", id: "claude-sonnet-4-5-20250929", name: "Claude Sonnet 4.5" },
+		] as ModelInfo[]);
+		const shown = rows("anthropic");
+		expect(shown).toEqual(["Opus 4.5", "Opus 4.52025-11-01", "Sonnet 4.5", "Sonnet 4.52025-09-29"]);
+		expect(new Set(shown).size).toBe(shown.length);
+	});
+
 	it("filters while typing and Enter picks the highlighted row", async () => {
 		await mount();
 		await switchProvider("openai");

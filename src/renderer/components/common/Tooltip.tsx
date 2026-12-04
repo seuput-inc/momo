@@ -158,7 +158,9 @@ export function Tooltip({ content, shortcut, side = "top", describe = true, hidd
 		const bubble = bubbleRef.current;
 		if (!anchor || !bubble) return;
 		const a = anchor.getBoundingClientRect();
-		const b = bubble.getBoundingClientRect();
+		// The bubble's own size, not its box on screen: it enters scaled (`omp-pop-in`, 0.96), and clamping that smaller
+		// box left its full width 4 px past a 390 px phone's edge once the entrance ended (live QA, Dec 2026).
+		const b = { width: bubble.offsetWidth, height: bubble.offsetHeight };
 		let left = a.left + a.width / 2 - b.width / 2;
 		let top = a.top - b.height - GAP;
 		if (side === "bottom" || (side === "top" && top < MARGIN)) top = a.bottom + GAP;

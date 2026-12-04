@@ -490,6 +490,14 @@ describe("ProvidersSection", () => {
 		await mount(<ProvidersSection />);
 		expect(text()).toContain("socket hang up");
 		expect(text()).toContain(translate("providers.loadFailed"));
+		// Nothing was read, so the picker below never claims every provider is connected beside the failure.
+		expect(text()).not.toContain(translate("providers.picker.none"));
+	});
+
+	it("claims no provider is left to connect while no omp answers the catalog read", async () => {
+		useSessionStore.setState({ status: "waiting" });
+		await mount(<ProvidersSection />);
+		expect(text()).not.toContain(translate("providers.picker.none"));
 	});
 
 	it("names a models.yml provider the sidecar lists no models for", async () => {

@@ -38,4 +38,17 @@ describe("a reply's action row", () => {
 		expect(button + 2 * (pad + 1)).toBe(30);
 		expect(token("--sc-space-0-5")).toBe(2);
 	});
+
+	it("holds the phone's flat row (touch draws no tray) clear of the reply's last line", () => {
+		// A phone's reserve was 16 px under a 24 px button 2 px off the foot: the buttons sat 8 px over the meta line.
+		const mobile = readFileSync(new URL("./mobile.css", import.meta.url), "utf8");
+		const start = mobile.indexOf('\nhtml[data-shell="phone"] .omp-transcript-editorial {');
+		expect(start).toBeGreaterThanOrEqual(0);
+		const phone = mobile.slice(start, mobile.indexOf("}", start));
+		expect(phone).toMatch(/--omp-actions-reserve: calc\(var\(--omp-actions-button\) \+ var\(--sc-space-2\)\);/);
+		const editorial = /\n\.omp-transcript-editorial \{[^}]*--omp-actions-reserve[^}]*\}/.exec(css)?.[0] ?? "";
+		const button = px(editorial, "--omp-actions-button");
+		// The buttons and their 2 px inset fit inside the reserve, with room to spare above them.
+		expect(button + token("--sc-space-2")).toBeGreaterThanOrEqual(button + token("--sc-space-0-5") + 4);
+	});
 });

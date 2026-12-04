@@ -28,7 +28,7 @@ import { isAutopilotTab, isLiveAutopilot, useAutopilotStore } from "../../../sto
 import { useSessionStore } from "../../../stores/session";
 import { useRuntimeTabId } from "../../../stores/session-runtime-context";
 import { useSubagentsStore } from "../../../stores/subagents";
-import { useTabsStore } from "../../../stores/tabs";
+import { useTabAwaitsAccount, useTabsStore } from "../../../stores/tabs";
 import { selectTodoCardVisible, useTodoStore } from "../../../stores/todo";
 import { useWorkBoardStore } from "../../../stores/work-board";
 import { useAutopilotStateText } from "../../autopilot/use-autopilot-state-text";
@@ -179,13 +179,14 @@ export function WorkBoardChip({ children, reveal = 0 }: { children: ReactNode; r
 	const runtimeTabId = useRuntimeTabId();
 	const activeTabId = useTabsStore(state => state.activeTabId);
 	const opened = useOpenedChildren(runtimeTabId ?? activeTabId);
+	const awaitsAccount = useTabAwaitsAccount(runtimeTabId ?? activeTabId);
 	// The board asks for the opened sessions when it mounts; the strip mounts it only when expanded, so it asks itself
 	// (a phone viewing a desktop's session knows the children only from this list).
 	useEffect(() => {
 		const tabId = runtimeTabId ?? activeTabId;
 		ensureAgentReviewSubscription();
-		if (tabId) void useAgentReviewStore.getState().refresh(tabId);
-	}, [runtimeTabId, activeTabId]);
+		if (tabId && !awaitsAccount) void useAgentReviewStore.getState().refresh(tabId);
+	}, [runtimeTabId, activeTabId, awaitsAccount]);
 	const hasOpened = opened.rows.length > 0;
 	// The board's rows of those sessions are a lazy chunk: loaded before the panel opens, so a tap on Now's line shows
 	// them with the zone instead of a frame after it.

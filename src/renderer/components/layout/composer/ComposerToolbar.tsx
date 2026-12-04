@@ -270,6 +270,15 @@ export const ComposerToolbar = memo(function ComposerToolbar({
 			: model && !settingUp && !localAccountsActive
 				? model.name || model.id
 				: t("input.chooseModel");
+	// A phone's chip has no room for a brand word: an OMP account's chip there draws the provider its model runs on,
+	// wearing the OMP mark as its picker tab does, so the word that mark draws goes ("Claude Sonnet 5.5" → "Sonnet 5.5",
+	// not "Claude So…" in the 6 em the name has). A desktop chip keeps Momo's own mark and the whole name.
+	const ompModel = activeCoordinator?.account.backend.kind === "omp" ? activeCoordinator.model : null;
+	const ompVendorId = phone && !accountsPending ? (ompModel?.subProvider ?? ompModel?.provider) : undefined;
+	// A numbered Claude API key route (`anthropic-api-key-2`) runs Anthropic's models: it draws that mark and name too.
+	const ompVendorKey =
+		ompVendorId && modelProviderGroup(ompVendorId) === "anthropic-api-key" ? "anthropic" : ompVendorId;
+	const ompVendor = ompVendorKey && ompVendorKey !== "omp" ? { id: ompVendorKey, name: ompVendorKey } : null;
 	// The chip beside the provider's mark leaves the brand word out ("Claude Opus 5.5" → "Opus 5.5") and names Auto
 	// alone, not the effort Auto picked; the tooltip, the accessible name and the picker keep both in full.
 	const chipProvider = accountsPending
@@ -277,7 +286,9 @@ export const ComposerToolbar = memo(function ComposerToolbar({
 		: activeCoordinator
 			? (() => {
 					const markId = ipcBackendProviderMarkId(activeCoordinator.account.backend);
-					return markId ? { id: markId, name: ipcBackendDisplayName(activeCoordinator.account.backend) } : null;
+					return markId
+						? { id: markId, name: ipcBackendDisplayName(activeCoordinator.account.backend) }
+						: ompVendor;
 				})()
 			: model && !settingUp && !localAccountsActive
 				? { id: model.provider, name: model.provider }
@@ -314,7 +325,16 @@ export const ComposerToolbar = memo(function ComposerToolbar({
 		<Plus aria-hidden className="size-(--sc-icon-md)" />
 	) : activeCoordinator?.account.backend.kind === "omp" ? (
 		<span className="omp-model-mark">
-			<BrandMark size={14} />
+			{ompVendor ? (
+				<>
+					<ProviderMark className="size-(--sc-icon-md)" provider={ompVendor} />
+					<span className="absolute -right-1 -bottom-1 flex rounded-sm bg-(--sc-elevated)" data-omp-badge>
+						<BrandMark size={9} />
+					</span>
+				</>
+			) : (
+				<BrandMark size={14} />
+			)}
 		</span>
 	) : chipProvider ? (
 		<span className="omp-model-mark">
