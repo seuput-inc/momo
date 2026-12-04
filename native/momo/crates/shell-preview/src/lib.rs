@@ -13,6 +13,8 @@ pub use browser::{
 };
 pub use initialization::{AttachedPage, PageInitializer};
 pub use request::{PausedRequest, RequestDisposition, RequestHandler};
+#[cfg(unix)]
+pub use sys::kill_process_groups;
 pub use transport::{CommandReply, EventReceiver};
 
 use std::fmt;
