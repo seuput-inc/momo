@@ -1,0 +1,94 @@
+//! A turn the core held to a [`TurnPermissionScope`]: a bot's background Look around (`work/bots.rs`
+//! `Routine::LookAround`, woken by `runtime/wake.rs`). The core issues the scope from its own records (the bot's Look
+//! around schedule and home chat), never from a model's words or the prompt, and enforces it twice: the tab's tool
+//! boundary (omp's bridge `turn-scope.ts`, a direct API's tool loop) refuses what the policy refuses, and every control
+//! tool call from the scoped chat meets [`AgentControl::scope_refusal`] here. The scope lasts from the wake's delivery
+//! to the end of the run it follows (its turn ends, fails, is stopped, or the tab goes), and the next turn of the same
+//! chat has the chat's own permissions again.
+
+use serde_json::Value;
+
+use super::AgentControl;
+use super::types::{ControlTab, Tool};
+use crate::agent::TurnPermissionScope;
+use crate::agent::permission_scope::{control_refusal, refusal};
+use crate::agentctl::journal::bots::BotRecord;
+
+/// One scoped turn: which chat, for which bot, and the wake run that holds it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ScopedTurn {
+    pub scope: TurnPermissionScope,
+    pub bot: String,
+    pub run: String,
+}
+
+impl AgentControl {
+    /// The bot whose Look around `schedule` is and whose home chat is `session_path`: what makes a wake a Look around.
+    pub fn look_around_of(&self, schedule: Option<&str>, session_path: &str) -> Option<BotRecord> {
+        let schedule = schedule.filter(|id| !id.is_empty())?;
+        self.bots()
+            .all()
+            .iter()
+            .find(|bot| {
+                bot.look_around.as_deref() == Some(schedule)
+                    && bot.home.as_deref() == Some(session_path)
+            })
+            .cloned()
+    }
+
+    /// Holds the chat `session_path` to `scope` for run `run`.
+    pub fn scope_turn(&self, session_path: &str, scoped: ScopedTurn) {
+        self.mem()
+            .turn_scopes
+            .insert(session_path.to_owned(), scoped);
+    }
+
+    /// Ends run `run`'s hold on `session_path` (a newer run's hold stays). Whether it held one.
+    pub fn unscope_turn(&self, session_path: &str, run: &str) -> bool {
+        let mut mem = self.mem();
+        if mem
+            .turn_scopes
+            .get(session_path)
+            .is_some_and(|held| held.run == run)
+        {
+            mem.turn_scopes.remove(session_path);
+            return true;
+        }
+        false
+    }
+
+    /// The scope `caller`'s chat runs under now, if any. Only a tab of this computer is ever scoped.
+    pub fn turn_scope_of(&self, caller: &ControlTab) -> Option<ScopedTurn> {
+        if caller.device.is_some() {
+            return None;
+        }
+        let path = caller
+            .session_path
+            .as_deref()
+            .filter(|path| !path.is_empty())?;
+        self.mem().turn_scopes.get(path).cloned()
+    }
+
+    /// Why the control tool call `tool` with `args` from `caller` is refused by the scope its chat runs under; None
+    /// when it is not scoped or the call may run. A Look around may record suggestions for its own bot only.
+    pub fn scope_refusal(&self, caller: &ControlTab, tool: Tool, args: &Value) -> Option<String> {
+        let scoped = self.turn_scope_of(caller)?;
+        let action = args.get("action").and_then(Value::as_str);
+        if let Some(reason) = control_refusal(scoped.scope, tool.name(), action) {
+            return Some(reason);
+        }
+        if tool == Tool::Bot
+            && let Some(named) = args
+                .get("bot")
+                .and_then(Value::as_str)
+                .filter(|key| !key.trim().is_empty())
+            && self
+                .bots()
+                .find(named)
+                .is_none_or(|bot| bot.id != scoped.bot)
+        {
+            return Some(refusal(&format!("momo_bot for another bot ({named})")));
+        }
+        None
+    }
+}

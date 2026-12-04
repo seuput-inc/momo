@@ -1637,7 +1637,8 @@ impl AgentControl {
                 cwd: bot.folder.clone(),
                 frequency,
                 model: bot.model.clone(),
-                auto_approve: bot.auto_approve,
+                // A Look around only reads (`service/turn_scope.rs`): it never carries the bot's write approval.
+                auto_approve: bot.auto_approve && !matches!(routine, Routine::LookAround),
                 enabled: true,
                 wake_session: Some(home),
                 precheck: None,

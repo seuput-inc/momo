@@ -2873,10 +2873,15 @@ async fn look_around_is_on_for_a_new_bot_every_four_hours_on_weekdays_and_follow
     })
     .await;
     assert!(control.bot_named("Ada").unwrap().look().on);
+    // A bot whose chats may write without asking still looks around without that approval (it only reads).
+    control
+        .bots()
+        .change(&id, |record| record.auto_approve = true);
     control.arm_looks().await;
     let first = created(&asked);
     assert_eq!(first.len(), 1);
     assert_eq!(first[0]["name"], "Ada: Look around");
+    assert_eq!(first[0]["autoApprove"], false);
     assert_eq!(first[0]["wakeSession"], "/s/bot.jsonl");
     assert_eq!(
         first[0]["frequency"],

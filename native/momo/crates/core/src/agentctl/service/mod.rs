@@ -32,6 +32,7 @@ pub mod sessions;
 pub mod state;
 pub mod text;
 pub mod tuning;
+pub mod turn_scope;
 pub mod types;
 pub mod util;
 pub mod work;
@@ -185,6 +186,8 @@ pub struct Mem {
     /// First-run home chats (`bot_first_run.rs`) by the last finished turn they were asked after (`lastRun.id`); one
     /// absent is asked again at the next bot pass.
     pub bot_first_asked: HashMap<String, Option<u64>>,
+    /// Chats (by session file) whose current turn the core holds to a scope (`turn_scope.rs`): a bot's Look around.
+    pub turn_scopes: HashMap<String, turn_scope::ScopedTurn>,
     /// Bots whose Look around schedule could not be saved this launch (`arm_looks`): not tried again every pass.
     pub look_unarmed: HashSet<String>,
     /// `<bot id>\n<folder>` moves whose directory rename failed this launch (`bot_move.rs`): tried again next launch.
@@ -716,6 +719,18 @@ impl AgentControl {
                     HostBotCall::Message(id)
                 });
             }
+        }
+        // A turn the core scoped (a bot's Look around) runs only what its scope allows, whatever the chat's own
+        // permissions are: checked before anything else of the call, its replay included.
+        if let Some(reason) = tabs
+            .iter()
+            .find(|tab| tab.tab_id == caller_tab_id)
+            .and_then(|caller| self.scope_refusal(caller, known_tool, &args))
+        {
+            return ToolOutcome {
+                text: format!("{tool} failed: {reason}"),
+                is_error: true,
+            };
         }
         self.name_untitled(&mut tabs).await;
         let caller = tabs.iter().find(|tab| tab.tab_id == caller_tab_id).cloned();
