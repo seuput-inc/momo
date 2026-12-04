@@ -77,6 +77,8 @@ function sourceFiles(root: string): string[] {
 		}
 	}
 	walk("native/momo");
+	// The `momo` CLI embeds the built-in skills (`momo skills get`, crates/cli/build.rs).
+	walk("resources/omp-builtin/skills");
 	for (const dir of [".cargo", "native/.cargo"]) {
 		if (fs.existsSync(path.join(root, dir))) walk(dir);
 	}

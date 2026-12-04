@@ -6,7 +6,7 @@ use std::path::PathBuf;
 
 use serde_json::{Map, Value, json};
 
-use crate::args::{Command, RunCommand, help_text, parse, spec};
+use crate::args::{Command, Render, RunCommand, Scope, help_text, parse, spec};
 use crate::conn::{Conn, Frame, gone, is_response_to};
 use crate::endpoint::read_endpoint;
 use crate::number::{is_js_space, js_string};
@@ -217,26 +217,149 @@ fn failure(io: &mut Io, json: bool, error: Option<&Value>) -> i32 {
     }
 }
 
-fn not_running(io: &mut Io, json: bool, message: &str) -> i32 {
-    put(io.stderr, &format!("momo: {message}\n"));
+/// One step a refused caller can take: a command to run (`argv`), or only what to do (`why`).
+fn next_step(argv: &[&str], why: &str) -> Value {
+    if argv.is_empty() {
+        json!({ "why": why })
+    } else {
+        json!({ "argv": argv, "why": why })
+    }
+}
+
+/// Why the socket could not be used: `control_off`, `socket_denied` or `app_not_running`.
+pub struct Refused {
+    pub reason: &'static str,
+    pub message: String,
+}
+
+impl Refused {
+    fn of(message: String) -> Refused {
+        let reason = if message.starts_with("Momo control is off") {
+            "control_off"
+        } else if message.starts_with("refused:") {
+            "socket_denied"
+        } else {
+            "app_not_running"
+        };
+        Refused { reason, message }
+    }
+}
+
+/// `{ok:false,error}` keeps its `code` and `message` of before (`unavailable`, "Momo is not running"); `reason`,
+/// `detail` and `nextSteps` say which refusal it was and what to do.
+fn not_running(io: &mut Io, json: bool, refused: &Refused) -> i32 {
+    put(io.stderr, &format!("momo: {}\n", refused.message));
     if json {
-        put(
-            io.stdout,
-            "{\"ok\":false,\"error\":{\"code\":\"unavailable\",\"message\":\"Momo is not running\"}}\n",
-        );
+        let next = match refused.reason {
+            "control_off" => vec![next_step(
+                &[],
+                "This session runs for another device: drive Momo with the session's own momo_* tools instead.",
+            )],
+            "socket_denied" => vec![next_step(
+                &[],
+                "The control socket or token is not this user's alone: tell the person; never loosen its permissions.",
+            )],
+            _ => vec![next_step(
+                &[],
+                "Ask the person to open Momo; never start or restart it yourself.",
+            )],
+        };
+        let mut next = next;
+        next.push(next_step(
+            &["momo", "agent-context", "--json"],
+            "What works without a running Momo.",
+        ));
+        let shown = json!({ "ok": false, "error": {
+            "code": "unavailable",
+            "message": "Momo is not running",
+            "reason": refused.reason,
+            "detail": refused.message,
+            "nextSteps": next,
+        } });
+        put(io.stdout, &format!("{shown}\n"));
     }
     EXIT_NOT_RUNNING
 }
 
+/// A refusal of the CLI's own (`--json`: `{ok:false,error}` on stdout); its message and next steps on stderr.
+fn refuse(io: &mut Io, json: bool, error: Value, exit: i32) -> i32 {
+    if json {
+        put(
+            io.stdout,
+            &format!("{}\n", json!({ "ok": false, "error": error })),
+        );
+    }
+    put(
+        io.stderr,
+        &format!(
+            "momo: {}: {}\n",
+            js_str(error.get("code")),
+            js_str(error.get("message"))
+        ),
+    );
+    for step in error["nextSteps"].as_array().into_iter().flatten() {
+        let argv: Vec<&str> = step["argv"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .collect();
+        let shown = if argv.is_empty() {
+            js_str(step.get("why"))
+        } else {
+            format!("`{}`", argv.join(" "))
+        };
+        put(io.stderr, &format!("Next step: {shown}\n"));
+    }
+    exit
+}
+
+fn usage_error(io: &mut Io, argv: &[String], json: bool, message: &str) -> i32 {
+    put(
+        io.stderr,
+        &format!("momo: {message}\nRun `momo help` for the commands.\n"),
+    );
+    if json {
+        let name = argv.first().map(String::as_str).unwrap_or_default();
+        let known = spec(name).is_some() || crate::args::local_spec(name).is_some();
+        let (reason, next) = if known && !message.starts_with("unknown command") {
+            (
+                "bad_arguments",
+                vec![
+                    next_step(&["momo", "help", name], "This command's usage."),
+                    next_step(
+                        &["momo", "agent-context", name, "--json"],
+                        "Its flags as data.",
+                    ),
+                ],
+            )
+        } else {
+            (
+                "unknown_command",
+                vec![
+                    next_step(
+                        &["momo", "agent-context", "--json"],
+                        "Every command and flag as data.",
+                    ),
+                    next_step(&["momo", "help"], "The commands."),
+                ],
+            )
+        };
+        let shown = json!({ "ok": false, "error": {
+            "code": "usage", "reason": reason, "message": message, "nextSteps": next,
+        } });
+        put(io.stdout, &format!("{shown}\n"));
+    }
+    EXIT_USAGE
+}
+
 pub fn run(argv: &[String], io: &mut Io) -> i32 {
+    let wants_json = argv
+        .iter()
+        .take_while(|arg| *arg != "--")
+        .any(|arg| arg == "--json");
     let command = match parse(argv) {
-        Command::Usage(message) => {
-            put(
-                io.stderr,
-                &format!("momo: {message}\nRun `momo help` for the commands.\n"),
-            );
-            return EXIT_USAGE;
-        }
+        Command::Usage(message) => return usage_error(io, argv, wants_json, &message),
         Command::Help(topic) => {
             put(io.stdout, &help_text(topic.as_deref()));
             return match topic {
@@ -250,9 +373,9 @@ pub fn run(argv: &[String], io: &mut Io) -> i32 {
     if let Some(target) = command.stdin {
         let mut bytes = Vec::new();
         let _ = io.stdin.read_to_end(&mut bytes);
-        let mut text = String::from_utf8_lossy(&bytes).into_owned();
         let value = if target.json {
-            match crate::json::parse(text.as_bytes()) {
+            let bytes = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(&bytes);
+            match crate::json::parse(bytes) {
                 Some(value) => value,
                 None => {
                     put(io.stderr, "momo: stdin is not valid JSON\n");
@@ -260,17 +383,31 @@ pub fn run(argv: &[String], io: &mut Io) -> i32 {
                 }
             }
         } else {
-            if text.ends_with('\n') {
-                text.pop();
-            }
-            Value::String(text)
+            Value::String(crate::input::decode(&bytes, false).unwrap_or_default())
         };
         set_path(&mut body, target.path, value);
+    }
+    if let Some(file) = &command.file {
+        match crate::input::read_file(&file.path, &io.cwd) {
+            Ok(text) => set_path(&mut body, file.target, Value::String(text)),
+            Err(message) => {
+                let error = json!({
+                    "code": "usage",
+                    "reason": "unreadable_file",
+                    "message": message,
+                    "nextSteps": [next_step(&[], "Name a UTF-8 file that exists, or - to read stdin.")],
+                });
+                return refuse(io, command.json, error, EXIT_USAGE);
+            }
+        }
+    }
+    if command.scope == Scope::Offline {
+        return offline(&command, &body, io);
     }
 
     let mut conn = match connect(&command, io) {
         Ok(conn) => conn,
-        Err(Opened::Refused(message)) => return not_running(io, command.json, &message),
+        Err(Opened::Refused(refused)) => return not_running(io, command.json, &refused),
         Err(Opened::HelloFailed(response)) => {
             return failure(io, command.json, response.get("error"));
         }
@@ -299,6 +436,9 @@ pub fn run(argv: &[String], io: &mut Io) -> i32 {
         return failure(io, command.json, response.get("error"));
     }
     let result = response.get("result");
+    if command.render != Render::Plain && method == "tool" && !truthy(field(result, "isError")) {
+        return worktrees(&command, &js_str(field(result, "text")), io);
+    }
     if command.json {
         put(io.stdout, &format!("{}\n", stringify(result)));
     }
@@ -315,15 +455,166 @@ pub fn run(argv: &[String], io: &mut Io) -> i32 {
     EXIT_OK
 }
 
+/// `worktree ps|show`: the core's JSON document as a table or a resolved row.
+fn worktrees(command: &RunCommand, text: &str, io: &mut Io) -> i32 {
+    let Some(doc) = crate::json::parse(text.as_bytes()).filter(Value::is_object) else {
+        put(
+            io.stderr,
+            &format!("momo: Momo answered something other than a worktree list: {text}\n"),
+        );
+        return EXIT_FAILED;
+    };
+    match &command.render {
+        Render::WorktreeShow { selector, device } => {
+            match crate::worktrees::resolve(&doc, selector, device.as_deref()) {
+                Ok(row) => {
+                    if command.json {
+                        let shown = json!({
+                            "worktree": row,
+                            "partial": doc["partial"],
+                            "notices": doc["notices"],
+                        });
+                        put(io.stdout, &format!("{shown}\n"));
+                    } else {
+                        put(io.stdout, &crate::worktrees::show_text(&row));
+                    }
+                    EXIT_OK
+                }
+                Err(refusal) => refuse(io, command.json, refusal.error, EXIT_FAILED),
+            }
+        }
+        _ => {
+            if command.json {
+                put(io.stdout, &format!("{doc}\n"));
+            } else {
+                put(io.stdout, &crate::worktrees::table(&doc));
+            }
+            EXIT_OK
+        }
+    }
+}
+
+/// The commands the CLI answers itself: `skills` and `agent-context` (which also asks a running Momo, if any).
+fn offline(command: &RunCommand, body: &Map<String, Value>, io: &mut Io) -> i32 {
+    match body.get("method").and_then(Value::as_str) {
+        Some("skills") => {
+            let shown = if body.get("action").and_then(Value::as_str) == Some("list") {
+                Ok(crate::skills::list())
+            } else {
+                crate::skills::get(
+                    body.get("topic")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default(),
+                    body.get("reference").and_then(Value::as_str),
+                    truthy(body.get("references")),
+                    truthy(body.get("full")),
+                )
+            };
+            match shown {
+                Ok(shown) => {
+                    if command.json {
+                        put(io.stdout, &format!("{}\n", shown.json));
+                    } else {
+                        put(io.stdout, &line(shown.text));
+                    }
+                    EXIT_OK
+                }
+                Err(missing) => {
+                    let next: Vec<&str> = missing.next.iter().map(String::as_str).collect();
+                    let error = json!({
+                        "code": "not_found",
+                        "reason": missing.code,
+                        "message": missing.message,
+                        "nextSteps": [next_step(&next, "What exists.")],
+                    });
+                    refuse(io, command.json, error, EXIT_FAILED)
+                }
+            }
+        }
+        _ => {
+            let wanted: Vec<String> = body
+                .get("commands")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect();
+            let mut doc = crate::discovery::schema(&wanted);
+            match connect(command, io) {
+                Ok(mut conn) => {
+                    doc["appConnected"] = true.into();
+                    doc["app"] = app_context(&mut conn);
+                }
+                Err(Opened::Refused(refused)) => {
+                    doc["appReason"] = refused.reason.into();
+                    doc["appDetail"] = refused.message.into();
+                }
+                Err(Opened::HelloFailed(response)) => {
+                    doc["appReason"] = "socket_denied".into();
+                    doc["appDetail"] = js_str(field(response.get("error"), "message")).into();
+                }
+            }
+            if command.json {
+                put(io.stdout, &format!("{doc}\n"));
+            } else {
+                put(io.stdout, &crate::discovery::text(&doc));
+            }
+            EXIT_OK
+        }
+    }
+}
+
+/// What the running Momo offers this caller now: its app actions and paired devices.
+fn app_context(conn: &mut Conn) -> Value {
+    let mut ask = |tool: &str, args: Value| -> Result<String, String> {
+        let mut body = Map::new();
+        body.insert("method".into(), "tool".into());
+        body.insert("tool".into(), tool.into());
+        body.insert("args".into(), args);
+        let response = conn.request(body);
+        if !truthy(response.get("ok")) {
+            return Err(js_str(field(response.get("error"), "message")));
+        }
+        let result = response.get("result");
+        let text = js_str(field(result, "text"));
+        if truthy(field(result, "isError")) {
+            Err(text)
+        } else {
+            Ok(text)
+        }
+    };
+    let actions = ask("momo_app_list", json!({}));
+    let devices = ask("momo_app", json!({ "action": "remote.devices" }));
+    let errors: Vec<String> = [&actions, &devices]
+        .iter()
+        .filter_map(|answer| answer.as_ref().err().cloned())
+        .collect();
+    json!({
+        "actions": actions.map(|text| crate::discovery::app_actions(&text)).unwrap_or_default(),
+        "devices": devices.map(|text| crate::discovery::devices(&text)).unwrap_or(Value::Null),
+        "error": if errors.is_empty() { Value::Null } else { json!(errors.join("; ")) },
+    })
+}
+
 enum Opened {
-    Refused(String),
+    Refused(Refused),
     HelloFailed(Frame),
 }
 
 fn connect(command: &RunCommand, io: &Io) -> Result<Conn, Opened> {
-    let endpoint = read_endpoint(command.socket.as_deref(), io).map_err(Opened::Refused)?;
-    let mut conn = Conn::open(&endpoint.path)
-        .map_err(|e| Opened::Refused(format!("Momo is not running ({e})")))?;
+    let endpoint = read_endpoint(command.socket.as_deref(), io)
+        .map_err(|message| Opened::Refused(Refused::of(message)))?;
+    let mut conn = Conn::open(&endpoint.path).map_err(|e| {
+        Opened::Refused(Refused {
+            reason: if e.kind() == std::io::ErrorKind::PermissionDenied {
+                "socket_denied"
+            } else {
+                "app_not_running"
+            },
+            message: format!("Momo is not running ({e})"),
+        })
+    })?;
     let caller = command
         .caller
         .as_deref()

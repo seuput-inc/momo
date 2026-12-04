@@ -8,7 +8,7 @@ use crate::number::{is_integer, js_number, js_trim, to_json};
 use crate::protocol::WAIT_UNTIL;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Kind {
+pub enum Kind {
     /// A string.
     S,
     /// A boolean.
@@ -17,6 +17,79 @@ enum Kind {
     N,
     /// A string given any number of times.
     M,
+}
+
+impl Kind {
+    /// The type `agent-context` reports.
+    pub fn name(self) -> &'static str {
+        match self {
+            Kind::S => "string",
+            Kind::B => "boolean",
+            Kind::N => "number",
+            Kind::M => "string[]",
+        }
+    }
+}
+
+/// Who may run a command, as `agent-context` reports it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Scope {
+    /// Answered by the CLI itself: no running Momo, socket or token.
+    Offline,
+    /// Any process on this computer, through the control socket as a self-declared outside caller.
+    OutsideCli,
+    /// Through the socket too, but the tool works only from a bot's chat folder.
+    BotOnly,
+}
+
+impl Scope {
+    pub fn name(self) -> &'static str {
+        match self {
+            Scope::Offline => "offline",
+            Scope::OutsideCli => "outside-cli",
+            Scope::BotOnly => "bot-only",
+        }
+    }
+}
+
+/// What a file flag stands in for.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Replaces {
+    /// The positional at this index (its name as the usage shows it).
+    Positional(usize, &'static str),
+    /// Another flag.
+    Flag(&'static str),
+}
+
+/// A flag that reads a message from a file (`-`: stdin) in place of a positional or a literal flag, so multi-line
+/// text never goes through a shell's quoting (PowerShell's above all).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct FileFlag {
+    pub flag: &'static str,
+    pub replaces: Replaces,
+    /// Where the text goes in the request body.
+    pub target: &'static [&'static str],
+}
+
+/// A file `run` reads into the body at `target` before sending it.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct FileInput {
+    pub path: String,
+    pub target: &'static [&'static str],
+}
+
+/// What `run` makes of an answer beyond printing it.
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
+pub enum Render {
+    #[default]
+    Plain,
+    /// `worktree ps`: the tool's JSON text as a table, or the document itself with `--json`.
+    Worktrees,
+    /// `worktree show`: one row the selector names, or a structured refusal.
+    WorktreeShow {
+        selector: String,
+        device: Option<String>,
+    },
 }
 
 /// `-` was given: `run` reads stdin and puts it at `path` of the body (parsed as JSON when `json`).
@@ -28,8 +101,12 @@ pub struct StdinTarget {
 
 #[derive(Clone, PartialEq, Debug)]
 pub struct RunCommand {
+    pub name: &'static str,
+    pub scope: Scope,
     pub body: Map<String, Value>,
     pub stdin: Option<StdinTarget>,
+    pub file: Option<FileInput>,
+    pub render: Render,
     pub socket: Option<String>,
     pub caller: Option<String>,
     pub json: bool,
@@ -106,6 +183,17 @@ impl Parsed {
 struct Built {
     body: Map<String, Value>,
     stdin: Option<StdinTarget>,
+    render: Render,
+}
+
+impl Built {
+    fn of(body: Map<String, Value>) -> Built {
+        Built {
+            body,
+            stdin: None,
+            render: Render::Plain,
+        }
+    }
 }
 
 type Build = fn(&Parsed) -> Result<Built, String>;
@@ -114,10 +202,21 @@ pub struct Spec {
     pub name: &'static str,
     pub usage: &'static str,
     pub summary: &'static str,
-    flags: &'static [(&'static str, Kind)],
-    min: usize,
-    max: usize,
+    pub flags: &'static [(&'static str, Kind)],
+    pub min: usize,
+    pub max: usize,
     build: Build,
+    pub scope: Scope,
+    /// The `momo_*` tool it reaches (`*`: any; empty: a socket method or a local command).
+    pub tool: &'static str,
+    /// Its positionals as the usage names them (`[X]` optional, `X...` repeated).
+    pub positionals: &'static [&'static str],
+    /// The first positional's choices, the same list its builder checks.
+    pub actions: &'static [&'static str],
+    pub aliases: &'static [&'static str],
+    pub files: &'static [FileFlag],
+    /// Flag pairs that exclude each other.
+    pub exclusive: &'static [(&'static str, &'static str)],
 }
 
 fn body(value: Value) -> Map<String, Value> {
@@ -128,10 +227,9 @@ fn body(value: Value) -> Map<String, Value> {
 }
 
 fn tool(name: &str, args: impl Into<Value>) -> Built {
-    Built {
-        body: body(json!({ "method": "tool", "tool": name, "args": args.into() })),
-        stdin: None,
-    }
+    Built::of(body(
+        json!({ "method": "tool", "tool": name, "args": args.into() }),
+    ))
 }
 
 fn with_stdin(mut built: Built, path: &'static [&'static str], json: bool) -> Built {
@@ -267,10 +365,7 @@ fn build_send(p: &Parsed) -> Result<Built, String> {
         wait_fields(&mut wait, until, timeout);
         b.insert("wait".into(), wait.into());
     }
-    let built = Built {
-        body: b,
-        stdin: None,
-    };
+    let built = Built::of(b);
     Ok(if stdin {
         with_stdin(built, &["message"], false)
     } else {
@@ -285,17 +380,13 @@ fn build_wait(p: &Parsed) -> Result<Built, String> {
     b.insert("method".into(), "wait".into());
     b.insert("session".into(), p.pos(0).unwrap_or_default().into());
     wait_fields(&mut b, until, p.num("timeout"));
-    Ok(Built {
-        body: b,
-        stdin: None,
-    })
+    Ok(Built::of(b))
 }
 
 fn build_state(p: &Parsed) -> Result<Built, String> {
-    Ok(Built {
-        body: body(json!({ "method": "state", "session": p.pos(0).unwrap_or_default() })),
-        stdin: None,
-    })
+    Ok(Built::of(body(
+        json!({ "method": "state", "session": p.pos(0).unwrap_or_default() }),
+    )))
 }
 
 fn build_result(p: &Parsed) -> Result<Built, String> {
@@ -319,9 +410,6 @@ fn build_read(p: &Parsed) -> Result<Built, String> {
 }
 
 fn build_answer(p: &Parsed) -> Result<Built, String> {
-    if p.bool("approve") && p.bool("deny") {
-        return Err("--approve and --deny exclude each other".into());
-    }
     let mut a = session(p);
     p.args_into(&mut a, &["request", "choice"]);
     if p.bool("approve") {
@@ -399,9 +487,12 @@ fn build_report(p: &Parsed) -> Result<Built, String> {
     Ok(text_arg(p.pos(1), "momo_report", a, &["args", "text"]))
 }
 
+const SCHEDULE_ACTIONS: &[&str] = &["create", "list", "cancel"];
+const AUTOPILOT_ACTIONS: &[&str] = &["start", "status", "stop"];
+
 fn build_schedule(p: &Parsed) -> Result<Built, String> {
     let action = p.pos(0).unwrap_or_default();
-    one_of(Some(action), &["create", "list", "cancel"], "action")?;
+    one_of(Some(action), SCHEDULE_ACTIONS, "action")?;
     let mut a = Map::new();
     a.insert("action".into(), action.into());
     p.args_into(
@@ -443,7 +534,7 @@ fn build_schedule(p: &Parsed) -> Result<Built, String> {
 
 fn build_autopilot(p: &Parsed) -> Result<Built, String> {
     let action = p.pos(0).unwrap_or_default();
-    one_of(Some(action), &["start", "status", "stop"], "action")?;
+    one_of(Some(action), AUTOPILOT_ACTIONS, "action")?;
     one_of(p.str("ship"), &["commit", "push", "release"], "ship")?;
     let mut a = Map::new();
     a.insert("action".into(), action.into());
@@ -532,6 +623,9 @@ fn build_bot(p: &Parsed) -> Result<Built, String> {
             &["every", "every-day", "focus"],
         ),
         "rename" => action_shape(p, "bot", &["BOT", "NAME"], &[]),
+        "hand" if p.str("text-file").is_some() => {
+            action_shape(p, "bot", &["BOT", "SESSION"], &["text-file"])
+        }
         "hand" => action_shape(p, "bot", &["BOT", "SESSION", "TEXT"], &[]),
         _ => action_shape(p, "bot", &["BOT"], &[]),
     };
@@ -545,9 +639,6 @@ fn build_bot(p: &Parsed) -> Result<Built, String> {
     match action {
         "create" => p.args_into(&mut a, &["folder", "model"]),
         "set" => {
-            if p.bool("auto-approve") && p.bool("no-auto-approve") {
-                return Err("--auto-approve and --no-auto-approve exclude each other".into());
-            }
             p.args_into(&mut a, &["model", "auto-approve", "stale-days", "reach"]);
             if p.bool("no-auto-approve") {
                 a.insert("auto_approve".into(), false.into());
@@ -627,6 +718,9 @@ fn build_item(p: &Parsed) -> Result<Built, String> {
             ],
         ),
         "withdraw" | "self_decide" => action_shape(p, "item", &["ITEM"], &["question", "note"]),
+        "comment" if p.str("text-file").is_some() => {
+            action_shape(p, "item", &["ITEM"], &["text-file"])
+        }
         "comment" => action_shape(p, "item", &["ITEM", "TEXT"], &[]),
         "done" | "cancel" => action_shape(p, "item", &["ITEM"], &["note"]),
         "link" => action_shape(p, "item", &["ITEM"], ITEM_LINKS),
@@ -714,13 +808,112 @@ fn build_call(p: &Parsed) -> Result<Built, String> {
 }
 
 fn build_events(_: &Parsed) -> Result<Built, String> {
-    Ok(Built {
-        body: body(json!({ "method": "subscribe" })),
-        stdin: None,
-    })
+    Ok(Built::of(body(json!({ "method": "subscribe" }))))
+}
+
+pub const WORKTREE_ACTIONS: &[&str] = &["ps", "show"];
+/// How far back `worktree ps` looks unless `--since` says otherwise (`all`: no limit).
+pub const WORKTREE_SINCE: &str = "7d";
+/// The rows `worktree show` resolves a selector among (the tool's maximum).
+pub const WORKTREE_SHOW_ROWS: u32 = 100;
+
+/// `30m`, `2h`, `7d`, `1w`, `90s`: what the core's `since` accepts.
+pub fn is_age(text: &str) -> bool {
+    let digits = text.trim_end_matches(['s', 'm', 'h', 'd', 'w']);
+    text.len() == digits.len() + 1
+        && (1..=9).contains(&digits.len())
+        && digits.bytes().all(|b| b.is_ascii_digit())
+}
+
+fn build_worktree(p: &Parsed) -> Result<Built, String> {
+    let action = p.pos(0).unwrap_or_default();
+    one_of(Some(action), WORKTREE_ACTIONS, "action")?;
+    let mut a = Map::new();
+    a.insert("scope".into(), "worktrees".into());
+    let built = if action == "ps" {
+        action_shape(p, "worktree", &[], &["since", "device", "repo", "limit"])?;
+        let since = p.str("since").unwrap_or(WORKTREE_SINCE);
+        if since != "all" {
+            if !is_age(since) {
+                return Err("--since is an age such as 30m, 2h, 7d or 1w, or all".into());
+            }
+            a.insert("since".into(), since.into());
+        }
+        p.args_into(&mut a, &["device"]);
+        if let Some(repo) = p.str("repo") {
+            a.insert("folder".into(), repo.into());
+        }
+        p.args_into(&mut a, &["limit"]);
+        let mut built = tool("momo_sessions", a);
+        built.render = Render::Worktrees;
+        built
+    } else {
+        action_shape(p, "worktree", &["SELECTOR"], &["device"])?;
+        p.args_into(&mut a, &["device"]);
+        a.insert("limit".into(), WORKTREE_SHOW_ROWS.into());
+        let mut built = tool("momo_sessions", a);
+        built.render = Render::WorktreeShow {
+            selector: p.pos(1).unwrap_or_default().to_owned(),
+            device: p.str("device").map(str::to_owned),
+        };
+        built
+    };
+    Ok(built)
+}
+
+pub const SKILLS_ACTIONS: &[&str] = &["list", "get"];
+
+fn build_skills(p: &Parsed) -> Result<Built, String> {
+    let action = p.pos(0).unwrap_or_default();
+    one_of(Some(action), SKILLS_ACTIONS, "action")?;
+    if action == "list" {
+        action_shape(p, "skills", &[], &[])?;
+    } else {
+        action_shape(
+            p,
+            "skills",
+            &["TOPIC"],
+            &["reference", "references", "full"],
+        )?;
+    }
+    let mut b = Map::new();
+    b.insert("method".into(), "skills".into());
+    b.insert("action".into(), action.into());
+    if let Some(topic) = p.pos(1) {
+        b.insert("topic".into(), topic.into());
+    }
+    p.args_into(&mut b, &["reference", "references", "full"]);
+    Ok(Built::of(b))
+}
+
+fn build_agent_context(p: &Parsed) -> Result<Built, String> {
+    for name in &p.pos {
+        if spec(name).is_none() && local_spec(name).is_none() {
+            return Err(format!("unknown command \"{name}\""));
+        }
+    }
+    Ok(Built::of(body(
+        json!({ "method": "agent-context", "commands": p.pos }),
+    )))
+}
+
+/// A command the checks crate answers before the table here is read (`run`, `heavy`, `check`, `keep`, `checks`).
+pub fn local_spec(name: &str) -> Option<&'static momo_checks::cli::LocalSpec> {
+    momo_checks::cli::LOCAL_SPECS
+        .iter()
+        .find(|spec| spec.name == name)
 }
 
 use Kind::{B, M, N, S};
+use Scope::{BotOnly, Offline, OutsideCli};
+
+const fn file(flag: &'static str, replaces: Replaces, target: &'static [&'static str]) -> FileFlag {
+    FileFlag {
+        flag,
+        replaces,
+        target,
+    }
+}
 
 pub static SPECS: &[Spec] = &[
     Spec {
@@ -739,10 +932,17 @@ pub static SPECS: &[Spec] = &[
         min: 0,
         max: 0,
         build: build_sessions,
+        scope: OutsideCli,
+        tool: "momo_sessions",
+        positionals: &[],
+        actions: &[],
+        aliases: &[],
+        files: &[],
+        exclusive: &[],
     },
     Spec {
         name: "open",
-        usage: "open [MESSAGE|-] [--folder F] [--device D] [--model M] [--mode goal] [--worktree [--branch B] [--base REF]] [--reopen ID [--restore]] [--show background|focus|split-right|split-down]",
+        usage: "open [MESSAGE|-] [--prompt-file PATH|-] [--folder F] [--device D] [--model M] [--mode goal] [--worktree [--branch B] [--base REF]] [--reopen ID [--restore]] [--show background|focus|split-right|split-down]",
         summary: "Open a session (momo_session_open); MESSAGE `-` reads stdin.",
         flags: &[
             ("folder", S),
@@ -755,14 +955,26 @@ pub static SPECS: &[Spec] = &[
             ("reopen", S),
             ("restore", B),
             ("show", S),
+            ("prompt-file", S),
         ],
         min: 0,
         max: 1,
         build: build_open,
+        scope: OutsideCli,
+        tool: "momo_session_open",
+        positionals: &["[MESSAGE|-]"],
+        actions: &[],
+        aliases: &[],
+        files: &[file(
+            "prompt-file",
+            Replaces::Positional(0, "MESSAGE"),
+            &["args", "message"],
+        )],
+        exclusive: &[],
     },
     Spec {
         name: "send",
-        usage: "send SESSION MESSAGE|- [--request-id ID] [--force] [--wait] [--until idle|blocked|done|any] [--timeout SECONDS]",
+        usage: "send SESSION MESSAGE|- [--text-file PATH|-] [--request-id ID] [--force] [--wait] [--until idle|blocked|done|any] [--timeout SECONDS]",
         summary: "Message a session; --wait returns after its turn. Refused while it waits on the person unless --force.",
         flags: &[
             ("request-id", S),
@@ -770,10 +982,22 @@ pub static SPECS: &[Spec] = &[
             ("wait", B),
             ("until", S),
             ("timeout", N),
+            ("text-file", S),
         ],
         min: 2,
         max: 2,
         build: build_send,
+        scope: OutsideCli,
+        tool: "momo_session_send",
+        positionals: &["SESSION", "MESSAGE|-"],
+        actions: &[],
+        aliases: &[],
+        files: &[file(
+            "text-file",
+            Replaces::Positional(1, "MESSAGE"),
+            &["message"],
+        )],
+        exclusive: &[],
     },
     Spec {
         name: "wait",
@@ -783,6 +1007,13 @@ pub static SPECS: &[Spec] = &[
         min: 1,
         max: 1,
         build: build_wait,
+        scope: OutsideCli,
+        tool: "",
+        positionals: &["SESSION"],
+        actions: &[],
+        aliases: &[],
+        files: &[],
+        exclusive: &[],
     },
     Spec {
         name: "state",
@@ -792,6 +1023,13 @@ pub static SPECS: &[Spec] = &[
         min: 1,
         max: 1,
         build: build_state,
+        scope: OutsideCli,
+        tool: "",
+        positionals: &["SESSION"],
+        actions: &[],
+        aliases: &[],
+        files: &[],
+        exclusive: &[],
     },
     Spec {
         name: "result",
@@ -801,6 +1039,13 @@ pub static SPECS: &[Spec] = &[
         min: 1,
         max: usize::MAX,
         build: build_result,
+        scope: OutsideCli,
+        tool: "momo_session_result",
+        positionals: &["SESSION..."],
+        actions: &[],
+        aliases: &[],
+        files: &[],
+        exclusive: &[],
     },
     Spec {
         name: "read",
@@ -810,10 +1055,17 @@ pub static SPECS: &[Spec] = &[
         min: 1,
         max: 1,
         build: build_read,
+        scope: OutsideCli,
+        tool: "momo_session_read",
+        positionals: &["SESSION"],
+        actions: &[],
+        aliases: &[],
+        files: &[],
+        exclusive: &[],
     },
     Spec {
         name: "answer",
-        usage: "answer SESSION [--request ID] [--choice TEXT] [--approve | --deny] [--text TEXT|-] [--answers JSON]",
+        usage: "answer SESSION [--request ID] [--choice TEXT] [--approve | --deny] [--text TEXT|- | --text-file PATH|-] [--answers JSON]",
         summary: "Answer a session's question or approval (momo_session_answer).",
         flags: &[
             ("request", S),
@@ -822,10 +1074,18 @@ pub static SPECS: &[Spec] = &[
             ("deny", B),
             ("text", S),
             ("answers", S),
+            ("text-file", S),
         ],
         min: 1,
         max: 1,
         build: build_answer,
+        scope: OutsideCli,
+        tool: "momo_session_answer",
+        positionals: &["SESSION"],
+        actions: &[],
+        aliases: &[],
+        files: &[file("text-file", Replaces::Flag("text"), &["args", "text"])],
+        exclusive: &[("approve", "deny")],
     },
     Spec {
         name: "stop",
@@ -835,6 +1095,13 @@ pub static SPECS: &[Spec] = &[
         min: 1,
         max: 1,
         build: build_stop,
+        scope: OutsideCli,
+        tool: "momo_session_stop",
+        positionals: &["SESSION"],
+        actions: &[],
+        aliases: &[],
+        files: &[],
+        exclusive: &[],
     },
     Spec {
         name: "show",
@@ -844,15 +1111,29 @@ pub static SPECS: &[Spec] = &[
         min: 1,
         max: 1,
         build: build_show,
+        scope: OutsideCli,
+        tool: "momo_tab_focus",
+        positionals: &["SESSION"],
+        actions: &[],
+        aliases: &[],
+        files: &[],
+        exclusive: &[],
     },
     Spec {
         name: "notify",
-        usage: "notify TITLE [--body TEXT]",
+        usage: "notify TITLE [--body TEXT | --body-file PATH|-]",
         summary: "Raise a notification for the person (momo_notify).",
-        flags: &[("body", S)],
+        flags: &[("body", S), ("body-file", S)],
         min: 1,
         max: 1,
         build: build_notify,
+        scope: OutsideCli,
+        tool: "momo_notify",
+        positionals: &["TITLE"],
+        actions: &[],
+        aliases: &[],
+        files: &[file("body-file", Replaces::Flag("body"), &["args", "body"])],
+        exclusive: &[],
     },
     Spec {
         name: "compare",
@@ -862,6 +1143,13 @@ pub static SPECS: &[Spec] = &[
         min: 0,
         max: usize::MAX,
         build: build_compare,
+        scope: OutsideCli,
+        tool: "momo_compare",
+        positionals: &["[SESSION...]"],
+        actions: &[],
+        aliases: &[],
+        files: &[],
+        exclusive: &[],
     },
     Spec {
         name: "merge",
@@ -871,10 +1159,17 @@ pub static SPECS: &[Spec] = &[
         min: 1,
         max: 1,
         build: build_merge,
+        scope: OutsideCli,
+        tool: "momo_merge",
+        positionals: &["SESSION"],
+        actions: &[],
+        aliases: &[],
+        files: &[],
+        exclusive: &[],
     },
     Spec {
         name: "report",
-        usage: "report KIND TEXT|- [--file F]... [--pass CMD]... [--fail CMD]... [--to SESSION] [--dispatch ID] [--id ID]",
+        usage: "report KIND TEXT|- [--text-file PATH|-] [--file F]... [--pass CMD]... [--fail CMD]... [--to SESSION] [--dispatch ID] [--id ID]",
         summary: "Send a report (momo_report): kind progress, done, blocked, question, review or note.",
         flags: &[
             ("file", M),
@@ -883,14 +1178,26 @@ pub static SPECS: &[Spec] = &[
             ("to", S),
             ("dispatch", S),
             ("id", S),
+            ("text-file", S),
         ],
         min: 2,
         max: 2,
         build: build_report,
+        scope: OutsideCli,
+        tool: "momo_report",
+        positionals: &["KIND", "TEXT|-"],
+        actions: &[],
+        aliases: &[],
+        files: &[file(
+            "text-file",
+            Replaces::Positional(1, "TEXT"),
+            &["args", "text"],
+        )],
+        exclusive: &[],
     },
     Spec {
         name: "schedule",
-        usage: "schedule create|list|cancel [--name N] [--prompt TEXT|-] [--folder F] [--every-minutes N | --daily-at HH:MM [--days 0,1,..]] [--model M] [--id ID] [--device D]",
+        usage: "schedule create|list|cancel [--name N] [--prompt TEXT|- | --prompt-file PATH|-] [--folder F] [--every-minutes N | --daily-at HH:MM [--days 0,1,..]] [--model M] [--id ID] [--device D]",
         summary: "Recurring runs (momo_schedule).",
         flags: &[
             ("name", S),
@@ -902,10 +1209,22 @@ pub static SPECS: &[Spec] = &[
             ("model", S),
             ("id", S),
             ("device", S),
+            ("prompt-file", S),
         ],
         min: 1,
         max: 1,
         build: build_schedule,
+        scope: OutsideCli,
+        tool: "momo_schedule",
+        positionals: &["create|list|cancel"],
+        actions: SCHEDULE_ACTIONS,
+        aliases: &[],
+        files: &[file(
+            "prompt-file",
+            Replaces::Flag("prompt"),
+            &["args", "prompt"],
+        )],
+        exclusive: &[],
     },
     Spec {
         name: "autopilot",
@@ -923,10 +1242,17 @@ pub static SPECS: &[Spec] = &[
         min: 1,
         max: 2,
         build: build_autopilot,
+        scope: OutsideCli,
+        tool: "momo_autopilot",
+        positionals: &["start|status|stop", "[SESSION]"],
+        actions: AUTOPILOT_ACTIONS,
+        aliases: &[],
+        files: &[],
+        exclusive: &[],
     },
     Spec {
         name: "bot",
-        usage: "bot ACTION [ARGS]; ACTION is create NAME [--folder F] [--model M] | list | pause BOT | resume BOT | set BOT [--model M] [--auto-approve | --no-auto-approve] [--stale-days N] [--reach DEVICE]... | rename BOT NAME | look-around BOT on|off [--every every-4h|every-2h|twice-daily|mornings] [--every-day] [--focus TEXT] | hand BOT SESSION TEXT|-",
+        usage: "bot ACTION [ARGS]; ACTION is create NAME [--folder F] [--model M] | list | pause BOT | resume BOT | set BOT [--model M] [--auto-approve | --no-auto-approve] [--stale-days N] [--reach DEVICE]... | rename BOT NAME | look-around BOT on|off [--every every-4h|every-2h|twice-daily|mornings] [--every-day] [--focus TEXT] | hand BOT SESSION TEXT|-|--text-file PATH|-",
         summary: "Bots: a folder whose sessions are its chats (momo_bot). --model \"\" clears it, --stale-days 0 is never.",
         flags: &[
             ("folder", S),
@@ -938,14 +1264,26 @@ pub static SPECS: &[Spec] = &[
             ("every", S),
             ("every-day", B),
             ("focus", S),
+            ("text-file", S),
         ],
         min: 1,
         max: 4,
         build: build_bot,
+        scope: OutsideCli,
+        tool: "momo_bot",
+        positionals: &["ACTION", "[ARGS]"],
+        actions: BOT_ACTIONS,
+        aliases: &[],
+        files: &[file(
+            "text-file",
+            Replaces::Positional(3, "TEXT"),
+            &["args", "text"],
+        )],
+        exclusive: &[("auto-approve", "no-auto-approve")],
     },
     Spec {
         name: "item",
-        usage: "item ACTION [ARGS]; ACTION is add TITLE [--description D|-] [--done-means D] [--status S] | set ITEM [--status S] [--title T] [--description D|-] [--ask Q] [--option O]... [--recommended N] [--wait W] [--until ISO] [--snooze-until ISO] | withdraw ITEM --question ID --note WHY | self_decide ITEM --question ID --note DECISION | comment ITEM TEXT|- | done ITEM [--note N] | cancel ITEM [--note N] | link ITEM --url U|--file F|--session S|--pr P | list [--status S] | show ITEM",
+        usage: "item ACTION [ARGS]; ACTION is add TITLE [--description D|-] [--done-means D] [--status S] | set ITEM [--status S] [--title T] [--description D|-] [--ask Q] [--option O]... [--recommended N] [--wait W] [--until ISO] [--snooze-until ISO] | withdraw ITEM --question ID --note WHY | self_decide ITEM --question ID --note DECISION | comment ITEM TEXT|-|--text-file PATH|- | done ITEM [--note N] | cancel ITEM [--note N] | link ITEM --url U|--file F|--session S|--pr P | list [--status S] | show ITEM",
         summary: "A bot's work items (momo_item); ITEM is its number or id, S planned, working, waiting, needs_you, done or canceled.",
         flags: &[
             ("description", S),
@@ -964,10 +1302,22 @@ pub static SPECS: &[Spec] = &[
             ("file", S),
             ("session", S),
             ("pr", S),
+            ("text-file", S),
         ],
         min: 1,
         max: 3,
         build: build_item,
+        scope: BotOnly,
+        tool: "momo_item",
+        positionals: &["ACTION", "[ARGS]"],
+        actions: ITEM_ACTIONS,
+        aliases: &[],
+        files: &[file(
+            "text-file",
+            Replaces::Positional(2, "TEXT"),
+            &["args", "text"],
+        )],
+        exclusive: &[],
     },
     Spec {
         name: "app",
@@ -977,6 +1327,13 @@ pub static SPECS: &[Spec] = &[
         min: 1,
         max: 2,
         build: build_app,
+        scope: OutsideCli,
+        tool: "momo_app",
+        positionals: &["list|ACTION", "[JSON|-]"],
+        actions: &[],
+        aliases: &[],
+        files: &[],
+        exclusive: &[],
     },
     Spec {
         name: "call",
@@ -986,6 +1343,13 @@ pub static SPECS: &[Spec] = &[
         min: 1,
         max: 2,
         build: build_call,
+        scope: OutsideCli,
+        tool: "*",
+        positionals: &["TOOL", "[JSON|-]"],
+        actions: &[],
+        aliases: &[],
+        files: &[],
+        exclusive: &[],
     },
     Spec {
         name: "events",
@@ -995,11 +1359,72 @@ pub static SPECS: &[Spec] = &[
         min: 0,
         max: 0,
         build: build_events,
+        scope: OutsideCli,
+        tool: "",
+        positionals: &[],
+        actions: &[],
+        aliases: &[],
+        files: &[],
+        exclusive: &[],
+    },
+    Spec {
+        name: "worktree",
+        usage: "worktree ps|show [SELECTOR] [--since AGE|all] [--device D] [--repo TEXT] [--limit N]",
+        summary: "Checkouts sessions ran in, on this computer and paired devices, newest first (read-only). `ps` lists them with a copyable address; `show ADDRESS` reads one.",
+        flags: &[("since", S), ("device", S), ("repo", S), ("limit", N)],
+        min: 1,
+        max: 2,
+        build: build_worktree,
+        scope: OutsideCli,
+        tool: "momo_sessions",
+        positionals: &["ps|show", "[SELECTOR]"],
+        actions: WORKTREE_ACTIONS,
+        aliases: &["worktrees"],
+        files: &[],
+        exclusive: &[],
+    },
+    Spec {
+        name: "skills",
+        usage: "skills list|get [TOPIC] [--reference NAME] [--references] [--full]",
+        summary: "Momo's built-in skills and their references, as this binary ships them (works without Momo).",
+        flags: &[("reference", S), ("references", B), ("full", B)],
+        min: 1,
+        max: 2,
+        build: build_skills,
+        scope: Offline,
+        tool: "",
+        positionals: &["list|get", "[TOPIC]"],
+        actions: SKILLS_ACTIONS,
+        aliases: &[],
+        files: &[],
+        exclusive: &[
+            ("reference", "references"),
+            ("reference", "full"),
+            ("references", "full"),
+        ],
+    },
+    Spec {
+        name: "agent-context",
+        usage: "agent-context [COMMAND...]",
+        summary: "Every command's flags, scope and exit codes as data (--json), plus the running app's actions and devices when Momo runs.",
+        flags: &[],
+        min: 0,
+        max: usize::MAX,
+        build: build_agent_context,
+        scope: Offline,
+        tool: "",
+        positionals: &["[COMMAND...]"],
+        actions: &[],
+        aliases: &[],
+        files: &[],
+        exclusive: &[],
     },
 ];
 
 pub fn spec(name: &str) -> Option<&'static Spec> {
-    SPECS.iter().find(|spec| spec.name == name)
+    SPECS
+        .iter()
+        .find(|spec| spec.name == name || spec.aliases.contains(&name))
 }
 
 const GLOBAL_FLAGS: &str = "[--json] [--socket PATH] [--caller NAME]";
@@ -1018,13 +1443,16 @@ pub fn help_text(topic: Option<&str>) -> String {
         "momo: drive a running Momo from a terminal, a script or another agent. Works inside or outside Momo.\n\n",
     );
     out.push_str(&format!("Usage: momo <command> [args] {GLOBAL_FLAGS}\n\n"));
-    for spec in SPECS {
+    for spec in SPECS.iter().filter(|spec| spec.scope != Scope::Offline) {
         out.push_str(&format!("  {:<10}{}\n", spec.name, spec.summary));
     }
     out.push_str("\nWithout a running Momo:\n");
-    out.push_str(momo_checks::cli::HELP);
+    out.push_str(&momo_checks::cli::help());
+    for spec in SPECS.iter().filter(|spec| spec.scope == Scope::Offline) {
+        out.push_str(&format!("  {:<10}{}\n", spec.name, spec.summary));
+    }
     out.push_str("  help      `momo help <command>` shows a command's flags.\n\n");
-    out.push_str("A message argument of `-` reads it from stdin. --json prints the raw result (or {ok:false,error}) as JSON.\n");
+    out.push_str("A message argument of `-` reads it from stdin; --prompt-file, --text-file and --body-file read it from a UTF-8\nfile (or `-`), the safe way from PowerShell. --json prints the raw result (or {ok:false,error} with nextSteps) as JSON.\n");
     out.push_str("Exit codes: 0 ok, 1 failed (tool error, agent_blocked, timeout, session_gone, events_lost), 2 usage, 3 Momo not running or refused.\n");
     out
 }
@@ -1174,7 +1602,7 @@ fn parse_command(spec: &Spec, rest: &[String]) -> Result<Command, String> {
         return Ok(Command::Help(Some(spec.name.into())));
     }
 
-    let mut v = HashMap::new();
+    let mut v: HashMap<&'static str, Flag> = HashMap::new();
     for (flag, kind) in spec.flags {
         let Some(value) = options.raw.remove(flag) else {
             continue;
@@ -1191,7 +1619,39 @@ fn parse_command(spec: &Spec, rest: &[String]) -> Result<Command, String> {
         };
         v.insert(*flag, value);
     }
-    if positionals.len() < spec.min {
+    for (a, b) in spec.exclusive {
+        if v.contains_key(a) && v.contains_key(b) {
+            return Err(format!("--{a} and --{b} exclude each other"));
+        }
+    }
+    let mut min = spec.min;
+    let mut file = None;
+    for flag in spec.files {
+        let Some(Flag::Str(path)) = v.get(flag.flag) else {
+            continue;
+        };
+        match flag.replaces {
+            Replaces::Positional(at, name) => {
+                if positionals.len() > at {
+                    return Err(format!("{name} and --{} exclude each other", flag.flag));
+                }
+                min = min.min(at);
+            }
+            Replaces::Flag(other) => {
+                if v.contains_key(other) {
+                    return Err(format!("--{other} and --{} exclude each other", flag.flag));
+                }
+            }
+        }
+        if path.is_empty() {
+            return Err(format!("--{} needs a file path, or - for stdin", flag.flag));
+        }
+        file = Some(FileInput {
+            path: path.clone(),
+            target: flag.target,
+        });
+    }
+    if positionals.len() < min {
         let what = spec
             .usage
             .split_whitespace()
@@ -1210,9 +1670,23 @@ fn parse_command(spec: &Spec, rest: &[String]) -> Result<Command, String> {
         v,
         pos: positionals,
     })?;
+    let (stdin, file) = match file {
+        Some(FileInput { path, target }) if path == "-" => (
+            Some(StdinTarget {
+                path: target,
+                json: false,
+            }),
+            None,
+        ),
+        file => (built.stdin, file),
+    };
     Ok(Command::Run(RunCommand {
+        name: spec.name,
+        scope: spec.scope,
         body: built.body,
-        stdin: built.stdin,
+        stdin,
+        file,
+        render: built.render,
         socket: options.socket,
         caller: options.caller,
         json: options.json,
@@ -1882,6 +2356,341 @@ mod tests {
                 }
                 other => panic!("{args:?} is not a usage error: {other:?}"),
             }
+        }
+    }
+
+    /// The shortest argv `spec` parses: its first action, then placeholders until it is enough.
+    fn sample(spec: &Spec) -> Vec<String> {
+        let mut args = vec![spec.name.to_owned()];
+        if let Some(action) = spec.actions.first() {
+            args.push((*action).to_owned());
+        }
+        for _ in 0..5 {
+            if matches!(parse(&args), Command::Run(_)) {
+                return args;
+            }
+            args.push("x".into());
+        }
+        panic!("{} parses nothing", spec.name);
+    }
+
+    #[test]
+    fn every_schema_flag_is_one_the_parser_takes() {
+        for spec in SPECS {
+            let base = sample(spec);
+            for (flag, kind) in spec.flags {
+                let mut args = base.clone();
+                args.push(format!("--{flag}"));
+                if *kind != B {
+                    args.push(if *kind == N { "1".into() } else { "x".into() });
+                }
+                if let Command::Usage(message) = parse(&args) {
+                    assert!(
+                        !message.starts_with("Unknown option"),
+                        "{args:?}: {message}"
+                    );
+                }
+            }
+            let mut args = base.clone();
+            args.push("--not-a-flag".into());
+            match parse(&args) {
+                Command::Usage(message) => {
+                    assert!(message.starts_with("Unknown option"), "{message}")
+                }
+                other => panic!("{args:?}: {other:?}"),
+            }
+            for (a, b) in spec.exclusive {
+                assert!(
+                    spec.flags.iter().any(|(f, _)| f == a)
+                        && spec.flags.iter().any(|(f, _)| f == b)
+                );
+            }
+            for file in spec.files {
+                assert!(
+                    spec.flags.contains(&(file.flag, S)),
+                    "{} --{}",
+                    spec.name,
+                    file.flag
+                );
+                if let Replaces::Flag(other) = file.replaces {
+                    assert!(spec.flags.iter().any(|(f, _)| *f == other));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_positionals_and_actions_are_the_parsers_own() {
+        for spec in SPECS {
+            for name in spec.positionals {
+                let bare = name.trim_matches(['[', ']']).trim_end_matches("...");
+                for part in bare.split('|').filter(|part| *part != "-") {
+                    assert!(spec.usage.contains(part), "{}: {part}", spec.name);
+                }
+            }
+            let required = spec
+                .positionals
+                .iter()
+                .filter(|name| !name.starts_with('['))
+                .count();
+            assert_eq!(required, spec.min, "{}", spec.name);
+            let open = spec
+                .positionals
+                .iter()
+                .any(|name| name.ends_with("...") || name.ends_with("...]") || *name == "[ARGS]");
+            if !open {
+                assert_eq!(spec.positionals.len(), spec.max, "{}", spec.name);
+            }
+            assert!(spec.usage.starts_with(&format!("{} ", spec.name)) || spec.usage == spec.name);
+            for action in spec.actions {
+                let mut args = vec![spec.name.to_owned(), (*action).to_owned()];
+                args.extend(["x".to_owned(), "y".to_owned(), "z".to_owned()]);
+                if let Command::Usage(message) = parse(&args) {
+                    assert!(!message.starts_with("--action is one of"), "{args:?}");
+                }
+            }
+            let bogus = vec![spec.name.to_owned(), "bogus-action".to_owned()];
+            if !spec.actions.is_empty() {
+                assert!(
+                    matches!(parse(&bogus), Command::Usage(m) if m.starts_with("--action is one of"))
+                );
+            }
+            for alias in spec.aliases {
+                assert_eq!(super::spec(alias).map(|s| s.name), Some(spec.name));
+            }
+            // The tool a command names is the one its request reaches.
+            if let Command::Run(run) = parse(&sample(spec)) {
+                let method = run.body["method"].as_str().unwrap_or_default();
+                match (method, spec.tool) {
+                    ("tool", "*") | ("tool", "momo_app") => {}
+                    ("tool", tool) => assert_eq!(run.body["tool"], tool, "{}", spec.name),
+                    ("send", tool) => assert_eq!(tool, "momo_session_send"),
+                    (_, tool) => assert_eq!(tool, "", "{}", spec.name),
+                }
+                assert_eq!(run.scope, spec.scope);
+            }
+        }
+        // Every command of before is still here, with the five the checks crate answers.
+        let names: Vec<&str> = SPECS.iter().map(|spec| spec.name).collect();
+        for name in [
+            "sessions",
+            "open",
+            "send",
+            "wait",
+            "state",
+            "result",
+            "read",
+            "answer",
+            "stop",
+            "show",
+            "notify",
+            "compare",
+            "merge",
+            "report",
+            "schedule",
+            "autopilot",
+            "bot",
+            "item",
+            "app",
+            "call",
+            "events",
+        ] {
+            assert!(names.contains(&name), "{name}");
+        }
+        for name in ["run", "heavy", "check", "keep", "checks"] {
+            assert!(local_spec(name).is_some() && spec(name).is_none(), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_file_flag_stands_in_for_the_text_and_never_beside_it() {
+        let file = |path: &str, target: &'static [&'static str]| {
+            Some(FileInput {
+                path: path.into(),
+                target,
+            })
+        };
+        let cases: Vec<(&[&str], &'static [&'static str])> = vec![
+            (&["send", "s1", "--text-file", "m.md"], &["message"]),
+            (
+                &["open", "--prompt-file", "m.md", "--worktree"],
+                &["args", "message"],
+            ),
+            (
+                &["report", "done", "--text-file", "m.md"],
+                &["args", "text"],
+            ),
+            (&["answer", "s1", "--text-file", "m.md"], &["args", "text"]),
+            (&["notify", "T", "--body-file", "m.md"], &["args", "body"]),
+            (
+                &["schedule", "create", "--prompt-file", "m.md"],
+                &["args", "prompt"],
+            ),
+            (
+                &["bot", "hand", "Ops", "s1", "--text-file", "m.md"],
+                &["args", "text"],
+            ),
+            (
+                &["item", "comment", "3", "--text-file", "m.md"],
+                &["args", "text"],
+            ),
+        ];
+        for (args, target) in cases {
+            let command = run(args);
+            assert_eq!(command.file, file("m.md", target), "{args:?}");
+            assert_eq!(command.stdin, None);
+        }
+        assert_eq!(
+            run(&["send", "s1", "--text-file", "m.md"]).body["message"],
+            ""
+        );
+        let hand = run(&["bot", "hand", "Ops", "s1", "--text-file", "m.md"]).body;
+        assert_eq!(
+            hand["args"],
+            json!({ "action": "hand", "bot": "Ops", "session": "s1" })
+        );
+        // `-` reads stdin into the same place.
+        let command = run(&["item", "comment", "3", "--text-file", "-"]);
+        assert_eq!(command.file, None);
+        assert_eq!(
+            command.stdin,
+            Some(StdinTarget {
+                path: &["args", "text"],
+                json: false
+            })
+        );
+        let refused: &[(&[&str], &str)] = &[
+            (
+                &["send", "s1", "hi", "--text-file", "m.md"],
+                "MESSAGE and --text-file exclude each other",
+            ),
+            (
+                &["send", "s1", "-", "--text-file", "m.md"],
+                "MESSAGE and --text-file exclude each other",
+            ),
+            (
+                &["open", "go", "--prompt-file", "m.md"],
+                "MESSAGE and --prompt-file exclude each other",
+            ),
+            (
+                &["answer", "s", "--text", "t", "--text-file", "m"],
+                "--text and --text-file exclude each other",
+            ),
+            (
+                &["notify", "T", "--body", "b", "--body-file", "m"],
+                "--body and --body-file exclude each other",
+            ),
+            (
+                &["bot", "hand", "Ops", "s1", "t", "--text-file", "m"],
+                "TEXT and --text-file exclude each other",
+            ),
+            (
+                &["item", "comment", "3", "t", "--text-file", "m"],
+                "TEXT and --text-file exclude each other",
+            ),
+            (
+                &["bot", "pause", "Ops", "--text-file", "m"],
+                "--text-file does not go with bot pause",
+            ),
+            (
+                &["send", "s1", "--text-file="],
+                "--text-file needs a file path, or - for stdin",
+            ),
+            (&["send", "s1"], "send needs SESSION"),
+        ];
+        for (args, want) in refused {
+            assert_eq!(
+                parse(&argv(args)),
+                Command::Usage((*want).into()),
+                "{args:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn worktree_reads_the_core_listing_and_never_opens_anything() {
+        let ps = run(&["worktree", "ps"]);
+        assert_eq!(
+            Value::Object(ps.body),
+            tool(
+                "momo_sessions",
+                json!({ "scope": "worktrees", "since": "7d" })
+            )
+        );
+        assert_eq!(ps.render, Render::Worktrees);
+        let ps = run(&[
+            "worktrees",
+            "ps",
+            "--since",
+            "all",
+            "--device",
+            "Mini",
+            "--repo",
+            "momo",
+            "--limit",
+            "5",
+        ]);
+        assert_eq!(
+            Value::Object(ps.body),
+            tool(
+                "momo_sessions",
+                json!({ "scope": "worktrees", "device": "Mini", "folder": "momo", "limit": 5 })
+            )
+        );
+        let show = run(&["worktree", "show", "d1:/repo/app", "--device", "d1"]);
+        assert_eq!(
+            Value::Object(show.body),
+            tool(
+                "momo_sessions",
+                json!({ "scope": "worktrees", "device": "d1", "limit": WORKTREE_SHOW_ROWS })
+            )
+        );
+        assert_eq!(
+            show.render,
+            Render::WorktreeShow {
+                selector: "d1:/repo/app".into(),
+                device: Some("d1".into())
+            }
+        );
+        for (args, want) in [
+            (&["worktree", "show"][..], "worktree show needs SELECTOR"),
+            (&["worktree", "ps", "x"], "worktree ps takes no argument"),
+            (
+                &["worktree", "show", "a", "--since", "1d"],
+                "--since does not go with worktree show",
+            ),
+            (
+                &["worktree", "ps", "--since", "soon"],
+                "--since is an age such as 30m, 2h, 7d or 1w, or all",
+            ),
+            (&["worktree", "rm"], "--action is one of ps, show"),
+        ] {
+            assert_eq!(parse(&argv(args)), Command::Usage(want.into()), "{args:?}");
+        }
+        assert!(is_age("30m") && is_age("1w") && !is_age("1") && !is_age("m") && !is_age("1.5h"));
+    }
+
+    #[test]
+    fn skills_and_agent_context_run_offline() {
+        let get = run(&["skills", "get", "momo", "--reference", "cli", "--json"]);
+        assert_eq!(get.scope, Scope::Offline);
+        assert_eq!(
+            Value::Object(get.body),
+            json!({ "method": "skills", "action": "get", "topic": "momo", "reference": "cli" })
+        );
+        let context = run(&["agent-context", "send", "check"]);
+        assert_eq!(context.scope, Scope::Offline);
+        assert_eq!(context.body["commands"], json!(["send", "check"]));
+        for (args, want) in [
+            (&["skills", "get"][..], "skills get needs TOPIC"),
+            (&["skills", "list", "x"], "skills list takes no argument"),
+            (
+                &["skills", "get", "momo", "--reference", "cli", "--full"],
+                "--reference and --full exclude each other",
+            ),
+            (&["agent-context", "nope"], "unknown command \"nope\""),
+        ] {
+            assert_eq!(parse(&argv(args)), Command::Usage(want.into()), "{args:?}");
         }
     }
 

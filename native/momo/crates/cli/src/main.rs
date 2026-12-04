@@ -3,12 +3,16 @@
 
 mod args;
 mod conn;
+mod discovery;
 mod endpoint;
+mod input;
 mod json;
 mod number;
 mod protocol;
 mod run;
+mod skills;
 mod sys;
+mod worktrees;
 
 use std::collections::HashMap;
 use std::io::{self, Write};

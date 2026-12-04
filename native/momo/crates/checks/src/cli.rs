@@ -20,22 +20,109 @@ pub const EXIT_USAGE: i32 = 2;
 /// A command that could not start, as a shell reports it.
 pub const EXIT_NOT_STARTED: i32 = 127;
 
-pub const HELP: &str = concat!(
-    "  run       `run --heavy [--all] [--] CMD [ARG...]`: run CMD under this computer's heavy limit (all slots with --all).\n",
-    "            Add --fresh-admission for a separate operation that must take its own lease.\n",
-    "            To reserve expected writes, set MOMO_WRITE_BYTES to a JSON object mapping absolute output paths to incremental bytes.\n",
-    "  heavy     `heavy limit off|auto` disables or restores this computer's slot and free-space checks before work starts.\n",
-    "            `heavy status [--json]` shows the limit, slots and queue. `heavy hold [--all]` holds slots until stdin closes\n",
-    "            or prints `unlimited` if no slot is required.\n",
-    "  check     `check [--full] [--light] [--release] [--] CMD [ARG...]`: run a test suite or check, reusing only results\n",
-    "            whose inputs are unchanged; survives Momo restarts. `check status [ID] [--all] [--json]`,\n",
-    "            `check attach [ID]`, `check cancel ID`.\n",
-    "  keep      `keep start DIR` runs the command DIR/spec.json names so it outlives the caller and Momo (output in\n",
-    "            DIR/output.log, exit code in DIR/exit); `keep cancel DIR` ends it.\n",
-    "  checks    `checks wait [ID]` blocks until a check run ends, then prints its judgment as JSON: verdict, each failed\n",
-    "            test with its first error, known flaky or not, what to do next (exit 0 green, 1 red, 4 unknown).\n",
-    "            `checks status` prints this computer's heavy pool and check runs, with who started each, as JSON.\n",
-);
+/// One local command as `momo help` and `momo agent-context` describe it. The parsers below are hand-written; the
+/// test `the_table_names_every_flag_the_parsers_read` keeps this table and them in step.
+pub struct LocalSpec {
+    pub name: &'static str,
+    pub usage: &'static str,
+    pub summary: &'static str,
+    /// Its first word's choices (`heavy limit|status|hold`); empty when it takes a command or nothing.
+    pub actions: &'static [&'static str],
+    /// `(flag, type)`: type `boolean` (all of them today).
+    pub flags: &'static [(&'static str, &'static str)],
+    /// The `momo help` lines, after the name.
+    pub help: &'static str,
+}
+
+pub const LOCAL_SPECS: &[LocalSpec] = &[
+    LocalSpec {
+        name: "run",
+        usage: "run --heavy [--all] [--fresh-admission] [--] CMD [ARG...]",
+        summary: "Run CMD under this computer's heavy limit; exits with CMD's code.",
+        actions: &[],
+        flags: &[("heavy", "boolean"), ("all", "boolean"), ("fresh-admission", "boolean")],
+        help: concat!(
+            "`run --heavy [--all] [--] CMD [ARG...]`: run CMD under this computer's heavy limit (all slots with --all).
+",
+            "            Add --fresh-admission for a separate operation that must take its own lease.
+",
+            "            To reserve expected writes, set MOMO_WRITE_BYTES to a JSON object mapping absolute output paths to incremental bytes.
+",
+        ),
+    },
+    LocalSpec {
+        name: "heavy",
+        usage: "heavy limit off|auto | heavy status [--json] | heavy hold [--all]",
+        summary: "This computer's heavy-work admission: limit, status, hold.",
+        actions: &["limit", "status", "hold"],
+        flags: &[("json", "boolean"), ("all", "boolean")],
+        help: concat!(
+            "`heavy limit off|auto` disables or restores this computer's slot and free-space checks before work starts.
+",
+            "            `heavy status [--json]` shows the limit, slots and queue. `heavy hold [--all]` holds slots until stdin closes
+",
+            "            or prints `unlimited` if no slot is required.
+",
+        ),
+    },
+    LocalSpec {
+        name: "check",
+        usage: "check [--full] [--light] [--release] [--] CMD [ARG...] | check status [ID] [--all] [--json] | check attach [ID] | check cancel ID",
+        summary: "Run a test suite or check, reusing only results whose inputs are unchanged.",
+        actions: &["status", "attach", "cancel"],
+        flags: &[
+            ("full", "boolean"),
+            ("light", "boolean"),
+            ("release", "boolean"),
+            ("all", "boolean"),
+            ("json", "boolean"),
+        ],
+        help: concat!(
+            "`check [--full] [--light] [--release] [--] CMD [ARG...]`: run a test suite or check, reusing only results
+",
+            "            whose inputs are unchanged; survives Momo restarts. `check status [ID] [--all] [--json]`,
+",
+            "            `check attach [ID]`, `check cancel ID`.
+",
+        ),
+    },
+    LocalSpec {
+        name: "keep",
+        usage: "keep start DIR | keep cancel DIR",
+        summary: "Run the command DIR/spec.json names so it outlives the caller and Momo.",
+        actions: &["start", "cancel"],
+        flags: &[],
+        help: concat!(
+            "`keep start DIR` runs the command DIR/spec.json names so it outlives the caller and Momo (output in
+",
+            "            DIR/output.log, exit code in DIR/exit); `keep cancel DIR` ends it.
+",
+        ),
+    },
+    LocalSpec {
+        name: "checks",
+        usage: "checks wait [ID] | checks status",
+        summary: "A check run's judgment as JSON (wait), or this computer's pool and runs (status).",
+        actions: &["wait", "status"],
+        flags: &[],
+        help: concat!(
+            "`checks wait [ID]` blocks until a check run ends, then prints its judgment as JSON: verdict, each failed
+",
+            "            test with its first error, known flaky or not, what to do next (exit 0 green, 1 red, 4 unknown).
+",
+            "            `checks status` prints this computer's heavy pool and check runs, with who started each, as JSON.
+",
+        ),
+    },
+];
+
+/// The local commands' lines of `momo help`.
+pub fn help() -> String {
+    LOCAL_SPECS
+        .iter()
+        .map(|spec| format!("  {:<10}{}", spec.name, spec.help))
+        .collect()
+}
 
 fn env(name: &str) -> Option<String> {
     std::env::var(name).ok()
@@ -708,5 +795,99 @@ mod tests {
             .output()
             .unwrap();
         String::from_utf8_lossy(&out.stdout).trim().parse().unwrap()
+    }
+}
+
+#[cfg(test)]
+mod spec_tests {
+    use super::*;
+    use std::collections::BTreeSet;
+
+    /// The `"--flag"` literals a parser source matches on, outside the table and the tests.
+    fn parsed_flags(source: &str) -> BTreeSet<String> {
+        let source = source
+            .split("#[cfg(all(test")
+            .next()
+            .and_then(|code| code.split("#[cfg(test)]").next())
+            .unwrap_or(source);
+        let source = match (
+            source.find("pub const LOCAL_SPECS"),
+            source.find("pub fn help()"),
+        ) {
+            (Some(start), Some(end)) => format!("{}{}", &source[..start], &source[end..]),
+            _ => source.to_owned(),
+        };
+        let mut found = BTreeSet::new();
+        let mut rest = source.as_str();
+        while let Some(at) = rest.find("\"--") {
+            let tail = &rest[at + 3..];
+            let len = tail
+                .find(|c: char| !(c.is_ascii_lowercase() || c == '-'))
+                .unwrap_or(tail.len());
+            if tail[len..].starts_with('"') && len > 0 {
+                found.insert(tail[..len].to_owned());
+            }
+            rest = tail;
+        }
+        // The detached runner's own entry points, never typed by a person.
+        found.remove("spawn");
+        found.remove("runner");
+        found
+    }
+
+    #[test]
+    fn the_table_names_every_flag_the_parsers_read() {
+        let read: BTreeSet<String> = parsed_flags(include_str!("cli.rs"))
+            .into_iter()
+            .chain(parsed_flags(include_str!("keep.rs")))
+            .collect();
+        let listed: BTreeSet<String> = LOCAL_SPECS
+            .iter()
+            .flat_map(|spec| spec.flags.iter().map(|(flag, _)| (*flag).to_owned()))
+            .collect();
+        assert_eq!(listed, read);
+    }
+
+    #[test]
+    fn dispatch_and_help_cover_the_table() {
+        let help = help();
+        for spec in LOCAL_SPECS {
+            assert!(
+                help.contains(&format!("\n  {:<10}`", spec.name))
+                    || help.starts_with(&format!("  {:<10}`", spec.name)),
+                "{}",
+                spec.name
+            );
+            assert!(spec.usage.starts_with(spec.name), "{}", spec.name);
+            for action in spec.actions {
+                assert!(
+                    spec.usage.contains(&format!("{} {action}", spec.name))
+                        || spec.usage.contains(&format!("{action}|"))
+                        || spec.usage.contains(&format!("|{action}")),
+                    "{} {action}",
+                    spec.name
+                );
+            }
+        }
+        let dispatcher = include_str!("cli.rs");
+        let dispatcher = &dispatcher[dispatcher.find("pub fn dispatch").unwrap()..];
+        let dispatcher = &dispatcher[..dispatcher
+            .find(
+                "
+}
+",
+            )
+            .unwrap()];
+        let arms = dispatcher.matches("=> Some(").count();
+        assert_eq!(arms, LOCAL_SPECS.len());
+        for spec in LOCAL_SPECS {
+            assert!(
+                dispatcher.contains(&format!("\"{}\" => Some(", spec.name)),
+                "{}",
+                spec.name
+            );
+        }
+        // A name the table does not hold is not answered locally.
+        assert_eq!(dispatch(&["sessions".to_owned()]), None);
     }
 }

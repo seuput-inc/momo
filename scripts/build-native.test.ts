@@ -20,6 +20,7 @@ it("reuses the native release build for integration-test and shell changes, not 
 			"resources/gui-bridge/modes/bot-section.json",
 			"resources/gui-bridge/worker-contract.json",
 			"src/shared/omp-minimum.json",
+			"resources/omp-builtin/skills/momo/references/cli.md",
 			".cargo/config.toml",
 			"native/momo/Cargo.toml",
 			"native/momo/Cargo.lock",
