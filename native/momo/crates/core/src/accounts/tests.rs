@@ -1075,6 +1075,48 @@ fn a_stored_v074_alias_id_claude_catalog_heals_from_the_copy_alias_targets() {
     assert_eq!(names, ["Opus 5.5", "Work"]);
 }
 
+/// One catalog copy, two catalogs v0.7.4 stored from an older Claude Code under the bare alias `opus`: named "Opus"
+/// (the family of its target `claude-opus-5-5`) it heals to the versioned models; named "Work" (a custom name,
+/// `ANTHROPIC_DEFAULT_OPUS_MODEL_NAME=Work`) it is left as stored and takes nothing from the copy.
+#[test]
+fn a_stored_alias_row_heals_only_under_its_targets_family_name() {
+    let load = |name: &str| {
+        let profile = tempfile::tempdir().unwrap();
+        let dir = profile.path().join("accounts/claude_code/fixture");
+        fs::create_dir_all(dir.join("cache/model-catalog")).unwrap();
+        fs::write(
+            dir.join("cache/model-catalog/org-hash-cc.json"),
+            claude_catalog_copy(1_796_310_639_609).to_string(),
+        )
+        .unwrap();
+        let reg = AccountRegistry::new(profile.path());
+        fs::write(
+            reg.accounts_file(),
+            json!({"version": 2, "revision": 0, "accounts": [{
+                "id": "claude", "kind": "provider_cli",
+                "backend": {"kind": "provider_cli", "provider": "claude_code"},
+                "label": "Claude Code", "enabled": true,
+                "storageSpec": {"kind": "managed_cli_home", "isolated": true, "relative_dir": "claude_code/fixture",
+                    "env_var": "CLAUDE_CONFIG_DIR"},
+                "status": {"state": "ready"}, "createdAtMs": 1, "updatedAtMs": 1, "modelsSource": "live",
+                "modelsCliVersion": "2.1.336",
+                "cachedModels": [{"id": "opus", "name": name, "provider": "anthropic"}]}]})
+            .to_string(),
+        )
+        .unwrap();
+        reg.list().unwrap().accounts[0]
+            .cached_models
+            .iter()
+            .map(|m| (m.id.clone(), m.name.clone()))
+            .collect::<Vec<_>>()
+    };
+    let healed = load("Opus");
+    assert_eq!(healed.len(), 8);
+    assert_eq!(healed[0], ("claude-opus-5-5".into(), "Opus 5.5".into()));
+    assert!(healed.iter().any(|(_, name)| name == "Fable 5.1"));
+    assert_eq!(load("Work"), [("opus".to_owned(), "Work".to_owned())]);
+}
+
 /// A settled catalog (versioned names) loads as stored: the catalog copy completes only a v0.7.4 built-in one, so a
 /// model a server refresh left out is not brought back by the next start.
 #[test]

@@ -395,7 +395,8 @@ fn merge_same_model(models: Vec<AccountModelDescriptor>) -> Vec<AccountModelDesc
 /// Whether a stored Claude Code catalog came from Claude Code's built-in list (Momo v0.7.4 kept its family-only names:
 /// "Opus", "Fable"), the one case a load completes it from the account's catalog copy.
 /// An older CLI's row kept its bare alias as its id (`opus` "Opus", no description stored): it counts when the
-/// account's catalog copy names that alias (`provider_alias_targets`).
+/// account's catalog copy names that alias (`provider_alias_targets`) and the row's name is the family of the alias's
+/// target ("Opus" for `claude-opus-5-5`; a custom name such as `ANTHROPIC_DEFAULT_OPUS_MODEL_NAME=Work` is not).
 pub(super) fn stored_claude_catalog_is_builtin(
     models: &[AccountModelDescriptor],
     copy: Option<&ClaudeCatalogCopy>,
@@ -405,13 +406,12 @@ pub(super) fn stored_claude_catalog_is_builtin(
             .chain(m.aliases.iter().map(String::as_str))
             .collect();
         is_bare_claude_family(&m.name, &ids, None)
-            || !names_a_version(&m.name)
-                && !is_alias_label(&m.name)
-                && copy.is_some_and(|copy| {
-                    copy.alias_targets
-                        .iter()
-                        .any(|(alias, _)| alias.eq_ignore_ascii_case(&m.id))
+            || copy.is_some_and(|copy| {
+                copy.alias_targets.iter().any(|(alias, target)| {
+                    alias.eq_ignore_ascii_case(&m.id)
+                        && is_bare_claude_family(&m.name, &[target.as_str()], None)
                 })
+            })
     })
 }
 
