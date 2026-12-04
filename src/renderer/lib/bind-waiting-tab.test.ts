@@ -75,6 +75,49 @@ describe("bindWaitingTab", () => {
 		expect(setSelection).not.toHaveBeenCalled();
 	});
 
+	it("never moves a reopened conversation of a disabled account to the default one", async () => {
+		// Direct API accounts A (the default) and B: B's closed tab reopens after B was disabled. Main leaves the tab
+		// without `accountId` and keeps B in the resume handle; the tab carries its conversation's session file.
+		const direct = (id: string, enabled: boolean): RegisteredAccount =>
+			({
+				...omp,
+				id,
+				kind: "direct_api",
+				backend: { kind: "direct_api", provider: "anthropic" },
+				label: id,
+				enabled,
+			}) as RegisteredAccount;
+		useAccountsStore.setState({ accounts: [direct("acct_a", true), direct("acct_b", false)] });
+		useOrchestrationStore.setState({
+			loaded: true,
+			config: {
+				...useOrchestrationStore.getState().config,
+				defaultCoordinator: { accountId: "acct_a", modelId: "claude-sonnet-4-6" },
+			},
+		} as never);
+		seed({
+			id: "t6",
+			needsAccount: true,
+			sessionPath: "/sessions/b.jsonl",
+			resumeHandle: { backend: "direct_api", metadata: { accountId: "acct_b" } },
+		});
+		expect(await bindWaitingTab("t6")).toBe(false);
+		// Either fact alone marks a prior conversation.
+		seed({
+			id: "t7",
+			needsAccount: true,
+			resumeHandle: { backend: "direct_api", metadata: { accountId: "acct_b" } },
+		});
+		expect(await bindWaitingTab("t7")).toBe(false);
+		seed({ id: "t8", needsAccount: true, sessionPath: "/sessions/b.jsonl" });
+		expect(await bindWaitingTab("t8")).toBe(false);
+		expect(setSelection).not.toHaveBeenCalled();
+		// A brand-new tab beside them still starts on A.
+		seed({ id: "t9", needsAccount: true });
+		expect(await bindWaitingTab("t9")).toBe(true);
+		expect(setSelection).toHaveBeenCalledWith(expect.objectContaining({ tabId: "t9", accountId: "acct_a" }));
+	});
+
 	it("binds nothing while no account is enabled", async () => {
 		useAccountsStore.setState({ accounts: [{ ...omp, enabled: false }] });
 		seed({ id: "t5", needsAccount: true });
