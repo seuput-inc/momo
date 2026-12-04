@@ -708,3 +708,27 @@ Each blocker has a test that failed at `f273c05` and passes after its fix (Rust:
   `a_safe_removal_keeps_unpushed_work_that_only_shares_a_patch_id_with_the_base`,
   `a_safe_removal_keeps_pushed_work_that_only_shares_a_patch_id_with_the_base` and
   `a_local_merge_keeps_the_remote_copy_that_only_shares_a_patch_id_with_origins_base`.
+
+## 16. The status bar's Resources popover against Orca's (4 Dec 2026, item 177)
+
+The owner, on v0.7.3: the bottom Resources item "does not work like Orca's". Found and fixed:
+
+- **The app's own memory missed its web view on macOS.** WKWebView's WebContent, GPU and Networking services are
+  launchd's children (parent 1), so the Momo row walked from the shell's pid never reached them, though WebContent is
+  usually the app's largest process (149 MB of Momo's ~320 MB on the owner's MacBook). `procs.workspaceFootprints` now
+  adopts each launchd child the system holds the app responsible for (`sys::responsible_pid`,
+  `responsibility_get_pid_responsible_for_pid`) and what it started (`Row::adopted`, `app_rows`). Windows' WebView2
+  processes are the shell's children and were already counted.
+- **The summary had no machine view.** The bar showed only Momo's own three buckets, so it could not say how much of
+  the computer's RAM Momo holds. The core now answers `availableBytes` beside `systemBytes` (the same `memory::reading`,
+  which no longer fails the whole read when `sysctl` does), and the bar is this computer's RAM in three parts: Momo,
+  everything else in use, free (`memoryParts`); the app/agents/terminals split stays as a line under it, with Momo's
+  CPU now beside the total (`momoCpu`).
+- **Rows led nowhere.** A chat row and a terminal row (Resources and PTY tabs) go to their tab, a terminal's opening
+  the Terminal panel on it (`goToTab`); a tab not in this window says so. The popover closes on the jump.
+- **Name sort** joins CPU and memory, as Orca's header has it.
+- **A paired computer's tab** in focus: the popover says it shows this computer and that the other computer's tabs are
+  not counted (`resources.thisComputer`), instead of silently reading local numbers.
+- Provider CLI tabs (`claude`, `codex`, `agy acp`) with no omp tab at all were already sessions of their own
+  (`add_backend_tabs`, now a function of its own and pinned by
+  `provider_cli_tabs_are_sessions_without_any_omp_tab`).

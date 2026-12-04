@@ -10,7 +10,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SpaceState } from "../../../shared/ipc-types";
 import { resourceUsageFixture, spaceStateFixture } from "../../dev-harness/fixture-resources";
 import { I18nProvider } from "../../lib/i18n";
-import { MemoryPane } from "./MemoryPane";
+import { useRemoteStore } from "../../stores/remote";
+import { setFocusedSessionRuntime } from "../../stores/session-runtime-context";
+import { useTabsStore } from "../../stores/tabs";
+import { useUiStore } from "../../stores/ui";
+import { MemoryPane, memoryParts, momoCpu, sorted } from "./MemoryPane";
 import ResourcesPopover from "./ResourcesPopover";
 import { StoragePane } from "./StoragePane";
 
@@ -110,6 +114,115 @@ describe("Resources popover › Memory", () => {
 		expect(all("[data-resource-group='bots'] [data-resource-session]")).toHaveLength(1);
 	});
 
+	it("splits this computer's RAM into Momo, other and free from the live read, with Momo's CPU", async () => {
+		const usage = resourceUsageFixture();
+		const GB = 1024 ** 3;
+		expect(memoryParts({ totalBytes: 3 * GB, systemBytes: 16 * GB, availableBytes: 5 * GB })).toEqual({
+			momo: 3 * GB,
+			other: 8 * GB,
+			free: 5 * GB,
+		});
+		// Shared pages can make Momo's sum exceed what is in use: the bar never passes the machine.
+		expect(memoryParts({ totalBytes: 20 * GB, systemBytes: 16 * GB, availableBytes: 4 * GB })).toEqual({
+			momo: 12 * GB,
+			other: 0,
+			free: 4 * GB,
+		});
+		expect(memoryParts({ totalBytes: GB, systemBytes: null })).toBeNull();
+		usage.app.cpuPercent = 4;
+		usage.closed.cpuPercent = null;
+		expect(momoCpu(usage)).toBeCloseTo(4 + usage.workspaces.reduce((n, w) => n + (w.cpuPercent ?? 0), 0));
+		workspaceUse.mockResolvedValueOnce(usage);
+		await mount(<MemoryPane />);
+		expect(all("[data-resources-part]").map(part => part.textContent)).toEqual([
+			"Momo 2.9 GB",
+			"Other 7.7 GB",
+			"Free 5.4 GB",
+		]);
+		expect(all("[data-resources-cpu]")[0].textContent).toMatch(/^CPU \d+%$/);
+		expect(all("[data-resources-breakdown]")[0].textContent).toBe(
+			"App 690.0 MB · Agents 2.0 GB · Terminals 236.0 MB",
+		);
+	});
+
+	it("sorts by name, CPU and memory", async () => {
+		const rows = [
+			{ name: "beta", cpuPercent: 1, bytes: 30 },
+			{ label: "Alpha", cpuPercent: 9, bytes: 10 },
+			{ title: "gamma", cpuPercent: null, bytes: 20 },
+		];
+		expect(sorted(rows, "name").map(r => r.bytes)).toEqual([10, 30, 20]);
+		expect(sorted(rows, "cpu").map(r => r.bytes)).toEqual([10, 30, 20]);
+		expect(sorted(rows, "memory").map(r => r.bytes)).toEqual([30, 20, 10]);
+		await mount(<MemoryPane />);
+		await click(all("[data-resource-sort='name']")[0]);
+		expect(all("[data-resource-sort='name']")[0].getAttribute("aria-pressed")).toBe("true");
+		expect(all("[data-resource-group]").map(g => g.getAttribute("data-resource-group"))).toEqual([
+			"/work/momo",
+			"/work/website",
+		]);
+		expect(all("[data-resource-closed], [data-resource-app]").length).toBe(2);
+	});
+
+	it("lists a provider CLI chat and goes to its tab; a tab in no window of this one says so", async () => {
+		const switchTab = vi.fn(async () => {});
+		useTabsStore.setState({
+			tabs: [{ id: "tab-2", cwd: "/work/momo", status: "ready", kind: "agent", unreadDone: false }],
+			activeTabId: null,
+			switchTab,
+		} as never);
+		const navigated = vi.fn();
+		await mount(<MemoryPane onNavigate={navigated} />);
+		await click(all("[data-resource-workspace='/Users/me/.omp/wt/momo-settings-dark-mode'] button")[0]);
+		const chat = all("[data-resource-session='tab:tab-2']")[0];
+		expect(chat.textContent).toContain("Add dark mode to the settings page");
+		await click(chat.querySelector("[data-resource-go='tab-2']"));
+		expect(switchTab).toHaveBeenCalledWith("tab-2");
+		expect(navigated).toHaveBeenCalledTimes(1);
+		await click(all("[data-resource-workspace='/work/momo'] button")[0]);
+		await click(all("[data-resource-go='tab-1']")[0]);
+		expect(switchTab).toHaveBeenCalledTimes(1);
+		expect(navigated).toHaveBeenCalledTimes(1);
+		useTabsStore.setState({ tabs: [], activeTabId: null });
+	});
+
+	it("goes to a terminal: its tab, the Terminal panel on that terminal", async () => {
+		const switchTab = vi.fn(async () => {});
+		useTabsStore.setState({
+			tabs: [{ id: "tab-1", cwd: "/work/momo", status: "ready", kind: "agent", unreadDone: false }],
+			activeTabId: null,
+			switchTab,
+		} as never);
+		await mount(<MemoryPane pty />);
+		expect(all("[data-resource-pty]").map(row => row.getAttribute("data-resource-pty"))).toEqual([
+			"fixture-dev-server",
+			"fixture-terminal",
+		]);
+		await click(all("[data-resource-pty='fixture-terminal'] [data-resource-go='tab-1']")[0]);
+		expect(switchTab).toHaveBeenCalledWith("tab-1");
+		expect(useUiStore.getState().terminalFocusId).toBe("fixture-terminal");
+		expect(useUiStore.getState().panelTab).toBe("terminal");
+		useTabsStore.setState({ tabs: [], activeTabId: null });
+	});
+
+	it("says whose resources it shows when the focused tab runs on a paired computer", async () => {
+		useRemoteStore.setState({
+			state: { hosts: [{ deviceId: "pc-b", name: "Office Mac", state: "online" }] } as never,
+		});
+		useTabsStore.setState({
+			tabs: [{ id: "r1", cwd: "/w", status: "ready", kind: "agent", unreadDone: false, device: "pc-b" }],
+			activeTabId: "r1",
+		});
+		setFocusedSessionRuntime("r1");
+		await mount(<MemoryPane />);
+		const notice = all("[data-resources-remote='pc-b']")[0];
+		expect(notice.textContent).toContain("Office Mac");
+		expect(all("[data-resources-part]")).toHaveLength(3);
+		setFocusedSessionRuntime(null);
+		useTabsStore.setState({ tabs: [], activeTabId: null });
+		useRemoteStore.getState().reset();
+	});
+
 	it("reads again every 2 seconds while it shows", async () => {
 		await mount(<MemoryPane />);
 		expect(workspaceUse).toHaveBeenCalledTimes(1);
@@ -159,9 +272,9 @@ describe("Resources popover", () => {
 		await mount(<ResourcesPopover />);
 		expect(all("[data-resources-memory]")).toHaveLength(1);
 		await click(all("[data-resources-tab='pty']")[0]);
-		const row = all("[data-resource-pty]")[0];
+		const row = all("[data-resource-pty='fixture-terminal']")[0];
 		expect(row.textContent).toContain("4732");
-		await click(row.querySelector("button"));
+		await click(row.querySelector("[data-resource-close-pty]"));
 		expect(sessions.act).not.toHaveBeenCalled();
 		await click(all("button").find(el => el.textContent === "End processes"));
 		expect(sessions.act).toHaveBeenCalledWith({

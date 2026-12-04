@@ -127,6 +127,8 @@ pub struct ClosedUse {
 #[serde(rename_all = "camelCase")]
 pub struct WorkspaceReport {
     pub system_bytes: Option<u64>,
+    /// What the OS can still hand out without paging (`memory::Reading::available_bytes`).
+    pub available_bytes: Option<u64>,
     pub ptys: Vec<PtyUse>,
     pub terminal_bytes: u64,
     pub agent_bytes: u64,
@@ -252,8 +254,9 @@ fn base_name(path: &str) -> String {
         .to_owned()
 }
 
-/// The app's processes: `app_pid` and, below it, every process that carries no tag (a tagged one is a session's,
-/// and so is what it started).
+/// The app's processes: `app_pid`, the processes the system started for it (`Row::adopted`: on macOS its web view's
+/// services) and, below them, every process that carries no tag (a tagged one is a session's, and so is what it
+/// started).
 fn app_rows(rows: &[Row], app_pid: Option<u32>) -> Vec<usize> {
     let Some(app_pid) = app_pid else {
         return Vec::new();
@@ -270,7 +273,12 @@ fn app_rows(rows: &[Row], app_pid: Option<u32>) -> Vec<usize> {
     }
     let mut found = vec![root];
     let mut seen: HashSet<u32> = HashSet::from([app_pid]);
-    let mut queue = VecDeque::from([root]);
+    for (index, row) in rows.iter().enumerate() {
+        if row.adopted && row.tag.is_none() && seen.insert(row.pid) {
+            found.push(index);
+        }
+    }
+    let mut queue: VecDeque<usize> = found.iter().copied().collect();
     while let Some(index) = queue.pop_front() {
         let parent = &rows[index];
         for &child in children
@@ -483,6 +491,7 @@ fn attribute(
         groups,
         ptys,
         system_bytes: None,
+        available_bytes: None,
         terminal_bytes,
         agent_bytes: report.total_session_bytes + report.total_orphan_bytes,
         sampled_at_ms,
@@ -576,13 +585,10 @@ fn rates(sample: &Counters) -> HashMap<(u32, u64), f64> {
     rates
 }
 
-async fn workspace_footprints(call: Call) -> Result<Reply, Fault> {
-    let mut params: Params = call.params()?;
-    for session in &mut params.sessions {
-        check_tag(&session.tag)?;
-        // A tagged stock session pre-dating the backend field runs omp (the pool contract).
-        session.backend.get_or_insert(crate::agent::BackendId::Omp);
-    }
+/// A live tab of another backend (a provider CLI such as `claude`, `codex` or `agy acp`, a Direct API tab) carries no
+/// omp session tag: it becomes a session of its own, rooted at the process its lane started, so a window with no omp
+/// tab at all still lists its agents.
+fn add_backend_tabs(params: &mut Params) {
     for tab in &params.tabs {
         if !tab.alive
             || tab
@@ -608,6 +614,16 @@ async fn workspace_footprints(call: Call) -> Result<Reply, Fault> {
             root_only: true,
         });
     }
+}
+
+async fn workspace_footprints(call: Call) -> Result<Reply, Fault> {
+    let mut params: Params = call.params()?;
+    for session in &mut params.sessions {
+        check_tag(&session.tag)?;
+        // A tagged stock session pre-dating the backend field runs omp (the pool contract).
+        session.backend.get_or_insert(crate::agent::BackendId::Omp);
+    }
+    add_backend_tabs(&mut params);
     if let Some(control) = params
         .control_port
         .and_then(|port| crate::agentctl::service::instance(port).ok())
@@ -723,6 +739,16 @@ async fn footprints(
             }
         }
     }
+    #[cfg(target_os = "macos")]
+    if let Some(app) = params.app_pid {
+        // Only launchd's children can be services started for the app; the rest are placed by parentage.
+        for row in rows
+            .iter_mut()
+            .filter(|row| row.ppid == 1 && row.pid != app)
+        {
+            row.adopted = crate::sys::responsible_pid(row.pid) == Some(app);
+        }
+    }
     let mut counted: HashSet<_> = app_rows(&rows, params.app_pid).into_iter().collect();
     counted.extend(
         (0..rows.len()).filter(|i| rows[*i].tag.is_some() || terminal_rows.contains_key(i)),
@@ -792,9 +818,14 @@ async fn footprints(
         crate::clock::now_ms(),
     );
     let mut report = report;
-    report.system_bytes = crate::memory::reading(DEFAULT_TIMEOUT_MS, scope)
-        .await?
-        .map(|r| r.total_bytes);
+    // The machine's RAM and what it can still hand out, read now: the summary bar's "other" and "free". A reading
+    // that fails leaves both unknown; the processes the scan found still answer.
+    let reading = crate::memory::reading(DEFAULT_TIMEOUT_MS, scope)
+        .await
+        .ok()
+        .flatten();
+    report.system_bytes = reading.as_ref().map(|r| r.total_bytes);
+    report.available_bytes = reading.map(|r| r.available_bytes);
     let mut report = with_history(report);
     report.ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
     Ok(report)
@@ -1152,5 +1183,81 @@ mod tests {
         rows[0].bytes = 1;
         counted_bytes(&mut rows, std::iter::once(0));
         assert!(rows[0].bytes >= 1 << 20, "{:?}", rows[0]);
+    }
+
+    /// A web view's services that launchd started for the app (macOS `responsible_pid`) are the app's, with what they
+    /// started; one that carries a session's tag stays the session's.
+    #[test]
+    fn the_apps_processes_include_the_services_started_for_it() {
+        let mut rows = vec![
+            row(10, 1, 40, "momo-shell", None),
+            row(11, 10, 80, "node", None),
+            row(20, 1, 150, "com.apple.WebKit.WebContent", None),
+            row(21, 20, 5, "helper", None),
+            row(30, 1, 17, "com.apple.WebKit.GPU", Some(TAG_A)),
+            row(40, 1, 900, "someone-else", None),
+        ];
+        rows[2].adopted = true;
+        rows[4].adopted = true;
+        let mut found = app_rows(&rows, Some(10));
+        found.sort_unstable();
+        assert_eq!(found, vec![0, 1, 2, 3]);
+    }
+
+    /// A window with no omp tab at all: each live provider CLI and Direct API tab is a session of its own rooted at
+    /// its lane's process, an omp or dead tab adds none, and a tab a session already names is not added twice.
+    #[test]
+    fn provider_cli_tabs_are_sessions_without_any_omp_tab() {
+        let mut params: Params = serde_json::from_value(serde_json::json!({
+            "tabs": [
+                {"tabId": "claude", "cwd": "/work/app", "label": "Claude", "pid": 501,
+                 "backend": {"kind": "provider_cli", "provider": "claude_code"}, "alive": true},
+                {"tabId": "agy", "cwd": "/work/app", "label": "Antigravity", "pid": 502,
+                 "backend": {"kind": "provider_cli", "provider": "antigravity"}, "alive": true},
+                {"tabId": "codex-gone", "label": "Codex", "pid": 503,
+                 "backend": {"kind": "provider_cli", "provider": "codex"}, "alive": false},
+                {"tabId": "omp", "label": "omp", "pid": 504, "backend": {"kind": "omp"}, "alive": true}
+            ]
+        }))
+        .unwrap();
+        add_backend_tabs(&mut params);
+        let roots: Vec<_> = params
+            .sessions
+            .iter()
+            .map(|s| (s.tag.as_str(), s.omp_pid, s.root_only))
+            .collect();
+        assert_eq!(
+            roots,
+            vec![
+                ("tab:claude", Some(501), true),
+                ("tab:agy", Some(502), true)
+            ]
+        );
+        add_backend_tabs(&mut params);
+        assert_eq!(params.sessions.len(), 2);
+
+        let rows = vec![
+            row(10, 1, 40, "momo-shell", None),
+            row(501, 10, 300, "claude", Some("tab:claude")),
+            row(601, 501, 20, "node", Some("tab:claude")),
+            row(502, 10, 120, "agy", Some("tab:agy")),
+        ];
+        let report = attribute(
+            &rows,
+            &[None; 4],
+            &params.sessions,
+            Vec::new(),
+            &[workspace("/work/app", "/work/app")],
+            Some(10),
+            0,
+            false,
+            usize::MAX,
+            1,
+        );
+        let workspace = &report.workspaces[0];
+        assert_eq!(workspace.sessions.len(), 2);
+        assert_eq!(workspace.bytes, (300 + 20 + 120) << 20);
+        assert_eq!(report.app.bytes, 40 << 20);
+        assert_eq!(report.agent_bytes, (300 + 20 + 120) << 20);
     }
 }

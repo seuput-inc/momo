@@ -14,7 +14,14 @@ type View = "memory" | "pty" | "storage" | "cleanup";
 let lastTab: "memory" | "pty" = "memory";
 const noop = () => {};
 
-export default function ResourcesPopover({ onConfirming }: { onConfirming?: (confirming: boolean) => void }) {
+export default function ResourcesPopover({
+	onConfirming,
+	onClose,
+}: {
+	onConfirming?: (confirming: boolean) => void;
+	/** A row took the person to its tab or terminal. */
+	onClose?: () => void;
+}) {
 	const t = useT();
 	const [view, setView] = useState<View>(lastTab);
 	const [refresh, setRefresh] = useState(0);
@@ -112,7 +119,7 @@ export default function ResourcesPopover({ onConfirming }: { onConfirming?: (con
 			<ConfirmingContext.Provider value={onConfirming ?? noop}>
 				<div className="min-h-0 flex-1 overflow-y-auto">
 					{main ? (
-						<MemoryPane refresh={refresh} pty={view === "pty"} />
+						<MemoryPane refresh={refresh} pty={view === "pty"} onNavigate={onClose} />
 					) : view === "storage" ? (
 						<StoragePane scanOnOpen={scan} />
 					) : (

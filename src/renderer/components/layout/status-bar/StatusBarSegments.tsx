@@ -73,7 +73,9 @@ function ResourcesItem() {
 				open={open}
 				placement="top-end"
 			>
-				<Suspense fallback={null}>{open && <ResourcesPopover onConfirming={setConfirming} />}</Suspense>
+				<Suspense fallback={null}>
+					{open && <ResourcesPopover onClose={() => setOpen(false)} onConfirming={setConfirming} />}
+				</Suspense>
 			</Popover>
 		</>
 	);
