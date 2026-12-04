@@ -63,6 +63,7 @@ import { useUiStore } from "../../../stores/ui";
 import { setWebPwa, type WebPwa } from "../../../web/pwa";
 import * as web from "../../../web/runtime";
 import type { WsConnectionState } from "../../../web/ws-transport";
+import { shouldSuppressTranscriptContextMenu } from "../../chat/ChatStream";
 import { loadSidebar } from "../sidebar-chunk";
 import { TabHousekeeping } from "../TabHousekeeping";
 import { Sidebar } from "./Sidebar";
@@ -141,6 +142,7 @@ interface MockOmp {
 	system: {
 		showOpenDialog: Mock<(filters?: unknown, options?: unknown) => Promise<string[] | null>>;
 		revealPath: Mock<(path: string) => Promise<{ ok: boolean }>>;
+		openPath: Mock<(path: string) => Promise<{ ok: boolean }>>;
 		openExternal: Mock<(url: string) => Promise<void>>;
 	};
 	rpc: Record<string, Mock<(...args: unknown[]) => Promise<unknown>>>;
@@ -204,6 +206,7 @@ function installMockOmp(sessionList: SessionInfo[]): MockOmp {
 		system: {
 			showOpenDialog: vi.fn(async () => null),
 			revealPath: vi.fn(async () => ({ ok: true })),
+			openPath: vi.fn(async () => ({ ok: true })),
 			openExternal: vi.fn(async () => undefined),
 		},
 		rpc: new Proxy({} as MockOmp["rpc"], {
@@ -391,6 +394,54 @@ async function confirmProjectDelete(alsoSessions = false): Promise<void> {
 /** Open a session row's ⋯ menu, the row's only action button. */
 async function openRowMenu(row: Element | TestElement | null | undefined): Promise<void> {
 	await fire(row?.querySelector("[data-sidebar-row-menu]") ?? null, "onClick");
+}
+
+/**
+ * Right-click `element` at (`x`, `y`) through its React `onContextMenu`, as the WebView delivers it; resolves to whether
+ * the handler took the event (`preventDefault`), which is what keeps WebKit's own Reload / Inspect Element menu away.
+ */
+async function rightClick(element: Element | TestElement | null | undefined, x: number, y: number): Promise<boolean> {
+	if (!element) throw new Error("rightClick: element is null");
+	const handler = reactProps<{ onContextMenu?: (event: unknown) => void }>(element).onContextMenu;
+	if (!handler) throw new Error("rightClick: no onContextMenu on the row");
+	let prevented = false;
+	await act(async () =>
+		handler({
+			stopPropagation: () => {},
+			preventDefault: () => {
+				prevented = true;
+			},
+			clientX: x,
+			clientY: y,
+			currentTarget: element,
+		}),
+	);
+	await flush();
+	return prevented;
+}
+
+/** Where the open popover menu stands (its inline left/top, set from the anchor and kept inside the window). */
+function openMenuAt(): { left: string; top: string } {
+	const menu = document.body.querySelector('[role="menu"]') as unknown as HTMLElement | null;
+	if (!menu) throw new Error("no open menu");
+	return { left: menu.style.left, top: menu.style.top };
+}
+
+/** Escape on the document, as the open menu listens for it. */
+async function pressEscape(): Promise<void> {
+	const event = new Event("keydown", { bubbles: true, cancelable: true });
+	Object.assign(event, { key: "Escape" });
+	await act(async () => {
+		document.dispatchEvent(event);
+	});
+	await flush();
+}
+
+/** A clipboard whose writes the test reads. */
+function stubClipboard(): Mock<(text: string) => Promise<void>> {
+	const writeText = vi.fn(async (_text: string) => {});
+	Object.defineProperty(globalThis.navigator, "clipboard", { configurable: true, value: { writeText } });
+	return writeText;
 }
 
 /** The React props of a rendered element, to drive handlers `fire` does not cover. */
@@ -1449,7 +1500,9 @@ describe("Sidebar menus and pinned ordering", () => {
 		expect(labels.at(-1)).toBe("Delete");
 		expect(labels.some(label => label.includes("Appearance…"))).toBe(true);
 		expect(labels.some(label => label.includes("Move to group…"))).toBe(true);
-		expect(labels).toHaveLength(11);
+		// Orca's worktree menu: the folder opens in the file manager and its path copies, right after the new-session items.
+		expect(labels.slice(2, 4)).toEqual(["Open in Finder", "Copy path"]);
+		expect(labels).toHaveLength(13);
 	});
 
 	it.each([
@@ -1798,6 +1851,7 @@ describe("Sidebar menus and pinned ordering", () => {
 			"Set parent…",
 			"Hide from other agents",
 			"Copy title",
+			"Copy path",
 			"Show in folder",
 			"Delete",
 		]);
@@ -2209,6 +2263,7 @@ describe("Sidebar menus and pinned ordering", () => {
 			"Set parent…",
 			"Hide from other agents",
 			"Copy title",
+			"Copy path",
 			"Show in folder",
 			"Delete",
 		]);
@@ -5343,8 +5398,31 @@ describe("Sidebar device sections", () => {
 				"Emoji…",
 				"Set parent…",
 				"Copy title",
+				"Copy path",
 				"Delete",
 			]);
+		});
+
+		it("right-click on a host's session and project rows copies the host's path, and never offers this computer's Finder", async () => {
+			const writeText = stubClipboard();
+			await mountHost();
+			const prevented = await rightClick(hostRow("/s/app/one.jsonl"), 140, 220);
+			expect(prevented).toBe(true);
+			expect(openMenuAt()).toEqual({ left: "140px", top: "220px" });
+			await fire(menuItem("Copy path"), "onClick");
+			expect(writeText).toHaveBeenCalledWith("/s/app/one.jsonl");
+			expect(document.body.querySelector('[role="menu"]')).toBeNull();
+
+			const header = container.querySelector(
+				'[data-sidebar-device="dev-studio"] [data-device-group="/code/app"] > div',
+			);
+			expect(await rightClick(header, 60, 90)).toBe(true);
+			const labels = menuItemLabels();
+			expect(labels).toContain("Copy path");
+			expect(labels.some(label => label.includes("Finder") || label.includes("Explorer"))).toBe(false);
+			expect(labels.at(-1)).toBe("Delete");
+			await fire(menuItem("Copy path"), "onClick");
+			expect(writeText).toHaveBeenLastCalledWith("/code/app");
 		});
 
 		it("reads and changes a host's session links on the host", async () => {
@@ -8128,6 +8206,7 @@ describe("Sidebar on a touch screen", () => {
 			"Set parent…",
 			"Hide from other agents",
 			"Copy title",
+			"Copy path",
 			"Show in folder",
 			"Delete",
 		]);
@@ -8585,5 +8664,178 @@ describe("Sidebar folded headers say what works inside", () => {
 			running: "1",
 			done: null,
 		});
+	});
+});
+
+describe("Sidebar right-click menus (Orca parity)", () => {
+	it("a project row opens its menu at the pointer, holds WebKit's own menu back, and opens or copies its folder", async () => {
+		const omp = installMockOmp(LIST);
+		const writeText = stubClipboard();
+		seedStores();
+		await mount(<Sidebar />);
+
+		const header = container.querySelector('[data-workspace-group="/work/alpha"]');
+		expect(await rightClick(header, 120, 200)).toBe(true);
+		expect(openMenuAt()).toEqual({ left: "120px", top: "200px" });
+		// The ⋯ on the header opens the very same menu.
+		const fromRightClick = menuItemLabels();
+		await pressEscape();
+		await fire(header?.querySelector(".omp-sidebar-project-menu") ?? null, "onClick");
+		expect(menuItemLabels()).toEqual(fromRightClick);
+		await pressEscape();
+
+		await rightClick(header, 120, 200);
+		await fire(menuItem("Open in Finder"), "onClick");
+		expect(omp.system.openPath).toHaveBeenCalledWith("/work/alpha");
+		expect(document.body.querySelector('[role="menu"]')).toBeNull();
+
+		await rightClick(header, 120, 200);
+		await fire(menuItem("Copy path"), "onClick");
+		expect(writeText).toHaveBeenCalledWith("/work/alpha");
+	});
+
+	it("a right click near the window's edge keeps the menu inside it", async () => {
+		installMockOmp(LIST);
+		seedStores();
+		await mount(<Sidebar />);
+		await rightClick(container.querySelector('[data-workspace-group="/work/alpha"]'), 5000, 5000);
+		const at = openMenuAt();
+		expect(Number.parseFloat(at.left)).toBeLessThanOrEqual(window.innerWidth - 8);
+		expect(Number.parseFloat(at.top)).toBeLessThanOrEqual(window.innerHeight - 8);
+	});
+
+	it("a session row's menu copies its path, renames inline, closes its tab and asks before deleting", async () => {
+		const omp = installMockOmp(LIST);
+		const writeText = stubClipboard();
+		seedStores();
+		useTabsStore.setState({
+			tabs: [
+				{ id: "t0", cwd: "/work/alpha", status: "ready", kind: "agent", unreadDone: false },
+				{
+					id: "t1",
+					cwd: "/work/alpha",
+					status: "ready",
+					kind: "agent",
+					unreadDone: false,
+					sessionPath: "/work/alpha/one.jsonl",
+				},
+			],
+			activeTabId: "t0",
+		});
+		await mount(<Sidebar />);
+		const row = () => rowFor("Session /work/alpha/one");
+
+		expect(await rightClick(row(), 90, 140)).toBe(true);
+		expect(openMenuAt()).toEqual({ left: "90px", top: "140px" });
+		await fire(menuItem("Copy path"), "onClick");
+		expect(writeText).toHaveBeenCalledWith("/work/alpha/one.jsonl");
+
+		await rightClick(row(), 90, 140);
+		await fire(menuItem("Rename session"), "onClick");
+		await commitRenameInput("Session /work/alpha/one.jsonl", "Renamed one");
+		expect(omp.sessions.rename).toHaveBeenCalledWith("/work/alpha/one.jsonl", "Renamed one");
+
+		await rightClick(row(), 90, 140);
+		await fire(menuItem("Close session"), "onClick");
+		expect(useTabsStore.getState().tabs.some(tab => tab.id === "t1")).toBe(false);
+
+		await rightClick(row(), 90, 140);
+		await fire(menuItem("Delete"), "onClick");
+		expect(omp.sessions.delete).not.toHaveBeenCalled();
+		await fire(
+			[...document.body.querySelectorAll('[role="dialog"] button')].find(
+				b => (b.textContent ?? "").trim() === "Delete",
+			) as unknown as Element,
+			"onClick",
+		);
+		expect(omp.sessions.delete).toHaveBeenCalledWith("/work/alpha/one.jsonl");
+	});
+
+	it("a Provider CLI session's row copies its session ID, has no file to show, and deletes through its own backend", async () => {
+		const nativeId = "8d0e5f2a-1b2c-4d3e-9f00-112233445566";
+		const omp = installMockOmp([...LIST, session(nativeId, "/work/alpha", { title: "Claude Code run" })]);
+		const writeText = stubClipboard();
+		seedStores();
+		const backend = { kind: "provider_cli", provider: "claude_code" } as const;
+		useTabsStore.setState({
+			tabs: [
+				{ id: "t0", cwd: "/work/alpha", status: "ready", kind: "agent", unreadDone: false },
+				{
+					id: "tc",
+					cwd: "/work/alpha",
+					status: "ready",
+					kind: "agent",
+					unreadDone: false,
+					sessionPath: nativeId,
+					backend,
+					resumeHandle: { sessionId: nativeId },
+				},
+			],
+			activeTabId: "t0",
+		});
+		await mount(<Sidebar />);
+
+		expect(await rightClick(rowFor("Claude Code run"), 50, 60)).toBe(true);
+		const labels = menuItemLabels();
+		expect(labels).toContain("Copy session ID");
+		expect(labels).not.toContain("Copy path");
+		expect(labels).not.toContain("Show in folder");
+		expect(labels.at(-1)).toBe("Delete");
+		await fire(menuItem("Copy session ID"), "onClick");
+		expect(writeText).toHaveBeenCalledWith(nativeId);
+
+		await rightClick(rowFor("Claude Code run"), 50, 60);
+		await fire(menuItem("Delete"), "onClick");
+		await fire(
+			[...document.body.querySelectorAll('[role="dialog"] button')].find(
+				b => (b.textContent ?? "").trim() === "Delete",
+			) as unknown as Element,
+			"onClick",
+		);
+		expect(omp.sessions.delete).toHaveBeenCalledWith(nativeId, undefined, {
+			backend,
+			resumeHandle: { sessionId: nativeId },
+		});
+	});
+
+	it("Escape and a press outside close the row menu", async () => {
+		installMockOmp(LIST);
+		seedStores();
+		await mount(<Sidebar />);
+		const row = () => rowFor("Session /work/alpha/one");
+
+		await rightClick(row(), 10, 10);
+		expect(document.body.querySelector('[role="menu"]')).not.toBeNull();
+		await pressEscape();
+		expect(document.body.querySelector('[role="menu"]')).toBeNull();
+
+		await rightClick(row(), 10, 10);
+		await act(async () => document.body.dispatchEvent(new Event("pointerdown", { bubbles: true })));
+		expect(document.body.querySelector('[role="menu"]')).toBeNull();
+	});
+
+	it("the transcript's release WebKit menu guard leaves a row's menu alone (Item 161 P2-5)", async () => {
+		installMockOmp(LIST);
+		seedStores();
+		await mount(<Sidebar />);
+		const event = { defaultPrevented: false, target: null as EventTarget | null };
+		const handler = reactProps<{ onContextMenu: (event: unknown) => void }>(
+			rowFor("Session /work/alpha/one"),
+		).onContextMenu;
+		await act(async () =>
+			handler({
+				...event,
+				clientX: 10,
+				clientY: 10,
+				stopPropagation: () => {},
+				preventDefault: () => {
+					event.defaultPrevented = true;
+				},
+			}),
+		);
+		expect(document.body.querySelector('[role="menu"]')).not.toBeNull();
+		// The row took the event first, so the guard (release, native macOS) does not treat it as unclaimed.
+		expect(shouldSuppressTranscriptContextMenu(event, true, true)).toBe(false);
+		expect(shouldSuppressTranscriptContextMenu({ defaultPrevented: false, target: null }, true, true)).toBe(true);
 	});
 });

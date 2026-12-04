@@ -1096,6 +1096,7 @@ function DeviceSessions({
 				agentHidden: false,
 				canMoveUp: canMoveWithin(list, session.path, -1),
 				canMoveDown: canMoveWithin(list, session.path, 1),
+				idOnly: isNativeSessionId(session.path),
 			},
 			actions: {
 				openSplit: () => void openInSplit(session),
@@ -1122,6 +1123,8 @@ function DeviceSessions({
 				rename: () => startRename(session),
 				...(session.path.startsWith("tab:") ? {} : { links: () => setLinksFor(session.path) }),
 				copyTitle: () => void copyText(sessionDisplayLabel(session, t("sidebar.untitled"))),
+				// The path on the host (or a Provider CLI session's ID there); a tab's row before its first write has none.
+				...(session.path.startsWith("tab:") ? {} : { copyPath: () => void copyText(session.path) }),
 				togglePin: editable
 					? () =>
 							void changeLayout({
@@ -1617,6 +1620,8 @@ function DeviceSessions({
 								muted: false,
 							},
 							actions: {
+								// The folder is on the host: its path copies, but no file manager here can open it.
+								copyPath: () => void copyText(group.cwd),
 								...(editable
 									? {
 											togglePin: () =>

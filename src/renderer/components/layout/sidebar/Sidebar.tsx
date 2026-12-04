@@ -41,7 +41,7 @@ import { botRowOwners } from "../../../../shared/bot-row-owners";
 import { itemsNeedingYou } from "../../../../shared/bots";
 import { ipcErrorCode } from "../../../../shared/ipc-error-codes";
 import type { HostView, SessionInfo } from "../../../../shared/ipc-types";
-import { canDeleteSessionRow, nativeDeleteTargetOf } from "../../../../shared/native-session";
+import { canDeleteSessionRow, isNativeSessionId, nativeDeleteTargetOf } from "../../../../shared/native-session";
 import { autopilotRunOf, worktreeKindOf, worktreeLabel } from "../../../../shared/project-origin";
 import { sessionPathOptionsForPlatform } from "../../../../shared/session-path-match";
 import { hostedSummaries, type SessionSummary, unsavedSessionKey } from "../../../../shared/session-summary";
@@ -1345,6 +1345,15 @@ export function Sidebar({ desktopChrome = false, rail = false }: { desktopChrome
 		}
 	};
 
+	const showProjectFolder = async (cwd: string) => {
+		try {
+			const result = await window.omp.system.openPath(cwd);
+			if (!result.ok) toastError({ title: t("sidebar.openFolderFailed"), error: result.error ? result : cwd });
+		} catch (error) {
+			toastError({ title: t("sidebar.openFolderFailed"), error });
+		}
+	};
+
 	const startRename = (session: SessionInfo) => {
 		setRenameDraft(sessionDisplayTitle(session, ""));
 		setRenamingSessionPath(session.path);
@@ -2075,6 +2084,7 @@ export function Sidebar({ desktopChrome = false, rail = false }: { desktopChrome
 				canMoveUp: canMoveWithin(list, session.path, -1),
 				canMoveDown: canMoveWithin(list, session.path, 1),
 				...(targetTab ? { ports: portsByTab[targetTab.id] ?? [] } : {}),
+				idOnly: isNativeSessionId(session.path),
 			},
 			actions: {
 				openSplit: then(() => void openSessionInSplit(session)),
@@ -2183,6 +2193,8 @@ export function Sidebar({ desktopChrome = false, rail = false }: { desktopChrome
 						}
 					: {}),
 				copyTitle: then(() => void copyText(sessionDisplayLabel(session, t("sidebar.untitled")))),
+				// A tab's row before its first write has no file yet (`tab:<id>`): nothing to copy.
+				...(session.path.startsWith("tab:") ? {} : { copyPath: then(() => void copyText(session.path)) }),
 				reveal: then(() => void revealSession(session)),
 				saveBundle: anonymized =>
 					then(() => {
@@ -3191,6 +3203,11 @@ export function Sidebar({ desktopChrome = false, rail = false }: { desktopChrome
 										void openTab({ cwd: group.cwd });
 									}),
 									newWorktree: then(() => useUiStore.getState().openWorktreeDialog({ baseCwd: group.cwd })),
+									// The folder opens on the computer the window runs on: a paired page has none of its own.
+									...(!webRuntime() && !group.missing
+										? { openFolder: then(() => void showProjectFolder(group.cwd)) }
+										: {}),
+									copyPath: then(() => void copyText(group.cwd)),
 									rename: then(() => {
 										setGroupRenameDraft(group.name);
 										setRenamingGroupCwd(group.cwd);

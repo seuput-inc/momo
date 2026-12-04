@@ -309,6 +309,81 @@ describe("ContextMenu", () => {
 		expect(onClose).toHaveBeenCalledTimes(1);
 	});
 
+	it("closes when the person scrolls what is under it or the window resizes, not on a scroll that was already under way", async () => {
+		let now = 1000;
+		const clock = vi.spyOn(performance, "now").mockImplementation(() => now);
+		const wheel = async (target: { dispatchEvent(event: Event): boolean } | null, at: number) => {
+			now = at;
+			await act(async () => {
+				target?.dispatchEvent(new Event("wheel", { bubbles: true }));
+			});
+		};
+		try {
+			const onClose = vi.fn();
+			await mount(
+				<ContextMenu
+					items={[{ id: "a", label: "Action A", onSelect: () => {} }]}
+					x={10}
+					y={10}
+					onClose={onClose}
+				/>,
+			);
+			// A trackpad's momentum from the scroll before the right click keeps arriving: that tail never closes it.
+			await wheel(document.body, 1040);
+			await wheel(document.body, 1120);
+			expect(onClose).not.toHaveBeenCalled();
+			// Scrolling inside the menu (a long one) keeps it.
+			await wheel(document.body.querySelector('[role="menu"] button'), 1500);
+			expect(onClose).not.toHaveBeenCalled();
+			// A new scroll gesture outside closes it.
+			await wheel(document.body, 1800);
+			expect(onClose).toHaveBeenCalledTimes(1);
+
+			const onResizeClose = vi.fn();
+			await act(async () => root.unmount());
+			await mount(
+				<ContextMenu
+					items={[{ id: "a", label: "Action A", onSelect: () => {} }]}
+					x={10}
+					y={10}
+					onClose={onResizeClose}
+				/>,
+			);
+			await act(async () => {
+				window.dispatchEvent(new Event("resize"));
+			});
+			expect(onResizeClose).toHaveBeenCalledTimes(1);
+		} finally {
+			clock.mockRestore();
+		}
+	});
+
+	it("the touch sheet stays through a scroll and a resize (an on-screen keyboard)", async () => {
+		document.documentElement.dataset.platform = "web";
+		Object.assign(window, {
+			matchMedia: (query: string) => ({
+				matches: query === TOUCH_QUERY,
+				addEventListener: () => {},
+				removeEventListener: () => {},
+			}),
+		});
+		resetShellModeForTests();
+		try {
+			const onClose = vi.fn();
+			await mount(<ContextMenu items={TOOLTIP_ITEMS} onClose={onClose} x={10} y={10} />);
+			expect(document.body.querySelector("[data-action-sheet]")).not.toBeNull();
+			await act(async () => {
+				document.body.dispatchEvent(new Event("wheel", { bubbles: true }));
+				window.dispatchEvent(new Event("resize"));
+			});
+			expect(onClose).not.toHaveBeenCalled();
+		} finally {
+			Reflect.deleteProperty(window, "matchMedia");
+			Reflect.deleteProperty(document.documentElement.dataset, "platform");
+			resetShellModeForTests();
+		}
+	});
+
 	it("disabled items are skipped by navigation and never fire", async () => {
 		const onA = vi.fn();
 		const onB = vi.fn();
