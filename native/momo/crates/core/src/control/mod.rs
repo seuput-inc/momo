@@ -54,7 +54,7 @@ pub enum SessionState {
 }
 
 impl SessionState {
-    fn of(status: TabStatus, working: bool, waiting: bool) -> Self {
+    pub(crate) fn of(status: TabStatus, working: bool, waiting: bool) -> Self {
         if waiting {
             return Self::Blocked;
         }

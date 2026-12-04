@@ -1134,3 +1134,177 @@ async fn a_child_reads_stopping_on_its_opener_s_board_while_its_stop_waits_and_n
     assert_eq!(stopping(&after), Value::Null);
     control.host.port().close();
 }
+
+/// Main for the worktree listing: two paired devices with the same folder, `mini` as given.
+fn worktree_state(mini: &str) -> Value {
+    let mut desk_tab = tab("dt", "/s/t_desktab1.jsonl");
+    desk_tab["cwd"] = json!("/repo");
+    desk_tab["device"] = json!("d1");
+    desk_tab["deviceName"] = json!("Desk");
+    desk_tab["status"] = json!("running");
+    desk_tab["busy"] = json!(true);
+    desk_tab["worktree"] =
+        json!({ "name": "feat", "branch": "feat", "baseCwd": "/repo", "path": "/repo/app" });
+    state_of(
+        vec![tab("a", "/s/x_1.jsonl"), desk_tab],
+        json!({ "devices": [
+            { "id": "d1", "name": "Desk", "state": "online" },
+            { "id": "d2", "name": "Mini", "state": mini },
+        ] }),
+    )
+}
+
+fn worktree_main(method: &str, args: &Value) -> Result<Value, String> {
+    let recent = crate::agentctl::app::text::iso_ms(
+        crate::agentctl::journal::system_clock()() - 3_600_000.0,
+    );
+    match (method, args["device"].as_str()) {
+        ("stored", Some("d1")) => Ok(
+            json!([{ "id": "d1old", "path": "/s/o_d1old.jsonl", "title": "Old", "cwd": "/repo/app", "modified": "2020-01-01T00:00:00Z", "messages": 2, "status": "idle", "device": "d1" }]),
+        ),
+        ("stored", Some("d2")) => Ok(
+            json!([{ "id": "d2new", "path": "/s/n_d2new.jsonl", "title": "Fix", "cwd": "/repo/app", "modified": recent, "messages": 2, "status": "idle", "device": "d2" }]),
+        ),
+        ("stored", None) => Ok(json!([])),
+        _ => main_of(method, args),
+    }
+}
+
+fn worktrees_of(text: &str) -> Value {
+    serde_json::from_str(text).unwrap_or_else(|_| panic!("not JSON: {text}"))
+}
+
+#[tokio::test]
+async fn worktrees_keep_two_devices_with_the_same_folder_apart_by_address() {
+    let (control, asked) = rig_with(7_402, worktree_state("online"), |method, args, _| {
+        worktree_main(method, args)
+    });
+    let outcome = control
+        .run(
+            "a",
+            "momo_sessions",
+            json!({ "scope": "worktrees", "since": "7d" }),
+            None,
+        )
+        .await;
+    assert!(!outcome.is_error, "{}", outcome.text);
+    let answer = worktrees_of(&outcome.text);
+    let addresses: Vec<&str> = answer["worktrees"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["address"].as_str().unwrap())
+        .collect();
+    // Desk's tab works now (first); Mini's saved one is an hour old; this computer's tab "a" has no saved time.
+    assert_eq!(addresses, ["d1:/repo/app", "d2:/repo/app"], "{answer}");
+    let desk = &answer["worktrees"][0];
+    assert_eq!(desk["branch"], "feat");
+    assert_eq!(desk["repo"], "repo");
+    assert_eq!(desk["kind"], "worktree");
+    assert_eq!(desk["deviceName"], "Desk");
+    assert_eq!(desk["latest"]["state"], "working");
+    // Desk's 2020 session is in the same checkout; it stays listed under its row.
+    assert_eq!(desk["sessions"].as_array().unwrap().len(), 2);
+    let mini = &answer["worktrees"][1];
+    assert_eq!(mini["deviceName"], "Mini");
+    assert_eq!(mini["latest"]["session"], "d2new");
+    assert_eq!(mini["latest"]["state"], "saved");
+    assert_eq!(mini["owner"]["kind"], "user");
+    assert_eq!(answer["partial"], false);
+    assert_eq!(answer["truncated"], false);
+    assert_eq!(answer["total"], 2);
+    // Read-only: nothing but the saved-session reads went to main; no tab was focused, opened or commanded.
+    let methods: Vec<String> = asked
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|(m, _)| m.clone())
+        .collect();
+    assert!(
+        methods.iter().all(|m| m == "stored" || m == "args.parse"),
+        "{methods:?}"
+    );
+
+    // Without since every checkout is listed; limit cuts and says so.
+    let outcome = control
+        .run(
+            "a",
+            "momo_sessions",
+            json!({ "scope": "worktrees", "limit": 1 }),
+            None,
+        )
+        .await;
+    let answer = worktrees_of(&outcome.text);
+    assert_eq!(answer["total"], 3, "{answer}");
+    assert_eq!(answer["shown"], 1);
+    assert_eq!(answer["truncated"], true);
+    assert!(answer["notices"][0].as_str().unwrap().starts_with("2 more"));
+    control.host.port().close();
+}
+
+#[tokio::test]
+async fn worktrees_say_which_device_is_missing_from_a_partial_answer() {
+    let (control, asked) = rig_with(7_403, worktree_state("offline"), |method, args, _| {
+        worktree_main(method, args)
+    });
+    let outcome = control
+        .run("a", "momo_sessions", json!({ "scope": "worktrees" }), None)
+        .await;
+    assert!(!outcome.is_error, "{}", outcome.text);
+    let answer = worktrees_of(&outcome.text);
+    assert_eq!(answer["partial"], true);
+    let notice = answer["notices"][0].as_str().unwrap();
+    assert!(
+        notice.starts_with("Mini (d2) is offline") && notice.contains("partial result"),
+        "{notice}"
+    );
+    assert_eq!(
+        answer["devices"][2],
+        json!({ "id": "d2", "name": "Mini", "state": "offline", "listed": false })
+    );
+    assert!(
+        names(&asked, "stored")
+            .iter()
+            .all(|args| args["device"] != "d2")
+    );
+    // A named offline device answers at once with the notice instead of waiting for its link.
+    let outcome = control
+        .run(
+            "a",
+            "momo_sessions",
+            json!({ "scope": "worktrees", "device": "Mini" }),
+            None,
+        )
+        .await;
+    let answer = worktrees_of(&outcome.text);
+    assert_eq!(answer["total"], 0);
+    assert_eq!(answer["partial"], true);
+    let outcome = control
+        .run(
+            "a",
+            "momo_sessions",
+            json!({ "scope": "worktrees", "since": "soon" }),
+            None,
+        )
+        .await;
+    assert!(outcome.is_error);
+    assert!(
+        outcome.text.contains("30m, 2h, 7d or 1w"),
+        "{}",
+        outcome.text
+    );
+    control.host.port().close();
+}
+
+#[test]
+fn since_reads_an_age() {
+    use super::worktrees::since_ms;
+    assert_eq!(since_ms("30m"), Some(1_800_000.0));
+    assert_eq!(since_ms("2h"), Some(7_200_000.0));
+    assert_eq!(since_ms("7d"), Some(604_800_000.0));
+    assert_eq!(since_ms("1w"), Some(604_800_000.0));
+    assert_eq!(since_ms("90s"), Some(90_000.0));
+    for bad in ["", "d", "7", "7y", "-1d", "1.5h"] {
+        assert_eq!(since_ms(bad), None, "{bad}");
+    }
+}

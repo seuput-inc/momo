@@ -14,6 +14,7 @@ mod open;
 mod stop;
 #[cfg(test)]
 mod tests;
+pub mod worktrees;
 
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
@@ -85,6 +86,10 @@ impl AgentControl {
         listed: &[ControlTab],
         args: ListArgs,
     ) -> R<String> {
+        // Never waits for a device's link: an away device is a notice in the answer, not a failure.
+        if args.scope.as_deref() == Some("worktrees") {
+            return self.list_worktrees(listed, &args).await;
+        }
         let named: DeviceScope = match &args.device {
             None => None,
             Some(name) => Some(self.device(name)?),
@@ -103,6 +108,9 @@ impl AgentControl {
         } else {
             listed.to_vec()
         };
+        if args.since.is_some() {
+            return fail("since goes with scope worktrees.");
+        }
         let limit = args.limit.unwrap_or(LIST_DEFAULT_ROWS);
         if args.scope.as_deref() == Some("stored") {
             return self

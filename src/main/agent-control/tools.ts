@@ -169,8 +169,9 @@ export const AGENT_CONTROL_DEFINITIONS: readonly HostToolDefinition[] = [
 			properties: {
 				scope: {
 					type: "string",
-					enum: ["window", "app", "stored"],
-					description: "window (default), app (every window), or stored (saved sessions, open or not).",
+					enum: ["window", "app", "stored", "worktrees"],
+					description:
+						"window (default), app (every window), stored (saved sessions, open or not), or worktrees (one JSON row per computer and checkout folder sessions ran in, newest activity first, with a copyable address; read-only).",
 				},
 				device: { ...DEVICE, description: `${DEVICE.description} Only that device's sessions.` },
 				folder: { type: "string", description: "Only sessions whose folder contains this text." },
@@ -185,6 +186,10 @@ export const AGENT_CONTROL_DEFINITIONS: readonly HostToolDefinition[] = [
 					description: "Text to find in titles (and, with scope stored, in the conversations).",
 				},
 				limit: { type: "integer", minimum: 1, maximum: 100, description: "Rows at most; default 30." },
+				since: {
+					type: "string",
+					description: "With scope worktrees: only checkouts active within this age, such as 30m, 2h, 7d or 1w.",
+				},
 			},
 			additionalProperties: false,
 		},
@@ -1105,13 +1110,17 @@ export type OpenOne = z.infer<typeof openOne>;
 export const ARGS = {
 	[T.list]: z
 		.object({
-			scope: z.enum(["window", "app", "stored"]).optional(),
+			scope: z.enum(["window", "app", "stored", "worktrees"]).optional(),
 			device: deviceArg.optional(),
 			folder: z.string().trim().min(1).max(4096).optional(),
 			status: z.enum(["running", "waiting", "idle"]).optional(),
 			mine: z.boolean().optional(),
 			query: z.string().trim().min(1).max(500).optional(),
 			limit: z.number().int().min(1).max(100).optional(),
+			since: z
+				.string()
+				.regex(/^\d{1,9}[smhdw]$/)
+				.optional(),
 		})
 		.strict(),
 	[T.open]: z

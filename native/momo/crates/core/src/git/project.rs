@@ -333,45 +333,51 @@ pub(crate) fn ipc_project_origin_get(_ctx: IpcContext, args: Vec<Value>) -> Hand
                 }
             }
         }
-        if folders.is_empty() {
-            return Ok(Some(Value::Object(Map::new())));
-        }
-        let now = now_ms();
-        let needs_git = {
-            let cache = CACHE.lock().unwrap();
-            folders.iter().any(|cwd| {
-                let abs = if Path::new(cwd).is_absolute() {
-                    cwd.clone()
-                } else {
-                    std::env::current_dir()
-                        .ok()
-                        .map(|d| d.join(cwd).to_string_lossy().into_owned())
-                        .unwrap_or_else(|| cwd.clone())
-                };
-                cache
-                    .fresh(&abs, now)
-                    .and_then(|c| c.get().cloned())
-                    .is_none()
-            })
-        };
-        let runner = if needs_git {
-            default_git_runner().await
-        } else {
-            None
-        };
-        let mut futures = Vec::with_capacity(folders.len());
-        for cwd in &folders {
-            let cwd = cwd.clone();
-            let runner = runner.clone();
-            futures.push(async move { resolve_one_origin(&cwd, now, runner).await });
-        }
-        let resolved = futures_util::future::join_all(futures).await;
-        let mut out = Map::with_capacity(folders.len());
-        for (cwd, origin) in folders.into_iter().zip(resolved) {
-            out.insert(cwd, origin.unwrap_or(Value::Null));
-        }
-        Ok(Some(Value::Object(out)))
+        Ok(Some(Value::Object(project_origins(folders).await)))
     })
+}
+
+/// Each folder's git `ProjectOrigin` (or null), from the cache the sidebar's `project-origin:get` fills: a fresh
+/// entry needs no git launch. Shared by that IPC and the agent tools' worktree listing.
+pub(crate) async fn project_origins(folders: Vec<String>) -> Map<String, Value> {
+    if folders.is_empty() {
+        return Map::new();
+    }
+    let now = now_ms();
+    let needs_git = {
+        let cache = CACHE.lock().unwrap();
+        folders.iter().any(|cwd| {
+            let abs = if Path::new(cwd).is_absolute() {
+                cwd.clone()
+            } else {
+                std::env::current_dir()
+                    .ok()
+                    .map(|d| d.join(cwd).to_string_lossy().into_owned())
+                    .unwrap_or_else(|| cwd.clone())
+            };
+            cache
+                .fresh(&abs, now)
+                .and_then(|c| c.get().cloned())
+                .is_none()
+        })
+    };
+    let runner = if needs_git {
+        default_git_runner().await
+    } else {
+        None
+    };
+    let mut futures = Vec::with_capacity(folders.len());
+    for cwd in &folders {
+        let cwd = cwd.clone();
+        let runner = runner.clone();
+        futures.push(async move { resolve_one_origin(&cwd, now, runner).await });
+    }
+    let resolved = futures_util::future::join_all(futures).await;
+    let mut out = Map::with_capacity(folders.len());
+    for (cwd, origin) in folders.into_iter().zip(resolved) {
+        out.insert(cwd, origin.unwrap_or(Value::Null));
+    }
+    out
 }
 
 #[cfg(test)]

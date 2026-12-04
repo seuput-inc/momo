@@ -1365,6 +1365,9 @@ pub struct ListArgs {
     pub query: Option<String>,
     #[serde(default)]
     pub limit: Option<usize>,
+    /// With scope `worktrees`: only rows active within this age (`30m`, `2h`, `7d`, `1w`).
+    #[serde(default)]
+    pub since: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
