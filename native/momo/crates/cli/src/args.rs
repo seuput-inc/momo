@@ -115,7 +115,7 @@ pub struct RunCommand {
 #[derive(Clone, PartialEq, Debug)]
 pub enum Command {
     Help(Option<String>),
-    Run(RunCommand),
+    Run(Box<RunCommand>),
     Usage(String),
 }
 
@@ -1431,12 +1431,14 @@ const GLOBAL_FLAGS: &str = "[--json] [--socket PATH] [--caller NAME]";
 
 pub fn help_text(topic: Option<&str>) -> String {
     if let Some(topic) = topic.filter(|t| *t != "help") {
-        return match spec(topic) {
-            Some(spec) => format!(
+        return match (spec(topic), local_spec(topic)) {
+            (Some(spec), _) => format!(
                 "momo {}\n{}\nFlags for every command: {GLOBAL_FLAGS}\n",
                 spec.usage, spec.summary
             ),
-            None => format!("momo: unknown command \"{topic}\"\n{}", help_text(None)),
+            // A local command answers without Momo, so the socket flags do not apply.
+            (None, Some(local)) => format!("momo {}\n{}\n", local.usage, local.summary),
+            (None, None) => format!("momo: unknown command \"{topic}\"\n{}", help_text(None)),
         };
     }
     let mut out = String::from(
@@ -1680,7 +1682,7 @@ fn parse_command(spec: &Spec, rest: &[String]) -> Result<Command, String> {
         ),
         file => (built.stdin, file),
     };
-    Ok(Command::Run(RunCommand {
+    Ok(Command::Run(Box::new(RunCommand {
         name: spec.name,
         scope: spec.scope,
         body: built.body,
@@ -1690,7 +1692,7 @@ fn parse_command(spec: &Spec, rest: &[String]) -> Result<Command, String> {
         socket: options.socket,
         caller: options.caller,
         json: options.json,
-    }))
+    })))
 }
 
 #[cfg(test)]
@@ -1703,7 +1705,7 @@ mod tests {
 
     fn run(args: &[&str]) -> RunCommand {
         match parse(&argv(args)) {
-            Command::Run(command) => command,
+            Command::Run(command) => *command,
             other => panic!("not a run: {args:?} -> {other:?}"),
         }
     }
@@ -2194,6 +2196,7 @@ mod tests {
         assert!(help_text(None).contains("Exit codes"));
         assert!(help_text(Some("send")).starts_with("momo send SESSION MESSAGE|-"));
         assert!(help_text(Some("nope")).starts_with("momo: unknown command \"nope\"\nmomo: drive"));
+        assert!(help_text(Some("heavy")).starts_with("momo heavy "));
         assert!(help_text(None).contains("\n  bot       Bots: "));
         assert!(help_text(None).contains("\n  item      A bot's work items"));
         assert!(help_text(Some("bot")).starts_with("momo bot ACTION [ARGS]"));

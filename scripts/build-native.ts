@@ -113,6 +113,13 @@ export function checkCompilerInputs(root = REPO_ROOT): void {
 		for (const escaped of depInfo.slice(split + 2).split(/(?<!\\) /)) {
 			const input = escaped.replaceAll("\\ ", " ");
 			const file = path.relative(root, path.resolve(workspace, input)).split(path.sep).join("/");
+			// A build script's `rerun-if-changed` folder (crates/cli/build.rs watches the skills folder for new topics)
+			// is covered when the fingerprint walks its files.
+			const folder = fs.statSync(path.join(root, file), { throwIfNoEntry: false })?.isDirectory() === true;
+			if (folder && [...files].some(each => each.startsWith(`${file}/`))) continue;
+			// A build script's generated file (`OUT_DIR`), made from that script and the inputs it names, which are
+			// fingerprinted and listed here too.
+			if (/^native\/momo\/target\/[^/]+\/build\/[^/]+(\/[^/]+)?\/out\//.test(file)) continue;
 			if (!files.has(file))
 				throw new BuildError(`${name} compiled ${file}, missing from the native build fingerprint`);
 		}

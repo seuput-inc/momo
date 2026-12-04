@@ -21,10 +21,16 @@ fn literal(path: &Path) -> String {
 
 fn main() {
     let manifest = env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR");
-    let root = Path::new(&manifest).join("../../../../resources/omp-builtin/skills");
-    let root = root
-        .canonicalize()
-        .unwrap_or_else(|e| panic!("{}: {e}", root.display()));
+    // The checkout root, four folders above crates/cli. Not `canonicalize`: on Windows that gives a `\\?\` path, which
+    // Cargo's dep-info then carries and `scripts/build-native.ts` cannot match to the fingerprint.
+    let root = Path::new(&manifest)
+        .ancestors()
+        .nth(4)
+        .expect("the checkout root")
+        .join("resources")
+        .join("omp-builtin")
+        .join("skills");
+    assert!(root.is_dir(), "{} is missing", root.display());
     println!("cargo:rerun-if-changed={}", root.display());
     let mut out = String::from("pub static SKILLS: &[Skill] = &[\n");
     let mut digest: u64 = 0xcbf2_9ce4_8422_2325;

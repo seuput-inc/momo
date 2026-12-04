@@ -110,7 +110,7 @@ function invocations(text: string): string[] {
 describe("the CLI the momo skill teaches is the real one", () => {
 	it("reads the command table", () => {
 		expect(cli.size).toBeGreaterThan(15);
-		expect(cli.get("send")).toEqual(new Set(["request-id", "force", "wait", "until", "timeout"]));
+		expect(cli.get("send")).toEqual(new Set(["text-file", "request-id", "force", "wait", "until", "timeout"]));
 	});
 
 	it("names only real commands, each with only its own flags", () => {

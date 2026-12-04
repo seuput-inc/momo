@@ -363,11 +363,17 @@ pub fn run(argv: &[String], io: &mut Io) -> i32 {
         Command::Help(topic) => {
             put(io.stdout, &help_text(topic.as_deref()));
             return match topic {
-                Some(topic) if topic != "help" && spec(&topic).is_none() => EXIT_USAGE,
+                Some(topic)
+                    if topic != "help"
+                        && spec(&topic).is_none()
+                        && crate::args::local_spec(&topic).is_none() =>
+                {
+                    EXIT_USAGE
+                }
                 _ => EXIT_OK,
             };
         }
-        Command::Run(command) => command,
+        Command::Run(command) => *command,
     };
     let mut body = command.body.clone();
     if let Some(target) = command.stdin {
@@ -1065,10 +1071,11 @@ mod end_to_end {
         assert_eq!(fake.finish(), Vec::<Value>::new());
         assert_eq!(ran.code, 3);
         assert!(ran.err.contains("another device"));
-        assert_eq!(
-            ran.out,
-            "{\"ok\":false,\"error\":{\"code\":\"unavailable\",\"message\":\"Momo is not running\"}}\n"
-        );
+        let shown: Value = serde_json::from_str(ran.out.trim_end()).unwrap();
+        assert_eq!(shown["ok"], false);
+        assert_eq!(shown["error"]["code"], "unavailable");
+        assert_eq!(shown["error"]["message"], "Momo is not running");
+        assert_eq!(shown["error"]["reason"], "control_off");
     }
 
     #[test]

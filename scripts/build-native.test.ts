@@ -58,14 +58,23 @@ it("refuses to stage either binary if Cargo reports a source outside the fingerp
 	try {
 		fs.mkdirSync(target, { recursive: true });
 		fs.mkdirSync(path.join(workspace, "crates/shared/src"), { recursive: true });
+		const skills = path.join(root, "resources/omp-builtin/skills");
+		fs.mkdirSync(path.join(skills, "momo"), { recursive: true });
+		fs.writeFileSync(path.join(skills, "momo/SKILL.md"), "skill");
+		fs.mkdirSync(path.join(workspace, "crates/cli/tests"), { recursive: true });
 		fs.writeFileSync(path.join(workspace, "crates/shared/src/build input.txt"), "shared input");
-		const deps = "target/release/bin: crates/shared/src/build\\ input.txt\n";
+		// The CLI's build script watches the skills folder itself (absolute: it is outside the workspace).
+		// Its generated file (`OUT_DIR`) is derived from those inputs.
+		const deps = `target/release/bin: crates/shared/src/build\\ input.txt ${skills.replaceAll(" ", "\\ ")} target/release/build/momo-cli/ce64eb8c/out/skills.rs\n`;
 		for (const bin of ["momo", "momo-core"]) fs.writeFileSync(path.join(target, `${bin}.d`), deps);
 		expect(() => checkCompilerInputs(root)).not.toThrow();
 		for (const bin of ["momo", "momo-core"]) {
 			const file = path.join(target, `${bin}.d`);
 			fs.writeFileSync(file, "target/release/bin: crates/cli/tests/admission.rs\n");
 			expect(() => checkCompilerInputs(root)).toThrow(`${bin} compiled native/momo/crates/cli/tests/admission.rs`);
+			// A folder counts only when the fingerprint walks it.
+			fs.writeFileSync(file, "target/release/bin: crates/cli/tests\n");
+			expect(() => checkCompilerInputs(root)).toThrow(`${bin} compiled native/momo/crates/cli/tests`);
 			fs.writeFileSync(file, deps);
 		}
 	} finally {

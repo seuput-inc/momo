@@ -4,6 +4,8 @@
 mod args;
 mod conn;
 mod discovery;
+#[cfg(test)]
+mod e2e_tests;
 mod endpoint;
 mod input;
 mod json;
