@@ -147,6 +147,30 @@ describe("SidecarManager multi-backend wiring", () => {
 		sidecar.dispose();
 	});
 
+	it("hands a restored tab's kept name and its source to the lane of another backend, never to an omp", () => {
+		const sessionTitle = { text: "CSV 내보내기 필터", source: "user" };
+		for (const backend of [DIRECT_ANTHROPIC, { kind: "omp" } as const]) {
+			coreState.mockCore.reset();
+			const sidecar = new SidecarManager({
+				omp: async () => ({ ok: false, error: "omp not needed" }),
+				cwd: "/repo",
+				fresh: false,
+				backend,
+				sessionTitle,
+			});
+			sidecar.start();
+			const open = coreState.calls.find(c => c.method === "sidecar.open");
+			if (backend.kind === "omp") {
+				expect(open?.params.sessionTitle).toBeUndefined();
+				expect(open?.params.sessionTitleSource).toBeUndefined();
+			} else {
+				expect(open?.params.sessionTitle).toBe("CSV 내보내기 필터");
+				expect(open?.params.sessionTitleSource).toBe("user");
+			}
+			sidecar.dispose();
+		}
+	});
+
 	it("sends a role's speed tier and effort to sidecar.open only while the lane has no resume handle of its own", () => {
 		const fresh = new SidecarManager({
 			omp: async () => ({ ok: false, error: "omp not needed" }),

@@ -349,6 +349,8 @@ export interface SidecarOptions {
 	restoreStockHistory?: boolean;
 	/** Backend-neutral resume handle persisted across hibernation and restarts. */
 	resumeHandle?: unknown;
+	/** A restored non-OMP tab's title and its source the saved layout kept (a title on `resumeHandle` wins). */
+	sessionTitle?: { text: string; source: string };
 	/** Optional model identifier for non-OMP backends. */
 	model?: string;
 	/** The orchestration role's speed tier for a lane that has no resume handle yet (the handle keeps the chat's own). */
@@ -1599,6 +1601,9 @@ export class SidecarManager extends EventEmitter {
 					...(options.backend && options.backend.kind !== "omp" ? { agentDir: agentDir() } : {}),
 					...(this.#accountId ? { accountId: this.#accountId } : {}),
 					...(options.resumeHandle ? { resumeHandle: options.resumeHandle } : {}),
+					...(options.sessionTitle && options.backend && options.backend.kind !== "omp"
+						? { sessionTitle: options.sessionTitle.text, sessionTitleSource: options.sessionTitle.source }
+						: {}),
 					...(options.model ? { model: options.model } : {}),
 					...(options.speed && !options.resumeHandle ? { speed: options.speed } : {}),
 					...(options.effort && !options.resumeHandle ? { effort: options.effort } : {}),
@@ -2268,6 +2273,18 @@ export class SidecarManager extends EventEmitter {
 				(type === "extension_ui_request" && (obj.method === "ask" || obj.method === "form"))
 			)
 				this.#batcher?.flushNow();
+			// A tab of another backend's title as the core last named it: a lane opened again (a restart of the core,
+			// ⌘N's untitled session) starts from it, not from the title the tab was restored with.
+			if (type === "session_info_update" && "titleSource" in obj && this.#options.backend?.kind !== "omp") {
+				const { title, titleSource } = obj as { title?: unknown; titleSource?: unknown };
+				this.#options = {
+					...this.#options,
+					sessionTitle:
+						typeof title === "string" && title && typeof titleSource === "string"
+							? { text: title, source: titleSource }
+							: undefined,
+				};
+			}
 			if (type === "host_tool_call" && source) this.emit("hostToolCall", obj, source);
 			else this.emit(FRAME_EVENTS[type], obj);
 		}

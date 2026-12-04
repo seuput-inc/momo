@@ -20,6 +20,16 @@ describe("model RPC timeouts", () => {
 		]);
 	});
 
+	it("waits for a ✨ title past the core's whole budget (45 s of models, then up to 5 s to stop one)", async () => {
+		const calls: Array<number | undefined> = [];
+		const rpc = createSessionRpcClient(async (_command, timeoutMs) => {
+			calls.push(timeoutMs);
+			return { type: "response", command: "regenerate_session_title", success: true };
+		});
+		await rpc.regenerateSessionTitle();
+		expect(calls).toEqual([55_000]);
+	});
+
 	it("reassembles paged transcripts without requesting the oversized snapshot", async () => {
 		const messages = [
 			{ role: "user" as const, content: "first", timestamp: 1 },

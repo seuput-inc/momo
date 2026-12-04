@@ -839,16 +839,23 @@ export class SidecarPool {
 					item.role === "fastHelper"
 						? item.role
 						: undefined;
+				// A tab of another backend's title its layout kept without a handle (a name typed before the first message).
+				const restoredTitle =
+					typeof item.sessionTitle === "string" && item.sessionTitle && typeof item.sessionTitleSource === "string"
+						? { text: item.sessionTitle, source: item.sessionTitleSource }
+						: undefined;
 				const restoredAccount =
 					typeof item.accountId === "string" ||
 					restoredModel !== undefined ||
 					typeof item.subProvider === "string" ||
-					restoredRole !== undefined
+					restoredRole !== undefined ||
+					restoredTitle !== undefined
 						? {
 								...(typeof item.accountId === "string" ? { accountId: item.accountId } : {}),
 								...(restoredModel !== undefined ? { model: restoredModel } : {}),
 								...(typeof item.subProvider === "string" ? { subProvider: item.subProvider } : {}),
 								...(restoredRole !== undefined ? { role: restoredRole } : {}),
+								...(restoredTitle ? { sessionTitle: restoredTitle } : {}),
 							}
 						: undefined;
 				const sidecar = this.#factory(
@@ -1235,7 +1242,12 @@ export class SidecarPool {
 		// The paired device's tab a hosted view shows ended (closed, deleted, revoked).
 		sidecar.on(VIEW_ENDED_EVENT, () => feed("viewEnded"));
 		sidecar.on("sessionInfoUpdate", (frame: SessionInfoUpdateFrame) =>
-			feed("sessionInfoUpdate", { title: frame.title, sessionId: frame.sessionId, autoTitle: frame.autoTitle }),
+			feed("sessionInfoUpdate", {
+				title: frame.title,
+				sessionId: frame.sessionId,
+				autoTitle: frame.autoTitle,
+				...(frame.titleSource !== undefined ? { titleSource: frame.titleSource } : {}),
+			}),
 		);
 		// Every get_state the sidecar answers reports the live session.
 		sidecar.on("session", (identity: SidecarSessionIdentity) =>

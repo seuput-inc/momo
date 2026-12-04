@@ -3243,6 +3243,11 @@ export interface SessionInfoUpdateFrame {
 	title?: string | null;
 	/** Momo's: the session's automatic title beside a title the person set; null: none (see `SessionInfo.autoTitle`). */
 	autoTitle?: string | null;
+	/**
+	 * Momo's, on a tab of another backend (the core names it, `sidecar/auto_title.rs`): who set `title`, `auto` or
+	 * `user`; null with a null title. The pool saves it with the tab's layout.
+	 */
+	titleSource?: string | null;
 	sessionId?: string;
 }
 

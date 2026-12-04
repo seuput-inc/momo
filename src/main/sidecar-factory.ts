@@ -234,6 +234,11 @@ export interface RestoredTabAccountSpec {
 	model?: string;
 	subProvider?: string | null;
 	role?: "defaultCoordinator" | "worker" | "review" | "fastHelper";
+	/**
+	 * A restored tab of another backend's title and who set it, as its saved layout kept them: a name typed before
+	 * the session had a resume handle to carry it (`sidecar/auto_title.rs`).
+	 */
+	sessionTitle?: { text: string; source: string };
 }
 
 export type LocalSidecarFactory = (
@@ -411,6 +416,7 @@ export function localSidecarFactory(deps: LocalSidecarDeps): LocalSidecarFactory
 			...(!deferUntilAccount && activeSelection?.speed ? { speed: activeSelection.speed } : {}),
 			...(!deferUntilAccount && activeSelection?.effort ? { effort: activeSelection.effort } : {}),
 			orchestrationRole: requestedRole,
+			...(restoredAccount?.sessionTitle ? { sessionTitle: restoredAccount.sessionTitle } : {}),
 			...(resolveInitialBackend ? { resolveInitialBackend } : {}),
 			...(resumeHandle !== undefined &&
 			(!activeSelection || !backend || ipcBackendsEqual(backend, activeSelection.backend))
