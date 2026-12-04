@@ -1611,7 +1611,6 @@ impl AgentBackend {
     }
 
     fn begin_start(&mut self) -> (u64, Arc<AtomicU64>, Arc<AsyncMutex<()>>) {
-        self.judge.cancel();
         let next = self.start_epoch.fetch_add(1, Ordering::SeqCst) + 1;
         self.start_in_flight = true;
         (
@@ -1771,7 +1770,11 @@ impl AgentBackend {
         };
         let (family, level) = (family.id.clone(), level.to_owned());
         self.model = Some(family);
-        if self.thinking_configured.is_none() {
+        if self
+            .thinking_configured
+            .as_deref()
+            .is_none_or(|e| e == "auto")
+        {
             self.set_effort(Some(level));
         }
     }
@@ -2234,8 +2237,7 @@ impl AgentBackend {
             .turn_gen
     }
 
-    #[cfg(test)]
-    fn active_turn_in_flight(&self) -> bool {
+    pub(super) fn active_turn_in_flight(&self) -> bool {
         self.turn_state
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -2619,9 +2621,11 @@ impl AgentBackend {
     }
 
     pub(super) fn is_streaming(&self) -> bool {
-        self.active
-            .as_ref()
-            .is_some_and(|a| a.streaming.load(Ordering::Relaxed))
+        self.judge.admitted.is_some()
+            || self
+                .active
+                .as_ref()
+                .is_some_and(|a| a.streaming.load(Ordering::Relaxed))
     }
 
     pub(super) fn pid(&self) -> Option<u32> {
@@ -2777,7 +2781,7 @@ impl AgentBackend {
                         "autoCompactionEnabled": false,
                         "autoRetryEnabled": false,
                         "messageCount": self.transcript.history.len(),
-                        "queuedMessageCount": 0,
+                        "queuedMessageCount": self.judge.queue.len(),
                         "todoPhases": [],
                         "agentsPaused": false,
                         "backend": self.backend,
@@ -2965,6 +2969,7 @@ impl AgentBackend {
 
                     let registry = self.effective_registry();
                     let policy_shared = Arc::clone(&self.approval_policy_shared);
+                    self.judge.cancel();
                     let (my_epoch, latest_epoch, start_gate) = self.begin_start();
                     let structured_model = self.structured_model_info_for(
                         Some(&target_account_id),
@@ -3138,21 +3143,16 @@ impl AgentBackend {
                     "messages": self.transcript.all_messages(),
                 },
             }))),
-            "prompt" => {
+            "prompt" | "steer"
+                if command == "prompt"
+                    || (judge && self.judge.admitted.is_some() && self.judge.waiting()) =>
+            {
                 // A bot's chat needs a backend that takes standing instructions per turn; one without
                 // (Antigravity) is refused rather than run without its rules or with them in the owner's words.
                 if self.bot.is_some() && !super::bot_rules::takes_instructions(self.backend) {
                     return Err(Fault::new(
                         "unsupported_backend_command",
                         super::bot_rules::refusal(crate::agent::backend_display_name(self.backend)),
-                    ));
-                }
-                // R7 P1-8: Never spawn a second concurrent adapter while an account switch or
-                // initial adapter start is already in flight for this tab!
-                if self.start_in_flight {
-                    return Err(Fault::new(
-                        "busy",
-                        "Account switch or backend startup is already in progress.",
                     ));
                 }
                 let text = parsed
@@ -3172,8 +3172,79 @@ impl AgentBackend {
                         ),
                     ));
                 }
-                if judge && self.start_judge(parsed, seq, generation, inbox.clone(), reply) {
-                    return Ok(DispatchOutcome::Deferred);
+                if text.trim().is_empty() && attachments.is_empty() {
+                    return Err(Fault::new(
+                        "invalid_params",
+                        "A prompt needs text or an attachment.",
+                    ));
+                }
+                let accepted = || {
+                    DispatchOutcome::Immediate(
+                        json!({"id":req_id,"type":"response","command":command,"success":true}),
+                    )
+                };
+                if judge
+                    && (self.judge.booting
+                        || self.judge.admitted.is_some()
+                        || (self.active_turn_in_flight()
+                            && (self.thinking_configured.as_deref() == Some("auto")
+                                || !self.judge.queue.is_empty())))
+                {
+                    let mut queued = parsed.clone();
+                    queued["type"] = json!("prompt");
+                    self.judge.queue.push_back((seq, queued));
+                    return Ok(accepted());
+                }
+                // R7 P1-8: Never spawn a second concurrent adapter while an account switch or
+                // initial adapter start is already in flight for this tab!
+                if self.start_in_flight && !self.judge.booting {
+                    return Err(Fault::new(
+                        "busy",
+                        "Account switch or backend startup is already in progress.",
+                    ));
+                }
+                if self.active.is_none() {
+                    if self.account_id.is_none() {
+                        return Err(Fault::new(
+                            "sidecar_disconnected",
+                            "Agent backend is not started",
+                        ));
+                    }
+                    if self.effective_registry().get(self.backend).is_none() {
+                        return Err(Fault::new(
+                            "no_matching_backend",
+                            format!("Agent backend `{}` is not registered", self.backend),
+                        ));
+                    }
+                }
+                if judge && self.start_judge(parsed, seq, generation, inbox.clone(), &mut None) {
+                    if self.active.is_none() && !self.start_in_flight {
+                        self.judge.booting = true;
+                        self.spawn_start(tab.to_owned(), cwd.to_owned(), generation, inbox.clone());
+                    }
+                    let turn = self.begin_turn(parsed["turnId"].as_str().map(str::to_owned));
+                    let scope = self
+                        .resume_handle
+                        .as_ref()
+                        .map_or(tab, |h| h.native_id.as_str());
+                    self.transcript.record_user_message(
+                        scope,
+                        &text,
+                        &attachments,
+                        Some(turn.0),
+                        now_ms,
+                    );
+                    let _ = inbox.send(super::lane::Msg::AgentEvent {
+                        generation,
+                        turn_gen: Some(turn.0),
+                        event: Box::new(AgentEvent::TurnStarted {
+                            turn_id: Some(turn.1.clone()),
+                            model: self.model.clone(),
+                            resume_handle: None,
+                        }),
+                    });
+                    self.judge.admitted = Some(turn);
+                    return Ok(accepted());
                 }
                 let active_triple = self.active.as_ref().map(|active| {
                     (
@@ -3214,19 +3285,25 @@ impl AgentBackend {
                     .get("turnId")
                     .and_then(Value::as_str)
                     .map(str::to_owned);
-                let (turn_gen, turn_id) = self.begin_turn(requested_turn_id);
-                let session_scope = self
-                    .resume_handle
-                    .as_ref()
-                    .map_or(tab, |h| h.native_id.as_str())
-                    .to_owned();
-                self.transcript.record_user_message(
-                    &session_scope,
-                    &text,
-                    &attachments,
-                    Some(turn_gen),
-                    now_ms,
-                );
+                let (turn_gen, turn_id) =
+                    if let Some(turn) = self.judge.admitted.as_ref().filter(|_| !judge) {
+                        turn.clone()
+                    } else {
+                        let (turn_gen, turn_id) = self.begin_turn(requested_turn_id);
+                        let session_scope = self
+                            .resume_handle
+                            .as_ref()
+                            .map_or(tab, |h| h.native_id.as_str())
+                            .to_owned();
+                        self.transcript.record_user_message(
+                            &session_scope,
+                            &text,
+                            &attachments,
+                            Some(turn_gen),
+                            now_ms,
+                        );
+                        (turn_gen, turn_id)
+                    };
                 if let Some((_, _, streaming)) = &active_triple {
                     streaming.store(true, Ordering::Relaxed);
                 }
@@ -3653,10 +3730,41 @@ impl AgentBackend {
                 })))
             }
             "abort" | "abort_and_restore_queue" => {
-                if self.judge.cancel() && !self.is_streaming() {
-                    return Ok(DispatchOutcome::Immediate(
-                        json!({"id":req_id,"type":"response","command":command,"success":true}),
-                    ));
+                let restored = (command == "abort_and_restore_queue").then(|| {
+                    let entries: Vec<_> = self
+                        .judge
+                        .queue
+                        .drain(..)
+                        .map(|(_, req)| {
+                            let mut entry = json!({"text":req["message"]});
+                            if let Some(images) = req.get("images") {
+                                entry["images"] = images.clone();
+                            }
+                            entry
+                        })
+                        .collect();
+                    json!({"steering":[], "followUp":entries})
+                });
+                if self.judge.cancel() {
+                    if let Some((turn_gen, turn_id)) = &self.judge.admitted {
+                        let _ = inbox.send(super::lane::Msg::AgentEvent {
+                            generation,
+                            turn_gen: Some(*turn_gen),
+                            event: Box::new(AgentEvent::TurnFinished {
+                                turn_id: Some(turn_id.clone()),
+                                reason: TurnFinishReason::Interrupted,
+                                resume_handle: None,
+                            }),
+                        });
+                        return Ok(DispatchOutcome::Immediate(
+                            json!({"id":req_id,"type":"response","command":command,"success":true,"data":restored}),
+                        ));
+                    }
+                    if !self.is_streaming() {
+                        return Ok(DispatchOutcome::Immediate(
+                            json!({"id":req_id,"type":"response","command":command,"success":true,"data":restored}),
+                        ));
+                    }
                 }
                 let active = self.active.as_ref().ok_or_else(|| {
                     Fault::new("sidecar_disconnected", "Agent backend is not started")
@@ -3673,6 +3781,7 @@ impl AgentBackend {
                             "type": "response",
                             "command": cmd_name,
                             "success": true,
+                            "data": restored,
                         })),
                         Err(error) => Err(Fault::new(error.code(), error.to_string())),
                     };
@@ -4002,6 +4111,9 @@ impl AgentBackend {
     /// frames.
     pub(super) fn stop(&mut self) -> Vec<Value> {
         self.judge.cancel();
+        self.judge.admitted = None;
+        self.judge.queue.clear();
+        self.judge.booting = false;
         self.start_epoch.fetch_add(1, Ordering::SeqCst);
         self.start_in_flight = false;
         {
@@ -4095,10 +4207,15 @@ mod tests {
             None,
         );
         agent.accounts_override = Some(Arc::clone(&registry));
-        let agent = agent.with_account(Some("agy".to_owned()), None, BTreeMap::new());
+        let mut agent = agent.with_account(Some("agy".to_owned()), None, BTreeMap::new());
         assert_eq!(agent.model.as_deref(), Some("gemini-4-neon"));
         assert_eq!(agent.thinking_configured.as_deref(), Some("low"));
         assert_eq!(agent.effort_levels(), ["low", "medium", "high", "xhigh"]);
+        agent.set_effort(Some("auto".into()));
+        agent.model = Some("gemini-4-neon-high".into());
+        agent.clamp_model_options();
+        assert_eq!(agent.model.as_deref(), Some("gemini-4-neon"));
+        assert_eq!(agent.thinking_configured.as_deref(), Some("high"));
         let stored = registry.get_account("agy").unwrap().cached_models;
         assert_eq!(stored.len(), 1);
         assert_eq!(stored[0].name, "Gemini 4 Neon");
