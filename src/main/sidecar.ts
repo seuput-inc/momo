@@ -21,6 +21,7 @@ import type { AccountRotationMode } from "../shared/account-rotation";
 import type { AgentBrowser } from "../shared/default-browser";
 import type { IpcAgentBackendId } from "../shared/ipc-types";
 import { parseModelRestoreFailure } from "../shared/model-restore";
+import { resumeOwnerOf } from "../shared/native-session";
 import type { SpeedMode } from "../shared/orchestration";
 import type {
 	AgentSessionEvent,
@@ -345,6 +346,19 @@ export interface SidecarOptions {
 	 * against the host environment; hold in `waiting` (`needs_account`) until an account is bound.
 	 */
 	deferUntilAccount?: boolean;
+	/**
+	 * A held tab's own account, asked again on a restart: the account its resume handle records as its owner while it
+	 * is enabled here with the handle's backend (sidecar-factory.ts), else none and the tab keeps waiting.
+	 */
+	resolveHeldAccount?: () =>
+		| {
+				accountId: string;
+				backend: IpcAgentBackendId;
+				modelSpec: string;
+				subProvider: string | null;
+				env: Record<string, string>;
+		  }
+		| undefined;
 	/** Import a legacy stock session into its replacement backend on first open. */
 	restoreStockHistory?: boolean;
 	/** Backend-neutral resume handle persisted across hibernation and restarts. */
@@ -1126,11 +1140,14 @@ export class SidecarManager extends EventEmitter {
 			!this.#opened ||
 			((modelChanged || subProviderChanged) && this.#status !== "ready")
 		) {
-			// R7 P1-5: Never carry profile-private CLI/OMP resume handles across different accounts.
+			// R7 P1-5: Never carry profile-private CLI/OMP resume handles across different accounts. The account a
+			// handle records as its owner is not another one: a held tab picked onto it resumes its own thread.
 			const canPreserveSession =
 				selection.preserveSession === true &&
 				!backendChanged &&
-				(!accountChanged || selection.backend.kind === "direct_api");
+				(!accountChanged ||
+					selection.backend.kind === "direct_api" ||
+					resumeOwnerOf(this.#options.resumeHandle) === selection.accountId);
 			this.switchBackend(selection.backend, {
 				preserveSession: canPreserveSession,
 				preserveAccount: true,
@@ -3190,7 +3207,7 @@ export class SidecarManager extends EventEmitter {
 		) {
 			// The pool's first open of a saved file is normally spelled restart(undefined, file).
 			if (this.#deferUntilAccount) {
-				this.#setStatus("waiting", { needsAccount: true });
+				if (!this.#bindHeldAccount()) this.#setStatus("waiting", { needsAccount: true });
 				return;
 			}
 			this.#ensureOpen(resumeSessionPath);
@@ -3205,7 +3222,7 @@ export class SidecarManager extends EventEmitter {
 		}
 		if (this.#deferUntilAccount) {
 			// Strict 0-account deferral applies to restored tabs too: never spawn OMP without a registered account.
-			this.#setStatus("waiting", { needsAccount: true });
+			if (!this.#bindHeldAccount()) this.#setStatus("waiting", { needsAccount: true });
 			return;
 		}
 		this.#pendingDefaultBackend = false;
@@ -3267,6 +3284,33 @@ export class SidecarManager extends EventEmitter {
 		this.#statusFence = Math.max(this.#statusFence, seq);
 		this.#markGone();
 		if (this.#status !== "asleep") this.#predict("asleep");
+	}
+
+	/**
+	 * A held tab restarted after the account that owns its session was enabled again: bind that account and resume the
+	 * tab's own thread or journal, the pool's binding following it (`agentBackend`). False when none is there.
+	 */
+	#bindHeldAccount(): boolean {
+		const held = this.#options.resolveHeldAccount?.();
+		if (!held) return false;
+		// Its own session resumes: nothing read for another account to continue is handed over.
+		this.setPendingInitialHistory([]);
+		const bound = this.applyAccountSelection({
+			accountId: held.accountId,
+			backend: held.backend,
+			model: held.modelSpec,
+			subProvider: held.subProvider,
+			env: held.env,
+			preserveSession: true,
+		});
+		if (bound)
+			this.emit("agentBackend", {
+				backend: held.backend,
+				accountId: held.accountId,
+				model: held.modelSpec,
+				subProvider: held.subProvider,
+			});
+		return bound;
 	}
 
 	/**

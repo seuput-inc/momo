@@ -10,7 +10,7 @@ import { nativeCliResume } from "../../shared/native-session";
 import type { RpcResponse, SidecarStatusPayload } from "../../shared/rpc-types";
 import type { BridgeConnectResult } from "../bridge-health";
 import { VIEW_ENDED_EVENT } from "../sidecar-types";
-import { SIGN_IN_CALLBACK_METHOD, TabEventMessage, type TabStatusArg } from "./app-protocol";
+import { MAX_OPEN_TITLE_CHARS, SIGN_IN_CALLBACK_METHOD, TabEventMessage, type TabStatusArg } from "./app-protocol";
 import { ImageBlobCache } from "./image-blob-cache";
 import { createReadEncoder } from "./link-events";
 import { PendingTabCloses, type RemoteLink, RemoteSidecar, type RemoteSidecarOptions } from "./remote-sidecar";
@@ -231,6 +231,28 @@ describe("RemoteSidecar", () => {
 		odd.sidecar.start();
 		await settle();
 		expect(odd.link.sent[0]?.params).not.toHaveProperty("sessionTitle");
+	});
+
+	it("cuts a title longer than the host's tab.open takes, so a reconnect still reopens the tab", async () => {
+		const { link, sidecar } = setup({ sessionTitle: { text: "짧은 제목", source: "user" } });
+		sidecar.start();
+		await settle();
+		// 499 + 2 (an emoji's surrogate pair) + 10 UTF-16 units: the cut never splits the emoji.
+		const long = `${"가".repeat(499)}😀${"끝".repeat(10)}`;
+		sidecar.handleEvent({
+			rtab: "tab-1",
+			name: "sessionInfoUpdate",
+			arg: { type: "session_info_update", title: long, titleSource: "user" },
+		});
+		link.sent.length = 0;
+		link.state = "offline";
+		sidecar.linkStateChanged("offline");
+		link.state = "online";
+		sidecar.linkStateChanged("online");
+		await settle();
+		const reopened = link.sent.find(request => request.method === "tab.open")?.params as { sessionTitle?: string };
+		expect(reopened.sessionTitle).toBe("가".repeat(499));
+		expect(reopened.sessionTitle?.length).toBeLessThanOrEqual(MAX_OPEN_TITLE_CHARS);
 	});
 
 	it("reopens a closed CLI or direct API conversation on the host with its backend and the handle that names it", async () => {
@@ -756,6 +778,16 @@ describe("RemoteSidecar", () => {
 			hostStatus("error", { statusPayload: { message: "still open in another omp", sessionHeld: true } }),
 		);
 		expect(sidecar.statusPayload).toMatchObject({ status: "error", sessionHeld: true });
+	});
+
+	it("shows a host tab held for an account as waiting for one, not as failed", async () => {
+		const { sidecar } = setup();
+		sidecar.start();
+		await settle();
+		sidecar.handleEvent(hostStatus("error", { statusPayload: { needsAccount: true } }));
+		expect(sidecar.statusPayload).toEqual({ status: "waiting", cwd: "/canonical/p", needsAccount: true });
+		sidecar.handleEvent(hostStatus("error", { statusPayload: { message: "No workspace" } }));
+		expect(sidecar.statusPayload).toEqual({ status: "error", cwd: "/canonical/p", message: "No workspace" });
 	});
 
 	it("hands a host's session_deleted refusal to the pool as a deleted session, never an error tab", async () => {

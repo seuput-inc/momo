@@ -21,6 +21,7 @@ import { creditSpendEnabled } from "../shared/credit-spend";
 import { parseDefaultBrowser, resolveAgentBrowser } from "../shared/default-browser";
 import { eccEnabled } from "../shared/ecc";
 import type { IpcAgentBackendId } from "../shared/ipc-types";
+import { resumeOwnerOf } from "../shared/native-session";
 import type { SpeedMode } from "../shared/orchestration";
 import { pstackEnabled } from "../shared/pstack";
 import { deviceLanguageTag, replyLanguageName, resolveReplyLanguage } from "../shared/reply-language";
@@ -241,14 +242,6 @@ export interface RestoredTabAccountSpec {
 	sessionTitle?: { text: string; source: string };
 }
 
-/** The owning account a non-OMP resume handle records (`metadata.accountId`), if any. */
-function resumeOwnerOf(handle: unknown): string | undefined {
-	if (!handle || typeof handle !== "object") return undefined;
-	const { metadata } = handle as { metadata?: unknown };
-	const owner = metadata && typeof metadata === "object" ? (metadata as { accountId?: unknown }).accountId : undefined;
-	return typeof owner === "string" && owner ? owner : undefined;
-}
-
 export type LocalSidecarFactory = (
 	cwd: string,
 	kind: "agent" | "chat",
@@ -426,6 +419,10 @@ export function localSidecarFactory(deps: LocalSidecarDeps): LocalSidecarFactory
 				: {}),
 			...(effectiveBackend ? { backend: effectiveBackend } : {}),
 			...(deferUntilAccount ? { deferUntilAccount: true } : {}),
+			// A tab held for the account that owns its handle asks for it again on a restart (enabled again meanwhile).
+			...(deferUntilAccount && handleOwner
+				? { resolveHeldAccount: () => ownerSelection(handleOwner, savedBackend) }
+				: {}),
 			...(!deferUntilAccount && effectiveAccountId ? { accountId: effectiveAccountId } : {}),
 			...(!deferUntilAccount && effectiveModel ? { model: effectiveModel } : {}),
 			...(!deferUntilAccount && effectiveSubProvider !== undefined ? { subProvider: effectiveSubProvider } : {}),

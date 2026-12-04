@@ -78,6 +78,7 @@ import {
 	AUTOPILOT_NOTICE_EVENT,
 	decodeBinaryRead,
 	type KeptTab,
+	MAX_OPEN_TITLE_CHARS,
 	MemoryConclusionPullReply,
 	MemoryPullReply,
 	MOBILE_WEB_LINK_EVENT,
@@ -1215,6 +1216,37 @@ describe("LocalHostServices", () => {
 			await expect(open("refused", params)).rejects.toThrow("Invalid tab.open parameters");
 		}
 		expect(sidecars).toHaveLength(2);
+	});
+
+	it("cuts a long title a device sends to what a tab keeps, and still refuses a runaway one", async () => {
+		const { services, sidecars, titles } = setup();
+		const x = new FakeConnection(peer("device-x"));
+		const open = (rtab: string, sessionTitle: string) =>
+			services.call(
+				x.peer,
+				"tab.open",
+				{ rtab, cwd: workDir, kind: "agent", sessionTitle, sessionTitleSource: "auto" },
+				x,
+			);
+		// An older device sends the name whole: 499 + 2 (an emoji) + more UTF-16 units.
+		await open("long", `${"가".repeat(499)}😀 tail`);
+		expect(titles[0]).toEqual({ text: "가".repeat(499), source: "auto" });
+		await expect(open("runaway", "x".repeat(MAX_OPEN_TITLE_CHARS * 20 + 1))).rejects.toThrow(
+			"Invalid tab.open parameters",
+		);
+		expect(sidecars).toHaveLength(1);
+	});
+
+	it("tells a device a tab held for an account here as such, an older device still seeing it stopped", async () => {
+		const { services, sidecars } = setup();
+		const x = new FakeConnection(peer("device-x"));
+		await services.call(x.peer, "tab.open", { rtab: "held", cwd: workDir, kind: "agent" }, x);
+		const sidecar = sidecars[0];
+		if (!sidecar) throw new Error("expected a sidecar");
+		sidecar.emit("status", { status: "waiting", cwd: sidecar.cwd, needsAccount: true });
+		const status = x.tabEvents().findLast(event => event.name === "status");
+		expect(status?.arg).toMatchObject({ status: "error", statusPayload: { needsAccount: true } });
+		expect(TabStatusArg.parse(status?.arg).statusPayload.needsAccount).toBe(true);
 	});
 
 	it("tells the device each new resume handle of a CLI tab, also when it comes back, so its reopen sends the latest", async () => {

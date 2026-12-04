@@ -44,6 +44,7 @@ import type { SignInCallbackPage } from "../sign-in-callback";
 import {
 	HOST_COMMAND_TIMEOUT_MS,
 	LINK_SLACK_MS,
+	openTitleText,
 	SIGN_IN_CALLBACK_METHOD,
 	SignInCallbackReply,
 	TabBridgeArg,
@@ -73,10 +74,10 @@ export interface RemoteLink {
 	request<T>(method: string, params: unknown, timeoutMs?: number): Promise<T>;
 }
 
-/** A saved title `tab.open` may carry: its words and a source the host accepts, else none. */
+/** A saved title `tab.open` may carry: its words, cut to what the host accepts, and their source, else none. */
 function savedTitle(text: unknown, source: unknown): { text: string; source: "user" | "auto" } | undefined {
 	return typeof text === "string" && text.trim() && (source === "user" || source === "auto")
-		? { text, source }
+		? { text: openTitleText(text), source }
 		: undefined;
 }
 
@@ -141,7 +142,7 @@ export interface RemoteSidecarOptions {
 
 type StatusDetail = Pick<
 	SidecarStatusPayload,
-	"message" | "restart" | "modelFallback" | "reconnecting" | "sessionHeld" | "slow" | "queued"
+	"message" | "restart" | "modelFallback" | "reconnecting" | "sessionHeld" | "slow" | "queued" | "needsAccount"
 >;
 
 /** A bring-up's steps: the link up, `tab.open` sent, `tab.start` sent, then the host's status that says the tab runs. */
@@ -540,7 +541,9 @@ export class RemoteSidecar extends EventEmitter implements SidecarLike {
 				const { status, statusPayload, hostTurn } = parsed.data;
 				const initial =
 					(status === "ready" || status === "asleep") && hostTurn?.turn === 0 && hostTurn.omp === this.#omp;
-				this.#setStatus(status, statusPayload, false, initial ? hostTurn : undefined);
+				// The host's tab held for an account comes as `error` with `needsAccount` (app-protocol.ts).
+				const held = status === "error" && statusPayload.needsAccount === true;
+				this.#setStatus(held ? "waiting" : status, statusPayload, false, initial ? hostTurn : undefined);
 				return;
 			}
 			case "resumeHandle": {

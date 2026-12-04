@@ -774,6 +774,12 @@ describe("localSidecarFactory", () => {
 		const held = reopen("acc_gone");
 		expect(held?.deferUntilAccount).toBe(true);
 		expect(held?.accountId).toBeUndefined();
+		// Its restart asks again: nothing while the owner stays away, the owner itself once it is enabled here.
+		expect(held?.resolveHeldAccount?.()).toBeUndefined();
+		enabled.add("acc_gone");
+		expect(held?.resolveHeldAccount?.()).toMatchObject({ accountId: "acc_gone", backend: codex });
+		// A tab that runs is not held: nothing to ask again.
+		expect(reopen("acc_codex_b")?.resolveHeldAccount).toBeUndefined();
 	});
 
 	it("never resumes a Direct API journal whose owning account is disabled or deleted on another account", () => {

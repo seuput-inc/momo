@@ -9,12 +9,17 @@
 use std::collections::BTreeSet;
 use std::path::Path;
 
-/// The names of the MCP servers `<codex_home>/config.toml` declares (none when the file is missing or unreadable).
-pub(crate) fn configured_mcp_servers(codex_home: &Path) -> BTreeSet<String> {
-    std::fs::read_to_string(codex_home.join("config.toml"))
-        .ok()
-        .and_then(|text| mcp_server_names(&text))
-        .unwrap_or_default()
+/// The names of the MCP servers `<codex_home>/config.toml` declares: none when there is no such file, an error when
+/// it cannot be read or followed (the caller then never starts Codex, whose servers would stay on).
+pub(crate) fn configured_mcp_servers(codex_home: &Path) -> Result<BTreeSet<String>, String> {
+    let path = codex_home.join("config.toml");
+    let text = match std::fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(BTreeSet::new()),
+        Err(error) => return Err(format!("cannot read {}: {error}", path.display())),
+    };
+    mcp_server_names(&text)
+        .ok_or_else(|| format!("cannot read the MCP servers of {}", path.display()))
 }
 
 /// The `-c` value that turns every named server off, or None when there is none.
@@ -38,6 +43,8 @@ pub(crate) fn mcp_servers_off_override(names: &BTreeSet<String>) -> Option<Strin
 /// `[mcp_servers]` table, root dotted keys `mcp_servers.<name>.… =` and keys of an inline `mcp_servers = { … }`.
 /// None when the text is not TOML this scanner can follow (Codex refuses such a file too).
 pub(crate) fn mcp_server_names(text: &str) -> Option<BTreeSet<String>> {
+    // A UTF-8 byte-order mark (Windows editors write one) is not part of the document.
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let mut scan = Scan {
         chars: text.chars().collect(),
         at: 0,
@@ -219,7 +226,7 @@ impl Scan {
         }
     }
 
-    /// A `"basic"` or `"""multi-line"""` string; escapes keep the escaped character (enough for a server name).
+    /// A `"basic"` or `"""multi-line"""` string, its escapes decoded as TOML does (an unknown escape fails).
     fn basic_string(&mut self) -> Option<String> {
         self.eat('"')?;
         let multi = self.peek() == Some('"') && self.peek_at(1) == Some('"');
@@ -236,12 +243,30 @@ impl Scan {
                     self.at += 1;
                     let escaped = self.peek()?;
                     self.at += 1;
-                    out.push(match escaped {
-                        'n' => '\n',
+                    let decoded = match escaped {
+                        'b' => '\u{8}',
                         't' => '\t',
+                        'n' => '\n',
+                        'f' => '\u{c}',
                         'r' => '\r',
-                        other => other,
-                    });
+                        '"' => '"',
+                        '\\' => '\\',
+                        'u' => self.unicode_escape(4)?,
+                        'U' => self.unicode_escape(8)?,
+                        // A line-ending backslash of a multi-line string trims the line break and the blanks after it.
+                        ' ' | '\t' | '\r' | '\n' if multi => {
+                            self.at -= 1;
+                            self.blank();
+                            self.eat('\r');
+                            self.eat('\n')?;
+                            while matches!(self.peek(), Some(' ' | '\t' | '\r' | '\n')) {
+                                self.at += 1;
+                            }
+                            continue;
+                        }
+                        _ => return None,
+                    };
+                    out.push(decoded);
                 }
                 '"' if !multi => {
                     self.at += 1;
@@ -262,6 +287,16 @@ impl Scan {
                 }
             }
         }
+    }
+
+    /// The `digits` hex digits of a `\u`/`\U` escape as the scalar value they name.
+    fn unicode_escape(&mut self, digits: usize) -> Option<char> {
+        let hex: String = self.chars.get(self.at..self.at + digits)?.iter().collect();
+        if !hex.chars().all(|c| c.is_ascii_hexdigit()) {
+            return None;
+        }
+        self.at += digits;
+        char::from_u32(u32::from_str_radix(&hex, 16).ok()?)
     }
 
     /// A `'literal'` or `'''multi-line'''` string.
@@ -369,6 +404,50 @@ model = "m"
     #[test]
     fn a_missing_file_names_none() {
         let dir = tempfile::tempdir().unwrap();
-        assert!(configured_mcp_servers(dir.path()).is_empty());
+        assert_eq!(configured_mcp_servers(dir.path()), Ok(BTreeSet::new()));
+    }
+
+    #[test]
+    fn a_byte_order_mark_does_not_hide_a_server() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("config.toml"),
+            "\u{feff}[mcp_servers.foo]\ncommand = \"node\"\n",
+        )
+        .unwrap();
+        let names: Vec<String> = configured_mcp_servers(dir.path())
+            .unwrap()
+            .into_iter()
+            .collect();
+        assert_eq!(names, ["foo"]);
+    }
+
+    #[test]
+    fn escaped_names_are_decoded_as_toml_does() {
+        let text = r#"
+[mcp_servers."foo"]
+command = "a"
+[mcp_servers."\U0001F600x"]
+command = "b"
+[mcp_servers."q\"t\\b\tc"]
+command = "c"
+"#;
+        assert_eq!(names(text), ["foo", "q\"t\\b\tc", "\u{1F600}x"]);
+        assert_eq!(mcp_server_names(r#"[mcp_servers."\q"]"#), None);
+        assert_eq!(mcp_server_names(r#"[mcp_servers."\uD800"]"#), None);
+    }
+
+    #[test]
+    fn an_unreadable_config_is_an_error() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("config.toml"),
+            "[mcp_servers.foo\ncommand = \"a\"\n",
+        )
+        .unwrap();
+        assert!(configured_mcp_servers(dir.path()).is_err());
+        let not_a_file = tempfile::tempdir().unwrap();
+        std::fs::create_dir(not_a_file.path().join("config.toml")).unwrap();
+        assert!(configured_mcp_servers(not_a_file.path()).is_err());
     }
 }

@@ -218,6 +218,7 @@ import {
 	ITEMS_V2_METHOD,
 	KEPT_TABS_METHOD,
 	type KeptTab,
+	MAX_OPEN_TITLE_CHARS,
 	MEMORY_METHODS,
 	MemoryConclusionPullParams,
 	type MemoryConclusionPullReply,
@@ -233,6 +234,7 @@ import {
 	MODELS_CHANGED_EVENT,
 	ModelOverrideInputSchema,
 	OMP_UPDATE_EVENT,
+	openTitleText,
 	PORT_TUNNEL_EVENT,
 	PORT_TUNNEL_METHODS,
 	PortTunnelCloseParams,
@@ -688,8 +690,6 @@ const DEVICE_VIEWER = "device";
  * A closed non-OMP tab's conversation id with the backend and resume handle that name it (tab-spawn.ts checks the
  * same on the device): the one session reference besides a stock file a device may open here.
  */
-/** The longest saved title `tab.open` carries (a typed name; automatic ones are a few words). */
-const MAX_OPEN_TITLE_CHARS = 500;
 function nativeOpen(params: { sessionPath?: string; backend?: unknown; resumeHandle?: unknown }) {
 	const { sessionPath } = params;
 	if (!sessionPath || sessionPath.endsWith(".jsonl")) return null;
@@ -708,7 +708,14 @@ const OpenParams = z
 		backend: z.unknown().optional(),
 		resumeHandle: z.unknown().optional(),
 		// A tab of another backend's name typed before its first message (the device's saved layout keeps it).
-		sessionTitle: z.string().trim().min(1).max(MAX_OPEN_TITLE_CHARS).optional(),
+		// A longer one (an older device sent it whole) is cut here; a runaway one is still refused.
+		sessionTitle: z
+			.string()
+			.trim()
+			.min(1)
+			.max(MAX_OPEN_TITLE_CHARS * 20)
+			.transform(openTitleText)
+			.optional(),
 		sessionTitleSource: z.enum(["user", "auto"]).optional(),
 	})
 	.refine(
@@ -3673,7 +3680,8 @@ export class LocalHostServices implements HostServices {
 		const { sidecar } = tab;
 		const { status, cwd: _cwd, ...detail } = payload;
 		return {
-			// A paired device has no setup screen for this computer: a tab waiting for omp here is its failure to show.
+			// An older device knows no `waiting`: a tab held for an account here goes as `error` with `needsAccount`, which
+			// a newer device reads back as waiting for an account (remote-sidecar.ts).
 			status: status === "waiting" ? "error" : status,
 			statusPayload: detail,
 			processAlive: sidecar.processAlive,

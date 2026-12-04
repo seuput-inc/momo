@@ -2658,3 +2658,39 @@ async fn pending_prompt_start_blocks_reject_if_busy_release_and_session_close_be
         true
     );
 }
+
+/// A held Provider CLI tab bound to the account its handle records as its owner keeps that thread; bound to another
+/// account it loses it (the CLI thread lives in the owner's own home).
+#[tokio::test]
+async fn a_held_cli_tab_keeps_its_thread_only_on_the_account_that_owns_it() {
+    let mut main = Main::start(json!({})).await;
+    let codex = json!({"kind": "provider_cli", "provider": "codex"});
+    // Each tab in its own window: the layout of window `win` is that tab's alone.
+    for (win, account) in [(1, "acct-b"), (2, "acct-a")] {
+        let tab = format!("t-{win}");
+        main.call(
+            "seed",
+            json!({"tabs": [{
+                "tab": tab, "win": win, "kind": "agent", "status": "waiting", "backend": codex,
+                "resumeHandle": {"backend": codex, "nativeId": "thread-1", "cwd": "/repo",
+                                 "metadata": {"accountId": "acct-b"}}
+            }]}),
+        )
+        .await;
+        let recorded = main
+            .call(
+                "recordTabSelection",
+                json!({"win": win, "tab": tab, "accountId": account, "backend": codex,
+                       "modelId": "gpt-5.4", "subProvider": null, "preserveResumeHandle": true}),
+            )
+            .await;
+        assert_eq!(recorded, true);
+    }
+    let own = main.call("tabLayoutForWindow", json!({"win": 1})).await;
+    assert_eq!(
+        own["tabs"][0]["resumeHandle"]["nativeId"], "thread-1",
+        "{own}"
+    );
+    let other = main.call("tabLayoutForWindow", json!({"win": 2})).await;
+    assert!(other["tabs"][0]["resumeHandle"].is_null(), "{other}");
+}

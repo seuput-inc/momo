@@ -267,10 +267,13 @@ pub fn build_codex_exec_command(
         // `apply_patch`, the clock, asking the user, sub-agents) runs under the read-only sandbox in the empty scratch
         // folder. `-c mcp_servers={}` merges into the user's servers instead of clearing them, so each server the
         // account's config.toml declares is turned off by name (`codex mcp list` then shows every one disabled).
-        if let Some(off) = codex_home(&spec.env)
-            .map(|home| super::codex_config::configured_mcp_servers(&home))
-            .and_then(|names| super::codex_config::mcp_servers_off_override(&names))
-        {
+        // A config.toml that cannot be read or followed fails the session: it never runs with servers left on.
+        let servers = match codex_home(&spec.env) {
+            Some(home) => super::codex_config::configured_mcp_servers(&home)
+                .map_err(|message| AgentError::InvalidSpec { message })?,
+            None => Default::default(),
+        };
+        if let Some(off) = super::codex_config::mcp_servers_off_override(&servers) {
             args.extend(["-c".to_owned(), off]);
         }
         args.extend(["-c".to_owned(), "web_search=\"disabled\"".to_owned()]);
@@ -3415,6 +3418,23 @@ url = "http://127.0.0.1:9/mcp"
             !bare.iter().any(|a| a.starts_with("mcp_servers")),
             "{bare:?}"
         );
+        // A config.toml this scan cannot follow fails the throwaway session: it never runs with servers left on.
+        std::fs::write(
+            home.path().join("config.toml"),
+            "[mcp_servers.alpha\ncommand = \"node\"\n",
+        )
+        .unwrap();
+        assert!(matches!(
+            build_codex_exec_command(
+                PathBuf::from("codex"),
+                &spec,
+                &TurnInput::text("hi"),
+                None,
+                false,
+                None,
+            ),
+            Err(AgentError::InvalidSpec { .. })
+        ));
         for mode in [ApprovalMode::ReadOnly, ApprovalMode::AutoApprove] {
             let plain = exec_argv(mode, None).unwrap();
             for flag in [

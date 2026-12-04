@@ -1641,6 +1641,94 @@ describe("SidecarManager multi-backend wiring", () => {
 		sidecar.dispose();
 	});
 
+	it("a held Direct API tab whose journal account B owns, picked onto A: B's conversation is handed over, not resumed", async () => {
+		coreState.answers.set("agent.persistedHistory", { messages: SAVED });
+		const resumeHandle = { backend: DIRECT_ANTHROPIC, nativeId: "direct:owned-b", metadata: { accountId: "acc_b" } };
+		const sidecar = new SidecarManager({
+			omp: async () => ({ ok: false, error: "omp not needed" }),
+			cwd: "/repo",
+			fresh: false,
+			backend: DIRECT_ANTHROPIC,
+			resumeHandle,
+			deferUntilAccount: true,
+		});
+		const selected = selectAccount(sidecar, "tab-held-b-to-a", {
+			accountId: "acc_a",
+			modelId: "claude-sonnet-4-6",
+			backend: DIRECT_ANTHROPIC,
+		});
+		const open = await nextOpenReady(0);
+		expect(open?.accountId).toBe("acc_a");
+		expect(open?.resumeHandle).toBeUndefined();
+		expect(open?.initialHistory).toEqual(SAVED_HISTORY);
+		expect(coreState.calls.find(c => c.method === "agent.persistedHistory")?.params).toEqual({ resumeHandle });
+		await expect(selected).resolves.toEqual({ ok: true, error: null });
+		sidecar.dispose();
+	});
+
+	it.each([
+		["Direct API", DIRECT_ANTHROPIC],
+		["Provider CLI", CODEX_BACKEND],
+	])(
+		"a held %s tab picked onto B, the account that owns its session, resumes that session itself",
+		async (_, backend) => {
+			const resumeHandle = { backend, nativeId: "owned-by-b", cwd: "/repo", metadata: { accountId: "acc_b" } };
+			const sidecar = new SidecarManager({
+				omp: async () => ({ ok: false, error: "omp not needed" }),
+				cwd: "/repo",
+				fresh: false,
+				backend,
+				resumeHandle,
+				deferUntilAccount: true,
+			});
+			const selected = selectAccount(sidecar, "tab-held-b-to-b", { accountId: "acc_b", modelId: "m-1", backend });
+			const open = await nextOpenReady(0);
+			expect(open?.accountId).toBe("acc_b");
+			expect(open?.resumeHandle).toEqual(resumeHandle);
+			expect(open?.initialHistory).toBeUndefined();
+			expect(coreState.calls.some(c => c.method === "agent.persistedHistory")).toBe(false);
+			await expect(selected).resolves.toEqual({ ok: true, error: null });
+			sidecar.dispose();
+		},
+	);
+
+	it("a tab held for the account that owns its session resumes it on a restart once that account is enabled again", async () => {
+		const resumeHandle = {
+			backend: CODEX_BACKEND,
+			nativeId: "thread-b",
+			cwd: "/repo",
+			metadata: { accountId: "acc_b" },
+		};
+		let enabled = false;
+		const sidecar = new SidecarManager({
+			omp: async () => ({ ok: false, error: "omp not needed" }),
+			cwd: "/repo",
+			fresh: false,
+			backend: CODEX_BACKEND,
+			resumeHandle,
+			deferUntilAccount: true,
+			resolveHeldAccount: () =>
+				enabled
+					? { accountId: "acc_b", backend: CODEX_BACKEND, modelSpec: "gpt-5.4", subProvider: null, env: {} }
+					: undefined,
+		});
+		const mirrored: unknown[] = [];
+		sidecar.on("agentBackend", payload => mirrored.push(payload));
+		// What a paired device's Restart (`tab.restart`) calls on the host's tab.
+		sidecar.restart();
+		expect(sidecar.statusPayload).toMatchObject({ status: "waiting", needsAccount: true });
+		expect(coreState.calls.some(c => c.method === "sidecar.open")).toBe(false);
+		enabled = true;
+		sidecar.restart();
+		const open = await nextOpenReady(0);
+		expect(open?.accountId).toBe("acc_b");
+		expect(open?.resumeHandle).toEqual(resumeHandle);
+		expect(sidecar.needsAccount).toBe(false);
+		// The pool's binding follows (sidecar-pool.ts mirrors `agentBackend` into `recordTabSelection`).
+		expect(mirrored).toEqual([{ backend: CODEX_BACKEND, accountId: "acc_b", model: "gpt-5.4", subProvider: null }]);
+		sidecar.dispose();
+	});
+
 	it("R16 B5: a mail that woke the tab with the prior conversation survives the next switch with its reply", async () => {
 		const sidecar = new SidecarManager({
 			omp: async () => ({ ok: false, error: "omp not needed" }),

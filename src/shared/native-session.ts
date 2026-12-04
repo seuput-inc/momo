@@ -94,3 +94,11 @@ export function nativeCliResume(
 		return null;
 	return { backend, nativeId, ...(typeof cwd === "string" && cwd ? { cwd } : {}) };
 }
+
+/** The owning account a non-OMP resume handle records (`metadata.accountId`), if any. */
+export function resumeOwnerOf(handle: unknown): string | undefined {
+	if (!handle || typeof handle !== "object") return undefined;
+	const { metadata } = handle as { metadata?: unknown };
+	const owner = metadata && typeof metadata === "object" ? (metadata as { accountId?: unknown }).accountId : undefined;
+	return typeof owner === "string" && owner ? owner : undefined;
+}
