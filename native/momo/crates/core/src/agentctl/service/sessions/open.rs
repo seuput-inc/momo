@@ -13,7 +13,7 @@ use crate::agent::{CapabilityGap, HarnessCapability, RequiredCapabilities};
 use crate::agentctl::journal::items::ItemWork;
 use crate::agentctl::journal::send_outbox::{OutboxSend, receiver_key};
 use crate::agentctl::service::fail::{Fail, R, fail};
-use crate::agentctl::service::host::Deadline;
+use crate::agentctl::service::host::{BACKEND_CHANGED, Deadline};
 use crate::agentctl::service::js::one_line;
 use crate::agentctl::service::messages::sent_answer;
 use crate::agentctl::service::resolve::{DeviceScope, Wanted};
@@ -32,6 +32,9 @@ struct OpeningItem<'a> {
     control: &'a AgentControl,
     id: &'a str,
     effect: ItemOpen,
+    /// The work this open's fresh reservation replaced (`Some`), put back when main refuses the open before it made
+    /// anything; `None` for a resent open of a reservation already there.
+    replaced: Option<Option<ItemWork>>,
 }
 
 impl Drop for OpeningItem<'_> {
@@ -615,11 +618,14 @@ impl AgentControl {
                         && work.accepted_tab.is_none()
                         && !self.mem().item_opens.contains_key(id)
                     {
-                        Some(ItemOpen {
-                            item: id.clone(),
-                            generation: work.generation,
-                            effect_key: work.effect_key.clone(),
-                        })
+                        Some((
+                            ItemOpen {
+                                item: id.clone(),
+                                generation: work.generation,
+                                effect_key: work.effect_key.clone(),
+                            },
+                            None,
+                        ))
                     } else {
                         None
                     }
@@ -642,6 +648,7 @@ impl AgentControl {
                     if let Some((w, r)) = current.and_then(|w| Some((w, w.request.as_ref()?))) {
                         retired.push((w.requested_by.clone(), r.id.clone()));
                     }
+                    let replaced = current.cloned();
                     let mut random = [0; 16];
                     crate::sys::random(&mut random).map_err(|e| Fail::other(e.to_string()))?;
                     let effect = ItemOpen {
@@ -665,10 +672,10 @@ impl AgentControl {
                             },
                         )
                         .map_err(Fail::Tool)?;
-                    Some(effect)
+                    Some((effect, Some(replaced)))
                 }
             };
-            let Some(effect) = reserved else {
+            let Some((effect, replaced)) = reserved else {
                 let opening = self.mem().item_opens.get(id).cloned();
                 drop(assignment);
                 if let Some(opening) = opening {
@@ -715,6 +722,7 @@ impl AgentControl {
                 control: self,
                 id,
                 effect,
+                replaced,
             })
         } else {
             None
@@ -766,6 +774,24 @@ impl AgentControl {
                     reopened.device.as_deref(),
                     Wanted::Reopen,
                 ));
+            }
+            // Main's selection moved off the checked backend before it made anything (`agent-control/host.ts`
+            // `#spawn`): this open's fresh reservation goes too, so nothing of it is left.
+            Err(Fail::Other {
+                message,
+                code: Some(code),
+            }) if code == BACKEND_CHANGED => {
+                if let Some(open) = &opening_item
+                    && let Some(previous) = open.replaced.clone()
+                {
+                    self.items()
+                        .undo_work(open.id, &open.effect.effect_key, previous)
+                        .map_err(Fail::Tool)?;
+                }
+                return Err(Fail::Other {
+                    message,
+                    code: Some(CapabilityGap::CODE.to_owned()),
+                });
             }
             Err(error) => return Err(error),
         };

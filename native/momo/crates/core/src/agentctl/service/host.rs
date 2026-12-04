@@ -30,6 +30,9 @@ use crate::agentctl::rules::mail::MailDelivery;
 use crate::pool::AutoCloseTurn;
 use crate::ports::Port;
 
+/// The code of a spawn main refused because the worker would start on another backend than the one checked for it.
+pub const BACKEND_CHANGED: &str = "backend_changed";
+
 /// Who opened a tab (`host.parentOf`): the opener's tab, and the tag the open carried (`autopilot-child`).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -819,7 +822,9 @@ impl Host {
         }
     }
 
-    /// `spawn(callerTabId, request)`. A stored session whose folder is gone fails with `Fail::FolderMissing`.
+    /// `spawn(callerTabId, request)`. A stored session whose folder is gone fails with `Fail::FolderMissing`; a
+    /// worker whose pinned backend is no longer the one it would start on fails with code [`BACKEND_CHANGED`], main
+    /// having made nothing for it.
     pub async fn spawn(&self, caller_tab_id: &str, request: &SpawnRequest) -> R<Spawned> {
         let answer: Value = self
             .ask(
@@ -837,6 +842,12 @@ impl Host {
                 saved: missing
                     .get("saved")
                     .and_then(|saved| serde_json::from_value::<SavedFolder>(saved.clone()).ok()),
+            });
+        }
+        if let Some(changed) = answer.get("backendChanged") {
+            return Err(Fail::Other {
+                message: changed.as_str().unwrap_or_default().to_owned(),
+                code: Some(BACKEND_CHANGED.to_owned()),
             });
         }
         serde_json::from_value(answer)

@@ -31,7 +31,7 @@
 import { EventEmitter } from "node:events";
 import { z } from "zod";
 import { codedError, ipcErrorCode } from "../../shared/ipc-error-codes";
-import type { HostCloseTurn, IpcScheduledRetry, RemoteLinkState } from "../../shared/ipc-types";
+import type { HostCloseTurn, IpcAgentBackendId, IpcScheduledRetry, RemoteLinkState } from "../../shared/ipc-types";
 import { isMomoWorktreeFolder } from "../../shared/project-origin";
 import { MAX_RPC_COMMAND_TIMEOUT_MS } from "../../shared/rpc-client";
 import type { RpcCommand, RpcResponse, SidecarStatus, SidecarStatusPayload } from "../../shared/rpc-types";
@@ -77,6 +77,11 @@ export interface RemoteSidecarOptions {
 	cwd: string;
 	kind: "agent" | "chat";
 	fresh: boolean;
+	/**
+	 * The backend a new worker's spawn checked and pinned (`SpawnRequest.backend`): every open asks the host for it, and
+	 * the host refuses to make the tab while it would start one on another.
+	 */
+	backend?: IpcAgentBackendId;
 	/** Status message while the host is unreachable, in the UI language. */
 	offlineMessage: () => string;
 	/** Called once from dispose(), so the owner can drop its routing entry. */
@@ -176,6 +181,7 @@ export class RemoteSidecar extends EventEmitter implements SidecarLike {
 	readonly #reads = new Map<string, (wire: unknown) => unknown>();
 	readonly #kind: "agent" | "chat";
 	readonly #fresh: boolean;
+	readonly #backend: IpcAgentBackendId | undefined;
 	readonly #offlineMessage: () => string;
 	readonly #onDispose: (() => void) | undefined;
 	readonly #deferClose: (rtab: string) => void;
@@ -241,6 +247,7 @@ export class RemoteSidecar extends EventEmitter implements SidecarLike {
 		this.#cwd = options.cwd;
 		this.#kind = options.kind;
 		this.#fresh = options.fresh;
+		this.#backend = options.backend;
 		this.#offlineMessage = options.offlineMessage;
 		this.#onDispose = options.onDispose;
 		this.#deferClose = options.deferClose;
@@ -850,6 +857,7 @@ export class RemoteSidecar extends EventEmitter implements SidecarLike {
 				kind: this.#kind,
 				fresh: this.#fresh,
 				...(this.#resume ? { sessionPath: this.#resume } : {}),
+				...(this.#backend ? { backend: this.#backend } : {}),
 			})
 			.then(raw => {
 				const result = TabOpenResult.parse(raw);

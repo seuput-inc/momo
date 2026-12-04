@@ -46,10 +46,14 @@ struct ActionTool {
 
 #[derive(Deserialize)]
 struct ShellCommand {
-    /// The words it starts with, the safe global options of `git` included.
+    /// The words it starts with: for `git`, its safe global options, all of them before the subcommand.
     prefix: Vec<String>,
-    /// Words it must hold besides (a diff that runs no helper).
+    /// Options it must hold in option position, before any `--` (a diff that runs no helper).
     requires: Vec<String>,
+    /// When set, the only options it may take before `--`, by whole name (git takes an unambiguous abbreviation, so a
+    /// prefix of a refused one is never a near miss); one ending in `=` takes its value inline. None of them takes a
+    /// value as the next word, so a required option is never another's value. Unset (`gh`): `shellArgsRefused`.
+    flags: Option<Vec<String>>,
 }
 
 fn policy() -> &'static Policy {
@@ -167,7 +171,13 @@ pub fn read_only_shell_env() -> &'static [(&'static str, &'static str)] {
 }
 
 /// Variables a command under a read-only scope runs without.
-pub const READ_ONLY_ENV_REMOVED: &[&str] = &["GIT_EXTERNAL_DIFF", "GIT_DIR", "GIT_WORK_TREE"];
+pub const READ_ONLY_ENV_REMOVED: &[&str] = &[
+    "GIT_EXTERNAL_DIFF",
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_CONFIG_PARAMETERS",
+    "GIT_EXEC_PATH",
+];
 
 fn one_line(text: &str) -> String {
     let line: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -220,8 +230,9 @@ fn plain_words(command: &str) -> Option<Vec<String>> {
     Some(words)
 }
 
-/// Whether `command` is one of the policy's read-only commands: plain words, a listed start, the words it requires,
-/// and none of the refused arguments after its start.
+/// Whether `command` is one of the policy's read-only commands: plain words and a listed start; then, for a command
+/// with its own options (`git`), only those options before any `--` with every required one among them, else (`gh`)
+/// none of the refused arguments.
 pub fn read_only_command(command: &str) -> bool {
     let policy = policy();
     let Some(words) = plain_words(command) else {
@@ -238,18 +249,40 @@ pub fn read_only_command(command: &str) -> bool {
         return false;
     };
     let rest = &words[listed.prefix.len()..];
+    let Some(flags) = &listed.flags else {
+        return listed
+            .requires
+            .iter()
+            .all(|required| rest.iter().any(|word| word == required))
+            && !rest.iter().any(|word| {
+                policy.shell_args_refused.iter().any(|refused| {
+                    word == refused
+                        || word
+                            .strip_prefix(refused.as_str())
+                            .is_some_and(|tail| tail.starts_with('='))
+                })
+            });
+    };
+    // Options are what comes before `--`; after it, only paths.
+    let options = &rest[..rest
+        .iter()
+        .position(|word| word == "--")
+        .unwrap_or(rest.len())];
     listed
         .requires
         .iter()
-        .all(|required| rest.iter().any(|word| word == required))
-        && !rest.iter().any(|word| {
-            policy.shell_args_refused.iter().any(|refused| {
-                word == refused
-                    || word
-                        .strip_prefix(refused.as_str())
-                        .is_some_and(|tail| tail.starts_with('='))
+        .all(|required| options.iter().any(|word| word == required))
+        && options
+            .iter()
+            .filter(|word| word.starts_with('-'))
+            .all(|word| {
+                flags.iter().any(|flag| {
+                    word == flag
+                        || flag.ends_with('=')
+                            && word.len() > flag.len()
+                            && word.starts_with(flag.as_str())
+                })
             })
-        })
 }
 
 #[cfg(test)]

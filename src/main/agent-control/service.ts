@@ -633,6 +633,18 @@ export class SessionFolderMissing extends Error {
 	}
 }
 
+/**
+ * The backend a worker would start on moved off the one the core's pre-flight checked and pinned (`SpawnRequest.backend`)
+ * before anything was made for it: the core puts back the item reservation it made for this open (`backendChanged`).
+ */
+export class BackendChanged extends Error {
+	constructor() {
+		super(
+			"unsupported_capability: the backend this worker would start on changed after its check, so nothing was opened. Ask again.",
+		);
+	}
+}
+
 /** What the core waits for, in ms; every field defaults to the TypeScript service's own value (`tuning.rs`). */
 export type Tuning = Partial<
 	Record<
@@ -1380,6 +1392,7 @@ export class AgentControl {
 					} catch (error) {
 						if (error instanceof SessionFolderMissing)
 							return { folderMissing: { folder: error.folder, saved: error.saved } };
+						if (error instanceof BackendChanged) return { backendChanged: error.message };
 						throw error;
 					}
 				}),

@@ -8,11 +8,14 @@
 //! A bot's Look around (the wake of its `look_around` schedule into its home chat) runs read-only
 //! (`service/turn_scope.rs`): its backend must be one Momo can hold to that scope, checked before anything is reached
 //! or sent; its home chat must be between turns. The core holds the chat first, under a token of its own, then the
-//! tab's boundary takes the scope and the wake-up in one step that refuses a chat in a turn (`agent_turn_scope`
-//! `start`, never an aside into someone else's turn and never through the outbox, so it is never replayed later). The
-//! run is followed only by the turn it started; when it ends, however it ends (done, failed, stopped, timed out, the
-//! port gone), the core keeps its hold until the tab's boundary released the scope for that token, which it does only
-//! once no turn runs. A schedule marked as a Look around that is no longer the bot's current one wakes nothing.
+//! tab's boundary takes the scope and starts the wake-up's own turn in one step that refuses a chat in a turn or
+//! setting up a prompt (`agent_turn_scope` `start`, never a steer or an aside into someone else's turn and never
+//! through the outbox, so it is never replayed later). The run follows only the turn of its token: at each idle of its
+//! tab the core asks the tab how that token's turn stands (`follow_scope`), so another turn's idle ends nothing and a
+//! turn too quick to be seen busy still ends it; a lost answer is asked again a few times. When the run ends, however
+//! it ends (done, failed, stopped, timed out, the port gone), the core keeps its hold until the tab's boundary released
+//! the scope for that token, which it does only at that turn's terminal end. A schedule marked as a Look around that is
+//! no longer the bot's current one wakes nothing.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -21,15 +24,15 @@ use serde::Deserialize;
 use serde_json::json;
 use tokio::task::JoinHandle;
 
-use super::activity::{Activity, ActivityKind};
+use super::activity::{Activity, ActivityKind, Outcome};
 use super::{Runtime, runtime_of};
 use crate::agent::{HarnessCapability, RequiredCapabilities, TurnPermissionScope};
-use crate::agentctl::journal::mail_outbox::OutboxMail;
+use crate::agentctl::journal::mail_outbox::{OutboxMail, WAKE_SCOPE_FIELD, WAKE_UNSCOPED};
 use crate::agentctl::rules::mail::{Mail, MailDelivery, MailKind, mail_details, mail_text};
 use crate::agentctl::service::fail::{Fail, R};
 use crate::agentctl::service::host::{Deadline, HostState};
-use crate::agentctl::service::turn_scope::{ScopeRelease, ScopedTurn};
-use crate::agentctl::service::types::LOOK_AROUND_ROUTINE;
+use crate::agentctl::service::turn_scope::{ScopeAsk, ScopeRelease, ScopedTurn};
+use crate::agentctl::service::types::{LOOK_AROUND_ROUTINE, LOOK_PROMPT_OPENING};
 use crate::server::{Call, Fault, Registry, Reply, at_once};
 
 /// A run waiting for the turn its wake-up mail starts.
@@ -46,6 +49,8 @@ pub struct Wake {
     /// The run holds its session to a turn scope (a Look around): the token its release carries. Set before the tab
     /// is asked, so whatever happens next ends in a release.
     scope: Option<String>,
+    /// A Look around: it ends only when the tab says the turn of its token ended (`follow_scope`), never on an idle.
+    scoped: bool,
 }
 
 impl Wake {
@@ -94,11 +99,15 @@ pub struct WakeRoutine {
     pub bot: Option<String>,
 }
 
-/// A fresh token for one scoped run.
-fn scope_token() -> String {
+/// A fresh token for one scoped run; none when the system's random source fails (never a predictable one).
+fn scope_token(random: impl FnOnce(&mut [u8]) -> std::io::Result<()>) -> R<String> {
     let mut bytes = [0u8; 16];
-    let _ = crate::sys::random(&mut bytes);
-    crate::hex(&bytes)
+    random(&mut bytes).map_err(|error| {
+        Fail::other(format!(
+            "The Look around did not start: no token could be made for its scope ({error})."
+        ))
+    })?;
+    Ok(crate::hex(&bytes))
 }
 
 /// How long a Look around waits for its home chat's tab and for the tab to take its scope.
@@ -139,12 +148,16 @@ impl Runtime {
         let look = self.control.look_around_of(schedule_id, session_path);
         // A schedule made as a Look around stays one: when it is not the bot's current Look around (its record moved
         // on, the bot or its home chat changed, the old schedule outlived its removal) it wakes nothing, never a turn
-        // with the chat's own permissions.
-        if let Some(routine) = routine.filter(|routine| routine.kind == LOOK_AROUND_ROUTINE)
-            && look
+        // with the chat's own permissions. One saved before the core stamped its routine (and not stamped yet) is
+        // known by the Look around's own prompt.
+        let stamped = routine.filter(|routine| routine.kind == LOOK_AROUND_ROUTINE);
+        let stale = match stamped {
+            Some(routine) => look
                 .as_ref()
-                .is_none_or(|bot| routine.bot.as_deref() != Some(bot.id.as_str()))
-        {
+                .is_none_or(|bot| routine.bot.as_deref() != Some(bot.id.as_str())),
+            None => look.is_none() && text.trim_start().starts_with(LOOK_PROMPT_OPENING),
+        };
+        if stale {
             return Err(refused(
                 "This Look around is no longer its bot's: nothing was sent. Turn the bot's Look around on again to \
                  schedule it anew."
@@ -186,6 +199,7 @@ impl Runtime {
                     stopped_code,
                     timer: None,
                     scope: None,
+                    scoped: look.is_some(),
                 },
             );
         }
@@ -228,6 +242,8 @@ impl Runtime {
                 return Err(error);
             }
         } else {
+            // Said in so many words, so the outbox sends it again (an older build's unmarked one may be a Look around).
+            details[WAKE_SCOPE_FIELD] = json!(WAKE_UNSCOPED);
             let delivery = MailDelivery {
                 trigger_turn: true,
                 aside: true,
@@ -273,6 +289,11 @@ impl Runtime {
             let wait = Duration::from_millis(self.config.wake_turn_start_ms);
             tokio::spawn(async move {
                 tokio::time::sleep(wait).await;
+                // A Look around asks its tab how its own turn stands.
+                if me.rt().wakes.get(&run).is_some_and(|wake| wake.scoped) {
+                    me.follow_scope(&run, None, true);
+                    return;
+                }
                 let late = me.rt().wakes.get(&run).is_some_and(|wake| !wake.started);
                 if late {
                     me.finish_wake(
@@ -348,7 +369,7 @@ impl Runtime {
             ));
         }
         let scope = TurnPermissionScope::ReadOnlyLookAround;
-        let token = scope_token();
+        let token = scope_token(crate::sys::random)?;
         {
             // Marked before the tab is asked: an answer lost or late still ends in a release of this token.
             let mut rt = self.rt();
@@ -425,10 +446,26 @@ impl Runtime {
 
     /// Ends run `run_id`: main is told how. A Look around's scope is released by its token, not dropped here.
     fn finish_wake(&self, run_id: &str, code: Option<i64>, error: Option<String>) {
+        self.finish_wake_with(run_id, code, error, false);
+    }
+
+    /// Ends run `run_id`; `released`: the tab said it holds nothing for the run's token any more, so the core's hold
+    /// goes now instead of after another ask.
+    fn finish_wake_with(
+        &self,
+        run_id: &str,
+        code: Option<i64>,
+        error: Option<String>,
+        released: bool,
+    ) {
         let Some(wake) = self.rt().wakes.remove(run_id) else {
             return;
         };
-        self.release_scope(run_id, &wake);
+        if released {
+            self.control.unscope_turn(&wake.session_path, run_id);
+        } else {
+            self.release_scope(run_id, &wake);
+        }
         wake.cancel();
         let mut done = json!({ "runId": run_id, "code": code });
         if let Some(error) = error {
@@ -467,8 +504,77 @@ impl Runtime {
         self.control.drop_scope_releases();
     }
 
+    /// Asks the tab of the Look around `run` how the turn of its token stands, and ends the run only on that answer:
+    /// its turn ended (with the idle's `outcome`), or never ran there. An idle of another turn, or a turn that goes on,
+    /// ends nothing. `deadline`: its wait for a turn is over, so an unanswered or unstarted one fails.
+    fn follow_scope(self: &Arc<Self>, run: &str, outcome: Option<Outcome>, deadline: bool) {
+        let (token, tab) = {
+            let rt = self.rt();
+            let Some(wake) = rt.wakes.get(run) else {
+                return;
+            };
+            match (wake.scope.clone(), wake.tab_id.clone()) {
+                (Some(token), Some(tab)) => (token, tab),
+                // Not yet held: the start is still on its way and ends the run itself if it fails.
+                _ => return,
+            }
+        };
+        let (me, run) = (self.clone(), run.to_owned());
+        tokio::spawn(async move {
+            let answer = me.control.ask_scope(&tab, &token).await;
+            if !me
+                .rt()
+                .wakes
+                .get(&run)
+                .is_some_and(|wake| wake.scope.as_deref() == Some(token.as_str()))
+            {
+                return;
+            }
+            match answer {
+                ScopeAsk::Released { ended: true } => {
+                    let (code, error) = me.ended_by(&run, outcome.unwrap_or_default());
+                    me.finish_wake_with(&run, code, error, true);
+                }
+                ScopeAsk::Released { ended: false } => me.finish_wake_with(
+                    &run,
+                    None,
+                    Some("The Look around's turn did not run in its chat".into()),
+                    true,
+                ),
+                ScopeAsk::Gone => me.finish_wake(
+                    &run,
+                    None,
+                    Some("The session's tab closed before its turn ended".into()),
+                ),
+                ScopeAsk::Unanswered if deadline => me.finish_wake(
+                    &run,
+                    None,
+                    Some("The Look around's chat did not say how its turn went".into()),
+                ),
+                ScopeAsk::Held | ScopeAsk::Unanswered => {}
+            }
+        });
+    }
+
+    /// The exit code and error a turn that ended with `outcome` gives run `run`.
+    fn ended_by(&self, run: &str, outcome: Outcome) -> (Option<i64>, Option<String>) {
+        match outcome.stop_reason.as_deref() {
+            Some("aborted") => (self.rt().wakes.get(run).map(|wake| wake.stopped_code), None),
+            Some("error") => (
+                None,
+                Some(
+                    outcome
+                        .error_message
+                        .filter(|message| !message.is_empty())
+                        .unwrap_or_else(|| "The turn ended with an error".into()),
+                ),
+            ),
+            _ => (Some(0), None),
+        }
+    }
+
     /// A tab's activity, as every run waiting for its turn watches it.
-    pub(super) fn wake_activity(&self, activity: &Activity) {
+    pub(super) fn wake_activity(self: &Arc<Self>, activity: &Activity) {
         // A scope waiting for its release is asked again once the tab is between turns, and goes with a closed tab.
         for run in self.control.scope_releases_on(&activity.tab_id) {
             match activity.kind {
@@ -477,13 +583,13 @@ impl Runtime {
                 _ => {}
             }
         }
-        let runs: Vec<String> = {
+        let (runs, scoped): (Vec<String>, Vec<String>) = {
             let state = self.host().state();
             let mut rt = self.rt();
             if rt.wakes.is_empty() {
                 return;
             }
-            let mut watching = Vec::new();
+            let (mut runs, mut scoped) = (Vec::new(), Vec::new());
             for (run, wake) in rt.wakes.iter_mut() {
                 if let Some(tab) = owner_of(&state, &wake.session_path) {
                     wake.tab_id = Some(tab.tab_id.clone());
@@ -494,19 +600,19 @@ impl Runtime {
                 if activity.kind == ActivityKind::Busy {
                     wake.started = true;
                 }
-                if matches!(activity.kind, ActivityKind::Released | ActivityKind::Idle) {
-                    // A Look around follows only the turn it started: an idle before that turn was seen working (a
-                    // late one of the turn before, a tab's own refresh) ends nothing.
-                    let turn = wake.started || (wake.delivered && wake.scope.is_none());
-                    watching.push((run.clone(), turn));
+                match activity.kind {
+                    ActivityKind::Released => runs.push(run.clone()),
+                    // A Look around follows its own turn by its token: any idle of its tab is a question, not an end.
+                    ActivityKind::Idle if wake.scoped => scoped.push(run.clone()),
+                    ActivityKind::Idle if wake.started || wake.delivered => runs.push(run.clone()),
+                    _ => {}
                 }
             }
-            watching
-                .into_iter()
-                .filter(|(_, turn)| activity.kind == ActivityKind::Released || *turn)
-                .map(|(run, _)| run)
-                .collect()
+            (runs, scoped)
         };
+        for run in scoped {
+            self.follow_scope(&run, activity.outcome.clone(), false);
+        }
         for run in runs {
             if activity.kind == ActivityKind::Released {
                 self.finish_wake(
@@ -516,24 +622,8 @@ impl Runtime {
                 );
                 continue;
             }
-            let outcome = activity.outcome.clone().unwrap_or_default();
-            match outcome.stop_reason.as_deref() {
-                Some("aborted") => {
-                    let code = self.rt().wakes.get(&run).map(|wake| wake.stopped_code);
-                    self.finish_wake(&run, code, None);
-                }
-                Some("error") => self.finish_wake(
-                    &run,
-                    None,
-                    Some(
-                        outcome
-                            .error_message
-                            .filter(|message| !message.is_empty())
-                            .unwrap_or_else(|| "The turn ended with an error".into()),
-                    ),
-                ),
-                _ => self.finish_wake(&run, Some(0), None),
-            }
+            let (code, error) = self.ended_by(&run, activity.outcome.clone().unwrap_or_default());
+            self.finish_wake(&run, code, error);
         }
     }
 }
@@ -571,4 +661,23 @@ pub fn register(registry: &mut Registry) {
     registry.add("agentRuntime.wakeStop", |call| {
         at_once(wake_stop_call(&call))
     });
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_look_around_gets_no_token_when_the_system_random_source_fails() {
+        let failed = super::scope_token(|_| Err(std::io::Error::other("no entropy"))).unwrap_err();
+        assert!(
+            failed.message().contains("no token"),
+            "{}",
+            failed.message()
+        );
+        let made = super::scope_token(|bytes| {
+            bytes.fill(0xab);
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(made, "ab".repeat(16));
+    }
 }

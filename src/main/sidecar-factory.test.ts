@@ -867,6 +867,56 @@ describe("localSidecarFactory", () => {
 		expect(phoneOpts?.accountId).toBe("acc_claude_web");
 		expect(phoneOpts?.backend).toEqual(claudeBackend);
 	});
+
+	it("starts a new worker on the backend its spawn checked even after the worker account moved to another", () => {
+		const claude = { kind: "provider_cli" as const, provider: "claude_code" as const };
+		const omp = { kind: "omp" as const };
+		const selection = (backend: IpcAgentBackendId, accountId: string) => ({
+			accountId,
+			backend,
+			modelSpec: "model",
+			subProvider: null,
+			env: {},
+		});
+		let worker = selection(claude, "acc_claude");
+		let ompAccount: ReturnType<typeof selection> | undefined = selection(omp, "acc_omp");
+		const create = localSidecarFactory({
+			bridgeDir: "/bridge",
+			builtinDir: "/builtin",
+			proxyEnv: async () => ({}),
+			bridgeHealth: new BridgeHealth(() => {}),
+			sessionKinds: new SessionKindStore(path.join(os.tmpdir(), "omp-gui-factory-pinned-worker.json")),
+			replyLanguagePref: () => undefined,
+			userProfilePref: () => undefined,
+			nextPromptPrefs: () => ({ suggestions: true, inline: true }),
+			autoTitlePrefs: () => ({ enabled: true, evolve: true, suppressed: false }),
+			judgeAssistPref: () => true,
+			delegationPref: () => undefined,
+			accountRotationPref: () => undefined,
+			accountRotationLedger: "/ledger.json",
+			launchFlags: () => [],
+			hasRegisteredAccounts: () => true,
+			resolveRoleSelection: role => (role === "worker" ? worker : undefined),
+			defaultCoordinatorSelection: () => worker,
+			defaultSelectionFor: backend => (backend.kind === "omp" ? ompAccount : undefined),
+		});
+		const spawn = (backend?: IpcAgentBackendId) => {
+			create("/w", "agent", true, undefined, false, undefined, "t", "parent", undefined, backend);
+			return created.at(-1);
+		};
+		// Checked on claude, still claude: the worker account.
+		expect(spawn(claude)).toMatchObject({ accountId: "acc_claude", backend: claude });
+		// Checked on omp while the worker account is claude: an omp account, never claude.
+		expect(spawn(omp)).toMatchObject({ accountId: "acc_omp", backend: omp });
+		// No account of the checked backend any more: it waits for one, still on it.
+		ompAccount = undefined;
+		const waiting = spawn(omp);
+		expect(waiting?.deferUntilAccount).toBe(true);
+		expect(waiting?.backend).toEqual(omp);
+		// Unpinned, it follows the worker account as before.
+		worker = selection(omp, "acc_worker_omp");
+		expect(spawn()).toMatchObject({ accountId: "acc_worker_omp", backend: omp });
+	});
 });
 
 describe("freshWorkerBackend", () => {

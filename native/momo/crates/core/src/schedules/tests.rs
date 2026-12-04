@@ -2176,7 +2176,8 @@ fn a_waits_deadline_during_a_test_run_comes_once_that_run_ended() {
 }
 
 #[test]
-fn a_look_around_schedule_stays_its_bot_s_whatever_a_later_save_says() {
+fn only_the_host_makes_a_schedule_a_look_around_and_a_later_save_never_unmakes_it() {
+    use crate::agentctl::journal::bots::BotRecord;
     let mut engine = engine(std::sync::Arc::default());
     engine.load(None, 0);
     let draft = |routine: Value| {
@@ -2200,10 +2201,29 @@ fn a_look_around_schedule_stays_its_bot_s_whatever_a_later_save_says() {
             .get("routine")
             .cloned()
     };
-    let look = serde_json::json!({ "kind": "look_around", "bot": " bot-1 " });
-    let id = engine.create(&draft(look), None, 0).unwrap();
-    let kept = serde_json::json!({ "kind": "look_around", "bot": "bot-1" });
-    assert_eq!(routine_of(&engine, &id), Some(kept.clone()));
+    let look = serde_json::json!({ "kind": "look_around", "bot": "bot-1" });
+    // A create or save that names a routine (a window, a paired device, an agent) makes nothing of it.
+    let id = engine.create(&draft(look.clone()), None, 0).unwrap();
+    assert_eq!(routine_of(&engine, &id), None);
+    let save = serde_json::json!({ "action": "save", "draft": draft(look.clone()) });
+    engine.command(&save, None, None, 0).unwrap();
+    assert!(
+        engine.state()["schedules"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|schedule| schedule.get("routine").is_none())
+    );
+    // The host stamps the bot's own one.
+    let bot: BotRecord = serde_json::from_value(serde_json::json!({
+        "id": "bot-1", "name": "Ada", "folder": "/work", "home": "/s/boss.jsonl", "lookAround": id,
+    }))
+    .unwrap();
+    assert_eq!(
+        engine.stamp_look_arounds(std::slice::from_ref(&bot)),
+        vec![id.clone()]
+    );
+    assert_eq!(routine_of(&engine, &id), Some(look.clone()));
     // An edit that drops it or names another bot changes nothing.
     for routine in [
         Value::Null,
@@ -2211,19 +2231,71 @@ fn a_look_around_schedule_stays_its_bot_s_whatever_a_later_save_says() {
     ] {
         let save = serde_json::json!({ "action": "save", "id": id, "draft": draft(routine) });
         engine.command(&save, None, None, 0).unwrap();
-        assert_eq!(routine_of(&engine, &id), Some(kept.clone()));
+        assert_eq!(routine_of(&engine, &id), Some(look.clone()));
     }
-    // An ordinary schedule never becomes one by an edit, and an unknown kind is never saved.
-    let plain = engine.create(&draft(Value::Null), None, 0).unwrap();
-    let save = serde_json::json!({ "action": "save", "id": plain, "draft": draft(serde_json::json!({ "kind": "look_around", "bot": "bot-1" })) });
-    engine.command(&save, None, None, 0).unwrap();
-    assert_eq!(routine_of(&engine, &plain), None);
-    let odd = engine
-        .create(
-            &draft(serde_json::json!({ "kind": "anything", "bot": "bot-1" })),
-            None,
-            0,
-        )
-        .unwrap();
-    assert_eq!(routine_of(&engine, &odd), None);
+}
+
+/// Look around schedules saved before the host stamped them: the bot's current one and one that outlived its removal
+/// (the Look around's prompt into a bot's home chat) are stamped at launch, an ordinary schedule never, and once.
+#[test]
+fn a_launch_stamps_every_unstamped_look_around_of_a_bot_and_nothing_else() {
+    use crate::agentctl::journal::bots::BotRecord;
+    use crate::agentctl::service::types::LOOK_PROMPT_OPENING;
+    let mut engine = engine(std::sync::Arc::default());
+    engine.load(None, 0);
+    let make = |engine: &mut Engine, prompt: &str, wakes: &str| {
+        engine
+            .create(
+                &serde_json::json!({
+                    "name": "Ada: Look around", "prompt": prompt, "cwd": "/work",
+                    "frequency": { "kind": "interval", "minutes": 60 }, "model": null, "autoApprove": false,
+                    "enabled": true, "wakeSession": wakes,
+                }),
+                None,
+                0,
+            )
+            .unwrap()
+    };
+    let look = format!("{LOOK_PROMPT_OPENING} and suggest up to 3 next steps.");
+    let current = make(
+        &mut engine,
+        "Look, as the bot's record says",
+        "/s/boss.jsonl",
+    );
+    let stale = make(&mut engine, &look, "/s/boss.jsonl");
+    let ordinary = make(&mut engine, "Summarize the day", "/s/boss.jsonl");
+    let elsewhere = make(&mut engine, &look, "/s/someone-else.jsonl");
+    let bot: BotRecord = serde_json::from_value(serde_json::json!({
+        "id": "bot-1", "name": "Ada", "folder": "/work", "home": "/s/boss.jsonl", "lookAround": current,
+    }))
+    .unwrap();
+    let mut stamped = engine.stamp_look_arounds(std::slice::from_ref(&bot));
+    stamped.sort();
+    let mut expected = vec![current.clone(), stale.clone()];
+    expected.sort();
+    assert_eq!(stamped, expected);
+    let routine_of = |engine: &Engine, id: &str| {
+        engine.state()["schedules"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|schedule| schedule["id"] == id)
+            .unwrap()
+            .get("routine")
+            .cloned()
+    };
+    for id in [&current, &stale] {
+        assert_eq!(
+            routine_of(&engine, id),
+            Some(serde_json::json!({ "kind": "look_around", "bot": "bot-1" }))
+        );
+    }
+    // Not a bot's home chat: left to the wake's own check of the Look around's prompt (`runtime/wake.rs`).
+    assert_eq!(routine_of(&engine, &ordinary), None);
+    assert_eq!(routine_of(&engine, &elsewhere), None);
+    assert!(
+        engine
+            .stamp_look_arounds(std::slice::from_ref(&bot))
+            .is_empty()
+    );
 }

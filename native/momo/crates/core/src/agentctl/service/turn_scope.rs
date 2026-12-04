@@ -33,8 +33,23 @@ pub struct ScopeRelease {
     pub tab_id: Option<String>,
 }
 
-/// How long one ask of a tab to release a scope waits.
-const RELEASE_ASK_MS: u64 = 30_000;
+/// How long one ask of a tab about a scope waits.
+const RELEASE_ASK_MS: u64 = 10_000;
+/// How many times a scope's ask is sent while its answer is lost (`Tuning::scope_ask_retry_ms`, doubling between).
+pub const SCOPE_ASK_ATTEMPTS: u32 = 5;
+
+/// How the tab's boundary answered about one scope's token (`agent_turn_scope` `clear`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ScopeAsk {
+    /// Nothing holds the tab for the token any more; `ended`: its turn ran there and ended.
+    Released { ended: bool },
+    /// Its turn runs, or goes on (a retry's, a compaction's continuation): the tab lets go at its terminal end.
+    Held,
+    /// The tab is gone: the scope went with its omp.
+    Gone,
+    /// No answer came after every attempt.
+    Unanswered,
+}
 
 impl AgentControl {
     /// The bot whose Look around `schedule` is and whose home chat is `session_path`: what makes a wake a Look around.
@@ -114,44 +129,68 @@ impl AgentControl {
         self.try_release_scope(run);
     }
 
+    /// Asks tab `tab` how the scope `token` names stands, which also releases what is left of it there. A lost or
+    /// failed answer is asked again, `SCOPE_ASK_ATTEMPTS` times with a doubling pause, so an answer dropped after the
+    /// turn's end never strands the chat's hold until some later idle.
+    pub async fn ask_scope(&self, tab: &str, token: &str) -> ScopeAsk {
+        let mut pause = std::time::Duration::from_millis(self.tuning.scope_ask_retry_ms);
+        for attempt in 0..SCOPE_ASK_ATTEMPTS {
+            if attempt > 0 {
+                tokio::time::sleep(pause).await;
+                pause *= 2;
+            }
+            if !self
+                .host
+                .state()
+                .tabs
+                .iter()
+                .any(|known| known.tab_id == tab)
+            {
+                return ScopeAsk::Gone;
+            }
+            let answer = self
+                .host
+                .command(
+                    tab,
+                    &json!({ "type": "agent_turn_scope", "action": "clear", "token": token }),
+                    Deadline::Ms(RELEASE_ASK_MS),
+                )
+                .await;
+            let Ok(answer) = answer else { continue };
+            let field = |name: &str| {
+                answer
+                    .data
+                    .as_ref()
+                    .and_then(|data| data.get(name))
+                    .and_then(Value::as_bool)
+            };
+            match (answer.success, field("released")) {
+                (true, Some(true)) => {
+                    return ScopeAsk::Released {
+                        ended: field("ended") == Some(true),
+                    };
+                }
+                (true, Some(false)) => return ScopeAsk::Held,
+                _ => {}
+            }
+        }
+        ScopeAsk::Unanswered
+    }
+
     /// Asks the tab to release run `run`'s scope by its token; the core's hold goes when it did, or when the tab is
-    /// gone.
+    /// gone. While its turn runs the tab's next idle asks again.
     pub fn try_release_scope(&self, run: &str) {
         let Some(release) = self.mem().scope_releases.get(run).cloned() else {
             return;
         };
-        let tab = release.tab_id.clone().filter(|tab| {
-            self.host
-                .state()
-                .tabs
-                .iter()
-                .any(|known| &known.tab_id == tab)
-        });
-        let Some(tab) = tab else {
+        let Some(tab) = release.tab_id.clone() else {
             self.scope_released(run);
             return;
         };
         let (control, run) = (self.clone(), run.to_owned());
         tokio::spawn(async move {
-            let answer = control
-                .host
-                .command(
-                    &tab,
-                    &json!({ "type": "agent_turn_scope", "action": "clear", "token": release.token }),
-                    Deadline::Ms(RELEASE_ASK_MS),
-                )
-                .await;
-            let released = answer.as_ref().is_ok_and(|answer| {
-                answer.success
-                    && answer
-                        .data
-                        .as_ref()
-                        .and_then(|data| data.get("released"))
-                        .and_then(Value::as_bool)
-                        == Some(true)
-            });
-            // Asked again at the tab's next idle (a turn still runs), or released with the tab once it closes.
-            if released
+            let answer = control.ask_scope(&tab, &release.token).await;
+            if matches!(answer, ScopeAsk::Released { .. } | ScopeAsk::Gone)
                 && control
                     .mem()
                     .scope_releases

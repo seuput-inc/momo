@@ -117,6 +117,7 @@ import {
 	AgentControl,
 	type AgentControlHost,
 	type AutopilotSource,
+	BackendChanged,
 	type ControlAsk,
 	type ControlTab,
 	type HostTab,
@@ -1097,22 +1098,24 @@ export class AgentControlRuntime {
 			);
 		// The backend the core's pre-flight checked: nothing (an item reserved, a branch or worktree made, a tab) is made
 		// when this computer, or the paired host, would start the child on another one now.
+		// The tab itself is opened on it (`spawnTab`'s `backend`; a paired host refuses an accept or open for another).
 		if (request.backend) {
 			const now = device ? await this.#hostBackend(device) : this.#deps.workerBackend?.();
-			if (!ipcBackendsEqual(now, request.backend))
-				throw new Error(
-					"unsupported_capability: the backend this worker would start on changed after its check, so nothing was opened. Ask again.",
-				);
+			if (!ipcBackendsEqual(now, request.backend)) throw new BackendChanged();
 		}
 		let reservedTabId: string | undefined;
 		if (request.itemOpen) {
 			if (outside || caller.device) throw new Error("Only a local board chat can assign this item.");
 			reservedTabId = device ? `item-${request.itemOpen.effectKey}` : nextSnowflake();
-			if (
-				device &&
-				(await this.#remote().request(device, "host.item.accept", { effect: request.itemOpen })) !== true
-			)
-				throw new Error("The worker host did not acknowledge the item reservation.");
+			if (device) {
+				const accepted = await this.#remote().request(device, "host.item.accept", {
+					effect: request.itemOpen,
+					...(request.backend ? { backend: request.backend } : {}),
+				});
+				if (typeof accepted === "object" && accepted !== null && "backendChanged" in accepted)
+					throw new BackendChanged();
+				if (accepted !== true) throw new Error("The worker host did not acknowledge the item reservation.");
+			}
 			if (!(await this.control.acceptItemOpen(callerTabId, request.itemOpen, reservedTabId)))
 				throw new Error("This managed open was already accepted. No second worker was started.");
 		}
@@ -1147,6 +1150,7 @@ export class AgentControlRuntime {
 				...(worktree ? { worktree } : {}),
 				...(device ? { device } : {}),
 				...(request.task ? { task: request.task } : {}),
+				...(request.backend ? { backend: request.backend } : {}),
 			},
 			request.join || request.tag || outside ? undefined : callerTabId,
 			reservedTabId,

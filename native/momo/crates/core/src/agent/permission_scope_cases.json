@@ -1,91 +1,806 @@
 [
-	{"tool": "read", "input": {"path": "README.md"}, "allowed": true},
-	{"tool": "read_file", "input": {"path": "README.md"}, "allowed": true},
-	{"tool": "list_dir", "input": {}, "allowed": true},
-	{"tool": "grep", "input": {"pattern": "TODO"}, "allowed": true},
-	{"tool": "write", "input": {"path": "a.txt", "content": "x"}, "allowed": false},
-	{"tool": "write_file", "input": {"path": "a.txt", "content": "x"}, "allowed": false},
-	{"tool": "edit", "input": {"path": "a.txt"}, "allowed": false},
-	{"tool": "task", "input": {"prompt": "do it"}, "allowed": false},
-	{"tool": "eval", "input": {"code": "1"}, "allowed": false},
-	{"tool": "mcp__slack__post_message", "input": {"text": "hi"}, "allowed": false},
-	{"tool": "lsp", "input": {"action": "definition", "file": "a.ts", "line": 3, "symbol": "f"}, "allowed": true},
-	{"tool": "lsp", "input": {"action": "references", "file": "a.ts", "line": 3, "symbol": "f"}, "allowed": true},
-	{"tool": "lsp", "input": {"action": "hover", "file": "a.ts", "line": 3}, "allowed": true},
-	{"tool": "lsp", "input": {"action": "diagnostics", "file": "a.ts"}, "allowed": true},
-	{"tool": "lsp", "input": {"action": "symbols", "query": "Foo"}, "allowed": true},
-	{"tool": "lsp", "input": {"action": "type_definition", "file": "a.ts", "line": 3}, "allowed": true},
-	{"tool": "lsp", "input": {"action": "diagnostics", "file": "a.ts", "apply": false}, "allowed": true},
-	{"tool": "lsp", "input": {"action": "rename", "file": "a.ts", "line": 3, "new_name": "g"}, "allowed": false},
-	{"tool": "lsp", "input": {"action": "rename_file", "file": "a.ts", "new_name": "b.ts"}, "allowed": false},
-	{"tool": "lsp", "input": {"action": "code_actions", "file": "a.ts", "line": 3, "apply": true}, "allowed": false},
-	{"tool": "lsp", "input": {"action": "code_actions", "file": "a.ts", "line": 3}, "allowed": false},
-	{"tool": "lsp", "input": {"action": "request", "payload": "{\"method\":\"workspace/applyEdit\"}"}, "allowed": false},
-	{"tool": "lsp", "input": {"action": "reload"}, "allowed": false},
-	{"tool": "lsp", "input": {"action": "format", "file": "a.ts"}, "allowed": false},
-	{"tool": "lsp", "input": {"action": "diagnostics", "file": "a.ts", "apply": true}, "allowed": false},
-	{"tool": "lsp", "input": {"action": "hover", "payload": "x"}, "allowed": false},
-	{"tool": "lsp", "input": {}, "allowed": false},
-	{"tool": "bash", "input": {"command": "git --no-optional-locks -c core.fsmonitor=false log --oneline -5 --no-ext-diff --no-textconv --no-show-signature"}, "allowed": true},
-	{"tool": "run_command", "input": {"command": "git --no-optional-locks -c core.fsmonitor=false status"}, "allowed": true},
-	{"tool": "bash", "input": {"command": "git --no-optional-locks -c core.fsmonitor=false show HEAD --stat --no-ext-diff --no-textconv --no-show-signature"}, "allowed": true},
-	{"tool": "bash", "input": {"command": "git --no-optional-locks -c core.fsmonitor=false diff --no-ext-diff --no-textconv -- src/a.ts"}, "allowed": true},
-	{"tool": "bash", "input": {"command": "git log --oneline -5"}, "allowed": false},
-	{"tool": "bash", "input": {"command": "git status"}, "allowed": false},
-	{"tool": "bash", "input": {"command": "git --no-optional-locks -c core.fsmonitor=false log --oneline"}, "allowed": false},
-	{"tool": "bash", "input": {"command": "git --no-optional-locks -c core.fsmonitor=false diff --no-ext-diff"}, "allowed": false},
-	{"tool": "bash", "input": {"command": "git --no-optional-locks -c core.fsmonitor=false diff --no-ext-diff --no-textconv --ext-diff"}, "allowed": false},
-	{"tool": "bash", "input": {"command": "git --no-optional-locks -c core.fsmonitor=false diff --no-ext-diff --no-textconv --textconv"}, "allowed": false},
-	{"tool": "bash", "input": {"command": "git --no-optional-locks -c core.fsmonitor=false diff --no-ext-diff --no-textconv --output=patch.diff"}, "allowed": false},
-	{"tool": "bash", "input": {"command": "git --no-optional-locks -c core.fsmonitor=false log --no-ext-diff --no-textconv --no-show-signature --show-signature"}, "allowed": false},
-	{"tool": "bash", "input": {"command": "git --no-optional-locks -c core.fsmonitor=false log --no-ext-diff --no-textconv --no-show-signature -c x=y"}, "allowed": false},
-	{"tool": "bash", "input": {"command": "git -c diff.external=/tmp/x --no-optional-locks -c core.fsmonitor=false diff --no-ext-diff --no-textconv"}, "allowed": false},
-	{"tool": "bash", "input": {"command": "git --no-optional-locks -c core.fsmonitor=/tmp/hook status"}, "allowed": false},
-	{"tool": "bash", "input": {"command": "git --no-optional-locks -c core.fsmonitor=false --git-dir=/tmp/x status"}, "allowed": false},
-	{"tool": "bash", "input": {"command": "git --no-optional-locks -c core.fsmonitor=false status --work-tree=/tmp"}, "allowed": false},
-	{"tool": "bash", "input": {"command": "git --no-optional-locks -c core.fsmonitor=false status --config-env=core.fsmonitor=X"}, "allowed": false},
-	{"tool": "bash", "input": {"command": "git --no-optional-locks -c core.fsmonitor=false status -C /tmp"}, "allowed": false},
-	{"tool": "bash", "input": {"command": "git --no-optional-locks -c core.fsmonitor=false log --no-ext-diff --no-textconv --no-show-signature --format=%G?"}, "allowed": false},
-	{"tool": "bash", "input": {"command": "git --no-optional-locks -c core.fsmonitor=false status > log.txt"}, "allowed": false},
-	{"tool": "bash", "input": {"command": "git --no-optional-locks -c core.fsmonitor=false status; rm -rf src"}, "allowed": false},
-	{"tool": "bash", "input": {"command": "git --no-optional-locks -c core.fsmonitor=false status && git push"}, "allowed": false},
-	{"tool": "bash", "input": {"command": "git --no-optional-locks -c core.fsmonitor=false status | sh"}, "allowed": false},
-	{"tool": "bash", "input": {"command": "git --no-optional-locks -c core.fsmonitor=false status $(rm x)"}, "allowed": false},
-	{"tool": "bash", "input": {"command": "git --no-optional-locks -c core.fsmonitor=false status `touch x`"}, "allowed": false},
-	{"tool": "bash", "input": {"command": "git --no-optional-locks -c core.fsmonitor=false status \"$(touch x)\""}, "allowed": false},
-	{"tool": "run_command", "input": {"command": "git --no-optional-locks -c core.fsmonitor=false status \"a & calc\""}, "allowed": false},
-	{"tool": "run_command", "input": {"command": "git --no-optional-locks -c core.fsmonitor=false status 'a & calc'"}, "allowed": false},
-	{"tool": "run_command", "input": {"command": "git --no-optional-locks -c core.fsmonitor=false status %COMSPEC%"}, "allowed": false},
-	{"tool": "run_command", "input": {"command": "git --no-optional-locks -c core.fsmonitor=false status ^& calc"}, "allowed": false},
-	{"tool": "run_command", "input": {"command": "git --no-optional-locks -c core.fsmonitor=false status \"a | more\""}, "allowed": false},
-	{"tool": "run_command", "input": {"command": "git --no-optional-locks -c core.fsmonitor=false status \"a > out.txt\""}, "allowed": false},
-	{"tool": "run_command", "input": {"command": "git --no-optional-locks -c core.fsmonitor=false status !PATH!"}, "allowed": false},
-	{"tool": "bash", "input": {"command": "gh pr view 12 --json title,state"}, "allowed": true},
-	{"tool": "bash", "input": {"command": "gh issue list --search \"is:open label:bug\""}, "allowed": true},
-	{"tool": "bash", "input": {"command": "gh pr list --search 'author:@me draft:false'"}, "allowed": true},
-	{"tool": "bash", "input": {"command": "gh pr view 3 --web"}, "allowed": false},
-	{"tool": "bash", "input": {"command": "gh pr view 3 -w"}, "allowed": false},
-	{"tool": "bash", "input": {"command": "gh pr comment 3 --body hi"}, "allowed": false},
-	{"tool": "bash", "input": {"command": "rm -rf build"}, "allowed": false},
-	{"tool": "run_command", "input": {"command": "touch a.txt"}, "allowed": false},
-	{"tool": "bash", "input": {"command": "git push origin main"}, "allowed": false},
-	{"tool": "bash", "input": {"command": "git commit -m wip"}, "allowed": false},
-	{"tool": "bash", "input": {"command": "momo bot '{\"action\":\"suggest\"}'"}, "allowed": false},
-	{"tool": "bash", "input": {"command": "git --no-optional-locks -c core.fsmonitor=false log 'unclosed"}, "allowed": false},
-	{"tool": "bash", "input": {"command": "git --no-optional-locks -c core.fsmonitor=false status\nrm x"}, "allowed": false},
-	{"tool": "bash", "input": {}, "allowed": false},
-	{"tool": "momo_sessions", "input": {}, "allowed": true},
-	{"tool": "momo_session_read", "input": {"session": "a"}, "allowed": true},
-	{"tool": "momo_item", "input": {"action": "list"}, "allowed": true},
-	{"tool": "momo_item", "input": {"action": "done", "item": "1"}, "allowed": false},
-	{"tool": "momo_item", "input": {"action": "set", "item": "1"}, "allowed": false},
-	{"tool": "momo_item", "input": {"action": "cancel", "item": "1"}, "allowed": false},
-	{"tool": "momo_bot", "input": {"action": "suggestions"}, "allowed": true},
-	{"tool": "momo_bot", "input": {"action": "suggest", "suggestions": []}, "allowed": true},
-	{"tool": "momo_bot", "input": {"action": "create", "name": "Eve"}, "allowed": false},
-	{"tool": "momo_bot", "input": {}, "allowed": false},
-	{"tool": "momo_session_open", "input": {"message": "go"}, "allowed": false},
-	{"tool": "momo_session_send", "input": {"session": "a", "message": "go"}, "allowed": false},
-	{"tool": "momo_merge", "input": {"session": "a"}, "allowed": false},
-	{"tool": "momo_schedule", "input": {"action": "list"}, "allowed": false}
+	{
+		"tool": "read",
+		"input": {
+			"path": "README.md"
+		},
+		"allowed": true
+	},
+	{
+		"tool": "read_file",
+		"input": {
+			"path": "README.md"
+		},
+		"allowed": true
+	},
+	{
+		"tool": "list_dir",
+		"input": {},
+		"allowed": true
+	},
+	{
+		"tool": "grep",
+		"input": {
+			"pattern": "TODO"
+		},
+		"allowed": true
+	},
+	{
+		"tool": "write",
+		"input": {
+			"path": "a.txt",
+			"content": "x"
+		},
+		"allowed": false
+	},
+	{
+		"tool": "write_file",
+		"input": {
+			"path": "a.txt",
+			"content": "x"
+		},
+		"allowed": false
+	},
+	{
+		"tool": "edit",
+		"input": {
+			"path": "a.txt"
+		},
+		"allowed": false
+	},
+	{
+		"tool": "task",
+		"input": {
+			"prompt": "do it"
+		},
+		"allowed": false
+	},
+	{
+		"tool": "eval",
+		"input": {
+			"code": "1"
+		},
+		"allowed": false
+	},
+	{
+		"tool": "mcp__slack__post_message",
+		"input": {
+			"text": "hi"
+		},
+		"allowed": false
+	},
+	{
+		"tool": "lsp",
+		"input": {
+			"action": "definition",
+			"file": "a.ts",
+			"line": 3,
+			"symbol": "f"
+		},
+		"allowed": true
+	},
+	{
+		"tool": "lsp",
+		"input": {
+			"action": "references",
+			"file": "a.ts",
+			"line": 3,
+			"symbol": "f"
+		},
+		"allowed": true
+	},
+	{
+		"tool": "lsp",
+		"input": {
+			"action": "hover",
+			"file": "a.ts",
+			"line": 3
+		},
+		"allowed": true
+	},
+	{
+		"tool": "lsp",
+		"input": {
+			"action": "diagnostics",
+			"file": "a.ts"
+		},
+		"allowed": true
+	},
+	{
+		"tool": "lsp",
+		"input": {
+			"action": "symbols",
+			"query": "Foo"
+		},
+		"allowed": true
+	},
+	{
+		"tool": "lsp",
+		"input": {
+			"action": "type_definition",
+			"file": "a.ts",
+			"line": 3
+		},
+		"allowed": true
+	},
+	{
+		"tool": "lsp",
+		"input": {
+			"action": "diagnostics",
+			"file": "a.ts",
+			"apply": false
+		},
+		"allowed": true
+	},
+	{
+		"tool": "lsp",
+		"input": {
+			"action": "rename",
+			"file": "a.ts",
+			"line": 3,
+			"new_name": "g"
+		},
+		"allowed": false
+	},
+	{
+		"tool": "lsp",
+		"input": {
+			"action": "rename_file",
+			"file": "a.ts",
+			"new_name": "b.ts"
+		},
+		"allowed": false
+	},
+	{
+		"tool": "lsp",
+		"input": {
+			"action": "code_actions",
+			"file": "a.ts",
+			"line": 3,
+			"apply": true
+		},
+		"allowed": false
+	},
+	{
+		"tool": "lsp",
+		"input": {
+			"action": "code_actions",
+			"file": "a.ts",
+			"line": 3
+		},
+		"allowed": false
+	},
+	{
+		"tool": "lsp",
+		"input": {
+			"action": "request",
+			"payload": "{\"method\":\"workspace/applyEdit\"}"
+		},
+		"allowed": false
+	},
+	{
+		"tool": "lsp",
+		"input": {
+			"action": "reload"
+		},
+		"allowed": false
+	},
+	{
+		"tool": "lsp",
+		"input": {
+			"action": "format",
+			"file": "a.ts"
+		},
+		"allowed": false
+	},
+	{
+		"tool": "lsp",
+		"input": {
+			"action": "diagnostics",
+			"file": "a.ts",
+			"apply": true
+		},
+		"allowed": false
+	},
+	{
+		"tool": "lsp",
+		"input": {
+			"action": "hover",
+			"payload": "x"
+		},
+		"allowed": false
+	},
+	{
+		"tool": "lsp",
+		"input": {},
+		"allowed": false
+	},
+	{
+		"tool": "bash",
+		"input": {
+			"command": "git --no-optional-locks -c core.fsmonitor=false -c diff.external= log --oneline --max-count=5 --no-ext-diff --no-textconv --no-show-signature"
+		},
+		"allowed": true
+	},
+	{
+		"tool": "run_command",
+		"input": {
+			"command": "git --no-optional-locks -c core.fsmonitor=false -c diff.external= status"
+		},
+		"allowed": true
+	},
+	{
+		"tool": "bash",
+		"input": {
+			"command": "git --no-optional-locks -c core.fsmonitor=false -c diff.external= show HEAD --stat --no-ext-diff --no-textconv --no-show-signature"
+		},
+		"allowed": true
+	},
+	{
+		"tool": "bash",
+		"input": {
+			"command": "git --no-optional-locks -c core.fsmonitor=false -c diff.external= diff --no-ext-diff --no-textconv -- src/a.ts"
+		},
+		"allowed": true
+	},
+	{
+		"tool": "bash",
+		"input": {
+			"command": "git log --oneline -5"
+		},
+		"allowed": false
+	},
+	{
+		"tool": "bash",
+		"input": {
+			"command": "git status"
+		},
+		"allowed": false
+	},
+	{
+		"tool": "bash",
+		"input": {
+			"command": "git --no-optional-locks -c core.fsmonitor=false -c diff.external= log --oneline"
+		},
+		"allowed": false
+	},
+	{
+		"tool": "bash",
+		"input": {
+			"command": "git --no-optional-locks -c core.fsmonitor=false -c diff.external= diff --no-ext-diff"
+		},
+		"allowed": false
+	},
+	{
+		"tool": "bash",
+		"input": {
+			"command": "git --no-optional-locks -c core.fsmonitor=false -c diff.external= diff --no-ext-diff --no-textconv --ext-diff"
+		},
+		"allowed": false
+	},
+	{
+		"tool": "bash",
+		"input": {
+			"command": "git --no-optional-locks -c core.fsmonitor=false -c diff.external= diff --no-ext-diff --no-textconv --textconv"
+		},
+		"allowed": false
+	},
+	{
+		"tool": "bash",
+		"input": {
+			"command": "git --no-optional-locks -c core.fsmonitor=false -c diff.external= diff --no-ext-diff --no-textconv --output=patch.diff"
+		},
+		"allowed": false
+	},
+	{
+		"tool": "bash",
+		"input": {
+			"command": "git --no-optional-locks -c core.fsmonitor=false -c diff.external= log --no-ext-diff --no-textconv --no-show-signature --show-signature"
+		},
+		"allowed": false
+	},
+	{
+		"tool": "bash",
+		"input": {
+			"command": "git --no-optional-locks -c core.fsmonitor=false -c diff.external= log --no-ext-diff --no-textconv --no-show-signature -c x=y"
+		},
+		"allowed": false
+	},
+	{
+		"tool": "bash",
+		"input": {
+			"command": "git -c diff.external=/tmp/x --no-optional-locks -c core.fsmonitor=false diff --no-ext-diff --no-textconv"
+		},
+		"allowed": false
+	},
+	{
+		"tool": "bash",
+		"input": {
+			"command": "git --no-optional-locks -c core.fsmonitor=/tmp/hook status"
+		},
+		"allowed": false
+	},
+	{
+		"tool": "bash",
+		"input": {
+			"command": "git --no-optional-locks -c core.fsmonitor=false -c diff.external= --git-dir=/tmp/x status"
+		},
+		"allowed": false
+	},
+	{
+		"tool": "bash",
+		"input": {
+			"command": "git --no-optional-locks -c core.fsmonitor=false -c diff.external= status --work-tree=/tmp"
+		},
+		"allowed": false
+	},
+	{
+		"tool": "bash",
+		"input": {
+			"command": "git --no-optional-locks -c core.fsmonitor=false -c diff.external= status --config-env=core.fsmonitor=X"
+		},
+		"allowed": false
+	},
+	{
+		"tool": "bash",
+		"input": {
+			"command": "git --no-optional-locks -c core.fsmonitor=false -c diff.external= status -C /tmp"
+		},
+		"allowed": false
+	},
+	{
+		"tool": "bash",
+		"input": {
+			"command": "git --no-optional-locks -c core.fsmonitor=false -c diff.external= log --no-ext-diff --no-textconv --no-show-signature --format=%G?"
+		},
+		"allowed": false
+	},
+	{
+		"tool": "bash",
+		"input": {
+			"command": "git --no-optional-locks -c core.fsmonitor=false -c diff.external= status > log.txt"
+		},
+		"allowed": false
+	},
+	{
+		"tool": "bash",
+		"input": {
+			"command": "git --no-optional-locks -c core.fsmonitor=false -c diff.external= status; rm -rf src"
+		},
+		"allowed": false
+	},
+	{
+		"tool": "bash",
+		"input": {
+			"command": "git --no-optional-locks -c core.fsmonitor=false -c diff.external= status && git push"
+		},
+		"allowed": false
+	},
+	{
+		"tool": "bash",
+		"input": {
+			"command": "git --no-optional-locks -c core.fsmonitor=false -c diff.external= status | sh"
+		},
+		"allowed": false
+	},
+	{
+		"tool": "bash",
+		"input": {
+			"command": "git --no-optional-locks -c core.fsmonitor=false -c diff.external= status $(rm x)"
+		},
+		"allowed": false
+	},
+	{
+		"tool": "bash",
+		"input": {
+			"command": "git --no-optional-locks -c core.fsmonitor=false -c diff.external= status `touch x`"
+		},
+		"allowed": false
+	},
+	{
+		"tool": "bash",
+		"input": {
+			"command": "git --no-optional-locks -c core.fsmonitor=false -c diff.external= status \"$(touch x)\""
+		},
+		"allowed": false
+	},
+	{
+		"tool": "run_command",
+		"input": {
+			"command": "git --no-optional-locks -c core.fsmonitor=false -c diff.external= status \"a & calc\""
+		},
+		"allowed": false
+	},
+	{
+		"tool": "run_command",
+		"input": {
+			"command": "git --no-optional-locks -c core.fsmonitor=false -c diff.external= status 'a & calc'"
+		},
+		"allowed": false
+	},
+	{
+		"tool": "run_command",
+		"input": {
+			"command": "git --no-optional-locks -c core.fsmonitor=false -c diff.external= status %COMSPEC%"
+		},
+		"allowed": false
+	},
+	{
+		"tool": "run_command",
+		"input": {
+			"command": "git --no-optional-locks -c core.fsmonitor=false -c diff.external= status ^& calc"
+		},
+		"allowed": false
+	},
+	{
+		"tool": "run_command",
+		"input": {
+			"command": "git --no-optional-locks -c core.fsmonitor=false -c diff.external= status \"a | more\""
+		},
+		"allowed": false
+	},
+	{
+		"tool": "run_command",
+		"input": {
+			"command": "git --no-optional-locks -c core.fsmonitor=false -c diff.external= status \"a > out.txt\""
+		},
+		"allowed": false
+	},
+	{
+		"tool": "run_command",
+		"input": {
+			"command": "git --no-optional-locks -c core.fsmonitor=false -c diff.external= status !PATH!"
+		},
+		"allowed": false
+	},
+	{
+		"tool": "bash",
+		"input": {
+			"command": "gh pr view 12 --json title,state"
+		},
+		"allowed": true
+	},
+	{
+		"tool": "bash",
+		"input": {
+			"command": "gh issue list --search \"is:open label:bug\""
+		},
+		"allowed": true
+	},
+	{
+		"tool": "bash",
+		"input": {
+			"command": "gh pr list --search 'author:@me draft:false'"
+		},
+		"allowed": true
+	},
+	{
+		"tool": "bash",
+		"input": {
+			"command": "gh pr view 3 --web"
+		},
+		"allowed": false
+	},
+	{
+		"tool": "bash",
+		"input": {
+			"command": "gh pr view 3 -w"
+		},
+		"allowed": false
+	},
+	{
+		"tool": "bash",
+		"input": {
+			"command": "gh pr comment 3 --body hi"
+		},
+		"allowed": false
+	},
+	{
+		"tool": "bash",
+		"input": {
+			"command": "rm -rf build"
+		},
+		"allowed": false
+	},
+	{
+		"tool": "run_command",
+		"input": {
+			"command": "touch a.txt"
+		},
+		"allowed": false
+	},
+	{
+		"tool": "bash",
+		"input": {
+			"command": "git push origin main"
+		},
+		"allowed": false
+	},
+	{
+		"tool": "bash",
+		"input": {
+			"command": "git commit -m wip"
+		},
+		"allowed": false
+	},
+	{
+		"tool": "bash",
+		"input": {
+			"command": "momo bot '{\"action\":\"suggest\"}'"
+		},
+		"allowed": false
+	},
+	{
+		"tool": "bash",
+		"input": {
+			"command": "git --no-optional-locks -c core.fsmonitor=false -c diff.external= log 'unclosed"
+		},
+		"allowed": false
+	},
+	{
+		"tool": "bash",
+		"input": {
+			"command": "git --no-optional-locks -c core.fsmonitor=false -c diff.external= status\nrm x"
+		},
+		"allowed": false
+	},
+	{
+		"tool": "bash",
+		"input": {},
+		"allowed": false
+	},
+	{
+		"tool": "momo_sessions",
+		"input": {},
+		"allowed": true
+	},
+	{
+		"tool": "momo_session_read",
+		"input": {
+			"session": "a"
+		},
+		"allowed": true
+	},
+	{
+		"tool": "momo_item",
+		"input": {
+			"action": "list"
+		},
+		"allowed": true
+	},
+	{
+		"tool": "momo_item",
+		"input": {
+			"action": "done",
+			"item": "1"
+		},
+		"allowed": false
+	},
+	{
+		"tool": "momo_item",
+		"input": {
+			"action": "set",
+			"item": "1"
+		},
+		"allowed": false
+	},
+	{
+		"tool": "momo_item",
+		"input": {
+			"action": "cancel",
+			"item": "1"
+		},
+		"allowed": false
+	},
+	{
+		"tool": "momo_bot",
+		"input": {
+			"action": "suggestions"
+		},
+		"allowed": true
+	},
+	{
+		"tool": "momo_bot",
+		"input": {
+			"action": "suggest",
+			"suggestions": []
+		},
+		"allowed": true
+	},
+	{
+		"tool": "momo_bot",
+		"input": {
+			"action": "create",
+			"name": "Eve"
+		},
+		"allowed": false
+	},
+	{
+		"tool": "momo_bot",
+		"input": {},
+		"allowed": false
+	},
+	{
+		"tool": "momo_session_open",
+		"input": {
+			"message": "go"
+		},
+		"allowed": false
+	},
+	{
+		"tool": "momo_session_send",
+		"input": {
+			"session": "a",
+			"message": "go"
+		},
+		"allowed": false
+	},
+	{
+		"tool": "momo_merge",
+		"input": {
+			"session": "a"
+		},
+		"allowed": false
+	},
+	{
+		"tool": "momo_schedule",
+		"input": {
+			"action": "list"
+		},
+		"allowed": false
+	},
+	{
+		"tool": "bash",
+		"input": {
+			"command": "git --no-optional-locks -c core.fsmonitor=false -c diff.external= diff --no-textconv --no-ext-diff -- README.md"
+		},
+		"allowed": true
+	},
+	{
+		"tool": "run_command",
+		"input": {
+			"command": "git --no-optional-locks -c core.fsmonitor=false -c diff.external= status --porcelain=v2 --branch"
+		},
+		"allowed": true
+	},
+	{
+		"tool": "bash",
+		"input": {
+			"command": "git --no-optional-locks -c core.fsmonitor=false -c diff.external= log --pretty=oneline --since=1.week --no-ext-diff --no-textconv --no-show-signature main"
+		},
+		"allowed": true
+	},
+	{
+		"tool": "bash",
+		"input": {
+			"command": "git status -- --no-optional-locks"
+		},
+		"allowed": false
+	},
+	{
+		"tool": "bash",
+		"input": {
+			"command": "git status --no-optional-locks -c core.fsmonitor=false -c diff.external="
+		},
+		"allowed": false
+	},
+	{
+		"tool": "bash",
+		"input": {
+			"command": "git --no-optional-locks -c core.fsmonitor=false status"
+		},
+		"allowed": false
+	},
+	{
+		"tool": "bash",
+		"input": {
+			"command": "git --no-optional-locks -c core.fsmonitor=false -c diff.external= diff --no-textconv -- --no-ext-diff README.md"
+		},
+		"allowed": false
+	},
+	{
+		"tool": "bash",
+		"input": {
+			"command": "git --no-optional-locks -c core.fsmonitor=false -c diff.external= log --no-ext-diff --no-textconv -- --no-show-signature"
+		},
+		"allowed": false
+	},
+	{
+		"tool": "bash",
+		"input": {
+			"command": "git --no-optional-locks -c core.fsmonitor=false -c diff.external= diff --no-ext-diff --no-textconv --ext"
+		},
+		"allowed": false
+	},
+	{
+		"tool": "bash",
+		"input": {
+			"command": "git --no-optional-locks -c core.fsmonitor=false -c diff.external= diff --no-ext-diff --no-textconv --text"
+		},
+		"allowed": false
+	},
+	{
+		"tool": "bash",
+		"input": {
+			"command": "git --no-optional-locks -c core.fsmonitor=false -c diff.external= diff --no-ext-diff --no-textconv --textc"
+		},
+		"allowed": false
+	},
+	{
+		"tool": "bash",
+		"input": {
+			"command": "git --no-optional-locks -c core.fsmonitor=false -c diff.external= diff --no-ext-diff --no-textconv --ext-d"
+		},
+		"allowed": false
+	},
+	{
+		"tool": "bash",
+		"input": {
+			"command": "git --no-optional-locks -c core.fsmonitor=false -c diff.external= diff --no-ext-diff --no-textconv -X"
+		},
+		"allowed": false
+	},
+	{
+		"tool": "bash",
+		"input": {
+			"command": "git --no-optional-locks -c core.fsmonitor=false -c diff.external= diff --no-ext-diff --no-textconv --unknown"
+		},
+		"allowed": false
+	},
+	{
+		"tool": "bash",
+		"input": {
+			"command": "git --no-optional-locks -c core.fsmonitor=false -c diff.external= diff --no-ext-diff --no-textconv --no-ext-diff=1"
+		},
+		"allowed": false
+	},
+	{
+		"tool": "bash",
+		"input": {
+			"command": "git --no-optional-locks -c core.fsmonitor=false -c diff.external= diff --no-ext-diff --no-textconv --output-indicator-new=x"
+		},
+		"allowed": false
+	},
+	{
+		"tool": "bash",
+		"input": {
+			"command": "git --no-optional-locks -c core.fsmonitor=false -c diff.external= diff --no-ext-diff --no-textconv --since"
+		},
+		"allowed": false
+	},
+	{
+		"tool": "bash",
+		"input": {
+			"command": "git --no-optional-locks -c core.fsmonitor=false -c diff.external= log --no-ext-diff --no-textconv --no-show-signature --show-sig"
+		},
+		"allowed": false
+	},
+	{
+		"tool": "run_command",
+		"input": {
+			"command": "git --no-optional-locks -c core.fsmonitor=false -c diff.external= status -uall"
+		},
+		"allowed": false
+	},
+	{
+		"tool": "bash",
+		"input": {
+			"command": "git --no-optional-locks -c core.fsmonitor=false -c diff.external= -c core.pager=x status"
+		},
+		"allowed": false
+	},
+	{
+		"tool": "bash",
+		"input": {
+			"command": "git --no-optional-locks -c core.fsmonitor=false -c diff.external= -c diff.textconv=x diff --no-ext-diff --no-textconv"
+		},
+		"allowed": false
+	},
+	{
+		"tool": "bash",
+		"input": {
+			"command": "git --no-optional-locks -c core.fsmonitor=false -c diff.external= status -c core.fsmonitor=x"
+		},
+		"allowed": false
+	}
 ]

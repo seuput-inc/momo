@@ -313,6 +313,8 @@ async fn a_wake_up_is_kept_and_handed_to_the_tab_that_holds_the_session() {
     let kept = control.host.outbox().unwrap().pending();
     assert_eq!(kept.len(), 1);
     assert_eq!(kept[0].id, "wake-run-1");
+    // Marked as holding no scope, which is what has the outbox send it again (a Look around is never kept).
+    assert_eq!(kept[0].details["wakeScope"], "none");
     tokio::time::timeout(std::time::Duration::from_secs(5), async {
         while told_of(&told, "mail").is_empty() {
             tokio::task::yield_now().await;
@@ -740,27 +742,77 @@ fn look_bots(backend: Option<Value>) -> (std::path::PathBuf, std::path::PathBuf)
     (dir, file)
 }
 
-/// The tab's bridge as a fake: `start` takes the scope, `clear` releases it unless `running` says a turn still runs.
-fn look_tab(
-    running: Arc<std::sync::atomic::AtomicBool>,
-) -> impl Fn(&str, &Value) -> Result<Value, String> {
-    move |method, args| match method {
-        "reach" => Ok(json!("boss")),
-        "command" if args["command"]["type"] == "agent_turn_scope" => {
-            if args["command"]["action"] == "start" {
-                Ok(json!({ "success": true, "data": { "scope": "read_only_look_around" } }))
-            } else {
-                let released = !running.load(std::sync::atomic::Ordering::SeqCst);
-                Ok(json!({ "success": true, "data": { "released": released } }))
-            }
+/// The tab's bridge as a fake (`turn-scope.ts`): `start` holds its token (or refuses, as a chat whose turn started
+/// first), `clear` answers for a token as the bridge does, and `end_turn` is the scoped turn's terminal end.
+#[derive(Clone, Default)]
+struct Bridge(Arc<Mutex<BridgeState>>);
+
+#[derive(Default)]
+struct BridgeState {
+    held: Option<String>,
+    ended: Vec<String>,
+    refuse: bool,
+    /// The tab took the scope, but its answer to `start` was lost.
+    lose_start: bool,
+    /// Answers to `clear` lost before one comes back.
+    lose_clears: usize,
+}
+
+impl Bridge {
+    fn set(&self, change: impl FnOnce(&mut BridgeState)) {
+        change(&mut self.0.lock().unwrap());
+    }
+
+    /// The scoped turn's terminal `agent_end`: the bridge lets go and keeps its token as one whose turn ended.
+    fn end_turn(&self) {
+        let mut state = self.0.lock().unwrap();
+        if let Some(token) = state.held.take() {
+            state.ended.push(token);
         }
-        "args.parse" => Ok(json!({ "ok": true, "args": args["args"] })),
-        _ => Ok(Value::Null),
+    }
+
+    fn tab(&self) -> impl Fn(&str, &Value) -> Result<Value, String> + Send + 'static {
+        let bridge = self.clone();
+        move |method, args| match method {
+            "reach" => Ok(json!("boss")),
+            "command" if args["command"]["type"] == "agent_turn_scope" => {
+                let mut state = bridge.0.lock().unwrap();
+                let token = args["command"]["token"].as_str().unwrap_or("").to_owned();
+                if args["command"]["action"] == "start" {
+                    if state.refuse {
+                        return Ok(json!({
+                            "success": false,
+                            "error": "This chat started a turn first, which a read-only look never joins.",
+                            "code": "busy",
+                        }));
+                    }
+                    state.held = Some(token);
+                    if state.lose_start {
+                        return Err("timed out".to_owned());
+                    }
+                    return Ok(
+                        json!({ "success": true, "data": { "scope": "read_only_look_around" } }),
+                    );
+                }
+                if state.lose_clears > 0 {
+                    state.lose_clears -= 1;
+                    return Err("timed out".to_owned());
+                }
+                let (released, ended) = if state.held.as_deref() == Some(token.as_str()) {
+                    (false, false)
+                } else {
+                    (true, state.ended.contains(&token))
+                };
+                Ok(json!({ "success": true, "data": { "released": released, "ended": ended } }))
+            }
+            "args.parse" => Ok(json!({ "ok": true, "args": args["args"] })),
+            _ => Ok(Value::Null),
+        }
     }
 }
 
 fn look_main(method: &str, args: &Value) -> Result<Value, String> {
-    look_tab(Arc::new(std::sync::atomic::AtomicBool::new(false)))(method, args)
+    Bridge::default().tab()(method, args)
 }
 
 /// The `agent_turn_scope` commands sent, as `(action, token)`.
@@ -818,19 +870,26 @@ async fn held_until(control: &AgentControl, held: bool) {
     panic!("the core's hold never became {held}");
 }
 
-#[tokio::test]
-async fn a_look_around_with_write_approval_still_only_reads_and_records_suggestions_until_its_tab_released_it()
- {
+/// A rig whose home chat's tab is `bridge`.
+fn look_rig(port: u64, bridge: &Bridge) -> (std::path::PathBuf, AgentControl, Arc<Runtime>, Told) {
     let (dir, file) = look_bots(None);
     let (control, runtime, told) = rig(
-        7_490,
+        port,
         state(vec![tab("boss", "/s/boss.jsonl")]),
         Files {
             bots: Some(file),
             ..with_outbox()
         },
-        look_main,
+        bridge.tab(),
     );
+    (dir, control, runtime, told)
+}
+
+#[tokio::test]
+async fn a_look_around_with_write_approval_still_only_reads_and_records_suggestions_until_its_tab_released_it()
+ {
+    let bridge = Bridge::default();
+    let (dir, control, runtime, told) = look_rig(7_490, &bridge);
     look(&runtime, "run-l").await.unwrap();
     // The scope and the wake-up reach the tab in one step: no separate mail, nothing kept to be sent again.
     settle().await;
@@ -852,6 +911,8 @@ async fn a_look_around_with_write_approval_still_only_reads_and_records_suggesti
             .unwrap()
             .contains("Look")
     );
+    let token = start["command"]["token"].as_str().unwrap().to_owned();
+    assert_eq!(token.len(), 32);
 
     // Writes, worker launches, item changes and other bots' business: refused, nothing happens.
     for (tool, args) in [
@@ -899,17 +960,14 @@ async fn a_look_around_with_write_approval_still_only_reads_and_records_suggesti
         suggested.text
     );
 
-    // The run ends with its turn: the tab is asked to release the scope by the run's own token, then the core lets go,
-    // and the chat's next turn has its own permissions.
+    // The run ends with its own turn, which the tab says by its token: then the core lets go, and the chat's next
+    // turn has its own permissions.
     runtime.activity(activity(ActivityKind::Busy, "boss", None));
+    bridge.end_turn();
     runtime.activity(activity(ActivityKind::Idle, "boss", Some(("stop", None))));
     assert_eq!(done(&told, "run-l").await.unwrap()["code"], 0);
     held_until(&control, false).await;
-    let sent = scope_commands(&told);
-    assert_eq!(sent.len(), 2, "{sent:?}");
-    assert_eq!(sent[1].0, "clear");
-    assert_eq!(sent[0].1, sent[1].1);
-    assert_eq!(sent[0].1.len(), 32);
+    assert!(scope_commands(&told).iter().all(|(_, sent)| *sent == token));
     assert!(
         !scope_refused(
             &control,
@@ -932,11 +990,17 @@ async fn a_look_around_with_write_approval_still_only_reads_and_records_suggesti
         look(&runtime, run).await.unwrap();
         assert!(scope_refused(&control, "momo_session_open", json!({ "message": "x" })).await);
         runtime.activity(activity(ActivityKind::Busy, "boss", None));
+        bridge.end_turn();
         match outcome {
             Some(outcome) => runtime.activity(activity(ActivityKind::Idle, "boss", Some(outcome))),
             None => runtime.activity(activity(ActivityKind::Released, "boss", None)),
         }
-        done(&told, run).await.unwrap();
+        let ended = done(&told, run).await.unwrap();
+        match outcome {
+            Some(("aborted", _)) => assert_eq!(ended["code"], 130),
+            Some(("error", _)) => assert_eq!(ended["error"], "rate limited"),
+            _ => assert!(ended["error"].as_str().unwrap().contains("closed")),
+        }
         held_until(&control, false).await;
     }
     let tokens: std::collections::HashSet<String> = scope_commands(&told)
@@ -970,26 +1034,21 @@ async fn a_look_around_with_write_approval_still_only_reads_and_records_suggesti
 }
 
 #[tokio::test]
-async fn a_look_around_follows_only_its_own_turn_so_an_early_idle_ends_nothing() {
-    let (dir, file) = look_bots(None);
-    let (control, runtime, told) = rig(
-        7_494,
-        state(vec![tab("boss", "/s/boss.jsonl")]),
-        Files {
-            bots: Some(file),
-            ..with_outbox()
-        },
-        look_main,
-    );
+async fn a_look_around_ends_only_with_the_turn_of_its_own_token_however_its_tab_s_idles_come() {
+    let bridge = Bridge::default();
+    let (dir, control, runtime, told) = look_rig(7_494, &bridge);
     look(&runtime, "run-i").await.unwrap();
-    // An idle before its turn was seen working (the turn before's late one, a refresh): the run and its hold go on.
+    // An idle of another moment (the turn before's late one, a refresh, a user's turn's) while its own turn runs:
+    // the tab says the token is still held, so the run and both holds go on.
+    runtime.activity(activity(ActivityKind::Idle, "boss", Some(("stop", None))));
+    runtime.activity(activity(ActivityKind::Busy, "boss", None));
     runtime.activity(activity(ActivityKind::Idle, "boss", Some(("stop", None))));
     settle().await;
     assert!(told_of(&told, "wakeDone").is_empty());
-    assert_eq!(scope_actions(&told), vec!["start"]);
     assert!(scope_refused(&control, "momo_session_open", json!({ "message": "x" })).await);
-    // Its own turn ends it.
-    runtime.activity(activity(ActivityKind::Busy, "boss", None));
+    assert!(control.mem().turn_scopes.contains_key("/s/boss.jsonl"));
+    // Its own turn ended so fast that no busy was seen: its idle still ends it, by the token.
+    bridge.end_turn();
     runtime.activity(activity(ActivityKind::Idle, "boss", Some(("stop", None))));
     assert_eq!(done(&told, "run-i").await.unwrap()["code"], 0);
     held_until(&control, false).await;
@@ -998,18 +1057,40 @@ async fn a_look_around_follows_only_its_own_turn_so_an_early_idle_ends_nothing()
 }
 
 #[tokio::test]
-async fn a_stopped_look_around_keeps_the_chat_held_until_its_aborted_turn_ended() {
-    let (dir, file) = look_bots(None);
-    let running = Arc::new(std::sync::atomic::AtomicBool::new(true));
-    let (control, runtime, told) = rig(
-        7_495,
-        state(vec![tab("boss", "/s/boss.jsonl")]),
-        Files {
-            bots: Some(file),
-            ..with_outbox()
-        },
-        look_tab(running.clone()),
+async fn a_look_around_whose_last_answer_was_lost_is_asked_again_and_ends_without_another_idle() {
+    let bridge = Bridge::default();
+    let (dir, control, runtime, told) = look_rig(7_499, &bridge);
+    look(&runtime, "run-q").await.unwrap();
+    runtime.activity(activity(ActivityKind::Busy, "boss", None));
+    // The turn ended, and the tab's answer to the core's question after it is lost twice: the core asks again with a
+    // growing pause and finishes, no later idle needed.
+    bridge.end_turn();
+    bridge.set(|state| state.lose_clears = 2);
+    runtime.activity(activity(ActivityKind::Idle, "boss", Some(("stop", None))));
+    let mut ended = None;
+    for _ in 0..100 {
+        ended = told_of(&told, "wakeDone")
+            .into_iter()
+            .find(|args| args["runId"] == "run-q");
+        if ended.is_some() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert_eq!(ended.unwrap()["code"], 0);
+    assert!(control.mem().turn_scopes.is_empty());
+    assert_eq!(
+        scope_actions(&told),
+        vec!["start", "clear", "clear", "clear"]
     );
+    control.host.port().close();
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn a_stopped_look_around_keeps_the_chat_held_until_its_aborted_turn_ended() {
+    let bridge = Bridge::default();
+    let (dir, control, runtime, told) = look_rig(7_495, &bridge);
     look(&runtime, "run-s").await.unwrap();
     runtime.activity(activity(ActivityKind::Busy, "boss", None));
     // Stopped: main hears it at once and aborts the turn, which still runs meanwhile.
@@ -1028,7 +1109,7 @@ async fn a_stopped_look_around_keeps_the_chat_held_until_its_aborted_turn_ended(
         .await
     );
     // The aborted turn ended: asked again, the tab let go, and so does the core.
-    running.store(false, std::sync::atomic::Ordering::SeqCst);
+    bridge.end_turn();
     runtime.activity(activity(
         ActivityKind::Idle,
         "boss",
@@ -1043,43 +1124,22 @@ async fn a_stopped_look_around_keeps_the_chat_held_until_its_aborted_turn_ended(
 
 #[tokio::test]
 async fn a_look_around_whose_start_answer_was_lost_still_releases_its_token_and_holds_until_then() {
-    let (dir, file) = look_bots(None);
-    let running = Arc::new(std::sync::atomic::AtomicBool::new(true));
-    let tab_side = look_tab(running.clone());
-    let lose = Arc::new(std::sync::atomic::AtomicBool::new(true));
-    let lost = lose.clone();
-    let (control, runtime, told) = rig(
-        7_496,
-        state(vec![tab("boss", "/s/boss.jsonl")]),
-        Files {
-            bots: Some(file),
-            ..with_outbox()
-        },
-        move |method, args| {
-            if method == "command"
-                && args["command"]["action"] == "start"
-                && lost.load(std::sync::atomic::Ordering::SeqCst)
-            {
-                // The tab took the scope and started the turn, but its answer never came back.
-                return Err("timed out".to_owned());
-            }
-            tab_side(method, args)
-        },
-    );
+    let bridge = Bridge::default();
+    bridge.set(|state| state.lose_start = true);
+    let (dir, control, runtime, told) = look_rig(7_496, &bridge);
     assert!(look(&runtime, "run-t").await.is_err());
     settle().await;
     let sent = scope_commands(&told);
-    assert_eq!(sent.len(), 2, "{sent:?}");
     assert_eq!((sent[1].0.as_str(), &sent[1].1), ("clear", &sent[0].1));
     assert!(told_of(&told, "mail").is_empty());
     assert!(runtime.rt().wakes.is_empty());
     // The tab's turn still runs: the core keeps the chat to reading.
     assert!(scope_refused(&control, "momo_session_open", json!({ "message": "x" })).await);
-    running.store(false, std::sync::atomic::Ordering::SeqCst);
+    bridge.end_turn();
     runtime.activity(activity(ActivityKind::Idle, "boss", Some(("stop", None))));
     held_until(&control, false).await;
     // A closed port forgets every hold, so a later one starts clean.
-    lose.store(false, std::sync::atomic::Ordering::SeqCst);
+    bridge.set(|state| state.lose_start = false);
     look(&runtime, "run-u").await.unwrap();
     assert!(control.mem().turn_scopes.contains_key("/s/boss.jsonl"));
     runtime.drop_scopes();
@@ -1171,11 +1231,10 @@ async fn a_look_around_never_joins_a_turn_its_home_chat_is_in_nor_runs_when_the_
             bots: Some(file),
             ..with_outbox()
         },
-        |method, args| match method {
-            "command" if args["command"]["action"] == "start" => Ok(
-                json!({ "success": false, "error": "This chat is in a turn, which a read-only look never joins.", "code": "busy" }),
-            ),
-            other => look_main(other, args),
+        {
+            let bridge = Bridge::default();
+            bridge.set(|state| state.refuse = true);
+            bridge.tab()
         },
     );
     let refused = look(&runtime, "run-n").await.unwrap_err();
@@ -1252,6 +1311,69 @@ async fn a_look_around_schedule_that_is_no_longer_its_bot_s_wakes_nothing() {
         )
         .await
         .unwrap_err();
+    assert!(
+        refused.message().contains("no longer"),
+        "{}",
+        refused.message()
+    );
+    settle().await;
+    assert!(told_of(&told, "reach").is_empty());
+    assert!(told_of(&told, "mail").is_empty());
+    assert!(told_of(&told, "command").is_empty());
+    assert!(control.host.outbox().unwrap().pending().is_empty());
+    assert!(runtime.rt().wakes.is_empty());
+    control.host.port().close();
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A Look around saved before the core stamped its routine, not stamped yet: known by its own prompt, it wakes nothing
+/// once it is not the bot's current one, never a turn with the chat's own permissions.
+#[tokio::test]
+async fn an_unstamped_look_around_that_is_no_longer_its_bot_s_wakes_nothing() {
+    let (dir, file) = look_bots(None);
+    let (control, runtime, told) = rig(
+        7_485,
+        state(vec![tab("boss", "/s/boss.jsonl")]),
+        Files {
+            bots: Some(file),
+            ..with_outbox()
+        },
+        look_main,
+    );
+    let prompt = format!(
+        "{} and suggest up to 3 next steps.",
+        crate::agentctl::service::types::LOOK_PROMPT_OPENING
+    );
+    let wake = |run: &'static str, schedule: Option<&'static str>| {
+        let (runtime, prompt) = (runtime.clone(), prompt.clone());
+        async move {
+            runtime
+                .wake(
+                    run,
+                    "/s/boss.jsonl",
+                    "Ada: Look around",
+                    &prompt,
+                    130,
+                    schedule,
+                    None,
+                )
+                .await
+        }
+    };
+    // An old schedule whose removal failed, and one that names no schedule at all.
+    for (run, schedule) in [("run-a", Some("look-0")), ("run-b", None)] {
+        let refused = wake(run, schedule).await.unwrap_err();
+        assert!(
+            matches!(&refused, crate::agentctl::service::fail::Fail::Other { code: Some(code), .. } if code == "stale_look_around"),
+            "{schedule:?}: {}",
+            refused.message()
+        );
+    }
+    // The bot's Look around turned off: its own unstamped schedule's next start wakes nothing either.
+    control
+        .change_bot("bot-1", |record| record.look_around = None)
+        .unwrap();
+    let refused = wake("run-c", Some("look-1")).await.unwrap_err();
     assert!(
         refused.message().contains("no longer"),
         "{}",

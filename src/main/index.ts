@@ -1446,7 +1446,11 @@ const appStartup = app.whenReady().then(async () => {
 				);
 			// The host runs its own health check, session-kind record and bridge probe; only the probe's verdict comes
 			// back, for this machine's toast (no record and no repair here: the host keeps and repairs its own).
-			const sc = devices.createSidecar(device, tabId, cwd, kind, fresh);
+			// A new worker carries the backend its spawn checked (`agent-control/host.ts` `#spawn`) to the host.
+			// The pool hands a worker's role in `restoredAccount` (`sidecar-pool.ts`).
+			const role = restoredAccount && "role" in restoredAccount ? restoredAccount.role : undefined;
+			const worker = fresh && (Boolean(parent) || role === "worker");
+			const sc = devices.createSidecar(device, tabId, cwd, kind, fresh, worker ? backend : undefined);
 			sc.on("bridge", (result: BridgeConnectResult) => void bridgeHealth.observe(result));
 			return sc;
 		},

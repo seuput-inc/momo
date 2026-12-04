@@ -560,6 +560,22 @@ pub(crate) fn install_bot_routines(
     service.checkpoint(&mut engine)
 }
 
+/// The host's own stamp of each bot's Look around schedule (`Engine::stamp_look_arounds`), the only way a schedule
+/// becomes one: a save or create through `schedules.command`, a paired device or an agent never carries a routine.
+/// The ids it stamped; the journal is written and the new state published only when there were any.
+pub(crate) fn stamp_look_arounds(
+    file: &Path,
+    bots: &[crate::agentctl::journal::bots::BotRecord],
+) -> Result<Vec<String>, String> {
+    let service = bot_schedule_service(file)?;
+    let mut engine = locked(&service.engine);
+    let stamped = engine.stamp_look_arounds(bots);
+    if !stamped.is_empty() {
+        service.checkpoint(&mut engine)?;
+    }
+    Ok(stamped)
+}
+
 /// A host-performed bot rename can move a dormant routine with its bot, without granting schedule edit authority.
 pub(crate) fn move_dormant_routine(
     file: &Path,

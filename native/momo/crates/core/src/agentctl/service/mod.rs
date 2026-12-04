@@ -195,6 +195,8 @@ pub struct Mem {
     pub scope_releases: HashMap<String, turn_scope::ScopeRelease>,
     /// Bots whose Look around schedule could not be saved this launch (`arm_looks`): not tried again every pass.
     pub look_unarmed: HashSet<String>,
+    /// The Look around schedules were stamped this launch (`arm_looks`, `crate::schedules::stamp_look_arounds`).
+    pub looks_stamped: bool,
     /// `<bot id>\n<folder>` moves whose directory rename failed this launch (`bot_move.rs`): tried again next launch.
     pub folder_unmoved: HashSet<String>,
     /// Bots whose memory upkeep routine was brought to this version's prompt this launch (`arm_tidies`).

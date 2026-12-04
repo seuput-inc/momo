@@ -1262,33 +1262,64 @@ fn a_look_around_wake_up_is_never_kept_to_be_sent_again_nor_one_an_older_build_k
     let dir = Dir::new();
     let file = dir.file("mail-outbox.json");
     let now = crate::clock::now_ms();
-    let mail = |id: &str, scoped: bool| {
-        let mut details = json!({ "id": id });
-        if scoped {
-            details["turnScope"] = json!("read_only_look_around");
-        }
+    // A routine's wake-up as `bc62ca08` kept it (`runtime/wake.rs` then): a bot's Look around went through the outbox
+    // like any routine's, with no `details.turnScope` and nothing else that tells it from another one.
+    let legacy = |id: &str, title: &str| {
         json!({
             "id": id,
             "sessionPath": "/s/boss.jsonl",
-            "content": "Look",
-            "details": details,
-            "delivery": { "triggerTurn": true, "aside": false },
+            "content": "<momo-mail from=\"momo\">Look around for what needs you.</momo-mail>",
+            "details": {
+                "id": id,
+                "from": "momo",
+                "fromTitle": title,
+                "kind": "note",
+                "label": "Note",
+                "text": "Look around for what needs you.",
+            },
+            "delivery": { "triggerTurn": true, "aside": true },
             "at": now,
         })
     };
-    // An older build kept a Look around's wake-up: a later pass would start a turn without its scope.
+    // Kept by this build: a report, a routine's wake-up marked as holding no scope, and a scoped one (never kept).
+    let report = json!({
+        "id": "r1",
+        "sessionPath": "/s/boss.jsonl",
+        "content": "Done",
+        "details": { "id": "r1", "from": "kid", "kind": "done" },
+        "delivery": { "triggerTurn": true, "aside": false },
+        "at": now,
+    });
+    let mut marked = legacy("wake-run-2", "Memory upkeep");
+    marked["details"]["wakeScope"] = json!("none");
+    let mut scoped = legacy("wake-run-3", "Ada: Look around");
+    scoped["details"]["turnScope"] = json!("read_only_look_around");
     std::fs::write(
         &file,
-        Value::Array(vec![mail("old-look", true)]).to_string(),
+        Value::Array(vec![
+            legacy("wake-run-1", "Ada: Look around"),
+            legacy("wake-run-0", "Memory upkeep"),
+            report.clone(),
+            marked.clone(),
+        ])
+        .to_string(),
     )
     .unwrap();
     let outbox = MailOutbox::new(Some(file.clone()));
-    outbox.keep(mail_entry(&mail("look", true)));
-    outbox.keep(mail_entry(&mail("report", false)));
-    let ids: Vec<String> = outbox.pending().into_iter().map(|entry| entry.id).collect();
-    assert_eq!(ids, vec!["report"]);
-    // Nor does the file keep it for the next launch.
+    // The legacy wake-ups are gone from the file as it is read, whichever routine they were.
     let saved: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
-    assert_eq!(saved.as_array().unwrap().len(), 1);
-    assert_eq!(saved[0]["id"], "report");
+    let ids = |list: &Value| -> Vec<String> {
+        list.as_array()
+            .unwrap()
+            .iter()
+            .map(|entry| entry["id"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    assert_eq!(ids(&saved), vec!["r1", "wake-run-2"]);
+    outbox.keep(mail_entry(&scoped));
+    outbox.keep(mail_entry(&legacy("wake-run-4", "Ada: Look around")));
+    let pending: Vec<String> = outbox.pending().into_iter().map(|entry| entry.id).collect();
+    assert_eq!(pending, vec!["r1", "wake-run-2"]);
+    let saved: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    assert_eq!(ids(&saved), vec!["r1", "wake-run-2"]);
 }

@@ -1,15 +1,17 @@
 /**
  * A turn the core held to a host-issued permission scope (a bot's background Look around): this omp's tool boundary.
  * The core starts it through main (`agent_turn_scope`, src/main/local/agent-control.ts; never a window's, a page's or
- * a paired device's command): `turn_scope.start` takes the scope and the wake-up in one step (`agent-control.ts`),
- * refused while the main agent works, so the wake-up never joins someone else's turn; `turn_scope.clear` with the
- * same token releases it. The `tool_call` guard refuses, on every bind (the main agent, a subagent's rebind, a task
- * worker), what `turn-scope-policy.json` refuses. The core reads the same policy
+ * a paired device's command): `turn_scope.start` takes the scope and starts the wake-up's own turn in one step
+ * (`agent-control.ts`, stock `promptCustomMessage` with no streaming behavior: a chat whose main agent works, or whose
+ * prompt is being set up, refuses it instead of steering it into that turn). `turn_scope.clear` with the same token
+ * asks how that turn stands and releases what is left of it. The `tool_call` guard refuses, on every bind (the main
+ * agent, a subagent's rebind, a task worker), what `turn-scope-policy.json` refuses. The core reads the same policy
  * (`native/momo/crates/core/src/agent/permission_scope.rs`) and both check `permission_scope_cases.json`.
  *
- * The scope never lifts while a turn runs: the turn it started ends it (the main agent's last `agent_end`), and a clear
- * that comes while any turn runs waits for that end. A user's turn that started first is held too; the scope stays
- * for the wake-up's own turn after it. A wake-up that never started a turn lets go after `STARTING_MS`.
+ * The scope follows the one turn it admitted: it never lifts while that turn runs, and it lifts at that turn's terminal
+ * `agent_end` (stock's `willContinue: true`, an automatic retry's or a compaction's continuation, is not one). An
+ * admitted wake-up whose turn never started lets go when stock's prompt settles. The tokens whose turn ended are kept a
+ * while, so the core finishes its run on that turn's end alone, never on another turn's idle.
  * Dependency-free: loaded before the area modules, its state on `globalThis` (an isolated subagent's module graph
  * is evaluated afresh).
  */
@@ -18,28 +20,25 @@ import POLICY from "./turn-scope-policy.json" with { type: "json" };
 export const TURN_SCOPE_START = "turn_scope.start";
 export const TURN_SCOPE_CLEAR = "turn_scope.clear";
 export const READ_ONLY_LOOK_AROUND = "read_only_look_around";
-/** How long a scope whose wake-up started no turn is held (the core's own wait, `wake_turn_start_ms`). */
-export const STARTING_MS = 120_000;
+/** How many ended scopes' tokens are kept for the core's late question. */
+export const ENDED_KEPT = 16;
 
 interface HeldScope {
 	scope: typeof READ_ONLY_LOOK_AROUND;
 	bot: string;
 	token: string;
-	/** `starting`: the wake-up went, its turn has not begun; `running`: its turn runs. */
+	/** `starting`: its wake-up is being handed to stock; `running`: stock admitted the turn that wake-up starts. */
 	phase: "starting" | "running";
-	/** A turn that began before the wake-up's (a user's prompt in flight): held, but not the one that ends the scope. */
-	otherTurn: boolean;
-	/** The core asked to release it while a turn ran: it goes when that turn ends. */
-	clearAtEnd: boolean;
-	expiry?: ReturnType<typeof setTimeout>;
+	/** The admitted turn's main agent started (its `agent_start`). */
+	started: boolean;
 }
 
 const STATE = Symbol.for("momo.gui-bridge.turn-scope");
-const holder = globalThis as Record<symbol, { held?: HeldScope } | undefined>;
+const holder = globalThis as Record<symbol, { held?: HeldScope; ended?: string[] } | undefined>;
 holder[STATE] ??= {};
 const state = holder[STATE];
 
-/** A start refused because the main agent works now: the core reports the Look around as not started. */
+/** A start refused because the main agent works or a prompt is being set up: the core reports the run as not started. */
 export class TurnScopeBusy extends Error {
 	readonly code = "busy";
 }
@@ -50,9 +49,11 @@ export function turnScope(): { scope: string; bot: string; phase: HeldScope["pha
 	return held && { scope: held.scope, bot: held.bot, phase: held.phase };
 }
 
-function release(): void {
-	if (state.held?.expiry) clearTimeout(state.held.expiry);
+/** Ends `held` (if it still holds): its token is kept as one whose turn ended. */
+function end(held: HeldScope): void {
+	if (state.held !== held) return;
 	state.held = undefined;
+	state.ended = [...(state.ended ?? []).filter(token => token !== held.token), held.token].slice(-ENDED_KEPT);
 }
 
 function tokenOf(value: unknown): string {
@@ -60,73 +61,83 @@ function tokenOf(value: unknown): string {
 	return value;
 }
 
+function busyOf(error: unknown): unknown {
+	return error instanceof Error && error.name === "AgentBusyError"
+		? new TurnScopeBusy("This chat started a turn first, which a read-only look never joins.")
+		: error;
+}
+
 /**
- * Holds this omp to the scope `params` names (`{scope, bot, token}`) and runs `deliver`, which sends the wake-up that
- * starts its turn, in the same step: refused while the main agent works (`streaming`) or another scope holds, and
- * released again when `deliver` throws.
+ * Holds this omp to the scope `params` names (`{scope, bot, token}`) and has `deliver` start the wake-up's own turn,
+ * calling `admitted` when stock admits it (`onPromptAdmitted`): resolves then. Refused while the main agent works or a
+ * prompt is being set up (`busy`), or another scope holds; released again when `deliver` throws, rejects or settles
+ * before an admission (stock's own busy refusal becomes a {@link TurnScopeBusy}).
  */
-export function startScopedTurn(params: unknown, streaming: boolean, deliver: () => void): { scope: string } {
+export function startScopedTurn(
+	params: unknown,
+	busy: boolean,
+	deliver: (admitted: () => void) => Promise<unknown>,
+): Promise<{ scope: string }> {
 	const { scope, bot, token } = (params ?? {}) as { scope?: unknown; bot?: unknown; token?: unknown };
 	if (scope !== READ_ONLY_LOOK_AROUND || POLICY.scope !== READ_ONLY_LOOK_AROUND)
 		throw new Error(`unknown turn scope: ${String(scope)}`);
 	if (typeof bot !== "string" || !bot) throw new Error("turn scope needs its bot");
 	const checked = tokenOf(token);
 	if (state.held) throw new TurnScopeBusy("Another Look around holds this chat.");
-	if (streaming) throw new TurnScopeBusy("This chat is in a turn, which a read-only look never joins.");
-	const held: HeldScope = { scope, bot, token: checked, phase: "starting", otherTurn: false, clearAtEnd: false };
+	if (busy) throw new TurnScopeBusy("This chat is in a turn, which a read-only look never joins.");
+	const held: HeldScope = { scope, bot, token: checked, phase: "starting", started: false };
 	state.held = held;
-	held.expiry = setTimeout(() => {
-		if (state.held !== held || held.phase !== "starting") return;
-		if (held.otherTurn) held.clearAtEnd = true;
-		else release();
-	}, STARTING_MS);
-	(held.expiry as { unref?: () => void }).unref?.();
-	try {
-		deliver();
-	} catch (error) {
-		release();
-		throw error;
-	}
-	return { scope };
+	return new Promise((resolve, reject) => {
+		let admitted = false;
+		const admit = () => {
+			if (admitted || state.held !== held) return;
+			admitted = true;
+			held.phase = "running";
+			resolve({ scope });
+		};
+		const settled = (error?: unknown) => {
+			if (admitted) {
+				// Stock's prompt is over: an admitted turn that never started holds nothing any more.
+				if (!held.started) end(held);
+				return;
+			}
+			if (state.held === held) state.held = undefined;
+			reject(error ?? new Error("The wake-up was dropped before its turn started."));
+		};
+		let delivering: Promise<unknown>;
+		try {
+			delivering = deliver(admit);
+		} catch (error) {
+			settled(busyOf(error));
+			return;
+		}
+		delivering.then(
+			() => settled(),
+			error => settled(busyOf(error)),
+		);
+	});
 }
 
 /**
- * The core's release of the scope its `token` names. `{released: true}` once nothing holds this omp for it (a scope
- * already gone included); `{released: false}` while a turn runs, which releases it when it ends. Another token, or
- * none, is refused: only the run that holds the scope lets it go.
+ * The core's question and release for the scope its `token` names: `{released: true}` once nothing holds this omp for
+ * it, with `ended` when its turn ran here and ended; `{released: false}` while that turn runs or goes on (the scope
+ * lifts at its terminal end, never at a clear). Another run's token answers for that run alone.
  */
-export function clearScopedTurn(params: unknown, streaming: boolean): { released: boolean } {
+export function clearScopedTurn(params: unknown): { released: boolean; ended: boolean } {
 	const token = tokenOf((params as { token?: unknown } | undefined)?.token);
-	const held = state.held;
-	if (!held) return { released: true };
-	if (held.token !== token) throw new Error("turn scope token mismatch: this chat is held by another run");
-	if (streaming || held.phase === "running") {
-		held.clearAtEnd = true;
-		return { released: false };
-	}
-	release();
-	return { released: true };
+	if (state.held?.token === token) return { released: false, ended: false };
+	return { released: true, ended: state.ended?.includes(token) === true };
 }
 
-/** The main agent's turn hooks (`before_agent_start`, `agent_start`, `agent_end`); a subagent's leave it alone. */
-export function noteMainTurn(event: "before_agent_start" | "agent_start" | "agent_end", terminal = true): void {
+/**
+ * The main agent's turn hooks (`agent_start`, `agent_end`); a subagent's leave it alone. `terminal`: no automatic
+ * continuation follows (stock's `willContinue` is not true).
+ */
+export function noteMainTurn(event: "agent_start" | "agent_end", terminal = true): void {
 	const held = state.held;
-	if (!held) return;
-	if (event === "before_agent_start") {
-		// A prompt's turn (stock's idle mail wake runs no `before_agent_start`): not the wake-up's own.
-		if (held.phase === "starting") held.otherTurn = true;
-		return;
-	}
-	if (event === "agent_start") {
-		if (held.phase === "starting" && !held.otherTurn) {
-			held.phase = "running";
-			if (held.expiry) clearTimeout(held.expiry);
-		}
-		return;
-	}
-	if (!terminal) return;
-	if (held.phase === "running" || held.clearAtEnd) release();
-	else held.otherTurn = false;
+	if (held?.phase !== "running") return;
+	if (event === "agent_start") held.started = true;
+	else if (terminal && held.started) end(held);
 }
 
 function refusal(what: string): string {
@@ -167,18 +178,45 @@ function plainWords(command: string): string[] | undefined {
 	return words;
 }
 
-/** Whether `command` is one of the policy's read-only commands: its start, the words it requires, no refused one. */
+interface ShellCommand {
+	prefix: string[];
+	requires: string[];
+	/** The only options it may take before `--`, by whole name (`=`: a value inline); null: `shellArgsRefused`. */
+	flags: string[] | null;
+}
+const SHELL_COMMANDS = POLICY.shellCommands as ShellCommand[];
+
+/**
+ * Whether `command` is one of the policy's read-only commands: plain words and a listed start (git's safe global
+ * options all before its subcommand); then, for a command with its own options, only those options before any `--`
+ * with every required one among them (git takes an unambiguous abbreviation, so only whole names pass), else none of
+ * the refused arguments.
+ */
 export function readOnlyCommand(command: string): boolean {
 	const words = plainWords(command);
 	if (!words) return false;
-	const listed = POLICY.shellCommands.find(
+	const listed = SHELL_COMMANDS.find(
 		({ prefix }) => words.length >= prefix.length && prefix.every((want, i) => words[i] === want),
 	);
 	if (!listed) return false;
 	const rest = words.slice(listed.prefix.length);
+	const { flags } = listed;
+	if (!flags)
+		return (
+			listed.requires.every(required => rest.includes(required)) &&
+			!rest.some(word => POLICY.shellArgsRefused.some(refused => word === refused || word.startsWith(`${refused}=`)))
+		);
+	const end = rest.indexOf("--");
+	const options = end < 0 ? rest : rest.slice(0, end);
 	return (
-		listed.requires.every(required => rest.includes(required)) &&
-		!rest.some(word => POLICY.shellArgsRefused.some(refused => word === refused || word.startsWith(`${refused}=`)))
+		listed.requires.every(required => options.includes(required)) &&
+		options
+			.filter(word => word.startsWith("-"))
+			.every(word =>
+				flags.some(
+					flag => word === flag || (flag.endsWith("=") && word.length > flag.length && word.startsWith(flag)),
+				),
+			)
 	);
 }
 
@@ -213,16 +251,23 @@ export function toolRefusal(tool: string, input: unknown): string | undefined {
 
 /** The slice of omp's ExtensionAPI the guard needs; `ctx.agent` names whose event it is. */
 type AgentContext = { agent?: { kind?: string } } | undefined;
+/** Stock's `AgentEndEvent`: `willContinue` true when an automatic continuation (a retry, a compaction's) follows. */
+type AgentEnd = { willContinue?: boolean; isTerminal?: boolean } | undefined;
 interface ToolCallHost {
 	on(
 		event: "tool_call",
 		handler: (event: { toolName: string; input?: unknown }) => { block: true; reason: string } | undefined,
 	): void;
-	on(event: "before_agent_start" | "agent_start", handler: (event: unknown, ctx: AgentContext) => undefined): void;
-	on(event: "agent_end", handler: (event: { isTerminal?: boolean } | undefined, ctx: AgentContext) => void): void;
+	on(event: "agent_start", handler: (event: unknown, ctx: AgentContext) => undefined): void;
+	on(event: "agent_end", handler: (event: AgentEnd, ctx: AgentContext) => void): void;
 }
 
 const guarded = new WeakSet<object>();
+
+/** Whether stock's `agent_end` ends the run: no continuation is scheduled. */
+export function terminalEnd(event: AgentEnd): boolean {
+	return event?.willContinue !== true && event?.isTerminal !== false;
+}
 
 /**
  * Adds the guard once per extension instance (index.ts, on every bind) with the main agent's turn hooks that end the
@@ -237,15 +282,11 @@ export function installTurnScopeGuard(pi: ToolCallHost): void {
 		return reason ? { block: true, reason } : undefined;
 	});
 	const main = (ctx: AgentContext) => ctx?.agent?.kind === "main";
-	pi.on("before_agent_start", (_event, ctx) => {
-		if (main(ctx)) noteMainTurn("before_agent_start");
-		return undefined;
-	});
 	pi.on("agent_start", (_event, ctx) => {
 		if (main(ctx)) noteMainTurn("agent_start");
 		return undefined;
 	});
 	pi.on("agent_end", (event, ctx) => {
-		if (main(ctx)) noteMainTurn("agent_end", event?.isTerminal !== false);
+		if (main(ctx)) noteMainTurn("agent_end", terminalEnd(event));
 	});
 }

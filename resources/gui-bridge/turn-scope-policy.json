@@ -1,7 +1,7 @@
 {
 	"scope": "read_only_look_around",
 	"refusal": "This Look around only reads: {what} is refused for this turn (read_only_look_around). Read, then record what you found with momo_bot {\"action\":\"suggest\"}.",
-	"shellHint": "Read-only git runs as `git --no-optional-locks -c core.fsmonitor=false log|show --no-ext-diff --no-textconv --no-show-signature …`, `… diff --no-ext-diff --no-textconv …` or `… status`, and gh as `gh pr view|list|checks|diff …` or `gh issue view|list …`, with no shell operators.",
+	"shellHint": "Read-only git runs as `git --no-optional-locks -c core.fsmonitor=false -c diff.external= <subcommand> …`, its safe options before the subcommand: `log|show --no-ext-diff --no-textconv --no-show-signature …`, `diff --no-ext-diff --no-textconv …` or `status …`, each with only its listed options (whole names, a value after `=`, before any `--`); gh runs as `gh pr view|list|checks|diff …` or `gh issue view|list …`; no shell operators.",
 	"readTools": ["read", "grep", "glob", "find", "ast_grep", "web_search", "read_file", "list_dir"],
 	"actionTools": {
 		"lsp": {
@@ -26,25 +26,16 @@
 	"shellTools": ["bash", "run_command"],
 	"shellMetacharacters": "&|;<>()$`\\%^!{}[]*?~#\r\n",
 	"shellCommands": [
-		{
-			"prefix": ["git", "--no-optional-locks", "-c", "core.fsmonitor=false", "log"],
-			"requires": ["--no-ext-diff", "--no-textconv", "--no-show-signature"]
-		},
-		{
-			"prefix": ["git", "--no-optional-locks", "-c", "core.fsmonitor=false", "show"],
-			"requires": ["--no-ext-diff", "--no-textconv", "--no-show-signature"]
-		},
-		{
-			"prefix": ["git", "--no-optional-locks", "-c", "core.fsmonitor=false", "diff"],
-			"requires": ["--no-ext-diff", "--no-textconv"]
-		},
-		{ "prefix": ["git", "--no-optional-locks", "-c", "core.fsmonitor=false", "status"], "requires": [] },
-		{ "prefix": ["gh", "pr", "view"], "requires": [] },
-		{ "prefix": ["gh", "pr", "list"], "requires": [] },
-		{ "prefix": ["gh", "pr", "checks"], "requires": [] },
-		{ "prefix": ["gh", "pr", "diff"], "requires": [] },
-		{ "prefix": ["gh", "issue", "view"], "requires": [] },
-		{ "prefix": ["gh", "issue", "list"], "requires": [] }
+		{ "prefix": ["git", "--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "diff.external=", "log"], "requires": ["--no-ext-diff", "--no-textconv", "--no-show-signature"], "flags": ["--no-color", "--stat", "--stat=", "--shortstat", "--numstat", "--name-only", "--name-status", "--no-ext-diff", "--no-textconv", "--no-show-signature", "--oneline", "--graph", "--decorate", "--no-decorate", "--no-merges", "--first-parent", "--reverse", "--patch", "-p", "--max-count=", "--since=", "--until=", "--author=", "--pretty="] },
+		{ "prefix": ["git", "--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "diff.external=", "show"], "requires": ["--no-ext-diff", "--no-textconv", "--no-show-signature"], "flags": ["--no-color", "--stat", "--stat=", "--shortstat", "--numstat", "--name-only", "--name-status", "--no-ext-diff", "--no-textconv", "--no-show-signature", "--oneline", "--patch", "-p", "--no-patch", "-s", "--pretty="] },
+		{ "prefix": ["git", "--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "diff.external=", "diff"], "requires": ["--no-ext-diff", "--no-textconv"], "flags": ["--no-color", "--stat", "--stat=", "--shortstat", "--numstat", "--name-only", "--name-status", "--no-ext-diff", "--no-textconv", "--cached", "--staged", "--merge-base", "--check", "--unified="] },
+		{ "prefix": ["git", "--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "diff.external=", "status"], "requires": [], "flags": ["--short", "-s", "--branch", "-b", "--porcelain", "--porcelain=v1", "--porcelain=v2", "--untracked-files=", "--ignored=no", "--ahead-behind", "--no-ahead-behind"] },
+		{ "prefix": ["gh", "pr", "view"], "requires": [], "flags": null },
+		{ "prefix": ["gh", "pr", "list"], "requires": [], "flags": null },
+		{ "prefix": ["gh", "pr", "checks"], "requires": [], "flags": null },
+		{ "prefix": ["gh", "pr", "diff"], "requires": [], "flags": null },
+		{ "prefix": ["gh", "issue", "view"], "requires": [], "flags": null },
+		{ "prefix": ["gh", "issue", "list"], "requires": [], "flags": null }
 	],
 	"shellArgsRefused": [
 		"-c",

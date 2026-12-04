@@ -1034,14 +1034,19 @@ pub struct ScheduleDraft {
     /// A fresh run starts in a new worktree of `cwd` each time.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worktree: Option<bool>,
-    /// The bot routine the core made this schedule for (`{kind: "look_around", bot}`): kept by every later save, so a
-    /// Look around stays one however its bot's record changes (`runtime/wake.rs`).
+    /// The bot routine the core made this schedule for (`{kind: "look_around", bot}`), as the schedules hold it: only
+    /// the host stamps it (`crate::schedules::stamp_look_arounds`), never a save or create, whose drafts lose it; every
+    /// later save keeps it, so a Look around stays one however its bot's record changes (`runtime/wake.rs`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub routine: Option<ScheduleRoutine>,
 }
 
 /// `ScheduleRoutine.kind` of a bot's Look around.
 pub const LOOK_AROUND_ROUTINE: &str = "look_around";
+
+/// How every Look around's prompt has begun (`work/bots.rs` `look_prompt`): what tells one saved before the core stamped
+/// its routine.
+pub const LOOK_PROMPT_OPENING: &str = "Look around: find what is waiting on your owner";
 
 /// `ScheduleDraft.routine`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

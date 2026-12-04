@@ -50,8 +50,9 @@ import {
 	canonicalLocalPath,
 	resolveSessionPathWithinRoot,
 } from "../../../resources/gui-bridge/stock-helper/session-path";
-import { pairedAccountRequest } from "../../shared/account-channels";
+import { ipcBackendsEqual, pairedAccountRequest } from "../../shared/account-channels";
 import { ACCOUNT_ROTATION_MODES } from "../../shared/account-rotation";
+import { parseIpcAgentBackendId } from "../../shared/agent-backend-channels";
 import { AGENT_CARD_PREFIX, type AgentReviewResult, reviewUnmerged } from "../../shared/agent-control";
 import { BOT_CREATE_REFUSED, type SharedBotsDelta } from "../../shared/bots";
 import { codedError, ipcErrorCode, isIpcErrorCode } from "../../shared/ipc-error-codes";
@@ -668,12 +669,15 @@ function sameLocalSession(file: string | undefined, target: string, canonicalTar
 const ShownParams = z.object({ rtab: Rtab, shown: z.boolean() });
 /** The device's own `setShown` viewer of its tab here; this computer's windows and other devices' views count apart. */
 const DEVICE_VIEWER = "device";
+/** The backend the owner checked a managed worker against and pinned (`SpawnRequest.backend`); absent: none pinned. */
+const PinnedBackend = z.unknown().optional();
 const OpenParams = z.object({
 	rtab: Rtab,
 	cwd: AbsolutePath.optional(),
 	kind: z.enum(["agent", "chat"]).optional(),
 	fresh: z.boolean().optional(),
 	sessionPath: SessionPath.optional(),
+	backend: PinnedBackend,
 });
 const RestartParams = z.object({ rtab: Rtab, cwd: AbsolutePath.optional(), sessionPath: SessionPath.optional() });
 const AdoptCwdParams = z.object({ rtab: Rtab, cwd: AbsolutePath });
@@ -790,7 +794,7 @@ const GitWorktreeCreateParams = z.object({
 	requestId: z.string().min(1).max(100).optional(),
 });
 const ItemWorktree = GitWorktreeCreateParams.extend({ itemTab: ItemTab });
-const ItemAccept = z.object({ effect: ItemEffect });
+const ItemAccept = z.object({ effect: ItemEffect, backend: PinnedBackend });
 const ItemVerdict = z.object({ request: z.string().uuid(), allowed: z.boolean(), mailKey: z.string().nullable() });
 /** `runChargesFile`: Autopilot runs devices started here, by worktree root (the run's session, when known). */
 const RunChargesSchema = z.record(
@@ -1529,7 +1533,12 @@ export class LocalHostServices implements HostServices {
 				await this.#itemReceipt(peer, conn, "capability", { op: "ready" });
 				return this.#deps.peerTabBackend?.() ?? null;
 			case "host.item.accept": {
-				const { effect } = parse(ItemAccept, method, params);
+				const { effect, backend } = parse(ItemAccept, method, params);
+				// A worker checked on another backend than one opened here now starts on: nothing is accepted for it.
+				if (backend !== undefined) {
+					await this.#itemReceipt(peer, conn, "capability", { op: "ready" });
+					if (this.#backendMoved(backend)) return { backendChanged: true };
+				}
 				return this.#itemReceipt(peer, conn, `item-${effect.effectKey}`, { op: "accept", effect });
 			}
 			case "host.item.worktree": {
@@ -2879,6 +2888,21 @@ export class LocalHostServices implements HostServices {
 		if (sessionDeleteInProgress(sessionPath)) throw codedError("session_running", "Session is being deleted");
 	}
 
+	/** Whether a tab opened here now would start on another backend than `pinned` (one that cannot be read included). */
+	#backendMoved(pinned: unknown): boolean {
+		const wanted = parseIpcAgentBackendId(pinned);
+		return !wanted || !ipcBackendsEqual(this.#deps.peerTabBackend?.(), wanted);
+	}
+
+	/** A new tab whose owner pinned the backend it checked is refused while this computer would start it on another. */
+	#checkPinnedBackend(key: string, pinned: unknown): void {
+		if (pinned === undefined || this.#tabs.has(key) || !this.#backendMoved(pinned)) return;
+		throw codedError(
+			"remote_blocked",
+			"unsupported_capability: the backend this worker would start on here changed after its check, so nothing was opened.",
+		);
+	}
+
 	async #open(
 		peer: PeerInfo,
 		params: z.infer<typeof OpenParams>,
@@ -2888,6 +2912,7 @@ export class LocalHostServices implements HostServices {
 		this.#checkOpenSession(params.sessionPath);
 		const key = this.#key(peer.deviceId, params.rtab);
 		const managed = ItemTab.safeParse(params.rtab).success;
+		this.#checkPinnedBackend(key, params.backend);
 		if (managed) {
 			const opens = this.#opening.get(key) ?? new Set<{ sessionPath?: string }>();
 			opens.add(params);
@@ -3041,6 +3066,8 @@ export class LocalHostServices implements HostServices {
 		}
 		// A worktree being removed (worktree-orphans.ts) is not opened until git is done with it.
 		if (removalHolds(cwd)) throw codedError("worktree_removing", "That worktree is being removed");
+		// Checked again with nothing awaited before the tab is made: it starts on the backend that was pinned.
+		this.#checkPinnedBackend(key, params.backend);
 		const tab = this.#createTab(peer, params.rtab, cwd, kind, params.fresh === true, params.sessionPath, conn);
 		// The device's sign-in state may come from a tab of this rtab that is gone (closed after its grace, or
 		// this computer restarted mid-login): a new omp runs none.

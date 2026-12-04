@@ -498,6 +498,49 @@ describe("managed item receiver", () => {
 		expect(sidecars).toHaveLength(0);
 	});
 
+	it("accepts and opens a managed worker only while it would start here on the backend the owner checked", async () => {
+		const bots = fakeBots();
+		bots.peerItemReceipt.mockImplementation(async (_peer, _tab, step) =>
+			step.op === "read" ? { ...effect, session: null } : true,
+		);
+		const conn = new FakeConnection(peer("owner"));
+		const omp = { kind: "omp" as const };
+		const claude = { kind: "provider_cli" as const, provider: "claude_code" as const };
+		let backend: typeof omp | typeof claude | undefined = claude;
+		const { services, sidecars } = setup(60_000, {
+			bots: () => bots,
+			allowsItemPeer: () => true,
+			peerTabBackend: () => backend,
+		});
+		onTestFinished(() => services.disposeAll());
+		const call = (method: string, input: unknown) => services.call(conn.peer, method, input, conn);
+		const accepts = () => bots.peerItemReceipt.mock.calls.filter(([, , step]) => step.op === "accept").length;
+		// Checked on omp; this computer's account moved to Claude Code: nothing accepted, no tab.
+		await expect(call("host.item.accept", { effect, backend: omp })).resolves.toEqual({ backendChanged: true });
+		expect(accepts()).toBe(0);
+		await expect(call("host.item.open", { rtab, cwd: workDir, backend: omp })).rejects.toThrow(
+			"unsupported_capability",
+		);
+		// Unknown here (no account enabled) or unreadable: refused the same way.
+		backend = undefined;
+		await expect(call("host.item.accept", { effect, backend: omp })).resolves.toEqual({ backendChanged: true });
+		backend = omp;
+		await expect(call("host.item.accept", { effect, backend: { kind: "nonsense" } })).resolves.toEqual({
+			backendChanged: true,
+		});
+		expect(accepts()).toBe(0);
+		expect(sidecars).toHaveLength(0);
+		// Back on omp: accepted and opened once.
+		await expect(call("host.item.accept", { effect, backend: omp })).resolves.toBe(true);
+		expect(accepts()).toBe(1);
+		await call("host.item.open", { rtab, cwd: workDir, backend: omp });
+		expect(sidecars).toHaveLength(1);
+		// A re-open of the tab it already has is not refused when the account moves on later.
+		backend = claude;
+		await expect(call("host.item.open", { rtab, cwd: workDir, backend: omp })).resolves.toBeDefined();
+		expect(sidecars).toHaveLength(1);
+	});
+
 	it("rejects unknown and revoked peers and never constructs a tab before a committed open", async () => {
 		const bots = fakeBots();
 		const conn = new FakeConnection(peer("owner"));

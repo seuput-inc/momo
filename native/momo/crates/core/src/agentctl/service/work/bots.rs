@@ -16,8 +16,7 @@ use super::super::host::{Deadline, Host};
 use super::super::resolve::OpenOptions;
 use super::super::text::saved_id_of_path;
 use super::super::types::{
-    BotArgs, ControlTab, LOOK_AROUND_ROUTINE, ScheduleDraft, ScheduleFrequency, ScheduleRoutine,
-    SendArgs, TabStatus,
+    BotArgs, ControlTab, LOOK_PROMPT_OPENING, ScheduleDraft, ScheduleFrequency, SendArgs, TabStatus,
 };
 use super::bot_files;
 use super::bot_first_run::{ChatFacts, bot_command, first_run_home};
@@ -116,7 +115,7 @@ fn look_prompt(focus: &str) -> String {
         focus.trim()
     };
     format!(
-        "Look around: find what is waiting on your owner and suggest up to {PER_LOOK} next steps for their Suggestions list.\n\n\
+        "{LOOK_PROMPT_OPENING} and suggest up to {PER_LOOK} next steps for their Suggestions list.\n\n\
 This look only reads: read files, run read-only commands (gh pr view|list|checks|diff, gh issue view|list, git log|show|diff|status), momo_sessions, momo_item list. Change nothing: no edits, no commits, no sessions opened, no item or MEMORY.md changes.\n\n\
 Look for: {focus}\n\n\
 Also look at open sessions (momo_sessions) whose work fits your purpose and the focus above and that no bot has taken over. Suggest taking one over only when you can name a concrete next step and what your owner could stop keeping track of; its ask names the session to hand you.\n\n\
@@ -1494,17 +1493,29 @@ impl AgentControl {
             look.focus = focus.trim().to_owned();
         }
         let look = look.normalized();
-        let bot = self.change_bot(&bot.id, |record| record.look_setting = Some(look.clone()))?;
-        self.mem().look_unarmed.remove(&bot.id);
         if !look.on {
-            if bot.look_around.is_some() {
-                self.bot_routine(&bot, Routine::LookAround, None).await?;
+            // Its schedule goes first; the setting says off only once it went, so a schedule that could not be removed
+            // never stays behind a bot that says its Look around is off. No pass arms it meanwhile.
+            self.mem().look_unarmed.insert(bot.id.clone());
+            let removed = match bot.look_around {
+                Some(_) => self
+                    .bot_routine(&bot, Routine::LookAround, None)
+                    .await
+                    .map(drop),
+                None => Ok(()),
             }
+            .and_then(|()| {
+                self.change_bot(&bot.id, |record| record.look_setting = Some(look.clone()))
+            });
+            self.mem().look_unarmed.remove(&bot.id);
+            removed?;
             return Ok(format!(
                 "Turned off the Look around of the bot {}.",
                 bot.name
             ));
         }
+        let bot = self.change_bot(&bot.id, |record| record.look_setting = Some(look.clone()))?;
+        self.mem().look_unarmed.remove(&bot.id);
         let when = look_when(&look);
         if bot.home.is_none() {
             return Ok(format!(
@@ -1536,6 +1547,18 @@ impl AgentControl {
     /// A bot whose Look around is on and that has a home chat but no schedule yet (a new bot's first chat) gets it;
     /// one that could not be saved is not tried again this launch until its setting changes.
     pub(crate) async fn arm_looks(&self) {
+        // Once a launch: the Look around schedules saved before the core stamped them are stamped now.
+        if !self.mem().looks_stamped {
+            let bots = self.bots().all().to_vec();
+            let stamped = self
+                .bots()
+                .schedules_file()
+                .and_then(|file| crate::schedules::stamp_look_arounds(&file, &bots));
+            match stamped {
+                Ok(_) => self.mem().looks_stamped = true,
+                Err(error) => eprintln!("[bots] Look around schedules not stamped yet: {error}"),
+            }
+        }
         let waiting: Vec<BotRecord> = self
             .bots()
             .all()
@@ -1691,13 +1714,21 @@ impl AgentControl {
                 results_to: None,
                 thinking: None,
                 worktree: None,
-                routine: matches!(routine, Routine::LookAround).then(|| ScheduleRoutine {
-                    kind: LOOK_AROUND_ROUTINE.to_owned(),
-                    bot: bot.id.clone(),
-                }),
+                // Never a save's: the host stamps it below.
+                routine: None,
             })
             .await?;
-        self.change_bot(&bot.id, |record| keep(record, Some(row.id.clone())))?;
+        let bot = self.change_bot(&bot.id, |record| keep(record, Some(row.id.clone())))?;
+        // A Look around is stamped as one by the host itself (`crate::schedules::stamp_look_arounds`). Until a stamp
+        // lands (one that failed is tried again at the next launch's `arm_looks`), the bot's record names it, and a
+        // wake of it runs read-only all the same (`runtime/wake.rs`).
+        if matches!(routine, Routine::LookAround)
+            && let Err(error) = self.bots().schedules_file().and_then(|file| {
+                crate::schedules::stamp_look_arounds(&file, std::slice::from_ref(&bot))
+            })
+        {
+            eprintln!("[bots] {}: Look around not stamped yet: {error}", bot.name);
+        }
         Ok(Some(row.id))
     }
 

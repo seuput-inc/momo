@@ -57,6 +57,16 @@ interface ControlSession {
 			onPromptAdmitted: () => void;
 		},
 	): Promise<boolean>;
+	/**
+	 * Stock `AgentSession.promptCustomMessage`: with no `streamingBehavior` it starts a turn, or throws `AgentBusyError`
+	 * at its own check when one runs; `onPromptAdmitted` is called when the turn it starts is admitted.
+	 */
+	promptCustomMessage(
+		message: { customType: string; content: MailContent; display: boolean; details: Record<string, unknown> },
+		options: { onPromptAdmitted: () => void },
+	): Promise<boolean>;
+	/** Stock `AgentSession.hasAdmittedSubmission` (19.3+): a prompt is being set up and has not started its turn yet. */
+	hasAdmittedSubmission?: boolean;
 	sessionManager: BotHomeManager & {
 		getEntries(): readonly unknown[];
 		flush(): Promise<void>;
@@ -428,17 +438,16 @@ export const methods: BridgeMethods = {
 	},
 	/**
 	 * `{scope, bot, token, content, details}` → `{scope}`: a bot's Look around (the core's wake, `runtime/wake.rs`). The
-	 * scope and its wake-up land together, or neither: refused while the main agent works (never an aside into another
-	 * turn) or another scope holds; the wake-up starts the turn the scope ends with (turn-scope.ts). Never journaled
-	 * twice: a wake-up this omp already holds is refused, not sent again.
+	 * scope and the wake-up's own turn start together, or neither: stock's `promptCustomMessage` with no streaming
+	 * behavior starts the turn or refuses (`AgentBusyError`) at its own check, so the wake-up is never steered into a
+	 * turn that started first, and a chat whose main agent works or sets up a prompt is refused before anything is sent
+	 * (turn-scope.ts). Answered once stock admitted the turn. Never journaled twice: a wake-up this omp already holds is
+	 * refused, not sent again.
 	 */
 	[TURN_SCOPE_START]: async (params, env) => {
 		const record = (params ?? {}) as Record<string, unknown>;
-		const given = mailContent(record.content);
-		if (!given) throw new Error("turn_scope.start needs content");
-		let content = given;
-		if (!mailHost) throw new Error("This omp cannot receive reports (no extension sendMessage).");
-		const host = mailHost;
+		const content = mailContent(record.content);
+		if (!content) throw new Error("turn_scope.start needs content");
 		const details =
 			record.details && typeof record.details === "object" ? (record.details as Record<string, unknown>) : {};
 		const id = typeof details.id === "string" ? details.id : undefined;
@@ -446,19 +455,22 @@ export const methods: BridgeMethods = {
 		const session = env.session();
 		if (hasMailEntry(session.sessionManager.getEntries(), id) || queuedMail.has(id))
 			throw new Error("This wake-up was delivered already.");
-		return startScopedTurn(record, session.isStreaming, () => {
-			// Stock's idle mail wake skips before_agent_start; carry the receiver's clock with that message instead.
-			const clock = turnClock();
-			if (typeof content === "string")
-				content += `
-${clock}`;
-			else content.push({ type: "text", text: clock });
-			host.sendMessage({ customType: MAIL_CUSTOM_TYPE, content, display: true, details }, { triggerTurn: true });
-			queuedMail.add(id);
-		});
+		const busy = session.isStreaming || session.hasAdmittedSubmission === true;
+		try {
+			return await startScopedTurn(record, busy, admitted => {
+				queuedMail.add(id);
+				return session.promptCustomMessage(
+					{ customType: MAIL_CUSTOM_TYPE, content, display: true, details },
+					{ onPromptAdmitted: admitted },
+				);
+			});
+		} catch (error) {
+			queuedMail.delete(id);
+			throw error;
+		}
 	},
-	/** `{token}` → `{released}`: the core's release of its Look around's scope (turn-scope.ts `clearScopedTurn`). */
-	[TURN_SCOPE_CLEAR]: async (params, env) => clearScopedTurn(params, env.session().isStreaming),
+	/** `{token}` → `{released, ended}`: how the core's Look around's turn stands here (turn-scope.ts `clearScopedTurn`). */
+	[TURN_SCOPE_CLEAR]: async params => clearScopedTurn(params),
 	"agent_control.item_mail": async (params, env) => {
 		const { item, generation, session, key, message } = (params ?? {}) as Record<string, unknown>;
 		if (

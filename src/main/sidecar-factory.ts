@@ -355,8 +355,15 @@ export function localSidecarFactory(deps: LocalSidecarDeps): LocalSidecarFactory
 		const existingChat = Boolean(
 			backend || botChat?.botChatSessionPath || (!fresh && !web && !origin && !isWorkerTab),
 		);
+		// A new worker another session's agent opens carries the backend the core's pre-flight checked
+		// (`agent-control/host.ts` `#spawn`): it starts on that one, or waits for an account of it, never on another.
+		const pinned = fresh && isWorkerTab && !restoredAccount?.accountId ? backend : undefined;
 		const selectAccount = () => {
 			if (hasRegisteredAccounts === false) return undefined;
+			if (pinned) {
+				const role = deps.resolveRoleSelection?.("worker") ?? deps.defaultCoordinatorSelection?.();
+				return role && ipcBackendsEqual(role.backend, pinned) ? role : deps.defaultSelectionFor?.(pinned);
+			}
 			if (restoredAccount?.accountId) {
 				const saved = deps.resolveAccountSelection?.({
 					accountId: restoredAccount.accountId,

@@ -2935,8 +2935,9 @@ async fn look_around_is_on_for_a_new_bot_every_four_hours_on_weekdays_and_follow
     assert_eq!(created(&asked).len(), 2);
 }
 
-/// A Look around schedule is made as one (`routine`, the bot's id) and, while it cannot be removed, stays on the
-/// bot's record: no second one beside it and no change that left the old one running as an ordinary wake.
+/// A Look around schedule is saved with no routine of the save's own (the host stamps it) and, while it cannot be
+/// removed, stays on the bot's record: no second one beside it, no change that left the old one running as an
+/// ordinary wake, and a turn-off that did not remove it leaves the setting on.
 #[tokio::test]
 async fn a_look_around_whose_schedule_cannot_be_removed_stays_the_bot_s_and_nothing_else_is_made() {
     let root = Scratch::new();
@@ -2964,10 +2965,7 @@ async fn a_look_around_whose_schedule_cannot_be_removed_stays_the_bot_s_and_noth
     control.arm_looks().await;
     let first = created(&asked);
     assert_eq!(first.len(), 1);
-    assert_eq!(
-        first[0]["routine"],
-        json!({ "kind": "look_around", "bot": id })
-    );
+    assert!(first[0].get("routine").is_none(), "{}", first[0]);
 
     stuck.store(true, Ordering::SeqCst);
     for change in [json!({ "every": "mornings" }), json!({ "on": false })] {
@@ -2984,15 +2982,23 @@ async fn a_look_around_whose_schedule_cannot_be_removed_stays_the_bot_s_and_noth
             control.bot_named("Ada").unwrap().look_around.as_deref(),
             Some("sch-look")
         );
+        assert!(control.bot_named("Ada").unwrap().look().on);
         assert_eq!(created(&asked).len(), 1);
     }
-    // Removed at last: the change goes through.
+    // A pass meanwhile makes no second one beside the schedule that stays.
+    control.arm_looks().await;
+    assert_eq!(created(&asked).len(), 1);
+    // Removed at last: the change goes through, the schedule first and then the setting.
     stuck.store(false, Ordering::SeqCst);
     control
         .bots_command(json!({ "action": "update", "id": id, "lookAround": { "on": false } }))
         .await
         .unwrap();
+    assert!(deleted(&asked, "sch-look"));
     assert_eq!(control.bot_named("Ada").unwrap().look_around, None);
+    assert!(!control.bot_named("Ada").unwrap().look().on);
+    control.arm_looks().await;
+    assert_eq!(created(&asked).len(), 1);
 }
 
 /// Orca's `bot-look-around-state.ts`: a look's list replaces the open one (a repeat keeps its id and age), a dismissed
