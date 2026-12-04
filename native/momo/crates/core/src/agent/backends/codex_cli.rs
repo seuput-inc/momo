@@ -116,25 +116,42 @@ pub const fn codex_exec_policy_args(mode: ApprovalMode) -> Option<CodexExecPolic
     }
 }
 
-/// The `codex exec` flags of a session whose model may use no tool (`SessionSpec::disable_tools`): no shell tool, no
-/// MCP server of the user's config, no web search, no apps, plugins, image generation or subagents.
-pub const CODEX_NO_TOOLS: [&str; 16] = [
-    "--disable",
-    "shell_tool",
-    "--disable",
-    "apps",
-    "--disable",
-    "plugins",
-    "--disable",
-    "image_generation",
-    "--disable",
-    "multi_agent",
+/// The `codex exec` flags of a session whose model may use no tool (`SessionSpec::disable_tools`): no shell or exec tool,
+/// no MCP server of the user's config, no web search, and none of Codex's tool features (apps, plugins, image generation
+/// and viewing, subagents, browser and computer use). Features go as `-c features.<name>=false`, never `--disable`:
+/// `--disable` refuses a name the installed Codex does not know (Codex 0.172.0: `Unknown feature flag`), while an
+/// unknown config key is only ignored, so the list holds across versions.
+pub const CODEX_NO_TOOLS: [&str; 30] = [
+    "-c",
+    "features.shell_tool=false",
+    "-c",
+    "features.unified_exec=false",
+    "-c",
+    "features.apps=false",
+    "-c",
+    "features.plugins=false",
+    "-c",
+    "features.image_generation=false",
+    "-c",
+    "features.view_image=false",
+    "-c",
+    "features.multi_agent=false",
+    "-c",
+    "features.browser_use=false",
+    "-c",
+    "features.browser_use_external=false",
+    "-c",
+    "features.computer_use=false",
+    "-c",
+    "features.in_app_browser=false",
+    "-c",
+    "features.tool_suggest=false",
+    "-c",
+    "features.skill_search=false",
     "-c",
     "mcp_servers={}",
     "-c",
     "web_search=\"disabled\"",
-    "-c",
-    "tools.view_image=false",
 ];
 
 /// The thread policy `codex app-server` is given on `thread/start` and `thread/resume`.
@@ -3694,7 +3711,7 @@ mod tests {
         for flag in [
             "--ephemeral",
             "--skip-git-repo-check",
-            "--disable",
+            "features.shell_tool=false",
             "mcp_servers={}",
         ] {
             assert!(!normal.iter().any(|arg| arg == flag), "{flag}: {normal:?}");
@@ -3714,12 +3731,17 @@ mod tests {
                 "{flag}: {suggest:?}"
             );
         }
-        let disabled: Vec<&str> = before_json
+        let configured: Vec<&str> = before_json
             .windows(2)
-            .filter(|pair| pair[0] == "--disable")
+            .filter(|pair| pair[0] == "-c")
             .map(|pair| pair[1].as_str())
             .collect();
-        assert!(disabled.contains(&"shell_tool"), "{suggest:?}");
+        for feature in ["shell_tool", "unified_exec", "view_image", "apps"] {
+            let off = format!("features.{feature}=false");
+            assert!(configured.contains(&off.as_str()), "{feature}: {suggest:?}");
+        }
+        // Never `--disable`: a Codex that does not know a name refuses to start.
+        assert!(!suggest.iter().any(|arg| arg == "--disable"), "{suggest:?}");
         assert!(before_json.iter().any(|arg| arg == "mcp_servers={}"));
         assert!(
             before_json
