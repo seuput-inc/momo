@@ -30,7 +30,12 @@ import { reviewUnmerged } from "../../../../shared/agent-control";
 import { botRowOwners } from "../../../../shared/bot-row-owners";
 import { ipcErrorCode } from "../../../../shared/ipc-error-codes";
 import type { HostView, SessionKind } from "../../../../shared/ipc-types";
-import { canDeleteSessionRow, isNativeSessionId, nativeDeleteTargetOf } from "../../../../shared/native-session";
+import {
+	canDeleteSessionRow,
+	isNativeSessionId,
+	isNonFileSessionKey,
+	nativeDeleteTargetOf,
+} from "../../../../shared/native-session";
 import { sessionPathOptionsForPlatform } from "../../../../shared/session-path-match";
 import { unsavedSessionKey } from "../../../../shared/session-summary";
 import {
@@ -94,6 +99,7 @@ import { webPwa } from "../../../web/pwa";
 import { botMatches, remoteBotTree, withoutBotFolders, withoutBotWorkers } from "../../bots/bot-view";
 import {
 	anchorFromEvent,
+	anchorFromMenuKey,
 	Button,
 	Collapse,
 	ConfirmDialog,
@@ -923,8 +929,17 @@ function DeviceSessions({
 				.join("\n"),
 			selected: selectionOf(tab?.id).selected,
 			onOpen: () => openSession(child),
-			buttonProps: { tabIndex: -1, "data-roving-item": key },
+			// The same row menu as the host's own rows: the child is the host's session, with the host's paths and rights.
+			buttonProps: {
+				tabIndex: -1,
+				"data-roving-item": key,
+				onKeyDown: event => {
+					const anchor = anchorFromMenuKey(event);
+					if (anchor) openRowMenu(child, anchor, title);
+				},
+			},
 			rowProps: {
+				onContextMenu: event => openRowMenu(child, anchorFromEvent(event), title),
 				"data-active": selectionOf(tab?.id).selected,
 				"data-session-path": child.path,
 				"data-folder-missing": missingFolders.has(child.path) || undefined,
@@ -1096,7 +1111,7 @@ function DeviceSessions({
 				agentHidden: false,
 				canMoveUp: canMoveWithin(list, session.path, -1),
 				canMoveDown: canMoveWithin(list, session.path, 1),
-				idOnly: isNativeSessionId(session.path),
+				idOnly: isNonFileSessionKey(session.path),
 			},
 			actions: {
 				openSplit: () => void openInSplit(session),
@@ -1194,6 +1209,10 @@ function DeviceSessions({
 			altHint: !touchInput,
 		});
 	};
+
+	/** Opens a row's menu at `anchor`. */
+	const openRowMenu = (session: DeviceSession, anchor: { x: number; y: number }, label: string) =>
+		setRowMenu({ ...anchor, items: menuFor(session), label });
 
 	/**
 	 * The sessions a row's agent opened, as family rows: the host's own, then the tabs the host's windows hold on paired
@@ -1368,6 +1387,11 @@ function DeviceSessions({
 							);
 						},
 						onKeyDown: event => {
+							const anchor = anchorFromMenuKey(event);
+							if (anchor) {
+								openRowMenu(session, anchor, title);
+								return;
+							}
 							// Alt+↑/↓ moves the row in its list, as on this computer's own rows.
 							if (
 								event.altKey &&
@@ -1425,8 +1449,7 @@ function DeviceSessions({
 						...reorder.rowDrag(session.path, list, tab ? { id: tab.id, shown: current } : undefined),
 						"data-device-session": session.path,
 						"data-flip-key": `session:${session.path}`,
-						onContextMenu: event =>
-							setRowMenu({ ...anchorFromEvent(event), items: menuFor(session), label: title }),
+						onContextMenu: event => openRowMenu(session, anchorFromEvent(event), title),
 						"data-active": active,
 						"data-current": (current && active) || undefined,
 						"data-pane-focus": (active && current && selectionOf(tab?.id).splitShown) || undefined,
@@ -1620,6 +1643,10 @@ function DeviceSessions({
 								muted: false,
 							},
 							actions: {
+								// The row's + in the menu too: a session in a folder that is there, on a host that answers.
+								...(!group.missing && read
+									? { newAgent: () => void onOpen({ cwd: group.cwd, kind: "agent" }) }
+									: {}),
 								// The folder is on the host: its path copies, but no file manager here can open it.
 								copyPath: () => void copyText(group.cwd),
 								...(editable

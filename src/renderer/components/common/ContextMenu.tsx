@@ -4,7 +4,8 @@
  * - `ContextMenu`: portal-rendered at cursor/trigger coordinates, with full
  *   keyboard support (arrows navigate, Enter selects, Escape closes) and
  *   outside-press, outside-scroll and window-resize dismissal. Right-click
- *   surfaces open it at the pointer (anchorFromEvent).
+ *   surfaces open it at the pointer (anchorFromEvent), the context-menu key
+ *   and Shift+F10 under the focused element (anchorFromMenuKey).
  * - `MenuButton`: a button that opens the same menu under itself (⋯ menus,
  *   "more actions", overflow toolbars).
  * - `MenuSurface` / `MenuItemView`: the visuals, for the style guide.
@@ -80,6 +81,16 @@ export interface MenuSelectModifiers {
 
 /** Wheel events closer together than this are one scroll gesture (its momentum included). */
 export const WHEEL_GESTURE_GAP_MS = 150;
+
+/** When the person's wheel last turned in a document (`trackWheel`): a menu opening mid-scroll knows that scroll. */
+const wheelSeen = new WeakMap<Document, number>();
+function trackWheel(doc: Document): void {
+	if (wheelSeen.has(doc)) return;
+	wheelSeen.set(doc, Number.NEGATIVE_INFINITY);
+	doc.addEventListener("wheel", () => wheelSeen.set(doc, performance.now()), { capture: true, passive: true });
+}
+// From the start, so the first menu already knows a scroll under way when it opens.
+if (typeof document !== "undefined") trackWheel(document);
 
 export type MenuAlign = "start" | "end";
 export type MenuSide = "above" | "below" | "right";
@@ -296,9 +307,11 @@ export function ContextMenu({
 		// page's own scrolling, such as a transcript following its tail) or resizing the window moves the anchor away,
 		// so the menu closes, as a native menu does. The touch sheet sits at the bottom and stays.
 		// A trackpad's momentum keeps sending wheel events after the fingers lift: a stream already under way when the
-		// menu opened (events closer than WHEEL_GESTURE_GAP_MS from the opening on) is that scroll's tail, not a new one.
-		let lastWheel = performance.now();
-		let inherited = true;
+		// menu opened (its last event within WHEEL_GESTURE_GAP_MS of the opening, and each next one as close) is that
+		// scroll's tail, not a new one. A wheel that starts after the menu opened is new, however soon.
+		trackWheel(document);
+		let lastWheel = wheelSeen.get(document) ?? Number.NEGATIVE_INFINITY;
+		let inherited = performance.now() - lastWheel <= WHEEL_GESTURE_GAP_MS;
 		const onWheel = (event: WheelEvent) => {
 			const now = performance.now();
 			if (now - lastWheel > WHEEL_GESTURE_GAP_MS) inherited = false;
@@ -440,6 +453,25 @@ export function anchorFromEvent(event: {
 }): ContextMenuAnchor {
 	event.preventDefault();
 	return { x: event.clientX, y: event.clientY };
+}
+
+/**
+ * The keyboard's way to a row menu (the context-menu key, Shift+F10): the anchor under the focused element, or null
+ * for any other key. Takes the key, so the browser's own menu never opens beside the row's.
+ */
+export function anchorFromMenuKey(event: {
+	key: string;
+	shiftKey: boolean;
+	currentTarget: Element;
+	preventDefault(): void;
+}): ContextMenuAnchor | null {
+	if (event.key !== "ContextMenu" && !(event.key === "F10" && event.shiftKey)) return null;
+	event.preventDefault();
+	const rect = event.currentTarget.getBoundingClientRect();
+	return {
+		x: Number.isFinite(rect.left) ? rect.left : 8,
+		y: (Number.isFinite(rect.bottom) ? rect.bottom : 40) + 4,
+	};
 }
 
 export interface MenuButtonProps {

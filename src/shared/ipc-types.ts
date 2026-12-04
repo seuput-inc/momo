@@ -1871,6 +1871,12 @@ export type IpcFsFormatResult =
 	| { ok: true; action: "format"; content: string; changed: boolean; formatter: string }
 	| { ok: false; code: IpcFsFormatFailure; error: string };
 
+/**
+ * `system.openPath` / `revealPath`'s tab for a path of this computer's own lists (a project folder, a saved session
+ * file): resolved on this computer whichever tab is active, even one on a paired host; absolute paths only.
+ */
+export const THIS_COMPUTER_PATH_TAB = "~this-computer";
+
 export interface IpcOpenPathResult {
 	ok: boolean;
 	error?: string;
@@ -3555,7 +3561,8 @@ export interface OmpApi {
 		/**
 		 * Open a file in the system editor; relative paths resolve against the
 		 * workspace of `tabId` (default: the active tab). A tab on a paired host
-		 * fails with code `remote_path_native`.
+		 * fails with code `remote_path_native`; `THIS_COMPUTER_PATH_TAB` opens a
+		 * path of this computer's own lists whichever tab is active.
 		 */
 		openPath(path: string, tabId?: string): Promise<IpcOpenPathResult>;
 		/** Reveal a path in the file manager (relative paths resolve like `openPath`); fails when the file is missing, or `remote_path_native` for a paired host's tab. */

@@ -25,6 +25,15 @@ export function isNativeSessionId(value: string): boolean {
 	return NATIVE_SESSION_ID_RE.test(value);
 }
 
+/**
+ * A saved session's key that names no file to show or open here: a Provider CLI / Direct API session ID, or a Windows
+ * WSL session reference (`momo-wsl:<key>`, which only the core resolves). Its row copies it as an ID and has no
+ * "Show in folder".
+ */
+export function isNonFileSessionKey(value: string): boolean {
+	return isNativeSessionId(value) || isWslSessionRef(value);
+}
+
 /** True when `value` is either a stock `.jsonl` session file path or a safe Provider CLI / Direct API native session ID. */
 export function isDeletableSessionPath(value: unknown): value is string {
 	return typeof value === "string" && (value.endsWith(".jsonl") || isNativeSessionId(value));

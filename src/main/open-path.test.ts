@@ -2,7 +2,8 @@ import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync }
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { isLauncherPath, openLocalPath } from "./open-path";
+import { THIS_COMPUTER_PATH_TAB } from "../shared/ipc-types";
+import { existingLocalPath, isLauncherPath, openLocalPath, type PathTabs } from "./open-path";
 import { itWithFileSymlinks } from "./test-symlinks";
 
 let dir: string;
@@ -147,5 +148,57 @@ describe("openLocalPath", () => {
 		const target = file("a.xyz");
 		expect(await openLocalPath(target, shell, "darwin")).toBe("revealed");
 		expect(shell.showItemInFolder).toHaveBeenCalledWith(target);
+	});
+});
+
+describe("existingLocalPath", () => {
+	/** A window whose active tab runs on a paired host; tab "t-local" runs here in `dir`. */
+	const hostTabActive = (): PathTabs => ({
+		deviceOf: tab =>
+			tab === "t-local" ? undefined : tab === undefined || tab === "t-host" ? "dev-studio" : undefined,
+		workspaceOf: tab => (tab === "t-local" ? dir : null),
+	});
+
+	it("refuses a path while a paired host's tab is active or named: it is the host's file", async () => {
+		const target = file("notes.md");
+		expect(await existingLocalPath(target, undefined, hostTabActive())).toMatchObject({
+			ok: false,
+			code: "remote_path_native",
+		});
+		expect(await existingLocalPath(target, "t-host", hostTabActive())).toMatchObject({
+			ok: false,
+			code: "remote_path_native",
+		});
+	});
+
+	it("opens a path of this computer's own lists whichever tab is active", async () => {
+		const target = file("notes.md");
+		expect(await existingLocalPath(target, THIS_COMPUTER_PATH_TAB, hostTabActive())).toEqual({
+			ok: true,
+			path: target,
+		});
+		// A folder too (a project's), and still only one that is there.
+		expect(await existingLocalPath(dir, THIS_COMPUTER_PATH_TAB, hostTabActive())).toEqual({ ok: true, path: dir });
+		expect(await existingLocalPath(path.join(dir, "gone"), THIS_COMPUTER_PATH_TAB, hostTabActive())).toMatchObject({
+			ok: false,
+			code: "file_not_found",
+		});
+	});
+
+	it("resolves no relative path for this computer's lists: no tab's workspace is theirs", async () => {
+		file("notes.md");
+		expect(await existingLocalPath("notes.md", THIS_COMPUTER_PATH_TAB, hostTabActive())).toMatchObject({
+			ok: false,
+			code: "no_workspace",
+		});
+		// A local tab still resolves it in its workspace, and refuses an escape.
+		expect(await existingLocalPath("notes.md", "t-local", hostTabActive())).toEqual({
+			ok: true,
+			path: path.join(dir, "notes.md"),
+		});
+		expect(await existingLocalPath("../x", "t-local", hostTabActive())).toMatchObject({
+			ok: false,
+			code: "path_escapes_workspace",
+		});
 	});
 });

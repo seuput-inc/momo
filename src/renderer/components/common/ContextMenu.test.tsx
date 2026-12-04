@@ -319,16 +319,15 @@ describe("ContextMenu", () => {
 			});
 		};
 		try {
+			const item = [{ id: "a", label: "Action A", onSelect: () => {} }];
+			// A scroll under way: its last event lands just before the right click opens the menu.
+			await mount(<ContextMenu items={item} x={10} y={10} onClose={() => {}} />);
+			await act(async () => root.unmount());
+			await wheel(document.body, 960);
+			now = 1000;
 			const onClose = vi.fn();
-			await mount(
-				<ContextMenu
-					items={[{ id: "a", label: "Action A", onSelect: () => {} }]}
-					x={10}
-					y={10}
-					onClose={onClose}
-				/>,
-			);
-			// A trackpad's momentum from the scroll before the right click keeps arriving: that tail never closes it.
+			await mount(<ContextMenu items={item} x={10} y={10} onClose={onClose} />);
+			// That trackpad's momentum keeps arriving: its tail never closes the menu.
 			await wheel(document.body, 1040);
 			await wheel(document.body, 1120);
 			expect(onClose).not.toHaveBeenCalled();
@@ -353,6 +352,29 @@ describe("ContextMenu", () => {
 				window.dispatchEvent(new Event("resize"));
 			});
 			expect(onResizeClose).toHaveBeenCalledTimes(1);
+		} finally {
+			clock.mockRestore();
+		}
+	});
+
+	it("closes on a new outside scroll that starts right after it opened, with no scroll before it", async () => {
+		let now = 50_000;
+		const clock = vi.spyOn(performance, "now").mockImplementation(() => now);
+		try {
+			const onClose = vi.fn();
+			await mount(
+				<ContextMenu
+					items={[{ id: "a", label: "Action A", onSelect: () => {} }]}
+					x={10}
+					y={10}
+					onClose={onClose}
+				/>,
+			);
+			now = 50_040;
+			await act(async () => {
+				document.body.dispatchEvent(new Event("wheel", { bubbles: true }));
+			});
+			expect(onClose).toHaveBeenCalledTimes(1);
 		} finally {
 			clock.mockRestore();
 		}
