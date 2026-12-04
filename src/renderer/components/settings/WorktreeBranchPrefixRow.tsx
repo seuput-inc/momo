@@ -1,7 +1,7 @@
 /**
  * Settings › Project folders › Worktree branch prefix (C82): what new worktree
  * branches start with, for worktree tabs and for session worktrees
- * (`worktree.onStart`). Empty keeps the defaults (omp/gui/ and stock's wt/).
+ * (`worktree.onStart`). Empty keeps the defaults (momo/ and stock's wt/).
  * Saved when the field loses focus or on Enter, only when git would accept it.
  */
 import { GitBranch } from "lucide-react";

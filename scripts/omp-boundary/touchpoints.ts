@@ -2058,24 +2058,6 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 		tests: ["src/main/stock-helper-extensions.test.ts"],
 	},
 	{
-		id: "H09",
-		area: "helper",
-		contract: "internal",
-		summary:
-			"Worktree base path: `getWorktreesDir`, `hashPath`, `setWorktreesDir`, `Settings.loadReadOnly` and the task/settings worktree handles.",
-		files: ["resources/gui-bridge/stock-helper/worktrees.ts"],
-		stock: [
-			"@oh-my-pi/pi-utils",
-			"@oh-my-pi/pi-coding-agent/config/settings",
-			"@oh-my-pi/pi-coding-agent/task/settings",
-			"getWorktreesDir",
-			"hashPath",
-			"setWorktreesDir",
-			"Settings.loadReadOnly",
-		],
-		tests: ["src/main/stock-helper-worktrees.test.ts"],
-	},
-	{
 		id: "H10",
 		area: "helper",
 		contract: "internal",

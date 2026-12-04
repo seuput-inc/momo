@@ -7,7 +7,12 @@ import { stopCore } from "./core/process";
 import { defaultWorkspace } from "./default-workspace";
 
 const home = mkdtempSync(join(tmpdir(), "momo-chats-home-"));
-const saved = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE };
+// The setup file's own Momo home would stand in for the faked one (src/main/momo-paths.ts).
+const saved = {
+	HOME: process.env.HOME,
+	USERPROFILE: process.env.USERPROFILE,
+	OMP_GUI_TEST_MOMO_HOME: process.env.OMP_GUI_TEST_MOMO_HOME,
+};
 
 afterEach(() => {
 	for (const [key, value] of Object.entries(saved)) {
@@ -25,6 +30,7 @@ describe("the chats workspace", () => {
 	it("is ~/momo/chats, and a clean home gets no ~/.omp", async () => {
 		process.env.HOME = home;
 		process.env.USERPROFILE = home;
+		delete process.env.OMP_GUI_TEST_MOMO_HOME;
 		const chats = join(home, "momo", "chats");
 		expect(await defaultWorkspace(false)).toBe(chats);
 		expect(existsSync(join(home, "momo"))).toBe(false);

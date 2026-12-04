@@ -4894,6 +4894,195 @@ async fn new_bots_land_under_momo_bots_and_a_legacy_omp_bot_stays_managed() {
     assert!(!legacy.exists());
 }
 
+/// The bot `name` made in `folder` (an older Momo's `~/.omp/bots/<slug>` or anywhere) on a computer whose bots root is
+/// `<home>/.momo/bots`, its chat `bot1` idle in that folder.
+async fn legacy_bot(
+    root: &Scratch,
+    home: &Path,
+    folder: &Path,
+    name: &str,
+) -> (AgentControl, Asked, String) {
+    std::fs::create_dir_all(folder).unwrap();
+    let files = Files {
+        bots_root: Some(crate::paths::bots_root(home)),
+        ..bot_files(root)
+    };
+    let (control, asked) = rig_files(
+        bot_world(&folder.to_string_lossy()),
+        Caps::default(),
+        &files,
+        bots_main(Mails::default(), |_, _| None),
+    );
+    let (text, is_error) = run(
+        &control,
+        "momo_bot",
+        json!({ "action": "create", "name": name, "folder": folder.to_string_lossy() }),
+    )
+    .await;
+    assert!(!is_error, "{text}");
+    let id = control.bot_named(name).unwrap().id;
+    (control, asked, id)
+}
+
+/// An idle bot an older Momo made in `~/.omp/bots/<slug>` moves to `~/.momo/bots/<slug>` at a bot pass, by the rename's
+/// durable intent: its files whole, its chats' sessions along, nothing left behind or set aside.
+#[tokio::test]
+async fn an_idle_legacy_bot_moves_to_momo_bots_with_its_files_and_chats() {
+    let root = Scratch::new();
+    let home = root.0.join("home");
+    let legacy = crate::paths::legacy_bots_root(&home).join("old");
+    let (control, asked, id) = legacy_bot(&root, &home, &legacy, "Old").await;
+    std::fs::write(legacy.join("SOUL.md"), "I am Old.").unwrap();
+    std::fs::create_dir_all(legacy.join("notes")).unwrap();
+    std::fs::write(legacy.join("notes").join("a.md"), "kept").unwrap();
+    control.bots_tick().await;
+    let target = crate::paths::bots_root(&home).join("old");
+    let bot = control.bot_named(&id).unwrap();
+    assert_eq!(Path::new(&bot.folder), target);
+    assert_eq!((bot.moving.clone(), bot.renamed_from.clone()), (None, None));
+    assert_eq!(
+        std::fs::read_to_string(target.join("SOUL.md")).unwrap(),
+        "I am Old."
+    );
+    assert_eq!(
+        std::fs::read_to_string(target.join("notes").join("a.md")).unwrap(),
+        "kept"
+    );
+    assert!(!legacy.exists());
+    let left: Vec<_> = std::fs::read_dir(crate::paths::legacy_bots_root(&home))
+        .unwrap()
+        .collect();
+    assert!(left.is_empty(), "nothing set aside in the legacy folder");
+    assert_eq!(
+        bot.home.as_deref(),
+        Some(moved_to(&target.to_string_lossy(), "/s/bot.jsonl").as_str())
+    );
+    assert_eq!(relocations(&asked), 1);
+    // Once moved, a later pass does nothing more.
+    control.bots_tick().await;
+    assert_eq!(relocations(&asked), 1);
+}
+
+/// A legacy bot stays where it is, whole, while a chat there runs a turn (it moves once the turn ends), when its target
+/// is taken, when the rename fails (a folder held open, another volume), and when its folder is a link; a bot in a
+/// folder the owner picked never moves.
+#[tokio::test]
+async fn a_legacy_bot_stays_whole_when_it_may_not_move() {
+    // A running turn: it waits, then moves.
+    let root = Scratch::new();
+    let home = root.0.join("home");
+    let legacy = crate::paths::legacy_bots_root(&home).join("busy");
+    let (control, asked, id) = legacy_bot(&root, &home, &legacy, "Busy").await;
+    let mut busy = bot_world(&legacy.to_string_lossy());
+    busy["tabs"][1]["busy"] = json!(true);
+    crate::ports::apply_state(control.host.port(), 1, &busy.to_string()).unwrap();
+    control.bots_tick().await;
+    assert_eq!(
+        control.bot_named(&id).unwrap().folder,
+        legacy.to_string_lossy()
+    );
+    assert!(legacy.is_dir());
+    assert_eq!(relocations(&asked), 0);
+    crate::ports::apply_state(
+        control.host.port(),
+        2,
+        &bot_world(&legacy.to_string_lossy()).to_string(),
+    )
+    .unwrap();
+    control.bots_tick().await;
+    assert_eq!(
+        Path::new(&control.bot_named(&id).unwrap().folder),
+        crate::paths::bots_root(&home).join("busy")
+    );
+
+    // A taken target: both folders stay as they are.
+    let root = Scratch::new();
+    let home = root.0.join("home");
+    let legacy = crate::paths::legacy_bots_root(&home).join("ada");
+    let taken = crate::paths::bots_root(&home).join("ada");
+    std::fs::create_dir_all(&taken).unwrap();
+    std::fs::write(taken.join("mine.txt"), "someone else's").unwrap();
+    let (control, asked, id) = legacy_bot(&root, &home, &legacy, "Ada").await;
+    std::fs::write(legacy.join("SOUL.md"), "I am Ada.").unwrap();
+    control.bots_tick().await;
+    control.bots_tick().await;
+    assert_eq!(
+        control.bot_named(&id).unwrap().folder,
+        legacy.to_string_lossy()
+    );
+    assert_eq!(
+        std::fs::read_to_string(legacy.join("SOUL.md")).unwrap(),
+        "I am Ada."
+    );
+    assert_eq!(
+        std::fs::read_to_string(taken.join("mine.txt")).unwrap(),
+        "someone else's"
+    );
+    assert_eq!(relocations(&asked), 0);
+
+    // A rename that fails: the intent is dropped and the folder stays, with no copy anywhere.
+    let root = Scratch::new();
+    let home = root.0.join("home");
+    let legacy = crate::paths::legacy_bots_root(&home).join("cy");
+    let (control, asked, id) = legacy_bot(&root, &home, &legacy, "Cy").await;
+    std::fs::write(legacy.join("SOUL.md"), "I am Cy.").unwrap();
+    super::bot_move::FAIL_RENAME.with(|fail| fail.set(true));
+    control.bots_tick().await;
+    let bot = control.bot_named(&id).unwrap();
+    assert_eq!(
+        (bot.folder.as_str(), bot.moving),
+        (&*legacy.to_string_lossy(), None)
+    );
+    assert_eq!(
+        std::fs::read_to_string(legacy.join("SOUL.md")).unwrap(),
+        "I am Cy."
+    );
+    assert!(!crate::paths::bots_root(&home).join("cy").exists());
+    assert_eq!(relocations(&asked), 0);
+    // Not tried again this launch.
+    control.bots_tick().await;
+    assert_eq!(
+        control.bot_named(&id).unwrap().folder,
+        legacy.to_string_lossy()
+    );
+
+    // A folder the owner picked, even one named like a bot, never moves.
+    let root = Scratch::new();
+    let home = root.0.join("home");
+    let own = root.0.join("work").join("dee");
+    let (control, asked, id) = legacy_bot(&root, &home, &own, "Dee").await;
+    control.bots_tick().await;
+    assert_eq!(
+        control.bot_named(&id).unwrap().folder,
+        own.to_string_lossy()
+    );
+    assert!(own.is_dir() && !crate::paths::bots_root(&home).join("dee").exists());
+    assert_eq!(relocations(&asked), 0);
+
+    // A legacy bot folder that is a link to a folder elsewhere stays, and so does what it leads to.
+    let root = Scratch::new();
+    let home = root.0.join("home");
+    let elsewhere = root.0.join("elsewhere");
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    std::fs::write(elsewhere.join("SOUL.md"), "I am Eve.").unwrap();
+    std::fs::create_dir_all(crate::paths::legacy_bots_root(&home)).unwrap();
+    let linked = crate::paths::legacy_bots_root(&home).join("eve");
+    if crate::fs::disk::test_symlink(&elsewhere, &linked) {
+        let (control, asked, id) = legacy_bot(&root, &home, &linked, "Eve").await;
+        control.bots_tick().await;
+        assert_eq!(
+            control.bot_named(&id).unwrap().folder,
+            linked.to_string_lossy()
+        );
+        assert_eq!(
+            std::fs::read_to_string(elsewhere.join("SOUL.md")).unwrap(),
+            "I am Eve."
+        );
+        assert!(!crate::paths::bots_root(&home).join("eve").exists());
+        assert_eq!(relocations(&asked), 0);
+    }
+}
+
 /// A `~/.momo` or `~/.omp` that is a link to a folder elsewhere is never a bots folder: no bot is made through it, a bot
 /// in it never moves, and its chats are never a bot's managed ones.
 #[tokio::test]

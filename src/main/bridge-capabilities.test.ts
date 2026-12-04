@@ -434,7 +434,6 @@ describe("one capability per action", () => {
 		expect(turnedOffBy(`${AGENT}/session/session-manager#SessionManager.prototype.moveTo`)).toEqual([
 			"moveStoredSession",
 		]);
-		expect(turnedOffBy(`${AGENT}/task/settings#cfgWorktreeBase.get`)).toEqual(["worktreeBase"]);
 	});
 
 	it("lists a shared helper's internals under every action that runs it", () => {

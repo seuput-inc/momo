@@ -8,7 +8,7 @@
 import * as fs from "node:fs";
 import { appendFile, copyFile, mkdir, open, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir, userInfo } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import type {} from "./vitest-real-home-guard";
@@ -26,6 +26,7 @@ const PROTECTED: Array<[string, string]> = [
 	["~/.momo", probe(".momo")],
 	["~/.momo/bots", probe(".momo", "bots")],
 	["~/momo/chats", probe("momo", "chats")],
+	["~/momo/workspaces", probe("momo", "workspaces", "some-repo")],
 	["~/.pi", probe(".pi")],
 	["~/.config/omp", probe(".config", "omp")],
 	["~/Library/Application Support/momo", probe("Library", "Application Support", "momo")],
@@ -123,6 +124,33 @@ describe("real-home write guard", () => {
 		} finally {
 			await rm(dir, { recursive: true, force: true });
 		}
+	});
+
+	it("lets a checkout Momo made in ~/momo/workspaces write itself, never its siblings or the chats", async () => {
+		const { assertOutsideRealHome } = await import("./vitest-real-home-guard");
+		const home = join(tmpdir(), "momo-guard-home");
+		// The guard's own spelling of a folder: case folded where the disk ignores case.
+		const folded = process.platform === "darwin" || process.platform === "win32";
+		const at = (...parts: string[]) => {
+			const folder = `${join(home, ...parts)}${sep}`;
+			return folded ? folder.toLowerCase() : folder;
+		};
+		const workspaces = at("momo", "workspaces");
+		const state = {
+			roots: [at()],
+			exempt: [at("momo", "workspaces", "momo", "feat"), at("momo")],
+			momo: [at(".momo"), at("momo", "chats"), workspaces],
+			violations: [],
+		};
+		const write =
+			(...parts: string[]) =>
+			() =>
+				assertOutsideRealHome(state, "writeFile", join(home, ...parts));
+		expect(write("momo", "workspaces", "momo", "feat", "node_modules", "f")).not.toThrow();
+		expect(write("momo", "notes.md")).not.toThrow();
+		expect(write("momo", "workspaces", "other", "f")).toThrow(GUARD);
+		expect(write("momo", "chats", "f")).toThrow(GUARD);
+		expect(state.violations).toHaveLength(2);
 	});
 
 	it("records a refused write even when the caller swallows the error, for afterEach to fail on", async () => {

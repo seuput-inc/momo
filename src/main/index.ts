@@ -162,13 +162,7 @@ import { spawnDetachedOffThread } from "./installer-spawn";
 import { type IpcDeps, registerIpcHandlers } from "./ipc";
 import { primaryRoot } from "./local/git/changes";
 import { coreGit, coreHeld, shellRunner } from "./local/git/exec";
-import {
-	createWorktree,
-	setBranchRenamedListener,
-	setRecordedFoldersSource,
-	stockWorktreeLocation,
-	tablessWorktreeBridge,
-} from "./local/git/worktree";
+import { createWorktree, setBranchRenamedListener, setRecordedFoldersSource } from "./local/git/worktree";
 import { archiveHookRefusal } from "./local/git/worktree-seed";
 import { renameStoredSession } from "./local/session-files";
 import {
@@ -1353,8 +1347,6 @@ const appStartup = app.whenReady().then(async () => {
 			},
 		},
 		defaultWorkspace: () => sidebarWorkspace,
-		// A removed worktree's project, read off its `gui-<name>-<hash7>` folder name (stock's root and repo hash).
-		worktreeLocation: project => stockWorktreeLocation(tablessWorktreeBridge, project),
 		worktreeBindings: () => sidecarPool.worktreeBindings(),
 		scratchSessions: folder => sessionScratch.sessionsOf(folder),
 		// Which listed projects another local profile owns (the core's profile files, crates/core/src/profiles).
@@ -2481,7 +2473,7 @@ const appStartup = app.whenReady().then(async () => {
 				.replace(/[^a-z0-9]+/g, "-");
 			const stamp = new Date().toISOString().replace(/\D/g, "").slice(0, 12);
 			const name = `routine-${slug.replace(/^-+|-+$/g, "").slice(0, 24) || "run"}-${stamp}`;
-			const made = await createWorktree(schedule.cwd, { name, baseCwd: schedule.cwd }, tablessWorktreeBridge);
+			const made = await createWorktree(schedule.cwd, { name, baseCwd: schedule.cwd });
 			// Written down as this schedule's run's, in the worktree's own git dir: the automation rule goes by that,
 			// never by the path a later worktree may reuse (disk/provenance.rs). A failure leaves it nobody's.
 			await worktreeProvenance(provenanceFile())
@@ -2922,7 +2914,6 @@ const appStartup = app.whenReady().then(async () => {
 		if (device === undefined) void scratchCare.sessionDeleted(sessionPath);
 	});
 	const care = new DiskCare({
-		bridge: tablessWorktreeBridge,
 		openFolders: sessionOpenFolders,
 		projects: () => {
 			const { projects, removed } = sidebarProjects.state();

@@ -31,7 +31,8 @@ const exists = (file: string) =>
 async function launch(policy: string, language: "en" | "ko" = "en"): Promise<void> {
 	profile = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-wt-lifecycle-")));
 	project = path.join(profile, "project");
-	worktreeRoot = path.join(profile, "wt");
+	// Stock's own worktree folder, an older Momo's: `~/.omp/wt` of the app's Momo home.
+	worktreeRoot = path.join(profile, ".omp", "wt");
 	const desktop = path.join(profile, "desktop");
 	const agent = path.join(profile, "agent");
 	await Promise.all([fs.mkdir(project), fs.mkdir(desktop), fs.mkdir(agent)]);
@@ -50,6 +51,7 @@ async function launch(policy: string, language: "en" | "ko" = "en"): Promise<voi
 		profile,
 		env: {
 			OMP_WORKTREE_DIR: worktreeRoot,
+			OMP_GUI_TEST_MOMO_HOME: profile,
 			OMP_GUI_TEST_WORKTREE_LIFECYCLE: policy,
 		},
 	});
@@ -125,7 +127,7 @@ test.describe("worktree.onStart = create, worktree.onExit = remove", () => {
 		const created = await page.evaluate(() =>
 			window.omp.rpc.command({ type: "worktree_create", name: "gui-feature" }),
 		);
-		expect(created).toMatchObject({ success: true, data: { branch: "omp/gui/gui-feature" } });
+		expect(created).toMatchObject({ success: true, data: { branch: "momo/gui-feature" } });
 		const data = created.data;
 		if (
 			!created.success ||
@@ -138,7 +140,7 @@ test.describe("worktree.onStart = create, worktree.onExit = remove", () => {
 		) {
 			throw new Error("GUI worktree was not created");
 		}
-		expect(path.dirname(data.path)).toBe(worktreeRoot);
+		expect(path.dirname(data.path)).toBe(path.join(profile, "momo", "workspaces", "project"));
 		const removed = await page.evaluate(target => window.omp.rpc.worktreeRemove(target), data.path);
 		expect(removed.success).toBe(true);
 		expect(await exists(data.path)).toBe(false);

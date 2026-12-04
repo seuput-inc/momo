@@ -1,10 +1,10 @@
 /**
  * Momo's own folders as every process names them (the core's `native/momo/crates/core/src/paths.rs` is their source;
- * main resolves them under the home folder in `src/main/momo-paths.ts`). New bots go to `~/.momo/bots/<slug>` and
- * chats without a project work in `~/momo/chats`; a bot or chat an older Momo made in `~/.omp/bots` or `~/.omp/work`
- * stays where it is and is still recognized, from the canonical folder a computer names (an older host names the
- * legacy one alone). A Windows path matches whatever its case and slashes. Dependency-free but for the path keys the
- * phone's first screen already reads.
+ * main resolves them under the home folder in `src/main/momo-paths.ts`). New bots go to `~/.momo/bots/<slug>`,
+ * chats without a project work in `~/momo/chats` and worktrees go to `~/momo/workspaces/<repo>/<name>`; a bot, chat
+ * or worktree an older Momo made in `~/.omp/bots`, `~/.omp/work` or `~/.omp/wt` stays where it is and is still
+ * recognized, from the canonical folder a computer names (an older host names the legacy one alone). A Windows path
+ * matches whatever its case and slashes. Dependency-free but for the path keys the phone's first screen already reads.
  */
 
 import { sameSessionPath, WIN_DRIVE } from "./session-path-match";
@@ -13,6 +13,20 @@ import { sameSessionPath, WIN_DRIVE } from "./session-path-match";
 export const BOTS_FOLDER = ".momo/bots";
 /** The workspace of chats without a project, under the home folder. */
 export const CHATS_FOLDER = "momo/chats";
+/** Where Momo's worktrees go, under the home folder: `<repo>/<name>` below it (`<repo>-<hash7>` on a name clash). */
+export const WORKSPACES_FOLDER = "momo/workspaces";
+/** The file in `~/momo/workspaces/<repo>` naming the repository's main checkout (the core's `paths::REPO_MARK`). */
+export const WORKSPACE_REPO_MARK = ".momo-repo";
+/** Where an older Momo's worktrees are, under the home folder: `gui-<name>-<hash7>` below it. */
+export const LEGACY_WORKTREES_FOLDER = ".omp/wt";
+
+/** A folder Momo made a worktree in: `…/momo/workspaces/<repo>/<name>` (either slash, any case on Windows). */
+const WORKSPACE_WORKTREE = /[\\/]momo[\\/]workspaces[\\/][^\\/]+[\\/][^\\/]+[\\/]?$/;
+
+/** Whether `folder` is named like a worktree Momo puts in `~/momo/workspaces` (`<repo>/<name>` below it). */
+export function isWorkspaceWorktreeFolder(folder: string): boolean {
+	return canonical(WORKSPACE_WORKTREE, folder) !== null;
+}
 
 const CANONICAL_BOTS = /^(.*?)([\\/])\.momo[\\/]bots[\\/]?$/;
 const CANONICAL_CHATS = /^(.*?)([\\/])momo[\\/]chats[\\/]?$/;

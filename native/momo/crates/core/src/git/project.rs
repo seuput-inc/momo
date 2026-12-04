@@ -175,7 +175,7 @@ pub(crate) fn ipc_worktree_prompt_answer(ctx: IpcContext, args: Vec<Value>) -> H
 fn worktree_kind_of(branch: Option<&str>) -> &'static str {
     match branch {
         Some(b) if b.starts_with("autopilot/") => "autopilot",
-        Some(b) if b.starts_with("omp/agent/") => "agent",
+        Some(b) if super::agent_branch(b) => "agent",
         _ => "other",
     }
 }
@@ -427,7 +427,10 @@ mod tests {
     async fn ipc_project_origin_get_deduplicates_and_formats_worktree_origin() {
         use crate::ipc::Caller;
         assert_eq!(worktree_kind_of(Some("autopilot/run-1")), "autopilot");
+        assert_eq!(worktree_kind_of(Some("momo/agent/fix")), "agent");
         assert_eq!(worktree_kind_of(Some("omp/agent/fix")), "agent");
+        assert_eq!(worktree_kind_of(Some("momo/fix")), "other");
+        assert_eq!(worktree_kind_of(Some("omp/gui/fix")), "other");
         assert_eq!(worktree_kind_of(Some("main")), "other");
         assert_eq!(worktree_kind_of(None), "other");
         assert_eq!(

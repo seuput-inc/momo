@@ -132,7 +132,7 @@ const OPEN_ONE = {
 			{
 				type: "object",
 				properties: {
-					branch: { type: "string", description: "Branch name; default omp/agent/<slug>." },
+					branch: { type: "string", description: "Branch name; default momo/agent/<slug>." },
 					base: {
 						type: "string",
 						description:

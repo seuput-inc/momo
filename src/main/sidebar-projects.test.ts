@@ -1,7 +1,7 @@
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, onTestFinished } from "vitest";
 import type { SidebarProjectsState } from "../shared/sidebar-projects";
 import { gitSync, initRepo } from "./local/git/test-repos";
 import { SidebarProjectsStateSchema } from "./remote/app-protocol";
@@ -39,12 +39,6 @@ const FOLDERS: Record<string, string | null> = {
 	"/gone": null,
 };
 
-/** Where stock puts each project's worktrees and the repo hash it names them by (`gui-<name>-<hash7>`). */
-const LOCATIONS: Record<string, { root: string; hash: string }> = {
-	"/work/alpha": { root: "/home/me/.omp/wt", hash: "1234567" },
-	"/work/beta": { root: "/home/me/.omp/wt", hash: "7654321" },
-};
-
 function harness(stored: unknown = undefined, extra: Partial<SidebarProjectsDeps> = {}) {
 	let sessions: SidebarProjectsSession[] | null = [];
 	let pinned: string[] = [];
@@ -62,7 +56,6 @@ function harness(stored: unknown = undefined, extra: Partial<SidebarProjectsDeps
 			// Git sees nothing in a folder that is gone (`projectOfFolder`).
 			projectOf: async cwd => (gone.has(cwd) ? null : cwd in FOLDERS ? (FOLDERS[cwd] as string | null) : cwd),
 			exists: async path => !gone.has(path),
-			worktreeLocation: async project => LOCATIONS[project] ?? null,
 			pinned: () => pinned,
 			onState: state => pushes.push(state),
 			now: () => 5_000,
@@ -365,9 +358,16 @@ describe("SidebarProjects", () => {
 		expect(paths(reopened)).toEqual(["/work/alpha"]);
 	});
 
-	it("reads a removed Momo worktree's project off its folder name when no pass saw the folder", async () => {
-		const F07 = "/home/me/.omp/wt/gui-f-07-e-contracts-7654321";
-		const STRAY = "/home/me/.omp/wt/gui-other-abcdef0";
+	it("reads a removed Momo worktree's project off its repository folder's mark when no pass saw the folder", async () => {
+		const home = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "omp-sidebar-ws-")));
+		onTestFinished(() => fs.rm(home, { recursive: true, force: true }));
+		const workspaces = path.join(home, "momo", "workspaces");
+		await fs.mkdir(path.join(workspaces, "beta"), { recursive: true });
+		await fs.writeFile(path.join(workspaces, "beta", ".momo-repo"), "/work/beta\n");
+		const F07 = path.join(workspaces, "beta", "f-07-e-contracts");
+		// A folder of no marked repository, and an older Momo's folder: neither names a project.
+		const STRAY = path.join(workspaces, "other", "topic");
+		const LEGACY = "/home/me/.omp/wt/gui-alpha-1234567";
 		const h = harness({
 			projects: [
 				{ path: "/work/alpha", addedAt: 1 },
@@ -376,17 +376,10 @@ describe("SidebarProjects", () => {
 			removed: [],
 			worktrees: {},
 		});
-		h.gone.add(F07);
-		h.gone.add(STRAY);
-		h.gone.add("/gone");
-		h.setSessions([
-			session(F07, "2026-10-03T00:00:00Z"),
-			session(STRAY, "2026-10-03T00:00:00Z"),
-			session("/gone", "2026-10-03T00:00:00Z"),
-		]);
+		for (const folder of [F07, STRAY, LEGACY, "/gone"]) h.gone.add(folder);
+		h.setSessions([F07, STRAY, LEGACY, "/gone"].map(folder => session(folder, "2026-10-03T00:00:00Z")));
 		await h.projects.sync();
-		expect(h.projects.state().gone).toEqual(["/gone", F07, STRAY]);
-		// The hash names beta's worktree; a hash no project has and a folder of no worktree name nothing.
+		expect([...(h.projects.state().gone ?? [])].sort()).toEqual([F07, STRAY, LEGACY, "/gone"].sort());
 		expect(h.projects.state().worktrees).toEqual({ [F07]: "/work/beta" });
 		expect(paths(h.projects)).toEqual(["/work/alpha", "/work/beta"]);
 	});

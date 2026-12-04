@@ -4,8 +4,8 @@
  * own or not (its name, base and sparse preset), the first prompt and its files. Submit closes the sheet at once; the
  * task's steps run in `stores/new-tasks.ts` and show on its sidebar row, which keeps a failed one with Retry.
  *
- * A worktree's branch is `<prefix><name>` (Settings › Project folders › Worktree branch prefix, else omp/gui/) at
- * `~/.omp/wt/gui-<name>-<hash7>`; with no name typed, the first prompt names it (the session title model, FB40), and
+ * A worktree's branch is `<prefix><name>` (Settings › Project folders › Worktree branch prefix, else momo/) at
+ * `~/momo/workspaces/<repo>/<name>`; with no name typed, the first prompt names it (the session title model, FB40), and
  * the ✨ button asks for that name while the sheet is open. Its git runs on a tab of the chosen computer: the focused
  * tab when it runs there, else any tab there. A repository with no `.momo/worktree-setup` is offered a draft from
  * another tool's config (FX21), which the person reads, edits and saves; nothing runs unseen.
@@ -13,6 +13,7 @@
 
 import { Paperclip } from "lucide-react";
 import { type CSSProperties, type DragEvent, useEffect, useId, useMemo, useRef, useState } from "react";
+import { isMomoWorktreeFolder } from "../../../shared/project-origin";
 import type { RpcGitBranch, RpcSetupDraft, RpcSparsePreset, RpcWorktreeCreateResult } from "../../../shared/rpc-types";
 import {
 	GUI_WORKTREE_BRANCH_PREFIX,
@@ -120,7 +121,7 @@ function useProjects(device: string | undefined, pinned: readonly string[]): str
 	return useMemo(() => {
 		const seen = new Map<string, number>();
 		for (const session of sessions) {
-			if (session.kind === "chat" || /[\\/]gui-[^\\/]+-[0-9a-f]{7}$/.test(session.cwd)) continue;
+			if (session.kind === "chat" || isMomoWorktreeFolder(session.cwd)) continue;
 			const at = Date.parse(session.modified) || 0;
 			if ((seen.get(session.cwd) ?? -1) < at) seen.set(session.cwd, at);
 		}

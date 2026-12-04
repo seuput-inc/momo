@@ -15,19 +15,13 @@
  * folder), and a project that leaves the list lets go of its profile (`profileRelease`).
  */
 
+import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { inBotRoot } from "../shared/bot-row-owners";
 import { codedError } from "../shared/ipc-error-codes";
 import type { SessionInfo } from "../shared/ipc-types";
-import { isChatWorkspace } from "../shared/momo-paths";
-import {
-	type AutopilotRun,
-	autopilotRunOf,
-	isMomoWorktreeFolder,
-	MOMO_WORKTREE_FOLDER,
-	pathBaseName,
-	type WorktreeKind,
-} from "../shared/project-origin";
+import { isChatWorkspace, isWorkspaceWorktreeFolder, WORKSPACE_REPO_MARK } from "../shared/momo-paths";
+import { type AutopilotRun, autopilotRunOf, isMomoWorktreeFolder, type WorktreeKind } from "../shared/project-origin";
 import type { SidebarPrefs } from "../shared/sidebar-prefs";
 import {
 	parseSidebarProjects,
@@ -64,11 +58,6 @@ export interface SidebarProjectsDeps {
 	projectOf?: (cwd: string) => Promise<string | null>;
 	/** Whether a listed project's folder is still there (a missing one stays listed, dimmed). */
 	exists?: (path: string) => Promise<boolean>;
-	/**
-	 * Where stock puts a project's worktrees and the repo hash it names them by (`gui-<name>-<hash7>`): a removed
-	 * worktree's project is read off its folder name when no pass saw the folder while it was there. Null when unknown.
-	 */
-	worktreeLocation?: (project: string) => Promise<{ root: string; hash: string } | null>;
 	/** What a linked worktree folder is, by its branch (an agent's, an Autopilot run's, any other); null when unknown. */
 	worktreeKindOf?: (cwd: string) => Promise<WorktreeKind | null>;
 	/** The Autopilot run a linked worktree's branch names, null for any other folder. */
@@ -150,7 +139,6 @@ export class SidebarProjects {
 	 */
 	readonly #resolved = new Map<string, string | null>();
 	/** Each project's worktree root and repo hash, once known. */
-	readonly #locations = new Map<string, { root: string; hash: string }>();
 	#timer: NodeJS.Timeout | undefined;
 	#running: Promise<void> | null = null;
 	#again = false;
@@ -359,7 +347,7 @@ export class SidebarProjects {
 				const was =
 					(known != null && known !== cwd ? known : undefined) ??
 					this.#state.worktrees[cwd] ??
-					(await this.#projectByRepoHash(cwd, [...found.keys()]));
+					(await this.#projectByWorkspace(cwd, [...found.keys()]));
 				if (was !== undefined && !isChatWorkspace(was, workspace)) worktrees[cwd] = was;
 				continue;
 			}
@@ -433,31 +421,18 @@ export class SidebarProjects {
 	}
 
 	/**
-	 * The project a gone Momo worktree folder was cut from, by its name: stock names each worktree
-	 * `<root>/gui-<name>-<hash7>` with its repository's hash, so the listed project (or one found this pass) whose
-	 * worktree root is the folder's parent and whose hash is the folder's own is it. Undefined when none is.
+	 * The project a gone Momo worktree folder was cut from: `~/momo/workspaces/<repo>/<name>` keeps its repository's
+	 * main checkout in `<repo>/.momo-repo` (`WORKSPACE_REPO_MARK`), so the listed project (or one found this pass) it
+	 * names is it. Undefined for any other folder, or when none is.
 	 */
-	async #projectByRepoHash(cwd: string, found: readonly string[]): Promise<string | undefined> {
-		const hash = MOMO_WORKTREE_FOLDER.exec(pathBaseName(cwd))?.[2];
-		const location = this.#deps.worktreeLocation;
-		if (!hash || !location) return undefined;
-		const parent = path.resolve(path.dirname(cwd));
-		const candidates = new Set([
-			...this.#state.projects.filter(entry => !entry.missing).map(entry => entry.path),
-			...found,
-		]);
-		for (const project of candidates) {
-			let known = this.#locations.get(project);
-			if (!known) {
-				const read = await location(project).catch(() => null);
-				// Unknown (omp not ready yet): asked again next pass.
-				if (!read) continue;
-				known = read;
-				this.#locations.set(project, read);
-			}
-			if (known.hash === hash && path.resolve(known.root) === parent) return project;
-		}
-		return undefined;
+	async #projectByWorkspace(cwd: string, found: readonly string[]): Promise<string | undefined> {
+		if (!isWorkspaceWorktreeFolder(cwd)) return undefined;
+		const primary = (
+			await fs.readFile(path.join(path.dirname(cwd), WORKSPACE_REPO_MARK), "utf8").catch(() => "")
+		).trim();
+		if (!primary) return undefined;
+		const candidates = [...this.#state.projects.filter(entry => !entry.missing).map(entry => entry.path), ...found];
+		return candidates.find(project => sameProjectPath(project, primary));
 	}
 
 	/**
@@ -484,7 +459,7 @@ export class SidebarProjects {
 				}),
 			)
 		)
-			// A checkout Momo made (`gui-<name>-<hash7>`) that is gone was a worktree, never a project: it leaves.
+			// A checkout Momo made (`~/momo/workspaces/<repo>/<name>`, or an older `gui-<name>-<hash7>`) that is gone was a worktree, never a project: it leaves.
 			.filter(entry => !(entry.missing && isMomoWorktreeFolder(entry.path)));
 		// Something else changed the list meanwhile: the next pass checks again.
 		if (this.#disposed || this.#state !== before) return;

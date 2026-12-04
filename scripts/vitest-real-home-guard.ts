@@ -66,12 +66,17 @@ export function protectedRoots(): string[] {
 }
 
 /**
- * Momo's own folders in the real home (`src/shared/momo-paths.ts`): its bots under `~/.momo` and its chats in
- * `~/momo/chats`. Refused even inside an exempt folder, so a checkout cloned at `~/momo` never lets a test write the
- * real chats folder.
+ * Momo's own folders in the real home (`src/shared/momo-paths.ts`): its bots under `~/.momo`, its chats in
+ * `~/momo/chats` and its worktrees in `~/momo/workspaces`. Refused even inside an exempt folder, so a checkout cloned at
+ * `~/momo` never lets a test write the real chats or worktrees folder; only an exempt folder inside one (this checkout
+ * when it is a worktree Momo made) stays writable.
  */
 export function momoRoots(): string[] {
-	const roots = realHomes().flatMap(home => [join(home, ".momo"), join(home, "momo", "chats")]);
+	const roots = realHomes().flatMap(home => [
+		join(home, ".momo"),
+		join(home, "momo", "chats"),
+		join(home, "momo", "workspaces"),
+	]);
 	return [...new Set(roots.map(normalize))];
 }
 
@@ -101,7 +106,11 @@ export function assertOutsideRealHome(state: RealHomeGuardState, operation: stri
 	const normalized = normalize(path);
 	const momo = state.momo.find(candidate => normalized.startsWith(candidate));
 	const root = momo ?? state.roots.find(candidate => normalized.startsWith(candidate));
-	if (!root || (!momo && state.exempt.some(candidate => normalized.startsWith(candidate)))) return;
+	// An exempt folder exempts what it holds, unless it holds a Momo folder: one inside the Momo folder still does.
+	const exempt = state.exempt.some(
+		candidate => normalized.startsWith(candidate) && (!momo || candidate.startsWith(momo)),
+	);
+	if (!root || exempt) return;
 	const error = new Error(
 		`[vitest real-home guard] ${operation}(${path}) would write the real home state under ${root}; give the test a temp HOME (${ALLOW_REAL_HOME_ENV}=1 opts a real-omp suite out)`,
 	);

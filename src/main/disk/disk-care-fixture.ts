@@ -18,7 +18,6 @@ import { SavedWorktreeStore } from "./saved-worktrees";
 
 export const SLOW = 120_000;
 export const DAY_MS = 24 * 60 * 60_000;
-const HASH = "abcdef1";
 const MONTH_MS = 30 * DAY_MS;
 
 export interface DiskCareWorld {
@@ -59,14 +58,9 @@ const noTools = (): CacheTools => ({
 
 /** Registers the per-test setup and teardown; the returned world's fields are fresh in every test. */
 export function diskCareWorld(): DiskCareWorld {
+	/** `~/momo/workspaces/repo`: where Momo puts the test repository's worktrees. */
 	let wtRoot = "";
 	const env: Record<string, string | undefined> = {};
-	const bridge = {
-		request: async <T>(method: string): Promise<T> => {
-			if (method !== "git.worktree_location") throw new Error(`unexpected bridge call ${method}`);
-			return { root: wtRoot, hash: HASH } as T;
-		},
-	};
 	const world: DiskCareWorld = {
 		root: "",
 		repo: "",
@@ -78,7 +72,6 @@ export function diskCareWorld(): DiskCareWorld {
 		tools: noTools(),
 		care: (now = Date.now() + MONTH_MS, extra = {}) =>
 			new DiskCare({
-				bridge,
 				openFolders: () => world.open,
 				userData: world.userData,
 				clearHttpCache: async () => {},
@@ -93,7 +86,7 @@ export function diskCareWorld(): DiskCareWorld {
 				...extra,
 			}),
 		worktree: async name => {
-			const target = path.join(wtRoot, `gui-${name}-${HASH}`);
+			const target = path.join(wtRoot, name);
 			gitSync(world.repo, "worktree", "add", "-q", "-b", `omp/agent/${name}`, target, "main");
 			return fs.realpath(target);
 		},
@@ -180,16 +173,24 @@ export function diskCareWorld(): DiskCareWorld {
 		// USERPROFILE (not HOME), and CI names its real bun cache in BUN_INSTALL_CACHE_DIR: left alone, each case walked
 		// the runner's whole cache file by file, about 20 s of a Windows case.
 		const home = path.join(root, "home");
-		for (const key of ["HOME", "USERPROFILE", "PI_CODING_AGENT_DIR", "BUN_INSTALL", "BUN_INSTALL_CACHE_DIR"])
-			env[key] = process.env[key];
+		const keys = [
+			"HOME",
+			"USERPROFILE",
+			"OMP_GUI_TEST_MOMO_HOME",
+			"PI_CODING_AGENT_DIR",
+			"BUN_INSTALL",
+			"BUN_INSTALL_CACHE_DIR",
+		];
+		for (const key of keys) env[key] = process.env[key];
 		process.env.HOME = home;
 		process.env.USERPROFILE = home;
+		process.env.OMP_GUI_TEST_MOMO_HOME = home;
 		process.env.PI_CODING_AGENT_DIR = path.join(home, ".omp", "agent");
 		process.env.BUN_INSTALL = path.join(home, ".bun");
 		delete process.env.BUN_INSTALL_CACHE_DIR;
 		world.root = root;
 		world.repo = path.join(root, "repo");
-		wtRoot = path.join(root, "wt");
+		wtRoot = path.join(home, "momo", "workspaces", "repo");
 		world.userData = path.join(root, "userData");
 		world.saved = new SavedWorktreeStore(path.join(world.userData, "disk-care"));
 		world.open = [];

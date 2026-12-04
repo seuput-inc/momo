@@ -43,7 +43,7 @@ pub struct BotRecord {
     pub sessions: Vec<String>,
     pub paused: bool,
     pub model: Option<String>,
-    /// Optional execution backend override (`None` defaults to `BackendId::Omp` for backward compatibility).
+    /// Optional execution backend override; `None` runs its chats on the account pool's default (`effective_backend`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub backend: Option<crate::agent::BackendId>,
     pub auto_approve: bool,
@@ -180,9 +180,19 @@ pub struct BotWorker {
 }
 
 impl BotRecord {
-    /// Returns the bot's configured backend, defaulting to `BackendId::Omp` when unset.
-    pub fn effective_backend(&self) -> crate::agent::BackendId {
-        self.backend.unwrap_or(crate::agent::BackendId::Omp)
+    /// The backend its chats run on: its own `backend` when the owner set one; else the account pool's default as every
+    /// new chat resolves it (`resolve_default_backend_from_accounts`: the orchestration's default coordinator's enabled
+    /// account, the `defaultAgentBackend` preference `selected` when an enabled account has it, the first enabled
+    /// account), so omp only when omp is what the owner set up. None while no account is enabled: nothing is assumed.
+    pub fn effective_backend(
+        &self,
+        selected: Option<crate::agent::BackendId>,
+        accounts: &[crate::accounts::RegisteredAccount],
+        orchestration: Option<&crate::accounts::OrchestrationConfig>,
+    ) -> Option<crate::agent::BackendId> {
+        self.backend.or_else(|| {
+            crate::tools::resolve_default_backend_from_accounts(selected, accounts, orchestration)
+        })
     }
 
     pub fn undecided_reach(&self) -> bool {
@@ -801,27 +811,86 @@ mod host_mcp_tests {
 #[cfg(test)]
 mod backend_tests {
     use super::*;
+    use crate::accounts::{
+        AccountIdentity, AccountModelRef, AccountRuntimeKind, AccountStatus, AccountStorageSummary,
+        OrchestrationConfig, RegisteredAccount,
+    };
     use crate::agent::{BackendId, DirectApiProvider, ProviderCliKind};
 
+    fn account(id: &str, backend: BackendId) -> RegisteredAccount {
+        RegisteredAccount {
+            id: id.to_owned(),
+            kind: AccountRuntimeKind::from(backend.kind()),
+            backend,
+            label: id.to_owned(),
+            enabled: true,
+            identity: AccountIdentity::default(),
+            storage: AccountStorageSummary::EncryptedSecret,
+            custom_base_url: None,
+            catalog: Default::default(),
+            cached_models: Vec::new(),
+            status: AccountStatus::Ready,
+            created_at_ms: 1,
+            updated_at_ms: 1,
+            last_verified_at_ms: Some(1),
+        }
+    }
+
     #[test]
-    fn bot_record_defaults_missing_backend_to_omp_and_round_trips_custom_backend() {
+    fn a_bot_without_its_own_backend_follows_the_account_pools_default_and_never_assumes_omp() {
         let legacy: BotRecord = serde_json::from_str(r#"{"id":"bot-1","name":"Helper"}"#)
             .expect("legacy bot JSON deserializes");
         assert_eq!(legacy.backend, None);
-        assert_eq!(legacy.effective_backend(), BackendId::Omp);
         let serialized = serde_json::to_value(&legacy).expect("serialize legacy bot");
         assert!(serialized.get("backend").is_none());
 
         let claude = BackendId::ProviderCli(ProviderCliKind::ClaudeCode);
-        let mut custom = legacy.clone();
-        custom.backend = Some(claude);
-        assert_eq!(custom.effective_backend(), claude);
-        let encoded = serde_json::to_string(&custom).expect("serialize custom bot");
-        let decoded: BotRecord = serde_json::from_str(&encoded).expect("deserialize custom bot");
-        assert_eq!(decoded.backend, Some(claude));
+        let accounts = vec![
+            account("acc-omp", BackendId::Omp),
+            account("acc-claude", claude),
+        ];
+        // The orchestration's default coordinator decides, not the order of the pool.
+        let coordinator = OrchestrationConfig {
+            default_coordinator: Some(AccountModelRef {
+                account_id: "acc-claude".to_owned(),
+                model_id: "claude-sonnet-4-5".to_owned(),
+                sub_provider: None,
+                speed: Default::default(),
+                effort: None,
+            }),
+            ..OrchestrationConfig::default()
+        };
+        assert_eq!(
+            legacy.effective_backend(None, &accounts, Some(&coordinator)),
+            Some(claude)
+        );
+        // The preferred default backend when no coordinator is set and an account has it.
+        assert_eq!(
+            legacy.effective_backend(Some(claude), &accounts, None),
+            Some(claude)
+        );
+        // omp only when omp is what is set up.
+        assert_eq!(
+            legacy.effective_backend(None, &accounts[..1], None),
+            Some(BackendId::Omp)
+        );
+        assert_eq!(
+            legacy.effective_backend(Some(BackendId::Omp), &[], None),
+            None
+        );
 
+        // A bot's own backend stays whatever the pool says.
+        let mut custom = legacy.clone();
+        custom.backend = Some(BackendId::Omp);
+        assert_eq!(
+            custom.effective_backend(None, &accounts, Some(&coordinator)),
+            Some(BackendId::Omp)
+        );
         let direct = BackendId::DirectApi(DirectApiProvider::OpenAi);
         custom.backend = Some(direct);
-        assert_eq!(custom.effective_backend(), direct);
+        assert_eq!(custom.effective_backend(None, &[], None), Some(direct));
+        let encoded = serde_json::to_string(&custom).expect("serialize custom bot");
+        let decoded: BotRecord = serde_json::from_str(&encoded).expect("deserialize custom bot");
+        assert_eq!(decoded.backend, Some(direct));
     }
 }

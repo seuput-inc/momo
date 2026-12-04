@@ -237,7 +237,7 @@ function setup(
 			commands.push({ tabId, command, win: target });
 			if (command.type === "agent_control_mail") log.push(`mail:${tabId}`);
 			if (command.type === "worktree_create")
-				return ok({ path: "/wt/agent-1", branch: "omp/agent/agent-1", baseCwd: "/repo" });
+				return ok({ path: "/wt/agent-1", branch: "momo/agent/agent-1", baseCwd: "/repo" });
 			if (command.type === "agent_control_confirm") return ok({ approved: true });
 			if (command.type === "agent_control_attachment") {
 				const read = options.reads?.[command.path ?? ""];
@@ -379,8 +379,8 @@ describe("AgentControlRuntime", () => {
 		expect(deps.deleteSession).not.toHaveBeenCalled();
 	});
 
-	it("splits an agent-chosen branch into prefix and name, defaulting to omp/agent/", () => {
-		expect(splitBranch(undefined, "agent-1")).toEqual({ branchPrefix: "omp/agent/", name: "agent-1" });
+	it("splits an agent-chosen branch into prefix and name, defaulting to momo/agent/", () => {
+		expect(splitBranch(undefined, "agent-1")).toEqual({ branchPrefix: "momo/agent/", name: "agent-1" });
 		expect(splitBranch("feat/login/part-a", "x")).toEqual({ branchPrefix: "feat/login/", name: "part-a" });
 		expect(splitBranch("solo", "x")).toEqual({ branchPrefix: "", name: "solo" });
 	});
@@ -623,15 +623,15 @@ describe("AgentControlRuntime", () => {
 		});
 	});
 
-	it("opens a session in a worktree through worktree_create with the omp/agent/ prefix and binds the tab to it", async () => {
+	it("opens a session in a worktree through worktree_create with the momo/agent/ prefix and binds the tab to it", async () => {
 		const { runtime, win, commands, spawned } = setup();
 		const outcome = await runtime.run(win, "main0001", T.open, { worktree: true });
 		expect(outcome.isError).toBe(true); // the fake pool never reports the new tab, so readiness fails: the spawn path is what is checked
 		const create = commands.find(entry => entry.command.type === "worktree_create");
-		expect(create?.command).toMatchObject({ baseCwd: "/repo", baseRef: null, branchPrefix: "omp/agent/" });
+		expect(create?.command).toMatchObject({ baseCwd: "/repo", baseRef: null, branchPrefix: "momo/agent/" });
 		expect(spawned[0]).toMatchObject({
 			cwd: "/wt/agent-1",
-			worktree: { path: "/wt/agent-1", branch: "omp/agent/agent-1" },
+			worktree: { path: "/wt/agent-1", branch: "momo/agent/agent-1" },
 		});
 		expect(runtime.parentOf("new00003")).toEqual({ callerTabId: "main0001" });
 	});

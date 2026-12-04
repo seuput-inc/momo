@@ -14,6 +14,12 @@
 //! bot's chats' sessions along and starts its open chats again on them in the new folder, points its routines at the
 //! new folder and sessions, and clears the intent. Every step of the finish is safe to run again: a crash anywhere
 //! leaves a bot the next start settles (`settle_moves`) and the next bot pass finishes (`finish_moves`).
+//!
+//! The same move takes a bot an older Momo made directly in `~/.omp/bots/<slug>` to `~/.momo/bots/<slug>`
+//! (`relocate_legacy`, at a bot pass): only while no chat there runs a turn, only a real folder with no link from the
+//! home folder down to it on either side, only when the target is not there and no other bot's folder overlaps it, and
+//! only by one rename, which fails across volumes. Anything else leaves the bot where it is, as it is, managed in the
+//! legacy folder; nothing is copied and nothing is set aside. A folder the owner picked elsewhere is never touched.
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -313,6 +319,93 @@ impl AgentControl {
         Ok(format!("Its folder moved from {} to {target}.", bot.folder))
     }
 
+    /// Moves an idle bot an older Momo made directly in `~/.omp/bots` to `~/.momo/bots/<its folder name>` through the
+    /// rename's durable intent (`begin_move`, `finish_move`); a sentence on where its folder is, None when it is no such
+    /// bot or waits for a turn to end. A move that may never happen (or failed this launch) is logged once and the
+    /// folder stays, whole, where it was.
+    pub(crate) async fn relocate_legacy(&self, id: &str) -> R<Option<String>> {
+        let _move = self.bot_moves.lock().await;
+        let bot = self.bot_named(id)?;
+        let Some(root) = self.bots_root.as_deref() else {
+            return Ok(None);
+        };
+        if bot.moving.is_some() || bot.renamed_from.is_some() {
+            return Ok(None);
+        }
+        let Some(target) = crate::paths::legacy_bot_relocation(root, Path::new(&bot.folder)) else {
+            return Ok(None);
+        };
+        let key = format!("{}\n{}", bot.id, bot.folder);
+        if self.mem().folder_unmoved.contains(&key) {
+            return Ok(None);
+        }
+        let target = target.to_string_lossy().into_owned();
+        let legacy = crate::paths::managed_bot_roots(root)
+            .into_iter()
+            .nth(1)
+            .unwrap_or_default();
+        let shared = self.bots().all().iter().any(|other| {
+            other.id != bot.id
+                && (within(&other.folder, &bot.folder)
+                    || within(&bot.folder, &other.folder)
+                    || within(&other.folder, &target)
+                    || within(&target, &other.folder))
+        });
+        let refused = crate::paths::real_bots_root(&legacy)
+            .err()
+            .or_else(|| unmovable(&legacy, &bot.folder))
+            .or_else(|| {
+                shared.then(|| "another bot's folder is it, holds it or sits in it".to_owned())
+            })
+            .or_else(|| crate::paths::make_real_bots_root(root).err())
+            .or_else(|| {
+                (std::fs::symlink_metadata(&target).is_ok()
+                    || self.bots().of_folder(&target).is_some())
+                .then(|| format!("{target} is taken"))
+            });
+        if let Some(why) = refused {
+            self.mem().folder_unmoved.insert(key);
+            eprintln!(
+                "[bots] {}: its folder stays {}: {why}",
+                bot.name, bot.folder
+            );
+            return Ok(Some(format!("Its folder stays {}: {why}.", bot.folder)));
+        }
+        if self.turn_in(&bot.folder).is_some() {
+            return Ok(None);
+        }
+        // Its chats' omp stop first: Windows refuses to rename a folder a process runs in.
+        if let Err(error) = self.host.release_folder(&bot.folder).await {
+            return Ok(Some(format!(
+                "Its folder stays {} for now: {}",
+                bot.folder,
+                error.message()
+            )));
+        }
+        if let Err(error) = self.begin_move(&bot, &target) {
+            self.mem().folder_unmoved.insert(key);
+            eprintln!("[bots] {}: {}", bot.name, error.message());
+            return Ok(Some(format!(
+                "Its folder stays {}: {}",
+                bot.folder,
+                error.message()
+            )));
+        }
+        self.tell_quiet_folders();
+        self.bots_changed();
+        if let Err(error) = self.finish_move(&bot.id).await {
+            eprintln!(
+                "[bots] {}: moved to {target}; its chats follow at the next pass: {}",
+                bot.name,
+                error.message()
+            );
+        }
+        Ok(Some(format!(
+            "Its folder moved from {} to {target}.",
+            bot.folder
+        )))
+    }
+
     /// Saves the intent, renames the directory and points the registry at `to`. A rename that fails (on Windows, a
     /// folder something holds open) clears the intent and leaves the folder where it was.
     pub(crate) fn begin_move(&self, bot: &BotRecord, to: &str) -> R<()> {
@@ -451,6 +544,26 @@ impl AgentControl {
                     "[bots] {}: its folder {} has not followed its name yet: {}",
                     bot.name,
                     bot.folder,
+                    error.message()
+                );
+            }
+        }
+        let Some(root) = self.bots_root.clone() else {
+            return;
+        };
+        let legacy: Vec<String> = self
+            .bots()
+            .all()
+            .iter()
+            .filter(|bot| {
+                crate::paths::legacy_bot_relocation(&root, Path::new(&bot.folder)).is_some()
+            })
+            .map(|bot| bot.id.clone())
+            .collect();
+        for id in legacy {
+            if let Err(error) = self.relocate_legacy(&id).await {
+                eprintln!(
+                    "[bots] {id}: its folder stays in the legacy bots folder for now: {}",
                     error.message()
                 );
             }

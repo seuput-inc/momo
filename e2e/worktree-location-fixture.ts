@@ -1,7 +1,6 @@
 /**
- * The stock modules the stock helper's `git.worktree_location` reads (resources/gui-bridge/stock-helper/worktrees.ts),
- * for the fake omp install (`fixtureOmp`): the same root and hash the fake bridge's `git.worktree_location`
- * answers (e2e/fixture/rpc-ui.ts), so a worktree made without a session lands where one made through a tab does.
+ * The stock pi-utils (and the settings handles beside it) of the fake omp install (`fixtureOmp`): stock's worktree
+ * folder and path hash, and its blobs folder.
  */
 import * as nodePath from "node:path";
 

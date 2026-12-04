@@ -18,7 +18,6 @@ import { GuiBridgeClient, newBridgeAddress, removeBridgeAddress } from "./bridge
 import { core } from "./core/process";
 import { gitSync, initRepo, pathExists, stockShapedWorktree } from "./local/git/test-repos";
 import { removeWorktree } from "./local/git/worktree";
-import type { BridgeClient } from "./local/types";
 import {
 	configDirName,
 	OMP_COMMAND,
@@ -236,7 +235,14 @@ describe.skipIf(process.platform !== "win32" || !existsSync(omp))("a worktree a 
 		const url = await startProvider();
 		const isolated = realpathSync(mkdtempSync(join(tmpdir(), "momo-daemon-folder-")));
 		const repo = join(isolated, "repo");
-		const root = join(isolated, "wt");
+		// Momo's worktrees folder under a home of the test's own (`~/momo/workspaces/<repo>`).
+		const root = join(isolated, "momo", "workspaces", "repo");
+		const savedMomoHome = process.env.OMP_GUI_TEST_MOMO_HOME;
+		process.env.OMP_GUI_TEST_MOMO_HOME = isolated;
+		cleanups.push(() => {
+			if (savedMomoHome === undefined) delete process.env.OMP_GUI_TEST_MOMO_HOME;
+			else process.env.OMP_GUI_TEST_MOMO_HOME = savedMomoHome;
+		});
 		const elsewhere = join(isolated, "elsewhere");
 		mkdirSync(join(isolated, "agent"), { recursive: true });
 		mkdirSync(elsewhere);
@@ -261,13 +267,8 @@ describe.skipIf(process.platform !== "win32" || !existsSync(omp))("a worktree a 
 		const daemon = daemonPid(isolated);
 		const held = daemon === undefined ? "no daemon" : describeProcess(daemon);
 
-		const bridge: Pick<BridgeClient, "request"> = {
-			async request<T>() {
-				return { root, hash: "abc1234" } as T;
-			},
-		};
 		try {
-			await removeWorktree({ path: worktree.path }, bridge, repo);
+			await removeWorktree({ path: worktree.path });
 		} catch (error) {
 			throw new Error(
 				[

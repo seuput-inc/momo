@@ -66,6 +66,17 @@ async fn momo_origin(git: &Git, cwd: &str) -> Result<bool, Fault> {
     )
 }
 
+/// The branch prefixes of the worktrees Momo's agents open (`momo_session_open {worktree}`): `momo/agent/<slug>`, and
+/// the `omp/agent/<slug>` of an older Momo, still an agent's.
+pub const AGENT_BRANCH_PREFIXES: [&str; 2] = ["momo/agent/", "omp/agent/"];
+
+/// Whether `branch` is an agent's worktree branch, new or older (`AGENT_BRANCH_PREFIXES`).
+pub fn agent_branch(branch: &str) -> bool {
+    AGENT_BRANCH_PREFIXES
+        .iter()
+        .any(|prefix| branch.starts_with(prefix))
+}
+
 async fn permanent_branch(git: &Git, cwd: &str, branch: &str) -> Result<bool, Fault> {
     Ok(matches!(branch, "main" | "dev") && momo_origin(git, cwd).await?)
 }
@@ -296,7 +307,8 @@ struct PlanParams {
 struct RemovalParams {
     git: Runner,
     path: String,
-    root: String,
+    /// The folders Momo's worktrees are in (`~/momo/workspaces`, an older Momo's `~/.omp/wt`).
+    roots: Vec<String>,
     force: bool,
     #[serde(default)]
     branch: Option<String>,
@@ -398,18 +410,18 @@ struct DiscardRemoveParams {
 }
 
 #[derive(Deserialize)]
-struct OrphanLocation {
-    root: String,
-    primary: String,
+struct OrphanRoots {
+    git: Runner,
+    roots: orphans::Roots,
 }
 
-/// `root`: the worktree root's real path (none: every linked worktree, wherever it is), `open`: the real folders open
-/// sessions use, `only`: the one real path to keep (a removal re-reads just that one).
+/// `roots`: the real paths of the folders Momo's worktrees are in (none: every linked worktree, wherever it is),
+/// `open`: the real folders open sessions use, `only`: the one real path to keep (a removal re-reads just that one).
 #[derive(Deserialize)]
 struct CandidatesParams {
     git: Runner,
     primary: String,
-    root: Option<String>,
+    roots: Option<orphans::Roots>,
     open: Vec<String>,
     only: Option<String>,
     /// List a locked worktree too (the storage panel measures it; a removal never takes it). Main sends it as
@@ -1010,12 +1022,12 @@ pub fn register(registry: &mut Registry) {
             let RemovalParams {
                 git,
                 path,
-                root,
+                roots,
                 force,
                 branch,
             } = call.params()?;
             let git = Git::new(git, call.scope);
-            Reply::json(&worktree::removal(&git, &path, &root, force, branch.as_deref()).await?)
+            Reply::json(&worktree::removal(&git, &path, &roots, force, branch.as_deref()).await?)
         })
     });
     registry.add("git.leftBehind", |_call| {
@@ -1182,9 +1194,9 @@ pub fn register(registry: &mut Registry) {
     });
     registry.add("git.orphanRepositories", |call| {
         Box::pin(async move {
-            let Root { git, root } = call.params()?;
+            let OrphanRoots { git, roots } = call.params()?;
             let git = Git::new(git, call.scope);
-            Reply::json(&orphans::repositories(&git, root).await?)
+            Reply::json(&orphans::repositories(&git, roots).await?)
         })
     });
     registry.add("git.orphanProject", |call| {
@@ -1194,25 +1206,19 @@ pub fn register(registry: &mut Registry) {
             Reply::json(&orphans::project(&git, &cwd).await?)
         })
     });
-    registry.add("git.orphanProjectWithEntries", |call| {
-        Box::pin(async move {
-            let OrphanLocation { root, primary } = call.params()?;
-            Reply::json(&orphans::project_with_entries(root, primary).await?)
-        })
-    });
     registry.add("git.orphanCandidates", |call| {
         Box::pin(async move {
             let CandidatesParams {
                 git,
                 primary,
-                root,
+                roots,
                 open,
                 only,
                 include_locked,
             } = call.params()?;
             let git = Git::new(git, call.scope);
             Reply::json(
-                &orphans::candidates(&git, &primary, root, open, only, include_locked).await?,
+                &orphans::candidates(&git, &primary, roots, open, only, include_locked).await?,
             )
         })
     });

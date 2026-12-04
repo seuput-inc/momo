@@ -119,11 +119,10 @@ import { deliverOnce } from "../delivery-ledger";
 import { discardOpenedWorktree, savedWorktreesForSpawn } from "../disk/saved-worktrees";
 import { type ExtensionApplyPlan, extensionApplyDecision, mergeApplyPlans } from "../extension-reload";
 import { coreGit } from "../local/git/exec";
-import { createWorktree, tablessWorktreeBridge } from "../local/git/worktree";
+import { createWorktree } from "../local/git/worktree";
 import { removedModeRefusal } from "../local/modes";
 import { noteTypedPrompt } from "../local/prompt-origin";
 import { answerSessionLinks, SessionLinksParams } from "../local/session-links";
-import type { BridgeClient } from "../local/types";
 import type { MachineServices } from "../machine-services";
 import type { ModelWaitTracker } from "../model-wait-count";
 import { parseNativeSessionOwner, resolveNativeDeleteOwner } from "../native-session-delete";
@@ -485,8 +484,6 @@ export interface HostServicesDeps {
 	hostWaitNoticeMs?: number;
 	/** A hosted tab's turn has waited `HOST_WAIT_NOTICE_MS` on a call its device runs while that device is away; once a wait. */
 	hostWaiting?: (wait: { device: string; title: string | undefined }) => void;
-	/** Names a worktree a device's agent makes here (`host.git.worktreeCreate`); default the stock helper's. */
-	worktreeLocation?: Pick<BridgeClient, "request">;
 	/**
 	 * Where the Autopilot runs devices started here are kept (run worktree root → deviceId), so a run that resumes
 	 * after this computer restarts still spends its device's quota. Absent: kept in memory only.
@@ -1634,11 +1631,10 @@ export class LocalHostServices implements HostServices {
 				const receipt = await this.#itemReceipt(peer, conn, itemTab, { op: "worktree", fingerprint });
 				if (receipt !== true) return WorktreeCreateReply.parse(receipt);
 				this.#requireItemPeer(peer, conn);
-				const made = await createWorktree(
-					input.baseCwd,
-					{ ...input, request: { caller: peer.deviceId, id: itemTab } },
-					this.#deps.worktreeLocation ?? tablessWorktreeBridge,
-				);
+				const made = await createWorktree(input.baseCwd, {
+					...input,
+					request: { caller: peer.deviceId, id: itemTab },
+				});
 				const { path, branch, baseCwd } = made;
 				await this.#itemReceipt(peer, conn, itemTab, {
 					op: "treeCreated",
@@ -2321,11 +2317,10 @@ export class LocalHostServices implements HostServices {
 			}
 			case GIT_METHODS.worktreeCreate: {
 				const { requestId, ...input } = parse(GitWorktreeCreateParams, method, params);
-				return createWorktree(
-					input.baseCwd,
-					{ ...input, ...(requestId ? { request: { caller: peer.deviceId, id: requestId } } : {}) },
-					this.#deps.worktreeLocation ?? tablessWorktreeBridge,
-				);
+				return createWorktree(input.baseCwd, {
+					...input,
+					...(requestId ? { request: { caller: peer.deviceId, id: requestId } } : {}),
+				});
 			}
 			// Memory: durable pages and session conclusions, through this computer's own server; a device no longer
 			// allowed gets nothing.

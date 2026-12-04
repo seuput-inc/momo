@@ -1,6 +1,6 @@
 /**
  * What `momo_compare`, `momo_merge` and the review queue know about a session's git worktree: a branch a
- * child session worked on beside the parent's checkout (`omp/agent/<slug>`, made by `worktree_create`).
+ * child session worked on beside the parent's checkout (`momo/agent/<slug>`, an older `omp/agent/<slug>`, made by `worktree_create`).
  *
  * Local only (the git here runs on this computer). Its git runs in the core process
  * (`native/momo/crates/core/src/git/branches.rs`): where a branch lands and whether it landed, its facts and diff,

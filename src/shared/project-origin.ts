@@ -1,10 +1,13 @@
 /**
  * What a folder belongs to, read from git: the project a linked worktree was cut from and what the worktree is
- * for. The checkouts Momo makes (`~/.omp/wt/gui-<name>-<hash7>`) are named after a run or a hash, so showing the
- * folder name tells the person nothing; the origin is the main checkout's folder name (`git rev-parse
- * --git-common-dir`) and the branch says what the worktree is (`autopilot/<run>`, `omp/agent/<slug>`).
+ * for. The checkouts Momo makes (`~/momo/workspaces/<repo>/<name>`, an older Momo's `~/.omp/wt/gui-<name>-<hash7>`)
+ * are named after a run, so showing the folder name tells the person little; the origin is the main checkout's folder
+ * name (`git rev-parse --git-common-dir`) and the branch says what the worktree is (`autopilot/<run>`,
+ * `momo/agent/<slug>`, an older `omp/agent/<slug>`).
  * The local core identifies the checkout. The page and its host share the branch and folder naming rules.
  */
+
+import { isWorkspaceWorktreeFolder } from "./momo-paths";
 
 export type WorktreeKind = "autopilot" | "agent" | "other";
 
@@ -24,11 +27,19 @@ export interface WorktreeKindLabels {
 }
 
 export const AUTOPILOT_BRANCH_PREFIX = "autopilot/";
-export const AGENT_BRANCH_PREFIX = "omp/agent/";
+/** The branch prefix of an agent's worktree (the core's `git::AGENT_BRANCH_PREFIXES`). */
+export const AGENT_BRANCH_PREFIX = "momo/agent/";
+/** An older Momo's agent branch prefix: its branches are still agents'. */
+export const LEGACY_AGENT_BRANCH_PREFIX = "omp/agent/";
+
+/** Whether a branch is an agent worktree's, under today's prefix or the older one. */
+export function isAgentBranch(branch: string | null): boolean {
+	return Boolean(branch?.startsWith(AGENT_BRANCH_PREFIX) || branch?.startsWith(LEGACY_AGENT_BRANCH_PREFIX));
+}
 
 export function worktreeKindOf(branch: string | null): WorktreeKind {
 	if (branch?.startsWith(AUTOPILOT_BRANCH_PREFIX)) return "autopilot";
-	if (branch?.startsWith(AGENT_BRANCH_PREFIX)) return "agent";
+	if (isAgentBranch(branch)) return "agent";
 	return "other";
 }
 
@@ -54,16 +65,19 @@ export function pathBaseName(file: string): string {
 	return parts.at(-1) ?? file;
 }
 
-/** The folder name Momo's checkouts get from stock: `gui-<name>-<hash7>`, the name then the repository's hash. */
+/** The folder name an older Momo's checkouts got from stock: `gui-<name>-<hash7>`, the name then the repository's hash. */
 export const MOMO_WORKTREE_FOLDER = /^gui-(.+)-([0-9a-f]{7})$/;
 
-/** Whether a folder is named like a checkout Momo made: such a folder that is gone was a worktree, never a project. */
+/**
+ * Whether a folder is named like a checkout Momo made (`~/momo/workspaces/<repo>/<name>`, or an older
+ * `gui-<name>-<hash7>`): such a folder that is gone was a worktree, never a project.
+ */
 export function isMomoWorktreeFolder(folder: string): boolean {
-	return MOMO_WORKTREE_FOLDER.test(pathBaseName(folder));
+	return MOMO_WORKTREE_FOLDER.test(pathBaseName(folder)) || isWorkspaceWorktreeFolder(folder);
 }
 
 /**
- * A worktree folder name without the decoration Momo adds (`gui-<name>-<hash7>`), for a folder git can no
+ * A worktree folder name without the decoration an older Momo added (`gui-<name>-<hash7>`), for a folder git can no
  * longer tell about (a removed worktree).
  */
 export function worktreeFolderSlug(folder: string): string {

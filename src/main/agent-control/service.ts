@@ -235,7 +235,7 @@ export interface ControlDevice {
 export interface SpawnRequest {
 	itemOpen?: { item: string; generation: number; effectKey: string };
 	folder?: string;
-	/** A git worktree for the new session (`omp/agent/<slug>` branch off `base`, default the caller's HEAD). */
+	/** A git worktree for the new session (`momo/agent/<slug>` branch off `base`, default the caller's HEAD). */
 	worktree?: { branch?: string; base?: string };
 	/** Where it runs: absent = the caller's machine, null = this computer, an id = that paired host. */
 	device?: string | null;

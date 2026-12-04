@@ -9,10 +9,16 @@
 //! - Chats without a project: `~/momo/chats`. Sessions an older Momo started in `~/.omp/work` are chats too, and that
 //!   folder is never made again.
 //! - The bridge's per-spawn socket or pipe: `momo-bridge-<pid>-<hex>`.
+//! - Worktrees Momo makes: `~/momo/workspaces/<repo>/<name>` (`%USERPROFILE%\momo\workspaces\<repo>\<name>`), `<repo>`
+//!   the main checkout's folder name, or `<repo>-<hash7>` (`repo_hash`) when another repository already holds that
+//!   name (`git/worktree.rs` `repo_workspace`). Worktrees an older Momo made through stock omp stay in
+//!   `~/.omp/wt/gui-<name>-<hash7>` and are still Momo's (pruned, listed and removed like the new ones).
 //!
 //! `~/.omp/agent` stays only the external omp runtime's own folder (main's `agentDir()`), never Momo's.
 
 use std::path::{Path, PathBuf};
+
+use sha2::{Digest, Sha256};
 
 /// The bots folder below the home folder.
 const BOTS: [&str; 2] = [".momo", "bots"];
@@ -20,6 +26,14 @@ const BOTS: [&str; 2] = [".momo", "bots"];
 const LEGACY_BOTS: [&str; 2] = [".omp", "bots"];
 /// The projectless chats folder below the home folder.
 const CHATS: [&str; 2] = ["momo", "chats"];
+/// The worktrees folder below the home folder.
+const WORKSPACES: [&str; 2] = ["momo", "workspaces"];
+/// Where an older Momo's worktrees went (stock omp's default `worktree.base`), below the home folder.
+const LEGACY_WORKTREES: [&str; 2] = [".omp", "wt"];
+/// The name an older Momo's worktree folders start with (`gui-<name>-<hash7>`).
+pub const LEGACY_WORKTREE_PREFIX: &str = "gui-";
+/// The file in a repository's worktrees folder naming the main checkout it holds worktrees of.
+pub const REPO_MARK: &str = ".momo-repo";
 /// A bot's own skills folder below its folder.
 pub const BOT_SKILLS: &str = "skills";
 /// Where an older Momo wrote a bot's skills, below its folder.
@@ -184,9 +198,72 @@ pub fn bot_folder_through_link(root: &Path, folder: &Path) -> bool {
     })
 }
 
+/// Where a bot an older Momo made directly in the legacy `<home>/.omp/bots` belongs when the managed bots root `root`
+/// is the canonical `<home>/.momo/bots`: `<root>/<its folder name>`. None for any other folder (deeper in the legacy
+/// folder, or one the owner picked anywhere else) and under any other root.
+pub fn legacy_bot_relocation(root: &Path, folder: &Path) -> Option<PathBuf> {
+    let (home, parts) = bots_root_chain(root);
+    if parts != BOTS {
+        return None;
+    }
+    let rest = below_folder(
+        &without_trailing_separators(folder),
+        &legacy_bots_root(home),
+    )?;
+    let mut parts = rest.components();
+    match (parts.next(), parts.next()) {
+        (Some(std::path::Component::Normal(name)), None) => Some(root.join(name)),
+        _ => None,
+    }
+}
+
 /// `~/momo/chats`: the workspace of chats without a project.
 pub fn chats_dir(home: &Path) -> PathBuf {
     below(home, &CHATS)
+}
+
+/// `~/momo/workspaces`: where Momo's worktrees go, one folder per repository.
+pub fn workspaces_root(home: &Path) -> PathBuf {
+    below(home, &WORKSPACES)
+}
+
+/// `~/.omp/wt`: where an older Momo's worktrees are (`gui-<name>-<hash7>`).
+pub fn legacy_worktrees_root(home: &Path) -> PathBuf {
+    below(home, &LEGACY_WORKTREES)
+}
+
+/// Momo's own 7-hex hash of a main checkout's path, which tells two repositories with one folder name apart
+/// (`<repo>-<hash7>`): the start of the SHA-256 of the path as given, the same on every computer and runtime.
+pub fn repo_hash(primary: &str) -> String {
+    let digest = Sha256::digest(primary.as_bytes());
+    digest
+        .iter()
+        .take(4)
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<String>()[..7]
+        .to_owned()
+}
+
+/// The two names a repository's worktrees folder may have below `~/momo/workspaces`: its main checkout's folder name,
+/// then that name with `repo_hash` for when another repository holds the first.
+pub fn repo_workspace_names(primary: &str) -> [String; 2] {
+    let name = Path::new(&without_trailing_separators(Path::new(primary)))
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| "repo".to_owned());
+    let hashed = format!("{name}-{}", repo_hash(primary));
+    [name, hashed]
+}
+
+/// Whether `path` names `folder` as macOS and Windows disks read names (whatever the case) or as Linux does.
+pub fn same_folder(path: &Path, folder: &Path) -> bool {
+    let (path, folder) = (
+        without_trailing_separators(path),
+        without_trailing_separators(folder),
+    );
+    path.components().count() == folder.components().count()
+        && below_folder(&path, &folder).is_some()
 }
 
 /// A bot's own skills folder, `<bot>/skills`.
@@ -284,6 +361,56 @@ mod tests {
             }
         }
         let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn worktrees_live_under_momo_workspaces_and_older_ones_under_omp_wt() {
+        let home = Path::new("/home/ada");
+        assert_eq!(
+            workspaces_root(home),
+            Path::new("/home/ada/momo/workspaces")
+        );
+        assert_eq!(legacy_worktrees_root(home), Path::new("/home/ada/.omp/wt"));
+        let hash = repo_hash("/work/app");
+        assert_eq!(hash.len(), 7);
+        assert!(hash.bytes().all(|b| b.is_ascii_hexdigit()));
+        assert_eq!(hash, repo_hash("/work/app"), "the same on every call");
+        assert_ne!(hash, repo_hash("/other/app"));
+        assert_eq!(
+            repo_workspace_names("/work/app/"),
+            ["app".to_owned(), format!("app-{}", repo_hash("/work/app/"))]
+        );
+    }
+
+    #[test]
+    fn only_a_bot_directly_in_the_legacy_folder_belongs_in_momo_bots() {
+        let home = Path::new("/home/ada");
+        let root = bots_root(home);
+        let legacy = legacy_bots_root(home);
+        assert_eq!(
+            legacy_bot_relocation(&root, &legacy.join("rex")),
+            Some(root.join("rex"))
+        );
+        // Deeper in it, the legacy folder itself, a folder the owner picked, under another root: never.
+        assert_eq!(
+            legacy_bot_relocation(&root, &legacy.join("rex").join("sub")),
+            None
+        );
+        assert_eq!(legacy_bot_relocation(&root, &legacy), None);
+        assert_eq!(
+            legacy_bot_relocation(&root, Path::new("/work/my-bot")),
+            None
+        );
+        assert_eq!(legacy_bot_relocation(&legacy, &legacy.join("rex")), None);
+        assert_eq!(
+            legacy_bot_relocation(Path::new("/tmp/bots"), &legacy.join("rex")),
+            None
+        );
+        #[cfg(any(target_os = "macos", windows))]
+        assert_eq!(
+            legacy_bot_relocation(&root, &home.join(".OMP").join("Bots").join("rex")),
+            Some(root.join("rex"))
+        );
     }
 
     #[test]

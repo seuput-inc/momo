@@ -2,8 +2,10 @@
 //! and branch, its `worktree add` with the branch rolled back when the add fails, the checks before a removal and
 //! the removal itself, and a session worktree's snapshot and removal. Each method is one whole step: main runs the
 //! ones that change the repository under its lock (`withRepoLock`), so a stopped holder cancels the request and the
-//! lock's next holder starts once its gits and disk work have ended. Main gets the worktree root and repo hash
-//! from omp's `git.worktree_location`. A refusal carries the code the TypeScript caller exposes.
+//! lock's next holder starts once its gits and disk work have ended. A new worktree goes to
+//! `~/momo/workspaces/<repo>/<name>` (`paths.rs`; main names the root, this file the repository's folder in it), so no
+//! omp is asked where; an older Momo's `~/.omp/wt/gui-<name>-<hash7>` ones are still removed like them. A refusal
+//! carries the code the TypeScript caller exposes.
 
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hasher};
@@ -318,8 +320,8 @@ pub(super) struct AddParams {
     pub(super) git: Runner,
     pub(super) primary: String,
     pub(super) base_cwd: String,
+    /// `~/momo/workspaces`: the repository's folder in it holds the new worktree (`repo_workspace`).
     pub(super) root: String,
-    hash: String,
     slug: String,
     branch_prefix: String,
     start_point: String,
@@ -376,6 +378,85 @@ fn taken(taken: &[String], path: &Path) -> bool {
     })
 }
 
+/// What a folder below `~/momo/workspaces` is to a repository (`repo_workspace`).
+#[derive(Debug, PartialEq)]
+enum Held {
+    /// Its `REPO_MARK` names the repository.
+    Ours,
+    /// Not there, or an empty real folder nobody marked (a claim cut off before its mark).
+    Free,
+    /// Another repository's, a link, a file, unreadable, or holding something unmarked.
+    Other,
+}
+
+fn held(folder: &Path, primary: &str) -> Held {
+    match std::fs::symlink_metadata(folder) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Held::Free,
+        Ok(meta) if meta.is_dir() && !disk::linked(&meta) => {
+            match std::fs::read_to_string(folder.join(crate::paths::REPO_MARK)) {
+                Ok(text)
+                    if crate::paths::same_folder(Path::new(text.trim()), Path::new(primary)) =>
+                {
+                    Held::Ours
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    let empty =
+                        std::fs::read_dir(folder).is_ok_and(|mut entries| entries.next().is_none());
+                    if empty { Held::Free } else { Held::Other }
+                }
+                _ => Held::Other,
+            }
+        }
+        _ => Held::Other,
+    }
+}
+
+/// The folder below `root` (`~/momo/workspaces`) holding the worktrees of the repository whose main checkout is
+/// `primary` (its real path): of `<repo>` and `<repo>-<hash7>` (`paths::repo_workspace_names`), the one whose
+/// `REPO_MARK` names it. With `claim` and neither, the first no other repository holds becomes its own (one real
+/// folder, then the mark), so `<repo>-<hash7>` is used only when another repository holds `<repo>`. None when neither
+/// is, or may become, its folder (both held by others, or links).
+fn repo_workspace(root: &Path, primary: &str, claim: bool) -> std::io::Result<Option<PathBuf>> {
+    let folders = crate::paths::repo_workspace_names(primary).map(|name| root.join(name));
+    let states = folders.each_ref().map(|folder| held(folder, primary));
+    if let Some(at) = states.iter().position(|state| *state == Held::Ours) {
+        return Ok(Some(folders[at].clone()));
+    }
+    let Some(at) = states.iter().position(|state| *state == Held::Free) else {
+        return Ok(None);
+    };
+    if !claim {
+        return Ok(None);
+    }
+    let folder = &folders[at];
+    std::fs::create_dir_all(root)?;
+    match std::fs::create_dir(folder) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(error) => return Err(error),
+    }
+    // Made meanwhile by someone else (a link, another repository's claim): not ours to mark.
+    match held(folder, primary) {
+        Held::Ours => return Ok(Some(folder.clone())),
+        Held::Free => {}
+        Held::Other => return Ok(None),
+    }
+    let marked = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(folder.join(crate::paths::REPO_MARK))
+        .and_then(|mut file| {
+            std::io::Write::write_all(&mut file, format!("{primary}\n").as_bytes())
+        });
+    match marked {
+        Ok(()) => Ok(Some(folder.clone())),
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+            Ok((held(folder, primary) == Held::Ours).then(|| folder.clone()))
+        }
+        Err(error) => Err(error),
+    }
+}
+
 #[derive(Serialize)]
 pub(super) struct Added {
     pub(super) path: String,
@@ -428,6 +509,33 @@ pub(super) async fn add(params: AddParams, scope: Scope) -> Result<Added, Fault>
         sparse: &sparse,
         timeout_ms: params.add_timeout_ms,
     };
+    // After every refusal that makes nothing: the repository's folder is made only for a worktree.
+    let workspace = {
+        let (held_root, primary) = (root.clone(), params.primary.clone());
+        blocking(move || {
+            let primary = super::branches::real(&primary).unwrap_or(primary);
+            repo_workspace(&held_root, &primary, true)
+        })
+        .await?
+        .map_err(|error| {
+            refuse(
+                "worktree_create_failed",
+                format!(
+                    "Could not make this repository's worktrees folder in {}: {error}",
+                    root.display()
+                ),
+            )
+        })?
+        .ok_or_else(|| {
+            refuse(
+                "worktree_create_failed",
+                format!(
+                    "Both worktree folder names this repository may take in {} are another repository's or a link.",
+                    root.display()
+                ),
+            )
+        })?
+    };
     for suffix in 1..=100 {
         let suffixed;
         let candidate = if suffix == 1 {
@@ -436,7 +544,7 @@ pub(super) async fn add(params: AddParams, scope: Scope) -> Result<Added, Fault>
             suffixed = format!("{}-{suffix}", params.slug);
             &suffixed
         };
-        let path = root.join(format!("gui-{candidate}-{}", params.hash));
+        let path = workspace.join(candidate);
         if taken(&params.taken, &path) {
             continue;
         }
@@ -733,14 +841,27 @@ pub struct Removal {
     work: crate::disk::removal::Work,
 }
 
-/// Both paths must resolve; a symlink in the root may not authorize removal of another checkout.
-async fn removable_path(root: &str, path: &str) -> Option<String> {
+/// `path` strictly inside one of `roots`, both resolved; a symlink in a root may not authorize removal of another
+/// checkout.
+async fn removable_path(roots: &[String], path: &str) -> Option<String> {
     if !read::is_absolute(path) {
         return None;
     }
-    let (root, path) = tokio::join!(disk::real(root), disk::real(path));
-    let path = path?.into_os_string().into_string().ok()?;
-    super::orphans::inside(root?.to_str()?, &path).then_some(path)
+    let path = disk::real(path)
+        .await?
+        .into_os_string()
+        .into_string()
+        .ok()?;
+    for root in roots {
+        if let Some(root) = disk::real(root).await
+            && root
+                .to_str()
+                .is_some_and(|root| super::orphans::inside(root, &path))
+        {
+            return Some(path);
+        }
+    }
+    None
 }
 
 /// git's output kept for a checkout's index listing.
@@ -942,7 +1063,8 @@ fn never_by_close(work: &crate::disk::removal::Work) -> Option<String> {
     None
 }
 
-/// The checked target of a tab close: a registered linked checkout under `root`, still on `branch` (the tab's) when
+/// The checked target of a tab close: a registered linked checkout under one of `roots` (`~/momo/workspaces`, an older
+/// Momo's `~/.omp/wt`), still on `branch` (the tab's) when
 /// one is named, and not on a branch an earlier Momo saved work to; who it is now and what removing it would lose.
 /// Unforced, anything it would lose refuses it (`worktree_dirty`, for the close dialog's second choice). Forced, only
 /// its uncommitted changes and commits of its own may go (`remove` approves exactly those, read here); ignored files
@@ -950,13 +1072,19 @@ fn never_by_close(work: &crate::disk::removal::Work) -> Option<String> {
 pub async fn removal(
     git: &Git,
     path: &str,
-    root: &str,
+    roots: &[String],
     force: bool,
     branch: Option<&str>,
 ) -> Result<Removal, Fault> {
-    let target = removable_path(root, path).await.ok_or_else(|| {
+    let target = removable_path(roots, path).await.ok_or_else(|| {
         let name = if path.is_empty() { "(no path)" } else { path };
-        refuse("worktree_outside_root", format!("Refusing to remove {name}: only registered linked worktrees under {root} can be removed (check worktree.base)."))
+        refuse(
+            "worktree_outside_root",
+            format!(
+                "Refusing to remove {name}: only registered linked worktrees under {} can be removed.",
+                roots.join(" or ")
+            ),
+        )
     })?;
     let path = target.as_str();
     let (primary, _) = registered_linked(git, path).await?;
@@ -1406,7 +1534,9 @@ pub struct SessionRemoval {
 pub async fn session_removal(git: &Git, worktree: &Lifecycle) -> Result<SessionRemoval, Fault> {
     let primary = read::primary_root(git, &worktree.source_cwd).await?;
     let target = if is_checkout_root(git, &worktree.path).await? {
-        let Some(target) = removable_path(&worktree.root, &worktree.path).await else {
+        let Some(target) =
+            removable_path(std::slice::from_ref(&worktree.root), &worktree.path).await
+        else {
             return Err(refuse(
                 "worktree_outside_root",
                 format!(
@@ -1755,7 +1885,7 @@ mod exit_and_close_tests {
         );
         run(&wt, &["commit", "-q", "-m", "submodule"]);
         std::fs::write(wt.join("lib/draft.md"), "only in the submodule\n").unwrap();
-        if let Ok(cleared) = removal(&git(), &s(&wt), &s(&root), true, None).await {
+        if let Ok(cleared) = removal(&git(), &s(&wt), &[s(&root)], true, None).await {
             let _ = remove(
                 &git(),
                 &cleared.primary,
@@ -1774,7 +1904,7 @@ mod exit_and_close_tests {
         let root = temp("close");
         let (_, wt) = repo_with(&root, "wt", "tab");
         std::fs::write(wt.join("draft.md"), "draft\n").unwrap();
-        let dirty = removal(&git(), &s(&wt), &s(&root), false, Some("tab")).await;
+        let dirty = removal(&git(), &s(&wt), &[s(&root)], false, Some("tab")).await;
         assert_eq!(
             dirty.err().map(|fault| fault.code),
             Some("worktree_dirty".into())
@@ -1782,7 +1912,7 @@ mod exit_and_close_tests {
         // The tab's branch is no longer checked out there: kept.
         run(&wt, &["switch", "-q", "-c", "other"]);
         assert!(
-            removal(&git(), &s(&wt), &s(&root), true, Some("tab"))
+            removal(&git(), &s(&wt), &[s(&root)], true, Some("tab"))
                 .await
                 .is_err()
         );
@@ -1790,12 +1920,12 @@ mod exit_and_close_tests {
         // An ignored file no other copy holds keeps it, forced too.
         std::fs::write(wt.join(".env"), "TOKEN=only-here\n").unwrap();
         assert!(
-            removal(&git(), &s(&wt), &s(&root), true, Some("tab"))
+            removal(&git(), &s(&wt), &[s(&root)], true, Some("tab"))
                 .await
                 .is_err()
         );
         std::fs::remove_file(wt.join(".env")).unwrap();
-        let cleared = removal(&git(), &s(&wt), &s(&root), true, Some("tab"))
+        let cleared = removal(&git(), &s(&wt), &[s(&root)], true, Some("tab"))
             .await
             .unwrap();
         remove(
@@ -2036,14 +2166,13 @@ mod add_tests {
             git: runner(),
             base_cwd: primary.clone(),
             root: Path::new(&primary)
-                .with_file_name("wt")
+                .with_file_name("workspaces")
                 .to_str()
                 .unwrap()
                 .into(),
             primary,
-            hash: "abc1234".into(),
             slug: "task".into(),
-            branch_prefix: "omp/gui/".into(),
+            branch_prefix: "momo/".into(),
             start_point: "HEAD".into(),
             source: None,
             add_timeout_ms: 60_000,
@@ -2055,17 +2184,23 @@ mod add_tests {
     #[tokio::test]
     async fn a_sparse_preset_checks_out_its_folders_and_a_recorded_folder_is_passed_over() {
         let primary = monorepo("sparse");
-        let used = primary.with_file_name("wt").join("gui-task-abc1234");
+        let used = primary
+            .with_file_name("workspaces")
+            .join("repo")
+            .join("task");
         let taken = vec![used.to_str().unwrap().to_owned()];
         let added = add(params(&primary, Some("web"), taken), Scope::detached())
             .await
             .unwrap();
         let path = PathBuf::from(&added.path);
         assert_eq!(
-            path.file_name().and_then(|name| name.to_str()),
-            Some("gui-task-2-abc1234")
+            path,
+            primary
+                .with_file_name("workspaces")
+                .join("repo")
+                .join("task-2")
         );
-        assert_eq!(added.branch, "omp/gui/task-2");
+        assert_eq!(added.branch, "momo/task-2");
         assert!(path.join("apps/web/a.txt").exists());
         assert!(
             path.join("README.md").exists(),
@@ -2073,6 +2208,88 @@ mod add_tests {
         );
         assert!(!path.join("docs").exists());
         assert!(!used.exists());
+    }
+
+    /// Worktrees go to `<root>/<repo>/<name>` with no omp asked; a second repository with the same folder name gets
+    /// `<repo>-<hash7>`, and each keeps its own folder from then on.
+    #[tokio::test]
+    async fn two_repositories_with_one_folder_name_get_a_folder_each() {
+        let first = monorepo("same-a");
+        let base = first.with_file_name("other");
+        let second = base.join("repo");
+        repo_at(&second);
+        let root = first.with_file_name("workspaces");
+        let added = add(params(&first, None, Vec::new()), Scope::detached())
+            .await
+            .unwrap();
+        assert_eq!(PathBuf::from(&added.path), root.join("repo").join("task"));
+        assert_eq!(added.branch, "momo/task");
+        let real_first = super::super::branches::real(first.to_str().unwrap()).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(root.join("repo").join(crate::paths::REPO_MARK))
+                .unwrap()
+                .trim(),
+            real_first
+        );
+        let mut other = params(&second, None, Vec::new());
+        other.root = root.to_str().unwrap().to_owned();
+        let added = add(other, Scope::detached()).await.unwrap();
+        let real_second = super::super::branches::real(second.to_str().unwrap()).unwrap();
+        let hashed = root.join(format!("repo-{}", crate::paths::repo_hash(&real_second)));
+        assert_eq!(PathBuf::from(&added.path), hashed.join("task"));
+        // Each repository finds its own folder again, and a lookup makes nothing.
+        assert_eq!(
+            repo_workspace(&root, &real_first, false).unwrap(),
+            Some(root.join("repo"))
+        );
+        assert_eq!(
+            repo_workspace(&root, &real_second, false).unwrap(),
+            Some(hashed)
+        );
+        let third = base.join("unknown");
+        assert_eq!(
+            repo_workspace(&root, third.to_str().unwrap(), false).unwrap(),
+            None
+        );
+        assert!(!root.join("unknown").exists());
+        let again = add(params(&first, None, Vec::new()), Scope::detached())
+            .await
+            .unwrap();
+        assert_eq!(PathBuf::from(&again.path), root.join("repo").join("task-2"));
+    }
+
+    /// A folder of that name with someone else's files, or a link, is never taken over.
+    #[test]
+    fn a_folder_with_unmarked_files_or_a_link_is_passed_over() {
+        let dir = std::env::temp_dir().join(format!("momo-core-wt-held-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let root = dir.join("workspaces");
+        std::fs::create_dir_all(root.join("app")).unwrap();
+        std::fs::write(root.join("app").join("notes.txt"), "mine").unwrap();
+        let primary = dir.join("work").join("app");
+        let primary = primary.to_str().unwrap();
+        let hashed = root.join(format!("app-{}", crate::paths::repo_hash(primary)));
+        assert_eq!(
+            repo_workspace(&root, primary, true).unwrap(),
+            Some(hashed.clone())
+        );
+        assert_eq!(
+            std::fs::read_to_string(root.join("app").join("notes.txt")).unwrap(),
+            "mine"
+        );
+        assert!(!root.join("app").join(crate::paths::REPO_MARK).exists());
+        let elsewhere = dir.join("elsewhere");
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        let linked = dir.join("linked-root");
+        std::fs::create_dir_all(&linked).unwrap();
+        let other = dir.join("work").join("lib");
+        let other = other.to_str().unwrap();
+        if crate::fs::disk::test_symlink(&elsewhere, &linked.join("lib")) {
+            let hashed = linked.join(format!("lib-{}", crate::paths::repo_hash(other)));
+            assert_eq!(repo_workspace(&linked, other, true).unwrap(), Some(hashed));
+            assert!(!elsewhere.join(crate::paths::REPO_MARK).exists());
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
@@ -2083,8 +2300,8 @@ mod add_tests {
             .err()
             .unwrap();
         assert_eq!(fault.code, "worktree_create_failed");
-        assert!(!primary.with_file_name("wt").exists());
-        let branches = sh(&primary, &["branch", "--list", "omp/gui/*"]);
+        assert!(!primary.with_file_name("workspaces").exists());
+        let branches = sh(&primary, &["branch", "--list", "momo/*"]);
         assert!(branches.is_empty(), "{branches}");
     }
 

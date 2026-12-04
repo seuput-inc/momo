@@ -1,6 +1,7 @@
 /**
- * Orphaned worktrees: the linked worktrees Momo made (`<worktree root>/gui-<name>-<hash7>`) that no open session
- * uses, each with what git says about its work, and the removal of the ones that hold nothing the user could lose.
+ * Orphaned worktrees: the linked worktrees Momo made (`~/momo/workspaces/<repo>/<name>`, and an older Momo's
+ * `~/.omp/wt/gui-<name>-<hash7>`) that no open session uses, each with what git says about its work, and the removal
+ * of the ones that hold nothing the user could lose.
  *
  * Local only: git runs on the computer this module runs on, which is where a paired device's tab answers too (local
  * handlers run where the tab's omp runs). The listing and the removal read the repository again each time; the
@@ -9,37 +10,47 @@
  * `git worktree remove` deletes ignored files without asking, so one holding ignored files no other copy has stays
  * (the core's `removal_risk`); nothing is saved first. The caller's `prepare` (`guardBeforeRemove`) may keep it too.
  *
- * The core (`native/momo/crates/core/src/git/orphans.rs`) discovers repositories under stock's roots, selects
- * candidates, reads their state and runs the removal's git steps. Main asks stock for its root, resolves that root
- * on fenced files during candidate selection, and owns the live open folders, repository lock, removal claim,
- * `prepare`, removable states and refusals.
+ * The core (`native/momo/crates/core/src/git/orphans.rs`) discovers repositories under both worktree folders, selects
+ * candidates, reads their state and runs the removal's git steps. Main resolves both folders (`momoWorktreeRoots`) on
+ * fenced files during candidate selection, and owns the live open folders, repository lock, removal claim, `prepare`,
+ * removable states and refusals. No omp is asked.
  *
- * `sweepLandedWorktrees` runs the same rule over every repository with a worktree under stock's worktree root, as
- * part of disk care (`src/main/disk/care.ts`): what the Work tree view's cleanup would offer goes by itself, branch kept.
+ * `sweepLandedWorktrees` runs the same rule over every repository with a worktree Momo made, as part of disk care
+ * (`src/main/disk/care.ts`): what the Work tree view's cleanup would offer goes by itself, branch kept.
  */
 
-import * as os from "node:os";
-import * as path from "node:path";
 import type { OrphanWorktreeState, RpcOrphanWorktree, RpcOrphanWorktrees, RpcSafeRemoval } from "../shared/rpc-types";
 import { REMOTE_COPY_MS, REMOTE_COPY_ROUNDS } from "./agent-control/branches";
 import { CoreError } from "./core/process";
 import { KeepWorktree } from "./disk/saved-worktrees";
 import { fs } from "./fenced-fs";
 import { primaryRoot, repoRoot } from "./local/git/changes";
-import { coreGit, coreHeld, withRepoLock } from "./local/git/exec";
-import { stockWorktreeLocation } from "./local/git/worktree";
-import { type BridgeClient, LocalCommandError } from "./local/types";
+import { coreGit, withRepoLock } from "./local/git/exec";
+import { LocalCommandError } from "./local/types";
+import { legacyWorktreesRoot, momoWorkspacesRoot } from "./momo-paths";
 import { realFolder, withRemovalClaim } from "./worktree-removals";
 
 export interface OrphanDeps {
-	bridge: Pick<BridgeClient, "request">;
 	/** The folders open sessions run in (tabs of this computer and tabs it hosts for paired devices). */
 	openFolders(): readonly string[];
 	/**
-	 * Project folders this computer knows (the sidebar's list, removed ones included): a repository whose own
-	 * `worktree.base` keeps its worktrees outside stock's global root is found through them.
+	 * Project folders this computer knows (the sidebar's list, removed ones included): where disk care looks for
+	 * linked worktrees made by hand.
 	 */
 	projects?(): readonly string[];
+}
+
+/** The real paths of the folders Momo's worktrees are in (core `orphans::Roots`); a missing one is null. */
+interface Roots {
+	workspaces: string | null;
+	legacy: string | null;
+}
+
+async function realRoots(): Promise<Roots> {
+	const [workspaces, legacy] = await Promise.all(
+		[momoWorkspacesRoot(), legacyWorktreesRoot()].map(root => fs.realpath(root).catch(() => null)),
+	);
+	return { workspaces, legacy };
 }
 
 let openFoldersSource: (() => readonly string[]) | null = null;
@@ -74,6 +85,7 @@ interface Candidate {
 
 interface Candidates {
 	primary: string;
+	/** `~/momo/workspaces`, as the person reads where Momo's worktrees are. */
 	root: string;
 	candidates: Candidate[];
 	/** Momo's worktrees an open session uses. */
@@ -84,12 +96,12 @@ interface Candidates {
 async function candidatesOf(cwd: string, deps: OrphanDeps, only?: string): Promise<Candidates> {
 	if (!(await repoRoot(cwd))) throw new LocalCommandError(`Not a git repository: ${cwd}`, "not_a_repo");
 	const primary = await primaryRoot(cwd);
-	const location = await stockWorktreeLocation(deps.bridge, primary);
-	const root = await fs.realpath(location.root).catch(() => null);
-	if (!root) return { primary, root: location.root, candidates: [], inUse: [] };
+	const roots = await realRoots();
+	const root = roots.workspaces ?? momoWorkspacesRoot();
+	if (!roots.workspaces && !roots.legacy) return { primary, root, candidates: [], inUse: [] };
 	const found = await coreGit<Pick<Candidates, "candidates" | "inUse">>(
 		"git.orphanCandidates",
-		{ primary, root, open: deps.openFolders().map(realFolder), only },
+		{ primary, roots, open: deps.openFolders().map(realFolder), only },
 		1,
 	);
 	return { primary, root, ...found };
@@ -124,7 +136,7 @@ export async function linkedWorktrees(cwd: string): Promise<Array<{ path: string
 	const found = await coreGit<{ candidates: Array<{ path: string; branch?: string | null }> }>(
 		"git.orphanCandidates",
 		// A locked worktree is measured and listed too (its lock keeps it from every removal, not from the panel).
-		{ primary: await primaryRoot(cwd), root: null, open: [], includeLocked: true },
+		{ primary: await primaryRoot(cwd), roots: null, open: [], includeLocked: true },
 		1,
 	);
 	return found.candidates.map(candidate => ({ path: candidate.path, branch: candidate.branch ?? null }));
@@ -139,7 +151,7 @@ export async function linkedWorktrees(cwd: string): Promise<Array<{ path: string
 export async function linkedWorktreePaths(cwd: string, deps: OrphanDeps): Promise<string[]> {
 	const found = await coreGit<Pick<Candidates, "candidates">>(
 		"git.orphanCandidates",
-		{ primary: await primaryRoot(cwd), root: null, open: deps.openFolders().map(realFolder) },
+		{ primary: await primaryRoot(cwd), roots: null, open: deps.openFolders().map(realFolder) },
 		1,
 	);
 	return found.candidates.map(candidate => candidate.path);
@@ -181,7 +193,7 @@ export async function removeOrphanWorktree(
 			if (wanted && inUse.includes(wanted))
 				throw new LocalCommandError(`${wanted} is in use by an open session; nothing was removed.`, "in_use");
 			throw new LocalCommandError(
-				`${worktreePath || "(no path)"} is not an orphaned worktree of this repository: it is in use, outside the worktree root, not made by Momo, or already gone.`,
+				`${worktreePath || "(no path)"} is not an orphaned worktree of this repository: it is in use, outside Momo's worktree folders, not made by Momo, or already gone.`,
 				"not_orphan",
 			);
 		}
@@ -228,18 +240,19 @@ export async function removeOrphanWorktree(
 }
 
 /**
- * Stock's global worktree root (`worktree.base`) and the primary checkouts its `gui-` folders belong to, plus each
- * known project whose own `worktree.base` puts its worktrees in another folder holding `gui-` folders. A folder git
- * cannot place (a removed repository, a stray directory) holds nothing a rule may judge.
- * `known`: every repository this computer knows, those plus each known project's, whether or not it has a `gui-`
- * folder: where disk care looks for linked worktrees made by hand (`linkedWorktreePaths`).
+ * The primary checkouts of the repositories with a worktree folder Momo made (`~/momo/workspaces/<repo>/<name>`, an
+ * older Momo's `~/.omp/wt/gui-…`); `root` is `~/momo/workspaces`. A folder git cannot place (a removed repository, a
+ * stray directory) holds nothing a rule may judge.
+ * `known`: every repository this computer knows, those plus each known project's, whether or not it has a worktree
+ * folder of Momo's: where disk care looks for linked worktrees made by hand (`linkedWorktreePaths`).
  */
 export async function orphanRepositories(
 	deps: OrphanDeps,
 ): Promise<{ root: string; repos: string[]; known: string[] }> {
-	const { root } = await stockWorktreeLocation(deps.bridge, os.homedir());
-	// The root has no known entry count. Allow the disk-care walk an hour; each git still has its own timeout.
-	const found = await coreGit<string[]>("git.orphanRepositories", { root }, 60).catch((error: unknown) => {
+	const roots = await realRoots();
+	const root = roots.workspaces ?? momoWorkspacesRoot();
+	// The folders have no known entry count. Allow the disk-care walk an hour; each git still has its own timeout.
+	const found = await coreGit<string[]>("git.orphanRepositories", { roots }, 60).catch((error: unknown) => {
 		if (error instanceof CoreError) throw error; // A lost scan has no trustworthy partial result.
 		return []; // No git runner.
 	});
@@ -251,23 +264,12 @@ export async function orphanRepositories(
 			{ cwd: folder },
 			1,
 		).catch(() => null);
-		if (!project) continue;
-		const { primary, real } = project;
-		known.add(real);
-		if (repos.has(real)) continue;
-		const own = await stockWorktreeLocation(deps.bridge, primary).catch(() => null);
-		if (!own || path.resolve(own.root) === path.resolve(root)) continue;
-		const withEntries = await coreHeld<string | null>(
-			"git.orphanProjectWithEntries",
-			{ root: own.root, primary },
-			60_000,
-		).catch(() => null);
-		if (withEntries) repos.add(withEntries);
+		if (project) known.add(project.real);
 	}
 	return { root, repos: [...repos], known: [...known] };
 }
 
-/** Every repository's orphaned worktrees under stock's worktree root, read once; a listing that failed says why. */
+/** Every repository's orphaned worktrees in Momo's worktree folders, read once; a listing that failed says why. */
 export interface OrphanListing {
 	root: string;
 	repos: { repo: string; worktrees: RpcOrphanWorktree[]; error?: string }[];

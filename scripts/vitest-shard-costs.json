@@ -106,7 +106,6 @@
 		"src/main/bridge-advisor-stats-stock.test.ts": 3.1,
 		"src/main/worktree-orphans.test.ts": 3.1,
 		"src/main/bridge-context-hook-stock.test.ts": 3.1,
-		"src/main/stock-helper-worktrees.test.ts": 3.1,
 		"src/main/bridge-usage-live-stock.test.ts": 3.1,
 		"src/main/remote/transport.test.ts": 3,
 		"src/main/session-launch-parity.test.ts": 3,

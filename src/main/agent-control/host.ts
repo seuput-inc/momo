@@ -54,6 +54,7 @@ import type {
 	SessionInfo,
 } from "../../shared/ipc-types";
 import { IPC_COMMANDS } from "../../shared/ipc-types";
+import { AGENT_BRANCH_PREFIX } from "../../shared/project-origin";
 import { MAX_RPC_COMMAND_TIMEOUT_MS } from "../../shared/rpc-client";
 import {
 	type AgentMessage,
@@ -73,7 +74,7 @@ import type { HostBotsRoomPost, HostBotsUpdate } from "../bots";
 import { CoreError, core } from "../core/process";
 import { deletedSessions } from "../deleted-sessions";
 import { discardOpenedWorktree } from "../disk/saved-worktrees";
-import { createWorktree, tablessWorktreeBridge, WORKTREE_COMMAND_BUDGETS_MS } from "../local/git/worktree";
+import { createWorktree, WORKTREE_COMMAND_BUDGETS_MS } from "../local/git/worktree";
 import { describePreparation, MERGE_HOOKS_BUDGET_MS, SETUP_TIMEOUT_MS } from "../local/git/worktree-seed";
 import {
 	GIT_METHODS,
@@ -135,7 +136,7 @@ import {
 
 /** A confirmation card waits for the person this long. */
 export const CARD_TIMEOUT_MS = 10 * 60_000;
-const WORKTREE_PREFIX = "omp/agent/";
+const WORKTREE_PREFIX = AGENT_BRANCH_PREFIX;
 /** A receiver's bridge answers which messages its journal holds within this (a socket request, no omp command queue). */
 const SENT_MARKS_TIMEOUT_MS = 8_000;
 /** After a new session's first prompt was answered, long enough for its turn to reach the relaunch marker. */
@@ -382,7 +383,7 @@ function gitRef(worktree: WorktreeRef): WorktreeRef {
 	return { path: worktree.path, branch: worktree.branch, baseCwd: worktree.baseCwd };
 }
 
-/** `omp/agent/<name>` from a branch the agent chose: the prefix (through the last `/`) and the name. */
+/** `momo/agent/<name>` from a branch the agent chose: the prefix (through the last `/`) and the name. */
 export function splitBranch(branch: string | undefined, slug: string): { branchPrefix: string; name: string } {
 	if (!branch) return { branchPrefix: WORKTREE_PREFIX, name: slug };
 	const at = branch.lastIndexOf("/");
@@ -1179,7 +1180,7 @@ export class AgentControlRuntime {
 		input: WorktreeInput,
 		itemTab?: string,
 	): Promise<RpcWorktreeCreateResult> {
-		if (!device) return createWorktree(input.baseCwd, input, tablessWorktreeBridge);
+		if (!device) return createWorktree(input.baseCwd, input);
 		const reply = await this.#remote().request<unknown>(
 			device,
 			itemTab ? "host.item.worktree" : GIT_METHODS.worktreeCreate,

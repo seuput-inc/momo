@@ -1,10 +1,12 @@
 /**
  * `worktree_create` / `worktree_remove` (port of fork rpc-worktree.ts). The gits and their rules (base and branch
  * checks, `worktree add` and its branch rollback, the checks before a removal, the removal) run in the core process
- * (`native/momo/crates/core/src/git/worktree.rs`). Main gets stock's worktree root and repo hash through the
- * bridge and holds the repository lock while the core selects a free name and creates the checkout.
- * Collisions suffix `-2..-100` on the folder and on generated branch names. Removal keeps the branch and
- * requires a linked checkout registered by git under the canonical root.
+ * (`native/momo/crates/core/src/git/worktree.rs`). A worktree goes to `~/momo/workspaces/<repo>/<name>`
+ * (`momoWorkspacesRoot`; the core picks `<repo>`, or `<repo>-<hash7>` when another repository holds that name), so
+ * no omp is asked and a tab on any backend makes one; main holds the repository lock while the core selects a free
+ * name and creates the checkout. Collisions suffix `-2..-100` on the folder and on generated branch names. Removal
+ * keeps the branch and requires a linked checkout registered by git under `~/momo/workspaces` or, for an older
+ * Momo's worktree, `~/.omp/wt`.
  * Kept over stock createSessionWorktree: GUI names/baseRef differ and never carry
  * uncommitted changes. Removal deliberately retains branches; session exit safety
  * still runs in main after omp has gone, unlike stock removeExitWorktrees.
@@ -13,12 +15,13 @@
 import { randomUUID } from "node:crypto";
 import * as path from "node:path";
 import type { RemovalIdentity, RemovalWork } from "../../../shared/ipc-types";
+import { isWorkspaceWorktreeFolder } from "../../../shared/momo-paths";
 import type { RpcWorktreeCreateResult, WorktreeBaseFetch } from "../../../shared/rpc-types";
 import { GUI_WORKTREE_BRANCH_PREFIX, worktreeBranchPrefix } from "../../../shared/worktree-branch";
 import { CoreError, core } from "../../core/process";
+import { momoWorkspacesRoot, momoWorktreeRoots } from "../../momo-paths";
 import { currentStepSignal, SerialChain, trackEffect } from "../../serial-chain";
-import { stockHelperRequest } from "../../stock-helper";
-import { type BridgeClient, LocalCommandError } from "../types";
+import { LocalCommandError } from "../types";
 import { primaryRoot, repoRoot } from "./changes";
 import { coreGit, coreHeld, DEFAULT_TIMEOUT_MS, gitRunner, withRepoLock } from "./exec";
 import { worktreeSlug } from "./parse";
@@ -48,15 +51,15 @@ const CREATE_REQUEST_KEEP_MS = 10 * 60_000;
  * the work still lands.
  */
 export const WORKTREE_COMMAND_BUDGETS_MS = {
-	// Planning (its fetch of the remote default branch included), stock's location, waiting for the lock and every
-	// attempt share one cancellable step.
+	// Planning (its fetch of the remote default branch included), waiting for the lock and every attempt share one
+	// cancellable step.
 	worktree_create: PLAN_AND_ADD_MS + WORKTREE_PREPARE_BUDGET_MS,
 	// The seed and setup of a worktree `worktree_create {prepare: false}` made (the new task sheet's own step).
 	worktree_prepare: 2 * DEFAULT_TIMEOUT_MS + WORKTREE_PREPARE_BUDGET_MS,
 	worktree_prefetch: PLAN_ROUNDS * DEFAULT_TIMEOUT_MS + BASE_FETCH_TIMEOUT_MS,
 	// Repo root, primary root, status, the archive hook, prune, and `worktree remove` itself.
 	worktree_remove: 4 * DEFAULT_TIMEOUT_MS + SETUP_TIMEOUT_MS + WORKTREE_REMOVE_TIMEOUT_MS,
-	// Stock's location and the core's read of who the checkout is and its work.
+	// The core's read of who the checkout is and its work.
 	worktree_removal_preview: 5 * DEFAULT_TIMEOUT_MS,
 } as const;
 
@@ -83,24 +86,6 @@ export async function worktreeGit<T>(method: string, params: object, rounds: num
 			throw new LocalCommandError(error.message, error.code);
 		throw error;
 	}
-}
-
-/** Main cannot import pi-utils' Bun hash or its live worktree.base override. */
-export async function stockWorktreeLocation(
-	bridge: Pick<BridgeClient, "request">,
-	primaryRoot: string,
-): Promise<{ root: string; hash: string }> {
-	const location = await bridge.request<{ root: string; hash: string }>("git.worktree_location", { primaryRoot });
-	if (
-		!location ||
-		typeof location.root !== "string" ||
-		!path.isAbsolute(location.root) ||
-		typeof location.hash !== "string" ||
-		!/^[0-9a-f]{7}$/.test(location.hash)
-	) {
-		throw new Error("omp returned an invalid worktree location");
-	}
-	return location;
 }
 
 /** The branch a worktree gets when the caller names it (`RpcCommand` `worktree_create.branch`), or undefined when malformed. */
@@ -194,10 +179,9 @@ export async function renameUnpushedBranch(cwd: string, from: string, to: string
 export function createWorktree(
 	sessionCwd: string,
 	input: CreateInput & { request?: { caller: string; id: string } },
-	bridge: Pick<BridgeClient, "request">,
 ): Promise<RpcWorktreeCreateResult> {
 	const { request, ...args } = input;
-	if (!request) return createWorktreeOnce(sessionCwd, args, bridge);
+	if (!request) return createWorktreeOnce(sessionCwd, args);
 	const now = Date.now();
 	for (const [key, entry] of createRequests) if (now - entry.at > CREATE_REQUEST_KEEP_MS) createRequests.delete(key);
 	const key = `${request.caller}:${request.id}`;
@@ -217,7 +201,7 @@ export function createWorktree(
 			new LocalCommandError("This request id was used for a different worktree", "invalid_request"),
 		);
 	}
-	const made = createWorktreeOnce(sessionCwd, args, bridge);
+	const made = createWorktreeOnce(sessionCwd, args);
 	const entry = { args: argsKey, made, at: Number.POSITIVE_INFINITY };
 	createRequests.set(key, entry);
 	made.then(
@@ -236,13 +220,9 @@ export function prefetchWorktreeBase(cwd: string): Promise<WorktreeBaseFetch | n
 	return worktreeGit("git.worktreePrefetch", { cwd }, PLAN_ROUNDS, BASE_FETCH_TIMEOUT_MS);
 }
 
-async function createWorktreeOnce(
-	sessionCwd: string,
-	input: CreateInput,
-	bridge: Pick<BridgeClient, "request">,
-): Promise<RpcWorktreeCreateResult> {
+async function createWorktreeOnce(sessionCwd: string, input: CreateInput): Promise<RpcWorktreeCreateResult> {
 	const step = new SerialChain({ name: "worktree create", maxStepMs: PLAN_AND_ADD_MS });
-	const { primary, made, base } = await step.run(() => planAndAdd(sessionCwd, input, bridge), input.name);
+	const { primary, made, base } = await step.run(() => planAndAdd(sessionCwd, input), input.name);
 	const setup =
 		input.prepare === false ? null : await runWorktreeHook("setup", { primary, worktree: made.path, cwd: made.path });
 	return { ...made, ...(base ? { base } : {}), ...(setup ? { setup } : {}) };
@@ -263,7 +243,7 @@ export async function prepareCreatedWorktree(
 	return prepareWorktree(primary, worktreePath, true, waitId);
 }
 
-async function planAndAdd(sessionCwd: string, input: CreateInput, bridge: Pick<BridgeClient, "request">) {
+async function planAndAdd(sessionCwd: string, input: CreateInput) {
 	const slug = worktreeSlug(input.name);
 	if (!slug) {
 		throw new LocalCommandError(
@@ -304,9 +284,9 @@ async function planAndAdd(sessionCwd: string, input: CreateInput, bridge: Pick<B
 		PLAN_ROUNDS,
 		BASE_FETCH_TIMEOUT_MS,
 	);
-	const { root, hash } = await stockWorktreeLocation(bridge, primary);
-	// Only a worktree's folder name can collide; the core compares the full path.
-	const taken = (await recordedFolders().catch(() => [])).filter(folder => path.basename(folder).startsWith("gui-"));
+	const root = momoWorkspacesRoot();
+	// Only a folder of the worktrees folder can collide; the core compares the full path.
+	const taken = (await recordedFolders().catch(() => [])).filter(isWorkspaceWorktreeFolder);
 
 	const id = randomUUID();
 	const signal = currentStepSignal();
@@ -324,7 +304,6 @@ async function planAndAdd(sessionCwd: string, input: CreateInput, bridge: Pick<B
 			primary,
 			baseCwd,
 			root,
-			hash,
 			slug,
 			branchPrefix,
 			startPoint,
@@ -363,16 +342,6 @@ async function planAndAdd(sessionCwd: string, input: CreateInput, bridge: Pick<B
 	}
 }
 
-/**
- * What names a worktree made without a calling tab of this computer (an agent on another computer opening a
- * session here): the stock helper's `git.worktree_location` (stock-helper/worktrees.ts), the same stock
- * `worktree.base` and repo hash a tab's bridge answers `worktree_create` with, read from the repository's config.
- * No session of this computer needs to run.
- */
-export const tablessWorktreeBridge: Pick<BridgeClient, "request"> = {
-	request: <T>(method: string, params?: unknown) => stockHelperRequest<T>(method, params),
-};
-
 /** Who a checkout is and the work a forced close would remove, as the core reads them for that close. */
 export interface PinnedRemoval {
 	identity: RemovalIdentity;
@@ -384,15 +353,15 @@ export interface PinnedRemoval {
  * Force delete approves exactly it (`removeWorktree`). Refused as a forced close is (outside the root, no longer on the
  * tab's `branch`, an ignored file no other copy holds, a submodule, a saved branch).
  */
-export async function previewWorktreeRemoval(
-	input: { path: string; branch?: string },
-	bridge: Pick<BridgeClient, "request">,
-	sessionCwd: string,
-): Promise<PinnedRemoval> {
-	const { root } = await stockWorktreeLocation(bridge, path.resolve(sessionCwd));
+export async function previewWorktreeRemoval(input: { path: string; branch?: string }): Promise<PinnedRemoval> {
 	const cleared = await worktreeGit<{ expect: RemovalIdentity; work: RemovalWork }>(
 		"git.worktreeRemoval",
-		{ path: input.path, root, force: true, ...(input.branch ? { branch: input.branch } : {}) },
+		{
+			path: input.path,
+			roots: momoWorktreeRoots(),
+			force: true,
+			...(input.branch ? { branch: input.branch } : {}),
+		},
 		4,
 	);
 	return { identity: cleared.expect, work: cleared.work };
@@ -412,23 +381,24 @@ function sameWork(now: RemovalWork, approved: RemovalWork): boolean {
  * a force without them, a checkout that is someone else now, or any file saved, changed or staged since keeps it
  * (`approval_changed`, and the dialog reads again). An ignored file no other copy holds, a submodule, a branch an
  * earlier Momo saved work to, or a checkout no longer on the tab's `branch` keeps it either way
- * (`worktree_remove_failed`). Only checkouts under the worktree root qualify, never the user's own clone.
+ * (`worktree_remove_failed`). Only checkouts under Momo's worktree folders (`momoWorktreeRoots`) qualify, never the
+ * user's own clone.
  */
-export async function removeWorktree(
-	input: {
-		path: string;
-		force?: boolean;
-		branch?: string;
-		approvedIdentity?: RemovalIdentity;
-		approvedWork?: RemovalWork;
-	},
-	bridge: Pick<BridgeClient, "request">,
-	sessionCwd: string,
-): Promise<{ removed: true }> {
-	const { root } = await stockWorktreeLocation(bridge, path.resolve(sessionCwd));
+export async function removeWorktree(input: {
+	path: string;
+	force?: boolean;
+	branch?: string;
+	approvedIdentity?: RemovalIdentity;
+	approvedWork?: RemovalWork;
+}): Promise<{ removed: true }> {
 	const cleared = await worktreeGit<{ primary: string; path: string; expect: RemovalIdentity; work: RemovalWork }>(
 		"git.worktreeRemoval",
-		{ path: input.path, root, force: input.force === true, ...(input.branch ? { branch: input.branch } : {}) },
+		{
+			path: input.path,
+			roots: momoWorktreeRoots(),
+			force: input.force === true,
+			...(input.branch ? { branch: input.branch } : {}),
+		},
 		4,
 	);
 	const { approvedIdentity, approvedWork } = input;

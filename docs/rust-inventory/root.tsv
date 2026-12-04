@@ -463,7 +463,6 @@ src/main/stock-helper-history.test.ts	tooling	-	Vitest suite: stock helper histo
 src/main/stock-helper-images.test.ts	tooling	-	Vitest suite: turns a BMP and an AVIF into a format models take, and refuses bytes that are no picture.
 src/main/stock-helper-memory.test.ts	tooling	-	Vitest suite: memory.promptFacts.
 src/main/stock-helper-sessions.test.ts	tooling	-	Vitest suite: stock helper first-prompt fill.
-src/main/stock-helper-worktrees.test.ts	tooling	-	Vitest suite: answers stock's worktree base and repo hash, from the user's config and OMP_WORKTREE_DIR over it.
 src/main/stock-helper.test.ts	tooling	-	Vitest suite: StockHelper request timeout.
 src/main/stock-helper.ts	mixed	2	Stock lanes, worker scheduling, install stamp paths and recycling are in core/src/stock. Main still gets the installed omp and login PATH, strips inherited control variables and synchronously refuses requests while omp is unavailable.
 src/main/subagent-frames.test.ts	tooling	-	Vitest suite: createSubagentFrameBatcher.
