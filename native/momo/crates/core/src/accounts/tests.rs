@@ -855,6 +855,410 @@ fn orchestration_role_effort_is_kept_only_where_the_model_offers_it() {
     assert_eq!(read.effort.as_deref(), Some("high"));
 }
 
+/// Claude Code 2.1.336's copy of the account's server catalog (`cache/model-catalog/<org>-<hash>-cc.json`), in its
+/// real shape: the four newest models and four older ones, each with its versioned `name` and family `short_name`.
+fn claude_catalog_copy(fetched_at: u64) -> serde_json::Value {
+    let model = |id: &str, name: &str, short: &str, section: &str| {
+        json!({"id": id, "name": name, "short_name": short, "description": "For complex work", "section": section,
+            "capabilities": {"web_search": true},
+            "thinking": {"type": "effort", "effort_options": [{"id": "low", "name": "Low"}]},
+            "runtime": {"max_input_tokens": 1_000_000, "effort_levels": ["low", "medium", "high", "xhigh", "max"],
+                "family": short.to_lowercase()}})
+    };
+    let mut opus = model("claude-opus-5-5", "Opus 5.5", "Opus", "main");
+    opus["fast_mode"] = json!({"type": "toggle", "options": [{"id": "fast"}, {"id": "off"}]});
+    opus["min_claude_code_version"] = json!("2.1.280");
+    let mut newer = model("claude-opus-9", "Opus 9", "Opus", "main");
+    newer["min_claude_code_version"] = json!("9.0.0");
+    json!({"version": 2, "fetchedAt": fetched_at, "staleAt": fetched_at + 3_600_000, "catalog": {
+        "surface": "cc", "state": {}, "config": {"id": "cc", "models": [
+            opus,
+            model("claude-fable-5-2", "Fable 5.2", "Fable", "main"),
+            model("claude-sonnet-5-5", "Sonnet 5.5", "Sonnet", "main"),
+            model("claude-haiku-5-5", "Haiku 5.5", "Haiku", "main"),
+            model("claude-fable-5-1", "Fable 5.1", "Fable", "overflow"),
+            model("claude-haiku-4-5-20251001", "Haiku 4.5", "Haiku", "overflow"),
+            model("claude-sonnet-5", "Sonnet 5", "Sonnet", "overflow"),
+            model("claude-opus-5", "Opus 5", "Opus", "overflow"),
+            newer,
+        ],
+        "provider_alias_targets": {"opus": {"default": "claude-opus-5-5"},
+            "sonnet": {"default": "claude-sonnet-5-5"}}}}})
+}
+
+/// A refresh completes Claude Code's catalog from the account's newest catalog copy only when Claude Code answered
+/// from its built-in list. Its server catalog is the account's list as it is now: a model the copy still lists but the
+/// server left out (here Opus 4.1) never comes back, and a model the newest copy hides or dropped never comes back
+/// from an older copy either.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_claude_refresh_completes_only_a_builtin_list_from_the_newest_copy() {
+    let profile = tempfile::tempdir().unwrap();
+    let bin = tempfile::tempdir().unwrap();
+    let mut env = empty_discovery_env();
+    env.path_dirs.push(bin.path().into());
+    let registry = Arc::new(isolated_registry(profile.path()).with_discovery_env(env));
+    let dir = profile.path().join("accounts/claude_code/fixture");
+    fs::create_dir_all(dir.join("cache/model-catalog")).unwrap();
+    // The newest copy lists Opus 4.1 and hides Sonnet 4; an older one still lists the model the newest dropped.
+    let mut copy = claude_catalog_copy(1_796_310_639_609);
+    let models = copy["catalog"]["config"]["models"].as_array_mut().unwrap();
+    models.push(json!({"id": "claude-opus-4-1", "name": "Opus 4.1", "section": "overflow"}));
+    models.push(json!({"id": "claude-sonnet-4", "name": "Sonnet 4", "hidden": true}));
+    fs::write(
+        dir.join("cache/model-catalog/org-new-cc.json"),
+        copy.to_string(),
+    )
+    .unwrap();
+    fs::write(
+        dir.join("cache/model-catalog/org-old-cc.json"),
+        json!({"fetchedAt": 1, "catalog": {"config": {"models": [
+            {"id": "claude-sonnet-4", "name": "Sonnet 4"}, {"id": "claude-opus-3", "name": "Opus 3"}]}}})
+        .to_string(),
+    )
+    .unwrap();
+    let answer = bin.path().join("answer.json");
+    create_fake_cli_bin(
+        bin.path(),
+        "claude",
+        &format!(
+            "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 2.1.336; exit 0; fi\nread -r req && cat '{}'\n",
+            answer.display()
+        ),
+    );
+    let respond = |models: serde_json::Value| {
+        fs::write(
+            &answer,
+            json!({"type": "control_response", "response": {"request_id": "catalog",
+                "response": {"models": models}}})
+            .to_string()
+                + "\n",
+        )
+        .unwrap();
+    };
+    fs::write(
+        registry.accounts_file(),
+        json!({"version": 2, "revision": 0, "accounts": [{
+            "id": "claude", "kind": "provider_cli",
+            "backend": {"kind": "provider_cli", "provider": "claude_code"},
+            "label": "Claude Code", "enabled": true,
+            "storageSpec": {"kind": "managed_cli_home", "isolated": true, "relative_dir": "claude_code/fixture",
+                "env_var": "CLAUDE_CONFIG_DIR", "secret_ref": "claude_code"},
+            "status": {"state": "ready"}, "createdAtMs": 1, "updatedAtMs": 1,
+            "cachedModels": [{"id": "claude-opus-5-5", "name": "Opus 5.5", "provider": "anthropic"}]}]})
+        .to_string(),
+    )
+    .unwrap();
+    let refresh = || async {
+        let mut rx = registry.start_catalog("claude".into(), true);
+        let result = rx.wait_for(Option::is_some).await.unwrap().clone().unwrap();
+        assert_eq!(result, Ok(()));
+        registry
+            .get_account("claude")
+            .unwrap()
+            .cached_models
+            .into_iter()
+            .map(|m| m.name)
+            .collect::<Vec<_>>()
+    };
+    let row = |value: &str, resolved: &str, name: &str| {
+        json!({"value": value, "resolvedModel": resolved, "displayName": name,
+            "description": format!("{name} · For complex work")})
+    };
+    // The server catalog: versioned names, Opus 4.1 retired.
+    respond(json!([
+        row("default", "claude-opus-5-5", "Default (recommended)"),
+        row("opus", "claude-opus-5-5", "Opus 5.5"),
+        row("fable", "claude-fable-5-2", "Fable 5.2"),
+        row("claude-opus-5", "claude-opus-5", "Opus 5"),
+    ]));
+    assert_eq!(refresh().await, ["Opus 5.5", "Fable 5.2", "Opus 5"]);
+    // The built-in list: family names alone, completed from the newest copy only.
+    respond(json!([
+        {"value": "default", "resolvedModel": "claude-opus-5-5", "displayName": "Default (recommended)",
+         "description": "Use the default model (currently Opus 5.5) · $4/$20 per Mtok"},
+        {"value": "opus", "resolvedModel": "claude-opus-5-5", "displayName": "Opus",
+         "description": "Opus 5.5 · Best for everyday, complex tasks"},
+        {"value": "claude-fable-5-2[1m]", "resolvedModel": "claude-fable-5-2", "displayName": "Fable",
+         "description": "Fable 5.2 · Most capable"},
+        {"value": "sonnet", "resolvedModel": "claude-sonnet-5-5", "displayName": "Sonnet",
+         "description": "Sonnet 5.5 · Efficient"},
+        {"value": "haiku", "resolvedModel": "claude-haiku-5-5", "displayName": "Haiku",
+         "description": "Haiku 5.5 · Fastest"},
+    ]));
+    assert_eq!(
+        refresh().await,
+        [
+            "Opus 5.5",
+            "Fable 5.2",
+            "Sonnet 5.5",
+            "Haiku 5.5",
+            "Fable 5.1",
+            "Haiku 4.5",
+            "Sonnet 5",
+            "Opus 5",
+            "Opus 4.1"
+        ]
+    );
+    // A newest copy that adds nothing still decides: the older copy's models stay out.
+    fs::write(
+        dir.join("cache/model-catalog/org-new-cc.json"),
+        json!({"fetchedAt": 1_796_400_000_000_u64, "catalog": {"config": {"models": [
+            {"id": "claude-opus-5-5", "name": "Opus 5.5"}]}}})
+        .to_string(),
+    )
+    .unwrap();
+    assert_eq!(
+        refresh().await,
+        ["Opus 5.5", "Fable 5.2", "Sonnet 5.5", "Haiku 5.5"]
+    );
+}
+
+/// A catalog v0.7.4 stored from an older Claude Code (no resolved ids, no description kept): its rows' ids are the bare
+/// aliases (`opus` "Opus"). The account's catalog copy names those aliases, so the first load after the update heals
+/// it to the versioned models, each alias still answering; a custom model option ("Work", no alias of the copy) beside
+/// a settled catalog completes nothing.
+#[test]
+fn a_stored_v074_alias_id_claude_catalog_heals_from_the_copy_alias_targets() {
+    let load = |stored: serde_json::Value| {
+        let profile = tempfile::tempdir().unwrap();
+        let dir = profile.path().join("accounts/claude_code/fixture");
+        fs::create_dir_all(dir.join("cache/model-catalog")).unwrap();
+        fs::write(
+            dir.join("cache/model-catalog/org-hash-cc.json"),
+            claude_catalog_copy(1_796_310_639_609).to_string(),
+        )
+        .unwrap();
+        let reg = AccountRegistry::new(profile.path());
+        fs::write(
+            reg.accounts_file(),
+            json!({"version": 2, "revision": 0, "accounts": [{
+                "id": "claude", "kind": "provider_cli",
+                "backend": {"kind": "provider_cli", "provider": "claude_code"},
+                "label": "Claude Code", "enabled": true,
+                "storageSpec": {"kind": "managed_cli_home", "isolated": true, "relative_dir": "claude_code/fixture",
+                    "env_var": "CLAUDE_CONFIG_DIR"},
+                "status": {"state": "ready"}, "createdAtMs": 1, "updatedAtMs": 1, "modelsSource": "live",
+                "modelsCliVersion": "2.1.336", "cachedModels": stored}]})
+            .to_string(),
+        )
+        .unwrap();
+        reg.list().unwrap().accounts[0].cached_models.clone()
+    };
+    let healed = load(json!([
+        {"id": "opus", "name": "Opus", "provider": "anthropic"},
+        {"id": "sonnet", "name": "Sonnet", "provider": "anthropic"},
+    ]));
+    let listed: Vec<(&str, &str)> = healed
+        .iter()
+        .map(|m| (m.id.as_str(), m.name.as_str()))
+        .collect();
+    assert_eq!(
+        listed,
+        [
+            ("claude-opus-5-5", "Opus 5.5"),
+            ("claude-sonnet-5-5", "Sonnet 5.5"),
+            ("claude-fable-5-2", "Fable 5.2"),
+            ("claude-haiku-5-5", "Haiku 5.5"),
+            ("claude-fable-5-1", "Fable 5.1"),
+            ("claude-haiku-4-5-20251001", "Haiku 4.5"),
+            ("claude-sonnet-5", "Sonnet 5"),
+            ("claude-opus-5", "Opus 5"),
+        ]
+    );
+    assert!(healed[0].answers_to("opus") && healed[1].answers_to("sonnet"));
+    let custom = load(json!([
+        {"id": "claude-opus-5-5", "name": "Opus 5.5", "provider": "anthropic"},
+        {"id": "my-custom-id", "name": "Work", "provider": "anthropic"},
+    ]));
+    let names: Vec<&str> = custom.iter().map(|m| m.name.as_str()).collect();
+    assert_eq!(names, ["Opus 5.5", "Work"]);
+}
+
+/// One catalog copy, two catalogs v0.7.4 stored from an older Claude Code under the bare alias `opus`: named "Opus"
+/// (the family of its target `claude-opus-5-5`) it heals to the versioned models; named "Work" (a custom name,
+/// `ANTHROPIC_DEFAULT_OPUS_MODEL_NAME=Work`) it is left as stored and takes nothing from the copy, also next to a
+/// default-named Sonnet row that does heal.
+#[test]
+fn a_stored_alias_row_heals_only_under_its_targets_family_name() {
+    let load = |rows: &[(&str, &str)]| {
+        let profile = tempfile::tempdir().unwrap();
+        let dir = profile.path().join("accounts/claude_code/fixture");
+        fs::create_dir_all(dir.join("cache/model-catalog")).unwrap();
+        fs::write(
+            dir.join("cache/model-catalog/org-hash-cc.json"),
+            claude_catalog_copy(1_796_310_639_609).to_string(),
+        )
+        .unwrap();
+        let reg = AccountRegistry::new(profile.path());
+        fs::write(
+            reg.accounts_file(),
+            json!({"version": 2, "revision": 0, "accounts": [{
+                "id": "claude", "kind": "provider_cli",
+                "backend": {"kind": "provider_cli", "provider": "claude_code"},
+                "label": "Claude Code", "enabled": true,
+                "storageSpec": {"kind": "managed_cli_home", "isolated": true, "relative_dir": "claude_code/fixture",
+                    "env_var": "CLAUDE_CONFIG_DIR"},
+                "status": {"state": "ready"}, "createdAtMs": 1, "updatedAtMs": 1, "modelsSource": "live",
+                "modelsCliVersion": "2.1.336",
+                "cachedModels": rows.iter().map(|(id, name)| json!({"id": id, "name": name, "provider": "anthropic"}))
+                    .collect::<Vec<_>>()}]})
+            .to_string(),
+        )
+        .unwrap();
+        reg.list().unwrap().accounts[0]
+            .cached_models
+            .iter()
+            .map(|m| (m.id.clone(), m.name.clone()))
+            .collect::<Vec<_>>()
+    };
+    let healed = load(&[("opus", "Opus")]);
+    assert_eq!(healed.len(), 8);
+    assert_eq!(healed[0], ("claude-opus-5-5".into(), "Opus 5.5".into()));
+    assert!(healed.iter().any(|(_, name)| name == "Fable 5.1"));
+    assert_eq!(
+        load(&[("opus", "Work")]),
+        [("opus".to_owned(), "Work".to_owned())]
+    );
+    // Only Opus was renamed: Sonnet heals, the Work row keeps its alias and its name.
+    let mixed = load(&[("opus", "Work"), ("sonnet", "Sonnet")]);
+    assert_eq!(mixed[0], ("opus".into(), "Work".into()));
+    assert_eq!(mixed[1], ("claude-sonnet-5-5".into(), "Sonnet 5.5".into()));
+    assert_eq!(mixed.iter().filter(|(id, _)| id == "opus").count(), 1);
+}
+
+/// A settled catalog (versioned names) loads as stored: the catalog copy completes only a v0.7.4 built-in one, so a
+/// model a server refresh left out is not brought back by the next start.
+#[test]
+fn a_settled_claude_catalog_loads_without_the_copy() {
+    let profile = tempfile::tempdir().unwrap();
+    let dir = profile.path().join("accounts/claude_code/fixture");
+    fs::create_dir_all(dir.join("cache/model-catalog")).unwrap();
+    fs::write(
+        dir.join("cache/model-catalog/org-hash-cc.json"),
+        claude_catalog_copy(1_796_310_639_609).to_string(),
+    )
+    .unwrap();
+    let reg = AccountRegistry::new(profile.path());
+    fs::write(
+        reg.accounts_file(),
+        json!({"version": 2, "revision": 0, "accounts": [{
+            "id": "claude", "kind": "provider_cli",
+            "backend": {"kind": "provider_cli", "provider": "claude_code"},
+            "label": "Claude Code", "enabled": true,
+            "storageSpec": {"kind": "managed_cli_home", "isolated": true, "relative_dir": "claude_code/fixture",
+                "env_var": "CLAUDE_CONFIG_DIR"},
+            "status": {"state": "ready"}, "createdAtMs": 1, "updatedAtMs": 1, "modelsSource": "live",
+            "cachedModels": [
+                {"id": "claude-opus-5-5", "name": "Opus 5.5", "provider": "anthropic", "aliases": ["opus"]},
+                {"id": "claude-sonnet-5-5", "name": "Sonnet 5.5", "provider": "anthropic"},
+            ],
+        }]})
+        .to_string(),
+    )
+    .unwrap();
+    let names: Vec<String> = reg.list().unwrap().accounts[0]
+        .cached_models
+        .iter()
+        .map(|m| m.name.clone())
+        .collect();
+    assert_eq!(names, ["Opus 5.5", "Sonnet 5.5"]);
+}
+
+/// The catalog Momo v0.7.4 stored on a computer whose Claude Code answered from its built-in list: four rows named
+/// by family alone and no older version. After the update it loads, before any refresh, as every versioned model the
+/// account's catalog copy lists, each once under its versioned name, and is written back that way; the names a chat
+/// may have saved (`default`, `opus`, `claude-fable-5-2[1m]`) still find their rows.
+#[test]
+fn a_stored_v074_family_only_claude_catalog_loads_with_every_version() {
+    let profile = tempfile::tempdir().unwrap();
+    let dir = profile.path().join("accounts/claude_code/fixture");
+    fs::create_dir_all(dir.join("cache/model-catalog")).unwrap();
+    // An older copy and the newest, beside the CLI's failure marker; the newest is read.
+    fs::write(
+        dir.join("cache/model-catalog/org-old-cc.json"),
+        json!({"fetchedAt": 1, "catalog": {"config": {"models": [
+            {"id": "claude-opus-4-6", "name": "Opus 4.6"}]}}})
+        .to_string(),
+    )
+    .unwrap();
+    fs::write(
+        dir.join("cache/model-catalog/org-hash-cc.json"),
+        claude_catalog_copy(1_796_310_639_609).to_string(),
+    )
+    .unwrap();
+    fs::write(
+        dir.join("cache/model-catalog/org-hash-cc.headless-failed.json"),
+        json!({"failedAt": 1_796_347_579_738_u64, "failures": 1}).to_string(),
+    )
+    .unwrap();
+    let reg = AccountRegistry::new(profile.path());
+    let efforts = json!(["low", "medium", "high", "xhigh", "max"]);
+    let stored = |id: &str, name: &str, aliases: &[&str]| {
+        json!({"id": id, "name": name, "provider": "anthropic", "reasoning": true,
+            "reasoningEfforts": efforts, "aliases": aliases})
+    };
+    fs::write(
+        reg.accounts_file(),
+        json!({"version": 2, "revision": 0, "accounts": [{
+            "id": "claude", "kind": "provider_cli",
+            "backend": {"kind": "provider_cli", "provider": "claude_code"},
+            "label": "Claude Code", "enabled": true,
+            "storageSpec": {"kind": "managed_cli_home", "isolated": true, "relative_dir": "claude_code/fixture",
+                "env_var": "CLAUDE_CONFIG_DIR"},
+            "status": {"state": "ready"}, "createdAtMs": 1, "updatedAtMs": 1, "modelsSource": "live",
+            "modelsRefreshedAt": 1_796_372_071_780_u64, "modelsCliVersion": "2.1.336",
+            "cachedModels": [
+                stored("claude-opus-5-5", "Opus", &["opus", "default"]),
+                stored("claude-fable-5-2", "Fable", &["claude-fable-5-2[1m]"]),
+                stored("claude-sonnet-5-5", "Sonnet", &["sonnet"]),
+                stored("claude-haiku-5-5", "Haiku", &["haiku"]),
+            ],
+        }]})
+        .to_string(),
+    )
+    .unwrap();
+    let listed = reg.list().unwrap();
+    let models = &listed.accounts[0].cached_models;
+    let names: Vec<(&str, &str)> = models
+        .iter()
+        .map(|m| (m.id.as_str(), m.name.as_str()))
+        .collect();
+    assert_eq!(
+        names,
+        [
+            ("claude-opus-5-5", "Opus 5.5"),
+            ("claude-fable-5-2", "Fable 5.2"),
+            ("claude-sonnet-5-5", "Sonnet 5.5"),
+            ("claude-haiku-5-5", "Haiku 5.5"),
+            ("claude-fable-5-1", "Fable 5.1"),
+            ("claude-haiku-4-5-20251001", "Haiku 4.5"),
+            ("claude-sonnet-5", "Sonnet 5"),
+            ("claude-opus-5", "Opus 5"),
+        ],
+        "Opus 9 needs a newer Claude Code than 2.1.336 and the older copy is not read"
+    );
+    for model in models {
+        assert!(
+            !["Opus", "Fable", "Sonnet", "Haiku"].contains(&model.name.as_str())
+                && !model.name.starts_with("Default"),
+            "{} is shown without its version",
+            model.id
+        );
+    }
+    assert!(models[0].answers_to("default") && models[0].answers_to("opus"));
+    assert!(models[1].answers_to("claude-fable-5-2[1m]"));
+    assert_eq!(models[4].reasoning_efforts.len(), 5);
+    let disk = fs::read_to_string(reg.accounts_file()).unwrap();
+    assert!(
+        disk.contains("\"Fable 5.1\"") && !disk.contains("\"name\":\"Opus\""),
+        "the healed catalog is written back"
+    );
+    // Loading it again changes nothing.
+    let again = AccountRegistry::new(profile.path()).list().unwrap();
+    assert_eq!(&again.accounts[0].cached_models, models);
+}
+
 /// A Claude Code catalog stored while the `default` alias named Opus 5.5 "Default (recommended)" loads as the model's
 /// own name, once, and is written back that way.
 #[test]

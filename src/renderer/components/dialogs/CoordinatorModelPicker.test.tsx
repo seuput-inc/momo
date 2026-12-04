@@ -424,6 +424,89 @@ describe("CoordinatorModelPicker", () => {
 		}
 	});
 
+	it("lists every Claude version under its own versioned name, never a bare family or Default row", async () => {
+		// The catalog the core now stores for Claude Code (2.1.336's server catalog, or its built-in family list
+		// completed from the account's catalog copy): one row per model id, `default`/`opus` kept as aliases.
+		const efforts = ["low", "medium", "high", "xhigh", "max"];
+		const claudeModel = (id: string, name: string, aliases?: string[]): AccountModelDescriptor => ({
+			id,
+			name,
+			provider: "anthropic",
+			reasoningEfforts: efforts,
+			...(aliases ? { aliases } : {}),
+		});
+		const claude: RegisteredAccount = {
+			...ACCOUNTS[0],
+			id: "acct_claude",
+			label: "Claude Code",
+			modelsSource: "live",
+			cachedModels: [
+				claudeModel("claude-opus-5-5", "Opus 5.5", ["opus", "default"]),
+				claudeModel("claude-fable-5-2", "Fable 5.2", ["claude-fable-5-2[1m]"]),
+				claudeModel("claude-sonnet-5-5", "Sonnet 5.5", ["sonnet"]),
+				claudeModel("claude-haiku-5-5", "Haiku 5.5", ["haiku"]),
+				claudeModel("claude-fable-5-1", "Fable 5.1"),
+				claudeModel("claude-haiku-4-5-20251001", "Haiku 4.5"),
+				claudeModel("claude-sonnet-5", "Sonnet 5"),
+				claudeModel("claude-opus-5", "Opus 5"),
+			],
+		} as RegisteredAccount;
+		const agy: RegisteredAccount = {
+			...ACCOUNTS[0],
+			id: "acct_agy",
+			backend: { kind: "provider_cli", provider: "antigravity" },
+			label: "Antigravity CLI",
+			createdAtMs: 5,
+			cachedModels: [{ id: "gemini-4-neon", name: "Gemini 4 Neon", provider: "google" }],
+		} as RegisteredAccount;
+		Reflect.set(window, "omp", {
+			accounts: { list: vi.fn(async () => ({ accounts: [claude, agy], revision: 1 })) },
+			orchestration: { get: vi.fn(async () => ({ config: emptyOrchestrationConfig(), revision: 1 })) },
+			tabs: { setSelection: vi.fn(async () => ({ ok: true })) },
+			rpc: { setThinkingLevel: vi.fn() },
+		});
+		useTabsStore.setState({ activeTabId: "tab-claude" });
+		// A chat saved on Claude Code's `default` alias.
+		useAccountsStore
+			.getState()
+			.recordTabSelection("tab-claude", { accountId: "acct_claude", modelId: "default", subProvider: null });
+		useUiStore.setState({ modelPickerOpen: true });
+		await mount();
+		await act(async () => {});
+
+		const rows = [...document.body.querySelectorAll("[data-model-option]")] as HTMLElement[];
+		const names = rows.map(row => row.textContent);
+		expect(names).toEqual([
+			"Opus 5.5",
+			"Fable 5.2",
+			"Sonnet 5.5",
+			"Haiku 5.5",
+			"Fable 5.1",
+			"Haiku 4.5",
+			"Sonnet 5",
+			"Opus 5",
+		]);
+		for (const name of names) {
+			expect(name).toMatch(/^(Opus|Fable|Sonnet|Haiku) \d+(\.\d+)?$/);
+			expect(name).not.toMatch(/Default/);
+		}
+		// The chat saved on `default` reads as Opus 5.5, the model it runs.
+		expect(rows.map(row => row.getAttribute("aria-selected"))).toEqual([
+			"true",
+			"false",
+			"false",
+			"false",
+			"false",
+			"false",
+			"false",
+			"false",
+		]);
+		// Provider tabs stay (two providers), with no raw id line or CLI badge under the list.
+		expect(document.body.querySelectorAll("[role=tab]").length).toBe(2);
+		expect(document.body.querySelector("[data-model-picker-detail]")).toBeNull();
+		expect(document.body.textContent).not.toContain("claude-opus-5-5");
+	});
+
 	it("opens with the model in use highlighted", async () => {
 		const agy: RegisteredAccount = {
 			...ACCOUNTS[0],

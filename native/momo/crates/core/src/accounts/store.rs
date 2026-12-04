@@ -1199,6 +1199,8 @@ impl AccountRegistry {
                 .models_refreshed_at
                 .is_some_and(|t| now_unix_ms().saturating_sub(t) < 15 * 60 * 1000);
         let mut version = None;
+        // Claude Code answered from its built-in list (its server catalog unreachable), not the account's catalog.
+        let mut builtin = false;
         let mut models = match session.backend {
             BackendId::DirectApi(p) => {
                 if fresh {
@@ -1253,7 +1255,10 @@ impl AccountRegistry {
                 } else {
                     None
                 };
-                super::live::cli(&binary, backend, cwd, &env, discovery.is_windows).await?
+                let (models, from_builtin) =
+                    super::live::cli(&binary, backend, cwd, &env, discovery.is_windows).await?;
+                builtin = from_builtin;
+                models
             }
         };
         let mut seen = std::collections::HashSet::new();
@@ -1282,6 +1287,14 @@ impl AccountRegistry {
                 }
             }
         }
+        // Only a built-in list is completed: a server catalog is the account's list as it is now, and a model it
+        // left out (retired, hidden) never comes back from an older copy.
+        if builtin
+            && acct.backend == BackendId::ProviderCli(ProviderCliKind::ClaudeCode)
+            && let Some(cache) = self.claude_cache_models(acct, version.as_deref())
+        {
+            models = super::models::complete_claude_catalog(models, &cache);
+        }
         acct.cached_models = models;
         acct.catalog = CatalogStamp {
             models_source: ModelsSource::Live,
@@ -1294,6 +1307,39 @@ impl AccountRegistry {
         drop(guard);
         super::ipc::notify_accounts_changed(self, None, None);
         Ok(true)
+    }
+
+    /// The newest copy Claude Code keeps of this account's server model catalog, in the account's own config dir
+    /// (`cache/model-catalog/*-cc.json`; `models::claude_cache_models`). The newest readable copy decides, even one
+    /// that adds no model: an older copy is never read in its place.
+    fn claude_cache_models(
+        &self,
+        account: &StoredAccount,
+        cli_version: Option<&str>,
+    ) -> Option<super::models::ClaudeCatalogCopy> {
+        if account.backend != BackendId::ProviderCli(ProviderCliKind::ClaudeCode) {
+            return None;
+        }
+        let dir =
+            resolve_isolated_dir_verified(&self.user_data, account.storage_spec.relative_dir()?)
+                .ok()?;
+        let catalogs =
+            verify_no_symlink_escape(&self.user_data, &dir.join("cache").join("model-catalog"))
+                .ok()?;
+        fs::read_dir(catalogs)
+            .ok()?
+            .flatten()
+            .filter(|entry| {
+                entry
+                    .file_name()
+                    .to_str()
+                    .is_some_and(|n| n.ends_with("-cc.json"))
+                    && entry.file_type().is_ok_and(|t| t.is_file())
+            })
+            .filter_map(|entry| {
+                super::models::claude_cache_models(fs::File::open(entry.path()).ok()?, cli_version)
+            })
+            .max_by_key(|copy| copy.fetched_at)
     }
 
     fn codex_models(&self, account: &StoredAccount) -> Option<Vec<AccountModelDescriptor>> {
@@ -1364,9 +1410,20 @@ impl AccountRegistry {
                 }
             }
             // A Claude Code catalog stored before its `default` alias was settled shows "Default (recommended)".
+            // A Claude Code catalog stored by v0.7.4 from the built-in list names its rows by family alone and lacks
+            // the older versions; it is completed once, and a settled catalog is left as stored.
             if acct.backend == BackendId::ProviderCli(ProviderCliKind::ClaudeCode) {
-                let models =
+                let copy =
+                    self.claude_cache_models(acct, acct.catalog.models_cli_version.as_deref());
+                let builtin = super::models::stored_claude_catalog_is_builtin(
+                    &acct.cached_models,
+                    copy.as_ref(),
+                );
+                let mut models =
                     super::models::settle_stored_claude_aliases(acct.cached_models.clone());
+                if builtin && let Some(copy) = &copy {
+                    models = super::models::complete_claude_catalog(models, copy);
+                }
                 if models != acct.cached_models {
                     acct.cached_models = models;
                     backfilled = true;
