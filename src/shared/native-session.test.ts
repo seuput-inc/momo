@@ -14,6 +14,30 @@ const handle = (backend: IpcAgentBackendId, nativeId: string, cwd?: unknown) => 
 });
 
 describe("nativeCliResume", () => {
+	it("takes no backend id this build does not know, on either side, even when the kinds match", () => {
+		const unknown = { kind: "provider_cli", provider: "cursor" } as unknown as IpcAgentBackendId;
+		const bare = { kind: "provider_cli" } as unknown as IpcAgentBackendId;
+		expect(nativeCliResume(unknown, handle(unknown, "thread_1"), "thread_1")).toBeNull();
+		expect(nativeCliResume(bare, handle(bare, "thread_1"), "thread_1")).toBeNull();
+		expect(nativeCliResume(CODEX, handle(unknown, "thread_1"), "thread_1")).toBeNull();
+		expect(nativeCliResume(CODEX, handle({ kind: "omp" }, "thread_1"), "thread_1")).toBeNull();
+		expect(nativeCliResume(CODEX, { nativeId: "thread_1" }, "thread_1")).toBeNull();
+		// Every backend this build knows still reopens, and the backend handed on is the checked copy.
+		for (const backend of [
+			{ kind: "provider_cli", provider: "claude_code" },
+			{ kind: "provider_cli", provider: "codex" },
+			{ kind: "provider_cli", provider: "antigravity" },
+			{ kind: "provider_cli", provider: "generic_pty" },
+		] as const) {
+			const extra = { ...backend, note: "x" } as unknown as IpcAgentBackendId;
+			expect(nativeCliResume(extra, handle(backend, "sess-1"), "sess-1")).toEqual({ backend, nativeId: "sess-1" });
+		}
+		for (const provider of ["anthropic", "open_ai", "google", "open_router", "open_ai_compatible"] as const) {
+			const backend: IpcAgentBackendId = { kind: "direct_api", provider };
+			expect(nativeCliResume(backend, handle(backend, DIRECT_ID), DIRECT_ID)?.backend).toEqual(backend);
+		}
+	});
+
 	it("reopens a Direct API conversation by its real direct:<UUID> id", () => {
 		expect(nativeCliResume(DIRECT, handle(DIRECT, DIRECT_ID, "/work/app"), DIRECT_ID)).toEqual({
 			backend: DIRECT,

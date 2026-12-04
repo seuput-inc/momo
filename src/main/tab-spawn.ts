@@ -37,10 +37,11 @@
  * a remote tab), exactly like an explicit `defaultWorkspace` request.
  */
 
+import { parseIpcAgentBackendId } from "../shared/agent-backend-channels";
 import type { SavedWorktree } from "../shared/disk-care";
 import { codedError } from "../shared/ipc-error-codes";
 import type { IpcSavedFolder, IpcSpawnTabPayload, IpcSpawnTabResult, SessionKind } from "../shared/ipc-types";
-import { nativeCliResume } from "../shared/native-session";
+import { isNativeSessionId, nativeCliResume } from "../shared/native-session";
 import { isWslSessionRef, requireFileSession } from "../shared/wsl-session-ref";
 import { canonicalCwd, directoryExists } from "./canonical-cwd";
 import type { SessionIndex } from "./session-index";
@@ -141,8 +142,23 @@ export async function spawnTabForWindow(
 	const registeredGuest = sessionPath !== undefined && isWslSessionRef(sessionPath);
 	let kind: SessionKind = payload?.kind === "chat" ? "chat" : "agent";
 	let home: string | undefined;
+	// A backend this build does not know is refused, never handed on: the core would start an OMP session instead.
+	const backend = payload?.backend === undefined ? undefined : parseIpcAgentBackendId(payload.backend);
+	if (payload?.backend !== undefined && !backend)
+		throw codedError("invalid_agent_backend", "Unknown agent backend for this tab.");
 	// A closed non-OMP tab's conversation id with its handle: on a paired device, its host checks the same again.
-	const cliResume = sessionPath ? nativeCliResume(payload.backend, payload.resumeHandle, sessionPath) : null;
+	const cliResume = sessionPath ? nativeCliResume(backend, payload.resumeHandle, sessionPath) : null;
+	// A conversation id asked to reopen on a non-OMP backend with a handle that does not name it (another backend, another
+	// conversation, an unsafe folder) is refused here; read as a stock session it would open a new OMP session instead.
+	if (
+		sessionPath &&
+		!cliResume &&
+		backend &&
+		backend.kind !== "omp" &&
+		payload.resumeHandle !== undefined &&
+		isNativeSessionId(sessionPath)
+	)
+		throw codedError("invalid_agent_backend", "The resume handle does not name this conversation.");
 	if (sessionPath) {
 		// F-OWN first: a live owner wins over every other consideration.
 		const owner = deps.sidecarPool.sessionOwner(sessionPath, device);
@@ -258,7 +274,7 @@ export async function spawnTabForWindow(
 		device,
 		task || opener || role ? { task, opener, role } : undefined,
 		undefined,
-		payload?.backend,
+		backend,
 		cliResume ? payload.resumeHandle : undefined,
 	)
 		? neutral

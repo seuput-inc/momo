@@ -142,14 +142,35 @@ describe("Reopen Closed Tab of a CLI tab with the product's session index", () =
 		expect(acquire).not.toHaveBeenCalled();
 	});
 
-	it("looks anything that is not a matching CLI handle up as a stock file, which refuses a non-file id", async () => {
-		const outside = path.join(agent, "elsewhere", "x.jsonl");
+	it("refuses a conversation id whose handle does not name it, or an unknown backend, instead of opening OMP", async () => {
 		const recordedCwd = vi.spyOn(index, "recordedCwd");
+		const unknown = { kind: "provider_cli", provider: "cursor" } as unknown as IpcAgentBackendId;
+		const noProvider = { kind: "direct_api" } as unknown as IpcAgentBackendId;
 		for (const payload of [
 			// The handle belongs to another backend.
 			{ ...reopen(CLAUDE, "claude-sess-3"), resumeHandle: { backend: CODEX, nativeId: "claude-sess-3" } },
 			// The handle names another conversation.
 			{ ...reopen(CLAUDE, "claude-sess-3"), sessionPath: "claude-sess-4" },
+			// The handle's backend is not one this build knows, though its kind matches.
+			{ ...reopen(CLAUDE, "claude-sess-3"), resumeHandle: { backend: unknown, nativeId: "claude-sess-3" } },
+			// The handle records a folder that is not clean and absolute.
+			{ ...reopen(CODEX, "thread-99"), resumeHandle: { backend: CODEX, nativeId: "thread-99", cwd: "../x" } },
+			// The backend asked for is not one this build knows, with a handle of the same unknown shape.
+			reopen(unknown, "claude-sess-3"),
+			reopen(noProvider, "direct:3f1c2a9e-8b7d-4c6e-9a51-0d2e4f6b8c13"),
+			// A new tab on an unknown backend.
+			{ cwd: work, kind: "agent", backend: unknown },
+		] satisfies IpcSpawnTabPayload[]) {
+			await expect(spawnTabForWindow(deps, win, payload)).rejects.toThrow("[invalid_agent_backend]");
+		}
+		expect(recordedCwd).not.toHaveBeenCalled();
+		expect(acquire).not.toHaveBeenCalled();
+	});
+
+	it("looks anything that is not a CLI reopen up as a stock file, which refuses a non-file id", async () => {
+		const outside = path.join(agent, "elsewhere", "x.jsonl");
+		const recordedCwd = vi.spyOn(index, "recordedCwd");
+		for (const payload of [
 			// No backend, or OMP: a stock session, whatever the handle says.
 			{ ...reopen(ANTIGRAVITY, "momo-pending-0a1b"), backend: undefined },
 			{ ...reopen(ANTIGRAVITY, "momo-pending-0a1b"), backend: { kind: "omp" } as const },
