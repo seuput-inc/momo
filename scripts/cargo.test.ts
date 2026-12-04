@@ -69,6 +69,13 @@ describe("cargoEnv pins the toolchain a rustup cargo belongs to", () => {
 		expect(Object.keys(env).filter(key => key.toUpperCase() === "PATH")).toEqual(["PATH"]);
 	});
 
+	it.skipIf(process.platform === "win32")("keeps a variable named Path apart from PATH off Windows", () => {
+		vi.stubEnv("Path", "/not/the/search/path");
+		const env = cargoEnv(toolchainCargo("1.100.0-aarch64-apple-darwin"));
+		expect(env.Path).toBe("/not/the/search/path");
+		expect(env.PATH?.split(path.delimiter)[0]).not.toBe("/not/the/search/path");
+	});
+
 	it("keeps a RUSTC or RUSTUP_TOOLCHAIN the person set", () => {
 		const cargo = toolchainCargo("1.100.0-aarch64-apple-darwin");
 		vi.stubEnv("RUSTC", "/opt/custom/rustc");

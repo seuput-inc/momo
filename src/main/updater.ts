@@ -477,17 +477,24 @@ export const PRUNE_RETRY_MS = [10_000, 60_000, 5 * 60_000, 15 * 60_000] as const
 
 /** The waiting retry of the start's pass; cleared at quit. */
 let pruneRetry: ReturnType<typeof setTimeout> | undefined;
+/** Set at `will-quit`: a pass still running then schedules no retry. */
+let pruneStopped = false;
 
 function cancelPruneRetry(): void {
 	if (pruneRetry !== undefined) clearTimeout(pruneRetry);
 	pruneRetry = undefined;
 }
 
+function stopPruneRetries(): void {
+	pruneStopped = true;
+	cancelPruneRetry();
+}
+
 /** Tries the start's pass again after `PRUNE_RETRY_MS[retry]`, while the app runs; after the last one the next start tries. */
 function schedulePruneRetry(retry: number): void {
 	const delay = PRUNE_RETRY_MS[retry];
 	cancelPruneRetry();
-	if (delay === undefined) return;
+	if (delay === undefined || pruneStopped) return;
 	pruneRetry = setTimeout(() => {
 		pruneRetry = undefined;
 		void pruneWindowsInstallers(retry + 1);
@@ -1461,7 +1468,7 @@ export function setupUpdater(probe: AutoInstallProbe): UpdaterIpcHandlers {
 	// Windows: an approved quit installs a downloaded update silently (`installAtQuit`, at the process's `quit`, after
 	// `will-quit` wrote the install marker).
 	if (installMode === "automatic") {
-		app.on("will-quit", cancelPruneRetry);
+		app.on("will-quit", stopPruneRetries);
 		app.on("will-quit", () => {
 			if (installTrigger === undefined && current.state === "downloaded" && !heldStartFailed() && !current.local)
 				noteInstallHelper("nsis", quitInstallTrigger());

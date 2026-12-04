@@ -67,12 +67,14 @@ export function rustupToolchainOf(cargo: string): string | undefined {
  *
  * Windows names the variable `Path`: a copy of the environment that kept it beside a new `PATH` handed `Bun.spawn`
  * (build-tauri.ts) the old one, so the toolchain's folder never reached cargo and its `rustc` was rustup's proxy, which
- * is how the E0514 above happened there. The copy keeps one PATH.
+ * is how the E0514 above happened there. The copy keeps one PATH. Only Windows folds the case: on macOS and Linux a
+ * `Path` is a variable of its own, and stays.
  */
 export function cargoEnv(cargo: string): NodeJS.ProcessEnv {
 	const toolchain = rustupToolchainOf(cargo);
 	const rustc = rustcPath(cargo);
-	const inherited = Object.fromEntries(Object.entries(process.env).filter(([key]) => key.toUpperCase() !== "PATH"));
+	const pathKey = (key: string) => (process.platform === "win32" ? key.toUpperCase() : key) === "PATH";
+	const inherited = Object.fromEntries(Object.entries(process.env).filter(([key]) => !pathKey(key)));
 	return {
 		...inherited,
 		// A hosted runner owns this job. Cargo can use its native parallelism there.

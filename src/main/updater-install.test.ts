@@ -166,7 +166,8 @@ afterAll(() => {
 
 beforeEach(async () => {
 	// The scheduler reads `Date.now` once, at setup; its ticks and the background checks run only when a test asks.
-	vi.useFakeTimers({ toFake: ["Date", "setTimeout", "setInterval"] });
+	// Each fake has its clear on the same clock: a real `clearTimeout` given a fake timer clears nothing.
+	vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
 	vi.resetModules();
 	mocks.appEvents.clear();
 	mocks.sent.length = 0;
@@ -202,11 +203,14 @@ beforeEach(async () => {
 /** Each test starts with 0.45.0 downloaded, except where a describe turns this off to watch the check itself. */
 let deliver = true;
 
-afterEach(() => {
+afterEach(async () => {
 	autoInstallOn = false;
 	holds.asking = false;
 	mocks.idleSeconds = 0;
 	vi.useRealTimers();
+	// A cache pass a test left running holds the cache's lock, and the next test's pass would skip as "locked".
+	const lock = path.join(mocks.userData.dir, "momo-updater", "momo-updater.lock");
+	await vi.waitFor(() => expect(fs.existsSync(lock)).toBe(false));
 });
 
 const SUBAGENTS: BackgroundWork = {
@@ -680,24 +684,43 @@ describe("the setup cache once this version started", () => {
 			expect(pruned()).toHaveLength(updater.PRUNE_RETRY_MS.length + 1);
 			expect(fs.existsSync(setup())).toBe(true);
 
-			// A fresh updater whose retry waits when the app quits: it never runs.
-			vi.resetModules();
-			mocks.appEvents.clear();
-			mocks.runtimeLog.length = 0;
-			const again = await import("./updater");
-			again.setupUpdater({
-				enabled: () => false,
-				resumes: () => true,
-				busy: () => false,
-				asking: () => false,
-				compacting: () => false,
-				opening: () => false,
-				backgroundWork: async () => NO_BACKGROUND_WORK,
-				proxy: async () => undefined,
-			});
-			again.noteAppStarted();
+			// A fresh updater each: the app quits while a retry waits, or while the start's pass still runs. Neither
+			// tries again; the timer count says no retry waits, so no pass can start after the test.
+			const fresh = async () => {
+				vi.resetModules();
+				mocks.appEvents.clear();
+				mocks.runtimeLog.length = 0;
+				const again = await import("./updater");
+				again.setupUpdater({
+					enabled: () => false,
+					resumes: () => true,
+					busy: () => false,
+					asking: () => false,
+					compacting: () => false,
+					opening: () => false,
+					backgroundWork: async () => NO_BACKGROUND_WORK,
+					proxy: async () => undefined,
+				});
+				return again;
+			};
+			const quit = () => {
+				for (const listener of mocks.appEvents.get("will-quit") ?? []) listener();
+			};
+			const waiting = await fresh();
+			waiting.noteAppStarted();
 			await vi.waitFor(() => expect(pruned()).toHaveLength(1));
-			for (const listener of mocks.appEvents.get("will-quit") ?? []) listener();
+			const withRetry = vi.getTimerCount();
+			quit();
+			expect(vi.getTimerCount()).toBe(withRetry - 1);
+			await vi.advanceTimersByTimeAsync(updater.PRUNE_RETRY_MS[0] * 2);
+			expect(pruned()).toHaveLength(1);
+
+			const running = await fresh();
+			const timers = vi.getTimerCount();
+			running.noteAppStarted();
+			quit();
+			await vi.waitFor(() => expect(pruned()).toHaveLength(1));
+			expect(vi.getTimerCount()).toBe(timers);
 			await vi.advanceTimersByTimeAsync(updater.PRUNE_RETRY_MS[0] * 2);
 			expect(pruned()).toHaveLength(1);
 		} finally {
