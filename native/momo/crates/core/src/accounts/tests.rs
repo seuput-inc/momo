@@ -4589,23 +4589,36 @@ async fn catalog_shared_omp_refresh_preserves_session_models() {
 }
 
 /// Deleting every account and adding the host OMP account again left it on its one fallback model: no tab binds to it
-/// by itself (each had an account before), so no host session ever read its catalog. The host's omp is asked instead.
+/// by itself (each had an account before), so no host session ever read its catalog. The host's omp is asked instead,
+/// a Refresh (`accounts.verify({modelsOnly: true})`, a forced catalog job) asks it again, and once a running session
+/// supplies the catalog no probe replaces it.
 #[cfg(unix)]
 #[tokio::test]
 async fn catalog_shared_omp_without_a_session_asks_the_host_omp_in_the_host_home() {
-    use super::types::ModelsSource;
+    use super::types::{AccountModelDescriptor, ModelsSource};
     let profile = tempfile::tempdir().unwrap();
     let bin = tempfile::tempdir().unwrap();
     let host_home = profile.path().join("fixture-host");
     fs::create_dir_all(&host_home).unwrap();
+    let answer = host_home.join("answer.json");
+    let calls = host_home.join("calls");
     create_fake_cli_bin(
         bin.path(),
         "omp",
         &format!(
-            "#!/bin/sh\ntest \"$HOME\" = \"{}\" || exit 3\nif [ \"$1\" = --version ]; then echo 19.4.1; exit 0; fi\ntest \"$1 $2\" = \"models refresh\" || exit 4\necho '{{\"models\":[{{\"id\":\"claude-opus-5-5\",\"provider\":\"anthropic\"}},{{\"id\":\"gpt-6.2\",\"provider\":\"openai\"}}]}}'\n",
-            host_home.display()
+            "#!/bin/sh\ntest \"$HOME\" = \"{home}\" || exit 3\nif [ \"$1\" = --version ]; then echo 19.4.1; exit 0; fi\ntest \"$1 $2\" = \"models refresh\" || exit 4\necho run >> \"{calls}\"\ncat \"{answer}\"\n",
+            home = host_home.display(),
+            calls = calls.display(),
+            answer = answer.display(),
         ),
     );
+    let set_answer = |ids: &[(&str, &str)]| {
+        let models: Vec<_> = ids
+            .iter()
+            .map(|(id, provider)| json!({"id": id, "provider": provider}))
+            .collect();
+        fs::write(&answer, json!({ "models": models }).to_string()).unwrap();
+    };
     let mut env = empty_discovery_env();
     env.path_dirs.push(bin.path().into());
     let registry = Arc::new(isolated_registry(profile.path()).with_discovery_env(env));
@@ -4617,22 +4630,79 @@ async fn catalog_shared_omp_without_a_session_asks_the_host_omp_in_the_host_home
         .account
         .unwrap();
     assert_eq!(added.catalog.models_source, ModelsSource::Fallback);
-    let mut job = registry.start_catalog(added.id.clone(), false);
-    let result = tokio::time::timeout(Duration::from_secs(10), job.wait_for(Option::is_some))
-        .await
-        .unwrap()
-        .unwrap()
-        .clone()
-        .unwrap();
-    assert_eq!(result, Ok(()));
+    let run = |force: bool| {
+        let registry = registry.clone();
+        let id = added.id.clone();
+        async move {
+            let mut job = registry.start_catalog(id, force);
+            tokio::time::timeout(Duration::from_secs(10), job.wait_for(Option::is_some))
+                .await
+                .unwrap()
+                .unwrap()
+                .clone()
+                .unwrap()
+        }
+    };
+    let ids = || {
+        registry
+            .get_account(&added.id)
+            .unwrap()
+            .cached_models
+            .iter()
+            .map(|m| m.id.clone())
+            .collect::<Vec<_>>()
+    };
+    let probes = || {
+        fs::read_to_string(&calls)
+            .unwrap_or_default()
+            .lines()
+            .count()
+    };
+
+    set_answer(&[("claude-opus-5-5", "anthropic"), ("gpt-6.2", "openai")]);
+    assert_eq!(run(false).await, Ok(()));
     let account = registry.get_account(&added.id).unwrap();
     assert_eq!(account.catalog.models_source, ModelsSource::Live);
-    let ids: Vec<&str> = account
-        .cached_models
-        .iter()
-        .map(|m| m.id.as_str())
-        .collect();
-    assert_eq!(ids, ["claude-opus-5-5", "gpt-6.2"]);
+    assert!(!account.catalog.models_from_session);
+    assert_eq!(ids(), ["claude-opus-5-5", "gpt-6.2"]);
+    assert_eq!(probes(), 1);
+
+    // The host's omp now lists another model: a Refresh asks it again and shows it.
+    set_answer(&[("claude-opus-5-5", "anthropic"), ("gpt-6.3", "openai")]);
+    assert_eq!(run(true).await, Ok(()));
+    assert_eq!(ids(), ["claude-opus-5-5", "gpt-6.3"]);
+    assert_eq!(probes(), 2);
+
+    // A running session reads its catalog (its extensions' models too): no probe, forced or not, replaces it.
+    assert!(
+        registry
+            .sync_omp_models_for_account(
+                Some(&added.id),
+                vec![AccountModelDescriptor {
+                    id: "ext-model".to_owned(),
+                    name: "Extension Model".to_owned(),
+                    provider: "omp".to_owned(),
+                    sub_provider: Some("ext".to_owned()),
+                    reasoning: false,
+                    context_window: None,
+                    service_tiers: None,
+                    reasoning_efforts: Vec::new(),
+                    speed_modes: Vec::new(),
+                    aliases: Vec::new(),
+                }],
+            )
+            .unwrap()
+    );
+    assert!(
+        registry
+            .get_account(&added.id)
+            .unwrap()
+            .catalog
+            .models_from_session
+    );
+    assert_eq!(run(true).await, Ok(()));
+    assert_eq!(ids(), ["ext-model"]);
+    assert_eq!(probes(), 2);
 }
 
 #[tokio::test]

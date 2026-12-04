@@ -698,8 +698,10 @@ impl AccountRegistry {
                     matched = true;
                     if acct.cached_models != normalized
                         || acct.catalog.models_source != super::types::ModelsSource::Live
+                        || !acct.catalog.models_from_session
                     {
                         acct.catalog.models_source = super::types::ModelsSource::Live;
+                        acct.catalog.models_from_session = true;
                         acct.catalog.models_refreshed_at = Some(now_unix_ms());
                         acct.cached_models = normalized.clone();
                         acct.updated_at_ms = now_unix_ms();
@@ -1190,10 +1192,11 @@ impl AccountRegistry {
             AccountStorageSummary::OmpProfile { isolated: false }
         );
         if host_omp {
-            // A running host session supplies this catalog once it has read one (its extensions' models included).
-            // Until then (the account just added, or added again while every tab waits on the account it had) the
-            // host's own omp is asked, as for an isolated profile, in the host's home.
-            if account.catalog.models_source == ModelsSource::Live {
+            // A running host session supplies this catalog once it has read one (its extensions' models included),
+            // and no probe replaces that. Until then (the account just added, or added again while every tab waits on
+            // the account it had) the host's own omp is asked, as for an isolated profile, in the host's home: its
+            // answer is kept fresh as any CLI catalog is, and a Refresh asks again.
+            if account.catalog.models_from_session {
                 return Ok(false);
             }
             let home = self
@@ -1290,7 +1293,7 @@ impl AccountRegistry {
             })
             .ok_or(CATALOG_CHANGED)?;
         // A host session's catalog that arrived meanwhile is the fuller one: the probe's answer is not written over it.
-        if host_omp && acct.catalog.models_source == ModelsSource::Live {
+        if host_omp && acct.catalog.models_from_session {
             return Ok(false);
         }
         if acct.backend == BackendId::ProviderCli(ProviderCliKind::Codex)
@@ -1315,6 +1318,7 @@ impl AccountRegistry {
             models_source: ModelsSource::Live,
             models_refreshed_at: Some(now_unix_ms()),
             models_cli_version: version,
+            models_from_session: false,
         };
         doc.revision = doc.revision.saturating_add(1);
         self.persist_accounts(&doc)?;
