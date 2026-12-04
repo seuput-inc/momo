@@ -590,8 +590,9 @@ fn untagged(id: &str) -> &str {
 /// runs it or is appended after the live rows, in the copy's order:
 /// - a row that answers to its id (or to it with a context-size tag, `claude-fable-5-2[1m]`) takes its versioned name
 ///   when it has none and its context window when it reported none;
-/// - a row under a bare alias (`opus`, from a CLI that reports no resolved id) that the copy maps to it
-///   (`provider_alias_targets`), or of its very name, becomes its row: the canonical id, the alias kept as an alias;
+/// - a row under a bare alias (`opus`, from a CLI that reports no resolved id) named its family ("Opus") or its very
+///   name, that the copy maps to it (`provider_alias_targets`) or of its very name, becomes its row: the canonical id,
+///   the alias kept as an alias; a custom name (`opus` "Work") stays the row it is;
 /// - any other model (Fable 5.1, Opus 5, …) is a row of its own.
 ///
 /// A model the copy hides or no longer lists is never added. Only a built-in list is completed: a server catalog is
@@ -624,7 +625,8 @@ pub(super) fn complete_claude_catalog(
         // the alias it runs, and the copy's model gets a row of its own.
         if let Some(row) = models.iter_mut().find(|m| {
             !is_concrete_claude_id(&m.id)
-                && (!names_a_version(&m.name) || m.name.eq_ignore_ascii_case(&known.name))
+                && (is_bare_claude_family(&m.name, &[known.id.as_str()], None)
+                    || m.name.eq_ignore_ascii_case(&known.name))
                 && (stands_for(&m.id)
                     || m.aliases.iter().any(|a| stands_for(a))
                     || m.name.eq_ignore_ascii_case(&known.name))

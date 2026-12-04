@@ -1077,10 +1077,11 @@ fn a_stored_v074_alias_id_claude_catalog_heals_from_the_copy_alias_targets() {
 
 /// One catalog copy, two catalogs v0.7.4 stored from an older Claude Code under the bare alias `opus`: named "Opus"
 /// (the family of its target `claude-opus-5-5`) it heals to the versioned models; named "Work" (a custom name,
-/// `ANTHROPIC_DEFAULT_OPUS_MODEL_NAME=Work`) it is left as stored and takes nothing from the copy.
+/// `ANTHROPIC_DEFAULT_OPUS_MODEL_NAME=Work`) it is left as stored and takes nothing from the copy, also next to a
+/// default-named Sonnet row that does heal.
 #[test]
 fn a_stored_alias_row_heals_only_under_its_targets_family_name() {
-    let load = |name: &str| {
+    let load = |rows: &[(&str, &str)]| {
         let profile = tempfile::tempdir().unwrap();
         let dir = profile.path().join("accounts/claude_code/fixture");
         fs::create_dir_all(dir.join("cache/model-catalog")).unwrap();
@@ -1100,7 +1101,8 @@ fn a_stored_alias_row_heals_only_under_its_targets_family_name() {
                     "env_var": "CLAUDE_CONFIG_DIR"},
                 "status": {"state": "ready"}, "createdAtMs": 1, "updatedAtMs": 1, "modelsSource": "live",
                 "modelsCliVersion": "2.1.336",
-                "cachedModels": [{"id": "opus", "name": name, "provider": "anthropic"}]}]})
+                "cachedModels": rows.iter().map(|(id, name)| json!({"id": id, "name": name, "provider": "anthropic"}))
+                    .collect::<Vec<_>>()}]})
             .to_string(),
         )
         .unwrap();
@@ -1110,11 +1112,19 @@ fn a_stored_alias_row_heals_only_under_its_targets_family_name() {
             .map(|m| (m.id.clone(), m.name.clone()))
             .collect::<Vec<_>>()
     };
-    let healed = load("Opus");
+    let healed = load(&[("opus", "Opus")]);
     assert_eq!(healed.len(), 8);
     assert_eq!(healed[0], ("claude-opus-5-5".into(), "Opus 5.5".into()));
     assert!(healed.iter().any(|(_, name)| name == "Fable 5.1"));
-    assert_eq!(load("Work"), [("opus".to_owned(), "Work".to_owned())]);
+    assert_eq!(
+        load(&[("opus", "Work")]),
+        [("opus".to_owned(), "Work".to_owned())]
+    );
+    // Only Opus was renamed: Sonnet heals, the Work row keeps its alias and its name.
+    let mixed = load(&[("opus", "Work"), ("sonnet", "Sonnet")]);
+    assert_eq!(mixed[0], ("opus".into(), "Work".into()));
+    assert_eq!(mixed[1], ("claude-sonnet-5-5".into(), "Sonnet 5.5".into()));
+    assert_eq!(mixed.iter().filter(|(id, _)| id == "opus").count(), 1);
 }
 
 /// A settled catalog (versioned names) loads as stored: the catalog copy completes only a v0.7.4 built-in one, so a
