@@ -661,6 +661,12 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 	/** Reconstructs an `IpcCaller` from the caller metadata forwarded by `momo-core`'s `IpcPort`. */
 	const callerFromPort = (call: CoreIpcPortCall): IpcCaller => callerFromCorePort(call, deps.webPages);
 
+	// Every port bound here closes on `will-quit` through one listener: one each (23 ports) put `app` at 33 `will-quit`
+	// listeners at startup, past its bound of 32 (index.ts), and logged `MaxListenersExceededWarning` on every launch.
+	const boundPorts: CorePort[] = [];
+	app.once("will-quit", () => {
+		for (const port of boundPorts) port.close();
+	});
 	const bindCorePort = (rpcMethod: string, handlers: PortHandlers): CorePort => {
 		const port = new CorePort(handlers);
 		const connect = () => {
@@ -670,7 +676,7 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 		};
 		connect();
 		core().on("ready", connect);
-		app.once("will-quit", () => port.close());
+		boundPorts.push(port);
 		return port;
 	};
 
