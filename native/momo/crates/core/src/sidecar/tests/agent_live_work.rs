@@ -4,8 +4,9 @@
 //! start, output, end and result message. A bridge that kept one assistant message open for the whole turn showed
 //! a call only while it ran, and the card went away between calls until the turn ended.
 //!
-//! Each case feeds a backend's own wire lines through its parser and the transcript bridge. The Claude case's
-//! frames are `agent-live-work.json`, which the renderer's `ChatStream.live-work.test.tsx` replays.
+//! Each case feeds a backend's own wire lines through its parser and the transcript bridge. The frames of the Claude
+//! turn, of a direct API step with two calls, and of turns stopped or failed after a call are the `agent-live-work*.json`
+//! fixtures the renderer's `ChatStream.live-work.test.tsx` replays.
 
 use serde_json::{Value, json};
 
@@ -15,7 +16,23 @@ use crate::agent::parsers::codex_stream::CodexStreamParser;
 use crate::agent::{AgentEvent, BackendId, ProviderCliKind, TurnFinishReason};
 use crate::sidecar::agent_lane::AgentTranscriptBridge;
 
-const FIXTURE: &str = include_str!("agent-live-work.json");
+/// `frames` are what the fixture `name` holds; `MOMO_WRITE_LIVE_WORK_FIXTURE=1` rewrites a stale one.
+fn assert_fixture(name: &str, frames: Vec<Value>) {
+    let path = format!("{}/src/sidecar/tests/{name}", env!("CARGO_MANIFEST_DIR"));
+    let frames = Value::Array(frames);
+    let fixture: Option<Value> = std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|text| serde_json::from_str(&text).ok());
+    if fixture.as_ref() != Some(&frames) {
+        if std::env::var_os("MOMO_WRITE_LIVE_WORK_FIXTURE").is_some() {
+            std::fs::write(&path, serde_json::to_string_pretty(&frames).unwrap() + "\n").unwrap();
+        }
+        panic!(
+            "{name} is stale (MOMO_WRITE_LIVE_WORK_FIXTURE=1 rewrites it):\n{}",
+            serde_json::to_string_pretty(&frames).unwrap()
+        );
+    }
+}
 
 /// Every frame the bridge sends for `events`, the prompt recorded first; each event one millisecond after the last,
 /// from `start` (steps still get timestamps of their own when events share a millisecond).
@@ -201,21 +218,7 @@ fn claude_turn_streams_each_step_before_its_calls_run() {
 /// The frames the renderer test replays are these frames.
 #[test]
 fn claude_turn_frames_are_the_renderer_fixture() {
-    let frames = Value::Array(claude_frames());
-    let fixture: Value = serde_json::from_str(FIXTURE).unwrap();
-    if fixture != frames {
-        if std::env::var_os("MOMO_WRITE_LIVE_WORK_FIXTURE").is_some() {
-            let path = concat!(
-                env!("CARGO_MANIFEST_DIR"),
-                "/src/sidecar/tests/agent-live-work.json"
-            );
-            std::fs::write(path, serde_json::to_string_pretty(&frames).unwrap() + "\n").unwrap();
-        }
-        panic!(
-            "agent-live-work.json is stale (MOMO_WRITE_LIVE_WORK_FIXTURE=1 rewrites it):\n{}",
-            serde_json::to_string_pretty(&frames).unwrap()
-        );
-    }
+    assert_fixture("agent-live-work.json", claude_frames());
 }
 
 #[test]
@@ -411,4 +414,304 @@ fn an_interrupted_turn_marks_its_last_step_aborted_and_leaves_unrun_calls_unrun(
     assert_eq!(steps.len(), 2);
     assert_eq!(steps[0]["stopReason"], "toolUse");
     assert_eq!(steps[1]["stopReason"], "aborted");
+}
+
+/// The Claude turn's events up to the Read call's result: the model's next step has not started.
+fn claude_events_through_first_result() -> Vec<AgentEvent> {
+    let mut parser = ClaudeStreamParser::new();
+    let end = CLAUDE_TURN
+        .iter()
+        .position(|line| line.contains("tool_result"))
+        .unwrap();
+    parse_all(&CLAUDE_TURN[..=end], |line| {
+        parser.parse_line(line).unwrap()
+    })
+}
+
+/// The messages the frames ended (`message_end`), in order: what stock's session holds so far.
+fn ended_messages(frames: &[Value]) -> Vec<Value> {
+    frames
+        .iter()
+        .filter(|frame| frame["type"] == "message_end")
+        .map(|frame| frame["message"].clone())
+        .collect()
+}
+
+/// Review of item 176 (BLOCKER 1): a window that opens the tab while the Bash call runs silently (or one the person
+/// returns to) reads the prompt, the Read step and its result, and the Bash step from `get_transcript_page`, as stock
+/// serves its session mid-turn; the turn's later frames and its commit then hold each of them once.
+#[test]
+fn a_window_opening_mid_turn_reads_the_steps_so_far_and_the_running_call() {
+    let mut parser = ClaudeStreamParser::new();
+    let events = parse_all(CLAUDE_TURN, |line| parser.parse_line(line).unwrap());
+    let backend = BackendId::ProviderCli(ProviderCliKind::ClaudeCode);
+    let scope = "claude:cl-1";
+    let mut bridge = AgentTranscriptBridge::default();
+    bridge.record_user_message(
+        scope,
+        "설정 포트를 확인하고 테스트를 돌려줘",
+        &[],
+        Some(1),
+        1_000,
+    );
+    let mut frames = Vec::new();
+    let mut events = events.iter();
+    for event in events.by_ref() {
+        frames.extend(bridge.translate(backend, event, 1, scope, 2_000));
+        if frames.iter().any(|frame| {
+            frame["type"] == "tool_execution_start" && frame["toolCallId"] == "toolu_bash"
+        }) {
+            break;
+        }
+    }
+    let page = bridge.transcript_page(&json!({ "fromEnd": true })).unwrap();
+    let held = page["messages"].as_array().unwrap().clone();
+    assert_eq!(held, ended_messages(&frames));
+    let roles: Vec<&str> = held
+        .iter()
+        .map(|message| message["role"].as_str().unwrap())
+        .collect();
+    assert_eq!(roles, ["user", "assistant", "toolResult", "assistant"]);
+    assert_eq!(
+        held[3]["content"],
+        json!([{ "type": "toolCall", "id": "toolu_bash", "name": "Bash", "arguments": { "command": "bun test" } }])
+    );
+    assert_eq!(held[3]["stopReason"], "toolUse");
+    let mid_version = page["version"].clone();
+
+    for event in events {
+        frames.extend(bridge.translate(backend, event, 1, scope, 3_000));
+    }
+    let end = frames.last().unwrap();
+    assert_eq!(end["type"], "agent_end");
+    let committed = end["messages"].as_array().unwrap();
+    let page = bridge
+        .transcript_page(&json!({ "fromEnd": true, "ifVersion": mid_version }))
+        .unwrap();
+    assert_ne!(page["version"], mid_version);
+    let held_now = page["messages"].as_array().unwrap();
+    assert_eq!(held_now, committed);
+    assert_eq!(&held_now[..held.len()], &held[..]);
+    let mut ids: Vec<&str> = held_now
+        .iter()
+        .map(|message| message["entryId"].as_str().unwrap())
+        .collect();
+    ids.sort_unstable();
+    ids.dedup();
+    assert_eq!(ids.len(), held_now.len());
+}
+
+fn two_call_events() -> Vec<AgentEvent> {
+    let announce = |id: &str, name: &str| AgentEvent::ToolCallStarted {
+        call_id: id.into(),
+        name: name.into(),
+        arguments: None,
+    };
+    let args = |id: &str, raw: &str| AgentEvent::ToolCallDelta {
+        call_id: id.into(),
+        arguments_delta: Some(raw.into()),
+        output_delta: None,
+    };
+    let whole = |id: &str, name: &str, value: Value| AgentEvent::ToolCallStarted {
+        call_id: id.into(),
+        name: name.into(),
+        arguments: Some(Box::new(value)),
+    };
+    let finished = |id: &str, name: &str, output: &str| AgentEvent::ToolCallFinished {
+        call_id: id.into(),
+        name: Some(name.into()),
+        output: Some(output.into()),
+        is_error: false,
+    };
+    vec![
+        announce("call_sleep", "run_command"),
+        args("call_sleep", r#"{"command":"sleep 10"}"#),
+        announce("call_readme", "read_file"),
+        args("call_readme", r#"{"path":"README.md"}"#),
+        // direct_api.rs runs a response's calls one after another, reporting each whole as it runs it.
+        whole(
+            "call_sleep",
+            "run_command",
+            json!({ "command": "sleep 10" }),
+        ),
+        finished("call_sleep", "run_command", ""),
+        whole("call_readme", "read_file", json!({ "path": "README.md" })),
+        finished("call_readme", "read_file", "# momo"),
+        AgentEvent::TextDelta {
+            text: "README를 읽었습니다.".into(),
+            block_index: Some(0),
+        },
+        AgentEvent::TurnFinished {
+            turn_id: None,
+            reason: TurnFinishReason::Completed,
+            resume_handle: None,
+        },
+    ]
+}
+
+fn two_call_frames(events: &[AgentEvent]) -> Vec<Value> {
+    frames_of(
+        BackendId::DirectApi(crate::agent::DirectApiProvider::Anthropic),
+        "direct:s3",
+        "10초 기다린 뒤 README를 읽어줘",
+        events,
+        1_800_000_100_000,
+    )
+}
+
+/// Review of item 176 (BLOCKER 2): a direct API response with two calls ends its step once; each call starts when the
+/// adapter runs it, so the second never reads as running while the first runs.
+#[test]
+fn a_step_with_two_calls_starts_each_call_when_it_runs() {
+    let frames = two_call_frames(&two_call_events());
+    assert_eq!(
+        shape(&frames),
+        [
+            "agent_start",
+            "turn_start",
+            "message_start:user",
+            "message_end:user",
+            "message_start:assistant",
+            "message_update:toolcall_delta",
+            "message_update:toolcall_delta",
+            "message_update:toolcall_delta",
+            "message_update:toolcall_delta",
+            "message_end:assistant",
+            "tool_execution_start:call_sleep",
+            "tool_execution_end:call_sleep",
+            "message_start:toolResult",
+            "message_end:toolResult",
+            "tool_execution_start:call_readme",
+            "tool_execution_end:call_readme",
+            "message_start:toolResult",
+            "message_end:toolResult",
+            "message_start:assistant",
+            "message_update:text_delta",
+            "message_end:assistant",
+            "turn_end",
+            "agent_end",
+        ]
+    );
+    let step = &frames[9]["message"];
+    assert_eq!(
+        step["content"],
+        json!([
+            { "type": "toolCall", "id": "call_sleep", "name": "run_command", "arguments": { "command": "sleep 10" } },
+            { "type": "toolCall", "id": "call_readme", "name": "read_file", "arguments": { "path": "README.md" } },
+        ])
+    );
+    let readme = frames
+        .iter()
+        .find(|frame| {
+            frame["type"] == "tool_execution_start" && frame["toolCallId"] == "call_readme"
+        })
+        .unwrap();
+    assert_eq!(readme["args"], json!({ "path": "README.md" }));
+    assert_fixture("agent-live-work-two-calls.json", frames);
+}
+
+/// The person stops the turn while the first of the two calls runs: the second never started and never reads as run.
+#[test]
+fn a_step_stopped_during_its_first_call_never_starts_the_second() {
+    let mut events = two_call_events();
+    events.truncate(5);
+    events.push(AgentEvent::TurnFinished {
+        turn_id: None,
+        reason: TurnFinishReason::Interrupted,
+        resume_handle: None,
+    });
+    let frames = two_call_frames(&events);
+    let shapes = shape(&frames);
+    assert!(shapes.contains(&"tool_execution_start:call_sleep".to_owned()));
+    assert!(!shapes.iter().any(|shape| shape.ends_with(":call_readme")));
+    let end = frames.last().unwrap();
+    let messages = end["messages"].as_array().unwrap();
+    let roles: Vec<&str> = messages
+        .iter()
+        .map(|message| message["role"].as_str().unwrap())
+        .collect();
+    assert_eq!(roles, ["user", "assistant", "assistant"]);
+    assert_eq!(messages[1]["stopReason"], "toolUse");
+    assert_eq!(messages[2]["stopReason"], "aborted");
+    assert_eq!(messages[2]["content"], json!([]));
+    assert_eq!(messages[2]["errorMessage"], "Request was aborted");
+}
+
+/// Review of item 176 (BLOCKER 3): the Read call succeeded, then the turn stopped (`aborted`) or failed (`error`)
+/// before the model's next step said anything. The Read step keeps its own end and the turn ends with an empty step
+/// that says how it ended (stock's "Request was aborted", or the error's message), as stock's does.
+#[test]
+fn a_turn_stopped_or_failed_after_a_call_ends_with_an_empty_step_of_its_own() {
+    let backend = BackendId::ProviderCli(ProviderCliKind::ClaudeCode);
+    for (reason, stop, fixture) in [
+        (
+            TurnFinishReason::Interrupted,
+            "aborted",
+            "agent-live-work-stopped.json",
+        ),
+        (
+            TurnFinishReason::Error,
+            "error",
+            "agent-live-work-failed.json",
+        ),
+    ] {
+        let mut events = claude_events_through_first_result();
+        if stop == "error" {
+            events.push(AgentEvent::Error {
+                code: "claude_api_error".into(),
+                message: "Request timed out.".into(),
+                retryable: false,
+            });
+        }
+        events.push(AgentEvent::TurnFinished {
+            turn_id: None,
+            reason,
+            resume_handle: None,
+        });
+        let frames = frames_of(
+            backend,
+            "claude:cl-1",
+            "설정 포트를 확인하고 테스트를 돌려줘",
+            &events,
+            1_800_000_000_000,
+        );
+        let tail: Vec<String> = shape(&frames).into_iter().rev().take(5).collect();
+        assert_eq!(
+            tail,
+            [
+                "agent_end",
+                "turn_end",
+                "message_end:assistant",
+                "message_start:assistant",
+                if stop == "error" {
+                    "notice"
+                } else {
+                    "message_end:toolResult"
+                },
+            ]
+        );
+        let end = frames.last().unwrap();
+        let messages = end["messages"].as_array().unwrap();
+        let roles: Vec<&str> = messages
+            .iter()
+            .map(|message| message["role"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            roles,
+            ["user", "assistant", "toolResult", "assistant"],
+            "{stop}"
+        );
+        assert_eq!(messages[1]["stopReason"], "toolUse");
+        let last = &messages[3];
+        assert_eq!(last["stopReason"], stop);
+        assert_eq!(last["content"], json!([]));
+        assert!(last["timestamp"].as_u64() > messages[2]["timestamp"].as_u64());
+        let error = if stop == "error" {
+            "Request timed out."
+        } else {
+            "Request was aborted"
+        };
+        assert_eq!(last["errorMessage"], error);
+        assert_fixture(fixture, frames);
+    }
 }

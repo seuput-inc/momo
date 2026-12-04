@@ -179,9 +179,20 @@ pub(super) struct AgentTranscriptBridge {
     /// those whose end did.
     running_tools: HashMap<String, Value>,
     ended_tools: HashSet<String>,
+    /// Calls of ended steps that have not started running (with their arguments): a step's calls run one at a time,
+    /// each when its backend runs it, never all when the step ends.
+    declared_tools: HashMap<String, Value>,
     tool_names: HashMap<String, String>,
-    /// The running turn's ended steps and tool results, in the order they happened.
+    /// The running turn's ended steps and tool results, in the order they happened. Each goes into `history` as it
+    /// ends, as stock appends a message to its session at `message_end`: a window that opens the tab mid-turn reads
+    /// the steps so far and the call running now from `get_transcript_page`.
     turn_messages: Vec<Value>,
+    /// The running turn's session scope (its entries' `entryId` prefix).
+    turn_scope: String,
+    /// The latest event time the bridge saw.
+    clock_ms: u64,
+    /// The last error the running turn reported: a turn that fails between steps ends with it.
+    turn_error: Option<String>,
     /// Prompts recorded (`record_user_message`) but not yet sent as frames. Provider CLIs and the
     /// direct API never echo the person's message, so the bridge sends it itself, as stock omp does,
     /// before anything of the turn it belongs to: a renderer that never hears it commits the reply at
@@ -211,8 +222,10 @@ impl AgentTranscriptBridge {
         self.step_seq = 0;
         self.running_tools.clear();
         self.ended_tools.clear();
+        self.declared_tools.clear();
         self.tool_names.clear();
         self.turn_messages.clear();
+        self.turn_error = None;
     }
 
     /// R8 P1-6: Extracts profile-neutral `(role, content)` conversation turns from accumulated
@@ -263,12 +276,10 @@ impl AgentTranscriptBridge {
         self.version += 1;
     }
 
-    /// Commits an ended turn's reply and tool results under its prompts, above any prompt recorded for a later turn
-    /// while it ran (a reload reads each reply under the prompt that started it).
-    fn commit_turn(&mut self, entries: &[Value]) {
-        if entries.is_empty() {
-            return;
-        }
+    /// An ended step or tool result of the running turn: it goes into `history` now, under the turn's prompts and the
+    /// turn's earlier messages, above any prompt recorded for a later turn while it runs (a reload reads each reply
+    /// under the prompt that started it).
+    fn push_turn_message(&mut self, message: Value) {
         let at = self
             .history
             .iter()
@@ -278,8 +289,9 @@ impl AgentTranscriptBridge {
                     .any(|prompt| prompt.message["entryId"] == entry["entryId"])
             })
             .unwrap_or(self.history.len());
-        self.history.splice(at..at, entries.iter().cloned());
+        self.history.insert(at, message.clone());
         self.version += 1;
+        self.turn_messages.push(message);
     }
 
     /// Seeds transcript history from persisted adapter messages (e.g. Direct API journal resume)
@@ -523,6 +535,7 @@ impl AgentTranscriptBridge {
 
     fn start_turn(&mut self, session_id: &str, turn_gen: u64, out: &mut Vec<Value>) {
         self.reset();
+        session_id.clone_into(&mut self.turn_scope);
         self.turn_seq += 1;
         self.turn_active = true;
         self.turn_gen = turn_gen;
@@ -532,16 +545,43 @@ impl AgentTranscriptBridge {
     }
 
     /// Ends the running turn: its open step (`stop_reason`), then one `agent_end` committing its prompts, steps and
-    /// tool results in the order they happened. With no step open, the last one says how the turn ended, as the
-    /// turn's one reply did before steps were split.
+    /// tool results in the order they happened. A turn stopped or failed after its work and before the model's next
+    /// step ends with that step, empty, as stock's does: the calls keep their own results and the card reads the turn
+    /// as stopped or failed. A turn that ended otherwise with no step open says so on its last step.
     fn finish_turn(&mut self, stop_reason: &str, out: &mut Vec<Value>) {
         if self.assistant_started {
             // Calls the turn never ran stay unrun: the renderer settles them as the run ends.
-            let final_msg = self.close_step(stop_reason, false, out);
+            let final_msg = self.close_step(stop_reason, None, out);
             out.push(json!({
                 "type": "turn_end",
                 "message": final_msg,
             }));
+        } else if matches!(stop_reason, "aborted" | "error") && !self.turn_messages.is_empty() {
+            self.timestamp_ms = self.clock_ms.max(self.last_step_ms.saturating_add(1));
+            self.last_step_ms = self.timestamp_ms;
+            let scope = self.turn_scope.clone();
+            let mut message = json!({
+                "role": "assistant",
+                "entryId": self.alloc_entry_id(&scope),
+                "content": [],
+                "timestamp": self.timestamp_ms,
+                "stopReason": stop_reason,
+            });
+            if let Some(model) = &self.model {
+                message["model"] = json!(model);
+            }
+            // Stock's own words for a stopped request: the transcript folds that reply into the card it stopped.
+            let error = match stop_reason {
+                "aborted" => Some("Request was aborted"),
+                _ => self.turn_error.as_deref(),
+            };
+            if let Some(error) = error {
+                message["errorMessage"] = json!(error);
+            }
+            out.push(json!({ "type": "message_start", "message": message }));
+            out.push(json!({ "type": "message_end", "message": message }));
+            out.push(json!({ "type": "turn_end", "message": message }));
+            self.push_turn_message(message);
         } else {
             if let Some(last) = self
                 .turn_messages
@@ -550,13 +590,22 @@ impl AgentTranscriptBridge {
                 .find(|message| message["role"] == "assistant")
             {
                 last["stopReason"] = json!(stop_reason);
+                let entry_id = last["entryId"].clone();
+                let ended = last.clone();
+                if let Some(entry) = self
+                    .history
+                    .iter_mut()
+                    .find(|entry| entry["entryId"] == entry_id)
+                {
+                    *entry = ended;
+                    self.version += 1;
+                }
             }
             if self.turn_active {
                 out.push(json!({ "type": "turn_end" }));
             }
         }
         let committed = std::mem::take(&mut self.turn_messages);
-        self.commit_turn(&committed);
         let mut messages = std::mem::take(&mut self.turn_users);
         messages.extend(committed);
         out.push(json!({
@@ -567,9 +616,10 @@ impl AgentTranscriptBridge {
         self.reset();
     }
 
-    /// Ends the open step as stock ends an assistant message: `message_end`, then (`run_calls`) the start of each call
-    /// it made, which run from here. Returns the ended message (`Null` when no step was open).
-    fn close_step(&mut self, stop_reason: &str, run_calls: bool, out: &mut Vec<Value>) -> Value {
+    /// Ends the open step as stock ends an assistant message: `message_end`, then the start of call `run` (the one its
+    /// backend runs now). Its other calls wait for their own runs (`declared_tools`). Returns the ended message
+    /// (`Null` when no step was open).
+    fn close_step(&mut self, stop_reason: &str, run: Option<&str>, out: &mut Vec<Value>) -> Value {
         if !self.assistant_started {
             return Value::Null;
         }
@@ -579,18 +629,13 @@ impl AgentTranscriptBridge {
             "messageId": self.message_id,
             "message": message,
         }));
-        self.turn_messages.push(message.clone());
+        self.push_turn_message(message.clone());
         for call in std::mem::take(&mut self.tool_calls) {
-            if run_calls && !self.running_tools.contains_key(&call.call_id) {
-                let args = call.finalized_arguments();
-                out.push(json!({
-                    "type": "tool_execution_start",
-                    "toolCallId": call.call_id,
-                    "toolName": call.name,
-                    "args": args,
-                }));
-                self.running_tools.insert(call.call_id, args);
-            }
+            let args = call.finalized_arguments();
+            self.declared_tools.insert(call.call_id, args);
+        }
+        if let Some(call_id) = run {
+            self.start_declared(call_id, out);
         }
         self.assistant_started = false;
         self.message_id.clear();
@@ -601,6 +646,25 @@ impl AgentTranscriptBridge {
         self.thinking_index = None;
         self.text_index = None;
         message
+    }
+
+    /// A call of an ended step starts running: its `tool_execution_start`, with the arguments its step ended with.
+    fn start_declared(&mut self, call_id: &str, out: &mut Vec<Value>) {
+        let Some(args) = self.declared_tools.remove(call_id) else {
+            return;
+        };
+        let name = self
+            .tool_names
+            .get(call_id)
+            .cloned()
+            .unwrap_or_else(|| "tool".to_owned());
+        out.push(json!({
+            "type": "tool_execution_start",
+            "toolCallId": call_id,
+            "toolName": name,
+            "args": args,
+        }));
+        self.running_tools.insert(call_id.to_owned(), args);
     }
 
     /// Call `call_id` runs from here: its step ends first (a call it never announced gets a step of its own, so the
@@ -617,9 +681,13 @@ impl AgentTranscriptBridge {
         if self.running_tools.contains_key(call_id) || self.ended_tools.contains(call_id) {
             return;
         }
+        if self.declared_tools.contains_key(call_id) {
+            self.start_declared(call_id, out);
+            return;
+        }
         if !self.tool_calls.iter().any(|call| call.call_id == call_id) {
             if self.assistant_started && !self.tool_calls.is_empty() {
-                self.close_step("toolUse", true, out);
+                self.close_step("toolUse", None, out);
             }
             self.ensure_assistant_started(backend, session_id, turn_gen, now_ms, out);
             let name = self
@@ -634,7 +702,7 @@ impl AgentTranscriptBridge {
                 raw_args: String::new(),
             });
         }
-        self.close_step("toolUse", true, out);
+        self.close_step("toolUse", Some(call_id), out);
     }
 
     /// The open step's call at `position` as stock streams one: `toolcall_delta` with the block at its index in the
@@ -752,7 +820,8 @@ impl AgentTranscriptBridge {
         }
     }
 
-    /// Thinking or text after the open step's calls is the next model step: that step ends, its calls run.
+    /// Thinking or text after the open step's calls is the next model step: that step ends, its calls run as their
+    /// backend runs them.
     fn open_reply_step(
         &mut self,
         backend: BackendId,
@@ -762,7 +831,7 @@ impl AgentTranscriptBridge {
         out: &mut Vec<Value>,
     ) {
         if self.assistant_started && !self.tool_calls.is_empty() {
-            self.close_step("toolUse", true, out);
+            self.close_step("toolUse", None, out);
         }
         self.ensure_assistant_started(backend, session_id, turn_gen, now_ms, out);
     }
@@ -819,6 +888,7 @@ impl AgentTranscriptBridge {
         now_ms: u64,
     ) -> Vec<Value> {
         let mut frames = Vec::new();
+        self.clock_ms = self.clock_ms.max(now_ms);
         match event {
             AgentEvent::SessionStateChanged { .. } | AgentEvent::Usage { .. } => {}
             AgentEvent::TurnStarted { .. } => {
@@ -882,6 +952,14 @@ impl AgentTranscriptBridge {
                     .as_deref()
                     .filter(|v| v.as_object().is_some_and(|map| !map.is_empty()))
                     .cloned();
+                // A call of an ended step reported again runs now, with the arguments it was reported with.
+                if let Some(declared) = self.declared_tools.get_mut(call_id) {
+                    if let Some(args) = args {
+                        *declared = args;
+                    }
+                    self.start_declared(call_id, &mut frames);
+                    return frames;
+                }
                 // A backend that announces a call before its arguments stream (Claude's `tool_use` block, a direct
                 // API's) runs it once it reports the call again whole; the others report a call as it runs.
                 let announced = self.tool_calls.iter().any(|call| call.call_id == *call_id);
@@ -910,7 +988,7 @@ impl AgentTranscriptBridge {
                     }
                 }
                 if runs {
-                    self.close_step("toolUse", true, &mut frames);
+                    self.close_step("toolUse", Some(call_id), &mut frames);
                 }
             }
             AgentEvent::ToolCallDelta {
@@ -921,6 +999,7 @@ impl AgentTranscriptBridge {
                 if let Some(arg_delta) = arguments_delta
                     && !self.running_tools.contains_key(call_id)
                     && !self.ended_tools.contains(call_id)
+                    && !self.declared_tools.contains_key(call_id)
                 {
                     let position = match self.tool_calls.iter().position(|c| c.call_id == *call_id)
                     {
@@ -1020,7 +1099,7 @@ impl AgentTranscriptBridge {
                 });
                 frames.push(json!({ "type": "message_start", "message": message }));
                 frames.push(json!({ "type": "message_end", "message": message }));
-                self.turn_messages.push(message);
+                self.push_turn_message(message);
             }
             AgentEvent::ApprovalRequested { summary, .. } => {
                 frames.push(json!({
@@ -1032,6 +1111,9 @@ impl AgentTranscriptBridge {
                 }));
             }
             AgentEvent::Error { code, message, .. } => {
+                if notice_level(code) == "error" {
+                    self.turn_error = Some(message.clone());
+                }
                 frames.push(json!({
                     "type": "notice",
                     "level": notice_level(code),

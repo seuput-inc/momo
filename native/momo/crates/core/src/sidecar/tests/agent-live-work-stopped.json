@@ -1,0 +1,330 @@
+[
+  {
+    "type": "agent_start",
+    "sessionId": "claude:cl-1"
+  },
+  {
+    "type": "turn_start"
+  },
+  {
+    "type": "message_start",
+    "message": {
+      "role": "user",
+      "entryId": "claude:cl-1:e-1",
+      "content": [
+        {
+          "type": "text",
+          "text": "설정 포트를 확인하고 테스트를 돌려줘"
+        }
+      ],
+      "timestamp": 1800000000000
+    }
+  },
+  {
+    "type": "message_end",
+    "message": {
+      "role": "user",
+      "entryId": "claude:cl-1:e-1",
+      "content": [
+        {
+          "type": "text",
+          "text": "설정 포트를 확인하고 테스트를 돌려줘"
+        }
+      ],
+      "timestamp": 1800000000000
+    }
+  },
+  {
+    "type": "message_start",
+    "messageId": "agent-claude_code-1-1",
+    "message": {
+      "role": "assistant",
+      "content": [],
+      "timestamp": 1800000000003,
+      "entryId": "claude:cl-1:e-2",
+      "model": "claude-opus-5-5"
+    }
+  },
+  {
+    "type": "message_update",
+    "messageId": "agent-claude_code-1-1",
+    "message": {
+      "role": "assistant",
+      "timestamp": 1800000000003,
+      "model": "claude-opus-5-5"
+    },
+    "assistantMessageEvent": {
+      "type": "thinking_delta",
+      "contentIndex": 0,
+      "delta": "설정 파일부터 읽어 보자."
+    }
+  },
+  {
+    "type": "message_update",
+    "messageId": "agent-claude_code-1-1",
+    "message": {
+      "role": "assistant",
+      "timestamp": 1800000000003,
+      "model": "claude-opus-5-5"
+    },
+    "assistantMessageEvent": {
+      "type": "toolcall_delta",
+      "contentIndex": 1,
+      "delta": "",
+      "partial": {
+        "role": "assistant",
+        "timestamp": 1800000000003,
+        "content": [
+          {
+            "type": "thinking",
+            "thinking": ""
+          },
+          {
+            "type": "toolCall",
+            "id": "toolu_read",
+            "name": "Read",
+            "arguments": {}
+          }
+        ]
+      }
+    }
+  },
+  {
+    "type": "message_update",
+    "messageId": "agent-claude_code-1-1",
+    "message": {
+      "role": "assistant",
+      "timestamp": 1800000000003,
+      "model": "claude-opus-5-5"
+    },
+    "assistantMessageEvent": {
+      "type": "toolcall_delta",
+      "contentIndex": 1,
+      "delta": "{\"file_path\":",
+      "partial": {
+        "role": "assistant",
+        "timestamp": 1800000000003,
+        "content": [
+          {
+            "type": "thinking",
+            "thinking": ""
+          },
+          {
+            "type": "toolCall",
+            "id": "toolu_read",
+            "name": "Read",
+            "arguments": {}
+          }
+        ]
+      }
+    }
+  },
+  {
+    "type": "message_update",
+    "messageId": "agent-claude_code-1-1",
+    "message": {
+      "role": "assistant",
+      "timestamp": 1800000000003,
+      "model": "claude-opus-5-5"
+    },
+    "assistantMessageEvent": {
+      "type": "toolcall_delta",
+      "contentIndex": 1,
+      "delta": "\"src/config.ts\"}",
+      "partial": {
+        "role": "assistant",
+        "timestamp": 1800000000003,
+        "content": [
+          {
+            "type": "thinking",
+            "thinking": ""
+          },
+          {
+            "type": "toolCall",
+            "id": "toolu_read",
+            "name": "Read",
+            "arguments": {}
+          }
+        ]
+      }
+    }
+  },
+  {
+    "type": "message_end",
+    "messageId": "agent-claude_code-1-1",
+    "message": {
+      "role": "assistant",
+      "content": [
+        {
+          "type": "thinking",
+          "thinking": "설정 파일부터 읽어 보자."
+        },
+        {
+          "type": "toolCall",
+          "id": "toolu_read",
+          "name": "Read",
+          "arguments": {
+            "file_path": "src/config.ts"
+          }
+        }
+      ],
+      "timestamp": 1800000000003,
+      "entryId": "claude:cl-1:e-2",
+      "model": "claude-opus-5-5",
+      "stopReason": "toolUse"
+    }
+  },
+  {
+    "type": "tool_execution_start",
+    "toolCallId": "toolu_read",
+    "toolName": "Read",
+    "args": {
+      "file_path": "src/config.ts"
+    }
+  },
+  {
+    "type": "tool_execution_end",
+    "toolCallId": "toolu_read",
+    "toolName": "Read",
+    "result": {
+      "content": [
+        {
+          "type": "text",
+          "text": "export const port = 5199;"
+        }
+      ]
+    },
+    "isError": false
+  },
+  {
+    "type": "message_start",
+    "message": {
+      "role": "toolResult",
+      "entryId": "claude:cl-1:e-3",
+      "toolCallId": "toolu_read",
+      "toolName": "Read",
+      "content": [
+        {
+          "type": "text",
+          "text": "export const port = 5199;"
+        }
+      ],
+      "isError": false,
+      "timestamp": 1800000000008
+    }
+  },
+  {
+    "type": "message_end",
+    "message": {
+      "role": "toolResult",
+      "entryId": "claude:cl-1:e-3",
+      "toolCallId": "toolu_read",
+      "toolName": "Read",
+      "content": [
+        {
+          "type": "text",
+          "text": "export const port = 5199;"
+        }
+      ],
+      "isError": false,
+      "timestamp": 1800000000008
+    }
+  },
+  {
+    "type": "message_start",
+    "message": {
+      "role": "assistant",
+      "entryId": "claude:cl-1:e-4",
+      "content": [],
+      "timestamp": 1800000000009,
+      "stopReason": "aborted",
+      "model": "claude-opus-5-5",
+      "errorMessage": "Request was aborted"
+    }
+  },
+  {
+    "type": "message_end",
+    "message": {
+      "role": "assistant",
+      "entryId": "claude:cl-1:e-4",
+      "content": [],
+      "timestamp": 1800000000009,
+      "stopReason": "aborted",
+      "model": "claude-opus-5-5",
+      "errorMessage": "Request was aborted"
+    }
+  },
+  {
+    "type": "turn_end",
+    "message": {
+      "role": "assistant",
+      "entryId": "claude:cl-1:e-4",
+      "content": [],
+      "timestamp": 1800000000009,
+      "stopReason": "aborted",
+      "model": "claude-opus-5-5",
+      "errorMessage": "Request was aborted"
+    }
+  },
+  {
+    "type": "agent_end",
+    "messages": [
+      {
+        "role": "user",
+        "entryId": "claude:cl-1:e-1",
+        "content": [
+          {
+            "type": "text",
+            "text": "설정 포트를 확인하고 테스트를 돌려줘"
+          }
+        ],
+        "timestamp": 1800000000000
+      },
+      {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "thinking",
+            "thinking": "설정 파일부터 읽어 보자."
+          },
+          {
+            "type": "toolCall",
+            "id": "toolu_read",
+            "name": "Read",
+            "arguments": {
+              "file_path": "src/config.ts"
+            }
+          }
+        ],
+        "timestamp": 1800000000003,
+        "entryId": "claude:cl-1:e-2",
+        "model": "claude-opus-5-5",
+        "stopReason": "toolUse"
+      },
+      {
+        "role": "toolResult",
+        "entryId": "claude:cl-1:e-3",
+        "toolCallId": "toolu_read",
+        "toolName": "Read",
+        "content": [
+          {
+            "type": "text",
+            "text": "export const port = 5199;"
+          }
+        ],
+        "isError": false,
+        "timestamp": 1800000000008
+      },
+      {
+        "role": "assistant",
+        "entryId": "claude:cl-1:e-4",
+        "content": [],
+        "timestamp": 1800000000009,
+        "stopReason": "aborted",
+        "model": "claude-opus-5-5",
+        "errorMessage": "Request was aborted"
+      }
+    ],
+    "isTerminal": true
+  }
+]

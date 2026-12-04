@@ -3,9 +3,9 @@
  * 없어짐"). While a turn works, the transcript shows one live card under the prompt: what the agent thinks, the call it
  * streams or runs, the calls it finished; the reply streams below it, and the card settles into the turn's summary.
  *
- * Frames go through `useRpcEvents` as main delivers them. The Provider CLI turn is the frames the core's transcript
- * bridge sends for a Claude Code turn (`agent-live-work.json`, pinned by the Rust test `agent_live_work.rs`); the omp
- * turn is stock's shape. A bridge that kept one assistant message open for the whole turn lost the card between calls.
+ * Frames go through `useRpcEvents` as main delivers them. The Provider CLI turns are the frames the core's transcript
+ * bridge sends (`agent-live-work*.json`, pinned by the Rust tests in `agent_live_work.rs`); the omp turn is stock's
+ * shape. A bridge that kept one assistant message open for the whole turn lost the card between calls.
  */
 import { readFileSync } from "node:fs";
 import { parseHTML } from "linkedom";
@@ -18,7 +18,8 @@ import { useMessagesStore } from "../../stores/messages";
 import { useSessionStore } from "../../stores/session";
 import { useTabsStore } from "../../stores/tabs";
 import { useTodoStore } from "../../stores/todo";
-import { useToolsStore } from "../../stores/tools";
+import { selectToolEntry, useToolsStore } from "../../stores/tools";
+import { selectLiveStep } from "./work/live-step";
 
 const { document, window, Event, HTMLElement, Element, Node } = parseHTML("<html><body></body></html>");
 const browser = {
@@ -47,17 +48,22 @@ Object.assign(window, browser);
 const { createRoot } = await import("react-dom/client");
 const { ChatStream } = await import("./ChatStream");
 const { useRpcEvents } = await import("../../hooks/use-rpc-events");
+const { hydrateSession } = await import("../../hooks/session-hydration");
 
-const PROVIDER_CLI_TURN: AgentSessionEvent[] = JSON.parse(
-	readFileSync(
-		new URL("../../../../native/momo/crates/core/src/sidecar/tests/agent-live-work.json", import.meta.url),
-		"utf8",
-	),
-);
+/** The frames of a bridge fixture `agent-live-work*.json`. */
+function fixture(name: string): AgentSessionEvent[] {
+	return JSON.parse(
+		readFileSync(new URL(`../../../../native/momo/crates/core/src/sidecar/tests/${name}`, import.meta.url), "utf8"),
+	);
+}
+
+const PROVIDER_CLI_TURN = fixture("agent-live-work.json");
 
 type Batch = (events: AgentSessionEvent[], tabId: string) => void;
 let deliver: Batch = () => {};
 let streaming = false;
+/** What `get_transcript_page` serves: the host's transcript when the window opens. */
+let served: AgentMessage[] = [];
 let root: Root | undefined;
 let host: HTMLElement;
 
@@ -73,7 +79,7 @@ function respond(command: RpcCommand): RpcResponse {
 					todoPhases: [],
 				}
 			: command.type === "get_transcript_page"
-				? { messages: [], totalMessages: 0 }
+				? { messages: served, totalMessages: served.length, startIndex: 0, version: `v${served.length}` }
 				: {};
 	return { type: "response", command: command.type, success: true, data };
 }
@@ -163,6 +169,7 @@ afterEach(async () => {
 	root = undefined;
 	document.body.innerHTML = "";
 	streaming = false;
+	served = [];
 	deliver = () => {};
 	useMessagesStore.getState().reset();
 	useSessionStore.getState().reset();
@@ -289,4 +296,164 @@ describe("an omp turn's work card", () => {
 		expect(view.at("빌드해줘")).toBeLessThan(view.cardAt());
 		expect(view.at("빌드가 끝났습니다.")).toBeGreaterThan(view.cardAt());
 	});
+});
+
+/** The messages `frames` ended, in order: what the host's transcript holds after them. */
+function endedMessages(frames: AgentSessionEvent[]): AgentMessage[] {
+	return frames.flatMap(event => (event.type === "message_end" ? [event.message] : []));
+}
+
+/** The tool entries of the store, live and finished, by entry key. */
+function toolEntries() {
+	const state = useToolsStore.getState();
+	return new Map([...state.finishedTools, ...state.liveTools]);
+}
+
+/** The entry the running card previews live (`selectLiveStep` over every call the store holds). */
+function liveStepEntry() {
+	const state = useToolsStore.getState();
+	const keys = [...toolEntries().keys()];
+	const step = selectLiveStep(keys, { get: key => selectToolEntry(state, key) }, false);
+	return step?.kind === "tool" ? selectToolEntry(state, step.id) : undefined;
+}
+
+describe("a window that opens a Provider CLI tab mid-turn", () => {
+	// Item 176 review, BLOCKER 1: the Read call ended and the Bash call runs without output when another window (a
+	// paired computer, or this one back on the tab) reads the tab. It reads the host's transcript so far.
+	const frames = PROVIDER_CLI_TURN;
+	const cut = upTo(frames, isType("tool_execution_start"), 2);
+
+	it("shows the steps so far and the call running now, then commits each once", async () => {
+		served = endedMessages(frames.slice(0, cut));
+		streaming = true;
+		await open();
+		// The window reads the tab as one opening it, or coming back to it, does.
+		await act(async () => hydrateSession());
+		let view = transcript();
+		expect(view.cards).toBe(1);
+		expect(view.running).toBe(true);
+		const live = [...useToolsStore.getState().liveTools.values()];
+		expect(live).toHaveLength(1);
+		expect(live[0]?.toolName).toBe("Bash");
+		expect(live[0]?.args).toEqual({ command: "bun test" });
+		expect(view.cardText).toContain("bun test");
+		expect(view.at("설정 포트를 확인하고 테스트를 돌려줘")).toBeLessThan(view.cardAt());
+
+		await play(frames.slice(cut));
+		view = transcript();
+		expect(view.cards).toBe(1);
+		expect(view.running).toBe(false);
+		const rows = useMessagesStore.getState().messages;
+		const ids = rows.map(message => message.entryId);
+		expect(new Set(ids).size).toBe(ids.length);
+		expect(rows.map(message => message.role)).toEqual([
+			"user",
+			"assistant",
+			"toolResult",
+			"assistant",
+			"toolResult",
+			"assistant",
+		]);
+		expect(useMessagesStore.getState().liveMessages).toHaveLength(0);
+		const tools = [...toolEntries().values()];
+		expect(tools.map(entry => [entry.toolName, entry.status])).toEqual([
+			["Read", "done"],
+			["Bash", "done"],
+		]);
+		expect(view.at("포트는 5199이고 테스트 3개가 통과합니다.")).toBeGreaterThan(view.cardAt());
+	});
+});
+
+describe("a step with two calls run one after the other", () => {
+	// Item 176 review, BLOCKER 2: a direct API response asks for `sleep 10`, then README.md; the adapter runs them in
+	// that order. The step ends once and each call starts when it runs.
+	const frames = fixture("agent-live-work-two-calls.json");
+	const first = upTo(frames, isType("tool_execution_start"));
+	const second = upTo(frames, isType("tool_execution_start"), 2);
+
+	it("shows the first call running and the second waiting, then each in its turn", async () => {
+		await open();
+		await play(frames.slice(0, first));
+		const waiting = [...toolEntries().values()];
+		expect(waiting.map(entry => [entry.toolName, entry.status])).toEqual([
+			["run_command", "running"],
+			["read_file", "pending"],
+		]);
+		expect(liveStepEntry()?.args).toEqual({ command: "sleep 10" });
+		expect(transcript().running).toBe(true);
+
+		await play(frames.slice(first, second));
+		expect([...toolEntries().values()].map(entry => [entry.toolName, entry.status])).toEqual([
+			["run_command", "done"],
+			["read_file", "running"],
+		]);
+		expect(liveStepEntry()?.args).toEqual({ path: "README.md" });
+
+		await play(frames.slice(second));
+		const view = transcript();
+		expect(view.cards).toBe(1);
+		expect(view.running).toBe(false);
+		expect([...toolEntries().values()].map(entry => [entry.toolName, entry.status])).toEqual([
+			["run_command", "done"],
+			["read_file", "done"],
+		]);
+	});
+
+	it("never runs the second call when the turn stops during the first", async () => {
+		await open();
+		const played = frames.slice(0, first);
+		await play(played);
+		// The bridge's end of a turn stopped there: the step keeps its end, an empty aborted step ends the turn.
+		const ended = endedMessages(played);
+		const step = ended.at(-1);
+		const stop: AgentMessage = {
+			role: "assistant",
+			content: [],
+			timestamp: Number(step?.timestamp ?? 0) + 1,
+			stopReason: "aborted",
+			errorMessage: "Request was aborted",
+			entryId: "direct:s3:e-9",
+		} as AgentMessage;
+		await play([
+			{ type: "message_start", message: stop },
+			{ type: "message_end", message: stop },
+			{ type: "turn_end", message: stop },
+			{ type: "agent_end", messages: [...ended, stop], isTerminal: true },
+		] as AgentSessionEvent[]);
+		const view = transcript();
+		expect(view.running).toBe(false);
+		expect(view.cards).toBe(1);
+		const settled = [...toolEntries().values()].map(entry => [entry.toolName, entry.status]);
+		expect(settled).toEqual([
+			["run_command", "aborted"],
+			["read_file", "aborted"],
+		]);
+		expect(cardState()).toBe("interrupted");
+	});
+});
+
+/** The work card's `data-state`. */
+function cardState(): string | null {
+	return host.querySelector("section.omp-execution-group")?.getAttribute("data-state") ?? null;
+}
+
+describe("a turn that stops or fails after its call succeeded", () => {
+	// Item 176 review, BLOCKER 3: the Read call succeeded, then the person stopped the turn, or the model's next
+	// request failed, before the model said anything more.
+	for (const [name, state] of [
+		["agent-live-work-stopped.json", "interrupted"],
+		["agent-live-work-failed.json", "failed"],
+	] as const) {
+		it(`keeps the call's success and reads the card as ${state}`, async () => {
+			const frames = fixture(name);
+			await open();
+			await play(frames);
+			const view = transcript();
+			expect(view.cards).toBe(1);
+			expect(view.running).toBe(false);
+			expect(cardState()).toBe(state);
+			expect([...toolEntries().values()].map(entry => [entry.toolName, entry.status])).toEqual([["Read", "done"]]);
+			expect(useSessionStore.getState().isStreaming).toBe(false);
+		});
+	}
 });
