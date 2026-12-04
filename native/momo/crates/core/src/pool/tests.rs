@@ -1225,6 +1225,136 @@ async fn persists_and_restores_per_tab_backend_and_resume_handle() {
     );
 }
 
+/// The same, through the saved layout's real reading at launch (`layout` `sanitize`, what `readSavedTabLayouts` calls):
+/// the typed name and its source survive it into `acquire`, so the restarted lane starts with the name; a source the
+/// layout cannot vouch for is dropped.
+#[tokio::test]
+async fn a_typed_title_without_a_handle_survives_the_launchs_layout_reading() {
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path().to_string_lossy().into_owned();
+    let mut main = Main::start(json!({})).await;
+    let claude = json!({"kind": "provider_cli", "provider": "claude_code"});
+    main.call(
+        "acquire",
+        json!({"cwd": cwd, "win": 1, "tab": "t-cc", "kind": "agent", "fresh": true, "backend": claude}),
+    )
+    .await;
+    main.call(
+        "feed",
+        json!({"tab": "t-cc", "event": "sessionInfoUpdate", "payload": {"title": "내 결제 작업", "titleSource": "user"}}),
+    )
+    .await;
+    let mut saved = main.call("tabLayoutForWindow", json!({"win": 1})).await;
+    // The harness reports every tab's folder as `/work`; the launch's reading checks the folder on disk.
+    saved["tabs"][0]["cwd"] = json!(cwd);
+    let mut forged = saved.clone();
+    forged["tabs"][0]["titleSource"] = json!("evil");
+    let layout_instance = NEXT_INSTANCE.fetch_add(1, Ordering::SeqCst);
+    main.request(
+        "hub.open",
+        json!({"id": layout_instance, "kind": "layout", "opts": {}}),
+    )
+    .await;
+    let read = main
+        .request(
+            "hub.call",
+            json!({"to": layout_instance, "method": "sanitize",
+                   "params": {"value": [saved, forged], "many": true, "asked": false}}),
+        )
+        .await;
+    let layouts = read["layout"].as_array().unwrap();
+    assert_eq!(layouts[0]["tabs"][0]["titleSource"], "user", "{read}");
+    assert!(layouts[1]["tabs"][0].get("titleSource").is_none(), "{read}");
+
+    assert_eq!(
+        main.call(
+            "restoreLayout",
+            json!({"win": 2, "layout": layouts[0].clone()})
+        )
+        .await,
+        1
+    );
+    let spawn = main
+        .asked
+        .iter()
+        .rev()
+        .find(|(q, item)| q == "spawn" && item["win"] == 2)
+        .expect("restored spawn asked");
+    assert_eq!(spawn.1["sessionTitle"], "내 결제 작업");
+    assert_eq!(spawn.1["sessionTitleSource"], "user");
+}
+
+/// A Claude Code tab renamed before its first message has no handle to carry the name: the layout keeps it with its
+/// source, and a restart's spawn hands both to the new lane, so the first automatic title never replaces it. A handle
+/// renamed later reaches the windows at once (TAB_STATUS), so a tab closed right after a rename keeps the new name in
+/// its closed-tab entry and reopens under it.
+#[tokio::test]
+async fn a_typed_title_without_a_handle_survives_a_restart_and_a_renamed_handle_reaches_the_windows()
+ {
+    let mut main = Main::start(json!({})).await;
+    let claude = json!({"kind": "provider_cli", "provider": "claude_code"});
+    main.call(
+        "acquire",
+        json!({"cwd": "/repo", "win": 1, "tab": "t-cc", "kind": "agent", "fresh": true, "backend": claude}),
+    )
+    .await;
+    main.call(
+        "feed",
+        json!({"tab": "t-cc", "event": "sessionInfoUpdate", "payload": {"title": "내 결제 작업", "titleSource": "user"}}),
+    )
+    .await;
+    let layout = main.call("tabLayoutForWindow", json!({"win": 1})).await;
+    assert_eq!(layout["tabs"][0]["title"], "내 결제 작업", "{layout}");
+    assert_eq!(layout["tabs"][0]["titleSource"], "user", "{layout}");
+    assert!(layout["tabs"][0].get("resumeHandle").is_none());
+
+    assert_eq!(
+        main.call("restoreLayout", json!({"win": 2, "layout": layout}))
+            .await,
+        1
+    );
+    let spawn = main
+        .asked
+        .iter()
+        .rev()
+        .find(|(q, item)| q == "spawn" && item["win"] == 2)
+        .expect("restored spawn asked");
+    assert_eq!(spawn.1["sessionTitle"], "내 결제 작업");
+    assert_eq!(spawn.1["sessionTitleSource"], "user");
+    // The restored tab, asleep until shown, saves the source again.
+    let again = main.call("tabLayoutForWindow", json!({"win": 2})).await;
+    assert_eq!(again["tabs"][0]["titleSource"], "user", "{again}");
+
+    // An OMP tab's title has no source: nothing rides along.
+    main.call(
+        "feed",
+        json!({"tab": "t-cc", "event": "sessionInfoUpdate", "payload": {"title": "stock title"}}),
+    )
+    .await;
+    let plain = main.call("tabLayoutForWindow", json!({"win": 1})).await;
+    assert!(plain["tabs"][0].get("titleSource").is_none(), "{plain}");
+
+    // A renamed handle (the lane saves it before it announces the name) reaches the windows with it.
+    let before = main.sends("TAB_STATUS").len();
+    let renamed = json!({
+        "backend": claude, "nativeId": "sess-1",
+        "metadata": {"sessionTitle": "B", "sessionTitleSource": "user"},
+    });
+    main.call(
+        "feed",
+        json!({"tab": "t-cc", "event": "resumeHandle", "payload": renamed}),
+    )
+    .await;
+    let pushed = main.sends("TAB_STATUS");
+    assert!(
+        pushed[before..]
+            .iter()
+            .any(|(_, data)| data["tabId"] == "t-cc"
+                && data["resumeHandle"]["metadata"]["sessionTitle"] == "B"),
+        "{pushed:?}"
+    );
+}
+
 #[tokio::test]
 async fn a_closed_antigravity_tab_lists_its_resume_handle_and_reopens_on_its_backend_and_journal() {
     let mut main = Main::start(json!({})).await;
@@ -2527,4 +2657,40 @@ async fn pending_prompt_start_blocks_reject_if_busy_release_and_session_close_be
         .await,
         true
     );
+}
+
+/// A held Provider CLI tab bound to the account its handle records as its owner keeps that thread; bound to another
+/// account it loses it (the CLI thread lives in the owner's own home).
+#[tokio::test]
+async fn a_held_cli_tab_keeps_its_thread_only_on_the_account_that_owns_it() {
+    let mut main = Main::start(json!({})).await;
+    let codex = json!({"kind": "provider_cli", "provider": "codex"});
+    // Each tab in its own window: the layout of window `win` is that tab's alone.
+    for (win, account) in [(1, "acct-b"), (2, "acct-a")] {
+        let tab = format!("t-{win}");
+        main.call(
+            "seed",
+            json!({"tabs": [{
+                "tab": tab, "win": win, "kind": "agent", "status": "waiting", "backend": codex,
+                "resumeHandle": {"backend": codex, "nativeId": "thread-1", "cwd": "/repo",
+                                 "metadata": {"accountId": "acct-b"}}
+            }]}),
+        )
+        .await;
+        let recorded = main
+            .call(
+                "recordTabSelection",
+                json!({"win": win, "tab": tab, "accountId": account, "backend": codex,
+                       "modelId": "gpt-5.4", "subProvider": null, "preserveResumeHandle": true}),
+            )
+            .await;
+        assert_eq!(recorded, true);
+    }
+    let own = main.call("tabLayoutForWindow", json!({"win": 1})).await;
+    assert_eq!(
+        own["tabs"][0]["resumeHandle"]["nativeId"], "thread-1",
+        "{own}"
+    );
+    let other = main.call("tabLayoutForWindow", json!({"win": 2})).await;
+    assert!(other["tabs"][0]["resumeHandle"].is_null(), "{other}");
 }

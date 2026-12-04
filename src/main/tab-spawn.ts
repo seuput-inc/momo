@@ -28,8 +28,9 @@
  *
  * A closed CLI tab (Claude, Codex, Antigravity, a direct API) reopens on the session its backend keeps, not on a
  * stock file: its `sessionPath` is the backend's conversation id (an Antigravity journal's `momo-pending-…` id
- * included), which the stock index cannot read (`localCliResume`). Ownership still applies; its folder is the one
- * its resume handle records, refused when gone like a stock file's.
+ * included), which the stock index cannot read (`nativeCliResume`). Ownership still applies; its folder is the one
+ * its resume handle records, refused when gone like a stock file's. On a paired host the backend and handle ride the
+ * host's `tab.open`, which checks them and the folder there.
  *
  * A chat tab is a full agent outside any project: whatever the caller's
  * folder, it always runs in the GUI-owned default workspace (the host's for
@@ -38,13 +39,8 @@
 
 import type { SavedWorktree } from "../shared/disk-care";
 import { codedError } from "../shared/ipc-error-codes";
-import type {
-	IpcAgentBackendId,
-	IpcSavedFolder,
-	IpcSpawnTabPayload,
-	IpcSpawnTabResult,
-	SessionKind,
-} from "../shared/ipc-types";
+import type { IpcSavedFolder, IpcSpawnTabPayload, IpcSpawnTabResult, SessionKind } from "../shared/ipc-types";
+import { nativeCliResume } from "../shared/native-session";
 import { isWslSessionRef, requireFileSession } from "../shared/wsl-session-ref";
 import { canonicalCwd, directoryExists } from "./canonical-cwd";
 import type { SessionIndex } from "./session-index";
@@ -96,29 +92,6 @@ export async function sessionFolderState(
 	};
 }
 
-/**
- * The resume handle of a closed non-OMP tab reopening on this computer, or null when the payload is not one: an explicit
- * non-OMP `backend`, a handle of that same backend, and a `sessionPath` that is the handle's id and no path. Anything
- * else (OMP, an omitted backend, a WSL key, a path, a mismatched handle) is looked up as a stock session file.
- */
-function localCliResume(
-	payload: IpcSpawnTabPayload,
-	sessionPath: string,
-): { backend: IpcAgentBackendId; nativeId: string; cwd?: string } | null {
-	const backend = payload.backend;
-	const handle = payload.resumeHandle;
-	if (!backend || backend.kind === "omp") return null;
-	if (!handle || typeof handle !== "object") return null;
-	const { backend: own, nativeId, cwd } = handle as Record<string, unknown>;
-	if (!own || typeof own !== "object") return null;
-	const { kind, provider } = own as Record<string, unknown>;
-	if (kind !== backend.kind || provider !== backend.provider) return null;
-	// A conversation id, never a file: no separator, drive, WSL key or dot segment can pass as one.
-	if (nativeId !== sessionPath || /[\\/:]/.test(sessionPath) || sessionPath === "." || sessionPath === "..")
-		return null;
-	return { backend, nativeId, ...(typeof cwd === "string" && cwd ? { cwd } : {}) };
-}
-
 /** Host-side lookups for a tab on a paired device. */
 export interface SpawnTabRemote {
 	kindFor(device: string, sessionPath: string): Promise<SessionKind>;
@@ -168,7 +141,8 @@ export async function spawnTabForWindow(
 	const registeredGuest = sessionPath !== undefined && isWslSessionRef(sessionPath);
 	let kind: SessionKind = payload?.kind === "chat" ? "chat" : "agent";
 	let home: string | undefined;
-	const cliResume = sessionPath && !device ? localCliResume(payload, sessionPath) : null;
+	// A closed non-OMP tab's conversation id with its handle: on a paired device, its host checks the same again.
+	const cliResume = sessionPath ? nativeCliResume(payload.backend, payload.resumeHandle, sessionPath) : null;
 	if (sessionPath) {
 		// F-OWN first: a live owner wins over every other consideration.
 		const owner = deps.sidecarPool.sessionOwner(sessionPath, device);
@@ -194,9 +168,10 @@ export async function spawnTabForWindow(
 		}
 	}
 	if (cliResume) {
-		// Its backend keeps the conversation: no stock file to read a kind or folder from.
+		// Its backend keeps the conversation: no stock file to read a kind or folder from. A paired host checks its own
+		// folder (`tab.open`), as it does a stored session's.
 		if (cliResume.cwd) {
-			if (!(await directoryExists(cliResume.cwd)))
+			if (!device && !(await directoryExists(cliResume.cwd)))
 				return { tabId: null, refusal: "folder-missing", folder: cliResume.cwd };
 			if (kind !== "chat") home = cliResume.cwd;
 		}
@@ -251,7 +226,7 @@ export async function spawnTabForWindow(
 	const cwd = device
 		? neutral
 			? await deps.remote.defaultWorkspace(device)
-			: (requested ?? callerCwd ?? (await deps.remote.defaultWorkspace(device)))
+			: (home ?? requested ?? callerCwd ?? (await deps.remote.defaultWorkspace(device)))
 		: canonicalCwd(
 				neutral ? await deps.defaultWorkspace() : (home ?? requested ?? callerCwd ?? (await deps.initialCwd())),
 			);

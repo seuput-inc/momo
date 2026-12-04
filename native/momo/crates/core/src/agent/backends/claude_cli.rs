@@ -144,6 +144,21 @@ pub fn build_claude_command(
     args.push("--permission-mode".to_owned());
     args.push(claude_permission_mode(spec.approval_mode).to_owned());
 
+    if spec.ephemeral {
+        // A throwaway session (automatic titles): nothing in Claude Code's own session history, no built-in tool
+        // (`--tools ""`), no MCP server and no skill or command (Claude Code 2.1.336).
+        args.extend(
+            [
+                "--no-session-persistence",
+                "--tools",
+                "",
+                "--strict-mcp-config",
+                "--disable-slash-commands",
+            ]
+            .map(str::to_owned),
+        );
+    }
+
     if let Some(file) = instructions {
         args.push("--append-system-prompt-file".to_owned());
         args.push(file.to_string_lossy().into_owned());
@@ -476,7 +491,8 @@ impl AgentAdapter for ClaudeCliAdapter {
         let backend = self.id();
         let caps = self.capabilities();
         let sessions = Arc::clone(&self.sessions);
-        let journal_store = self.journal_store.clone();
+        // A throwaway session keeps no journal.
+        let journal_store = self.journal_store.clone().filter(|_| !spec.ephemeral);
         Box::pin(async move {
             // A CLI that is missing is installed now (a new chat, a resumed one, a bot or a worker alike).
             let (binary, is_windows, cli_hold) =
@@ -949,6 +965,54 @@ mod tests {
                 "12",
             ]
         );
+    }
+
+    /// An automatic title's throwaway session: no session in Claude Code's history, no built-in tool, no MCP server,
+    /// no skill; an ordinary session gets none of these flags.
+    #[test]
+    fn a_throwaway_session_keeps_no_history_and_gets_no_tools() {
+        let mut spec = SessionSpec::new("momo-title-1", "/tmp/momo-title-x");
+        spec.approval_mode = ApprovalMode::ReadOnly;
+        spec.ephemeral = true;
+        let turn = TurnInput::text("Name this chat");
+        let args = build_claude_command(
+            PathBuf::from("claude"),
+            &spec,
+            Some(&turn),
+            None,
+            false,
+            None,
+        )
+        .args;
+        let tail = &args[args.iter().position(|a| a == "--permission-mode").unwrap()..];
+        assert_eq!(
+            tail,
+            [
+                "--permission-mode",
+                "plan",
+                "--no-session-persistence",
+                "--tools",
+                "",
+                "--strict-mcp-config",
+                "--disable-slash-commands",
+            ]
+        );
+        // On Windows the empty tool list survives cmd.exe as `""`.
+        assert_eq!(super::super::detect::quote_cmd_arg(""), "\"\"");
+
+        spec.ephemeral = false;
+        let args = build_claude_command(
+            PathBuf::from("claude"),
+            &spec,
+            Some(&turn),
+            None,
+            false,
+            None,
+        )
+        .args;
+        for flag in ["--no-session-persistence", "--tools", "--strict-mcp-config"] {
+            assert!(!args.iter().any(|a| a == flag), "{flag} in {args:?}");
+        }
     }
 
     #[test]

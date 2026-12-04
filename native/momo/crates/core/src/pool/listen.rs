@@ -113,6 +113,9 @@ impl Ctx {
         });
         if let Some(win) = owner_win {
             self.notify_window_tabs_changed(win).await?;
+            // The windows hold the handle too (Reopen Closed Tab hands it back): a handle that changed (its title
+            // renamed, a speed) reaches them at once, not with the next status.
+            self.forward_status(tab).await?;
         }
         Ok(())
     }
@@ -295,6 +298,10 @@ impl Ctx {
             let entry = pool.entry_mut(tab)?;
             if let Some(title) = frame.get("title") {
                 entry.title = Some(title.as_str().map(str::to_string));
+                entry.title_source = frame
+                    .get("titleSource")
+                    .and_then(Value::as_str)
+                    .map(str::to_string);
             }
             let mut changed = false;
             if let Some(id) = frame.get("sessionId").and_then(Value::as_str) {

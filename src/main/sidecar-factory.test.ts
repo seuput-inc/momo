@@ -727,6 +727,126 @@ describe("localSidecarFactory", () => {
 		expect(legacy?.model).toBe("claude-sonnet-4-6");
 	});
 
+	it("reopens a paired device's closed CLI conversation on the host account that owns its handle, not the default", () => {
+		const codex = { kind: "provider_cli" as const, provider: "codex" as const };
+		const selection = (accountId: string) => ({
+			accountId,
+			backend: codex,
+			modelSpec: `${accountId}-model`,
+			subProvider: null,
+			env: {},
+		});
+		const enabled = new Set(["acc_codex_a", "acc_codex_b"]);
+		const create = localSidecarFactory({
+			bridgeDir: "/bridge",
+			builtinDir: "/builtin",
+			proxyEnv: async () => ({}),
+			bridgeHealth: new BridgeHealth(() => {}),
+			sessionKinds: new SessionKindStore(path.join(os.tmpdir(), "omp-gui-factory-owner.json")),
+			replyLanguagePref: () => undefined,
+			userProfilePref: () => undefined,
+			nextPromptPrefs: () => ({ suggestions: true, inline: true }),
+			autoTitlePrefs: () => ({ enabled: true, evolve: true, suppressed: false }),
+			judgeAssistPref: () => true,
+			delegationPref: () => undefined,
+			accountRotationPref: () => undefined,
+			accountRotationLedger: "/ledger.json",
+			launchFlags: () => [],
+			hasRegisteredAccounts: () => true,
+			defaultCoordinatorSelection: () => selection("acc_codex_a"),
+			defaultSelectionFor: backend => (backend.kind === "provider_cli" ? selection("acc_codex_a") : undefined),
+			resolveAccountSelection: ref => (enabled.has(ref.accountId) ? selection(ref.accountId) : undefined),
+		});
+		const origin = { deviceId: "peer-1", name: "Laptop", hostName: "Desk" };
+		const reopen = (owner: string) => {
+			const resumeHandle = { backend: codex, nativeId: "thread_b", metadata: { accountId: owner } };
+			// What the host's `tab.open` hands its factory for a device's closed tab (index.ts `createSidecar`).
+			create("/w/b", "agent", false, origin, false, undefined, "rtab-b", undefined, undefined, codex, resumeHandle);
+			return created.at(-1);
+		};
+		// Account B owns the thread: its lane runs on B, so Rust's account check accepts the handle.
+		expect(reopen("acc_codex_b")).toMatchObject({
+			accountId: "acc_codex_b",
+			backend: codex,
+			model: "acc_codex_b-model",
+		});
+		// An owner this host has no enabled account for: the tab waits for an explicit pick, never the default's lane.
+		const held = reopen("acc_gone");
+		expect(held?.deferUntilAccount).toBe(true);
+		expect(held?.accountId).toBeUndefined();
+		// Its restart asks again: nothing while the owner stays away, the owner itself once it is enabled here.
+		expect(held?.resolveHeldAccount?.()).toBeUndefined();
+		enabled.add("acc_gone");
+		expect(held?.resolveHeldAccount?.()).toMatchObject({ accountId: "acc_gone", backend: codex });
+		// A tab that runs is not held: nothing to ask again.
+		expect(reopen("acc_codex_b")?.resolveHeldAccount).toBeUndefined();
+	});
+
+	it("never resumes a Direct API journal whose owning account is disabled or deleted on another account", () => {
+		const direct = { kind: "direct_api" as const, provider: "anthropic" as const };
+		const selection = (accountId: string) => ({
+			accountId,
+			backend: direct,
+			modelSpec: `${accountId}-model`,
+			subProvider: null,
+			env: {},
+		});
+		const enabled = new Set(["acc_direct_a", "acc_direct_b"]);
+		const create = localSidecarFactory({
+			bridgeDir: "/bridge",
+			builtinDir: "/builtin",
+			proxyEnv: async () => ({}),
+			bridgeHealth: new BridgeHealth(() => {}),
+			sessionKinds: new SessionKindStore(path.join(os.tmpdir(), "omp-gui-factory-direct-owner.json")),
+			replyLanguagePref: () => undefined,
+			userProfilePref: () => undefined,
+			nextPromptPrefs: () => ({ suggestions: true, inline: true }),
+			autoTitlePrefs: () => ({ enabled: true, evolve: true, suppressed: false }),
+			judgeAssistPref: () => true,
+			delegationPref: () => undefined,
+			accountRotationPref: () => undefined,
+			accountRotationLedger: "/ledger.json",
+			launchFlags: () => [],
+			hasRegisteredAccounts: () => true,
+			defaultCoordinatorSelection: () => selection("acc_direct_a"),
+			defaultSelectionFor: backend => (backend.kind === "direct_api" ? selection("acc_direct_a") : undefined),
+			resolveRoleSelection: () => selection("acc_direct_a"),
+			resolveAccountSelection: ref => (enabled.has(ref.accountId) ? selection(ref.accountId) : undefined),
+		});
+		const resumeHandle = {
+			backend: direct,
+			nativeId: "direct:3f1c2a9e-8b7d-4c6e-9a51-0d2e4f6b8c13",
+			metadata: { accountId: "acc_direct_b" },
+		};
+		const reopen = (role?: "defaultCoordinator") => {
+			// A closed tab reopened from its entry: backend and handle, no saved account.
+			create(
+				"/w/b",
+				"agent",
+				false,
+				undefined,
+				false,
+				undefined,
+				"tab-b",
+				undefined,
+				undefined,
+				direct,
+				resumeHandle,
+				role ? { role } : undefined,
+			);
+			return created.at(-1);
+		};
+		// B enabled: its own lane resumes its journal.
+		expect(reopen()).toMatchObject({ accountId: "acc_direct_b", resumeHandle });
+		// B disabled or deleted: no default and no role account takes the journal; the tab waits for a pick with it.
+		enabled.delete("acc_direct_b");
+		for (const held of [reopen(), reopen("defaultCoordinator")]) {
+			expect(held?.deferUntilAccount).toBe(true);
+			expect(held?.accountId).toBeUndefined();
+			expect(held?.backend).toEqual(direct);
+		}
+	});
+
 	it("codex R8: normal user tabs use coordinator (never worker from tabId) and paired-device tabs bind a host account or fail closed at 0 accounts", () => {
 		const coordinatorSel = {
 			accountId: "acc_coord",

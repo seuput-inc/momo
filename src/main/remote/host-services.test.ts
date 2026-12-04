@@ -13,7 +13,7 @@ import {
 import { createServer } from "node:http";
 import { type AddressInfo, createServer as createNetServer, type Server, type Socket } from "node:net";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, sep } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { WebSocket, WebSocketServer } from "ws";
 import { fixtureProviderOptions } from "../../../e2e/models-config-fixture";
@@ -78,6 +78,7 @@ import {
 	AUTOPILOT_NOTICE_EVENT,
 	decodeBinaryRead,
 	type KeptTab,
+	MAX_OPEN_TITLE_CHARS,
 	MemoryConclusionPullReply,
 	MemoryPullReply,
 	MOBILE_WEB_LINK_EVENT,
@@ -98,7 +99,13 @@ import {
 	TabStatusArg,
 } from "./app-protocol";
 import type { HostConnection } from "./host-server";
-import { HOST_WAIT_NOTICE_MS, type HostServicesDeps, LocalHostServices } from "./host-services";
+import {
+	HOST_WAIT_NOTICE_MS,
+	type HostServicesDeps,
+	LocalHostServices,
+	type NativeResume,
+	type SavedSessionTitle,
+} from "./host-services";
 import type { HostedTabView } from "./hosted-view";
 import { ItemChallenge } from "./item-work";
 import { KeptCalls } from "./kept-calls";
@@ -112,6 +119,8 @@ import { FrameTooLargeError } from "./wire";
 /** A SidecarManager stand-in for the host side. */
 class FakeHostSidecar extends EventEmitter {
 	status: SidecarStatus = "asleep";
+	backend?: SidecarLike["backend"];
+	resumeHandle?: unknown;
 	pid?: number;
 	processAlive = false;
 	bridgeRequest?: SidecarLike["bridgeRequest"];
@@ -420,11 +429,15 @@ function setup(graceMs = 60_000, extra: Partial<HostServicesDeps> = {}) {
 	const deleteSession = vi.fn(async (_path: string) => {});
 	const renameStoredSession = vi.fn(async (_path: string, _name: string) => {});
 	const recordedCwd = vi.fn(async (_path: string): Promise<string | null> => null);
+	const resumes: Array<NativeResume | undefined> = [];
+	const titles: Array<SavedSessionTitle | undefined> = [];
 	const services = new LocalHostServices({
-		createSidecar: (cwd, kind, _fresh, origin) => {
+		createSidecar: (cwd, kind, _fresh, origin, _tab, resume, sessionTitle) => {
 			const sidecar = new FakeHostSidecar(cwd, kind);
 			sidecars.push(sidecar);
 			origins.push(origin);
+			resumes.push(resume);
+			titles.push(sessionTitle);
 			return sidecar as unknown as SidecarLike;
 		},
 		hostName: () => "Host B",
@@ -449,7 +462,18 @@ function setup(graceMs = 60_000, extra: Partial<HostServicesDeps> = {}) {
 		graceMs,
 		...extra,
 	});
-	return { services, sidecars, origins, local, deleteSession, renameStoredSession, machine, recordedCwd };
+	return {
+		services,
+		sidecars,
+		origins,
+		resumes,
+		titles,
+		local,
+		deleteSession,
+		renameStoredSession,
+		machine,
+		recordedCwd,
+	};
 }
 
 function fakeBots() {
@@ -1093,6 +1117,215 @@ describe("LocalHostServices", () => {
 		} finally {
 			rmSync(home, { recursive: true, force: true });
 		}
+	});
+
+	it("reopens a device's closed CLI or direct API conversation by its checked handle, with the name it kept", async () => {
+		const { services, sidecars, resumes, recordedCwd } = setup();
+		const x = new FakeConnection(peer("device-x"));
+		const home = mkdtempSync(join(tmpdir(), "omp-host-native-home-"));
+		const open = (rtab: string, params: Record<string, unknown>) =>
+			services.call(x.peer, "tab.open", { rtab, cwd: workDir, ...params }, x);
+		try {
+			for (const [backend, nativeId] of [
+				[{ kind: "provider_cli", provider: "codex" }, "thread_abc"],
+				// A Direct API conversation's real id (`get_state.sessionFile`): `direct:` and a UUID.
+				[{ kind: "direct_api", provider: "anthropic" }, "direct:3f1c2a9e-8b7d-4c6e-9a51-0d2e4f6b8c13"],
+			] as const) {
+				const resumeHandle = {
+					backend,
+					nativeId,
+					cwd: home,
+					metadata: { sessionTitle: "CSV 내보내기 필터", sessionTitleSource: "user" },
+				};
+				const at = sidecars.length;
+				const opened = await open(nativeId, { kind: "agent", sessionPath: nativeId, backend, resumeHandle });
+				// Its handle's folder, never the device's guess; no stock file is read for its kind or folder.
+				expect(opened).toMatchObject({ cwd: realpathSync(home), kind: "agent", attached: false });
+				expect(sidecars[at]?.kind).toBe("agent");
+				// The host's lane gets the backend and the handle, whose metadata carries the kept name.
+				expect(resumes[at]).toEqual({ backend, resumeHandle });
+				await services.call(x.peer, "tab.start", { rtab: nativeId }, x);
+				expect(sidecars[at]?.started).toEqual([{ resume: nativeId }]);
+			}
+			expect(recordedCwd).not.toHaveBeenCalled();
+
+			// Anything else that is no stock file is refused before a tab exists: no handle, another backend's or
+			// another conversation's handle, OMP, or a path dressed as an id.
+			const codex = { kind: "provider_cli", provider: "codex" } as const;
+			const handle = (nativeId: string, backend: object = codex) => ({ backend, nativeId, cwd: home });
+			const direct = { kind: "direct_api", provider: "anthropic" } as const;
+			const directId = "direct:3f1c2a9e-8b7d-4c6e-9a51-0d2e4f6b8c13";
+			for (const params of [
+				{ sessionPath: "thread_x" },
+				{ sessionPath: "thread_x", backend: codex },
+				{ sessionPath: "thread_x", backend: codex, resumeHandle: handle("thread_y") },
+				{
+					sessionPath: "thread_x",
+					backend: codex,
+					resumeHandle: handle("thread_x", { kind: "provider_cli", provider: "claude_code" }),
+				},
+				{ sessionPath: "thread_x", backend: { kind: "omp" }, resumeHandle: handle("thread_x", { kind: "omp" }) },
+				{ sessionPath: "../secret", backend: codex, resumeHandle: handle("../secret") },
+				{ sessionPath: "C:secret", backend: codex, resumeHandle: handle("C:secret") },
+				// Only Direct API's own `direct:<UUID>` may carry a colon.
+				{ sessionPath: "direct:../secret", backend: direct, resumeHandle: handle("direct:../secret", direct) },
+				{ sessionPath: "direct:momo-7", backend: direct, resumeHandle: handle("direct:momo-7", direct) },
+				{ sessionPath: directId, backend: codex, resumeHandle: handle(directId) },
+				// A recorded folder that is relative or climbs out is never one to run in.
+				{ sessionPath: "thread_x", backend: codex, resumeHandle: { ...handle("thread_x"), cwd: "project" } },
+				{
+					sessionPath: "thread_x",
+					backend: codex,
+					resumeHandle: { ...handle("thread_x"), cwd: `${home}${sep}..${sep}elsewhere` },
+				},
+			]) {
+				await expect(open("refused", params)).rejects.toThrow("Invalid tab.open parameters");
+			}
+			expect(sidecars).toHaveLength(2);
+
+			// A handle whose folder is gone is refused like a stored session's.
+			rmSync(home, { recursive: true, force: true });
+			const gone = await open("gone", {
+				sessionPath: "thread_g",
+				backend: codex,
+				resumeHandle: handle("thread_g"),
+			}).catch((error: unknown) => error);
+			expect(ipcErrorCode(gone)).toBe("session_folder_missing");
+			expect(sidecars).toHaveLength(2);
+		} finally {
+			rmSync(home, { recursive: true, force: true });
+		}
+	});
+
+	it("starts a device's restored tab with the name typed before its first message, and checks who set it", async () => {
+		const { services, sidecars, titles } = setup();
+		const x = new FakeConnection(peer("device-x"));
+		const open = (rtab: string, params: Record<string, unknown>) =>
+			services.call(x.peer, "tab.open", { rtab, cwd: workDir, kind: "agent", ...params }, x);
+		await open("named", { sessionTitle: "내 결제 작업", sessionTitleSource: "user" });
+		expect(titles[0]).toEqual({ text: "내 결제 작업", source: "user" });
+		await open("plain", {});
+		expect(titles[1]).toBeUndefined();
+		for (const params of [
+			{ sessionTitle: "x", sessionTitleSource: "bogus" },
+			{ sessionTitle: "x" },
+			{ sessionTitleSource: "user" },
+			{ sessionTitle: "   ", sessionTitleSource: "user" },
+			{ sessionTitle: 7, sessionTitleSource: "auto" },
+		]) {
+			await expect(open("refused", params)).rejects.toThrow("Invalid tab.open parameters");
+		}
+		expect(sidecars).toHaveLength(2);
+	});
+
+	it("cuts a long title a device sends to what a tab keeps, and still refuses a runaway one", async () => {
+		const { services, sidecars, titles } = setup();
+		const x = new FakeConnection(peer("device-x"));
+		const open = (rtab: string, sessionTitle: string) =>
+			services.call(
+				x.peer,
+				"tab.open",
+				{ rtab, cwd: workDir, kind: "agent", sessionTitle, sessionTitleSource: "auto" },
+				x,
+			);
+		// An older device sends the name whole: 499 + 2 (an emoji) + more UTF-16 units.
+		await open("long", `${"가".repeat(499)}😀 tail`);
+		expect(titles[0]).toEqual({ text: "가".repeat(499), source: "auto" });
+		await expect(open("runaway", "x".repeat(MAX_OPEN_TITLE_CHARS * 20 + 1))).rejects.toThrow(
+			"Invalid tab.open parameters",
+		);
+		expect(sidecars).toHaveLength(1);
+	});
+
+	it("tells a device a tab held for an account here as such, an older device still seeing it stopped", async () => {
+		const { services, sidecars } = setup();
+		const x = new FakeConnection(peer("device-x"));
+		await services.call(x.peer, "tab.open", { rtab: "held", cwd: workDir, kind: "agent" }, x);
+		const sidecar = sidecars[0];
+		if (!sidecar) throw new Error("expected a sidecar");
+		sidecar.emit("status", { status: "waiting", cwd: sidecar.cwd, needsAccount: true });
+		const status = x.tabEvents().findLast(event => event.name === "status");
+		expect(status?.arg).toMatchObject({ status: "error", statusPayload: { needsAccount: true } });
+		expect(TabStatusArg.parse(status?.arg).statusPayload.needsAccount).toBe(true);
+	});
+
+	it("tells the device each new resume handle of a CLI tab, also when it comes back, so its reopen sends the latest", async () => {
+		const { services, sidecars } = setup();
+		const x = new FakeConnection(peer("device-x"));
+		const codex = { kind: "provider_cli", provider: "codex" } as const;
+		const handle = (title: string) => ({
+			backend: codex,
+			nativeId: "thread_r",
+			metadata: { sessionTitle: title, sessionTitleSource: "user" },
+		});
+		await services.call(x.peer, "tab.open", { rtab: "r", cwd: workDir, fresh: true }, x);
+		const sidecar = sidecars[0]!;
+		sidecar.backend = codex;
+		sidecar.resumeHandle = handle("A");
+		const sent = (conn: FakeConnection) =>
+			conn
+				.tabEvents()
+				.filter(event => event.name === "resumeHandle")
+				.map(event => event.arg);
+		// A rename on this computer: the lane reports the renamed handle, and the device hears it.
+		sidecar.resumeHandle = handle("B");
+		sidecar.emit("resumeHandle", handle("B"));
+		expect(sent(x)).toEqual([handle("B")]);
+		// The device lost the link meanwhile: its re-open gets the handle the tab has now.
+		services.disconnected(x.peer, x);
+		const back = new FakeConnection(x.peer);
+		await services.call(back.peer, "tab.open", { rtab: "r", cwd: workDir }, back);
+		expect(sent(back)).toEqual([handle("B")]);
+		// ⌘N: no handle until the new conversation's first id, live and on the next re-open.
+		sidecar.resumeHandle = undefined;
+		sidecar.emit("resumeHandle", null);
+		expect(sent(back)).toEqual([handle("B"), null]);
+		services.disconnected(back.peer, back);
+		const again = new FakeConnection(x.peer);
+		await services.call(again.peer, "tab.open", { rtab: "r", cwd: workDir }, again);
+		expect(sent(again)).toEqual([null]);
+	});
+
+	it("calls a device's ✨ off on this computer when its link drops, and only a ✨", async () => {
+		const { services, sidecars } = setup();
+		const x = new FakeConnection(peer("device-x"));
+		await services.call(x.peer, "tab.open", { rtab: "t", cwd: workDir, fresh: true }, x);
+		const signals: Array<AbortSignal | undefined> = [];
+		vi.spyOn(sidecars[0]!.rpcClient, "command").mockImplementation(
+			(command: RpcCommand, _timeoutMs?: number, signal?: AbortSignal) => {
+				signals.push(signal);
+				if (command.type !== "regenerate_session_title")
+					return Promise.resolve({ type: "response", command: command.type, success: true } as RpcResponse);
+				// The lane answers a ✨ only when its title request ends; a caller that gave up calls it off.
+				return new Promise<RpcResponse>((_resolve, reject) =>
+					signal?.addEventListener("abort", () => reject(new Error("called off")), { once: true }),
+				);
+			},
+		);
+		const link = new AbortController();
+		const sparkle = services.call(
+			x.peer,
+			"tab.command",
+			{ rtab: "t", command: { type: "regenerate_session_title" } },
+			x,
+			link.signal,
+		);
+		await vi.waitFor(() => expect(signals).toHaveLength(1));
+		expect(signals[0]?.aborted).toBe(false);
+		// host-server aborts every open request of a link that dropped.
+		link.abort();
+		await expect(sparkle).rejects.toThrow("called off");
+		expect(signals[0]?.aborted).toBe(true);
+		// A turn's command keeps its disconnect grace: no signal reaches it.
+		const prompt = new AbortController();
+		await services.call(
+			x.peer,
+			"tab.command",
+			{ rtab: "t", command: { type: "prompt", message: "hi" } },
+			x,
+			prompt.signal,
+		);
+		expect(signals[1]).toBeUndefined();
 	});
 
 	it("opens and restarts in a directory alias with the host's cwd spelling", async () => {

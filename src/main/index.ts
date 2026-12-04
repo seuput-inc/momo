@@ -1435,7 +1435,18 @@ const appStartup = app.whenReady().then(async () => {
 				);
 			// The host runs its own health check, session-kind record and bridge probe; only the probe's verdict comes
 			// back, for this machine's toast (no record and no repair here: the host keeps and repairs its own).
-			const sc = devices.createSidecar(device, tabId, cwd, kind, fresh);
+			// A closed non-OMP tab's conversation reopens there by its backend and handle (the host checks both).
+			// A title typed before its first message rides `tab.open` too, so the host's new lane starts with it.
+			const sc = devices.createSidecar(
+				device,
+				tabId,
+				cwd,
+				kind,
+				fresh,
+				backend,
+				resumeHandle,
+				restoredAccount?.sessionTitle,
+			);
 			sc.on("bridge", (result: BridgeConnectResult) => void bridgeHealth.observe(result));
 			return sc;
 		},
@@ -1656,8 +1667,21 @@ const appStartup = app.whenReady().then(async () => {
 	]);
 	sidecarPool.summaries = sessionSummaries;
 	const hostServices = new LocalHostServices({
-		createSidecar: (cwd, kind, fresh, origin, tab) =>
-			createLocalSidecar(cwd, kind, fresh, origin, undefined, undefined, tab),
+		createSidecar: (cwd, kind, fresh, origin, tab, resume, sessionTitle) =>
+			createLocalSidecar(
+				cwd,
+				kind,
+				fresh,
+				origin,
+				undefined,
+				undefined,
+				tab,
+				undefined,
+				undefined,
+				resume?.backend,
+				resume?.resumeHandle,
+				sessionTitle ? { sessionTitle } : undefined,
+			),
 		allowsItemPeer: peer => devices.allowsItemPeer(peer),
 		// A paired computer's attached files land in the phones' upload folder (24 h); `webHost` is made later.
 		get uploads() {

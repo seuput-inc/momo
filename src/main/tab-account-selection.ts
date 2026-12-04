@@ -10,6 +10,7 @@ import { ipcBackendsEqual } from "../shared/account-channels";
 import type { AccountsTabSelectionRequest, AccountsTabSelectionResponse } from "../shared/accounts";
 import { parseIpcAgentBackendId } from "../shared/agent-backend-channels";
 import type { IpcAgentBackendId } from "../shared/ipc-types";
+import { resumeOwnerOf } from "../shared/native-session";
 import type { SpeedMode } from "../shared/orchestration";
 import type { SidecarPool } from "./sidecar-pool";
 import type { ClientWindow } from "./web/client-window";
@@ -436,8 +437,13 @@ async function applyTabAccountSelectionInner(
 
 	// R16 B4: A Direct API tab no account is bound to (saved before accounts existed, or its account went away) resumes
 	// its own journal under the account picked for it, as a same-backend Direct API account change does: nothing to hand
-	// over, nothing to read.
-	const resumesOwnSession = !prevAccountId && resolved.backend.kind === "direct_api";
+	// over, nothing to read. A held tab whose handle records its owner (`metadata.accountId`) resumes its own thread or
+	// journal only on that account; another account is handed the owner's conversation instead.
+	const heldOwner = prevAccountId ? undefined : resumeOwnerOf(sidecar.resumeHandle);
+	const resumesOwnSession =
+		heldOwner !== undefined
+			? heldOwner === resolved.accountId
+			: !prevAccountId && resolved.backend.kind === "direct_api";
 	const snap = resumesOwnSession ? { ok: true as const, history: [] } : await maybeSnapshotHistory();
 	if (!snap.ok) {
 		return { ok: false, error: snap.error };
@@ -452,6 +458,7 @@ async function applyTabAccountSelectionInner(
 			backend: resolved.backend,
 			modelId: resolved.modelId,
 			subProvider: resolved.subProvider,
+			...(resumesOwnSession ? { preserveResumeHandle: true } : {}),
 		});
 		if (!recorded) {
 			return { ok: false, error: "Tab selection rejected by pool" };

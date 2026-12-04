@@ -281,6 +281,13 @@ impl Ctx {
                 .filter(|v| !v.is_null())
                 .and_then(|v| serde_json::from_value::<crate::agent::ResumeHandle>(v.clone()).ok())
         });
+        // A tab of another backend's saved title and who set it (`titleSource`): its lane starts with them, also when
+        // its session has no handle yet to carry them (a name typed before the first message).
+        let saved_title = restored.and_then(|r| {
+            let source = r.get("titleSource")?.as_str()?;
+            let text = r.get("title")?.as_str().filter(|text| !text.is_empty())?;
+            Some((text.to_owned(), source.to_owned()))
+        });
         let at = match slot {
             AcquireSlot::Seeded(at) => {
                 self.with(|pool| {
@@ -352,6 +359,8 @@ impl Ctx {
                             "subProvider": effective_sub_provider,
                             "resumeHandle": effective_resume_handle,
                             "role": effective_role,
+                            "sessionTitle": saved_title.as_ref().map(|(text, _)| text),
+                            "sessionTitleSource": saved_title.as_ref().map(|(_, source)| source),
                         }),
                     )
                     .await
@@ -401,6 +410,7 @@ impl Ctx {
             entry.unstarted = args.session_path.is_none();
             entry.worktree = args.worktree;
             entry.title = args.title.filter(|title| !title.is_empty()).map(Some);
+            entry.title_source = saved_title.map(|(_, source)| source);
             entry.task = args.task.filter(|task| !task.is_empty());
             if let (Some(ids), Some(path)) = (args.former_ids, &args.session_path)
                 && !path.is_empty()

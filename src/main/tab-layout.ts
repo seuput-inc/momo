@@ -33,6 +33,8 @@ export interface PersistedTabDescriptor {
 	 * meantime; the live session overwrites it on wake.
 	 */
 	title?: string;
+	/** Who set `title` on a tab of another backend (`auto`/`user`); its lane starts with both after a restart. */
+	titleSource?: "user" | "auto";
 	/**
 	 * Paired host deviceId the tab runs on; absent = this machine. A remote
 	 * tab's cwd and session file are the host's paths, so nothing about them

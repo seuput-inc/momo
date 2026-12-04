@@ -345,6 +345,9 @@ const RPC_COMMAND_TIMEOUTS: Record<string, number> = {
 	// Re-reads the provider's live reset offer for every account of the provider
 	// (Claude probes them one by one), then spends one; the spend is never retried.
 	redeem_reset_pass: 120_000,
+	// A tab of another backend asks one title model after another in the core (`sidecar/auto_title.rs`, 45 s at most
+	// with the last throwaway session's stop) and calls the request off when this wait ends first.
+	regenerate_session_title: 55_000,
 	get_transcript: 30_000,
 	get_transcript_page: 30_000,
 	// Subagent transcripts also read back every image blob the journal references.

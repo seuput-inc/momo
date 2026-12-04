@@ -560,18 +560,31 @@ describe("SidecarManager", () => {
 	it("keeps GUI and stock commands separate and delivers agent_end with its entry ids", async () => {
 		const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-sidecar-local-"));
 		const commandLog = path.join(tempDir, "commands.json");
+		const titleLog = path.join(tempDir, "titles.json");
 		const script = [
 			'import * as fs from "node:fs";',
 			'import { createInterface } from "node:readline";',
 			'import * as net from "node:net";',
 			"const out = (frame: unknown) => process.stdout.write(JSON.stringify(frame) + '\\n');",
 			"const seen: string[] = [];",
+			// ✨ requests as the bridge saw them: the one held for a call-off, and the call-off's id.
+			"const titleEvents: string[] = [];",
+			"let heldTitle: { socket: net.Socket; id: unknown; requestId: string } | undefined;",
+			`const noteTitle = (event: string) => { titleEvents.push(event); fs.writeFileSync(${JSON.stringify(titleLog)}, JSON.stringify(titleEvents)); };`,
 			'const userMessage = { role: "user", content: "hi", timestamp: 10 };',
 			'const entries = [{ type: "message", id: "e1", parentId: null, timestamp: "2026-01-01T00:00:00.000Z", message: userMessage }];',
 			// The bridge server would keep the fake alive after stdin closes; on Windows the live
 			// process then locks tempDir (its cwd) and the cleanup rmdir fails with EBUSY.
 			"let titles = 0;",
-			"const localReply = r => {",
+			"const localReply = (r, socket) => {",
+			'  if (r.method === "regenerate_title_cancel") {',
+			'    noteTitle("cancel " + r.params.requestId);',
+			"    if (heldTitle && heldTitle.requestId === r.params.requestId) {",
+			'      heldTitle.socket.write(JSON.stringify({ id: heldTitle.id, ok: true, result: { title: null, reason: "superseded" } }) + String.fromCharCode(10));',
+			"      heldTitle = undefined;",
+			"    }",
+			"    return { ok: true, result: { cancelled: true } };",
+			"  }",
 			'  if (r.method === "advisor_stats") return { ok: true, result: Object.keys(r.params).length === 0 ? { calls: 3 } : null };',
 			'  if (r.method === "checkout_peers.get") return { ok: true, result: Object.keys(r.params).length === 0 ? { peers: [] } : null };',
 			'  if (r.method === "modes.autopilot_status") return { ok: true, result: Object.keys(r.params).length === 0 ? { active: false } : null };',
@@ -581,14 +594,18 @@ describe("SidecarManager", () => {
 			'  if (r.method === "worktree_lifecycle_settings") return { ok: true, result: "params" in r ? null : { onExit: "keep" } };',
 			'  if (r.method !== "regenerate_title") return { ok: true, result: answer(r) };',
 			"  switch (++titles) {",
-			'    case 1: return { ok: true, result: { title: null, reason: "params" in r ? "unexpected params" : "none" } };',
+			'    case 1: return { ok: true, result: { title: null, reason: typeof r.params?.requestId === "string" ? "none" : "no request id" } };',
 			'    case 2: return { ok: true, result: { title: "Fresh title" } };',
 			'    case 3: return { ok: false, code: "unsupported_omp", error: "Title unavailable" };',
+			"    case 4:",
+			"      heldTitle = { socket, id: r.id, requestId: r.params.requestId };",
+			'      noteTitle("held " + r.params.requestId);',
+			"      return undefined;",
 			"    default: return undefined;",
 			"  }",
 			"};",
 			'const answer = (request) => request.method === "sessions.transcript" ? { leafId: "e1", total: 1, messages: [{ ...userMessage, entryId: "e1" }] } : request.method === "sessions.attach_entry_ids" ? { messages: request.params.messages.map(message => ({ ...message, entryId: "e1" })) } : null;',
-			'net.createServer(socket => { socket.setEncoding("utf8"); let buffer = ""; socket.on("data", chunk => { buffer += chunk; for (let i = buffer.indexOf("\\n"); i !== -1; i = buffer.indexOf("\\n")) { const request = JSON.parse(buffer.slice(0, i)); buffer = buffer.slice(i + 1); const reply = localReply(request); if (reply) socket.write(JSON.stringify({ id: request.id, ...reply }) + "\\n"); } }); }).listen(process.env.OMP_GUI_BRIDGE, () => out({ type: "ready", protocolVersion: 1, supportedProtocolVersions: [1] }));',
+			'net.createServer(socket => { socket.setEncoding("utf8"); let buffer = ""; socket.on("data", chunk => { buffer += chunk; for (let i = buffer.indexOf("\\n"); i !== -1; i = buffer.indexOf("\\n")) { const request = JSON.parse(buffer.slice(0, i)); buffer = buffer.slice(i + 1); const reply = localReply(request, socket); if (reply) socket.write(JSON.stringify({ id: request.id, ...reply }) + "\\n"); } }); }).listen(process.env.OMP_GUI_BRIDGE, () => out({ type: "ready", protocolVersion: 1, supportedProtocolVersions: [1] }));',
 			"createInterface({ input: process.stdin }).on('line', line => {",
 			"\tconst command = JSON.parse(line);",
 			"\tseen.push(command.type);",
@@ -682,6 +699,21 @@ describe("SidecarManager", () => {
 				code: "unsupported_omp",
 				error: "Title unavailable",
 			});
+			// A caller that stops waiting (a paired device's dropped link) calls the bridge's ✨ off by its id.
+			const caller = new AbortController();
+			const calledOff = client.command(
+				{ type: "regenerate_session_title" },
+				Number.POSITIVE_INFINITY,
+				caller.signal,
+			);
+			await expect
+				.poll(async () => JSON.parse(await fs.readFile(titleLog, "utf8").catch(() => "[]")) as string[])
+				.toHaveLength(1);
+			caller.abort();
+			await expect(calledOff).resolves.toMatchObject({ success: true, data: { title: null, reason: "superseded" } });
+			const [held, cancelled] = JSON.parse(await fs.readFile(titleLog, "utf8")) as string[];
+			expect(held).toMatch(/^held title-/);
+			expect(cancelled).toBe(held?.replace("held", "cancel"));
 			await expect(client.command({ type: "regenerate_session_title" }, 20)).rejects.toThrow(
 				"RPC timeout (20ms): regenerate_session_title",
 			);
