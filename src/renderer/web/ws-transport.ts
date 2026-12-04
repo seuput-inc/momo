@@ -128,9 +128,13 @@ function untilAborted<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
 	return Promise.race([promise, aborted]);
 }
 
-/** An error the way Electron's `invoke` rejection carries a code: `[code] message`. */
+/**
+ * An error the way Electron's `invoke` rejection carries a code: `[code] message`. The host sends a `codedError`'s
+ * message as thrown, marker included (`webError`), so the marker is added only when the message lacks it.
+ */
 function hostError(error: { message: string; code?: string }): Error {
-	return new Error(error.code ? `[${error.code}] ${error.message}` : error.message);
+	if (!error.code || error.message.startsWith(`[${error.code}]`)) return new Error(error.message);
+	return new Error(`[${error.code}] ${error.message}`);
 }
 
 function byteLength(text: string): number {
