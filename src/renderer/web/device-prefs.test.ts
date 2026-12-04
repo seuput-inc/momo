@@ -43,7 +43,10 @@ function rig(
 					device.failNext = false;
 					throw new Error("[invalid_content] Preferences are too large");
 				}
-				device.prefs = { ...(args[0] as Record<string, unknown>) };
+				// The host merges the one key into the record as it stands (host-actions.ts).
+				const { key, value } = args[0] as { key: string; value?: unknown };
+				device.prefs = { ...device.prefs, [key]: value };
+				if (value === undefined) delete device.prefs[key];
 				return true as T;
 			}
 			return undefined as T;
@@ -166,6 +169,35 @@ describe("a web page's device preferences", () => {
 			expect(await b.web.api.prefs.get("usagePopover")).toEqual({ mode: "compact" });
 			expect(seenByA).toEqual([]);
 			expect(channelsCalled(b.calls)).toEqual([WEB_DEVICE_CHANNELS.UI_PREFS_GET]);
+		} finally {
+			pageA.close();
+			pageB.close();
+		}
+	});
+
+	it("keeps both keys when two pages of the device write different ones at once, there and after a reload", async () => {
+		const name = `device-prefs-test-${Math.random()}`;
+		const pageA = new BroadcastChannel(name);
+		const pageB = new BroadcastChannel(name);
+		try {
+			const a = rig({ devicePages: pageA });
+			const b = rig({ record: a.device, devicePages: pageB });
+			expect(await a.web.api.prefs.get("usagePopover")).toBeUndefined();
+			expect(await b.web.api.prefs.get("sidebarVisible")).toBeUndefined();
+			const heard = (page: typeof a, key: string) =>
+				new Promise<void>(resolve => page.web.api.prefs.onChanged(event => event.key === key && resolve()));
+			const heardByA = heard(a, "sidebarVisible");
+			const heardByB = heard(b, "usagePopover");
+			await Promise.all([
+				a.web.api.prefs.set("usagePopover", { mode: "compact" }),
+				b.web.api.prefs.set("sidebarVisible", false),
+			]);
+			await Promise.all([heardByA, heardByB]);
+			const fresh = rig({ record: a.device });
+			for (const page of [a, b, fresh]) {
+				expect(await page.web.api.prefs.get("usagePopover")).toEqual({ mode: "compact" });
+				expect(await page.web.api.prefs.get("sidebarVisible")).toBe(false);
+			}
 		} finally {
 			pageA.close();
 			pageB.close();

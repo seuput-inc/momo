@@ -24,11 +24,15 @@ afterEach(() => rmSync(home, { recursive: true, force: true }));
 
 function rig(cwd: string | null = null) {
 	const blobs = new BlobStore();
+	let uiPrefs: Record<string, unknown> = { theme: "dark" };
 	const spies = {
 		openPath: vi.fn(async () => {}),
 		reveal: vi.fn(),
 		openPageExternal: vi.fn(async () => {}),
-		setUiPrefs: vi.fn(() => true),
+		setUiPrefs: vi.fn((_deviceId: string, prefs: Record<string, unknown>) => {
+			uiPrefs = prefs;
+			return true;
+		}),
 		modelsRead: vi.fn(async () => ({
 			path: "/agent/models.yml",
 			text: "providers: {}\n",
@@ -38,7 +42,10 @@ function rig(cwd: string | null = null) {
 		modelsWrite: vi.fn(async (_text: string, _stamp: string) => "s2"),
 	};
 	const table = createHostActions({
-		devices: { setUiPrefs: spies.setUiPrefs },
+		devices: {
+			get: deviceId => ({ deviceId, uiPrefs }) as unknown as WebDevice,
+			setUiPrefs: spies.setUiPrefs,
+		},
 		userData: home,
 		blobs,
 		cwdFor: () => cwd,
@@ -296,15 +303,24 @@ describe("blob URLs for host files", () => {
 });
 
 describe("the device's own preferences", () => {
-	it("reads them and stores a replacement, capped in size", async () => {
+	it("reads them and sets one key at a time into what the device has, capped in size", async () => {
 		const { call, setUiPrefs } = rig();
 		expect(await call(WEB_DEVICE_CHANNELS.UI_PREFS_GET)).toEqual({ theme: "dark" });
-		await call(WEB_DEVICE_CHANNELS.UI_PREFS_SET, { theme: "light" });
-		expect(setUiPrefs).toHaveBeenCalledWith("dev1", { theme: "light" });
+		await call(WEB_DEVICE_CHANNELS.UI_PREFS_SET, { key: "usagePopover", value: { mode: "compact" } });
+		await call(WEB_DEVICE_CHANNELS.UI_PREFS_SET, { key: "sidebarVisible", value: false });
+		expect(setUiPrefs).toHaveBeenLastCalledWith("dev1", {
+			theme: "dark",
+			usagePopover: { mode: "compact" },
+			sidebarVisible: false,
+		});
+		await call(WEB_DEVICE_CHANNELS.UI_PREFS_SET, { key: "theme" });
+		expect(setUiPrefs).toHaveBeenLastCalledWith("dev1", { usagePopover: { mode: "compact" }, sidebarVisible: false });
 		await expect(
-			call(WEB_DEVICE_CHANNELS.UI_PREFS_SET, { big: "x".repeat(DEVICE_UI_PREFS_MAX_BYTES) }),
+			call(WEB_DEVICE_CHANNELS.UI_PREFS_SET, { key: "big", value: "x".repeat(DEVICE_UI_PREFS_MAX_BYTES) }),
 		).rejects.toThrow("[invalid_content]");
-		await expect(call(WEB_DEVICE_CHANNELS.UI_PREFS_SET, ["not", "a", "record"])).rejects.toThrow("[invalid_content]");
+		// A whole record, as an older page sent it, is refused rather than read as a key.
+		await expect(call(WEB_DEVICE_CHANNELS.UI_PREFS_SET, { theme: "light" })).rejects.toThrow("[invalid_content]");
+		expect(setUiPrefs).toHaveBeenCalledTimes(3);
 	});
 });
 

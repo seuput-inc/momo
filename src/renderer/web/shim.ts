@@ -233,7 +233,8 @@ export function createWebOmp(env: ShimEnv): WebOmp {
 	/**
 	 * This device's own appearance and layout prefs (shared/device-prefs.ts) live in its `uiPrefs` record on the
 	 * host, never in the host's prefs: reads overlay them on the host's, writes of those keys go only to the
-	 * record (one at a time, each from the latest copy), and the host's `PREFS_CHANGED` for them is dropped.
+	 * record, a key at a time that the host merges into it (so this browser's other pages writing other keys keep
+	 * theirs), and the host's `PREFS_CHANGED` for them is dropped.
 	 */
 	let devicePrefs: Record<string, unknown> | null = null;
 	let devicePrefsWrites: Promise<unknown> = Promise.resolve();
@@ -242,6 +243,13 @@ export function createWebOmp(env: ShimEnv): WebOmp {
 		const stored = await transport.invoke<Record<string, unknown> | null>(WEB_DEVICE_CHANNELS.UI_PREFS_GET);
 		devicePrefs = stored && typeof stored === "object" ? stored : {};
 		return devicePrefs;
+	}
+
+	/** One key of the copy set (or, with no value, removed), once the record holds it. */
+	function patchDevicePrefs(key: string, value: unknown): void {
+		if (!devicePrefs) return;
+		devicePrefs = { ...devicePrefs, [key]: value };
+		if (value === undefined) delete devicePrefs[key];
 	}
 
 	/** The member of a `{key, value}` payload, read without trusting its shape. */
@@ -273,13 +281,9 @@ export function createWebOmp(env: ShimEnv): WebOmp {
 		if (typeof key !== "string" || !isDeviceLocalPref(key)) return transport.invoke(C.PREFS_SET, payload, ...rest);
 		const value = payloadField(payload, "value");
 		const write = devicePrefsWrites.then(async () => {
-			const current = devicePrefs ?? (await loadDevicePrefs());
-			const next = { ...current };
-			if (value === undefined) delete next[key];
-			else next[key] = value;
-			await transport.invoke(WEB_DEVICE_CHANNELS.UI_PREFS_SET, next);
-			devicePrefs = next;
-			env.devicePages?.postMessage({ key, prefs: next });
+			await transport.invoke(WEB_DEVICE_CHANNELS.UI_PREFS_SET, { key, value });
+			patchDevicePrefs(key, value);
+			env.devicePages?.postMessage({ key, value });
 		});
 		devicePrefsWrites = write.catch(() => undefined);
 		return write;
@@ -293,9 +297,9 @@ export function createWebOmp(env: ShimEnv): WebOmp {
 
 	/** `PREFS_CHANGED` listeners of this page, told when another page of this device wrote a device-local pref. */
 	const devicePrefsListeners = new Set<(payload: unknown) => void>();
-	env.devicePages?.addEventListener("message", ({ data }: MessageEvent<{ key?: unknown; prefs?: object } | null>) => {
-		if (typeof data?.key !== "string" || !data.prefs) return;
-		devicePrefs = { ...data.prefs };
+	env.devicePages?.addEventListener("message", ({ data }: MessageEvent<{ key?: unknown; value?: unknown } | null>) => {
+		if (typeof data?.key !== "string") return;
+		patchDevicePrefs(data.key, data.value);
 		for (const listener of devicePrefsListeners) listener({ key: data.key });
 	});
 	function onPrefsChanged(listener: (payload: unknown) => void): () => void {

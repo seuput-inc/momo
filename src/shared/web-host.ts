@@ -33,7 +33,7 @@ export type WebHostChannel = (typeof WEB_HOST_CHANNELS)[keyof typeof WEB_HOST_CH
 export const WEB_DEVICE_CHANNELS = {
 	/** → this device's own interface preferences (`Record<string, unknown>`, src/shared/device-prefs.ts). */
 	UI_PREFS_GET: "web:device.uiPrefs.get",
-	/** `prefs` replaces them. */
+	/** `{key, value}`: sets one of them (no `value` removes it), merged on the host into what the device has. */
 	UI_PREFS_SET: "web:device.uiPrefs.set",
 } as const;
 
