@@ -5,9 +5,14 @@
 //! wakes a tab. Rows of computers that did not answer are missing, and the answer says so (`partial`, `notices`).
 //!
 //! Each row's `address` is `<computer>:<path>` (`local` for this computer, else the paired device's id), so two
-//! computers with the same folder never share one; the CLI's `worktree show` resolves a selector against these rows.
+//! computers with the same folder never share one. `select` (the CLI's `worktree show`) picks rows by address, path,
+//! worktree name, branch or folder name before `limit` cuts, so a row past the first page is still found.
+//!
+//! A session the user hid from agents never shows here, by title, first message or step: a hidden tab, a saved row
+//! its computer marks hidden (a paired host marks its own, `agent-session-list.ts`), and a tab open elsewhere whose
+//! computer's list says it is hidden or did not answer (nothing can say it is not) are all left out.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::Duration;
 
 use serde_json::{Map, Value, json};
@@ -45,17 +50,91 @@ pub fn since_ms(text: &str) -> Option<f64> {
     Some(count.checked_mul(seconds)? as f64 * 1000.0)
 }
 
-/// A folder as a grouping key: the same folder with or without a trailing separator is one row.
-fn folder_key(path: &str) -> &str {
+/// A Windows path: a drive (`C:`), a UNC share (`\\host`) or any backslash.
+fn windows_path(path: &str) -> bool {
+    let bytes = path.as_bytes();
+    (bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':') || path.contains('\\')
+}
+
+/// `path` without trailing separators, a root (`/`, `C:\`) kept whole: how a row shows its folder.
+fn display_path(path: &str) -> String {
     let trimmed = path.trim_end_matches(['/', '\\']);
-    if trimmed.is_empty() { path } else { trimmed }
+    let bytes = trimmed.as_bytes();
+    if trimmed.is_empty() {
+        return path.chars().take(1).collect();
+    }
+    if bytes.len() == 2 && bytes[1] == b':' && path.len() > 2 {
+        // `C:\` or `C:/`: the drive's root, not the drive's current folder `C:`.
+        return path[..3].to_owned();
+    }
+    trimmed.to_owned()
+}
+
+/// One folder however it is written: separators, case on Windows, a trailing separator. Grouping and `select`
+/// compare these, so `C:\Repo\App`, `c:/repo/app/` and `C:/Repo/App` are one checkout and `C:\` stays a root.
+pub fn path_key(path: &str) -> String {
+    let shown = display_path(path);
+    if windows_path(&shown) {
+        shown.replace('\\', "/").to_lowercase()
+    } else {
+        shown
+    }
 }
 
 fn base_name(path: &str) -> &str {
-    folder_key(path)
+    path.trim_end_matches(['/', '\\'])
         .rsplit(['/', '\\'])
         .find(|part| !part.is_empty())
         .unwrap_or(path)
+}
+
+/// The rows `select` names among `rows`: by exact address alone when one has it; else, on the computer a
+/// `<computer>:` prefix names (an id, `local`, or a device name), by path, then by worktree name, branch or folder name.
+fn selects(rows: Vec<(Option<f64>, Value)>, select: &str) -> Vec<(Option<f64>, Value)> {
+    let text = |row: &Value, key: &str| row[key].as_str().unwrap_or("").to_owned();
+    let on = |row: &Value, computer: &str| {
+        text(row, "device") == computer || text(row, "deviceName").eq_ignore_ascii_case(computer)
+    };
+    let prefixed = select.split_once(':').filter(|(computer, rest)| {
+        !rest.is_empty() && rows.iter().any(|(_, row)| on(row, computer))
+    });
+    if let Some((computer, rest)) = prefixed {
+        let exact: Vec<_> = rows
+            .iter()
+            .filter(|(_, row)| {
+                text(row, "device") == computer && path_key(&text(row, "path")) == path_key(rest)
+            })
+            .cloned()
+            .collect();
+        if !exact.is_empty() {
+            return exact;
+        }
+    }
+    let (scoped, wanted): (Vec<_>, &str) = match prefixed {
+        Some((computer, rest)) => (
+            rows.into_iter()
+                .filter(|(_, row)| on(row, computer))
+                .collect(),
+            rest,
+        ),
+        None => (rows, select),
+    };
+    let by_path: Vec<_> = scoped
+        .iter()
+        .filter(|(_, row)| path_key(&text(row, "path")) == path_key(wanted))
+        .cloned()
+        .collect();
+    if !by_path.is_empty() {
+        return by_path;
+    }
+    scoped
+        .into_iter()
+        .filter(|(_, row)| {
+            row["name"].as_str() == Some(wanted)
+                || row["branch"].as_str() == Some(wanted)
+                || base_name(&text(row, "path")) == wanted
+        })
+        .collect()
 }
 
 fn state_name(state: SessionState) -> &'static str {
@@ -159,15 +238,35 @@ impl AgentControl {
             tab.opened_by_session.is_some() || state.parent_of(&tab.tab_id).is_some()
         };
 
-        // The saved sessions by computer and file: their time, and the rows no tab or summary covers.
+        // The saved sessions by computer and file: their time, and the rows no tab or summary covers. A hidden one
+        // is only remembered as hidden; the computers whose list answered are the ones whose tabs can be told apart.
         let mut saved: HashMap<(String, String), &StoredSession> = HashMap::new();
+        let mut hidden: HashSet<(String, String)> = HashSet::new();
+        let mut listed: HashSet<String> = HashSet::new();
         for reach in &reached {
+            if reach.stored.is_some() {
+                listed.insert(
+                    reach
+                        .device
+                        .as_ref()
+                        .map_or(LOCAL, |device| device.id.as_str())
+                        .to_owned(),
+                );
+            }
             for row in reach.stored.iter().flatten() {
-                if !row.hidden {
-                    saved.insert((computer_of(row.device.as_deref()), row.path.clone()), row);
+                let key = (computer_of(row.device.as_deref()), row.path.clone());
+                if row.hidden {
+                    hidden.insert(key);
+                } else {
+                    saved.insert(key, row);
                 }
             }
         }
+        // Whether nothing says the session at `path` on `computer` is hidden from agents.
+        let shown = |computer: &str, path: Option<&str>| {
+            listed.contains(computer)
+                && path.is_none_or(|path| !hidden.contains(&(computer.to_owned(), path.to_owned())))
+        };
         let modified_of = |computer: &str, path: Option<&str>| {
             path.and_then(|path| saved.get(&(computer.to_owned(), path.to_owned())))
                 .and_then(|row| parse_iso(&row.modified))
@@ -177,7 +276,10 @@ impl AgentControl {
         let mut covered: std::collections::HashSet<(String, String)> = Default::default();
         for tab in tabs.iter().filter(|tab| !tab.hidden) {
             let computer = computer_of(tab.device.as_deref());
-            if !wanted(&computer) {
+            // This computer's own tabs say whether they are hidden (`tab.hidden`, above); a paired host's, its list.
+            if !wanted(&computer)
+                || (computer != LOCAL && !shown(&computer, tab.session_path.as_deref()))
+            {
                 continue;
             }
             let folder = tab
@@ -218,7 +320,10 @@ impl AgentControl {
             let id = computer.as_ref().map_or(LOCAL, |device| device.id.as_str());
             for (summary, _) in self.open_elsewhere(&state, tabs, Some(computer)) {
                 let key = (id.to_owned(), summary.session_path.clone());
-                if summary.cwd.is_empty() || !covered.insert(key) {
+                if summary.cwd.is_empty()
+                    || !shown(id, Some(&summary.session_path))
+                    || !covered.insert(key)
+                {
                     continue;
                 }
                 let running = summary.status == TabStatus::Running;
@@ -269,15 +374,26 @@ impl AgentControl {
         // One row per computer and folder.
         let mut groups: BTreeMap<(String, String), Vec<Entry>> = BTreeMap::new();
         for entry in entries {
-            let key = (entry.computer.clone(), folder_key(&entry.folder).to_owned());
+            let key = (entry.computer.clone(), path_key(&entry.folder));
             groups.entry(key).or_default().push(entry);
         }
+        // Each group's folder as written by its newest session.
+        let shown_folder = |entries: &[Entry]| {
+            entries
+                .iter()
+                .max_by(|a, b| {
+                    a.activity(now)
+                        .unwrap_or(f64::MIN)
+                        .total_cmp(&b.activity(now).unwrap_or(f64::MIN))
+                })
+                .map_or_else(String::new, |entry| display_path(&entry.folder))
+        };
         let local_folders: Vec<String> = groups
             .iter()
             .filter(|((computer, _), entries)| {
                 computer == LOCAL && entries.iter().all(|entry| entry.worktree.is_none())
             })
-            .map(|((_, folder), _)| folder.clone())
+            .map(|(_, entries)| shown_folder(entries))
             .filter(|folder| std::path::Path::new(folder).is_dir())
             .collect();
         let origins = if local_folders.is_empty() {
@@ -299,7 +415,7 @@ impl AgentControl {
             .bots()
             .all()
             .iter()
-            .map(|bot| (folder_key(&bot.folder).to_owned(), bot.name.clone()))
+            .map(|bot| (path_key(&bot.folder), bot.name.clone()))
             .collect();
         let repo_filter = args
             .folder
@@ -308,7 +424,8 @@ impl AgentControl {
             .map(str::to_lowercase);
 
         let mut rows: Vec<(Option<f64>, Value)> = Vec::new();
-        for ((computer, folder), mut entries) in groups {
+        for ((computer, key), mut entries) in groups {
+            let folder = shown_folder(&entries);
             entries.sort_by(|a, b| {
                 b.activity(now)
                     .unwrap_or(f64::MIN)
@@ -376,7 +493,7 @@ impl AgentControl {
             }
             let bot = bots
                 .iter()
-                .find(|(bot_folder, _)| computer == LOCAL && *bot_folder == folder)
+                .find(|(bot_folder, _)| computer == LOCAL && *bot_folder == key)
                 .map(|(_, name)| name.clone());
             let owner = if let Some(name) = bot {
                 json!({ "kind": "bot", "name": name })
@@ -434,6 +551,14 @@ impl AgentControl {
                 }),
             ));
         }
+        if let Some(select) = args
+            .select
+            .as_deref()
+            .map(str::trim)
+            .filter(|select| !select.is_empty())
+        {
+            rows = selects(rows, select);
+        }
         rows.sort_by(|a, b| b.0.unwrap_or(f64::MIN).total_cmp(&a.0.unwrap_or(f64::MIN)));
         let total = rows.len();
         let limit = args.limit.unwrap_or(super::super::text::LIST_DEFAULT_ROWS);
@@ -464,6 +589,7 @@ impl AgentControl {
             "kind": "momo.worktrees/1",
             "generatedAt": iso_ms(now),
             "since": args.since,
+            "select": args.select,
             "total": total,
             "shown": shown.len(),
             "truncated": total > shown.len(),
@@ -497,7 +623,7 @@ impl AgentControl {
         };
         if device.state != DeviceState::Online {
             let notice = format!(
-                "{} ({}) is {}: its saved sessions are not listed (partial result); its tabs open here still are.",
+                "{} ({}) is {}: its checkouts are not listed (partial result).",
                 device.name,
                 device.id,
                 device.state.as_str()

@@ -1308,3 +1308,204 @@ fn since_reads_an_age() {
         assert_eq!(since_ms(bad), None, "{bad}");
     }
 }
+
+#[tokio::test]
+async fn worktrees_never_name_a_session_hidden_from_agents_or_one_nothing_can_vouch_for() {
+    const MARK: &str = "SECRET-PLAN-7731";
+    let recent =
+        crate::agentctl::app::text::iso_ms(crate::agentctl::journal::system_clock()() - 60_000.0);
+    // A tab here viewing d1's hidden session, d1's own tab on it, and an offline d2's tab nobody can vouch for.
+    let mut view = tab("v", "/s/h_hidden1.jsonl");
+    view["cwd"] = json!("/repo/app");
+    view["device"] = json!("d1");
+    view["title"] = json!(MARK);
+    let state = state_of(
+        vec![tab("a", "/s/x_1.jsonl"), view],
+        json!({
+            "devices": [
+                { "id": "d1", "name": "Desk", "state": "online" },
+                { "id": "d2", "name": "Mini", "state": "offline" },
+            ],
+            "summaries": {
+                "d1": [
+                    { "sessionPath": "/s/h_hidden1.jsonl", "tabId": "t1", "cwd": "/repo/app", "status": "running", "title": MARK, "agents": [] },
+                    { "sessionPath": "/s/v_shown1.jsonl", "tabId": "t2", "cwd": "/repo/app", "status": "running", "title": "Shown work", "agents": [] },
+                ],
+                "d2": [
+                    { "sessionPath": "/s/u_unknown.jsonl", "tabId": "t3", "cwd": "/repo/app", "status": "running", "title": MARK, "agents": [] },
+                ],
+            },
+        }),
+    );
+    let (control, _) = rig_with(7_404, state, move |method, args, _| {
+        match (method, args["device"].as_str()) {
+            ("stored", Some("d1")) => Ok(json!([
+                { "id": "hidden1", "path": "/s/h_hidden1.jsonl", "title": "", "firstMessage": "", "cwd": "/repo/app", "modified": recent, "messages": 2, "status": "idle", "device": "d1", "hidden": true },
+                { "id": "shown1", "path": "/s/v_shown1.jsonl", "title": "Shown work", "cwd": "/repo/app", "modified": recent, "messages": 2, "status": "idle", "device": "d1" },
+            ])),
+            _ => main_of(method, args),
+        }
+    });
+    let outcome = control
+        .run("a", "momo_sessions", json!({ "scope": "worktrees" }), None)
+        .await;
+    assert!(!outcome.is_error, "{}", outcome.text);
+    assert!(!outcome.text.contains(MARK), "{}", outcome.text);
+    assert!(!outcome.text.contains("hidden1"), "{}", outcome.text);
+    let answer = worktrees_of(&outcome.text);
+    let desk: Vec<&Value> = answer["worktrees"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|row| row["device"] == "d1")
+        .collect();
+    assert_eq!(desk.len(), 1, "{answer}");
+    assert_eq!(desk[0]["latest"]["title"], "Shown work");
+    let titles: Vec<&str> = desk[0]["sessions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|session| session["title"].as_str().unwrap())
+        .collect();
+    assert_eq!(titles, ["Shown work"]);
+    // d2 did not answer: its open tab is left out, and the answer says it is partial.
+    assert!(
+        answer["worktrees"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|row| row["device"] != "d2")
+    );
+    assert_eq!(answer["partial"], true);
+    control.host.port().close();
+}
+
+#[tokio::test]
+async fn worktree_select_finds_a_row_past_the_first_page_and_sees_every_name_it_shares() {
+    let now = crate::agentctl::journal::system_clock()();
+    // 101 checkouts, newest first: #1 is /a/app and #101 /b/app, both named "app".
+    let rows: Vec<Value> = (0..101)
+        .map(|at| {
+            let cwd = match at {
+                0 => "/a/app".to_owned(),
+                100 => "/b/app".to_owned(),
+                _ => format!("/w/r{at}"),
+            };
+            json!({ "id": format!("s{at}"), "path": format!("/s/s_{at}.jsonl"), "title": format!("T{at}"), "cwd": cwd,
+                    "modified": crate::agentctl::app::text::iso_ms(now - 60_000.0 * (at as f64 + 1.0)),
+                    "messages": 2, "status": "idle" })
+        })
+        .collect();
+    let mut here = tab("a", "/s/x_1.jsonl");
+    here["hidden"] = json!(true);
+    let (control, _) = rig_with(
+        7_405,
+        state_of(vec![here], json!({})),
+        move |method, args, _| match method {
+            "stored" => Ok(json!(rows)),
+            _ => main_of(method, args),
+        },
+    );
+    let list = |args: Value| {
+        let control = &control;
+        async move {
+            let outcome = control.run("a", "momo_sessions", args, None).await;
+            assert!(!outcome.is_error, "{}", outcome.text);
+            worktrees_of(&outcome.text)
+        }
+    };
+    let page = list(json!({ "scope": "worktrees", "limit": 100 })).await;
+    assert_eq!(page["total"], 101);
+    assert!(
+        page["worktrees"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|row| row["path"] != "/b/app")
+    );
+    // Its exact address finds #101; the short name both share names both, so the CLI can refuse it as ambiguous.
+    let exact = list(json!({ "scope": "worktrees", "limit": 100, "select": "local:/b/app" })).await;
+    assert_eq!(exact["total"], 1, "{exact}");
+    assert_eq!(exact["worktrees"][0]["latest"]["session"], "s100");
+    let short = list(json!({ "scope": "worktrees", "limit": 100, "select": "app" })).await;
+    let addresses: Vec<&str> = short["worktrees"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["address"].as_str().unwrap())
+        .collect();
+    assert_eq!(addresses, ["local:/a/app", "local:/b/app"]);
+    let none = list(json!({ "scope": "worktrees", "select": "nope" })).await;
+    assert_eq!(none["total"], 0);
+    control.host.port().close();
+}
+
+#[tokio::test]
+async fn worktrees_read_one_windows_folder_however_it_is_written_and_keep_a_drive_root() {
+    let recent =
+        crate::agentctl::app::text::iso_ms(crate::agentctl::journal::system_clock()() - 60_000.0);
+    let mut open = tab("a", "/s/x_1.jsonl");
+    open["cwd"] = json!("C:\\Repo\\App");
+    let (control, _) = rig_with(
+        7_406,
+        state_of(vec![open], json!({})),
+        move |method, args, _| match method {
+            "stored" => Ok(json!([
+                { "id": "s1", "path": "/s/a_s1.jsonl", "title": "Slash", "cwd": "C:/Repo/App", "modified": recent, "messages": 2, "status": "idle" },
+                { "id": "s2", "path": "/s/b_s2.jsonl", "title": "Lower", "cwd": "c:\\repo\\app\\", "modified": recent, "messages": 2, "status": "idle" },
+                { "id": "s3", "path": "/s/c_s3.jsonl", "title": "Root", "cwd": "C:\\", "modified": recent, "messages": 2, "status": "idle" },
+            ])),
+            _ => main_of(method, args),
+        },
+    );
+    let outcome = control
+        .run("a", "momo_sessions", json!({ "scope": "worktrees" }), None)
+        .await;
+    let answer = worktrees_of(&outcome.text);
+    let rows = answer["worktrees"].as_array().unwrap();
+    assert_eq!(rows.len(), 2, "{answer}");
+    // The open tab and both saved spellings are one checkout.
+    let app = rows
+        .iter()
+        .find(|row| row["repo"] == "App")
+        .expect("one App row");
+    assert_eq!(app["sessions"].as_array().unwrap().len(), 3, "{answer}");
+    let root = rows
+        .iter()
+        .find(|row| row["sessions"].as_array().unwrap().len() == 1)
+        .unwrap();
+    assert_eq!(root["path"], "C:\\");
+    assert_eq!(root["address"], "local:C:\\");
+    // Selecting either spelling finds the one row.
+    for select in ["local:c:/repo/app", "C:\\Repo\\App\\", "local:C:\\"] {
+        let outcome = control
+            .run(
+                "a",
+                "momo_sessions",
+                json!({ "scope": "worktrees", "select": select }),
+                None,
+            )
+            .await;
+        assert_eq!(
+            worktrees_of(&outcome.text)["total"],
+            1,
+            "{select}: {}",
+            outcome.text
+        );
+    }
+    control.host.port().close();
+}
+
+#[test]
+fn a_path_key_is_one_folder_however_it_is_written() {
+    use super::worktrees::path_key;
+    assert_eq!(path_key("C:\\Repo\\App"), path_key("C:/Repo/App"));
+    assert_eq!(path_key("C:\\Repo\\App\\"), path_key("c:/repo/app"));
+    assert_eq!(path_key("C:\\"), "c:/");
+    assert_eq!(path_key("C:/"), "c:/");
+    assert_ne!(path_key("C:\\"), path_key("C:"));
+    assert_eq!(path_key("/repo/app/"), "/repo/app");
+    assert_eq!(path_key("/"), "/");
+    // A Unix path keeps its case.
+    assert_ne!(path_key("/Repo"), path_key("/repo"));
+}

@@ -78,6 +78,18 @@ fn paths(name: &str, actions: &[&str]) -> Vec<Vec<String>> {
     }
 }
 
+/// The flags every socket command takes, before or after its own.
+const GLOBAL_FLAGS: &[&str] = &["--json", "--socket", "--caller", "--help"];
+
+fn socket_exit_codes() -> Value {
+    json!({
+        "0": "ok",
+        "1": "failed (tool error, agent_blocked, agent_prompt_stalled, timeout, session_gone, events_lost, not_found, ambiguous)",
+        "2": "usage",
+        "3": "Momo not running or refused (reason app_not_running, control_off, socket_denied)",
+    })
+}
+
 fn command(spec: &Spec) -> Value {
     json!({
         "name": spec.name,
@@ -91,25 +103,52 @@ fn command(spec: &Spec) -> Value {
         "minPositionals": spec.min,
         "maxPositionals": if spec.max == usize::MAX { Value::Null } else { json!(spec.max) },
         "flags": flags_of(spec),
+        "globalFlags": GLOBAL_FLAGS,
+        "exitCodes": socket_exit_codes(),
     })
 }
 
+/// A checks command: each form with the positionals and flags its parser reads, its own exit codes, and no global
+/// flags (it is answered before they are read).
 fn local_command(local: &momo_checks::cli::LocalSpec) -> Value {
+    let forms: Vec<Value> = local
+        .forms
+        .iter()
+        .map(|form| {
+            let mut path = vec![local.name];
+            if !form.action.is_empty() {
+                path.push(form.action);
+            }
+            let required = form.positionals.iter().filter(|p| !p.starts_with('[')).count();
+            let unbounded = form.positionals.iter().any(|p| p.ends_with("...]"));
+            json!({
+                "path": path,
+                "positionals": form.positionals.iter().map(|name| positional(name)).collect::<Vec<_>>(),
+                "minPositionals": required,
+                "maxPositionals": if unbounded { Value::Null } else { json!(form.positionals.len()) },
+                "flags": form.flags.iter().map(|flag| format!("--{flag}")).collect::<Vec<_>>(),
+                "commandTail": form.command_tail,
+            })
+        })
+        .collect();
     json!({
         "name": local.name,
-        "paths": paths(local.name, local.actions),
+        "paths": paths(local.name, &local.actions()),
         "aliases": [],
         "usage": format!("momo {}", local.usage),
         "summary": local.summary,
         "scope": Scope::Offline.name(),
         "tool": null,
-        "flags": local.flags.iter().map(|(name, kind)| json!({
+        "forms": forms,
+        "flags": local.flags().iter().map(|name| json!({
             "name": format!("--{name}"),
-            "type": kind,
+            "type": "boolean",
             "repeatable": false,
             "excludes": [],
             "file": null,
         })).collect::<Vec<_>>(),
+        "globalFlags": [],
+        "exitCodes": local.exit_codes.iter().map(|(code, meaning)| ((*code).to_owned(), json!(meaning))).collect::<serde_json::Map<_, _>>(),
     })
 }
 
@@ -138,12 +177,7 @@ pub fn schema(wanted: &[String]) -> Value {
             { "name": "--caller", "type": "string", "meaning": "a self-declared label for this outside process (MOMO_CALLER); never an identity" },
             { "name": "--help", "type": "boolean", "meaning": "the command's usage" },
         ],
-        "exitCodes": {
-            "0": "ok",
-            "1": "failed (tool error, agent_blocked, agent_prompt_stalled, timeout, session_gone, events_lost, not_found, ambiguous)",
-            "2": "usage",
-            "3": "Momo not running or refused (reason app_not_running, control_off, socket_denied)",
-        },
+        "exitCodes": socket_exit_codes(),
         "scopes": {
             "offline": "answered by the CLI itself; no running Momo, socket or token",
             "outside-cli": "through the control socket as a self-declared outside caller, with the person's cards for what needs them",

@@ -51,6 +51,44 @@ it("reuses the native release build for integration-test and shell changes, not 
 	}
 });
 
+it("refuses a link in the built-in skills, which would embed a file from elsewhere", () => {
+	const root = fs.mkdtempSync(path.join(os.tmpdir(), "native-build-skills-"));
+	const outside = fs.mkdtempSync(path.join(os.tmpdir(), "native-build-outside-"));
+	try {
+		const skills = path.join(root, "resources/omp-builtin/skills");
+		fs.mkdirSync(path.join(skills, "momo"), { recursive: true });
+		fs.mkdirSync(path.join(root, "native/momo"), { recursive: true });
+		for (const name of [
+			"scripts/build-native.ts",
+			"scripts/cargo.ts",
+			"scripts/worker-budget.ts",
+			"resources/gui-bridge/wsl/probe-tools.sh",
+			"resources/gui-bridge/modes/bot-section.json",
+			"resources/gui-bridge/worker-contract.json",
+			"src/shared/omp-minimum.json",
+		]) {
+			fs.mkdirSync(path.dirname(path.join(root, name)), { recursive: true });
+			fs.writeFileSync(path.join(root, name), "");
+		}
+		fs.writeFileSync(path.join(skills, "momo/SKILL.md"), "real");
+		fs.writeFileSync(path.join(outside, "SKILL.md"), "secret");
+		expect(() => sourceSha256(root)).not.toThrow();
+		// A folder link (a junction on Windows, which needs no privilege) and a file link.
+		fs.symlinkSync(outside, path.join(skills, "elsewhere"), "junction");
+		expect(() => sourceSha256(root)).toThrow(/skills\/elsewhere is a symbolic link/);
+		fs.rmSync(path.join(skills, "elsewhere"));
+		try {
+			fs.symlinkSync(path.join(outside, "SKILL.md"), path.join(skills, "momo/linked.md"), "file");
+		} catch {
+			return; // Windows without the right to make file links: the folder case above covered it.
+		}
+		expect(() => sourceSha256(root)).toThrow(/momo\/linked.md is a symbolic link/);
+	} finally {
+		fs.rmSync(root, { recursive: true, force: true });
+		fs.rmSync(outside, { recursive: true, force: true });
+	}
+});
+
 it("refuses to stage either binary if Cargo reports a source outside the fingerprint", () => {
 	const root = fs.mkdtempSync(path.join(os.tmpdir(), "native-dep-info-"));
 	const workspace = path.join(root, "native/momo");

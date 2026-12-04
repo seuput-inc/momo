@@ -95,6 +95,16 @@ const cli = new Map<string, Set<string>>(
 	]),
 );
 
+/** Each command's action words (`actions: &[...]` or the `const` it names), as its parser checks them. */
+const actions = new Map<string, string[]>(
+	[...ARGS.matchAll(/Spec \{\s*name: "([a-z-]+)",[\s\S]*?actions: (&\[[^\]]*\]|[A-Z_]+),/g)].map(([, name, list]) => {
+		const literal = list?.startsWith("&")
+			? list
+			: ARGS.slice(ARGS.indexOf(`const ${list}: &[&str] = `)).split("];")[0];
+		return [name ?? "", [...literal.matchAll(/"([a-z-]+)"/g)].map(match => match[1] ?? "")];
+	}),
+);
+
 /** Every `momo …` invocation the skill shows: in inline code and in code-block lines. */
 function invocations(text: string): string[] {
 	const spans = [
@@ -111,6 +121,8 @@ describe("the CLI the momo skill teaches is the real one", () => {
 	it("reads the command table", () => {
 		expect(cli.size).toBeGreaterThan(15);
 		expect(cli.get("send")).toEqual(new Set(["text-file", "request-id", "force", "wait", "until", "timeout"]));
+		expect(actions.get("worktree")).toEqual(["ps", "show"]);
+		expect(actions.get("skills")).toEqual(["list", "get"]);
 	});
 
 	it("names only real commands, each with only its own flags", () => {
@@ -137,7 +149,15 @@ describe("the CLI the momo skill teaches is the real one", () => {
 	it("lists every command in cli.md, and its standalone flags exist", () => {
 		const cliGuide = readFileSync(path.join(ROOT, "references", "cli.md"), "utf8");
 		const listed = /^Commands: (.*)$/m.exec(cliGuide)?.[1] ?? "";
-		expect([...cli.keys()].filter(command => !listed.includes(`\`${command}`))).toEqual([]);
+		// Each command by its own name (`worktree` or `worktree ps`, never inside a longer word), and a command shown with
+		// its actions shows each one the parser takes.
+		const named = (command: string) => new RegExp(`\`${command}[\` ]`).test(listed);
+		expect([...cli.keys()].filter(command => !named(command))).toEqual([]);
+		const shownActions = [...actions].flatMap(([command, words]) => {
+			const shown = [...listed.matchAll(new RegExp(`\`${command} ([a-z-]+)`, "g"))].map(match => match[1] ?? "");
+			return shown.length === 0 ? [] : words.filter(word => !shown.includes(word)).map(word => `${command} ${word}`);
+		});
+		expect(shownActions).toEqual([]);
 		const every = new Set([...GLOBAL_FLAGS, ...[...cli.values()].flatMap(flags => [...flags])]);
 		const unknown = [...cliGuide.matchAll(/`--([a-z-]+)/g)]
 			.map(match => match[1] ?? "")

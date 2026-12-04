@@ -6,12 +6,21 @@ use std::fmt::Write as _;
 use std::path::Path;
 use std::{env, fs};
 
-fn sorted_entries(dir: &Path) -> Vec<std::path::PathBuf> {
+#[path = "src/skill_files.rs"]
+mod skill_files;
+
+/// `dir`'s entries in order, each a real file or folder inside `root` (a link would embed a file from elsewhere).
+fn sorted_entries(root: &Path, dir: &Path) -> Vec<std::path::PathBuf> {
     let mut entries: Vec<_> = fs::read_dir(dir)
         .unwrap_or_else(|e| panic!("{}: {e}", dir.display()))
         .map(|entry| entry.expect("a readable entry").path())
         .collect();
     entries.sort();
+    for entry in &entries {
+        if let Err(why) = skill_files::checked(root, entry) {
+            panic!("{why}");
+        }
+    }
     entries
 }
 
@@ -40,7 +49,7 @@ fn main() {
             digest = digest.wrapping_mul(0x0100_0000_01b3);
         }
     };
-    for topic in sorted_entries(&root) {
+    for topic in sorted_entries(&root, &root) {
         let skill = topic.join("SKILL.md");
         if !skill.is_file() {
             continue;
@@ -61,7 +70,7 @@ fn main() {
         let references = topic.join("references");
         if references.is_dir() {
             println!("cargo:rerun-if-changed={}", references.display());
-            for file in sorted_entries(&references) {
+            for file in sorted_entries(&root, &references) {
                 if file.extension().and_then(|e| e.to_str()) != Some("md") {
                     continue;
                 }

@@ -1,8 +1,45 @@
 //! Message text from a file or stdin, read the same way on macOS and on Windows: a byte-order mark is dropped, a
 //! UTF-16 file (what Windows PowerShell 5's `>` and `Out-File` write) is decoded, CRLF line ends read as LF, and one
 //! final line end is dropped, as a shell's `$(cat file)` would.
+//!
+//! Every read stops past `MAX_INPUT_BYTES`, well inside a request line's cap (`protocol::MAX_FRAME_BYTES`), so an
+//! oversized file or an endless pipe is refused here instead of reaching Momo, and a read error is said, never sent
+//! as an empty message.
 
+use std::io::Read;
 use std::path::Path;
+
+/// The most a message file or stdin may hold: 1 MiB, a quarter of a request line even before JSON escaping.
+pub const MAX_INPUT_BYTES: usize = 1024 * 1024;
+
+/// Why an input could not be used: `reason` is the `--json` refusal's (`input_too_large`, `unreadable_input`,
+/// `not_text`).
+#[derive(Debug, PartialEq)]
+pub struct Bad {
+    pub reason: &'static str,
+    pub message: String,
+}
+
+/// At most `MAX_INPUT_BYTES` of `reader` (`what` names it in the refusal).
+pub fn read_bounded(reader: &mut dyn Read, what: &str) -> Result<Vec<u8>, Bad> {
+    let mut bytes = Vec::new();
+    reader
+        .take(MAX_INPUT_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| Bad {
+            reason: "unreadable_input",
+            message: format!("cannot read {what}: {e}"),
+        })?;
+    if bytes.len() > MAX_INPUT_BYTES {
+        return Err(Bad {
+            reason: "input_too_large",
+            message: format!(
+                "{what} holds more than {MAX_INPUT_BYTES} bytes (1 MiB); put the long part in a file the session reads instead"
+            ),
+        });
+    }
+    Ok(bytes)
+}
 
 fn utf16(bytes: &[u8], big_endian: bool) -> Option<String> {
     if !bytes.len().is_multiple_of(2) {
@@ -50,15 +87,23 @@ fn decode_utf8(bytes: &[u8], strict: bool) -> Result<String, String> {
 }
 
 /// The text of the file at `path`, a relative one read from `cwd`.
-pub fn read_file(path: &str, cwd: &str) -> Result<String, String> {
+pub fn read_file(path: &str, cwd: &str) -> Result<String, Bad> {
     let given = Path::new(path);
     let file = if given.is_absolute() || cwd.is_empty() {
         given.to_path_buf()
     } else {
         Path::new(cwd).join(given)
     };
-    let bytes = std::fs::read(&file).map_err(|e| format!("cannot read {}: {e}", file.display()))?;
-    decode(&bytes, true).map_err(|why| format!("{} {why}", file.display()))
+    let shown = file.display().to_string();
+    let mut opened = std::fs::File::open(&file).map_err(|e| Bad {
+        reason: "unreadable_input",
+        message: format!("cannot read {shown}: {e}"),
+    })?;
+    let bytes = read_bounded(&mut opened, &shown)?;
+    decode(&bytes, true).map_err(|why| Bad {
+        reason: "not_text",
+        message: format!("{shown} {why}"),
+    })
 }
 
 #[cfg(test)]
@@ -105,7 +150,35 @@ mod tests {
         let absolute = dir.join("my brief.md").display().to_string();
         assert_eq!(read_file(&absolute, "").unwrap(), TEXT);
         let missing = read_file("nope.md", &cwd).unwrap_err();
-        assert!(missing.starts_with("cannot read "), "{missing}");
+        assert_eq!(missing.reason, "unreadable_input");
+        assert!(missing.message.starts_with("cannot read "), "{missing:?}");
+        // One byte over the cap is refused; the cap itself reads.
+        std::fs::write(dir.join("big.md"), vec![b'a'; MAX_INPUT_BYTES + 1]).unwrap();
+        assert_eq!(
+            read_file("big.md", &cwd).unwrap_err().reason,
+            "input_too_large"
+        );
+        std::fs::write(dir.join("cap.md"), vec![b'a'; MAX_INPUT_BYTES]).unwrap();
+        assert_eq!(read_file("cap.md", &cwd).unwrap().len(), MAX_INPUT_BYTES);
+        // A UTF-16 file cut in the middle of a character is refused, never read as nothing.
+        std::fs::write(dir.join("cut.md"), [0xFF, 0xFE, 0x61, 0x00, 0x62]).unwrap();
+        assert_eq!(read_file("cut.md", &cwd).unwrap_err().reason, "not_text");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn an_endless_stdin_stops_at_the_cap() {
+        let mut endless = std::io::repeat(b'x');
+        let refused = read_bounded(&mut endless, "stdin").unwrap_err();
+        assert_eq!(refused.reason, "input_too_large");
+        struct Broken;
+        impl Read for Broken {
+            fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+                Err(std::io::Error::other("pipe broke"))
+            }
+        }
+        let broken = read_bounded(&mut Broken, "stdin").unwrap_err();
+        assert_eq!(broken.reason, "unreadable_input");
+        assert!(broken.message.contains("pipe broke"));
     }
 }

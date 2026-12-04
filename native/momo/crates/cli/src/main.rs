@@ -12,6 +12,8 @@ mod json;
 mod number;
 mod protocol;
 mod run;
+#[cfg(test)]
+mod skill_files;
 mod skills;
 mod sys;
 mod worktrees;

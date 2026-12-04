@@ -108,8 +108,8 @@ impl AgentControl {
         } else {
             listed.to_vec()
         };
-        if args.since.is_some() {
-            return fail("since goes with scope worktrees.");
+        if args.since.is_some() || args.select.is_some() {
+            return fail("since and select go with scope worktrees.");
         }
         let limit = args.limit.unwrap_or(LIST_DEFAULT_ROWS);
         if args.scope.as_deref() == Some("stored") {

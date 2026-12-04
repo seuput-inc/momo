@@ -9,7 +9,7 @@ Use `momo_session_open` and `momo_session_send` so the host records your session
 
 ## Tools
 
-- `momo_sessions` — `scope` (`window` default, `app`, `stored`, `worktrees`: checkouts per computer as JSON, newer than `since`), `device`, `folder`, `status`, `mine`, `query`, `limit`: state, step, subagents, todos, your own marked, and paired devices.
+- `momo_sessions` — `scope` (`window` default, `app`, `stored`, `worktrees`: checkouts per computer as JSON, newer than `since`, only those `select` names), `device`, `folder`, `status`, `mine`, `query`, `limit`: state, step, subagents, todos, your own marked, and paired devices.
 - `momo_session_open` — `message`, `folder`, `device`, `model`, `mode`, `worktree`, `throwaway` (a one-off: closed and deleted once its Result: ok answer reaches you), `reopen` (`restore` with it); `sessions` for several at once; `show`.
 - `momo_session_send` — `session` or `sessions` (several, or all your open children: skill://momo/references/orchestration.md), `message` (a running session reads it at its next step; nothing holds it until the turn ends), `request_id`, `attachments` (pictures and files along with it: skill://momo/references/orchestration.md).
 - `momo_session_result` — `session` or `sessions`, `wait`, `until` (`all`, `any`), `timeout_seconds`.

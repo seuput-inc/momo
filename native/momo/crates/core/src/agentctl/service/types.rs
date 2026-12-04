@@ -1368,6 +1368,9 @@ pub struct ListArgs {
     /// With scope `worktrees`: only rows active within this age (`30m`, `2h`, `7d`, `1w`).
     #[serde(default)]
     pub since: Option<String>,
+    /// With scope `worktrees`: only the checkouts this names (`worktrees::selects`), matched before `limit` cuts.
+    #[serde(default)]
+    pub select: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]

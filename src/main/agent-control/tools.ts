@@ -190,6 +190,11 @@ export const AGENT_CONTROL_DEFINITIONS: readonly HostToolDefinition[] = [
 					type: "string",
 					description: "With scope worktrees: only checkouts active within this age, such as 30m, 2h, 7d or 1w.",
 				},
+				select: {
+					type: "string",
+					description:
+						"With scope worktrees: only the checkouts this names, before limit cuts: an address <computer>:<path> (exactly one), else a path, worktree name, branch or folder name.",
+				},
 			},
 			additionalProperties: false,
 		},
@@ -1121,6 +1126,7 @@ export const ARGS = {
 				.string()
 				.regex(/^\d{1,9}[smhdw]$/)
 				.optional(),
+			select: z.string().trim().min(1).max(4096).optional(),
 		})
 		.strict(),
 	[T.open]: z

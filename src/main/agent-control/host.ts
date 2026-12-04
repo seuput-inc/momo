@@ -75,6 +75,7 @@ import { deletedSessions } from "../deleted-sessions";
 import { discardOpenedWorktree } from "../disk/saved-worktrees";
 import { createWorktree, tablessWorktreeBridge, WORKTREE_COMMAND_BUDGETS_MS } from "../local/git/worktree";
 import { describePreparation, MERGE_HOOKS_BUDGET_MS, SETUP_TIMEOUT_MS } from "../local/git/worktree-seed";
+import { type AgentSessionRow, agentSessionRows } from "../remote/agent-session-list";
 import {
 	GIT_METHODS,
 	GIT_REQUEST_TIMEOUT_MS,
@@ -1425,15 +1426,17 @@ export class AgentControlRuntime {
 				(deps.remote?.hosts() ?? []).map(host => ({ id: host.deviceId, name: host.name, state: host.state })),
 			stored: async (device, query) => {
 				const hidden = this.#hiddenPaths();
-				let rows: SessionInfo[];
+				let rows: AgentSessionRow[];
 				let matches: SessionContentMatch[] | null = null;
 				if (device) {
 					const remote = deps.remote;
 					if (!remote) throw new Error("Paired devices are not available here.");
-					rows = (await remote.request<SessionInfo[]>(device, "sessions.list", { scope: "global" })).map(row => ({
-						...row,
-						device,
-					}));
+					// The agents' list (`agent-session-list.ts`): the host marks what its user hid from agents.
+					const answer = await remote.request<unknown>(device, "sessions.list", {
+						scope: "global",
+						forAgents: true,
+					});
+					rows = agentSessionRows(answer, deps.deviceName(device)).map(row => ({ ...row, device }));
 					if (query)
 						matches = await remote.request<SessionContentMatch[]>(device, "sessions.search", {
 							query,
@@ -1470,7 +1473,8 @@ export class AgentControlRuntime {
 				return rows.flatMap(row => {
 					const named =
 						needle !== undefined && `${row.title ?? ""} ${row.firstMessage}`.toLowerCase().includes(needle);
-					if (matches && !snippets.has(row.path) && !named) return [];
+					// A row its host hid from agents never matches a search: a hit would tell what it holds.
+					if (matches && (row.agentHidden || (!snippets.has(row.path) && !named))) return [];
 					const tab = deps.pool.sessionOwner(row.path, device)?.tabId;
 					const open = tab ? undefined : elsewhere(row);
 					const snippet = snippets.get(row.path);
@@ -1485,7 +1489,7 @@ export class AgentControlRuntime {
 							modified: row.modified,
 							messages: row.messageCount,
 							status: row.status,
-							hidden: !device && hidden.has(row.path),
+							hidden: device ? row.agentHidden === true : hidden.has(row.path),
 							...(device ? { device, deviceName: deps.deviceName(device) } : {}),
 							...(tab ? { tabId: tab } : open ? { elsewhere: open } : {}),
 							...(snippet ? { snippet } : {}),

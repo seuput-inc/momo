@@ -191,6 +191,7 @@ import {
 import { searchWorkspace } from "../workspace-search";
 import { sessionOpenFolders } from "../worktree-orphans";
 import { removalHolds } from "../worktree-removals";
+import { agentSessionList } from "./agent-session-list";
 import {
 	AGENT_REVIEW_EVENT,
 	AUTOPILOT_NOTICE_EVENT,
@@ -687,6 +688,8 @@ const SessionsListParams = z.object({
 	scope: Scope,
 	cwd: AbsolutePath.optional(),
 	versioned: z.literal(true).optional(),
+	/** An agent's listing (`agent-session-list.ts`): the rows the user hid from agents here come emptied and marked. */
+	forAgents: z.literal(true).optional(),
 });
 const SessionsSearchParams = z.object({ query: z.string(), scope: Scope, cwd: AbsolutePath.optional() });
 const SessionPathParams = z.object({ sessionPath: SessionPath });
@@ -1728,7 +1731,12 @@ export class LocalHostServices implements HostServices {
 				return null;
 			}
 			case "sessions.list": {
-				const { scope, cwd, versioned } = parse(SessionsListParams, method, params);
+				const { scope, cwd, versioned, forAgents } = parse(SessionsListParams, method, params);
+				if (forAgents) {
+					// Never the shared list's snapshot: an agent's read must not stand for what the devices last heard.
+					const rows = this.#decorated(await this.#deps.sessionIndex.list(scope, cwd), false);
+					return agentSessionList(rows, this.#deps.agentHidden?.() ?? new Set());
+				}
 				// One folder's rows: decorated, but the shared list's snapshot stays what that list last said, or a change
 				// read here first would never reach the devices holding the shared list.
 				if (scope === "local") return this.#decorated(await this.#deps.sessionIndex.list(scope, cwd), false);

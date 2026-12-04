@@ -10,8 +10,8 @@ use crate::protocol::MAX_FRAME_BYTES;
 pub type Frame = Map<String, Value>;
 
 pub struct Conn {
-    reader: Box<dyn Read>,
-    writer: Box<dyn Write>,
+    reader: Box<dyn Read + Send>,
+    writer: Box<dyn Write + Send>,
     buf: Vec<u8>,
     scanned: usize,
     units: usize,
@@ -58,7 +58,7 @@ impl Conn {
         }
     }
 
-    fn new(reader: Box<dyn Read>, writer: Box<dyn Write>) -> Conn {
+    fn new(reader: Box<dyn Read + Send>, writer: Box<dyn Write + Send>) -> Conn {
         Conn {
             reader,
             writer,

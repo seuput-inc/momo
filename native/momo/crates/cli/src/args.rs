@@ -814,7 +814,7 @@ fn build_events(_: &Parsed) -> Result<Built, String> {
 pub const WORKTREE_ACTIONS: &[&str] = &["ps", "show"];
 /// How far back `worktree ps` looks unless `--since` says otherwise (`all`: no limit).
 pub const WORKTREE_SINCE: &str = "7d";
-/// The rows `worktree show` resolves a selector among (the tool's maximum).
+/// The matches `worktree show` asks for (the tool's maximum): two already make a selector ambiguous.
 pub const WORKTREE_SHOW_ROWS: u32 = 100;
 
 /// `30m`, `2h`, `7d`, `1w`, `90s`: what the core's `since` accepts.
@@ -850,10 +850,14 @@ fn build_worktree(p: &Parsed) -> Result<Built, String> {
     } else {
         action_shape(p, "worktree", &["SELECTOR"], &["device"])?;
         p.args_into(&mut a, &["device"]);
+        // The core matches the selector among every checkout before it cuts to a page, so a row past the newest
+        // hundred is found and a name two rows share is seen as shared.
+        let selector = p.pos(1).unwrap_or_default().to_owned();
+        a.insert("select".into(), selector.clone().into());
         a.insert("limit".into(), WORKTREE_SHOW_ROWS.into());
         let mut built = tool("momo_sessions", a);
         built.render = Render::WorktreeShow {
-            selector: p.pos(1).unwrap_or_default().to_owned(),
+            selector,
             device: p.str("device").map(str::to_owned),
         };
         built
@@ -2645,7 +2649,7 @@ mod tests {
             Value::Object(show.body),
             tool(
                 "momo_sessions",
-                json!({ "scope": "worktrees", "device": "d1", "limit": WORKTREE_SHOW_ROWS })
+                json!({ "scope": "worktrees", "device": "d1", "select": "d1:/repo/app", "limit": WORKTREE_SHOW_ROWS })
             )
         );
         assert_eq!(

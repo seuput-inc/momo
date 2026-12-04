@@ -38,6 +38,8 @@ import type { ToolOutcome } from "./service";
 const ok = (data: unknown = {}): RpcResponse => ({ type: "response", success: true, data }) as RpcResponse;
 
 const sleep = (ms: number) => new Promise<void>(done => setTimeout(done, ms));
+/** A paired host's answer to an agent's `sessions.list` (`agent-session-list.ts`). */
+const forAgents = (sessions: unknown[]) => ({ forAgents: true, sessions });
 
 /** The waits of the service that a test of the host does not mean to wait out (see `service.test.ts`). */
 const SHORT_WAITS: NonNullable<AgentControlHostDeps["tuning"]> = {
@@ -1118,7 +1120,7 @@ describe("AgentControlRuntime", () => {
 			...extra,
 		});
 		const request = vi.fn(async (_device: string, method: string) =>
-			method === "sessions.list" ? [row("open-there", { heldOnHost: true }), row("closed")] : null,
+			method === "sessions.list" ? forAgents([row("open-there", { heldOnHost: true }), row("closed")]) : null,
 		);
 		const { runtime, win } = setup({
 			remote: { hosts: () => [{ deviceId: "dev-1", name: "SeuPut", state: "online" }], request: request as never },
@@ -1167,15 +1169,86 @@ describe("AgentControlRuntime", () => {
 			{ role: "assistant", content: [{ type: "toolCall", id: "c1", name, arguments: {}, intent }], timestamp: 2 },
 		];
 
+		it("never names a session a paired host hid from agents in its checkouts, from its list or a tab open there", async () => {
+			const MARK = "SECRET-PLAN-7731";
+			const request = vi.fn(async (_device: string, method: string, params: { forAgents?: boolean }) =>
+				method === "sessions.list" && params.forAgents
+					? forAgents([
+							row("/far", "secret", { title: null, firstMessage: "", agentHidden: true, heldOnHost: true }),
+							row("/far", "shown", { title: "Shown work" }),
+						])
+					: null,
+			);
+			const live: VersionedSummaries = {
+				version: "e.1",
+				sessions: [
+					{
+						sessionPath: "/far/secret.jsonl",
+						tabId: "t1",
+						cwd: "/far",
+						kind: "agent",
+						agents: [],
+						status: "running",
+						title: MARK,
+					},
+					{
+						sessionPath: "/far/shown.jsonl",
+						tabId: "t2",
+						cwd: "/far",
+						kind: "agent",
+						agents: [],
+						status: "running",
+						title: "Shown work",
+					},
+				],
+			};
+			const { runtime, win } = setup({
+				remote: {
+					hosts: () => [{ deviceId: "dev-1", name: "SeuPut", state: "online" }],
+					request: request as never,
+				},
+				summaries: device => (device === "dev-1" ? live : null),
+			});
+			const result = await runtime.run(win, "main0001", T.list, { scope: "worktrees", device: "SeuPut" });
+			expect(result.isError, result.text).toBe(false);
+			expect(result.text).not.toContain(MARK);
+			expect(result.text).not.toContain("secret");
+			const doc = JSON.parse(result.text);
+			expect(doc.worktrees).toHaveLength(1);
+			expect(doc.worktrees[0].latest.title).toBe("Shown work");
+			expect(doc.worktrees[0].sessions.map((session: { title: string }) => session.title)).toEqual(["Shown work"]);
+			// The plain stored list names it hidden, never by its title.
+			const stored = (await runtime.run(win, "main0001", T.list, { scope: "stored", device: "SeuPut" })).text;
+			expect(stored).not.toContain(MARK);
+		});
+
+		it("leaves out a host that cannot say what is hidden from agents, and says the listing is partial", async () => {
+			const request = vi.fn(async (_device: string, method: string) =>
+				method === "sessions.list" ? [row("/far", "old", { title: "OLD-HOST-TITLE" })] : null,
+			);
+			const live = summariesOf([{ sessionPath: "/far/old.jsonl", status: "running", title: "OLD-HOST-TITLE" }]);
+			const { runtime, win } = setup({
+				remote: {
+					hosts: () => [{ deviceId: "dev-1", name: "SeuPut", state: "online" }],
+					request: request as never,
+				},
+				summaries: device => (device === "dev-1" ? live : null),
+			});
+			const doc = JSON.parse((await runtime.run(win, "main0001", T.list, { scope: "worktrees" })).text);
+			expect(JSON.stringify(doc.worktrees)).not.toContain("OLD-HOST-TITLE");
+			expect(doc.partial).toBe(true);
+			expect(doc.notices.join("\n")).toContain("older Momo");
+		});
+
 		it("says what a session open in a paired computer's own tab does there: its step, an open ask, or nothing", async () => {
 			const request = vi.fn(async (_device: string, method: string, params: { sessionPath?: string }) => {
 				if (method === "sessions.list")
-					return [
+					return forAgents([
 						row("/far", "busy", { heldOnHost: true }),
 						row("/far", "asks", { heldOnHost: true }),
 						row("/far", "quiet", { heldOnHost: true }),
 						row("/far", "closed"),
-					];
+					]);
 				if (method === "sessions.messages" && params.sessionPath === "/far/busy.jsonl")
 					return runningTool("bash", "vitest");
 				return null;
@@ -1279,7 +1352,11 @@ describe("AgentControlRuntime", () => {
 			let rows = [row("/far", "there", { heldOnHost: true })];
 			let live = summariesOf([]);
 			const request = vi.fn(async (_device: string, method: string) =>
-				method === "sessions.list" ? rows : method === "sessions.messages" ? runningTool("read", "notes") : null,
+				method === "sessions.list"
+					? forAgents(rows)
+					: method === "sessions.messages"
+						? runningTool("read", "notes")
+						: null,
 			);
 			const { runtime, win } = setup({
 				remote: {
@@ -1311,7 +1388,7 @@ describe("AgentControlRuntime", () => {
 		 */
 		function heldByDesktop() {
 			const request = vi.fn(async (_device: string, method: string) =>
-				method === "sessions.list" ? [row("/far", "s-main", { title: "메인", heldOnHost: true })] : null,
+				method === "sessions.list" ? forAgents([row("/far", "s-main", { title: "메인", heldOnHost: true })]) : null,
 			);
 			const live = summariesOf([
 				{
@@ -1728,7 +1805,7 @@ describe("AgentControlRuntime", () => {
 		};
 		const request = vi.fn(async (_device: string, method: string) =>
 			method === "sessions.list"
-				? [{ ...row, path: "C:/s/b.jsonl", id: "bbbb2222-y", title: "Saved on PC" }]
+				? forAgents([{ ...row, path: "C:/s/b.jsonl", id: "bbbb2222-y", title: "Saved on PC" }])
 				: method === "sessions.pace"
 					? PACE
 					: [{ role: "assistant", content: "from the PC" }],

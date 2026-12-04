@@ -31,14 +31,22 @@ fn fresh_dir(what: &str) -> PathBuf {
     dir
 }
 
-/// Answers one request line: `hello` with the token, the rest with `reply`.
-fn answer(text: &str, reply: &Reply, seen: &mut Vec<Value>) -> Vec<Value> {
+/// Answers one request line: `hello` with the token (unless `hello` is false: a Momo that took the connection and
+/// stopped answering), the rest with `reply`.
+fn answer(text: &str, reply: &Reply, hello: bool, seen: &mut Vec<Value>) -> Vec<Value> {
     let request: Value = serde_json::from_str(text).unwrap();
     seen.push(request.clone());
     if request["method"] == "hello" {
+        if !hello {
+            return Vec::new();
+        }
         return vec![json!({ "id": request["id"], "ok": true, "result": {} })];
     }
     reply(&request)
+}
+
+fn serve(reply: Reply) -> Fake {
+    serve_with(reply, true)
 }
 
 fn publish(dir: &Path, socket: &str) {
@@ -65,7 +73,7 @@ fn publish(dir: &Path, socket: &str) {
 }
 
 #[cfg(unix)]
-fn serve(reply: Reply) -> Fake {
+fn serve_with(reply: Reply, hello: bool) -> Fake {
     use std::io::{BufRead, BufReader, Write};
     use std::os::unix::fs::PermissionsExt;
     use std::os::unix::net::UnixListener;
@@ -81,7 +89,7 @@ fn serve(reply: Reply) -> Fake {
         let mut writer = stream.try_clone().unwrap();
         for text in BufReader::new(stream).lines() {
             let Ok(text) = text else { break };
-            for line in answer(&text, &reply, &mut seen) {
+            for line in answer(&text, &reply, hello, &mut seen) {
                 if writeln!(writer, "{line}").is_err() {
                     break;
                 }
@@ -93,7 +101,7 @@ fn serve(reply: Reply) -> Fake {
 }
 
 #[cfg(windows)]
-fn serve(reply: Reply) -> Fake {
+fn serve_with(reply: Reply, hello: bool) -> Fake {
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
     use tokio::net::windows::named_pipe::ServerOptions;
     let dir = fresh_dir("e2e");
@@ -119,7 +127,7 @@ fn serve(reply: Reply) -> Fake {
             let mut lines = BufReader::new(read).lines();
             let mut seen = Vec::new();
             while let Ok(Some(text)) = lines.next_line().await {
-                for line in answer(&text, &reply, &mut seen) {
+                for line in answer(&text, &reply, hello, &mut seen) {
                     if write
                         .write_all(format!("{line}\n").as_bytes())
                         .await
@@ -158,8 +166,12 @@ impl Ran {
 }
 
 fn invoke(argv: &[&str], dir: &Path, cwd: &Path, env: &[(&str, &str)]) -> Ran {
+    invoke_with(argv, dir, cwd, env, "줄 하나\r\n둘\r\n".as_bytes())
+}
+
+fn invoke_with(argv: &[&str], dir: &Path, cwd: &Path, env: &[(&str, &str)], input: &[u8]) -> Ran {
     let (mut out, mut err) = (Vec::new(), Vec::new());
-    let mut stdin: &[u8] = "줄 하나\r\n둘\r\n".as_bytes();
+    let mut stdin: &[u8] = input;
     let mut vars: HashMap<String, String> = env
         .iter()
         .map(|(k, v)| (k.to_string(), v.to_string()))
@@ -201,6 +213,65 @@ fn answered(request: &Value, result: Value) -> Vec<Value> {
     vec![json!({ "id": request["id"], "ok": true, "result": result })]
 }
 
+/// Each form `agent-context` lists for a checks command is what its parser takes: its flags and positionals parse
+/// to that form, too few positionals or an unlisted flag are refused.
+fn local_forms_parse_as_listed(command: &Value) {
+    let name = command["name"].as_str().unwrap();
+    for form in command["forms"].as_array().unwrap() {
+        let path: Vec<String> = form["path"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .skip(1)
+            .map(|word| word.as_str().unwrap().to_owned())
+            .collect();
+        let flags: Vec<String> = form["flags"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|flag| flag.as_str().unwrap().to_owned())
+            .collect();
+        let words: Vec<String> = form["positionals"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|p| p["required"] == true)
+            .map(|p| {
+                p["name"]
+                    .as_str()
+                    .unwrap()
+                    .split('|')
+                    .next()
+                    .unwrap()
+                    .to_owned()
+            })
+            .collect();
+        let argv = [path.clone(), flags.clone(), words.clone()].concat();
+        let parsed = momo_checks::cli::parse_local(name, &argv)
+            .unwrap()
+            .unwrap_or_else(|e| panic!("{name} {argv:?}: {e}"));
+        assert_eq!(
+            Some(parsed.form.action),
+            path.first().map(String::as_str).or(Some(""))
+        );
+        for flag in &flags {
+            assert!(parsed.has(flag.trim_start_matches("--")), "{name} {flag}");
+        }
+        assert_eq!(parsed.positionals, words, "{name} {path:?}");
+        assert_eq!(form["minPositionals"], words.len());
+        if !words.is_empty() {
+            assert!(momo_checks::cli::parse_local(name, &path).unwrap().is_err());
+        }
+        let unlisted = [path, vec!["--unlisted".to_owned()], words].concat();
+        assert!(
+            momo_checks::cli::parse_local(name, &unlisted)
+                .unwrap()
+                .is_err(),
+            "{name}"
+        );
+    }
+}
+
 #[test]
 fn agent_context_without_momo_is_the_parsers_own_schema() {
     let none = fresh_dir("none");
@@ -230,11 +301,28 @@ fn agent_context_without_momo_is_the_parsers_own_schema() {
             .collect();
         let parsed: Vec<String> = match (spec(name), local_spec(name)) {
             (Some(spec), _) => spec.flags.iter().map(|(f, _)| (*f).to_owned()).collect(),
-            (None, Some(local)) => local.flags.iter().map(|(f, _)| (*f).to_owned()).collect(),
+            (None, Some(local)) => local.flags().iter().map(|f| (*f).to_owned()).collect(),
             _ => panic!("agent-context lists {name}, which nothing parses"),
         };
         assert_eq!(listed, parsed, "{name}");
+        if local_spec(name).is_some() {
+            local_forms_parse_as_listed(command);
+        }
     }
+    let checks = commands.iter().find(|c| c["name"] == "checks").unwrap();
+    assert_eq!(checks["forms"][0]["path"], json!(["checks", "wait"]));
+    assert!(
+        checks["exitCodes"]["4"]
+            .as_str()
+            .unwrap()
+            .starts_with("unknown")
+    );
+    assert_eq!(checks["globalFlags"], json!([]));
+    let check = commands.iter().find(|c| c["name"] == "check").unwrap();
+    assert_eq!(check["forms"][0]["path"], json!(["check"]));
+    assert_eq!(check["forms"][0]["positionals"][0]["name"], "CMD");
+    assert_eq!(check["forms"][0]["commandTail"], true);
+    assert!(check["exitCodes"]["130"].is_string() && check["exitCodes"]["4"].is_string());
     let send = commands.iter().find(|c| c["name"] == "send").unwrap();
     let text_file = send["flags"]
         .as_array()
@@ -401,12 +489,153 @@ fn a_file_flag_beside_its_text_or_a_missing_file_is_refused_before_connecting() 
         &[],
     );
     assert_eq!(ran.code, 2);
-    assert_eq!(ran.json()["error"]["reason"], "unreadable_file");
+    assert_eq!(ran.json()["error"]["reason"], "unreadable_input");
     fs::write(none.join("bad.md"), [0x61, 0xFF]).unwrap();
     let ran = invoke(&["send", "s1", "--text-file", "bad.md"], &none, &none, &[]);
     assert_eq!(ran.code, 2);
     assert!(ran.err.contains("is not UTF-8 text"), "{}", ran.err);
     let _ = fs::remove_dir_all(&none);
+}
+
+/// Each refusal is the CLI's own (exit 2, `usage`), made before any socket: the folder has no Momo, so reaching for
+/// one would have answered exit 3 instead.
+fn refused_here(ran: &Ran, reason: &str) {
+    assert_eq!(ran.code, 2, "{}{}", ran.out, ran.err);
+    let error = &ran.json()["error"];
+    assert_eq!(error["code"], "usage", "{error}");
+    assert_eq!(error["reason"], reason, "{error}");
+    assert!(error["message"].as_str().is_some_and(|m| !m.is_empty()));
+    assert!(!error["nextSteps"].as_array().unwrap().is_empty());
+}
+
+#[test]
+fn an_input_too_large_cut_or_empty_is_refused_before_any_socket() {
+    let none = fresh_dir("inputs");
+    fs::write(
+        none.join("big.md"),
+        vec![b'a'; crate::input::MAX_INPUT_BYTES + 1],
+    )
+    .unwrap();
+    fs::write(none.join("cut.md"), [0xFF, 0xFE, 0x61, 0x00, 0x62]).unwrap();
+    fs::write(none.join("blank.md"), "\r\n\n  \n").unwrap();
+    for (file, reason) in [
+        ("big.md", "input_too_large"),
+        ("cut.md", "not_text"),
+        ("blank.md", "empty_input"),
+    ] {
+        let ran = invoke(
+            &["send", "s1", "--text-file", file, "--json"],
+            &none,
+            &none,
+            &[],
+        );
+        refused_here(&ran, reason);
+    }
+    // The same through stdin: an endless or oversized pipe, a cut UTF-16 text, nothing but line ends.
+    let big = vec![b'x'; crate::input::MAX_INPUT_BYTES + 1];
+    for (input, reason) in [
+        (&big[..], "input_too_large"),
+        (&[0xFF, 0xFE, 0x61, 0x00, 0x62][..], "not_text"),
+        (&b"\r\n\r\n"[..], "empty_input"),
+    ] {
+        let ran = invoke_with(&["send", "s1", "-", "--json"], &none, &none, &[], input);
+        refused_here(&ran, reason);
+    }
+    let ran = invoke_with(
+        &["item", "comment", "3", "--text-file", "-", "--json"],
+        &none,
+        &none,
+        &[],
+        b"  \n",
+    );
+    refused_here(&ran, "empty_input");
+    let _ = fs::remove_dir_all(&none);
+}
+
+#[test]
+fn every_refusal_with_json_is_one_envelope() {
+    // Momo's own refusal: its code and message as they were, with the reason and the steps to take.
+    let fake = serve(Box::new(|request| {
+        vec![json!({ "id": request["id"], "ok": false,
+                     "error": { "code": "agent_blocked", "message": "waits on the person" } })]
+    }));
+    let dir = fake.dir.clone();
+    let ran = invoke(&["send", "s1", "hi", "--json"], &dir, &dir, &[]);
+    fake.finish();
+    assert_eq!(ran.code, 1);
+    let error = &ran.json()["error"];
+    assert_eq!(error["code"], "agent_blocked");
+    assert_eq!(error["message"], "waits on the person");
+    assert_eq!(error["reason"], "agent_blocked");
+    assert_eq!(
+        error["nextSteps"][1]["argv"],
+        json!(["momo", "state", "s1"])
+    );
+
+    // A tool that refuses (an unknown device): the same envelope, the tool's text and isError kept beside it.
+    let fake = serve(Box::new(|request| {
+        answered(
+            request,
+            json!({ "text": "No paired device named UNKNOWN.", "isError": true }),
+        )
+    }));
+    let dir = fake.dir.clone();
+    let ran = invoke(
+        &["worktree", "ps", "--device", "UNKNOWN", "--json"],
+        &dir,
+        &dir,
+        &[],
+    );
+    fake.finish();
+    assert_eq!(ran.code, 1);
+    let shown = ran.json();
+    assert_eq!(shown["ok"], false);
+    assert_eq!(shown["error"]["code"], "tool_error");
+    assert_eq!(shown["error"]["message"], "No paired device named UNKNOWN.");
+    assert_eq!(shown["error"]["reason"], "tool_refused");
+    assert!(!shown["error"]["nextSteps"].as_array().unwrap().is_empty());
+    assert_eq!(
+        (&shown["text"], &shown["isError"]),
+        (&json!("No paired device named UNKNOWN."), &json!(true))
+    );
+
+    // Stdin that is not JSON where JSON goes: refused here, in the same shape.
+    let none = fresh_dir("badjson");
+    let ran = invoke_with(
+        &["call", "momo_sessions", "-", "--json"],
+        &none,
+        &none,
+        &[],
+        b"{nope",
+    );
+    refused_here(&ran, "bad_stdin_json");
+    assert_eq!(ran.json()["error"]["message"], "stdin is not valid JSON");
+    let _ = fs::remove_dir_all(&none);
+}
+
+#[test]
+fn agent_context_answers_from_the_schema_when_momo_stops_answering() {
+    // A Momo that takes the connection and never writes a byte, not even to the hello.
+    let fake = serve_with(Box::new(|_| Vec::new()), false);
+    let dir = fake.dir.clone();
+    let started = std::time::Instant::now();
+    let ran = invoke(&["agent-context", "--json"], &dir, &dir, &[]);
+    let took = started.elapsed();
+    // Its thread stays blocked on that connection; the test leaves it, as the process would.
+    drop(fake);
+    assert_eq!(ran.code, 0, "{}", ran.err);
+    assert!(
+        took < crate::run::APP_PROBE_DEADLINE + std::time::Duration::from_secs(3),
+        "{took:?}"
+    );
+    let doc = ran.json();
+    assert_eq!(doc["appConnected"], false);
+    assert_eq!(doc["appReason"], "app_not_responding");
+    assert_eq!(
+        doc["commands"].as_array().unwrap().len(),
+        SPECS.len() + momo_checks::cli::LOCAL_SPECS.len()
+    );
+    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -475,8 +704,9 @@ fn errors_say_which_refusal_and_what_to_run_next() {
     let _ = fs::remove_dir_all(&none);
 }
 
-/// The core's answer for two devices with the same folder, one more device offline.
-fn worktree_doc() -> String {
+/// The core's answer for two devices with the same folder, one more device offline. With `select` it keeps the rows
+/// the core would: the exact address alone, else every row with that path or name (the core's `selects`).
+fn worktree_doc(select: Option<&str>) -> String {
     let row = |device: &str, name: &str, branch: &str| {
         json!({
             "address": format!("{device}:/repo/app"), "device": device, "deviceName": name, "path": "/repo/app",
@@ -486,21 +716,40 @@ fn worktree_doc() -> String {
             "sessions": [{ "session": format!("{device}s"), "state": "idle", "title": "Fix" }],
         })
     };
+    let mut rows = vec![row("d1", "Desk", "feat"), row("d2", "Mini", "main")];
+    if let Some(select) = select {
+        let exact: Vec<Value> = rows
+            .iter()
+            .filter(|row| row["address"] == select)
+            .cloned()
+            .collect();
+        rows = if exact.is_empty() {
+            rows.into_iter()
+                .filter(|row| row["path"] == select || row["name"] == select)
+                .collect()
+        } else {
+            exact
+        };
+    }
     json!({
-        "kind": "momo.worktrees/1", "since": "7d", "total": 2, "shown": 2, "truncated": false, "partial": true,
+        "kind": "momo.worktrees/1", "since": "7d", "total": rows.len(), "shown": rows.len(), "truncated": false,
+        "partial": true,
         "devices": [
             { "id": "local", "name": "this computer", "state": "online", "listed": true },
             { "id": "d3", "name": "Air", "state": "offline", "listed": false },
         ],
-        "notices": ["Air (d3) is offline: its saved sessions are not listed (partial result); its tabs open here still are."],
-        "worktrees": [row("d1", "Desk", "feat"), row("d2", "Mini", "main")],
+        "notices": ["Air (d3) is offline: its checkouts are not listed (partial result)."],
+        "worktrees": rows,
     })
     .to_string()
 }
 
 fn worktree_server() -> Fake {
     serve(Box::new(|request| {
-        answered(request, tool_text(&worktree_doc()))
+        answered(
+            request,
+            tool_text(&worktree_doc(request["args"]["select"].as_str())),
+        )
     }))
 }
 
@@ -550,7 +799,7 @@ fn worktree_ps_lists_and_show_resolves_without_opening_anything() {
             .contains("Next step: `momo worktree show d2:/repo/app`")
     );
 
-    // The exact address resolves, and nothing but the read went to Momo (no tab was focused or opened).
+    // The exact address resolves: the core matched it (`select`), and nothing but that read went to Momo.
     let fake = worktree_server();
     let dir = fake.dir.clone();
     let ran = invoke(
@@ -564,6 +813,10 @@ fn worktree_ps_lists_and_show_resolves_without_opening_anything() {
     let shown = ran.json();
     assert_eq!(shown["worktree"]["deviceName"], "Mini");
     assert_eq!(shown["partial"], true);
+    assert_eq!(
+        shown["notices"][0],
+        "Air (d3) is offline: its checkouts are not listed (partial result)."
+    );
     let methods: Vec<(&str, &str)> = seen
         .iter()
         .map(|r| {
@@ -575,4 +828,19 @@ fn worktree_ps_lists_and_show_resolves_without_opening_anything() {
         .collect();
     assert_eq!(methods, [("hello", ""), ("tool", "momo_sessions")]);
     assert_eq!(seen[1]["args"]["scope"], "worktrees");
+    assert_eq!(seen[1]["args"]["select"], "d2:/repo/app");
+
+    // The text form says the listing is partial too.
+    let fake = worktree_server();
+    let dir = fake.dir.clone();
+    let ran = invoke(&["worktree", "show", "d2:/repo/app"], &dir, &dir, &[]);
+    fake.finish();
+    assert_eq!(ran.code, 0, "{}", ran.err);
+    assert!(ran.out.starts_with("d2:/repo/app\n"), "{}", ran.out);
+    assert!(
+        ran.out
+            .contains("note: Air (d3) is offline: its checkouts are not listed (partial result)."),
+        "{}",
+        ran.out
+    );
 }

@@ -10,7 +10,9 @@ use crate::args::{Command, Render, RunCommand, Scope, help_text, parse, spec};
 use crate::conn::{Conn, Frame, gone, is_response_to};
 use crate::endpoint::read_endpoint;
 use crate::number::{is_js_space, js_string};
-use crate::protocol::{CONTROL_CALLER_ENV, CONTROL_PROTOCOL_VERSION, is_caller_name};
+use crate::protocol::{
+    CONTROL_CALLER_ENV, CONTROL_PROTOCOL_VERSION, MAX_FRAME_BYTES, is_caller_name,
+};
 
 pub const EXIT_OK: i32 = 0;
 pub const EXIT_FAILED: i32 = 1;
@@ -193,13 +195,11 @@ fn set_path(target: &mut Map<String, Value>, path: &[&str], value: Value) {
     at.insert((*last).into(), value);
 }
 
-/// The error path: `{ok:false,error}` on stdout with `--json`, `code: message` on stderr.
-fn failure(io: &mut Io, json: bool, error: Option<&Value>) -> i32 {
+/// The error path: `{ok:false,error}` on stdout with `--json`, `code: message` on stderr. The error keeps Momo's
+/// `code` and `message` as they were and always carries `reason` and `nextSteps` (`envelope`).
+fn failure(io: &mut Io, json: bool, error: Option<&Value>, session: Option<&str>) -> i32 {
     if json {
-        let shown = match error {
-            Some(error) => json!({ "ok": false, "error": error }),
-            None => json!({ "ok": false }),
-        };
+        let shown = json!({ "ok": false, "error": envelope(error, session) });
         put(io.stdout, &format!("{shown}\n"));
     }
     let code = field(error, "code");
@@ -215,6 +215,140 @@ fn failure(io: &mut Io, json: bool, error: Option<&Value>) -> i32 {
         Some("unauthorized" | "protocol_mismatch") => EXIT_NOT_RUNNING,
         _ => EXIT_FAILED,
     }
+}
+
+/// `error` as every `--json` refusal shows it: its own fields, plus `reason` (its own, else read from `code`) and
+/// `nextSteps` (its own, else what that code asks of the caller).
+fn envelope(error: Option<&Value>, session: Option<&str>) -> Value {
+    let mut shown = match error {
+        Some(Value::Object(map)) => map.clone(),
+        _ => Map::new(),
+    };
+    let code = shown
+        .get("code")
+        .and_then(Value::as_str)
+        .unwrap_or("failed")
+        .to_owned();
+    shown.entry("code").or_insert_with(|| code.clone().into());
+    shown
+        .entry("message")
+        .or_insert_with(|| "Momo refused the request".into());
+    let (reason, next) = explain(&code, session);
+    shown.entry("reason").or_insert_with(|| reason.into());
+    shown.entry("nextSteps").or_insert_with(|| next.into());
+    Value::Object(shown)
+}
+
+/// What a refusal's `code` means for the caller: its `reason` and the steps to take next.
+fn explain(code: &str, session: Option<&str>) -> (&'static str, Vec<Value>) {
+    let state = |why: &str| match session {
+        Some(session) => next_step(&["momo", "state", session], why),
+        None => next_step(&["momo", "sessions", "--json"], why),
+    };
+    match code {
+        "agent_blocked" => (
+            "agent_blocked",
+            vec![
+                next_step(
+                    &[],
+                    "The session waits on the person for an answer or approval: ask the person first; never --force a message past their question without a reason you can state.",
+                ),
+                state("What it waits on."),
+            ],
+        ),
+        "agent_prompt_stalled" => (
+            "agent_prompt_stalled",
+            vec![state(
+                "Whether it started on the message, before sending again.",
+            )],
+        ),
+        "timeout" => (
+            "timeout",
+            vec![state(
+                "Where it is now; wait again with a longer --timeout.",
+            )],
+        ),
+        "session_not_found" | "session_gone" | "not_found" | "session_hidden" => (
+            "session_not_found",
+            vec![next_step(
+                &["momo", "sessions", "--json"],
+                "The sessions you can reach.",
+            )],
+        ),
+        "unauthorized" => (
+            "socket_denied",
+            vec![next_step(
+                &[],
+                "The token is not this Momo's: run the momo this Momo installed; never read or copy its token.",
+            )],
+        ),
+        "protocol_mismatch" => (
+            "protocol_mismatch",
+            vec![next_step(
+                &[],
+                "This momo and the running Momo speak different versions: use the momo the running Momo installed.",
+            )],
+        ),
+        "events_lost" => (
+            "events_lost",
+            vec![next_step(
+                &["momo", "sessions", "--json"],
+                "Resync, then run momo events again.",
+            )],
+        ),
+        "unavailable" => (
+            "app_not_running",
+            vec![
+                next_step(
+                    &[],
+                    "Ask the person to open Momo; never start or restart it yourself.",
+                ),
+                next_step(
+                    &["momo", "agent-context", "--json"],
+                    "What works without a running Momo.",
+                ),
+            ],
+        ),
+        "tool_error" => (
+            "tool_refused",
+            vec![
+                next_step(
+                    &[],
+                    "Momo refused the call; its message says why. A call that failed may still have changed something: read its state before retrying.",
+                ),
+                next_step(
+                    &["momo", "agent-context", "--json"],
+                    "The commands, flags and devices.",
+                ),
+            ],
+        ),
+        _ => (
+            "failed",
+            vec![state(
+                "A command that failed may still have taken effect: read the state before retrying one that changes something.",
+            )],
+        ),
+    }
+}
+
+/// Room left in a request line for its id and what the connection adds.
+const FRAME_HEADROOM: usize = 1024;
+
+/// Whether stdin at `path` is the message itself (a message, text, prompt or body), which cannot be empty.
+fn is_message(path: &[&str]) -> bool {
+    matches!(
+        path.last().copied(),
+        Some("message" | "text" | "prompt" | "body")
+    )
+}
+
+/// The session a request names, for the steps its refusal suggests.
+fn session_of(body: &Frame) -> Option<String> {
+    body.get("session")
+        .or_else(|| body.get("args").and_then(|args| args.get("session")))
+        .and_then(Value::as_str)
+        .filter(|session| !session.is_empty())
+        .map(str::to_owned)
 }
 
 /// One step a refused caller can take: a command to run (`argv`), or only what to do (`why`).
@@ -376,46 +510,100 @@ pub fn run(argv: &[String], io: &mut Io) -> i32 {
         Command::Run(command) => *command,
     };
     let mut body = command.body.clone();
+    // Inputs are read, bounded and checked here, before any socket: what Momo would refuse never leaves.
+    let bad_input = |reason: &str, message: String, why: &str| {
+        json!({
+            "code": "usage",
+            "reason": reason,
+            "message": message,
+            "nextSteps": [next_step(&[], why)],
+        })
+    };
     if let Some(target) = command.stdin {
-        let mut bytes = Vec::new();
-        let _ = io.stdin.read_to_end(&mut bytes);
+        let bytes = match crate::input::read_bounded(io.stdin, "stdin") {
+            Ok(bytes) => bytes,
+            Err(bad) => {
+                let error = bad_input(bad.reason, bad.message, "Send at most 1 MiB on stdin.");
+                return refuse(io, command.json, error, EXIT_USAGE);
+            }
+        };
         let value = if target.json {
             let bytes = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(&bytes);
             match crate::json::parse(bytes) {
                 Some(value) => value,
                 None => {
-                    put(io.stderr, "momo: stdin is not valid JSON\n");
-                    return EXIT_USAGE;
+                    let error = bad_input(
+                        "bad_stdin_json",
+                        "stdin is not valid JSON".into(),
+                        "Pipe one JSON object, or give it as the argument.",
+                    );
+                    return refuse(io, command.json, error, EXIT_USAGE);
                 }
             }
         } else {
-            Value::String(crate::input::decode(&bytes, false).unwrap_or_default())
+            match crate::input::decode(&bytes, false) {
+                Ok(text) if is_message(target.path) && text.trim().is_empty() => {
+                    let error = bad_input(
+                        "empty_input",
+                        "stdin holds no text".into(),
+                        "Pipe the message, or give it as the argument.",
+                    );
+                    return refuse(io, command.json, error, EXIT_USAGE);
+                }
+                Ok(text) => Value::String(text),
+                Err(why) => {
+                    let error = bad_input(
+                        "not_text",
+                        format!("stdin {why}"),
+                        "Send UTF-8 text, or UTF-16 with its byte-order mark.",
+                    );
+                    return refuse(io, command.json, error, EXIT_USAGE);
+                }
+            }
         };
         set_path(&mut body, target.path, value);
     }
     if let Some(file) = &command.file {
+        // `--x-file -` reads stdin above; only a real path reaches here.
         match crate::input::read_file(&file.path, &io.cwd) {
+            Ok(text) if text.trim().is_empty() => {
+                let error = bad_input(
+                    "empty_input",
+                    format!("{} holds no text", file.path),
+                    "Write the message into the file first.",
+                );
+                return refuse(io, command.json, error, EXIT_USAGE);
+            }
             Ok(text) => set_path(&mut body, file.target, Value::String(text)),
-            Err(message) => {
-                let error = json!({
-                    "code": "usage",
-                    "reason": "unreadable_file",
-                    "message": message,
-                    "nextSteps": [next_step(&[], "Name a UTF-8 file that exists, or - to read stdin.")],
-                });
+            Err(bad) => {
+                let error = bad_input(
+                    bad.reason,
+                    bad.message,
+                    "Name a UTF-8 text file of at most 1 MiB that exists, or - to read stdin.",
+                );
                 return refuse(io, command.json, error, EXIT_USAGE);
             }
         }
+    }
+    let size = serde_json::to_vec(&body).map_or(0, |line| line.len());
+    if size > MAX_FRAME_BYTES - FRAME_HEADROOM {
+        let error = bad_input(
+            "request_too_large",
+            format!("the request is {size} bytes; Momo takes at most {MAX_FRAME_BYTES} per line"),
+            "Shorten the text, or put the long part in a file the session reads.",
+        );
+        return refuse(io, command.json, error, EXIT_USAGE);
     }
     if command.scope == Scope::Offline {
         return offline(&command, &body, io);
     }
 
+    let session = session_of(&body);
     let mut conn = match connect(&command, io) {
         Ok(conn) => conn,
         Err(Opened::Refused(refused)) => return not_running(io, command.json, &refused),
         Err(Opened::HelloFailed(response)) => {
-            return failure(io, command.json, response.get("error"));
+            return failure(io, command.json, response.get("error"), None);
         }
     };
     let method = body
@@ -439,21 +627,30 @@ pub fn run(argv: &[String], io: &mut Io) -> i32 {
     }
     let response = conn.request(body);
     if !truthy(response.get("ok")) {
-        return failure(io, command.json, response.get("error"));
+        return failure(io, command.json, response.get("error"), session.as_deref());
     }
     let result = response.get("result");
-    if command.render != Render::Plain && method == "tool" && !truthy(field(result, "isError")) {
+    if method == "tool" && truthy(field(result, "isError")) {
+        let text = js_str(field(result, "text"));
+        if command.json {
+            // The refusal every --json error is, with the tool's own `text` and `isError` kept beside it.
+            let error = json!({ "code": "tool_error", "message": text });
+            let shown = json!({
+                "ok": false,
+                "error": envelope(Some(&error), session.as_deref()),
+                "text": text,
+                "isError": true,
+            });
+            put(io.stdout, &format!("{shown}\n"));
+        }
+        put(io.stderr, &line(format!("momo: {text}")));
+        return EXIT_FAILED;
+    }
+    if command.render != Render::Plain && method == "tool" {
         return worktrees(&command, &js_str(field(result, "text")), io);
     }
     if command.json {
         put(io.stdout, &format!("{}\n", stringify(result)));
-    }
-    if method == "tool" && truthy(field(result, "isError")) {
-        put(
-            io.stderr,
-            &line(format!("momo: {}", js_str(field(result, "text")))),
-        );
-        return EXIT_FAILED;
     }
     if !command.json {
         put(io.stdout, &line(render(&method, result)));
@@ -483,6 +680,7 @@ fn worktrees(command: &RunCommand, text: &str, io: &mut Io) -> i32 {
                         put(io.stdout, &format!("{shown}\n"));
                     } else {
                         put(io.stdout, &crate::worktrees::show_text(&row));
+                        put(io.stdout, &crate::worktrees::notes(&doc));
                     }
                     EXIT_OK
                 }
@@ -547,10 +745,10 @@ fn offline(command: &RunCommand, body: &Map<String, Value>, io: &mut Io) -> i32 
                 .map(str::to_owned)
                 .collect();
             let mut doc = crate::discovery::schema(&wanted);
-            match connect(command, io) {
-                Ok(mut conn) => {
+            match probe(command, io, APP_PROBE_DEADLINE) {
+                Ok(app) => {
                     doc["appConnected"] = true.into();
-                    doc["app"] = app_context(&mut conn);
+                    doc["app"] = app;
                 }
                 Err(Opened::Refused(refused)) => {
                     doc["appReason"] = refused.reason.into();
@@ -568,6 +766,31 @@ fn offline(command: &RunCommand, body: &Map<String, Value>, io: &mut Io) -> i32 
             }
             EXIT_OK
         }
+    }
+}
+
+/// How long `agent-context` waits for a running Momo, from connecting to its last answer.
+pub const APP_PROBE_DEADLINE: std::time::Duration = std::time::Duration::from_millis(1_500);
+
+/// What the running Momo offers (`app_context`), asked on a thread of its own so a Momo that accepts the connection
+/// but never answers costs `deadline` and no more: past it the answer is `app_not_responding` and the thread, blocked
+/// on that connection, ends with the process.
+fn probe(command: &RunCommand, io: &Io, deadline: std::time::Duration) -> Result<Value, Opened> {
+    let (endpoint, hello) = hello_for(command, io).map_err(Opened::Refused)?;
+    let (tell, told) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let answer = open(&endpoint.path, hello).map(|mut conn| app_context(&mut conn));
+        let _ = tell.send(answer);
+    });
+    match told.recv_timeout(deadline) {
+        Ok(answer) => answer,
+        Err(_) => Err(Opened::Refused(Refused {
+            reason: "app_not_responding",
+            message: format!(
+                "Momo took the connection but did not answer within {} ms",
+                deadline.as_millis()
+            ),
+        })),
     }
 }
 
@@ -609,9 +832,31 @@ enum Opened {
 }
 
 fn connect(command: &RunCommand, io: &Io) -> Result<Conn, Opened> {
-    let endpoint = read_endpoint(command.socket.as_deref(), io)
-        .map_err(|message| Opened::Refused(Refused::of(message)))?;
-    let mut conn = Conn::open(&endpoint.path).map_err(|e| {
+    let (endpoint, hello) = hello_for(command, io).map_err(Opened::Refused)?;
+    open(&endpoint.path, hello)
+}
+
+/// The endpoint to reach and the hello to say there; reading them needs `io`, the rest does not.
+fn hello_for(command: &RunCommand, io: &Io) -> Result<(crate::endpoint::Endpoint, Frame), Refused> {
+    let endpoint = read_endpoint(command.socket.as_deref(), io).map_err(Refused::of)?;
+    let caller = command
+        .caller
+        .as_deref()
+        .or(io.env.get(CONTROL_CALLER_ENV).map(String::as_str))
+        .filter(|name| is_caller_name(name));
+    let mut hello = Map::new();
+    hello.insert("method".into(), "hello".into());
+    hello.insert("token".into(), endpoint.token.clone().into());
+    hello.insert("protocol".into(), CONTROL_PROTOCOL_VERSION.into());
+    if let Some(caller) = caller {
+        hello.insert("caller".into(), caller.into());
+    }
+    hello.insert("cwd".into(), io.cwd.clone().into());
+    Ok((endpoint, hello))
+}
+
+fn open(path: &str, hello: Frame) -> Result<Conn, Opened> {
+    let mut conn = Conn::open(path).map_err(|e| {
         Opened::Refused(Refused {
             reason: if e.kind() == std::io::ErrorKind::PermissionDenied {
                 "socket_denied"
@@ -621,19 +866,6 @@ fn connect(command: &RunCommand, io: &Io) -> Result<Conn, Opened> {
             message: format!("Momo is not running ({e})"),
         })
     })?;
-    let caller = command
-        .caller
-        .as_deref()
-        .or(io.env.get(CONTROL_CALLER_ENV).map(String::as_str))
-        .filter(|name| is_caller_name(name));
-    let mut hello = Map::new();
-    hello.insert("method".into(), "hello".into());
-    hello.insert("token".into(), endpoint.token.into());
-    hello.insert("protocol".into(), CONTROL_PROTOCOL_VERSION.into());
-    if let Some(caller) = caller {
-        hello.insert("caller".into(), caller.into());
-    }
-    hello.insert("cwd".into(), io.cwd.clone().into());
     let response = conn.request(hello);
     if truthy(response.get("ok")) {
         Ok(conn)
@@ -667,7 +899,7 @@ fn follow(conn: &mut Conn, body: Frame, command: &RunCommand, io: &mut Io) -> i3
                     "message".into(),
                     (js_str(error.get("message")) + &lost).into(),
                 );
-                return failure(io, command.json, Some(&Value::Object(shown)));
+                return failure(io, command.json, Some(&Value::Object(shown)), None);
             }
             let event = frame.get("event");
             let text = if command.json {
@@ -690,14 +922,14 @@ fn follow(conn: &mut Conn, body: Frame, command: &RunCommand, io: &mut Io) -> i3
         {
             answered = true;
             if !truthy(frame.get("ok")) {
-                return failure(io, command.json, frame.get("error"));
+                return failure(io, command.json, frame.get("error"), None);
             }
         }
     }
     put(io.stderr, "momo: Momo closed the connection\n");
     if !answered {
         let response = gone(id.unwrap_or(0));
-        failure(io, command.json, response.get("error"));
+        failure(io, command.json, response.get("error"), None);
     }
     EXIT_NOT_RUNNING
 }
@@ -949,9 +1181,15 @@ mod end_to_end {
         let ran = invoke(&["send", "s", "hi", "--json"], &fake.dir.clone(), &[], me());
         fake.finish();
         assert_eq!(ran.code, 1);
+        // Momo's code and message as before, with the reason and next steps every refusal carries.
+        let shown: Value = serde_json::from_str(ran.out.trim_end()).unwrap();
+        assert_eq!(shown["ok"], false);
+        assert_eq!(shown["error"]["code"], "agent_blocked");
+        assert_eq!(shown["error"]["message"], "waits on the person");
+        assert_eq!(shown["error"]["reason"], "agent_blocked");
         assert_eq!(
-            ran.out,
-            "{\"ok\":false,\"error\":{\"code\":\"agent_blocked\",\"message\":\"waits on the person\"}}\n"
+            shown["error"]["nextSteps"][1]["argv"],
+            json!(["momo", "state", "s"])
         );
         assert!(ran.err.contains("momo_session_send"));
         assert!(
@@ -979,7 +1217,13 @@ mod end_to_end {
         let ran = invoke(&["merge", "x", "--json"], &fake.dir.clone(), &[], me());
         fake.finish();
         assert_eq!(ran.code, 1);
-        assert_eq!(ran.out, "{\"text\":\"no such session\",\"isError\":true}\n");
+        let shown: Value = serde_json::from_str(ran.out.trim_end()).unwrap();
+        // The tool's own `text` and `isError` stay beside the refusal every --json error is.
+        assert_eq!(shown["text"], "no such session");
+        assert_eq!(shown["isError"], true);
+        assert_eq!(shown["error"]["code"], "tool_error");
+        assert_eq!(shown["error"]["message"], "no such session");
+        assert_eq!(shown["error"]["reason"], "tool_refused");
         assert_eq!(ran.err, "momo: no such session\n");
     }
 

@@ -66,19 +66,33 @@ function sourceFiles(root: string): string[] {
 		"resources/gui-bridge/worker-contract.json",
 		"src/shared/omp-minimum.json",
 	];
-	function walk(dir: string): void {
+	// `confined`: every entry must be a real file or folder inside that folder, as crates/cli/build.rs requires of the
+	// skills it embeds, so neither reads a file elsewhere through a link.
+	function walk(dir: string, confined?: string): void {
 		for (const entry of fs.readdirSync(path.join(root, dir), { withFileTypes: true })) {
 			if (entry.name === ".DS_Store" || entry.name === "target") continue;
 			const file = `${dir}/${entry.name}`;
+			if (confined !== undefined) {
+				if (entry.isSymbolicLink()) {
+					throw new BuildError(`${file} is a symbolic link; the built-in skills hold only real files.`);
+				}
+				const inside = path.relative(
+					fs.realpathSync(path.join(root, confined)),
+					fs.realpathSync(path.join(root, file)),
+				);
+				if (inside === "" || inside.startsWith("..") || path.isAbsolute(inside)) {
+					throw new BuildError(`${file} resolves outside ${confined}.`);
+				}
+			}
 			if (dir === "native/momo/crates" && SEPARATE_CRATES.includes(entry.name)) continue;
 			if (entry.name === "tests" && /^native\/momo\/crates\/[^/]+$/.test(dir)) continue;
-			if (entry.isDirectory()) walk(file);
+			if (entry.isDirectory()) walk(file, confined);
 			else files.push(file);
 		}
 	}
 	walk("native/momo");
 	// The `momo` CLI embeds the built-in skills (`momo skills get`, crates/cli/build.rs).
-	walk("resources/omp-builtin/skills");
+	walk("resources/omp-builtin/skills", "resources/omp-builtin/skills");
 	for (const dir of [".cargo", "native/.cargo"]) {
 		if (fs.existsSync(path.join(root, dir))) walk(dir);
 	}

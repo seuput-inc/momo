@@ -1,6 +1,8 @@
-//! `momo worktree ps|show`: the core's `momo_sessions {scope: "worktrees"}` document as a table, and a selector
-//! resolved to exactly one of its rows. An address is `<computer>:<path>` (`local`, or a paired device's id), so the
-//! same folder on two computers never resolves to one row.
+//! `momo worktree ps|show`: the core's `momo_sessions {scope: "worktrees"}` document as a table, and the one row a
+//! selector names. The core matches the selector (`select`: exact address, else path, worktree name, branch or folder
+//! name, every spelling of a Windows folder alike) among all checkouts before it cuts to a page; this only tells one
+//! match from none or several. An address is `<computer>:<path>` (`local`, or a paired device's id), so the same
+//! folder on two computers never resolves to one row.
 
 use serde_json::{Value, json};
 
@@ -16,29 +18,6 @@ fn rows(doc: &Value) -> &[Value] {
 
 fn text<'v>(row: &'v Value, key: &str) -> &'v str {
     row[key].as_str().unwrap_or("")
-}
-
-fn trimmed(path: &str) -> &str {
-    let cut = path.trim_end_matches(['/', '\\']);
-    if cut.is_empty() { path } else { cut }
-}
-
-fn same_path(a: &str, b: &str) -> bool {
-    let (a, b) = (trimmed(a), trimmed(b));
-    a == b
-        || (a
-            .replace('\\', "/")
-            .eq_ignore_ascii_case(&b.replace('\\', "/"))
-            && a.contains(':'))
-}
-
-fn base_name(path: &str) -> &str {
-    trimmed(path).rsplit(['/', '\\']).next().unwrap_or(path)
-}
-
-/// Whether `row` is on the computer `device` names (its id, `local`, or its name in any case).
-fn on_device(row: &Value, device: &str) -> bool {
-    text(row, "device") == device || text(row, "deviceName").eq_ignore_ascii_case(device)
 }
 
 fn age(seconds: Option<f64>) -> String {
@@ -119,8 +98,27 @@ pub fn table(doc: &Value) -> String {
             .as_str()
             .map_or(String::new(), |since| format!(", active within {since}"))
     ));
-    for notice in doc["notices"].as_array().into_iter().flatten() {
-        out.push_str(&format!("note: {}\n", notice.as_str().unwrap_or("")));
+    out.push_str(&notes(doc));
+    out
+}
+
+/// What the listing could not see, for a person: each notice, and that the list is partial even when no notice says
+/// why. `ps` and `show` both end with it.
+pub fn notes(doc: &Value) -> String {
+    let mut out = String::new();
+    let notices: Vec<&str> = doc["notices"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect();
+    for notice in &notices {
+        out.push_str(&format!("note: {notice}\n"));
+    }
+    if doc["partial"] == true && !notices.iter().any(|notice| notice.contains("partial")) {
+        out.push_str(
+            "note: partial result: a computer did not answer, so its checkouts are missing.\n",
+        );
     }
     out
 }
@@ -160,52 +158,16 @@ fn step(argv: &[&str], why: &str) -> Value {
     json!({ "argv": argv, "why": why })
 }
 
-/// The one row `selector` names among `doc`'s: its exact address first; else, on the computer `device` names (or
-/// the one an address-like `computer:` prefix names), its path, its worktree name, its branch or its folder's name.
-/// None or several is a refusal that lists what to run next.
+/// The one row of `doc` (the core's answer to `select: selector`) the selector names; none or several is a refusal
+/// that lists what to run next.
 pub fn resolve(doc: &Value, selector: &str, device: Option<&str>) -> Result<Value, Refusal> {
-    let all = rows(doc);
-    if let Some(row) = all.iter().find(|row| text(row, "address") == selector) {
-        return Ok(row.clone());
-    }
-    let mut scoped: Vec<&Value> = all
-        .iter()
-        .filter(|row| device.is_none_or(|device| on_device(row, device)))
-        .collect();
-    let mut wanted = selector;
-    if let Some((computer, rest)) = selector.split_once(':')
-        && !rest.is_empty()
-        && scoped.iter().any(|row| on_device(row, computer))
-    {
-        scoped.retain(|row| on_device(row, computer));
-        wanted = rest;
-    }
-    let by_path: Vec<&Value> = scoped
-        .iter()
-        .copied()
-        .filter(|row| same_path(text(row, "path"), wanted))
-        .collect();
-    let found = if by_path.is_empty() {
-        scoped
-            .into_iter()
-            .filter(|row| {
-                row["name"].as_str() == Some(wanted)
-                    || row["branch"].as_str() == Some(wanted)
-                    || base_name(text(row, "path")) == wanted
-            })
-            .collect()
-    } else {
-        by_path
-    };
+    let found: Vec<&Value> = rows(doc).iter().collect();
     match found.as_slice() {
         [row] => Ok((*row).clone()),
         [] => {
             let mut message = format!("No checkout matches \"{selector}\"");
             if let Some(device) = device {
                 message.push_str(&format!(" on {device}"));
-            }
-            if doc["truncated"] == true {
-                message.push_str(" among the newest rows listed");
             }
             message.push('.');
             let mut next = vec![step(
@@ -224,12 +186,15 @@ pub fn resolve(doc: &Value, selector: &str, device: Option<&str>) -> Result<Valu
                     "code": "not_found",
                     "reason": "unknown_selector",
                     "message": message,
+                    "partial": doc["partial"],
+                    "notices": doc["notices"],
                     "nextSteps": next,
                 }),
             })
         }
         many => {
             let addresses: Vec<&str> = many.iter().map(|row| text(row, "address")).collect();
+            let total = doc["total"].as_u64().unwrap_or(many.len() as u64);
             let next: Vec<Value> = addresses
                 .iter()
                 .map(|address| {
@@ -244,11 +209,13 @@ pub fn resolve(doc: &Value, selector: &str, device: Option<&str>) -> Result<Valu
                     "code": "ambiguous",
                     "reason": "ambiguous_selector",
                     "message": format!(
-                        "\"{selector}\" names {} checkouts: {}. Give an exact address.",
-                        many.len(),
-                        addresses.join(", ")
+                        "\"{selector}\" names {total} checkouts: {}{}. Give an exact address.",
+                        addresses.join(", "),
+                        if total > many.len() as u64 { ", ..." } else { "" }
                     ),
                     "candidates": addresses,
+                    "partial": doc["partial"],
+                    "notices": doc["notices"],
                     "nextSteps": next,
                 }),
             })
@@ -282,39 +249,35 @@ mod tests {
         })
     }
 
-    #[test]
-    fn an_exact_address_resolves_even_when_another_computer_has_the_folder() {
-        let doc = doc();
-        assert_eq!(
-            resolve(&doc, "d1:/repo/app", None).unwrap()["deviceName"],
-            "Desk"
-        );
-        assert_eq!(
-            resolve(&doc, "d2:/repo/app", None).unwrap()["deviceName"],
-            "Mini"
-        );
-        // A device by name narrows a path or a branch to one.
-        assert_eq!(
-            resolve(&doc, "/repo/app", Some("mini")).unwrap()["device"],
-            "d2"
-        );
-        assert_eq!(resolve(&doc, "feat", None).unwrap()["device"], "d1");
-        assert_eq!(
-            resolve(&doc, "Desk:/repo/app", None).unwrap()["device"],
-            "d1"
-        );
-        // A Windows path is not a computer prefix.
-        assert_eq!(
-            resolve(&doc, "C:\\w\\other", None).unwrap()["repo"],
-            "other"
-        );
-        assert_eq!(resolve(&doc, "c:/w/other/", None).unwrap()["repo"], "other");
+    /// The core's answer to `select`: these rows of `doc()`, and whether a computer was missing.
+    fn matched(rows: &[usize], partial: bool) -> Value {
+        let all = doc();
+        let worktrees: Vec<Value> = rows
+            .iter()
+            .map(|at| all["worktrees"][*at].clone())
+            .collect();
+        let notices = if partial {
+            json!(["Mini (d2) is offline: its checkouts are not listed (partial result)."])
+        } else {
+            json!([])
+        };
+        json!({ "total": worktrees.len(), "shown": worktrees.len(), "partial": partial, "notices": notices,
+                "worktrees": worktrees })
     }
 
     #[test]
-    fn an_ambiguous_or_unknown_selector_lists_what_to_run() {
-        let doc = doc();
-        let ambiguous = resolve(&doc, "/repo/app", None).unwrap_err().error;
+    fn one_match_is_the_row() {
+        assert_eq!(
+            resolve(&matched(&[1], false), "d2:/repo/app", None).unwrap()["deviceName"],
+            "Mini"
+        );
+    }
+
+    #[test]
+    fn several_matches_or_none_list_what_to_run() {
+        let ambiguous = resolve(&matched(&[0, 1], false), "app", None)
+            .unwrap_err()
+            .error;
         assert_eq!(ambiguous["code"], "ambiguous");
         assert_eq!(ambiguous["reason"], "ambiguous_selector");
         assert_eq!(
@@ -325,16 +288,29 @@ mod tests {
             ambiguous["nextSteps"][1]["argv"],
             json!(["momo", "worktree", "show", "d2:/repo/app"])
         );
-        assert_eq!(
-            resolve(&doc, "app", None).unwrap_err().error["code"],
-            "ambiguous"
-        );
-        let missing = resolve(&doc, "nope", None).unwrap_err().error;
+        let missing = resolve(&matched(&[], true), "nope", None)
+            .unwrap_err()
+            .error;
+        assert_eq!(missing["code"], "not_found");
         assert_eq!(missing["reason"], "unknown_selector");
+        assert_eq!(missing["partial"], true);
         assert_eq!(
             missing["nextSteps"][0]["argv"],
             json!(["momo", "worktree", "ps", "--since", "all"])
         );
+        assert_eq!(
+            missing["nextSteps"][1]["argv"],
+            json!(["momo", "agent-context", "--json"])
+        );
+    }
+
+    #[test]
+    fn a_partial_listing_says_so_in_text_even_without_a_notice() {
+        let said = notes(&matched(&[0], true));
+        assert!(said.contains("note: Mini (d2) is offline"), "{said}");
+        let bare = notes(&json!({ "partial": true, "notices": [] }));
+        assert!(bare.contains("partial result"), "{bare}");
+        assert_eq!(notes(&matched(&[0], false)), "");
     }
 
     #[test]

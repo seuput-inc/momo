@@ -20,98 +20,171 @@ pub const EXIT_USAGE: i32 = 2;
 /// A command that could not start, as a shell reports it.
 pub const EXIT_NOT_STARTED: i32 = 127;
 
-/// One local command as `momo help` and `momo agent-context` describe it. The parsers below are hand-written; the
-/// test `the_table_names_every_flag_the_parsers_read` keeps this table and them in step.
+/// One form of a local command: its action word (empty: the command takes none), its positionals and its flags.
+/// The parser (`parse_local`) reads exactly these, so `momo agent-context` and what the command accepts are one table.
+#[derive(Debug)]
+pub struct LocalForm {
+    pub action: &'static str,
+    /// `CMD`, `ID`, `off|auto` (one of these words), `[ID]` (optional), `[ARG...]` (any number).
+    pub positionals: &'static [&'static str],
+    /// Boolean flags, without their `--`.
+    pub flags: &'static [&'static str],
+    /// The flags come first and the first positional (or `--`) ends them: the rest is a command and its arguments.
+    pub command_tail: bool,
+}
+
+const fn form(
+    action: &'static str,
+    positionals: &'static [&'static str],
+    flags: &'static [&'static str],
+) -> LocalForm {
+    LocalForm {
+        action,
+        positionals,
+        flags,
+        command_tail: false,
+    }
+}
+
+const fn command_form(
+    action: &'static str,
+    positionals: &'static [&'static str],
+    flags: &'static [&'static str],
+) -> LocalForm {
+    LocalForm {
+        action,
+        positionals,
+        flags,
+        command_tail: true,
+    }
+}
+
+/// One local command as `momo help` and `momo agent-context` describe it, and as `parse_local` reads it.
 pub struct LocalSpec {
     pub name: &'static str,
     pub usage: &'static str,
     pub summary: &'static str,
-    /// Its first word's choices (`heavy limit|status|hold`); empty when it takes a command or nothing.
-    pub actions: &'static [&'static str],
-    /// `(flag, type)`: type `boolean` (all of them today).
-    pub flags: &'static [(&'static str, &'static str)],
+    pub forms: &'static [LocalForm],
+    /// `(code, meaning)`: every exit the command has (`0..255`: the exit of the command it runs).
+    pub exit_codes: &'static [(&'static str, &'static str)],
     /// The `momo help` lines, after the name.
     pub help: &'static str,
 }
+
+impl LocalSpec {
+    /// Its action words, in the table's order.
+    pub fn actions(&self) -> Vec<&'static str> {
+        self.forms
+            .iter()
+            .map(|form| form.action)
+            .filter(|action| !action.is_empty())
+            .collect()
+    }
+
+    /// Every flag of any of its forms, once, in the table's order.
+    pub fn flags(&self) -> Vec<&'static str> {
+        let mut flags: Vec<&'static str> = Vec::new();
+        for flag in self.forms.iter().flat_map(|form| form.flags) {
+            if !flags.contains(flag) {
+                flags.push(flag);
+            }
+        }
+        flags
+    }
+}
+
+const USUAL_EXITS: &[(&str, &str)] = &[("0", "ok"), ("1", "failed"), ("2", "usage")];
 
 pub const LOCAL_SPECS: &[LocalSpec] = &[
     LocalSpec {
         name: "run",
         usage: "run --heavy [--all] [--fresh-admission] [--] CMD [ARG...]",
         summary: "Run CMD under this computer's heavy limit; exits with CMD's code.",
-        actions: &[],
-        flags: &[("heavy", "boolean"), ("all", "boolean"), ("fresh-admission", "boolean")],
+        forms: &[command_form(
+            "",
+            &["CMD", "[ARG...]"],
+            &["heavy", "all", "fresh-admission"],
+        )],
+        exit_codes: &[
+            ("0..255", "CMD's own exit code"),
+            ("1", "no heavy slot could be taken"),
+            ("2", "usage"),
+            ("127", "CMD could not start"),
+        ],
         help: concat!(
-            "`run --heavy [--all] [--] CMD [ARG...]`: run CMD under this computer's heavy limit (all slots with --all).
-",
-            "            Add --fresh-admission for a separate operation that must take its own lease.
-",
-            "            To reserve expected writes, set MOMO_WRITE_BYTES to a JSON object mapping absolute output paths to incremental bytes.
-",
+            "`run --heavy [--all] [--] CMD [ARG...]`: run CMD under this computer's heavy limit (all slots with --all).\n",
+            "            Add --fresh-admission for a separate operation that must take its own lease.\n",
+            "            To reserve expected writes, set MOMO_WRITE_BYTES to a JSON object mapping absolute output paths to incremental bytes.\n",
         ),
     },
     LocalSpec {
         name: "heavy",
         usage: "heavy limit off|auto | heavy status [--json] | heavy hold [--all]",
         summary: "This computer's heavy-work admission: limit, status, hold.",
-        actions: &["limit", "status", "hold"],
-        flags: &[("json", "boolean"), ("all", "boolean")],
+        forms: &[
+            form("limit", &["off|auto"], &[]),
+            form("status", &[], &["json"]),
+            form("hold", &[], &["all"]),
+        ],
+        exit_codes: USUAL_EXITS,
         help: concat!(
-            "`heavy limit off|auto` disables or restores this computer's slot and free-space checks before work starts.
-",
-            "            `heavy status [--json]` shows the limit, slots and queue. `heavy hold [--all]` holds slots until stdin closes
-",
-            "            or prints `unlimited` if no slot is required.
-",
+            "`heavy limit off|auto` disables or restores this computer's slot and free-space checks before work starts.\n",
+            "            `heavy status [--json]` shows the limit, slots and queue. `heavy hold [--all]` holds slots until stdin closes\n",
+            "            or prints `unlimited` if no slot is required.\n",
         ),
     },
     LocalSpec {
         name: "check",
         usage: "check [--full] [--light] [--release] [--] CMD [ARG...] | check status [ID] [--all] [--json] | check attach [ID] | check cancel ID",
         summary: "Run a test suite or check, reusing only results whose inputs are unchanged.",
-        actions: &["status", "attach", "cancel"],
-        flags: &[
-            ("full", "boolean"),
-            ("light", "boolean"),
-            ("release", "boolean"),
-            ("all", "boolean"),
-            ("json", "boolean"),
+        forms: &[
+            command_form("", &["CMD", "[ARG...]"], &["full", "light", "release"]),
+            form("status", &["[ID]"], &["all", "json"]),
+            form("attach", &["[ID]"], &[]),
+            form("cancel", &["ID"], &[]),
+        ],
+        exit_codes: &[
+            ("0", "passed"),
+            ("1", "failed, or the check's own nonzero exit code"),
+            ("2", "usage"),
+            ("4", "passed while its inputs changed: no judgment"),
+            ("130", "cancelled"),
         ],
         help: concat!(
-            "`check [--full] [--light] [--release] [--] CMD [ARG...]`: run a test suite or check, reusing only results
-",
-            "            whose inputs are unchanged; survives Momo restarts. `check status [ID] [--all] [--json]`,
-",
-            "            `check attach [ID]`, `check cancel ID`.
-",
+            "`check [--full] [--light] [--release] [--] CMD [ARG...]`: run a test suite or check, reusing only results\n",
+            "            whose inputs are unchanged; survives Momo restarts. `check status [ID] [--all] [--json]`,\n",
+            "            `check attach [ID]`, `check cancel ID`.\n",
         ),
     },
     LocalSpec {
         name: "keep",
         usage: "keep start DIR | keep cancel DIR",
         summary: "Run the command DIR/spec.json names so it outlives the caller and Momo.",
-        actions: &["start", "cancel"],
-        flags: &[],
+        forms: &[form("start", &["DIR"], &[]), form("cancel", &["DIR"], &[])],
+        exit_codes: USUAL_EXITS,
         help: concat!(
-            "`keep start DIR` runs the command DIR/spec.json names so it outlives the caller and Momo (output in
-",
-            "            DIR/output.log, exit code in DIR/exit); `keep cancel DIR` ends it.
-",
+            "`keep start DIR` runs the command DIR/spec.json names so it outlives the caller and Momo (output in\n",
+            "            DIR/output.log, exit code in DIR/exit); `keep cancel DIR` ends it.\n",
         ),
     },
     LocalSpec {
         name: "checks",
         usage: "checks wait [ID] | checks status",
         summary: "A check run's judgment as JSON (wait), or this computer's pool and runs (status).",
-        actions: &["wait", "status"],
-        flags: &[],
+        forms: &[form("wait", &["[ID]"], &[]), form("status", &[], &[])],
+        exit_codes: &[
+            ("0", "green"),
+            ("1", "red"),
+            ("2", "usage"),
+            (
+                "4",
+                "unknown: still running, cancelled, killed, or a pass whose inputs changed",
+            ),
+        ],
         help: concat!(
-            "`checks wait [ID]` blocks until a check run ends, then prints its judgment as JSON: verdict, each failed
-",
-            "            test with its first error, known flaky or not, what to do next (exit 0 green, 1 red, 4 unknown).
-",
-            "            `checks status` prints this computer's heavy pool and check runs, with who started each, as JSON.
-",
+            "`checks wait [ID]` blocks until a check run ends, then prints its judgment as JSON: verdict, each failed\n",
+            "            test with its first error, known flaky or not, what to do next (exit 0 green, 1 red, 4 unknown).\n",
+            "            `checks status` prints this computer's heavy pool and check runs, with who started each, as JSON.\n",
         ),
     },
 ];
@@ -124,6 +197,117 @@ pub fn help() -> String {
         .collect()
 }
 
+/// A local command's arguments as its form reads them.
+#[derive(Debug)]
+pub struct Parsed {
+    pub form: &'static LocalForm,
+    flags: Vec<&'static str>,
+    pub positionals: Vec<String>,
+}
+
+impl Parsed {
+    pub fn has(&self, flag: &str) -> bool {
+        self.flags.contains(&flag)
+    }
+
+    pub fn positional(&self, at: usize) -> Option<&str> {
+        self.positionals.get(at).map(String::as_str)
+    }
+}
+
+/// `rest` (after the command's name) read by `name`'s table: its form, flags and positionals, or the usage error.
+/// `None` when no local command has that name.
+pub fn parse_local(name: &str, rest: &[String]) -> Option<Result<Parsed, String>> {
+    let spec = LOCAL_SPECS.iter().find(|spec| spec.name == name)?;
+    Some(parse_form(spec, rest))
+}
+
+fn parse_form(spec: &'static LocalSpec, rest: &[String]) -> Result<Parsed, String> {
+    let first = rest.first().map(String::as_str);
+    let (form, rest) = match spec
+        .forms
+        .iter()
+        .find(|form| !form.action.is_empty() && Some(form.action) == first)
+    {
+        Some(form) => (form, &rest[1..]),
+        None => match spec.forms.iter().find(|form| form.action.is_empty()) {
+            Some(form) => (form, rest),
+            None => {
+                return Err(format!("{} takes {}", spec.name, spec.actions().join(", ")));
+            }
+        },
+    };
+    let label = if form.action.is_empty() {
+        spec.name.to_owned()
+    } else {
+        format!("{} {}", spec.name, form.action)
+    };
+    // A flag this form lists, `None` for a word, or the refusal of any other option.
+    let known = |arg: &str| -> Result<Option<&'static str>, String> {
+        if arg == "-" || !arg.starts_with('-') {
+            return Ok(None);
+        }
+        arg.strip_prefix("--")
+            .and_then(|flag| form.flags.iter().find(|known| **known == flag))
+            .map(|known| Some(*known))
+            .ok_or_else(|| format!("{label}: unknown option {arg}"))
+    };
+    let mut flags = Vec::new();
+    let mut positionals = Vec::new();
+    let mut at = 0;
+    while at < rest.len() {
+        if form.command_tail && rest[at] == "--" {
+            at += 1;
+            break;
+        }
+        match known(&rest[at])? {
+            Some(flag) => flags.push(flag),
+            None if form.command_tail => break,
+            None => positionals.push(rest[at].clone()),
+        }
+        at += 1;
+    }
+    if form.command_tail {
+        positionals.extend_from_slice(&rest[at..]);
+    }
+    let required = form
+        .positionals
+        .iter()
+        .filter(|name| !name.starts_with('['))
+        .count();
+    let unbounded = form.positionals.iter().any(|name| name.ends_with("...]"));
+    if positionals.len() < required {
+        return Err(format!(
+            "{label} needs {} (momo {})",
+            form.positionals[positionals.len()],
+            spec.usage
+        ));
+    }
+    if !unbounded && positionals.len() > form.positionals.len() {
+        return Err(format!(
+            "{label} takes {}",
+            if form.positionals.is_empty() {
+                "no arguments".to_owned()
+            } else {
+                form.positionals.join(" ")
+            }
+        ));
+    }
+    for (name, value) in form.positionals.iter().zip(&positionals) {
+        if name.contains('|')
+            && !name.starts_with('[')
+            && !name.split('|').any(|word| word == value)
+        {
+            return Err(format!("{label} takes {}", name.replace('|', " or ")));
+        }
+    }
+    Ok(Parsed {
+        form,
+        flags,
+        positionals,
+    })
+}
+
 fn env(name: &str) -> Option<String> {
     std::env::var(name).ok()
 }
@@ -131,89 +315,58 @@ fn env(name: &str) -> Option<String> {
 /// Runs a local command; `None` when `argv` names none, so the caller goes on with the control commands.
 pub fn dispatch(argv: &[String]) -> Option<i32> {
     let (name, rest) = argv.split_first()?;
+    // The detached runners' own entry points, which only this binary starts.
+    match (name.as_str(), rest.first().map(String::as_str), rest.get(1)) {
+        ("check", Some("--spawn"), id) => {
+            return Some(id.map_or(EXIT_USAGE, |id| crate::check::spawn_runner(id)));
+        }
+        ("check", Some("--runner"), id) => {
+            return Some(id.map_or(EXIT_USAGE, |id| crate::check::run_runner(id)));
+        }
+        ("keep", Some("--runner"), _) => return Some(crate::keep::command(rest)),
+        _ => {}
+    }
+    let parsed = match parse_local(name, rest)? {
+        Ok(parsed) => parsed,
+        Err(message) => return Some(usage(&message)),
+    };
     match name.as_str() {
-        "run" => Some(run(rest)),
-        "heavy" => Some(heavy_command(rest)),
-        "check" => Some(check_command(rest)),
+        "run" => Some(run(&parsed)),
+        "heavy" => Some(heavy_command(&parsed)),
+        "check" => Some(check_command(&parsed)),
         "keep" => Some(crate::keep::command(rest)),
-        "checks" => Some(checks_command(rest)),
+        "checks" => Some(checks_command(&parsed)),
         _ => None,
     }
 }
 
-fn checks_command(rest: &[String]) -> i32 {
-    match rest.split_first().map(|(word, more)| (word.as_str(), more)) {
-        Some(("status", [])) => match pool(&[]) {
+fn checks_command(parsed: &Parsed) -> i32 {
+    match parsed.form.action {
+        "status" => match pool(&[]) {
             Ok(pool) => crate::board::status(&pool),
             Err(e) => {
                 eprintln!("momo: {e}");
                 EXIT_FAILED
             }
         },
-        Some(("wait", [])) => crate::board::wait(None),
-        Some(("wait", [id])) if !id.starts_with('-') => crate::board::wait(Some(id)),
-        _ => usage("checks takes `wait [ID]` or `status`"),
+        _ => crate::board::wait(parsed.positional(0)),
     }
 }
 
-fn check_command(rest: &[String]) -> i32 {
-    let word = |at: usize| rest.get(at).map(String::as_str);
-    match word(0) {
-        Some("--spawn") => return word(1).map_or(EXIT_USAGE, crate::check::spawn_runner),
-        Some("--runner") => return word(1).map_or(EXIT_USAGE, crate::check::run_runner),
-        Some("status") => {
-            let mut id = None;
-            let (mut all, mut json) = (false, false);
-            for a in &rest[1..] {
-                match a.as_str() {
-                    "--all" => all = true,
-                    "--json" => json = true,
-                    flag if flag.starts_with('-') => {
-                        return usage(&format!("check status: unknown option {flag}"));
-                    }
-                    other => id = Some(other),
-                }
-            }
-            return crate::check::status(id, all, json);
+fn check_command(parsed: &Parsed) -> i32 {
+    match parsed.form.action {
+        "status" => {
+            crate::check::status(parsed.positional(0), parsed.has("all"), parsed.has("json"))
         }
-        Some("attach") => return crate::check::attach(word(1)),
-        Some("cancel") => {
-            return match word(1) {
-                Some(id) => crate::check::cancel(id),
-                None => usage("check cancel needs a run id (momo check status lists them)"),
-            };
-        }
-        _ => {}
+        "attach" => crate::check::attach(parsed.positional(0)),
+        "cancel" => crate::check::cancel(parsed.positional(0).unwrap_or_default()),
+        _ => crate::check::start(crate::check::Start {
+            argv: parsed.positionals.clone(),
+            full: parsed.has("full"),
+            light: parsed.has("light"),
+            release: parsed.has("release"),
+        }),
     }
-    let (mut full, mut light, mut release) = (false, false, false);
-    let mut at = 0;
-    while at < rest.len() {
-        match rest[at].as_str() {
-            "--full" => full = true,
-            "--light" => light = true,
-            "--release" => release = true,
-            "--" => {
-                at += 1;
-                break;
-            }
-            flag if flag.starts_with('-') => {
-                return usage(&format!("check: unknown option {flag}"));
-            }
-            _ => break,
-        }
-        at += 1;
-    }
-    if at >= rest.len() {
-        return usage(
-            "check needs a command: momo check [--full] [--light] [--release] [--] CMD [ARG...]",
-        );
-    }
-    crate::check::start(crate::check::Start {
-        argv: rest[at..].to_vec(),
-        full,
-        light,
-        release,
-    })
 }
 
 /// The program Windows would start for `name`: a path as given, else the first match on `PATH` with each of
@@ -370,31 +523,11 @@ fn held_by_ancestor() -> bool {
         .is_some_and(crate::sys::alive)
 }
 
-fn run(rest: &[String]) -> i32 {
-    let mut heavy = false;
-    let mut fresh = false;
-    let mut all = false;
-    let mut at = 0;
-    while at < rest.len() {
-        match rest[at].as_str() {
-            "--heavy" => heavy = true,
-            "--fresh-admission" => fresh = true,
-            "--all" => all = true,
-            "--" => {
-                at += 1;
-                break;
-            }
-            flag if flag.starts_with('-') => return usage(&format!("run: unknown option {flag}")),
-            _ => break,
-        }
-        at += 1;
-    }
-    let command = &rest[at..];
-    if !heavy {
+fn run(parsed: &Parsed) -> i32 {
+    let (fresh, all) = (parsed.has("fresh-admission"), parsed.has("all"));
+    let command = &parsed.positionals;
+    if !parsed.has("heavy") {
         return usage("run needs --heavy (run --heavy [--all] [--] CMD [ARG...])");
-    }
-    if command.is_empty() {
-        return usage("run --heavy needs a command");
     }
     let line = command.join(" ");
     // A managed install starts after checkout admission ended; never reuse the invoking session's lease.
@@ -573,14 +706,10 @@ pub fn exit_code(status: io::Result<std::process::ExitStatus>) -> i32 {
     }
 }
 
-fn heavy_command(rest: &[String]) -> i32 {
-    match rest.first().map(String::as_str) {
-        Some("limit") => {
-            let limited = match &rest[1..] {
-                [mode] if mode == "off" => false,
-                [mode] if mode == "auto" => true,
-                _ => return usage("heavy limit takes off or auto"),
-            };
+fn heavy_command(parsed: &Parsed) -> i32 {
+    match parsed.form.action {
+        "limit" => {
+            let limited = parsed.positional(0) == Some("auto");
             match pool(&[]).and_then(|pool| pool.set_admission_limited(limited)) {
                 Ok(()) => 0,
                 Err(e) => {
@@ -589,12 +718,8 @@ fn heavy_command(rest: &[String]) -> i32 {
                 }
             }
         }
-        Some("status") => {
-            let json = match &rest[1..] {
-                [] => false,
-                [flag] if flag == "--json" => true,
-                _ => return usage("heavy status takes only --json"),
-            };
+        "status" => {
+            let json = parsed.has("json");
             let pool = match pool(&[]) {
                 Ok(p) => p,
                 Err(e) => {
@@ -672,12 +797,8 @@ fn heavy_command(rest: &[String]) -> i32 {
             }
             0
         }
-        Some("hold") => {
-            let all = match &rest[1..] {
-                [] => false,
-                [flag] if flag == "--all" => true,
-                _ => return usage("heavy hold takes only --all"),
-            };
+        _ => {
+            let all = parsed.has("all");
             // Inside a command that already holds (`run --heavy`, another hold whose pid the holder exported), the
             // outer lease covers it: taking another slot would wait on itself where the pool has one.
             let lease = if held_by_ancestor() {
@@ -730,7 +851,6 @@ fn heavy_command(rest: &[String]) -> i32 {
             drop(lease);
             0
         }
-        _ => usage("heavy takes status, hold or limit off|auto"),
     }
 }
 
@@ -803,8 +923,8 @@ mod spec_tests {
     use super::*;
     use std::collections::BTreeSet;
 
-    /// The `"--flag"` literals a parser source matches on, outside the table and the tests.
-    fn parsed_flags(source: &str) -> BTreeSet<String> {
+    /// The `"--flag"` literals a source matches on, outside the table and the tests: a flag read by hand.
+    fn hand_read_flags(source: &str) -> BTreeSet<String> {
         let source = source
             .split("#[cfg(all(test")
             .next()
@@ -829,23 +949,149 @@ mod spec_tests {
             }
             rest = tail;
         }
-        // The detached runner's own entry points, never typed by a person.
-        found.remove("spawn");
-        found.remove("runner");
         found
     }
 
-    #[test]
-    fn the_table_names_every_flag_the_parsers_read() {
-        let read: BTreeSet<String> = parsed_flags(include_str!("cli.rs"))
-            .into_iter()
-            .chain(parsed_flags(include_str!("keep.rs")))
-            .collect();
-        let listed: BTreeSet<String> = LOCAL_SPECS
+    fn words(line: &str) -> Vec<String> {
+        line.split_whitespace().map(str::to_owned).collect()
+    }
+
+    /// Example values for a form's positionals: each required one, and one optional one if it takes any.
+    fn example(form: &LocalForm) -> Vec<String> {
+        form.positionals
             .iter()
-            .flat_map(|spec| spec.flags.iter().map(|(flag, _)| (*flag).to_owned()))
+            .filter(|name| !name.starts_with('[') || form.positionals.len() == 1)
+            .map(|name| {
+                name.trim_matches(['[', ']'])
+                    .split('|')
+                    .next()
+                    .unwrap()
+                    .to_owned()
+            })
+            .collect()
+    }
+
+    fn line(form: &LocalForm) -> Vec<String> {
+        let mut line = Vec::new();
+        if !form.action.is_empty() {
+            line.push(form.action.to_owned());
+        }
+        line
+    }
+
+    #[test]
+    fn the_parsers_read_no_flag_the_table_does_not_hold() {
+        // Only the detached runners' entry points, which no person types, are matched by hand.
+        let hand: BTreeSet<String> = hand_read_flags(include_str!("cli.rs"))
+            .into_iter()
+            .chain(hand_read_flags(include_str!("keep.rs")))
             .collect();
-        assert_eq!(listed, read);
+        assert_eq!(
+            hand,
+            BTreeSet::from(["runner".to_owned(), "spawn".to_owned()])
+        );
+    }
+
+    #[test]
+    fn each_form_takes_exactly_its_own_flags_and_positionals() {
+        for spec in LOCAL_SPECS {
+            let every = spec.flags();
+            for form in spec.forms {
+                let label = format!("{} {}", spec.name, form.action);
+                let mut base = line(form);
+                for flag in form.flags {
+                    base.push(format!("--{flag}"));
+                }
+                base.extend(example(form));
+                let parsed = parse_local(spec.name, &base)
+                    .unwrap()
+                    .unwrap_or_else(|e| panic!("{label}: {base:?}: {e}"));
+                assert_eq!(parsed.form.action, form.action, "{label}");
+                for flag in form.flags {
+                    assert!(parsed.has(flag), "{label} --{flag}");
+                }
+                assert_eq!(parsed.positionals, example(form), "{label}");
+                // A flag of another form of the same command, or of none, is refused here.
+                for flag in every
+                    .iter()
+                    .filter(|flag| !form.flags.contains(flag))
+                    .chain(&["nope"])
+                {
+                    let mut wrong = line(form);
+                    wrong.push(format!("--{flag}"));
+                    wrong.extend(example(form));
+                    assert!(
+                        parse_local(spec.name, &wrong).unwrap().is_err(),
+                        "{label} took --{flag}"
+                    );
+                }
+                let required = form
+                    .positionals
+                    .iter()
+                    .filter(|p| !p.starts_with('['))
+                    .count();
+                if required > 0 {
+                    assert!(
+                        parse_local(spec.name, &line(form)).unwrap().is_err(),
+                        "{label} ran without {:?}",
+                        form.positionals
+                    );
+                }
+                if !form.positionals.iter().any(|p| p.ends_with("...]")) {
+                    let mut extra = line(form);
+                    extra.extend(example(form));
+                    extra.extend(words("one two three"));
+                    assert!(parse_local(spec.name, &extra).unwrap().is_err(), "{label}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_command_tail_keeps_its_own_flags_and_choices_are_checked() {
+        let parsed = parse_local("check", &words("--light -- cargo test --release"))
+            .unwrap()
+            .unwrap();
+        assert!(parsed.has("light") && !parsed.has("release"));
+        assert_eq!(parsed.positionals, words("cargo test --release"));
+        let parsed = parse_local("run", &words("--heavy npm --all"))
+            .unwrap()
+            .unwrap();
+        assert!(parsed.has("heavy") && !parsed.has("all"));
+        assert_eq!(parsed.positionals, words("npm --all"));
+        assert!(
+            parse_local("heavy", &words("limit sometimes"))
+                .unwrap()
+                .is_err()
+        );
+        assert!(parse_local("heavy", &words("limit auto")).unwrap().is_ok());
+        assert!(
+            parse_local("checks", &words("wait --json"))
+                .unwrap()
+                .is_err()
+        );
+        assert!(
+            parse_local("checks", &words("frobnicate"))
+                .unwrap()
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn the_exit_codes_are_the_ones_the_commands_return() {
+        let code = |name: &str, code: i32| {
+            let spec = LOCAL_SPECS.iter().find(|spec| spec.name == name).unwrap();
+            spec.exit_codes.iter().any(|(c, _)| *c == code.to_string())
+        };
+        for spec in LOCAL_SPECS {
+            assert!(code(spec.name, 0) || spec.name == "run", "{}", spec.name);
+            assert!(code(spec.name, EXIT_USAGE), "{}", spec.name);
+            assert!(code(spec.name, EXIT_FAILED), "{}", spec.name);
+        }
+        assert!(code("checks", crate::board::EXIT_UNKNOWN));
+        assert!(code("check", crate::board::EXIT_UNKNOWN));
+        assert!(code("check", 130));
+        assert!(code("run", EXIT_NOT_STARTED));
     }
 
     #[test]
@@ -859,27 +1105,24 @@ mod spec_tests {
                 spec.name
             );
             assert!(spec.usage.starts_with(spec.name), "{}", spec.name);
-            for action in spec.actions {
+            for action in spec.actions() {
                 assert!(
-                    spec.usage.contains(&format!("{} {action}", spec.name))
-                        || spec.usage.contains(&format!("{action}|"))
-                        || spec.usage.contains(&format!("|{action}")),
+                    spec.usage.contains(&format!("{} {action}", spec.name)),
                     "{} {action}",
+                    spec.name
+                );
+            }
+            for flag in spec.flags() {
+                assert!(
+                    spec.usage.contains(&format!("--{flag}")),
+                    "{} --{flag}",
                     spec.name
                 );
             }
         }
         let dispatcher = include_str!("cli.rs");
         let dispatcher = &dispatcher[dispatcher.find("pub fn dispatch").unwrap()..];
-        let dispatcher = &dispatcher[..dispatcher
-            .find(
-                "
-}
-",
-            )
-            .unwrap()];
-        let arms = dispatcher.matches("=> Some(").count();
-        assert_eq!(arms, LOCAL_SPECS.len());
+        let dispatcher = &dispatcher[..dispatcher.find("\n}\n").unwrap()];
         for spec in LOCAL_SPECS {
             assert!(
                 dispatcher.contains(&format!("\"{}\" => Some(", spec.name)),
