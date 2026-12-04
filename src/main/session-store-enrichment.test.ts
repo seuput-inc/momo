@@ -61,6 +61,31 @@ it.skipIf(!ompPackageRoot(INSTALLED_OMP))("refreshes both listings after a parti
 	}
 });
 
+it.skipIf(!ompPackageRoot(INSTALLED_OMP) || process.platform === "win32")(
+	"lists a session whose header names its folder through a symlink (omp 19.4.1's `/tmp/…`) under the resolved folder",
+	async () => {
+		const store = new StockSessionStore(root, path.resolve("resources/gui-bridge"), index);
+		const real = path.join(await fs.realpath(dir), "proj");
+		await fs.mkdir(real);
+		const link = path.join(dir, "proj-link");
+		await fs.symlink(real, link);
+		const timestamp = "2026-11-01T00:00:00Z";
+		const session = (id: string, cwd: string) =>
+			`${[
+				{ type: "session", version: 3, id, cwd, timestamp },
+				{ type: "message", message: { role: "user", content: id, timestamp: 1 } },
+			]
+				.map(line => JSON.stringify(line))
+				.join("\n")}\n`;
+		const other = path.join(root, "project", "b.jsonl");
+		await fs.writeFile(file, session("linked", link));
+		await fs.writeFile(other, session("gone", "/gone/never-made"));
+		const byId = (rows: { id: string; cwd: string }[]) => Object.fromEntries(rows.map(row => [row.id, row.cwd]));
+		expect(byId(await store.list())).toEqual({ linked: real, gone: "/gone/never-made" });
+		expect(byId(await store.listDirectory(file))).toMatchObject({ linked: real });
+	},
+);
+
 it.skipIf(!ompPackageRoot(INSTALLED_OMP))("lists the newest date Bun accepts in a restored journal", async () => {
 	const store = new StockSessionStore(root, path.resolve("resources/gui-bridge"), index);
 	const header = { type: "session", version: 3, id: "restored", cwd: dir, timestamp: "2026-11-01T00:00:00Z" };

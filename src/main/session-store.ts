@@ -1,6 +1,8 @@
+import { isAbsolute } from "node:path";
 import { z } from "zod";
 import type { SessionInfo } from "../shared/ipc-types";
 import type { AgentMessage } from "../shared/rpc-types";
+import { canonicalCwd } from "./canonical-cwd";
 import { core } from "./core/process";
 import { configureStockHelper, stockHelperHost, stockHelperRequest, stopStockHelper } from "./stock-helper";
 
@@ -67,6 +69,19 @@ export class StockSessionStore {
 		const rows: SessionInfo[] = sessionRows.parse(
 			await stockHelperRequest(method, { sessionsRoot: this.#sessionsRoot, sessionPath }),
 		);
+		// omp 19.4.1 writes the folder it runs in as it was named (`/tmp/…`) into the header, not resolved
+		// (`/private/tmp/…`): each row reads with the resolved folder, as tabs, the window record and the sidebar key a
+		// project (canonical-cwd.ts), or the project splits into two groups once its sessions are listed again.
+		const resolved = new Map<string, string>();
+		for (const row of rows) {
+			if (!row.cwd || !isAbsolute(row.cwd)) continue;
+			let folder = resolved.get(row.cwd);
+			if (folder === undefined) {
+				folder = canonicalCwd(row.cwd);
+				resolved.set(row.cwd, folder);
+			}
+			row.cwd = folder;
+		}
 		const { result } = await core().call("sessions.enrich", {
 			index: this.#index,
 			host: stockHelperHost(),
