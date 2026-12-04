@@ -546,6 +546,44 @@ fn bot_schedule_service(file: &Path) -> Result<Arc<Service>, String> {
         .ok_or_else(|| "The bot's schedules are not open yet.".into())
 }
 
+/// Whether the bot schedules in `file` hold schedule `id` as one that starts on an event (`Engine::starts_on_event`):
+/// a connector's or another trigger's wake, never a Look around's, even before the launch's stamp marked it ordinary.
+/// None while those schedules are not open, or hold no such schedule.
+pub(crate) fn starts_on_event(file: &Path, id: &str) -> Option<bool> {
+    let service = bot_schedule_service(file).ok()?;
+    let engine = locked(&service.engine);
+    engine.starts_on_event(id)
+}
+
+/// Opens the bot schedules in `file` holding `stored` as a launch would (`schedules.open`); its service's name.
+#[cfg(test)]
+pub(crate) fn open_for_test(file: &Path, stored: &Value) -> String {
+    use crate::server::{Call, Scope};
+    std::fs::write(file, stored.to_string()).unwrap();
+    let name = uuid();
+    let dir = file.parent().unwrap();
+    let (frames, _rx) = tokio::sync::mpsc::unbounded_channel();
+    open(&Call {
+        params: serde_json::value::to_raw_value(&serde_json::json!({
+            "service": name, "file": file, "logDir": dir, "tickMs": 30000, "minuteMs": 60000,
+            "manual": true, "charges": true, "wakes": true, "now": 0,
+            "limits": {"runsKept": 200, "runsPerSchedule": 20, "onceDoneKept": 20, "chainLimit": 10, "agentPrefix": "[agent] "}
+        }))
+        .unwrap(),
+        bin: None,
+        scope: Scope::detached(),
+        events: crate::server::test_events(&frames),
+    })
+    .unwrap();
+    name
+}
+
+/// Forgets the service `open_for_test` opened.
+#[cfg(test)]
+pub(crate) fn close_for_test(name: &str) {
+    locked(&SERVICES).remove(name);
+}
+
 /// Called only with the host's pinned home, never through `schedules.command` or a peer's create draft.
 pub(crate) fn install_bot_routines(
     file: &Path,

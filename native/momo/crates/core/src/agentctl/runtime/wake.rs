@@ -170,10 +170,22 @@ impl Runtime {
         }
         // Saved before schedules were marked (every save marks an ordinary one, `NORMAL_ROUTINE`) and into a bot's home
         // chat: it may be an old Look around, so it never runs there with the chat's own permissions. The bot's memory
-        // upkeep and connectors are marked ordinary by the launch's stamp; any other is saved again to run.
-        if let Some(id) = schedule_id.filter(|id| !id.is_empty())
-            && routine.is_none()
-            && look.is_none()
+        // upkeep and connectors are marked ordinary by the launch's stamp; until it ran, one that starts on an event
+        // (a connector's ask, never a Look around's clock) is known as ordinary by the schedule as stored. Any other
+        // is saved again to run.
+        let unmarked = schedule_id.filter(|id| {
+            !id.is_empty()
+                && routine.is_none()
+                && look.is_none()
+                && !self
+                    .control
+                    .bots()
+                    .schedules_file()
+                    .ok()
+                    .and_then(|file| crate::schedules::starts_on_event(&file, id))
+                    .unwrap_or(false)
+        });
+        if let Some(id) = unmarked
             && let Some(bot) = self.control.bots().all().iter().find(|bot| {
                 bot.home.as_deref() == Some(session_path) && bot.tidy.as_deref() != Some(id)
             })

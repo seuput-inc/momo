@@ -565,6 +565,19 @@ impl Engine {
             .position(|schedule| id_of(schedule) == id)
     }
 
+    /// Whether schedule `id` starts on an event (a connector's ask, a webhook, a mail, a feed) rather than a clock, as
+    /// it is stored; None for no such schedule. A Look around always runs on its clock.
+    pub(super) fn starts_on_event(&self, id: &str) -> Option<bool> {
+        let at = self.find(id)?;
+        Some(
+            self.schedules[at]
+                .get("frequency")
+                .and_then(|frequency| frequency.get("kind"))
+                .and_then(Value::as_str)
+                == Some("event"),
+        )
+    }
+
     fn enabled(&self, at: usize) -> bool {
         !self.schedules[at].contains_key("peerBotRequester")
             && rules::truthy(self.schedules[at].get("enabled"))

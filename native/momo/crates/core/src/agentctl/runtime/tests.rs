@@ -1593,6 +1593,68 @@ async fn an_unstamped_look_around_that_is_no_longer_its_bot_s_wakes_nothing() {
 }
 
 #[tokio::test]
+async fn an_unmarked_connector_into_a_bot_s_home_chat_runs_before_the_launch_s_stamp_and_an_unmarked_timer_does_not()
+ {
+    let (dir, file) = look_bots(None);
+    // The schedules as an older build saved them, open before the bots pass stamped anything.
+    let schedule = |id: &str, frequency: Value| {
+        json!({
+            "id": id, "name": "Ada", "prompt": "Answer", "cwd": "/w", "frequency": frequency, "model": null,
+            "autoApprove": false, "enabled": true, "wakeSession": "/s/boss.jsonl",
+            "createdAt": "2026-11-01T09:00:00.000Z",
+        })
+    };
+    let stored = json!({ "schedules": [
+        schedule("linear-1", json!({ "kind": "event", "event": { "source": "linear", "account": "acc-1", "handle": "ada", "from": ["*"] } })),
+        schedule("slack-1", json!({ "kind": "event", "event": { "source": "slack", "account": "app-1", "from": ["*"] } })),
+        schedule("daily-1", json!({ "kind": "interval", "minutes": 60 })),
+    ] });
+    let service = crate::schedules::open_for_test(&dir.join("schedules.json"), &stored);
+    let (control, runtime, told) = rig(
+        7_444,
+        state(vec![tab("boss", "/s/boss.jsonl")]),
+        Files {
+            bots: Some(file),
+            ..with_outbox()
+        },
+        look_main,
+    );
+    let wake = |run: &'static str, schedule: &'static str| {
+        let runtime = runtime.clone();
+        async move {
+            runtime
+                .wake(
+                    run,
+                    "/s/boss.jsonl",
+                    "Ada",
+                    "Answer",
+                    130,
+                    Some(schedule),
+                    None,
+                )
+                .await
+        }
+    };
+    // A connector's ask starts on an event, never a Look around's clock: an ordinary wake, with no scope.
+    wake("run-l", "linear-1").await.unwrap();
+    wake("run-s", "slack-1").await.unwrap();
+    // An unmarked timer into the same home chat may be an old Look around: still refused.
+    let refused = wake("run-d", "daily-1").await.unwrap_err();
+    assert!(
+        matches!(&refused, crate::agentctl::service::fail::Fail::Other { code: Some(code), .. } if code == "unmarked_bot_wake"),
+        "{}",
+        refused.message()
+    );
+    settle().await;
+    assert_eq!(told_of(&told, "reach").len(), 2);
+    assert!(scope_commands(&told).is_empty());
+    assert!(control.mem().turn_scopes.is_empty());
+    crate::schedules::close_for_test(&service);
+    control.host.port().close();
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
 async fn an_unmarked_schedule_into_a_bot_s_home_chat_fails_safe_and_a_marked_ordinary_one_runs() {
     let (dir, file) = look_bots(None);
     let (control, runtime, told) = rig(
