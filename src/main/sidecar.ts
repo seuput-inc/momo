@@ -524,6 +524,8 @@ export interface SidecarOptions {
 	ledgerFile?: string;
 	/** The journal of the person's queued messages (`<userData>/held-queue.json`, core `sidecar/held_queue.rs`); the lane writes it. Absent (tests): kept in memory. */
 	heldQueueFile?: string;
+	/** A tab on another backend's last prompt suggestion, kept across a relaunch (`<userData>/next-prompt-kept.json`, core `sidecar/suggest_kept.rs`); the lane writes it. Absent (tests): not kept. */
+	suggestFile?: string;
 	/** How long `agent_end` (and every frame behind it) may wait for its entry ids (the lane's default: 5 s). */
 	entryIdTimeoutMs?: number;
 	/** Test seam, the lane's clocks: `stopGraceMs`, `killWaitMs`, `stderrDrainMs`, `restartDelaysMs`. */
@@ -937,6 +939,8 @@ export class SidecarManager extends EventEmitter {
 	#agentLane = false;
 	/** What the lane of a tab on another backend was last told of prompt suggestions (null: an OMP lane). */
 	#laneTold: { suggestions: boolean; shown: boolean } | null = null;
+	/** A {@link #tellLane} send is in flight. */
+	#laneTelling = false;
 	#batcher: EventBatcher | null = null;
 	/** Who shows the tab now (`setShown`): the pool's windows, paired devices, views. */
 	readonly #shownBy = new Set<string>();
@@ -1583,6 +1587,7 @@ export class SidecarManager extends EventEmitter {
 		const stops = core().stops;
 		// An OMP lane's bridge hears the suggestion switches; another backend's lane is told by `sidecar.open` below.
 		this.#laneTold = null;
+		this.#laneTelling = false;
 		const tuning = { ...(options.startQueue ?? { startsAtOnce: 0 }), ...options.tuning };
 		core()
 			.call(
@@ -1619,6 +1624,9 @@ export class SidecarManager extends EventEmitter {
 					...(options.wslProject ? { wslProject: options.wslProject } : {}),
 					...(options.ledgerFile ? { ledgerFile: options.ledgerFile } : {}),
 					...(options.heldQueueFile ? { heldQueueFile: options.heldQueueFile } : {}),
+					...(options.suggestFile && options.backend && options.backend.kind !== "omp"
+						? { suggestFile: options.suggestFile }
+						: {}),
 					startSlowMs: options.startSlowMs ?? START_SLOW_MS,
 					...(options.entryIdTimeoutMs === undefined ? {} : { entryIdTimeoutMs: options.entryIdTimeoutMs }),
 					tuning,
@@ -2992,27 +3000,45 @@ export class SidecarManager extends EventEmitter {
 	/**
 	 * What changed since the lane of a tab on another backend last heard it (at its open, or here), sent as the same
 	 * commands the bridge takes (`next_prompt_set`, `next_prompt_shown`) once it spawned; a change before that waits
-	 * for the spawn.
+	 * for the spawn. The lane has heard a value only once it accepted the command: one in flight holds the next send
+	 * (then the newest goes), and a refused or lost one stays untold, sent again at the next change or spawn.
 	 */
 	#tellLane(): void {
 		const told = this.#laneTold;
 		const client = this.#rpcClient;
-		if (!told || !client || !this.#agentLane) return;
+		if (!told || !client || !this.#agentLane || this.#laneTelling) return;
+		const sends: Promise<void>[] = [];
+		const accepted = (response: RpcResponse) => {
+			if (!response.success) throw new Error(response.error);
+		};
 		const settings = this.#options.nextPrompt?.();
 		if (settings && settings.suggestions !== told.suggestions) {
-			told.suggestions = settings.suggestions;
-			const command = {
-				type: "next_prompt_set",
-				suggestions: settings.suggestions,
-				inline: settings.inline,
-			} as const;
-			void client.command(command).catch(() => {});
+			const { suggestions, inline } = settings;
+			sends.push(
+				client.command({ type: "next_prompt_set", suggestions, inline }).then(response => {
+					accepted(response);
+					told.suggestions = suggestions;
+				}),
+			);
 		}
 		const shown = this.#shownBy.size > 0;
 		if (shown !== told.shown) {
-			told.shown = shown;
-			void client.command({ type: "next_prompt_shown", shown }).catch(() => {});
+			sends.push(
+				client.command({ type: "next_prompt_shown", shown }).then(response => {
+					accepted(response);
+					told.shown = shown;
+				}),
+			);
 		}
+		if (sends.length === 0) return;
+		this.#laneTelling = true;
+		void Promise.allSettled(sends).then(results => {
+			// A lane opened since has its own record (and sends).
+			if (this.#laneTold !== told) return;
+			this.#laneTelling = false;
+			// What changed meanwhile goes now; after a refusal, at the next change or spawn (no loop on a lane that refuses).
+			if (results.every(result => result.status === "fulfilled")) this.#tellLane();
+		});
 	}
 
 	setShown(viewer: string, shown: boolean): void {

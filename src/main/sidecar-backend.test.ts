@@ -300,17 +300,39 @@ describe("SidecarManager multi-backend wiring", () => {
 			fresh: true,
 			backend: CODEX_BACKEND,
 			nextPrompt: () => ({ ...prefs }),
+			suggestFile: "/data/next-prompt-kept.json",
 		});
 		sidecar.start();
 		const openCall = coreState.calls.find(c => c.method === "sidecar.open");
-		// The lane starts from what main knew at its open: on, and nobody shows the tab yet.
-		expect(openCall?.params).toMatchObject({ suggestions: true, suggestShown: false });
+		// The lane starts from what main knew at its open: on, and nobody shows the tab yet; it keeps its last
+		// suggestion across a relaunch in the file main names.
+		expect(openCall?.params).toMatchObject({
+			suggestions: true,
+			suggestShown: false,
+			suggestFile: "/data/next-prompt-kept.json",
+		});
 		const tab = String(openCall?.params.tab);
-		const told = () =>
+		const sent = () =>
 			coreState.calls
 				.filter(c => c.method === "sidecar.command")
-				.map(c => c.params.command as { type: string })
-				.filter(command => command.type.startsWith("next_prompt_"));
+				.filter(c => (c.params.command as { type: string }).type.startsWith("next_prompt_"));
+		const told = () => sent().map(c => c.params.command as { type: string });
+		let answered = 0;
+		/** The lane answers every command sent since the last answer: accepted, or refused. */
+		const answer = (success: boolean) => {
+			for (const call of sent().slice(answered)) {
+				const command = (call.params.command as { type: string }).type;
+				const response = success
+					? { type: "response", command, success: true }
+					: { type: "response", command, success: false, error: "busy" };
+				coreState.mockCore.emit(
+					"sidecar.answer",
+					{ tab, cmd: 2, seq: call.params.seq },
+					new Uint8Array(Buffer.from(JSON.stringify(response), "utf8")),
+				);
+			}
+			answered = sent().length;
+		};
 
 		// A window shows it before the spawn: the lane hears it once it spawned, never through a bridge.
 		sidecar.setShown("windows", true);
@@ -318,18 +340,35 @@ describe("SidecarManager multi-backend wiring", () => {
 		coreState.mockCore.emit("sidecar.spawned", { tab, cmd: 2, spawnId: 1, wrapped: false, executionHost: "agent" });
 		await vi.waitFor(() => expect(told()).toEqual([{ type: "next_prompt_shown", shown: true }]));
 
-		// Unchanged pushes send nothing; a change sends the bridge's own command.
-		sidecar.syncNextPrompt();
-		sidecar.setShown("device", true);
-		expect(told()).toHaveLength(1);
+		// While it is in flight nothing else goes; once accepted, unchanged pushes send nothing.
 		prefs.suggestions = false;
 		sidecar.syncNextPrompt();
-		sidecar.setShown("windows", false);
-		sidecar.setShown("device", false);
+		expect(told()).toHaveLength(1);
+		answer(true);
 		await vi.waitFor(() =>
 			expect(told()).toEqual([
 				{ type: "next_prompt_shown", shown: true },
 				{ type: "next_prompt_set", suggestions: false, inline: true },
+			]),
+		);
+		answer(true);
+		await new Promise(resolve => setTimeout(resolve, 0));
+		sidecar.syncNextPrompt();
+		sidecar.setShown("device", true);
+		expect(told()).toHaveLength(2);
+
+		// A refused command was never heard: the next change sends it again, with the newest state.
+		sidecar.setShown("windows", false);
+		sidecar.setShown("device", false);
+		await vi.waitFor(() => expect(told()).toHaveLength(3));
+		answer(false);
+		await new Promise(resolve => setTimeout(resolve, 0));
+		expect(told()).toHaveLength(3);
+		prefs.suggestions = true;
+		sidecar.syncNextPrompt();
+		await vi.waitFor(() =>
+			expect(told().slice(3)).toEqual([
+				{ type: "next_prompt_set", suggestions: true, inline: true },
 				{ type: "next_prompt_shown", shown: false },
 			]),
 		);

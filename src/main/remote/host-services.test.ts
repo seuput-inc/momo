@@ -1063,6 +1063,26 @@ describe("LocalHostServices", () => {
 		expect(sidecars[0]?.commands).toEqual([]);
 	});
 
+	it("refuses a paired computer's prompt-suggestion switch and shown state, which follow this computer only", async () => {
+		const { services, sidecars } = setup();
+		const x = new FakeConnection(peer("device-x"));
+		await services.call(x.peer, "tab.open", { rtab: "t1", cwd: workDir, fresh: true }, x);
+		await services.call(x.peer, "tab.start", { rtab: "t1" }, x);
+		for (const command of [
+			{ type: "next_prompt_set", suggestions: true, inline: true },
+			{ type: "next_prompt_shown", shown: true },
+		]) {
+			const refused = await services
+				.call(x.peer, "tab.command", { rtab: "t1", command }, x)
+				.catch((error: unknown) => error);
+			expect(ipcErrorCode(refused)).toBe("remote_blocked");
+		}
+		expect(sidecars[0]?.commands).toEqual([]);
+		// A device still says whether it shows the tab.
+		await services.call(x.peer, "tab.shown", { rtab: "t1", shown: false }, x);
+		expect(sidecars[0]?.shownBy.size).toBe(0);
+	});
+
 	it("never reopens a session deleted on this computer for a device whose layout still names it", async () => {
 		const { services, sidecars } = setup();
 		const x = new FakeConnection(peer("device-x"));
@@ -2782,6 +2802,40 @@ describe("LocalHostServices", () => {
 			.call(second.peer, "tab.command", { rtab: "t1", command: { type: "get_state" } }, second)
 			.catch((error: unknown) => error);
 		expect(ipcErrorCode(gone)).toBe("unknown_tab");
+	});
+
+	it("a relaunched device takes back its tab on another backend by the native session id its layout keeps", async () => {
+		const { services, sidecars } = setup();
+		const before = new FakeConnection(peer("device-x"));
+		await services.call(before.peer, "tab.open", { rtab: "old", cwd: workDir, fresh: true }, before);
+		await services.call(before.peer, "tab.start", { rtab: "old" }, before);
+		sidecars[0]?.setStatus("ready");
+		// A Direct API tab's session is its native id, never a `.jsonl` file (remote-sidecar sends it as `sessionPath`).
+		sidecars[0]?.emit("session", { sessionId: "direct:abc", sessionFile: "direct:abc" });
+		services.disconnected(before.peer, before);
+
+		const after = new FakeConnection(peer("device-x"));
+		const reopened = await services.call(
+			after.peer,
+			"tab.open",
+			{ rtab: "new", cwd: workDir, sessionPath: "direct:abc" },
+			after,
+		);
+		expect(reopened).toEqual({ cwd: workDir, kind: "agent", attached: true });
+		expect(sidecars).toHaveLength(1);
+
+		// No tab here holds that id: nothing to open it from, and a fresh session would lose the conversation.
+		const gone = await services
+			.call(after.peer, "tab.open", { rtab: "other", cwd: workDir, sessionPath: "direct:gone" }, after)
+			.catch((error: unknown) => error);
+		expect(ipcErrorCode(gone)).toBe("session_not_open");
+		// A path is still never a native id.
+		const bad = await services
+			.call(after.peer, "tab.open", { rtab: "bad", cwd: workDir, sessionPath: "../x" }, after)
+			.catch((error: unknown) => error);
+		expect(bad).toBeInstanceOf(Error);
+		expect(ipcErrorCode(bad)).not.toBe("session_not_open");
+		expect(sidecars).toHaveLength(1);
 	});
 
 	it("a relaunched device's reopen under a new rtab takes over the tab its last connection left on that session", async () => {

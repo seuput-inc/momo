@@ -1311,6 +1311,7 @@ const appStartup = app.whenReady().then(async () => {
 		startQueue: {},
 		ledgerFile: ompProcesses.file,
 		heldQueueFile: join(app.getPath("userData"), "held-queue.json"),
+		suggestFile: join(app.getPath("userData"), "next-prompt-kept.json"),
 		sessionProcesses,
 	});
 	initDeletedSessions(join(app.getPath("userData"), "deleted-sessions.json"));

@@ -284,7 +284,7 @@ import type { PeerInfo } from "./peers-store";
 import { HostPortDials } from "./port-tunnels";
 import { PreviewRelayTunnels } from "./preview-relay-tunnels";
 import type { TabHolder } from "./protocol";
-import { commandUsesModel } from "./quota-commands";
+import { commandUsesModel, isHostOnlyCommand } from "./quota-commands";
 import { readJson } from "./secure-file";
 import { FrameTooLargeError } from "./wire";
 
@@ -639,6 +639,14 @@ export type HostedAgentReview = (
 const Rtab = z.string().min(1).max(128);
 const AbsolutePath = z.string().min(1).refine(isAbsolute, "absolute path required");
 const SessionPath = z.string().endsWith(".jsonl");
+/**
+ * What a device names its tab's session by when it opens or re-attaches it: a stock `.jsonl` file, or the native
+ * session id of a tab on another backend (`direct:…`, a Claude Code or Codex id; `isNativeSessionId`), which `#open`
+ * takes only for a tab of this computer that holds it, never to start one.
+ */
+const OpenSessionRef = z
+	.string()
+	.refine(ref => ref.endsWith(".jsonl") || isNativeSessionId(ref), "valid session path or native session id required");
 const DeletableSessionPath = z
 	.string()
 	.refine(isDeletableSessionPath, "valid session path or native session id required");
@@ -667,7 +675,7 @@ const OpenParams = z.object({
 	cwd: AbsolutePath.optional(),
 	kind: z.enum(["agent", "chat"]).optional(),
 	fresh: z.boolean().optional(),
-	sessionPath: SessionPath.optional(),
+	sessionPath: OpenSessionRef.optional(),
 });
 const RestartParams = z.object({ rtab: Rtab, cwd: AbsolutePath.optional(), sessionPath: SessionPath.optional() });
 const AdoptCwdParams = z.object({ rtab: Rtab, cwd: AbsolutePath });
@@ -1670,6 +1678,10 @@ export class LocalHostServices implements HostServices {
 						"remote_blocked",
 						"Plugin panels and editors are approved on the computer that runs them.",
 					);
+				// The prompt-suggestion switch and viewers of a tab on another backend are this computer's own
+				// (`nextPromptSuggestions`, `tab.shown`): a device never sets them (`HOST_ONLY_COMMANDS`).
+				if (isHostOnlyCommand(input.command.type))
+					throw codedError("remote_blocked", `${input.command.type} is set by the computer that runs the tab.`);
 				const tab = this.#tab(peer, input.rtab);
 				if (
 					method === "host.item.command" ||
@@ -2973,6 +2985,11 @@ export class LocalHostServices implements HostServices {
 			this.#emit(tab, "cutOff", null);
 			return { cwd: view.cwd, kind: view.kind, attached: true, viewing: true };
 		}
+		// A native session id names a tab of another backend this computer holds (re-attached or adopted above); no tab
+		// here holds it, so nothing here can open it: no file to read its folder or kind from, and a fresh session in its
+		// place would lose the conversation the device shows.
+		if (params.sessionPath && !params.sessionPath.endsWith(".jsonl"))
+			throw codedError("session_not_open", `That session is no longer open on ${this.#deps.hostName()}.`);
 		if (!params.cwd) throw codedError("no_workspace", "No workspace");
 		const opens = this.#opening.get(key) ?? new Set<{ sessionPath?: string }>();
 		opens.add(params);
