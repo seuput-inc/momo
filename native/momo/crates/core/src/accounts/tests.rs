@@ -4226,3 +4226,204 @@ read -r code && test "$code" = "fixture"
         }
     }
 }
+
+#[test]
+fn only_this_computers_windows_own_a_local_sign_in() {
+    let caller = |key: &str, device: Option<&str>, conn: Option<&str>| Caller {
+        key: key.into(),
+        window: None,
+        conn_id: conn.map(Into::into),
+        device_id: device.map(Into::into),
+        schedule_reservation_id: None,
+        native_window: None,
+    };
+    let owner = super::ipc::caller_login_owner;
+    assert_eq!(owner(&caller("w1", None, None)), "local");
+    assert_eq!(
+        owner(&caller("paired-account:mini", Some("mini"), None)),
+        "paired-account:mini"
+    );
+    assert_eq!(
+        owner(&caller("c7", Some("phone"), Some("7"))),
+        "device:phone"
+    );
+    assert_eq!(owner(&caller("c7", None, Some("7"))), "conn:7");
+}
+
+#[test]
+fn a_remote_sign_in_opens_no_browser_here_and_a_local_one_is_left_alone() {
+    use super::store::{CliLoginLaunch, INERT_BROWSER_ENV, cli_login_launch};
+    let kinds = [
+        ProviderCliKind::ClaudeCode,
+        ProviderCliKind::Codex,
+        ProviderCliKind::Antigravity,
+    ];
+    for windows in [false, true] {
+        let inert = if windows {
+            r"C:\Program Files\Momo\momo-core.exe"
+        } else {
+            "/usr/bin/true"
+        };
+        for kind in kinds {
+            let local = cli_login_launch(kind, false, windows, inert);
+            assert!(local.env.is_empty(), "{kind} local env: {:?}", local.env);
+            let remote = cli_login_launch(kind, true, windows, inert);
+            let mut env = BTreeMap::from([
+                ("BROWSER".to_owned(), inert.to_owned()),
+                ("NO_COLOR".to_owned(), "1".to_owned()),
+            ]);
+            if windows {
+                env.insert(INERT_BROWSER_ENV.into(), "1".into());
+            }
+            if kind == ProviderCliKind::Antigravity {
+                env.insert("SSH_CONNECTION".into(), "127.0.0.1 0 127.0.0.1 0".into());
+            }
+            let args: &[&str] = match kind {
+                ProviderCliKind::ClaudeCode => &["auth", "login"],
+                ProviderCliKind::Codex => &["login", "--device-auth"],
+                _ => &["acp", "--login"],
+            };
+            assert_eq!(
+                remote,
+                CliLoginLaunch {
+                    args: args.iter().map(|a| (*a).to_owned()).collect(),
+                    env,
+                },
+                "{kind} windows={windows}"
+            );
+            for launch in [&local, &remote] {
+                assert!(!launch.env.contains_key("HOME"));
+                assert!(!launch.env.contains_key("USERPROFILE"));
+            }
+        }
+        assert_eq!(
+            cli_login_launch(ProviderCliKind::Codex, false, windows, inert).args,
+            ["login"]
+        );
+    }
+}
+
+#[test]
+fn the_inert_browser_answers_only_a_lone_url_under_its_marker() {
+    use super::store::is_inert_browser_call;
+    use std::ffi::{OsStr, OsString};
+    let mark = Some(OsStr::new("1"));
+    let args = |list: &[&str]| list.iter().map(OsString::from).collect::<Vec<_>>();
+    assert!(is_inert_browser_call(
+        mark,
+        &args(&["https://claude.ai/oauth/authorize?x=1"])
+    ));
+    assert!(is_inert_browser_call(
+        mark,
+        &args(&["\"https://claude.ai/oauth/authorize\""])
+    ));
+    assert!(is_inert_browser_call(
+        mark,
+        &args(&["http://localhost:1/callback"])
+    ));
+    assert!(!is_inert_browser_call(None, &args(&["https://claude.ai/"])));
+    assert!(!is_inert_browser_call(mark, &args(&[])));
+    assert!(!is_inert_browser_call(mark, &args(&["--own"])));
+    assert!(!is_inert_browser_call(
+        mark,
+        &args(&["--supervise", "https://x"])
+    ));
+}
+
+/// Each fake CLI writes what it was started with, then fails, the way the real one would reach its browser step.
+fn record_login_launch_clis(bin: &std::path::Path, log: &std::path::Path) {
+    for (name, version) in [("claude", "2.1.330"), ("codex", "1.2.3"), ("agy", "1.5.21")] {
+        let out = log.join(format!("{name}.txt"));
+        #[cfg(unix)]
+        let body = format!(
+            "#!/bin/sh\ntest \"$*\" = --version && {{ echo {version}; exit 0; }}\n{{\n echo \"args=$*\"\n echo \"BROWSER=$BROWSER\"\n echo \"SSH_CONNECTION=$SSH_CONNECTION\"\n echo \"MARK=$MOMO_NO_LOGIN_BROWSER\"\n echo \"HOME=$HOME\"\n echo \"USERPROFILE=$USERPROFILE\"\n}} > '{0}.tmp'\nmv '{0}.tmp' '{0}'\nexit 1\n",
+            out.display()
+        );
+        #[cfg(windows)]
+        let body = format!(
+            "@echo off\nif \"%~1\"==\"--version\" (echo {version}& exit /b 0)\n>\"{0}.tmp\" echo args=%*\n>>\"{0}.tmp\" echo BROWSER=%BROWSER%\n>>\"{0}.tmp\" echo SSH_CONNECTION=%SSH_CONNECTION%\n>>\"{0}.tmp\" echo MARK=%MOMO_NO_LOGIN_BROWSER%\n>>\"{0}.tmp\" echo HOME=%HOME%\n>>\"{0}.tmp\" echo USERPROFILE=%USERPROFILE%\nmove /y \"{0}.tmp\" \"{0}\" >nul\nexit /b 1\n",
+            out.display()
+        );
+        create_fake_cli_bin(bin, name, &body);
+    }
+}
+
+#[tokio::test]
+async fn every_cli_sign_in_suppresses_this_computers_browser_only_for_a_remote_initiator() {
+    let profile = tempfile::tempdir().unwrap();
+    let bin = tempfile::tempdir().unwrap();
+    let log = tempfile::tempdir().unwrap();
+    record_login_launch_clis(bin.path(), log.path());
+    let mut env = empty_discovery_env();
+    env.path_dirs.push(bin.path().into());
+    let reg = Arc::new(isolated_registry(profile.path()).with_discovery_env(env));
+    let parent = |key: &str| std::env::var(key).unwrap_or_default();
+    #[cfg(windows)]
+    let inert = std::env::current_exe()
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    #[cfg(not(windows))]
+    let inert = "/usr/bin/true".to_owned();
+
+    for owner in ["local", "paired-account:mini", "device:phone"] {
+        let remote = owner != "local";
+        for (kind, name) in [
+            (ProviderCliKind::ClaudeCode, "claude"),
+            (ProviderCliKind::Codex, "codex"),
+            (ProviderCliKind::Antigravity, "agy"),
+        ] {
+            let file = log.path().join(format!("{name}.txt"));
+            let _ = fs::remove_file(&file);
+            reg.add_cli_start_for_caller(
+                AddCliStartRequest {
+                    backend: BackendId::ProviderCli(kind),
+                    label: "Launch".into(),
+                    mode: CliAddMode::FreshLogin,
+                },
+                owner,
+            )
+            .await;
+            let text = tokio::time::timeout(Duration::from_secs(10), async {
+                loop {
+                    if let Ok(text) = fs::read_to_string(&file) {
+                        break text;
+                    }
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            })
+            .await
+            .unwrap_or_else(|_| panic!("{name} for {owner} never started"));
+            let seen: BTreeMap<&str, &str> = text
+                .lines()
+                .filter_map(|line| line.trim_end().split_once('='))
+                .collect();
+            let case = format!("{name} for {owner}");
+            let args = match (kind, remote) {
+                (ProviderCliKind::ClaudeCode, _) => "auth login",
+                (ProviderCliKind::Codex, true) => "login --device-auth",
+                (ProviderCliKind::Codex, false) => "login",
+                _ => "acp --login",
+            };
+            assert_eq!(seen["args"], args, "{case}");
+            if remote {
+                assert_eq!(seen["BROWSER"], inert, "{case}");
+                assert_eq!(seen["MARK"], if cfg!(windows) { "1" } else { "" }, "{case}");
+            } else {
+                assert_eq!(seen["BROWSER"], parent("BROWSER"), "{case}");
+                assert_eq!(seen["MARK"], "", "{case}");
+            }
+            let ssh = if remote && kind == ProviderCliKind::Antigravity {
+                "127.0.0.1 0 127.0.0.1 0".to_owned()
+            } else {
+                parent("SSH_CONNECTION")
+            };
+            assert_eq!(seen["SSH_CONNECTION"], ssh, "{case}");
+            // Claude Code finds its macOS Keychain item through the real home: never replaced.
+            if kind != ProviderCliKind::Antigravity {
+                assert_eq!(seen["HOME"], parent("HOME"), "{case}");
+                assert_eq!(seen["USERPROFILE"], parent("USERPROFILE"), "{case}");
+            }
+        }
+    }
+}

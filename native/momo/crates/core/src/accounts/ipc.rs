@@ -248,7 +248,7 @@ pub(crate) fn ipc_accounts_probe_host(ctx: IpcContext, args: Vec<Value>) -> Hand
     })
 }
 
-fn caller_login_owner(caller: &crate::ipc::Caller) -> String {
+pub(super) fn caller_login_owner(caller: &crate::ipc::Caller) -> String {
     if caller.key.starts_with("paired-account:") && caller.device_id.is_some() {
         return caller.key.clone();
     }

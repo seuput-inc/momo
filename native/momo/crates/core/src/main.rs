@@ -9,13 +9,12 @@
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
-    // On Windows a paired CLI uses this executable as its inert BROWSER.
+    // On Windows a remote sign-in's CLI uses this executable as its inert BROWSER (`accounts::store::cli_login_launch`).
     #[cfg(windows)]
-    if std::env::var_os("MOMO_NO_LOGIN_BROWSER").is_some()
-        && std::env::args_os()
-            .nth(1)
-            .is_some_and(|url| url.to_string_lossy().starts_with("https://"))
-    {
+    if momo_core::accounts::store::is_inert_browser_call(
+        std::env::var_os(momo_core::accounts::store::INERT_BROWSER_ENV).as_deref(),
+        &std::env::args_os().skip(1).collect::<Vec<_>>(),
+    ) {
         return ExitCode::SUCCESS;
     }
     // Main starts this binary beside every supervised command; it joins no job of its own, because a command's
