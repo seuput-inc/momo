@@ -5098,43 +5098,84 @@ done"#,
         (dir, adapter, session, events)
     }
 
-    /// An Antigravity tab starts no process until its first turn; the `agy acp` child that turn starts stays
-    /// registered under the tab (the resources view counts it under that chat) until the tab stops it.
+    /// An Antigravity tab starts no process until its first turn; the `agy acp` child that turn starts, and what it
+    /// started, count once under the tab's chat row (the backend registers it under the sidecar's lane id, the read
+    /// lists the tab by its own id with that lane beside it) and not under the app, until the tab stops it.
     #[cfg(unix)]
     #[tokio::test]
-    async fn acp_child_is_the_tabs_live_cli_from_its_first_turn_until_stopped() {
-        const TAB: &str = "tab-agy-live-cli";
+    async fn acp_child_counts_under_its_chat_from_its_first_turn_until_stopped() {
+        use crate::procs::live_cli::of_lane;
+        use crate::procs::workspaces::live_cli_reads::{chat, places, read, until_counted};
+
+        const TAB: &str = "ui-tab-agy-1";
+        const LANE: &str = "lane-uuid-agy-998";
+        const AGY: &str = "antigravity";
         let dir = tempfile::tempdir().unwrap();
-        let body = fake_acp_script(dir.path(), "edit");
+        let folder = dir.path().to_string_lossy().into_owned();
+        let body = format!(
+            "sleep 30 </dev/null >/dev/null 2>&1 &\n{}",
+            fake_acp_script(dir.path(), "edit")
+        );
         let adapter = AntigravityCliAdapter::with_binary(fake_agy(dir.path(), "1.5.23", &body));
-        let mut spec = SessionSpec::new(TAB, dir.path());
+        let mut spec = SessionSpec::new(LANE, dir.path());
         spec.approval_mode = ApprovalMode::FullAccess;
         let mut session = adapter.start(spec).await.unwrap();
         let mut events = session.take_events().unwrap();
         assert_eq!(session.pid(), None);
-        assert!(crate::procs::live_cli::of_tab(TAB).is_empty());
+        let before = read(TAB, LANE, AGY, &folder).await;
+        assert_eq!(
+            chat(&before, TAB).map(|s| s.footprint.process_count),
+            Some(0),
+            "{before:?}"
+        );
 
         adapter
             .send_turn(&session, TurnInput::text("edit the file"))
             .await
             .unwrap();
         until_finished(&mut events).await;
-        let live = crate::procs::live_cli::of_tab(TAB);
+        let live = of_lane(LANE);
         assert_eq!(
             live.len(),
             1,
-            "the ACP child outlives the turn as the tab's CLI"
+            "the ACP child outlives the turn as the lane's CLI"
+        );
+        assert!(of_lane(TAB).is_empty());
+        let acp = live[0];
+        let running = until_counted(TAB, LANE, AGY, &folder, 2).await;
+        assert_eq!(
+            places(&running, acp),
+            vec![format!("chat:{TAB}")],
+            "{running:?}"
+        );
+        let descendant = chat(&running, TAB)
+            .unwrap()
+            .footprint
+            .top_processes
+            .iter()
+            .find(|p| p.ppid == acp)
+            .expect("what the ACP child started is the chat's");
+        assert_eq!(
+            places(&running, descendant.pid),
+            vec![format!("chat:{TAB}")]
         );
 
         adapter.stop(&mut session).await.unwrap();
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        while !crate::procs::live_cli::of_tab(TAB).is_empty() {
+        while !of_lane(LANE).is_empty() {
             assert!(
                 std::time::Instant::now() < deadline,
                 "the stopped ACP child stayed registered"
             );
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         }
+        let after = read(TAB, LANE, AGY, &folder).await;
+        assert!(places(&after, acp).is_empty(), "{after:?}");
+        assert_eq!(
+            chat(&after, TAB).map(|s| s.footprint.process_count),
+            Some(0),
+            "{after:?}"
+        );
     }
 
     #[cfg(unix)]

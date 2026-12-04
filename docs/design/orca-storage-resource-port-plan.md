@@ -736,10 +736,14 @@ The owner, on v0.7.3: the bottom Resources item "does not work like Orca's". Fou
 - **A Claude Code or Antigravity chat's CLI counted as Momo's.** Those backends start their CLI only for a turn
   (`claude -p` per turn, one `agy acp` from the first turn on), after the lane reported the tab's start with no pid, so
   the session row had no root and the running CLI tree fell to the app row. Each adapter now registers the child it
-  spawns for a chat tab under that tab (`procs::live_cli`, held until the child is reaped), and
-  `procs.workspaceFootprints` roots the tab's session at those pids too: the tree counts once, under the chat, and is
-  gone on the next read after it exits (`a_claude_tabs_cli_counts_once_under_its_chat_only_while_it_runs`,
-  `acp_child_is_the_tabs_live_cli_from_its_first_turn_until_stopped`). The CLI's environment is untouched.
+  spawns under its lane (`procs::live_cli`, held until the child is reaped; a guard dropped late leaves a newer
+  registration of a reused pid). The lane is main's `SidecarManager` lane id (`sidecar.open`'s `tab`, a new
+  `randomUUID()` on each reopen), never the tab id, so `pool.memoryTabs` lists each tab with the lane its sidecar runs
+  now (`laneTab`, from the pool's facts) and `procs.workspaceFootprints` roots the tab's session at that lane's pids:
+  the tree counts once, under the chat, and is gone on the next read after it exits
+  (`a_claude_tabs_cli_counts_once_under_its_chat_only_while_it_runs`,
+  `acp_child_counts_under_its_chat_from_its_first_turn_until_stopped`, both with a tab id unlike the lane id). The
+  CLI's environment is untouched.
 - **A paired computer's tab** in focus: the popover says it shows this computer and that the other computer's tabs are
   not counted (`resources.thisComputer`), instead of silently reading local numbers.
 - Provider CLI tabs (`claude`, `codex`, `agy acp`) with no omp tab at all were already sessions of their own

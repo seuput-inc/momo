@@ -309,6 +309,8 @@ interface SidecarFacts {
 	processAlive: boolean;
 	shared: boolean;
 	pid?: number;
+	/** The lane the sidecar runs now (`SidecarManager.laneTab`). */
+	laneTab?: string;
 	sleep: boolean;
 	rpc: boolean;
 	bridge: boolean;
@@ -993,6 +995,7 @@ export class SidecarPool {
 						processAlive: sidecar.processAlive === true,
 						shared: sidecar.shared === true,
 						...(sidecar.pid === undefined ? {} : { pid: sidecar.pid }),
+						...(sidecar.laneTab === undefined ? {} : { laneTab: sidecar.laneTab }),
 						sleep: typeof sidecar.sleep === "function",
 						rpc: Boolean(sidecar.rpcClient),
 						bridge: typeof sidecar.bridgeRequest === "function",
@@ -2539,6 +2542,8 @@ export class SidecarPool {
 		botChatId?: string;
 		tabId: string;
 		pid?: number;
+		/** The lane its sidecar runs now (`SidecarManager.laneTab`). */
+		laneTab?: string;
 		label: string;
 		quiet: boolean;
 		/** The backend running it; absent: omp. */
