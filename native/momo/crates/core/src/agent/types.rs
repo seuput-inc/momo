@@ -839,10 +839,15 @@ impl CapabilityGap {
     /// it runs.
     pub fn message(&self) -> String {
         let missing: Vec<&str> = self.missing.iter().map(|cap| cap.name()).collect();
-        let names: Vec<&str> = self
+        let names: Vec<String> = self
             .supported_by
             .iter()
-            .map(|backend| crate::agent::backend_display_name(*backend))
+            .map(|backend| {
+                format!(
+                    "{} ({backend})",
+                    crate::agent::backend_display_name(*backend)
+                )
+            })
             .collect();
         format!(
             "{}: this request needs {} that {} ({}) does not provide; {}.",

@@ -5084,3 +5084,26 @@ async fn a_nested_folder_moves_beside_itself_unless_another_bots_folder_overlaps
     );
     assert_eq!(relocations(&asked), 1);
 }
+
+/// A changed bot rule says whether the chat's live conversation took it: what its lane answered (Claude Code keeps a
+/// conversation's first rules), else what its backend does (omp builds the section into every turn).
+#[tokio::test]
+async fn a_bot_rule_change_records_whether_the_live_conversation_took_it() {
+    let root = Scratch::new();
+    let facts = Arc::new(Mutex::new(said(1, false, "none")));
+    let (control, _asked, _id) = ada(&root, Mails::default(), chat_facts(&facts)).await;
+    control.bots_tick().await;
+    // omp's bridge says nothing of it: its section is rebuilt every turn.
+    assert_eq!(
+        control.mem().bot_instructions.get("bot1"),
+        Some(&"applied_live")
+    );
+    *facts.lock().unwrap() = json!({ "changed": true, "ownerTurns": 1, "streaming": false, "instructions": "pending_next_session" });
+    // The context changed (as an edit of its rules makes it): the next pass hands it over again.
+    control.mem().bot_sent.remove("bot1");
+    control.bots_tick().await;
+    assert_eq!(
+        control.mem().bot_instructions.get("bot1"),
+        Some(&"pending_next_session")
+    );
+}

@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 use tokio::time::Instant;
 
 use super::{CloseHow, TabClose};
+use crate::agent::{CapabilityGap, HarnessCapability, RequiredCapabilities};
 use crate::agentctl::journal::items::ItemWork;
 use crate::agentctl::journal::send_outbox::{OutboxSend, receiver_key};
 use crate::agentctl::service::fail::{Fail, R, fail};
@@ -456,6 +457,35 @@ impl AgentControl {
             }
             _ => None,
         };
+        // Pre-flight: what the child needs from its backend is checked before an item is reserved, a worktree made, a
+        // tab opened or a prompt sent, so a backend that cannot serve it leaves nothing behind. A paired host's own
+        // check is `itemHostReady` below; a reopened session keeps the backend it has.
+        let required = if args.item.is_some() {
+            RequiredCapabilities::none().with(HarnessCapability::ManagedItems)
+        } else {
+            RequiredCapabilities::none()
+        };
+        let local = device
+            .clone()
+            .unwrap_or_else(|| caller.device.clone())
+            .is_none();
+        if !required.is_empty()
+            && local
+            && session_path.is_none()
+            && let Some(backend) = self.host.spawn_backend(&caller.tab_id).await
+            && let Err(gap) = crate::agent::registry::preflight(
+                backend,
+                &required,
+                crate::agent::registry::DEFAULT_PREFERENCE_ORDER
+                    .iter()
+                    .copied(),
+            )
+        {
+            return Err(Fail::Other {
+                message: gap.message(),
+                code: Some(CapabilityGap::CODE.to_owned()),
+            });
+        }
         let paired_item = args.item.is_some() && device.as_ref().is_some_and(Option::is_some);
         if paired_item {
             let Some(bot) = owner

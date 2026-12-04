@@ -181,6 +181,9 @@ pub struct Mem {
     legacy_bot_audience: (bool, bool),
     /// The bot context last handed to each bot chat's omp (JSON), so it goes again only when it changed.
     pub bot_sent: HashMap<String, String>,
+    /// How each bot chat took its last changed bot context (`work/bots.rs` `instruction_adoption`): `applied_live`, or
+    /// `pending_next_session` where the conversation keeps the rules it started with.
+    pub bot_instructions: HashMap<String, &'static str>,
     /// Bot chats whose bridge has no `agent_control.bot` (an older omp or bridge): logged once each.
     pub bot_unsupported: HashSet<String>,
     /// First-run home chats (`bot_first_run.rs`) by the last finished turn they were asked after (`lastRun.id`); one

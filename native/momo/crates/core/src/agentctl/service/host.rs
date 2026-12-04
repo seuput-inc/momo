@@ -792,6 +792,18 @@ impl Host {
         self.ask("command", args).await
     }
 
+    /// The backend a fresh child of `caller_tab_id` would run on (main's worker selection, as its tab spawn resolves
+    /// it), asked before anything is made for the child; None when main cannot say (an older main, no account yet).
+    pub async fn spawn_backend(&self, caller_tab_id: &str) -> Option<crate::agent::BackendId> {
+        self.ask::<Option<crate::agent::BackendId>>(
+            "spawnBackend",
+            json!({ "callerTabId": caller_tab_id }),
+        )
+        .await
+        .ok()
+        .flatten()
+    }
+
     /// `spawn(callerTabId, request)`. A stored session whose folder is gone fails with `Fail::FolderMissing`.
     pub async fn spawn(&self, caller_tab_id: &str, request: &SpawnRequest) -> R<Spawned> {
         let answer: Value = self

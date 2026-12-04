@@ -125,6 +125,31 @@ End with NO_REPLY; one short line for your owner may come before it."
     )
 }
 
+/// A changed bot context reached the chat's next turn (`agent_control_bot`'s `instructions`).
+pub(crate) const APPLIED_LIVE: &str = "applied_live";
+/// The chat's conversation keeps the rules it started with until the chat's next conversation (Claude Code, Codex CLI).
+pub(crate) const PENDING_NEXT_SESSION: &str = "pending_next_session";
+
+/// How the bot context just handed to `tab` takes effect: what its lane said (`sidecar/bot_rules.rs` `adoption`), else
+/// what its backend does with a changed instruction (omp's bridge builds the section into every turn).
+fn instruction_adoption(tab: &ControlTab, data: Option<&Value>) -> &'static str {
+    match data
+        .and_then(|data| data.get("instructions"))
+        .and_then(Value::as_str)
+    {
+        Some(PENDING_NEXT_SESSION) => PENDING_NEXT_SESSION,
+        Some(_) => APPLIED_LIVE,
+        None if tab
+            .backend
+            .unwrap_or(crate::agent::BackendId::Omp)
+            .supports(crate::agent::HarnessCapability::LiveInstructionUpdate) =>
+        {
+            APPLIED_LIVE
+        }
+        None => PENDING_NEXT_SESSION,
+    }
+}
+
 /// A new id: `<prefix>-` and 12 hex digits from the system's random generator.
 pub(crate) fn new_id(prefix: &str) -> String {
     let mut bytes = [0u8; 6];
@@ -1016,6 +1041,7 @@ impl AgentControl {
         {
             let mut mem = self.mem();
             mem.bot_sent.retain(|tab, _| live.contains(tab));
+            mem.bot_instructions.retain(|tab, _| live.contains(tab));
             mem.bot_first_asked.retain(|tab, _| live.contains(tab));
         }
         for tab in state.tabs.iter().filter(|tab| tab.device.is_none()) {
@@ -1049,6 +1075,17 @@ impl AgentControl {
             let Ok(answer) = answer else { continue };
             if answer.success {
                 self.mem().bot_sent.insert(tab.tab_id.clone(), text);
+                let adoption = instruction_adoption(tab, answer.data.as_ref());
+                let before = self
+                    .mem()
+                    .bot_instructions
+                    .insert(tab.tab_id.clone(), adoption);
+                if adoption == PENDING_NEXT_SESSION && before != Some(adoption) {
+                    eprintln!(
+                        "[bots] {}: {}'s changed rules take effect in the chat's next conversation ({PENDING_NEXT_SESSION})",
+                        tab.tab_id, bot.name
+                    );
+                }
                 if first_run && let Some(facts) = ChatFacts::of(answer.data.as_ref()) {
                     self.first_run_seen(bot, tab, facts).await;
                 }
