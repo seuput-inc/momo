@@ -6527,7 +6527,7 @@ SOFTWARE.
 
 ------------------------------------------------------------------------------
 
-Matt Pocock's skills 1.3.2 (https://github.com/mattpocock/skills, commit fe3b143d813e0d9f0b22531e4e4c5f239745d643)
+Matt Pocock's skills 1.3.2 (https://github.com/mattpocock/skills, commit 58af1d77d729302e277e034758973e42561a63f8)
 13 engineering and productivity skills in resources/omp-builtin/matt/skills/. The Markdown and wizard template are copied unmodified. No plugin or installation scripts are loaded.
 Licensed under the MIT License (full text below and in LICENSES/MIT-matt.txt).
 
