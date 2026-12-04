@@ -12,7 +12,10 @@ test("@smoke deleting sessions removes them from the sidebar and the disk, and a
 	const desktop = path.join(root, "desktop");
 	const project = path.join(root, "project");
 	const agent = path.join(root, "agent");
-	await Promise.all([fs.mkdir(desktop), fs.mkdir(project), fs.mkdir(agent)]);
+	// Both launches keep Momo's own folders here: the seeded chats work in this home's `momo/chats`, never the person's.
+	const home = path.join(root, "home");
+	const work = path.join(home, "momo", "chats");
+	await Promise.all([fs.mkdir(desktop), fs.mkdir(project), fs.mkdir(agent), fs.mkdir(work, { recursive: true })]);
 	const env: Record<string, string> = {};
 	for (const [key, value] of Object.entries(process.env)) if (value !== undefined) env[key] = value;
 	Object.assign(env, {
@@ -20,6 +23,7 @@ test("@smoke deleting sessions removes them from the sidebar and the disk, and a
 		PI_CONFIG_DIR: path.relative(os.homedir(), root),
 		OMP_PROFILE: "",
 		PI_PROFILE: "",
+		OMP_GUI_TEST_MOMO_HOME: home,
 		OMP_GUI_OMP: await fixtureOmp(root),
 		OMP_GUI_TEST_SESSION_FILES: "1",
 	});
@@ -51,7 +55,7 @@ test("@smoke deleting sessions removes them from the sidebar and the disk, and a
 		return file;
 	};
 	try {
-		await deleteSessionsEndToEnd({ desktop, project, agent, work: path.join(root, "work"), env }, seed);
+		await deleteSessionsEndToEnd({ desktop, project, agent, work, env }, seed);
 	} finally {
 		await fs.rm(root, { recursive: true, force: true });
 	}

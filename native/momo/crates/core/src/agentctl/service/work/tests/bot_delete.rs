@@ -191,6 +191,7 @@ fn custom_bot_folder_does_not_own_user_subprojects() {
     let root = tmp.0.join("managed");
     let custom = tmp.0.join("code/app");
     let managed = root.join("momo");
+    std::fs::create_dir_all(&root).unwrap();
     let file = tmp.0.join("bots.json");
     std::fs::write(&file, json!([
         {"id":"custom","folder":custom},{"id":"managed","folder":managed},{"id":"home","folder":tmp.0}

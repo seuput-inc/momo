@@ -168,10 +168,17 @@ fn recover(file: &Path) -> Result<Map<String, Value>, Fault> {
             Some(Value::Object(store)) => Some((store.clone(), copy.get("savedAt").cloned())),
             _ => None,
         });
-    let store = backup
+    let mut store: Map<String, Value> = backup
         .as_ref()
         .map(|(store, _)| store.clone())
         .unwrap_or_default();
+    // A repaired prefs.json is no fresh profile: chats on a backend other than omp ask before acting until the person
+    // picks a mode again, never the yolo a fresh profile starts with (`powers::momo_approval_mode`).
+    if file.file_name() == Some(std::ffi::OsStr::new("prefs.json")) {
+        store
+            .entry(crate::paths::APPROVAL_MODE_PREF)
+            .or_insert_with(|| Value::String(powers::APPROVAL_MODE_STRICT.to_owned()));
+    }
     write_kept(file, document(&store).as_bytes(), None, 0o777)?;
     lock(&RECOVERED).push(json!({
         "file": file.file_name().map(|name| name.to_string_lossy().into_owned()),

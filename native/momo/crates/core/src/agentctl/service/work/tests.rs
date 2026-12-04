@@ -4894,6 +4894,65 @@ async fn new_bots_land_under_momo_bots_and_a_legacy_omp_bot_stays_managed() {
     assert!(!legacy.exists());
 }
 
+/// A `~/.momo` or `~/.omp` that is a link to a folder elsewhere is never a bots folder: no bot is made through it, a bot
+/// in it never moves, and its chats are never a bot's managed ones.
+#[tokio::test]
+async fn a_bots_root_reached_through_a_link_is_never_managed() {
+    use crate::agentctl::journal::bots::managed_bot_root_keys;
+    let root = Scratch::new();
+    let home = root.0.join("home");
+    let elsewhere = root.0.join("elsewhere");
+    std::fs::create_dir_all(elsewhere.join("bots").join("old")).unwrap();
+    std::fs::create_dir_all(&home).unwrap();
+    if !crate::fs::disk::test_symlink(&elsewhere, &home.join(".momo"))
+        || !crate::fs::disk::test_symlink(&elsewhere, &home.join(".omp"))
+    {
+        return;
+    }
+    let canonical = crate::paths::bots_root(&home);
+    assert!(managed_bot_root_keys(&canonical.to_string_lossy()).is_empty());
+    let files = Files {
+        bots_root: Some(canonical),
+        ..bot_files(&root)
+    };
+    let legacy = crate::paths::legacy_bots_root(&home).join("old");
+    let (control, _asked) = rig_files(
+        bot_world(&legacy.to_string_lossy()),
+        Caps::default(),
+        &files,
+        bots_main(Mails::default(), |_, _| None),
+    );
+    let refused = control
+        .bots_command(json!({ "action": "create", "name": "Rex" }))
+        .await
+        .unwrap_err();
+    assert!(
+        refused.message().contains("is a link"),
+        "{}",
+        refused.message()
+    );
+    assert!(!elsewhere.join("bots").join("rex").exists());
+
+    let (text, is_error) = run(
+        &control,
+        "momo_bot",
+        json!({ "action": "create", "name": "Old", "folder": legacy.to_string_lossy() }),
+    )
+    .await;
+    assert!(!is_error, "{text}");
+    let old = control.bot_named("Old").unwrap();
+    control
+        .bots_command(json!({ "action": "update", "id": old.id, "name": "Elder" }))
+        .await
+        .unwrap();
+    assert_eq!(
+        control.bot_named(&old.id).unwrap().folder,
+        legacy.to_string_lossy()
+    );
+    assert!(elsewhere.join("bots").join("old").is_dir());
+    assert!(!elsewhere.join("bots").join("elder").exists());
+}
+
 /// While a chat in its folder runs a turn the folder waits; the pass after the turn ends moves it.
 #[tokio::test]
 async fn a_renamed_bots_folder_waits_for_a_running_turn() {

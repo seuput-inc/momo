@@ -49,15 +49,79 @@ pub fn legacy_bots_root(home: &Path) -> PathBuf {
 /// `<home>/.omp/bots`. Any other root (a test's, an older host's `~/.omp/bots`) is the only one.
 pub fn managed_bot_roots(root: &Path) -> Vec<PathBuf> {
     let mut roots = vec![root.to_path_buf()];
-    let canonical = root.file_name().is_some_and(|name| name == BOTS[1])
-        && root
-            .parent()
-            .and_then(Path::file_name)
-            .is_some_and(|name| name == BOTS[0]);
-    if canonical && let Some(home) = root.parent().and_then(Path::parent) {
+    if let (home, parts) = bots_root_chain(root)
+        && parts == BOTS
+    {
         roots.push(legacy_bots_root(home));
     }
     roots
+}
+
+/// The home folder and the parts below it naming a managed bots root (`<home>/.momo/bots`, `<home>/.omp/bots`); any
+/// other root (a test's, a host-named one) is its own base with no parts.
+fn bots_root_chain(root: &Path) -> (&Path, &'static [&'static str]) {
+    let named = |parts: &'static [&'static str; 2]| {
+        root.file_name().is_some_and(|name| name == parts[1])
+            && root
+                .parent()
+                .and_then(Path::file_name)
+                .is_some_and(|name| name == parts[0])
+    };
+    for parts in [&BOTS, &LEGACY_BOTS] {
+        if named(parts)
+            && let Some(home) = root.parent().and_then(Path::parent)
+        {
+            return (home, parts);
+        }
+    }
+    (root, &[])
+}
+
+/// `path` is a real folder: not a link, a junction or another reparse point.
+fn real_folder(path: &Path) -> Result<(), String> {
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) if crate::fs::disk::linked(&meta) => {
+            Err(format!("{} is a link to another folder", path.display()))
+        }
+        Ok(meta) if meta.is_dir() => Ok(()),
+        Ok(_) => Err(format!("{} is not a folder", path.display())),
+        Err(error) => Err(format!("{} cannot be read: {error}", path.display())),
+    }
+}
+
+/// Every folder from the home folder down to the managed bots root `root` is a real one, so nothing Momo makes, moves
+/// or deletes there is led through a link elsewhere. An `Err` says which one is not; a caller fails closed on it.
+pub fn real_bots_root(root: &Path) -> Result<(), String> {
+    let (base, parts) = bots_root_chain(root);
+    real_folder(base)?;
+    let mut at = base.to_path_buf();
+    for part in parts {
+        at.push(part);
+        real_folder(&at)?;
+    }
+    Ok(())
+}
+
+/// Makes the managed bots root `root`, one real folder at a time below the home folder (never through a link), and
+/// checks every one as `real_bots_root` does.
+pub fn make_real_bots_root(root: &Path) -> Result<(), String> {
+    let (base, parts) = bots_root_chain(root);
+    if parts.is_empty() {
+        std::fs::create_dir_all(base)
+            .map_err(|error| format!("Could not make {}: {error}", base.display()))?;
+    }
+    real_folder(base)?;
+    let mut at = base.to_path_buf();
+    for part in parts {
+        at.push(part);
+        match std::fs::create_dir(&at) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(format!("Could not make {}: {error}", at.display())),
+        }
+        real_folder(&at)?;
+    }
+    Ok(())
 }
 
 /// `~/momo/chats`: the workspace of chats without a project.
@@ -111,6 +175,33 @@ mod tests {
             managed_bot_roots(Path::new("/tmp/x/bots")),
             vec![PathBuf::from("/tmp/x/bots")]
         );
+    }
+
+    #[test]
+    fn a_bots_root_is_real_only_with_no_link_from_the_home_folder_down() {
+        let home = std::env::temp_dir().join(format!("momo-paths-root-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).unwrap();
+        let root = bots_root(&home);
+        assert!(
+            real_bots_root(&root).is_err(),
+            "a missing root is not verified"
+        );
+        make_real_bots_root(&root).unwrap();
+        assert_eq!(real_bots_root(&root), Ok(()));
+        // `~/.omp` a link to a folder elsewhere: its bots root is never managed nor made.
+        let elsewhere = home.join("elsewhere");
+        std::fs::create_dir_all(elsewhere.join("bots")).unwrap();
+        if crate::fs::disk::test_symlink(&elsewhere, &home.join(".omp")) {
+            let legacy = legacy_bots_root(&home);
+            assert!(real_bots_root(&legacy).unwrap_err().contains("is a link"));
+            assert!(
+                make_real_bots_root(&legacy)
+                    .unwrap_err()
+                    .contains("is a link")
+            );
+        }
+        let _ = std::fs::remove_dir_all(&home);
     }
 
     #[test]

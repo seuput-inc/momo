@@ -261,11 +261,13 @@ impl BotStorage {
     }
 }
 
-/// The path keys of the bots folders a bots root manages (`paths::managed_bot_roots`), the root's own first.
+/// The path keys of the bots folders a bots root manages (`paths::managed_bot_roots`), the root's own first. One
+/// reached through a link from the home folder down (`paths::real_bots_root`), or missing, manages nothing.
 pub(crate) fn managed_bot_root_keys(root: &str) -> Vec<String> {
     use crate::agentctl::service::host::canonical_local_path_key as key;
     crate::paths::managed_bot_roots(std::path::Path::new(root))
         .iter()
+        .filter(|each| crate::paths::real_bots_root(each).is_ok())
         .map(|each| key(&each.to_string_lossy()))
         .collect()
 }

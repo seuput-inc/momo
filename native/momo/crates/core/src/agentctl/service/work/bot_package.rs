@@ -58,7 +58,23 @@ pub struct Package {
     pub stale_days: Option<f64>,
 }
 
-fn read_text(path: &Path) -> Option<String> {
+/// `path` inside `folder`, reached with no link or junction on any part of it below the folder: an export reads only
+/// the bot's own files, never one a link leads to elsewhere.
+fn unlinked(folder: &Path, path: &Path) -> bool {
+    let Ok(rest) = path.strip_prefix(folder) else {
+        return false;
+    };
+    let mut at = folder.to_path_buf();
+    rest.components().all(|part| {
+        at.push(part);
+        std::fs::symlink_metadata(&at).is_ok_and(|meta| !crate::fs::disk::linked(&meta))
+    })
+}
+
+fn read_text(folder: &Path, path: &Path) -> Option<String> {
+    if !unlinked(folder, path) {
+        return None;
+    }
     let bytes = std::fs::read(path).ok()?;
     (bytes.len() <= TEXT_MAX).then(|| String::from_utf8_lossy(&bytes).into_owned())
 }
@@ -93,11 +109,15 @@ pub fn export(bot: &BotRecord) -> R<Package> {
     // `skills/` first; a skill only an older bot's `.omp/skills` holds comes along too.
     let mut skills: Vec<PackageSkill> = Vec::new();
     for skills_dir in crate::paths::bot_skill_dirs(folder) {
-        for name in names(&skills_dir, |path| path.join("SKILL.md").is_file()) {
+        let skill_file = |path: &Path| {
+            let file = path.join("SKILL.md");
+            unlinked(folder, &file) && file.is_file()
+        };
+        for name in names(&skills_dir, skill_file) {
             if !part_name_ok(&name) || skills.iter().any(|skill| skill.name == name) {
                 continue;
             }
-            if let Some(content) = read_text(&skills_dir.join(&name).join("SKILL.md")) {
+            if let Some(content) = read_text(folder, &skills_dir.join(&name).join("SKILL.md")) {
                 skills.push(PackageSkill { name, content });
             }
         }
@@ -106,7 +126,7 @@ pub fn export(bot: &BotRecord) -> R<Package> {
     skills.truncate(SKILLS_MAX);
     let memory_dir = folder.join("memory");
     let memory: Vec<PackageTopic> = names(&memory_dir, |path| {
-        path.is_file() && path.extension().is_some_and(|ext| ext == "md")
+        unlinked(folder, path) && path.is_file() && path.extension().is_some_and(|ext| ext == "md")
     })
     .into_iter()
     .filter_map(|file| {
@@ -115,7 +135,7 @@ pub fn export(bot: &BotRecord) -> R<Package> {
     })
     .take(TOPICS_MAX)
     .filter_map(|topic| {
-        let text = read_text(&memory_dir.join(format!("{topic}.md")))?;
+        let text = read_text(folder, &memory_dir.join(format!("{topic}.md")))?;
         Some(PackageTopic { topic, text })
     })
     .collect();
@@ -123,7 +143,7 @@ pub fn export(bot: &BotRecord) -> R<Package> {
         format: FORMAT.to_owned(),
         version: VERSION,
         name: bot.name.clone(),
-        soul: read_text(&folder.join("SOUL.md")),
+        soul: read_text(folder, &folder.join("SOUL.md")),
         skills,
         memory,
         look_around: Some(bot.look()),
@@ -239,4 +259,46 @@ pub fn seed(folder: &Path, name: &str, package: &Package) -> R<()> {
         )?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_export_leaves_out_linked_skills_folders_and_files() {
+        let dir = crate::fs::disk::make_temp_dir("momo-bot-package-").unwrap();
+        let folder = dir.join("bot");
+        let elsewhere = dir.join("elsewhere");
+        std::fs::create_dir_all(folder.join("skills/own")).unwrap();
+        std::fs::write(folder.join("skills/own/SKILL.md"), "# Own").unwrap();
+        std::fs::create_dir_all(elsewhere.join("outside")).unwrap();
+        std::fs::write(elsewhere.join("outside/SKILL.md"), "# Outside").unwrap();
+        std::fs::write(elsewhere.join("soul.md"), "# Outside soul").unwrap();
+        let linked_dir = crate::fs::disk::test_symlink(&elsewhere, &folder.join(".omp"));
+        let linked_skill = crate::fs::disk::test_symlink(
+            &elsewhere.join("outside"),
+            &folder.join("skills/outside"),
+        );
+        std::fs::create_dir_all(folder.join("skills/file")).unwrap();
+        let linked_file =
+            crate::fs::disk::test_symlink(
+                &elsewhere.join("outside/SKILL.md"),
+                &folder.join("skills/file/SKILL.md"),
+            ) && crate::fs::disk::test_symlink(&elsewhere.join("soul.md"), &folder.join("SOUL.md"));
+        let bot = BotRecord {
+            name: "Ada".into(),
+            folder: folder.to_string_lossy().into_owned(),
+            ..BotRecord::default()
+        };
+        let package = export(&bot).unwrap();
+        let names: Vec<&str> = package
+            .skills
+            .iter()
+            .map(|skill| skill.name.as_str())
+            .collect();
+        assert_eq!(names, ["own"], "{linked_dir} {linked_skill} {linked_file}");
+        assert_eq!(package.soul, None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

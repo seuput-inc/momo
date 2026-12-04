@@ -86,6 +86,8 @@ it("omits deleted bot rows from a new index and search, keeping an ordinary sibl
 	const root = await fs.mkdtemp(path.join(os.tmpdir(), "momo-bot-index-"));
 	tempDirs.push(root);
 	const bots = { root: path.join(root, "managed"), file: path.join(root, "bots.json") };
+	// A bots root manages its folders only once it is a real folder (core `paths::real_bots_root`).
+	await fs.mkdir(bots.root);
 	const folder = path.join(bots.root, "모모");
 	const rows = await Promise.all(
 		[folder, path.join(root, "renamed"), path.join(root, "managed-project")].map(

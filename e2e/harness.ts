@@ -142,6 +142,9 @@ export async function appLaunchOptions(
 ): Promise<{ args: string[]; env: Record<string, string> }> {
 	await seedOmpAccount(options.desktop);
 	const extra = options.env ?? {};
+	// Momo's own folders (`~/momo/chats`, `~/.momo/bots`) land in the run's profile, never the person's home.
+	const momoHome = extra.OMP_GUI_TEST_MOMO_HOME ?? path.join(options.profile, "home");
+	await mkdir(momoHome, { recursive: true });
 	const env: Record<string, string | undefined> = {
 		...E2E_GIT_IDENTITY,
 		// The app must never inherit a leaked GIT_DIR or its kin (src/shared/git-env.ts).
@@ -150,6 +153,7 @@ export async function appLaunchOptions(
 		PI_CONFIG_DIR: path.relative(os.homedir(), options.profile),
 		OMP_PROFILE: "",
 		PI_PROFILE: "",
+		OMP_GUI_TEST_MOMO_HOME: momoHome,
 		// The app ends with this worker, even one that dies running no exit handler (src/main/test-launcher-exit.ts).
 		OMP_GUI_TEST_LAUNCHER_PID: String(process.pid),
 		// The person is at the computer (shell-calls.ts `desktopAway`), also for a launch that does not go through

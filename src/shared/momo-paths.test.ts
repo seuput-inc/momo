@@ -37,6 +37,14 @@ describe("Momo's own folders", () => {
 		expect(isChatWorkspace("/home/ada/project", "/home/ada/momo/chats")).toBe(false);
 		expect(isChatWorkspace("/home/ada/momo/chats", null)).toBe(false);
 		expect(isChatSession({ cwd: "/home/ada/.omp/work" }, "/home/ada/momo/chats")).toBe(true);
+		// A Windows path is one whatever its case and slashes; a POSIX one keeps its case.
+		expect(isChatWorkspace("c:/users/ada/MOMO/Chats/", "C:\\Users\\Ada\\momo\\chats")).toBe(true);
+		expect(isChatWorkspace("C:/Users/Ada/.OMP/Work", "C:\\Users\\Ada\\Momo\\Chats")).toBe(true);
+		expect(managedBotRoots("C:\\Users\\Ada\\.Momo\\Bots")).toEqual([
+			"C:\\Users\\Ada\\.Momo\\Bots",
+			"C:\\Users\\Ada\\.omp\\bots",
+		]);
+		expect(isChatWorkspace("/home/ada/Momo/Chats", "/home/ada/momo/chats")).toBe(false);
 		// An older host names `~/.omp/work` itself.
 		expect(isChatSession({ cwd: "/home/ada/.omp/work" }, "/home/ada/.omp/work")).toBe(true);
 	});

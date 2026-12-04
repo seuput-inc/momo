@@ -242,7 +242,9 @@ impl AgentControl {
                     .iter()
                     .find(|each| Path::new(&bot.folder).starts_with(each))
                     .unwrap_or(root);
-                unmovable(inside, &bot.folder)
+                crate::paths::real_bots_root(inside)
+                    .err()
+                    .or_else(|| unmovable(inside, &bot.folder))
             }
         }
         .or_else(|| {

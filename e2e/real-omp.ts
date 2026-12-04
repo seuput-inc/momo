@@ -9,6 +9,8 @@ export interface RealOmpProfile {
 	project: string;
 	desktop: string;
 	agent: string;
+	/** The home Momo's own folders go under (`OMP_GUI_TEST_MOMO_HOME`): its `momo/chats`, `.momo/bots`. */
+	home: string;
 	env: Record<string, string>;
 	/** The user's `smol` role (`provider/id`), the model audits run on. */
 	smol: string;
@@ -55,7 +57,13 @@ export async function realOmpProfile(
 	const project = path.join(profile, "project");
 	const desktop = path.join(profile, "desktop");
 	const agent = path.join(profile, "agent");
-	await Promise.all([fs.mkdir(project), fs.mkdir(desktop), fs.mkdir(agent, { mode: 0o700 })]);
+	const home = path.join(profile, "home");
+	await Promise.all([
+		fs.mkdir(project),
+		fs.mkdir(desktop),
+		fs.mkdir(agent, { mode: 0o700 }),
+		fs.mkdir(home, { recursive: true }),
+	]);
 	const config = await fs.readFile(path.join(os.homedir(), ".omp/agent/config.yml"), "utf8");
 	const smol = /^ {2}smol:\s*(\S+)\s*$/m.exec(config)?.[1];
 	if (!smol) throw new Error("config.yml has no modelRoles.smol to run the audit on");
@@ -87,8 +95,10 @@ export async function realOmpProfile(
 		PI_CONFIG_DIR: path.relative(os.homedir(), profile),
 		OMP_PROFILE: "",
 		PI_PROFILE: "",
+		// Momo's own folders (`~/momo/chats`, `~/.momo/bots`) stay in the profile, never the person's home.
+		OMP_GUI_TEST_MOMO_HOME: home,
 	});
 	Reflect.deleteProperty(env, "ELECTRON_RUN_AS_NODE");
 	Reflect.deleteProperty(env, "OMP_GUI_OMP");
-	return { profile, project, desktop, agent, env, smol };
+	return { profile, project, desktop, agent, home, env, smol };
 }

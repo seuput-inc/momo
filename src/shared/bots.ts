@@ -388,7 +388,7 @@ export interface Room {
 export const ROOM_NAME_MAX = 80;
 export const ROOM_POST_MAX = 20_000;
 
-/** A skill a new bot starts with: written once as `.omp/skills/<name>/SKILL.md` in its folder. */
+/** A skill a new bot starts with: written once as `skills/<name>/SKILL.md` in its folder (core `paths::bot_skills_dir`). */
 export interface BotSeedSkill {
 	/** a-z, 0-9 and `-`. */
 	name: string;

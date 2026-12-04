@@ -23,14 +23,49 @@ pub const PURPOSE_MAX: usize = 200;
 /// The most sources `importSources` lists.
 const SOURCES_MAX: usize = 20;
 
-fn write(path: &Path, bytes: &[u8]) -> R<()> {
-    match write_atomic_if(path, bytes, None, 0o777, &|| true) {
-        Ok(_) => Ok(()),
-        Err(fault) => fail(format!(
-            "Could not write {}: {}",
-            path.display(),
-            fault.message
-        )),
+/// Makes `rel` (`/`-separated) inside `folder` with `text` unless something is already there. Each folder on the way
+/// is made one at a time and must be a real one (no link or junction) inside the folder's real place, and the file is
+/// made new, so an existing file, or a link where it would go, is kept as it is and nothing is written through it.
+fn seed_file(folder: &Path, rel: &str, text: &str) -> R<()> {
+    use std::io::Write;
+    let outside = || {
+        fail(format!(
+            "{rel} goes through a link; Momo writes no file outside the bot's folder."
+        ))
+    };
+    let real = match std::fs::canonicalize(folder) {
+        Ok(real) => real,
+        Err(error) => return fail(format!("Could not read {}: {error}", folder.display())),
+    };
+    let parts: Vec<&str> = rel.split('/').collect();
+    let (name, dirs) = parts.split_last().expect("a file name");
+    let mut at = folder.to_path_buf();
+    for part in dirs {
+        at.push(part);
+        match std::fs::create_dir(&at) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(error) => return fail(format!("Could not make {}: {error}", at.display())),
+        }
+        match std::fs::symlink_metadata(&at) {
+            Ok(meta) if meta.is_dir() && !crate::fs::disk::linked(&meta) => {}
+            _ => return outside(),
+        }
+    }
+    if !std::fs::canonicalize(&at).is_ok_and(|place| place.starts_with(&real)) {
+        return outside();
+    }
+    let path = at.join(name);
+    let made = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&path);
+    match made {
+        Ok(mut file) => file
+            .write_all(text.as_bytes())
+            .or_else(|error| fail(format!("Could not write {}: {error}", path.display()))),
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
+        Err(error) => fail(format!("Could not write {}: {error}", path.display())),
     }
 }
 
@@ -162,13 +197,11 @@ pub fn seed(
     if skills.len() > SKILLS_MAX {
         return fail(format!("A new bot takes at most {SKILLS_MAX} skills."));
     }
-    let mut seeded: Vec<(PathBuf, String)> = Vec::new();
+    let mut seeded: Vec<(String, String)> = Vec::new();
     for skill in skills {
         let (skill_name, content) = seed_skill(skill)?;
         seeded.push((
-            crate::paths::bot_skills_dir(folder)
-                .join(skill_name)
-                .join("SKILL.md"),
+            format!("{}/{skill_name}/SKILL.md", crate::paths::BOT_SKILLS),
             content.to_owned(),
         ));
     }
@@ -181,12 +214,10 @@ pub fn seed(
         if text.len() > FILE_MAX {
             return fail("SOUL.md is too long.");
         }
-        seeded.push((folder.join("SOUL.md"), text));
+        seeded.push(("SOUL.md".to_owned(), text));
     }
-    for (path, text) in seeded {
-        if !path.exists() {
-            write(&path, text.as_bytes())?;
-        }
+    for (rel, text) in seeded {
+        seed_file(folder, &rel, &text)?;
     }
     Ok(())
 }
@@ -502,6 +533,44 @@ mod tests {
             .is_err()
         );
         assert!(seed(&dir.0, "Ada", Some(&"x".repeat(PURPOSE_MAX + 1)), None, &[]).is_err());
+    }
+
+    #[test]
+    fn a_seed_never_writes_through_a_linked_skills_folder_or_skill_file() {
+        let dir = scratch();
+        let bot = dir.0.join("bot");
+        let elsewhere = dir.0.join("elsewhere");
+        std::fs::create_dir_all(&bot).unwrap();
+        std::fs::create_dir_all(elsewhere.join("pr-review")).unwrap();
+        let skills = vec![json!({ "name": "pr-review", "content": "# Review" })];
+        // `skills/` a link to a folder elsewhere: the seed is refused and nothing lands there.
+        if crate::fs::disk::test_symlink(&elsewhere, &bot.join("skills")) {
+            assert!(seed(&bot, "Ada", None, None, &skills).is_err());
+            assert!(!elsewhere.join("pr-review/SKILL.md").exists());
+            std::fs::remove_dir_all(&bot).unwrap();
+            std::fs::create_dir_all(&bot).unwrap();
+        }
+        // `skills/pr-review` a link: refused too.
+        std::fs::create_dir_all(bot.join("skills")).unwrap();
+        if crate::fs::disk::test_symlink(
+            &elsewhere.join("pr-review"),
+            &bot.join("skills/pr-review"),
+        ) {
+            assert!(seed(&bot, "Ada", None, None, &skills).is_err());
+            assert!(!elsewhere.join("pr-review/SKILL.md").exists());
+        }
+        // A `SKILL.md` or `SOUL.md` that is a link stays one, its target untouched.
+        let target = elsewhere.join("target.md");
+        std::fs::write(&target, "mine").unwrap();
+        let fresh = dir.0.join("fresh");
+        std::fs::create_dir_all(fresh.join("skills/pr-review")).unwrap();
+        if crate::fs::disk::test_symlink(&target, &fresh.join("skills/pr-review/SKILL.md"))
+            && crate::fs::disk::test_symlink(&target, &fresh.join("SOUL.md"))
+        {
+            seed(&fresh, "Ada", Some("Reviews."), None, &skills).unwrap();
+            assert_eq!(std::fs::read_to_string(&target).unwrap(), "mine");
+            assert!(fresh.join("SOUL.md").is_symlink());
+        }
     }
 
     #[test]

@@ -197,43 +197,64 @@ pub(crate) fn read_approval_mode(agent_dir: &Path) -> ApprovalModeConfig {
     }
 }
 
+/// The `prefs.json` approval mode copied from an older omp config that named none: the product default (yolo).
+const APPROVAL_MODE_DEFAULT: &str = "default";
+/// The `prefs.json` approval mode copied from an older omp config's `read-only`, which stays strict.
+const APPROVAL_MODE_READ_ONLY: &str = "read-only";
+/// The `prefs.json` approval mode a repaired `prefs.json` without one starts with (`super::recover`), and the one an
+/// unreadable or unknown older omp mode is kept as: strict, never yolo.
+pub(crate) const APPROVAL_MODE_STRICT: &str = "always-ask";
+
+/// What a stored `APPROVAL_MODE_PREF` value means.
+fn stored_approval_mode(value: &Value) -> ApprovalModeConfig {
+    let pref = crate::paths::APPROVAL_MODE_PREF;
+    match value {
+        Value::String(raw) if raw == APPROVAL_MODE_DEFAULT => ApprovalModeConfig::Unset,
+        Value::String(raw) if raw == APPROVAL_MODE_READ_ONLY => ApprovalModeConfig::LegacyReadOnly,
+        Value::String(raw) => match crate::agent::ApprovalMode::normalize_setting_value(raw) {
+            Some(canonical) => ApprovalModeConfig::Set(canonical.to_owned()),
+            None => ApprovalModeConfig::Invalid(format!(
+                "prefs.json `{pref}` has unrecognized value `{raw}`"
+            )),
+        },
+        _ => ApprovalModeConfig::Invalid(format!("prefs.json `{pref}` is not a string")),
+    }
+}
+
+/// The value an older omp config's approval mode is kept as in `prefs.json`, so it is read once and removing omp later
+/// never loosens it.
+fn kept_approval_mode(legacy: ApprovalModeConfig) -> Value {
+    Value::String(match legacy {
+        ApprovalModeConfig::Unset => APPROVAL_MODE_DEFAULT.to_owned(),
+        ApprovalModeConfig::Set(mode) => mode,
+        ApprovalModeConfig::LegacyReadOnly => APPROVAL_MODE_READ_ONLY.to_owned(),
+        ApprovalModeConfig::Invalid(_) => APPROVAL_MODE_STRICT.to_owned(),
+    })
+}
+
 /// The approval mode of chats on a backend other than omp. Momo keeps it in its own `prefs.json`
-/// (`paths::APPROVAL_MODE_PREF`); while that is unset, omp's `<agent_dir>/config.yml` is read once more (an older Momo
-/// kept it there) and a mode it names is copied into the pref. Nothing of omp's folder is written or made.
+/// (`paths::APPROVAL_MODE_PREF`). While that is unset and omp's folder is known, omp's `<agent_dir>/config.yml` is read
+/// once (an older Momo kept it there) and what it says is kept in the pref, a mode, `read-only`, or `default` when it
+/// names none, in the same read, change and write under the file's lock: two tabs opening at once copy it once, and a
+/// mode the person set meanwhile is never replaced. Nothing of omp's folder is written or made.
 pub(crate) fn momo_approval_mode(
     prefs_file: Option<&Path>,
     agent_dir: Option<&Path>,
 ) -> ApprovalModeConfig {
-    let file = prefs_file.and_then(Path::to_str);
-    if let Some(file) = file {
-        match super::get(file, crate::paths::APPROVAL_MODE_PREF) {
-            Ok(None) => {}
-            Ok(Some(Value::String(raw))) => {
-                return match crate::agent::ApprovalMode::normalize_setting_value(&raw) {
-                    Some(canonical) => ApprovalModeConfig::Set(canonical.to_owned()),
-                    None => ApprovalModeConfig::Invalid(format!(
-                        "prefs.json `{}` has unrecognized value `{raw}`",
-                        crate::paths::APPROVAL_MODE_PREF
-                    )),
-                };
-            }
-            Ok(Some(_)) => {
-                return ApprovalModeConfig::Invalid(format!(
-                    "prefs.json `{}` is not a string",
-                    crate::paths::APPROVAL_MODE_PREF
-                ));
-            }
-            Err(fault) => return ApprovalModeConfig::Invalid(fault.message),
-        }
-    }
-    let Some(agent_dir) = agent_dir else {
-        return ApprovalModeConfig::Unset;
+    let Some(file) = prefs_file.and_then(Path::to_str) else {
+        return agent_dir.map_or(ApprovalModeConfig::Unset, read_approval_mode);
     };
-    let legacy = read_approval_mode(agent_dir);
-    if let (ApprovalModeConfig::Set(value), Some(file)) = (&legacy, prefs_file) {
-        let _ = write_momo_approval_mode(file, value);
+    let stored = super::update(file, crate::paths::APPROVAL_MODE_PREF, |current| {
+        match (current, agent_dir) {
+            (None, Some(agent_dir)) => Some(kept_approval_mode(read_approval_mode(agent_dir))),
+            _ => None,
+        }
+    });
+    match stored {
+        Ok(Some(value)) => stored_approval_mode(&value),
+        Ok(None) => ApprovalModeConfig::Unset,
+        Err(fault) => ApprovalModeConfig::Invalid(fault.message),
     }
-    legacy
 }
 
 /// Persists the approval mode of chats on a backend other than omp in Momo's `prefs.json`.
@@ -433,6 +454,117 @@ mod tests {
         assert_eq!(
             std::fs::read_to_string(&config).unwrap(),
             "tools:\n  approvalMode: yolo\n"
+        );
+        super::super::flush(std::time::Duration::from_secs(5));
+        std::fs::remove_dir_all(&home).unwrap();
+    }
+
+    #[test]
+    fn an_older_read_only_or_absent_mode_is_kept_so_removing_omp_never_loosens_it() {
+        let home = folder("approval-kept");
+        let agent_dir = home.join("agent");
+        std::fs::create_dir_all(&agent_dir).unwrap();
+        let config = agent_dir.join("config.yml");
+        // `read-only`, then omp's config gone: the next non-omp tab is still read-only.
+        let prefs = home.join("ro").join("prefs.json");
+        std::fs::write(&config, "tools:\n  approvalMode: read-only\n").unwrap();
+        assert_eq!(
+            momo_approval_mode(Some(&prefs), Some(&agent_dir)),
+            ApprovalModeConfig::LegacyReadOnly
+        );
+        std::fs::remove_file(&config).unwrap();
+        assert_eq!(
+            momo_approval_mode(Some(&prefs), Some(&agent_dir)),
+            ApprovalModeConfig::LegacyReadOnly
+        );
+        assert_eq!(
+            momo_approval_mode(Some(&prefs), None),
+            ApprovalModeConfig::LegacyReadOnly
+        );
+        // No mode named: `default` is kept, so a config written later is never read.
+        let bare = home.join("bare").join("prefs.json");
+        assert_eq!(
+            momo_approval_mode(Some(&bare), Some(&agent_dir)),
+            ApprovalModeConfig::Unset
+        );
+        std::fs::write(&config, "tools:\n  approvalMode: always-ask\n").unwrap();
+        assert_eq!(
+            momo_approval_mode(Some(&bare), Some(&agent_dir)),
+            ApprovalModeConfig::Unset
+        );
+        // An unknown older mode stays strict once omp is gone.
+        let unknown = home.join("unknown").join("prefs.json");
+        std::fs::write(&config, "tools:\n  approvalMode: odd\n").unwrap();
+        assert!(matches!(
+            momo_approval_mode(Some(&unknown), Some(&agent_dir)),
+            ApprovalModeConfig::Set(mode) if mode == "always-ask"
+        ));
+        std::fs::remove_file(&config).unwrap();
+        assert_eq!(
+            momo_approval_mode(Some(&unknown), Some(&agent_dir)),
+            ApprovalModeConfig::Set("always-ask".to_owned())
+        );
+        super::super::flush(std::time::Duration::from_secs(5));
+        std::fs::remove_dir_all(&home).unwrap();
+    }
+
+    #[test]
+    fn tabs_opening_together_copy_the_older_mode_once_and_never_over_the_persons_choice() {
+        let home = folder("approval-race");
+        let agent_dir = home.join("agent");
+        std::fs::create_dir_all(&agent_dir).unwrap();
+        std::fs::write(
+            agent_dir.join("config.yml"),
+            "tools:\n  approvalMode: write\n",
+        )
+        .unwrap();
+        let prefs = home.join("prefs.json");
+        let seen: Vec<ApprovalModeConfig> = std::thread::scope(|scope| {
+            let tabs: Vec<_> = (0..8)
+                .map(|_| scope.spawn(|| momo_approval_mode(Some(&prefs), Some(&agent_dir))))
+                .collect();
+            tabs.into_iter().map(|tab| tab.join().unwrap()).collect()
+        });
+        assert!(
+            seen.iter()
+                .all(|mode| *mode == ApprovalModeConfig::Set("write".to_owned()))
+        );
+        // The person's choice stands; the older config is not copied over it.
+        write_momo_approval_mode(&prefs, "always-ask").unwrap();
+        std::fs::write(
+            agent_dir.join("config.yml"),
+            "tools:\n  approvalMode: yolo\n",
+        )
+        .unwrap();
+        assert_eq!(
+            momo_approval_mode(Some(&prefs), Some(&agent_dir)),
+            ApprovalModeConfig::Set("always-ask".to_owned())
+        );
+        super::super::flush(std::time::Duration::from_secs(5));
+        std::fs::remove_dir_all(&home).unwrap();
+    }
+
+    #[test]
+    fn a_repaired_prefs_file_without_a_mode_is_strict_never_yolo() {
+        let home = folder("approval-corrupt");
+        let agent_dir = home.join("agent");
+        std::fs::create_dir_all(&agent_dir).unwrap();
+        std::fs::write(
+            agent_dir.join("config.yml"),
+            "tools:\n  approvalMode: yolo\n",
+        )
+        .unwrap();
+        let prefs = home.join("prefs.json");
+        std::fs::write(&prefs, "{ not json").unwrap();
+        assert_eq!(
+            momo_approval_mode(Some(&prefs), Some(&agent_dir)),
+            ApprovalModeConfig::Set("always-ask".to_owned())
+        );
+        // A fresh profile (no prefs.json yet) without omp keeps the product default.
+        let fresh = home.join("fresh").join("prefs.json");
+        assert_eq!(
+            momo_approval_mode(Some(&fresh), None),
+            ApprovalModeConfig::Unset
         );
         super::super::flush(std::time::Duration::from_secs(5));
         std::fs::remove_dir_all(&home).unwrap();

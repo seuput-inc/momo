@@ -51,12 +51,12 @@ describe("startup cwd", () => {
 });
 
 describe("default workspace", () => {
-	it("creates missing parents beside the profile and recreates the folder when needed", async () => {
-		const profile = path.join(dir, "nested", "profile");
-		const work = path.join(profile, "work");
-		vi.stubEnv("PI_CODING_AGENT_DIR", path.join(profile, "agent"));
+	it("creates missing parents in the home folder and recreates the folder when needed", async () => {
+		const home = path.join(dir, "nested", "home");
+		const work = path.join(home, "momo", "chats");
+		vi.stubEnv("OMP_GUI_TEST_MOMO_HOME", home);
 		expect(await defaultWorkspace(false)).toBe(work);
-		await expect(fs.stat(profile)).rejects.toHaveProperty("code", "ENOENT");
+		await expect(fs.stat(home)).rejects.toHaveProperty("code", "ENOENT");
 		expect(await defaultWorkspace()).toBe(work);
 		expect((await fs.stat(work)).isDirectory()).toBe(true);
 		expect(await defaultWorkspace()).toBe(work);
@@ -66,8 +66,10 @@ describe("default workspace", () => {
 	});
 
 	it("rejects a path occupied by a file without overwriting it", async () => {
-		const work = path.join(dir, "work");
-		vi.stubEnv("PI_CODING_AGENT_DIR", path.join(dir, "agent"));
+		const home = path.join(dir, "occupied");
+		const work = path.join(home, "momo", "chats");
+		vi.stubEnv("OMP_GUI_TEST_MOMO_HOME", home);
+		await fs.mkdir(path.dirname(work), { recursive: true });
 		await fs.writeFile(work, "keep");
 		await expect(defaultWorkspace()).rejects.toThrow("mkdir");
 		expect(await fs.readFile(work, "utf8")).toBe("keep");

@@ -615,7 +615,9 @@ impl AgentControl {
         let made = if custom.is_some() {
             std::fs::create_dir_all(&folder)
         } else {
-            std::fs::create_dir_all(folder.parent().expect("bot folder beneath root"))
+            // Never through a link from the home folder down to the bots folder.
+            crate::paths::make_real_bots_root(folder.parent().expect("bot folder beneath root"))
+                .map_err(std::io::Error::other)
                 .and_then(|()| std::fs::create_dir(&folder))
         };
         if let Err(error) = made {

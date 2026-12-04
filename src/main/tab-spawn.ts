@@ -40,6 +40,7 @@
 import type { SavedWorktree } from "../shared/disk-care";
 import { codedError } from "../shared/ipc-error-codes";
 import type { IpcSavedFolder, IpcSpawnTabPayload, IpcSpawnTabResult, SessionKind } from "../shared/ipc-types";
+import { isChatWorkspace } from "../shared/momo-paths";
 import { nativeCliResume } from "../shared/native-session";
 import { isWslSessionRef, requireFileSession } from "../shared/wsl-session-ref";
 import { canonicalCwd, directoryExists } from "./canonical-cwd";
@@ -141,6 +142,8 @@ export async function spawnTabForWindow(
 	const registeredGuest = sessionPath !== undefined && isWslSessionRef(sessionPath);
 	let kind: SessionKind = payload?.kind === "chat" ? "chat" : "agent";
 	let home: string | undefined;
+	/** A stored local chat's own chats folder (`~/momo/chats` or an older Momo's `~/.omp/work`). */
+	let chatHome: string | undefined;
 	// A closed non-OMP tab's conversation id with its handle: on a paired device, its host checks the same again.
 	const cliResume = sessionPath ? nativeCliResume(payload.backend, payload.resumeHandle, sessionPath) : null;
 	if (sessionPath) {
@@ -196,7 +199,13 @@ export async function spawnTabForWindow(
 			if (!folder) throw codedError("wsl_session_unavailable", "No host record for this WSL session.");
 			if (!(await directoryExists(folder))) return { tabId: null, refusal: "folder-missing", folder };
 			home = folder;
-		} else if (kind !== "chat") {
+		} else if (kind === "chat") {
+			// A chat an older Momo ran in `~/.omp/work` reopens there, where its files and tool history are; a new chat
+			// and any other stored one run in `~/momo/chats`.
+			const recorded = device ? null : await deps.sessionIndex.recordedCwd(sessionPath);
+			if (recorded && isChatWorkspace(recorded, await deps.defaultWorkspace()) && (await directoryExists(recorded)))
+				chatHome = recorded;
+		} else {
 			const restore = payload.restoreSaved === true;
 			const asked = device ? deps.remote.sessionFolder?.(device, sessionPath, restore) : undefined;
 			const state = device
@@ -228,7 +237,9 @@ export async function spawnTabForWindow(
 			? await deps.remote.defaultWorkspace(device)
 			: (home ?? requested ?? callerCwd ?? (await deps.remote.defaultWorkspace(device)))
 		: canonicalCwd(
-				neutral ? await deps.defaultWorkspace() : (home ?? requested ?? callerCwd ?? (await deps.initialCwd())),
+				neutral
+					? (chatHome ?? (await deps.defaultWorkspace()))
+					: (home ?? requested ?? callerCwd ?? (await deps.initialCwd())),
 			);
 	const tabId = reservedTabId ?? nextSnowflake();
 	// A no-path tab is an explicit New Tab action. It must start empty even

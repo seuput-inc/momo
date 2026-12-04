@@ -15,7 +15,7 @@ import { deleteSessionsEndToEnd } from "./session-delete-flow";
 test("real omp: deleting sessions removes them from the sidebar and the disk, and a relaunch keeps them gone", async () => {
 	test.skip(process.env.OMP_GUI_REAL_WORK !== "1", "Opt-in real omp audit");
 	test.setTimeout(300_000);
-	const { profile, desktop, agent, env, project } = await realOmpProfile();
+	const { profile, desktop, agent, home, env, project } = await realOmpProfile();
 	// Stock's own header shape (the title in the header); the artifacts directory goes with the file.
 	const seed = async (id: string, cwd: string, title: string, chat: boolean) => {
 		const file = path.join(agent, "sessions", "seeded", `${id}.jsonl`);
@@ -50,7 +50,7 @@ test("real omp: deleting sessions removes them from the sidebar and the disk, an
 		return file;
 	};
 	try {
-		await deleteSessionsEndToEnd({ desktop, project, agent, work: path.resolve(agent, "..", "work"), env }, seed);
+		await deleteSessionsEndToEnd({ desktop, project, agent, work: path.join(home, "momo", "chats"), env }, seed);
 		// Every seeded file and its artifacts directory is gone (stock's `.…lock.os` lease files stay).
 		const left = await fs.readdir(path.join(agent, "sessions", "seeded"));
 		expect(left.filter(name => name.startsWith("01a11000-"))).toEqual([]);
