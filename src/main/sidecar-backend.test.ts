@@ -375,6 +375,61 @@ describe("SidecarManager multi-backend wiring", () => {
 		sidecar.dispose();
 	});
 
+	it("still tells a tab on another backend's lane a change made while a send it then refused was in flight", async () => {
+		const prefs = { suggestions: true, inline: true };
+		const sidecar = new SidecarManager({
+			omp: async () => ({ ok: false, error: "omp not needed" }),
+			cwd: "/repo",
+			fresh: true,
+			backend: CODEX_BACKEND,
+			nextPrompt: () => ({ ...prefs }),
+		});
+		sidecar.start();
+		const openCall = coreState.calls.find(c => c.method === "sidecar.open");
+		const tab = String(openCall?.params.tab);
+		const sent = () =>
+			coreState.calls
+				.filter(c => c.method === "sidecar.command")
+				.filter(c => (c.params.command as { type: string }).type.startsWith("next_prompt_"));
+		const told = () => sent().map(c => c.params.command as { type: string });
+		let answered = 0;
+		const answer = (success: boolean) => {
+			for (const call of sent().slice(answered)) {
+				const command = (call.params.command as { type: string }).type;
+				const response = success
+					? { type: "response", command, success: true }
+					: { type: "response", command, success: false, error: "busy" };
+				coreState.mockCore.emit(
+					"sidecar.answer",
+					{ tab, cmd: 2, seq: call.params.seq },
+					new Uint8Array(Buffer.from(JSON.stringify(response), "utf8")),
+				);
+			}
+			answered = sent().length;
+		};
+		coreState.mockCore.emit("sidecar.spawned", { tab, cmd: 2, spawnId: 1, wrapped: false, executionHost: "agent" });
+
+		// The switch goes off; while that send is in flight a window starts showing the tab.
+		prefs.suggestions = false;
+		sidecar.syncNextPrompt();
+		await vi.waitFor(() => expect(told()).toEqual([{ type: "next_prompt_set", suggestions: false, inline: true }]));
+		sidecar.setShown("windows", true);
+		expect(told()).toHaveLength(1);
+		// The lane refuses it: the newer state still goes, once, the refused switch with it.
+		answer(false);
+		await vi.waitFor(() =>
+			expect(told().slice(1)).toEqual([
+				{ type: "next_prompt_set", suggestions: false, inline: true },
+				{ type: "next_prompt_shown", shown: true },
+			]),
+		);
+		// Refused again with nothing new meanwhile: no loop.
+		answer(false);
+		await new Promise(resolve => setTimeout(resolve, 0));
+		expect(told()).toHaveLength(3);
+		sidecar.dispose();
+	});
+
 	it("delivers non-OMP translated transcript frames and agentEvent to live subscribers", async () => {
 		const sidecar = new SidecarManager({
 			omp: async () => ({ ok: false, error: "omp not needed" }),

@@ -42,6 +42,10 @@ impl Lane {
     /// A lane opening on a session whose last suggestion was kept (`suggest_kept.rs`): `get_next_prompt` answers it at
     /// once, and its moment counts as suggested, so showing the tab asks nothing until a new turn ends.
     pub(super) fn suggest_restore(&mut self) {
+        // Switched off: nothing of before shows (the entry stays for when it is back on).
+        if !self.suggest.enabled {
+            return;
+        }
         let (_, session) = self.suggest_identity();
         if let Some(last) = suggest_kept::kept(self.suggest_file.as_deref(), &session) {
             self.suggest.last = Some(last);
@@ -351,6 +355,8 @@ mod tests {
         specs: Mutex<Vec<SessionSpec>>,
         prompts: Mutex<Vec<String>>,
         stops: Mutex<u32>,
+        /// The ids of the sessions stopped, in order.
+        stopped: Mutex<Vec<String>>,
         senders: Mutex<Vec<mpsc::Sender<AgentEvent>>>,
         sent: Notify,
     }
@@ -363,6 +369,7 @@ mod tests {
                 specs: Mutex::new(Vec::new()),
                 prompts: Mutex::new(Vec::new()),
                 stops: Mutex::new(0),
+                stopped: Mutex::new(Vec::new()),
                 senders: Mutex::new(Vec::new()),
                 sent: Notify::new(),
             })
@@ -448,10 +455,11 @@ mod tests {
         }
         fn stop<'a>(
             &'a self,
-            _session: &'a mut AgentSession,
+            session: &'a mut AgentSession,
         ) -> BoxFuture<'a, Result<(), AgentError>> {
             Box::pin(async move {
                 *self.stops.lock().unwrap() += 1;
+                self.stopped.lock().unwrap().push(session.id().to_owned());
                 Ok(())
             })
         }
@@ -981,6 +989,17 @@ mod tests {
 
     /// Writes one account and the fast helper role on it into an accounts folder.
     fn fast_helper_on(dir: &Path, account: Value, model: &str, effort: Option<&str>) {
+        fast_helper_via(dir, account, None, model, effort);
+    }
+
+    /// [`fast_helper_on`] with the picker's `subProvider` saved beside the model.
+    fn fast_helper_via(
+        dir: &Path,
+        account: Value,
+        sub_provider: Option<&str>,
+        model: &str,
+        effort: Option<&str>,
+    ) {
         std::fs::create_dir_all(dir.join("accounts/omp/fixture")).unwrap();
         let reg = crate::accounts::AccountRegistry::new(dir);
         std::fs::write(
@@ -992,7 +1011,7 @@ mod tests {
             fast_helper: Some(crate::accounts::AccountModelRef {
                 account_id: "omp-fast".into(),
                 model_id: model.into(),
-                sub_provider: None,
+                sub_provider: sub_provider.map(str::to_owned),
                 speed: Default::default(),
                 effort: effort.map(str::to_owned),
             }),
@@ -1046,6 +1065,109 @@ mod tests {
             ready["used"],
             json!({ "model": "anthropic/claude-haiku-4-5", "role": "fastHelper" })
         );
+    }
+
+    /// The picker saves an OMP model as `subProvider` + an id that may hold a `/` of its own: stock omp gets both,
+    /// `<subProvider>/<id>`, as an OMP tab does, never the id alone (another provider's model) or the provider twice.
+    #[tokio::test]
+    async fn an_omp_fast_helper_names_the_sub_provider_the_picker_saved() {
+        for (model, expected) in [
+            (
+                "anthropic/claude-sonnet-4-6",
+                "openrouter/anthropic/claude-sonnet-4-6",
+            ),
+            (
+                "openrouter/anthropic/claude-sonnet-4-6",
+                "openrouter/anthropic/claude-sonnet-4-6",
+            ),
+        ] {
+            let mut rig = rig_with(
+                BackendId::ProviderCli(ProviderCliKind::ClaudeCode),
+                Answer::Lines,
+                |dir| fast_helper_via(dir, omp_account("ready"), Some("openrouter"), model, None),
+            );
+            rig.lane.suggest_on_event(&finished());
+            deliver(&mut rig).await;
+            let spec = rig.omp.specs.lock().unwrap()[0].clone();
+            assert_eq!(spec.model.as_deref(), Some(expected));
+            assert_eq!(spec.sub_provider.as_deref(), Some("openrouter"));
+        }
+    }
+
+    /// Two tabs whose requests start in the same millisecond each get a session of their own: an adapter files a
+    /// session's stdin and stop handle by its id, so a shared one would stop or feed the other tab's.
+    #[tokio::test]
+    async fn requests_of_two_tabs_at_once_have_their_own_sessions() {
+        let mut first = rig(
+            BackendId::ProviderCli(ProviderCliKind::ClaudeCode),
+            Answer::Never,
+        );
+        let mut second = rig(
+            BackendId::ProviderCli(ProviderCliKind::ClaudeCode),
+            Answer::Never,
+        );
+        // One adapter for both lanes, as the core shares one per backend.
+        second.lane.agent.registry = first.lane.agent.registry.clone();
+        first.lane.suggest_on_event(&finished());
+        second.lane.suggest_on_event(&finished());
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while first.fake.prompts.lock().unwrap().len() < 2 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("both requests' turns are sent");
+        let ids: Vec<String> = first
+            .fake
+            .specs
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|spec| spec.session_id.clone())
+            .collect();
+        assert_eq!(ids.len(), 2);
+        assert_ne!(ids[0], ids[1]);
+        // Each tab's cancel stops its own session.
+        first.lane.suggest_on_event(&started());
+        deliver(&mut first).await;
+        assert_eq!(*first.fake.stopped.lock().unwrap(), [ids[0].clone()]);
+        second.lane.suggest_on_event(&started());
+        deliver(&mut second).await;
+        assert_eq!(*first.fake.stopped.lock().unwrap(), ids);
+    }
+
+    /// With suggestions switched off a lane opening on the session shows nothing kept from before.
+    #[tokio::test]
+    async fn a_lane_opened_with_suggestions_off_restores_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("next-prompt-kept.json");
+        let mut first = rig(
+            BackendId::ProviderCli(ProviderCliKind::ClaudeCode),
+            Answer::Lines,
+        );
+        first.lane.suggest_file = Some(file.clone());
+        first.lane.suggest_on_event(&finished());
+        deliver(&mut first).await;
+
+        let mut off = rig(
+            BackendId::ProviderCli(ProviderCliKind::ClaudeCode),
+            Answer::Lines,
+        );
+        off.lane.suggest_file = Some(file.clone());
+        off.lane.suggest.enabled = false;
+        off.lane.suggest_restore();
+        assert!(off.lane.suggest.last.is_none());
+        let state = command(&mut off.lane, r#"{"type":"get_next_prompt"}"#);
+        assert!(state["data"].get("last").is_none());
+
+        // Switched back on, the next lane still finds it: off only hides it.
+        let mut on = rig(
+            BackendId::ProviderCli(ProviderCliKind::ClaudeCode),
+            Answer::Lines,
+        );
+        on.lane.suggest_file = Some(file);
+        on.lane.suggest_restore();
+        assert!(on.lane.suggest.last.is_some());
     }
 
     /// A fast helper that is set but cannot run (its account signed out, removed or off) is a quiet `unavailable`

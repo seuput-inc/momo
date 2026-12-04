@@ -3001,7 +3001,8 @@ export class SidecarManager extends EventEmitter {
 	 * What changed since the lane of a tab on another backend last heard it (at its open, or here), sent as the same
 	 * commands the bridge takes (`next_prompt_set`, `next_prompt_shown`) once it spawned; a change before that waits
 	 * for the spawn. The lane has heard a value only once it accepted the command: one in flight holds the next send
-	 * (then the newest goes), and a refused or lost one stays untold, sent again at the next change or spawn.
+	 * (then the newest goes), and a refused or lost one stays untold, sent again at the next change or spawn; a change
+	 * made while it was in flight is such a change, so it still goes once that send failed.
 	 */
 	#tellLane(): void {
 		const told = this.#laneTold;
@@ -3012,8 +3013,10 @@ export class SidecarManager extends EventEmitter {
 			if (!response.success) throw new Error(response.error);
 		};
 		const settings = this.#options.nextPrompt?.();
+		let sentSuggestions: boolean | undefined;
 		if (settings && settings.suggestions !== told.suggestions) {
 			const { suggestions, inline } = settings;
+			sentSuggestions = suggestions;
 			sends.push(
 				client.command({ type: "next_prompt_set", suggestions, inline }).then(response => {
 					accepted(response);
@@ -3022,6 +3025,7 @@ export class SidecarManager extends EventEmitter {
 			);
 		}
 		const shown = this.#shownBy.size > 0;
+		const sentShown = shown !== told.shown ? shown : undefined;
 		if (shown !== told.shown) {
 			sends.push(
 				client.command({ type: "next_prompt_shown", shown }).then(response => {
@@ -3036,8 +3040,16 @@ export class SidecarManager extends EventEmitter {
 			// A lane opened since has its own record (and sends).
 			if (this.#laneTold !== told) return;
 			this.#laneTelling = false;
-			// What changed meanwhile goes now; after a refusal, at the next change or spawn (no loop on a lane that refuses).
-			if (results.every(result => result.status === "fulfilled")) this.#tellLane();
+			// What changed meanwhile goes now; after a refusal, at the next change or spawn (no loop on a lane that
+			// refuses): a value other than the one refused, set while it was in flight, is that change.
+			const suggestionsNow = this.#options.nextPrompt?.().suggestions;
+			const shownNow = this.#shownBy.size > 0;
+			const changedMeanwhile =
+				(suggestionsNow !== undefined &&
+					suggestionsNow !== told.suggestions &&
+					suggestionsNow !== sentSuggestions) ||
+				(shownNow !== told.shown && shownNow !== sentShown);
+			if (changedMeanwhile || results.every(result => result.status === "fulfilled")) this.#tellLane();
 		});
 	}
 

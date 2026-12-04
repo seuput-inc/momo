@@ -28,6 +28,7 @@ import type {
 	CustomProviderView,
 	HostDesktopState,
 	HostUpdateAction,
+	IpcAgentBackendId,
 	IpcBenchmarkRunOptions,
 	IpcBenchmarkRunResult,
 	IpcModelSetupRunResult,
@@ -98,7 +99,7 @@ import {
 	TabStatusArg,
 } from "./app-protocol";
 import type { HostConnection } from "./host-server";
-import { HOST_WAIT_NOTICE_MS, type HostServicesDeps, LocalHostServices } from "./host-services";
+import { HOST_WAIT_NOTICE_MS, type HostNativeRestore, type HostServicesDeps, LocalHostServices } from "./host-services";
 import type { HostedTabView } from "./hosted-view";
 import { ItemChallenge } from "./item-work";
 import { KeptCalls } from "./kept-calls";
@@ -128,6 +129,12 @@ class FakeHostSidecar extends EventEmitter {
 	judgeAssistSyncs = 0;
 	accountRotationSyncs = 0;
 	creditSpendSyncs = 0;
+	/** A tab on another backend: its backend, resume handle and account, as SidecarManager reports them. */
+	backend?: IpcAgentBackendId;
+	resumeHandle?: unknown;
+	accountId?: string;
+	model?: string;
+	subProvider?: string | null;
 	/** Who shows the tab now (`setShown`), as SidecarManager counts them. */
 	readonly shownBy = new Set<string>();
 	setShown(viewer: string, shown: boolean): void {
@@ -415,16 +422,20 @@ it("closes a fresh hosted bot tab and tells only the device that holds it", asyn
 function setup(graceMs = 60_000, extra: Partial<HostServicesDeps> = {}) {
 	const sidecars: FakeHostSidecar[] = [];
 	const origins: PromptOriginEnv[] = [];
+	/** What each sidecar was made to continue (`createSidecar`'s `restore`), in order. */
+	const restores: Array<HostNativeRestore | undefined> = [];
 	const machine = fakeMachine();
 	const local = fakeLocalTabs();
 	const deleteSession = vi.fn(async (_path: string) => {});
 	const renameStoredSession = vi.fn(async (_path: string, _name: string) => {});
 	const recordedCwd = vi.fn(async (_path: string): Promise<string | null> => null);
 	const services = new LocalHostServices({
-		createSidecar: (cwd, kind, _fresh, origin) => {
+		createSidecar: (cwd, kind, _fresh, origin, _tab, restore) => {
 			const sidecar = new FakeHostSidecar(cwd, kind);
+			if (restore) Object.assign(sidecar, { ...restore, cwd, kind });
 			sidecars.push(sidecar);
 			origins.push(origin);
+			restores.push(restore);
 			return sidecar as unknown as SidecarLike;
 		},
 		hostName: () => "Host B",
@@ -449,7 +460,7 @@ function setup(graceMs = 60_000, extra: Partial<HostServicesDeps> = {}) {
 		graceMs,
 		...extra,
 	});
-	return { services, sidecars, origins, local, deleteSession, renameStoredSession, machine, recordedCwd };
+	return { services, sidecars, origins, restores, local, deleteSession, renameStoredSession, machine, recordedCwd };
 }
 
 function fakeBots() {
@@ -1081,6 +1092,41 @@ describe("LocalHostServices", () => {
 		// A device still says whether it shows the tab.
 		await services.call(x.peer, "tab.shown", { rtab: "t1", shown: false }, x);
 		expect(sidecars[0]?.shownBy.size).toBe(0);
+	});
+
+	it("takes only a device's answers through the side channel, never a command of this computer's own", async () => {
+		const { services, sidecars } = setup();
+		const x = new FakeConnection(peer("device-x"));
+		await services.call(x.peer, "tab.open", { rtab: "t1", cwd: workDir, fresh: true }, x);
+		await services.call(x.peer, "tab.start", { rtab: "t1" }, x);
+		// The side channel reaches the tab's omp or lane as is: a suggestion switch, a viewer or a prompt sent there
+		// would set this computer's suggestions or start a model request past `tab.command`'s checks.
+		for (const frame of [
+			{ type: "next_prompt_set", suggestions: true, inline: true },
+			{ type: "next_prompt_shown", shown: true },
+			{ type: "refresh_next_prompt" },
+			{ type: "prompt", message: "hi" },
+			{ id: "no-type" },
+		]) {
+			const refused = await services
+				.call(x.peer, "tab.sideChannel", { rtab: "t1", frame }, x)
+				.catch((error: unknown) => error);
+			expect(ipcErrorCode(refused)).toBe("remote_blocked");
+		}
+		expect(sidecars[0]?.sideFrames).toEqual([]);
+		expect(sidecars[0]?.commands).toEqual([]);
+		// Its answers still go.
+		for (const frame of [
+			{ type: "extension_ui_response", id: "ask-1", cancelled: true },
+			{ type: "host_tool_result", id: "ht-1" },
+			{ type: "host_uri_result", id: "hu-1", isError: true },
+		])
+			await services.call(x.peer, "tab.sideChannel", { rtab: "t1", frame }, x);
+		expect(sidecars[0]?.sideFrames.map(frame => (frame as { type: string }).type)).toEqual([
+			"extension_ui_response",
+			"host_tool_result",
+			"host_uri_result",
+		]);
 	});
 
 	it("never reopens a session deleted on this computer for a device whose layout still names it", async () => {
@@ -2836,6 +2882,77 @@ describe("LocalHostServices", () => {
 		expect(bad).toBeInstanceOf(Error);
 		expect(ipcErrorCode(bad)).not.toBe("session_not_open");
 		expect(sidecars).toHaveLength(1);
+	});
+
+	it("reopens a device's tab on another backend after its grace closed it, on the session, account and model it ran", async () => {
+		vi.useFakeTimers();
+		const { services, sidecars, restores } = setup(1_000);
+		const direct: IpcAgentBackendId = { kind: "direct_api", provider: "anthropic" };
+		const x = new FakeConnection(peer("device-x"));
+		await services.call(x.peer, "tab.open", { rtab: "t1", cwd: workDir, fresh: true }, x);
+		await services.call(x.peer, "tab.start", { rtab: "t1" }, x);
+		const first = sidecars[0]!;
+		first.setStatus("ready");
+		// Switched to an account of another backend (`applyAccountSelection`): its lane names the native session.
+		Object.assign(first, {
+			backend: direct,
+			resumeHandle: { backend: direct, nativeId: "direct:abc", cwd: workDir },
+			accountId: "acct-claude",
+			model: "claude-haiku-4-5",
+			subProvider: null,
+		});
+		first.emit("session", { sessionId: "direct:abc", sessionFile: "direct:abc" });
+		// A tab whose handle names another id is no owner of its session id: nothing is kept for it.
+		await services.call(x.peer, "tab.open", { rtab: "t2", cwd: workDir, fresh: true }, x);
+		const forged = sidecars[1]!;
+		Object.assign(forged, { backend: direct, resumeHandle: { backend: direct, nativeId: "direct:other" } });
+		forged.emit("session", { sessionId: "direct:forged", sessionFile: "direct:forged" });
+		services.disconnected(x.peer, x);
+		vi.advanceTimersByTime(1_000);
+		expect(first.disposed).toBe(true);
+		expect(forged.disposed).toBe(true);
+
+		// Another device never reopens it, and an id no tab of this device held opens nothing.
+		const y = new FakeConnection(peer("device-y"));
+		for (const [conn, sessionPath] of [
+			[y, "direct:abc"],
+			[new FakeConnection(peer("device-x")), "direct:forged"],
+		] as const) {
+			const refused = await services
+				.call(conn.peer, "tab.open", { rtab: "r", cwd: workDir, sessionPath }, conn)
+				.catch((error: unknown) => error);
+			expect(ipcErrorCode(refused)).toBe("session_not_open");
+		}
+		expect(sidecars).toHaveLength(2);
+
+		// The device back: a new lane on the same backend, account, model and session, so `get_next_prompt` answers the
+		// suggestion it kept (core `suggest_restore`).
+		const back = new FakeConnection(peer("device-x"));
+		const reopened = await services.call(
+			back.peer,
+			"tab.open",
+			{ rtab: "t1", cwd: "/elsewhere", sessionPath: "direct:abc" },
+			back,
+		);
+		expect(reopened).toEqual({ cwd: workDir, kind: "agent", attached: false });
+		expect(sidecars).toHaveLength(3);
+		expect(restores[2]).toEqual({
+			cwd: workDir,
+			kind: "agent",
+			backend: direct,
+			resumeHandle: { backend: direct, nativeId: "direct:abc", cwd: workDir },
+			accountId: "acct-claude",
+			model: "claude-haiku-4-5",
+			subProvider: null,
+		});
+		await services.call(back.peer, "tab.start", { rtab: "t1" }, back);
+		expect(sidecars[2]?.started).toEqual([{ resume: "direct:abc" }]);
+		// Taken: a second reopen under another rtab is the same tab's, never a second lane.
+		services.disconnected(back.peer, back);
+		const again = new FakeConnection(peer("device-x"));
+		await services.call(again.peer, "tab.open", { rtab: "t9", cwd: workDir, sessionPath: "direct:abc" }, again);
+		expect(sidecars).toHaveLength(3);
+		vi.useRealTimers();
 	});
 
 	it("a relaunched device's reopen under a new rtab takes over the tab its last connection left on that session", async () => {

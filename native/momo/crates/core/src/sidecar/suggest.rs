@@ -21,6 +21,7 @@ mod voice;
 
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use serde_json::{Value, json};
@@ -385,10 +386,19 @@ pub(super) fn helper(
             (adapter, chosen, "session")
         }
     };
-    let mut spec = SessionSpec::new(format!("momo-suggest-{}", now_ms()), cwd);
+    // Stock omp names a model `<provider>/<id>` (the picker keeps the provider apart as `subProvider`), as main's
+    // `resolveAccountSelection` spells it for an OMP tab.
+    let model = if chosen.backend == BackendId::Omp {
+        chosen
+            .model
+            .map(|model| omp_model_spec(chosen.sub_provider.as_deref(), model))
+    } else {
+        chosen.model
+    };
+    let mut spec = SessionSpec::new(session_id(), cwd);
     spec.backend = Some(chosen.backend);
     spec.account_id = chosen.account_id;
-    spec.model = chosen.model.clone();
+    spec.model = model.clone();
     spec.sub_provider = chosen.sub_provider;
     spec.isolated_env = chosen.isolated_env;
     spec.api_config = chosen.direct_api;
@@ -398,8 +408,7 @@ pub(super) fn helper(
     spec.allow_session_grants = false;
     spec.ephemeral = true;
     spec.disable_tools = true;
-    let model = chosen
-        .model
+    let model = model
         .filter(|model| !model.is_empty())
         .unwrap_or_else(|| crate::agent::backend_display_name(chosen.backend).to_owned());
     Ok(Helper {
@@ -407,6 +416,34 @@ pub(super) fn helper(
         spec,
         used: json!({ "model": model, "role": role }),
     })
+}
+
+/// The `--model` stock omp takes for a picker's `(subProvider, modelId)`: `<subProvider>/<modelId>` (`openrouter` with
+/// `anthropic/claude-sonnet-4-6` is `openrouter/anthropic/claude-sonnet-4-6`), the id alone when it already starts with
+/// that provider (any case), has none or is stock's `@default`.
+fn omp_model_spec(sub_provider: Option<&str>, model: String) -> String {
+    let Some(sub) = sub_provider.map(str::trim).filter(|sub| !sub.is_empty()) else {
+        return model;
+    };
+    let prefixed = model
+        .get(..sub.len() + 1)
+        .is_some_and(|head| head.eq_ignore_ascii_case(&format!("{sub}/")));
+    if model.is_empty() || model == "@default" || prefixed {
+        model
+    } else {
+        format!("{sub}/{model}")
+    }
+}
+
+/// A one-off session's id, unique in this process: an adapter files a session's stdin and stop handle under it, so two
+/// tabs whose requests start in the same millisecond never share one.
+fn session_id() -> String {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    format!(
+        "momo-suggest-{}-{}",
+        now_ms(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    )
 }
 
 /// How long stopping the one-off session may take before it is left to end on its own.
@@ -460,16 +497,8 @@ pub(super) async fn generate(
             stop(&starter, &mut session).await;
         }
     });
-    // `biased`: a cancel already signalled wins over a start that is ready at the same time.
-    let mut session = tokio::select! {
-        biased;
-        () = &mut cancelled => return Err(cancelled_failure()),
-        () = tokio::time::sleep_until(deadline) => return Err(Failure::new("offline", "timed out")),
-        started = started_rx => match started {
-            Ok(started) => started.map_err(|error| Failure::of(&error))?,
-            Err(_) => return Err(Failure::new("error", "the backend's start ended")),
-        },
-    };
+    let timed_out = tokio::time::sleep_until(deadline);
+    let mut session = wait_started(&adapter, started_rx, &mut cancelled, timed_out).await?;
     let Some(mut events) = session.take_events() else {
         stop(&adapter, &mut session).await;
         return Err(Failure::new("error", "the backend gave no event stream"));
@@ -528,6 +557,32 @@ pub(super) async fn generate(
     stop(&adapter, &mut session).await;
     drop(folder);
     result
+}
+
+/// Waits for the one-off session's start, cancel first (`biased`: a cancel already signalled wins over a start that is
+/// ready at the same time). A cancel or timeout closes `started` before it gives up, so the session the start produced
+/// is stopped exactly once, by whichever side holds it: here when it was already handed over (the send can complete just
+/// before the cancel is seen), else by the starter, whose send fails once `started` is closed.
+async fn wait_started(
+    adapter: &Arc<dyn AgentAdapter>,
+    mut started: oneshot::Receiver<Result<AgentSession, AgentError>>,
+    cancelled: &mut (impl std::future::Future<Output = ()> + Unpin),
+    timed_out: impl std::future::Future<Output = ()>,
+) -> Result<AgentSession, Failure> {
+    let failure = tokio::select! {
+        biased;
+        () = cancelled => Failure::new("error", "cancelled"),
+        () = timed_out => Failure::new("offline", "timed out"),
+        result = &mut started => return match result {
+            Ok(result) => result.map_err(|error| Failure::of(&error)),
+            Err(_) => Err(Failure::new("error", "the backend's start ended")),
+        },
+    };
+    started.close();
+    if let Ok(Ok(mut session)) = started.try_recv() {
+        stop(adapter, &mut session).await;
+    }
+    Err(failure)
 }
 
 fn now_ms() -> u64 {
@@ -1018,5 +1073,204 @@ mod tests {
         assert_eq!(state["inline"], false);
         assert_eq!(state["requests"]["suggest"], 0);
         assert!(state.get("last").is_none());
+    }
+
+    #[test]
+    fn an_omp_model_names_its_provider_once() {
+        // The picker's shape: `subProvider` apart from an id that has a `/` of its own.
+        assert_eq!(
+            omp_model_spec(Some("openrouter"), "anthropic/claude-sonnet-4-6".to_owned()),
+            "openrouter/anthropic/claude-sonnet-4-6"
+        );
+        assert_eq!(
+            omp_model_spec(
+                Some("OpenRouter"),
+                "openrouter/anthropic/claude-sonnet-4-6".to_owned()
+            ),
+            "openrouter/anthropic/claude-sonnet-4-6"
+        );
+        assert_eq!(
+            omp_model_spec(None, "anthropic/claude-haiku-4-5".to_owned()),
+            "anthropic/claude-haiku-4-5"
+        );
+        assert_eq!(
+            omp_model_spec(Some(" "), "claude-haiku-4-5".to_owned()),
+            "claude-haiku-4-5"
+        );
+        assert_eq!(
+            omp_model_spec(Some("anthropic"), "@default".to_owned()),
+            "@default"
+        );
+    }
+
+    #[test]
+    fn one_off_sessions_started_at_once_never_share_an_id() {
+        let ids: std::collections::HashSet<String> = (0..64).map(|_| session_id()).collect();
+        assert_eq!(ids.len(), 64);
+    }
+
+    /// An adapter that records the session ids it stopped.
+    #[derive(Default)]
+    struct Stops(std::sync::Mutex<Vec<String>>);
+
+    impl AgentAdapter for Stops {
+        fn id(&self) -> BackendId {
+            BackendId::Omp
+        }
+        fn capabilities(&self) -> crate::agent::types::AgentCapabilities {
+            crate::agent::types::AgentCapabilities::omp()
+        }
+        fn detect_installed(
+            &self,
+        ) -> crate::agent::adapter::BoxFuture<'_, crate::agent::types::InstalledBackend> {
+            Box::pin(async {
+                crate::agent::types::InstalledBackend::available(
+                    BackendId::Omp,
+                    crate::agent::types::DiscoverySource::UserInstall,
+                )
+            })
+        }
+        fn start(
+            &self,
+            spec: SessionSpec,
+        ) -> crate::agent::adapter::BoxFuture<'_, Result<AgentSession, AgentError>> {
+            Box::pin(async move {
+                let (_tx, rx) = tokio::sync::mpsc::channel(1);
+                Ok(AgentSession::new(
+                    spec.session_id,
+                    BackendId::Omp,
+                    self.capabilities(),
+                    rx,
+                ))
+            })
+        }
+        fn send_turn<'a>(
+            &'a self,
+            _session: &'a AgentSession,
+            _input: TurnInput,
+        ) -> crate::agent::adapter::BoxFuture<'a, Result<(), AgentError>> {
+            Box::pin(async { Ok(()) })
+        }
+        fn interrupt<'a>(
+            &'a self,
+            _session: &'a AgentSession,
+        ) -> crate::agent::adapter::BoxFuture<'a, Result<(), AgentError>> {
+            Box::pin(async { Ok(()) })
+        }
+        fn stop<'a>(
+            &'a self,
+            session: &'a mut AgentSession,
+        ) -> crate::agent::adapter::BoxFuture<'a, Result<(), AgentError>> {
+            Box::pin(async move {
+                self.0.lock().unwrap().push(session.id().to_owned());
+                Ok(())
+            })
+        }
+    }
+
+    /// The barrier: the start's send into the channel has completed, and only then does the wait see the cancel (or
+    /// the timeout). The session it was handed is stopped once, never dropped running.
+    #[tokio::test]
+    async fn a_session_handed_over_just_before_a_cancel_or_timeout_is_stopped_once() {
+        let stops = Arc::new(Stops::default());
+        let adapter: Arc<dyn AgentAdapter> = stops.clone();
+        for (name, cancel) in [("cancelled", true), ("timed-out", false)] {
+            let (started_tx, started_rx) = oneshot::channel();
+            let session = adapter
+                .start(SessionSpec::new(name, PathBuf::from(".")))
+                .await
+                .unwrap();
+            assert!(started_tx.send(Ok(session)).is_ok(), "the send completed");
+            let mut cancelled = std::pin::pin!(async move {
+                if !cancel {
+                    std::future::pending::<()>().await;
+                }
+            });
+            let timed_out = async move {
+                if cancel {
+                    std::future::pending::<()>().await;
+                }
+            };
+            let failure = wait_started(&adapter, started_rx, &mut cancelled, timed_out)
+                .await
+                .unwrap_err();
+            assert_eq!(failure.reason, if cancel { "error" } else { "offline" });
+        }
+        assert_eq!(*stops.0.lock().unwrap(), ["cancelled", "timed-out"]);
+    }
+
+    /// The same race through [`generate`]: the cancel lands while the start is handing its session over.
+    #[tokio::test]
+    async fn a_cancel_during_the_start_stops_its_session_once() {
+        /// Starts as [`Stops`] does, cancelling the request on its way out.
+        struct CancelsOnStart(Arc<Stops>, watch::Sender<bool>);
+        impl AgentAdapter for CancelsOnStart {
+            fn id(&self) -> BackendId {
+                self.0.id()
+            }
+            fn capabilities(&self) -> crate::agent::types::AgentCapabilities {
+                self.0.capabilities()
+            }
+            fn detect_installed(
+                &self,
+            ) -> crate::agent::adapter::BoxFuture<'_, crate::agent::types::InstalledBackend>
+            {
+                self.0.detect_installed()
+            }
+            fn start(
+                &self,
+                spec: SessionSpec,
+            ) -> crate::agent::adapter::BoxFuture<'_, Result<AgentSession, AgentError>>
+            {
+                Box::pin(async move {
+                    let session = self.0.start(spec).await;
+                    let _ = self.1.send(true);
+                    session
+                })
+            }
+            fn send_turn<'a>(
+                &'a self,
+                session: &'a AgentSession,
+                input: TurnInput,
+            ) -> crate::agent::adapter::BoxFuture<'a, Result<(), AgentError>> {
+                self.0.send_turn(session, input)
+            }
+            fn interrupt<'a>(
+                &'a self,
+                session: &'a AgentSession,
+            ) -> crate::agent::adapter::BoxFuture<'a, Result<(), AgentError>> {
+                self.0.interrupt(session)
+            }
+            fn stop<'a>(
+                &'a self,
+                session: &'a mut AgentSession,
+            ) -> crate::agent::adapter::BoxFuture<'a, Result<(), AgentError>> {
+                self.0.stop(session)
+            }
+        }
+        let stops = Arc::new(Stops::default());
+        let (cancel_tx, cancel_rx) = watch::channel(false);
+        let adapter: Arc<dyn AgentAdapter> = Arc::new(CancelsOnStart(stops.clone(), cancel_tx));
+        let mut spec = SessionSpec::new(session_id(), PathBuf::from("."));
+        spec.ephemeral = true;
+        let helper = Helper {
+            adapter,
+            spec,
+            used: json!({}),
+        };
+        let failure = generate(helper, "next?".into(), cancel_rx, TIMEOUT)
+            .await
+            .unwrap_err();
+        assert_eq!(failure.reason, "error");
+        // The starter's own stop (its send refused) or the wait's (handed over): one either way.
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while stops.0.lock().unwrap().is_empty() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("the session is stopped");
+        tokio::task::yield_now().await;
+        assert_eq!(stops.0.lock().unwrap().len(), 1);
     }
 }

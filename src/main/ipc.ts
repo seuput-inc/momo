@@ -2638,6 +2638,10 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 			const caller = callerFromPort(call);
 			const payload = (call.args?.[0] ?? {}) as IpcExtensionUiRespondPayload;
 			const { response, tabId } = payload;
+			// An answer to an ask, nothing else: a paired page reaches this too, and any other frame would go to the
+			// tab's omp or lane as a command of this computer's own (as a device's `tab.sideChannel`, host-services.ts).
+			if (response?.type !== "extension_ui_response")
+				throw codedError("invalid_content", "Only an answer to the tab's request can be sent here.");
 			const win = caller.win ?? undefined;
 			if (typeof tabId === "string") {
 				if (!win || !sidecarPool.sidecarForTab(win, tabId)) return;

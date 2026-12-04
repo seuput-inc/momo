@@ -76,7 +76,6 @@ export const CONDITIONAL_MODEL_COMMAND_TYPES = [
 	"set_autopilot",
 ] as const satisfies readonly RpcType[];
 
-/** Commands that never call a model: reads, settings, git, files, queue edits, session moves. */
 /**
  * Commands only main sends, to a tab on another backend (whose lane makes the prompt suggestions, core `suggest.rs`):
  * the Settings switch `nextPromptSuggestions` and whether any window or device shows the tab. They follow this
@@ -94,6 +93,7 @@ export function isHostOnlyCommand(type: string): boolean {
 	return HOST_ONLY_COMMANDS.has(type);
 }
 
+/** Commands that never call a model: reads, settings, git, files, queue edits, session moves. */
 export const QUOTA_FREE_COMMAND_TYPES = [
 	// Judge-model assists: whether a native judge would answer (bridge modes/judge-assist.ts, stock `hasNativeJudge`); no model call.
 	"judge_available",
