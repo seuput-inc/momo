@@ -597,13 +597,13 @@ export const ComposerToolbar = memo(function ComposerToolbar({
 
 			<div className="flex-1" />
 
-			<div className="omp-composer-send-cluster flex shrink-0 items-center gap-1">
+			<div className="omp-composer-send-cluster flex min-w-0 shrink items-center gap-1">
 				<Tooltip
 					content={speedLine ? `${modelTooltipContent} · ${speedLine}` : modelTooltipContent}
 					shortcut={noRegisteredAccounts ? undefined : actionKbd("model.select", keymapOverrides)}
 				>
 					<Button
-						className="omp-composer-chip omp-composer-fold-4 min-w-0 max-w-64"
+						className="omp-composer-chip omp-composer-fold-4 min-w-0 max-w-64 shrink!"
 						data-model-chip
 						data-model-chip-empty={noRegisteredAccounts ? "true" : undefined}
 						data-model-standin={standInLine ? "" : undefined}

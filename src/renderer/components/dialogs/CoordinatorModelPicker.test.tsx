@@ -56,7 +56,7 @@ afterEach(async () => {
 	useOrchestrationStore.getState().reset();
 	useUiStore.setState({ modelPickerOpen: false, destination: "session", settingsTab: "general" });
 	useSessionStore.setState({ isStreaming: false });
-	useUsageOverviewStore.setState({ overview: null });
+	useUsageOverviewStore.setState({ overview: null, device: undefined });
 	accountChoices.clear();
 });
 
@@ -707,6 +707,89 @@ describe("CoordinatorModelPicker", () => {
 		}
 	});
 
+	it.each([
+		["the paired computer's own usage", "dev-studio", "b"],
+		["no usage while the store holds another computer's", "dev-other", "a"],
+	])("Auto on a paired computer's tab reads %s", async (_, usageDevice, expected) => {
+		const tab = "remote-auto-tab";
+		const opus = { id: "claude-opus-5-5", name: "Opus 5.5", provider: "anthropic" };
+		const sonnet = { id: "claude-sonnet-5-5", name: "Sonnet 5.5", provider: "anthropic" };
+		const remote = (id: string, label: string) =>
+			({ ...ACCOUNTS[0], id, label, cachedModels: [opus, sonnet] }) as RegisteredAccount;
+		const window5h = (used: number) => ({
+			id: "5h",
+			kind: "five_hour",
+			label: "",
+			used,
+			status: used >= 1 ? "exhausted" : "ok",
+		});
+		useUsageOverviewStore.setState({
+			device: usageDevice,
+			overview: {
+				entries: [
+					{ accountId: "a", state: { state: "ok" }, peak: 1, windows: [window5h(1)] },
+					{ accountId: "b", state: { state: "ok" }, peak: 0.3, windows: [window5h(0.3)] },
+				],
+			} as never,
+		});
+		useRemoteStore.setState({
+			state: { hosts: [{ deviceId: "dev-studio", name: "Studio", state: "online" }] } as ReturnType<
+				typeof useRemoteStore.getState
+			>["state"],
+		});
+		useTabsStore.setState({
+			activeTabId: tab,
+			tabs: [
+				{
+					id: tab,
+					kind: "agent",
+					status: "ready",
+					unreadDone: false,
+					cwd: "/remote/repo",
+					device: "dev-studio",
+					backend: { kind: "provider_cli", provider: "claude_code" },
+				},
+			],
+		});
+		const commandForTab = vi.fn(async (_id: string, _cmd: { type: string }) => ({
+			success: true,
+			data: { model: opus, accountId: "a" },
+		}));
+		Reflect.set(window, "omp", {
+			accountTarget: () => ({
+				accounts: {
+					list: async () => ({
+						accounts: [remote("a", "Claude Code (개인)"), remote("b", "Claude Code (회사)")],
+						revision: 1,
+					}),
+				},
+				orchestration: { get: async () => ({ config: emptyOrchestrationConfig(), revision: 1 }) },
+			}),
+			rpc: { commandForTab },
+		});
+		ensureTabRuntime(tab);
+		setFocusedSessionRuntime(tab);
+		try {
+			useModelStore.setState({ model: opus as never, accountId: "a" });
+			useUiStore.setState({ modelPickerOpen: true });
+			await mount(tab);
+			await vi.waitFor(() => expect(document.querySelector("[data-model-option]")).not.toBeNull());
+			await act(async () => {
+				[...document.querySelectorAll<HTMLElement>("[data-model-option]")]
+					.find(row => row.querySelector(".truncate")?.textContent === "Sonnet 5.5")
+					?.click();
+				await vi.dynamicImportSettled();
+			});
+			const setModel = commandForTab.mock.calls.map(([, cmd]) => cmd).find(cmd => cmd.type === "set_model");
+			expect(setModel).toMatchObject({ accountId: expected, modelId: sonnet.id });
+		} finally {
+			setFocusedSessionRuntime(null);
+			useTabsStore.getState().reset();
+			useRemoteStore.setState({ state: null });
+			useModelStore.getState().reset();
+		}
+	});
+
 	it("shows error toast and does NOT record selection when sessionReplaced leaves old model or get_state fails (B5)", async () => {
 		const tab = "remote-switch-fail-tab";
 		const account = ACCOUNTS[0];
@@ -931,9 +1014,13 @@ describe("CoordinatorModelPicker", () => {
 
 			async function openWith(
 				accounts: RegisteredAccount[],
-				selection = { accountId: "personal", modelId: OPUS.id },
+				selection: { accountId: string; modelId: string; subProvider?: string } = {
+					accountId: "personal",
+					modelId: OPUS.id,
+				},
+				answer: { ok: boolean; error?: string } = { ok: true },
 			) {
-				setSelection = vi.fn(async () => ({ ok: true }));
+				setSelection = vi.fn(async () => answer);
 				Reflect.set(window, "omp", {
 					accounts: { list: vi.fn(async () => ({ accounts, revision: 1 })) },
 					orchestration: {
@@ -943,7 +1030,9 @@ describe("CoordinatorModelPicker", () => {
 					tabs: { setSelection },
 				});
 				useTabsStore.setState({ activeTabId: "tab-accounts" });
-				useAccountsStore.getState().recordTabSelection("tab-accounts", { ...selection, subProvider: null });
+				useAccountsStore
+					.getState()
+					.recordTabSelection("tab-accounts", { ...selection, subProvider: selection.subProvider ?? null });
 				useUiStore.setState({ modelPickerOpen: true });
 				await mount();
 				await act(async () => {});
@@ -968,6 +1057,29 @@ describe("CoordinatorModelPicker", () => {
 					await vi.dynamicImportSettled();
 				});
 			const picked = () => setSelection.mock.calls.map(([call]) => [call.accountId, call.modelId]);
+			/** A usage row: `windows` as `[kind, used | undefined, status]`. */
+			const usageRow = (
+				accountId: string,
+				windows: Array<[string, number | undefined, string?]>,
+				extra: Record<string, unknown> = {},
+			) => ({
+				accountId,
+				state: { state: "ok" },
+				// The book's `peak` counts every window, a model's own cap too (`usage/book.rs`).
+				peak: windows.some(([, used]) => used !== undefined)
+					? Math.max(...windows.flatMap(([, used]) => (used === undefined ? [] : [used])))
+					: undefined,
+				windows: windows.map(([kind, used, status]) => ({
+					id: kind,
+					kind,
+					label: kind === "model" ? "Fable" : "",
+					used,
+					status: status ?? ((used ?? 0) >= 1 ? "exhausted" : "ok"),
+				})),
+				...extra,
+			});
+			const usage = (entries: object[], device?: string) =>
+				useUsageOverviewStore.setState({ device, overview: { entries } as never });
 
 			it("lists each model once, with no account headers, and an Auto | 개인 | 회사 choice", async () => {
 				await openWith([personal, work]);
@@ -1001,17 +1113,111 @@ describe("CoordinatorModelPicker", () => {
 				expect(picked()).toEqual([["personal", SONNET.id]]);
 				await act(async () => root?.unmount());
 				root = null;
-				useUsageOverviewStore.setState({
-					overview: {
-						entries: [
-							{ accountId: "personal", peak: 1, state: { state: "ok" } },
-							{ accountId: "work", peak: 0.3, state: { state: "ok" } },
-						],
-					} as never,
-				});
+				usage([usageRow("personal", [["five_hour", 1]]), usageRow("work", [["five_hour", 0.3]])]);
 				await openWith([personal, work]);
 				await clickRow("Sonnet 5.5");
 				expect(picked()).toEqual([["work", SONNET.id]]);
+			});
+
+			it("Auto reads the account-wide windows: one model's spent cap keeps the account for another model", async () => {
+				// 개인's Fable cap is used up, its session at 10%: Sonnet still runs on 개인.
+				usage([
+					usageRow("personal", [
+						["five_hour", 0.1],
+						["model", 1],
+					]),
+					usageRow("work", [["five_hour", 0.3]]),
+				]);
+				await openWith([personal, work]);
+				await clickRow("Sonnet 5.5");
+				expect(picked()).toEqual([["personal", SONNET.id]]);
+			});
+
+			it("Auto counts a window exhausted by status alone, with no share reported", async () => {
+				usage([usageRow("personal", [["weekly", undefined, "exhausted"]]), usageRow("work", [["five_hour", 0.5]])]);
+				await openWith([personal, work]);
+				await clickRow("Sonnet 5.5");
+				expect(picked()).toEqual([["work", SONNET.id]]);
+			});
+
+			it("Auto on an OMP sub-provider tab reads that sub-provider's sign-in, not another's", async () => {
+				const sonnet = { id: "claude-sonnet-5-5", name: "Sonnet 5.5", provider: "omp", subProvider: "anthropic" };
+				const ompProfile = (id: string, label: string) =>
+					({
+						...ACCOUNTS[0],
+						id,
+						label,
+						kind: "omp",
+						backend: { kind: "omp" },
+						storage: { kind: "omp_profile", isolated: true },
+						cachedModels: [sonnet, { id: "gpt-6.2", name: "GPT-6.2", provider: "omp", subProvider: "openai" }],
+					}) as RegisteredAccount;
+				// Profile A: OpenAI at 10% (its active sign-in), Anthropic used up. Profile B: Anthropic at 20%.
+				usage([
+					usageRow("omp_a", [["five_hour", 0.1]], { provider: "openai", active: true }),
+					usageRow("omp_a", [["five_hour", 1]], { provider: "anthropic" }),
+					usageRow("omp_b", [["five_hour", 0.2]], { provider: "anthropic", active: true }),
+				]);
+				await openWith([ompProfile("omp_a", "OMP A"), ompProfile("omp_b", "OMP B")], {
+					accountId: "omp_a",
+					modelId: sonnet.id,
+					subProvider: "anthropic",
+				});
+				expect(
+					document.body
+						.querySelector("[data-model-provider-tabs] [aria-selected=true]")
+						?.getAttribute("data-tab-id"),
+				).toBe("omp:anthropic");
+				await clickRow("Sonnet 5.5");
+				expect(setSelection.mock.calls.map(([call]) => [call.accountId, call.subProvider])).toEqual([
+					["omp_b", "anthropic"],
+				]);
+			});
+
+			it("Auto never moves a chat to another endpoint: each endpoint is its own tab, picked explicitly", async () => {
+				const compatible = (id: string, url: string, status: RegisteredAccount["status"]) =>
+					({
+						...ACCOUNTS[0],
+						id,
+						label: id,
+						kind: "direct_api",
+						backend: { kind: "direct_api", provider: "open_ai_compatible" },
+						storage: { kind: "encrypted_secret" },
+						customBaseUrl: url,
+						status,
+						cachedModels: [{ id: "shared-model", name: "Shared Model", provider: "open_ai_compatible" }],
+					}) as RegisteredAccount;
+				const a = compatible("api_a", "https://a.example.com/v1", { state: "needs_auth" });
+				const b = compatible("api_b", "https://b.example.com/v1/", { state: "ready" });
+				await openWith([a, b], { accountId: "api_a", modelId: "shared-model" });
+				const tabs = [...document.body.querySelectorAll("[data-model-provider-tabs] [role=tab]")];
+				expect(tabs.map(tab => tab.querySelector(".truncate")?.textContent)).toEqual([
+					"OpenAI-Compatible API · a.example.com",
+					"OpenAI-Compatible API · b.example.com",
+				]);
+				expect(document.body.querySelector("[data-model-picker-account]")).toBeNull();
+				await clickRow("Shared Model");
+				// A needs signing in again, yet the pick stays on A's server: nothing moves it to B unasked.
+				expect(picked()).toEqual([["api_a", "shared-model"]]);
+				// Reaching B's server is an explicit pick of B's tab.
+				await act(async () => useUiStore.setState({ modelPickerOpen: true }));
+				await act(async () =>
+					document.body
+						.querySelector<HTMLElement>('[data-tab-id="direct_api:open_ai_compatible@https://b.example.com/v1"]')
+						?.click(),
+				);
+				await clickRow("Shared Model");
+				expect(picked().at(-1)).toEqual(["api_b", "shared-model"]);
+			});
+
+			it("a refused move (busy) puts the account choice and list back on the account in use", async () => {
+				await openWith([personal, work], undefined, { ok: false, error: "busy" });
+				await choose("work");
+				expect(picked()).toEqual([["work", OPUS.id]]);
+				expect(heldChoice()).toBe("auto");
+				expect(rowNames()).toEqual(["Opus 5.5", "Fable 5.2", "Sonnet 5.5", "Haiku 5.5"]);
+				expect(accountChoices.size).toBe(0);
+				expect(useAccountsStore.getState().selectionByTab["tab-accounts"]?.accountId).toBe("personal");
 			});
 
 			it("a named account narrows the list, moves the model in use there at once, and runs the next pick", async () => {
@@ -1063,7 +1269,7 @@ describe("CoordinatorModelPicker", () => {
 			it("a chat saved on Claude Code's `default` finds the model it was folded into, not listed first", async () => {
 				const aliased = claude("personal", "Claude Code (개인)", [
 					SONNET,
-					{ ...model("opus", "Opus 5.5"), aliases: ["default"] },
+					{ ...model("claude-opus-5-5", "Opus 5.5"), aliases: ["opus", "default"] },
 				]);
 				Object.assign(aliased, { modelsSource: "live" });
 				await openWith([aliased], { accountId: "personal", modelId: "default" });

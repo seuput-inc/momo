@@ -184,6 +184,16 @@ fn rows(list: &Value, backend: BackendId) -> Rows {
             None
         };
         let mut model = row(id, &provider, v, known.as_ref());
+        // Claude Code runs a row by its resolved model; the name `claude --model` took before (`default`, `opus`)
+        // still names it, so a chat or role saved on that name finds this row.
+        if claude
+            && let Some(value) = v["value"]
+                .as_str()
+                .map(str::trim)
+                .filter(|value| !value.is_empty() && *value != id)
+        {
+            model.aliases.push(value.to_owned());
+        }
         if backend == BackendId::Omp {
             model.sub_provider = Some(provider);
         }
@@ -625,6 +635,25 @@ mod tests {
         );
         assert_eq!(models[0].reasoning_efforts.len(), 5);
         assert_eq!(models[0].service_tiers, Some(vec!["fast".to_owned()]));
+        // The names `claude --model` took before still name the rows: a chat saved on `default` keeps Opus.
+        assert!(models[0].answers_to("default") && models[0].answers_to("opus"));
+        assert!(models[1].answers_to("sonnet") && !models[1].answers_to("default"));
+        // The same with the flagship listed second: its row, wherever it sits, answers to `default`.
+        let later = rows(
+            &json!([
+                {"value": "sonnet", "resolvedModel": "claude-sonnet-5-5", "displayName": "Sonnet 5.5"},
+                {"value": "default", "resolvedModel": "claude-opus-5-5", "displayName": "Default (recommended)",
+                 "description": "Opus 5.5 · Best"},
+                {"value": "opus", "resolvedModel": "claude-opus-5-5", "displayName": "Opus 5.5"},
+            ]),
+            backend,
+        )
+        .unwrap();
+        let ids: Vec<_> = later.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(ids, ["claude-sonnet-5-5", "claude-opus-5-5"]);
+        assert!(later[1].answers_to("default"));
+        assert!(!later[0].answers_to("default"));
+        assert_eq!(later[1].aliases, ["opus", "default"]);
     }
 
     /// A catalog whose flagship is listed only under the alias shows the model's name and keeps an id `claude

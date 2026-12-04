@@ -901,6 +901,8 @@ fn a_stored_claude_default_alias_loads_as_its_model_name() {
         listed.accounts[0].cached_models[0].reasoning_efforts.len(),
         5
     );
+    // A chat or role saved on `default` before the catalog settled still finds Opus.
+    assert!(listed.accounts[0].cached_models[0].answers_to("default"));
     let disk = fs::read_to_string(reg.accounts_file()).unwrap();
     assert!(
         !disk.contains("Default (recommended)"),

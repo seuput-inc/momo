@@ -209,6 +209,9 @@ pub fn effort_variant_of<'a>(
     })
 }
 
+/// The model id Claude Code's recommended alias row takes (`claude --model default`).
+const CLAUDE_DEFAULT_ALIAS: &str = "default";
+
 /// The label Claude Code gives its `default` alias ("Default (recommended)"): no model's name.
 pub(super) fn is_alias_label(name: &str) -> bool {
     let name = name.trim().to_ascii_lowercase();
@@ -298,10 +301,16 @@ pub(super) fn settle_stored_claude_aliases(
     let models = models
         .into_iter()
         .map(|mut m| {
-            if is_alias_label(&m.name)
-                && let Some(name) = claude_name_from_id(&m.id)
-            {
-                m.name = name;
+            if is_alias_label(&m.name) {
+                // Stored before aliases were kept: the row was Claude Code's `default`, whatever id it resolved to.
+                if m.id != CLAUDE_DEFAULT_ALIAS
+                    && !m.aliases.iter().any(|a| a == CLAUDE_DEFAULT_ALIAS)
+                {
+                    m.aliases.push(CLAUDE_DEFAULT_ALIAS.to_owned());
+                }
+                if let Some(name) = claude_name_from_id(&m.id) {
+                    m.name = name;
+                }
             }
             m
         })
@@ -455,19 +464,25 @@ mod tests {
             claude("claude-opus-5-5", "Opus 5.5"),
             claude("claude-sonnet-5-5", "Sonnet 5.5"),
         ];
+        // The row it resolved to answers to `default` again: a chat or role saved on it keeps its model.
+        let defaulted = |id: &str, name: &str| AccountModelDescriptor {
+            aliases: vec!["default".to_owned()],
+            ..claude(id, name)
+        };
         let settled = settle_stored_claude_aliases(stored);
         assert_eq!(
             settled,
             [
-                claude("claude-opus-5-5", "Opus 5.5"),
+                defaulted("claude-opus-5-5", "Opus 5.5"),
                 claude("claude-sonnet-5-5", "Sonnet 5.5")
             ]
         );
+        assert!(settled[0].answers_to("default"));
         assert_eq!(settle_stored_claude_aliases(settled.clone()), settled);
         // The alias alone: named by its id; an id that names no model keeps its label.
         assert_eq!(
             settle_stored_claude_aliases(vec![claude("claude-opus-5-5", "Default (recommended)")]),
-            [claude("claude-opus-5-5", "Opus 5.5")]
+            [defaulted("claude-opus-5-5", "Opus 5.5")]
         );
         assert_eq!(
             settle_stored_claude_aliases(vec![claude("default", "Default (recommended)")]),

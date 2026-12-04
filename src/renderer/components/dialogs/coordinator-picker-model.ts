@@ -8,12 +8,18 @@
  * the usage overview (the rotation `usage/rotation.rs` makes at prompt time), else the first ready one.
  *
  * Tabs: one per Provider CLI and Direct API provider whatever the number of accounts; OMP splits by the sub-provider
- * its models run on (Anthropic, OpenAI, Google, OpenRouter, …), each its own tab.
+ * its models run on (Anthropic, OpenAI, Google, OpenRouter, …), each its own tab. An account on its own endpoint
+ * (`customBaseUrl`) is a tab of its own (the host beside the name when it shares one), so Auto never moves a chat to
+ * another server: the same boundary the core's rotation keeps (`usage/rotation.rs` `scope_matches`).
+ *
+ * Auto reads usage as the rotation does (`usage/rotation.rs`): the account-wide windows only (a model's own cap, such
+ * as Fable's, says nothing about another model), a window `exhausted` with or without a share, and for OMP the
+ * sign-in of the tab's sub-provider.
  */
 
 import { ipcBackendDisplayName, ipcBackendKey } from "../../../shared/account-channels";
 import type { AccountModelDescriptor, RegisteredAccount } from "../../../shared/accounts";
-import type { UsageEntry } from "../../../shared/usage-overview";
+import type { UsageEntry, UsageWindowInfo } from "../../../shared/usage-overview";
 
 /** A provider tab's name: the brand alone (the mark beside it says the rest); else the backend's display name. */
 const PROVIDER_TAB_NAMES: Record<string, string> = {
@@ -51,9 +57,27 @@ export function ompSubProvider(model: AccountModelDescriptor): string {
 	return model.subProvider ?? model.provider;
 }
 
-/** The tab a model sits under: its account's runtime and provider, or for OMP the sub-provider it runs on. */
+/** An account's own endpoint, compared the way a person reads it (no surrounding space or trailing slash). */
+function endpointOf(account: RegisteredAccount): string | undefined {
+	return account.customBaseUrl?.trim().replace(/\/+$/, "") || undefined;
+}
+
+/**
+ * The tab a model sits under: its account's runtime and provider, or for OMP the sub-provider it runs on; an account
+ * on its own endpoint, that endpoint's tab.
+ */
 export function modelTabOf(account: RegisteredAccount, model: AccountModelDescriptor): string {
-	return account.backend.kind === "omp" ? `omp:${ompSubProvider(model)}` : ipcBackendKey(account.backend);
+	const base = account.backend.kind === "omp" ? `omp:${ompSubProvider(model)}` : ipcBackendKey(account.backend);
+	const endpoint = endpointOf(account);
+	return endpoint ? `${base}@${endpoint}` : base;
+}
+
+function hostOf(endpoint: string): string {
+	try {
+		return new URL(endpoint).host || endpoint;
+	} catch {
+		return endpoint;
+	}
 }
 
 export interface PickerTab {
@@ -95,6 +119,12 @@ export function providerTabsOf(accounts: readonly RegisteredAccount[]): PickerTa
 				accounts: [account],
 			});
 		}
+	}
+	// Two endpoints of one provider read apart by their host.
+	const shared = new Set(tabs.filter(tab => tabs.some(other => other !== tab && other.label === tab.label)));
+	for (const tab of shared) {
+		const endpoint = endpointOf(tab.account);
+		if (endpoint) tab.label = `${tab.label} · ${hostOf(endpoint)}`;
 	}
 	return tabs;
 }
@@ -189,34 +219,67 @@ export function shortAccountLabels(tab: PickerTab): Map<string, string> {
 	return names;
 }
 
-/** An account the usage overview says cannot take a turn now: signed out, cooling down or a window used up. */
-function spent(entry: UsageEntry | undefined, now: number): boolean {
-	if (!entry) return false;
-	return entry.state.state === "auth_expired" || (entry.cooldownUntilMs ?? 0) > now || (entry.peak ?? 0) >= 1;
+/** A window that applies to the whole account: not one model's own cap. */
+function accountWide(window: UsageWindowInfo): boolean {
+	return window.kind !== "model";
 }
 
-function usageOf(entries: readonly UsageEntry[] | undefined, accountId: string): UsageEntry | undefined {
-	const own = entries?.filter(entry => entry.accountId === accountId) ?? [];
+function windowSpent(window: UsageWindowInfo): boolean {
+	return window.status === "exhausted" || (window.used ?? 0) >= 1;
+}
+
+/**
+ * An account the usage overview says cannot take a turn now: signed out, cooling down, or an account-wide window used
+ * up (by its share, or by its status where the provider gave no share).
+ */
+function spent(entry: UsageEntry | undefined, now: number): boolean {
+	if (!entry) return false;
+	return (
+		entry.state.state === "auth_expired" ||
+		(entry.cooldownUntilMs ?? 0) > now ||
+		entry.windows.some(window => accountWide(window) && windowSpent(window))
+	);
+}
+
+/** The most used account-wide window's share: the room the rotation ranks by. */
+function accountPeak(entry: UsageEntry | undefined): number | undefined {
+	const used = entry?.windows.filter(accountWide).flatMap(window => (window.used === undefined ? [] : [window.used]));
+	return used && used.length > 0 ? Math.max(...used) : undefined;
+}
+
+/** An account's usage row: for OMP, the sign-in of `subProvider` (its active one first). */
+function usageOf(
+	entries: readonly UsageEntry[] | undefined,
+	accountId: string,
+	subProvider: string | undefined,
+): UsageEntry | undefined {
+	const own =
+		entries?.filter(
+			entry => entry.accountId === accountId && (subProvider === undefined || entry.provider === subProvider),
+		) ?? [];
 	return own.find(entry => entry.active) ?? own[0];
 }
 
 /**
- * The account `auto` runs a model on among `candidates` (the accounts offering it): the one in use while it is ready
- * and has room; else ready before not, room before none, the least used before the more used and before one with no
- * reading, then the listed order.
+ * The account `auto` runs a model on among `candidates` (the accounts of one tab offering it, so one endpoint): the
+ * one in use while it is ready and has room; else ready before not, room before none, the least used before the more
+ * used and before one with no reading, then the listed order. `subProvider` is an OMP tab's.
  */
 export function autoAccount(
 	candidates: readonly RegisteredAccount[],
 	currentAccountId: string | undefined,
 	entries: readonly UsageEntry[] | undefined,
 	now: number,
+	subProvider?: string,
 ): RegisteredAccount | undefined {
+	const usage = (account: RegisteredAccount) => usageOf(entries, account.id, subProvider);
 	const current = candidates.find(account => account.id === currentAccountId);
-	if (current && isReady(current) && !spent(usageOf(entries, current.id), now)) return current;
-	const rank = (account: RegisteredAccount) => {
-		const usage = usageOf(entries, account.id);
-		return [isReady(account) ? 0 : 1, spent(usage, now) ? 1 : 0, usage?.peak ?? Number.POSITIVE_INFINITY];
-	};
+	if (current && isReady(current) && !spent(usage(current), now)) return current;
+	const rank = (account: RegisteredAccount) => [
+		isReady(account) ? 0 : 1,
+		spent(usage(account), now) ? 1 : 0,
+		accountPeak(usage(account)) ?? Number.POSITIVE_INFINITY,
+	];
 	return candidates
 		.map((account, index) => ({ account, index, rank: rank(account) }))
 		.sort((a, b) => a.rank[0] - b.rank[0] || a.rank[1] - b.rank[1] || a.rank[2] - b.rank[2] || a.index - b.index)[0]

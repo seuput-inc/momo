@@ -284,7 +284,9 @@ export function CoordinatorModelPicker() {
 		return held && ready.length > 1 && ready.some(account => account.id === held) ? held : AUTO_ACCOUNT;
 	};
 	const choices = providers.map(tab => choiceOf(tab.id)).join(",");
-	const usageEntries = useUsageOverviewStore(state => (device ? undefined : state.overview?.entries));
+	// The usage of the computer the tab runs on (a paired one's through its link); none while the store still holds
+	// another computer's.
+	const usageEntries = useUsageOverviewStore(state => (state.device === device ? state.overview?.entries : undefined));
 
 	// The account in use leads, so a model is listed in its order and from its catalog.
 	const orderedAccounts = useMemo(
@@ -320,7 +322,13 @@ export function CoordinatorModelPicker() {
 		const chosen = choiceOf(row.tab);
 		return (
 			(chosen === AUTO_ACCOUNT
-				? autoAccount(row.accounts, currentSelection?.accountId, usageEntries, Date.now())
+				? autoAccount(
+						row.accounts,
+						currentSelection?.accountId,
+						usageEntries,
+						Date.now(),
+						providers.find(tab => tab.id === row.tab)?.subProvider,
+					)
 				: row.accounts.find(account => account.id === chosen)) ?? row.accounts[0]
 		);
 	};
@@ -354,11 +362,11 @@ export function CoordinatorModelPicker() {
 	}, [activeIndex]);
 
 	const selectOption = useCallback(
-		/** `stay`: an account choice that moved the model in use keeps the picker open on it. */
-		async (option: CoordinatorOption, stay = false) => {
+		/** `stay`: an account choice that moved the model in use keeps the picker open on it. True once applied. */
+		async (option: CoordinatorOption, stay = false): Promise<boolean> => {
 			if (isStreaming) {
 				toast({ variant: "warning", message: t("modelPicker.switchBusy") });
-				return;
+				return false;
 			}
 			setSwitchingKey(option.key);
 			try {
@@ -392,11 +400,11 @@ export function CoordinatorModelPicker() {
 					} else {
 						toastError({ title: t("modelPicker.failed"), error: res.error ?? "" });
 					}
-					return;
+					return false;
 				}
 				if ("closed" in res && res.closed) {
 					close();
-					return;
+					return true;
 				}
 				recordTabSelection(effectiveTabId, selection);
 				if (!device) {
@@ -416,8 +424,10 @@ export function CoordinatorModelPicker() {
 				}
 				await refreshModelState(effectiveTabId);
 				if (!stay) close();
+				return true;
 			} catch (cause) {
 				toastError({ title: t("modelPicker.failed"), error: cause });
+				return false;
 			} finally {
 				setSwitchingKey(null);
 			}
@@ -440,21 +450,30 @@ export function CoordinatorModelPicker() {
 	 * this tab's and the account offers it, moves there at once (the picker stays open on it).
 	 */
 	const chooseAccount = (tab: PickerTab, value: string) => {
-		accountChoices.set(choiceKey(tab.id), value);
-		setChoiceVersion(version => version + 1);
+		const key = choiceKey(tab.id);
+		const previous = accountChoices.get(key);
+		const hold = (choice: string | undefined) => {
+			if (choice === undefined) accountChoices.delete(key);
+			else accountChoices.set(key, choice);
+			setChoiceVersion(version => version + 1);
+		};
+		hold(value);
 		if (tab.id !== currentTab || !currentModel || !selectedAccount || currentKey === undefined) return;
 		const offering = tab.accounts.filter(account =>
 			findAccountModel(account.cachedModels, currentModel.id, currentModel.subProvider),
 		);
 		const target =
 			value === AUTO_ACCOUNT
-				? autoAccount(offering, selectedAccount.id, usageEntries, Date.now())
+				? autoAccount(offering, selectedAccount.id, usageEntries, Date.now(), tab.subProvider)
 				: offering.find(account => account.id === value);
 		if (!target || target.id === selectedAccount.id) return;
+		// A move the tab refused (busy, signed out) leaves the choice as it was, so the list matches the tab.
 		void selectOption(
 			optionFor({ key: currentKey, tab: tab.id, model: currentModel, accounts: offering }, target),
 			true,
-		);
+		).then(applied => {
+			if (!applied) hold(previous);
+		});
 	};
 	/** The tab whose account choice shows: the one in view with two or more ready accounts, never in a search. */
 	const accountTab = !searching && viewTab && readyOf(viewTab).length > 1 ? viewTab : undefined;
