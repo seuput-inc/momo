@@ -19,26 +19,28 @@ function ref(value: unknown, what: string): string {
 	return value;
 }
 
+export async function autopilotBranchStatus(command: Parameters<LocalHandler>[0]) {
+	const root = command.root;
+	if (typeof root !== "string" || root.length === 0) throw new LocalCommandError("Invalid root.", "invalid_root");
+	const base = ref(command.base, "base branch");
+	const branch = ref(command.branch, "branch");
+	return coreGit<{ ahead: number; behind: number }>(
+		"git.autopilotBranchStatus",
+		{ root, base, branch },
+		0,
+		30_000,
+	).catch((error: unknown) => {
+		throw new LocalCommandError(
+			error instanceof CoreError && error.code === "git_failed"
+				? error.message
+				: `Could not compare ${branch} with ${base}: git failed`,
+			"git_failed",
+		);
+	});
+}
+
 export const handlers: Record<string, LocalHandler> = {
-	autopilot_branch_status: async command => {
-		const root = command.root;
-		if (typeof root !== "string" || root.length === 0) throw new LocalCommandError("Invalid root.", "invalid_root");
-		const base = ref(command.base, "base branch");
-		const branch = ref(command.branch, "branch");
-		return coreGit<{ ahead: number; behind: number }>(
-			"git.autopilotBranchStatus",
-			{ root, base, branch },
-			0,
-			30_000,
-		).catch((error: unknown) => {
-			throw new LocalCommandError(
-				error instanceof CoreError && error.code === "git_failed"
-					? error.message
-					: `Could not compare ${branch} with ${base}: git failed`,
-				"git_failed",
-			);
-		});
-	},
+	autopilot_branch_status: autopilotBranchStatus,
 	autopilot_bridge: async (command, ctx) => {
 		const method = command.method;
 		if (typeof method !== "string" || !BRIDGE_METHODS.includes(method)) {

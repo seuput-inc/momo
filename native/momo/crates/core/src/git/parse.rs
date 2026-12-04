@@ -209,6 +209,7 @@ impl Entries {
 /// Branch and counts from `git status --porcelain=v2 --branch -z --untracked-files=all`.
 #[derive(Serialize, Debug, PartialEq, Default)]
 pub struct Summary {
+    pub ahead: u64,
     pub branch: Option<String>,
     pub staged: u32,
     pub unstaged: u32,
@@ -227,6 +228,8 @@ pub fn status_v2(text: &str) -> Summary {
     while let Some(record) = records.next() {
         if let Some(name) = record.strip_prefix(HEAD) {
             summary.branch = branch_name(name);
+        } else if let Some((ahead, _)) = branch_counts(record) {
+            summary.ahead = ahead;
         } else if record.starts_with("1 ") || record.starts_with("2 ") {
             let bytes = record.as_bytes();
             if bytes.get(2) != Some(&b'.') {
@@ -264,18 +267,17 @@ pub fn branch_headers(text: &str) -> Branch {
             head.branch = branch_name(name);
         } else if let Some(upstream) = record.strip_prefix("# branch.upstream ") {
             head.upstream = Some(upstream.to_owned());
-        } else if let Some(counts) = record.strip_prefix("# branch.ab ") {
-            let parsed = counts
-                .strip_prefix('+')
-                .and_then(|rest| rest.split_once(" -"))
-                .and_then(|(ahead, behind)| Some((digits(ahead)?, digits(behind)?)));
-            if let Some((ahead, behind)) = parsed {
-                head.ahead = ahead;
-                head.behind = behind;
-            }
+        } else if let Some((ahead, behind)) = branch_counts(record) {
+            head.ahead = ahead;
+            head.behind = behind;
         }
     }
     head
+}
+
+fn branch_counts(record: &str) -> Option<(u64, u64)> {
+    let (ahead, behind) = record.strip_prefix("# branch.ab +")?.split_once(" -")?;
+    Some((digits(ahead)?, digits(behind)?))
 }
 
 /// A run of ASCII digits (`\d+`) as its number.
@@ -756,6 +758,7 @@ mod tests {
         assert_eq!(
             status_v2(&text),
             Summary {
+                ahead: 0,
                 branch: Some("feature/x".into()),
                 staged: 3,
                 unstaged: 3,

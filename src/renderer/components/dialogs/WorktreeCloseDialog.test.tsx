@@ -73,7 +73,11 @@ function workOf(...files: string[]) {
 	};
 }
 
-function stubTabs(commandForTab: (tabId: string, command: RpcCommand) => Promise<RpcResponse>): void {
+function stubTabs(
+	commandForTab: (tabId: string, command: RpcCommand) => Promise<RpcResponse>,
+	path = WORKTREE_PATH,
+	branch = "omp/gui/fix",
+): void {
 	Object.assign(window, {
 		omp: {
 			rpc: { commandForTab },
@@ -94,7 +98,8 @@ function stubTabs(commandForTab: (tabId: string, command: RpcCommand) => Promise
 				cwd: MAIN_CHECKOUT,
 				status: "ready",
 				unreadDone: false,
-				worktree: { name: "fix", branch: "omp/gui/fix", baseCwd: MAIN_CHECKOUT, path: WORKTREE_PATH },
+				backend: { kind: "provider_cli", provider: "codex" },
+				worktree: { name: "fix", branch, baseCwd: MAIN_CHECKOUT, path },
 			},
 			{ kind: "agent", id: "b", cwd: MAIN_CHECKOUT, status: "ready", unreadDone: false },
 		],
@@ -305,34 +310,41 @@ describe("WorktreeCloseDialog", () => {
 	});
 
 	it.each([
-		{ dirty: false, button: "worktreeClose.delete" as const },
-		{ dirty: true, button: "worktreeClose.forceDelete" as const },
+		{
+			path: "/home/u/momo/workspaces/app/fix",
+			branch: "momo/fix",
+			dirty: false,
+			button: "worktreeClose.delete" as const,
+		},
+		{ path: WORKTREE_PATH, branch: "omp/gui/fix", dirty: true, button: "worktreeClose.forceDelete" as const },
 	])(
-		"removes the tab's bound worktree, not the directory its session moved to (dirty: $dirty)",
-		async ({ dirty, button }) => {
+		"reads status and removes the Codex tab's bound worktree $path (dirty: $dirty)",
+		async ({ path, branch, dirty, button }) => {
+			const identity = { ...IDENTITY, path, branch };
 			const work = dirty ? workOf("a.txt", "b.txt") : workOf();
 			const commandForTab = vi.fn(async (_tabId: string, command: RpcCommand): Promise<RpcResponse> => {
 				if (command.type === "worktree_remove") return ok(command, { removed: true });
-				if (command.type === "worktree_removal_preview") return ok(command, { identity: IDENTITY, work });
+				if (command.type === "worktree_removal_preview") return ok(command, { identity, work });
 				if (command.type !== "get_git_status") {
 					// Closing the tab hydrates the next one; that is not this dialog's concern.
 					return { type: "response", command: command.type, success: false, error: "not under test" };
 				}
 				const unstaged = dirty ? 2 : 0;
-				return ok(command, { isRepo: true, branch: "omp/gui/fix", staged: 0, unstaged, untracked: 0 });
+				return ok(command, { isRepo: true, branch, staged: 0, unstaged, untracked: 0 });
 			});
-			stubTabs(commandForTab);
+			stubTabs(commandForTab, path, branch);
 			await mountDialog();
+			expect(commandForTab).toHaveBeenCalledWith("a", { type: "get_git_status" });
 			await clickButton(translate(button));
 
 			const removals = commandForTab.mock.calls.filter(([, command]) => command.type === "worktree_remove");
 			expect(removals.map(([, command]) => command)).toEqual([
 				{
 					type: "worktree_remove",
-					path: WORKTREE_PATH,
-					branch: "omp/gui/fix",
+					path,
+					branch,
 					force: dirty,
-					...(dirty ? { approvedIdentity: IDENTITY, approvedWork: work } : {}),
+					...(dirty ? { approvedIdentity: identity, approvedWork: work } : {}),
 				},
 			]);
 		},

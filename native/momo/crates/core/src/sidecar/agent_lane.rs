@@ -2880,6 +2880,34 @@ impl AgentBackend {
             .map_or_else(|| format!("gui-{seq}"), str::to_owned);
 
         match command {
+            // Direct lane callers have the lane's checkout. The desktop command router resolves and validates
+            // an optional nested repository before calling git.status with the host's configured Git runner.
+            "get_git_status" => {
+                if parsed.get("repo").is_some() {
+                    return Err(Fault::new(
+                        "invalid_path",
+                        "A nested Git status needs a validated repository folder",
+                    ));
+                }
+                let cwd = cwd.to_owned();
+                let reply = reply.take();
+                tokio::spawn(async move {
+                    let result = async {
+                        let runner = crate::git::project::default_git_runner().await
+                            .ok_or_else(|| Fault::new("git_missing", "git is not installed or not on PATH"))?;
+                        let git = crate::git::run::Git::new(runner, crate::server::Scope::detached());
+                        let status = crate::git::read::status(&git, &cwd).await?;
+                        Ok(json!({"id": req_id, "type": "response", "command": "get_git_status", "success": true, "data": status}))
+                    }.await;
+                    let _ = inbox.send(super::lane::Msg::AgentCommandDone {
+                        generation,
+                        seq,
+                        reply,
+                        result,
+                    });
+                });
+                Ok(DispatchOutcome::Deferred)
+            }
             // Every field the renderer's `RpcSessionState` requires (src/shared/rpc-types.ts) is present: a snapshot
             // missing one (`todoPhases`) threw in `applySessionState` and skipped the rest of the tab's ready sync.
             // What omp settles in its own session (queue modes, todos, the agents pause) holds its idle value on
@@ -4783,6 +4811,57 @@ mod tests {
                 session.set_state(SessionLifecycleState::Stopped);
                 Ok(())
             })
+        }
+    }
+
+    #[tokio::test]
+    async fn codex_get_git_status_reads_clean_and_dirty_worktree_without_omp() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path().join("repo");
+        let checkout = dir.path().join("worktree");
+        let cwd = checkout.to_str().unwrap();
+        crate::git::repo_at(&repo);
+        crate::git::sh(&repo, &["worktree", "add", "-qb", "task", cwd, "main"]);
+        crate::git::sh(&checkout, &["branch", "--set-upstream-to=main"]);
+        let mut lane = AgentBackend::new(
+            BackendId::ProviderCli(crate::agent::ProviderCliKind::Codex),
+            None,
+            None,
+            None,
+        );
+        for dirty in [false, true] {
+            if dirty {
+                crate::git::sh(&checkout, &["commit", "--allow-empty", "-qm", "ahead"]);
+                std::fs::write(checkout.join("README.md"), "staged").unwrap();
+                crate::git::sh(&checkout, &["add", "README.md"]);
+                std::fs::write(checkout.join("README.md"), "changed again").unwrap();
+                std::fs::write(checkout.join("untracked"), "new").unwrap();
+            }
+            let (inbox, mut events) = mpsc::unbounded_channel();
+            let outcome = lane
+                .dispatch_command(
+                    r#"{"type":"get_git_status","id":"s"}"#,
+                    "codex",
+                    cwd,
+                    1,
+                    1,
+                    0,
+                    inbox,
+                    &mut None,
+                )
+                .unwrap();
+            assert!(matches!(outcome, DispatchOutcome::Deferred));
+            let Some(super::super::lane::Msg::AgentCommandDone { result, .. }) =
+                events.recv().await
+            else {
+                panic!("missing status");
+            };
+            let count = u8::from(dirty);
+            assert_eq!(
+                result.unwrap(),
+                json!({"id":"s","command":"get_git_status","type":"response","success":true,
+                "data":{"isRepo":true,"branch":"task","ahead":count,"staged":count,"unstaged":count,"untracked":count}})
+            );
         }
     }
 

@@ -27,6 +27,7 @@ import type {
 } from "../../shared/rpc-types";
 import { clearAgentWorktrees, listAgentWorktrees } from "../agent-worktrees";
 import type { RpcClient } from "../rpc-client";
+import { autopilotBranchStatus } from "./autopilot";
 import { ompFact, ompLaunch } from "./misc";
 import type { OmpRuntime } from "./types";
 
@@ -64,6 +65,7 @@ function fromDisk(method: string, ...keys: string[]): Answer {
 }
 
 const ROUTES: Record<string, Route> = {
+	autopilot_branch_status: { own: true, answer: autopilotBranchStatus },
 	get_settings_schema: { answer: fromDisk("folder.settingsSchema") },
 	get_settings: { answer: fromDisk("folder.settings", "paths") },
 	set_setting: {},

@@ -1487,6 +1487,8 @@ export interface RpcGitDiff {
 }
 
 export interface RpcGitStatus {
+	/** Commits ahead of upstream. Older paired hosts omit this count. */
+	ahead?: number;
 	isRepo: boolean;
 	branch: string | null;
 	staged: number;

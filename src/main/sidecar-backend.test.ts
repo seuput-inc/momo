@@ -2287,11 +2287,40 @@ describe("a provider CLI tab's host-level commands", () => {
 			expect(made).toMatchObject({ success: true, data: { path: workspace, branch: "momo/ui-probe" } });
 			expect(gitSync(workspace, "branch", "--show-current")).toBe("momo/ui-probe");
 			const legacy = await stockShapedWorktree(repo, join(home, ".omp", "wt"), "gui-legacy");
-			const claude = clientOf(readyTab(repo, CLAUDE));
-			const target = { path: legacy.path, branch: legacy.branch };
-			expect(await claude.command({ type: "worktree_removal_preview", ...target })).toMatchObject({ success: true });
-			expect(await claude.command({ type: "worktree_remove", ...target })).toMatchObject({ success: true });
-			expect(await pathExists(legacy.path)).toBe(false);
+			for (const backend of [
+				CODEX_BACKEND,
+				CLAUDE,
+				ANTIGRAVITY,
+				{ kind: "direct_api", provider: "anthropic" },
+			] as const) {
+				const tab = clientOf(readyTab(workspace, backend));
+				expect(await tab.command({ type: "get_git_status" })).toMatchObject({
+					success: true,
+					data: { isRepo: true, branch: "momo/ui-probe", staged: 0, unstaged: 0, untracked: 0 },
+				});
+			}
+			expect(
+				await codex.command({ type: "autopilot_branch_status", root: repo, base: "HEAD", branch: "momo/ui-probe" }),
+			).toMatchObject({
+				success: true,
+				data: { ahead: 0, behind: 0 },
+			});
+			// The shared Changes handlers also enforce the same nested-repository boundary on a standalone tab.
+			const outside = { type: "get_git_changes", repo: "../outside" } as const;
+			expect(await codex.command(outside)).toMatchObject({
+				success: false,
+				code: "invalid_path",
+			});
+			for (const target of [{ path: workspace, branch: "momo/ui-probe" }, legacy]) {
+				const tab = clientOf(readyTab(target.path, CLAUDE));
+				expect(await tab.command({ type: "get_git_status" })).toMatchObject({
+					success: true,
+					data: { branch: target.branch },
+				});
+				expect(await tab.command({ type: "worktree_removal_preview", ...target })).toMatchObject({ success: true });
+				expect(await tab.command({ type: "worktree_remove", ...target })).toMatchObject({ success: true });
+				expect(await pathExists(target.path)).toBe(false);
+			}
 			expect(laneCommands()).toEqual([]);
 		} finally {
 			coreState.real.core = null;

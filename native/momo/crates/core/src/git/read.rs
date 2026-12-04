@@ -712,7 +712,7 @@ mod tests {
         let status = serde_json::to_value(status(&git, cwd).await.unwrap()).unwrap();
         assert_eq!(
             status,
-            serde_json::json!({ "isRepo": false, "branch": null, "staged": 0, "unstaged": 0, "untracked": 0 })
+            serde_json::json!({ "isRepo": false, "branch": null, "ahead": 0, "staged": 0, "unstaged": 0, "untracked": 0 })
         );
         let one = fingerprint(&git, cwd, None).await.unwrap().fingerprint;
         assert_eq!(fingerprint(&git, cwd, None).await.unwrap().fingerprint, one);

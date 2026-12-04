@@ -253,7 +253,7 @@ fn find_git_bin(path_env: &str) -> Option<String> {
     None
 }
 
-async fn default_git_runner() -> Option<Runner> {
+pub(crate) async fn default_git_runner() -> Option<Runner> {
     let mut env: BTreeMap<String, String> = crate::tools::ipc::spawn_env_map()
         .await
         .into_iter()

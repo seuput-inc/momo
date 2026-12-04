@@ -43,7 +43,7 @@ import { withoutFrameBookkeeping } from "./frame-bookkeeping";
 import { mainT } from "./i18n";
 import { localHandlerFor, localResponse, runLocalCommand } from "./local";
 import { type AgentHostContext, agentHostCommand } from "./local/agent-host";
-import { workspaceWorktrees } from "./local/git";
+import { workspaceGit } from "./local/git";
 import { promptHistoryWithoutOmp, switchAccountForModel } from "./local/settings";
 import { type BridgeClient, type LocalCommandContext, LocalCommandError, type OmpRuntime } from "./local/types";
 import { nativeBinPath } from "./native-bin";
@@ -2081,9 +2081,9 @@ export class SidecarManager extends EventEmitter {
 			send: (command, timeoutMs, signal) => this.#command(command, timeoutMs, signal),
 			local: (command, timeoutMs) => {
 				if (event.executionHost === "agent") {
-					if (Object.hasOwn(workspaceWorktrees, command.type)) {
+					if (Object.hasOwn(workspaceGit, command.type)) {
 						return localResponse(command, () =>
-							workspaceWorktrees[command.type](command, {
+							workspaceGit[command.type](command, {
 								cwd: this.cwd,
 								worktreeWait: frame => this.emit("worktreeWait", frame),
 							}),

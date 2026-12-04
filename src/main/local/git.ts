@@ -83,7 +83,7 @@ function prListFilter(raw: unknown): RpcPrListFilter {
 async function withWorktreeWait<T>(
 	requestId: string | undefined,
 	step: WorktreeWaitFrame["step"],
-	ctx: WorktreeContext,
+	ctx: GitContext,
 	run: (waitId?: string) => Promise<T>,
 ): Promise<T> {
 	if (!requestId || requestId.length > 100 || !ctx.worktreeWait) return run();
@@ -100,11 +100,11 @@ async function withWorktreeWait<T>(
 	}
 }
 
-type WorktreeContext = Pick<LocalCommandContext, "cwd" | "worktreeWait">;
-export const workspaceWorktrees: Record<
-	string,
-	(command: Parameters<LocalHandler>[0], ctx: WorktreeContext) => Promise<unknown>
-> = {
+type GitContext = Pick<LocalCommandContext, "cwd" | "worktreeWait">;
+type GitHandler<C extends GitContext = GitContext> = (command: Parameters<LocalHandler>[0], ctx: C) => Promise<unknown>;
+
+/** Checkout operations need the host folder and progress events, on every backend. */
+export const workspaceGit: Record<string, GitHandler> = {
 	worktree_create: (command, ctx) => {
 		const requestId = str(command.requestId);
 		return withWorktreeWait(requestId, "create", ctx, waitId =>
@@ -185,10 +185,6 @@ export const workspaceWorktrees: Record<
 			if (!mine) throw new LocalCommandError(`No saved worktree ${id} in this repository.`, "not_saved");
 			return restoreSavedWorktree(id, savedWorktreeStore());
 		}),
-};
-
-export const handlers: Record<string, LocalHandler> = {
-	...workspaceWorktrees,
 	get_git_status: (_command, ctx) => getGitStatus(ctx.cwd),
 	get_git_changes: (_command, ctx) => getGitChanges(ctx.cwd),
 	// The work board's "Not in main yet" row: a session branch's commits and uncommitted work (git/unlanded.ts).
@@ -208,9 +204,6 @@ export const handlers: Record<string, LocalHandler> = {
 	get_git_compare: (_command, ctx) => getGitCompare(ctx.cwd),
 	get_git_image: (command, ctx) => getGitImage(ctx.cwd, str(command.path) ?? "", str(command.against)),
 	git_set_base: (command, ctx) => scm.setBase(ctx.cwd, str(command.base) ?? null),
-	// A name for a new task from its first prompt, by the session's title model (bridge modes/auto-title-engine.ts).
-	worktree_name_suggest: (command, ctx) =>
-		ctx.bridge.request("suggest_title", { text: (str(command.text) ?? "").slice(0, 4000) }),
 	pr_repo: (_command, ctx) => prRepo(ctx.cwd),
 	// Agents › GitHub: issues, Actions, releases, notifications, repositories (request validated in github.ts).
 	github: (command, ctx) => githubCommand(ctx.cwd, command.request, command.background === true),
@@ -227,7 +220,6 @@ export const handlers: Record<string, LocalHandler> = {
 	pr_get: (command, ctx) =>
 		prGet(ctx.cwd, { number: Number(command.number), background: command.background === true }),
 	pr_diff: (command, ctx) => prDiff(ctx.cwd, { number: Number(command.number), path: str(command.path) ?? "" }),
-	pr_draft: (command, ctx) => prDraft(ctx.cwd, ctx.omp, { base: str(command.base), head: str(command.head) }),
 	pr_create: (command, ctx) =>
 		prCreate(ctx.cwd, {
 			title: str(command.title) ?? "",
@@ -236,7 +228,6 @@ export const handlers: Record<string, LocalHandler> = {
 			head: str(command.head),
 			draft: command.draft === true,
 		}),
-	pr_checkout: (command, ctx) => prCheckout(ctx.cwd, { number: Number(command.number) }, ctx.bridge),
 	pr_merge: (command, ctx) =>
 		prMerge(ctx.cwd, {
 			number: Number(command.number),
@@ -263,7 +254,6 @@ export const handlers: Record<string, LocalHandler> = {
 	git_discard: (command, ctx) => scm.discard(ctx.cwd, Array.isArray(command.paths) ? command.paths : []),
 	git_commit: (command, ctx) =>
 		scm.commit(ctx.cwd, { message: str(command.message) ?? "", amend: command.amend === true }),
-	git_commit_message: (_command, ctx) => scm.commitMessage(ctx.cwd, ctx.omp),
 	git_last_commit_message: (_command, ctx) => scm.lastCommitMessage(ctx.cwd),
 	git_undo_commit: (_command, ctx) => scm.undoCommit(ctx.cwd),
 	git_remote: (command, ctx) =>
@@ -348,7 +338,6 @@ const NESTED_COMMANDS = [
 	"git_unstage",
 	"git_discard",
 	"git_commit",
-	"git_commit_message",
 	"git_last_commit_message",
 	"git_undo_commit",
 	"git_remote",
@@ -376,11 +365,21 @@ async function nestedFolder(cwd: string, repo: unknown): Promise<string> {
 	return folder;
 }
 
-for (const type of NESTED_COMMANDS) {
-	const handler = handlers[type];
-	if (!handler) continue;
-	handlers[type] = async (command, ctx) =>
+function forRepository<C extends GitContext>(handler: GitHandler<C>): GitHandler<C> {
+	return async (command, ctx) =>
 		command.repo === undefined
 			? handler(command, ctx)
 			: handler(command, { ...ctx, cwd: await nestedFolder(ctx.cwd, command.repo) });
 }
+
+for (const type of NESTED_COMMANDS) workspaceGit[type] = forRepository(workspaceGit[type]);
+
+export const handlers: Record<string, LocalHandler> = {
+	...workspaceGit,
+	// A name for a new task from its first prompt, by the session's title model (bridge modes/auto-title-engine.ts).
+	worktree_name_suggest: (command, ctx) =>
+		ctx.bridge.request("suggest_title", { text: (str(command.text) ?? "").slice(0, 4000) }),
+	pr_draft: (command, ctx) => prDraft(ctx.cwd, ctx.omp, { base: str(command.base), head: str(command.head) }),
+	pr_checkout: (command, ctx) => prCheckout(ctx.cwd, { number: Number(command.number) }, ctx.bridge),
+	git_commit_message: forRepository<LocalCommandContext>((_command, ctx) => scm.commitMessage(ctx.cwd, ctx.omp)),
+};
