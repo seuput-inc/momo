@@ -224,8 +224,53 @@ pub fn key_for(path: &str, windows: bool) -> String {
     key
 }
 
+/// A project folder's key on this computer. On Unix an existing folder is keyed by its real path, as the app lists a
+/// folder since v0.7.5 (`canonicalCwd`): v0.7.4 stored `/tmp/x` as the person reached it, and the `/private/tmp/x`
+/// the app sends now must still be that profile's, never a second folder another profile could claim. A missing or
+/// unreadable folder keeps its path; Windows keeps the spelling (`canonicalCwd` does not resolve there).
 fn key(path: &str) -> String {
+    #[cfg(unix)]
+    if Path::new(path).is_absolute()
+        && let Ok(real) = std::fs::canonicalize(path)
+        && let Some(real) = real.to_str()
+    {
+        return key_for(real, false);
+    }
     key_for(path, cfg!(windows))
+}
+
+/// A profile's stored folders by their real paths, written back by the caller: a folder v0.7.4 stored through a symlink
+/// (`/tmp/x`) is matched by `key` only while the link resolves, so once the link is deleted the profile would hold a
+/// dead path and another profile could claim the real folder. An entry already listed by its real path absorbs the
+/// linked one (both worktree lists, the earlier claim). A folder that does not resolve keeps its path.
+fn real_paths(projects: &mut Vec<OwnedProject>) {
+    #[cfg(unix)]
+    {
+        let mut merged: Vec<OwnedProject> = Vec::with_capacity(projects.len());
+        for mut entry in std::mem::take(projects) {
+            if Path::new(&entry.path).is_absolute()
+                && let Ok(real) = std::fs::canonicalize(&entry.path)
+                && let Some(real) = real.to_str()
+            {
+                entry.path = real.to_string();
+            }
+            match merged
+                .iter_mut()
+                .find(|kept| key(&kept.path) == key(&entry.path))
+            {
+                Some(kept) => {
+                    kept.claimed_at = kept.claimed_at.min(entry.claimed_at);
+                    let all: BTreeSet<String> =
+                        kept.worktrees.drain(..).chain(entry.worktrees).collect();
+                    kept.worktrees = all.into_iter().collect();
+                }
+                None => merged.push(entry),
+            }
+        }
+        *projects = merged;
+    }
+    #[cfg(not(unix))]
+    let _ = projects;
 }
 
 /// A folder's last name, as two folders' names compare.
@@ -542,6 +587,7 @@ impl<'w> Profiles<'w> {
         }
         let mut mine = self.projects(&registry.active)?;
         let before = mine.clone();
+        real_paths(&mut mine);
         let mut foreign = Vec::new();
         let mut seen = BTreeSet::new();
         for path in paths.iter().filter(|path| valid_project(path)) {

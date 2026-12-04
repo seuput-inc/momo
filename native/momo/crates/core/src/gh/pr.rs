@@ -275,8 +275,19 @@ pub struct BranchPr {
 }
 
 /// The PR whose head is `branch` in the checkout's repository, none when it has none.
+/// A checkout no GitHub repository backs (no git, or no GitHub remote) has no pull request. A row's background read
+/// answers none for it instead of failing, as `availability` does for the PR Center: every non-GitHub repository's
+/// rows asked again and again and each failure was logged (`ipc.core.failed` `no_github_remote`, v0.7.4).
+fn without_github(fault: &Fault) -> bool {
+    matches!(fault.code.as_ref(), "not_a_repo" | "no_github_remote")
+}
+
 pub async fn for_branch(tools: &Tools, cwd: &str, branch: &str) -> Result<Option<BranchPr>, Fault> {
-    let found = repo(tools, cwd).await?;
+    let found = match repo(tools, cwd).await {
+        Ok(found) => found,
+        Err(fault) if without_github(&fault) => return Ok(None),
+        Err(fault) => return Err(fault),
+    };
     let fields = format!("{LIST_FIELDS},state");
     let args = [
         "pr",
@@ -1229,6 +1240,22 @@ mod tests {
                 .map(|file| file.path)
                 .collect();
             assert_eq!(&got, want, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn a_checkout_without_github_has_no_pull_request_rather_than_a_failure() {
+        assert!(without_github(&Fault::new(
+            "no_github_remote",
+            "No GitHub remote for /r"
+        )));
+        assert!(without_github(&Fault::new(
+            "not_a_repo",
+            "Not a git repository: /r"
+        )));
+        // Whatever gh itself could not do still fails: the row's reader backs off and asks again later.
+        for code in ["gh_missing", "gh_unauthenticated", "gh_paused", "cancelled"] {
+            assert!(!without_github(&Fault::new(code, "x")), "{code}");
         }
     }
 

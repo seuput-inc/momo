@@ -162,6 +162,7 @@ src/main/bridge-momo-roles-stock.test.ts	tooling	-	Vitest suite: holds review at
 src/main/bridge-output-style.test.ts	tooling	-	Vitest suite: gui-bridge output style.
 src/main/bridge-prompt-origin.test.ts	tooling	-	Vitest suite: prompt origin journal.
 src/main/bridge-prompt-sections.test.ts	tooling	-	Vitest suite: gui-bridge turn prompt sections.
+src/main/bridge-prompt-template-args.test.ts	tooling	-	Vitest suite: the Prompts page's inline-argument hint, read off the installed omp's template expansion.
 src/main/bridge-provider-logout-stock.test.ts	tooling	-	Vitest suite: removes every stored account of that provider and no other provider's.
 src/main/bridge-pstack.test.ts	tooling	-	Vitest suite: pstackVariant.
 src/main/bridge-quit-journal.test.ts	tooling	-	Vitest suite: the tool calls a quit waits for.
@@ -214,6 +215,7 @@ src/main/bridge-visuals.test.ts	tooling	-	Vitest suite: gui-bridge diagram instr
 src/main/bridge-waste-guards-stock.test.ts	tooling	-	Vitest suite: refuses a ready.log that cannot match at once, without running the command.
 src/main/bridge-waste-guards.test.ts	tooling	-	Vitest suite: ready.log that can never match.
 src/main/bridge-xdev-notice.test.ts	tooling	-	Vitest suite: xdev mount notice dedupe.
+src/main/canonical-cwd.test.ts	tooling	-	Vitest suite: canonicalCwd resolves a symlinked folder and keeps missing paths, broken symlinks and Windows spellings.
 src/main/canonical-cwd.ts	mixed	1	directoryExists calls fs.stat for session opens and moves. The pool still needs canonicalCwd synchronously when constructing a local sidecar; Windows keeps the original spelling.
 src/main/checkout-claims-journal.test.ts	tooling	-	Vitest suite: the claims journal.
 src/main/checkout-claims.test.ts	tooling	-	Vitest suite: shared-checkout claims under generated sequences.

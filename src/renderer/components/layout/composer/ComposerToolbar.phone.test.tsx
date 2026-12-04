@@ -267,6 +267,59 @@ describe("phone toolbar", () => {
 		expect(q("[data-model-chip] [data-provider-mark]")).not.toBeNull();
 	});
 
+	// A second Claude API key in OMP is its own numbered provider (`anthropic-api-key-2`): the same mark and the same name.
+	it.each(["anthropic", "anthropic-api-key-2"])(
+		"draws an OMP account's model by its provider's mark and drops the brand word that mark draws (%s)",
+		async route => {
+			const { useAccountsStore } = await import("../../../stores/accounts");
+			const { useOrchestrationStore } = await import("../../../stores/orchestration");
+			const previous = Reflect.get(window, "omp") as unknown as Record<string, unknown>;
+			const sonnet = {
+				id: "claude-sonnet-5-5",
+				name: "Claude Sonnet 5.5",
+				provider: route,
+				subProvider: route,
+			};
+			const omp = {
+				id: "acct_omp",
+				kind: "omp",
+				backend: { kind: "omp" },
+				label: "OMP",
+				enabled: true,
+				identity: {},
+				storage: { kind: "omp_profile", isolated: false },
+				customBaseUrl: null,
+				cachedModels: [sonnet],
+				status: { state: "ready" },
+				createdAtMs: 1,
+				updatedAtMs: 1,
+				lastVerifiedAtMs: 1,
+			};
+			Reflect.set(window, "omp", {
+				...previous,
+				accounts: { list: vi.fn(async () => ({ accounts: [omp], revision: 1 })) },
+				orchestration: {
+					get: vi.fn(async () => ({ config: useOrchestrationStore.getState().config, revision: 1 })),
+				},
+			});
+			try {
+				await render();
+				await act(async () => {});
+				const chip = q("button[data-model-chip]");
+				// "Claude So…" in the phone's 6 em: the mark says Claude, so the name keeps model and version.
+				expect(chip?.querySelector(".omp-composer-model-label")?.textContent).toBe("Sonnet 5.5");
+				expect(chip?.querySelector("[data-omp-badge]")).not.toBeNull();
+				expect(chip?.querySelector("[data-provider-mark='anthropic']")).not.toBeNull();
+				// The tooltip and the accessible name keep the whole name.
+				expect(chip?.querySelector(".sr-only")?.textContent).toContain("Claude Sonnet 5.5");
+			} finally {
+				Reflect.set(window, "omp", previous);
+				useAccountsStore.getState().reset();
+				useOrchestrationStore.getState().reset();
+			}
+		},
+	);
+
 	it("keeps the + sheet from taking focus (its overlay cancels mousedown too)", async () => {
 		await render();
 		await act(async () => plus().click());

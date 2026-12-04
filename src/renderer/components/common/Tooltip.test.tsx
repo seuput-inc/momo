@@ -139,4 +139,28 @@ describe("Tooltip", () => {
 			resetShellModeForTests();
 		}
 	});
+
+	it("keeps its full size inside the screen's edge, not the smaller box it enters at", async () => {
+		const trigger = await mount();
+		Object.defineProperty(window, "innerWidth", { configurable: true, value: 390 });
+		Object.defineProperty(window, "innerHeight", { configurable: true, value: 844 });
+		// An info glyph at a phone's right edge, and a bubble drawn mid-entrance at 0.96 of its 288 px.
+		vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+			if (this === trigger)
+				return { left: 360, right: 380, top: 400, bottom: 420, width: 20, height: 20 } as DOMRect;
+			return { left: 0, right: 276.48, top: 0, bottom: 28.8, width: 276.48, height: 28.8 } as DOMRect;
+		});
+		Object.defineProperty(HTMLElement.prototype, "offsetWidth", { configurable: true, get: () => 288 });
+		Object.defineProperty(HTMLElement.prototype, "offsetHeight", { configurable: true, get: () => 30 });
+		try {
+			await fire(trigger, "focusin");
+			const frame = bubble()?.parentElement as unknown as HTMLElement;
+			const left = Number.parseFloat(frame.style.left);
+			expect(left + 288).toBeLessThanOrEqual(390 - 8);
+			expect(left).toBeGreaterThanOrEqual(8);
+		} finally {
+			Reflect.deleteProperty(HTMLElement.prototype, "offsetWidth");
+			Reflect.deleteProperty(HTMLElement.prototype, "offsetHeight");
+		}
+	});
 });

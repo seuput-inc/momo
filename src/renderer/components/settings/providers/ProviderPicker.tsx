@@ -53,6 +53,9 @@ export function ProviderPicker({
 	const t = useT();
 	const [query, setQuery] = useState("");
 	const { providers, loading, loginReady } = catalog;
+	// No list was read (it failed, or no omp answers yet): nothing can be said about what is connected, so the picker
+	// never claims every provider is (the failure notice beside it says why).
+	const unread = providers.length === 0 && (catalog.error !== null || !catalog.sidecarReady);
 	const canConnect = loginReady && !login.busy;
 	const searching = query.trim().length > 0;
 	const featured = searching ? [] : featuredCards(providers, showConnectedFeatured);
@@ -89,7 +92,7 @@ export function ProviderPicker({
 			)}
 			{loading && providers.length === 0 ? (
 				<SkeletonRows className="py-2" label={t("providerList.loading")} widths={[60, 44, 70, 52]} />
-			) : available.length === 0 && featured.length === 0 ? (
+			) : unread ? null : available.length === 0 && featured.length === 0 ? (
 				<EmptyState
 					actions={
 						onAddCustom && (

@@ -182,6 +182,7 @@ import { Autopilot, type AutopilotCommand, type AutopilotNotice } from "./autopi
 import { routeHostAutopilotNotice } from "./autopilot-notice-route";
 import { localBotChatOpener } from "./bot-chat-tab";
 import { type HostBots, type ItemFeedViewers, setBotQuietFolders, setBotsState } from "./bots";
+import { canonicalCwd } from "./canonical-cwd";
 import {
 	CHECKOUT_PEERS_SWEEP_MS,
 	type CheckoutMember,
@@ -282,7 +283,7 @@ import {
 	type TabPortSelectionPayload,
 } from "./tab-account-selection";
 import { closeWindowTab, type TabReleaseDeps } from "./tab-release";
-import { type SessionFolderState, type SpawnTabRemote, sessionFolderState, spawnTabForWindow } from "./tab-spawn";
+import { newWindowSession, type SessionFolderState, type SpawnTabRemote, spawnTabForWindow } from "./tab-spawn";
 import { TERMINAL_READ_TOOL } from "./terminal/agent-tool";
 import { closeTabTerminals, readTabTerminals, registerTerminalIpc } from "./terminal/ipc";
 import { parseTrackersAccountsRequest, parseTrackersRequest, type TrackerAccounts } from "./tracker-accounts";
@@ -660,6 +661,12 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 	/** Reconstructs an `IpcCaller` from the caller metadata forwarded by `momo-core`'s `IpcPort`. */
 	const callerFromPort = (call: CoreIpcPortCall): IpcCaller => callerFromCorePort(call, deps.webPages);
 
+	// Every port bound here closes on `will-quit` through one listener: one each (23 ports) put `app` at 33 `will-quit`
+	// listeners at startup, past its bound of 32 (index.ts), and logged `MaxListenersExceededWarning` on every launch.
+	const boundPorts: CorePort[] = [];
+	app.once("will-quit", () => {
+		for (const port of boundPorts) port.close();
+	});
 	const bindCorePort = (rpcMethod: string, handlers: PortHandlers): CorePort => {
 		const port = new CorePort(handlers);
 		const connect = () => {
@@ -669,7 +676,7 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 		};
 		connect();
 		core().on("ready", connect);
-		app.once("will-quit", () => port.close());
+		boundPorts.push(port);
 		return port;
 	};
 
@@ -2693,9 +2700,10 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 					: undefined;
 			await deleteStoredSession(payload.sessionPath, deviceOf(payload.device), false, nativeTarget);
 		},
+		// A stored file, or the conversation id of a tab on another backend (named in the tab that runs it).
 		rename: async (call: CoreIpcPortCall) => {
 			const payload = call.args?.[0] as IpcSessionsRenamePayload;
-			if (typeof payload.sessionPath !== "string" || !payload.sessionPath.endsWith(".jsonl")) {
+			if (!isDeletableSessionPath(payload.sessionPath)) {
 				throw codedError("invalid_session_path", "Invalid session path");
 			}
 			const device = deviceOf(payload.device);
@@ -2712,9 +2720,10 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 			// The title is in the host's journal now: the next read of its list (the renamer's own) reads it, not the copy before.
 			remoteDevices.hostSessionsStale(device);
 		},
+		// Only an omp file moves; another backend's conversation id is refused as that (`native_session_unsupported`).
 		move: async (call: CoreIpcPortCall): Promise<string> => {
 			const payload = call.args?.[0] as IpcSessionsMovePayload;
-			if (typeof payload.sessionPath !== "string" || !payload.sessionPath.endsWith(".jsonl")) {
+			if (!isDeletableSessionPath(payload.sessionPath)) {
 				throw codedError("invalid_session_path", "Invalid session path");
 			}
 			const device = deviceOf(payload.device);
@@ -2739,7 +2748,7 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 			const payload = call.args?.[0] as IpcSessionsHandOffPayload;
 			const win = caller.win ?? windowManager.getTargetWindow();
 			if (!win) throw new Error("No window to show the handed-over session");
-			if (typeof payload.sessionPath !== "string" || !payload.sessionPath.endsWith(".jsonl"))
+			if (!isDeletableSessionPath(payload.sessionPath))
 				throw codedError("invalid_session_path", "Invalid session path");
 			const named = typeof payload.device === "string" ? payload.device.trim() : "";
 			const host = remoteDevices
@@ -2797,39 +2806,14 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 			// The new window's sidecar must spawn with the target file's kind, or the
 			// boot-time switch_session hits the agent-side kind guard and the pool
 			// entry would lie about its kind (I1).
-			const kind = sessionPath
-				? device
-					? await remoteKindFor(device, sessionPath)
-					: await sessionIndex.kindFor(sessionPath)
-				: undefined;
-			const requested = typeof payload?.cwd === "string" && payload.cwd.length > 0 ? payload.cwd : undefined;
-			// A chat runs outside any project, in the default workspace.
-			const cwd =
-				kind === "chat"
-					? device
-						? await remoteDefaultWorkspace(device)
-						: await defaultWorkspace()
-					: (requested ??
-						cwdOnDevice(deps, caller, device) ??
-						(device ? await remoteDefaultWorkspace(device) : await deps.initialCwd()));
-			// Its boot switch_session runs in the window's omp, which stock refuses for a session recorded in another
-			// folder: a stored session's window starts where its file says (tab-spawn.ts' rule), never elsewhere.
-			const folder =
-				sessionPath && kind !== "chat"
-					? device
-						? await spawnRemote.sessionFolder?.(device, sessionPath, false).catch(() => null)
-						: await sessionFolderState(
-								{ recordedCwd: path => sessionIndex.recordedCwd(path), savedWorktrees: savedWorktreesForSpawn },
-								sessionPath,
-								false,
-							)
-					: null;
-			if (folder?.missing)
-				throw codedError(
-					"session_folder_missing",
-					`The folder this session belongs in no longer exists: ${folder.folder}`,
-				);
-			return (await deps.spawnWindow(folder?.folder ?? cwd, sessionPath, kind, device)) !== null;
+			const { cwd, kind } = await newWindowSession(agentSpawnDeps, {
+				sessionPath,
+				device,
+				kind: payload?.kind === "chat" || payload?.kind === "agent" ? payload.kind : undefined,
+				cwd: typeof payload?.cwd === "string" && payload.cwd.length > 0 ? payload.cwd : undefined,
+				callerCwd: cwdOnDevice(deps, caller, device),
+			});
+			return (await deps.spawnWindow(cwd, sessionPath, kind, device)) !== null;
 		},
 		// The all-sessions board in a window of its own (Orca's pop-out dashboard): a new window on its usual start tab
 		// that opens on the board page.
@@ -3563,7 +3547,8 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 			});
 			if (result.canceled || !result.filePaths[0]) return null;
 
-			const cwd = result.filePaths[0];
+			// The folder's real path, as every tab's cwd (`canonical-cwd.ts`): `/tmp/x` and `/private/tmp/x` are one project.
+			const cwd = canonicalCwd(result.filePaths[0]);
 			prefsStore.set("lastProject", cwd);
 			// Per-window project switch: restart only this window's sidecar and keep
 			// the window record in sync (menu "New Window" reads cwd from it).
@@ -3581,10 +3566,12 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 		setProject: async (call: CoreIpcPortCall) => {
 			const caller = callerFromPort(call);
 			const payload = call.args?.[0] as { cwd?: string } | undefined;
-			const cwd = payload?.cwd;
-			if (typeof cwd !== "string" || cwd.length === 0) return false;
+			const asked = payload?.cwd;
+			if (typeof asked !== "string" || asked.length === 0) return false;
 			const target = targetFor(deps, caller);
 			if (!target) return false;
+			// A paired host's folder is its own spelling; this computer's is its real path, as every tab's cwd.
+			const cwd = target.device ? asked : canonicalCwd(asked);
 			if (target.device) {
 				try {
 					await remoteDevices.request(target.device, "fs.listDirs", { path: cwd });

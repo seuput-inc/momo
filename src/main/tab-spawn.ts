@@ -32,15 +32,21 @@
  * its resume handle records, refused when gone like a stock file's. On a paired host the backend and handle ride the
  * host's `tab.open`, which checks them and the folder there.
  *
+ * A paired host's conversation id with no handle (its row for a tab one of its windows runs on another backend) names
+ * no stock file either: the host's `tab.open` resolves it to the tab that holds it there (a view), the one it closed
+ * for this device, or refuses it (`session_not_open`), so no file kind or folder is looked up for it. This computer's
+ * own such id is looked up as a stock file, which the stock worker refuses.
+ *
  * A chat tab is a full agent outside any project: whatever the caller's
  * folder, it always runs in the GUI-owned default workspace (the host's for
  * a remote tab), exactly like an explicit `defaultWorkspace` request.
  */
 
+import { parseIpcAgentBackendId } from "../shared/agent-backend-channels";
 import type { SavedWorktree } from "../shared/disk-care";
 import { codedError } from "../shared/ipc-error-codes";
 import type { IpcSavedFolder, IpcSpawnTabPayload, IpcSpawnTabResult, SessionKind } from "../shared/ipc-types";
-import { nativeCliResume } from "../shared/native-session";
+import { isNativeSessionId, nativeCliResume } from "../shared/native-session";
 import { isWslSessionRef, requireFileSession } from "../shared/wsl-session-ref";
 import { canonicalCwd, directoryExists } from "./canonical-cwd";
 import type { SessionIndex } from "./session-index";
@@ -141,8 +147,23 @@ export async function spawnTabForWindow(
 	const registeredGuest = sessionPath !== undefined && isWslSessionRef(sessionPath);
 	let kind: SessionKind = payload?.kind === "chat" ? "chat" : "agent";
 	let home: string | undefined;
+	// A backend this build does not know is refused, never handed on: the core would start an OMP session instead.
+	const backend = payload?.backend === undefined ? undefined : parseIpcAgentBackendId(payload.backend);
+	if (payload?.backend !== undefined && !backend)
+		throw codedError("invalid_agent_backend", "Unknown agent backend for this tab.");
 	// A closed non-OMP tab's conversation id with its handle: on a paired device, its host checks the same again.
-	const cliResume = sessionPath ? nativeCliResume(payload.backend, payload.resumeHandle, sessionPath) : null;
+	const cliResume = sessionPath ? nativeCliResume(backend, payload.resumeHandle, sessionPath) : null;
+	// A conversation id asked to reopen on a non-OMP backend with a handle that does not name it (another backend, another
+	// conversation, an unsafe folder) is refused here; read as a stock session it would open a new OMP session instead.
+	if (
+		sessionPath &&
+		!cliResume &&
+		backend &&
+		backend.kind !== "omp" &&
+		payload.resumeHandle !== undefined &&
+		isNativeSessionId(sessionPath)
+	)
+		throw codedError("invalid_agent_backend", "The resume handle does not name this conversation.");
 	if (sessionPath) {
 		// F-OWN first: a live owner wins over every other consideration.
 		const owner = deps.sidecarPool.sessionOwner(sessionPath, device);
@@ -175,6 +196,9 @@ export async function spawnTabForWindow(
 				return { tabId: null, refusal: "folder-missing", folder: cliResume.cwd };
 			if (kind !== "chat") home = cliResume.cwd;
 		}
+	} else if (device && sessionPath && isNativeSessionId(sessionPath)) {
+		// No handle reopens it: the host's `tab.open` names the tab that holds it there, with its kind (the payload's,
+		// from that host's row). It has no stock file there to read a kind or folder from.
 	} else if (sessionPath) {
 		// Older peers can interpret a missing file as a new conversation.
 		if (device) requireFileSession(sessionPath);
@@ -258,11 +282,69 @@ export async function spawnTabForWindow(
 		device,
 		task || opener || role ? { task, opener, role } : undefined,
 		undefined,
-		payload?.backend,
+		backend,
 		cliResume ? payload.resumeHandle : undefined,
 	)
 		? neutral
 			? { tabId, cwd }
 			: { tabId }
 		: null;
+}
+
+/**
+ * Where `sessions.openNewWindow` starts a session's window, and with which kind (`spawnWindow`; the window's omp must
+ * spawn with its session's kind). A stored session's kind is its file's and it runs in the folder its file records,
+ * both read on the computer that holds it; a chat runs in the default workspace. A paired host's conversation id names
+ * no file there (a host row's child on another backend): it keeps the caller's kind and its host's `tab.open` resolves
+ * it, as `spawnTabForWindow` leaves it, so a host is never asked a file kind or folder of it (a v0.7.4 host refuses).
+ */
+export async function newWindowSession(
+	deps: Pick<SpawnTabDeps, "sessionIndex" | "initialCwd" | "defaultWorkspace" | "remote" | "savedWorktrees">,
+	target: {
+		sessionPath?: string;
+		device?: string;
+		kind?: SessionKind;
+		/** The project asked for, used unless the session's file names its own. */
+		cwd?: string;
+		/** The caller's folder on `device`, else null. */
+		callerCwd: string | null;
+	},
+): Promise<{ cwd: string; kind: SessionKind | undefined }> {
+	const { sessionPath, device } = target;
+	const hostNative = device !== undefined && sessionPath !== undefined && isNativeSessionId(sessionPath);
+	const kind: SessionKind | undefined = !sessionPath
+		? undefined
+		: hostNative
+			? target.kind === "chat"
+				? "chat"
+				: "agent"
+			: device
+				? await deps.remote.kindFor(device, sessionPath)
+				: await deps.sessionIndex.kindFor(sessionPath);
+	const remoteWork = (host: string) => deps.remote.defaultWorkspace(host);
+	// A chat runs outside any project, in the default workspace.
+	const cwd =
+		kind === "chat"
+			? device
+				? await remoteWork(device)
+				: await deps.defaultWorkspace()
+			: (target.cwd ?? target.callerCwd ?? (device ? await remoteWork(device) : await deps.initialCwd()));
+	// Its boot switch_session runs in the window's omp, which stock refuses for a session recorded in another folder: a
+	// stored session's window starts where its file says (spawnTabForWindow's rule), never elsewhere.
+	const folder =
+		sessionPath && kind !== "chat" && !hostNative
+			? device
+				? await deps.remote.sessionFolder?.(device, sessionPath, false).catch(() => null)
+				: await sessionFolderState(
+						{ recordedCwd: path => deps.sessionIndex.recordedCwd(path), savedWorktrees: deps.savedWorktrees },
+						sessionPath,
+						false,
+					)
+			: null;
+	if (folder?.missing)
+		throw codedError(
+			"session_folder_missing",
+			`The folder this session belongs in no longer exists: ${folder.folder}`,
+		);
+	return { cwd: folder?.folder ?? cwd, kind };
 }

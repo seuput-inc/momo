@@ -118,3 +118,34 @@ export function contextFileRows(
 		(a, b) => a.level.localeCompare(b.level) || a.name.localeCompare(b.name, undefined, { sensitivity: "base" }),
 	);
 }
+
+/** The part of stock's `PromptTemplate` the probe reads. */
+interface ArgumentTemplate {
+	name: string;
+	description: string;
+	content: string;
+	source: string;
+}
+
+const PROBE_NAME = "momo-argument-probe";
+const PROBE_ARGUMENT = "momo-probe-argument";
+
+/**
+ * Whether `template` takes its arguments inline (`$1`, `$@`, `$ARGUMENTS`, `{{args}}`, …) rather than as text stock
+ * appends after it, read off stock's own `expandPromptTemplate`: an appended argument renders as the bare expansion,
+ * a blank line and the argument. omp 19.4 made `templateUsesInlineArgPlaceholders` private; the expansion is the one
+ * way every omp since 19.2 exposes it. A template stock cannot render takes none.
+ */
+export function takesInlineArguments(
+	template: ArgumentTemplate,
+	expand: (text: string, templates: ArgumentTemplate[]) => string,
+): boolean {
+	const probe = { ...template, name: PROBE_NAME };
+	try {
+		const bare = expand(`/${PROBE_NAME}`, [probe]);
+		const given = expand(`/${PROBE_NAME} ${PROBE_ARGUMENT}`, [probe]);
+		return given !== (bare.length === 0 ? PROBE_ARGUMENT : `${bare}\n\n${PROBE_ARGUMENT}`);
+	} catch {
+		return false;
+	}
+}

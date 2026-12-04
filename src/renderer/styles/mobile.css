@@ -327,6 +327,19 @@ html[data-input="touch"] :is([data-outbox-item], [data-restored-item], .omp-atta
 	display: none;
 }
 
+/* The session list keeps a usable height in the drawer whatever stands around it (the update card, an opened Get
+   started guide, the usage limits footer): those sit outside the list's scroller, fixed, and left it 8 px on a 390 ×
+   844 phone (live QA, Dec 2026). The list never shrinks below 40 % of the screen (at most 280 px, seven rows); what no
+   longer fits scrolls the drawer as one column, as a phone held sideways does below. */
+.omp-drawer .omp-session-sidebar {
+	overflow-x: hidden;
+	overflow-y: auto;
+}
+
+.omp-drawer .omp-session-sidebar > [data-tour="sessions"] {
+	min-height: min(40dvh, 280px);
+}
+
 /* ── Top bar ───────────────────────────────────────────────────────────────────────────────────────────── */
 html[data-shell] .omp-topbar {
 	box-sizing: content-box;
@@ -1268,6 +1281,13 @@ html[data-shell="phone"] .omp-composer-scroll > .omp-composer-send-cluster {
 	margin-left: auto;
 }
 
+/* The desktop row's spacer before the send cluster: in the phone's scroller the cluster's own auto margin does its job,
+   and the empty spacer only added one more 10 px gap, which pushed a 360 px phone's idle row 7 px under Send once the
+   model chip carried its speed glyph (the context ring kept 2/3 of its taps). */
+html[data-shell="phone"] .omp-composer-scroll > .omp-composer-spacer {
+	display: none;
+}
+
 html[data-shell="phone"] .omp-composer-toolbar > .omp-composer-actions {
 	flex: none;
 	margin-right: 4px;
@@ -1302,9 +1322,20 @@ html[data-shell="phone"] .omp-composer-scroll > .omp-composer-send-cluster {
 	min-width: auto;
 }
 
+/* The chip lays its mark and name out as a grid whose name column is `minmax(3.5em, max-content)`: a nowrap name's
+   min-content is its whole text (6 em at most), so as a flex row the chip never went below 6 em and the row scrolled
+   (and ran under Send) instead. The grid's minimum is the 3.5 em the name keeps, its maximum the name up to 6 em. Mark
+   and name sit 4 px apart and 4 px in: with the Workflow button in the row, a 390 px phone has room for the 3.5 em name
+   only so. */
 html[data-shell="phone"] .omp-composer-send-cluster > [data-model-chip] {
 	flex-shrink: 1;
 	min-width: auto;
+	display: inline-grid;
+	grid-auto-flow: column;
+	grid-template-columns: auto;
+	grid-auto-columns: minmax(3.5em, max-content);
+	gap: 4px;
+	padding-inline: 4px;
 }
 
 html[data-shell="phone"] .omp-composer-fold-4 .omp-composer-model-label {
@@ -1331,8 +1362,10 @@ html[data-shell="phone"] .omp-composer-fold-4 .omp-composer-model-label {
 
 /* The Run chip is its glyph on a phone (a mode's icon, the name while one is on): the approval shield and speed
    glyphs would crowd the row (the sheet shows both, and the accessible name spells them). Full access, the one
-   standing risk, stays visible as a warning pip. */
-html[data-shell="phone"] .omp-composer-glyphs {
+   standing risk, stays visible as a warning pip. The model chip's Fast/Ultrafast glyph gives way for the same reason:
+   its 20 px made the chip 132 px (over its 130) and, beside the Workflow button, pushed the context ring under Send at
+   360-412 px; the Run sheet shows the speed, and the chip's name and tooltip say it. */
+html[data-shell="phone"] :is(.omp-composer-glyphs, .omp-composer-speed) {
 	display: none;
 }
 
@@ -1353,13 +1386,15 @@ html[data-shell="phone"] .omp-composer-fold-2[data-active] .omp-composer-control
 }
 
 /* Transcript rhythm on a phone: a turn boundary is 24 px, not the desktop's 42; prompts hug their replies. The action
-   row (copy, branch) still has its own 24 px: the 16 px reserve plus the next turn's 8 px gap. */
+   row (copy, more: 24 px buttons 2 px off the turn's foot) sits inside the turn's own bottom padding, so that padding
+   is the buttons and 8 px more: the next turn's gap is outside the turn and never held them (a 16 px reserve put them
+   8 px over the reply's meta line, "2.7s", live QA Dec 2026). */
 html[data-shell="phone"] .omp-transcript-editorial {
 	--omp-turn-gap: var(--sc-space-2);
 	--omp-prompt-gap: var(--sc-space-1);
 	--omp-reply-pad-top: var(--sc-space-1);
 	--omp-reply-pad-bottom: var(--sc-space-2);
-	--omp-actions-reserve: var(--sc-space-4);
+	--omp-actions-reserve: calc(var(--omp-actions-button) + var(--sc-space-2));
 }
 
 html[data-shell="phone"] .omp-user-bubble {
@@ -2534,6 +2569,7 @@ html[data-input="touch"] .omp-session-sidebar [data-sidebar-group-new][data-side
 
 	html[data-shell="phone"] .omp-session-sidebar > [data-tour="sessions"] {
 		flex: none;
+		min-height: 0;
 		overflow: visible;
 	}
 }

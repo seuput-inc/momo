@@ -1,5 +1,6 @@
 import { useEffect } from "react";
 import { useTabRpc } from "../lib/tab-rpc";
+import { useTabAwaitsAccount } from "../stores/tabs";
 
 /** While a child runs, a shown surface asks main for its step and cost this often (main pushes them only when they moved). */
 export const LIVE_REVIEW_MS = 2_000;
@@ -13,8 +14,11 @@ const asking = new Map<string, { holders: number; stop: () => void }>();
  */
 export function useLiveReview(tabId: string | null, running: boolean): void {
 	const rpc = useTabRpc();
+	// A tab waiting for an account has no omp to ask.
+	const awaitsAccount = useTabAwaitsAccount(tabId);
+	const asks = running && !awaitsAccount;
 	useEffect(() => {
-		if (!running) return;
+		if (!asks) return;
 		const key = tabId ?? "";
 		let entry = asking.get(key);
 		if (!entry) {
@@ -41,5 +45,5 @@ export function useLiveReview(tabId: string | null, running: boolean): void {
 			held.stop();
 			asking.delete(key);
 		};
-	}, [rpc, tabId, running]);
+	}, [rpc, tabId, asks]);
 }

@@ -47,7 +47,7 @@ export function TabOverviewDialog() {
 		requestAnimationFrame(() => inputRef.current?.focus());
 	}, [open]);
 
-	const partsOf = (tab: SessionTab) => tabChipParts(tab, tabs, listedRowOf(tab));
+	const partsOf = (tab: SessionTab) => tabChipParts(tab, tabs, listedRowOf);
 	const labelOf = (tab: SessionTab) => combinedTitle(partsOf(tab));
 	const rows = useMemo(() => {
 		const base = sort === "recent" ? mru.flatMap(id => tabs.find(tab => tab.id === id) ?? []) : tabs;
@@ -56,7 +56,7 @@ export function TabOverviewDialog() {
 		const needle = query.trim().toLowerCase();
 		if (!needle) return listed;
 		return listed.filter(tab =>
-			`${combinedTitle(tabChipParts(tab, tabs, listedRowOf(tab)))} ${tab.cwd}`.toLowerCase().includes(needle),
+			`${combinedTitle(tabChipParts(tab, tabs, listedRowOf))} ${tab.cwd}`.toLowerCase().includes(needle),
 		);
 	}, [sort, mru, tabs, query, listedRowOf]);
 	const reorderable = sort === "order" && query.trim() === "";

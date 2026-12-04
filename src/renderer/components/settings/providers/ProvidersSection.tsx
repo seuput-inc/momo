@@ -535,6 +535,9 @@ export function ProvidersSection({
 						tone="danger"
 					/>
 				)}
+				{!catalog.error && !catalog.sidecarReady && providers.length === 0 && (
+					<InlineNotice title={t("providers.notConnected")} tone="pending" />
+				)}
 				{discoveryErrors.length > 0 && (
 					<InlineNotice
 						title={t("providers.discoveryFailed", { details: discoveryErrors.join("; ") })}

@@ -74,6 +74,7 @@ import { ModelSetupRequestSchema, ModelSetupResearchPickSchema } from "../../sha
 import {
 	isDeletableSessionPath,
 	isNativeSessionId,
+	isSessionRef,
 	type NativeSessionDeleteTarget,
 	nativeCliResume,
 } from "../../shared/native-session";
@@ -168,7 +169,7 @@ import { type SidecarLike, VIEW_ENDED_EVENT } from "../sidecar-types";
 import { type LoopbackCallback, loopbackCallback, replaySignInCallback } from "../sign-in-callback";
 import { stockHelperRequest } from "../stock-helper";
 import { MAX_FORMER_TAB_IDS } from "../tab-layout";
-import { sessionFolderState } from "../tab-spawn";
+import { type SessionFolderState, sessionFolderState } from "../tab-spawn";
 import { MAX_TERMINAL_READ_LINES } from "../terminal/agent-tool";
 import { disposeTerminals, readTerminalOutput, terminalRequest, validPageOperation } from "../terminal/requests";
 import { detectShells } from "../terminal/shells";
@@ -682,9 +683,7 @@ const SessionPath = z.string().endsWith(".jsonl");
  * session id of a tab on another backend (`direct:…`, a Claude Code or Codex id; `isNativeSessionId`), which `#open`
  * takes only for a tab of this computer that holds it, never to start one.
  */
-const OpenSessionRef = z
-	.string()
-	.refine(ref => ref.endsWith(".jsonl") || isNativeSessionId(ref), "valid session path or native session id required");
+const OpenSessionRef = z.string().refine(isSessionRef, "valid session path or native session id required");
 const DeletableSessionPath = z
 	.string()
 	.refine(isDeletableSessionPath, "valid session path or native session id required");
@@ -793,9 +792,16 @@ const DeleteSessionParams = DeletableSessionPathParams.extend({
 	backend: z.unknown().optional(),
 	resumeHandle: z.unknown().optional(),
 });
+/** A device asks the kind of what it opens: a stock file, or a conversation id a tab here holds (`#nativeKind`). */
+const SessionKindParams = z.object({ sessionPath: OpenSessionRef });
 const SessionFolderParams = z.object({ sessionPath: SessionPath, restore: z.boolean().optional() });
-const RenameParams = z.object({ sessionPath: SessionPath, name: z.string() });
-const MoveParams = z.object({ sessionPath: SessionPath, cwd: AbsolutePath });
+const RenameParams = z.object({ sessionPath: OpenSessionRef, name: z.string() });
+const MoveParams = z.object({ sessionPath: OpenSessionRef, cwd: AbsolutePath });
+/**
+ * A read of a stored session by what a device's row names it: another backend's conversation id has no file here
+ * (`sessions.messages` refuses it as that, `sessions.pace` and `sessions.folder` answer none).
+ */
+const SessionRefParams = z.object({ sessionPath: OpenSessionRef });
 /** A hand-over's id, the sender's own random one (`handOffSession`). */
 const HandoffId = z.string().regex(/^[A-Za-z0-9-]{8,64}$/);
 /** The sender's folder may be another system's path, so only this computer's candidates are held to absolute. */
@@ -1867,22 +1873,32 @@ export class LocalHostServices implements HostServices {
 			}
 			case "sessions.messages": {
 				// The stock worker sends picture references so a stored transcript fits the link's frame cap.
-				const { sessionPath } = parse(SessionPathParams, method, params);
+				const { sessionPath } = parse(SessionRefParams, method, params);
+				if (isNativeSessionId(sessionPath))
+					throw codedError("native_session_unsupported", "Another agent's session has no stored transcript here");
 				if (this.#deps.agentHidden?.().has(sessionPath))
 					throw codedError("session_hidden", "The user hid that session from agents.");
 				return this.#deps.sessionIndex.readMessages(sessionPath, true);
 			}
 			case "sessions.pace": {
-				const { sessionPath } = parse(SessionPathParams, method, params);
+				const { sessionPath } = parse(SessionRefParams, method, params);
+				if (isNativeSessionId(sessionPath)) return null;
 				if (this.#deps.agentHidden?.().has(sessionPath))
 					throw codedError("session_hidden", "The user hid that session from agents.");
 				return (await this.#deps.sessionIndex.pace?.(sessionPath)) ?? null;
 			}
-			case "sessions.kindFor":
-				return this.#deps.sessionIndex.kindFor(parse(SessionPathParams, method, params).sessionPath);
+			case "sessions.kindFor": {
+				const { sessionPath } = parse(SessionKindParams, method, params);
+				return isNativeSessionId(sessionPath)
+					? this.#nativeKind(peer, sessionPath)
+					: this.#deps.sessionIndex.kindFor(sessionPath);
+			}
 			// Where a device's open of a stored session lands, read here (tab-spawn.ts `sessionFolderState`); `restore`
 			// puts back the worktree this computer's disk care saved, as the Restore the device's toast offers.
 			case "sessions.folder": {
+				// Another backend's conversation records no folder here: its tab's own does (a v0.7.4 device still asks).
+				if (isNativeSessionId(parse(SessionRefParams, method, params).sessionPath))
+					return { folder: null, missing: false, saved: null } satisfies SessionFolderState;
 				const { sessionPath, restore } = parse(SessionFolderParams, method, params);
 				return sessionFolderState(
 					{
@@ -3213,6 +3229,19 @@ export class LocalHostServices implements HostServices {
 			resumeHandle: native.resumeHandle,
 			...(kind === "agent" && native.cwd !== undefined ? { cwd: native.cwd } : {}),
 		};
+	}
+
+	/**
+	 * The kind of a conversation id `tab.open` would give `peer` (`#holderView`, `#nativeRestore`): the tab here that
+	 * holds it (a device's, else a window's), else the one this device closed here, else an agent's, as a stock file
+	 * no chat record names. It has no file for the session index to read.
+	 */
+	#nativeKind(peer: PeerInfo, nativeId: string): "agent" | "chat" {
+		const held = this.#holder(nativeId)?.sidecar.kind;
+		if (held) return held;
+		const owner = this.#deps.localTabs.sessionOwner(nativeId);
+		const window = owner ? this.#deps.localTabs.sidecarOf?.(owner.tabId)?.kind : undefined;
+		return window ?? this.#closedNative.get(this.#key(peer.deviceId, nativeId))?.kind ?? "agent";
 	}
 
 	/** A device's tab on another backend closes: its native session stays for that device's reopen (`#closedNative`). */

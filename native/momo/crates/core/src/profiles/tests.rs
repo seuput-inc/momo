@@ -269,6 +269,126 @@ fn projects_with_the_same_folder_name_stay_apart_and_the_same_folder_is_refused(
     );
 }
 
+/// v0.7.4 stored a folder reached through a symlink as reached; the app now sends its real path. The profile that stored
+/// the link still owns the folder, so another profile asking by either path sees it as foreign, and the owner itself
+/// adds no second entry for it.
+#[cfg(unix)]
+#[test]
+fn a_folder_stored_through_a_symlink_stays_its_profiles_under_its_real_path() {
+    let dir = temp();
+    let disk = temp();
+    let real_root = fs::canonicalize(disk.path()).unwrap();
+    let real = real_root.join("real").join("app");
+    fs::create_dir_all(&real).unwrap();
+    std::os::unix::fs::symlink(real_root.join("real"), real_root.join("link")).unwrap();
+    let real = real.to_str().unwrap().to_string();
+    let link = real_root
+        .join("link")
+        .join("app")
+        .to_str()
+        .unwrap()
+        .to_string();
+    let missing = real_root
+        .join("link")
+        .join("gone")
+        .to_str()
+        .unwrap()
+        .to_string();
+
+    let profiles = Profiles::new(dir.path());
+    fs::create_dir_all(projects_file(dir.path(), DEFAULT_ID).parent().unwrap()).unwrap();
+    profiles.view(&[], &no_worktrees()).unwrap();
+    fs::write(
+        projects_file(dir.path(), DEFAULT_ID),
+        json!({"version": 1, "projects": [
+            {"path": link, "claimedAt": 1},
+            {"path": missing, "claimedAt": 2},
+        ]})
+        .to_string(),
+    )
+    .unwrap();
+    // The owner asking by the real path keeps its one entry.
+    let view = profiles
+        .view(&[real.clone(), missing.clone()], &no_worktrees())
+        .unwrap();
+    assert!(view.foreign.is_empty(), "{view:?}");
+    let stored = read_json(&projects_file(dir.path(), DEFAULT_ID));
+    assert_eq!(stored["projects"].as_array().unwrap().len(), 2, "{stored}");
+
+    let (_, work) = profiles.create("Work").unwrap();
+    profiles.switch(&work).unwrap();
+    let view = profiles
+        .view(&[real.clone(), missing.clone()], &no_worktrees())
+        .unwrap();
+    assert_eq!(view.foreign, vec![real, missing]);
+    let view = profiles
+        .view(std::slice::from_ref(&link), &no_worktrees())
+        .unwrap();
+    assert_eq!(view.foreign, vec![link]);
+    let theirs = read_json(&projects_file(dir.path(), &work));
+    assert!(
+        theirs["projects"]
+            .as_array()
+            .is_none_or(|all| all.is_empty()),
+        "{theirs}"
+    );
+}
+
+/// The owner opening its symlink-stored folder once writes the real path to its own file: deleting the link later
+/// leaves it the folder's owner, so another profile still sees it as foreign and never claims it.
+#[cfg(unix)]
+#[test]
+fn a_symlink_stored_folder_stays_its_owners_after_the_link_is_deleted() {
+    let dir = temp();
+    let disk = temp();
+    let real_root = fs::canonicalize(disk.path()).unwrap();
+    let real = real_root.join("real").join("app");
+    fs::create_dir_all(&real).unwrap();
+    let link_dir = real_root.join("link");
+    std::os::unix::fs::symlink(real_root.join("real"), &link_dir).unwrap();
+    let real = real.to_str().unwrap().to_string();
+    let link = link_dir.join("app").to_str().unwrap().to_string();
+
+    let profiles = Profiles::new(dir.path());
+    profiles.view(&[], &no_worktrees()).unwrap();
+    fs::create_dir_all(projects_file(dir.path(), DEFAULT_ID).parent().unwrap()).unwrap();
+    // v0.7.4 stored the folder twice in one profile: as reached through the link and by its real path.
+    fs::write(
+        projects_file(dir.path(), DEFAULT_ID),
+        json!({"version": 1, "projects": [
+            {"path": link, "claimedAt": 5, "worktrees": ["/w/a"]},
+            {"path": real, "claimedAt": 9, "worktrees": ["/w/b"]},
+        ]})
+        .to_string(),
+    )
+    .unwrap();
+    let view = profiles
+        .view(std::slice::from_ref(&real), &no_worktrees())
+        .unwrap();
+    assert!(view.foreign.is_empty(), "{view:?}");
+    let stored = read_json(&projects_file(dir.path(), DEFAULT_ID));
+    assert_eq!(
+        stored["projects"],
+        json!([{"path": real, "claimedAt": 5, "worktrees": ["/w/a", "/w/b"]}]),
+        "{stored}"
+    );
+
+    fs::remove_file(&link_dir).unwrap();
+    let (_, work) = profiles.create("Work").unwrap();
+    profiles.switch(&work).unwrap();
+    let view = profiles
+        .view(std::slice::from_ref(&real), &no_worktrees())
+        .unwrap();
+    assert_eq!(view.foreign, vec![real]);
+    let theirs = read_json(&projects_file(dir.path(), &work));
+    assert!(
+        theirs["projects"]
+            .as_array()
+            .is_none_or(|all| all.is_empty()),
+        "{theirs}"
+    );
+}
+
 #[test]
 fn a_page_with_an_older_list_cannot_move_a_project_that_moved_already() {
     let dir = temp();

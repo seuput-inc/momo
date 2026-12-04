@@ -2025,6 +2025,11 @@ export interface IpcSessionOpenNewWindowPayload {
 	cwd?: string;
 	/** Paired host deviceId the session/cwd lives on; absent = this device. */
 	device?: string;
+	/**
+	 * The row's kind, for a paired host's native session id (no file there to read one from); a stored file's own kind
+	 * always wins.
+	 */
+	kind?: SessionKind;
 }
 
 // ============================================================================

@@ -221,3 +221,53 @@ fn a_project_is_muted_and_unmuted_as_set_never_toggled() {
         .is_err()
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn a_touched_workspace_through_a_symlink_keeps_the_resolved_folder_as_its_one_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let real = dir.path().join("real");
+    std::fs::create_dir(&real).unwrap();
+    let real = std::fs::canonicalize(&real).unwrap();
+    let link = dir.path().join("link");
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    let file = dir.path().join("prefs.json");
+    let file = file.to_str().unwrap();
+    let real = real.to_str().unwrap();
+
+    update(
+        file,
+        &json!({ "op": "touch-workspace", "cwd": real }),
+        "window",
+    )
+    .unwrap();
+    // omp 19.4.1's `get_state.cwd` spelling (`/tmp/…` for `/private/tmp/…`) reaches here through the page.
+    let applied = update(
+        file,
+        &json!({ "op": "touch-workspace", "cwd": link.to_str().unwrap() }),
+        "web",
+    )
+    .unwrap();
+    assert_eq!(json!(applied)["change"]["cwd"], json!(real));
+    let stored = super::super::get(file, KEY).unwrap().unwrap();
+    let keys: Vec<&String> = stored["workspaceLastUsed"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .collect();
+    assert_eq!(keys, vec![real]);
+
+    // A folder that is gone keeps its spelling.
+    update(
+        file,
+        &json!({ "op": "touch-workspace", "cwd": "/gone/never-made" }),
+        "window",
+    )
+    .unwrap();
+    let stored = super::super::get(file, KEY).unwrap().unwrap();
+    assert!(
+        stored["workspaceLastUsed"]
+            .get("/gone/never-made")
+            .is_some()
+    );
+}

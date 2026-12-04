@@ -286,6 +286,7 @@ export const en: Record<string, string> = {
 	"sidebar.links.kind.issue": "Issue",
 	"sidebar.links.kind.url": "Page",
 	"sidebar.moveOpenTab": "An open session moves from its tab with /move",
+	"sidebar.nativeStaysPut": "Only omp sessions move to another project or computer",
 	"sidebar.move.otherFolder": "Other folder…",
 	"sidebar.move.pickTitle": "Choose the folder to move the session to",
 	"sidebar.move.pickButton": "Move here",
@@ -2085,6 +2086,7 @@ export const en: Record<string, string> = {
 	"prefs.unreadable": "Your saved settings couldn't be read, so this change was not saved.",
 	"ipcError.invalid_session_path": "That session file isn't valid.",
 	"ipcError.wsl_session_unavailable": "This session needs its WSL host. It hasn’t been opened on Windows.",
+	"ipcError.invalid_agent_backend": "This session’s agent backend or resume record isn’t valid, so it wasn’t opened.",
 	"ipcError.session_running": "The session is still running. Stop it first, then try again.",
 	"ipcError.handoff_project_missing": "That computer has no folder for this project. Open the project there first.",
 	"ipcError.handoff_pending":
@@ -2099,6 +2101,7 @@ export const en: Record<string, string> = {
 	"ipcError.session_folder_missing": "The folder this session belongs in no longer exists.",
 	"ipcError.worktree_removing": "That worktree is being removed. Try again in a moment.",
 	"ipcError.session_not_open": "That session isn't open in a tab.",
+	"ipcError.native_session_unsupported": "Only omp sessions can do that. This session runs on another agent.",
 	"ipcError.no_messages": "There's nothing to save yet. Send a message first.",
 	"ipcError.session_kind_mismatch": "Agent and chat sessions can't switch into each other. Open it in a new tab.",
 	"ipcError.sidecar_not_connected": "omp isn't connected. Wait for it to start, then try again.",

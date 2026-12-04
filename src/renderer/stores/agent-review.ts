@@ -13,6 +13,7 @@ import type {
 	AgentReviewItem,
 	AgentReviewResult,
 } from "../../shared/agent-control";
+import { tabAwaitsAccount } from "./tabs";
 
 interface AgentReviewStore {
 	/** Parent tab → the sessions it opened that still wait or run. */
@@ -39,6 +40,8 @@ export const useAgentReviewStore = create<AgentReviewStore>()((set, get) => ({
 			delegation: event.delegation ? { ...state.delegation, [event.tabId]: event.delegation } : state.delegation,
 		})),
 	refresh: async tabId => {
+		// A tab waiting for an account has no omp to ask: the read waits for the account (the surfaces read again then).
+		if (tabAwaitsAccount(tabId)) return false;
 		const before = get().byTab[tabId];
 		// A read that fails (a paired host's link down, a tab starting) keeps what is known; main's next push replaces it.
 		const response = await window.omp?.rpc

@@ -182,11 +182,15 @@ describe("sessionMenuItems", () => {
 		expect(hint("mac", false)).toBeUndefined();
 	});
 
-	it("offers Restore for an archived session no tab holds, Archive otherwise", () => {
+	it("offers Restore for an archived session, its tab open or not, and Archive otherwise", () => {
 		expect(ids({ archived: true })).toContain("session-restore");
 		expect(ids({ archived: true })).not.toContain("session-archive");
-		expect(ids({ archived: true, hasTab: true })).toContain("session-archive");
+		// An archived session opened in a tab: Restore, enabled, never only the disabled Archive.
+		const open = build({ archived: true, hasTab: true });
+		expect(open.find(item => item.id === "session-restore")?.disabled).toBeFalsy();
+		expect(open.map(item => item.id)).not.toContain("session-archive");
 		expect(ids({ archived: false })).toContain("session-archive");
+		expect(build({ archived: false, hasTab: true }).find(item => item.id === "session-archive")?.disabled).toBe(true);
 	});
 
 	it("keeps pins on top: a move that would cross the pinned edge is disabled, not absent", () => {
@@ -312,6 +316,31 @@ describe("sessionMenuItems", () => {
 		]);
 		// A list that cannot hand off (a paired host's rows) has no such item at all.
 		expect(ids({}).some(id => id.startsWith("session-hand-off"))).toBe(false);
+	});
+
+	// The owner's v0.7.4 report: a Claude Code, Codex, Antigravity or Direct API row's rename, move and hand-off failed
+	// every time. Its tab takes a name; moving it says why it cannot, as Archive does for an open session.
+	it("lets another agent's session take a name and says why it moves to no other project or computer", () => {
+		const handOff = { hosts: [{ id: "mini", name: "Mac mini" }], run: vi.fn() };
+		const items = build({ stored: false, hasTab: true, idOnly: true, native: true }, { ...every, handOff });
+		const rename = items.find(item => item.id === "session-rename");
+		expect(rename?.disabled).toBeFalsy();
+		expect(items.find(item => item.id === "session-move")).toMatchObject({
+			disabled: true,
+			disabledReason: "sidebar.nativeStaysPut",
+		});
+		expect(items.filter(item => item.id.startsWith("session-hand-off"))).toMatchObject([
+			{ id: "session-hand-off", disabled: true, disabledReason: "sidebar.nativeStaysPut" },
+		]);
+		// Nothing is offered that only a file has: no reveal, no archive, no pin.
+		for (const id of ["session-reveal", "session-archive", "session-pin"])
+			expect(items.some(item => item.id === id)).toBe(false);
+		// A chat lives in no project: no move item at all.
+		expect(
+			build({ stored: false, hasTab: true, native: true, chat: true }).some(item => item.id === "session-move"),
+		).toBe(false);
+		// An omp tab's row before its file is listed keeps no edit item.
+		expect(build({ stored: false, hasTab: true }).some(item => item.id === "session-rename")).toBe(false);
 	});
 });
 

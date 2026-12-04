@@ -1502,6 +1502,19 @@ export const KO_SETTINGS: Record<string, { label: string; description?: string }
 		label: "인증 브로커 토큰",
 		description: "인증 브로커에 접근하는 토큰이에요. 보통 OMP_AUTH_BROKER_TOKEN 환경 변수로 설정해요",
 	},
+	"auth.encrypt": {
+		label: "자격 증명 암호화",
+		description:
+			"이 컴퓨터에 새로 저장하는 자격 증명을 OS 키체인의 마스터 키로 암호화할지 정해요. 비워 두면 저장소의 현재 방식을 따라요. 보통 OMP_AUTH_ENCRYPT 환경 변수로 설정해요",
+	},
+	"toolInterceptor.enabled": {
+		label: "도구 호출 차단",
+		description: "승인을 묻기 전에 차단 규칙이나 판정 질문에 걸리는 도구 호출을 막아요",
+	},
+	"toolInterceptor.rules": {
+		label: "도구 호출 차단 규칙",
+		description: "승인을 묻기 전에 도구 호출 차단이 확인하는 패턴과 판정 질문 목록이에요",
+	},
 	shellPath: { label: "셸 경로", description: "자동 감지 결과를 덮어쓰는 사용자 지정 shell 실행 파일 경로예요" },
 	shellCommandPrefix: {
 		label: "셸 명령 접두사",

@@ -983,7 +983,6 @@ export const REQUIREMENTS: Readonly<Record<FeatureId, FeatureRequirement>> = {
 				"parseRepoRef()",
 				"ghApiHostArgs()",
 				"defaultGhHost()",
-				"GITHUB_HOST",
 			],
 			[`${AGENT}/utils/github`]: ["github.json()"],
 		},
@@ -1511,9 +1510,13 @@ export const REQUIREMENTS: Readonly<Record<FeatureId, FeatureRequirement>> = {
 		session: ["refreshBaseSystemPrompt()"],
 		modules: { [`${AGENT}/capability`]: ["reset()"] },
 	}),
+	/**
+	 * get_prompt_templates: whether a template takes its arguments inline is read off stock's own expansion, the one
+	 * function of it every omp since 19.2 exports (19.4 made `templateUsesInlineArgPlaceholders` private).
+	 */
 	promptTemplates: {
 		session: ["promptTemplates"],
-		modules: { [`${AGENT}/config/prompt-templates`]: ["templateUsesInlineArgPlaceholders()"] },
+		modules: { [`${AGENT}/config/prompt-templates`]: ["expandPromptTemplate()"] },
 	},
 	agentValidate: {
 		modules: {

@@ -496,8 +496,8 @@ describe("setupModelView", () => {
 
 	it("carries the collision suffix the list gives a look-alike, in the sentence text too", () => {
 		const dated = setupModelView("anthropic/claude-haiku-4-5-20251001", labels, "Claude Haiku 4.5");
-		expect(dated.label).toEqual({ name: "Haiku 4.5", suffix: "20251001" });
-		expect(dated.text).toBe("Haiku 4.5 20251001");
+		expect(dated.label).toEqual({ name: "Haiku 4.5", suffix: "2025-10-01" });
+		expect(dated.text).toBe("Haiku 4.5 2025-10-01");
 		expect(setupModelView("anthropic/claude-haiku-4-5", labels).text).toBe("Haiku 4.5");
 	});
 

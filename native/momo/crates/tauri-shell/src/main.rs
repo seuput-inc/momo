@@ -45,6 +45,8 @@ mod quit_chain;
 mod registry;
 mod runtime_inputs;
 mod sessions;
+#[cfg(unix)]
+mod termination;
 mod theme;
 mod tray;
 mod ui;
@@ -1225,6 +1227,25 @@ fn show(window: &WebviewWindow) -> tauri::Result<()> {
         window_activation::show_inactive(window, "show")
     }
 }
+/// macOS `showInactive` (a relaunch's window `Behind`, a headless test run's): the window comes forward among the app's
+/// own without key status and without activating the app (`orderFront:`), so it stays behind the app the person is in.
+/// It was unsupported here, and each such window logged `window.first_show_failed` and never showed.
+#[cfg(target_os = "macos")]
+#[allow(unsafe_code)]
+fn show_inactive(window: &WebviewWindow) -> tauri::Result<()> {
+    let window = window.clone();
+    window.clone().run_on_main_thread(move || {
+        let Ok(ns) = window.ns_window() else {
+            return;
+        };
+        // SAFETY: `ns_window` is this live window's NSWindow, used on the main thread.
+        if let Some(ns) =
+            unsafe { objc2::rc::Retained::retain(ns.cast::<objc2_app_kit::NSWindow>()) }
+        {
+            ns.orderFront(None);
+        }
+    })
+}
 fn win_op(params: &Value) -> Result<Value, WireError> {
     let win = number(params, "winId")?;
     let window = window_for_win(win)?;
@@ -1242,6 +1263,8 @@ fn win_op(params: &Value) -> Result<Value, WireError> {
         ),
         #[cfg(windows)]
         "showInactive" => window_activation::show_inactive(&window, "showInactive"),
+        #[cfg(target_os = "macos")]
+        "showInactive" => show_inactive(&window),
         "hide" => window.hide(),
         "focus" => window.set_focus(),
         "minimize" => window.minimize(),
@@ -1773,6 +1796,27 @@ fn exit_after_preview(code: i32) {
         log::log("exit", json!({"code":code}));
         runtime().app.exit(code);
     });
+}
+/// A termination signal asks for the quit an approved Quit starts (`termination.rs`); Node logs `signal` as its asker.
+#[cfg(unix)]
+fn quit_on_signal(signal: &'static str) {
+    log::log("signal.quit", json!({"signal":signal}));
+    host::event(
+        "app.quitAsked",
+        json!({"asker": "signal", "ask": {"detail": signal}, "approved": true}),
+    );
+    quit_chain::admit(&runtime().quit, quit_chain::Admission::Approved);
+}
+/// The orderly quit did not end the process in time, or a second signal came: Preview's browsers, the cores and Node
+/// end here, before the process does.
+#[cfg(unix)]
+fn end_on_signal(why: &'static str) {
+    let groups = shell_preview::kill_process_groups();
+    log::log("signal.forced", json!({"why":why,"previewGroups":groups}));
+    core_owner().end_all();
+    node::stop(Duration::from_secs(2));
+    log::log("exit", json!({"code":1}));
+    std::process::exit(1);
 }
 /// Node is gone: `via` says how the shell learned it (`exited`: its process ended, `closed`: its connection did).
 fn node_gone(via: &str, code: Option<i32>) {
@@ -2504,6 +2548,8 @@ fn run() -> Result<i32, Box<dyn std::error::Error>> {
             );
             node::spawn(&program, &entry, &args, &socket, &token)?;
             node::watch(|code| node_gone("exited", code));
+            #[cfg(unix)]
+            termination::watch(quit_on_signal, end_on_signal);
             Ok(())
         })
         .build(context)?;

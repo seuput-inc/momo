@@ -287,6 +287,7 @@ export const ko: Record<string, string> = {
 	"sidebar.links.kind.issue": "이슈",
 	"sidebar.links.kind.url": "페이지",
 	"sidebar.moveOpenTab": "열려 있는 세션은 그 탭에서 /move로 옮겨요",
+	"sidebar.nativeStaysPut": "다른 프로젝트나 컴퓨터로는 omp 세션만 옮길 수 있어요",
 	"sidebar.move.otherFolder": "다른 폴더…",
 	"sidebar.move.pickTitle": "세션을 옮길 폴더를 골라 주세요",
 	"sidebar.move.pickButton": "여기로 이동",
@@ -2075,6 +2076,7 @@ export const ko: Record<string, string> = {
 	"prefs.unreadable": "저장된 설정을 읽지 못해서 이 변경은 저장하지 않았어요.",
 	"ipcError.invalid_session_path": "올바른 세션 파일이 아니에요.",
 	"ipcError.wsl_session_unavailable": "이 세션에는 WSL 호스트가 필요해요. Windows에서는 열지 않았어요.",
+	"ipcError.invalid_agent_backend": "이 세션의 에이전트 백엔드나 이어가기 정보가 올바르지 않아서 열지 않았어요.",
 	"ipcError.session_running": "세션이 아직 실행 중이에요. 먼저 중단한 뒤 다시 시도해 보세요.",
 	"ipcError.handoff_project_missing":
 		"그 컴퓨터에 이 프로젝트 폴더가 없어요. 먼저 그 컴퓨터에서 프로젝트를 열어 주세요.",
@@ -2089,6 +2091,7 @@ export const ko: Record<string, string> = {
 	"ipcError.session_folder_missing": "이 세션이 속한 폴더가 없어졌어요.",
 	"ipcError.worktree_removing": "그 워크트리를 지우는 중이에요. 잠시 뒤 다시 해 주세요.",
 	"ipcError.session_not_open": "이 세션은 탭으로 열려 있지 않아요.",
+	"ipcError.native_session_unsupported": "omp 세션에서만 할 수 있어요. 이 세션은 다른 에이전트에서 실행돼요.",
 	"ipcError.no_messages": "아직 저장할 내용이 없어요. 먼저 메시지를 보내 주세요.",
 	"ipcError.session_kind_mismatch": "에이전트 세션과 채팅 세션은 서로 전환할 수 없어요. 새 탭에서 열어 주세요.",
 	"ipcError.sidecar_not_connected": "omp에 연결되지 않았어요. 시작될 때까지 기다린 뒤 다시 시도해 보세요.",

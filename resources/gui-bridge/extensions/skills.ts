@@ -9,7 +9,14 @@ import type { Skill } from "@oh-my-pi/pi-coding-agent/capability/skill";
 import type { AgentSession } from "@oh-my-pi/pi-coding-agent/session/agent-session";
 import { guard } from "../health";
 import type { BridgeMethods } from "../types";
-import { contextFileRows, type DiscoveredSkill, hookRows, type SkillInfo, skillRow } from "./discovery-core";
+import {
+	contextFileRows,
+	type DiscoveredSkill,
+	hookRows,
+	type SkillInfo,
+	skillRow,
+	takesInlineArguments,
+} from "./discovery-core";
 import { optString, paramsOf, readSetting, requireString, setExtensionDisabled } from "./shared";
 
 const MAX_SKILL_DETAIL_BYTES = 256_000;
@@ -203,13 +210,13 @@ export const methods: BridgeMethods = {
 	}),
 	...guard("promptTemplates", {
 		get_prompt_templates: async (_params, env) => {
-			const { templateUsesInlineArgPlaceholders } = await import("../omp/pi-coding-agent/config/prompt-templates");
+			const { expandPromptTemplate } = await import("../omp/pi-coding-agent/config/prompt-templates");
 			return {
 				templates: env.session().promptTemplates.map(template => ({
 					name: template.name,
 					description: template.description,
 					source: template.source,
-					argumentHint: templateUsesInlineArgPlaceholders(template.content) ? "[arguments]" : undefined,
+					argumentHint: takesInlineArguments(template, expandPromptTemplate) ? "[arguments]" : undefined,
 				})),
 			};
 		},

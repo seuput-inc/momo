@@ -85,6 +85,12 @@ export interface SessionMenuFacts {
 	canMoveDown: boolean;
 	/** Its key is a Provider CLI / Direct API session ID, not a file: "Copy path" copies and names the ID. */
 	idOnly?: boolean;
+	/**
+	 * A Provider CLI / Direct API session (a Claude Code, Codex or Antigravity conversation, a Direct API chat): no file,
+	 * so the tab that runs it takes a new name, and it moves to no other project or computer (only an omp session's
+	 * file does), which its items say instead of failing.
+	 */
+	native?: boolean;
 	/** What the open tab's processes listen on (`stores/session-ports.ts`); [] without a tab or an answer. */
 	ports?: readonly SessionPortProcess[];
 }
@@ -246,6 +252,28 @@ export function sessionMenuItems({
 	}
 
 	const edit: ContextMenuItem[] = [];
+	if (facts.native && !facts.stored) {
+		if (actions.rename)
+			edit.push({ id: "session-rename", label: t("sidebar.rename"), icon: Pencil, onSelect: actions.rename });
+		if (actions.moveToProject && !facts.chat)
+			edit.push({
+				id: "session-move",
+				label: t("sidebar.menu.moveToProject"),
+				icon: FolderInput,
+				disabled: true,
+				disabledReason: t("sidebar.nativeStaysPut"),
+				onSelect: actions.moveToProject,
+			});
+		if (actions.handOff)
+			edit.push({
+				id: "session-hand-off",
+				label: t("sidebar.menu.handOffAny"),
+				icon: MonitorUp,
+				disabled: true,
+				disabledReason: t("sidebar.nativeStaysPut"),
+				onSelect: () => {},
+			});
+	}
 	if (facts.stored) {
 		if (actions.rename)
 			edit.push({ id: "session-rename", label: t("sidebar.rename"), icon: Pencil, onSelect: actions.rename });
@@ -299,9 +327,11 @@ export function sessionMenuItems({
 				disabledReason: t("bots.hand.openFirst"),
 				onSelect: actions.handToBot,
 			});
+		// An archived session always offers Restore, its tab open or not: restoring only lists it again, and an open
+		// one that offered nothing but a disabled Archive stayed in the archive for good (live QA, Dec 2026).
 		if (actions.toggleArchive)
 			edit.push(
-				facts.archived && !facts.hasTab
+				facts.archived
 					? {
 							id: "session-restore",
 							label: t("sidebar.menu.restore"),

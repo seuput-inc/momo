@@ -20,6 +20,7 @@
 
 import { ipcBackendDisplayName, ipcBackendKey } from "../../../shared/account-channels";
 import type { AccountModelDescriptor, RegisteredAccount } from "../../../shared/accounts";
+import type { AccountModelRef } from "../../../shared/orchestration";
 import type { UsageEntry, UsageWindowInfo } from "../../../shared/usage-overview";
 
 /** A provider tab's name: the brand alone (the mark beside it says the rest); else the backend's display name. */
@@ -142,6 +143,24 @@ export function providerTabsOf(accounts: readonly RegisteredAccount[]): PickerTa
 	}
 	for (const tab of tabs) tab.label = names.get(tab) ?? tab.label;
 	return tabs;
+}
+
+/**
+ * The account and model a local tab's picks start from, the row the picker checks: the tab's own pick, else the saved
+ * default coordinator, else the first enabled account's first model (main opens a new tab on the first enabled account
+ * too, `defaultCoordinatorSelection`). Each only while its account is among `accounts` (the enabled ones).
+ */
+export function startingSelection(
+	tabRef: AccountModelRef | undefined,
+	accounts: readonly RegisteredAccount[],
+	defaultCoordinator: AccountModelRef | null | undefined,
+): AccountModelRef | null {
+	if (tabRef && accounts.some(account => account.id === tabRef.accountId)) return tabRef;
+	if (defaultCoordinator && accounts.some(account => account.id === defaultCoordinator.accountId))
+		return defaultCoordinator;
+	const first = accounts[0];
+	const model = first?.cachedModels[0];
+	return first && model ? { accountId: first.id, modelId: model.id, subProvider: model.subProvider ?? null } : null;
 }
 
 export function isReady(account: RegisteredAccount): boolean {

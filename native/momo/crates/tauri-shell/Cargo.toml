@@ -25,7 +25,7 @@ serde = { version = "1", features = ["derive"] }
 # chains' key order is stock's precedence). Cargo unifies it onto `shell_core` and `shell_preview`'s serde_json.
 serde_json = { version = "1", features = ["float_roundtrip", "preserve_order", "raw_value"] }
 getrandom = "0.4"
-tokio = { version = "1", features = ["time", "sync", "net", "io-util", "rt", "macros"] }
+tokio = { version = "1", features = ["time", "sync", "net", "io-util", "rt", "macros", "signal"] }
 sha2 = "0.11"
 shell_core = { package = "momo-shell", path = "../shell", default-features = false }
 url = "2"

@@ -364,6 +364,12 @@ const mediaStreams = new MediaStreams();
 // the login password, so an account saved through the page shows the re-entry notice (e2e/responsive-surfaces.ts).
 const keychainWouldAskForTests = !app.isPackaged && process.env.OMP_GUI_TEST_KEYCHAIN_WOULD_ASK === "1";
 
+// Each main subsystem that holds a port, server or watcher ends it on `will-quit`, once at startup (the core ports
+// ipc.ts binds share one listener): about a dozen do today, past EventEmitter's default of 10, which logged
+// `MaxListenersExceededWarning: 11 will-quit listeners` on every launch. The bound still reports a listener added per
+// window or per call.
+app.setMaxListeners(32);
+
 // Single instance lock
 const gotLock = app.requestSingleInstanceLock();
 if (!gotLock) {

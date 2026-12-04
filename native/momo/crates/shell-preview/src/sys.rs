@@ -1,5 +1,55 @@
 #![allow(unsafe_code)]
 
+/// The process groups of the browsers this process started and has not reaped. A shell ending on a signal runs no
+/// `Drop`: its handler ends them here (`kill_process_groups`), or each browser and its helpers outlive it under PID 1.
+#[cfg(unix)]
+pub(crate) struct Groups(std::sync::Mutex<Vec<libc::pid_t>>);
+
+#[cfg(unix)]
+impl Groups {
+    pub(crate) const fn new() -> Self {
+        Self(std::sync::Mutex::new(Vec::new()))
+    }
+
+    fn held(&self) -> std::sync::MutexGuard<'_, Vec<libc::pid_t>> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    pub(crate) fn add(&self, group: libc::pid_t) {
+        self.held().push(group);
+    }
+
+    /// Whether `group` was still held; a reaped leader's PID may name another process next.
+    pub(crate) fn forget(&self, group: libc::pid_t) -> bool {
+        let mut held = self.held();
+        let before = held.len();
+        held.retain(|each| *each != group);
+        held.len() != before
+    }
+
+    /// Kills every held group and forgets it; answers how many were signalled.
+    pub(crate) fn kill_all(&self) -> usize {
+        let groups = std::mem::take(&mut *self.held());
+        groups
+            .into_iter()
+            // SAFETY: each leader is unreaped (`forget` runs as it is reaped), so its PID still names its group.
+            .filter(|group| *group > 1 && unsafe { libc::kill(-*group, libc::SIGKILL) } == 0)
+            .count()
+    }
+}
+
+#[cfg(unix)]
+static GROUPS: Groups = Groups::new();
+
+/// Kills the process group of every Preview browser this process started and has not reaped, and answers how many.
+/// For a signal handler that ends the process without the browsers' orderly shutdown.
+#[cfg(unix)]
+pub fn kill_process_groups() -> usize {
+    GROUPS.kill_all()
+}
+
 #[cfg(unix)]
 pub(crate) struct Child {
     process: tokio::process::Child,
@@ -13,8 +63,22 @@ impl Child {
         self.process.id()
     }
 
+    fn leader(&self) -> Option<libc::pid_t> {
+        self.process
+            .id()
+            .and_then(|id| libc::pid_t::try_from(id).ok())
+            .filter(|id| *id > 1)
+    }
+
     pub(crate) async fn wait(&mut self) -> std::io::Result<std::process::ExitStatus> {
-        self.process.wait().await
+        let leader = self.group.then(|| self.leader()).flatten();
+        let status = self.process.wait().await;
+        if let Some(leader) = leader
+            && status.is_ok()
+        {
+            GROUPS.forget(leader);
+        }
+        status
     }
     pub(crate) async fn finish(&mut self) -> std::io::Result<()> {
         Ok(())
@@ -22,11 +86,7 @@ impl Child {
 
     pub(crate) fn start_kill(&mut self) -> std::io::Result<()> {
         if self.group
-            && let Some(pid) = self
-                .process
-                .id()
-                .and_then(|id| libc::pid_t::try_from(id).ok())
-                .filter(|id| *id > 1)
+            && let Some(pid) = self.leader()
         {
             // SAFETY: this unreaped child started its own session, so its PID still identifies its process group.
             if unsafe { libc::kill(-pid, libc::SIGKILL) } == 0 {
@@ -34,6 +94,20 @@ impl Child {
             }
         }
         self.process.start_kill()
+    }
+}
+
+#[cfg(unix)]
+impl Drop for Child {
+    fn drop(&mut self) {
+        // `kill_on_drop` ends only the leader; an unreaped browser's helpers go with it.
+        if self.group
+            && let Some(leader) = self.leader()
+            && GROUPS.forget(leader)
+        {
+            // SAFETY: the leader is unreaped (its PID was still held), so its PID still names its group.
+            unsafe { libc::kill(-leader, libc::SIGKILL) };
+        }
     }
 }
 
@@ -90,6 +164,13 @@ pub(crate) fn spawn(
         });
     }
     let mut process = command.spawn()?;
+    if let Some(leader) = process
+        .id()
+        .and_then(|id| libc::pid_t::try_from(id).ok())
+        .filter(|id| *id > 1)
+    {
+        GROUPS.add(leader);
+    }
     let stdin = process.stdin.take();
     let (read, write) = stream.into_split();
     Ok((
@@ -594,3 +675,65 @@ mod windows {
 
 #[cfg(windows)]
 pub(crate) use windows::{Child, spawn};
+
+#[cfg(all(unix, test))]
+mod tests {
+    use super::Groups;
+    use std::os::unix::process::CommandExt;
+    use std::time::{Duration, Instant};
+
+    fn alive(pid: libc::pid_t) -> bool {
+        // SAFETY: signal 0 only asks whether the PID exists.
+        unsafe { libc::kill(pid, 0) == 0 }
+    }
+
+    /// A shell ending on SIGTERM runs no `Drop`: the held groups must still end, helpers (a leader's own child) too.
+    #[test]
+    fn killing_the_held_groups_ends_each_leader_and_what_it_started() {
+        let mut command = std::process::Command::new("/bin/sh");
+        command
+            .args(["-c", "sleep 30 & echo $!; wait"])
+            .stdout(std::process::Stdio::piped());
+        // SAFETY: after fork the closure calls only async-signal-safe setsid, as `spawn` does.
+        unsafe {
+            command.pre_exec(|| {
+                if libc::setsid() < 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        let mut leader = command.spawn().expect("spawn a group leader");
+        let mut line = String::new();
+        std::io::BufRead::read_line(
+            &mut std::io::BufReader::new(leader.stdout.take().expect("stdout")),
+            &mut line,
+        )
+        .expect("the helper's PID");
+        let helper: libc::pid_t = line.trim().parse().expect("a PID");
+        let groups = Groups::new();
+        groups.add(libc::pid_t::try_from(leader.id()).expect("pid"));
+
+        assert_eq!(groups.kill_all(), 1);
+        assert_eq!(groups.kill_all(), 0, "a killed group is no longer held");
+        let status = leader.wait().expect("reap the leader");
+        assert_eq!(
+            std::os::unix::process::ExitStatusExt::signal(&status),
+            Some(libc::SIGKILL)
+        );
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while alive(helper) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(!alive(helper), "the leader's helper outlived its group");
+    }
+
+    #[test]
+    fn a_reaped_leader_is_forgotten_and_never_signalled() {
+        let groups = Groups::new();
+        groups.add(4_000_000);
+        assert!(groups.forget(4_000_000));
+        assert!(!groups.forget(4_000_000));
+        assert_eq!(groups.kill_all(), 0);
+    }
+}

@@ -890,8 +890,12 @@ export function useRpcEvents(heartbeatMs = 15_000): void {
 				withSessionRuntime(statusTabId, () => useSessionStore.getState().clearSidecarError());
 			}
 			withSessionRuntime(statusTabId, () => {
-				if (payload.needsAccount || (payload.status === "waiting" && payload.message === "needs_account"))
+				if (payload.needsAccount || (payload.status === "waiting" && payload.message === "needs_account")) {
 					useModelStore.getState().reset();
+					// The account reason lands with the status it explains, in the same runtime: never a frame of a failed start.
+					const session = useSessionStore.getState();
+					if (!session.sidecarNeedsAccount) session.setSidecarError(null, null, false, false, true);
+				}
 				useSessionStore.getState().setStatus(payload.status, payload.cwd);
 			});
 

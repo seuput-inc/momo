@@ -190,14 +190,23 @@ impl Ctx {
     }
 
     /// A session renamed on disk while its tab holds no live omp: the tab entry, its strip and every window's session
-    /// title learn the name now.
+    /// title learn the name now. A tab of another backend has no file to rename: the name is the person's on its handle
+    /// and in its layout (`titleSource`), as its lane's own rename keeps it, so its next start shows it. The owner
+    /// window's layout is saved here: an approved quit writes none, so a rename followed by ⌘Q was lost.
     pub(super) async fn note_session_name(&self, tab: &str, title: &str) -> R<()> {
-        let wins = self.with(|pool| {
+        let shown = self.with(|pool| {
             let entry = pool.entry_mut(tab)?;
             entry.title = Some(Some(title.to_string()));
-            Some(entry.full.clone().unwrap_or_default())
+            if entry
+                .backend
+                .is_some_and(|backend| backend != crate::agent::BackendId::Omp)
+            {
+                let source = crate::sidecar::stamp_typed_title(title, entry.resume_handle.as_mut());
+                entry.title_source = Some(source.to_owned());
+            }
+            Some((entry.win_id, entry.full.clone().unwrap_or_default()))
         });
-        let Some(wins) = wins else {
+        let Some((owner, wins)) = shown else {
             return Ok(());
         };
         self.forward_status(tab).await?;
@@ -208,7 +217,7 @@ impl Ctx {
                 json!({"tabId": tab, "payload": {"type": "session_info_update", "title": title}}),
             );
         }
-        Ok(())
+        self.notify_window_tabs_changed(owner).await
     }
 
     /// Updates a tab's execution backend, asks main to reopen its sidecar on that backend,

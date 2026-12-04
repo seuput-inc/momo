@@ -244,6 +244,75 @@ describe("SidebarProjects", () => {
 		]);
 	});
 
+	// The owner's v0.7.4 report: a folder opened as `/tmp/…` listed a second group beside its sessions' `/private/tmp/…`.
+	it.skipIf(process.platform === "win32")(
+		"lists a folder opened through a symlink once, by its real path, as its tabs and sessions name it",
+		async () => {
+			const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "omp-sidebar-link-")));
+			try {
+				const real = path.join(root, "real", "proj");
+				await fs.mkdir(real, { recursive: true });
+				const link = path.join(root, "link");
+				await fs.symlink(path.join(root, "real"), link, "dir");
+				const h = harness();
+				await h.projects.add(path.join(link, "proj"));
+				await h.projects.add(real);
+				await h.projects.command({ action: "add", path: `${link}/proj/` });
+				expect(paths(h.projects)).toEqual([real]);
+			} finally {
+				await fs.rm(root, { recursive: true, force: true });
+			}
+		},
+	);
+
+	it.skipIf(process.platform === "win32")(
+		"moves a symlinked path an older Momo stored to its real path, one entry, and asks the profiles by it",
+		async () => {
+			const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "omp-sidebar-stored-")));
+			try {
+				const real = path.join(root, "real", "proj");
+				await fs.mkdir(real, { recursive: true });
+				const link = path.join(root, "link");
+				await fs.symlink(path.join(root, "real"), link, "dir");
+				const stored = path.join(link, "proj");
+				const gone = path.join(link, "gone");
+				const asked: string[][] = [];
+				const profileView = async (listed: string[]) => {
+					asked.push(listed);
+					return { foreign: [] };
+				};
+				// v0.7.4 listed the folder as reached (through the link), the person's own; a session there names its real path.
+				const h = harness(
+					{
+						projects: [
+							{ path: stored, addedAt: 1 },
+							{ path: gone, addedAt: 2, missing: true },
+						],
+						removed: [],
+					},
+					{ profileView },
+				);
+				h.setSessions([session(real, "2026-01-01T00:00:00.000Z")]);
+				h.gone.add(gone);
+				await h.projects.sync();
+				expect(h.projects.state().projects).toEqual([
+					{ path: real, addedAt: 1 },
+					{ path: gone, addedAt: 2, missing: true },
+				]);
+				expect(asked.at(-1)).toEqual([real, gone]);
+
+				// The same stored list, then the person adds the folder by its real path: still one entry.
+				const again = harness({ projects: [{ path: stored, addedAt: 1 }], removed: [] }, { profileView });
+				await again.projects.add(real);
+				await again.projects.add(stored);
+				expect(again.projects.state().projects).toEqual([{ path: real, addedAt: 1 }]);
+				expect(again.saved()).toMatchObject({ projects: [{ path: real, addedAt: 1 }] });
+			} finally {
+				await fs.rm(root, { recursive: true, force: true });
+			}
+		},
+	);
+
 	it("reads a linked worktree's main checkout from its .git file when git cannot answer", async () => {
 		const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "omp-sidebar-wt-")));
 		try {

@@ -13,6 +13,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock("../stores/tabs", () => ({
 	useTabsStore: { getState: () => ({ reconcileTabs: async () => true, tabs: [{ id: "tab", status: "ready" }] }) },
 	visibleTabIds: () => ["tab"],
+	tabAwaitsAccount: () => false,
 	captureTabExtensionUiRequests: () => mocks.captured,
 	settleTabExtensionUiRequests: mocks.settle,
 	restoreTabExtensionUiRequests: mocks.restore,

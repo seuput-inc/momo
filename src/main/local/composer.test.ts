@@ -1,4 +1,4 @@
-import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
@@ -77,6 +77,29 @@ describe("get_state", () => {
 		});
 		await expect(handlers.set_ultrafast_mode({ type: "set_ultrafast_mode" } as never, ctx)).rejects.toThrow();
 	});
+
+	it.skipIf(process.platform === "win32")(
+		"reports the resolved folder when omp names it through a symlink (omp 19.4.1's `/tmp/…`)",
+		async () => {
+			const root = mkdtempSync(join(tmpdir(), "momo-state-cwd-"));
+			onTestFinished(() => rmSync(root, RM_TEMP));
+			const real = join(realpathSync(root), "real");
+			mkdirSync(real);
+			const link = join(root, "link");
+			symlinkSync(real, link);
+			const reported = await handlers.get_state(
+				{ type: "get_state" },
+				fakeContext({ bridge: { "composer.state": { cwd: link } } }),
+			);
+			expect(reported).toMatchObject({ cwd: real });
+			// A folder that is gone keeps the spelling omp gave.
+			const gone = await handlers.get_state(
+				{ type: "get_state" },
+				fakeContext({ bridge: { "composer.state": { cwd: "/gone/never-made" } } }),
+			);
+			expect(gone).toMatchObject({ cwd: "/gone/never-made" });
+		},
+	);
 
 	it("still answers with safe defaults when the bridge is down", async () => {
 		const state = await handlers.get_state({ type: "get_state" }, fakeContext({ connected: false }));

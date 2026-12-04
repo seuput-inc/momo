@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { IpcAgentBackendId } from "./ipc-types";
-import { isCleanAbsoluteFolder, nativeCliResume } from "./native-session";
+import { isCleanAbsoluteFolder, isNativeSessionId, isSessionRef, nativeCliResume } from "./native-session";
 
 const DIRECT: IpcAgentBackendId = { kind: "direct_api", provider: "anthropic" };
 const CODEX: IpcAgentBackendId = { kind: "provider_cli", provider: "codex" };
@@ -14,6 +14,30 @@ const handle = (backend: IpcAgentBackendId, nativeId: string, cwd?: unknown) => 
 });
 
 describe("nativeCliResume", () => {
+	it("takes no backend id this build does not know, on either side, even when the kinds match", () => {
+		const unknown = { kind: "provider_cli", provider: "cursor" } as unknown as IpcAgentBackendId;
+		const bare = { kind: "provider_cli" } as unknown as IpcAgentBackendId;
+		expect(nativeCliResume(unknown, handle(unknown, "thread_1"), "thread_1")).toBeNull();
+		expect(nativeCliResume(bare, handle(bare, "thread_1"), "thread_1")).toBeNull();
+		expect(nativeCliResume(CODEX, handle(unknown, "thread_1"), "thread_1")).toBeNull();
+		expect(nativeCliResume(CODEX, handle({ kind: "omp" }, "thread_1"), "thread_1")).toBeNull();
+		expect(nativeCliResume(CODEX, { nativeId: "thread_1" }, "thread_1")).toBeNull();
+		// Every backend this build knows still reopens, and the backend handed on is the checked copy.
+		for (const backend of [
+			{ kind: "provider_cli", provider: "claude_code" },
+			{ kind: "provider_cli", provider: "codex" },
+			{ kind: "provider_cli", provider: "antigravity" },
+			{ kind: "provider_cli", provider: "generic_pty" },
+		] as const) {
+			const extra = { ...backend, note: "x" } as unknown as IpcAgentBackendId;
+			expect(nativeCliResume(extra, handle(backend, "sess-1"), "sess-1")).toEqual({ backend, nativeId: "sess-1" });
+		}
+		for (const provider of ["anthropic", "open_ai", "google", "open_router", "open_ai_compatible"] as const) {
+			const backend: IpcAgentBackendId = { kind: "direct_api", provider };
+			expect(nativeCliResume(backend, handle(backend, DIRECT_ID), DIRECT_ID)?.backend).toEqual(backend);
+		}
+	});
+
 	it("reopens a Direct API conversation by its real direct:<UUID> id", () => {
 		expect(nativeCliResume(DIRECT, handle(DIRECT, DIRECT_ID, "/work/app"), DIRECT_ID)).toEqual({
 			backend: DIRECT,
@@ -51,5 +75,35 @@ describe("isCleanAbsoluteFolder", () => {
 		expect(isCleanAbsoluteFolder("/a/\0b")).toBe(false);
 		expect(isCleanAbsoluteFolder("C:relative")).toBe(false);
 		expect(isCleanAbsoluteFolder("")).toBe(false);
+	});
+});
+
+describe("isNativeSessionId", () => {
+	it("takes each backend's ids and refuses paths, reserved keys and a drive-relative path", () => {
+		for (const id of [
+			"6f1c2a9e-8b7d-4c6e-9a51-0d2e4f6b8c13",
+			"thread_abc",
+			DIRECT_ID,
+			"momo-pending-0a1b",
+			"conv.pb",
+		])
+			expect(isNativeSessionId(id), id).toBe(true);
+		for (const id of [
+			"C:relative",
+			"c:x",
+			"C:\\Users\\x",
+			"../x",
+			"/s/a",
+			"tab:1",
+			"momo-wsl:abc",
+			" x",
+			"a.jsonl",
+			"",
+		])
+			expect(isNativeSessionId(id), id).toBe(false);
+		// Real session files on either system stay session references.
+		for (const file of ["/Users/x/.omp/agent/sessions/p/s.jsonl", "C:\\Users\\x\\s.jsonl"])
+			expect(isSessionRef(file), file).toBe(true);
+		expect(isSessionRef("C:relative")).toBe(false);
 	});
 });

@@ -41,7 +41,12 @@ import { botRowOwners } from "../../../../shared/bot-row-owners";
 import { itemsNeedingYou } from "../../../../shared/bots";
 import { ipcErrorCode } from "../../../../shared/ipc-error-codes";
 import { type HostView, type SessionInfo, THIS_COMPUTER_PATH_TAB } from "../../../../shared/ipc-types";
-import { canDeleteSessionRow, isNonFileSessionKey, nativeDeleteTargetOf } from "../../../../shared/native-session";
+import {
+	canDeleteSessionRow,
+	isNativeSessionId,
+	isNonFileSessionKey,
+	nativeDeleteTargetOf,
+} from "../../../../shared/native-session";
 import { autopilotRunOf, worktreeKindOf, worktreeLabel } from "../../../../shared/project-origin";
 import { sessionPathOptionsForPlatform } from "../../../../shared/session-path-match";
 import { hostedSummaries, type SessionSummary, unsavedSessionKey } from "../../../../shared/session-summary";
@@ -544,6 +549,7 @@ export function Sidebar({ desktopChrome = false, rail = false }: { desktopChrome
 	// Remote tabs (a paired host's sessions) live in their device sections; this list is this device's.
 	const localTabs = useMemo(() => tabs.filter(tab => tab.device === undefined), [tabs]);
 	// What each open tab's processes listen on: its row's tooltip and menu (stores/session-ports.ts).
+	// A tab waiting for an account runs no omp, so it has no processes to read.
 	useSessionPortsPoll(localTabs.map(tab => tab.id));
 	const portsByTab = useSessionPortsStore(s => s.byTab);
 	const activeTabRemote = activeTab?.device !== undefined;
@@ -2098,7 +2104,12 @@ export function Sidebar({ desktopChrome = false, rail = false }: { desktopChrome
 							openWindow: then(
 								() =>
 									void window.omp.sessions
-										.openInNewWindow({ sessionPath, cwd: tab.cwd, ...(here ? {} : { device: tab.device }) })
+										.openInNewWindow({
+											sessionPath,
+											cwd: tab.cwd,
+											kind: tab.kind,
+											...(here ? {} : { device: tab.device }),
+										})
 										.then(
 											ok => {
 												if (!ok) toast({ variant: "error", message: t("sidebar.openFailed") });
@@ -2197,6 +2208,7 @@ export function Sidebar({ desktopChrome = false, rail = false }: { desktopChrome
 				canMoveDown: canMoveWithin(list, session.path, 1),
 				...(targetTab ? { ports: portsByTab[targetTab.id] ?? [] } : {}),
 				idOnly: isNonFileSessionKey(session.path),
+				native: isNativeSessionId(session.path),
 			},
 			actions: {
 				openSplit: then(() => void openSessionInSplit(session)),

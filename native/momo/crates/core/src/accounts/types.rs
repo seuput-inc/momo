@@ -187,6 +187,10 @@ pub struct CatalogStamp {
     pub models_source: ModelsSource,
     pub models_refreshed_at: Option<u64>,
     pub models_cli_version: Option<String>,
+    /// The catalog a running session read (`sync_omp_models`, its extensions' models included), not a CLI probe's:
+    /// a host OMP account's probe never writes over it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub models_from_session: bool,
 }
 
 /// Wire-facing registered account representation.

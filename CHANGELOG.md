@@ -1,5 +1,31 @@
 # Changelog
 
+## [0.7.5] - 2026-12-05
+
+Claude 모델 선택기가 실제 버전 이름을 보여 주고, 연결한 컴퓨터에서 다른 백엔드 탭을 열 때 나던 오류와 omp 19.4.1 호환성 문제를 고쳤습니다.
+
+- Claude 모델 선택기에 Opus 5.5, Fable 5.2, Sonnet 5.5, Haiku 5.5처럼 버전이 붙은 이름이 표시되고, 사라졌던 이전 버전 모델이 다시 나타납니다. 내장 목록으로 대신 표시할 때는 계정의 모델 목록으로 빠진 모델을 채웁니다.
+- 연결한 컴퓨터에서 Claude, Codex, Antigravity, 직접 API 탭이나 하위 세션의 새 창을 열 때 `.jsonl` 세션 오류가 나던 문제를 수정했습니다.
+- OMP가 아닌 세션도 로컬과 연결한 컴퓨터에서 이름을 바꿀 수 있습니다. 이동하거나 넘길 수 없는 세션은 메뉴에 그 이유가 표시됩니다.
+- omp 19.4.1과 다시 호환됩니다. 프롬프트 템플릿과 CI 결과 감시가 다시 동작하고, 새 설정 항목에 한국어·영어 이름이 붙으며, 실행할 때 뜨던 경고 알림이 사라졌습니다.
+- 휴대폰과 좁은 화면에서 서랍의 세션 목록이 눌려 보이던 문제, 모델 칩이 잘리던 문제, 실행 시트와 오케스트레이션 화면이 가로로 넘치던 문제, 답변 아래 버튼이 겹치던 문제를 고쳤고 툴팁이 화면 밖으로 나가지 않습니다.
+- 심볼릭 링크로 연 프로젝트가 목록에 두 그룹으로 나뉘지 않고, 프로필 소유권 정리가 정확해졌습니다. 계정 없이 처음 열 때의 배너·폴링·Esc 동작과 OMP 계정 추가·재추가가 개선되었습니다.
+- 모델 선택기에 날짜가 붙은 스냅샷 모델 배지가 표시되고, 열어 둔 보관 세션을 보관 해제할 수 있으며, 보고 있지 않은 탭의 첫 메시지가 제대로 표시됩니다.
+- 웹 터미널 입력이 항상 보낸 순서대로 들어가고, 하단 리소스 팝오버가 첫 조회부터 실제 CPU 사용량을 보여 줍니다. Windows에서 업데이트 뒤 남은 파일을 다시 시도해 정리하고, 종료할 때 미리보기 프로세스와 리스너 경고가 남지 않습니다.
+
+<!-- en -->
+
+The Claude model picker shows real version names, and opening other backends' tabs on a paired computer and omp 19.4.1 compatibility are fixed.
+
+- The Claude model picker shows versioned names such as Opus 5.5, Fable 5.2, Sonnet 5.5 and Haiku 5.5, and older models that had disappeared are back. When the built-in list stands in, the account's model list fills in the missing models.
+- Opening a Claude, Codex, Antigravity or direct API tab, or a new window for a child session, on a paired computer no longer fails with a `.jsonl` session error.
+- Non-OMP sessions can be renamed locally and on a paired computer. Sessions that cannot be moved or handed over say why in the menu.
+- Compatibility with omp 19.4.1 is restored: prompt templates and CI result watching work again, new settings have Korean and English labels, and the warning notice shown at startup is gone.
+- On phones and narrow windows, the drawer's session list is no longer squeezed, model chips are no longer cut off, the run sheet and orchestration view no longer overflow sideways, buttons under an answer no longer overlap, and tooltips stay on screen.
+- A project opened through a symbolic link no longer splits into two groups in the list, and profile ownership is cleaned up correctly. The banner, polling and Esc behavior on a first load without an account, and adding or re-adding OMP accounts, are improved.
+- The model picker marks dated snapshot models with a badge, an open archived session can be unarchived, and a background tab shows its first message.
+- Web terminal input always arrives in the order it was sent, and the bottom resources popover shows actual CPU usage from its first read. On Windows, files left after an update are cleaned up with retries, and quitting no longer leaves Preview processes or listener warnings behind.
+
 ## [0.7.4] - 2026-12-04
 
 모델 선택기에 공급자 탭이 돌아오고, Claude Code·Codex·Antigravity·직접 API 탭에서도 진행 상황, 자동 세션 제목, 다음 프롬프트 추천이 다시 동작합니다.

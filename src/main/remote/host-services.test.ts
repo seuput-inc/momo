@@ -2737,6 +2737,47 @@ describe("LocalHostServices", () => {
 		expect(local.closed).toEqual(["local-1"]);
 	});
 
+	// The owner's v0.7.4 report: every rename, move and hand-off of a Claude Code, Codex, Antigravity or Direct API row
+	// failed as `[invalid_session_path]`, because the link took only `.jsonl` files.
+	it("renames another backend's session through the tab that holds it and refuses only what such a session cannot do", async () => {
+		const { services, local, renameStoredSession } = setup();
+		const x = new FakeConnection(peer("device-x"));
+		const call = (method: string, params: object) =>
+			services.call(x.peer, method, params, x).catch((error: unknown) => error);
+		local.owned.set("thread_9", { tabId: "local-cx", winId: 1 });
+		local.tab.setStatus("ready");
+		await services.call(x.peer, "sessions.rename", { sessionPath: "thread_9", name: " Codex fix " }, x);
+		expect(local.tab.commands).toEqual([{ type: "set_session_name", name: "Codex fix", sessionPath: "thread_9" }]);
+
+		// Asleep (no live process): the tab keeps the typed name with its layout; nothing is written as a file.
+		local.tab.processAlive = false;
+		local.owned.set("direct:abc", { tabId: "local-api", winId: 1 });
+		await services.call(x.peer, "sessions.rename", { sessionPath: "direct:abc", name: "API chat" }, x);
+		expect(local.named).toEqual([{ tabId: "local-api", title: "API chat" }]);
+		expect(renameStoredSession).not.toHaveBeenCalled();
+		expect(ipcErrorCode(await call("sessions.rename", { sessionPath: "0f3c2a90-unheld", name: "x" }))).toBe(
+			"session_not_open",
+		);
+
+		// Only an omp file moves; another agent's session says so instead of "invalid path".
+		expect(ipcErrorCode(await call("sessions.move", { sessionPath: "thread_9", cwd: workDir }))).toBe(
+			"native_session_unsupported",
+		);
+		expect(ipcErrorCode(await call("sessions.messages", { sessionPath: "thread_9" }))).toBe(
+			"native_session_unsupported",
+		);
+		expect(await services.call(x.peer, "sessions.pace", { sessionPath: "thread_9" }, x)).toBeNull();
+		expect(await services.call(x.peer, "sessions.folder", { sessionPath: "thread_9" }, x)).toEqual({
+			folder: null,
+			missing: false,
+			saved: null,
+		});
+		// A path that is neither a file nor a conversation id is still refused at the link.
+		expect(String(await call("sessions.rename", { sessionPath: "../../etc/passwd", name: "x" }))).toContain(
+			"Invalid sessions.rename parameters",
+		);
+	});
+
 	it("renames this computer's own session through the device's tab that holds it, never the file under its omp", async () => {
 		// 1 Nov 2026: the host's sidebar renamed a session a paired computer's tab held on the host straight on disk;
 		// that omp kept the old name in memory and the device's title above the chat never changed.
@@ -3117,6 +3158,45 @@ describe("LocalHostServices", () => {
 		expect(bad).toBeInstanceOf(Error);
 		expect(ipcErrorCode(bad)).not.toBe("session_not_open");
 		expect(sidecars).toHaveLength(1);
+	});
+
+	it("answers a device's kind lookup of a conversation id a window here runs on another backend, then shows that tab", async () => {
+		const { services, sidecars, local } = setup();
+		const x = new FakeConnection(peer("device-x"));
+		// A Claude Code chat one of this computer's windows runs: the device's sidebar row names it by its session id.
+		const claudeId = "6f1c2a9e-8b7d-4c6e-9a51-0d2e4f6b8c13";
+		const window = new FakeHostSidecar(workDir, "chat");
+		window.setStatus("ready");
+		local.owned.set(claudeId, { tabId: "win-claude", winId: 1 });
+		local.localTabs.sidecarOf = tabId => (tabId === "win-claude" ? (window as unknown as SidecarLike) : null);
+		local.views.set(claudeId, window);
+
+		// v0.7.4 refused it: Invalid sessions.kindFor parameters: Invalid string: must end with ".jsonl".
+		expect(await services.call(x.peer, "sessions.kindFor", { sessionPath: claudeId }, x)).toBe("chat");
+		const opened = await services.call(
+			x.peer,
+			"tab.open",
+			{ rtab: "v", cwd: workDir, kind: "chat", sessionPath: claudeId },
+			x,
+		);
+		expect(opened).toMatchObject({ kind: "chat", viewing: true });
+		expect(sidecars).toHaveLength(0);
+		// The device's own tab here on it now answers.
+		expect(await services.call(x.peer, "sessions.kindFor", { sessionPath: claudeId }, x)).toBe("chat");
+
+		// Another backend's id no tab here holds has no file for the index (whose answer here is "chat") to read.
+		for (const id of ["thread_abc", "direct:3f1c2a9e-8b7d-4c6e-9a51-0d2e4f6b8c13", "momo-pending-0a1b"])
+			expect(await services.call(x.peer, "sessions.kindFor", { sessionPath: id }, x)).toBe("agent");
+		// A stock file still goes to the index.
+		expect(await services.call(x.peer, "sessions.kindFor", { sessionPath: "/s/a.jsonl" }, x)).toBe("chat");
+		// Nothing else is a session reference: no path, `tab:` row or WSL key passes as a conversation id.
+		for (const sessionPath of ["../x", "/etc/passwd", "C:\\Users\\x", "tab:1", "momo-wsl:abc", " thread_x", ""]) {
+			const refused = await services
+				.call(x.peer, "sessions.kindFor", { sessionPath }, x)
+				.catch((error: unknown) => error);
+			expect(refused).toBeInstanceOf(Error);
+			expect((refused as Error).message).toContain("Invalid sessions.kindFor parameters");
+		}
 	});
 
 	it("a relaunched device's reopen under a new rtab takes over the tab its last connection left on that session", async () => {

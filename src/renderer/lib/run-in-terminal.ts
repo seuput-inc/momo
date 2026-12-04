@@ -6,6 +6,7 @@
  */
 import { commandInput } from "../../shared/terminal-commands";
 import { useUiStore } from "../stores/ui";
+import { writeTerminalInput } from "./terminal-input";
 
 /** Fence languages (after CodeBlock's alias step) whose text a shell runs. */
 export const SHELL_LANGUAGES: Record<string, true> = {
@@ -22,7 +23,7 @@ export async function runInTerminal(tabId: string, code: string): Promise<void> 
 		sessions.find(session => !session.exited) ??
 		(await window.omp.terminal.request(tabId, { action: "create", cols: 80, rows: 24 })).at(-1);
 	if (!live) throw new Error("No terminal session");
-	await window.omp.terminal.request(tabId, { action: "write", id: live.id, data: commandInput(code) });
+	await writeTerminalInput(tabId, live.id, commandInput(code));
 	useUiStore.setState({ terminalFocusId: live.id });
 	useUiStore.getState().setPanelTab("terminal");
 }

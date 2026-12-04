@@ -706,6 +706,40 @@ describe("stopFromEscape", () => {
 		}
 	});
 
+	it("does nothing on an idle tab with no omp behind it, and still stops a turn that runs", async () => {
+		const harness = installWindow([]);
+		const toasts = () => useToastStore.getState().toasts.length;
+		const before = toasts();
+		const tab = (patch: Record<string, unknown>) =>
+			useTabsStore.setState({
+				activeTabId: "esc-tab",
+				tabs: [{ id: "esc-tab", cwd: "/w", status: "ready", ...patch } as never],
+			});
+		try {
+			// Waiting for an account (no omp runs): no abort_and_restore_queue, no "the turn is still running" toast.
+			tab({ status: "waiting", needsAccount: true });
+			expect(stopFromEscape()).toBe("idle");
+			tab({ status: "asleep" });
+			expect(stopFromEscape()).toBe("idle");
+			expect(harness.rpc.abortAndRestoreQueue).not.toHaveBeenCalled();
+			expect(toasts()).toBe(before);
+
+			// A connected idle tab keeps Esc-to-Stop (stock restores what was queued).
+			tab({ status: "ready" });
+			expect(stopFromEscape()).toBe("stopping");
+			await vi.waitFor(() => expect(harness.rpc.abortAndRestoreQueue).toHaveBeenCalledTimes(1));
+			useComposerStore.getState().setStopping(false);
+
+			// A running turn stops even while the tab's status says otherwise.
+			tab({ status: "starting" });
+			useSessionStore.setState({ isStreaming: true });
+			expect(stopFromEscape()).toBe("stopping");
+			await vi.waitFor(() => expect(harness.rpc.abortAndRestoreQueue).toHaveBeenCalledTimes(2));
+		} finally {
+			useTabsStore.setState({ activeTabId: null, tabs: [] });
+		}
+	});
+
 	it("does not ask twice when no turn runs: a stray Esc with a draft still goes through to Stop", async () => {
 		const harness = installWindow([]);
 		useComposerStore.getState().setDraft("typed draft");

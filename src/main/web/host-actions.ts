@@ -19,6 +19,7 @@ import {
 	type WebModelsText,
 	type WebModelsWriteResult,
 } from "../../shared/web-host";
+import { canonicalCwd } from "../canonical-cwd";
 import { CoreError, core } from "../core/process";
 import { FS_BINARY_LOCAL_MAX_BYTES, resolveWithin } from "../workspace-fs";
 import type { BlobStore } from "./blobs";
@@ -108,7 +109,9 @@ export function createHostActions(deps: HostActionsDeps): WebChannelTable {
 		const homeDir = home();
 		const dir = request.path === undefined || request.path === "" ? homeDir : expandHome(request.path, homeDir);
 		if (!path.isAbsolute(dir)) throw codedError("not_absolute_path", "Not an absolute path");
-		const abs = path.resolve(dir);
+		// Listed by its real path (`/private/tmp` for `/tmp` on macOS): a folder picked from it is the one its tabs and
+		// sessions name, never a second spelling the sidebar groups apart.
+		const abs = canonicalCwd(path.resolve(dir));
 		let listed: { entries: { name: string; size: number | null; selectionId?: string }[]; truncated: boolean };
 		try {
 			listed = (

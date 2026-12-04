@@ -490,6 +490,32 @@ describe("ProvidersSection", () => {
 		await mount(<ProvidersSection />);
 		expect(text()).toContain("socket hang up");
 		expect(text()).toContain(translate("providers.loadFailed"));
+		// Nothing was read, so the picker below never claims every provider is connected beside the failure.
+		expect(text()).not.toContain(translate("providers.picker.none"));
+	});
+
+	it("claims no provider is left to connect while no omp answers the catalog read", async () => {
+		useSessionStore.setState({ status: "waiting" });
+		await mount(<ProvidersSection />);
+		expect(text()).not.toContain(translate("providers.picker.none"));
+	});
+
+	it("waits without a failure while the tab's omp is not up yet, and reports one whose omp failed", async () => {
+		// The accounts were deleted and one added again: the tab still waits for its own account, no omp runs yet.
+		useSessionStore.setState({ status: "waiting" });
+		await mount(<ProvidersSection />);
+		expect(text()).not.toContain(translate("providers.loadFailed"));
+		expect(document.querySelector('[data-inline-notice="danger"]')).toBeNull();
+		expect(document.querySelector('[data-inline-notice="pending"]')?.textContent).toContain(
+			translate("providers.notConnected"),
+		);
+		expect(getProviders).not.toHaveBeenCalled();
+		await act(async () => roots.pop()?.unmount());
+
+		useSessionStore.setState({ status: "error" });
+		await mount(<ProvidersSection />);
+		expect(text()).toContain(translate("providers.loadFailed"));
+		expect(document.querySelector('[data-inline-notice="danger"]')).not.toBeNull();
 	});
 
 	it("names a models.yml provider the sidecar lists no models for", async () => {

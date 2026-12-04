@@ -13,6 +13,8 @@
 export const IPC_ERROR_CODES = [
 	"invalid_session_path",
 	"wsl_session_unavailable",
+	// A tab asked for an agent backend this build does not know, or a resume handle that does not name its conversation.
+	"invalid_agent_backend",
 	"wsl_host_local_only",
 	"wsl_project_unavailable",
 	// Local profiles and moving a project between them (core `profiles/`, main sidebar-projects.ts).
@@ -65,6 +67,8 @@ export const IPC_ERROR_CODES = [
 	"view_ended",
 	"session_hidden",
 	"session_not_open",
+	// A Provider CLI / Direct API session asked for what only an omp session file can do (move, hand-off, a transcript).
+	"native_session_unsupported",
 	"no_messages",
 	"sidecar_not_connected",
 	"sidecar_not_ready",

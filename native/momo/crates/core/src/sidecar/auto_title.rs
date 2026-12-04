@@ -136,6 +136,20 @@ impl SessionTitle {
     }
 }
 
+/// A name the person typed for a tab of another backend whose lane is not running (an asleep tab): its handle carries
+/// it as the lane's own rename would (`set_session_name`), so the next start shows it and nothing names it over.
+/// Answers the source the tab's layout keeps beside the title (`titleSource`).
+pub(crate) fn stamp_typed_title(text: &str, handle: Option<&mut ResumeHandle>) -> &'static str {
+    let title = SessionTitle {
+        text: text.to_owned(),
+        source: TitleSource::User,
+    };
+    if let Some(handle) = handle {
+        SessionTitle::stamp(Some(&title), handle);
+    }
+    title.source.as_str()
+}
+
 /// The frame every window, the pool and a paired computer learn a tab's title from (as omp's own rename sends it).
 /// `titleSource` lets the pool save a title with the tab's layout before the backend gave the session a handle to
 /// carry it (a name typed before the first message).
