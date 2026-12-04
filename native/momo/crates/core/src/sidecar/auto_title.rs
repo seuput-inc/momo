@@ -26,6 +26,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use serde_json::{Value, json};
@@ -457,10 +458,17 @@ impl TitleTarget {
     }
 
     fn spec(&self, cwd: &Path) -> SessionSpec {
-        let mut spec = SessionSpec::new(format!("momo-title-{}", now_ms()), cwd);
+        // Unique per request in this process: the adapter keys its live sessions by this id, and two tabs may ask at once.
+        let seq = TITLE_SESSION_SEQ.fetch_add(1, Ordering::Relaxed);
+        let mut spec = SessionSpec::new(format!("momo-title-{seq}"), cwd);
         spec.backend = Some(self.backend);
         spec.account_id.clone_from(&self.account_id);
-        spec.model.clone_from(&self.model);
+        spec.model = if self.backend == BackendId::Omp {
+            // A throwaway omp takes its model as the lane's spawn does: `<subProvider>/<model>`.
+            super::lane::omp_model_selector(self.model.as_deref(), self.sub_provider.as_deref())
+        } else {
+            self.model.clone()
+        };
         spec.sub_provider.clone_from(&self.sub_provider);
         spec.isolated_env.clone_from(&self.isolated_env);
         spec.api_config.clone_from(&self.api_config);
@@ -484,11 +492,8 @@ pub(super) fn usable_targets(targets: Vec<TitleTarget>) -> Vec<TitleTarget> {
     out
 }
 
-fn now_ms() -> u128 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |elapsed| elapsed.as_millis())
-}
+/// Numbers each throwaway title session ([`TitleTarget::spec`]).
+static TITLE_SESSION_SEQ: AtomicU64 = AtomicU64::new(1);
 
 /// Calls a running title request off. The lane holds one for the request it runs ([`TitleTask`]); the request checks
 /// it before each model and while one runs, then stops that model's throwaway session and applies nothing.
@@ -691,6 +696,66 @@ async fn ask(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn omp_helper(model: &str, sub_provider: Option<&str>) -> TitleTarget {
+        TitleTarget {
+            backend: BackendId::Omp,
+            account_id: Some("omp-1".into()),
+            model: Some(model.into()),
+            sub_provider: sub_provider.map(str::to_owned),
+            isolated_env: BTreeMap::new(),
+            api_config: None,
+        }
+    }
+
+    /// An OMP `fastHelper` picked under a sub-provider reaches its throwaway omp as `<subProvider>/<modelId>`, the
+    /// form the lane's own spawn passes; a model that already names its provider, or one with no sub-provider, as is.
+    #[test]
+    fn an_omp_helper_names_its_sub_provider_in_the_throwaway_omps_model() {
+        let model_arg = |target: &TitleTarget| {
+            let spec = target.spec(Path::new("/tmp/momo-title-x"));
+            let args = crate::agent::omp_adapter::build_omp_command(
+                PathBuf::from("omp"),
+                &spec,
+                None,
+                None,
+                false,
+            )
+            .args;
+            let at = args.iter().position(|a| a == "--model").unwrap();
+            args[at + 1].clone()
+        };
+        assert_eq!(
+            model_arg(&omp_helper("claude-haiku-4-5", Some("anthropic"))),
+            "anthropic/claude-haiku-4-5"
+        );
+        assert_eq!(
+            model_arg(&omp_helper("openai/gpt-5.4-mini", Some("anthropic"))),
+            "openai/gpt-5.4-mini"
+        );
+        assert_eq!(
+            model_arg(&omp_helper("claude-haiku-4-5", None)),
+            "claude-haiku-4-5"
+        );
+        // Another backend keeps the bare model id; its adapter takes the sub-provider on its own.
+        let mut codex = omp_helper("gpt-5.4-mini", Some("openai"));
+        codex.backend = BackendId::ProviderCli(crate::agent::ProviderCliKind::Codex);
+        assert_eq!(
+            codex.spec(Path::new("/tmp/x")).model.as_deref(),
+            Some("gpt-5.4-mini")
+        );
+    }
+
+    /// Two title requests started in the same millisecond still get distinct session ids: the OMP adapter keys its
+    /// live sessions by them, so a repeat would let one request stop the other's omp.
+    #[test]
+    fn every_throwaway_session_has_its_own_id() {
+        let target = omp_helper("m", None);
+        let ids: std::collections::HashSet<String> = (0..64)
+            .map(|_| target.spec(Path::new("/tmp/x")).session_id)
+            .collect();
+        assert_eq!(ids.len(), 64);
+    }
 
     #[test]
     fn a_handle_keeps_the_title_and_who_set_it() {

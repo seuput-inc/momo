@@ -259,14 +259,16 @@ pub fn build_codex_exec_command(
         args.push(format!("service_tier={}", toml_basic_string(tier)));
     }
     if spec.ephemeral {
-        // A throwaway session (automatic titles) offers the model no shell, web search or image tool; its empty
-        // scratch folder and the read-only sandbox hold whatever is left.
-        for feature in [
-            "shell_tool",
-            "unified_exec",
-            "web_search_request",
-            "view_image_tool",
-        ] {
+        // A throwaway session (automatic titles) reads the user's config.toml (its `model_provider` and `base_url`
+        // pick the endpoint the account signs in to) but offers the model none of its MCP servers, no web search and
+        // none of Codex's switchable tools or side effects: shell and exec, image viewing and generation, sleep, apps,
+        // plugins, browser and computer use, hooks, memories. Each name is one `codex features list` knows (Codex
+        // ignores an unknown one without a word). What Codex 0.172 cannot switch off (its JavaScript `exec` cell,
+        // `apply_patch`, MCP resource reads, the clock, asking the user, sub-agents) runs under the read-only sandbox
+        // in the empty scratch folder.
+        args.extend(["-c".to_owned(), "mcp_servers={}".to_owned()]);
+        args.extend(["-c".to_owned(), "web_search=\"disabled\"".to_owned()]);
+        for feature in CODEX_THROWAWAY_FEATURES_OFF {
             args.extend(["-c".to_owned(), format!("features.{feature}=false")]);
         }
     }
@@ -275,17 +277,10 @@ pub fn build_codex_exec_command(
     }
     args.push("--json".to_owned());
     if spec.ephemeral {
-        // No rollout in Codex's own history, no trust check of the scratch folder (not a Git repository: Codex 0.173
-        // exits 1 without it), and none of the user's config.toml (its MCP servers, tools and hooks); sign-in still
-        // comes from CODEX_HOME.
-        args.extend(
-            [
-                "--ephemeral",
-                "--skip-git-repo-check",
-                "--ignore-user-config",
-            ]
-            .map(str::to_owned),
-        );
+        // No rollout in Codex's own history and no trust check of the scratch folder (not a Git repository: Codex
+        // 0.173 exits 1 without it). Never `--ignore-user-config`: it would drop the account's own `model_provider`
+        // and `base_url` and send the title to the default endpoint.
+        args.extend(["--ephemeral", "--skip-git-repo-check"].map(str::to_owned));
     }
 
     let effective_model = turn
@@ -314,6 +309,22 @@ pub fn build_codex_exec_command(
 
     Ok(CliCommandSpec::new(binary, args, is_windows))
 }
+
+/// The Codex features a throwaway session turns off (`-c features.<name>=false`), each a name `codex features list`
+/// shows.
+const CODEX_THROWAWAY_FEATURES_OFF: [&str; 11] = [
+    "shell_tool",
+    "unified_exec",
+    "view_image",
+    "image_generation",
+    "sleep_tool",
+    "apps",
+    "plugins",
+    "browser_use",
+    "computer_use",
+    "hooks",
+    "memories",
+];
 
 /// `text` as a TOML basic string.
 fn toml_basic_string(text: &str) -> String {
@@ -3298,8 +3309,8 @@ mod tests {
     }
 
     /// An automatic title's throwaway session runs in a scratch folder that is no Git repository: Codex skips its
-    /// repository check, writes no rollout, reads none of the user's config and offers no shell, web or image tool.
-    /// An ordinary session gets none of that.
+    /// repository check, writes no rollout, keeps the user's config (its provider and endpoint) but none of its MCP
+    /// servers, and offers no shell, web or image tool. An ordinary session gets none of that.
     #[test]
     fn a_throwaway_exec_skips_the_git_check_keeps_no_rollout_and_gets_no_tools() {
         let mut spec = SessionSpec::new("momo-title-1", "/tmp/momo-title-x");
@@ -3323,17 +3334,34 @@ mod tests {
                 "--sandbox",
                 "read-only",
                 "-c",
+                "mcp_servers={}",
+                "-c",
+                "web_search=\"disabled\"",
+                "-c",
                 "features.shell_tool=false",
                 "-c",
                 "features.unified_exec=false",
                 "-c",
-                "features.web_search_request=false",
+                "features.view_image=false",
                 "-c",
-                "features.view_image_tool=false",
+                "features.image_generation=false",
+                "-c",
+                "features.sleep_tool=false",
+                "-c",
+                "features.apps=false",
+                "-c",
+                "features.plugins=false",
+                "-c",
+                "features.browser_use=false",
+                "-c",
+                "features.computer_use=false",
+                "-c",
+                "features.hooks=false",
+                "-c",
+                "features.memories=false",
                 "--json",
                 "--ephemeral",
                 "--skip-git-repo-check",
-                "--ignore-user-config",
                 "--model",
                 "gpt-5.4-mini",
                 "-C",
@@ -3341,12 +3369,17 @@ mod tests {
                 "-",
             ]
         );
+        assert!(
+            !args.iter().any(|a| a == "--ignore-user-config"),
+            "the account's own config.toml (model_provider, base_url) stays in effect"
+        );
         for mode in [ApprovalMode::ReadOnly, ApprovalMode::AutoApprove] {
             let plain = exec_argv(mode, None).unwrap();
             for flag in [
                 "--ephemeral",
                 "--skip-git-repo-check",
                 "--ignore-user-config",
+                "mcp_servers={}",
                 "features.shell_tool=false",
             ] {
                 assert!(!plain.iter().any(|a| a == flag), "{flag} in {plain:?}");

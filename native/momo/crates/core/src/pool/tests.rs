@@ -1225,6 +1225,65 @@ async fn persists_and_restores_per_tab_backend_and_resume_handle() {
     );
 }
 
+/// The same, through the saved layout's real reading at launch (`layout` `sanitize`, what `readSavedTabLayouts` calls):
+/// the typed name and its source survive it into `acquire`, so the restarted lane starts with the name; a source the
+/// layout cannot vouch for is dropped.
+#[tokio::test]
+async fn a_typed_title_without_a_handle_survives_the_launchs_layout_reading() {
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path().to_string_lossy().into_owned();
+    let mut main = Main::start(json!({})).await;
+    let claude = json!({"kind": "provider_cli", "provider": "claude_code"});
+    main.call(
+        "acquire",
+        json!({"cwd": cwd, "win": 1, "tab": "t-cc", "kind": "agent", "fresh": true, "backend": claude}),
+    )
+    .await;
+    main.call(
+        "feed",
+        json!({"tab": "t-cc", "event": "sessionInfoUpdate", "payload": {"title": "내 결제 작업", "titleSource": "user"}}),
+    )
+    .await;
+    let mut saved = main.call("tabLayoutForWindow", json!({"win": 1})).await;
+    // The harness reports every tab's folder as `/work`; the launch's reading checks the folder on disk.
+    saved["tabs"][0]["cwd"] = json!(cwd);
+    let mut forged = saved.clone();
+    forged["tabs"][0]["titleSource"] = json!("evil");
+    let layout_instance = NEXT_INSTANCE.fetch_add(1, Ordering::SeqCst);
+    main.request(
+        "hub.open",
+        json!({"id": layout_instance, "kind": "layout", "opts": {}}),
+    )
+    .await;
+    let read = main
+        .request(
+            "hub.call",
+            json!({"to": layout_instance, "method": "sanitize",
+                   "params": {"value": [saved, forged], "many": true, "asked": false}}),
+        )
+        .await;
+    let layouts = read["layout"].as_array().unwrap();
+    assert_eq!(layouts[0]["tabs"][0]["titleSource"], "user", "{read}");
+    assert!(layouts[1]["tabs"][0].get("titleSource").is_none(), "{read}");
+
+    assert_eq!(
+        main.call(
+            "restoreLayout",
+            json!({"win": 2, "layout": layouts[0].clone()})
+        )
+        .await,
+        1
+    );
+    let spawn = main
+        .asked
+        .iter()
+        .rev()
+        .find(|(q, item)| q == "spawn" && item["win"] == 2)
+        .expect("restored spawn asked");
+    assert_eq!(spawn.1["sessionTitle"], "내 결제 작업");
+    assert_eq!(spawn.1["sessionTitleSource"], "user");
+}
+
 /// A Claude Code tab renamed before its first message has no handle to carry the name: the layout keeps it with its
 /// source, and a restart's spawn hands both to the new lane, so the first automatic title never replaces it. A handle
 /// renamed later reaches the windows at once (TAB_STATUS), so a tab closed right after a rename keeps the new name in

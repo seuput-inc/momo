@@ -393,6 +393,14 @@ async fn sanitize(
                 "title".into(),
                 Value::from(utf16_prefix(&title, MAX_PERSISTED_TITLE)),
             );
+            // Who set a tab of another backend's title (`windows::acquire` hands both to its lane): a name typed
+            // before the first message has no handle to carry it, so without this a restart would let the first
+            // automatic title replace it.
+            if let Some(source @ ("user" | "auto")) =
+                candidate.get("titleSource").and_then(Value::as_str)
+            {
+                descriptor.insert("titleSource".into(), Value::from(source));
+            }
         }
         // A path is only a key to match against another tab's session file; it is never opened from here.
         if let Some(opened_by) = non_empty_string(candidate.get("openedBy"))

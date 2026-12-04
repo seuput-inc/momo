@@ -64,6 +64,26 @@ const QUEUE_STOCK_TIMEOUT: Duration = Duration::from_secs(120);
 const DEFAULT_MODEL_SELECTOR: &str = "@default";
 const OWNED_TEXT: &str = "This session is still open in another omp process.";
 
+/// The `--model` stock omp gets for a model and the sub-provider it is picked under: `<subProvider>/<model>`, or the
+/// model as given when it already names its provider, is the default selector, or has no sub-provider. None for no
+/// model.
+pub(super) fn omp_model_selector(
+    model: Option<&str>,
+    sub_provider: Option<&str>,
+) -> Option<String> {
+    let raw = model.map(str::trim).filter(|s| !s.is_empty())?;
+    if raw == DEFAULT_MODEL_SELECTOR || raw.contains('/') {
+        return Some(raw.to_owned());
+    }
+    match sub_provider
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && *s != "omp")
+    {
+        Some(sub) => Some(format!("{sub}/{raw}")),
+        None => Some(raw.to_owned()),
+    }
+}
+
 /// Stock commands after which the sidecar's session identity is unknown until the next `get_state`.
 /// Commands that put the tab on another session (or reopen one): every one goes through the handoff authority.
 const SESSION_CHANGING_COMMANDS: [&str; 6] = [
@@ -3170,25 +3190,10 @@ impl Lane {
                     .map(|_| DEFAULT_MODEL_SELECTOR.to_owned())
             })
             .or_else(|| {
-                let raw = self
-                    .agent
-                    .model
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())?;
-                if raw == DEFAULT_MODEL_SELECTOR || raw.contains('/') {
-                    return Some(raw.to_owned());
-                }
-                match self
-                    .agent
-                    .sub_provider
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty() && *s != "omp")
-                {
-                    Some(sub) => Some(format!("{sub}/{raw}")),
-                    None => Some(raw.to_owned()),
-                }
+                omp_model_selector(
+                    self.agent.model.as_deref(),
+                    self.agent.sub_provider.as_deref(),
+                )
             });
         let ask = self.ask(Ask::Launch {
             generation,
