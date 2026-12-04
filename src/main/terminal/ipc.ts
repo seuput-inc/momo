@@ -106,6 +106,7 @@ export async function agentTerminals(
 				exited: row.exited,
 				exitCode: row.exitCode ?? null,
 				error: row.error ?? null,
+				incarnation: row.incarnation ?? null,
 				offset: row.offset,
 				// A lone surrogate is no JSON string the core reads.
 				output: (row.output ?? "").toWellFormed(),

@@ -844,6 +844,18 @@ impl AgentControl {
         };
         self.refuse_hidden(target, &nobody)?;
         let after = after_of(args)?;
+        if after.is_some() {
+            // The link to a paired tab's computer is down: nothing can be read or vouched for now, and that is no exit.
+            if follow::link_down(target) {
+                return Ok(follow::disconnected(
+                    target,
+                    args.after.as_deref().unwrap_or("end"),
+                ));
+            }
+            // A paired host's tab reads as shown here whatever its user chose there: a forward read takes the
+            // host's word for it first (fail closed).
+            self.host_shows(target).await?;
+        }
         if !target.status.is_up() {
             // A tab with no omp (deferred after a relaunch, asleep): its saved file on the computer it runs on
             // answers, and nothing starts it.

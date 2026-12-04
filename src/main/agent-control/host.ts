@@ -865,6 +865,17 @@ export class AgentControlRuntime {
 		return this.control.openTarget(caller.id, name);
 	}
 
+	/**
+	 * What the control socket may say of `name` for an outside caller, read only (nothing opened or joined): the tab
+	 * that holds it, or why it is refused. No name: only whether the control tools are on.
+	 */
+	async lookupOutside(caller: OutsideCaller, name?: string): Promise<unknown> {
+		if (name === undefined) return this.control.lookupTarget(caller.id);
+		const entered = this.#enterOutside(caller);
+		if (entered) throw new Error(entered);
+		return this.control.lookupTarget(caller.id, name);
+	}
+
 	/** Visible tabs at this pool edge, before a later activity can change them. */
 	controlTabs(): ControlTabSnapshot[] {
 		const tabs: ControlTabSnapshot[] = [];
@@ -999,6 +1010,8 @@ export class AgentControlRuntime {
 				? { processTag: sidecar.processTag, ...(sidecar.pid !== undefined ? { ompPid: sidecar.pid } : {}) }
 				: {}),
 			...(info.message && (info.status === "error" || info.status === "exited") ? { failure: info.message } : {}),
+			// A paired tab's link dropped and is being made again: no exit (the remote sidecar's own status).
+			...(info.device && sidecar?.statusPayload?.reconnecting === true ? { reconnecting: true as const } : {}),
 			...(info.status === "starting" && (info.queued || info.slow)
 				? { startWait: info.queued ? ("queued" as const) : ("slow" as const) }
 				: {}),
@@ -1287,6 +1300,11 @@ export class AgentControlRuntime {
 			stop: (tabId, now) =>
 				this.#autopilotCommand(winFor(tabId), tabId, { type: "set_autopilot", action: now ? "abort" : "stop" }),
 		};
+	}
+
+	/** The control tools at all (Settings › Tools & extensions): the control socket's terminals keep to it too. */
+	controlEnabled(): boolean {
+		return this.#controlEnabled();
 	}
 
 	/** The control tools at all (Settings › Tools & extensions). */

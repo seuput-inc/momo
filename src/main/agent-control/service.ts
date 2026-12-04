@@ -109,6 +109,8 @@ export interface ControlTab {
 	sessionHeld?: true;
 	/** With `error` or `exited`: why, as the tab's omp or its paired host said it (`IpcTabInfo.message`). */
 	failure?: string;
+	/** A paired tab whose link to its computer dropped and is being made again (the remote sidecar's `reconnecting`). */
+	reconnecting?: true;
 	/** `starting` that waits its turn in the start queue (`queued`) or for an omp slow to answer (`slow`). */
 	startWait?: "queued" | "slow";
 	/** A turn runs (stock run state as the pool tracks it). */
@@ -994,6 +996,14 @@ export class AgentControl {
 	 */
 	openTarget(callerTabId: string, session: string): Promise<SessionStatus> {
 		return this.#call("openTarget", { callerTabId, session });
+	}
+
+	/**
+	 * What the control socket may say of `session` (read only: nothing opened or joined): the tab that holds it, or
+	 * `refused` (the tools turned off, no match, hidden from agents). No session: only whether the tools are on.
+	 */
+	lookupTarget(callerTabId: string, session?: string): Promise<unknown> {
+		return this.#call("lookupTarget", { callerTabId, ...(session === undefined ? {} : { session }) });
 	}
 
 	/** The person typed a prompt to `tabId`: what its omp keeps of cleanups refused while they were in the session is sent. */

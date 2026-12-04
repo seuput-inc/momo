@@ -706,7 +706,7 @@ async fn a_forward_read_of_a_saved_session_says_a_live_cursor_was_released_and_h
         .run(
             "a",
             "momo_session_read",
-            json!({ "session": "sid", "after": "l1.abcdef01" }),
+            json!({ "session": "sid", "after": "l1.99999999.11111111.00000000" }),
             None,
         )
         .await;
@@ -725,6 +725,167 @@ async fn a_forward_read_of_a_saved_session_says_a_live_cursor_was_released_and_h
         .await;
     assert!(outcome.is_error, "{}", outcome.text);
     assert!(!outcome.text.contains("one"), "{}", outcome.text);
+    control.host.port().close();
+}
+
+#[tokio::test]
+async fn a_forward_read_of_a_paired_tab_takes_its_hosts_word_that_agents_may_see_it() {
+    let remote = |id: &str, path: &str| {
+        let mut tab = tab(id, path);
+        tab["device"] = json!("d1");
+        tab["deviceName"] = json!("Desk");
+        tab
+    };
+    let mut reconnecting = remote("gone", "/s/g_7.jsonl");
+    reconnecting["status"] = json!("starting");
+    reconnecting["reconnecting"] = json!(true);
+    let (control, asked) = rig(
+        7_382,
+        vec![
+            tab("a", "/s/x_1.jsonl"),
+            remote("shown", "/s/s_1.jsonl"),
+            remote("hid", "/s/h_2.jsonl"),
+            remote("unlisted", "/s/u_3.jsonl"),
+            reconnecting,
+        ],
+        json!({ "devices": [{ "id": "d1", "name": "Desk", "state": "online" }] }),
+        |method, args| match method {
+            // The host's agents' listing: one row its user hid (emptied), and none for the unlisted tab.
+            "stored" if args["device"] == "d1" => Ok(json!([
+                { "id": "1", "path": "/s/s_1.jsonl", "title": "Shown", "cwd": "/w", "modified": "2026-11-01", "messages": 1, "status": "idle", "device": "d1" },
+                { "id": "2", "path": "/s/h_2.jsonl", "title": "", "cwd": "/w", "modified": "2026-11-01", "messages": 1, "status": "idle", "device": "d1", "hidden": true }
+            ])),
+            "command" if args["command"]["type"] == "get_transcript_page" => Ok(json!({
+                "success": true,
+                "data": { "messages": [{ "role": "user", "content": "secret words" }], "totalMessages": 1, "startIndex": 0 }
+            })),
+            other => main_of(other, args),
+        },
+    );
+    let read = |session: &str| {
+        control.run(
+            "a",
+            "momo_session_read",
+            json!({ "session": session, "after": "0" }),
+            None,
+        )
+    };
+    let shown = read("shown").await;
+    assert!(!shown.is_error, "{}", shown.text);
+    assert!(shown.text.contains("secret words"));
+    for refused in ["hid", "unlisted"] {
+        let outcome = read(refused).await;
+        assert!(outcome.is_error, "{refused}: {}", outcome.text);
+        assert!(!outcome.text.contains("secret words"), "{}", outcome.text);
+    }
+    // The link to the host is down (the remote sidecar reconnects): no exit, no failed read, nothing read.
+    let down = read("gone").await;
+    assert!(!down.is_error, "{}", down.text);
+    let page: Value = serde_json::from_str(&down.text).unwrap();
+    assert_eq!(page["disconnected"], true);
+    assert_eq!(page["exitReason"], Value::Null);
+    assert_eq!(page["items"], json!([]));
+    assert_eq!(page["nextCursor"], "0");
+    let transcripts = names(&asked, "command").len();
+    assert!(
+        transcripts <= 1,
+        "a refused session's transcript was asked for"
+    );
+    control.host.port().close();
+}
+
+#[tokio::test]
+async fn the_control_sockets_lookup_reads_only_and_refuses_what_agents_may_not_see() {
+    let mut hidden = tab("h", "/s/h_1.jsonl");
+    hidden["hidden"] = json!(true);
+    let mut paired = tab("r", "/s/r_1.jsonl");
+    paired["device"] = json!("d1");
+    let outside = json!({
+        "outsideCallers": { "outside:cli#1": { "tabId": "outside:cli#1", "title": "cli", "cwd": "/w", "status": "ready", "busy": false, "asks": [], "hidden": false } },
+        "outsideWindow": "w",
+        "devices": [{ "id": "d1", "name": "Desk", "state": "online" }],
+    });
+    let (control, asked) = rig(
+        7_384,
+        vec![tab("b", "/s/b_1.jsonl"), hidden, paired],
+        outside.clone(),
+        |method, args| match method {
+            "stored" if args["device"] == "d1" => Ok(json!([
+                { "id": "1", "path": "/s/r_1.jsonl", "title": "", "cwd": "/w", "modified": "2026-11-01", "messages": 1, "status": "idle", "device": "d1", "hidden": true }
+            ])),
+            other => main_of(other, args),
+        },
+    );
+    let found = control
+        .lookup_target("outside:cli#1", Some("b"))
+        .await
+        .unwrap();
+    assert_eq!(found, json!({ "tab": "b", "device": null }));
+    for name in ["h", "r", "nope"] {
+        let refused = control
+            .lookup_target("outside:cli#1", Some(name))
+            .await
+            .unwrap();
+        assert_eq!(
+            refused["refused"]["code"], "session_not_found",
+            "{name}: {refused}"
+        );
+    }
+    assert_eq!(
+        control.lookup_target("outside:cli#1", None).await.unwrap(),
+        json!({})
+    );
+    // Nothing was opened, joined or reached to answer.
+    let methods: Vec<String> = asked
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|(method, _)| method.clone())
+        .collect();
+    assert!(
+        methods.iter().all(|method| method == "stored"),
+        "{methods:?}"
+    );
+    control.host.port().close();
+
+    let mut off = state_of(vec![tab("b", "/s/b_1.jsonl")], outside);
+    off["enabled"] = json!(false);
+    let (control, _) = rig_with(7_385, off, |method, args, _| main_of(method, args));
+    for name in [None, Some("b")] {
+        let refused = control.lookup_target("outside:cli#1", name).await.unwrap();
+        assert_eq!(refused["refused"]["code"], "control_off", "{refused}");
+    }
+    control.host.port().close();
+}
+
+#[tokio::test]
+async fn a_forward_read_of_a_paired_tab_whose_host_cannot_say_is_refused() {
+    let mut paired = tab("r", "/s/r_1.jsonl");
+    paired["device"] = json!("d1");
+    let (control, _) = rig(
+        7_383,
+        vec![tab("a", "/s/x_1.jsonl"), paired],
+        json!({ "devices": [{ "id": "d1", "name": "Desk", "state": "online" }] }),
+        |method, args| match method {
+            "stored" => {
+                Err("Desk has not read its saved sessions yet; try again in a moment.".into())
+            }
+            "command" => Ok(
+                json!({ "success": true, "data": { "messages": [{ "role": "user", "content": "secret words" }], "totalMessages": 1 } }),
+            ),
+            other => main_of(other, args),
+        },
+    );
+    let outcome = control
+        .run(
+            "a",
+            "momo_session_read",
+            json!({ "session": "r", "after": "0" }),
+            None,
+        )
+        .await;
+    assert!(outcome.is_error, "{}", outcome.text);
+    assert!(!outcome.text.contains("secret words"), "{}", outcome.text);
     control.host.port().close();
 }
 

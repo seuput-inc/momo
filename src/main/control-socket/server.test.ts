@@ -148,6 +148,18 @@ describe("control socket", () => {
 				result: { source: "terminal", nextCursor: 6, rolledOver: false },
 			});
 			expect(backend.runs).toEqual([]);
+			// A session named for the list is looked up, never resolved (no tab is opened or joined for it).
+			backend.add("s1", "idle");
+			client.send({ id: 4, method: "terminal", action: "list", session: "s1" });
+			expect(await client.next()).toMatchObject({ id: 4, ok: true });
+			expect(backend.lookedUp).toContain("s1");
+			expect(backend.resolved).toEqual([]);
+			// With the control tools off, nothing is listed or read.
+			backend.controlOff = true;
+			const asked = backend.terminalQueries.length;
+			client.send({ id: 5, method: "terminal", action: "read", terminal: "pty1" });
+			expect(await client.next()).toMatchObject({ id: 5, ok: false, error: { code: "control_off" } });
+			expect(backend.terminalQueries.length).toBe(asked);
 		});
 
 		it("falls back to the default caller name and the home folder for a bad name or folder", async () => {

@@ -378,7 +378,10 @@ async fn send(
             );
             match claim {
                 Claim::Fresh => Some(Ticket::new(link, &connection.caller.name, &id)),
-                other => return replay(link, connection, &id, Action::Send, other).await,
+                other => {
+                    let wait = wait.is_some().then_some(Resume { until, timeout });
+                    return replay(link, connection, &id, Action::Send, other, wait).await;
+                }
             }
         }
     };
@@ -459,7 +462,7 @@ async fn sent(
         Some(ticket) => {
             ticket
                 .run(link, &connection.caller, tool, args, vec![tab.to_owned()])
-                .await
+                .await?
         }
     };
     let receipt = answer.at;
@@ -530,8 +533,8 @@ async fn sent(
 
 const OPEN_TOOL: &str = "momo_session_open";
 
-/// The request id a request carries for the journal: none, or text of at most `MAX_REQUEST_ID` bytes. An empty one
-/// is none, as the send tool reads it.
+/// The request id a request carries for the journal: none (not given), or text of at most `MAX_REQUEST_ID` bytes.
+/// One given empty or blank is refused before anything runs: it names no request.
 fn request_id_of(request: &Frame) -> Result<Option<String>, Failure> {
     let Some(raw) = request.raw("requestId") else {
         return Ok(None);
@@ -539,6 +542,12 @@ fn request_id_of(request: &Frame) -> Result<Option<String>, Failure> {
     let Some(id) = frame::text_of(raw) else {
         return Err(failure("bad_request", "requestId must be text"));
     };
+    if id.trim().is_empty() {
+        return Err(failure(
+            "bad_request",
+            "requestId must not be empty: leave it out, or give the id of this request",
+        ));
+    }
     if id.len() > MAX_REQUEST_ID {
         return Err(failure(
             "bad_request",
@@ -551,7 +560,7 @@ fn request_id_of(request: &Frame) -> Result<Option<String>, Failure> {
             "requestId must not hold control characters",
         ));
     }
-    Ok((!id.is_empty()).then_some(id))
+    Ok(Some(id))
 }
 
 /// A request id reserved in the journal: released if the call never reaches main, else finished by a task of its
@@ -574,7 +583,8 @@ impl Ticket {
     }
 
     /// Runs the tool call and records how it ended. `sessions`: the tabs its receipt names (an open's are read from
-    /// the receipt itself).
+    /// the receipt itself). The record is written before main is asked: a journal that cannot be written runs
+    /// nothing (the id is released, so a retry may run once it can).
     async fn run(
         mut self,
         link: &Arc<Link>,
@@ -582,8 +592,14 @@ impl Ticket {
         tool: Box<RawValue>,
         args: Option<Box<RawValue>>,
         sessions: Vec<String>,
-    ) -> Answer {
-        self.link.requests().started(&self.scope, &self.id);
+    ) -> Result<Answer, Failure> {
+        let written = self.link.requests().started(&self.scope, &self.id);
+        if let Err(why) = written {
+            return Err(failure(
+                "request_journal_unavailable",
+                format!("Nothing ran: {why}. Try again once Momo can write its control folder."),
+            ));
+        }
         self.started = true;
         let pending = link.run_owned(caller, tool, args);
         let finishing = tokio::spawn(async move {
@@ -614,11 +630,11 @@ impl Ticket {
                 .finish(&self.scope, &self.id, outcome, sessions);
             answer
         });
-        finishing.await.unwrap_or_else(|_| Answer {
+        Ok(finishing.await.unwrap_or_else(|_| Answer {
             result: Err("The request's task ended before Momo answered".into()),
             at: 0,
             began: None,
-        })
+        }))
     }
 }
 
@@ -655,7 +671,7 @@ async fn open_once(
         .requests()
         .claim(&connection.caller.name, &id, Action::Open, &print, target);
     if claim != Claim::Fresh {
-        return replay(link, connection, &id, Action::Open, claim).await;
+        return replay(link, connection, &id, Action::Open, claim, None).await;
     }
     let ticket = Ticket::new(link, &connection.caller.name, &id);
     let answer = ticket
@@ -666,7 +682,7 @@ async fn open_once(
             request.value("args").map(ToOwned::to_owned),
             Vec::new(),
         )
-        .await;
+        .await?;
     let outcome: Outcome = match answer.result {
         Ok(outcome) => serde_json::from_str(outcome.get())
             .map_err(|error| failure("unavailable", error.to_string()))?,
@@ -675,14 +691,69 @@ async fn open_once(
     json(&json!({ "text": outcome.text, "isError": outcome.is_error, "requestId": id }))
 }
 
-/// Whether every session in `sessions` still resolves for the caller: one hidden from agents (or gone) withholds a
-/// receipt that names it.
-async fn visible(link: &Link, caller: &Arc<Caller>, sessions: &[String]) -> bool {
-    for session in sessions {
-        let Ok(name) = RawValue::from_string(json!(session).to_string()) else {
-            return false;
-        };
-        if link.resolve(caller, name).await.result.is_err() {
+/// What main's read-only lookup says of a session name: the open tab of this app that holds it (and the device it
+/// runs on), or that only a saved session matches. Nothing is opened or joined to answer it.
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Lookup {
+    #[serde(default)]
+    refused: Option<Refused>,
+    #[serde(default)]
+    tab: Option<String>,
+    #[serde(default)]
+    device: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct Refused {
+    code: String,
+    message: String,
+}
+
+/// Main's lookup of `name` (none: only whether the control tools are on). The tools turned off, a name that matches
+/// nothing, and a session hidden from agents are refused.
+async fn lookup(link: &Link, caller: &Arc<Caller>, name: Option<&str>) -> Result<Lookup, Failure> {
+    let name = name
+        .map(|name| RawValue::from_string(json!(name).to_string()))
+        .transpose()
+        .map_err(|error| failure("unavailable", error.to_string()))?;
+    let found: Lookup = match link.lookup(caller, name).await.result {
+        Ok(text) => serde_json::from_str(text.get())
+            .map_err(|error| failure("unavailable", error.to_string()))?,
+        Err(message) => return Err(failure("session_not_found", message)),
+    };
+    match found.refused {
+        Some(Refused { code, message }) => Err(failure(
+            match code.as_str() {
+                "control_off" => "control_off",
+                "session_not_found" => "session_not_found",
+                _ => "unavailable",
+            },
+            message,
+        )),
+        None => Ok(found),
+    }
+}
+
+/// The sessions a record is about: the ones its receipt names, the session a send went to and the one an open
+/// reopened.
+fn about(record: &requests::Record) -> Vec<String> {
+    let mut names = record.sessions.clone();
+    for key in ["session", "reopen"] {
+        if let Some(name) = record.target.get(key).and_then(serde_json::Value::as_str)
+            && !names.iter().any(|known| known == name)
+        {
+            names.push(name.to_owned());
+        }
+    }
+    names
+}
+
+/// Whether every session `names` holds still resolves for the caller (read only): one hidden from agents, one gone,
+/// or a lookup that fails withholds everything the record says (fail closed).
+async fn visible(link: &Link, caller: &Arc<Caller>, names: &[String]) -> bool {
+    for name in names {
+        if lookup(link, caller, Some(name)).await.is_err() {
             return false;
         }
     }
@@ -700,40 +771,150 @@ fn caller_flag(caller: &Caller) -> Vec<String> {
     }
 }
 
-/// An id `claim` found used: its first outcome when it is the same call, else why nothing ran.
+/// The wait a replayed `send --wait` still asks for.
+#[derive(Clone, Copy)]
+struct Resume {
+    until: Option<Until>,
+    timeout: Option<f64>,
+}
+
+/// What a replayed send's wait settles on. The message was sent before, so the turn it started ran already or runs
+/// now: `done` and `any` hold once the session no longer works (or a turn ends from now on); the states hold as a
+/// plain wait reads them.
+fn resumed(
+    look: &Look,
+    tab: &str,
+    until: Option<Until>,
+    mark: u64,
+) -> Result<Option<String>, Failure> {
+    let Some(view) = look.view() else {
+        return Err(gone(tab));
+    };
+    if look.since(mark).any(|step| step.kind == StepKind::Released) {
+        return Err(gone(tab));
+    }
+    let matched = until.map_or("settled", Until::name);
+    let ended = look.since(mark).rfind(|step| step.kind == StepKind::Ended);
+    let settled = match until {
+        None => matches!(
+            view.state,
+            SessionState::Idle | SessionState::Blocked | SessionState::Stopped
+        ),
+        Some(Until::Idle) => view.state == SessionState::Idle,
+        Some(Until::Blocked) => view.state == SessionState::Blocked,
+        Some(Until::Done | Until::Any) => {
+            ended.is_some() || !matches!(view.state, SessionState::Working | SessionState::Starting)
+        }
+    };
+    if !settled {
+        return Ok(None);
+    }
+    Ok(Some(json(&Waited {
+        session: &view.session,
+        title: &view.title,
+        state: view.state,
+        matched,
+        stop_reason: ended.and_then(|step| step.stop_reason.as_deref()),
+    })?))
+}
+
+/// A replayed send's wait on the session it went to: nothing is sent again.
+async fn rewait(
+    link: &Arc<Link>,
+    connection: &Connection,
+    session: &str,
+    resume: Resume,
+) -> Result<String, Failure> {
+    let deadline = resume.timeout.map(after);
+    let watching = link.watch();
+    let flow = async {
+        let name = RawValue::from_string(json!(session).to_string())
+            .map_err(|error| failure("unavailable", error.to_string()))?;
+        let (view, _) = resolve(link, &connection.caller, name).await?;
+        watching.bind(&view.session);
+        link.until(&watching, |look| {
+            resumed(look, &view.session, resume.until, watching.born)
+        })
+        .await
+    };
+    bounded(deadline, flow, || {
+        failure(
+            "timeout",
+            format!(
+                "Send timed out after {} ms (the message was sent before and was not sent again)",
+                js::number(resume.timeout.unwrap_or_default())
+            ),
+        )
+    })
+    .await
+}
+
+/// An id `claim` found used: its first outcome when it is the same call (the receipt exactly as it was, with
+/// `replayed`), else why nothing ran. A record about a session the caller can no longer see says nothing of it.
 async fn replay(
-    link: &Link,
+    link: &Arc<Link>,
     connection: &Connection,
     id: &str,
     action: Action,
     claim: Claim,
+    wait: Option<Resume>,
 ) -> Result<String, Failure> {
     match claim {
         Claim::Fresh => Err(failure("unavailable", "the request was not replayed")),
-        Claim::Replay(record) => match record.outcome {
+        Claim::Replay(record) => match &record.outcome {
             Some(requests::Outcome::Completed { receipt }) => {
-                let shown = visible(link, &connection.caller, &record.sessions).await;
-                let text = if shown {
-                    format!("{receipt} (request {id} was already done; nothing ran again)")
-                } else {
-                    format!("Request {id} was already done, so nothing ran again; {WITHHELD}.")
-                };
+                let shown = visible(link, &connection.caller, &about(&record)).await;
+                if !shown {
+                    let text =
+                        format!("Request {id} was already done, so nothing ran again; {WITHHELD}.");
+                    if wait.is_some() {
+                        return Err(failure(
+                            "session_not_found",
+                            format!("{text} Its session cannot be waited on."),
+                        ));
+                    }
+                    return match action {
+                        Action::Send => json(&json!({
+                            "receipt": text, "replayed": true, "requestId": id, "receiptWithheld": true,
+                        })),
+                        Action::Open => json(&json!({
+                            "text": text, "isError": false, "replayed": true, "requestId": id,
+                            "receiptWithheld": true,
+                        })),
+                    };
+                }
                 match action {
-                    Action::Send => json(&json!({
-                        "receipt": text, "replayed": true, "requestId": id, "receiptWithheld": !shown,
-                    })),
+                    Action::Send => {
+                        let mut doc = json!({
+                            "receipt": receipt, "replayed": true, "requestId": id, "receiptWithheld": false,
+                        });
+                        if let (Some(resume), Some(session)) = (wait, record.sessions.first()) {
+                            let waited = rewait(link, connection, session, resume).await?;
+                            doc["waited"] = serde_json::from_str(&waited)
+                                .map_err(|error| failure("unavailable", error.to_string()))?;
+                        }
+                        json(&doc)
+                    }
                     Action::Open => json(&json!({
-                        "text": text, "isError": false, "replayed": true, "requestId": id,
-                        "receiptWithheld": !shown,
+                        "text": receipt, "isError": false, "replayed": true, "requestId": id,
+                        "receiptWithheld": false,
                     })),
                 }
             }
-            Some(requests::Outcome::Failed { message, .. }) => Err(failure(
-                "request_failed",
-                format!(
-                    "Request {id} already ran and failed, so nothing ran again: {message}. To try again, use a new request id."
-                ),
-            )),
+            Some(requests::Outcome::Failed { message, .. }) => {
+                let why = if visible(link, &connection.caller, &about(&record)).await {
+                    message.clone()
+                } else {
+                    "its failure is withheld: a session it names is no longer one you can see"
+                        .into()
+                };
+                Err(failure(
+                    "request_failed",
+                    format!(
+                        "Request {id} already ran and failed, so nothing ran again: {why}. To try again, use a new request id."
+                    ),
+                ))
+            }
             Some(requests::Outcome::Interrupted { message }) => Err(failure(
                 "request_outcome_unknown",
                 format!(
@@ -756,6 +937,10 @@ async fn replay(
         Claim::InProgress(_) => Err(failure(
             "request_in_progress",
             format!("Request {id} is still running; nothing ran again."),
+        )),
+        Claim::Unavailable(why) => Err(failure(
+            "request_journal_unavailable",
+            format!("Nothing ran under request {id}: {why}."),
         )),
         Claim::Expired(expired) => Err(failure(
             "request_expired",
@@ -791,6 +976,12 @@ async fn request_show(
     show.push("--json".into());
     let shown = link.requests().show(&caller.name, &id);
     let doc = match shown {
+        Shown::Unavailable(why) => {
+            return Err(failure(
+                "request_journal_unavailable",
+                format!("What became of request {id} cannot be told: {why}."),
+            ));
+        }
         Shown::Unknown => {
             return Err(failure(
                 "request_unknown",
@@ -813,29 +1004,40 @@ async fn request_show(
             }],
         }),
         Shown::Record(record) => {
+            // A record about a session the caller can no longer see says nothing of it: not its name, folder or
+            // receipt, nor the failure text (fail closed; `--caller` is only a label).
+            let shown = visible(link, caller, &about(&record)).await;
             let mut doc = json!({
                 "requestId": id,
                 "state": record.state(),
                 "action": record.action.name(),
-                "target": record.target,
+                "target": if shown { record.target.clone() } else { serde_json::Value::Null },
                 "at": crate::agentctl::app::text::iso_ms(record.at),
                 "finishedAt": record.finished_at.map(crate::agentctl::app::text::iso_ms),
                 "receipt": null,
             });
+            if !shown {
+                doc["receiptWithheld"] = json!(true);
+                doc["withheld"] = json!(WITHHELD);
+            }
+            let said = |message: &str| {
+                if shown {
+                    message.to_owned()
+                } else {
+                    "withheld: a session it names is no longer one you can see".to_owned()
+                }
+            };
             let steps = match &record.outcome {
                 None => {
                     json!([{ "argv": show, "why": "It is still running: ask again in a moment." }])
                 }
                 Some(requests::Outcome::Completed { receipt }) => {
-                    if visible(link, caller, &record.sessions).await {
+                    if shown {
                         doc["receipt"] = json!(receipt);
                         doc["sessions"] = json!(record.sessions);
-                    } else {
-                        doc["receiptWithheld"] = json!(true);
-                        doc["withheld"] = json!(WITHHELD);
                     }
                     match record.sessions.first() {
-                        Some(session) if doc["receipt"].is_string() => json!([{
+                        Some(session) if shown => json!([{
                             "argv": ["momo", "state", session],
                             "why": "Where the session is now.",
                         }]),
@@ -845,11 +1047,11 @@ async fn request_show(
                     }
                 }
                 Some(requests::Outcome::Failed { code, message }) => {
-                    doc["error"] = json!({ "code": code, "message": message });
+                    doc["error"] = json!({ "code": code, "message": said(message) });
                     json!([{ "why": "It failed and runs no more: to try again, use a new request id." }])
                 }
                 Some(requests::Outcome::Interrupted { message }) => {
-                    doc["error"] = json!({ "code": "outcome_unknown", "message": message });
+                    doc["error"] = json!({ "code": "outcome_unknown", "message": said(message) });
                     doc["outcomeUnknown"] = json!(true);
                     json!([
                         { "argv": ["momo", "sessions", "--json"], "why": "It may have taken effect: check before trying again." },
@@ -897,13 +1099,50 @@ async fn terminal(
         ));
     }
     let caller = &connection.caller;
+    // The same gate as every control tool: turned off, nothing is listed or read.
+    lookup(link, caller, None).await?;
+    let incarnation = match request.raw("incarnation") {
+        None => None,
+        Some(raw) => match frame::text_of(raw) {
+            Some(text) if !text.trim().is_empty() => Some(text),
+            _ => {
+                return Err(failure(
+                    "bad_request",
+                    "incarnation must be the incarnation a list or read returned",
+                ));
+            }
+        },
+    };
     match request.text("action").as_deref() {
         Some("list") => {
-            let tab = match request.value("session") {
-                Some(name) if request.has_text("session") => {
-                    Some(resolve(link, caller, name.to_owned()).await?.0.session)
+            // Read only: the name is looked up, never opened or joined into a tab.
+            let tab = match request.text("session") {
+                Some(name) if !name.is_empty() => {
+                    let found = lookup(link, caller, Some(&name)).await?;
+                    match (found.tab, found.device) {
+                        (Some(tab), None) => Some(tab),
+                        (Some(_), Some(_)) => {
+                            return Err(failure(
+                                "device_unsupported",
+                                format!(
+                                    "\"{name}\" runs on a paired computer: only this computer's terminals can be read from the CLI"
+                                ),
+                            ));
+                        }
+                        (None, _) => {
+                            return Err(failure(
+                                "session_not_found",
+                                format!(
+                                    "\"{name}\" is not open in a tab here, so it has no terminals"
+                                ),
+                            ));
+                        }
+                    }
                 }
                 Some(_) => return Err(failure("bad_request", "session must be a name")),
+                None if request.raw("session").is_some() => {
+                    return Err(failure("bad_request", "session must be a name"));
+                }
                 None => None,
             };
             let listed = listed(link, caller, tab.as_deref(), json!({})).await?;
@@ -917,12 +1156,14 @@ async fn terminal(
             let row = now.find(&selector)?;
             let from = cursor.unwrap_or_else(|| row.offset.saturating_sub(terminals::TAIL_WINDOW));
             let (id, tab) = (row.terminal.clone(), row.tab.clone());
+            let bound = incarnation.or_else(|| row.incarnation_of(now.host.as_deref()));
             let read = listed(link, caller, Some(&tab), json!({ id.clone(): from })).await?;
             let row = read
                 .terminals
                 .iter()
                 .find(|row| row.terminal == id)
                 .ok_or_else(|| terminals::closed(&id))?;
+            terminals::same_shell(row, read.host.as_deref(), bound.as_deref())?;
             json(&terminals::read(row, read.host.as_deref(), cursor, lines))
         }
         Some("wait") => {
@@ -934,18 +1175,22 @@ async fn terminal(
             let deadline = timeout.map(after);
             let beat = Duration::from_millis(link.tuning.poll_ms);
             let flow = async {
-                let id = listed(link, caller, None, json!({}))
-                    .await?
-                    .find(&selector)?
-                    .terminal
-                    .clone();
+                let first = listed(link, caller, None, json!({})).await?;
+                let row = first.find(&selector)?;
+                let id = row.terminal.clone();
+                // The shell this wait is about: the one asked for, else the one running now. A restart since is a
+                // new shell, whose exit is not this one's.
+                let bound = incarnation.or_else(|| row.incarnation_of(first.host.as_deref()));
                 loop {
                     let now = listed(link, caller, None, json!({})).await?;
                     let Some(row) = now.terminals.iter().find(|row| row.terminal == id) else {
                         return Err(terminals::closed(&id));
                     };
-                    if row.status() != "running" {
-                        return json(&terminals::ended(row, now.host.as_deref()));
+                    terminals::same_shell(row, now.host.as_deref(), bound.as_deref())?;
+                    match row.status() {
+                        "running" => {}
+                        "failed" => return Err(terminals::failed(row)),
+                        _ => return json(&terminals::ended(row, now.host.as_deref())),
                     }
                     tokio::time::sleep(beat).await;
                 }

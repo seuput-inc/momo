@@ -1,11 +1,14 @@
 //! `momo_session_read` with `after`: reading a session forward from a cursor, so a caller that follows a run sees
 //! every message once. The answer is JSON text (the CLI renders it; an agent reads it as is).
 //!
-//! The cursor is `{l|s}{index}.{sig}`: `l` for an open tab's live transcript, `s` for a saved file, the index of the
-//! next message to read, and a short hash of where it came from (the tab, or the saved file on its device). `0` (or
-//! `start`) reads from the first message, `end` from now on. A cursor from another source (the tab closed and only its
-//! saved file answers, or the reverse) restarts at the newest page with `rolledOver`; the indexes of the two do not
-//! line up.
+//! The cursor is `{l|s}{index}.{session}.{tab}.{last}`: `l` for an open tab's live transcript, `s` for a saved file,
+//! the index of the next message to read, then short hashes of the session (its saved file on its device, the same for
+//! both sources), of the tab that answered (`00000000` for none) and of the last message read before it. `0` (or
+//! `start`) reads from the first message, `end` from now on. The same session from the other source (its tab let go
+//! and only its saved file answers, or the reverse) goes on after the last message read, found by its hash (else by
+//! count): the indexes of the two need not line up. Another session in the same tab (the tab switched sessions) reads
+//! that session from its first message with `rolledOver` and `sessionSwitched`. A cursor of anything else restarts at
+//! the newest page with `rolledOver`.
 
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -50,14 +53,23 @@ impl Source {
     }
 }
 
+/// No tab, or no message read yet.
+const NONE: &str = "00000000";
+
+/// Where a cursor was handed out: the source, the session, the tab that answered and the last message read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Mark {
+    pub source: Source,
+    pub session: String,
+    pub tab: String,
+    pub last: String,
+}
+
 /// What `after` asks for.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Cursor {
     /// The message at this index and on; `from` is None for `0`/`start`, which any source reads.
-    At {
-        index: usize,
-        from: Option<(Source, String)>,
-    },
+    At { index: usize, from: Option<Mark> },
     /// Only what arrives from now on.
     End,
 }
@@ -79,18 +91,24 @@ pub(super) fn parse_cursor(text: &str) -> R<Cursor> {
         Some('s') => Source::Saved,
         _ => return fail(bad_cursor(text)),
     };
-    let Some((index, sig)) = text[1..].split_once('.') else {
+    let parts: Vec<&str> = text[1..].split('.').collect();
+    let [index, session, tab, last] = parts.as_slice() else {
         return fail(bad_cursor(text));
     };
-    let sig_ok = sig.len() == 8 && sig.bytes().all(|byte| byte.is_ascii_hexdigit());
+    let hash_ok = |sig: &str| sig.len() == 8 && sig.bytes().all(|byte| byte.is_ascii_hexdigit());
     let index_ok =
         !index.is_empty() && index.len() <= 9 && index.bytes().all(|b| b.is_ascii_digit());
-    if !sig_ok || !index_ok {
+    if !index_ok || ![session, tab, last].iter().all(|sig| hash_ok(sig)) {
         return fail(bad_cursor(text));
     }
     Ok(Cursor::At {
         index: index.parse().unwrap_or(0),
-        from: Some((source, sig.to_ascii_lowercase())),
+        from: Some(Mark {
+            source,
+            session: session.to_ascii_lowercase(),
+            tab: tab.to_ascii_lowercase(),
+            last: last.to_ascii_lowercase(),
+        }),
     })
 }
 
@@ -105,17 +123,63 @@ pub(super) fn signature(parts: &[&str]) -> String {
     crate::hex(&Sha256::digest(parts.join("\n").as_bytes()))[..8].to_owned()
 }
 
-pub(super) fn cursor_text(source: Source, index: usize, sig: &str) -> String {
-    format!("{}{index}.{sig}", source.letter())
+pub(super) fn cursor_text(
+    source: Source,
+    index: usize,
+    session: &str,
+    tab: &str,
+    last: &str,
+) -> String {
+    format!("{}{index}.{session}.{tab}.{last}", source.letter())
+}
+
+/// The session a transcript is: its saved file on the computer it runs on (the same whichever source reads it), or
+/// the tab while it has no file yet.
+pub(super) fn session_sig(device: Option<&str>, path: Option<&str>, tab_id: &str) -> String {
+    match path.filter(|path| !path.is_empty()) {
+        Some(path) => signature(&[device.unwrap_or("local"), path]),
+        None => signature(&["unsaved", tab_id]),
+    }
+}
+
+/// The tab that answers a read.
+pub(super) fn tab_sig(tab_id: &str) -> String {
+    signature(&["tab", tab_id])
+}
+
+/// One message, as the cursor remembers the last one read.
+fn entry_sig(message: &AgentMessage) -> String {
+    signature(&[&message.role, &render_message(message).unwrap_or_default()])
 }
 
 /// The messages a source holds around the cursor: `known` starts at index `start` of `total`.
 pub(super) struct Known<'a> {
     pub source: Source,
-    pub sig: String,
+    pub session: String,
+    pub tab: String,
     pub start: usize,
     pub total: usize,
     pub known: &'a [AgentMessage],
+}
+
+/// Where the same session read from the other source goes on: after the last message read (its hash, nearest the
+/// index), else at the same count. None: neither is within what this source holds.
+fn aligned(known: &Known<'_>, mark: &Mark, index: usize) -> Option<usize> {
+    let end = known.start + known.known.len();
+    if mark.last != NONE {
+        let near = index.saturating_sub(1);
+        let found = known
+            .known
+            .iter()
+            .enumerate()
+            .filter(|(_, message)| entry_sig(message) == mark.last)
+            .map(|(offset, _)| known.start + offset)
+            .min_by_key(|at| at.abs_diff(near));
+        if let Some(at) = found {
+            return Some(at + 1);
+        }
+    }
+    (known.start..=end).contains(&index).then_some(index)
 }
 
 /// The forward page: the messages from the cursor on that fit `limit` and `READ_MAX_CHARS`.
@@ -123,28 +187,47 @@ pub(super) fn forward(known: &Known<'_>, cursor: &Cursor, limit: usize) -> Value
     let end = known.start + known.known.len();
     let mut rolled_over = false;
     let mut source_changed = false;
+    let mut session_switched = false;
     let mut skipped = 0;
     let newest = end.saturating_sub(limit).max(known.start);
+    let mut by_index = |index: usize, rolled_over: &mut bool| {
+        if index > known.total {
+            // The transcript is shorter than the cursor says: it was compacted or rewound.
+            *rolled_over = true;
+            newest
+        } else if index < known.start {
+            *rolled_over = true;
+            skipped = known.start - index;
+            known.start
+        } else {
+            index
+        }
+    };
     let from = match cursor {
         Cursor::End => end,
-        Cursor::At { index, from } => {
-            let same = from
-                .as_ref()
-                .is_none_or(|(source, sig)| *source == known.source && *sig == known.sig);
-            if !same {
+        Cursor::At { index, from: None } => by_index(*index, &mut rolled_over),
+        Cursor::At {
+            index,
+            from: Some(mark),
+        } => {
+            if mark.session == known.session && mark.source == known.source {
+                by_index(*index, &mut rolled_over)
+            } else if mark.session == known.session {
+                source_changed = true;
+                aligned(known, mark, *index).unwrap_or_else(|| {
+                    rolled_over = true;
+                    newest
+                })
+            } else if mark.tab != NONE && mark.tab == known.tab {
+                // The tab holds another session now: it is read from its first message.
+                session_switched = true;
+                rolled_over = true;
+                skipped = known.start;
+                known.start
+            } else {
                 source_changed = true;
                 rolled_over = true;
                 newest
-            } else if *index > known.total {
-                // The transcript is shorter than the cursor says: it was compacted or rewound.
-                rolled_over = true;
-                newest
-            } else if *index < known.start {
-                rolled_over = true;
-                skipped = known.start - index;
-                known.start
-            } else {
-                *index
             }
         }
     };
@@ -175,18 +258,69 @@ pub(super) fn forward(known: &Known<'_>, cursor: &Cursor, limit: usize) -> Value
         items.push(json!({ "index": index, "role": message.role, "text": text }));
         next = index + 1;
     }
+    let last = if next > known.start {
+        entry_sig(&known.known[next - 1 - known.start])
+    } else {
+        match cursor {
+            Cursor::At {
+                from: Some(mark), ..
+            } if mark.session == known.session && next > 0 => mark.last.clone(),
+            _ => NONE.to_owned(),
+        }
+    };
     json!({
         "source": known.source.name(),
         "from": from,
         "items": items,
-        "nextCursor": cursor_text(known.source, next, &known.sig),
+        "nextCursor": cursor_text(known.source, next, &known.session, &known.tab, &last),
         "total": known.total,
         "truncated": next < known.total,
         "textCut": cut_short,
         "rolledOver": rolled_over,
         "skipped": skipped,
         "sourceChanged": source_changed,
+        "sessionSwitched": session_switched,
     })
+}
+
+/// A forward read of a paired tab while the link to its computer is down (it reconnects, or the read could not
+/// reach it): nothing was read, the cursor comes back as it was, and `disconnected` says so (never an exit, never a
+/// failed read). Its title is left out: whether the host lets agents see it cannot be asked now.
+pub(super) fn disconnected(target: &ControlTab, after: &str) -> String {
+    json!({
+        "source": "live",
+        "from": null,
+        "items": [],
+        "nextCursor": after,
+        "total": null,
+        "truncated": false,
+        "textCut": false,
+        "rolledOver": false,
+        "skipped": 0,
+        "sourceChanged": false,
+        "sessionSwitched": false,
+        "session": target.tab_id,
+        "state": null,
+        "status": target.status.as_str(),
+        "stopReason": null,
+        "exitReason": null,
+        "disconnected": true,
+        "released": false,
+        "open": format!("open in tab {}", target.tab_id),
+    })
+    .to_string()
+}
+
+/// A paired tab whose link to its computer is down now: it reconnects (`starting` with `reconnecting`, what the
+/// remote sidecar says once the link drops) or its host went offline.
+pub(super) fn link_down(tab: &ControlTab) -> bool {
+    tab.device.is_some()
+        && (tab.reconnecting
+            || (tab.status == TabStatus::Error
+                && tab
+                    .failure
+                    .as_deref()
+                    .is_some_and(|failure| failure.contains("offline"))))
 }
 
 /// How the last assistant message ended (stock's `stopReason`), when there is one.
@@ -202,11 +336,11 @@ fn stop_reason(messages: &[AgentMessage]) -> Option<String> {
 /// What a tab's status says about its process: `exitReason` when its omp ended, `disconnected` when only the link to
 /// the device running it dropped (never an exit).
 fn ending(tab: &ControlTab) -> (Value, bool) {
+    if link_down(tab) {
+        return (Value::Null, true);
+    }
     let failure = tab.failure.clone().unwrap_or_default();
     match tab.status {
-        TabStatus::Error if tab.device.is_some() && failure.contains("offline") => {
-            (Value::Null, true)
-        }
         TabStatus::Exited => (
             json!(if failure.is_empty() {
                 "exited".to_owned()
@@ -236,12 +370,23 @@ impl AgentControl {
         cursor: &Cursor,
     ) -> R<String> {
         let limit = args.limit.unwrap_or(READ_DEFAULT_MESSAGES);
-        let response = self
+        let asked = self
             .transcript_command(
                 target,
                 json!({ "type": "get_transcript_page", "fromEnd": true, "limit": LIVE_PAGE }),
             )
-            .await?;
+            .await;
+        let response = match asked {
+            Ok(response) => response,
+            // The link to a paired tab's computer dropped or timed out before the read: no exit, no failed read.
+            Err(error)
+                if target.device.is_some()
+                    && (error.has_code("remote_offline") || error.has_code("timeout")) =>
+            {
+                return Ok(disconnected(target, args.after.as_deref().unwrap_or("end")));
+            }
+            Err(error) => return Err(error),
+        };
         let data = response_data(&response, "Reading the transcript")?;
         let Some(mut page) = transcript_page(&data) else {
             return fail("The transcript page came back empty.");
@@ -252,13 +397,23 @@ impl AgentControl {
             .unwrap_or_else(|| total.saturating_sub(page.messages.len()));
         let mut messages = std::mem::take(&mut page.messages);
         let newest = messages.clone();
-        // Only a cursor of this very transcript is worth walking back to.
+        let session = session_sig(
+            target.device.as_deref(),
+            target.session_path.as_deref(),
+            &target.tab_id,
+        );
+        let tab = tab_sig(&target.tab_id);
+        // Only a cursor of this very session is worth walking back to (to the message before it, which the same
+        // session's saved cursor names); another session of this tab reads from its first message.
         let want = match cursor {
             Cursor::At { index, from: None } => *index,
             Cursor::At {
                 index,
-                from: Some((Source::Live, sig)),
-            } if *sig == signature(&[&target.tab_id]) => *index,
+                from: Some(mark),
+            } if mark.session == session => index.saturating_sub(1),
+            Cursor::At {
+                from: Some(mark), ..
+            } if mark.tab == tab => 0,
             _ => total,
         };
         let mut prev = page.prev_cursor.take();
@@ -298,7 +453,8 @@ impl AgentControl {
         self.mem().collected.insert(target.tab_id.clone());
         let known = Known {
             source: Source::Live,
-            sig: signature(&[&target.tab_id]),
+            session,
+            tab,
             start,
             total,
             known: &messages,
@@ -334,7 +490,8 @@ impl AgentControl {
         let limit = args.limit.unwrap_or(READ_DEFAULT_MESSAGES);
         let known = Known {
             source: Source::Saved,
-            sig: signature(&[row.device.as_deref().unwrap_or("local"), &row.path]),
+            session: session_sig(row.device.as_deref(), Some(&row.path), ""),
+            tab: tab.map_or_else(|| NONE.to_owned(), |tab| tab_sig(&tab.tab_id)),
             start: 0,
             total: messages.len(),
             known: &messages,
@@ -344,7 +501,10 @@ impl AgentControl {
         let released = matches!(
             cursor,
             Cursor::At {
-                from: Some((Source::Live, _)),
+                from: Some(Mark {
+                    source: Source::Live,
+                    ..
+                }),
                 ..
             }
         );
@@ -411,11 +571,16 @@ mod tests {
     ) -> Known<'a> {
         Known {
             source,
-            sig: "abcdef01".into(),
+            session: "abcdef01".into(),
+            tab: "11111111".into(),
             start,
             total,
             known,
         }
+    }
+
+    fn at(text: &str) -> Cursor {
+        parse_cursor(text).unwrap()
     }
 
     fn indexes(out: &Value) -> Vec<u64> {
@@ -445,24 +610,34 @@ mod tests {
         );
         assert_eq!(parse_cursor("end").unwrap(), Cursor::End);
         assert_eq!(
-            parse_cursor("l12.ABCDEF01").unwrap(),
+            parse_cursor("l12.ABCDEF01.11111111.00000000").unwrap(),
             Cursor::At {
                 index: 12,
-                from: Some((Source::Live, "abcdef01".into()))
+                from: Some(Mark {
+                    source: Source::Live,
+                    session: "abcdef01".into(),
+                    tab: "11111111".into(),
+                    last: NONE.into(),
+                })
             }
         );
         for bad in [
             "",
             "12",
-            "x1.abcdef01",
-            "l.abcdef01",
-            "l1.abc",
-            "l1.zzzzzzzz",
-            "s-1.abcdef01",
+            "l1.abcdef01",
+            "x1.abcdef01.11111111.00000000",
+            "l.abcdef01.11111111.00000000",
+            "l1.abc.11111111.00000000",
+            "l1.zzzzzzzz.11111111.00000000",
+            "l1.abcdef01.11111111",
+            "s-1.abcdef01.11111111.00000000",
         ] {
             assert!(parse_cursor(bad).is_err(), "{bad}");
         }
-        assert_eq!(cursor_text(Source::Saved, 7, "abcdef01"), "s7.abcdef01");
+        assert_eq!(
+            cursor_text(Source::Saved, 7, "abcdef01", NONE, "22222222"),
+            "s7.abcdef01.00000000.22222222"
+        );
     }
 
     #[test]
@@ -477,15 +652,16 @@ mod tests {
         assert_eq!(indexes(&second), [4, 5, 6, 7, 8, 9]);
         assert_eq!(second["truncated"], false);
         assert_eq!(second["rolledOver"], false);
-        assert_eq!(second["nextCursor"], "s10.abcdef01");
+        let tail = format!("s10.abcdef01.11111111.{}", entry_sig(&all[9]));
+        assert_eq!(second["nextCursor"], tail);
         // Nothing new: an empty page with the same cursor.
-        let third = forward(&known, &parse_cursor("s10.abcdef01").unwrap(), 100);
+        let third = forward(&known, &at(&tail), 100);
         assert!(indexes(&third).is_empty());
-        assert_eq!(third["nextCursor"], "s10.abcdef01");
+        assert_eq!(third["nextCursor"], tail);
         // `end` reads nothing now and hands the cursor for what comes next.
         let end = forward(&known, &Cursor::End, 100);
         assert!(indexes(&end).is_empty());
-        assert_eq!(end["nextCursor"], "s10.abcdef01");
+        assert_eq!(end["nextCursor"], tail);
     }
 
     #[test]
@@ -493,23 +669,79 @@ mod tests {
         let all = transcript(20);
         // Only messages 12.. are within reach.
         let known = page(Source::Live, 12, 20, &all[12..]);
-        let gap = forward(&known, &parse_cursor("l5.abcdef01").unwrap(), 3);
+        let gap = forward(&known, &at("l5.abcdef01.11111111.00000000"), 3);
         assert_eq!(indexes(&gap), [12, 13, 14]);
         assert_eq!(gap["rolledOver"], true);
         assert_eq!(gap["skipped"], 7);
-        // A saved cursor on a live transcript: the newest page, flagged.
-        let other = forward(&known, &parse_cursor("s5.abcdef01").unwrap(), 3);
+        // Another session's cursor from another tab: the newest page, flagged.
+        let other = forward(&known, &at("s5.99999999.00000000.00000000"), 3);
         assert_eq!(indexes(&other), [17, 18, 19]);
         assert_eq!(other["sourceChanged"], true);
         assert_eq!(other["rolledOver"], true);
-        // Another tab's cursor.
-        let moved = forward(&known, &parse_cursor("l14.00000000").unwrap(), 3);
+        assert_eq!(other["sessionSwitched"], false);
+        let moved = forward(&known, &at("l14.99999999.22222222.00000000"), 3);
         assert_eq!(moved["sourceChanged"], true);
         // Past the end: the transcript was rewound.
-        let past = forward(&known, &parse_cursor("l30.abcdef01").unwrap(), 2);
+        let past = forward(&known, &at("l30.abcdef01.11111111.00000000"), 2);
         assert_eq!(indexes(&past), [18, 19]);
         assert_eq!(past["rolledOver"], true);
         assert_eq!(past["sourceChanged"], false);
+    }
+
+    #[test]
+    fn the_same_session_goes_on_from_live_to_saved_with_nothing_twice() {
+        let live = transcript(10);
+        let live_page = Known {
+            source: Source::Live,
+            ..page(Source::Live, 0, 10, &live)
+        };
+        let first = forward(&live_page, &at("0"), 6);
+        assert_eq!(indexes(&first), [0, 1, 2, 3, 4, 5]);
+        let cursor = at(first["nextCursor"].as_str().unwrap());
+        // The tab let go: its saved file answers, one message longer at its head (its indexes are not the live ones),
+        // with two more messages since.
+        let mut saved = vec![message("user", "header")];
+        saved.extend(transcript(12));
+        let saved_page = Known {
+            source: Source::Saved,
+            tab: NONE.into(),
+            ..page(Source::Saved, 0, 13, &saved)
+        };
+        let next = forward(&saved_page, &cursor, 100);
+        assert_eq!(indexes(&next), (7..13).collect::<Vec<u64>>());
+        assert!(next["items"][0]["text"].as_str().unwrap().contains("m6"));
+        assert_eq!(next["sourceChanged"], true);
+        assert_eq!(next["rolledOver"], false);
+        // No message to match (nothing read before): by count.
+        let none = forward(&saved_page, &at("l0.abcdef01.11111111.00000000"), 2);
+        assert_eq!(indexes(&none), [0, 1]);
+        assert_eq!(none["rolledOver"], false);
+    }
+
+    #[test]
+    fn another_session_in_the_same_tab_reads_from_its_start() {
+        let all = transcript(8);
+        let known = page(Source::Live, 0, 8, &all);
+        // The tab's cursor of the session it held before.
+        let switched = forward(&known, &at("l5.99999999.11111111.33333333"), 3);
+        assert_eq!(indexes(&switched), [0, 1, 2]);
+        assert_eq!(switched["rolledOver"], true);
+        assert_eq!(switched["sessionSwitched"], true);
+        assert_eq!(switched["sourceChanged"], false);
+        // Its live window starting later: what is out of reach is counted as skipped.
+        let later = page(Source::Live, 3, 8, &all[3..]);
+        let out = forward(&later, &at("l5.99999999.11111111.33333333"), 2);
+        assert_eq!(indexes(&out), [3, 4]);
+        assert_eq!(out["skipped"], 3);
+        // The live signature holds the session, not only the tab.
+        assert_ne!(
+            session_sig(None, Some("a.jsonl"), "t"),
+            session_sig(None, Some("b.jsonl"), "t")
+        );
+        assert_eq!(
+            session_sig(Some("d"), Some("a.jsonl"), "t"),
+            session_sig(Some("d"), Some("a.jsonl"), "")
+        );
     }
 
     #[test]
@@ -560,6 +792,29 @@ mod tests {
             (json!("omp crashed"), false)
         );
         assert_eq!(ending(&tab("ready", "", None)), (Value::Null, false));
+        // The remote sidecar's own shape once its link drops: `starting` with `reconnecting`.
+        let reconnecting: ControlTab = serde_json::from_value(json!({
+            "tabId": "t", "status": "starting", "device": "d", "reconnecting": true,
+        }))
+        .unwrap();
+        assert!(link_down(&reconnecting));
+        assert_eq!(ending(&reconnecting), (Value::Null, true));
+        let page: Value = serde_json::from_str(&disconnected(
+            &reconnecting,
+            "l3.abcdef01.11111111.00000000",
+        ))
+        .unwrap();
+        assert_eq!(page["disconnected"], true);
+        assert_eq!(page["exitReason"], Value::Null);
+        assert_eq!(page["nextCursor"], "l3.abcdef01.11111111.00000000");
+        assert_eq!(page["items"], json!([]));
+        assert!(page.get("title").is_none());
+        // A local tab starting is no dropped link.
+        let local: ControlTab = serde_json::from_value(json!({
+            "tabId": "t", "status": "starting", "reconnecting": true,
+        }))
+        .unwrap();
+        assert!(!link_down(&local));
     }
 
     #[test]

@@ -99,7 +99,7 @@ describe("agentTerminals (momo terminal, read only)", () => {
 		const request = vi.fn(async (owner: unknown, _cwd: string, operation: TerminalOperation) => {
 			expect(operation.action).toBe("list");
 			if (owner === "1:a") return [snapshot("p1", { title: "build", shell: "zsh", output: "ok \ud800", gap: true })];
-			if (owner === "2:b") return [snapshot("p2", { exited: true, exitCode: 3 })];
+			if (owner === "2:b") return [snapshot("p2", { exited: true, exitCode: 3, incarnation: "run-2" })];
 			return [snapshot("secret")];
 		});
 		const owners = ["1:a", "2:b", "3:hidden", "1:~scratch"];
@@ -122,6 +122,7 @@ describe("agentTerminals (momo terminal, read only)", () => {
 				exited: false,
 				exitCode: null,
 				error: null,
+				incarnation: null,
 				offset: 5,
 				output: "ok �",
 				gap: true,
@@ -135,6 +136,8 @@ describe("agentTerminals (momo terminal, read only)", () => {
 				exited: true,
 				exitCode: 3,
 				error: null,
+				// An exited shell keeps the run it was, so a wait bound to it tells a restart from its exit.
+				incarnation: "run-2",
 				offset: 5,
 				output: "",
 				gap: false,

@@ -41,6 +41,7 @@ type Ask = { server: number } & (
 	| { kind: "run"; call: number; caller: OutsideCaller; tool: string; args?: unknown }
 	| { kind: "resolve"; call: number; caller: OutsideCaller; name: string }
 	| { kind: "terminals"; call: number; caller: OutsideCaller; query?: unknown }
+	| { kind: "lookup"; call: number; caller: OutsideCaller; name?: string }
 	| { kind: "release"; caller: OutsideCaller }
 	| { kind: "watch"; on: boolean }
 	| { kind: "poll" }
@@ -162,12 +163,14 @@ export class ControlServer {
 		switch (ask.kind) {
 			case "run":
 			case "resolve":
+			case "lookup":
 			case "terminals": {
 				this.#callers.set(ask.caller.id, ask.caller);
 				const began = this.#sequence;
 				const answer = async (): Promise<unknown> => {
 					if (ask.kind === "run") return backend.run(ask.caller, ask.tool, ask.args);
 					if (ask.kind === "resolve") return backend.resolve(ask.caller, ask.name);
+					if (ask.kind === "lookup") return backend.lookup(ask.caller, ask.name);
 					if (!backend.terminals) throw new Error("Terminals cannot be read here.");
 					return backend.terminals(ask.caller, ask.query);
 				};

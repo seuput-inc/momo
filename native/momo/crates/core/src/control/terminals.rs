@@ -45,6 +45,10 @@ pub struct Row {
     /// The offset asked for is older than the kept scrollback.
     #[serde(default)]
     pub gap: bool,
+    /// Which run of its shell this is, as the worker says (it stays after the shell exits; a restart makes a new
+    /// one).
+    #[serde(default)]
+    pub incarnation: Option<String>,
 }
 
 /// Main's answer: the rows, and the stock worker's name, whose PTY registry knows each terminal's incarnation.
@@ -75,19 +79,25 @@ impl Row {
         }
     }
 
-    fn incarnation(&self, host: Option<&str>) -> Value {
-        host.and_then(|host| {
-            crate::stock::pty_registry::list(host)
-                .into_iter()
-                .find(|pty| pty.id == self.terminal)
-        })
-        .map_or(Value::Null, |pty| json!(pty.incarnation))
+    /// Which run of its shell this is: the worker's word, else the PTY registry's while the shell runs.
+    pub fn incarnation_of(&self, host: Option<&str>) -> Option<String> {
+        self.incarnation
+            .clone()
+            .filter(|incarnation| !incarnation.is_empty())
+            .or_else(|| {
+                host.and_then(|host| {
+                    crate::stock::pty_registry::list(host)
+                        .into_iter()
+                        .find(|pty| pty.id == self.terminal)
+                })
+                .map(|pty| pty.incarnation)
+            })
     }
 
     fn facts(&self, host: Option<&str>) -> Value {
         json!({
             "id": self.terminal,
-            "incarnation": self.incarnation(host),
+            "incarnation": self.incarnation_of(host),
             "session": self.tab,
             "sessionTitle": self.session_title,
             "name": self.name,
@@ -218,6 +228,40 @@ pub fn ended(row: &Row, host: Option<&str>) -> Value {
     doc
 }
 
+/// A read or wait bound to one run of a terminal's shell (`incarnation`) refuses another: the shell restarted since,
+/// and the new one's output or exit is not the one asked about.
+pub fn same_shell(row: &Row, host: Option<&str>, bound: Option<&str>) -> Result<(), Failure> {
+    let Some(bound) = bound else {
+        return Ok(());
+    };
+    // A run nobody can name now (no worker word, no registry entry) is not shown to be another.
+    let Some(now) = row.incarnation_of(host) else {
+        return Ok(());
+    };
+    if now == bound {
+        return Ok(());
+    }
+    Err(failure(
+        "terminal_restarted",
+        format!(
+            "Terminal {} restarted its shell (incarnation {bound} is now {}): what it shows or how it ends is the new shell's, not the one asked about. List it again to follow the new one",
+            row.terminal, now
+        ),
+    ))
+}
+
+/// `terminal wait` on a terminal whose shell never started: no exit to report.
+pub fn failed(row: &Row) -> Failure {
+    failure(
+        "terminal_failed",
+        format!(
+            "Terminal {} never started its shell, so it has no exit: {}",
+            row.terminal,
+            row.error.as_deref().unwrap_or("it failed to launch")
+        ),
+    )
+}
+
 /// A terminal that is no longer listed while a wait or read held it: closed, or its tab released.
 pub fn closed(terminal: &str) -> Failure {
     failure(
@@ -277,6 +321,7 @@ mod tests {
             offset,
             output: output.into(),
             gap: false,
+            incarnation: None,
         }
     }
 

@@ -24,6 +24,9 @@ class Backend implements ControlBackend {
 	async resolve(): Promise<SessionStatus> {
 		throw new Error("no such session");
 	}
+	async lookup(_caller: OutsideCaller, name?: string): Promise<unknown> {
+		return name === undefined ? {} : { refused: { code: "session_not_found", message: "no such session" } };
+	}
 	snapshots(): [] {
 		return [];
 	}

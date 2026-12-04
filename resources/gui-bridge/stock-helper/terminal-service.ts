@@ -222,6 +222,8 @@ export class TerminalService {
 			exited: entry.exited,
 			exitCode: entry.exitCode,
 			error: entry.error,
+			// Which run of its shell this is: it stays after the shell exits, and a restart makes a new one.
+			incarnation: entry.incarnation,
 			cols: entry.options.cols,
 			rows: entry.options.rows,
 			shell: shellName(entry.options.application),

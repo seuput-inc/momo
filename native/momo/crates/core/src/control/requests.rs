@@ -146,6 +146,8 @@ pub enum Claim {
     InProgress(Record),
     /// The id's record expired.
     Expired(Expired),
+    /// The journal cannot be trusted now (its file could not be read, or not written): nothing runs under an id.
+    Unavailable(String),
 }
 
 /// What `show` found.
@@ -154,6 +156,8 @@ pub enum Shown {
     Record(Record),
     Expired(Expired),
     Unknown,
+    /// The journal's file could not be read: what became of an id cannot be told.
+    Unavailable(String),
 }
 
 pub struct Requests {
@@ -163,6 +167,9 @@ pub struct Requests {
     expired: Vec<Expired>,
     /// Ids reserved by `claim` and not yet started: never written, so a core that ends first leaves nothing.
     reserved: HashSet<(String, String)>,
+    /// Why the file kept from before could not be read: every request id is refused (fail closed) rather than taken
+    /// for one never seen, and the file is left as it is.
+    damaged: Option<String>,
 }
 
 impl Default for Requests {
@@ -193,20 +200,33 @@ pub fn fingerprint(payload: &Value) -> String {
 }
 
 impl Requests {
-    /// Reads `file` when there is one (a missing or damaged file holds nothing). A record left started by an earlier
-    /// core is interrupted: nobody heard how it ended.
+    /// Reads `file` when there is one: a missing file holds nothing; one that cannot be read or parsed makes the
+    /// journal `damaged` (every request id is refused). A record left started by an earlier core is interrupted:
+    /// nobody heard how it ended.
     pub fn new(file: Option<PathBuf>, now: Clock) -> Requests {
-        let stored: Stored = file
-            .as_ref()
-            .and_then(|file| std::fs::read(file).ok())
-            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-            .unwrap_or_default();
+        let mut damaged = None;
+        let stored: Stored = match file.as_ref().map(std::fs::read) {
+            None => Stored::default(),
+            Some(Err(error)) if error.kind() == std::io::ErrorKind::NotFound => Stored::default(),
+            Some(Err(error)) => {
+                damaged = Some(format!("the request journal could not be read: {error}"));
+                Stored::default()
+            }
+            Some(Ok(bytes)) => serde_json::from_slice(&bytes).unwrap_or_else(|error| {
+                damaged = Some(format!("the request journal is damaged: {error}"));
+                Stored::default()
+            }),
+        };
+        if let Some(why) = &damaged {
+            eprintln!("[control] {why}; request ids are refused until it is repaired");
+        }
         let mut requests = Requests {
             file,
             now,
             records: stored.records,
             expired: stored.expired,
             reserved: HashSet::new(),
+            damaged,
         };
         let mut changed = false;
         for record in &mut requests.records {
@@ -217,8 +237,8 @@ impl Requests {
                 changed = true;
             }
         }
-        if changed {
-            requests.write();
+        if changed && let Err(why) = requests.write() {
+            eprintln!("[control] {why}");
         }
         requests
     }
@@ -306,15 +326,21 @@ impl Requests {
         fingerprint: &str,
         target: Value,
     ) -> Claim {
-        if self.sweep() {
-            self.write();
+        if let Some(why) = &self.damaged {
+            return Claim::Unavailable(why.clone());
+        }
+        if self.sweep()
+            && let Err(why) = self.write()
+        {
+            return Claim::Unavailable(why);
         }
         if let Some(index) = self.position(scope, id) {
             let record = self.records[index].clone();
-            return if record.outcome.is_none() {
-                Claim::InProgress(record)
-            } else if record.action != action || record.fingerprint != fingerprint {
+            // Another call under the id is a conflict whether or not the first one still runs.
+            return if record.action != action || record.fingerprint != fingerprint {
                 Claim::Conflict(record)
+            } else if record.outcome.is_none() {
+                Claim::InProgress(record)
             } else {
                 Claim::Replay(record)
             };
@@ -342,11 +368,16 @@ impl Requests {
         Claim::Fresh
     }
 
-    /// The call is about to reach main: from now on its effect may happen, so the record is written.
-    pub fn started(&mut self, scope: &str, id: &str) {
-        if self.reserved.remove(&(scope.to_owned(), id.to_owned())) {
-            self.write();
+    /// The call is about to reach main: from now on its effect may happen, so the record is written first. A write
+    /// that fails keeps the reservation (the caller releases it) and the call must not run.
+    pub fn started(&mut self, scope: &str, id: &str) -> Result<(), String> {
+        let key = (scope.to_owned(), id.to_owned());
+        if !self.reserved.remove(&key) {
+            return Ok(());
         }
+        self.write().inspect_err(|_| {
+            self.reserved.insert(key);
+        })
     }
 
     /// The call was refused before it reached main: nothing is kept, so the same id may run again.
@@ -368,14 +399,22 @@ impl Requests {
             record.outcome = Some(outcome);
             record.finished_at = Some(now);
             record.sessions = sessions;
-            self.write();
+            // Not written: this core still answers it, and after a restart the record reads interrupted (unknown).
+            if let Err(why) = self.write() {
+                eprintln!("[control] {why}");
+            }
         }
     }
 
     /// The record of `scope`'s request `id`, that it expired, or nothing (another scope's ids are never seen).
     pub fn show(&mut self, scope: &str, id: &str) -> Shown {
-        if self.sweep() {
-            self.write();
+        if let Some(why) = &self.damaged {
+            return Shown::Unavailable(why.clone());
+        }
+        if self.sweep()
+            && let Err(why) = self.write()
+        {
+            eprintln!("[control] {why}");
         }
         if let Some(index) = self.position(scope, id) {
             return Shown::Record(self.records[index].clone());
@@ -391,10 +430,10 @@ impl Requests {
         }
     }
 
-    /// Best effort: a write that fails keeps this core's answers, and `write_kept` retries a full disk.
-    fn write(&self) {
+    /// Writes the journal (`write_kept` retries a full disk); in memory only, nothing to write.
+    fn write(&self) -> Result<(), String> {
         let Some(file) = &self.file else {
-            return;
+            return Ok(());
         };
         let reserved = &self.reserved;
         let stored = Stored {
@@ -406,15 +445,11 @@ impl Requests {
                 .collect(),
             expired: self.expired.clone(),
         };
-        let Ok(bytes) = serde_json::to_vec(&stored) else {
-            return;
-        };
-        if let Err(fault) = crate::disk::saves::write_kept(file, &bytes, Some(0o600), 0o700) {
-            eprintln!(
-                "[control] the request journal was not saved: {}",
-                fault.message
-            );
-        }
+        let bytes = serde_json::to_vec(&stored)
+            .map_err(|error| format!("the request journal was not saved: {error}"))?;
+        crate::disk::saves::write_kept(file, &bytes, Some(0o600), 0o700)
+            .map_err(|fault| format!("the request journal was not saved: {}", fault.message))
+            .map(|_| ())
     }
 }
 
@@ -466,12 +501,27 @@ mod tests {
             requests.claim("cli", "r1", Action::Send, &same, json!({"session": "t1"})),
             Claim::Fresh
         );
-        // A second call while the first runs is told so, never run.
+        // A second call while the first runs is told so, never run; another payload under the id is a conflict even
+        // while the first runs.
         assert!(matches!(
             requests.claim("cli", "r1", Action::Send, &same, json!({})),
             Claim::InProgress(_)
         ));
-        requests.started("cli", "r1");
+        assert!(matches!(
+            requests.claim(
+                "cli",
+                "r1",
+                Action::Send,
+                &print(json!({"m": "other"})),
+                json!({})
+            ),
+            Claim::Conflict(_)
+        ));
+        assert!(matches!(
+            requests.claim("cli", "r1", Action::Open, &same, json!({})),
+            Claim::Conflict(_)
+        ));
+        requests.started("cli", "r1").unwrap();
         requests.finish(
             "cli",
             "r1",
@@ -512,7 +562,7 @@ mod tests {
             requests.claim("alice", "r1", Action::Send, &payload, json!({})),
             Claim::Fresh
         );
-        requests.started("alice", "r1");
+        requests.started("alice", "r1").unwrap();
         requests.finish(
             "alice",
             "r1",
@@ -551,7 +601,7 @@ mod tests {
         let mut requests = Requests::new(None, now);
         let payload = print(json!({}));
         requests.claim("cli", "r1", Action::Open, &payload, json!({}));
-        requests.started("cli", "r1");
+        requests.started("cli", "r1").unwrap();
         requests.finish(
             "cli",
             "r1",
@@ -590,7 +640,7 @@ mod tests {
             );
             // Reserved but not started: nothing on disk yet.
             requests.claim("cli", "r2", Action::Send, &payload, json!({}));
-            requests.started("cli", "r1");
+            requests.started("cli", "r1").unwrap();
         }
         let text = std::fs::read_to_string(&file).unwrap();
         assert!(
@@ -622,7 +672,7 @@ mod tests {
         for n in 0..=MAX_RECORDS {
             let id = format!("r{n}");
             requests.claim("cli", &id, Action::Send, &payload, json!({}));
-            requests.started("cli", &id);
+            requests.started("cli", &id).unwrap();
             requests.finish(
                 "cli",
                 &id,
@@ -647,5 +697,40 @@ mod tests {
             vec!["t-1".to_owned(), "t2".to_owned()]
         );
         assert!(opened_sessions("Could not open a session: no").is_empty());
+    }
+
+    #[test]
+    fn a_journal_that_cannot_be_read_or_written_refuses_every_id() {
+        let dir = crate::fs::disk::make_temp_dir("momo-requests-").unwrap();
+        let file = dir.join(FILE);
+        std::fs::write(&file, b"{not json").unwrap();
+        let (now, _) = clock();
+        let mut damaged = Requests::new(Some(file.clone()), Arc::clone(&now));
+        let payload = print(json!({}));
+        assert!(matches!(
+            damaged.claim("cli", "r1", Action::Send, &payload, json!({})),
+            Claim::Unavailable(_)
+        ));
+        assert!(matches!(damaged.show("cli", "r1"), Shown::Unavailable(_)));
+        // The damaged file is left as it was.
+        assert_eq!(std::fs::read(&file).unwrap(), b"{not json");
+
+        // A journal whose file cannot be written: the reservation is not started, so nothing may run.
+        let blocked = dir.join("blocked");
+        std::fs::create_dir_all(blocked.join(FILE)).unwrap();
+        let mut unwritable = Requests::new(Some(blocked.join(FILE).join("x").join(FILE)), now);
+        std::fs::write(
+            blocked.join(FILE).join("x"),
+            b"a file where a folder must be",
+        )
+        .unwrap();
+        assert_eq!(
+            unwritable.claim("cli", "r1", Action::Send, &payload, json!({})),
+            Claim::Fresh
+        );
+        assert!(unwritable.started("cli", "r1").is_err());
+        unwritable.release("cli", "r1");
+        assert_eq!(unwritable.show("cli", "r1"), Shown::Unknown);
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

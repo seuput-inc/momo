@@ -864,7 +864,7 @@ fn request_ids_ride_on_open_and_send_and_refusals_point_to_request_show() {
         answered(
             request,
             json!({
-                "text": "Opened session s1 in tab s1. (request r1 was already done; nothing ran again)",
+                "text": "Opened session s1 in tab s1.",
                 "isError": false,
                 "replayed": true,
                 "requestId": "r1",
@@ -875,7 +875,14 @@ fn request_ids_ride_on_open_and_send_and_refusals_point_to_request_show() {
     let ran = invoke(&["open", "go", "--retry-request", "r1"], &dir, &dir, &[]);
     let seen = fake.finish();
     assert_eq!(ran.code, 0, "{}", ran.err);
-    assert!(ran.out.contains("nothing ran again"), "{}", ran.out);
+    // The receipt exactly as it first was; that nothing ran again goes beside it.
+    assert_eq!(ran.out, "Opened session s1 in tab s1.\n");
+    assert!(
+        ran.err
+            .contains("request r1 was already done; nothing ran again"),
+        "{}",
+        ran.err
+    );
     assert_eq!(seen[1]["method"], "tool");
     assert_eq!(seen[1]["tool"], "momo_session_open");
     assert_eq!(seen[1]["requestId"], "r1");
@@ -917,6 +924,19 @@ fn request_ids_ride_on_open_and_send_and_refusals_point_to_request_show() {
         error["nextSteps"][0]["argv"],
         json!(["momo", "request", "show", "r2", "--caller", "bot", "--json"])
     );
+
+    // An id given empty names no request: refused before any socket, for both spellings and both commands.
+    let none = fresh_dir("request-empty");
+    for argv in [
+        &["send", "s1", "hi", "--request-id", ""][..],
+        &["send", "s1", "hi", "--retry-request", "  "],
+        &["open", "go", "--request-id", ""],
+        &["open", "go", "--retry-request", " "],
+    ] {
+        let ran = invoke(argv, &none, &none, &[]);
+        assert_eq!(ran.code, 2, "{argv:?}: {}", ran.err);
+        assert!(ran.err.contains("must not be empty"), "{}", ran.err);
+    }
 
     // One id flag at a time, refused before any socket.
     let none = fresh_dir("request-flags");
@@ -1083,6 +1103,7 @@ fn terminal_commands_read_only_and_tell_exit_timeout_and_disconnect_apart() {
     assert_eq!(ran.code, 0, "{}", ran.err);
     assert_eq!(seen[1]["cursor"], 2);
     assert_eq!(seen[1]["lines"], 10);
+    assert!(seen[1].get("incarnation").is_none());
     assert_eq!(
         ran.out,
         "(output before this was dropped from the scrollback)\na\nb\n[running · next: --cursor 16]\n"
@@ -1181,4 +1202,80 @@ fn terminal_commands_read_only_and_tell_exit_timeout_and_disconnect_apart() {
         .code,
         2
     );
+}
+
+#[test]
+fn terminal_reads_and_waits_keep_to_one_run_and_tell_a_restart_and_a_failed_launch() {
+    let fake = serve(Box::new(|request| {
+        refused(
+            request,
+            "terminal_restarted",
+            "Terminal pty1 restarted its shell (incarnation a is now b)",
+        )
+    }));
+    let dir = fake.dir.clone();
+    let ran = invoke(
+        &["terminal", "read", "pty1", "--incarnation", "a", "--json"],
+        &dir,
+        &dir,
+        &[],
+    );
+    let seen = fake.finish();
+    assert_eq!(ran.code, 1);
+    assert_eq!(seen[1]["incarnation"], "a");
+    let error = &ran.json()["error"];
+    assert_eq!(error["reason"], "terminal_restarted");
+    assert_eq!(
+        error["nextSteps"][1]["argv"],
+        json!(["momo", "terminal", "list", "--json"])
+    );
+
+    let fake = serve(Box::new(|request| {
+        refused(
+            request,
+            "terminal_failed",
+            "Terminal pty1 never started its shell, so it has no exit: spawn ENOENT",
+        )
+    }));
+    let dir = fake.dir.clone();
+    let ran = invoke(
+        &[
+            "terminal",
+            "wait",
+            "pty1",
+            "--incarnation",
+            "a",
+            "--for",
+            "exit",
+            "--json",
+        ],
+        &dir,
+        &dir,
+        &[],
+    );
+    let seen = fake.finish();
+    assert_eq!(ran.code, 1);
+    assert_eq!(seen[1]["incarnation"], "a");
+    assert_eq!(ran.json()["error"]["reason"], "terminal_failed");
+
+    for code in ["control_off", "request_journal_unavailable"] {
+        let fake = serve(Box::new(move |request| refused(request, code, "refused")));
+        let dir = fake.dir.clone();
+        let ran = invoke(&["terminal", "list", "--json"], &dir, &dir, &[]);
+        fake.finish();
+        assert_eq!(ran.code, 1);
+        let error = &ran.json()["error"];
+        assert_eq!(error["reason"], code);
+        assert!(error["nextSteps"][0]["why"].is_string(), "{error}");
+    }
+
+    // --incarnation goes with read and wait only.
+    let none = fresh_dir("terminal-incarnation");
+    let ran = invoke(
+        &["terminal", "list", "--incarnation", "a"],
+        &none,
+        &none,
+        &[],
+    );
+    assert_eq!(ran.code, 2, "{}", ran.err);
 }

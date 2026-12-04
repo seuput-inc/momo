@@ -192,6 +192,10 @@ pub struct ControlTab {
     pub session_held: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub failure: Option<String>,
+    /// A paired tab whose link to its computer dropped and is being made again (the remote sidecar's `starting`
+    /// with `reconnecting`): no exit.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub reconnecting: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub start_wait: Option<StartWait>,
     #[serde(default)]

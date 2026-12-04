@@ -50,6 +50,13 @@ pub enum Ask {
         caller: Arc<Caller>,
         query: Box<RawValue>,
     },
+    /// What may be said of the session `name` names, read only (nothing opened or joined): whether the tools are on,
+    /// the tab that holds it, or why it is refused. No name: only whether the tools are on.
+    Lookup {
+        call: u64,
+        caller: Arc<Caller>,
+        name: Option<Box<RawValue>>,
+    },
     /// The caller's connection closed.
     Release { caller: Arc<Caller> },
     /// Forward tab activity and reports from now on (and tell the sessions now), or stop.
@@ -427,6 +434,16 @@ impl Link {
 
     pub async fn resolve(&self, caller: &Arc<Caller>, name: Box<RawValue>) -> Answer {
         self.call(|call| Ask::Resolve {
+            call,
+            caller: Arc::clone(caller),
+            name,
+        })
+        .await
+    }
+
+    /// Main's read-only lookup of `name` (`Ask::Lookup`).
+    pub async fn lookup(&self, caller: &Arc<Caller>, name: Option<Box<RawValue>>) -> Answer {
+        self.call(|call| Ask::Lookup {
             call,
             caller: Arc::clone(caller),
             name,

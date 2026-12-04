@@ -488,6 +488,40 @@ fn explain(code: &str, about: &About) -> (&'static str, Vec<Value>) {
             vec![terminals()],
         ),
         "terminal_closed" => ("terminal_closed", vec![terminals()]),
+        "terminal_restarted" => (
+            "terminal_restarted",
+            vec![
+                next_step(
+                    &[],
+                    "Its shell restarted: what it shows or how it ends now is the new shell's. Follow the new run by the incarnation a new list gives.",
+                ),
+                terminals(),
+            ],
+        ),
+        "terminal_failed" => (
+            "terminal_failed",
+            vec![
+                next_step(
+                    &[],
+                    "Its shell never started, so there is no exit to wait for: tell the person the launch error; never start a terminal yourself.",
+                ),
+                terminals(),
+            ],
+        ),
+        "control_off" => (
+            "control_off",
+            vec![next_step(
+                &[],
+                "The person turned Momo's control tools off (Settings > Tools & extensions): ask them to turn them on; never change the setting yourself.",
+            )],
+        ),
+        "request_journal_unavailable" => (
+            "request_journal_unavailable",
+            vec![next_step(
+                &[],
+                "Nothing ran: Momo cannot read or write its request journal now, so it cannot promise run-at-most-once. Tell the person; retry once it can.",
+            )],
+        ),
         "device_unsupported" => (
             "device_unsupported",
             vec![next_step(
@@ -927,6 +961,16 @@ pub fn run(argv: &[String], io: &mut Io) -> i32 {
     }
     if !command.json {
         put(io.stdout, &line(render(&method, result)));
+        // A replay prints the first receipt as it was; that nothing ran again is said beside it.
+        if truthy(field(result, "replayed")) {
+            put(
+                io.stderr,
+                &line(format!(
+                    "momo: request {} was already done; nothing ran again",
+                    js_str(field(result, "requestId"))
+                )),
+            );
+        }
     }
     EXIT_OK
 }

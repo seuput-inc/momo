@@ -2282,6 +2282,39 @@ describe("a caller outside Momo (the control socket)", () => {
 		return { ...env, cards, callers, backend: createControlBackend(env.runtime, env.deps.pool) };
 	}
 
+	it("looks a session up read only, and keeps the terminals behind the control tools' switch", async () => {
+		const { backend, prefs, runtime, deps, spawned } = outsideSetup();
+		expect(await backend.lookup(outside, "work0002")).toEqual({ tab: "work0002", device: null });
+		expect(await backend.lookup(outside, "nobody")).toMatchObject({ refused: { code: "session_not_found" } });
+		expect(spawned).toEqual([]);
+		const terminals = vi.fn(async () => ({ terminals: [] }));
+		const withTerminals = createControlBackend(runtime, deps.pool, terminals);
+		expect(await withTerminals.terminals?.(outside, {})).toEqual({ terminals: [] });
+		prefs[AGENT_CONTROL_PREF] = false;
+		expect(await backend.lookup(outside)).toMatchObject({ refused: { code: "control_off" } });
+		await expect(withTerminals.terminals?.(outside, {})).rejects.toThrow(/turned off/);
+		expect(terminals).toHaveBeenCalledTimes(1);
+		delete prefs[AGENT_CONTROL_PREF];
+	});
+
+	it("reads a paired tab whose link dropped as disconnected, never an exit or a failed read", async () => {
+		const { runtime, win, sidecars } = setup({
+			tabs: [
+				{ tabId: "main0001" },
+				{ tabId: "remo0004", title: "Remote", device: "dev-9", sessionPath: "/s/b.jsonl", status: "starting" },
+			],
+		});
+		// The remote sidecar's own status once its link drops (`#markOffline`): starting, reconnecting.
+		sidecars.set("remo0004", {
+			cwd: "/repo",
+			device: "dev-9",
+			statusPayload: { status: "starting", cwd: "/repo", reconnecting: true },
+		} as never);
+		const read = await runtime.run(win, "main0001", T.read, { session: "remo0004", after: "0" });
+		expect(read.isError, read.text).toBe(false);
+		expect(JSON.parse(read.text)).toMatchObject({ disconnected: true, exitReason: null, items: [], nextCursor: "0" });
+	});
+
 	it("gets the same answer through the socket as an agent in a session gets from the host tool", async () => {
 		const { runtime, win, backend } = outsideSetup();
 		const calls: [string, unknown][] = [

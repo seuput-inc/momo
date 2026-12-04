@@ -309,7 +309,7 @@ fn build_open(p: &Parsed) -> Result<Built, String> {
     let mut a = p.args(&[
         "folder", "device", "model", "mode", "reopen", "restore", "show",
     ]);
-    let request = request_id(p);
+    let request = request_id(p)?;
     let (branch, base) = (p.str("branch"), p.str("base"));
     if branch.is_some() || base.is_some() {
         let mut worktree = Map::new();
@@ -330,9 +330,20 @@ fn build_open(p: &Parsed) -> Result<Built, String> {
     Ok(built)
 }
 
-/// `--request-id ID` or its alias `--retry-request ID`: one id names one open or send, run at most once.
-fn request_id(p: &Parsed) -> Option<&str> {
-    p.str("request-id").or(p.str("retry-request"))
+/// `--request-id ID` or its alias `--retry-request ID`: one id names one open or send, run at most once. One given
+/// empty (or blank) names no request and is refused before anything runs.
+fn request_id(p: &Parsed) -> Result<Option<&str>, String> {
+    let flag = if p.str("request-id").is_some() {
+        "request-id"
+    } else {
+        "retry-request"
+    };
+    match p.str(flag) {
+        Some(id) if id.trim().is_empty() => Err(format!(
+            "--{flag} must not be empty: leave it out, or give the id of this request"
+        )),
+        id => Ok(id),
+    }
 }
 
 fn wait_fields(out: &mut Map<String, Value>, until: Option<&str>, timeout: Option<f64>) {
@@ -361,7 +372,7 @@ fn build_send(p: &Parsed) -> Result<Built, String> {
         }
         .into(),
     );
-    if let Some(id) = request_id(p) {
+    if let Some(id) = request_id(p)? {
         b.insert("requestId".into(), id.into());
     }
     if p.bool("force") {
@@ -446,16 +457,26 @@ fn build_terminal(p: &Parsed) -> Result<Built, String> {
     b.insert("action".into(), action.into());
     match action {
         "list" => action_shape(p, "terminal", &[], &["session", "device"])?,
-        "read" => action_shape(p, "terminal", &["ID"], &["cursor", "lines", "device"])?,
+        "read" => action_shape(
+            p,
+            "terminal",
+            &["ID"],
+            &["cursor", "lines", "incarnation", "device"],
+        )?,
         _ => {
-            action_shape(p, "terminal", &["ID"], &["for", "timeout", "device"])?;
+            action_shape(
+                p,
+                "terminal",
+                &["ID"],
+                &["for", "timeout", "incarnation", "device"],
+            )?;
             one_of(p.str("for"), &["exit"], "for")?;
         }
     }
     if let Some(id) = p.pos(1) {
         b.insert("terminal".into(), id.into());
     }
-    for flag in ["session", "device", "for"] {
+    for flag in ["session", "device", "for", "incarnation"] {
         if let Some(value) = p.str(flag) {
             b.insert(flag.into(), value.into());
         }
@@ -1155,13 +1176,14 @@ pub static SPECS: &[Spec] = &[
     },
     Spec {
         name: "terminal",
-        usage: "terminal list|read|wait [ID] [--session S] [--device local] [--cursor N] [--lines N] [--for exit] [--timeout SECONDS]",
-        summary: "This computer's terminals of the sessions you can see, read only: list them, read one forward from --cursor, or wait for it to exit (timeout, close and exit answer apart).",
+        usage: "terminal list|read|wait [ID] [--session S] [--device local] [--cursor N] [--lines N] [--incarnation INC] [--for exit] [--timeout SECONDS]",
+        summary: "This computer's terminals of the sessions you can see, read only: list them, read one forward from --cursor, or wait for it to exit (timeout, close and exit answer apart; --incarnation keeps to one run of its shell, so a restart is told, not read as it).",
         flags: &[
             ("session", S),
             ("device", S),
             ("cursor", N),
             ("lines", N),
+            ("incarnation", S),
             ("for", S),
             ("timeout", N),
         ],
@@ -2346,6 +2368,22 @@ mod tests {
                 Some("Option '--json' does not take an argument"),
             ),
             (&["send", "only-session"], Some("send needs SESSION")),
+            (
+                &["send", "s", "hi", "--request-id", ""],
+                Some(
+                    "--request-id must not be empty: leave it out, or give the id of this request",
+                ),
+            ),
+            (
+                &["open", "go", "--retry-request", " "],
+                Some(
+                    "--retry-request must not be empty: leave it out, or give the id of this request",
+                ),
+            ),
+            (
+                &["terminal", "list", "--incarnation", "a"],
+                Some("--incarnation does not go with terminal list"),
+            ),
             (&["state"], Some("state needs SESSION")),
             (&["state", "a", "b"], Some("state takes at most 1 argument")),
             (

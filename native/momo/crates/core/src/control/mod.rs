@@ -362,6 +362,12 @@ fn ask_event(server: u64, ask: &Ask) -> AskEvent<'_> {
             event.caller = Some(caller);
             event.query = Some(query);
         }
+        Ask::Lookup { call, caller, name } => {
+            event.kind = "lookup";
+            event.call = Some(*call);
+            event.caller = Some(caller);
+            event.name = name.as_deref();
+        }
         Ask::Release { caller } => {
             event.kind = "release";
             event.caller = Some(caller);

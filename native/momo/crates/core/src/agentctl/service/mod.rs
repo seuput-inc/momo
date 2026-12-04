@@ -656,6 +656,52 @@ impl AgentControl {
         Ok(target.into())
     }
 
+    /// `lookupTarget`: what the control socket may say of `session` for an outside caller, read only (nothing is
+    /// opened, joined or reached): the open tab that holds it and its device, or that only a saved session matches.
+    /// No `session`: only whether the tools are on. The tools turned off, a name that matches nothing, a session
+    /// hidden from agents (on a paired host, as that host says now) come back as `refused`.
+    pub async fn lookup_target(&self, caller_tab_id: &str, session: Option<&str>) -> R<Value> {
+        let refused =
+            |code: &str, message: &str| json!({ "refused": { "code": code, "message": message } });
+        let state = self.host.state();
+        if !state.enabled {
+            return Ok(refused("control_off", TURNED_OFF));
+        }
+        let Some(session) = session else {
+            return Ok(json!({}));
+        };
+        let Some(tabs) = state.tabs(caller_tab_id) else {
+            return fail(TAB_GONE);
+        };
+        let Some(caller) = self.caller_of(&state, caller_tab_id, &tabs) else {
+            return fail(TAB_GONE);
+        };
+        let found = match self.find(&tabs, session, None).await {
+            Ok(found) => found,
+            Err(error) => return Ok(refused("session_not_found", &error.message())),
+        };
+        match found.target {
+            Some(Target::Tab(tab)) => {
+                if let Err(error) = self.refuse_hidden(&tab, &caller) {
+                    return Ok(refused("session_not_found", &error.message()));
+                }
+                if let Err(error) = self.host_shows(&tab).await {
+                    return Ok(refused("session_not_found", &error.message()));
+                }
+                Ok(json!({ "tab": tab.tab_id, "device": tab.device }))
+            }
+            Some(Target::Stored(row)) if !row.hidden => Ok(json!({ "device": row.device })),
+            Some(Target::Stored(_)) => Ok(refused(
+                "session_not_found",
+                "The user hid this session from other agents.",
+            )),
+            None => Ok(refused(
+                "session_not_found",
+                &format!("No session named \"{session}\"."),
+            )),
+        }
+    }
+
     /// `run`: one control-tool call. `call` is the host tool call: its id (stock's, the same when a paired host
     /// re-sends the call after this computer relaunched) and whether the host says it re-sends one it had handed a
     /// connection before (`resent`). A call that changes something is recorded under the caller's session file and
@@ -1611,6 +1657,14 @@ async fn call_method(call: Call) -> Result<Reply, Fault> {
                     .await,
             )
         }
+        "lookupTarget" => reply(
+            control
+                .lookup_target(
+                    &text_arg(&args, "callerTabId", method)?,
+                    args.get("session").and_then(Value::as_str),
+                )
+                .await,
+        ),
         "openTarget" => reply(
             control
                 .open_target(

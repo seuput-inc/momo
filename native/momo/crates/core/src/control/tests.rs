@@ -154,6 +154,11 @@ struct Main {
     /// The side-panel terminals main lists (`Ask::Terminals`), and how many lists it was asked for.
     terminals: Vec<FakeTerminal>,
     terminal_asks: usize,
+    /// The control tools turned off (Settings), and the sessions the user hid from agents since.
+    off: bool,
+    hidden: Vec<String>,
+    /// The names main was asked to look up (`Ask::Lookup`, read only).
+    lookups: Vec<Value>,
 }
 
 /// A terminal as the stand-in main keeps it: its whole stream, and from where its scrollback is still kept.
@@ -165,6 +170,9 @@ struct FakeTerminal {
     kept_from: u64,
     exited: bool,
     exit_code: Option<i64>,
+    /// Which run of its shell this is (a restart makes a new one), and why its shell never started.
+    incarnation: &'static str,
+    error: Option<&'static str>,
 }
 
 impl FakeTerminal {
@@ -185,6 +193,7 @@ impl FakeTerminal {
             "terminal": self.id, "tab": self.tab, "sessionTitle": format!("title of {}", self.tab),
             "shell": "pwsh", "exited": self.exited, "exitCode": self.exit_code,
             "offset": end, "output": output, "gap": gap,
+            "incarnation": self.incarnation, "error": self.error,
         })
     }
 }
@@ -208,6 +217,9 @@ impl Main {
             resolves: Vec::new(),
             terminals: Vec::new(),
             terminal_asks: 0,
+            off: false,
+            hidden: Vec::new(),
+            lookups: Vec::new(),
         }
     }
 
@@ -254,6 +266,31 @@ impl Main {
                     self.push(Push::Reply {
                         call,
                         result: Ok(raw(json!({ "terminals": rows }).to_string())),
+                        began: None,
+                    });
+                }
+                Ask::Lookup { call, name, .. } => {
+                    let name: Option<String> =
+                        name.map(|name| serde_json::from_str(name.get()).unwrap());
+                    self.lookups.push(json!(name));
+                    let refused = |code: &str, message: String| json!({ "refused": { "code": code, "message": message } });
+                    let answer = match name {
+                        _ if self.off => {
+                            refused("control_off", "Momo control tools are turned off".into())
+                        }
+                        None => json!({}),
+                        Some(name) if self.hidden.contains(&name) => refused(
+                            "session_not_found",
+                            "The user hid this session from other agents.".into(),
+                        ),
+                        Some(name) if self.sessions.get(&name).is_some() => json!({ "tab": name }),
+                        Some(name) => {
+                            refused("session_not_found", format!("No session named \"{name}\"."))
+                        }
+                    };
+                    self.push(Push::Reply {
+                        call,
+                        result: Ok(raw(answer.to_string())),
                         began: None,
                     });
                 }
@@ -853,13 +890,7 @@ async fn a_replayed_send_returns_its_first_receipt_and_sends_nothing_again() {
     assert_eq!(again["ok"], json!(true), "{again}");
     assert_eq!(again["result"]["replayed"], json!(true));
     assert_eq!(again["result"]["receiptWithheld"], json!(false));
-    assert!(
-        again["result"]["receipt"]
-            .as_str()
-            .unwrap()
-            .starts_with(&receipt),
-        "{again}"
-    );
+    assert_eq!(again["result"]["receipt"], json!(receipt), "{again}");
     assert_eq!(sends(&main, "momo_session_send"), 1);
     // The same id with another message is refused, and nothing is sent.
     let mut other = send.clone();
@@ -868,8 +899,8 @@ async fn a_replayed_send_returns_its_first_receipt_and_sends_nothing_again() {
     assert_eq!(conflict["code"], json!("request_conflict"), "{conflict}");
     assert_eq!(sends(&main, "momo_session_send"), 1);
     // A session hidden (or gone) since: the replay still sends nothing and no longer shows the receipt.
-    main.sessions.0.clear();
-    let hidden = routed(&mut main, &cli, send, 4).await;
+    main.hidden.push("t1".into());
+    let hidden = routed(&mut main, &cli, send.clone(), 4).await;
     assert_eq!(hidden["result"]["receiptWithheld"], json!(true), "{hidden}");
     assert!(
         !hidden["result"]["receipt"]
@@ -877,6 +908,157 @@ async fn a_replayed_send_returns_its_first_receipt_and_sends_nothing_again() {
             .unwrap()
             .contains(&receipt)
     );
+    assert!(!hidden.to_string().contains("t1"), "{hidden}");
+    // Nor does `request show`, whichever caller label asks: no session, receipt or target.
+    let shown = routed(
+        &mut main,
+        &caller_named("cli", 3),
+        json!({ "method": "request", "action": "show", "requestId": "r-1" }),
+        4,
+    )
+    .await;
+    assert_eq!(shown["result"]["receiptWithheld"], json!(true), "{shown}");
+    assert_eq!(shown["result"]["target"], Value::Null);
+    assert_eq!(shown["result"]["receipt"], Value::Null);
+    assert!(!shown.to_string().contains("t1"), "{shown}");
+    main.sessions.0.clear();
+    let gone = routed(&mut main, &cli, send, 4).await;
+    assert_eq!(gone["result"]["receiptWithheld"], json!(true), "{gone}");
+    assert_eq!(sends(&main, "momo_session_send"), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_failed_request_of_a_hidden_session_says_nothing_of_it() {
+    let mut main = Main::new(Tuning::default());
+    main.sessions.add("t1", SessionState::Idle);
+    let cli = caller_named("cli", 1);
+    main.run = json!({ "text": "Not delivered to t1 in /secret/folder", "isError": true });
+    let send = json!({ "method": "send", "session": "t1", "message": "hi", "requestId": "fh" });
+    assert_eq!(
+        routed(&mut main, &cli, send.clone(), 4).await["code"],
+        json!("tool_failed")
+    );
+    main.hidden.push("t1".into());
+    let again = routed(&mut main, &cli, send, 4).await;
+    assert_eq!(again["code"], json!("request_failed"), "{again}");
+    assert!(
+        !again["message"]
+            .as_str()
+            .unwrap()
+            .contains("/secret/folder"),
+        "{again}"
+    );
+    let shown = routed(
+        &mut main,
+        &cli,
+        json!({ "method": "request", "action": "show", "requestId": "fh" }),
+        4,
+    )
+    .await;
+    assert_eq!(shown["result"]["state"], json!("failed"), "{shown}");
+    assert!(!shown.to_string().contains("/secret/folder"), "{shown}");
+    assert!(!shown.to_string().contains("t1"), "{shown}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_empty_request_id_is_refused_before_anything_runs() {
+    let mut main = Main::new(Tuning::default());
+    main.sessions.add("t1", SessionState::Idle);
+    let cli = caller_named("cli", 1);
+    for id in ["", "   "] {
+        let send = json!({ "method": "send", "session": "t1", "message": "hi", "requestId": id });
+        let refused = routed(&mut main, &cli, send, 4).await;
+        assert_eq!(refused["code"], json!("bad_request"), "{refused}");
+        let open = json!({
+            "method": "tool", "tool": "momo_session_open", "args": {}, "requestId": id,
+        });
+        let refused = routed(&mut main, &cli, open, 4).await;
+        assert_eq!(refused["code"], json!("bad_request"), "{refused}");
+    }
+    assert!(main.calls.is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_journal_that_cannot_be_kept_runs_nothing() {
+    let dir = crate::fs::disk::make_temp_dir("momo-router-requests-").unwrap();
+    let mut main = Main::new(Tuning::default());
+    main.sessions.add("t1", SessionState::Idle);
+    let cli = caller_named("cli", 1);
+    let clock: super::requests::Clock = Arc::new(|| 5_000.0);
+    // A file where its folder must be: the reservation cannot be written, so nothing is sent.
+    std::fs::write(dir.join("x"), b"a file").unwrap();
+    main.link.keep_requests(super::requests::Requests::new(
+        Some(dir.join("x").join("requests.json")),
+        Arc::clone(&clock),
+    ));
+    let send = json!({ "method": "send", "session": "t1", "message": "hi", "requestId": "w" });
+    let refused = routed(&mut main, &cli, send.clone(), 4).await;
+    assert_eq!(
+        refused["code"],
+        json!("request_journal_unavailable"),
+        "{refused}"
+    );
+    assert_eq!(sends(&main, "momo_session_send"), 0);
+    let open = json!({
+        "method": "tool", "tool": "momo_session_open", "args": {}, "requestId": "w2",
+    });
+    let refused = routed(&mut main, &cli, open, 4).await;
+    assert_eq!(
+        refused["code"],
+        json!("request_journal_unavailable"),
+        "{refused}"
+    );
+    assert_eq!(sends(&main, "momo_session_open"), 0);
+    // A journal file that cannot be read: every id is refused, and the file is left as it was.
+    let file = dir.join("requests.json");
+    std::fs::write(&file, b"{damaged").unwrap();
+    main.link
+        .keep_requests(super::requests::Requests::new(Some(file.clone()), clock));
+    let damaged = routed(&mut main, &cli, send, 4).await;
+    assert_eq!(
+        damaged["code"],
+        json!("request_journal_unavailable"),
+        "{damaged}"
+    );
+    let shown = routed(
+        &mut main,
+        &cli,
+        json!({ "method": "request", "action": "show", "requestId": "w" }),
+        4,
+    )
+    .await;
+    assert_eq!(
+        shown["code"],
+        json!("request_journal_unavailable"),
+        "{shown}"
+    );
+    assert_eq!(sends(&main, "momo_session_send"), 0);
+    assert_eq!(std::fs::read(&file).unwrap(), b"{damaged");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_replayed_send_with_a_wait_waits_and_sends_nothing_again() {
+    let mut main = Main::new(Tuning::default());
+    main.sessions.add("t1", SessionState::Idle);
+    let cli = caller_named("cli", 1);
+    let send = json!({ "method": "send", "session": "t1", "message": "hi", "requestId": "sw" });
+    let first = routed(&mut main, &cli, send.clone(), 4).await;
+    let receipt = first["result"]["receipt"].clone();
+    // The turn it started still runs: the replay waits for it, and times out as a send's wait does.
+    main.sessions.set("t1", SessionState::Working);
+    let mut waited = send.clone();
+    waited["wait"] = json!({ "until": "done", "timeoutMs": 1_000 });
+    let late = routed(&mut main, &cli, waited.clone(), 12).await;
+    assert_eq!(late["code"], json!("timeout"), "{late}");
+    assert!(late["message"].as_str().unwrap().contains("not sent again"));
+    // Done now: the receipt as it was, and the wait it asked for met.
+    main.sessions.set("t1", SessionState::Idle);
+    let done = routed(&mut main, &cli, waited, 4).await;
+    assert_eq!(done["result"]["replayed"], json!(true), "{done}");
+    assert_eq!(done["result"]["receipt"], receipt);
+    assert_eq!(done["result"]["waited"]["matched"], json!("done"));
+    assert_eq!(done["result"]["waited"]["state"], json!("idle"));
     assert_eq!(sends(&main, "momo_session_send"), 1);
 }
 
@@ -967,8 +1149,12 @@ async fn a_request_that_never_reached_main_runs_again_and_one_still_running_is_t
         routed(&mut main, &cli, forced.clone(), 4).await,
         json!("pending")
     );
-    let running = routed(&mut main, &cli, forced, 4).await;
+    let running = routed(&mut main, &cli, forced.clone(), 4).await;
     assert_eq!(running["code"], json!("request_in_progress"), "{running}");
+    let mut other = forced;
+    other["message"] = json!("something else");
+    let conflict = routed(&mut main, &cli, other, 4).await;
+    assert_eq!(conflict["code"], json!("request_conflict"), "{conflict}");
     let shown = routed(&mut main, &cli, show, 4).await;
     assert_eq!(shown["result"]["state"], json!("in_progress"));
 }
@@ -1060,6 +1246,8 @@ fn terminal(id: &'static str, tab: &'static str, stream: &str) -> FakeTerminal {
         kept_from: 0,
         exited: false,
         exit_code: None,
+        incarnation: "inc-1",
+        error: None,
     }
 }
 
@@ -1085,6 +1273,7 @@ async fn terminals_are_listed_and_read_forward_with_nothing_twice() {
     assert_eq!(rows[0]["id"], json!("aaaa-1"));
     assert_eq!(rows[0]["session"], json!("t1"));
     assert_eq!(rows[0]["status"], json!("running"));
+    assert_eq!(rows[0]["incarnation"], json!("inc-1"));
     let one = routed(
         &mut main,
         &cli,
@@ -1093,6 +1282,11 @@ async fn terminals_are_listed_and_read_forward_with_nothing_twice() {
     )
     .await;
     assert_eq!(one["result"]["terminals"].as_array().unwrap().len(), 1);
+    assert!(
+        main.resolves.is_empty(),
+        "list --session opened or joined a tab"
+    );
+    assert!(main.lookups.contains(&json!("t2")));
     let hidden = routed(
         &mut main,
         &cli,
@@ -1204,4 +1398,109 @@ async fn a_terminal_wait_tells_an_exit_a_close_and_a_timeout_apart() {
     )
     .await;
     assert_eq!(bad["code"], json!("bad_request"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn terminals_are_closed_while_the_control_tools_are_off() {
+    let mut main = Main::new(Tuning::default());
+    main.sessions.add("t1", SessionState::Idle);
+    main.terminals = vec![terminal("aaaa-1", "t1", "one\n")];
+    main.off = true;
+    let cli = caller_named("cli", 1);
+    for request in [
+        json!({ "method": "terminal", "action": "list" }),
+        json!({ "method": "terminal", "action": "read", "terminal": "aaaa-1" }),
+        json!({ "method": "terminal", "action": "wait", "terminal": "aaaa-1" }),
+    ] {
+        let refused = routed(&mut main, &cli, request, 4).await;
+        assert_eq!(refused["code"], json!("control_off"), "{refused}");
+    }
+    assert_eq!(main.terminal_asks, 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_terminal_read_or_wait_is_bound_to_one_run_of_its_shell() {
+    let mut main = Main::new(Tuning::default());
+    main.terminals = vec![terminal("aaaa-1", "t1", "one\n")];
+    let cli = caller_named("cli", 1);
+    let read = json!({ "method": "terminal", "action": "read", "terminal": "aaaa-1", "incarnation": "inc-1" });
+    let same = routed(&mut main, &cli, read.clone(), 4).await;
+    assert_eq!(same["result"]["incarnation"], json!("inc-1"), "{same}");
+    // The shell restarted: a read of the old run is refused, not answered with the new one's output.
+    main.terminals[0].incarnation = "inc-2";
+    let restarted = routed(&mut main, &cli, read, 4).await;
+    assert_eq!(
+        restarted["code"],
+        json!("terminal_restarted"),
+        "{restarted}"
+    );
+    // A wait on the run it began with: a restart then the new shell's exit is no exit of it.
+    main.terminals[0].incarnation = "inc-1";
+    let wait = json!({ "method": "terminal", "action": "wait", "terminal": "aaaa-1", "timeoutMs": 60_000 });
+    let frame = {
+        let mut wait = wait.clone();
+        wait["id"] = json!(1);
+        Frame::parse(&wait.to_string()).unwrap()
+    };
+    let connection = Connection {
+        caller: Arc::clone(&cli),
+        number: 1,
+        sink: Arc::new(Nowhere),
+    };
+    let answering = tokio::spawn(router::handle(
+        Arc::clone(&main.link),
+        connection,
+        "1".into(),
+        frame,
+    ));
+    for _ in 0..3 {
+        settle().await;
+        main.serve();
+        tokio::time::advance(Duration::from_millis(500)).await;
+    }
+    assert!(!answering.is_finished());
+    main.terminals[0].incarnation = "inc-2";
+    main.terminals[0].exited = true;
+    main.terminals[0].exit_code = Some(0);
+    for _ in 0..3 {
+        settle().await;
+        main.serve();
+        tokio::time::advance(Duration::from_millis(500)).await;
+    }
+    let restarted = answering.await.unwrap().unwrap_err();
+    assert_eq!(restarted.code, "terminal_restarted");
+    // An exited shell keeps its incarnation: a wait bound to it reports its exit.
+    let mut bound = wait;
+    bound["incarnation"] = json!("inc-2");
+    let exited = routed(&mut main, &cli, bound, 4).await;
+    assert_eq!(exited["result"]["matched"], json!("exit"), "{exited}");
+    assert_eq!(exited["result"]["incarnation"], json!("inc-2"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_terminal_that_never_started_is_no_exit() {
+    let mut main = Main::new(Tuning::default());
+    let mut failed = terminal("aaaa-1", "t1", "");
+    failed.exited = true;
+    failed.error = Some("spawn pwsh ENOENT");
+    main.terminals = vec![failed];
+    let cli = caller_named("cli", 1);
+    let wait = routed(
+        &mut main,
+        &cli,
+        json!({ "method": "terminal", "action": "wait", "terminal": "aaaa-1", "for": "exit" }),
+        4,
+    )
+    .await;
+    assert_eq!(wait["ok"], json!(false), "{wait}");
+    assert_eq!(wait["code"], json!("terminal_failed"));
+    assert!(wait["message"].as_str().unwrap().contains("ENOENT"));
+    let list = routed(
+        &mut main,
+        &cli,
+        json!({ "method": "terminal", "action": "list" }),
+        4,
+    )
+    .await;
+    assert_eq!(list["result"]["terminals"][0]["status"], json!("failed"));
 }
