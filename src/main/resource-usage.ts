@@ -112,6 +112,8 @@ export interface ResourceUsageDeps {
 		cwd?: string;
 		sessionPath?: string;
 		alive?: boolean;
+		/** The lane its sidecar runs now: the core finds a provider CLI's running children by it. */
+		laneTab?: string;
 	}>;
 	/** The sidebar's project folders. */
 	projects(): readonly string[];
@@ -214,7 +216,7 @@ export class ResourceUsageService {
 					host: this.#deps.terminalHost?.(),
 					controlPort: this.#deps.controlPort?.(),
 					owned: this.#deps.ownedTags?.(),
-					tabs: tabs.map(({ tabId, cwd, sessionPath, label, pid, backend, botChatId, alive }) => ({
+					tabs: tabs.map(({ tabId, cwd, sessionPath, label, pid, backend, botChatId, alive, laneTab }) => ({
 						tabId,
 						cwd,
 						sessionPath,
@@ -223,6 +225,7 @@ export class ResourceUsageService {
 						backend,
 						botId: botChatId,
 						alive,
+						laneTab,
 					})),
 					appPid: this.#deps.appPid(),
 				},

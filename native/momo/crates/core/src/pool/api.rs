@@ -1910,6 +1910,13 @@ impl Ctx {
             if let Some(pid) = facts[tab.as_str()].get("pid").filter(|pid| !pid.is_null()) {
                 item.insert("pid".into(), pid.clone());
             }
+            // The lane its sidecar runs now: a provider CLI's children are registered under it (`procs::live_cli`).
+            if let Some(lane) = facts[tab.as_str()]
+                .get("laneTab")
+                .filter(|lane| lane.is_string())
+            {
+                item.insert("laneTab".into(), lane.clone());
+            }
             item.insert("label".into(), Value::from(label));
             item.insert("quiet".into(), Value::from(quiet));
             // Which backend runs it and whether that backend can sleep and wake (`AgentAdapter::hibernate`): the

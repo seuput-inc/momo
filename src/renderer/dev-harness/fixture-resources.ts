@@ -21,13 +21,21 @@ function proc(pid: number, name: string, mb: number, omp = false): ResourceProce
 	return { cpuPercent: mb / 100, pid, ppid: 1, name, bytes: mb * MB, omp, startedMs: Date.now() - pid * 1000 };
 }
 
-function session(tag: string, label: string, processes: ResourceProcess[]): ResourceSession {
+function session(
+	tag: string,
+	label: string,
+	processes: ResourceProcess[],
+	tabId?: string,
+	backend: ResourceSession["backend"] = { kind: "omp" },
+): ResourceSession {
 	const total = processes.reduce((sum, p) => sum + p.bytes, 0);
 	return {
 		tag,
 		label,
+		...(tabId ? { tabId } : {}),
+		...(backend?.kind === "omp" ? {} : { rootOnly: true }),
 		cpuPercent: processes.reduce((n, p) => n + (p.cpuPercent ?? 0), 0),
-		backend: { kind: "omp" },
+		backend,
 		ompPid: processes[0]?.pid,
 		totalBytes: total,
 		ompBytes: processes[0]?.bytes ?? 0,
@@ -45,16 +53,26 @@ function session(tag: string, label: string, processes: ResourceProcess[]): Reso
 }
 
 export function resourceUsageFixture(): ResourceUsage {
-	const fix = session("a".repeat(32), "Fix the flaky sidebar test", [
-		proc(4101, "bun.exe", 412, true),
-		proc(4122, "node.exe", 268),
-		proc(4130, "esbuild.exe", 41),
-	]);
-	const dark = session("b".repeat(32), "Add dark mode to the settings page", [proc(4201, "bun.exe", 318, true)]);
-	const blog = session("c".repeat(32), "Migrate the blog to Astro", [
-		proc(4301, "bun.exe", 276, true),
-		proc(4320, "node.exe", 520),
-	]);
+	const fix = session(
+		"a".repeat(32),
+		"Fix the flaky sidebar test",
+		[proc(4101, "bun.exe", 412, true), proc(4122, "node.exe", 268), proc(4130, "esbuild.exe", 41)],
+		"tab-1",
+	);
+	// A provider CLI tab: no omp at all, its lane's `claude` and what it started (`procs.workspaceFootprints`).
+	const dark = session(
+		"tab:tab-2",
+		"Add dark mode to the settings page",
+		[proc(4201, "claude", 318), proc(4210, "node", 74)],
+		"tab-2",
+		{ kind: "provider_cli", provider: "claude_code" },
+	);
+	const blog = session(
+		"c".repeat(32),
+		"Migrate the blog to Astro",
+		[proc(4301, "bun.exe", 276, true), proc(4320, "node.exe", 520)],
+		"tab-3",
+	);
 	const sum = (sessions: ResourceSession[]) => sessions.reduce((total, s) => total + s.totalBytes, 0);
 	const workspaces = [
 		{ path: "/work/momo", name: "momo", repo: "/work/momo", repoName: "momo", sessions: [fix] },
@@ -78,6 +96,7 @@ export function resourceUsageFixture(): ResourceUsage {
 	}));
 	workspaces.sort((a, b) => b.bytes - a.bytes);
 	const app = {
+		cpuPercent: 2.1,
 		pid: 3000,
 		bytes: 690 * MB,
 		processCount: 6,
@@ -89,6 +108,7 @@ export function resourceUsageFixture(): ResourceUsage {
 		history: line(690 * MB),
 	};
 	const closed = {
+		cpuPercent: 0,
 		bytes: 183 * MB,
 		processCount: 1,
 		groups: [
@@ -107,7 +127,9 @@ export function resourceUsageFixture(): ResourceUsage {
 		{
 			id: "fixture-terminal",
 			incarnation: "fixture-run",
-			owner: "t1",
+			// Main's owner key: the owner window's webContents id and the tab id (`terminalOwnerKey`).
+			owner: "7:tab-1",
+			ownerLabel: "Fix the flaky sidebar test",
 			pid: 4732,
 			session: null,
 			title: "Workspace shell",
@@ -116,6 +138,20 @@ export function resourceUsageFixture(): ResourceUsage {
 			attached: true,
 			cpuPercent: 0.4,
 			bytes: 24 * MB,
+		},
+		{
+			id: "fixture-dev-server",
+			incarnation: "fixture-run-2",
+			owner: "7:tab-3",
+			ownerLabel: "Migrate the blog to Astro",
+			pid: 4811,
+			session: null,
+			title: "bun run dev",
+			cwd: "/work/website",
+			shell: "zsh",
+			attached: true,
+			cpuPercent: 3.2,
+			bytes: 212 * MB,
 		},
 	];
 	ptys.forEach((pty, i) => {
@@ -138,12 +174,14 @@ export function resourceUsageFixture(): ResourceUsage {
 		g.bytes += w.bytes;
 		g.cpuPercent = (g.cpuPercent ?? 0) + w.cpuPercent;
 	});
+	const terminalBytes = ptys.reduce((n, pty) => n + pty.bytes, 0);
 	return {
 		sampledAtMs: Date.now(),
-		totalBytes: totalBytes + ptys[0].bytes,
+		totalBytes: totalBytes + terminalBytes,
 		systemBytes: 16 * GB,
+		availableBytes: 5.4 * GB,
 		ptys,
-		terminalBytes: ptys[0].bytes,
+		terminalBytes,
 		agentBytes: totalBytes - app.bytes,
 		groups,
 		workspaces,

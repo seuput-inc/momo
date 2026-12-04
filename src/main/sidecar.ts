@@ -1482,6 +1482,11 @@ export class SidecarManager extends EventEmitter {
 		return this.#pid;
 	}
 
+	/** The core lane this tab runs now (`sidecar.open`'s `tab`): a provider CLI's children are registered under it. */
+	get laneTab(): string {
+		return this.#tab;
+	}
+
 	/** The tab's process tag (`SessionProcesses`), once its first omp was started; its control row's ports read by it. */
 	get processTag(): string | undefined {
 		return this.#processes?.tag;

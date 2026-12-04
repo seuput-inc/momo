@@ -708,3 +708,44 @@ Each blocker has a test that failed at `f273c05` and passes after its fix (Rust:
   `a_safe_removal_keeps_unpushed_work_that_only_shares_a_patch_id_with_the_base`,
   `a_safe_removal_keeps_pushed_work_that_only_shares_a_patch_id_with_the_base` and
   `a_local_merge_keeps_the_remote_copy_that_only_shares_a_patch_id_with_origins_base`.
+
+## 16. The status bar's Resources popover against Orca's (4 Dec 2026, item 177)
+
+The owner, on v0.7.3: the bottom Resources item "does not work like Orca's". Found and fixed:
+
+- **The app's own memory missed its web view on macOS.** WKWebView's WebContent, GPU and Networking services are
+  launchd's children (parent 1), so the Momo row walked from the shell's pid never reached them, though WebContent is
+  usually the app's largest process (149 MB of Momo's ~320 MB on the owner's MacBook). `procs.workspaceFootprints` now
+  adopts each launchd child the system holds the app responsible for (`sys::responsible_pid`,
+  `responsibility_get_pid_responsible_for_pid`) and what it started (`Row::adopted`, `app_rows`). Windows' WebView2
+  processes are the shell's children and were already counted.
+- **The summary had no machine view.** The bar showed only Momo's own three buckets, so it could not say how much of
+  the computer's RAM Momo holds. The core now answers `availableBytes` beside `systemBytes` (the same `memory::reading`,
+  which no longer fails the whole read when `sysctl` does), and the bar is this computer's RAM in three parts: Momo,
+  everything else in use, free (`memoryParts`); the app/agents/terminals split stays as a line under it, with Momo's
+  CPU now beside the total (`momoCpu`).
+- **Rows led nowhere.** A chat row and a terminal row (Resources and PTY tabs) go to their tab, a terminal's opening
+  the Terminal panel on it (`goToTab`); a tab not in this window says so. The popover closes on the jump. A terminal is
+  found by main's owner key `<windowId>:<tabId>` (`terminalOwnerKey`/`parseTerminalOwner` in `shared/terminal-types.ts`,
+  the core's `owner_tab` for its attached/name/folder): a window's quick terminal (`<windowId>:~scratch`) opens the
+  quick terminal on it when this window's quick terminal lists it (`goToTerminal`); another window's, a paired device's
+  (`peer:…`) or a gone tab's says so. Closing a PTY still names it by id and incarnation. A jump a newer tab switch
+  overtook (`switchTab` yields and returns) leaves that tab: no Terminal panel, no close (`Jump = "superseded"`).
+- **Name sort** joins CPU and memory, as Orca's header has it, by the name each row shows (the bots' header, the loose
+  folders' label).
+- **A Claude Code or Antigravity chat's CLI counted as Momo's.** Those backends start their CLI only for a turn
+  (`claude -p` per turn, one `agy acp` from the first turn on), after the lane reported the tab's start with no pid, so
+  the session row had no root and the running CLI tree fell to the app row. Each adapter now registers the child it
+  spawns under its lane (`procs::live_cli`, held until the child is reaped; a guard dropped late leaves a newer
+  registration of a reused pid). The lane is main's `SidecarManager` lane id (`sidecar.open`'s `tab`, a new
+  `randomUUID()` on each reopen), never the tab id, so `pool.memoryTabs` lists each tab with the lane its sidecar runs
+  now (`laneTab`, from the pool's facts) and `procs.workspaceFootprints` roots the tab's session at that lane's pids:
+  the tree counts once, under the chat, and is gone on the next read after it exits
+  (`a_claude_tabs_cli_counts_once_under_its_chat_only_while_it_runs`,
+  `acp_child_counts_under_its_chat_from_its_first_turn_until_stopped`, both with a tab id unlike the lane id). The
+  CLI's environment is untouched.
+- **A paired computer's tab** in focus: the popover says it shows this computer and that the other computer's tabs are
+  not counted (`resources.thisComputer`), instead of silently reading local numbers.
+- Provider CLI tabs (`claude`, `codex`, `agy acp`) with no omp tab at all were already sessions of their own
+  (`add_backend_tabs`, now a function of its own and pinned by
+  `provider_cli_tabs_are_sessions_without_any_omp_tab`).

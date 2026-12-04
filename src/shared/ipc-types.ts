@@ -2586,7 +2586,10 @@ export interface ResourcePty {
 	bytes: number;
 }
 export interface ResourceUsage {
+	/** This computer's physical RAM; null when the OS reading failed. */
 	systemBytes: number | null;
+	/** What the OS can still hand out without paging (the summary bar's free part); null when unknown. */
+	availableBytes?: number | null;
 	agentBytes: number;
 	terminalBytes: number;
 	ptys: ResourcePty[];

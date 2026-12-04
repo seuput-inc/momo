@@ -595,6 +595,8 @@ impl AgentAdapter for ClaudeCliAdapter {
                 ProviderCliKind::ClaudeCode,
                 &runtime.binary,
             )?;
+            // Counted under this chat tab's row in the resources view until the child is reaped.
+            let live_cli = crate::procs::live_cli::register(&runtime.spec.session_id, child.id());
             let stderr_task = spawn_bounded_stderr(child.stderr.take());
 
             let handoff = std::mem::take(
@@ -677,6 +679,7 @@ impl AgentAdapter for ClaudeCliAdapter {
                     stream_interrupted,
                 )
                 .await;
+                drop(live_cli);
 
                 if let Some(handle) = parser.resume_handle()
                     && let Err(error) = runtime_bg.set_resume_handle(handle)

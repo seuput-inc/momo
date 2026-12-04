@@ -128,6 +128,8 @@ describe("SidecarManager multi-backend wiring", () => {
 		expect(sidecar.backend).toEqual(CODEX_BACKEND);
 
 		const firstTab = openCall?.params.tab as string;
+		// The lane the backend registers its CLI children under: the resource read finds them by it.
+		expect(sidecar.laneTab).toBe(firstTab);
 		coreState.mockCore.emit("sidecar.speed", { tab: firstTab, cmd: openCall?.params.seq, speed: "fast" });
 
 		// Switching backend disposes the old lane and opens a fresh lane with the new backend.
@@ -139,6 +141,7 @@ describe("SidecarManager multi-backend wiring", () => {
 		const opens = coreState.calls.filter(c => c.method === "sidecar.open");
 		expect(opens.length).toBe(2);
 		expect(opens[1]?.params.tab).not.toBe(firstTab);
+		expect(sidecar.laneTab).toBe(opens[1]?.params.tab);
 		expect(opens[1]?.params.backend).toEqual(DIRECT_ANTHROPIC);
 		expect(opens[1]?.params.resumeHandle).toBeUndefined();
 		expect(opens[1]?.params.speed).toBe("fast");

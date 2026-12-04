@@ -5,7 +5,7 @@
  * actions for sleep, session cleanup and closing a PTY.
  */
 
-import { Moon, Square } from "lucide-react";
+import { ArrowUpRight, Moon, Square } from "lucide-react";
 import { type ReactNode, useCallback, useEffect, useState } from "react";
 import type {
 	ResourceProcess,
@@ -15,10 +15,14 @@ import type {
 	ResourceUsage,
 	ResourceWorkspace,
 } from "../../../shared/ipc-types";
+import { parseTerminalOwner, SCRATCH_TERMINAL_TAB } from "../../../shared/terminal-types";
 import { basename, formatBytes } from "../../lib/format";
 import { useT } from "../../lib/i18n";
 import { pollWhileVisible } from "../../lib/visible-poll";
+import { useFocusedHost } from "../../stores/remote";
+import { useTabsStore } from "../../stores/tabs";
 import { toast } from "../../stores/toast";
+import { useUiStore } from "../../stores/ui";
 import { BackendMark } from "../agent-backends/BackendMark";
 import { Button, ConfirmDialog, EmptyState, IconButton, InlineNotice } from "../common";
 import { useConfirming } from "./confirming";
@@ -38,13 +42,102 @@ function sessionName(session: ResourceSession): string {
 	return session.label || basename(session.sessionPath) || session.tag.slice(0, 8);
 }
 
-type Sort = "cpu" | "memory";
-function sorted<T extends { cpuPercent?: number | null; bytes?: number; totalBytes?: number }>(
+/** The name a group row shows: the bots' header, else its repository's, else the loose folders'. */
+export function groupName(t: Translate, group: Pick<ResourceUsage["groups"][number], "bots" | "name">): string {
+	return group.bots ? t("resources.bots") : group.name || t("resources.memory.loose");
+}
+
+/** The name a workspace row shows: its own, else its folder's path, else the loose folders'. */
+export function workspaceName(t: Translate, workspace: Pick<ResourceWorkspace, "name" | "path">): string {
+	return workspace.name || workspace.path || t("resources.memory.loose");
+}
+
+export type Sort = "name" | "cpu" | "memory";
+interface Sortable {
+	cpuPercent?: number | null;
+	bytes?: number;
+	totalBytes?: number;
+	name?: string;
+	label?: string;
+	title?: string;
+}
+/**
+ * Name A to Z, CPU or memory largest first (Orca's sort). By name, each row is placed by the name it shows (`nameOf`;
+ * by default a row's name, a chat's title or a terminal's title).
+ */
+export function sorted<T extends Sortable>(
 	rows: readonly T[],
 	sort: Sort,
-) {
+	nameOf: (row: T) => string = r => r.name || r.label || r.title || "",
+): T[] {
+	if (sort === "name")
+		return [...rows].sort((a, b) => nameOf(a).localeCompare(nameOf(b), undefined, { sensitivity: "base" }));
 	const value = (r: T) => (sort === "cpu" ? (r.cpuPercent ?? -1) : (r.bytes ?? r.totalBytes ?? 0));
 	return [...rows].sort((a, b) => value(b) - value(a));
+}
+
+/**
+ * The summary bar's three parts of this computer's RAM: what Momo's processes hold (the app, its agents and its
+ * terminals), what everything else in use holds, and what the OS can still hand out. Each from the core's reading of
+ * the machine now; none when the OS reading failed.
+ */
+export function memoryParts(
+	usage: Pick<ResourceUsage, "totalBytes" | "systemBytes" | "availableBytes">,
+): { momo: number; other: number; free: number } | null {
+	const total = usage.systemBytes ?? 0;
+	if (total <= 0) return null;
+	const free = Math.min(Math.max(usage.availableBytes ?? 0, 0), total);
+	const momo = Math.min(Math.max(usage.totalBytes, 0), total - free);
+	return { momo, other: Math.max(0, total - free - momo), free };
+}
+
+/** Momo's processor use now, summed over the app, every workspace (its chats and terminals) and closed sessions. */
+export function momoCpu(usage: ResourceUsage): number | null {
+	const rates = [usage.app.cpuPercent, usage.closed.cpuPercent, ...usage.workspaces.map(w => w.cpuPercent)].filter(
+		(rate): rate is number => typeof rate === "number",
+	);
+	return rates.length > 0 ? rates.reduce((sum, rate) => sum + rate, 0) : null;
+}
+
+/**
+ * Where a row's jump ended: `shown`; `elsewhere` when its tab or terminal is not this window's (another window's, a
+ * paired device's, or gone since the read); `superseded` when a newer switch took the window while this one waited.
+ */
+export type Jump = "shown" | "elsewhere" | "superseded";
+
+/**
+ * Shows a tab of this window (a chat's, or the one a terminal belongs to; with `terminal` its Terminal panel on that
+ * terminal).
+ */
+export async function goToTab(tabId: string, terminal?: string): Promise<Jump> {
+	const tabs = useTabsStore.getState();
+	if (!tabs.tabs.some(tab => tab.id === tabId && !tab.ghost)) return "elsewhere";
+	await tabs.switchTab(tabId);
+	// `switchTab` yields to a newer switch (another click, a key) and still returns: that tab stays, nothing opens here.
+	if (useTabsStore.getState().activeTabId !== tabId) return "superseded";
+	if (terminal) {
+		useUiStore.setState({ terminalFocusId: terminal });
+		useUiStore.getState().setPanelTab("terminal");
+	}
+	return "shown";
+}
+
+/**
+ * Shows the terminal `id` by its owner key (`<windowId>:<tabId>`, `parseTerminalOwner`): its tab's Terminal panel, or
+ * the quick terminal when it is one of this window's. Every window keys its quick terminal `~scratch`, so the window
+ * asks its own quick terminal for its list: another window's terminal is not in it.
+ */
+export async function goToTerminal(owner: string, id: string): Promise<Jump> {
+	const parsed = parseTerminalOwner(owner);
+	if (!parsed) return "elsewhere";
+	if (parsed.tabId !== SCRATCH_TERMINAL_TAB) return goToTab(parsed.tabId, id);
+	const listed = await window.omp.terminal
+		.request(SCRATCH_TERMINAL_TAB, { action: "list", budget: 1 })
+		.catch(() => null);
+	if (!listed?.some(terminal => terminal.id === id)) return "elsewhere";
+	useUiStore.setState({ terminalFocusId: id });
+	useUiStore.getState().setQuickTerminalOpen(true);
+	return "shown";
 }
 function processRows(t: Translate, processes: readonly ResourceProcess[], depth: number, sort: Sort) {
 	return sorted(processes, sort).map(process => (
@@ -101,13 +194,26 @@ export function MemoryPane({
 	initial,
 	pty = false,
 	refresh = 0,
+	onNavigate,
 }: {
 	initial?: ResourceUsage | null;
 	pty?: boolean;
 	refresh?: number;
+	/** A row took the person to its tab: the popover closes. */
+	onNavigate?: () => void;
 }) {
 	const [sort, setSort] = useState<Sort>("memory");
 	const t = useT();
+	const remote = useFocusedHost();
+	const went = (jump: Promise<Jump>) => {
+		jump.then(
+			result => {
+				if (result === "shown") onNavigate?.();
+				else if (result === "elsewhere") toast({ variant: "warning", message: t("resources.tabElsewhere") });
+			},
+			() => toast({ variant: "warning", message: t("resources.tabElsewhere") }),
+		);
+	};
 	const [usage, setUsage] = useState<ResourceUsage | null>(initial ?? null);
 	const [failed, setFailed] = useState(false);
 	const [open, setOpen] = useState<ReadonlySet<string>>(new Set());
@@ -203,14 +309,25 @@ export function MemoryPane({
 							: t("resources.memory.loose")
 				}
 				key={key}
-				name={workspace.name || workspace.path || t("resources.memory.loose")}
+				name={workspaceName(t, workspace)}
 				onToggle={() => toggle(key)}
 				open={open.has(key)}
 			>
-				{sorted([...workspace.sessions, ...(workspace.terminals ?? []).map(i => usage.ptys[i])], sort).map(row => {
+				{sorted([...workspace.sessions, ...(workspace.terminals ?? []).map(i => usage.ptys[i])], sort, row =>
+					"incarnation" in row ? row.title : sessionName(row),
+				).map(row => {
 					if ("incarnation" in row)
 						return (
 							<ResourceRow
+								actions={
+									<IconButton
+										icon={<ArrowUpRight />}
+										label={t("resources.goToTerminal")}
+										onClick={() => went(goToTerminal(row.owner, row.id))}
+										size="sm"
+									/>
+								}
+								attrs={{ "data-resource-terminal": row.id }}
 								key={row.id}
 								name={row.title}
 								bytes={row.bytes}
@@ -221,55 +338,70 @@ export function MemoryPane({
 						);
 					const session = row;
 					const sessionKey = `s:${session.tag}`;
+					const jump = session.tabId ? (
+						<IconButton
+							data-resource-go={session.tabId}
+							icon={<ArrowUpRight />}
+							label={t("resources.goToTab")}
+							onClick={() => went(goToTab(session.tabId!))}
+							size="sm"
+						/>
+					) : null;
 					return (
 						<ResourceRow
 							actions={
-								!session.rootOnly && session.childCount > 0 ? (
-									<IconButton
-										data-resource-end-session={session.tag}
-										icon={<Square />}
-										label={t("resources.end.session")}
-										onClick={() =>
-											setPending({
-												title: t("resources.end.sessionTitle", { name: sessionName(session) }),
-												message: t("resources.end.sessionMessage", {
-													list: names(session.topProcesses.filter(process => !process.omp)),
-												}),
-												kept: t("resources.end.sessionKept"),
-												confirm: t("resources.end.confirm"),
-												action: {
-													kind: "endSession",
-													tag: session.tag,
-													picked: true,
-													...(session.ompPid !== undefined ? { ompPid: session.ompPid } : {}),
-												},
-											})
-										}
-										size="sm"
-									/>
-								) : session.tabId ? (
-									<IconButton
-										size="sm"
-										icon={<Moon />}
-										label={t("board.resources.giveBack")}
-										onClick={async () => {
-											try {
-												const outcome = await window.omp.sessions.giveBack(session.tabId!);
-												toast({
-													variant: outcome === "released" ? "success" : "warning",
-													message: t(
-														outcome === "released" ? "board.resources.givenBack" : "board.resources.busy",
-													),
-												});
-												read();
-											} catch {
-												toast({ variant: "warning", message: t("board.resources.giveBackFailed") });
+								<>
+									{jump}
+									{!session.rootOnly && session.childCount > 0 ? (
+										<IconButton
+											data-resource-end-session={session.tag}
+											icon={<Square />}
+											label={t("resources.end.session")}
+											onClick={() =>
+												setPending({
+													title: t("resources.end.sessionTitle", { name: sessionName(session) }),
+													message: t("resources.end.sessionMessage", {
+														list: names(session.topProcesses.filter(process => !process.omp)),
+													}),
+													kept: t("resources.end.sessionKept"),
+													confirm: t("resources.end.confirm"),
+													action: {
+														kind: "endSession",
+														tag: session.tag,
+														picked: true,
+														...(session.ompPid !== undefined ? { ompPid: session.ompPid } : {}),
+													},
+												})
 											}
-										}}
-									/>
-								) : undefined
+											size="sm"
+										/>
+									) : session.tabId ? (
+										<IconButton
+											size="sm"
+											icon={<Moon />}
+											label={t("board.resources.giveBack")}
+											onClick={async () => {
+												try {
+													const outcome = await window.omp.sessions.giveBack(session.tabId!);
+													toast({
+														variant: outcome === "released" ? "success" : "warning",
+														message: t(
+															outcome === "released"
+																? "board.resources.givenBack"
+																: "board.resources.busy",
+														),
+													});
+													read();
+												} catch {
+													toast({ variant: "warning", message: t("board.resources.giveBackFailed") });
+												}
+											}}
+										/>
+									) : null}
+								</>
 							}
 							attrs={{ "data-resource-session": session.tag }}
+							title={sessionName(session)}
 							bytes={session.totalBytes}
 							cpuPercent={session.cpuPercent ?? null}
 							depth={2}
@@ -291,25 +423,41 @@ export function MemoryPane({
 			</ResourceRow>
 		);
 	};
+	const parts = memoryParts(usage);
 	const buckets = [
-		{ label: "Momo", bytes: usage.app.bytes, color: "var(--sc-accent)" },
-		{ label: t("resources.agents"), bytes: usage.agentBytes, color: "var(--sc-success)" },
-		{ label: t("resources.terminals"), bytes: usage.terminalBytes, color: "var(--sc-warning)" },
+		{
+			id: "momo",
+			label: t("resources.memory.app"),
+			bytes: parts?.momo ?? usage.totalBytes,
+			color: "var(--sc-accent)",
+		},
+		...(parts
+			? [
+					{
+						id: "other",
+						label: t("resources.ram.other"),
+						bytes: parts.other,
+						color: "color-mix(in srgb, var(--sc-text-muted) 55%, transparent)",
+					},
+					{ id: "free", label: t("resources.ram.free"), bytes: parts.free, color: "var(--sc-surface-2)" },
+				]
+			: []),
 	];
+	const cpu = momoCpu(usage);
 	const columns = (
 		<div className="flex items-center gap-2 border-b border-(--sc-border-subtle) pr-1 text-sc-xs text-(--sc-text-muted)">
-			<span className="flex-1">{t("resources.name")}</span>
-			{(["cpu", "memory"] as const).map(s => (
+			{(["name", "cpu", "memory"] as const).map(s => (
 				<Button
 					size="sm"
 					variant="ghost"
 					key={s}
-					className={s === "cpu" ? "w-12 text-right" : "w-16 text-right"}
+					data-resource-sort={s}
+					className={s === "name" ? "mr-auto text-left" : s === "cpu" ? "w-12 text-right" : "w-16 text-right"}
 					aria-pressed={sort === s}
 					onClick={() => setSort(s)}
 				>
 					{sort === s ? "↓ " : ""}
-					{s === "cpu" ? "CPU" : t("resources.tab.memory")}
+					{s === "name" ? t("resources.name") : s === "cpu" ? "CPU" : t("resources.tab.memory")}
 				</Button>
 			))}
 		</div>
@@ -321,6 +469,11 @@ export function MemoryPane({
 			data-resources-pty={pty || undefined}
 		>
 			{failed && <InlineNotice title={t("resources.memory.unreadable")} tone="warning" />}
+			{remote && (
+				<p className="px-1 text-sc-xs text-(--sc-text-muted)" data-resources-remote={remote.deviceId}>
+					{t("resources.thisComputer", { host: remote.name ?? remote.deviceId })}
+				</p>
+			)}
 			{pty ? (
 				<>
 					{columns}
@@ -334,7 +487,11 @@ export function MemoryPane({
 								detail={[
 									row.shell,
 									row.pid,
-									row.attached ? t("resources.attached") : t("resources.detached"),
+									parseTerminalOwner(row.owner)?.tabId === SCRATCH_TERMINAL_TAB
+										? t("quickTerminal.title")
+										: row.attached
+											? t("resources.attached")
+											: t("resources.detached"),
 									row.ownerLabel,
 									row.cwd,
 								]
@@ -344,21 +501,31 @@ export function MemoryPane({
 								bytes={row.bytes}
 								cpuPercent={row.cpuPercent}
 								actions={
-									<IconButton
-										size="sm"
-										icon={<Square />}
-										disabled={failed}
-										label={t("resources.closePty")}
-										onClick={() =>
-											setPending({
-												title: t("resources.closePty"),
-												message: `${row.title} · ${row.pid}`,
-												kept: t("resources.closePtyMessage"),
-												confirm: t("resources.end.confirm"),
-												action: { kind: "closePty", id: row.id, incarnation: row.incarnation },
-											})
-										}
-									/>
+									<>
+										<IconButton
+											size="sm"
+											data-resource-go={row.owner}
+											icon={<ArrowUpRight />}
+											label={t("resources.goToTerminal")}
+											onClick={() => went(goToTerminal(row.owner, row.id))}
+										/>
+										<IconButton
+											size="sm"
+											data-resource-close-pty={row.id}
+											icon={<Square />}
+											disabled={failed}
+											label={t("resources.closePty")}
+											onClick={() =>
+												setPending({
+													title: t("resources.closePty"),
+													message: `${row.title} · ${row.pid}`,
+													kept: t("resources.closePtyMessage"),
+													confirm: t("resources.end.confirm"),
+													action: { kind: "closePty", id: row.id, incarnation: row.incarnation },
+												})
+											}
+										/>
+									</>
 								}
 							/>
 						))}
@@ -367,40 +534,54 @@ export function MemoryPane({
 				</>
 			) : (
 				<>
-					<div className="flex justify-between text-sc-sm font-medium">
+					<div className="flex items-baseline justify-between gap-2 text-sc-sm font-medium" data-resources-summary>
 						<span>{t("resources.tab.memory")}</span>
-						<span>
+						<span className="ml-auto tabular-nums" data-resources-cpu>
+							{t("resources.cpuNow", { value: cpu === null ? "—" : `${Math.round(cpu)}%` })}
+						</span>
+						<span className="tabular-nums">
 							{formatBytes(usage.totalBytes)} / {usage.systemBytes ? formatBytes(usage.systemBytes) : "—"}
 						</span>
 					</div>
 					<div className="flex flex-wrap justify-between gap-1 text-sc-xs">
 						{buckets.map(b => (
-							<span key={b.label} className="inline-flex items-center gap-1">
-								<i className="size-2 rounded-full" style={{ background: b.color }} />
+							<span key={b.id} className="inline-flex items-center gap-1" data-resources-part={b.id}>
+								<i
+									className="size-2 rounded-full border border-(--sc-border-subtle)"
+									style={{ background: b.color }}
+								/>
 								{b.label} {formatBytes(b.bytes)}
 							</span>
 						))}
 					</div>
 					<div aria-hidden className="flex h-2 overflow-hidden rounded-full bg-(--sc-surface-2)">
 						{buckets.map(b => (
-							<div key={b.label} style={{ flexGrow: b.bytes, background: b.color }} />
+							<div key={b.id} style={{ flexGrow: b.bytes, background: b.color }} />
 						))}
 					</div>
+					<p className="text-sc-xs text-(--sc-text-muted)" data-resources-breakdown>
+						{t("resources.ram.breakdown", {
+							app: formatBytes(usage.app.bytes),
+							agents: formatBytes(usage.agentBytes),
+							terminals: formatBytes(usage.terminalBytes),
+						})}
+					</p>
 					{columns}
 					<ul className="flex flex-col">
 						{sorted(
 							[
 								...usage.groups.map(g => ({ ...g, type: "repo" as const })),
-								{ type: "app" as const, ...usage.app },
-								{ type: "closed" as const, ...usage.closed },
+								{ type: "app" as const, name: t("resources.memory.app"), ...usage.app },
+								{ type: "closed" as const, name: t("resources.memory.closed"), ...usage.closed },
 							],
 							sort,
+							g => (g.type === "repo" ? groupName(t, g) : g.name),
 						).map(g =>
 							g.type === "repo" ? (
 								<ResourceRow
 									key={g.bots ? "bots" : `repo:${g.key}`}
 									attrs={{ "data-resource-group": g.bots ? "bots" : g.key }}
-									name={g.bots ? t("resources.bots") : g.name || t("resources.memory.loose")}
+									name={groupName(t, g)}
 									cpuPercent={g.cpuPercent}
 									bytes={g.bytes}
 									open={!open.has(`repo:${g.key}${g.bots}`)}
@@ -409,6 +590,7 @@ export function MemoryPane({
 									{sorted(
 										g.workspaces.map(index => usage.workspaces[index]),
 										sort,
+										w => workspaceName(t, w),
 									).map(w => workspaceRow(w, g.key))}
 								</ResourceRow>
 							) : g.type === "app" ? (

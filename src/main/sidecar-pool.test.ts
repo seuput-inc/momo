@@ -1886,6 +1886,16 @@ describe("SidecarPool releaseIdle for every backend (AgentAdapter::hibernate, E3
 		expect(b.rpcCommands.some(command => command.type === "get_state")).toBe(false);
 	});
 
+	it("lists each tab by its own id with the lane its sidecar runs now, which a reopen replaces", () => {
+		const { pool } = tabs({ kind: "provider_cli", provider: "claude_code" });
+		const b = pool.sidecarOf("tab-b") as unknown as FakeSidecar;
+		Object.assign(b, { laneTab: "lane-uuid-999" });
+		expect(pool.memoryTabs().find(tab => tab.tabId === "tab-b")).toMatchObject({ laneTab: "lane-uuid-999" });
+		Object.assign(b, { laneTab: "lane-uuid-1000" });
+		expect(pool.memoryTabs().find(tab => tab.tabId === "tab-b")).toMatchObject({ laneTab: "lane-uuid-1000" });
+		expect(pool.memoryTabs().find(tab => tab.tabId === "tab-a")?.laneTab).toBeUndefined();
+	});
+
 	it("keeps a generic terminal tab, whose backend cannot hibernate", async () => {
 		const { pool, b } = tabs({ kind: "provider_cli", provider: "generic_pty" });
 		expect(pool.memoryTabs().find(tab => tab.tabId === "tab-b")).toMatchObject({ supportsHibernation: false });
