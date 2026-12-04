@@ -13,6 +13,7 @@ import { existsSync } from "node:fs";
 import { canonicalLocalPath } from "../../resources/gui-bridge/stock-helper/session-path";
 import { codedError, ipcErrorCode } from "../shared/ipc-error-codes";
 import type { IpcAgentBackendId } from "../shared/ipc-types";
+import { isNativeSessionId } from "../shared/native-session";
 import type { RpcCommand, RpcResponse } from "../shared/rpc-types";
 import { requireFileSession } from "../shared/wsl-session-ref";
 import { deletedSessions, type PendingHandoff } from "./deleted-sessions";
@@ -197,7 +198,11 @@ export interface RenameSessionOptions {
 	otherOwner?: () => Pick<RpcClient, "command"> | null | undefined;
 }
 
-/** Stock renames mid-run (a user title also locks out the pending auto-title), so this never waits for idle. */
+/**
+ * Stock renames mid-run (a user title also locks out the pending auto-title), so this never waits for idle. A Provider
+ * CLI / Direct API session has no file: its title is the tab's that runs it (the core's agent lane keeps a typed one on
+ * its resume handle), so a live tab renames it and an asleep one takes the name with its saved layout (`noteSessionName`).
+ */
 export async function renameSession(
 	tabs: SessionTabs,
 	sessionPath: string,
@@ -219,10 +224,23 @@ export async function renameSession(
 		if (!response.success) throw new Error(response.error);
 		return;
 	}
+	// A paired host's conversation id is the host's to name (its `sessions.rename`, whose windows may hold the tab).
+	if (device === undefined && isNativeSessionId(sessionPath)) {
+		const owner = tabs.sessionOwner(sessionPath);
+		if (!owner) throw codedError("session_not_open", "A session of another agent is renamed in the tab that runs it");
+		tabs.noteSessionName(owner.tabId, name);
+		return;
+	}
 	await options.renameStored(name);
 	// A tab holding the file with no live omp (asleep) shows the name it had; a live one reports its own (`Sidecar`).
 	const owner = tabs.sessionOwner(sessionPath, device);
 	if (owner) tabs.noteSessionName(owner.tabId, name);
+}
+
+/** Only an omp session's file moves to another project or computer: a Provider CLI / Direct API session stays with its agent. */
+function requireMovableSession(sessionPath: string): void {
+	if (isNativeSessionId(sessionPath))
+		throw codedError("native_session_unsupported", "Only omp sessions move to another project or computer");
 }
 
 /** Move a stored session no tab holds; returns its new path. */
@@ -232,6 +250,7 @@ export async function moveSession(
 	device: string | undefined,
 	moveStored: () => Promise<string>,
 ): Promise<string> {
+	requireMovableSession(sessionPath);
 	if (tabs.sessionOwner(sessionPath, device)) throw codedError("session_open_in_tab", "Session is open in a tab");
 	return moveStored();
 }
@@ -353,6 +372,7 @@ export async function handOffSession(
 	deviceTabs?: DeviceSessionTabs,
 ): Promise<{ sessionPath: string; cwd: string }> {
 	requireFileSession(sessionPath);
+	requireMovableSession(sessionPath);
 	const key = deleteLockKey(sessionPath, undefined);
 	const candidates = ownerPathCandidates(sessionPath, undefined);
 	deleting.set(key, (deleting.get(key) ?? 0) + 1);

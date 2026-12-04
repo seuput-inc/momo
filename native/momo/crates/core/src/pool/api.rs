@@ -190,11 +190,19 @@ impl Ctx {
     }
 
     /// A session renamed on disk while its tab holds no live omp: the tab entry, its strip and every window's session
-    /// title learn the name now.
+    /// title learn the name now. A tab of another backend has no file to rename: the name is the person's on its handle
+    /// and in its layout (`titleSource`), as its lane's own rename keeps it, so its next start shows it.
     pub(super) async fn note_session_name(&self, tab: &str, title: &str) -> R<()> {
         let wins = self.with(|pool| {
             let entry = pool.entry_mut(tab)?;
             entry.title = Some(Some(title.to_string()));
+            if entry
+                .backend
+                .is_some_and(|backend| backend != crate::agent::BackendId::Omp)
+            {
+                let source = crate::sidecar::stamp_typed_title(title, entry.resume_handle.as_mut());
+                entry.title_source = Some(source.to_owned());
+            }
             Some(entry.full.clone().unwrap_or_default())
         });
         let Some(wins) = wins else {

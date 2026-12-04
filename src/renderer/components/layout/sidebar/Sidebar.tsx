@@ -41,7 +41,12 @@ import { botRowOwners } from "../../../../shared/bot-row-owners";
 import { itemsNeedingYou } from "../../../../shared/bots";
 import { ipcErrorCode } from "../../../../shared/ipc-error-codes";
 import { type HostView, type SessionInfo, THIS_COMPUTER_PATH_TAB } from "../../../../shared/ipc-types";
-import { canDeleteSessionRow, isNonFileSessionKey, nativeDeleteTargetOf } from "../../../../shared/native-session";
+import {
+	canDeleteSessionRow,
+	isNativeSessionId,
+	isNonFileSessionKey,
+	nativeDeleteTargetOf,
+} from "../../../../shared/native-session";
 import { autopilotRunOf, worktreeKindOf, worktreeLabel } from "../../../../shared/project-origin";
 import { sessionPathOptionsForPlatform } from "../../../../shared/session-path-match";
 import { hostedSummaries, type SessionSummary, unsavedSessionKey } from "../../../../shared/session-summary";
@@ -2197,6 +2202,7 @@ export function Sidebar({ desktopChrome = false, rail = false }: { desktopChrome
 				canMoveDown: canMoveWithin(list, session.path, 1),
 				...(targetTab ? { ports: portsByTab[targetTab.id] ?? [] } : {}),
 				idOnly: isNonFileSessionKey(session.path),
+				native: isNativeSessionId(session.path),
 			},
 			actions: {
 				openSplit: then(() => void openSessionInSplit(session)),

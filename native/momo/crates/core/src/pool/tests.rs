@@ -1355,6 +1355,54 @@ async fn a_typed_title_without_a_handle_survives_a_restart_and_a_renamed_handle_
     );
 }
 
+/// A Codex tab asleep when the person renames its row (`sessions.rename` of its conversation id, v0.7.4 refused it as an
+/// invalid path): its handle and layout keep the typed name as its lane's own rename would, so its next start shows it
+/// and no automatic title replaces it. An OMP tab's name stays its file's: no source rides along.
+#[tokio::test]
+async fn an_asleep_tab_of_another_backend_keeps_a_typed_name_on_its_handle() {
+    let mut main = Main::start(json!({})).await;
+    let codex = json!({"kind": "provider_cli", "provider": "codex"});
+    main.call(
+        "acquire",
+        json!({"cwd": "/repo", "win": 1, "tab": "t-cx", "kind": "agent", "fresh": true, "backend": codex}),
+    )
+    .await;
+    let handle = json!({
+        "backend": codex, "nativeId": "thread_1",
+        "metadata": {"sessionTitle": "Auto", "sessionTitleSource": "auto"},
+    });
+    main.call(
+        "feed",
+        json!({"tab": "t-cx", "event": "resumeHandle", "payload": handle}),
+    )
+    .await;
+    main.call(
+        "acquire",
+        json!({"cwd": "/repo", "win": 1, "tab": "t-omp", "kind": "agent", "fresh": true}),
+    )
+    .await;
+    main.call(
+        "noteSessionName",
+        json!({"tab": "t-cx", "title": "결제 버그"}),
+    )
+    .await;
+    main.call(
+        "noteSessionName",
+        json!({"tab": "t-omp", "title": "stock name"}),
+    )
+    .await;
+    let layout = main.call("tabLayoutForWindow", json!({"win": 1})).await;
+    let cx = &layout["tabs"][0];
+    assert_eq!(cx["backend"], codex, "{layout}");
+    assert_eq!(cx["title"], "결제 버그", "{layout}");
+    assert_eq!(cx["titleSource"], "user", "{layout}");
+    assert_eq!(cx["resumeHandle"]["metadata"]["sessionTitle"], "결제 버그");
+    assert_eq!(cx["resumeHandle"]["metadata"]["sessionTitleSource"], "user");
+    let omp = &layout["tabs"][1];
+    assert_eq!(omp["title"], "stock name", "{layout}");
+    assert!(omp.get("titleSource").is_none(), "{layout}");
+}
+
 #[tokio::test]
 async fn a_closed_antigravity_tab_lists_its_resume_handle_and_reopens_on_its_backend_and_journal() {
     let mut main = Main::start(json!({})).await;

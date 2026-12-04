@@ -2693,9 +2693,10 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 					: undefined;
 			await deleteStoredSession(payload.sessionPath, deviceOf(payload.device), false, nativeTarget);
 		},
+		// A stored file, or the conversation id of a tab on another backend (named in the tab that runs it).
 		rename: async (call: CoreIpcPortCall) => {
 			const payload = call.args?.[0] as IpcSessionsRenamePayload;
-			if (typeof payload.sessionPath !== "string" || !payload.sessionPath.endsWith(".jsonl")) {
+			if (!isDeletableSessionPath(payload.sessionPath)) {
 				throw codedError("invalid_session_path", "Invalid session path");
 			}
 			const device = deviceOf(payload.device);
@@ -2712,9 +2713,10 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 			// The title is in the host's journal now: the next read of its list (the renamer's own) reads it, not the copy before.
 			remoteDevices.hostSessionsStale(device);
 		},
+		// Only an omp file moves; another backend's conversation id is refused as that (`native_session_unsupported`).
 		move: async (call: CoreIpcPortCall): Promise<string> => {
 			const payload = call.args?.[0] as IpcSessionsMovePayload;
-			if (typeof payload.sessionPath !== "string" || !payload.sessionPath.endsWith(".jsonl")) {
+			if (!isDeletableSessionPath(payload.sessionPath)) {
 				throw codedError("invalid_session_path", "Invalid session path");
 			}
 			const device = deviceOf(payload.device);
@@ -2739,7 +2741,7 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 			const payload = call.args?.[0] as IpcSessionsHandOffPayload;
 			const win = caller.win ?? windowManager.getTargetWindow();
 			if (!win) throw new Error("No window to show the handed-over session");
-			if (typeof payload.sessionPath !== "string" || !payload.sessionPath.endsWith(".jsonl"))
+			if (!isDeletableSessionPath(payload.sessionPath))
 				throw codedError("invalid_session_path", "Invalid session path");
 			const named = typeof payload.device === "string" ? payload.device.trim() : "";
 			const host = remoteDevices

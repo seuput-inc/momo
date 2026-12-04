@@ -54,6 +54,7 @@ mod wsl_lane;
 mod wsl_page;
 mod wsl_transport;
 
+pub(crate) use auto_title::stamp_typed_title;
 pub(crate) use frames::strip_vt_control_characters;
 pub(crate) use lane::stock_session_tail;
 use lane::{Command, Msg, OpenParams, Plan, StockReply};

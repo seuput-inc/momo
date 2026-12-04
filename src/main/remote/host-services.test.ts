@@ -2737,6 +2737,47 @@ describe("LocalHostServices", () => {
 		expect(local.closed).toEqual(["local-1"]);
 	});
 
+	// The owner's v0.7.4 report: every rename, move and hand-off of a Claude Code, Codex, Antigravity or Direct API row
+	// failed as `[invalid_session_path]`, because the link took only `.jsonl` files.
+	it("renames another backend's session through the tab that holds it and refuses only what such a session cannot do", async () => {
+		const { services, local, renameStoredSession } = setup();
+		const x = new FakeConnection(peer("device-x"));
+		const call = (method: string, params: object) =>
+			services.call(x.peer, method, params, x).catch((error: unknown) => error);
+		local.owned.set("thread_9", { tabId: "local-cx", winId: 1 });
+		local.tab.setStatus("ready");
+		await services.call(x.peer, "sessions.rename", { sessionPath: "thread_9", name: " Codex fix " }, x);
+		expect(local.tab.commands).toEqual([{ type: "set_session_name", name: "Codex fix", sessionPath: "thread_9" }]);
+
+		// Asleep (no live process): the tab keeps the typed name with its layout; nothing is written as a file.
+		local.tab.processAlive = false;
+		local.owned.set("direct:abc", { tabId: "local-api", winId: 1 });
+		await services.call(x.peer, "sessions.rename", { sessionPath: "direct:abc", name: "API chat" }, x);
+		expect(local.named).toEqual([{ tabId: "local-api", title: "API chat" }]);
+		expect(renameStoredSession).not.toHaveBeenCalled();
+		expect(ipcErrorCode(await call("sessions.rename", { sessionPath: "0f3c2a90-unheld", name: "x" }))).toBe(
+			"session_not_open",
+		);
+
+		// Only an omp file moves; another agent's session says so instead of "invalid path".
+		expect(ipcErrorCode(await call("sessions.move", { sessionPath: "thread_9", cwd: workDir }))).toBe(
+			"native_session_unsupported",
+		);
+		expect(ipcErrorCode(await call("sessions.messages", { sessionPath: "thread_9" }))).toBe(
+			"native_session_unsupported",
+		);
+		expect(await services.call(x.peer, "sessions.pace", { sessionPath: "thread_9" }, x)).toBeNull();
+		expect(await services.call(x.peer, "sessions.folder", { sessionPath: "thread_9" }, x)).toEqual({
+			folder: null,
+			missing: false,
+			saved: null,
+		});
+		// A path that is neither a file nor a conversation id is still refused at the link.
+		expect(String(await call("sessions.rename", { sessionPath: "../../etc/passwd", name: "x" }))).toContain(
+			"Invalid sessions.rename parameters",
+		);
+	});
+
 	it("renames this computer's own session through the device's tab that holds it, never the file under its omp", async () => {
 		// 1 Nov 2026: the host's sidebar renamed a session a paired computer's tab held on the host straight on disk;
 		// that omp kept the old name in memory and the device's title above the chat never changed.
