@@ -25,6 +25,7 @@ import type {
 	RpcToolSource,
 	ThinkingLevel,
 } from "../../shared/rpc-types";
+import { canonicalCwd } from "../canonical-cwd";
 import { core } from "../core/process";
 import { ompRunEnv } from "../omp-runtime";
 import { runSlashCommand } from "./slash";
@@ -133,7 +134,9 @@ export const handlers: Record<string, LocalHandler> = {
 		const state = command.brief === true ? briefState(whole) : whole;
 		const result: RpcSessionState = {
 			...state,
-			cwd: extras?.cwd ?? ctx.cwd,
+			// omp 19.4.1 reports `/tmp/…` for a session it runs in `/private/tmp/…`: the tab, the window record and the
+			// sidebar key a project by its resolved folder, so the spelling they adopt from here must be that one too.
+			cwd: canonicalCwd(extras?.cwd ?? ctx.cwd),
 			...(extras?.claudeApiRoute && { claudeApiRoute: extras.claudeApiRoute }),
 			autoRetryEnabled: extras?.autoRetryEnabled ?? true,
 			thinkingConfigured: extras?.thinkingConfigured ?? state.thinkingLevel,

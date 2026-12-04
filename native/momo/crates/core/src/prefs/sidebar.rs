@@ -623,8 +623,11 @@ fn changed(current: Option<&Value>, change: &Change, now: f64) -> Option<Map<Str
 /// Applies one change (`raw`, as the page sent it) to the stored blob, writing it only when something moved. A
 /// payload that is not a change is refused and leaves the blob alone.
 pub fn update(file: &str, raw: &Value, from: &str) -> Result<Applied, Fault> {
-    let change = parse_change(raw)
+    let mut change = parse_change(raw)
         .ok_or_else(|| Fault::new("invalid_preference_key", "Invalid sidebar change"))?;
+    if let Change::TouchWorkspace { cwd } = &mut change {
+        *cwd = canonical_workspace(cwd);
+    }
     let mut moved = false;
     super::update(file, KEY, |current| {
         let next = changed(current, &change, now_ms())?;
@@ -642,6 +645,20 @@ pub fn update(file: &str, raw: &Value, from: &str) -> Result<Applied, Fault> {
             log: None,
         }
     })
+}
+
+/// The resolved spelling of a workspace a page touched, so one folder keeps one recency key: omp 19.4.1 reports
+/// `/tmp/…` in `get_state.cwd` for a session it runs in `/private/tmp/…`, and every other path into the sidebar
+/// (`canonicalCwd`, the folder pickers) stores the resolved one. A folder that is gone keeps its spelling; Windows
+/// keeps the spelling it was given, as `canonicalCwd` does (resolving could swap drive-relative or 8.3 spellings).
+fn canonical_workspace(cwd: &str) -> String {
+    if cfg!(windows) || !cwd.starts_with('/') {
+        return cwd.to_owned();
+    }
+    std::fs::canonicalize(cwd)
+        .ok()
+        .and_then(|path| path.into_os_string().into_string().ok())
+        .unwrap_or_else(|| cwd.to_owned())
 }
 
 /// The blob with `from`'s pin on `to`, or `None` when `from` was not pinned.
