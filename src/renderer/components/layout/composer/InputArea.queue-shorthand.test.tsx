@@ -342,6 +342,30 @@ describe("InputArea queue shorthand submit", () => {
 		expect(useComposerStore.getState().draft).toBe("fifth");
 	});
 
+	it.each(["unsupported_capability", "invalid_params"])(
+		"restores a rejected draft for immediate resend (%s)",
+		async code => {
+			await mount(true);
+			prompt.mockResolvedValueOnce({
+				type: "response",
+				command: "prompt",
+				success: false,
+				code,
+				error: "Image refused",
+			});
+			await typeInto(findTextarea(), "look");
+			await pressEnter(findTextarea());
+			await flush();
+			expect(useToastStore.getState().toasts.at(-1)?.title).toBe(translate("input.sendFailed"));
+			expect(useComposerStore.getState().submissionUncertain).toBe(false);
+			expect(document.body.textContent).not.toContain(translate("input.allowResend"));
+			expect(useComposerStore.getState().draft).toBe("look");
+			await pressEnter(findTextarea());
+			await flush();
+			expect(prompt).toHaveBeenCalledTimes(2);
+		},
+	);
+
 	it("restores an unacknowledged send after process recovery and blocks duplicate submission", async () => {
 		await mount(true);
 		const hydration = vi.spyOn(sessionHydration, "hydrateTabSession");
@@ -2666,6 +2690,19 @@ describe("InputArea attachments (DI-9, DI-14, DI-15, DI-18)", () => {
 	const png = (data: string) => ({
 		content: { type: "image" as const, data, mimeType: "image/png" },
 		preview: `data:image/png;base64,${data}`,
+	});
+
+	it.each(["", "look"])("sends an ordered strip of twenty pictures with text %j", async text => {
+		await mount(true);
+		const images = Array.from({ length: 20 }, (_, i) => png(btoa(String.fromCharCode(i))));
+		await act(async () => useComposerStore.getState().setImages(images));
+		if (text) await typeInto(findTextarea(), text);
+		await pressEnter(findTextarea());
+		await flush();
+		expect(prompt).toHaveBeenCalledWith(
+			text,
+			images.map(image => image.content),
+		);
 	});
 
 	it("counts the pictures against the limit and warns past it without blocking", async () => {

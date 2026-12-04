@@ -241,7 +241,7 @@ describe("WsTransport", () => {
 		transport.start();
 		await settle();
 		last().serve(HELLO());
-		await expect(transport.invoke("big", "x".repeat(1_100_000))).rejects.toThrow("1 MB");
+		await expect(transport.invoke("big", "x".repeat(1_100_000))).rejects.toThrow(/\[invalid_content\].*1 MB/);
 		expect(last().framesOf("inv")).toEqual([]);
 	});
 

@@ -155,6 +155,19 @@ impl Default for OmpAdapter {
     }
 }
 
+fn omp_input(command: &str, input: &TurnInput) -> Result<serde_json::Value, AgentError> {
+    crate::agent::attachments::validate(BackendId::Omp, &input.attachments)?;
+    let mut payload = json!({"type":command,"message":input.prompt});
+    if !input.attachments.is_empty() {
+        payload["images"] = input
+            .attachments
+            .iter()
+            .map(crate::agent::attachments::image_block)
+            .collect();
+    }
+    Ok(payload)
+}
+
 impl OmpAdapter {
     pub fn new() -> Self {
         Self {
@@ -411,10 +424,7 @@ impl AgentAdapter for OmpAdapter {
         input: TurnInput,
     ) -> BoxFuture<'a, Result<(), AgentError>> {
         Box::pin(async move {
-            let payload = json!({
-                "type": "prompt",
-                "message": input.prompt,
-            });
+            let payload = omp_input("prompt", &input)?;
             self.send_json_line(session.id(), payload.to_string().into_bytes())
         })
     }
@@ -425,10 +435,7 @@ impl AgentAdapter for OmpAdapter {
         input: TurnInput,
     ) -> BoxFuture<'a, Result<(), AgentError>> {
         Box::pin(async move {
-            let payload = json!({
-                "type": "steer",
-                "message": input.prompt,
-            });
+            let payload = omp_input("steer", &input)?;
             self.send_json_line(session.id(), payload.to_string().into_bytes())
         })
     }
@@ -527,6 +534,19 @@ mod tests {
     use super::*;
     use crate::agent::types::{InstallStatus, ProviderCliKind, TurnFinishReason};
 
+    #[test]
+    fn prompt_and_steer_forward_image_only_turns() {
+        let mut input = TurnInput::text("");
+        input.attachments = crate::agent::attachments::pictures();
+        for cmd in ["prompt", "steer"] {
+            let frame = omp_input(cmd, &input).unwrap();
+            assert_eq!(frame["message"], "");
+            assert_eq!(
+                frame["images"],
+                json!([{"type":"image","mimeType":"image/png","data":"AQ=="},{"type":"image","mimeType":"image/png","data":"Ag=="}])
+            );
+        }
+    }
     #[test]
     fn builds_omp_rpc_ui_command_with_bridge_model_and_resume_session() {
         let mut spec = SessionSpec::new("tab-omp-1", PathBuf::from("/workspace"));

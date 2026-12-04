@@ -105,6 +105,7 @@ export function holdAnswer(tab: SessionTab, response: ExtensionUIResponse): void
 
 /** Answers that mean "not now", never "no": the link or the computer's tab is not there yet. */
 const LATER_CODES: Record<string, true> = {
+	busy: true,
 	remote_offline: true,
 	rpc_delivery_unknown: true,
 	sidecar_not_connected: true,

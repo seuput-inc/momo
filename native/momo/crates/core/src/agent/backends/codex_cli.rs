@@ -643,6 +643,51 @@ pub fn app_server_thread_resume_frame(
     })
 }
 
+fn exec_images(
+    cmd: &mut CliCommandSpec,
+    prompt: &str,
+    attachments: &[crate::agent::TurnAttachment],
+) -> Result<Option<tempfile::TempDir>, AgentError> {
+    if attachments.is_empty() {
+        return Ok(None);
+    }
+    let mut builder = tempfile::Builder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        builder.permissions(std::fs::Permissions::from_mode(0o700));
+    }
+    let dir = builder.prefix("momo-images-").tempdir()?;
+    let mut flags = Vec::new();
+    for (index, att) in attachments.iter().enumerate() {
+        let mime = att.mime_type.trim().to_ascii_lowercase();
+        let extension = mime
+            .strip_prefix("image/")
+            .ok_or_else(|| AgentError::InvalidSpec {
+                message: "Expected an image".into(),
+            })?;
+        let mut file = tempfile::Builder::new()
+            .prefix(&format!("{index}-"))
+            .suffix(&format!(".{extension}"))
+            .tempfile_in(dir.path())?;
+        std::io::Write::write_all(
+            file.as_file_mut(),
+            &crate::agent::attachments::decoded(att)?,
+        )?;
+        let path = file.into_temp_path().keep().map_err(|e| e.error)?;
+        flags.extend(["--image".into(), path.to_string_lossy().into_owned()]);
+    }
+    // Codex's variadic --image would consume the positional stdin marker as another image path.
+    flags.push("--".into());
+    // With "-" Codex rejects empty stdin even with images. An explicit empty positional prompt accepts them.
+    if prompt.is_empty() {
+        cmd.args.last_mut().expect("exec stdin marker").clear();
+    }
+    cmd.args
+        .splice(cmd.args.len() - 1..cmd.args.len() - 1, flags);
+    Ok(Some(dir))
+}
+
 /// JSON-RPC 2.0 `turn/start` frame submitting one user prompt to an open `app-server` thread. `model` and `speed`
 /// apply to this turn and the ones after (`turn/start`'s `model` / `serviceTier`); a turn at Standard says `default`,
 /// Codex's id for standard speed, so a thread that ran Fast goes back.
@@ -650,16 +695,18 @@ pub fn app_server_turn_start_frame(
     request_id: u64,
     thread_id: &str,
     prompt: &str,
+    attachments: &[crate::agent::TurnAttachment],
     model: Option<&str>,
     speed: Option<crate::agent::speed::SpeedMode>,
     effort: Option<&str>,
 ) -> Value {
     let mut params = serde_json::Map::new();
     params.insert("threadId".to_owned(), json!(thread_id));
-    params.insert(
-        "input".to_owned(),
-        json!([{ "type": "text", "text": prompt }]),
-    );
+    let input = crate::agent::attachments::content(prompt, attachments, |att| {
+        let data = att.data_base64.as_deref().unwrap_or_default();
+        json!({ "type": "image", "url": format!("data:{};base64,{data}", att.mime_type.trim().to_ascii_lowercase()) })
+    });
+    params.insert("input".to_owned(), Value::Array(input));
     if let Some(model) = model.filter(|m| !m.is_empty()) {
         params.insert("model".to_owned(), json!(model));
     }
@@ -2662,12 +2709,7 @@ impl AgentAdapter for CodexCliAdapter {
         let runtime = self.lookup_session(session.instance_id());
         let backend = self.id();
         Box::pin(async move {
-            if !input.attachments.is_empty() {
-                return Err(AgentError::UnsupportedCapability {
-                    backend,
-                    capability: "attachments".to_owned(),
-                });
-            }
+            crate::agent::attachments::validate(backend, &input.attachments)?;
             let runtime = runtime?;
             let transport_mode = runtime.current_transport_mode();
             // A thread of `app-server` takes its instructions when it is opened, none per turn: a new thread is opened
@@ -2710,6 +2752,7 @@ impl AgentAdapter for CodexCliAdapter {
                         rpc_id,
                         &thread_id,
                         &message,
+                        &input.attachments,
                         input.model_override.as_deref(),
                         input.speed,
                         input.effort.as_deref(),
@@ -2745,7 +2788,7 @@ impl AgentAdapter for CodexCliAdapter {
                 };
                 let mut turn_spec = runtime.spec.clone();
                 turn_spec.approval_mode = runtime.current_approval_mode();
-                let cmd_spec = build_codex_exec_command(
+                let mut cmd_spec = build_codex_exec_command(
                     runtime.binary.clone(),
                     &turn_spec,
                     &input,
@@ -2753,6 +2796,10 @@ impl AgentAdapter for CodexCliAdapter {
                     runtime.is_windows,
                     instructions.as_ref(),
                 )?;
+                let images = exec_images(&mut cmd_spec, &effective_prompt, &input.attachments)
+                    .map_err(|err| AgentError::SpawnFailed {
+                        message: format!("preparing Codex image files: {err}"),
+                    })?;
                 let mut cmd =
                     build_tokio_command(&cmd_spec, Some(&runtime.spec.cwd), &effective_env, &[]);
 
@@ -2788,6 +2835,7 @@ impl AgentAdapter for CodexCliAdapter {
                 let exec_handle = tokio::spawn(async move {
                     // Held until the turn's process has ended, then removed.
                     let _instructions = instructions;
+                    let _images = images;
                     let mut parser = CodexStreamParser::new();
                     let reader = BufReader::new(stdout);
                     let tx = runtime_bg.event_tx.clone();
@@ -3212,6 +3260,63 @@ mod tests {
     use tokio::io::DuplexStream;
 
     #[test]
+    fn first_exec_turn_with_text_and_images_keeps_stdin_positional() {
+        let mut spec = SessionSpec::new("tab", "/repo");
+        spec.approval_mode = ApprovalMode::ReadOnly;
+        let mut turn = TurnInput::text("describe both");
+        turn.attachments = crate::agent::attachments::pictures();
+        let mut cmd =
+            build_codex_exec_command("codex".into(), &spec, &turn, None, false, None).unwrap();
+        let _dir = exec_images(&mut cmd, &turn.prompt, &turn.attachments).unwrap();
+        let args: Vec<_> = cmd.args.iter().map(String::as_str).collect();
+        let (options, images_and_prompt) = args.split_at(6);
+        assert_eq!(
+            options,
+            ["exec", "--sandbox", "read-only", "--json", "-C", "/repo"]
+        );
+        assert!(
+            matches!(images_and_prompt, ["--image", _, "--image", _, "--", "-"]),
+            "{args:?}"
+        );
+    }
+
+    #[test]
+    fn images_reach_app_server_and_exec_files_last_only_for_the_turn() {
+        let images = crate::agent::attachments::pictures();
+        for text in ["look", ""] {
+            let frame = app_server_turn_start_frame(1, "s", text, &images, None, None, None);
+            let blocks = frame["params"]["input"].as_array().unwrap();
+            let offset = usize::from(!text.is_empty());
+            assert_eq!(blocks.len(), offset + 2);
+            if offset == 1 {
+                assert_eq!(blocks[0]["text"], text);
+            }
+            assert_eq!(
+                blocks[offset],
+                json!({"type":"image","url":"data:image/png;base64,AQ=="})
+            );
+            assert_eq!(blocks[offset + 1]["url"], "data:image/png;base64,Ag==");
+        }
+        let mut cmd = CliCommandSpec::new("codex".into(), vec!["exec".into(), "-".into()], false);
+        let dir = exec_images(&mut cmd, "", &images).unwrap().unwrap();
+        assert_eq!(&cmd.args[5..], &["--", ""]);
+        for (i, flag) in cmd.args[1..5].as_chunks::<2>().0.iter().enumerate() {
+            assert_eq!(flag[0], "--image");
+            assert_eq!(std::fs::read(&flag[1]).unwrap(), vec![i as u8 + 1]);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                assert_eq!(
+                    std::fs::metadata(&flag[1]).unwrap().permissions().mode() & 0o077,
+                    0
+                );
+            }
+        }
+        let path = dir.path().to_owned();
+        drop(dir);
+        assert!(!path.exists());
+    }
+    #[test]
     fn the_sweep_never_removes_a_profile_momo_did_not_write() {
         let home = crate::fs::disk::make_temp_dir("momo-codex-home-").unwrap();
         let two_hours_ago =
@@ -3533,6 +3638,7 @@ url = "http://127.0.0.1:9/mcp"
                 1,
                 "thr-1",
                 "hi",
+                &[],
                 Some("gpt-6.2-sol"),
                 None,
                 Some(level),
@@ -3549,7 +3655,7 @@ url = "http://127.0.0.1:9/mcp"
             let expected = format!("model_reasoning_effort={}", toml_basic_string(level));
             assert!(cmd.args.contains(&expected), "{level}: {:?}", cmd.args);
         }
-        let unset = app_server_turn_start_frame(1, "thr-1", "hi", None, None, None);
+        let unset = app_server_turn_start_frame(1, "thr-1", "hi", &[], None, None, None);
         assert!(unset["params"].get("effort").is_none());
     }
 
@@ -3617,17 +3723,25 @@ url = "http://127.0.0.1:9/mcp"
             7,
             "thr-1",
             "hi",
+            &[],
             Some("gpt-6.2-sol"),
             Some(SpeedMode::Ultrafast),
             None,
         );
         assert_eq!(turn["params"]["serviceTier"], "ultrafast");
         assert_eq!(turn["params"]["model"], "gpt-6.2-sol");
-        let back =
-            app_server_turn_start_frame(8, "thr-1", "hi", None, Some(SpeedMode::Standard), None);
+        let back = app_server_turn_start_frame(
+            8,
+            "thr-1",
+            "hi",
+            &[],
+            None,
+            Some(SpeedMode::Standard),
+            None,
+        );
         assert_eq!(back["params"]["serviceTier"], "default");
         assert!(back["params"].get("model").is_none());
-        let untouched = app_server_turn_start_frame(9, "thr-1", "hi", None, None, None);
+        let untouched = app_server_turn_start_frame(9, "thr-1", "hi", &[], None, None, None);
         assert!(untouched["params"].get("serviceTier").is_none());
     }
 

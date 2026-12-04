@@ -12,6 +12,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { ipcErrorCode } from "../shared/ipc-error-codes";
 import type { IpcAgentBackendId } from "../shared/ipc-types";
 import type { AgentSessionEvent } from "../shared/rpc-types";
+import { CoreError } from "./core/process";
 import { nativeBinPath } from "./native-bin";
 
 type CoreListener = (data: unknown, bin: Uint8Array | null, generation: number) => void;
@@ -118,6 +119,33 @@ const DIRECT_ANTHROPIC: IpcAgentBackendId = { kind: "direct_api", provider: "ant
 describe("SidecarManager multi-backend wiring", () => {
 	afterEach(() => {
 		coreState.mockCore.reset();
+	});
+
+	it("returns native turn refusals over RPC and preserves a lost connection as a transport error", async () => {
+		const sidecar = new SidecarManager({
+			omp: async () => ({ ok: false, error: "not needed" }),
+			cwd: "/repo",
+			fresh: true,
+			backend: CODEX_BACKEND,
+		});
+		sidecar.start();
+		const tab = coreState.calls.find(c => c.method === "sidecar.open")!.params.tab;
+		coreState.mockCore.emit("sidecar.spawned", { tab, cmd: 2, spawnId: 1, wrapped: false, executionHost: "agent" });
+		try {
+			for (const type of ["prompt", "steer", "follow_up"] as const) {
+				coreState.mockCore.call.mockRejectedValueOnce(
+					new CoreError("unsupported_capability", "Invalid attachment"),
+				);
+				await expect(sidecar.rpcClient!.stock({ type, message: "look" })).resolves.toMatchObject({
+					success: false,
+					code: "unsupported_capability",
+				});
+			}
+			coreState.mockCore.call.mockRejectedValueOnce(new CoreError("core_exited", "lost reply"));
+			await expect(sidecar.rpcClient!.stock({ type: "prompt", message: "look" })).rejects.toThrow("lost reply");
+		} finally {
+			sidecar.dispose();
+		}
 	});
 
 	it("passes non-OMP backend and resumeHandle to Rust sidecar.open and reopens on switchBackend", () => {

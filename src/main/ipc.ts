@@ -1219,6 +1219,7 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 				? sidecarPool.beginPendingStart(issuerTabId)
 				: undefined;
 		let keepPendingStart = false;
+		let dispatched = false;
 		try {
 			// A tab whose omp is still starting (its place in the start queue, its first answer, a stalled start begun again)
 			// is waited for, not refused: a relaunch's restored tabs got "Sidecar not ready" for every read while they started.
@@ -1307,6 +1308,7 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 			// host keeps the ledger.
 			if (payload.command.type === "prompt" && payload.command.deliveryId && !sidecar.device) {
 				const { deliveryId, ...command } = payload.command;
+				dispatched = true;
 				const response = await deliverOnce(deliveryId, () =>
 					dispatchRpcCommand(win, sidecar, issuerTabId, { ...payload, command }, channel),
 				);
@@ -1564,7 +1566,10 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 								moved: () => sidecarPool.noteTouched(issuerTabId),
 							}
 						: undefined,
-					() => client.command(outgoing, payload.timeoutMs),
+					() => {
+						dispatched = true;
+						return client.command(outgoing, payload.timeoutMs);
+					},
 				);
 				if (promptDidNotInvokeAgent(response)) keepPendingStart = false;
 				if (cmd.type === "get_transcript_page" && response.success && !sidecar.device) {
@@ -1623,12 +1628,21 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 					type: "response",
 					command: cmd.type,
 					success: false,
-					code: ipcErrorCode(err) ?? "rpc_delivery_unknown",
+					code: ipcErrorCode(err) ?? (dispatched ? "rpc_delivery_unknown" : "preflight_rejected"),
 					error: err instanceof Error ? err.message : String(err),
 				};
 			} finally {
 				if (signIn && login) sidecarPool.noteSignIn(signIn, false, { providerId: login, error: signInError });
 			}
+		} catch (error) {
+			if (!isPromptSubmission || dispatched) throw error;
+			return modelNotStarted({
+				type: "response",
+				command: payload.command.type,
+				success: false,
+				code: ipcErrorCode(error) ?? "preflight_rejected",
+				error: String(error),
+			});
 		} finally {
 			if (!keepPendingStart) pendingStart?.cancel();
 		}

@@ -638,45 +638,6 @@ fn is_supported_text_mime(mime: &str) -> bool {
     mime.starts_with("text/") || mime == "application/json"
 }
 
-fn validate_direct_attachments(
-    backend: BackendId,
-    attachments: &[TurnAttachment],
-) -> Result<(), AgentError> {
-    for att in attachments {
-        let mime = att.mime_type.trim().to_ascii_lowercase();
-        let data = att
-            .data_base64
-            .as_deref()
-            .map(str::trim)
-            .filter(|d| !d.is_empty());
-        if mime.starts_with("image/") && data.is_some() {
-            continue;
-        }
-        if is_supported_text_mime(&mime)
-            && let Some(raw) = data
-        {
-            use base64::Engine as _;
-            base64::engine::general_purpose::STANDARD
-                .decode(raw)
-                .map_err(|err| AgentError::InvalidSpec {
-                    message: format!(
-                        "attachment `{}` contains malformed base64 payload: {err}",
-                        att.name
-                    ),
-                })?;
-            continue;
-        }
-        return Err(AgentError::UnsupportedCapability {
-            backend,
-            capability: format!(
-                "attachment:{}",
-                if mime.is_empty() { "unknown" } else { &mime }
-            ),
-        });
-    }
-    Ok(())
-}
-
 fn decode_text_attachment(att: &TurnAttachment) -> Option<String> {
     use base64::Engine as _;
     let raw = att.data_base64.as_deref()?.trim();
@@ -695,16 +656,12 @@ fn build_anthropic_user_content(msg: &ConversationMessage) -> Value {
     for att in &msg.attachments {
         let mime = att.mime_type.trim().to_ascii_lowercase();
         if mime.starts_with("image/")
-            && let Some(data) = att.data_base64.as_deref().filter(|d| !d.trim().is_empty())
+            && att
+                .data_base64
+                .as_deref()
+                .is_some_and(|d| !d.trim().is_empty())
         {
-            blocks.push(json!({
-                "type": "image",
-                "source": {
-                    "type": "base64",
-                    "media_type": mime,
-                    "data": data,
-                },
-            }));
+            blocks.push(crate::agent::attachments::anthropic_image(att));
         } else if is_supported_text_mime(&mime)
             && let Some(decoded) = decode_text_attachment(att)
         {
@@ -2249,7 +2206,10 @@ impl AgentAdapter for DirectApiAdapter {
                 Some(res) => res?,
                 None => None,
             };
-            validate_direct_attachments(BackendId::DirectApi(provider), &input.attachments)?;
+            crate::agent::attachments::validate(
+                BackendId::DirectApi(provider),
+                &input.attachments,
+            )?;
             let messages = runtime.record_message(ConversationMessage::user_with_attachments(
                 input.prompt.clone(),
                 input.attachments.clone(),
@@ -2731,7 +2691,7 @@ impl AgentAdapter for DirectApiAdapter {
         let backend = self.id();
         Box::pin(async move {
             let runtime = runtime?;
-            validate_direct_attachments(backend, &input.attachments)?;
+            crate::agent::attachments::validate(backend, &input.attachments)?;
             runtime.record_message(ConversationMessage::user_with_attachments(
                 input.prompt,
                 input.attachments,
@@ -4500,6 +4460,40 @@ mod tests {
             "data:image/png;base64,iVBORw0KGgo="
         );
 
+        for provider in [
+            DirectApiProvider::Anthropic,
+            DirectApiProvider::OpenAi,
+            DirectApiProvider::Google,
+            DirectApiProvider::OpenRouter,
+            DirectApiProvider::OpenAiCompatible,
+        ] {
+            let message = ConversationMessage::user_with_attachments(
+                "",
+                crate::agent::attachments::pictures(),
+            );
+            let req =
+                build_http_request(provider, &spec, &[message], &[], Some("test"), None).unwrap();
+            let content = req
+                .body
+                .pointer("/messages/0/content")
+                .or_else(|| req.body.pointer("/input/0/content"))
+                .unwrap()
+                .as_array()
+                .unwrap();
+            assert_eq!(content.len(), 2);
+            for (block, data) in content.iter().zip(["AQ==", "Ag=="]) {
+                match provider {
+                    DirectApiProvider::Anthropic => assert_eq!(block["source"]["data"], data),
+                    DirectApiProvider::OpenAi => {
+                        assert_eq!(block["image_url"], format!("data:image/png;base64,{data}"))
+                    }
+                    _ => assert_eq!(
+                        block["image_url"]["url"],
+                        format!("data:image/png;base64,{data}")
+                    ),
+                }
+            }
+        }
         // Unsupported attachment MIME type must fail explicitly with UnsupportedCapability.
         let ws = tempfile::tempdir().unwrap();
         let adapter =

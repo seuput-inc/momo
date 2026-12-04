@@ -4,6 +4,7 @@
  * answered in-process and never reach omp; everything else, and `stock()` always, goes to omp through the tab's lane in
  * the core (`SidecarManager`'s `send`: a `sidecar.command` request whose answer is an event, in order with the frames).
  */
+import { codedError } from "../shared/ipc-error-codes";
 import type { RpcCommand, RpcResponse } from "../shared/rpc-types";
 
 /** How long a command may take before the caller gets `RPC timeout`. */
@@ -108,7 +109,11 @@ export class RpcClient {
 	/** Send straight to omp, bypassing GUI-side handlers. `Number.POSITIVE_INFINITY`: no deadline (only an answer or the omp's end settles it). */
 	async stock(cmd: RpcCommand, timeoutMs?: number, signal?: AbortSignal): Promise<RpcResponse> {
 		// The omp this client was made for is gone: a command no longer reaches the tab's next omp.
-		if (this.#retired) throw new Error("Sidecar disconnected");
+		if (this.#retired) {
+			if (cmd.type === "prompt" || cmd.type === "steer" || cmd.type === "follow_up")
+				throw codedError("sidecar_not_connected", "Sidecar disconnected");
+			throw new Error("Sidecar disconnected");
+		}
 		return this.#send(cmd, timeoutMs ?? this.#timeout, signal);
 	}
 
