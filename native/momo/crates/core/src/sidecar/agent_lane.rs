@@ -1211,6 +1211,9 @@ pub(super) struct AgentBackend {
     effort: Option<String>,
     /// The resume handle changed under a speed change and the pool has not heard it yet ([`Self::take_changed_handle`]).
     handle_changed: bool,
+    /// A host-issued restriction for the next turn (`agent_turn_scope`, a bot's Look around): taken by the turn it
+    /// starts, so it never outlives that turn, whether it ends, fails or is stopped.
+    turn_scope: Option<crate::agent::TurnPermissionScope>,
 }
 
 impl AgentBackend {
@@ -1260,6 +1263,7 @@ impl AgentBackend {
             bot: None,
             speed: saved_speed,
             handle_changed: false,
+            turn_scope: None,
         }
     }
 
@@ -2674,6 +2678,7 @@ impl AgentBackend {
                 // A bot's chat: its section goes through the backend's instruction channel every turn, so the owner's
                 // words stay theirs and the provider's stored conversation never holds the rules as a user message.
                 input.system_prompt = self.standing_instructions();
+                input.permission_scope = self.turn_scope.take();
                 input.turn_id = Some(turn_id.clone());
                 input.turn_gen = Some(turn_gen);
                 input.attachments = attachments;
@@ -3116,12 +3121,58 @@ impl AgentBackend {
                 let said = self.transcript.extract_history_messages();
                 let mut data = super::bot_rules::chat_facts(&said, self.is_streaming());
                 data["changed"] = json!(changed);
+                // Whether the conversation the chat holds takes the new rules from its next turn on, or keeps the ones
+                // it started with until the chat's next conversation (Claude Code, Codex CLI: `bot_rules.rs`).
+                if changed {
+                    data["instructions"] =
+                        json!(super::bot_rules::adoption(self.backend, said.is_empty()));
+                }
                 Ok(DispatchOutcome::Immediate(json!({
                     "id": req_id,
                     "type": "response",
                     "command": "agent_control_bot",
                     "success": true,
                     "data": data,
+                })))
+            }
+            // The core's Look around wake: the next turn runs under a host-issued scope (`agent/permission_scope.rs`),
+            // or (`scope: null`) the one not yet taken is dropped. A backend whose tools Momo cannot hold to it refuses,
+            // so the core starts nothing there.
+            "agent_turn_scope" => {
+                let scope = match parsed.get("scope") {
+                    None | Some(Value::Null) => None,
+                    Some(Value::String(name)) => Some(
+                        crate::agent::TurnPermissionScope::parse(name).ok_or_else(|| {
+                            Fault::new("invalid_params", format!("Unknown turn scope `{name}`"))
+                        })?,
+                    ),
+                    Some(_) => {
+                        return Err(Fault::new(
+                            "invalid_params",
+                            "agent_turn_scope needs a scope name or null",
+                        ));
+                    }
+                };
+                if scope.is_some()
+                    && !self
+                        .backend
+                        .supports(crate::agent::HarnessCapability::ReadOnlyLookAround)
+                {
+                    return Err(Fault::new(
+                        "unsupported_capability",
+                        format!(
+                            "{} cannot hold a turn to read_only_look_around: its own CLI runs its tools.",
+                            crate::agent::backend_display_name(self.backend)
+                        ),
+                    ));
+                }
+                self.turn_scope = scope;
+                Ok(DispatchOutcome::Immediate(json!({
+                    "id": req_id,
+                    "type": "response",
+                    "command": "agent_turn_scope",
+                    "success": true,
+                    "data": { "scope": scope.map(|scope| scope.name()) },
                 })))
             }
             // `momo open`: another session's agent opened this chat. omp's bridge journals it and registers the worker
@@ -3647,6 +3698,8 @@ mod tests {
         turns: Arc<StdMutex<Vec<String>>>,
         /// Each turn's instruction channel (`TurnInput.system_prompt`).
         systems: Arc<StdMutex<Vec<Option<String>>>>,
+        /// Each turn's host-issued scope (`TurnInput.permission_scope`).
+        scopes: Arc<StdMutex<Vec<Option<crate::agent::TurnPermissionScope>>>>,
         resumed_ids: Arc<StdMutex<Vec<String>>>,
         emit_tx: Arc<StdMutex<Option<mpsc::Sender<AgentEvent>>>>,
     }
@@ -3657,6 +3710,7 @@ mod tests {
                 provider,
                 turns: Arc::new(StdMutex::new(Vec::new())),
                 systems: Arc::new(StdMutex::new(Vec::new())),
+                scopes: Arc::new(StdMutex::new(Vec::new())),
                 resumed_ids: Arc::new(StdMutex::new(Vec::new())),
                 emit_tx: Arc::new(StdMutex::new(None)),
             }
@@ -3698,10 +3752,12 @@ mod tests {
             let id = self.id();
             let turns = Arc::clone(&self.turns);
             let systems = Arc::clone(&self.systems);
+            let scopes = Arc::clone(&self.scopes);
             let emit_tx = Arc::clone(&self.emit_tx);
             Box::pin(async move {
                 turns.lock().unwrap().push(input.prompt.clone());
                 systems.lock().unwrap().push(input.system_prompt.clone());
+                scopes.lock().unwrap().push(input.permission_scope);
                 let tx = emit_tx.lock().unwrap().clone();
                 if let Some(tx) = tx {
                     let handle = ResumeHandle::new(id, "direct:mock-1");
@@ -4216,6 +4272,111 @@ mod tests {
             owner_says(&mut resumed, &adapter, &inbox, &mut rx, "after restart").await;
         assert_eq!(said, "after restart");
         assert!(system.unwrap().contains("green and fast"));
+        let _ = std::fs::remove_dir_all(folder);
+    }
+
+    fn turn_scope(backend: &mut AgentBackend, scope: Value) -> Result<Value, Fault> {
+        let (inbox, _rx) = mpsc::unbounded_channel();
+        let mut none = None;
+        let command = json!({ "type": "agent_turn_scope", "scope": scope }).to_string();
+        match backend.dispatch_command(&command, "tab-bot", "/repo", 3, 1, 0, inbox, &mut none) {
+            Ok(DispatchOutcome::Immediate(answer)) => Ok(answer),
+            Ok(_) => panic!("expected Immediate"),
+            Err(fault) => Err(fault),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_look_around_scope_rides_exactly_the_next_turn_and_never_a_later_one() {
+        use crate::agent::TurnPermissionScope::ReadOnlyLookAround;
+        let adapter = Arc::new(MockDirectAdapter::new(DirectApiProvider::Anthropic));
+        let (mut backend, inbox, mut rx) = started_lane(&adapter, None).await;
+        let set = turn_scope(&mut backend, json!("read_only_look_around")).unwrap();
+        assert_eq!(set["data"]["scope"], "read_only_look_around");
+        owner_says(&mut backend, &adapter, &inbox, &mut rx, "Look around").await;
+        owner_says(&mut backend, &adapter, &inbox, &mut rx, "Now fix it").await;
+        assert_eq!(
+            *adapter.scopes.lock().unwrap(),
+            vec![Some(ReadOnlyLookAround), None]
+        );
+        // A scope the core withdrew (its wake ended before a turn took it) never reaches a turn.
+        turn_scope(&mut backend, json!("read_only_look_around")).unwrap();
+        turn_scope(&mut backend, Value::Null).unwrap();
+        owner_says(&mut backend, &adapter, &inbox, &mut rx, "And again").await;
+        assert_eq!(adapter.scopes.lock().unwrap().last(), Some(&None));
+        assert_eq!(
+            turn_scope(&mut backend, json!("anything"))
+                .unwrap_err()
+                .code,
+            "invalid_params"
+        );
+    }
+
+    #[test]
+    fn a_provider_cli_lane_refuses_a_look_around_scope_it_cannot_hold() {
+        for cli in [
+            crate::agent::ProviderCliKind::ClaudeCode,
+            crate::agent::ProviderCliKind::Codex,
+            crate::agent::ProviderCliKind::Antigravity,
+        ] {
+            let mut backend = AgentBackend::new(BackendId::ProviderCli(cli), None, None, None);
+            let refused = turn_scope(&mut backend, json!("read_only_look_around")).unwrap_err();
+            assert_eq!(refused.code, "unsupported_capability", "{cli}");
+            assert!(backend.turn_scope.is_none());
+            // Clearing is always fine.
+            turn_scope(&mut backend, Value::Null).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_changed_bot_rule_says_whether_the_live_conversation_takes_it() {
+        let folder = crate::fs::disk::make_temp_dir("momo-bot-adopt-").unwrap();
+        let told = |backend: &mut AgentBackend, context: &str| -> Value {
+            let (inbox, _rx) = mpsc::unbounded_channel();
+            let mut none = None;
+            let DispatchOutcome::Immediate(told) = backend
+                .dispatch_command(context, "tab-bot", "/repo", 1, 1, 0, inbox, &mut none)
+                .unwrap()
+            else {
+                panic!("expected Immediate");
+            };
+            told
+        };
+        let renamed = bot_context(&folder).replace("\"Ada\"", "\"Ada Lovelace\"");
+        for (backend, after_a_turn) in [
+            (
+                BackendId::DirectApi(DirectApiProvider::Anthropic),
+                "applied_live",
+            ),
+            (
+                BackendId::ProviderCli(crate::agent::ProviderCliKind::ClaudeCode),
+                "pending_next_session",
+            ),
+            (
+                BackendId::ProviderCli(crate::agent::ProviderCliKind::Codex),
+                "pending_next_session",
+            ),
+        ] {
+            let mut lane = AgentBackend::new(backend, None, None, None);
+            // No conversation yet: its first turn carries the rules.
+            assert_eq!(
+                told(&mut lane, &bot_context(&folder))["data"]["instructions"],
+                "applied_live"
+            );
+            lane.transcript
+                .record_user_message("s", "hello", &[], Some(1), 0);
+            // Unchanged: nothing to adopt.
+            assert!(
+                told(&mut lane, &bot_context(&folder))["data"]
+                    .get("instructions")
+                    .is_none()
+            );
+            assert_eq!(
+                told(&mut lane, &renamed)["data"]["instructions"],
+                after_a_turn,
+                "{backend}"
+            );
+        }
         let _ = std::fs::remove_dir_all(folder);
     }
 

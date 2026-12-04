@@ -237,6 +237,20 @@ pub(super) fn takes_instructions(backend: BackendId) -> bool {
     }
 }
 
+/// How a changed bot section reaches a chat on `backend` (`agent_control_bot`'s `instructions`): `applied_live` when
+/// its next turn carries it (omp and a direct API build it into every turn; a conversation not started yet takes it
+/// with its first), `pending_next_session` when the conversation keeps the instructions it started with (Claude Code,
+/// Codex CLI) until the chat's next conversation.
+pub(super) fn adoption(backend: BackendId, fresh_conversation: bool) -> &'static str {
+    if fresh_conversation
+        || backend.supports(crate::agent::HarnessCapability::LiveInstructionUpdate)
+    {
+        "applied_live"
+    } else {
+        "pending_next_session"
+    }
+}
+
 /// Why a bot chat does not run on `backend`.
 pub(super) fn refusal(backend: &str) -> String {
     format!(

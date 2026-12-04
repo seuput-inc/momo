@@ -1,0 +1,27 @@
+{
+	"scope": "read_only_look_around",
+	"refusal": "This Look around only reads: {what} is refused for this turn (read_only_look_around). Read, then record what you found with momo_bot {\"action\":\"suggest\"}.",
+	"readTools": ["read", "grep", "glob", "find", "lsp", "ast_grep", "web_search", "read_file", "list_dir"],
+	"shellTools": ["bash", "run_command"],
+	"shellCommands": [
+		["git", "log"],
+		["git", "show"],
+		["git", "diff"],
+		["git", "status"],
+		["gh", "pr", "view"],
+		["gh", "pr", "list"],
+		["gh", "pr", "checks"],
+		["gh", "pr", "diff"],
+		["gh", "issue", "view"],
+		["gh", "issue", "list"]
+	],
+	"shellArgsRefused": ["--output", "--ext-diff", "--exec", "--web"],
+	"controlTools": {
+		"momo_sessions": null,
+		"momo_session_read": null,
+		"momo_session_result": null,
+		"momo_app_list": null,
+		"momo_item": ["list", "show"],
+		"momo_bot": ["list", "suggestions", "suggest"]
+	}
+}

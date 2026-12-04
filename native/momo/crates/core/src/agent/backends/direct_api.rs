@@ -2195,8 +2195,27 @@ impl AgentAdapter for DirectApiAdapter {
                             cwd: runtime_bg.spec.cwd.clone(),
                         };
 
+                        // A host-issued turn scope (a bot's Look around) narrows this turn first: what it refuses
+                        // never reaches the session's approval policy, whatever that allows.
+                        let scope_denial = input.permission_scope.and_then(|scope| {
+                            crate::agent::permission_scope::tool_refusal(
+                                scope,
+                                &call.name,
+                                &call.arguments,
+                            )
+                            .map(|message| {
+                                policy_denied_tool_result(
+                                    scope.name(),
+                                    "policy_denied",
+                                    &call.name,
+                                    message,
+                                )
+                            })
+                        });
                         // Enforce session approval policy before executing any non-read-only tool.
-                        let policy_denial: Option<String> = if is_read_only_tool(&call.name) {
+                        let policy_denial: Option<String> = if scope_denial.is_some() {
+                            scope_denial
+                        } else if is_read_only_tool(&call.name) {
                             None
                         } else {
                             match runtime_bg.current_approval_mode() {
@@ -3209,6 +3228,111 @@ mod tests {
             )
             .is_ok()
         );
+    }
+
+    /// One Anthropic round asking for `calls` (`(id, tool, input JSON)`), or answering in text when empty.
+    fn scripted_round(calls: &[(&str, &str, &str)]) -> String {
+        let mut out = String::from(
+            "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"m_s\",\"model\":\"claude-sonnet-4-6\",\"usage\":{\"input_tokens\":10}}}\n\n",
+        );
+        if calls.is_empty() {
+            out.push_str("event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"Done.\"}}\n\n");
+        }
+        for (index, (id, name, input)) in calls.iter().enumerate() {
+            let start = json!({"type":"content_block_start","index":index,"content_block":{"type":"tool_use","id":id,"name":name}});
+            let delta = json!({"type":"content_block_delta","index":index,"delta":{"type":"input_json_delta","partial_json":input}});
+            out.push_str(&format!("event: content_block_start\ndata: {start}\n\nevent: content_block_delta\ndata: {delta}\n\n"));
+        }
+        let stop = if calls.is_empty() {
+            "end_turn"
+        } else {
+            "tool_use"
+        };
+        out.push_str(&format!("event: message_delta\ndata: {{\"type\":\"message_delta\",\"delta\":{{\"stop_reason\":\"{stop}\"}},\"usage\":{{\"output_tokens\":4}}}}\n\nevent: message_stop\ndata: {{\"type\":\"message_stop\"}}\n\n"));
+        out
+    }
+
+    async fn finished_turn(rx: &mut crate::agent::adapter::AgentEventStream) -> Vec<AgentEvent> {
+        let mut events = Vec::new();
+        while let Some(ev) = rx.recv().await {
+            let done = matches!(ev, AgentEvent::TurnFinished { .. });
+            events.push(ev);
+            if done {
+                break;
+            }
+        }
+        events
+    }
+
+    #[tokio::test]
+    async fn a_look_around_turn_reads_but_never_writes_under_full_access_and_the_next_turn_is_unrestricted()
+     {
+        let ws = tempfile::tempdir().unwrap();
+        std::fs::write(ws.path().join("notes.md"), "hello").unwrap();
+        let transport = Arc::new(ScriptedSseTransport::new(vec![
+            scripted_round(&[
+                ("w1", "write_file", r#"{"path":"owned.txt","content":"x"}"#),
+                ("c1", "run_command", r#"{"command":"touch pwned.txt"}"#),
+                (
+                    "c2",
+                    "run_command",
+                    r#"{"command":"git status; touch pwned.txt"}"#,
+                ),
+                ("r1", "read_file", r#"{"path":"notes.md"}"#),
+            ]),
+            scripted_round(&[]),
+            scripted_round(&[("w2", "write_file", r#"{"path":"owned.txt","content":"x"}"#)]),
+            scripted_round(&[]),
+        ]));
+        let executor = Arc::new(LocalToolExecutor::with_root(ws.path()));
+        let adapter = DirectApiAdapter::new(DirectApiProvider::Anthropic, executor)
+            .with_api_key("sk-ant-scope-test")
+            .with_transport(transport);
+        let mut spec = SessionSpec::new("tab-look", ws.path());
+        spec.approval_mode = ApprovalMode::FullAccess;
+        let mut session = adapter.start(spec).await.unwrap();
+        let mut rx = session.take_events().unwrap();
+
+        let mut look = TurnInput::text("Look around");
+        look.permission_scope = Some(crate::agent::types::TurnPermissionScope::ReadOnlyLookAround);
+        adapter.send_turn(&session, look).await.unwrap();
+        let events = finished_turn(&mut rx).await;
+        assert!(!ws.path().join("owned.txt").exists());
+        assert!(!ws.path().join("pwned.txt").exists());
+        let finished: Vec<(&str, bool, &str)> = events
+            .iter()
+            .filter_map(|ev| match ev {
+                AgentEvent::ToolCallFinished {
+                    call_id,
+                    is_error,
+                    output,
+                    ..
+                } => Some((call_id.as_str(), *is_error, output.as_deref().unwrap_or(""))),
+                _ => None,
+            })
+            .collect();
+        for denied in ["w1", "c1", "c2"] {
+            assert!(
+                finished.iter().any(|(id, err, out)| *id == denied
+                    && *err
+                    && out.contains("read_only_look_around")),
+                "{denied}: {finished:?}"
+            );
+        }
+        assert!(
+            finished
+                .iter()
+                .any(|(id, err, out)| *id == "r1" && !*err && out.contains("hello")),
+            "{finished:?}"
+        );
+
+        // The scope was this turn's alone: the session's own full access applies to the next one.
+        adapter
+            .send_turn(&session, TurnInput::text("Write it"))
+            .await
+            .unwrap();
+        finished_turn(&mut rx).await;
+        assert!(ws.path().join("owned.txt").exists());
     }
 
     #[tokio::test]

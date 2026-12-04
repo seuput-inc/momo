@@ -16,6 +16,7 @@ pub mod journal;
 pub mod omp_adapter;
 pub mod omp_contract;
 pub mod parsers;
+pub mod permission_scope;
 pub mod prompt_history;
 pub mod registry;
 pub mod service;
@@ -62,8 +63,8 @@ pub use speed::{SpeedMode, SpeedSupport, speed_support};
 pub use tools::{LocalToolExecutor, LocalToolPolicy, builtin_tool_schemas, resolve_confined_path};
 pub use types::{
     AgentCapabilities, AgentError, AgentEvent, ApprovalDecision, ApprovalKind, ApprovalMode,
-    BackendId, BackendKind, CapabilityRequirements, DirectApiConfig, DirectApiProvider,
-    DiscoverySource, InstallStatus, InstalledBackend, McpEndpointSpec, ProviderCliKind,
-    ResumeHandle, SessionLifecycleState, SessionSpec, TokenUsage, TurnAttachment, TurnFinishReason,
-    TurnInput,
+    BackendId, BackendKind, CapabilityGap, CapabilityRequirements, DirectApiConfig,
+    DirectApiProvider, DiscoverySource, HarnessCapability, InstallStatus, InstalledBackend,
+    McpEndpointSpec, ProviderCliKind, RequiredCapabilities, ResumeHandle, SessionLifecycleState,
+    SessionSpec, TokenUsage, TurnAttachment, TurnFinishReason, TurnInput, TurnPermissionScope,
 };

@@ -14,8 +14,8 @@ use super::journal::JournalStore;
 use super::omp_adapter::OmpAdapter;
 use super::tools::LocalToolExecutor;
 use super::types::{
-    AgentError, BackendId, BackendKind, CapabilityRequirements, DirectApiProvider, DiscoverySource,
-    InstallStatus, InstalledBackend, ProviderCliKind,
+    AgentError, BackendId, BackendKind, CapabilityGap, CapabilityRequirements, DirectApiProvider,
+    DiscoverySource, InstallStatus, InstalledBackend, ProviderCliKind, RequiredCapabilities,
 };
 
 /// Default resolution precedence when no explicit backend is requested.
@@ -120,6 +120,27 @@ impl fmt::Debug for ResolutionOutcome {
             .field("skipped", &self.skipped)
             .finish()
     }
+}
+
+/// The pre-flight check of a request needing `required` on `backend`, before any tab, worktree or prompt exists for
+/// it: `Err` names what `backend` lacks and which of `candidates` (in their order) provide all of it.
+pub fn preflight(
+    backend: BackendId,
+    required: &RequiredCapabilities,
+    candidates: impl IntoIterator<Item = BackendId>,
+) -> Result<(), CapabilityGap> {
+    let missing = required.missing_on(backend);
+    if missing.is_empty() {
+        return Ok(());
+    }
+    Err(CapabilityGap {
+        backend,
+        missing,
+        supported_by: candidates
+            .into_iter()
+            .filter(|candidate| required.missing_on(*candidate).is_empty())
+            .collect(),
+    })
 }
 
 /// Selects the highest-precedence available discovery record for `backend`.
@@ -303,6 +324,41 @@ impl AdapterRegistry {
 
     pub(crate) fn journal_store(&self) -> Option<&JournalStore> {
         self.journal_store.as_deref()
+    }
+
+    /// [`preflight`] against this registry's adapters: the backend's own adapter answers what it supports
+    /// ([`AgentAdapter::supports`]), and the alternatives named are the registered ones in preference order.
+    pub fn preflight(
+        &self,
+        backend: BackendId,
+        required: &RequiredCapabilities,
+    ) -> Result<(), CapabilityGap> {
+        let lacking: Vec<_> = required
+            .0
+            .iter()
+            .copied()
+            .filter(|cap| {
+                self.get(backend)
+                    .is_none_or(|adapter| !adapter.supports(*cap))
+            })
+            .collect();
+        if lacking.is_empty() {
+            return Ok(());
+        }
+        let supported_by = self
+            .preference_order
+            .iter()
+            .copied()
+            .filter(|candidate| {
+                self.get(*candidate)
+                    .is_some_and(|adapter| required.0.iter().all(|cap| adapter.supports(*cap)))
+            })
+            .collect();
+        Err(CapabilityGap {
+            backend,
+            missing: lacking,
+            supported_by,
+        })
     }
 
     /// Registers an adapter under its [`AgentAdapter::id`], returning any replaced adapter.
@@ -817,6 +873,61 @@ mod tests {
             registry
                 .persisted_messages(&ResumeHandle::new(backend, "direct:missing"))
                 .is_empty()
+        );
+    }
+
+    #[test]
+    fn preflight_names_the_missing_capability_the_backend_and_where_it_runs() {
+        use crate::agent::types::{HarnessCapability, RequiredCapabilities};
+        let reg = AdapterRegistry::with_default_backends();
+        let claude = BackendId::ProviderCli(ProviderCliKind::ClaudeCode);
+        let managed = RequiredCapabilities::none().with(HarnessCapability::ManagedItems);
+        let gap = reg.preflight(claude, &managed).unwrap_err();
+        assert_eq!(gap.missing, vec![HarnessCapability::ManagedItems]);
+        assert_eq!(gap.supported_by, vec![BackendId::Omp]);
+        let message = gap.message();
+        assert!(message.starts_with("unsupported_capability: "), "{message}");
+        assert!(message.contains("managed_items"), "{message}");
+        assert!(message.contains("claude_code"), "{message}");
+        assert_eq!(gap.to_json()["supportedBy"], serde_json::json!(["omp"]));
+        assert!(reg.preflight(BackendId::Omp, &managed).is_ok());
+        assert!(reg.preflight(claude, &RequiredCapabilities::none()).is_ok());
+        // The free check agrees with the registry's.
+        assert_eq!(
+            preflight(claude, &managed, DEFAULT_PREFERENCE_ORDER.iter().copied()).unwrap_err(),
+            gap
+        );
+
+        let look = RequiredCapabilities::none().with(HarnessCapability::ReadOnlyLookAround);
+        let gap = reg.preflight(claude, &look).unwrap_err();
+        assert_eq!(gap.supported_by[0], BackendId::Omp);
+        assert!(
+            gap.supported_by
+                .iter()
+                .all(|b| matches!(b, BackendId::Omp | BackendId::DirectApi(_)))
+        );
+        assert!(gap.supported_by.len() == 6, "{:?}", gap.supported_by);
+    }
+
+    #[test]
+    fn live_instruction_updates_reach_omp_and_direct_apis_only() {
+        use crate::agent::types::HarnessCapability::LiveInstructionUpdate;
+        assert!(BackendId::Omp.supports(LiveInstructionUpdate));
+        assert!(BackendId::DirectApi(DirectApiProvider::Anthropic).supports(LiveInstructionUpdate));
+        for cli in [
+            ProviderCliKind::ClaudeCode,
+            ProviderCliKind::Codex,
+            ProviderCliKind::Antigravity,
+            ProviderCliKind::GenericPty,
+        ] {
+            assert!(
+                !BackendId::ProviderCli(cli).supports(LiveInstructionUpdate),
+                "{cli}"
+            );
+        }
+        assert!(
+            BackendId::ProviderCli(ProviderCliKind::GenericPty)
+                .supports(crate::agent::types::HarnessCapability::PtyWorker)
         );
     }
 }
