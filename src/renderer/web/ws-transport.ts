@@ -21,6 +21,7 @@
  * - Acks: the last event `seq` applied goes back, coalesced; the host resumes only a connection fully acknowledged.
  * - Calls made while the link is down wait for it (up to `connectWaitMs`); calls in flight when it drops fail.
  */
+import { codedError } from "../../shared/ipc-error-codes";
 import type { OmpTransport } from "../../shared/omp-api";
 import type { WebClientFrame, WebFeatures, WebPermission, WebServerFrame } from "../../shared/web-protocol";
 import { WEB_PROTOCOL_VERSION } from "../../shared/web-protocol";
@@ -293,18 +294,28 @@ export class WsTransport implements OmpTransport {
 				try {
 					text = JSON.stringify(frame);
 				} catch (error) {
-					reject(error instanceof Error ? error : new Error(String(error)));
+					reject(codedError("invalid_content", error instanceof Error ? error.message : String(error)));
 					return;
 				}
 				if (byteLength(text) > MAX_FRAME_BYTES) {
-					reject(new Error(translate("web.call.tooLarge")));
+					reject(codedError("invalid_content", translate("web.call.tooLarge")));
+					return;
+				}
+				const socket = this.#socket;
+				if (socket?.readyState !== 1) {
+					reject(codedError("remote_offline", translate("web.call.closed")));
 					return;
 				}
 				this.#pending.set(id, { resolve: value => resolve(value as T), reject });
-				this.#socket?.send(text);
+				try {
+					socket.send(text);
+				} catch (error) {
+					this.#pending.delete(id);
+					reject(codedError("remote_offline", String(error)));
+				}
 			};
 			if (this.#ready) run();
-			else this.#wait(run, reject);
+			else this.#wait(run, error => reject(codedError("remote_offline", error.message)));
 		});
 	}
 

@@ -1205,7 +1205,10 @@ fn notice_level(code: &str) -> &'static str {
     }
 }
 
-fn parse_turn_attachments(parsed: &Value) -> Result<Vec<TurnAttachment>, Fault> {
+fn parse_turn_attachments(
+    parsed: &Value,
+    backend: BackendId,
+) -> Result<Vec<TurnAttachment>, Fault> {
     let mut attachments = Vec::new();
     if let Some(images) = parsed.get("images")
         && !images.is_null()
@@ -1314,6 +1317,8 @@ fn parse_turn_attachments(parsed: &Value) -> Result<Vec<TurnAttachment>, Fault> 
             });
         }
     }
+    crate::agent::attachments::validate(backend, &attachments)
+        .map_err(|e| Fault::new(e.code(), e.to_string()))?;
     Ok(attachments)
 }
 
@@ -3071,6 +3076,7 @@ impl AgentBackend {
                         "Account switch or backend startup is already in progress.",
                     ));
                 }
+                let attachments = parse_turn_attachments(&parsed, self.backend)?;
                 let active_triple = self.active.as_ref().map(|active| {
                     (
                         Arc::clone(&active.adapter),
@@ -3102,7 +3108,7 @@ impl AgentBackend {
                 };
                 if active_triple.is_none() && lazy_start.is_none() {
                     return Err(Fault::new(
-                        "sidecar_disconnected",
+                        "session_not_ready",
                         "Agent backend is not started",
                     ));
                 }
@@ -3111,18 +3117,7 @@ impl AgentBackend {
                     .and_then(Value::as_str)
                     .unwrap_or_default()
                     .to_owned();
-                let attachments = parse_turn_attachments(&parsed)?;
-                if !attachments.is_empty()
-                    && self.backend.kind() == crate::agent::BackendKind::ProviderCli
-                {
-                    return Err(Fault::new(
-                        "unsupported_capability",
-                        format!(
-                            "Attachments are not supported by Provider CLI backend `{}`",
-                            self.backend
-                        ),
-                    ));
-                }
+
                 let requested_turn_id = parsed
                     .get("turnId")
                     .and_then(Value::as_str)
@@ -3171,8 +3166,10 @@ impl AgentBackend {
                 input.effort.clone_from(&self.effort);
                 let reply = reply.take();
                 tokio::spawn(async move {
+                    let mut submitted = false;
                     let send_result = if let Some((adapter, session, _)) = active_triple {
                         let guard = session.lock().await;
+                        submitted = true;
                         adapter.send_turn(&guard, input).await
                     } else if let Some((
                         adapter,
@@ -3234,6 +3231,7 @@ impl AgentBackend {
                                             });
                                             Err(err)
                                         } else {
+                                            submitted = true;
                                             let res = adapter.send_turn(&session, input).await;
                                             let history = adapter.session_messages(&session).await;
                                             let events = session.take_events();
@@ -3298,7 +3296,13 @@ impl AgentBackend {
                                     resume_handle: None,
                                 }),
                             });
-                            Err(Fault::new(code, message))
+                            if submitted {
+                                Err(Fault::new(code, message))
+                            } else {
+                                Ok(
+                                    json!({"type":"response","id":req_id,"command":"prompt","success":false,"code":code,"error":message}),
+                                )
+                            }
                         }
                     };
                     let _ = inbox.send(super::lane::Msg::AgentCommandDone {
@@ -3311,9 +3315,10 @@ impl AgentBackend {
                 Ok(DispatchOutcome::Deferred)
             }
             "steer" => {
+                let attachments = parse_turn_attachments(&parsed, self.backend)?;
                 let (adapter, session, streaming, supports_mid_turn_steer) = {
                     let active = self.active.as_ref().ok_or_else(|| {
-                        Fault::new("sidecar_disconnected", "Agent backend is not started")
+                        Fault::new("session_not_ready", "Agent backend is not started")
                     })?;
                     (
                         Arc::clone(&active.adapter),
@@ -3327,18 +3332,7 @@ impl AgentBackend {
                     .and_then(Value::as_str)
                     .unwrap_or_default()
                     .to_owned();
-                let attachments = parse_turn_attachments(&parsed)?;
-                if !attachments.is_empty()
-                    && self.backend.kind() == crate::agent::BackendKind::ProviderCli
-                {
-                    return Err(Fault::new(
-                        "unsupported_capability",
-                        format!(
-                            "Attachments are not supported by Provider CLI backend `{}`",
-                            self.backend
-                        ),
-                    ));
-                }
+
                 let requested_turn_id = parsed
                     .get("turnId")
                     .and_then(Value::as_str)
@@ -5755,7 +5749,7 @@ the task"
     }
 
     #[test]
-    fn non_omp_prompt_rejects_attachments_on_provider_cli_instead_of_dropping() {
+    fn invalid_image_is_rejected_before_turn_or_start() {
         let mut backend = AgentBackend::new(
             BackendId::ProviderCli(crate::agent::ProviderCliKind::ClaudeCode),
             None,
@@ -5786,7 +5780,7 @@ the task"
         let mut no_reply = None;
         let err = backend
             .dispatch_command(
-                r#"{"type":"prompt","id":"p-att","message":"look","images":[{"type":"image","mimeType":"image/png","data":"iVBORw0KGgo="}]}"#,
+                r#"{"type":"prompt","id":"p-att","message":"look","images":[{"type":"image","mimeType":"image/png","data":"%%%!"}]}"#,
                 "tab-cli-att",
                 "/repo",
                 1,
@@ -5795,8 +5789,10 @@ the task"
                 inbox,
                 &mut no_reply,
             )
-            .expect_err("CLI backend must reject attachments instead of silently dropping");
-        assert_eq!(err.code, "unsupported_capability");
+            .expect_err("malformed base64 must be rejected");
+        assert_eq!(err.code, "invalid_spec");
+        assert_eq!(backend.current_turn_gen(), 0);
+        assert!(!backend.start_in_flight);
     }
 
     #[test]

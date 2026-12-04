@@ -9,6 +9,7 @@
 //! capability matrix, and Stage 2 wiring checklist.
 
 pub mod adapter;
+pub(crate) mod attachments;
 pub mod backends;
 pub mod cli_manager;
 pub mod ipc;

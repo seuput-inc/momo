@@ -32,7 +32,7 @@ import { EventEmitter } from "node:events";
 import { z } from "zod";
 import { ipcBackendsEqual } from "../../shared/account-channels";
 import { parseIpcAgentBackendId } from "../../shared/agent-backend-channels";
-import { codedError, ipcErrorCode } from "../../shared/ipc-error-codes";
+import { codedError, ipcErrorCode, isIpcErrorCode } from "../../shared/ipc-error-codes";
 import type { HostCloseTurn, IpcAgentBackendId, IpcScheduledRetry, RemoteLinkState } from "../../shared/ipc-types";
 import { isMomoWorktreeFolder } from "../../shared/project-origin";
 import { MAX_RPC_COMMAND_TIMEOUT_MS } from "../../shared/rpc-client";
@@ -955,6 +955,8 @@ export class RemoteSidecar extends EventEmitter implements SidecarLike {
 		// link always has a bound, so a host that went silent never holds a caller for good.
 		const timeoutMs = wanted !== undefined && !Number.isFinite(wanted) ? MAX_RPC_COMMAND_TIMEOUT_MS : wanted;
 		if (this.#link.state !== "online") throw codedError("remote_offline", OFFLINE_TEXT);
+		const turn = command.type === "steer" || command.type === "follow_up" || command.type === "prompt";
+		let submitted = false;
 		try {
 			await this.#open();
 			const ask = (sent: RpcCommand, fresh: boolean) =>
@@ -990,6 +992,7 @@ export class RemoteSidecar extends EventEmitter implements SidecarLike {
 							...(pictured ? { imageRefs: true } : {}),
 						}
 					: command;
+			submitted = turn;
 			const response = await ask(sent, false);
 			const read = encodedReadKey(command);
 			if (!response.success) return response;
@@ -1019,7 +1022,25 @@ export class RemoteSidecar extends EventEmitter implements SidecarLike {
 			const answer = { ...response, data };
 			return pictured ? await this.#withPictures(answer) : answer;
 		} catch (error) {
-			// The link dropped mid-request: same refusal as a command sent while offline.
+			if (turn) {
+				const raw = error instanceof Error && "code" in error ? error.code : undefined;
+				const code = ipcErrorCode(error) ?? (isIpcErrorCode(raw) ? raw : undefined);
+				if (!submitted || raw === "too_large" || (code && code !== "remote_timeout" && code !== "remote_offline"))
+					return {
+						type: "response",
+						command: command.type,
+						success: false,
+						code: code ?? "preflight_rejected",
+						error: String(error),
+					};
+				return {
+					type: "response",
+					command: command.type,
+					success: false,
+					code: "rpc_delivery_unknown",
+					error: String(error),
+				};
+			}
 			if (isOfflineError(error)) throw codedError("remote_offline", OFFLINE_TEXT);
 			throw error;
 		}

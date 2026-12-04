@@ -2194,7 +2194,30 @@ export class SidecarManager extends EventEmitter {
 		} catch (error) {
 			if (!(error instanceof CoreError)) throw error;
 			if (error.code === "timeout") throw new RpcTimeoutError(timeoutMs, command.type);
-			// The lane's own refusals (`sidecar_disconnected`: "Sidecar disconnected") are plain errors with its message.
+			// A refusal before dispatch is a command answer, including when a paired device called it.
+			if (
+				(command.type === "prompt" || command.type === "steer" || command.type === "follow_up") &&
+				[
+					"unsupported_capability",
+					"unsupported_backend_command",
+					"invalid_params",
+					"invalid_spec",
+					"invalid_resume_handle",
+					"session_not_ready",
+					"not_installed",
+					"spawn_failed",
+					"no_matching_backend",
+					"busy",
+				].includes(error.code)
+			)
+				return {
+					type: "response",
+					command: command.type,
+					id: command.id,
+					success: false,
+					code: error.code,
+					error: error.message,
+				};
 			throw new Error(error.message);
 		} finally {
 			this.#answers.delete(seq);

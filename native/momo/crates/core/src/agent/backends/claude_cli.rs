@@ -26,6 +26,23 @@ use crate::agent::types::{
     ProviderCliKind, ResumeHandle, SessionLifecycleState, SessionSpec, TurnFinishReason, TurnInput,
 };
 
+fn claude_user_message(prompt: &str, attachments: &[crate::agent::TurnAttachment]) -> Value {
+    let mut content: Vec<_> = attachments
+        .iter()
+        .map(crate::agent::attachments::anthropic_image)
+        .collect();
+    // Claude reads the final text block for slash-command expansion.
+    if !prompt.is_empty() {
+        content.push(serde_json::json!({ "type": "text", "text": prompt }));
+    }
+    serde_json::json!({
+        "type": "user",
+        "message": { "role": "user", "content": content },
+        "parent_tool_use_id": null,
+        "session_id": ""
+    })
+}
+
 const EVENT_CHANNEL_CAPACITY: usize = 256;
 const CLAUDE_ENV_REMOVE: &[&str] = &["CLAUDECODE"];
 
@@ -104,7 +121,7 @@ pub fn build_claude_command(
         "--include-partial-messages".to_owned(),
     ];
 
-    if turn.is_none() {
+    if turn.is_none_or(|turn| !turn.attachments.is_empty()) {
         args.push("--input-format".to_owned());
         args.push("stream-json".to_owned());
     }
@@ -575,12 +592,7 @@ impl AgentAdapter for ClaudeCliAdapter {
         let runtime = self.lookup_session(session.instance_id());
         let backend = self.id();
         Box::pin(async move {
-            if !input.attachments.is_empty() {
-                return Err(AgentError::UnsupportedCapability {
-                    backend,
-                    capability: "attachments".to_owned(),
-                });
-            }
+            crate::agent::attachments::validate(backend, &input.attachments)?;
             let runtime = runtime?;
             let my_gen = input.turn_gen;
             runtime.record_user(&input.prompt, &input.attachments)?;
@@ -627,6 +639,11 @@ impl AgentAdapter for ClaudeCliAdapter {
             let effective_prompt =
                 crate::agent::types::format_history_handoff_prompt(&handoff, &input.prompt);
             if let Some(mut stdin) = child.stdin.take() {
+                let effective_prompt = if input.attachments.is_empty() {
+                    effective_prompt
+                } else {
+                    claude_user_message(&effective_prompt, &input.attachments).to_string()
+                };
                 stdin.write_all(effective_prompt.as_bytes()).await?;
                 if !effective_prompt.ends_with('\n') {
                     stdin.write_all(b"\n").await?;
@@ -925,6 +942,34 @@ mod tests {
 
     use super::*;
 
+    #[test]
+    fn attached_turn_uses_stream_json_and_ordered_image_blocks() {
+        let spec = SessionSpec::new("s", "/repo");
+        for text in ["look", ""] {
+            let mut turn = TurnInput::text(text);
+            turn.attachments = crate::agent::attachments::pictures();
+            let cmd = build_claude_command("claude".into(), &spec, Some(&turn), None, false, None);
+            assert!(
+                cmd.args
+                    .windows(2)
+                    .any(|p| p == ["--input-format", "stream-json"])
+            );
+            let frame = claude_user_message(text, &turn.attachments);
+            assert_eq!(frame["type"], "user");
+            let blocks = frame["message"]["content"].as_array().unwrap();
+            let offset = usize::from(!text.is_empty());
+            assert_eq!(blocks.len(), offset + 2);
+            if offset == 1 {
+                assert_eq!(blocks.last().unwrap()["text"], text);
+            }
+            for (block, img) in blocks.iter().zip(&turn.attachments) {
+                assert_eq!(
+                    block,
+                    &serde_json::json!({"type":"image","source":{"type":"base64","media_type":"image/png","data":img.data_base64}})
+                );
+            }
+        }
+    }
     #[test]
     fn builds_exact_claude_stream_json_argv_with_resume_model_and_permissions() {
         let mut spec = SessionSpec::new("tab-claude", "/repo");

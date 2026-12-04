@@ -1051,6 +1051,32 @@ describe("RemoteSidecar", () => {
 		expect(statuses.map(status => status.status)).not.toContain("error");
 	});
 
+	it("preserves a host refusal and distinguishes a lost reply from a locally oversized submission", async () => {
+		const { link, sidecar } = setup();
+		sidecar.start();
+		await settle();
+		sidecar.handleEvent(hostStatus("ready"));
+		for (const type of ["prompt", "steer", "follow_up"] as const) {
+			const submit = () => sidecar.rpcClient!.command({ type, message: "look" });
+			link.handlers["tab.command"] = () => ({
+				type: "response",
+				command: type,
+				success: false,
+				code: "invalid_params",
+				error: "invalid image",
+			});
+			await expect(submit()).resolves.toMatchObject({ code: "invalid_params" });
+			for (const code of ["too_large", "timeout", "remote_offline"]) {
+				link.handlers["tab.command"] = () => {
+					throw Object.assign(new Error(code), { code });
+				};
+				await expect(submit()).resolves.toMatchObject({
+					code: code === "too_large" ? "preflight_rejected" : "rpc_delivery_unknown",
+				});
+			}
+		}
+	});
+
 	it("refuses a user's answer with remote_offline while the link is down, so its card stays answerable", async () => {
 		const { link, sidecar } = setup();
 		sidecar.start();

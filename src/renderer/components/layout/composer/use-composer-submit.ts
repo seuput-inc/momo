@@ -5,6 +5,7 @@
  */
 
 import { useCallback, useEffect, useRef } from "react";
+import { ipcErrorCode } from "../../../../shared/ipc-error-codes";
 import type { AgentMessage, AvailableCommand } from "../../../../shared/rpc-types";
 import { refreshNextPromptAfterBash } from "../../../hooks/use-next-prompt";
 import { hydrateTabSession } from "../../../hooks/use-rpc-events";
@@ -136,7 +137,9 @@ export function useComposerSubmit({
 							detail: errorDetail(error),
 						})
 					: toastError({ title, error });
-			const markUncertain = () => {
+			const markUncertain = (error?: unknown) => {
+				const code = ipcErrorCode(error);
+				if (code && code !== "remote_timeout") return;
 				uncertain = true;
 				if (!originStillActive()) return;
 				originComposer.getState().setSubmissionUncertain(true);
@@ -237,7 +240,7 @@ export function useComposerSubmit({
 							toastError({ title: t("input.refreshFailed"), error });
 							return;
 						}
-						markUncertain();
+						markUncertain(error);
 						if (originStillActive()) originMessages?.getState().removeMessage(pending);
 						restoreDraft(message, previousImages);
 						showSendError(failedTitle, error);
@@ -316,7 +319,7 @@ export function useComposerSubmit({
 						useInputHistoryStore.getState().record(historyText, originCwd, rpc, originDevice);
 						if (originStillActive()) dropReferencedPastes(message);
 					} catch (error) {
-						if (deliveryPending) markUncertain();
+						if (deliveryPending) markUncertain(error);
 						if (sent === 0) {
 							// Zero items sent: restore the original draft (markers) and images.
 							restoreDraft(message, previousImages);
@@ -458,7 +461,7 @@ export function useComposerSubmit({
 							toastError({ title: t("input.refreshFailed"), error });
 							return;
 						}
-						markUncertain();
+						markUncertain(error);
 						if (optimisticMessage) originMessages.getState().removeLiveMessage(optimisticMessage);
 						restoreDraft(message, previousImages);
 						showSendError(t("input.sendFailed"), error);

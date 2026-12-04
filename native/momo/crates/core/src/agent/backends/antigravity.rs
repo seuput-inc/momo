@@ -341,14 +341,19 @@ pub fn acp_session_set_config_option_frame(
 }
 
 /// Builds the ACP `session/prompt` request for one user turn.
-pub fn acp_session_prompt_frame(id: u64, session_id: &str, prompt: &str) -> Value {
+pub fn acp_session_prompt_frame(
+    id: u64,
+    session_id: &str,
+    prompt: &str,
+    attachments: &[crate::agent::TurnAttachment],
+) -> Value {
     json!({
         "jsonrpc": "2.0",
         "id": id,
         "method": "session/prompt",
         "params": {
             "sessionId": session_id,
-            "prompt": [{ "type": "text", "text": prompt }],
+            "prompt": crate::agent::attachments::content(prompt, attachments, crate::agent::attachments::image_block),
         },
     })
 }
@@ -778,11 +783,20 @@ pub fn build_antigravity_command(
 
 /// One turn's prompt as the single stream-json user message agy reads from stdin (`--input-format stream-json`,
 /// agy 1.1.15+): text print mode takes its prompt only as the `-p` value and never reads stdin.
-pub fn antigravity_stdin_turn(prompt: &str) -> String {
+pub fn antigravity_stdin_turn(
+    prompt: &str,
+    attachments: &[crate::agent::TurnAttachment],
+) -> Result<String, AgentError> {
+    if !attachments.is_empty() {
+        return Err(AgentError::UnsupportedCapability {
+            backend: BackendId::ProviderCli(ProviderCliKind::Antigravity),
+            capability: "print-mode attachments (images require ACP)".into(),
+        });
+    }
     let mut line =
         serde_json::json!({ "event": "user", "message": { "content": prompt } }).to_string();
     line.push('\n');
-    line
+    Ok(line)
 }
 
 /// Stateful line-by-line parser normalizing Antigravity CLI (`agy`) stream-json and ACP JSON-RPC
@@ -1923,6 +1937,7 @@ struct AcpSessionHandle {
     child_gen: u64,
     stdin_tx: mpsc::UnboundedSender<String>,
     full_access: bool,
+    image_prompts: bool,
     session_id: String,
     available_modes: Vec<String>,
     config_options: Vec<AcpConfigOptionInfo>,
@@ -3123,6 +3138,7 @@ async fn ensure_acp_session(
             child_gen,
             stdin_tx: stdin_tx.clone(),
             full_access: want_full_access,
+            image_prompts: false,
             session_id: String::new(),
             available_modes: Vec::new(),
             config_options: Vec::new(),
@@ -3137,7 +3153,7 @@ async fn ensure_acp_session(
         // Handshake: initialize -> session/resume (or session/load if unsupported; never silently
         // replace a missing conversation with a blank session/new) -> capture modes & configOptions.
         let handshake: Result<(String, Value), AgentError> = async {
-            runtime
+            let init = runtime
                 .rpc_call_timed(
                     child_gen,
                     &stdin_tx,
@@ -3146,6 +3162,8 @@ async fn ensure_acp_session(
                 )
                 .await
                 .map_err(AcpRpcFailure::into_agent_error)?;
+
+            handle.image_prompts = init.pointer("/agentCapabilities/promptCapabilities/image") == Some(&Value::Bool(true));
 
             let existing_resume = runtime
                 .current_resume_handle()
@@ -3282,6 +3300,12 @@ async fn ensure_acp_session(
     }
 
     let handle = guard.as_mut().expect("acp session initialized");
+    if !turn.attachments.is_empty() && !handle.image_prompts {
+        return Err(AgentError::UnsupportedCapability {
+            backend,
+            capability: "ACP image prompts".into(),
+        });
+    }
     handle.sync_from_live_cache(&runtime.live_cache);
     if !handle.full_access && handle.applied_mode.as_deref() != Some(desired_mode_id) {
         apply_acp_mode(runtime, handle, desired_mode, desired_mode_id).await?;
@@ -3616,12 +3640,7 @@ impl AgentAdapter for AntigravityCliAdapter {
         let runtime = self.lookup_session(session.instance_id());
         let backend = self.id();
         Box::pin(async move {
-            if !input.attachments.is_empty() {
-                return Err(AgentError::UnsupportedCapability {
-                    backend,
-                    capability: "attachments".to_owned(),
-                });
-            }
+            crate::agent::attachments::validate(backend, &input.attachments)?;
             let runtime = runtime?;
             let my_gen = input.turn_gen;
             // A new tab's conversation gets a Momo id first, so its message is on disk before agy may run (and stays
@@ -3766,6 +3785,7 @@ impl AgentAdapter for AntigravityCliAdapter {
                     runtime_bg.next_id(),
                     &acp_session_id,
                     &effective_prompt,
+                    &input.attachments,
                 );
                 let (prompt_id, mut prompt_rx) =
                     match runtime_bg.start_rpc_call(child_gen, &stdin_tx, &prompt_frame) {
@@ -4123,6 +4143,26 @@ mod tests {
     }
 
     #[test]
+    fn images_reach_acp_and_print_refuses_them() {
+        let images = crate::agent::attachments::pictures();
+        for text in ["look", ""] {
+            let frame = acp_session_prompt_frame(1, "s", text, &images);
+            let blocks = frame["params"]["prompt"].as_array().unwrap();
+            let offset = usize::from(!text.is_empty());
+            assert_eq!(blocks.len(), offset + 2);
+            if offset == 1 {
+                assert_eq!(blocks[0]["text"], text);
+            }
+            for (block, img) in blocks[offset..].iter().zip(&images) {
+                assert_eq!(
+                    block,
+                    &json!({"type":"image","mimeType":"image/png","data":img.data_base64})
+                );
+            }
+            assert!(antigravity_stdin_turn(text, &images).is_err());
+        }
+    }
+    #[test]
     fn agy_accepts_the_turn_and_persistent_command_lines() {
         // R78: agy 1.5.20 rejects `-p --output-format …` ("-p took --output-format as its prompt"), and defines
         // neither `--system-prompt` nor `--approval-mode`.
@@ -4214,7 +4254,7 @@ mod tests {
 
     #[test]
     fn agy_stdin_turn_is_one_stream_json_user_message() {
-        let line = antigravity_stdin_turn("Audit \"agent\"\nmod.rs");
+        let line = antigravity_stdin_turn("Audit \"agent\"\nmod.rs", &[]).unwrap();
         assert!(line.ends_with('\n') && line.matches('\n').count() == 1);
         let value: serde_json::Value = serde_json::from_str(line.trim_end()).unwrap();
         assert_eq!(

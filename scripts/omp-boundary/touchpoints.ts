@@ -281,6 +281,7 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 			"Prompt, steer, follow-up, abort and queue commands; the sidecar lane turns a GUI queue id into stock's text plus lane.",
 		files: [
 			"src/shared/rpc-types.ts",
+			"native/momo/crates/core/src/agent/omp_adapter.rs",
 			"native/momo/crates/core/src/sidecar/chips.rs",
 			"native/momo/crates/core/src/sidecar/queue_commands.rs",
 			"src/main/local/slash.ts",
@@ -297,7 +298,7 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 			"remove_queued_message",
 			"promote_queued_message",
 		],
-		tests: ["src/main/local/queue.test.ts"],
+		tests: ["src/main/local/queue.test.ts", "native/momo/crates/core/src/agent/omp_adapter.rs"],
 	},
 	{
 		id: "Q04",
