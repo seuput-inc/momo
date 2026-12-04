@@ -2506,21 +2506,26 @@ impl AccountRegistry {
                 let bg_secret_ref = secret_ref.clone();
                 let bg_auth_url = Arc::clone(&auth_url_slot);
 
+                let remote_codex = remote && cli_kind == ProviderCliKind::Codex;
+                let codex_server = remote_codex.then(host_codex_config_server_origin).flatten();
+
                 tokio::spawn(async move {
                     let _reauth = reauth;
                     let (found_tx, mut found_rx) = tokio::sync::mpsc::channel::<String>(4);
                     if let Some(out) = stdout {
                         let ftx = found_tx.clone();
                         let code = device_code.clone();
+                        let server = codex_server.clone();
                         tokio::spawn(async move {
-                            scan_stream_for_url(out, ftx, cli_kind, remote, code).await;
+                            scan_stream_for_url(out, ftx, cli_kind, remote, server, code).await;
                         });
                     }
                     if let Some(err) = stderr {
                         let ftx = found_tx.clone();
                         let code = device_code.clone();
                         tokio::spawn(async move {
-                            scan_stream_for_url(err, ftx, cli_kind, remote, code).await;
+                            scan_stream_for_url(err, ftx, cli_kind, remote, codex_server, code)
+                                .await;
                         });
                     }
                     drop(found_tx);
@@ -2554,7 +2559,9 @@ impl AccountRegistry {
                                         // Late OAuth URLs are kept strictly inside `pending_logins`
                                         // and served ONLY to local desktop windows via
                                         // `accounts:cli-login-status` (never broadcast to web).
-                                        url_stream_open = false;
+                                        // A remote Codex sign-in keeps the latest prompt's link
+                                        // (the config server's, then ChatGPT's), beside its code.
+                                        url_stream_open = remote_codex;
                                     }
                                     None => {
                                         // Do not wake `url_rx` early on EOF: wait until the child
@@ -4450,11 +4457,15 @@ fn encrypt_antigravity_dir_credentials(
     result
 }
 
-async fn scan_stream_for_url<R: tokio::io::AsyncRead + Unpin>(
+/// Forwards the sign-in link a CLI prints (and, for a remote Codex sign-in, its device code). `codex_server` is the
+/// origin of the config server this computer's own Codex config names (`host_codex_config_server_origin`), never one
+/// taken from the CLI's output.
+pub(super) async fn scan_stream_for_url<R: tokio::io::AsyncRead + Unpin>(
     reader: R,
     tx: tokio::sync::mpsc::Sender<String>,
     kind: ProviderCliKind,
     remote: bool,
+    codex_server: Option<String>,
     code: Arc<StdMutex<Option<String>>>,
 ) {
     let mut after_marker = false;
@@ -4464,18 +4475,25 @@ async fn scan_stream_for_url<R: tokio::io::AsyncRead + Unpin>(
         if read == 0 {
             break;
         }
+        let link = extract_https_url(&line).filter(|link| {
+            (kind != ProviderCliKind::Antigravity && !remote)
+                || allowed_login_link(link, kind, codex_server.as_deref())
+        });
         if remote && kind == ProviderCliKind::Codex {
-            if after_marker && let Some(value) = codex_device_code(&line) {
-                *code.lock().unwrap_or_else(|p| p.into_inner()) = Some(value.to_owned());
+            // The config server's one-line prompt names its code beside a link that passed above; ChatGPT's puts
+            // the code on the line after its `one-time code` prompt.
+            let value = link
+                .as_ref()
+                .and_then(|_| codex_inline_device_code(&line))
+                .or_else(|| after_marker.then(|| codex_device_code(&line)).flatten());
+            if let Some(value) = value {
+                *code.lock().unwrap_or_else(|p| p.into_inner()) = Some(value);
                 after_marker = false;
             } else if line.to_ascii_lowercase().contains("one-time code") {
                 after_marker = true;
             }
         }
-        if let Some(link) = extract_https_url(&line)
-            && ((kind != ProviderCliKind::Antigravity && !remote)
-                || allowed_login_link(&link, kind))
-        {
+        if let Some(link) = link {
             let _ = tx.send(link).await;
             if !(remote && kind == ProviderCliKind::Codex) {
                 let _ = tokio::io::copy(&mut buf_reader, &mut tokio::io::sink()).await;
@@ -4486,14 +4504,30 @@ async fn scan_stream_for_url<R: tokio::io::AsyncRead + Unpin>(
     }
 }
 
+/// `line` without its terminal color and cursor sequences (`ESC [ … final byte`).
+fn strip_ansi(line: &str) -> String {
+    let mut out = String::with_capacity(line.len());
+    let mut chars = line.chars();
+    while let Some(c) = chars.next() {
+        if c != '\x1b' {
+            out.push(c);
+            continue;
+        }
+        if chars.next() == Some('[') {
+            for c in chars.by_ref() {
+                if ('\x40'..='\x7e').contains(&c) {
+                    break;
+                }
+            }
+        }
+    }
+    out
+}
+
 // A full line following Codex's prompt, optionally wrapped in terminal color.
-pub(super) fn codex_device_code(line: &str) -> Option<&str> {
-    let text = line.trim();
-    let text = text
-        .strip_prefix("\x1b[")
-        .and_then(|s| s.split_once('m'))
-        .map_or(text, |(_, code)| code);
-    let text = text.split('\x1b').next()?;
+pub(super) fn codex_device_code(line: &str) -> Option<String> {
+    let text = strip_ansi(line);
+    let text = text.trim();
     let (left, right) = text.split_once('-')?;
     [left, right]
         .iter()
@@ -4503,30 +4537,120 @@ pub(super) fn codex_device_code(line: &str) -> Option<&str> {
                     .bytes()
                     .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
         })
-        .then_some(text)
+        .then(|| text.to_owned())
 }
 
-fn allowed_login_link(raw: &str, kind: ProviderCliKind) -> bool {
+/// The code in Codex's config-server prompt, `To sign in to the config server, open {verification_uri} and enter code
+/// {user_code}.`, without its closing punctuation or terminal color.
+pub(super) fn codex_inline_device_code(line: &str) -> Option<String> {
+    const MARKER: &str = "enter code ";
+    let text = strip_ansi(line);
+    let at = text.to_ascii_lowercase().find(MARKER)?;
+    let code = text[at + MARKER.len()..]
+        .split_whitespace()
+        .next()?
+        .trim_matches(['"', '\'', '`', '(', ')', '.', ',', ';', ':', '!']);
+    ((4..=64).contains(&code.len()) && code.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-'))
+        .then(|| code.to_owned())
+}
+
+/// The origin of the config server this computer's Codex signs in to, from Codex's own config files: the managed
+/// config first (as Codex ranks it), then the user's `config.toml`. Only an `https` URL counts.
+pub(super) fn host_codex_config_server_origin() -> Option<String> {
+    let home = crate::agent::backends::codex_cli::codex_home(&BTreeMap::new());
+    let mut files = Vec::new();
+    #[cfg(unix)]
+    files.push(PathBuf::from("/etc/codex/managed_config.toml"));
+    if let Some(home) = home {
+        #[cfg(not(unix))]
+        files.push(home.join("managed_config.toml"));
+        files.push(home.join("config.toml"));
+    }
+    files
+        .iter()
+        .filter_map(|file| fs::read_to_string(file).ok())
+        .find_map(|text| codex_config_server_origin(&text))
+}
+
+/// `config_server.oauth.device_authorization_url`'s origin in one Codex config file, written as a table
+/// (`[config_server.oauth]`, `[config_server]` + `oauth.…`) or a dotted key; any other spelling reads as none.
+pub(super) fn codex_config_server_origin(toml: &str) -> Option<String> {
+    const KEY: [&str; 3] = ["config_server", "oauth", "device_authorization_url"];
+    let path = |text: &str| -> Vec<String> {
+        text.split('.')
+            .map(|part| {
+                part.trim()
+                    .trim_matches(|c| c == '"' || c == '\'')
+                    .to_owned()
+            })
+            .collect()
+    };
+    let mut table: Vec<String> = Vec::new();
+    for line in toml.lines() {
+        let line = line.trim();
+        if line.starts_with("[[") {
+            table = vec![String::new()];
+            continue;
+        }
+        if let Some(header) = line.strip_prefix('[') {
+            table = header
+                .split_once(']')
+                .map_or_else(|| vec![String::new()], |(name, _)| path(name));
+            continue;
+        }
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        let mut full = table.clone();
+        full.extend(path(key));
+        if full != KEY {
+            continue;
+        }
+        let value = value.trim();
+        let quote = value.chars().next().filter(|c| *c == '"' || *c == '\'')?;
+        let (raw, _) = value[1..].split_once(quote)?;
+        if raw.contains('\\') {
+            return None;
+        }
+        let url = url::Url::parse(raw).ok()?;
+        return (url.scheme() == "https"
+            && url.host_str().is_some()
+            && url.username().is_empty()
+            && url.password().is_none())
+        .then(|| url.origin().ascii_serialization());
+    }
+    None
+}
+
+/// Whether a remote sign-in may hand `raw` to its initiator. Origins compare with their port, so a link on another
+/// port of a known host never passes. `codex_server` (Codex only) is the trusted config server origin, if any.
+pub(super) fn allowed_login_link(
+    raw: &str,
+    kind: ProviderCliKind,
+    codex_server: Option<&str>,
+) -> bool {
     let Ok(url) = url::Url::parse(raw) else {
         return false;
     };
-    if url.port().is_some() || !url.username().is_empty() || url.password().is_some() {
+    if url.scheme() != "https" || !url.username().is_empty() || url.password().is_some() {
         return false;
     }
+    let origin = url.origin().ascii_serialization();
     match kind {
         ProviderCliKind::Codex => {
-            url.origin().ascii_serialization() == "https://auth.openai.com"
-                && url.path() == "/codex/device"
+            (origin == "https://auth.openai.com" && url.path() == "/codex/device")
+                || codex_server.is_some_and(|server| server == origin)
         }
         ProviderCliKind::Antigravity => {
-            url.origin().ascii_serialization() == "https://accounts.google.com"
+            origin == "https://accounts.google.com"
                 && matches!(url.path(), "/o/oauth2/auth" | "/o/oauth2/v2/auth")
         }
         ProviderCliKind::ClaudeCode => {
-            matches!(
-                url.origin().ascii_serialization().as_str(),
-                "https://claude.ai" | "https://claude.com"
-            ) && matches!(url.path(), "/oauth/authorize" | "/cai/oauth/authorize")
+            // Subscription sign-in on claude.ai/claude.com; a Console sign-in (`forceLoginMethod: "console"`) on
+            // the official Console origin only.
+            (matches!(origin.as_str(), "https://claude.ai" | "https://claude.com")
+                && matches!(url.path(), "/oauth/authorize" | "/cai/oauth/authorize")
+                || origin == "https://platform.claude.com" && url.path() == "/oauth/authorize")
                 && !url
                     .query_pairs()
                     .any(|(k, v)| k == "redirect_uri" && !v.starts_with("https://"))

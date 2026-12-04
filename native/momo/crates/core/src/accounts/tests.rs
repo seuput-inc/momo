@@ -4119,10 +4119,157 @@ async fn catalog_forced_join_retries_a_changed_account() {
 #[test]
 fn paired_codex_reads_only_the_printed_device_code() {
     assert_eq!(
-        super::store::codex_device_code("\x1b[94mABCD-12345\x1b[0m"),
+        super::store::codex_device_code("\x1b[94mABCD-12345\x1b[0m").as_deref(),
         Some("ABCD-12345")
     );
     assert_eq!(super::store::codex_device_code("a token ABCD-12345"), None);
+    assert_eq!(
+        super::store::codex_inline_device_code(
+            "To sign in to the config server, open https://cfg.corp.example/device and enter code \x1b[1mWDJB-MJHT\x1b[0m.\n"
+        )
+        .as_deref(),
+        Some("WDJB-MJHT")
+    );
+    assert_eq!(
+        super::store::codex_inline_device_code("enter code `abcd1234`!").as_deref(),
+        Some("abcd1234")
+    );
+    assert_eq!(super::store::codex_inline_device_code("enter code ."), None);
+    assert_eq!(
+        super::store::codex_inline_device_code("enter code <script>"),
+        None
+    );
+}
+
+/// What a remote sign-in's scanner forwards from `output`: the links it sends and the device code it keeps.
+async fn scan_remote_login(
+    kind: ProviderCliKind,
+    codex_server: Option<&str>,
+    output: &str,
+) -> (Vec<String>, Option<String>) {
+    let (tx, mut rx) = tokio::sync::mpsc::channel(8);
+    let code = Arc::new(std::sync::Mutex::new(None));
+    super::store::scan_stream_for_url(
+        output.as_bytes(),
+        tx,
+        kind,
+        true,
+        codex_server.map(str::to_owned),
+        Arc::clone(&code),
+    )
+    .await;
+    let mut links = Vec::new();
+    while let Ok(link) = rx.try_recv() {
+        links.push(link);
+    }
+    let code = code.lock().unwrap().clone();
+    (links, code)
+}
+
+#[tokio::test]
+async fn remote_codex_sign_in_forwards_only_trusted_device_prompts() {
+    use super::store::{allowed_login_link, codex_config_server_origin};
+    let codex = ProviderCliKind::Codex;
+
+    // (a) ChatGPT's device flow: the fixed page, its code on the line after the prompt; nothing else passes.
+    let (links, code) = scan_remote_login(
+        codex,
+        None,
+        "Open https://auth.openai.com/codex/device\nEnter this one-time code\n\x1b[94mABCD-12345\x1b[0m\n",
+    )
+    .await;
+    assert_eq!(links, ["https://auth.openai.com/codex/device"]);
+    assert_eq!(code.as_deref(), Some("ABCD-12345"));
+    for raw in [
+        "https://evil.example/codex/device",
+        "https://auth.openai.com/oauth/authorize",
+        "https://auth.openai.com:8443/codex/device",
+        "https://user@auth.openai.com/codex/device",
+        "http://auth.openai.com/codex/device",
+    ] {
+        assert!(!allowed_login_link(raw, codex, None), "{raw}");
+    }
+
+    // (b) A config server named by this computer's Codex config: its link and the inline code pass.
+    let config = "model = \"gpt\"\n[config_server.oauth]\n# a comment\ndevice_authorization_url = \"https://cfg.corp.example:8443/oauth/device/code\" # trusted\n";
+    let server = codex_config_server_origin(config);
+    assert_eq!(server.as_deref(), Some("https://cfg.corp.example:8443"));
+    for spelling in [
+        "config_server.oauth.device_authorization_url = 'https://cfg.corp.example:8443/x'",
+        "[config_server]\noauth.device_authorization_url = \"https://cfg.corp.example:8443/x\"",
+    ] {
+        assert_eq!(codex_config_server_origin(spelling), server, "{spelling}");
+    }
+    let (links, code) = scan_remote_login(
+        codex,
+        server.as_deref(),
+        "To sign in to the config server, open \x1b[94mhttps://cfg.corp.example:8443/device\x1b[0m and enter code \x1b[1mWDJB-MJHT\x1b[0m.\n",
+    )
+    .await;
+    assert_eq!(links, ["https://cfg.corp.example:8443/device"]);
+    assert_eq!(code.as_deref(), Some("WDJB-MJHT"));
+    assert!(allowed_login_link(
+        "https://auth.openai.com/codex/device",
+        codex,
+        server.as_deref()
+    ));
+    assert!(!allowed_login_link(
+        "https://cfg.corp.example/device",
+        codex,
+        server.as_deref()
+    ));
+
+    // (c) Without that config the same prompt forwards nothing; a config naming plain http, a lookalike key or
+    // another table names no server.
+    let (links, code) = scan_remote_login(
+        codex,
+        None,
+        "To sign in to the config server, open https://cfg.corp.example:8443/device and enter code WDJB-MJHT.\n",
+    )
+    .await;
+    assert!(links.is_empty());
+    assert_eq!(code, None);
+    for config in [
+        "[config_server.oauth]\ndevice_authorization_url = \"http://cfg.corp.example/x\"",
+        "[config_server.oauth]\ndevice_authorization_url = \"https://u:p@cfg.corp.example/x\"",
+        "[profiles.config_server.oauth]\ndevice_authorization_url = \"https://cfg.corp.example/x\"",
+        "[other]\nconfig_server.oauth.device_authorization_url = \"https://cfg.corp.example/x\"",
+        "# config_server.oauth.device_authorization_url = \"https://cfg.corp.example/x\"",
+    ] {
+        assert_eq!(codex_config_server_origin(config), None, "{config}");
+    }
+}
+
+#[tokio::test]
+async fn remote_claude_sign_in_accepts_the_console_origin_only() {
+    use super::store::allowed_login_link;
+    let claude = ProviderCliKind::ClaudeCode;
+    let console = "https://platform.claude.com/oauth/authorize?code=true&client_id=c&response_type=code&redirect_uri=https%3A%2F%2Fplatform.claude.com%2Foauth%2Fcode%2Fcallback&scope=org%3Acreate_api_key&state=s";
+    let (links, _) = scan_remote_login(
+        claude,
+        None,
+        &format!("Browser didn't open? Use the url below to sign in (c to copy)\n\n{console}\n"),
+    )
+    .await;
+    assert_eq!(links, [console]);
+    for raw in [
+        "https://claude.ai/oauth/authorize?code=true",
+        "https://claude.com/cai/oauth/authorize?code=true",
+    ] {
+        assert!(allowed_login_link(raw, claude, None), "{raw}");
+    }
+    for raw in [
+        "https://evil.platform.claude.com/oauth/authorize",
+        "https://platform.claude.com.evil.example/oauth/authorize",
+        "https://platform.claude.com/cai/oauth/authorize",
+        "https://platform.claude.com/settings/keys",
+        "https://platform.claude.com:8443/oauth/authorize",
+        "https://console.anthropic.com/oauth/authorize",
+        "http://platform.claude.com/oauth/authorize",
+        "https://platform.claude.com/oauth/authorize?redirect_uri=http%3A%2F%2Flocalhost%3A1%2Fcallback",
+    ] {
+        assert!(!allowed_login_link(raw, claude, None), "{raw}");
+    }
 }
 
 #[tokio::test]
