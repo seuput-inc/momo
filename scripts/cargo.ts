@@ -50,14 +50,37 @@ export function rustcPath(cargo: string): string {
 	return path.join(path.dirname(cargo), win ? "rustc.exe" : "rustc");
 }
 
-/** The environment to run `cargo` with: its own folder first on PATH, so a toolchain binary found through rustup reaches its rustc. */
+/** The rustup toolchain a toolchain's own `cargo` belongs to (`<rustup home>/toolchains/<name>/bin/cargo`); undefined for any other cargo. */
+export function rustupToolchainOf(cargo: string): string | undefined {
+	const bin = path.dirname(cargo);
+	const toolchain = path.dirname(bin);
+	if (path.basename(bin) !== "bin" || path.basename(path.dirname(toolchain)) !== "toolchains") return undefined;
+	return path.basename(toolchain) || undefined;
+}
+
+/**
+ * The environment to run `cargo` with: its own folder first on PATH, so a toolchain binary found through rustup reaches
+ * its rustc. A toolchain's own cargo (what `cargoPath` finds through rustup) also gets that toolchain's `rustc` as
+ * `RUSTC` and its name as `RUSTUP_TOOLCHAIN`: cargo runs rustc in a registry crate's own folder, and a crate that ships
+ * a rust-toolchain.toml (urlpattern 0.6.0 pins 1.87.0) otherwise gets rustup's proxy choosing that toolchain for it, so
+ * the build mixes two rustc versions and fails with E0514. A `RUSTC` or `RUSTUP_TOOLCHAIN` the person set stays.
+ *
+ * Windows names the variable `Path`: a copy of the environment that kept it beside a new `PATH` handed `Bun.spawn`
+ * (build-tauri.ts) the old one, so the toolchain's folder never reached cargo and its `rustc` was rustup's proxy, which
+ * is how the E0514 above happened there. The copy keeps one PATH.
+ */
 export function cargoEnv(cargo: string): NodeJS.ProcessEnv {
+	const toolchain = rustupToolchainOf(cargo);
+	const rustc = rustcPath(cargo);
+	const inherited = Object.fromEntries(Object.entries(process.env).filter(([key]) => key.toUpperCase() !== "PATH"));
 	return {
-		...process.env,
+		...inherited,
 		// A hosted runner owns this job. Cargo can use its native parallelism there.
 		...(process.env.RUNNER_ENVIRONMENT !== "github-hosted" && !process.env.CARGO_BUILD_JOBS
 			? { CARGO_BUILD_JOBS: String(workerBudget()) }
 			: {}),
+		...(toolchain && !process.env.RUSTUP_TOOLCHAIN ? { RUSTUP_TOOLCHAIN: toolchain } : {}),
+		...(toolchain && !process.env.RUSTC && fs.existsSync(rustc) ? { RUSTC: rustc } : {}),
 		PATH: `${path.dirname(cargo)}${path.delimiter}${process.env.PATH ?? ""}`,
 	};
 }
