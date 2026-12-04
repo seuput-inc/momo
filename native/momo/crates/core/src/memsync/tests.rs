@@ -18,6 +18,8 @@ use crate::fs::disk::make_temp_dir;
 use crate::http::tests::read_request;
 use crate::server::{Fault, Registry};
 
+use super::{SkippedKey, remember_skipped};
+
 #[derive(Clone)]
 struct StoredPage {
     workspace: String,
@@ -1085,6 +1087,92 @@ async fn ambiguous_captured_legacy_project_on_device_logs_warning_and_keeps_curs
         })
     );
     harness.dispose().await;
+}
+
+/// The `skipped-project` warnings logged so far for `project`, as `(step, workspace)`.
+fn skipped_project_logs(harness: &SyncHarness, project: &str) -> Vec<(String, String)> {
+    harness
+        .logs
+        .iter()
+        .filter(|(msg, details)| msg == "skipped-project" && details["project"] == project)
+        .map(|(_, details)| {
+            assert_eq!(details["reason"], "ambiguous_project");
+            (
+                details["step"].as_str().unwrap_or_default().to_owned(),
+                details["workspace"].as_str().unwrap_or_default().to_owned(),
+            )
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn ambiguous_project_warning_is_logged_once_a_run_not_every_round() {
+    let mut host = MockMemoryState::new("host-db");
+    host.put_page("legacy-proj", "decisions/from-host.md", "Host legacy page.");
+    host.put_page("proj-a", "decisions/host-a.md", "Healthy host page.");
+    host.capture("legacy-proj", "h-legacy", "Host legacy conclusion.");
+
+    let mut device = MockMemoryState::new("device-db");
+    device
+        .ambiguous
+        .insert(("default".to_owned(), "legacy-proj".to_owned()));
+    device.identities.insert(
+        ("default".to_owned(), "org-legacy-proj".to_owned()),
+        "github.com/org/legacy-proj".to_owned(),
+    );
+    device.put_page("proj-b", "decisions/dev-b.md", "Healthy device page.");
+
+    let mut harness = SyncHarness::start(9132, device, host).await;
+    harness.sync().await;
+    let first = skipped_project_logs(&harness, "legacy-proj");
+    assert!(
+        !first.is_empty(),
+        "the first round names the skipped project: {:?}",
+        harness.logs
+    );
+    let unique: HashSet<&(String, String)> = first.iter().collect();
+    assert_eq!(
+        unique.len(),
+        first.len(),
+        "one line per step and project: {first:?}"
+    );
+
+    // Every later round meets the same ambiguous project again (the host has a new page of it each time); none of
+    // them repeats the warning.
+    for round in 0..5 {
+        harness.host.state.lock().unwrap().put_page(
+            "legacy-proj",
+            &format!("decisions/from-host-{round}.md"),
+            "Another host legacy page.",
+        );
+        harness.sync().await;
+    }
+    assert_eq!(skipped_project_logs(&harness, "legacy-proj"), first);
+
+    harness.dispose().await;
+}
+
+#[test]
+fn a_skipped_project_is_forgotten_only_when_a_whole_round_no_longer_meets_it() {
+    let key =
+        |step: &str, project: &str| (step.to_owned(), "default".to_owned(), project.to_owned());
+    let set = |keys: &[SkippedKey]| keys.iter().cloned().collect::<HashSet<SkippedKey>>();
+    let mut logged = set(&[key("pull", "a"), key("conclusions", "a"), key("pull", "b")]);
+
+    // A complete round that still meets `a` (only through pull) keeps its conclusions line; `b` it no longer meets.
+    remember_skipped(&mut logged, set(&[key("pull", "a")]), true);
+    assert_eq!(logged, set(&[key("pull", "a"), key("conclusions", "a")]));
+
+    // A round cut short forgets nothing, whatever it met.
+    remember_skipped(&mut logged, set(&[key("push", "c")]), false);
+    assert_eq!(
+        logged,
+        set(&[key("pull", "a"), key("conclusions", "a"), key("push", "c")])
+    );
+
+    // A complete round that meets nothing forgets all: each project logs again once it is skipped again.
+    remember_skipped(&mut logged, HashSet::new(), true);
+    assert!(logged.is_empty());
 }
 
 #[tokio::test]

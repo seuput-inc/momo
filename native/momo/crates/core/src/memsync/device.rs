@@ -91,6 +91,9 @@ fn is_round_fatal(fault: &Fault) -> bool {
     )
 }
 
+/// `(step, workspace, project)` of a `skipped-project` warning.
+pub(super) type SkippedKey = (String, String, String);
+
 struct Round<'a> {
     instance: &'a Instance,
     link: Link<'a>,
@@ -98,8 +101,11 @@ struct Round<'a> {
     store: Store,
     self_id: String,
     report: Report,
-    /// `(step, workspace, project)` warnings already logged this round, so batches do not spam repeats.
-    skipped_logged: HashSet<(String, String, String)>,
+    /// `skipped-project` warnings this round met, logged once each.
+    skipped_seen: HashSet<SkippedKey>,
+    /// Those an earlier round of this run already logged: every round meets the same skipped projects again (114
+    /// identical lines a session), so each is logged once a run until a whole round no longer meets it.
+    skipped_before: HashSet<SkippedKey>,
     /// Page keys whose local pull apply failed this round: never pushed with stale content in the same round.
     pull_failed_keys: HashSet<String>,
     /// Ambiguous project keys the host reported on this round's pull/conclusions replies.
@@ -120,7 +126,8 @@ pub async fn round(instance: &Instance, host: &str, here: Here) -> Option<Report
         store: here.store,
         self_id: here.self_id,
         report: Report::default(),
-        skipped_logged: HashSet::new(),
+        skipped_seen: HashSet::new(),
+        skipped_before: instance.skipped_logged(host),
         pull_failed_keys: HashSet::new(),
         host_ambiguous: HashSet::new(),
         host_reported_ambiguous: false,
@@ -202,6 +209,11 @@ pub async fn round(instance: &Instance, host: &str, here: Here) -> Option<Report
     if pull_ok && push_ok && conclusions_ok {
         round.end_identity_pass(&mut state);
     }
+    instance.note_skipped(
+        host,
+        std::mem::take(&mut round.skipped_seen),
+        pull_ok && push_ok && conclusions_ok,
+    );
 
     state.trim(BASE_LIMIT);
     instance.put_host_state(host, state);
@@ -335,10 +347,9 @@ impl Round<'_> {
         path: Option<&str>,
         error: &str,
     ) {
-        if !self
-            .skipped_logged
-            .insert((step.to_owned(), workspace.to_owned(), project.to_owned()))
-        {
+        let key = (step.to_owned(), workspace.to_owned(), project.to_owned());
+        let first_this_round = self.skipped_seen.insert(key.clone());
+        if !first_this_round || self.skipped_before.contains(&key) {
             return;
         }
         let mut details = Map::new();
