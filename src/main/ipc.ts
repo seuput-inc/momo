@@ -219,7 +219,7 @@ import { createNotebookIpc } from "./notebook";
 import { type NoticeKind, NotificationBatcher, type ShownInfo, type ShownNotice } from "./notification-batch";
 import { type AdmitNotification, createNotifyHandler } from "./notify-triage";
 import { systemOmp } from "./omp-runtime";
-import { openLocalPath } from "./open-path";
+import { existingLocalPath, openLocalPath } from "./open-path";
 import { normalizePrefsBinary, parsePrefsGetPayload, prefsFile } from "./prefs-store";
 import { coreBrowsingHistory, registerPreviewHost } from "./preview/host";
 import { createTabCheck } from "./preview/preview-check";
@@ -308,7 +308,6 @@ import {
 	readWorkspaceBinary,
 	readWorkspaceFile,
 	readWorkspaceImage,
-	resolveWithin,
 	resolveWorkspaceFile,
 	resolveWorkspaceMedia,
 	statWorkspacePath,
@@ -517,38 +516,18 @@ function cwdOnDevice(deps: IpcDeps, caller: IpcCaller, device: string | undefine
 	return target?.device === device ? target.sidecar.cwd : null;
 }
 
-/**
- * The existing local file behind a path from a tool card or reply: "~"
- * expands, relative paths resolve inside the calling tab's workspace (escapes
- * refused), absolute paths pass through (the agent can legitimately touch
- * files outside it). A paired host's path means nothing here
- * (`remote_path_native`; the renderer falls back to the forwarded preview),
- * and a missing file fails loudly, since both shell calls fail silently.
- */
-async function existingLocalPath(
+/** `existingLocalPath` (open-path.ts) for the calling window's tabs. */
+function existingLocalPathFor(
 	deps: IpcDeps,
 	caller: IpcCaller,
 	target: unknown,
 	tabId?: string,
 ): Promise<{ ok: true; path: string } | IpcOpenPathResult> {
-	if (targetFor(deps, caller, tabId)?.device) {
-		return { ok: false, error: "The file is on another device", code: "remote_path_native" };
-	}
-	if (typeof target !== "string" || !target.trim()) return { ok: false, error: "Empty path", code: "empty_path" };
-	let resolved = target.startsWith("~/") ? path.join(os.homedir(), target.slice(2)) : target;
-	if (!path.isAbsolute(resolved)) {
-		const rootAbs = cwdFor(deps, caller, tabId);
-		if (!rootAbs) return { ok: false, error: "No workspace", code: "no_workspace" };
-		const within = resolveWithin(rootAbs, resolved);
-		if (!within) return { ok: false, error: "Path escapes the workspace", code: "path_escapes_workspace" };
-		resolved = within;
-	}
-	try {
-		await fsp.access(resolved);
-	} catch {
-		return { ok: false, error: "File not found", code: "file_not_found" };
-	}
-	return { ok: true, path: resolved };
+	return existingLocalPath(target, tabId, {
+		deviceOf: tab => targetFor(deps, caller, tab)?.device,
+		workspaceOf: tab => cwdFor(deps, caller, tab),
+		nativeWindow: caller.browserWindow !== null && caller.connId === undefined,
+	});
 }
 
 /** A payload's paired-host deviceId; anything else means this machine. */
@@ -3239,7 +3218,7 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 		openPath: async (call: CoreIpcPortCall): Promise<IpcOpenPathResult> => {
 			const caller = callerFromPort(call);
 			const [target, tabId] = (call.args ?? []) as [string, string | undefined];
-			const local = await existingLocalPath(deps, caller, target, tabId);
+			const local = await existingLocalPathFor(deps, caller, target, tabId);
 			if (!("path" in local)) return local;
 			await openLocalPath(local.path, shell);
 			return { ok: true };
@@ -3248,7 +3227,7 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 		revealPath: async (call: CoreIpcPortCall): Promise<IpcOpenPathResult> => {
 			const caller = callerFromPort(call);
 			const [target, tabId] = (call.args ?? []) as [string, string | undefined];
-			const local = await existingLocalPath(deps, caller, target, tabId);
+			const local = await existingLocalPathFor(deps, caller, target, tabId);
 			if (!("path" in local)) return local;
 			shell.showItemInFolder(local.path);
 			return { ok: true };

@@ -102,4 +102,32 @@ describe("projectMenuItems", () => {
 		expect(toggleMute).toHaveBeenCalledOnce();
 		expect(build({ muted: true }).find(item => item.id === "group-mute")?.label).toBe("sidebar.menu.unmute");
 	});
+
+	it("opens the folder in the file manager and copies its path right after the new-session items", () => {
+		const openFolder = vi.fn();
+		const copyPath = vi.fn();
+		const items = projectMenuItems({ facts, actions: { ...every, openFolder, copyPath }, t, platform: "mac" });
+		expect(items.map(item => item.id).slice(0, 5)).toEqual([
+			"group-new-agent",
+			"group-new-worktree",
+			"group-open-folder",
+			"group-copy-path",
+			"group-rename",
+		]);
+		expect(items.filter(item => item.separatorBefore).map(item => item.id)).toEqual([
+			"group-new-agent",
+			"group-open-folder",
+			"group-rename",
+			"group-delete",
+		]);
+		expect(items.find(item => item.id === "group-open-folder")?.label).toBe("sidebar.menu.openInFinder");
+		items.find(item => item.id === "group-open-folder")?.onSelect();
+		items.find(item => item.id === "group-copy-path")?.onSelect();
+		expect(openFolder).toHaveBeenCalledOnce();
+		expect(copyPath).toHaveBeenCalledOnce();
+		const windows = projectMenuItems({ facts, actions: { ...every, openFolder }, t, platform: "windows" });
+		expect(windows.find(item => item.id === "group-open-folder")?.label).toBe("sidebar.menu.openInExplorer");
+		// A host's project copies its path but no file manager here can open it: the list gives no openFolder.
+		expect(build({}, { remove: noop, copyPath }).map(item => item.id)).toEqual(["group-copy-path", "group-delete"]);
+	});
 });

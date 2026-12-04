@@ -280,8 +280,9 @@ interface UiStore {
 	 * group; default the active session's folder); `name` and `prompt` fill it (a GitHub issue or pull request). */
 	worktreeDialog: NewTaskSheetContext | null;
 	/** Close-time cleanup prompt for a worktree-bound tab (plan/20): the tab
-	 * awaiting the user's delete/keep decision before closeTab proceeds. */
-	worktreeClosePrompt: { tabId: string } | null;
+	 * awaiting the user's delete/keep decision before closeTab proceeds. `rejectIfBusy`: the close came from a menu that
+	 * refuses a running tab (a family row's), and the dialog keeps that rule to its end. */
+	worktreeClosePrompt: { tabId: string; rejectIfBusy?: boolean } | null;
 	/** ⌘P quick open over the focused tab's workspace files. */
 	quickOpenOpen: boolean;
 	/** ⌃⇥ held: the most-recent-first tab switcher overlay. */
@@ -456,7 +457,7 @@ interface UiStore {
 	closeRenameDialog: () => void;
 	openWorktreeDialog: (context?: NewTaskSheetContext) => void;
 	closeWorktreeDialog: () => void;
-	openWorktreeClosePrompt: (tabId: string) => void;
+	openWorktreeClosePrompt: (tabId: string, options?: { rejectIfBusy?: boolean }) => void;
 	closeWorktreeClosePrompt: () => void;
 	openQuickOpen: () => void;
 	closeQuickOpen: () => void;
@@ -841,7 +842,8 @@ export const useUiStore = create<UiStore>()((set, get) => ({
 	openWorktreeDialog: context => set({ worktreeDialog: context ?? {} }),
 	closeWorktreeDialog: () => set({ worktreeDialog: null }),
 	worktreeClosePrompt: null,
-	openWorktreeClosePrompt: tabId => set({ worktreeClosePrompt: { tabId } }),
+	openWorktreeClosePrompt: (tabId, options) =>
+		set({ worktreeClosePrompt: { tabId, ...(options?.rejectIfBusy ? { rejectIfBusy: true } : {}) } }),
 	closeWorktreeClosePrompt: () => set({ worktreeClosePrompt: null }),
 	quickOpenOpen: false,
 	openQuickOpen: () => set({ quickOpenOpen: true }),
