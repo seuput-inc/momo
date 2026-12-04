@@ -202,16 +202,13 @@ fn rows(list: &Value, backend: BackendId) -> Rows {
         }
         let alias =
             claude && (v["value"] == "default" || super::models::is_alias_label(&model.name));
-        if alias {
-            // The row keeps the id `claude --model` takes (its resolved model, else `default`) and shows the model's
-            // name: the description's ("Opus 5.5 · Most capable…"), else the one its id spells.
-            if let Some(name) = v["description"]
-                .as_str()
-                .and_then(super::models::model_name_from_description)
-                .or_else(|| super::models::claude_name_from_id(id))
-            {
-                model.name = name;
-            }
+        // The row keeps the id `claude --model` takes (its resolved model, else its alias) and shows the model's
+        // versioned name, never "Default (recommended)" or a bare family ("Opus") with the version left out.
+        if claude
+            && let Some(name) =
+                super::models::claude_row_name(&model.name, id, v["description"].as_str())
+        {
+            model.name = name;
         }
         aliases.push(alias);
         out.push(model);
@@ -654,6 +651,134 @@ mod tests {
         assert!(later[1].answers_to("default"));
         assert!(!later[0].answers_to("default"));
         assert_eq!(later[1].aliases, ["opus", "default"]);
+    }
+
+    /// Claude Code 2.1.336's `initialize` when its server catalog fetch fails (`*-cc.headless-failed.json`): its
+    /// built-in list names each alias row by family alone ("Opus") and keeps the version in `resolvedModel` and the
+    /// description. Momo v0.7.4 showed those bare names; every row shows its versioned name, the `default` alias
+    /// and `opus` (both `claude-opus-5-5`) are one row, and each value a chat may have saved still names its row.
+    #[test]
+    fn claude_builtin_family_rows_show_their_versions() {
+        let backend = BackendId::ProviderCli(ProviderCliKind::ClaudeCode);
+        let list = json!([
+            {"value": "default", "resolvedModel": "claude-opus-5-5", "displayName": "Default (recommended)",
+             "description": "Use the default model (currently Opus 5.5) · $4/$20 per Mtok", "supportsEffort": true,
+             "supportedEffortLevels": ["low", "medium", "high", "xhigh", "max"], "supportsFastMode": true},
+            {"value": "opus", "resolvedModel": "claude-opus-5-5", "displayName": "Opus",
+             "description": "Opus 5.5 · Best for everyday, complex tasks · $4/$20 per Mtok", "supportsEffort": true,
+             "supportedEffortLevels": ["low", "medium", "high", "xhigh", "max"], "supportsFastMode": true},
+            {"value": "claude-fable-5-2[1m]", "resolvedModel": "claude-fable-5-2", "displayName": "Fable",
+             "description": "Fable 5.2 · Most capable for your hardest and longest-running tasks",
+             "supportedEffortLevels": ["low", "medium", "high", "xhigh", "max"]},
+            {"value": "sonnet", "resolvedModel": "claude-sonnet-5-5", "displayName": "Sonnet",
+             "description": "Sonnet 5.5 · Efficient for routine tasks · $2/$10 per Mtok"},
+            {"value": "haiku", "resolvedModel": "claude-haiku-5-5", "displayName": "Haiku",
+             "description": "Haiku 5.5 · Fastest for quick answers · $0.10/$0.50 per Mtok"},
+        ]);
+        let models = rows(&list, backend).unwrap();
+        let listed: Vec<(&str, &str)> = models
+            .iter()
+            .map(|m| (m.id.as_str(), m.name.as_str()))
+            .collect();
+        assert_eq!(
+            listed,
+            [
+                ("claude-opus-5-5", "Opus 5.5"),
+                ("claude-fable-5-2", "Fable 5.2"),
+                ("claude-sonnet-5-5", "Sonnet 5.5"),
+                ("claude-haiku-5-5", "Haiku 5.5"),
+            ]
+        );
+        assert!(models[0].answers_to("default") && models[0].answers_to("opus"));
+        assert!(models[1].answers_to("claude-fable-5-2[1m]"));
+        // The same rows from a CLI that reports no resolved id: the description names the version.
+        let unresolved: Vec<Value> = list
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| {
+                let mut row = row.clone();
+                row.as_object_mut().unwrap().remove("resolvedModel");
+                row
+            })
+            .collect();
+        let names: Vec<String> = rows(&Value::Array(unresolved), backend)
+            .unwrap()
+            .into_iter()
+            .map(|m| m.name)
+            .collect();
+        assert_eq!(names, ["Opus 5.5", "Fable 5.2", "Sonnet 5.5", "Haiku 5.5"]);
+    }
+
+    /// Claude Code 2.1.336's `initialize` with its server catalog: the aliases resolve to the newest models and the
+    /// older versions follow as `overflow` rows. Each model is one row under its versioned name; no two versions of a
+    /// family merge, and no row reads "Default (recommended)" or a bare family.
+    #[test]
+    fn claude_server_catalog_lists_every_version_once() {
+        let backend = BackendId::ProviderCli(ProviderCliKind::ClaudeCode);
+        let row = |value: &str, resolved: &str, name: &str, description: &str| {
+            json!({"value": value, "resolvedModel": resolved, "displayName": name, "description": description,
+                "supportsEffort": true, "supportedEffortLevels": ["low", "medium", "high", "xhigh", "max"]})
+        };
+        let overflow = |id: &str, name: &str| {
+            let mut v = row(id, id, name, "Best for everyday, complex tasks");
+            v["overflow"] = json!(true);
+            v
+        };
+        let list = json!([
+            row(
+                "default",
+                "claude-opus-5-5",
+                "Default (recommended)",
+                "Opus 5.5 · Best for everyday, complex tasks"
+            ),
+            row(
+                "opus",
+                "claude-opus-5-5",
+                "Opus 5.5",
+                "For complex work and everyday tasks"
+            ),
+            row(
+                "fable",
+                "claude-fable-5-2",
+                "Fable 5.2",
+                "For your toughest challenges"
+            ),
+            row(
+                "sonnet",
+                "claude-sonnet-5-5",
+                "Sonnet 5.5",
+                "Most efficient for simpler tasks"
+            ),
+            row(
+                "haiku",
+                "claude-haiku-5-5",
+                "Haiku 5.5",
+                "Fastest for quick answers"
+            ),
+            overflow("claude-fable-5-1", "Fable 5.1"),
+            overflow("claude-haiku-4-5-20251001", "Haiku 4.5"),
+            overflow("claude-sonnet-5", "Sonnet 5"),
+            overflow("claude-opus-5", "Opus 5"),
+        ]);
+        let names: Vec<String> = rows(&list, backend)
+            .unwrap()
+            .into_iter()
+            .map(|m| m.name)
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "Opus 5.5",
+                "Fable 5.2",
+                "Sonnet 5.5",
+                "Haiku 5.5",
+                "Fable 5.1",
+                "Haiku 4.5",
+                "Sonnet 5",
+                "Opus 5"
+            ]
+        );
     }
 
     /// A catalog whose flagship is listed only under the alias shows the model's name and keeps an id `claude

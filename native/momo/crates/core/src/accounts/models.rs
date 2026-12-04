@@ -246,14 +246,45 @@ pub(super) fn claude_name_from_id(id: &str) -> Option<String> {
     ))
 }
 
-/// The model an alias row's description names before its tagline ("Opus 5.5 · Most capable for complex work").
+/// The model an alias row's description names before its tagline ("Opus 5.5 · Most capable for complex work"), or
+/// the one it says the alias currently is ("Use the default model (currently Opus 5.5) · $4/$20 per Mtok").
 pub(super) fn model_name_from_description(description: &str) -> Option<String> {
+    if let Some((_, rest)) = description.split_once("(currently ")
+        && let Some((name, _)) = rest.split_once(')')
+    {
+        let name = name.trim();
+        return (!name.is_empty() && name.chars().count() <= 40 && !is_alias_label(name))
+            .then(|| name.to_owned());
+    }
     let (name, _) = [" · ", " — ", " – ", " - "]
         .iter()
         .find_map(|separator| description.split_once(separator))?;
     let name = name.trim();
     (!name.is_empty() && name.chars().count() <= 40 && !is_alias_label(name))
         .then(|| name.to_owned())
+}
+
+/// Whether a model name carries its version ("Opus 5.5", "Haiku 4.5"), not only its family ("Opus").
+pub(super) fn names_a_version(name: &str) -> bool {
+    name.chars().any(|c| c.is_ascii_digit())
+}
+
+/// The name a Claude Code row shows. Claude Code names a row by its family alone ("Opus", "Fable") when it answers
+/// from its built-in list (its server catalog unreachable, as a headless probe often is), and its `default` alias
+/// "Default (recommended)"; the version is then only in the resolved id (`claude-opus-5-5`) and the description
+/// ("Opus 5.5 · Best for everyday, complex tasks"). Such a row takes the name its id spells, else the description's
+/// when that names the same family with a version. A name that already carries a version stays as it is.
+pub(super) fn claude_row_name(name: &str, id: &str, description: Option<&str>) -> Option<String> {
+    if names_a_version(name) && !is_alias_label(name) {
+        return None;
+    }
+    claude_name_from_id(id).or_else(|| {
+        let named = model_name_from_description(description?)?;
+        let family = name.trim().to_lowercase();
+        (names_a_version(&named)
+            && (is_alias_label(name) || named.to_lowercase().starts_with(&family)))
+        .then_some(named)
+    })
 }
 
 /// Settles the rows a catalog listed under an alias (`aliases[i]`; Claude Code's `default`, "Default (recommended)",
@@ -285,15 +316,43 @@ pub(super) fn settle_alias_rows(
             }
         }
     }
-    models
-        .into_iter()
-        .zip(dropped)
-        .filter_map(|(m, dropped)| (!dropped).then_some(m))
-        .collect()
+    merge_same_model(
+        models
+            .into_iter()
+            .zip(dropped)
+            .filter_map(|(m, dropped)| (!dropped).then_some(m))
+            .collect(),
+    )
 }
 
-/// A Claude Code catalog stored before aliases were settled: its "Default (recommended)" row takes the name its id
-/// spells, and is dropped where the catalog also lists that model.
+/// Rows that run the same model (the same id on the same sub-provider: `opus` and `claude-opus-5-5[1m]` both
+/// resolving to `claude-opus-5-5`) become the first one, which answers to every name the others took. Rows of
+/// different ids stay apart whatever their names: Opus 5.5 and Opus 5 are two models.
+fn merge_same_model(models: Vec<AccountModelDescriptor>) -> Vec<AccountModelDescriptor> {
+    let mut out: Vec<AccountModelDescriptor> = Vec::with_capacity(models.len());
+    for model in models {
+        let Some(kept) = out
+            .iter_mut()
+            .find(|kept| kept.id == model.id && kept.sub_provider == model.sub_provider)
+        else {
+            out.push(model);
+            continue;
+        };
+        for alias in model.aliases {
+            if alias != kept.id && !kept.aliases.contains(&alias) {
+                kept.aliases.push(alias);
+            }
+        }
+        if !names_a_version(&kept.name) && names_a_version(&model.name) {
+            kept.name = model.name;
+        }
+    }
+    out
+}
+
+/// A Claude Code catalog stored by an older Momo: its "Default (recommended)" row (v0.7.3) and its family-only rows
+/// ("Opus", "Fable", v0.7.4) take the name their id spells, and the alias row is dropped where the catalog also lists
+/// that model, so an update shows the versioned names without waiting for a refresh.
 pub(super) fn settle_stored_claude_aliases(
     models: Vec<AccountModelDescriptor>,
 ) -> Vec<AccountModelDescriptor> {
@@ -308,14 +367,122 @@ pub(super) fn settle_stored_claude_aliases(
                 {
                     m.aliases.push(CLAUDE_DEFAULT_ALIAS.to_owned());
                 }
-                if let Some(name) = claude_name_from_id(&m.id) {
-                    m.name = name;
-                }
+            }
+            if let Some(name) = claude_row_name(&m.name, &m.id, None) {
+                m.name = name;
             }
             m
         })
         .collect();
     settle_alias_rows(models, &aliases)
+}
+
+/// Claude Code's own copy of the account's server model catalog (`<CLAUDE_CONFIG_DIR>/cache/model-catalog/
+/// <org>-<hash>-cc.json`, `catalog.config.models`): every model the account may run, each named with its version
+/// ("Fable 5.1", `short_name` "Fable"). Its `fetchedAt` orders several copies. A model the running CLI is too old for
+/// (`min_claude_code_version` above `cli_version`) or a hidden one is left out.
+pub(super) fn claude_cache_models(
+    file: std::fs::File,
+    cli_version: Option<&str>,
+) -> Option<(u64, Vec<AccountModelDescriptor>)> {
+    use serde::Deserialize;
+    use std::io::{BufReader, Read};
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Cache {
+        #[serde(default)]
+        fetched_at: u64,
+        catalog: Catalog,
+    }
+    #[derive(Deserialize)]
+    struct Catalog {
+        config: Config,
+    }
+    #[derive(Deserialize)]
+    struct Config {
+        models: Vec<Row>,
+    }
+    #[derive(Deserialize)]
+    struct Row {
+        id: String,
+        name: String,
+        #[serde(default)]
+        hidden: bool,
+        min_claude_code_version: Option<String>,
+        #[serde(default)]
+        runtime: Runtime,
+        fast_mode: Option<serde::de::IgnoredAny>,
+    }
+    #[derive(Deserialize, Default)]
+    struct Runtime {
+        #[serde(default)]
+        effort_levels: Vec<String>,
+    }
+    const MAX_BYTES: u64 = 8 * 1024 * 1024;
+    let metadata = file.metadata().ok()?;
+    if !metadata.is_file() || metadata.len() > MAX_BYTES {
+        return None;
+    }
+    let cache: Cache = serde_json::from_reader(BufReader::new(file.take(MAX_BYTES))).ok()?;
+    let rows: Vec<_> = cache
+        .catalog
+        .config
+        .models
+        .into_iter()
+        .filter(|m| {
+            !m.hidden
+                && !m.id.trim().is_empty()
+                && !m.name.trim().is_empty()
+                && !version_above(m.min_claude_code_version.as_deref(), cli_version)
+        })
+        .map(|m| AccountModelDescriptor {
+            reasoning_efforts: m.runtime.effort_levels.clone(),
+            service_tiers: m.fast_mode.map(|_| vec!["fast".to_owned()]),
+            ..model(
+                &m.id,
+                &m.name,
+                "anthropic",
+                None,
+                !m.runtime.effort_levels.is_empty(),
+                None,
+            )
+        })
+        .collect();
+    (!rows.is_empty()).then_some((cache.fetched_at, rows))
+}
+
+/// Whether dotted version `needed` is above `have` (`2.1.290` > `2.1.280`). Unknown on either side is not above.
+fn version_above(needed: Option<&str>, have: Option<&str>) -> bool {
+    let parts =
+        |v: &str| -> Option<Vec<u64>> { v.trim().split('.').map(|p| p.parse().ok()).collect() };
+    match (needed.and_then(parts), have.and_then(parts)) {
+        (Some(needed), Some(have)) => needed > have,
+        _ => false,
+    }
+}
+
+/// A Claude Code catalog completed from Claude Code's own catalog copy (`claude_cache_models`): a row still named by
+/// its family alone takes the copy's versioned name for its id, and every model of the copy no row answers to (the
+/// older versions Claude Code's built-in list leaves out: Fable 5.1, Opus 5, …) is listed after the live rows, in the
+/// copy's order. The live rows' ids, names, aliases and order stay.
+pub(super) fn complete_claude_catalog(
+    mut models: Vec<AccountModelDescriptor>,
+    cache: &[AccountModelDescriptor],
+) -> Vec<AccountModelDescriptor> {
+    for row in &mut models {
+        if !names_a_version(&row.name)
+            && let Some(known) = cache.iter().find(|c| c.id == row.id)
+        {
+            row.name.clone_from(&known.name);
+        }
+    }
+    let extra: Vec<_> = cache
+        .iter()
+        .filter(|c| !models.iter().any(|m| m.answers_to(&c.id)))
+        .cloned()
+        .collect();
+    models.extend(extra);
+    models
 }
 
 /// Codex writes the account's server catalog in its managed CODEX_HOME. Hidden models do not

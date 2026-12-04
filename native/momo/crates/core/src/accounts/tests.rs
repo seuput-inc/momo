@@ -855,6 +855,130 @@ fn orchestration_role_effort_is_kept_only_where_the_model_offers_it() {
     assert_eq!(read.effort.as_deref(), Some("high"));
 }
 
+/// Claude Code 2.1.336's copy of the account's server catalog (`cache/model-catalog/<org>-<hash>-cc.json`), in its
+/// real shape: the four newest models and four older ones, each with its versioned `name` and family `short_name`.
+fn claude_catalog_copy(fetched_at: u64) -> serde_json::Value {
+    let model = |id: &str, name: &str, short: &str, section: &str| {
+        json!({"id": id, "name": name, "short_name": short, "description": "For complex work", "section": section,
+            "capabilities": {"web_search": true},
+            "thinking": {"type": "effort", "effort_options": [{"id": "low", "name": "Low"}]},
+            "runtime": {"max_input_tokens": 1_000_000, "effort_levels": ["low", "medium", "high", "xhigh", "max"],
+                "family": short.to_lowercase()}})
+    };
+    let mut opus = model("claude-opus-5-5", "Opus 5.5", "Opus", "main");
+    opus["fast_mode"] = json!({"type": "toggle", "options": [{"id": "fast"}, {"id": "off"}]});
+    opus["min_claude_code_version"] = json!("2.1.280");
+    let mut newer = model("claude-opus-9", "Opus 9", "Opus", "main");
+    newer["min_claude_code_version"] = json!("9.0.0");
+    json!({"version": 2, "fetchedAt": fetched_at, "staleAt": fetched_at + 3_600_000, "catalog": {
+        "surface": "cc", "state": {}, "config": {"id": "cc", "models": [
+            opus,
+            model("claude-fable-5-2", "Fable 5.2", "Fable", "main"),
+            model("claude-sonnet-5-5", "Sonnet 5.5", "Sonnet", "main"),
+            model("claude-haiku-5-5", "Haiku 5.5", "Haiku", "main"),
+            model("claude-fable-5-1", "Fable 5.1", "Fable", "overflow"),
+            model("claude-haiku-4-5-20251001", "Haiku 4.5", "Haiku", "overflow"),
+            model("claude-sonnet-5", "Sonnet 5", "Sonnet", "overflow"),
+            model("claude-opus-5", "Opus 5", "Opus", "overflow"),
+            newer,
+        ],
+        "provider_alias_targets": {"opus": {"default": "claude-opus-5-5"}}}}})
+}
+
+/// The catalog Momo v0.7.4 stored on a computer whose Claude Code answered from its built-in list: four rows named
+/// by family alone and no older version. After the update it loads, before any refresh, as every versioned model the
+/// account's catalog copy lists, each once under its versioned name, and is written back that way; the names a chat
+/// may have saved (`default`, `opus`, `claude-fable-5-2[1m]`) still find their rows.
+#[test]
+fn a_stored_v074_family_only_claude_catalog_loads_with_every_version() {
+    let profile = tempfile::tempdir().unwrap();
+    let dir = profile.path().join("accounts/claude_code/fixture");
+    fs::create_dir_all(dir.join("cache/model-catalog")).unwrap();
+    // An older copy and the newest, beside the CLI's failure marker; the newest is read.
+    fs::write(
+        dir.join("cache/model-catalog/org-old-cc.json"),
+        json!({"fetchedAt": 1, "catalog": {"config": {"models": [
+            {"id": "claude-opus-4-6", "name": "Opus 4.6"}]}}})
+        .to_string(),
+    )
+    .unwrap();
+    fs::write(
+        dir.join("cache/model-catalog/org-hash-cc.json"),
+        claude_catalog_copy(1_796_310_639_609).to_string(),
+    )
+    .unwrap();
+    fs::write(
+        dir.join("cache/model-catalog/org-hash-cc.headless-failed.json"),
+        json!({"failedAt": 1_796_347_579_738_u64, "failures": 1}).to_string(),
+    )
+    .unwrap();
+    let reg = AccountRegistry::new(profile.path());
+    let efforts = json!(["low", "medium", "high", "xhigh", "max"]);
+    let stored = |id: &str, name: &str, aliases: &[&str]| {
+        json!({"id": id, "name": name, "provider": "anthropic", "reasoning": true,
+            "reasoningEfforts": efforts, "aliases": aliases})
+    };
+    fs::write(
+        reg.accounts_file(),
+        json!({"version": 2, "revision": 0, "accounts": [{
+            "id": "claude", "kind": "provider_cli",
+            "backend": {"kind": "provider_cli", "provider": "claude_code"},
+            "label": "Claude Code", "enabled": true,
+            "storageSpec": {"kind": "managed_cli_home", "isolated": true, "relative_dir": "claude_code/fixture",
+                "env_var": "CLAUDE_CONFIG_DIR"},
+            "status": {"state": "ready"}, "createdAtMs": 1, "updatedAtMs": 1, "modelsSource": "live",
+            "modelsRefreshedAt": 1_796_372_071_780_u64, "modelsCliVersion": "2.1.336",
+            "cachedModels": [
+                stored("claude-opus-5-5", "Opus", &["opus", "default"]),
+                stored("claude-fable-5-2", "Fable", &["claude-fable-5-2[1m]"]),
+                stored("claude-sonnet-5-5", "Sonnet", &["sonnet"]),
+                stored("claude-haiku-5-5", "Haiku", &["haiku"]),
+            ],
+        }]})
+        .to_string(),
+    )
+    .unwrap();
+    let listed = reg.list().unwrap();
+    let models = &listed.accounts[0].cached_models;
+    let names: Vec<(&str, &str)> = models
+        .iter()
+        .map(|m| (m.id.as_str(), m.name.as_str()))
+        .collect();
+    assert_eq!(
+        names,
+        [
+            ("claude-opus-5-5", "Opus 5.5"),
+            ("claude-fable-5-2", "Fable 5.2"),
+            ("claude-sonnet-5-5", "Sonnet 5.5"),
+            ("claude-haiku-5-5", "Haiku 5.5"),
+            ("claude-fable-5-1", "Fable 5.1"),
+            ("claude-haiku-4-5-20251001", "Haiku 4.5"),
+            ("claude-sonnet-5", "Sonnet 5"),
+            ("claude-opus-5", "Opus 5"),
+        ],
+        "Opus 9 needs a newer Claude Code than 2.1.336 and the older copy is not read"
+    );
+    for model in models {
+        assert!(
+            !["Opus", "Fable", "Sonnet", "Haiku"].contains(&model.name.as_str())
+                && !model.name.starts_with("Default"),
+            "{} is shown without its version",
+            model.id
+        );
+    }
+    assert!(models[0].answers_to("default") && models[0].answers_to("opus"));
+    assert!(models[1].answers_to("claude-fable-5-2[1m]"));
+    assert_eq!(models[4].reasoning_efforts.len(), 5);
+    let disk = fs::read_to_string(reg.accounts_file()).unwrap();
+    assert!(
+        disk.contains("\"Fable 5.1\"") && !disk.contains("\"name\":\"Opus\""),
+        "the healed catalog is written back"
+    );
+    // Loading it again changes nothing.
+    let again = AccountRegistry::new(profile.path()).list().unwrap();
+    assert_eq!(&again.accounts[0].cached_models, models);
+}
+
 /// A Claude Code catalog stored while the `default` alias named Opus 5.5 "Default (recommended)" loads as the model's
 /// own name, once, and is written back that way.
 #[test]

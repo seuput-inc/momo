@@ -305,26 +305,44 @@ const AGY_MODELS = [
 	},
 ];
 /**
- * `?accounts=claude`: every tab a Claude Code lane on Opus 5.5, its accounts' catalogs as Claude Code 2.1 lists them
- * once Rust settles its `default` alias ("Default (recommended)" names no row). `?accounts=single`: that Claude Code
- * account alone (one provider: the model picker shows no provider tabs).
+ * `?accounts=claude`: every tab a Claude Code lane on Opus 5.5, its accounts' catalogs as the core stores Claude Code
+ * 2.1.336's (each model once under its versioned name; `default` and `opus` answer to Opus 5.5; the older versions
+ * after the newest). `?accounts=single`: that Claude Code account alone (one provider: the model picker shows no
+ * provider tabs). `?accounts=host`: that account beside Antigravity, as a paired phone sees a computer with both.
+ * `&claudeCatalog=v074`: the catalog Momo v0.7.4 stored when Claude Code answered from its built-in list (family
+ * names alone, no older version), for before/after captures.
  */
 const CLAUDE_ACCOUNTS_PARAM = new URLSearchParams(location.search).get("accounts");
-const CLAUDE_ACCOUNTS = CLAUDE_ACCOUNTS_PARAM === "claude" || CLAUDE_ACCOUNTS_PARAM === "single";
+const HOST_ACCOUNTS = CLAUDE_ACCOUNTS_PARAM === "host";
+const CLAUDE_ACCOUNTS = CLAUDE_ACCOUNTS_PARAM === "claude" || CLAUDE_ACCOUNTS_PARAM === "single" || HOST_ACCOUNTS;
 const SINGLE_ACCOUNT = CLAUDE_ACCOUNTS_PARAM === "single";
+const CLAUDE_V074 = new URLSearchParams(location.search).get("claudeCatalog") === "v074";
 const CLAUDE_EFFORTS = ["low", "medium", "high", "xhigh", "max"];
-const CLAUDE_CLI_MODELS = [
-	["claude-opus-5-5", "Opus 5.5", true],
-	["claude-fable-5-2", "Fable 5.2", true],
-	["claude-sonnet-5-5", "Sonnet 5.5", false],
-	["claude-haiku-5-5", "Haiku 5.5", false],
-].map(([id, name, fast]) => ({
-	id: id as string,
-	name: name as string,
+const CLAUDE_CLI_MODELS = (
+	(CLAUDE_V074
+		? [
+				["claude-opus-5-5", "Opus", true, ["opus", "default"]],
+				["claude-fable-5-2", "Fable", true, ["claude-fable-5-2[1m]"]],
+				["claude-sonnet-5-5", "Sonnet", false, ["sonnet"]],
+				["claude-haiku-5-5", "Haiku", false, ["haiku"]],
+			]
+		: [
+				["claude-opus-5-5", "Opus 5.5", true, ["opus", "default"]],
+				["claude-fable-5-2", "Fable 5.2", true, ["fable"]],
+				["claude-sonnet-5-5", "Sonnet 5.5", false, ["sonnet"]],
+				["claude-haiku-5-5", "Haiku 5.5", false, ["haiku"]],
+				["claude-fable-5-1", "Fable 5.1", false, []],
+				["claude-haiku-4-5-20251001", "Haiku 4.5", false, []],
+				["claude-sonnet-5", "Sonnet 5", false, []],
+				["claude-opus-5", "Opus 5", true, []],
+			]) as [string, string, boolean, string[]][]
+).map(([id, name, fast, aliases]) => ({
+	id,
+	name,
 	provider: "anthropic",
 	reasoning: true,
 	reasoningEfforts: CLAUDE_EFFORTS,
-	contextWindow: 200_000,
+	...(aliases.length ? { aliases } : {}),
 	...(fast ? { serviceTiers: ["fast"] } : {}),
 }));
 /** `?omp=multi`: the OMP account runs models on four sub-providers (the model picker gives each its own tab). */
@@ -952,7 +970,7 @@ export function createHarnessTransport(prefs: Record<string, unknown>): { transp
 	const fixtureAccounts: RegisteredAccount[] = emptyAccountsParam
 		? []
 		: [
-				...(ANTIGRAVITY_ACCOUNTS
+				...(ANTIGRAVITY_ACCOUNTS || HOST_ACCOUNTS
 					? [
 							{
 								id: "acct_agy",
@@ -1108,8 +1126,12 @@ export function createHarnessTransport(prefs: Record<string, unknown>): { transp
 					lastVerifiedAtMs: nowMs - 600_000,
 				},
 			];
-	if (SINGLE_ACCOUNT)
-		fixtureAccounts.splice(0, Infinity, ...fixtureAccounts.filter(a => a.id === "acct_claude_personal"));
+	if (SINGLE_ACCOUNT || HOST_ACCOUNTS)
+		fixtureAccounts.splice(
+			0,
+			Infinity,
+			...["acct_claude_personal", "acct_agy"].flatMap(id => fixtureAccounts.filter(a => a.id === id)),
+		);
 	if (OMP_SUB_PROVIDERS) {
 		const omp = fixtureAccounts.find(item => item.id === "acct_omp_host");
 		if (omp) omp.cachedModels = OMP_SUB_PROVIDER_MODELS;
