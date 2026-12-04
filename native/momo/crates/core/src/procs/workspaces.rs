@@ -562,31 +562,85 @@ fn with_history(mut report: WorkspaceReport) -> WorkspaceReport {
 
 type Counters = HashMap<(u32, u64), u64>;
 
+/// The CPU counters a read with no earlier sample of a process measures over itself: short enough for a popover's
+/// first paint, long enough for a busy process to show.
+const FIRST_SAMPLE: std::time::Duration = std::time::Duration::from_millis(250);
+/// An earlier sample older than this says what a process averaged since then, not what it uses now: such a read measures
+/// over its own sample as the first one does.
+const STALE_SAMPLE: std::time::Duration = std::time::Duration::from_secs(10);
+
 fn delta(before: u64, after: u64, wall: std::time::Duration) -> Option<f64> {
     let used = after.checked_sub(before)?;
     (!wall.is_zero()).then(|| 100.0 * used as f64 / wall.as_nanos() as f64)
 }
-fn rates(sample: &Counters) -> HashMap<(u32, u64), f64> {
-    use std::{
-        sync::{LazyLock, Mutex},
-        time::Instant,
-    };
-    static LAST: LazyLock<Mutex<Option<(Instant, Counters)>>> = LazyLock::new(Default::default);
+
+/// Each process's share of one core between two samples of its counters, for the processes both saw.
+fn rates_between(
+    before: &Counters,
+    before_at: std::time::Instant,
+    after: &Counters,
+    after_at: std::time::Instant,
+) -> HashMap<(u32, u64), f64> {
+    let wall = after_at.saturating_duration_since(before_at);
+    after
+        .iter()
+        .filter_map(|(id, now)| Some((*id, delta(*before.get(id)?, *now, wall)?)))
+        .collect()
+}
+
+/// Keeps `sample` as the last read's, and gives back the one it replaces when that one measures: neither stale nor
+/// taken less than [`FIRST_SAMPLE`] before (two windows reading at once, where a busy process's counter barely moved and
+/// read as idle). Every read shares it, whichever window or page asked.
+fn remember(sample: &Counters, at: std::time::Instant) -> Option<(std::time::Instant, Counters)> {
+    use std::sync::{LazyLock, Mutex};
+    static LAST: LazyLock<Mutex<Option<(std::time::Instant, Counters)>>> =
+        LazyLock::new(Default::default);
     let mut last = LAST.lock().unwrap_or_else(|p| p.into_inner());
-    let now = Instant::now();
-    let mut rates = HashMap::new();
-    if let Some((at, previous)) = last.as_ref() {
-        for (id, after) in sample {
-            if let Some(rate) = previous
-                .get(id)
-                .and_then(|before| delta(*before, *after, now.duration_since(*at)))
-            {
-                rates.insert(*id, rate);
-            }
-        }
+    last.replace((at, sample.clone())).filter(|(then, _)| {
+        (FIRST_SAMPLE..=STALE_SAMPLE).contains(&at.saturating_duration_since(*then))
+    })
+}
+
+/// The share of one core each counted process uses now: since the last read's sample where that one saw it, else over
+/// [`FIRST_SAMPLE`] of this read's own. Measuring only against an earlier read left the first read, and every read of a
+/// page that does not poll (a hidden window), with no CPU at all: the Resources popover showed "—" for every row while
+/// its memory filled in (v0.7.4).
+async fn cpu_rates(
+    rows: &[Row],
+    counted: &HashSet<usize>,
+    sample: &Counters,
+    scope: &crate::server::Scope,
+) -> Result<HashMap<(u32, u64), f64>, Fault> {
+    let sampled_at = std::time::Instant::now();
+    let mut rates = remember(sample, sampled_at)
+        .map(|(at, before)| rates_between(&before, at, sample, sampled_at))
+        .unwrap_or_default();
+    let key = |row: &Row| row.started_ms.map(|birth| (row.pid, birth));
+    let unmeasured: Vec<usize> = counted
+        .iter()
+        .copied()
+        .filter(|&i| {
+            key(&rows[i]).is_some_and(|id| sample.contains_key(&id) && !rates.contains_key(&id))
+        })
+        .collect();
+    if unmeasured.is_empty() {
+        return Ok(rates);
     }
-    *last = Some((now, sample.clone()));
-    rates
+    tokio::time::sleep(FIRST_SAMPLE).await;
+    if scope.cancelled() {
+        return Err(Fault::cancelled());
+    }
+    let again: Counters = unmeasured
+        .iter()
+        .filter_map(|&i| Some((key(&rows[i])?, cpu_ns(&rows[i])?)))
+        .collect();
+    rates.extend(rates_between(
+        sample,
+        sampled_at,
+        &again,
+        std::time::Instant::now(),
+    ));
+    Ok(rates)
 }
 
 /// A live tab of another backend (a provider CLI such as `claude`, `codex` or `agy acp`, a Direct API tab) carries no
@@ -817,7 +871,7 @@ async fn footprints(
             cpu_times.insert((row.pid, birth), ns);
         }
     }
-    let rates = rates(&cpu_times);
+    let rates = cpu_rates(&rows, &counted, &cpu_times, &scope).await?;
     attach_ptys(&mut ptys, &params.tabs, &params.sessions);
     for (i, row) in rows.iter_mut().enumerate() {
         row.rate = row
@@ -1200,6 +1254,54 @@ mod tests {
             *second.workspaces[0].sessions[0].history.last().unwrap(),
             64 << 20
         );
+    }
+
+    #[test]
+    fn rates_come_from_two_samples_of_the_same_process() {
+        let start = std::time::Instant::now();
+        let later = start + std::time::Duration::from_millis(500);
+        let before: Counters = HashMap::from([((1, 10), 1_000_000), ((2, 20), 5), ((3, 30), 0)]);
+        // pid 2 is a new process under the same id (another start), pid 4 was not seen before.
+        let after: Counters = HashMap::from([((1, 10), 251_000_000), ((2, 21), 9), ((4, 40), 7)]);
+        let rates = rates_between(&before, start, &after, later);
+        assert_eq!(rates.len(), 1, "{rates:?}");
+        assert!((rates[&(1, 10)] - 50.0).abs() < 1e-9, "{rates:?}");
+        // A counter that went back (a reused id the kernel reset) says nothing.
+        let back: Counters = HashMap::from([((1, 10), 1)]);
+        assert!(rates_between(&before, start, &back, later).is_empty());
+    }
+
+    /// The Resources popover's first read (and every read of a window that does not poll) measured no CPU at all: it
+    /// only compared with an earlier read. A process that works shows its share of a core on the very first read.
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn the_first_read_already_shows_what_a_busy_app_process_uses() {
+        let mut busy = std::process::Command::new("sh")
+            .args(["-c", "while :; do :; done"])
+            .env_remove(SESSION_TAG_ENV)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let params: Params =
+            serde_json::from_value(serde_json::json!({"appPid": std::process::id()})).unwrap();
+        let report = footprints(params, crate::server::Scope::detached(), Vec::new()).await;
+        let pid = busy.id();
+        let _ = busy.kill();
+        let _ = busy.wait();
+        let report = report.unwrap();
+        let row = report
+            .app
+            .top_processes
+            .iter()
+            .find(|process| process.pid == pid)
+            .unwrap_or_else(|| panic!("the busy child is the app's: {:?}", report.app));
+        assert!(
+            row.cpu_percent.is_some_and(|rate| rate > 0.0),
+            "{:?}",
+            report.app
+        );
+        assert!(report.app.cpu_percent.is_some_and(|rate| rate > 0.0));
     }
 
     /// The collector of this machine (Windows: Toolhelp32, the working set and the environment block; macOS: `ps` and
