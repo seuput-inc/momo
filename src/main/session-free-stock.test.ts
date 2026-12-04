@@ -24,6 +24,50 @@ function bun(args: string[], env: Record<string, string>): ChildProcessWithoutNu
 }
 
 describe.skipIf(!stockRoot)("sessions.owned against stock's ownership lease (installed omp)", () => {
+	it("plans the same file stock moves to after the destination folder exists", async () => {
+		const dir = await fs.mkdtemp(path.join(os.tmpdir(), "momo-bot-stock-"));
+		dirs.push(dir);
+		const sessionsRoot = path.join(dir, "sessions");
+		const from = path.join(dir, "old"),
+			to = path.join(dir, "new");
+		await fs.mkdir(from);
+		const helper = bun([path.resolve("resources/gui-bridge/stock-helper/host.ts")], {
+			OMP_PACKAGE_ROOT: stockRoot!,
+			PI_CODING_AGENT_DIR: dir,
+			PI_TEST_SESSION_OWNERS_DIR: path.join(dir, "owners"),
+		});
+		const lines = createInterface({ input: helper.stdout });
+		let id = 0;
+		async function ask<T>(method: string, params: object): Promise<T> {
+			const reply = once(lines, "line");
+			helper.stdin.write(`${JSON.stringify({ id: ++id, method, params })}\n`);
+			const [line] = await reply;
+			const answer = JSON.parse(String(line));
+			if (answer.error) throw new Error(JSON.stringify(answer.error));
+			return answer.result;
+		}
+		const { sessionDir } = await ask<{ sessionDir: string }>("sessions.handoff_paths", { cwd: from });
+		const sessionPath = path.join(sessionDir, "2026-12-05T00-00-00-000Z_first.jsonl");
+		await fs.mkdir(sessionDir, { recursive: true });
+		await fs.writeFile(
+			sessionPath,
+			JSON.stringify({ type: "session", version: 3, id: "first", cwd: from, timestamp: new Date().toISOString() }) +
+				"\n",
+		);
+		const plan = await ask<string>("sessions.planMove", { sessionsRoot, sessionPath, cwd: to });
+		await expect(fs.stat(path.dirname(plan))).rejects.toMatchObject({ code: "ENOENT" });
+		await fs.rename(from, to);
+		const moved = await ask<{ sessionPath: string }>("sessions.move", { sessionsRoot, sessionPath, cwd: to });
+		expect(await fs.realpath(moved.sessionPath)).toBe(await fs.realpath(plan));
+		await fs.rename(to, from);
+		const restored = await ask<{ sessionPath: string }>("sessions.move", {
+			sessionsRoot,
+			sessionPath: plan,
+			cwd: from,
+		});
+		expect(await fs.realpath(restored.sessionPath)).toBe(await fs.realpath(sessionPath));
+	});
+
 	it("says a session is owned while another process holds its lease, and free once that process is gone", async () => {
 		const dir = await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-owned-"));
 		dirs.push(dir);

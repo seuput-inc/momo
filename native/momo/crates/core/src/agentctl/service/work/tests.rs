@@ -4555,7 +4555,7 @@ fn relocations(asked: &Asked) -> usize {
         .lock()
         .unwrap()
         .iter()
-        .filter(|(method, _)| method == "bots.relocate")
+        .filter(|(method, args)| method == "bots.relocate" && args["preflight"] != json!(true))
         .count()
 }
 
@@ -4823,11 +4823,9 @@ async fn a_rename_moves_the_bots_folder_its_sessions_and_routines_and_tells_its_
         "a schedule elsewhere keeps its title"
     );
     let asked = asked.lock().unwrap();
-    assert!(
-        asked
-            .iter()
-            .any(|(method, args)| method == "bots.relocate" && args["from"] == json!(folder))
-    );
+    assert!(asked.iter().any(|(method, args)| method == "bots.relocate"
+        && args["preflight"] != json!(true)
+        && args["from"] == json!(folder)));
     assert!(asked.iter().any(|(method, args)| {
         method == "mail"
             && args
@@ -5209,6 +5207,7 @@ async fn a_move_cut_off_by_a_crash_finishes_on_the_next_start() {
             record.name = "Bea".to_owned();
             record.sessions.push("/s/other.jsonl".to_owned());
             record.moving = Some(crate::agentctl::journal::bots::FolderMove {
+                sessions: None,
                 from: from.clone(),
                 to: to.clone(),
             });
@@ -5217,29 +5216,13 @@ async fn a_move_cut_off_by_a_crash_finishes_on_the_next_start() {
     }
     let book = Arc::new(Mutex::new(vec![routine("r1", "Bea: Look around", &from)]));
     let schedules = schedule_book(book.clone());
-    let incomplete = std::sync::atomic::AtomicBool::new(true);
     let (control, asked) = rig_files(
         bot_world(&from),
         Caps::default(),
         &kept_files(&root),
-        bots_main(Mails::default(), move |method, args| {
-            if method == "bots.relocate"
-                && incomplete.swap(false, std::sync::atomic::Ordering::SeqCst)
-            {
-                return Some(
-                    json!({"/s/bot.jsonl": moved_to(args["to"].as_str().unwrap(), "/s/bot.jsonl")}),
-                );
-            }
-            schedules(method, args)
-        }),
+        bots_main(Mails::default(), schedules),
     );
     assert_eq!(control.bot_named("Bea").unwrap().folder, to);
-    control.bots_tick().await;
-    let partial = control.bot_named("Bea").unwrap();
-    assert!(partial.moving.is_some());
-    assert_eq!(partial.home.as_deref(), Some("/s/bot.jsonl"));
-    assert!(partial.sessions.iter().any(|s| s == "/s/other.jsonl"));
-    assert_eq!(book.lock().unwrap()[0]["cwd"], json!(from));
     control.bots_tick().await;
     let bot = control.bot_named("Bea").unwrap();
     assert_eq!(bot.moving, None);
@@ -5261,6 +5244,7 @@ async fn a_move_cut_off_by_a_crash_finishes_on_the_next_start() {
             .unwrap()
             .iter()
             .any(|(method, args)| method == "bots.relocate"
+                && args["preflight"] != json!(true)
                 && args["sessions"] == json!(["/s/bot.jsonl", "/s/other.jsonl"])),
         "the chat open on the old folder moves along"
     );

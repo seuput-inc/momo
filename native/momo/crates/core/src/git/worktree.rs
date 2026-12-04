@@ -536,6 +536,22 @@ pub(super) async fn add(params: AddParams, scope: Scope) -> Result<Added, Fault>
             )
         })?
     };
+    // Git refs can be files or directories. A suffix on the leaf cannot clear a blocked ancestor.
+    let heads = if params.source.is_none() {
+        git.text(
+            &params.primary,
+            &["for-each-ref", "--format=%(refname:lstrip=2)", "refs/heads"],
+        )
+        .await?
+    } else {
+        String::new()
+    };
+    let mut prefix = params.branch_prefix.clone();
+    for (at, _) in params.branch_prefix.match_indices('/') {
+        if heads.lines().any(|head| head == &prefix[..at]) {
+            prefix.replace_range(at..=at, "-");
+        }
+    }
     for suffix in 1..=100 {
         let suffixed;
         let candidate = if suffix == 1 {
@@ -565,8 +581,15 @@ pub(super) async fn add(params: AddParams, scope: Scope) -> Result<Added, Fault>
             .await?;
             source.name
         } else {
-            let branch = format!("{}{candidate}", params.branch_prefix);
-            if branch_exists(&git, &params.primary, &branch).await? {
+            let branch = format!("{prefix}{candidate}");
+            if super::AGENT_BRANCH_PREFIXES.contains(&format!("{branch}/").as_str())
+                || heads.lines().any(|head| {
+                    head == branch
+                        || head
+                            .strip_prefix(&branch)
+                            .is_some_and(|rest| rest.starts_with('/'))
+                })
+            {
                 continue;
             }
             add_new(
@@ -2179,6 +2202,48 @@ mod add_tests {
             sparse: sparse.map(str::to_owned),
             taken,
         }
+    }
+
+    #[tokio::test]
+    async fn allocates_worktrees_around_ref_files_and_directories() {
+        for first_agent in [false, true] {
+            let primary = monorepo(if first_agent {
+                "agent-first"
+            } else {
+                "gui-first"
+            });
+            for agent in [first_agent, !first_agent] {
+                let mut request = params(&primary, None, vec![]);
+                if agent {
+                    request.branch_prefix = "momo/agent/".into();
+                } else {
+                    request.slug = "agent".into();
+                }
+                let result = add(request, Scope::detached()).await.unwrap();
+                assert_eq!(
+                    result.branch,
+                    if agent {
+                        "momo/agent/task"
+                    } else {
+                        "momo/agent-2"
+                    }
+                );
+            }
+        }
+        let primary = monorepo("existing-agent");
+        sh(&primary, &["branch", "momo/agent"]);
+        let mut request = params(&primary, None, vec![]);
+        request.branch_prefix = "momo/agent/".into();
+        assert_eq!(
+            add(request, Scope::detached()).await.unwrap().branch,
+            "momo/agent-task"
+        );
+        let primary = monorepo("blocked-prefix");
+        sh(&primary, &["branch", "momo"]);
+        let result = add(params(&primary, None, vec![]), Scope::detached())
+            .await
+            .unwrap();
+        assert_eq!(result.branch, "momo-task");
     }
 
     #[tokio::test]

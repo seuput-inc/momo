@@ -30,9 +30,10 @@ import { gitSync, initRepo } from "../local/git/test-repos";
 import { WORKTREE_COMMAND_BUDGETS_MS } from "../local/git/worktree";
 import { SchedulesCommandParams, SchedulesCreateParams } from "../remote/app-protocol";
 import type { ScheduleService } from "../schedules";
+import * as stock from "../stock-helper";
 import type { ClientWindow } from "../web/client-window";
 import { FileEditReports, type FileEdits, type FileEditTarget } from "../web/file-edit-reports";
-import { type AgentControlHostDeps, AgentControlRuntime, splitBranch } from "./host";
+import { type AgentControlHostDeps, AgentControlRuntime, relocateBot, splitBranch } from "./host";
 import type { ToolOutcome } from "./service";
 
 const ok = (data: unknown = {}): RpcResponse => ({ type: "response", success: true, data }) as RpcResponse;
@@ -310,6 +311,39 @@ function setup(
 }
 
 describe("AgentControlRuntime", () => {
+	it("checks every bot journal before a rename and bypasses stock for an empty bot", async () => {
+		const root = await fs.mkdtemp(path.join(os.tmpdir(), "momo-bot-move-"));
+		onTestFinished(() => fs.rm(root, { recursive: true, force: true }));
+		vi.stubEnv("PI_CODING_AGENT_DIR", root);
+		onTestFinished(() => {
+			vi.unstubAllEnvs();
+		});
+		const { deps } = setup();
+		const helper = vi.spyOn(stock, "stockHelperRequest").mockRejectedValue(new Error("omp unavailable"));
+		onTestFinished(() => helper.mockRestore());
+		const from = path.join(root, "old"),
+			to = path.join(root, "new");
+		for (const preflight of [true, false]) expect(await relocateBot(deps, from, to, [], preflight)).toEqual({});
+		const moveSession = vi.fn().mockRejectedValue(new Error("omp unavailable"));
+		const host = { ...deps, moveSession };
+		for (const id of ["direct:123", "cli-thread", path.join(root, "outside.jsonl")]) {
+			for (const preflight of [true, false])
+				await expect(relocateBot(host, from, to, [id], preflight)).rejects.toThrow("Not a movable");
+		}
+		const native = setup({
+			tabs: [{ tabId: "native", cwd: from, backend: { kind: "direct_api", provider: "open_ai" } }],
+		}).deps;
+		await expect(relocateBot(native, from, to, [], true)).rejects.toThrow("cannot be relocated");
+		expect(helper).not.toHaveBeenCalled();
+		expect(moveSession).not.toHaveBeenCalled();
+		const journal = path.join(root, "sessions", "first.jsonl");
+		await fs.mkdir(path.dirname(journal));
+		await fs.writeFile(journal, JSON.stringify({ type: "session", id: "first", cwd: from }));
+		await expect(relocateBot(host, from, to, [journal], true)).rejects.toThrow("omp unavailable");
+		expect(moveSession).not.toHaveBeenCalled();
+		await expect(relocateBot(host, from, to, [journal])).rejects.toThrow("omp unavailable");
+	});
+
 	it("does not delete a bot worker when stopping its turn fails", async () => {
 		const { runtime, deps } = setup();
 		vi.mocked(deps.stopSessionTurns).mockRejectedValue(new Error("still running"));

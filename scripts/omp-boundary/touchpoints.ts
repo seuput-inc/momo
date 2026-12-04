@@ -1968,6 +1968,8 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 			"@oh-my-pi/pi-coding-agent/session/session-storage",
 			"@oh-my-pi/pi-coding-agent/session/session-title-slot",
 			"@oh-my-pi/pi-coding-agent/session/session-manager",
+			"@oh-my-pi/pi-coding-agent/session/session-paths",
+			"sessionDirForCwd",
 			"@oh-my-pi/pi-utils",
 			"parseTitleSlotFromContent",
 			"tryAcquireSessionLease",

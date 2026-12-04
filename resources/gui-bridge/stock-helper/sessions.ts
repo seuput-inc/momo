@@ -1,10 +1,10 @@
 import { createHash } from "node:crypto";
-import { dirname, isAbsolute, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { loadOmpModule } from "../omp-package";
 import { PROMPT_ORIGIN_ENTRY } from "../prompt-origin-contracts";
 import { NO_TEXT_PROMPT } from "../session-list-contracts";
 import { mapImagePayloads } from "./image-payloads";
-import { assertSafeSessionForDelete, resolveSessionPathWithinRoot } from "./session-path";
+import { assertSafeSessionForDelete, canonicalLocalPath, resolveSessionPathWithinRoot } from "./session-path";
 
 /** The fields of stock's `SessionInfo` this helper reads; the rest pass through untouched. */
 interface StockSessionInfo {
@@ -320,6 +320,20 @@ export const methods: Record<string, (params: unknown) => Promise<unknown>> = {
 			if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) throw error;
 		}
 		return null;
+	},
+	"sessions.planMove": async params => {
+		const { sessionPath, sessionsRoot } = paths(params);
+		const cwd = typeof params === "object" && params !== null && "cwd" in params ? params.cwd : undefined;
+		if (!sessionPath || typeof cwd !== "string" || !isAbsolute(cwd) || !(await sessionHeaderId(sessionPath)))
+			throw new Error("Cannot move this stored session.");
+		const { sessionDirForCwd } = await loadOmpModule<{ sessionDirForCwd(cwd: string, root: string): string }>(
+			"pi-coding-agent/session/session-paths",
+			"sessionDirForCwd",
+		);
+		const file = join(sessionDirForCwd(canonicalLocalPath(cwd), sessionsRoot), basename(sessionPath));
+		if (!resolveSessionPathWithinRoot(file, sessionsRoot) || (await Bun.file(file).exists()))
+			throw new Error("The destination session path is unavailable.");
+		return file;
 	},
 	/**
 	 * Move a stored session (no live tab holds it) to another project folder:

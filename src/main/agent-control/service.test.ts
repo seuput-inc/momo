@@ -248,6 +248,8 @@ class FakeHost implements AgentControlHost {
 		if (!release) this.deletedStored.push({ path: session, device });
 	};
 	releaseFolder = async (_folder: string): Promise<void> => {};
+	restoreBotSession = async (session: string) => session;
+	restartBotTabs = () => {};
 	relocateBot = async (_from: string, _to: string, _sessions: string[]): Promise<Record<string, string>> => ({});
 	facts = new Map<string, BranchFacts>();
 	mergeResult: MergeOutcome = { merged: true, sha: "abc1234", summary: "2 files changed" };

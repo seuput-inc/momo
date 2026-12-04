@@ -736,6 +736,7 @@ fn peer_bot_routines_wait_for_this_hosts_window_and_replay_keeps_the_owners_choi
     }
     let original = bot.home.clone().unwrap();
     bot.moving = Some(crate::agentctl::journal::bots::FolderMove {
+        sessions: None,
         from: bot.folder.clone(),
         to: "/bots/new".into(),
     });

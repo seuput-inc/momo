@@ -8,8 +8,9 @@
  */
 
 import { access } from "node:fs/promises";
-import { basename, isAbsolute, posix, relative, resolve, sep } from "node:path";
+import { basename, isAbsolute, join, posix, relative, resolve, sep } from "node:path";
 import type { AutopilotAction, AutopilotStatus } from "../../../resources/gui-bridge/modes/autopilot-contracts";
+import { isWithinSessionsRoot } from "../../../resources/gui-bridge/stock-helper/session-path";
 import {
 	AGENT_CARD_PREFIX,
 	AGENT_CLOSED_CHILDREN_PREF,
@@ -70,6 +71,7 @@ import {
 } from "../../shared/rpc-types";
 import type { SessionSummary, VersionedSummaries } from "../../shared/session-summary";
 import type { FamilyEdits } from "../../shared/turn-edits";
+import { agentDir } from "../agent-paths";
 import type { HostBotsRoomPost, HostBotsUpdate } from "../bots";
 import { CoreError, core } from "../core/process";
 import { deletedSessions } from "../deleted-sessions";
@@ -91,6 +93,7 @@ import { SUPERVISOR_STOPPED_CODE } from "../setup/supervisor";
 import type { ControlTabInfo, SidecarPool, TabActivity } from "../sidecar-pool";
 import type { SidecarLike } from "../sidecar-types";
 import { nextSnowflake } from "../snowflake";
+import { stockHelperRequest } from "../stock-helper";
 import { recordTurnStop } from "../turn-stop-log";
 import { type ClientWindow, isWebWindow } from "../web/client-window";
 import type { FileEditReports, FileEditTarget } from "../web/file-edit-reports";
@@ -195,6 +198,70 @@ function tabsIn(pool: Pick<SidecarPool, "controlTabs">, folder: string) {
 		}
 	}
 	return [...tabs.values()];
+}
+
+export async function relocateBot(
+	deps: Pick<AgentControlHostDeps, "pool" | "moveSession" | "sessions">,
+	from: string,
+	to: string,
+	sessions: string[],
+	preflight = false,
+): Promise<Record<string, string>> {
+	const moveStored = deps.moveSession;
+	const rows = tabsIn(deps.pool, from);
+	if (rows.some(row => relative(from, row.cwd) || (row.backend && row.backend.kind !== "omp")))
+		throw new Error("A chat in this folder cannot be relocated.");
+	if (!preflight && rows.some(row => row.sessionPath && !sessions.includes(row.sessionPath)))
+		throw new Error("A chat changed after the folder move was checked.");
+	const moved: Record<string, string> = {};
+	let stored: SessionInfo[] | null = null;
+	for (const sessionPath of new Set([...sessions, ...rows.flatMap(row => row.sessionPath ?? [])])) {
+		if (!moveStored) throw new Error("Sessions cannot be moved on this computer.");
+		const sessionsRoot = join(agentDir(), "sessions");
+		if (!isWithinSessionsRoot(sessionPath, sessionsRoot)) throw new Error("Not a movable omp session.");
+		if (preflight) {
+			moved[sessionPath] = await stockHelperRequest<string>("sessions.planMove", {
+				sessionsRoot,
+				sessionPath,
+				cwd: to,
+			});
+			continue;
+		}
+		const exists = await access(sessionPath).then(
+			() => true,
+			(error: NodeJS.ErrnoException) => {
+				if (error.code === "ENOENT") return false;
+				throw error;
+			},
+		);
+		let file: string;
+		if (exists) {
+			file = await moveStored(sessionPath, to);
+		} else {
+			// A prior pass may have moved the journal before it updated the registry.
+			stored ??= (await deps.sessions?.list()) ?? [];
+			const name = basename(sessionPath);
+			const found = stored.filter(
+				info => info.cwd === to && basename(info.path) === name && name.endsWith(`_${info.id}.jsonl`),
+			);
+			if (found.length !== 1) throw new Error(`Cannot locate the moved session ${sessionPath} in ${to}.`);
+			file = found[0].path;
+			await access(file);
+		}
+		moved[sessionPath] = file;
+	}
+	if (preflight) {
+		if (new Set(Object.values(moved)).size !== Object.keys(moved).length)
+			throw new Error("Two sessions share a destination.");
+		return moved;
+	}
+	for (const [source, file] of Object.entries(moved)) {
+		const owner = deps.pool.sessionOwner(source);
+		if (owner) deps.pool.sidecarOf(owner.tabId)?.restart(to, file);
+	}
+	// A new chat there nobody wrote to yet holds no session: it starts again in `to`.
+	for (const row of rows) if (!row.sessionPath) deps.pool.sidecarOf(row.tabId)?.restart(to);
+	return moved;
 }
 
 /** What a session does now, by its summary (the one rows read); unknown before its omp is up. */
@@ -1664,44 +1731,20 @@ export class AgentControlRuntime {
 				)
 					throw new Error(`A chat started in ${folder} while it was being released.`);
 			},
-			relocateBot: async (from, to, sessions) => {
-				const moveStored = deps.moveSession;
-				if (!moveStored) throw new Error("Sessions cannot be moved on this computer.");
-				const rows = tabsIn(deps.pool, from).filter(row => !relative(from, row.cwd));
-				const moved: Record<string, string> = {};
-				let stored: SessionInfo[] | null = null;
-				for (const sessionPath of new Set([...sessions, ...rows.flatMap(row => row.sessionPath ?? [])])) {
-					const exists = await access(sessionPath).then(
-						() => true,
-						(error: NodeJS.ErrnoException) => {
-							if (error.code === "ENOENT") return false;
-							throw error;
-						},
-					);
-					let file: string;
-					if (exists) {
-						file = await moveStored(sessionPath, to);
-					} else {
-						// A prior pass may have moved the journal before it updated the registry.
-						stored ??= (await deps.sessions?.list()) ?? [];
-						const name = basename(sessionPath);
-						const found = stored.filter(
-							info => info.cwd === to && basename(info.path) === name && name.endsWith(`_${info.id}.jsonl`),
-						);
-						if (found.length !== 1) throw new Error(`Cannot locate the moved session ${sessionPath} in ${to}.`);
-						file = found[0].path;
-						await access(file);
-					}
-					moved[sessionPath] = file;
-				}
-				for (const [source, file] of Object.entries(moved)) {
-					const owner = deps.pool.sessionOwner(source);
-					if (owner) deps.pool.sidecarOf(owner.tabId)?.restart(to, file);
-				}
-				// A new chat there nobody wrote to yet holds no session: it starts again in `to`.
-				for (const row of rows) if (!row.sessionPath) deps.pool.sidecarOf(row.tabId)?.restart(to);
-				return moved;
+			restoreBotSession: async (session, cwd) => {
+				if (!deps.moveSession) throw new Error("Sessions cannot be moved on this computer.");
+				return deps.moveSession(session, cwd);
 			},
+			restartBotTabs: (from, to, folder, paths) => {
+				for (const root of [from, to]) {
+					for (const row of tabsIn(deps.pool, root)) {
+						if (relative(root, row.cwd)) continue;
+						const path = row.sessionPath;
+						deps.pool.sidecarOf(row.tabId)?.restart(folder, path ? (paths[path] ?? path) : undefined);
+					}
+				}
+			},
+			relocateBot: (from, to, sessions, preflight) => relocateBot(deps, from, to, sessions, preflight),
 			branchFacts: (worktree, device) =>
 				this.#git<BranchFacts>(device, GIT_METHODS.facts, { worktree: gitRef(worktree) }, () =>
 					branchFacts(worktree),

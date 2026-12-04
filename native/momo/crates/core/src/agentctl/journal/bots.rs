@@ -104,6 +104,8 @@ pub struct ChatPin {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct FolderMove {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sessions: Option<std::collections::HashMap<String, String>>,
     pub from: String,
     pub to: String,
 }
