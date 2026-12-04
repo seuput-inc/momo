@@ -16,6 +16,7 @@ use tokio::sync::{Mutex as AsyncMutex, mpsc};
 
 use super::auto_title::{SessionTitle, TitleCancel, TitleJob, TitleSource, TitleTarget, TitleTask};
 use crate::agent::speed::{self, SpeedMode, SpeedSupport};
+use crate::agent::types::streams_tool_arguments;
 use crate::agent::{
     AdapterRegistry, AgentAdapter, AgentCapabilities, AgentError, AgentEvent, AgentEventStream,
     AgentSession, ApprovalDecision, ApprovalMode, BackendId, DirectApiConfig, ResumeHandle,
@@ -1182,16 +1183,6 @@ impl AgentTranscriptBridge {
         }
         frames
     }
-}
-
-/// Whether `backend` announces a call ([`AgentEvent::ToolCallStarted`] without arguments) before its arguments stream
-/// and it runs: Claude Code's `tool_use` block and a direct API's do, and report the call again whole before it runs.
-/// Codex and Antigravity report a call as it starts running.
-fn streams_tool_arguments(backend: BackendId) -> bool {
-    matches!(
-        backend,
-        BackendId::ProviderCli(crate::agent::ProviderCliKind::ClaudeCode) | BackendId::DirectApi(_)
-    )
 }
 
 /// Level of the notice an adapter's [`AgentEvent::Error`] becomes: Antigravity's codes ending in `_notice`

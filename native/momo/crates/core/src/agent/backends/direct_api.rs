@@ -29,8 +29,9 @@ use url::{Host, Position, Url};
 use super::detect::{TurnCancelSlot, resolve_env_base_url_in};
 use crate::agent::adapter::{AgentAdapter, AgentSession, BoxFuture};
 use crate::agent::journal::{
-    JournalEntry, JournalHeader, JournalStore, accumulate_usage, format_direct_resume_id,
-    now_unix_ms, parse_direct_journal_id, sanitize_journal_id,
+    JournalEntry, JournalHeader, JournalStore, TurnCheckpoint, TurnCheckpointOutcome,
+    accumulate_usage, format_direct_resume_id, now_unix_ms, parse_direct_journal_id,
+    sanitize_journal_id,
 };
 use crate::agent::parsers::direct_sse::DirectSseParser;
 use crate::agent::speed::SpeedMode;
@@ -1554,8 +1555,58 @@ impl DirectSessionRuntime {
             timestamp_ms: now_unix_ms(),
             message_count,
             total_usage,
+            turn: None,
         };
         store.append_entry(&self.journal_id, &entry)
+    }
+
+    /// Writes one lifecycle record of the running turn (crash recovery, `journal::TurnCheckpoint`).
+    fn checkpoint_turn(&self, turn: TurnCheckpoint) -> Result<(), AgentError> {
+        let Some(store) = &self.journal_store else {
+            return Ok(());
+        };
+        let message_count = self
+            .history
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .len();
+        let entry = JournalEntry::Checkpoint {
+            seq: self.next_journal_seq(),
+            timestamp_ms: now_unix_ms(),
+            message_count,
+            total_usage: TokenUsage::default(),
+            turn: Some(turn),
+        };
+        store.append_entry(&self.journal_id, &entry)
+    }
+
+    /// Ends the running turn: its end is recorded first, then the lane hears it, so a crash in between replays an
+    /// ended turn (nothing to recover, nothing twice). A record that cannot be written is reported, and the turn still
+    /// ends; the next open closes it as interrupted.
+    async fn finish_turn(
+        &self,
+        tx: &mpsc::Sender<(Option<u64>, AgentEvent)>,
+        turn_gen: Option<u64>,
+        event: AgentEvent,
+    ) {
+        if let AgentEvent::TurnFinished { reason, .. } = &event
+            && let Err(error) = self.checkpoint_turn(TurnCheckpoint::Finished {
+                outcome: TurnCheckpointOutcome::from_finish(*reason),
+                recovered: false,
+            })
+        {
+            let _ = tx
+                .send((
+                    turn_gen,
+                    AgentEvent::Error {
+                        code: error.code().to_owned(),
+                        message: error.to_string(),
+                        retryable: false,
+                    },
+                ))
+                .await;
+        }
+        let _ = tx.send((turn_gen, event)).await;
     }
 
     fn record_provider_response_id(&self, response_id: &str) {
@@ -1848,7 +1899,7 @@ impl AgentAdapter for DirectApiAdapter {
 
             if let Some(store) = &journal_store {
                 if explicit_resume && store.exists(&journal_id)? {
-                    let snapshot = store.load_and_repair(&journal_id)?;
+                    let mut snapshot = store.load_and_repair(&journal_id)?;
                     if let Some(recorded_backend) = snapshot.backend
                         && recorded_backend != backend
                     {
@@ -1857,6 +1908,9 @@ impl AgentAdapter for DirectApiAdapter {
                             found: recorded_backend,
                         });
                     }
+                    // A turn a crash left open closes as interrupted: an executed call's confirmed result stays, a
+                    // started one without a result is marked unconfirmed, and nothing runs or is sent again.
+                    store.close_interrupted_turn(&mut snapshot)?;
                     initial_history = snapshot.messages;
                     initial_usage = snapshot.total_usage;
                     next_seq = snapshot.last_seq.saturating_add(1);
@@ -1976,6 +2030,11 @@ impl AgentAdapter for DirectApiAdapter {
                 input.prompt.clone(),
                 input.attachments.clone(),
             ))?;
+            runtime.checkpoint_turn(TurnCheckpoint::InputAccepted {
+                message_index: messages.len().saturating_sub(1),
+                turn_id: input.turn_id.clone(),
+                turn_gen: input.turn_gen,
+            })?;
 
             let effective_sub_provider = match &input.sub_provider_override {
                 Some(explicit) => explicit.clone(),
@@ -2085,8 +2144,9 @@ impl AgentAdapter for DirectApiAdapter {
                     let _ = forward_task.await;
 
                     let Some(round_result) = round_result else {
-                        let _ = tx
-                            .send((
+                        runtime_bg
+                            .finish_turn(
+                                &tx,
                                 my_gen,
                                 AgentEvent::TurnFinished {
                                     turn_id: input.turn_id.clone(),
@@ -2095,7 +2155,7 @@ impl AgentAdapter for DirectApiAdapter {
                                         runtime_bg.snapshot_resume_handle(),
                                     )),
                                 },
-                            ))
+                            )
                             .await;
                         break;
                     };
@@ -2162,7 +2222,7 @@ impl AgentAdapter for DirectApiAdapter {
                             reason: terminal_reason,
                             resume_handle: Some(Box::new(runtime_bg.snapshot_resume_handle())),
                         };
-                        let _ = tx.send((my_gen, final_event)).await;
+                        runtime_bg.finish_turn(&tx, my_gen, final_event).await;
                         break;
                     }
 
@@ -2177,8 +2237,9 @@ impl AgentAdapter for DirectApiAdapter {
                                 },
                             ))
                             .await;
-                        let _ = tx
-                            .send((
+                        runtime_bg
+                            .finish_turn(
+                                &tx,
                                 my_gen,
                                 AgentEvent::TurnFinished {
                                     turn_id: input.turn_id.clone(),
@@ -2187,7 +2248,7 @@ impl AgentAdapter for DirectApiAdapter {
                                         runtime_bg.snapshot_resume_handle(),
                                     )),
                                 },
-                            ))
+                            )
                             .await;
                         break;
                     }
@@ -2306,6 +2367,25 @@ impl AgentAdapter for DirectApiAdapter {
                         let (output, is_error) = if let Some(denied_json) = policy_denial {
                             (denied_json, true)
                         } else {
+                            // Recorded before it runs: a crash while it runs shows it interrupted, never runs it again.
+                            if let Err(error) =
+                                runtime_bg.checkpoint_turn(TurnCheckpoint::tool_started(
+                                    &call.call_id,
+                                    &call.name,
+                                    &call.arguments,
+                                ))
+                            {
+                                emit_turn_error(
+                                    &tx,
+                                    my_gen,
+                                    &error,
+                                    input.turn_id.clone(),
+                                    &runtime_bg,
+                                )
+                                .await;
+                                journal_failed = true;
+                                break;
+                            }
                             // The call is whole and runs now: its card turns from streaming to running.
                             let _ = tx
                                 .send((
@@ -2322,8 +2402,9 @@ impl AgentAdapter for DirectApiAdapter {
                                 _ = &mut cancel_rx => None,
                             };
                             let Some(exec_result) = exec_result else {
-                                let _ = tx
-                                    .send((
+                                runtime_bg
+                                    .finish_turn(
+                                        &tx,
                                         my_gen,
                                         AgentEvent::TurnFinished {
                                             turn_id: input.turn_id.clone(),
@@ -2332,7 +2413,7 @@ impl AgentAdapter for DirectApiAdapter {
                                                 runtime_bg.snapshot_resume_handle(),
                                             )),
                                         },
-                                    ))
+                                    )
                                     .await;
                                 cancelled = true;
                                 break;
@@ -2354,13 +2435,20 @@ impl AgentAdapter for DirectApiAdapter {
                                 },
                             ))
                             .await;
-                        if let Err(error) =
-                            runtime_bg.record_message(ConversationMessage::tool_result(
+                        let confirmed = TurnCheckpoint::tool_result(
+                            &call.call_id,
+                            Some(&call.name),
+                            &output,
+                            is_error,
+                        );
+                        if let Err(error) = runtime_bg
+                            .record_message(ConversationMessage::tool_result(
                                 call.call_id,
                                 call.name,
                                 output,
                                 is_error,
                             ))
+                            .and_then(|_| runtime_bg.checkpoint_turn(confirmed))
                         {
                             emit_turn_error(
                                 &tx,
@@ -2555,15 +2643,16 @@ async fn emit_turn_error(
             },
         ))
         .await;
-    let _ = tx
-        .send((
+    runtime
+        .finish_turn(
+            tx,
             turn_gen,
             AgentEvent::TurnFinished {
                 turn_id,
                 reason: TurnFinishReason::Error,
                 resume_handle: Some(Box::new(runtime.snapshot_resume_handle())),
             },
-        ))
+        )
         .await;
 }
 
@@ -3120,6 +3209,147 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(resumed.resume_handle(), Some(&handle));
+    }
+
+    /// Wave 1B: a Direct API turn writes its lifecycle records in order, and a crash while a tool ran reopens with that
+    /// call once, marked unconfirmed, without the model being asked again.
+    #[tokio::test]
+    async fn direct_api_turn_checkpoints_and_a_crash_mid_tool_resumes_without_rerunning() {
+        use crate::agent::journal::{
+            TurnCheckpoint, TurnCheckpointOutcome, UNCONFIRMED_TOOL_RESULT,
+        };
+
+        let ws = tempfile::tempdir().unwrap();
+        let journal_dir = tempfile::tempdir().unwrap();
+        fs::write(ws.path().join("note.txt"), "note\n").unwrap();
+        let round1 = concat!(
+            "event: message_start\n",
+            "data: {\"type\":\"message_start\",\"message\":{\"id\":\"m_c1\",\"model\":\"claude-sonnet-4-6\",\"usage\":{\"input_tokens\":5}}}\n\n",
+            "event: content_block_start\n",
+            "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"tu_c1\",\"name\":\"read_file\"}}\n\n",
+            "event: content_block_delta\n",
+            "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"path\\\":\\\"note.txt\\\"}\"}}\n\n",
+            "event: message_delta\n",
+            "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"tool_use\"},\"usage\":{\"output_tokens\":3}}\n\n",
+            "event: message_stop\n",
+            "data: {\"type\":\"message_stop\"}\n\n",
+        )
+        .to_owned();
+        let round2 = concat!(
+            "event: message_start\n",
+            "data: {\"type\":\"message_start\",\"message\":{\"id\":\"m_c2\",\"model\":\"claude-sonnet-4-6\",\"usage\":{\"input_tokens\":9}}}\n\n",
+            "event: content_block_delta\n",
+            "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"Done.\"}}\n\n",
+            "event: message_delta\n",
+            "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":2}}\n\n",
+            "event: message_stop\n",
+            "data: {\"type\":\"message_stop\"}\n\n",
+        )
+        .to_owned();
+        let transport = Arc::new(ScriptedSseTransport::new(vec![round1, round2]));
+        let adapter = DirectApiAdapter::new(
+            DirectApiProvider::Anthropic,
+            Arc::new(LocalToolExecutor::with_root(ws.path())),
+        )
+        .with_api_key("sk-ant-ckpt-test")
+        .with_journal_dir(journal_dir.path())
+        .with_transport(Arc::clone(&transport) as Arc<dyn SseTransport>);
+        let mut session = adapter
+            .start(SessionSpec::new("tab-ckpt", ws.path()))
+            .await
+            .unwrap();
+        let mut rx = session.take_events().unwrap();
+        let mut turn = TurnInput::text("Read note.txt");
+        turn.turn_id = Some("turn-9".to_owned());
+        turn.turn_gen = Some(9);
+        adapter.send_turn(&session, turn).await.unwrap();
+        while let Some(ev) = rx.recv().await {
+            if matches!(ev, AgentEvent::TurnFinished { .. }) {
+                break;
+            }
+        }
+        let handle = adapter.hibernate(&mut session).await.unwrap();
+
+        let store = JournalStore::new(journal_dir.path());
+        let path = store.path_for(&handle.native_id).unwrap();
+        let raw = fs::read_to_string(&path).unwrap();
+        let records: Vec<(usize, TurnCheckpoint)> = raw
+            .lines()
+            .enumerate()
+            .filter_map(
+                |(i, line)| match serde_json::from_str::<JournalEntry>(line).ok()? {
+                    JournalEntry::Checkpoint {
+                        turn: Some(turn), ..
+                    } => Some((i, turn)),
+                    _ => None,
+                },
+            )
+            .collect();
+        assert_eq!(records.len(), 4, "{records:?}");
+        assert!(
+            matches!(&records[0].1, TurnCheckpoint::InputAccepted { message_index: 0, turn_id: Some(id), turn_gen: Some(9) } if id == "turn-9")
+        );
+        assert!(
+            matches!(&records[1].1, TurnCheckpoint::ToolStarted { call_id, arguments, .. } if call_id == "tu_c1" && arguments["path"] == "note.txt")
+        );
+        assert!(
+            matches!(&records[2].1, TurnCheckpoint::ToolResult { call_id, is_error: false, .. } if call_id == "tu_c1")
+        );
+        assert!(matches!(
+            &records[3].1,
+            TurnCheckpoint::Finished {
+                outcome: TurnCheckpointOutcome::Completed,
+                recovered: false
+            }
+        ));
+
+        // The crash: everything after the tool's start record is lost, the last write torn.
+        let lines: Vec<&str> = raw.lines().collect();
+        let cut = lines[..=records[1].0].join("\n");
+        fs::write(
+            &path,
+            format!("{cut}\n{{\"type\":\"message\",\"seq\":77,\"mess"),
+        )
+        .unwrap();
+
+        let idle = Arc::new(ScriptedSseTransport::new(Vec::new()));
+        let reopened = DirectApiAdapter::new(
+            DirectApiProvider::Anthropic,
+            Arc::new(LocalToolExecutor::with_root(ws.path())),
+        )
+        .with_api_key("sk-ant-ckpt-test")
+        .with_journal_dir(journal_dir.path())
+        .with_transport(Arc::clone(&idle) as Arc<dyn SseTransport>);
+        for _ in 0..2 {
+            let session = reopened
+                .resume(handle.clone(), SessionSpec::new("tab-ckpt", ws.path()))
+                .await
+                .unwrap();
+            let messages = reopened.session_messages(&session).await;
+            let calls: Vec<&Value> = messages
+                .iter()
+                .flat_map(|m| m["content"].as_array().into_iter().flatten())
+                .filter(|block| block["type"] == "toolCall")
+                .collect();
+            assert_eq!(calls.len(), 1, "{messages:?}");
+            let results: Vec<&Value> = messages
+                .iter()
+                .filter(|m| m["role"] == "toolResult")
+                .collect();
+            assert_eq!(results.len(), 1);
+            assert_eq!(results[0]["toolCallId"], "tu_c1");
+            assert_eq!(results[0]["isError"], true);
+            assert_eq!(results[0]["content"][0]["text"], UNCONFIRMED_TOOL_RESULT);
+            assert_eq!(messages.last().unwrap()["stopReason"], "error");
+        }
+        assert!(
+            idle.captured().is_empty(),
+            "nothing is sent to the provider on resume"
+        );
+        assert_eq!(
+            fs::read_to_string(ws.path().join("note.txt")).unwrap(),
+            "note\n"
+        );
     }
 
     #[tokio::test]

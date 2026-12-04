@@ -2009,15 +2009,17 @@ impl CodexSessionRuntime {
         Ok(())
     }
 
-    fn record_user(
-        &self,
-        prompt: &str,
-        attachments: &[crate::agent::types::TurnAttachment],
-    ) -> Result<(), AgentError> {
+    /// Records the turn's input: the message, and the record that the turn began (crash recovery).
+    fn record_user(&self, input: &TurnInput) -> Result<(), AgentError> {
         self.transcript
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .record_user(prompt, attachments)
+            .record_user(
+                &input.prompt,
+                &input.attachments,
+                input.turn_id.as_deref(),
+                input.turn_gen,
+            )
     }
 
     fn observe_event(&self, event: &AgentEvent) -> Result<(), AgentError> {
@@ -2655,7 +2657,7 @@ impl AgentAdapter for CodexCliAdapter {
                 _ => None,
             };
             let my_gen = input.turn_gen;
-            runtime.record_user(&input.prompt, &input.attachments)?;
+            runtime.record_user(&input)?;
             let handoff = std::mem::take(
                 &mut *runtime
                     .pending_handoff_history
