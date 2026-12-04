@@ -209,6 +209,7 @@ import { setSetupApproval, WORKTREE_PREPARE_BUDGET_MS } from "./local/git/worktr
 import { removedModeRefusal } from "./local/modes";
 import { noteTypedPrompt } from "./local/prompt-origin";
 import { answerSessionLinks, onSessionLinksChanged, SessionLinksParams } from "./local/session-links";
+import { ompAccountCatalog } from "./local/settings";
 import type { LogWatcher } from "./log-watcher";
 import type { MacPermissions } from "./mac-permissions";
 import { type LocalMachine, type MachineServices, machineFor as pickMachine } from "./machine-services";
@@ -1776,23 +1777,7 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 					// R8 P2-12: Only mark catalog sync complete when a NON-EMPTY valid model list is
 					// actually persisted to Rust Core (never on empty arrays or failed saves)!
 					if (response?.success !== true || !Array.isArray(rawModels) || rawModels.length === 0) return;
-					const normalized = rawModels
-						.map(entry => {
-							if (!entry || typeof entry !== "object") return null;
-							const row = entry as Record<string, unknown>;
-							const id = typeof row.id === "string" ? row.id.trim() : "";
-							const provider = typeof row.provider === "string" ? row.provider.trim() : "";
-							if (!id || !provider) return null;
-							return {
-								id,
-								name: typeof row.name === "string" && row.name.trim() ? row.name.trim() : id,
-								provider,
-								subProvider: typeof row.subProvider === "string" ? row.subProvider : null,
-								reasoning: Boolean(row.reasoning),
-								contextWindow: typeof row.contextWindow === "number" ? row.contextWindow : null,
-							};
-						})
-						.filter((m): m is NonNullable<typeof m> => m !== null);
+					const normalized = ompAccountCatalog(rawModels);
 					if (normalized.length === 0) return;
 					const saved = await deps.accountsBridge.syncOmpModels(core(), normalized, reqAccountId);
 					if (saved) {

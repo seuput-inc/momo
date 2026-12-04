@@ -17,7 +17,7 @@ export const AccountModelRefSchema = z.object({
 	/** The role's speed tier; absent = Standard. Rust keeps it only where the model offers it (`accounts::store`). */
 	speed: z.optional(SpeedModeSchema),
 	/**
-	 * The role's reasoning effort, one of its model's `reasoningEfforts`; absent = the CLI's default. Rust keeps it only
+	 * The role's reasoning effort, a concrete level or `auto`; unset uses auto on an adjustable model. Rust keeps it only
 	 * where the model offers it (`accounts::store`) and opens the role's lane with it (`sidecar.open {effort}`).
 	 */
 	effort: z.optional(z.string()),

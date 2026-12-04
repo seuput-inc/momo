@@ -402,6 +402,7 @@ describe("CoordinatorModelPicker", () => {
 
 			const efforts = [...document.body.querySelectorAll("[data-thinking-option]")] as HTMLElement[];
 			expect(efforts.map(option => option.getAttribute("data-thinking-option"))).toEqual([
+				"auto",
 				"low",
 				"medium",
 				"high",
@@ -413,7 +414,7 @@ describe("CoordinatorModelPicker", () => {
 					?.getAttribute("data-thinking-option");
 			expect(heldEffort()).toBe("high");
 
-			await act(async () => efforts[3]?.click());
+			await act(async () => efforts[4]?.click());
 			expect(setThinkingLevel).toHaveBeenCalledWith("xhigh");
 			expect(heldEffort()).toBe("xhigh");
 			// The effort row is the label and the levels alone: no caption, no raw id line under the list.

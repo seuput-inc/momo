@@ -9,6 +9,7 @@
 import { z } from "zod";
 import { isClaudeKeyProvider } from "../../../resources/gui-bridge/claude-key-id";
 import type { ClaudeKeyAdditions } from "../../../resources/gui-bridge/claude-key-models";
+import type { AccountModelDescriptor } from "../../shared/accounts";
 import type {
 	AccountCredits,
 	AccountUsageState,
@@ -149,17 +150,7 @@ export async function cancelBrowserLogin(authorizationUrl: string): Promise<void
 	await core().call("remotebytes.signInCancel", { url: flow.url.href, state: flow.state });
 }
 
-export type OmpModelsCatalogObserver = (
-	models: Array<{
-		id: string;
-		name: string;
-		provider: string;
-		subProvider?: string | null;
-		reasoning?: boolean;
-		contextWindow?: number | null;
-	}>,
-	accountId?: string,
-) => void;
+export type OmpModelsCatalogObserver = (models: AccountModelDescriptor[], accountId?: string) => void;
 
 export type OmpModelsCatalogAccountResolver = (accountId?: string) => { id: string; label: string } | undefined;
 
@@ -277,24 +268,20 @@ function enrichCatalogModelsWithAccount(result: unknown, accountId?: string, inc
 	}
 }
 
-function notifyOmpModelsCatalog(result: unknown, accountId?: string): void {
-	if (!ompModelsCatalogObserver || !result || typeof result !== "object") return;
-	const rawModels = (result as { models?: unknown }).models;
-	if (!Array.isArray(rawModels) || rawModels.length === 0) return;
-	const parsed: Array<{
-		id: string;
-		name: string;
-		provider: string;
-		subProvider?: string | null;
-		reasoning?: boolean;
-		contextWindow?: number | null;
-	}> = [];
+/** Stock's model catalog carries its concrete effort list in thinking.efforts. */
+export function ompAccountCatalog(rawModels: unknown): AccountModelDescriptor[] {
+	if (!Array.isArray(rawModels)) return [];
+	const parsed: AccountModelDescriptor[] = [];
 	for (const entry of rawModels) {
 		if (!entry || typeof entry !== "object") continue;
 		const item = entry as Record<string, unknown>;
 		const id = typeof item.id === "string" ? item.id.trim() : "";
 		const provider = typeof item.provider === "string" ? item.provider.trim() : "";
 		if (!id || !provider || id === "@default") continue;
+		const efforts =
+			item.thinking && typeof item.thinking === "object" && "efforts" in item.thinking
+				? item.thinking.efforts
+				: undefined;
 		parsed.push({
 			id,
 			name: typeof item.name === "string" && item.name.trim() ? item.name.trim() : id,
@@ -302,9 +289,22 @@ function notifyOmpModelsCatalog(result: unknown, accountId?: string): void {
 			subProvider:
 				typeof item.subProvider === "string" && item.subProvider.trim() ? item.subProvider.trim() : provider,
 			reasoning: item.reasoning === true,
+			...(item.reasoning === true && Array.isArray(efforts)
+				? {
+						reasoningEfforts: efforts.filter(
+							(e): e is string => typeof e === "string" && e !== "auto" && e !== "",
+						),
+					}
+				: {}),
 			contextWindow: typeof item.contextWindow === "number" ? item.contextWindow : null,
 		});
 	}
+	return parsed;
+}
+
+function notifyOmpModelsCatalog(result: unknown, accountId?: string): void {
+	if (!ompModelsCatalogObserver || !result || typeof result !== "object" || !("models" in result)) return;
+	const parsed = ompAccountCatalog(result.models);
 	if (parsed.length > 0) ompModelsCatalogObserver(parsed, accountId);
 }
 

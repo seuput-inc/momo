@@ -696,6 +696,7 @@ pub struct TurnInput {
     /// `SessionSpec.speed`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub speed: Option<SpeedMode>,
+    /// Concrete effort for this request, or omitted for the backend default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
 }

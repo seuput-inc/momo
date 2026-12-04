@@ -43,12 +43,14 @@ mod messages;
 mod process;
 mod queue;
 mod queue_commands;
+mod single_shot;
 mod stop;
 mod stream;
 mod suggest;
 mod suggest_kept;
 #[cfg(test)]
 mod tests;
+mod thinking;
 mod wsl_boundary;
 mod wsl_lane;
 mod wsl_page;

@@ -2000,6 +2000,8 @@ export interface RpcSessionState {
 	thinkingLevel: ThinkingLevel | undefined;
 	/** Configured selector: "auto" while auto mode is active, else the effective level. */
 	thinkingConfigured?: ThinkingLevel | "auto";
+	/** Configured selector reported by stock omp. */
+	configuredThinkingLevel?: ThinkingLevel | "auto";
 	/** Levels the active model supports (empty = no reasoning); the picker must not offer unsupported values. */
 	availableThinkingLevels?: ThinkingLevel[];
 	isStreaming: boolean;

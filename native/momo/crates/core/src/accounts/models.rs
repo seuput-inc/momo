@@ -113,11 +113,28 @@ const EFFORT_LADDER: [&str; 9] = [
     "off", "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra",
 ];
 
-fn ladder_rank(level: &str) -> usize {
+pub(crate) fn ladder_rank(level: &str) -> usize {
     EFFORT_LADDER
         .iter()
         .position(|known| *known == level)
         .unwrap_or(EFFORT_LADDER.len())
+}
+
+pub(crate) fn supports_auto(levels: &[String]) -> bool {
+    let mut concrete = levels
+        .iter()
+        .filter(|l| l.as_str() != "auto" && !l.is_empty());
+    concrete
+        .next()
+        .is_some_and(|first| concrete.any(|other| other != first))
+}
+
+/// Stock RPC offers off alongside the model's reported efforts; only adjustable models get a role picker.
+pub(super) fn omp_picker_efforts(levels: &mut Vec<String>) {
+    levels.retain(|level| !level.is_empty() && level != "auto" && level != "off");
+    if supports_auto(levels) {
+        levels.insert(0, "off".into());
+    }
 }
 
 /// The family id and level of a row the catalog tagged as one effort of a family: its only effort is the suffix of

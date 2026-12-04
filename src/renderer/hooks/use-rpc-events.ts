@@ -690,6 +690,12 @@ export function useRpcEvents(heartbeatMs = 15_000): void {
 							break;
 						}
 						case "thinking_level_changed": {
+							const { nativeBackend, availableThinkingLevels } = useModelStore.getState();
+							const resolved = nativeBackend
+								? availableThinkingLevels.find(level => level === event.resolved)
+								: isThinkingLevel(event.resolved)
+									? event.resolved
+									: undefined;
 							const configured =
 								typeof event.configured === "string" &&
 								(event.configured === "auto" || isThinkingLevel(event.configured))
@@ -701,9 +707,7 @@ export function useRpcEvents(heartbeatMs = 15_000): void {
 							useModelStore.setState({
 								thinkingLevel: event.thinkingLevel,
 								thinkingConfigured: configured,
-								// Stock's auto classification names the effort it picked for this turn.
-								thinkingAutoResolved:
-									configured === "auto" && isThinkingLevel(event.resolved) ? event.resolved : undefined,
+								thinkingAutoResolved: configured === "auto" ? resolved : undefined,
 							});
 							break;
 						}

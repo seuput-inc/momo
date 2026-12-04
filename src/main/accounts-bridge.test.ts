@@ -1307,13 +1307,27 @@ describe("applyTabAccountSelection (Rust Core tabs.ipcPort.setSelection)", () =>
 			"acc_omp_1",
 		);
 		expect(failedSaved).toBe(false);
+		const { ompAccountCatalog } = await import("./local/settings");
+		const captured = vi.fn(async () => ({ result: { ok: true } }));
 		const okSaved = await syncBridge.syncOmpModels(
 			{
-				call: vi.fn(async () => ({ result: { ok: true } })),
+				call: captured,
 				on: () => () => {},
 			} as never,
-			[{ id: "claude-sonnet-4-6", name: "Sonnet", provider: "anthropic" }],
+			ompAccountCatalog([
+				{ id: "model", provider: "omp", reasoning: true, thinking: { efforts: ["low", "high"] } },
+				{ id: "unadjustable", provider: "omp", reasoning: true },
+			]),
 			"acc_omp_1",
+		);
+		expect(captured).toHaveBeenCalledWith(
+			"accounts.syncOmpModels",
+			expect.objectContaining({
+				models: [
+					expect.objectContaining({ reasoningEfforts: ["low", "high"] }),
+					expect.objectContaining({ reasoningEfforts: [] }),
+				],
+			}),
 		);
 		expect(okSaved).toBe(true);
 

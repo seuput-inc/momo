@@ -20,7 +20,12 @@
 import * as fs from "node:fs";
 import path from "node:path";
 import { ACCOUNTS_CHANGED, ipcBackendsEqual, ORCHESTRATION_CHANGED } from "../shared/account-channels";
-import { type AccountsListResponse, modelAnswersTo, type RegisteredAccount } from "../shared/accounts";
+import {
+	type AccountModelDescriptor,
+	type AccountsListResponse,
+	modelAnswersTo,
+	type RegisteredAccount,
+} from "../shared/accounts";
 import type { IpcAgentBackendId } from "../shared/ipc-types";
 import {
 	type AccountModelRef,
@@ -485,14 +490,7 @@ export class AccountsCoreBridge {
 	/** Refreshes `cachedModels` on the originating OMP account; returns `true` ONLY when non-empty models persisted cleanly. */
 	async syncOmpModels(
 		coreClient: CoreAccountsClient,
-		models: Array<{
-			id: string;
-			name: string;
-			provider: string;
-			subProvider?: string | null;
-			reasoning?: boolean;
-			contextWindow?: number | null;
-		}>,
+		models: AccountModelDescriptor[],
 		accountId?: string,
 	): Promise<boolean> {
 		if (models.length === 0) return false;
@@ -506,6 +504,7 @@ export class AccountsCoreBridge {
 					provider: m.provider,
 					subProvider: m.subProvider ?? null,
 					reasoning: Boolean(m.reasoning),
+					reasoningEfforts: m.reasoningEfforts ?? [],
 					contextWindow: m.contextWindow ?? null,
 				})),
 			});

@@ -2517,6 +2517,7 @@ export class SidecarManager extends EventEmitter {
 			const launchModel = ask.model ?? this.#options.model;
 			const launch: OmpLaunch = {
 				open: ask.open,
+				effort: this.#options.effort,
 				...(bridgeDir && ask.bridgeAddress ? { bridge: { dir: bridgeDir, address: ask.bridgeAddress } } : {}),
 				...(launchModel ? { model: launchModel } : {}),
 				builtin: this.#builtinMcp,

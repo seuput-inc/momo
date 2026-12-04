@@ -7,7 +7,8 @@ use std::time::Instant;
 use serde_json::{Value, json};
 use tokio::sync::watch;
 
-use super::super::suggest::{self, Failure, Own};
+use super::super::single_shot::{self, Failure, Own};
+use super::super::suggest;
 use super::super::suggest_kept;
 use super::{Lane, Msg, now_ms, value_frame};
 use crate::agent::{AgentEvent, TurnFinishReason};
@@ -219,10 +220,11 @@ impl Lane {
         };
         let moment = self.suggest.moment;
         self.suggest.asked = Some(moment);
-        let helper = match suggest::helper(
+        let helper = match single_shot::helper(
             &agent.effective_registry(),
             &agent.accounts(),
             own,
+            false,
             std::env::temp_dir(),
         ) {
             Ok(helper) => helper,
@@ -242,7 +244,7 @@ impl Lane {
         let timeout = self.suggest_timeout;
         tokio::spawn(async move {
             let started = Instant::now();
-            let result = suggest::generate(helper, prompt, cancelled, timeout)
+            let result = single_shot::generate(helper, prompt, cancelled, timeout)
                 .await
                 .map(|reply| suggest::candidates(&reply, &history));
             let ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
@@ -342,6 +344,7 @@ mod tests {
     /// How the fake backend answers a one-off request.
     #[derive(Clone, Copy)]
     enum Answer {
+        Level,
         Lines,
         Error,
         Never,
@@ -354,6 +357,7 @@ mod tests {
         answer: Answer,
         specs: Mutex<Vec<SessionSpec>>,
         prompts: Mutex<Vec<String>>,
+        efforts: Mutex<Vec<Option<String>>>,
         stops: Mutex<u32>,
         /// The ids of the sessions stopped, in order.
         stopped: Mutex<Vec<String>>,
@@ -368,6 +372,7 @@ mod tests {
                 answer,
                 specs: Mutex::new(Vec::new()),
                 prompts: Mutex::new(Vec::new()),
+                efforts: Mutex::default(),
                 stops: Mutex::new(0),
                 stopped: Mutex::new(Vec::new()),
                 senders: Mutex::new(Vec::new()),
@@ -416,12 +421,17 @@ mod tests {
         ) -> BoxFuture<'a, Result<(), AgentError>> {
             Box::pin(async move {
                 self.prompts.lock().unwrap().push(input.prompt.clone());
+                self.efforts.lock().unwrap().push(input.effort.clone());
                 self.sent.notify_one();
                 let tx = self.senders.lock().unwrap().last().cloned().unwrap();
                 match self.answer {
-                    Answer::Lines => {
-                        for text in ["테스트 돌려줘\n", "1. PR 열어줘\n", "로그 보여줘"]
-                        {
+                    Answer::Lines | Answer::Level => {
+                        let lines: &[&str] = if matches!(self.answer, Answer::Level) {
+                            &["high"]
+                        } else {
+                            &["테스트 돌려줘\n", "1. PR 열어줘\n", "로그 보여줘"]
+                        };
+                        for &text in lines {
                             let _ = tx
                                 .send(AgentEvent::TextDelta {
                                     text: text.into(),
@@ -514,6 +524,163 @@ mod tests {
             omp,
             _accounts: dir,
         }
+    }
+
+    fn judge_rig(answer: Answer, light: bool) -> Rig {
+        let mut rig = rig_with(
+            BackendId::ProviderCli(ProviderCliKind::Codex),
+            answer,
+            |dir| {
+                let mut models = vec![
+                    json!({"id":"model-x","name":"Target","provider":"openai","reasoningEfforts":["high","low"]}),
+                ];
+                if light {
+                    models.push(json!({"id":"family-mini","name":"Mini","provider":"openai","reasoningEfforts":["minimal","high"]}));
+                }
+                let reg = crate::accounts::AccountRegistry::new(dir);
+                std::fs::create_dir_all(dir.join("accounts/codex/fixture")).unwrap();
+                std::fs::write(reg.accounts_file(), json!({"version":2,"revision":0,"accounts":[{
+                "id":"codex","kind":"provider_cli","backend":{"kind":"provider_cli","provider":"codex"},"label":"Codex","enabled":true,
+                "storageSpec":{"kind":"managed_cli_home","isolated":true,"relative_dir":"codex/fixture","env_var":"CODEX_HOME","secret_ref":"codex"},
+                "status":{"state":"ready"},"createdAtMs":1,"updatedAtMs":1,"cachedModels":models}]}).to_string()).unwrap();
+            },
+        );
+        rig.lane.agent.account_id = Some("codex".into());
+        rig.lane.agent.clamp_model_options();
+        rig
+    }
+
+    #[tokio::test]
+    async fn user_turn_judges_with_lightweight_or_own_model_and_delivers_only_concrete_effort() {
+        for light in [true, false] {
+            let mut rig = judge_rig(Answer::Level, light);
+            let lane = &mut rig.lane;
+            lane.agent
+                .dispatch_command(
+                    r#"{"type":"prompt","message":"debug the intermittent deadlock","turnId":"t"}"#,
+                    &lane.tab,
+                    &lane.cwd,
+                    2,
+                    lane.generation,
+                    0,
+                    lane.inbox.clone(),
+                    &mut None,
+                )
+                .unwrap();
+            let done = rig.rx.recv().await.unwrap();
+            assert!(matches!(&done, Msg::AgentJudged(_)));
+            lane.handle(done);
+            tokio::time::timeout(Duration::from_secs(10), async {
+                while rig.fake.efforts.lock().unwrap().len() < 2 {
+                    rig.fake.sent.notified().await;
+                }
+            })
+            .await
+            .unwrap();
+            let specs = rig.fake.specs.lock().unwrap();
+            assert_eq!(
+                specs[0].model.as_deref(),
+                Some(if light { "family-mini" } else { "model-x" })
+            );
+            assert!(specs[0].ephemeral && specs[0].disable_tools);
+            assert_eq!(
+                rig.fake.efforts.lock().unwrap().as_slice(),
+                &[
+                    Some(if light { "minimal" } else { "low" }.into()),
+                    Some("high".into())
+                ]
+            );
+            assert_eq!(lane.agent.thinking_configured.as_deref(), Some("auto"));
+            assert_eq!(lane.agent.thinking_level.as_deref(), Some("high"));
+            assert!(!lane.agent.start_judge(
+                &json!({"message":"again","turnId":"t"}),
+                3,
+                1,
+                lane.inbox.clone(),
+                &mut None
+            ));
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn failed_or_late_judgment_keeps_previous_effort_or_omits_it() {
+        for (answer, prior) in [
+            (Answer::Never, Some("low")),
+            (Answer::Error, None),
+            (Answer::Lines, Some("unsupported")),
+        ] {
+            let mut rig = judge_rig(answer, true);
+            let lane = &mut rig.lane;
+            lane.agent.thinking_level = prior.map(str::to_owned);
+            assert!(lane.agent.start_judge(
+                &json!({"message":"task"}),
+                2,
+                1,
+                lane.inbox.clone(),
+                &mut None
+            ));
+            rig.fake.sent.notified().await;
+            let start = tokio::time::Instant::now();
+            let Msg::AgentJudged(done) = rig.rx.recv().await.unwrap() else {
+                panic!("judge result")
+            };
+            if matches!(answer, Answer::Never) {
+                assert_eq!(start.elapsed(), Duration::from_secs(4));
+            }
+            assert!(lane.agent.finish_judge(&done));
+            assert_eq!(
+                lane.agent.thinking_level.as_deref(),
+                prior.filter(|p| *p == "low")
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn shortcuts_skip_helper_and_stale_answers_never_replace_a_new_selection() {
+        let mut rig = judge_rig(Answer::Never, true);
+        let lane = &mut rig.lane;
+        for (keyword, level) in [("Please ULTRATHINK!", "high"), ("chillax", "low")] {
+            assert!(lane.agent.start_judge(
+                &json!({"message":keyword}),
+                2,
+                1,
+                lane.inbox.clone(),
+                &mut None
+            ));
+            let Msg::AgentJudged(done) = rig.rx.recv().await.unwrap() else {
+                panic!("judge result")
+            };
+            assert!(lane.agent.finish_judge(&done));
+            assert_eq!(lane.agent.thinking_level.as_deref(), Some(level));
+        }
+        assert_eq!(rig.fake.started(), 0);
+        assert!(lane.agent.start_judge(
+            &json!({"message":"ultrathinking"}),
+            3,
+            1,
+            lane.inbox.clone(),
+            &mut None
+        ));
+        rig.fake.sent.notified().await;
+        lane.agent
+            .dispatch_command(
+                r#"{"type":"set_thinking_level","level":"high"}"#,
+                &lane.tab,
+                &lane.cwd,
+                4,
+                1,
+                0,
+                lane.inbox.clone(),
+                &mut None,
+            )
+            .unwrap();
+        let Msg::AgentJudged(done) = rig.rx.recv().await.unwrap() else {
+            panic!("judge result")
+        };
+        assert!(lane.agent.finish_judge(&done));
+        assert_eq!(lane.agent.thinking_level.as_deref(), Some("high"));
+        assert_eq!(lane.agent.thinking_configured.as_deref(), Some("high"));
+        assert!(!lane.agent.finish_judge(&done));
     }
 
     fn finished() -> AgentEvent {
@@ -1029,6 +1196,40 @@ mod tests {
                 "reasoning": true, "reasoningEfforts": ["low", "high"]}],
             "status": {"state": state}, "createdAtMs": 1, "updatedAtMs": 1
         })
+    }
+
+    #[tokio::test]
+    async fn configured_fast_helper_takes_precedence_and_never_classifies_itself() {
+        let rig = rig_with(
+            BackendId::ProviderCli(ProviderCliKind::ClaudeCode),
+            Answer::Never,
+            |dir| {
+                fast_helper_on(
+                    dir,
+                    omp_account("ready"),
+                    "anthropic/claude-haiku-4-5",
+                    Some("auto"),
+                );
+            },
+        );
+        let agent = &rig.lane.agent;
+        let helper = single_shot::helper(
+            &agent.effective_registry(),
+            &agent.accounts(),
+            Own {
+                backend: agent.backend,
+                model: agent.model.clone(),
+                account_id: None,
+                sub_provider: None,
+                isolated_env: Default::default(),
+                direct_api: None,
+            },
+            true,
+            std::env::temp_dir(),
+        )
+        .unwrap();
+        assert_eq!(helper.spec.backend, Some(BackendId::Omp));
+        assert_eq!(helper.spec.effort.as_deref(), Some("off"));
     }
 
     /// A fast helper role on an OMP account runs the request on that account's omp (with its effort), never on the

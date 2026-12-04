@@ -1,7 +1,6 @@
 /**
- * A role's effort select: Default plus the levels its model reports, shown only for a model with a choice and never on
- * an OMP account. A role saved on an Antigravity effort row (`gemini-4-neon-high`) shows that level, and every pick
- * saves the family row with the chosen `effort` (none for Default), so the legacy suffix never implies a level again.
+ * A role's effort select: Auto plus the levels its model reports, shown only for a model with a choice. A role saved on an Antigravity effort row (`gemini-4-neon-high`) shows that level, and every pick
+ * saves the family row with the chosen `effort` (including Auto), so the legacy suffix never implies a level again.
  */
 
 import { parseHTML } from "linkedom";
@@ -82,19 +81,24 @@ async function pick(select: HTMLSelectElement, value: string): Promise<void> {
 }
 
 describe("RoleEffortChoice", () => {
-	it("offers a choice only for a model with several levels, never on an OMP account", () => {
+	it("offers a choice only for a model with several levels across account types", () => {
 		expect(roleEffortOptions([agy], { accountId: "acct_agy", modelId: "gemini-4-neon" })).toEqual([
+			"auto",
 			"low",
 			"medium",
 			"high",
 			"xhigh",
 		]);
 		expect(roleEffortOptions([agy], { accountId: "acct_agy", modelId: "gemini-4-flash" })).toEqual([]);
-		expect(roleEffortOptions([omp], { accountId: "acct_omp", modelId: "claude-opus-5" })).toEqual([]);
+		expect(roleEffortOptions([omp], { accountId: "acct_omp", modelId: "claude-opus-5" })).toEqual([
+			"auto",
+			"low",
+			"high",
+		]);
 		expect(roleEffortOptions([agy], null)).toEqual([]);
 	});
 
-	it("reads a role's effort, or the level a legacy effort-row id named, and Default when it has none", async () => {
+	it("reads a role's effort, or the level a legacy effort-row id named, and Auto when it has none", async () => {
 		const read = async (value: { modelId: string; effort?: string }) => {
 			const node = await mount(
 				<RoleEffortChoice
@@ -111,10 +115,10 @@ describe("RoleEffortChoice", () => {
 		};
 		expect(await read({ modelId: "gemini-4-neon", effort: "xhigh" })).toEqual({ attr: "xhigh", value: "xhigh" });
 		expect(await read({ modelId: "gemini-4-neon-high" })).toEqual({ attr: "high", value: "high" });
-		expect(await read({ modelId: "gemini-4-neon" })).toEqual({ attr: "default", value: "" });
+		expect(await read({ modelId: "gemini-4-neon" })).toEqual({ attr: "auto", value: "auto" });
 	});
 
-	it("saves the family row with the picked effort, and Default without one", async () => {
+	it("saves the family row with the picked effort, and stores Auto explicitly", async () => {
 		const onChange = vi.fn();
 		const node = await mount(
 			<RoleEffortChoice
@@ -127,7 +131,7 @@ describe("RoleEffortChoice", () => {
 		const select = node.querySelector("[data-role-effort]") as HTMLSelectElement;
 		expect(select.getAttribute("aria-label")).toBe("Review · Thinking level");
 		expect([...select.querySelectorAll("option")].map(option => option.textContent)).toEqual([
-			"Default",
+			"Auto",
 			"Low",
 			"Medium",
 			"High",
@@ -141,12 +145,13 @@ describe("RoleEffortChoice", () => {
 			speed: "standard",
 			effort: "xhigh",
 		});
-		await pick(select, "");
+		await pick(select, "auto");
 		expect(onChange).toHaveBeenLastCalledWith({
 			accountId: "acct_agy",
 			modelId: "gemini-4-neon",
 			subProvider: null,
 			speed: "standard",
+			effort: "auto",
 		});
 	});
 });

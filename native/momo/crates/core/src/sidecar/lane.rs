@@ -488,6 +488,15 @@ pub enum Msg {
         answer: Option<TitleAnswer>,
     },
     /// A prompt-suggestion request of a tab on another backend ended (`lane_suggest.rs`).
+    AgentSteerReplacement {
+        request: Value,
+        generation: u64,
+        turn_gen: u64,
+        epoch: u64,
+        seq: u64,
+        reply: Option<StockReply>,
+    },
+    AgentJudged(Box<super::thinking::Judged>),
     AgentSuggestDone(Box<lane_suggest::SuggestDone>),
     AgentApprovalModeDone {
         generation: u64,
@@ -1640,6 +1649,52 @@ impl Lane {
                 title,
                 answer,
             } => self.on_agent_title(epoch, force, title, answer),
+            Msg::AgentSteerReplacement {
+                request,
+                generation,
+                turn_gen,
+                epoch,
+                seq,
+                mut reply,
+            } => {
+                if !self.is_live(generation)
+                    || self.agent.current_turn_gen() != turn_gen
+                    || self.agent.judge.epoch != epoch
+                {
+                    if let Some(r) = reply {
+                        let _ = r.send(Err(Fault::new("busy", "Steer was superseded")));
+                    }
+                } else if !self.agent.start_judge(
+                    &request,
+                    seq,
+                    generation,
+                    self.inbox.clone(),
+                    &mut reply,
+                ) {
+                    self.dispatch_held_turn(request, seq, reply);
+                }
+            }
+            Msg::AgentJudged(mut done) => {
+                if !self.is_live(done.generation) || !self.agent.finish_judge(&done) {
+                    if let Some(reply) = done.reply.take() {
+                        let _ = reply.send(Err(Fault::new("superseded", "Turn was superseded")));
+                    }
+                } else {
+                    if self.agent.thinking_configured.as_deref() == Some("auto") {
+                        let mut frame =
+                            json!({"type":"thinking_level_changed","configured":"auto"});
+                        if let Some(level) = &self.agent.thinking_level {
+                            frame["thinkingLevel"] = json!(level);
+                            frame["resolved"] = json!(level);
+                        }
+                        self.emit_frame(value_frame(&frame), None);
+                    }
+                    if let Some(handle) = self.agent.take_changed_handle() {
+                        self.emit("sidecar.resumeHandle", json!({"resumeHandle":handle}));
+                    }
+                    self.dispatch_held_turn(done.request, done.seq, done.reply);
+                }
+            }
             Msg::AgentSuggestDone(done) => self.on_suggest_done(*done),
             Msg::AgentApprovalModeDone {
                 generation,
@@ -2626,6 +2681,30 @@ impl Lane {
                     self.on_agent_command_done(generation, sr.seq, sr.reply, Err(fault));
                 }
             }
+        }
+    }
+
+    fn dispatch_held_turn(&mut self, request: Value, seq: u64, mut reply: Option<StockReply>) {
+        if reply.as_ref().is_some_and(StockReply::is_closed) {
+            return;
+        }
+        let result = self.agent.dispatch_request(
+            &request,
+            &self.tab,
+            &self.cwd,
+            seq,
+            self.generation,
+            now_ms(),
+            self.inbox.clone(),
+            &mut reply,
+            false,
+        );
+        match result {
+            Ok(DispatchOutcome::Deferred) => {}
+            Ok(DispatchOutcome::Immediate(value)) => {
+                self.on_agent_command_done(self.generation, seq, reply, Ok(value))
+            }
+            Err(fault) => self.on_agent_command_done(self.generation, seq, reply, Err(fault)),
         }
     }
 

@@ -608,6 +608,9 @@ impl AgentAdapter for ClaudeCliAdapter {
                 CLAUDE_ENV_REMOVE,
             );
 
+            if input.effort.is_some() {
+                cmd.env_remove("CLAUDE_CODE_EFFORT_LEVEL");
+            }
             let (mut child, mut process_tree) = spawn_cli_child(
                 &mut cmd,
                 "claude CLI",
@@ -1070,7 +1073,10 @@ mod tests {
             let path = dir.path().join("fake-claude-eph.cmd");
             std::fs::write(
                 &path,
-                format!("@echo off\r\ntype \"{}\"\r\n", ndjson_path.display()),
+                format!(
+                    "@echo off\r\nif defined CLAUDE_CODE_EFFORT_LEVEL exit /b 1\r\ntype \"{}\"\r\n",
+                    ndjson_path.display()
+                ),
             )
             .unwrap();
             path
@@ -1082,7 +1088,7 @@ mod tests {
             let escaped = ndjson_path.display().to_string().replace('\'', "'\''");
             std::fs::write(
                 &path,
-                format!("#!/bin/sh\ncat >/dev/null\ncat '{escaped}'\n"),
+                format!("#!/bin/sh\ntest -z \"$CLAUDE_CODE_EFFORT_LEVEL\" || exit 1\ncat >/dev/null\ncat '{escaped}'\n"),
             )
             .unwrap();
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -1092,12 +1098,13 @@ mod tests {
         let mut spec = SessionSpec::new("momo-suggest-1", dir.path());
         spec.ephemeral = true;
         spec.disable_tools = true;
+        spec.env
+            .insert("CLAUDE_CODE_EFFORT_LEVEL".into(), "max".into());
+        let mut turn = TurnInput::text("suggest");
+        turn.effort = Some("low".into());
         let mut session = adapter.start(spec).await.unwrap();
         let mut rx = session.take_events().unwrap();
-        adapter
-            .send_turn(&session, TurnInput::text("suggest"))
-            .await
-            .unwrap();
+        adapter.send_turn(&session, turn).await.unwrap();
         let mut text = String::new();
         while let Some(ev) = tokio::time::timeout(std::time::Duration::from_secs(15), rx.recv())
             .await

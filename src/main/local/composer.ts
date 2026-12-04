@@ -139,7 +139,7 @@ export const handlers: Record<string, LocalHandler> = {
 			cwd: canonicalCwd(extras?.cwd ?? ctx.cwd),
 			...(extras?.claudeApiRoute && { claudeApiRoute: extras.claudeApiRoute }),
 			autoRetryEnabled: extras?.autoRetryEnabled ?? true,
-			thinkingConfigured: extras?.thinkingConfigured ?? state.thinkingLevel,
+			thinkingConfigured: extras?.thinkingConfigured ?? state.configuredThinkingLevel ?? state.thinkingLevel,
 			availableThinkingLevels: reasoningLevels(levels?.levels),
 			prewalkArmed: extras?.prewalkArmed ?? false,
 			agentsPaused: extras?.agentsPaused ?? false,

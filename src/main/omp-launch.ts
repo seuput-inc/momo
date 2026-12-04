@@ -117,6 +117,7 @@ export interface OmpLaunch {
 	readonly bridge?: { readonly dir: string; readonly address: string };
 	/** `--model` for a boot that failed on its model (sidecar.ts `#bootModelFallback`, `#noModelBoot`). */
 	readonly model?: string;
+	readonly effort?: string;
 	readonly builtin: BuiltinLaunch;
 	/** The person's own flags (the extraFlags seam and the workspace's launch profile). */
 	readonly userFlags: readonly string[];
@@ -145,6 +146,7 @@ export function ompArgs(launch: OmpLaunch): string[] {
 	if (launch.model) args.push("--model", launch.model);
 	if (bridge) args.push("-e", join(bridge.dir, BRIDGE_ENTRY));
 	args.push(...launch.builtin.args, ...stripDenylistedFlags([...launch.userFlags]));
+	if (launch.effort && open === "new") args.push("--thinking", launch.effort);
 	return args;
 }
 
