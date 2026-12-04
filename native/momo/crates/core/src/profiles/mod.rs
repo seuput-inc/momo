@@ -224,7 +224,18 @@ pub fn key_for(path: &str, windows: bool) -> String {
     key
 }
 
+/// A project folder's key on this computer. On Unix an existing folder is keyed by its real path, as the app lists a
+/// folder since v0.7.5 (`canonicalCwd`): v0.7.4 stored `/tmp/x` as the person reached it, and the `/private/tmp/x`
+/// the app sends now must still be that profile's, never a second folder another profile could claim. A missing or
+/// unreadable folder keeps its path; Windows keeps the spelling (`canonicalCwd` does not resolve there).
 fn key(path: &str) -> String {
+    #[cfg(unix)]
+    if Path::new(path).is_absolute()
+        && let Ok(real) = std::fs::canonicalize(path)
+        && let Some(real) = real.to_str()
+    {
+        return key_for(real, false);
+    }
     key_for(path, cfg!(windows))
 }
 
