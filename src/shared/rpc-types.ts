@@ -1999,6 +1999,12 @@ export interface RpcSessionState {
 	/** Levels the active model supports (empty = no reasoning); the picker must not offer unsupported values. */
 	availableThinkingLevels?: ThinkingLevel[];
 	isStreaming: boolean;
+	/**
+	 * Momo's own, from a non-omp lane while its turn runs: the calls running now. A step's other calls without a
+	 * result have not started (they run one at a time), so a window that opens the tab mid-turn shows them waiting.
+	 * Absent from stock omp, whose unanswered trailing calls all run.
+	 */
+	runningToolCallIds?: string[];
 	isCompacting: boolean;
 	steeringMode: "all" | "one-at-a-time";
 	followUpMode: "all" | "one-at-a-time";
@@ -2600,6 +2606,8 @@ export interface AgentMessage {
 	stopReason?: string;
 	errorMessage?: string;
 	errorId?: number;
+	/** Stock's mark on an error its auto-retry answered past (`"recovered"`): the turn went on and did not fail. */
+	retryRecovery?: { status?: string };
 	timestamp?: string | number;
 	command?: string;
 	code?: string;

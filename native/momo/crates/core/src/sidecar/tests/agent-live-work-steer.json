@@ -1,0 +1,325 @@
+[
+  {
+    "type": "agent_start",
+    "sessionId": "direct:s4"
+  },
+  {
+    "type": "turn_start"
+  },
+  {
+    "type": "message_start",
+    "message": {
+      "role": "user",
+      "entryId": "direct:s4:e-1",
+      "content": [
+        {
+          "type": "text",
+          "text": "빌드를 돌려줘"
+        }
+      ],
+      "timestamp": 1800000200000
+    }
+  },
+  {
+    "type": "message_end",
+    "message": {
+      "role": "user",
+      "entryId": "direct:s4:e-1",
+      "content": [
+        {
+          "type": "text",
+          "text": "빌드를 돌려줘"
+        }
+      ],
+      "timestamp": 1800000200000
+    }
+  },
+  {
+    "type": "message_start",
+    "messageId": "agent-anthropic-1-1",
+    "message": {
+      "role": "assistant",
+      "content": [],
+      "timestamp": 1800000200001,
+      "entryId": "direct:s4:e-2"
+    }
+  },
+  {
+    "type": "message_update",
+    "messageId": "agent-anthropic-1-1",
+    "message": {
+      "role": "assistant",
+      "timestamp": 1800000200001
+    },
+    "assistantMessageEvent": {
+      "type": "toolcall_delta",
+      "contentIndex": 0,
+      "delta": "",
+      "partial": {
+        "role": "assistant",
+        "timestamp": 1800000200001,
+        "content": [
+          {
+            "type": "toolCall",
+            "id": "call_build",
+            "name": "run_command",
+            "arguments": {}
+          }
+        ]
+      }
+    }
+  },
+  {
+    "type": "message_update",
+    "messageId": "agent-anthropic-1-1",
+    "message": {
+      "role": "assistant",
+      "timestamp": 1800000200001
+    },
+    "assistantMessageEvent": {
+      "type": "toolcall_delta",
+      "contentIndex": 0,
+      "delta": "{\"command\":\"bun run build\"}",
+      "partial": {
+        "role": "assistant",
+        "timestamp": 1800000200001,
+        "content": [
+          {
+            "type": "toolCall",
+            "id": "call_build",
+            "name": "run_command",
+            "arguments": {}
+          }
+        ]
+      }
+    }
+  },
+  {
+    "type": "message_end",
+    "messageId": "agent-anthropic-1-1",
+    "message": {
+      "role": "assistant",
+      "content": [
+        {
+          "type": "toolCall",
+          "id": "call_build",
+          "name": "run_command",
+          "arguments": {
+            "command": "bun run build"
+          }
+        }
+      ],
+      "timestamp": 1800000200001,
+      "entryId": "direct:s4:e-2",
+      "stopReason": "toolUse"
+    }
+  },
+  {
+    "type": "tool_execution_start",
+    "toolCallId": "call_build",
+    "toolName": "run_command",
+    "args": {
+      "command": "bun run build"
+    }
+  },
+  {
+    "type": "tool_execution_end",
+    "toolCallId": "call_build",
+    "toolName": "run_command",
+    "result": {
+      "content": [
+        {
+          "type": "text",
+          "text": "built"
+        }
+      ]
+    },
+    "isError": false
+  },
+  {
+    "type": "message_start",
+    "message": {
+      "role": "toolResult",
+      "entryId": "direct:s4:e-3",
+      "toolCallId": "call_build",
+      "toolName": "run_command",
+      "content": [
+        {
+          "type": "text",
+          "text": "built"
+        }
+      ],
+      "isError": false,
+      "timestamp": 1800000200004
+    }
+  },
+  {
+    "type": "message_end",
+    "message": {
+      "role": "toolResult",
+      "entryId": "direct:s4:e-3",
+      "toolCallId": "call_build",
+      "toolName": "run_command",
+      "content": [
+        {
+          "type": "text",
+          "text": "built"
+        }
+      ],
+      "isError": false,
+      "timestamp": 1800000200004
+    }
+  },
+  {
+    "type": "message_start",
+    "message": {
+      "role": "user",
+      "entryId": "direct:s4:e-4",
+      "content": [
+        {
+          "type": "text",
+          "text": "테스트도 돌려줘"
+        }
+      ],
+      "timestamp": 1800000200010
+    }
+  },
+  {
+    "type": "message_end",
+    "message": {
+      "role": "user",
+      "entryId": "direct:s4:e-4",
+      "content": [
+        {
+          "type": "text",
+          "text": "테스트도 돌려줘"
+        }
+      ],
+      "timestamp": 1800000200010
+    }
+  },
+  {
+    "type": "message_start",
+    "messageId": "agent-anthropic-1-2",
+    "message": {
+      "role": "assistant",
+      "content": [],
+      "timestamp": 1800000200005,
+      "entryId": "direct:s4:e-5"
+    }
+  },
+  {
+    "type": "message_update",
+    "messageId": "agent-anthropic-1-2",
+    "message": {
+      "role": "assistant",
+      "timestamp": 1800000200005
+    },
+    "assistantMessageEvent": {
+      "type": "text_delta",
+      "contentIndex": 0,
+      "delta": "빌드가 끝났고 테스트는 다음에 돌리겠습니다."
+    }
+  },
+  {
+    "type": "message_end",
+    "messageId": "agent-anthropic-1-2",
+    "message": {
+      "role": "assistant",
+      "content": [
+        {
+          "type": "text",
+          "text": "빌드가 끝났고 테스트는 다음에 돌리겠습니다."
+        }
+      ],
+      "timestamp": 1800000200005,
+      "entryId": "direct:s4:e-5",
+      "stopReason": "stop"
+    }
+  },
+  {
+    "type": "turn_end",
+    "message": {
+      "role": "assistant",
+      "content": [
+        {
+          "type": "text",
+          "text": "빌드가 끝났고 테스트는 다음에 돌리겠습니다."
+        }
+      ],
+      "timestamp": 1800000200005,
+      "entryId": "direct:s4:e-5",
+      "stopReason": "stop"
+    }
+  },
+  {
+    "type": "agent_end",
+    "messages": [
+      {
+        "role": "user",
+        "entryId": "direct:s4:e-1",
+        "content": [
+          {
+            "type": "text",
+            "text": "빌드를 돌려줘"
+          }
+        ],
+        "timestamp": 1800000200000
+      },
+      {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "toolCall",
+            "id": "call_build",
+            "name": "run_command",
+            "arguments": {
+              "command": "bun run build"
+            }
+          }
+        ],
+        "timestamp": 1800000200001,
+        "entryId": "direct:s4:e-2",
+        "stopReason": "toolUse"
+      },
+      {
+        "role": "toolResult",
+        "entryId": "direct:s4:e-3",
+        "toolCallId": "call_build",
+        "toolName": "run_command",
+        "content": [
+          {
+            "type": "text",
+            "text": "built"
+          }
+        ],
+        "isError": false,
+        "timestamp": 1800000200004
+      },
+      {
+        "role": "user",
+        "entryId": "direct:s4:e-4",
+        "content": [
+          {
+            "type": "text",
+            "text": "테스트도 돌려줘"
+          }
+        ],
+        "timestamp": 1800000200010
+      },
+      {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "text",
+            "text": "빌드가 끝났고 테스트는 다음에 돌리겠습니다."
+          }
+        ],
+        "timestamp": 1800000200005,
+        "entryId": "direct:s4:e-5",
+        "stopReason": "stop"
+      }
+    ],
+    "isTerminal": true
+  }
+]

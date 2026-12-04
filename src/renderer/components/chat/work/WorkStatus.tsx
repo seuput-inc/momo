@@ -47,6 +47,11 @@ export interface WorkGroupTally {
 	 * model's next request was pending cuts no call, yet the run did not complete.
 	 */
 	stopped?: boolean;
+	/**
+	 * The turn ended in an error right after this group, its last: the run failed even when every call of the group
+	 * succeeded (a model request that failed after them).
+	 */
+	turnFailed?: boolean;
 }
 
 export interface WorkGroupResolution {
@@ -75,7 +80,7 @@ export function resolveWorkGroup(tally: WorkGroupTally): WorkGroupResolution {
 	const state: WorkGroupState =
 		live || runningAgents > 0
 			? "running"
-			: failed > 0
+			: failed > 0 || tally.turnFailed
 				? "failed"
 				: interrupted > 0 || tally.stopped
 					? "interrupted"

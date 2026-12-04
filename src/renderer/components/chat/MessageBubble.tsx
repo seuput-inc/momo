@@ -603,7 +603,7 @@ export function drawsMessageActions(message: AgentMessage): boolean {
 	const silentAbort = isAssistant && isSilentAbort(message);
 	const failure =
 		(Boolean(message.errorMessage) && !silentAbort) ||
-		(isAssistant && !silentAbort && message.stopReason === "aborted");
+		(isAssistant && !silentAbort && (message.stopReason === "aborted" || message.stopReason === "error"));
 	const content: MessageContent[] = Array.isArray(message.content)
 		? message.content
 		: typeof message.content === "string"
@@ -874,7 +874,8 @@ export const MessageBubble = memo(function MessageBubble({
 			)
 		: [];
 
-	const failure = (Boolean(message.errorMessage) && !silentAbort) || stopped;
+	const failure =
+		(Boolean(message.errorMessage) && !silentAbort) || stopped || (isAssistant && message.stopReason === "error");
 	if (blocks.length === 0 && !failure && !customLabel && !isSteering) return null;
 
 	// Tool-only messages and messages nested inside an expanded Process group

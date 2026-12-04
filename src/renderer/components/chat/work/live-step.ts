@@ -5,8 +5,10 @@ export type LiveStep = { kind: "tool"; id: string } | { kind: "thinking" } | nul
 
 /**
  * Pick the step a running group should show live:
- * 1. the most recently started call still pending/running (ties go to the
- *    later call in the group's order);
+ * 1. the most recently started call running now, else the most recently
+ *    started one still pending (ties go to the later call in the group's
+ *    order): a step's calls end together, and the one it runs first is the
+ *    step, not the next one waiting for it;
  * 2. otherwise live reasoning, when the model is thinking;
  * 3. otherwise the group's last call that has an entry — the step that just
  *    finished, kept on screen until the next one starts.
@@ -16,14 +18,20 @@ export function selectLiveStep(
 	tools: Pick<ReadonlyMap<string, Pick<ToolEntry, "status" | "startTime">>, "get">,
 	thinkingLive: boolean,
 ): LiveStep {
-	let active: { id: string; startTime: number } | null = null;
+	let active: { id: string; startTime: number; running: boolean } | null = null;
 	let lastKnown: string | null = null;
 	for (const id of toolCallIds) {
 		const entry = tools.get(id);
 		if (!entry) continue;
 		lastKnown = id;
 		if (entry.status !== "pending" && entry.status !== "running") continue;
-		if (!active || entry.startTime >= active.startTime) active = { id, startTime: entry.startTime };
+		const running = entry.status === "running";
+		if (
+			!active ||
+			(running && !active.running) ||
+			(running === active.running && entry.startTime >= active.startTime)
+		)
+			active = { id, startTime: entry.startTime, running };
 	}
 	if (active) return { kind: "tool", id: active.id };
 	if (thinkingLive) return { kind: "thinking" };
