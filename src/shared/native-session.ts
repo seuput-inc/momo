@@ -34,9 +34,17 @@ export function isNonFileSessionKey(value: string): boolean {
 	return isNativeSessionId(value) || isWslSessionRef(value);
 }
 
+/**
+ * A session reference a tab opens by: a stock `.jsonl` session file path or a safe Provider CLI / Direct API native
+ * session ID. A paired host's `tab.open` and `sessions.kindFor` take exactly these.
+ */
+export function isSessionRef(value: string): boolean {
+	return value.endsWith(".jsonl") || isNativeSessionId(value);
+}
+
 /** True when `value` is either a stock `.jsonl` session file path or a safe Provider CLI / Direct API native session ID. */
 export function isDeletableSessionPath(value: unknown): value is string {
-	return typeof value === "string" && (value.endsWith(".jsonl") || isNativeSessionId(value));
+	return typeof value === "string" && isSessionRef(value);
 }
 
 /** Extract verified non-OMP delete target from an owning tab when `sessionPath` is a native session ID. */

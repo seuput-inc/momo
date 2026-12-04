@@ -533,6 +533,62 @@ describe("spawnTabForWindow on a paired host", () => {
 		expect(result).toEqual({ tabId: expect.any(String), cwd: "/host/work" });
 	});
 
+	it("opens a host row's conversation id on the host's tab.open, never asking the host for a file kind or folder", async () => {
+		const { deps, acquire, kindFor, recordedCwd, remoteKindFor } = harness();
+		const sessionFolder = vi.fn();
+		deps.remote.sessionFolder = sessionFolder;
+		// A v0.7.4 host refuses any reference but a stock file here.
+		remoteKindFor.mockRejectedValue(
+			new Error('Invalid sessions.kindFor parameters: Invalid string: must end with ".jsonl"'),
+		);
+		// What a host's row of a tab one of its windows runs names it by: Claude Code, Codex, Direct API, Antigravity.
+		for (const [nativeId, kind] of [
+			["6f1c2a9e-8b7d-4c6e-9a51-0d2e4f6b8c13", "chat"],
+			["thread_abc", "agent"],
+			["direct:3f1c2a9e-8b7d-4c6e-9a51-0d2e4f6b8c13", "agent"],
+			["momo-pending-0a1b", "agent"],
+		] as const) {
+			acquire.mockClear();
+			const result = await spawnTabForWindow(deps, fakeWindow(), {
+				device: "host-b",
+				cwd: "/Users/b/project",
+				sessionPath: nativeId,
+				kind,
+			});
+			expect(result).toEqual(
+				kind === "chat" ? { tabId: expect.any(String), cwd: "/host/work" } : { tabId: expect.any(String) },
+			);
+			expect(acquire).toHaveBeenCalledWith(
+				kind === "chat" ? "/host/work" : "/Users/b/project",
+				expect.anything(),
+				expect.any(String),
+				nativeId,
+				kind,
+				undefined,
+				false,
+				...SPAWNED,
+				"host-b",
+				undefined,
+				undefined,
+				undefined,
+				undefined,
+			);
+		}
+		expect(remoteKindFor).not.toHaveBeenCalled();
+		expect(sessionFolder).not.toHaveBeenCalled();
+		expect(kindFor).not.toHaveBeenCalled();
+		expect(recordedCwd).not.toHaveBeenCalled();
+
+		// A stock file on that host is still looked up there, and a path never passes as a conversation id.
+		for (const sessionPath of ["/Users/b/s.jsonl", "../x"]) {
+			remoteKindFor.mockClear();
+			await expect(spawnTabForWindow(deps, fakeWindow(), { device: "host-b", sessionPath })).rejects.toThrow(
+				"must end with",
+			);
+			expect(remoteKindFor).toHaveBeenCalledWith("host-b", sessionPath);
+		}
+	});
+
 	it("asks the host where a stored session belongs: a gone folder is refused with the host's saved worktree, Restore restores it there", async () => {
 		const { deps, acquire } = harness();
 		const sessionFolder = vi.fn(async (_device: string, _path: string, restore: boolean) =>

@@ -32,6 +32,11 @@
  * its resume handle records, refused when gone like a stock file's. On a paired host the backend and handle ride the
  * host's `tab.open`, which checks them and the folder there.
  *
+ * A paired host's conversation id with no handle (its row for a tab one of its windows runs on another backend) names
+ * no stock file either: the host's `tab.open` resolves it to the tab that holds it there (a view), the one it closed
+ * for this device, or refuses it (`session_not_open`), so no file kind or folder is looked up for it. This computer's
+ * own such id is looked up as a stock file, which the stock worker refuses.
+ *
  * A chat tab is a full agent outside any project: whatever the caller's
  * folder, it always runs in the GUI-owned default workspace (the host's for
  * a remote tab), exactly like an explicit `defaultWorkspace` request.
@@ -40,7 +45,7 @@
 import type { SavedWorktree } from "../shared/disk-care";
 import { codedError } from "../shared/ipc-error-codes";
 import type { IpcSavedFolder, IpcSpawnTabPayload, IpcSpawnTabResult, SessionKind } from "../shared/ipc-types";
-import { nativeCliResume } from "../shared/native-session";
+import { isNativeSessionId, nativeCliResume } from "../shared/native-session";
 import { isWslSessionRef, requireFileSession } from "../shared/wsl-session-ref";
 import { canonicalCwd, directoryExists } from "./canonical-cwd";
 import type { SessionIndex } from "./session-index";
@@ -175,6 +180,9 @@ export async function spawnTabForWindow(
 				return { tabId: null, refusal: "folder-missing", folder: cliResume.cwd };
 			if (kind !== "chat") home = cliResume.cwd;
 		}
+	} else if (device && sessionPath && isNativeSessionId(sessionPath)) {
+		// No handle reopens it: the host's `tab.open` names the tab that holds it there, with its kind (the payload's,
+		// from that host's row). It has no stock file there to read a kind or folder from.
 	} else if (sessionPath) {
 		// Older peers can interpret a missing file as a new conversation.
 		if (device) requireFileSession(sessionPath);
