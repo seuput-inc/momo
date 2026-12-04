@@ -11,12 +11,15 @@
  * worktree (`approval_changed`): the dialog reads again and lists it.
  * The remove RPC also rides the tab's sidecar; the tab closes right after,
  * so the sidecar's cwd-inside-removed-dir never matters.
+ * A close a menu guarded (`rejectIfBusy`, a family row's Close session) keeps its rule here: once the tab runs, Keep
+ * and Delete wait (the checkout is not removed under a running turn), and the close asks main to refuse a busy tab.
  */
 
 import { useEffect, useState } from "react";
 import type { RemovalIdentity, RemovalWork } from "../../../shared/ipc-types";
 import type { RpcGitStatus } from "../../../shared/rpc-types";
 import { useT } from "../../lib/i18n";
+import { tabSignalPresentation } from "../../lib/tab-signal";
 import { useTabsStore } from "../../stores/tabs";
 import { toastError } from "../../stores/toast";
 import { useUiStore } from "../../stores/ui";
@@ -92,14 +95,17 @@ export function WorktreeCloseDialog() {
 		(pinned?.work.commits.length ?? 0) > 0 ||
 		(status !== null && (status.staged > 0 || status.unstaged > 0 || status.untracked > 0));
 	const words = refusal ?? (dirty && !pinned ? previewError : null);
+	const guarded = prompt.rejectIfBusy === true;
+	const running = guarded && tab.status !== "asleep" && tabSignalPresentation(tab).active;
 
 	const finish = () => {
+		if (running) return;
 		closePrompt();
-		void closeTab(prompt.tabId);
+		void closeTab(prompt.tabId, undefined, guarded ? { rejectIfBusy: true } : undefined);
 	};
 
 	const removeAndClose = async (force: boolean) => {
-		if (!sidecarReady || busy) return;
+		if (!sidecarReady || busy || running) return;
 		setBusy(true);
 		try {
 			// The tab's own checkout, never `tab.cwd`: that follows session switches
@@ -142,14 +148,14 @@ export function WorktreeCloseDialog() {
 						<Button variant="ghost" onClick={closePrompt} disabled={busy}>
 							{t("common.cancel")}
 						</Button>
-						<Button variant="secondary" onClick={finish} disabled={busy}>
+						<Button variant="secondary" onClick={finish} disabled={busy || running}>
 							{t("worktreeClose.keep")}
 						</Button>
 						{query.phase === "ready" && (
 							<Button
 								variant={dirty ? "danger" : "primary"}
 								loading={busy}
-								disabled={dirty && !pinned}
+								disabled={(dirty && !pinned) || running}
 								onClick={() => void removeAndClose(dirty)}
 							>
 								{dirty ? t("worktreeClose.forceDelete") : t("worktreeClose.delete")}
@@ -166,6 +172,11 @@ export function WorktreeCloseDialog() {
 				</div>
 			) : (
 				<div className="flex flex-col gap-4">
+					{running && (
+						<p className="text-sc-md leading-relaxed text-(--sc-warning)" data-worktree-close-running="">
+							{t("sidebar.menu.taskRunning")}
+						</p>
+					)}
 					{query.phase === "error" ? (
 						<p className="text-sc-md leading-relaxed text-(--sc-text-secondary)">
 							{sidecarReady ? t("worktreeClose.statusUnknown") : t("worktreeClose.notConnected")}

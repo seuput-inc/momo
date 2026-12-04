@@ -563,9 +563,11 @@ function DeviceSessions({
 	const touchInput = useShellInput() === "touch";
 	// Which families the person hid: a hidden family's subagents leave the row's chip (`hasFamilyChip`).
 	const hiddenFamilies = useSidebarSubagentsStore(s => s.hidden);
-	const [rowMenu, setRowMenu] = useState<{ x: number; y: number; items: ContextMenuItem[]; label: string } | null>(
-		null,
-	);
+	// A session row's menu keeps the session, not its items: it is drawn from the live tab and host summary while open,
+	// so a session that starts running disables Close session at once. A project header's menu keeps its items.
+	const [rowMenu, setRowMenu] = useState<
+		({ x: number; y: number; label: string } & ({ items: ContextMenuItem[] } | { session: DeviceSession })) | null
+	>(null);
 	// Where the open row menu stood: the Move to project… list opens in its place.
 	const menuAnchor = useRef({ x: 0, y: 0 });
 	const [moveMenu, setMoveMenu] = useState<{ session: DeviceSession; x: number; y: number } | null>(null);
@@ -1132,7 +1134,11 @@ function DeviceSessions({
 							},
 							unsplit: () => void useTabsStore.getState().unsplit(tab.id),
 							markUnread: () => useTabsStore.getState().markUnread(tab.id),
-							closeTab: () => void useTabsStore.getState().closeTab(tab.id),
+							// The host refuses it if a turn started after the menu was drawn (`tab.closeIfIdle`).
+							closeTab: () =>
+								void useTabsStore
+									.getState()
+									.closeTab(tab.id, undefined, { rejectIfBusy: true, notifyRefusal: true }),
 						}
 					: {}),
 				rename: () => startRename(session),
@@ -1212,7 +1218,7 @@ function DeviceSessions({
 
 	/** Opens a row's menu at `anchor`. */
 	const openRowMenu = (session: DeviceSession, anchor: { x: number; y: number }, label: string) =>
-		setRowMenu({ ...anchor, items: menuFor(session), label });
+		setRowMenu({ ...anchor, session, label });
 
 	/**
 	 * The sessions a row's agent opened, as family rows: the host's own, then the tabs the host's windows hold on paired
@@ -1435,7 +1441,7 @@ function DeviceSessions({
 								label={t("sidebar.sessionMenu")}
 								onClick={event => {
 									const rect = event.currentTarget.getBoundingClientRect();
-									setRowMenu({ x: rect.left, y: rect.bottom + 4, items: menuFor(session), label: title });
+									openRowMenu(session, { x: rect.left, y: rect.bottom + 4 }, title);
 								}}
 								size="sm"
 								tabIndex={-1}
@@ -1562,7 +1568,7 @@ function DeviceSessions({
 			{rowMenu && (
 				<ContextMenu
 					ariaLabel={rowMenu.label}
-					items={rowMenu.items.map(item => ({
+					items={("session" in rowMenu ? menuFor(rowMenu.session) : rowMenu.items).map(item => ({
 						...item,
 						onSelect: modifiers => {
 							menuAnchor.current = { x: rowMenu.x, y: rowMenu.y };

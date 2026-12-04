@@ -46,13 +46,14 @@ export type TabCloseOutcome = "closed" | "worktree-prompt" | "armed" | "window" 
 
 /**
  * Execute a close the user already committed to (chip ✓, or ⌘W on an armed tab). `rejectIfBusy`: main refuses it if
- * the tab's run started meanwhile (a menu drawn while it was idle), and the tab stays.
+ * the tab's run started meanwhile (a menu drawn while it was idle), and the tab stays; a worktree tab's cleanup dialog
+ * keeps the rule through Keep & close and Delete & close.
  */
 export function performTabClose(tab: SessionTab, options?: { rejectIfBusy?: boolean }): TabCloseOutcome {
 	const ui = useUiStore.getState();
 	ui.cancelCloseTab();
 	if (tab.worktree && !tab.worktree.lifecycle) {
-		ui.openWorktreeClosePrompt(tab.id);
+		ui.openWorktreeClosePrompt(tab.id, options);
 		return "worktree-prompt";
 	}
 	const drop = tab.sessionId ? [] : unsentNotes(tab);

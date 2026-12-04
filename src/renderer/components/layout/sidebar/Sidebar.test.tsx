@@ -5339,6 +5339,60 @@ describe("Sidebar device sections", () => {
 			expect(menuItemLabels()).toEqual(deskLabels);
 		});
 
+		it("a host's child menu follows its run while open: Close session disables once it starts, and its close is refused if busy", async () => {
+			// An unmerged child stays listed idle; a tab here holds it.
+			await mountHost(
+				hostRows(path => ({
+					openedBySession: path === BOSS ? null : BOSS,
+					...(path === AT_WORK ? { childProblem: "unmerged" as const } : {}),
+				})),
+			);
+			const omp = window.omp as unknown as MockOmp;
+			act(() => {
+				setSummaries([summary(ASKING, { cwd: APP, status: "running", ask: "input" })], "dev-studio");
+				useTabsStore.setState(state => ({
+					tabs: [
+						...state.tabs,
+						{
+							id: "t-work",
+							cwd: APP,
+							device: "dev-studio",
+							sessionPath: AT_WORK,
+							status: "ready",
+							kind: "agent",
+							unreadDone: false,
+						},
+					] as never,
+				}));
+				useSidebarSubagentsStore.setState({ expanded: new Set([BOSS_KEY]) });
+			});
+			await flush();
+			const atWork = () =>
+				device()?.querySelector(`[data-sidebar-family="${BOSS_KEY}"] [data-session-path="${AT_WORK}"]`) ?? null;
+			const close = () => menuItem("Close session");
+
+			await rightClick(atWork(), 50, 60);
+			expect(close().getAttribute("aria-disabled")).toBeNull();
+			// Another view starts a turn on it while the menu stays open.
+			const setStatus = (status: "ready" | "running") =>
+				act(() =>
+					useTabsStore.setState(state => ({
+						tabs: state.tabs.map(entry => (entry.id === "t-work" ? { ...entry, status } : entry)),
+					})),
+				);
+			await setStatus("running");
+			await flush();
+			expect(close().getAttribute("aria-disabled")).toBe("true");
+			await fire(close(), "onClick");
+			expect(omp.tabs.close).not.toHaveBeenCalled();
+
+			// Idle again: the close goes, and the host still refuses it if a turn started in between.
+			await setStatus("ready");
+			await flush();
+			await fire(close(), "onClick");
+			expect(omp.tabs.close).toHaveBeenCalledWith("t-work", undefined, { rejectIfBusy: true });
+		});
+
 		it("a host's child on a third computer this one is not paired with copies its path but opens in no window", async () => {
 			await mountHost(hostRows(path => ({ openedBySession: path === BOSS ? null : BOSS })));
 			act(() => {
@@ -5880,9 +5934,12 @@ describe("Sidebar device sections", () => {
 		const row = () => container.querySelector(`[data-device-session="${path}"]`);
 		await fire(row(), "onContextMenu");
 		expect(menuItemLabels()).toContain("Archive");
-		const stalePin = menuItem("Pin to top");
+		expect(menuItemLabels()).toContain("Pin to top");
+		// The open menu is drawn from the live host: once the link drops, its layout edits leave it at once.
 		await act(async () => pairHost("connecting"));
-		await fire(stalePin, "onClick");
+		await flush();
+		expect(menuItemLabels()).not.toContain("Pin to top");
+		await pressEscape();
 		const stale = omp.sidebarProjects.lists[key]!;
 		const waiting = Promise.withResolvers<SidebarProjectsState>();
 		omp.sidebarProjects.command.mockImplementationOnce(() => waiting.promise);

@@ -137,6 +137,64 @@ const ok = (command: RpcCommand, data: unknown): RpcResponse => ({
 });
 
 describe("WorktreeCloseDialog", () => {
+	it("keeps a guarded close's rule: Keep & close asks main to refuse a busy tab, and a run that starts holds both choices", async () => {
+		const commandForTab = vi.fn(async (_tabId: string, command: RpcCommand): Promise<RpcResponse> => {
+			if (command.type === "worktree_removal_preview") return ok(command, { identity: IDENTITY, work: workOf() });
+			if (command.type === "get_git_status")
+				return ok(command, { isRepo: true, branch: "omp/gui/fix", staged: 0, unstaged: 0, untracked: 0 });
+			if (command.type === "worktree_remove") return ok(command, { removed: true });
+			return { type: "response", command: command.type, success: false, error: "not under test" };
+		});
+		stubTabs(commandForTab);
+		useUiStore.setState({ worktreeClosePrompt: { tabId: "a", rejectIfBusy: true } });
+		await mountDialog();
+		const close = (window as unknown as { omp: { tabs: { close: ReturnType<typeof vi.fn> } } }).omp.tabs.close;
+
+		// The child starts a turn while the dialog is open: neither choice closes it nor removes its checkout.
+		act(() =>
+			useTabsStore.setState(state => ({
+				tabs: state.tabs.map(entry => (entry.id === "a" ? { ...entry, status: "running" } : entry)),
+			})),
+		);
+		await flush();
+		expect(document.querySelector("[data-worktree-close-running]")).not.toBeNull();
+		await clickButton(translate("worktreeClose.keep"));
+		// Delete is not offered at all while its omp runs (no status read), so nothing removes the checkout.
+		const remove = Array.from(document.querySelectorAll("button")).find(button =>
+			button.textContent?.includes(translate("worktreeClose.delete")),
+		);
+		if (remove) await clickButton(translate("worktreeClose.delete"));
+		expect(close).not.toHaveBeenCalled();
+		expect(commandForTab.mock.calls.some(([, command]) => command.type === "worktree_remove")).toBe(false);
+		expect(useUiStore.getState().worktreeClosePrompt).toEqual({ tabId: "a", rejectIfBusy: true });
+
+		// Idle again: Keep & close goes, still guarded.
+		act(() =>
+			useTabsStore.setState(state => ({
+				tabs: state.tabs.map(entry => (entry.id === "a" ? { ...entry, status: "ready" } : entry)),
+			})),
+		);
+		await flush();
+		await clickButton(translate("worktreeClose.keep"));
+		await vi.waitFor(() => expect(close).toHaveBeenCalledWith("a", undefined, { rejectIfBusy: true }));
+	});
+
+	it("Delete & close of a guarded close removes the checkout, then closes the tab with rejectIfBusy", async () => {
+		const commandForTab = vi.fn(async (_tabId: string, command: RpcCommand): Promise<RpcResponse> => {
+			if (command.type === "worktree_removal_preview") return ok(command, { identity: IDENTITY, work: workOf() });
+			if (command.type === "get_git_status")
+				return ok(command, { isRepo: true, branch: "omp/gui/fix", staged: 0, unstaged: 0, untracked: 0 });
+			if (command.type === "worktree_remove") return ok(command, { removed: true });
+			return { type: "response", command: command.type, success: false, error: "not under test" };
+		});
+		stubTabs(commandForTab);
+		useUiStore.setState({ worktreeClosePrompt: { tabId: "a", rejectIfBusy: true } });
+		await mountDialog();
+		await clickButton(translate("worktreeClose.delete"));
+		const close = (window as unknown as { omp: { tabs: { close: ReturnType<typeof vi.fn> } } }).omp.tabs.close;
+		await vi.waitFor(() => expect(close).toHaveBeenCalledWith("a", undefined, { rejectIfBusy: true }));
+	});
+
 	it.each([
 		{ dirty: false, button: "worktreeClose.delete" as const },
 		{ dirty: true, button: "worktreeClose.forceDelete" as const },
