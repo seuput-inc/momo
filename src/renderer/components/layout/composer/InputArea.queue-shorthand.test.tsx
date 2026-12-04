@@ -1653,6 +1653,7 @@ describe("InputArea run settings and modes", () => {
 		const trigger = document.querySelector("button[data-run-settings-trigger]") as unknown as TestElement | null;
 		if (!trigger) throw new Error("run settings trigger missing");
 		await click(trigger);
+		await act(() => vi.dynamicImportSettled());
 	}
 
 	/** Tap one segment of a Run sheet row (`data-<row>-option`). */
