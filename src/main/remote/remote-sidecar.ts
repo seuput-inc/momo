@@ -30,6 +30,7 @@
  */
 import { EventEmitter } from "node:events";
 import { z } from "zod";
+import { parseIpcAgentBackendId } from "../../shared/agent-backend-channels";
 import { codedError, ipcErrorCode } from "../../shared/ipc-error-codes";
 import type { HostCloseTurn, IpcAgentBackendId, IpcScheduledRetry, RemoteLinkState } from "../../shared/ipc-types";
 import { isMomoWorktreeFolder } from "../../shared/project-origin";
@@ -49,6 +50,7 @@ import {
 	type TabEventMessage,
 	TabOpenAsksArg,
 	TabOpenResult,
+	TabResumeHandleArg,
 	TabRunArg,
 	TabScheduledRetryArg,
 	TabSessionArg,
@@ -188,7 +190,8 @@ export class RemoteSidecar extends EventEmitter implements SidecarLike {
 	readonly #reads = new Map<string, (wire: unknown) => unknown>();
 	readonly #kind: "agent" | "chat";
 	readonly #fresh: boolean;
-	readonly #native: { backend: IpcAgentBackendId; resumeHandle: unknown } | undefined;
+	/** The non-OMP conversation this tab reopens by on the host: as created, then as the host reports it. */
+	#native: { backend: IpcAgentBackendId; resumeHandle: unknown } | undefined;
 	readonly #offlineMessage: () => string;
 	readonly #onDispose: (() => void) | undefined;
 	readonly #deferClose: (rtab: string) => void;
@@ -515,6 +518,16 @@ export class RemoteSidecar extends EventEmitter implements SidecarLike {
 				const initial =
 					(status === "ready" || status === "asleep") && hostTurn?.turn === 0 && hostTurn.omp === this.#omp;
 				this.#setStatus(status, statusPayload, false, initial ? hostTurn : undefined);
+				return;
+			}
+			case "resumeHandle": {
+				const parsed = TabResumeHandleArg.safeParse(message.arg);
+				if (!parsed.success) return;
+				const handle = parsed.data;
+				const backend = handle ? parseIpcAgentBackendId(handle.backend) : undefined;
+				// A renamed conversation's handle carries its new title, and ⌘N leaves none: a later reopen sends this one.
+				this.#native = handle && backend && backend.kind !== "omp" ? { backend, resumeHandle: handle } : undefined;
+				this.emit("resumeHandle", handle);
 				return;
 			}
 			case "session": {

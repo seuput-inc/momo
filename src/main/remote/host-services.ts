@@ -684,6 +684,8 @@ function nativeOpen(params: { sessionPath?: string; backend?: unknown; resumeHan
 	const { sessionPath } = params;
 	if (!sessionPath || sessionPath.endsWith(".jsonl")) return null;
 	const native = nativeCliResume(parseIpcAgentBackendId(params.backend), params.resumeHandle, sessionPath);
+	// Its recorded folder is one of this computer's: absolute here, too, or no reopen.
+	if (native?.cwd !== undefined && !isAbsolute(native.cwd)) return null;
 	return native && { ...native, resumeHandle: params.resumeHandle };
 }
 const OpenParams = z
@@ -1717,7 +1719,10 @@ export class LocalHostServices implements HostServices {
 					if (tab.conn !== conn)
 						throw codedError("remote_blocked", "The managed worker belongs to another connection.");
 				}
-				return this.#command(peer, input, requestId);
+				// A ✨ a device stopped waiting for (its link dropped) is called off here, so no title lands after it was told
+				// it failed; a turn's command keeps running through a lost link.
+				const callerGone = input.command.type === "regenerate_session_title" ? signal : undefined;
+				return this.#command(peer, input, requestId, undefined, callerGone);
 			}
 			case "tab.sideChannel": {
 				const { rtab, frame } = parse(SideChannelParams, method, params);
@@ -2968,6 +2973,9 @@ export class LocalHostServices implements HostServices {
 			this.#emit(existing, "scheduledRetry", scheduledRetryArg(existing.scheduledRetry));
 			// Only a view has a cut-off row: the window's tab it shows (a device's own tab is never offered).
 			if (existing.viewing) this.#emit(existing, "cutOff", existing.cutOff ?? null);
+			// A non-OMP tab's handle may have changed while the device was away (a rename, its first id, ⌘N).
+			if (existing.sidecar.backend && existing.sidecar.backend.kind !== "omp")
+				this.#emit(existing, "resumeHandle", existing.sidecar.resumeHandle ?? null);
 			// The calls the omp still waits on, every one: a relaunched device (it adopts the tab under a new rtab) lost
 			// those its last process held, and the same device back from a lost link may never have had one handed to the
 			// connection that died (a sleeping computer's link stays up here until it is seen dead).
@@ -3708,6 +3716,7 @@ export class LocalHostServices implements HostServices {
 		params: z.infer<typeof CommandParams>,
 		requestId?: string,
 		kickoffHome?: z.infer<typeof ObservedBotHome>,
+		signal?: AbortSignal,
 	): Promise<RpcResponse> {
 		// A message the device held while its link was down may come again (its answer was lost): omp gets it once
 		// (delivery-ledger.ts).
@@ -3879,12 +3888,12 @@ export class LocalHostServices implements HostServices {
 							peer.deviceId,
 							requestId ?? randomUUID(),
 							1,
-							() => this.#run(tab, client, command, params.timeoutMs, beforeSend, onDispatch),
+							() => this.#run(tab, client, command, params.timeoutMs, beforeSend, onDispatch, signal),
 							result => !replayMail && !result.success && result[MODEL_NOT_STARTED] === true,
 							undefined,
 							replayMail,
 						)
-					: this.#run(tab, client, command, params.timeoutMs, beforeSend, onDispatch),
+					: this.#run(tab, client, command, params.timeoutMs, beforeSend, onDispatch, signal),
 			);
 			if (first && response.success && checkedSession === tab.sessionFile)
 				await this.#itemReceipt(peer, checkedConn, first.tab, { op: "confirm", fingerprint: first.fingerprint });
@@ -3948,6 +3957,7 @@ export class LocalHostServices implements HostServices {
 		timeoutMs: number | undefined,
 		beforeSend?: () => void,
 		onDispatch?: (wireRequestId: string) => void,
+		signal?: AbortSignal,
 	): Promise<RpcResponse> {
 		// Another device's tab here answers for its view: its run, its omp.
 		const runs = typeof tab.viewing === "object" ? tab.viewing : tab;
@@ -3975,9 +3985,9 @@ export class LocalHostServices implements HostServices {
 		if (onDispatch) {
 			const wireRequestId = nextRpcRequestId();
 			onDispatch(wireRequestId);
-			return client.command({ ...command, id: wireRequestId }, timeoutMs);
+			return client.command({ ...command, id: wireRequestId }, timeoutMs, signal);
 		}
-		return client.command(command, timeoutMs);
+		return client.command(command, timeoutMs, signal);
 	}
 
 	/** A `login` started (`ended` undefined) or answered on the tab: the device learns what still runs. */

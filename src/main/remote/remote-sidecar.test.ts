@@ -102,22 +102,73 @@ async function settle(): Promise<void> {
 	for (let i = 0; i < 5; i++) await Promise.resolve();
 }
 
+/** A Direct API conversation's real id (`get_state.sessionFile`): `direct:` and a UUID. */
+const DIRECT_ID = "direct:3f1c2a9e-8b7d-4c6e-9a51-0d2e4f6b8c13";
+
 describe("RemoteSidecar", () => {
+	it("follows the host's resume handle, so a renamed or ⌘N'd conversation reopens with the latest one", async () => {
+		const backend = { kind: "direct_api", provider: "anthropic" } as const;
+		const handle = (nativeId: string, title: string) => ({
+			backend,
+			nativeId,
+			cwd: "/p",
+			metadata: { sessionTitle: title, sessionTitleSource: "user" },
+		});
+		const { link, sidecar } = setup({ backend, resumeHandle: handle(DIRECT_ID, "A") });
+		const reported: unknown[] = [];
+		sidecar.on("resumeHandle", (h: unknown) => reported.push(h));
+		// The tab runs on the host; each re-open after a lost link sends what it reopens by now.
+		sidecar.restart(undefined, DIRECT_ID);
+		await settle();
+		const reopenParams = async () => {
+			link.sent.length = 0;
+			link.state = "offline";
+			sidecar.linkStateChanged("offline");
+			link.state = "online";
+			sidecar.linkStateChanged("online");
+			await settle();
+			return link.sent.find(request => request.method === "tab.open")?.params;
+		};
+
+		// Renamed A → B on the host: the pool hears B (its closed-tab entry), and a re-open sends B, never A.
+		sidecar.handleEvent({ rtab: "tab-1", name: "resumeHandle", arg: handle(DIRECT_ID, "B") });
+		expect(reported).toEqual([handle(DIRECT_ID, "B")]);
+		expect(await reopenParams()).toMatchObject({ sessionPath: DIRECT_ID, resumeHandle: handle(DIRECT_ID, "B") });
+
+		// ⌘N clears the handle: the old id is no conversation to reopen by any more.
+		sidecar.handleEvent({ rtab: "tab-1", name: "resumeHandle", arg: null });
+		expect(reported.at(-1)).toBeNull();
+		const cleared = await reopenParams();
+		expect(cleared).toBeDefined();
+		expect(cleared).not.toHaveProperty("resumeHandle");
+		expect(cleared).not.toHaveProperty("backend");
+
+		// The new conversation's first id: reopened by it.
+		const next = "direct:0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d";
+		sidecar.handleEvent({ rtab: "tab-1", name: "resumeHandle", arg: handle(next, "C") });
+		sidecar.handleEvent({ rtab: "tab-1", name: "session", arg: { sessionId: next, sessionFile: next } });
+		expect(await reopenParams()).toMatchObject({ sessionPath: next, backend, resumeHandle: handle(next, "C") });
+
+		// Something that is no handle changes nothing.
+		sidecar.handleEvent({ rtab: "tab-1", name: "resumeHandle", arg: { nativeId: 7 } });
+		expect(await reopenParams()).toMatchObject({ resumeHandle: handle(next, "C") });
+	});
+
 	it("reopens a closed CLI or direct API conversation on the host with its backend and the handle that names it", async () => {
 		const backend = { kind: "direct_api", provider: "anthropic" } as const;
 		const resumeHandle = {
 			backend,
-			nativeId: "momo-direct-7",
+			nativeId: DIRECT_ID,
 			cwd: "/p",
 			metadata: { sessionTitle: "CSV 내보내기 필터", sessionTitleSource: "user" },
 		};
 		const reopened = setup({ backend, resumeHandle });
 		// The pool starts a restored tab by restarting it on its session.
-		reopened.sidecar.restart(undefined, "momo-direct-7");
+		reopened.sidecar.restart(undefined, DIRECT_ID);
 		await settle();
 		expect(reopened.link.sent[0]).toMatchObject({
 			method: "tab.open",
-			params: { rtab: "tab-1", sessionPath: "momo-direct-7", backend, resumeHandle },
+			params: { rtab: "tab-1", sessionPath: DIRECT_ID, backend, resumeHandle },
 		});
 		// Another session on the same tab is a stock file there: the handle is not its.
 		const other = setup({ backend, resumeHandle });

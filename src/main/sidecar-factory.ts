@@ -329,6 +329,11 @@ export function localSidecarFactory(deps: LocalSidecarDeps): LocalSidecarFactory
 				const role = deps.resolveRoleSelection?.(restoredAccount.role);
 				if (role) return role;
 			}
+			// A conversation reopened by its handle (a paired device's closed tab on its host, a closed-tab entry) runs on
+			// the account that owns it (`metadata.accountId`), while that account is enabled here with the handle's
+			// backend: the default one's lane would refuse a Provider CLI thread another account's home keeps.
+			const owned = ownerSelection(resumeHandle, savedBackend);
+			if (owned) return owned;
 			if (existingChat) {
 				// Keep a stock conversation's own model when OMP is registered. Without OMP,
 				// use the enabled Coordinator and hand it the saved conversation.
@@ -339,6 +344,15 @@ export function localSidecarFactory(deps: LocalSidecarDeps): LocalSidecarFactory
 				if (worker) return worker;
 			}
 			return deps.defaultCoordinatorSelection?.();
+		};
+		const ownerSelection = (handle: unknown, wanted: IpcAgentBackendId) => {
+			if (wanted.kind === "omp" || !handle || typeof handle !== "object") return undefined;
+			const { metadata } = handle as { metadata?: unknown };
+			const owner =
+				metadata && typeof metadata === "object" ? (metadata as { accountId?: unknown }).accountId : undefined;
+			if (typeof owner !== "string" || !owner) return undefined;
+			const selection = deps.resolveAccountSelection?.({ accountId: owner });
+			return selection && ipcBackendsEqual(selection.backend, wanted) ? selection : undefined;
 		};
 		const activeSelection = selectAccount();
 		const deferUntilAccount = hasRegisteredAccounts !== undefined && !activeSelection;

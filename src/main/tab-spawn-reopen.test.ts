@@ -78,6 +78,11 @@ describe("Reopen Closed Tab of a CLI tab with the product's session index", () =
 		["an Antigravity conversation", ANTIGRAVITY, "conv-agy-7"],
 		["a Claude session", CLAUDE, "claude-sess-3"],
 		["a Codex thread", CODEX, "thread-99"],
+		[
+			"a Direct API conversation",
+			{ kind: "direct_api", provider: "anthropic" } as IpcAgentBackendId,
+			"direct:3f1c2a9e-8b7d-4c6e-9a51-0d2e4f6b8c13",
+		],
 	])("reopens %s on its backend and resume handle", async (_name, backend, nativeId) => {
 		const payload = reopen(backend, nativeId);
 		const result = await spawnTabForWindow(deps, win, payload);
@@ -98,15 +103,19 @@ describe("Reopen Closed Tab of a CLI tab with the product's session index", () =
 		const DIRECT: IpcAgentBackendId = { kind: "direct_api", provider: "anthropic" };
 		const kindFor = vi.fn(async () => "agent" as const);
 		deps.remote = { ...deps.remote, kindFor };
-		for (const backend of [CODEX, DIRECT]) {
+		// Each backend's real id: a Codex thread, and a Direct API conversation's `direct:<UUID>`.
+		for (const [backend, nativeId] of [
+			[CODEX, "thread_7"],
+			[DIRECT, "direct:3f1c2a9e-8b7d-4c6e-9a51-0d2e4f6b8c13"],
+		] as const) {
 			acquire.mockClear();
 			// The host's folder: never checked or canonicalized on this computer (its `tab.open` checks both).
 			const payload = {
-				...reopen(backend, "native-7", "/host/project"),
+				...reopen(backend, nativeId, "/host/project"),
 				device: "host-b",
 				resumeHandle: {
 					backend,
-					nativeId: "native-7",
+					nativeId,
 					cwd: "/host/project",
 					metadata: { sessionTitle: "CSV 내보내기 필터", sessionTitleSource: "user" },
 				},
@@ -114,7 +123,7 @@ describe("Reopen Closed Tab of a CLI tab with the product's session index", () =
 			expect(await spawnTabForWindow(deps, win, payload)).toEqual({ tabId: expect.any(String) });
 			const args = acquire.mock.calls[0] ?? [];
 			expect(args[0]).toBe("/host/project");
-			expect(args[3]).toBe("native-7");
+			expect(args[3]).toBe(nativeId);
 			expect(args[10]).toBe("host-b");
 			expect(args[13]).toEqual(backend);
 			expect(args[14]).toEqual(payload.resumeHandle);

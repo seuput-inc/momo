@@ -238,6 +238,10 @@ export const TAB_EVENT_NAMES = [
 	// when it does not), sent as it changes and on every `tab.open`; its Continue and Dismiss come back as
 	// `tab.continueCut`/`tab.dismissCut`. An older device drops the name; an older host never sends it.
 	"cutOff",
+	// A non-OMP tab's resume handle (TabResumeHandleArg; null when ⌘N cleared it), sent as the lane reports it (first
+	// id, a rename's title on it) and on every `tab.open`, so a device's closed tab reopens with the latest one. An older
+	// device drops the name; an older host never sends it.
+	"resumeHandle",
 ] as const;
 
 export type TabEventName = (typeof TAB_EVENT_NAMES)[number];
@@ -692,6 +696,12 @@ export const TabRunArg = z.object({
 		.optional(),
 });
 export type TabRunArg = z.infer<typeof TabRunArg>;
+
+/** `resumeHandle` event argument: a non-OMP lane's `ResumeHandle` as the core wrote it, or null for none. */
+export const TabResumeHandleArg = z
+	.object({ backend: z.object({ kind: z.string() }).passthrough(), nativeId: z.string().min(1) })
+	.passthrough()
+	.nullable();
 
 /** `session` event argument (SidecarSessionIdentity). */
 export const TabSessionArg = z.object({

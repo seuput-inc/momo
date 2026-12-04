@@ -727,6 +727,53 @@ describe("localSidecarFactory", () => {
 		expect(legacy?.model).toBe("claude-sonnet-4-6");
 	});
 
+	it("reopens a paired device's closed CLI conversation on the host account that owns its handle, not the default", () => {
+		const codex = { kind: "provider_cli" as const, provider: "codex" as const };
+		const selection = (accountId: string) => ({
+			accountId,
+			backend: codex,
+			modelSpec: `${accountId}-model`,
+			subProvider: null,
+			env: {},
+		});
+		const enabled = new Set(["acc_codex_a", "acc_codex_b"]);
+		const create = localSidecarFactory({
+			bridgeDir: "/bridge",
+			builtinDir: "/builtin",
+			proxyEnv: async () => ({}),
+			bridgeHealth: new BridgeHealth(() => {}),
+			sessionKinds: new SessionKindStore(path.join(os.tmpdir(), "omp-gui-factory-owner.json")),
+			replyLanguagePref: () => undefined,
+			userProfilePref: () => undefined,
+			nextPromptPrefs: () => ({ suggestions: true, inline: true }),
+			autoTitlePrefs: () => ({ enabled: true, evolve: true, suppressed: false }),
+			judgeAssistPref: () => true,
+			delegationPref: () => undefined,
+			accountRotationPref: () => undefined,
+			accountRotationLedger: "/ledger.json",
+			launchFlags: () => [],
+			hasRegisteredAccounts: () => true,
+			defaultCoordinatorSelection: () => selection("acc_codex_a"),
+			defaultSelectionFor: backend => (backend.kind === "provider_cli" ? selection("acc_codex_a") : undefined),
+			resolveAccountSelection: ref => (enabled.has(ref.accountId) ? selection(ref.accountId) : undefined),
+		});
+		const origin = { deviceId: "peer-1", name: "Laptop", hostName: "Desk" };
+		const reopen = (owner: string) => {
+			const resumeHandle = { backend: codex, nativeId: "thread_b", metadata: { accountId: owner } };
+			// What the host's `tab.open` hands its factory for a device's closed tab (index.ts `createSidecar`).
+			create("/w/b", "agent", false, origin, false, undefined, "rtab-b", undefined, undefined, codex, resumeHandle);
+			return created.at(-1);
+		};
+		// Account B owns the thread: its lane runs on B, so Rust's account check accepts the handle.
+		expect(reopen("acc_codex_b")).toMatchObject({
+			accountId: "acc_codex_b",
+			backend: codex,
+			model: "acc_codex_b-model",
+		});
+		// An owner this host has no enabled account for falls back to the default, whose lane starts the thread fresh.
+		expect(reopen("acc_gone")?.accountId).toBe("acc_codex_a");
+	});
+
 	it("codex R8: normal user tabs use coordinator (never worker from tabId) and paired-device tabs bind a host account or fail closed at 0 accounts", () => {
 		const coordinatorSel = {
 			accountId: "acc_coord",

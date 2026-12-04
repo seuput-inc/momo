@@ -2000,7 +2000,7 @@ export class SidecarManager extends EventEmitter {
 			this.emit("events", events);
 		});
 		const client: RpcClient = new RpcClient({
-			send: (command, timeoutMs) => this.#command(command, timeoutMs),
+			send: (command, timeoutMs, signal) => this.#command(command, timeoutMs, signal),
 			local: (command, timeoutMs) => {
 				if (event.executionHost === "agent") {
 					const host = agentHostCommand(command, this.#agentHost(), timeoutMs);
@@ -2088,7 +2088,7 @@ export class SidecarManager extends EventEmitter {
 	 * with the frames omp wrote before and after the response, so the frames before it have been delivered when the
 	 * caller gets it and none behind it has. The request settles behind that event.
 	 */
-	async #command(command: RpcCommand, timeoutMs: number): Promise<RpcResponse> {
+	async #command(command: RpcCommand, timeoutMs: number, signal?: AbortSignal): Promise<RpcResponse> {
 		// `seq` is taken before the first await: messages leave in the order main makes them.
 		const seq = ++this.#seq;
 		const answered = Promise.withResolvers<RpcResponse>();
@@ -2103,7 +2103,8 @@ export class SidecarManager extends EventEmitter {
 		const call = core().call(
 			"sidecar.command",
 			{ tab: this.#tab, seq, command, ...(finite ? { timeoutMs } : {}) },
-			{ timeoutMs: finite ? timeoutMs : NO_DEADLINE_MS },
+			// A caller that stopped waiting (a paired device's ✨ whose link dropped) cancels it in the lane, as a timeout does.
+			{ timeoutMs: finite ? timeoutMs : NO_DEADLINE_MS, ...(signal ? { signal } : {}) },
 		);
 		try {
 			// Settled by the answer event, in its place among the frames: the request's own reply comes from another task
