@@ -65,6 +65,8 @@ export const IPC_ERROR_CODES = [
 	"view_ended",
 	"session_hidden",
 	"session_not_open",
+	// A Provider CLI / Direct API session asked for what only an omp session file can do (move, hand-off, a transcript).
+	"native_session_unsupported",
 	"no_messages",
 	"sidecar_not_connected",
 	"sidecar_not_ready",

@@ -182,6 +182,7 @@ import { Autopilot, type AutopilotCommand, type AutopilotNotice } from "./autopi
 import { routeHostAutopilotNotice } from "./autopilot-notice-route";
 import { localBotChatOpener } from "./bot-chat-tab";
 import { type HostBots, type ItemFeedViewers, setBotQuietFolders, setBotsState } from "./bots";
+import { canonicalCwd } from "./canonical-cwd";
 import {
 	CHECKOUT_PEERS_SWEEP_MS,
 	type CheckoutMember,
@@ -2693,9 +2694,10 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 					: undefined;
 			await deleteStoredSession(payload.sessionPath, deviceOf(payload.device), false, nativeTarget);
 		},
+		// A stored file, or the conversation id of a tab on another backend (named in the tab that runs it).
 		rename: async (call: CoreIpcPortCall) => {
 			const payload = call.args?.[0] as IpcSessionsRenamePayload;
-			if (typeof payload.sessionPath !== "string" || !payload.sessionPath.endsWith(".jsonl")) {
+			if (!isDeletableSessionPath(payload.sessionPath)) {
 				throw codedError("invalid_session_path", "Invalid session path");
 			}
 			const device = deviceOf(payload.device);
@@ -2712,9 +2714,10 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 			// The title is in the host's journal now: the next read of its list (the renamer's own) reads it, not the copy before.
 			remoteDevices.hostSessionsStale(device);
 		},
+		// Only an omp file moves; another backend's conversation id is refused as that (`native_session_unsupported`).
 		move: async (call: CoreIpcPortCall): Promise<string> => {
 			const payload = call.args?.[0] as IpcSessionsMovePayload;
-			if (typeof payload.sessionPath !== "string" || !payload.sessionPath.endsWith(".jsonl")) {
+			if (!isDeletableSessionPath(payload.sessionPath)) {
 				throw codedError("invalid_session_path", "Invalid session path");
 			}
 			const device = deviceOf(payload.device);
@@ -2739,7 +2742,7 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 			const payload = call.args?.[0] as IpcSessionsHandOffPayload;
 			const win = caller.win ?? windowManager.getTargetWindow();
 			if (!win) throw new Error("No window to show the handed-over session");
-			if (typeof payload.sessionPath !== "string" || !payload.sessionPath.endsWith(".jsonl"))
+			if (!isDeletableSessionPath(payload.sessionPath))
 				throw codedError("invalid_session_path", "Invalid session path");
 			const named = typeof payload.device === "string" ? payload.device.trim() : "";
 			const host = remoteDevices
@@ -3538,7 +3541,8 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 			});
 			if (result.canceled || !result.filePaths[0]) return null;
 
-			const cwd = result.filePaths[0];
+			// The folder's real path, as every tab's cwd (`canonical-cwd.ts`): `/tmp/x` and `/private/tmp/x` are one project.
+			const cwd = canonicalCwd(result.filePaths[0]);
 			prefsStore.set("lastProject", cwd);
 			// Per-window project switch: restart only this window's sidecar and keep
 			// the window record in sync (menu "New Window" reads cwd from it).
@@ -3556,10 +3560,12 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 		setProject: async (call: CoreIpcPortCall) => {
 			const caller = callerFromPort(call);
 			const payload = call.args?.[0] as { cwd?: string } | undefined;
-			const cwd = payload?.cwd;
-			if (typeof cwd !== "string" || cwd.length === 0) return false;
+			const asked = payload?.cwd;
+			if (typeof asked !== "string" || asked.length === 0) return false;
 			const target = targetFor(deps, caller);
 			if (!target) return false;
+			// A paired host's folder is its own spelling; this computer's is its real path, as every tab's cwd.
+			const cwd = target.device ? asked : canonicalCwd(asked);
 			if (target.device) {
 				try {
 					await remoteDevices.request(target.device, "fs.listDirs", { path: cwd });

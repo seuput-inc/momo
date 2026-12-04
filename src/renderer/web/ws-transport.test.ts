@@ -161,13 +161,22 @@ describe("WsTransport", () => {
 		last().serve(HELLO());
 		const ok = transport.invoke<string>("sessions:list", "global");
 		const failed = transport.invoke("fs:read", "/x");
-		const [first, second] = last().framesOf("inv");
+		const coded = transport.invoke("sessions:rename", "x", "y");
+		const [first, second, third] = last().framesOf("inv");
 		expect(first).toEqual({ t: "inv", id: 1, requestId: expect.any(String), ch: "sessions:list", a: ["global"] });
 		expect(first?.requestId).not.toBe(second?.requestId);
 		last().serve({ t: "res", id: first?.id ?? 0, ok: true, v: "list" });
 		last().serve({ t: "res", id: second?.id ?? 0, ok: false, e: { message: "missing", code: "file_not_found" } });
+		// A `codedError` thrown in main reaches the page with its marker already in the message: it is not doubled.
+		last().serve({
+			t: "res",
+			id: third?.id ?? 0,
+			ok: false,
+			e: { message: "[invalid_session_path] Invalid session path", code: "invalid_session_path" },
+		});
 		await expect(ok).resolves.toBe("list");
 		await expect(failed).rejects.toThrow("[file_not_found] missing");
+		await expect(coded).rejects.toThrow(/^\[invalid_session_path\] Invalid session path$/);
 	});
 
 	it("two pages of one device do not identify their first invokes by their shared reply counter", async () => {

@@ -286,15 +286,17 @@ type Entry = {
 	details?: Record<string, unknown>;
 };
 
-/** The session files stock wrote. */
+/** The session files stock wrote, one folder per project (omp 19.4 also keeps a `.project-move.lock` file there). */
 function sessionFiles(isolated: string): string[] {
 	const sessions = join(isolated, "agent", "sessions");
 	if (!existsSync(sessions)) return [];
-	return readdirSync(sessions).flatMap(project =>
-		readdirSync(join(sessions, project))
-			.filter(name => name.endsWith(".jsonl"))
-			.map(file => join(sessions, project, file)),
-	);
+	return readdirSync(sessions, { withFileTypes: true })
+		.filter(project => project.isDirectory())
+		.flatMap(project =>
+			readdirSync(join(sessions, project.name))
+				.filter(name => name.endsWith(".jsonl"))
+				.map(file => join(sessions, project.name, file)),
+		);
 }
 
 function journal(isolated: string): Entry[] {

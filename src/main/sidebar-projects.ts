@@ -37,7 +37,7 @@ import {
 	type SidebarProjectsState,
 	sameProjectPath,
 } from "../shared/sidebar-projects";
-import { directoryExists } from "./canonical-cwd";
+import { canonicalCwd, directoryExists } from "./canonical-cwd";
 import { core } from "./core/process";
 import { readProjectOrigin } from "./local/git/origin";
 import { sessionKey } from "./session-scratch";
@@ -233,8 +233,14 @@ export class SidebarProjects {
 		return this.state();
 	}
 
-	/** The person opened or added a folder: it is listed (its project, for a worktree) as theirs, removed or not before. */
-	async add(path: string): Promise<void> {
+	/**
+	 * The person opened or added a folder: it is listed (its project, for a worktree) as theirs, removed or not before.
+	 * It is listed by its real path, as every tab's cwd is (`canonical-cwd.ts`): a folder reached through a symlink
+	 * (`/tmp` for `/private/tmp` on macOS) would otherwise list a second group beside its sessions' (v0.7.4).
+	 */
+	async add(asked: string): Promise<void> {
+		this.#realPaths();
+		const path = asked ? canonicalCwd(asked) : asked;
 		if (!path || inBotRoot(path, this.#deps.botsRoot) || path === this.#deps.defaultWorkspace()) return;
 		const project = (await this.#projectOf(path)) ?? path;
 		if (project === this.#deps.defaultWorkspace()) return;
@@ -313,6 +319,7 @@ export class SidebarProjects {
 	}
 
 	async #syncOnce(): Promise<void> {
+		this.#realPaths();
 		const workspace = this.#deps.defaultWorkspace();
 		const sessions = await this.#deps.sessions();
 		this.#sessions = sessions ?? [];
@@ -512,6 +519,38 @@ export class SidebarProjects {
 		const stays = new Set(checked.map(entry => entry.path));
 		const left = before.projects.map(entry => entry.path).filter(path => !stays.has(path));
 		if (left.length > 0) await this.#deps.profileRelease?.(left, "ended").catch(() => undefined);
+	}
+
+	/**
+	 * The stored list by real paths, as `add` lists a folder now: v0.7.4 kept a folder as the person reached it, so a
+	 * `/tmp/x` it stored stayed beside the `/private/tmp/x` its sessions name, two groups of one folder, and the core's
+	 * profile check saw two folders. An entry that resolves to one already listed merges into it: the person's own entry
+	 * (no `by`) wins over one only sessions brought in, the earlier `addedAt` stays, and it is missing only when both
+	 * were. A missing or unreadable folder keeps its path.
+	 */
+	#realPaths(): void {
+		const merged = new Map<string, SidebarProject>();
+		let changed = false;
+		for (const entry of this.#state.projects) {
+			const path = canonicalCwd(entry.path);
+			if (path !== entry.path) changed = true;
+			const kept = merged.get(path);
+			if (!kept) {
+				merged.set(path, { ...entry, path });
+				continue;
+			}
+			changed = true;
+			merged.set(path, {
+				path,
+				addedAt: Math.min(kept.addedAt, entry.addedAt),
+				...(kept.missing && entry.missing && { missing: true as const }),
+				...(kept.by && entry.by && { by: kept.by }),
+			});
+		}
+		const removed = [...new Set(this.#state.removed.map(canonicalCwd))];
+		if (removed.length !== this.#state.removed.length || removed.some((path, i) => path !== this.#state.removed[i]))
+			changed = true;
+		if (changed) this.#commit({ projects: [...merged.values()], removed });
 	}
 
 	#commit(next: Partial<SidebarProjectsState>): void {

@@ -1114,6 +1114,7 @@ function DeviceSessions({
 				canMoveUp: canMoveWithin(list, session.path, -1),
 				canMoveDown: canMoveWithin(list, session.path, 1),
 				idOnly: isNonFileSessionKey(session.path),
+				native: isNativeSessionId(session.path),
 			},
 			actions: {
 				openSplit: () => void openInSplit(session),

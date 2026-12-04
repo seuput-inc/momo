@@ -169,7 +169,7 @@ import { type SidecarLike, VIEW_ENDED_EVENT } from "../sidecar-types";
 import { type LoopbackCallback, loopbackCallback, replaySignInCallback } from "../sign-in-callback";
 import { stockHelperRequest } from "../stock-helper";
 import { MAX_FORMER_TAB_IDS } from "../tab-layout";
-import { sessionFolderState } from "../tab-spawn";
+import { type SessionFolderState, sessionFolderState } from "../tab-spawn";
 import { MAX_TERMINAL_READ_LINES } from "../terminal/agent-tool";
 import { disposeTerminals, readTerminalOutput, terminalRequest, validPageOperation } from "../terminal/requests";
 import { detectShells } from "../terminal/shells";
@@ -795,8 +795,13 @@ const DeleteSessionParams = DeletableSessionPathParams.extend({
 /** A device asks the kind of what it opens: a stock file, or a conversation id a tab here holds (`#nativeKind`). */
 const SessionKindParams = z.object({ sessionPath: OpenSessionRef });
 const SessionFolderParams = z.object({ sessionPath: SessionPath, restore: z.boolean().optional() });
-const RenameParams = z.object({ sessionPath: SessionPath, name: z.string() });
-const MoveParams = z.object({ sessionPath: SessionPath, cwd: AbsolutePath });
+const RenameParams = z.object({ sessionPath: OpenSessionRef, name: z.string() });
+const MoveParams = z.object({ sessionPath: OpenSessionRef, cwd: AbsolutePath });
+/**
+ * A read of a stored session by what a device's row names it: another backend's conversation id has no file here
+ * (`sessions.messages` refuses it as that, `sessions.pace` and `sessions.folder` answer none).
+ */
+const SessionRefParams = z.object({ sessionPath: OpenSessionRef });
 /** A hand-over's id, the sender's own random one (`handOffSession`). */
 const HandoffId = z.string().regex(/^[A-Za-z0-9-]{8,64}$/);
 /** The sender's folder may be another system's path, so only this computer's candidates are held to absolute. */
@@ -1868,13 +1873,16 @@ export class LocalHostServices implements HostServices {
 			}
 			case "sessions.messages": {
 				// The stock worker sends picture references so a stored transcript fits the link's frame cap.
-				const { sessionPath } = parse(SessionPathParams, method, params);
+				const { sessionPath } = parse(SessionRefParams, method, params);
+				if (isNativeSessionId(sessionPath))
+					throw codedError("native_session_unsupported", "Another agent's session has no stored transcript here");
 				if (this.#deps.agentHidden?.().has(sessionPath))
 					throw codedError("session_hidden", "The user hid that session from agents.");
 				return this.#deps.sessionIndex.readMessages(sessionPath, true);
 			}
 			case "sessions.pace": {
-				const { sessionPath } = parse(SessionPathParams, method, params);
+				const { sessionPath } = parse(SessionRefParams, method, params);
+				if (isNativeSessionId(sessionPath)) return null;
 				if (this.#deps.agentHidden?.().has(sessionPath))
 					throw codedError("session_hidden", "The user hid that session from agents.");
 				return (await this.#deps.sessionIndex.pace?.(sessionPath)) ?? null;
@@ -1888,6 +1896,9 @@ export class LocalHostServices implements HostServices {
 			// Where a device's open of a stored session lands, read here (tab-spawn.ts `sessionFolderState`); `restore`
 			// puts back the worktree this computer's disk care saved, as the Restore the device's toast offers.
 			case "sessions.folder": {
+				// Another backend's conversation records no folder here: its tab's own does (a v0.7.4 device still asks).
+				if (isNativeSessionId(parse(SessionRefParams, method, params).sessionPath))
+					return { folder: null, missing: false, saved: null } satisfies SessionFolderState;
 				const { sessionPath, restore } = parse(SessionFolderParams, method, params);
 				return sessionFolderState(
 					{

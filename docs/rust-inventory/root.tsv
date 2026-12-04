@@ -162,6 +162,7 @@ src/main/bridge-momo-roles-stock.test.ts	tooling	-	Vitest suite: holds review at
 src/main/bridge-output-style.test.ts	tooling	-	Vitest suite: gui-bridge output style.
 src/main/bridge-prompt-origin.test.ts	tooling	-	Vitest suite: prompt origin journal.
 src/main/bridge-prompt-sections.test.ts	tooling	-	Vitest suite: gui-bridge turn prompt sections.
+src/main/bridge-prompt-template-args.test.ts	tooling	-	Vitest suite: the Prompts page's inline-argument hint, read off the installed omp's template expansion.
 src/main/bridge-provider-logout-stock.test.ts	tooling	-	Vitest suite: removes every stored account of that provider and no other provider's.
 src/main/bridge-pstack.test.ts	tooling	-	Vitest suite: pstackVariant.
 src/main/bridge-quit-journal.test.ts	tooling	-	Vitest suite: the tool calls a quit waits for.
