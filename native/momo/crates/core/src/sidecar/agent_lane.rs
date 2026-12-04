@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex as StdMutex};
 use serde_json::{Value, json};
 use tokio::sync::{Mutex as AsyncMutex, mpsc};
 
-use super::auto_title::{SessionTitle, TitleJob, TitleSource, TitleTarget};
+use super::auto_title::{SessionTitle, TitleCancel, TitleJob, TitleSource, TitleTarget, TitleTask};
 use crate::agent::speed::{self, SpeedMode, SpeedSupport};
 use crate::agent::{
     AdapterRegistry, AgentAdapter, AgentCapabilities, AgentError, AgentEvent, AgentEventStream,
@@ -210,6 +210,16 @@ impl AgentTranscriptBridge {
         self.tool_calls.clear();
         self.tool_names.clear();
         self.turn_messages.clear();
+    }
+
+    /// A new conversation in the same tab (⌘N): nothing of the old one stays, neither its history (a new session's
+    /// automatic title and its handoff read it) nor a prompt still waiting to be sent. Entry ids keep counting, so an
+    /// old entry's id is never reused.
+    pub(super) fn clear_conversation(&mut self) {
+        self.reset();
+        self.pending_users.clear();
+        self.history.clear();
+        self.version += 1;
     }
 
     /// R8 P1-6: Extracts profile-neutral `(role, content)` conversation turns from accumulated
@@ -1228,8 +1238,9 @@ pub(super) struct AgentBackend {
     handle_changed: bool,
     /// The session's title and who set it (`auto_title`), kept on the resume handle so the pool saves it with the tab.
     title: Option<SessionTitle>,
-    /// A title request runs for the current session: no second one starts beside it.
-    title_pending: bool,
+    /// The title request running for the current session: no second automatic one starts beside it, and dropping it
+    /// calls it off (a typed name, ⌘N, a newer ✨, the tab's close).
+    title_task: Option<TitleTask>,
     /// Which session a title request names: a new session moves it on, and an answer for an older one is dropped.
     title_epoch: u64,
 }
@@ -1283,9 +1294,24 @@ impl AgentBackend {
             speed: saved_speed,
             handle_changed: false,
             title,
-            title_pending: false,
+            title_task: None,
             title_epoch: 0,
         }
+    }
+
+    /// A restored tab's title that its saved layout kept rather than a handle (a name typed before the backend gave
+    /// the session one); a title on the handle wins.
+    pub(super) fn with_saved_title(mut self, text: Option<String>, source: Option<&str>) -> Self {
+        if self.title.is_none()
+            && let Some(text) = text.map(|text| text.trim().to_owned())
+            && !text.is_empty()
+        {
+            self.title = Some(SessionTitle {
+                text,
+                source: TitleSource::parse(source),
+            });
+        }
+        self
     }
 
     pub(super) fn current_start_epoch(&self) -> u64 {
@@ -1584,12 +1610,23 @@ impl AgentBackend {
         self.title.as_ref().map(|title| title.text.as_str())
     }
 
+    /// The session's title and who set it.
+    pub(super) fn session_title(&self) -> Option<&SessionTitle> {
+        self.title.as_ref()
+    }
+
+    /// Calls off the title request running now, if any: its answer, should one still come, names nothing.
+    pub(super) fn cancel_title(&mut self) {
+        if self.title_task.take().is_some() {
+            self.title_epoch += 1;
+        }
+    }
+
     /// Sets the session's title from `source` and puts it on the handle the pool saves. A title the person typed also
-    /// drops any automatic one still on its way.
+    /// calls off any automatic one still on its way.
     fn set_title(&mut self, text: String, source: TitleSource) {
         if source == TitleSource::User {
-            self.title_epoch += 1;
-            self.title_pending = false;
+            self.cancel_title();
         }
         let title = SessionTitle { text, source };
         if self.title.as_ref() == Some(&title) {
@@ -1602,14 +1639,15 @@ impl AgentBackend {
         }
     }
 
-    /// The title request due now, if any. `force` (✨) asks even over a title; otherwise only an untitled session asks,
-    /// once, while the prefs allow automatic titles. Either needs the session's first message to have words, and no
-    /// other request running.
+    /// The title request due now, if any. `force` (✨) asks even over a title and calls off one already running;
+    /// otherwise only an untitled session asks, once, while the prefs allow automatic titles and no request runs.
+    /// Either needs the session's first message to have words.
     pub(super) fn title_job(&mut self, force: bool) -> Option<TitleJob> {
-        if self.title_pending || (!force && self.title.is_some()) {
+        if !force && (self.title_task.is_some() || self.title.is_some()) {
             return None;
         }
-        if !force && !super::auto_title::enabled_in(self.accounts().user_data()) {
+        let user_data = self.accounts().user_data().to_path_buf();
+        if !force && !super::auto_title::enabled_in(&user_data) {
             return None;
         }
         let first = self
@@ -1618,29 +1656,46 @@ impl AgentBackend {
             .into_iter()
             .find(|message| message.role == "user")?;
         let input = super::auto_title::title_input(&first.content)?;
-        self.title_pending = true;
+        self.cancel_title();
+        let cancel = TitleCancel::new();
+        self.title_task = Some(TitleTask::new(self.title_epoch, cancel.clone()));
         Some(TitleJob {
             epoch: self.title_epoch,
             input,
             targets: self.title_targets(),
             registry: self.effective_registry(),
             timeout: super::auto_title::ASK_TIMEOUT,
+            budget: super::auto_title::JOB_BUDGET,
             force,
+            user_data,
+            scratch_root: std::env::temp_dir(),
+            cancel,
         })
     }
 
     /// A title request's answer: the session's automatic title now, or why it was dropped: `superseded` when it named a
-    /// session this tab no longer holds or a title the person typed came first, `none` when there was no title.
+    /// session this tab no longer holds, was called off or a title the person typed came first, `disabled` when
+    /// Settings › Session titles went off meanwhile (an automatic request), `none` when there was no title.
     pub(super) fn finish_title(
         &mut self,
         epoch: u64,
         force: bool,
         title: Option<String>,
     ) -> Result<String, &'static str> {
-        if epoch != self.title_epoch {
+        if self
+            .title_task
+            .as_ref()
+            .is_none_or(|task| task.epoch != epoch)
+        {
             return Err("superseded");
         }
-        self.title_pending = false;
+        let cancelled = self.title_task.take().is_some_and(|task| task.cancelled());
+        if cancelled {
+            return Err("superseded");
+        }
+        if !force && !super::auto_title::enabled_in(self.accounts().user_data()) {
+            return Err("disabled");
+        }
         let title = title.ok_or("none")?;
         if !force && self.title.is_some() {
             return Err("superseded");
@@ -3484,13 +3539,15 @@ impl AgentBackend {
         }
         self.resume_handle = None;
         self.handoff_history.clear();
-        self.transcript.reset();
+        // Nothing of the old conversation goes with the new one: not its history (its first message would name the
+        // new session, and a backend would be handed it), not a prompt still queued for it.
+        self.transcript.clear_conversation();
         self.worker = false;
         self.worker_contract_pending = false;
         self.contract_sent = false;
-        // The new conversation is untitled; an answer still on its way names the old one and is dropped.
+        // The new conversation is untitled; a request still on its way names the old one and is called off.
         self.title = None;
-        self.title_pending = false;
+        self.cancel_title();
         self.title_epoch += 1;
         Ok(())
     }

@@ -6,10 +6,16 @@
 //! for those tabs, in the core, with the bridge's limits and examples (`auto-title-core.ts` `titleLanguageLine`,
 //! `titleFits`, `conciseTitle`): a copy, because neither omp nor the bridge runs for these tabs.
 //!
-//! - **Who asks**: the `fastHelper` orchestration role (omp's `smol` slot holds the same pick), then the tab's own
-//!   account and model, each once, through its own adapter in a throwaway session: read-only, in a scratch folder
-//!   outside every project, its journal removed afterwards. Nothing usable within [`ASK_TIMEOUT`] (offline, no
-//!   credentials, a refusal) → a title cut from the first message itself ([`heuristic_title`]). Never a toast.
+//! - **Who asks**: the `fastHelper` orchestration role (omp's `smol` slot holds the same pick; an OMP one runs a
+//!   throwaway `omp` of its own), then the tab's own account and model, each once, through its own adapter in a
+//!   throwaway session ([`SessionSpec::ephemeral`]): read-only, no tool, nothing kept in Momo's journals or the
+//!   backend's own history where it can skip it, in a fresh empty folder of its own outside every project that goes
+//!   with the request. Nothing usable within [`ASK_TIMEOUT`] per model and [`JOB_BUDGET`] in all (offline, no
+//!   credentials, a refusal, mojibake) → a title cut from the first message itself ([`heuristic_title`]). Never a
+//!   toast.
+//! - **Called off**: the lane holds the running request's [`TitleCancel`]; a typed name, ⌘N, a newer ✨, the tab's
+//!   close and a ✨ caller that gave up stop it and its throwaway session at once, and nothing is applied. Settings ›
+//!   Session titles switched off meanwhile stops an automatic request before its next model and before it applies.
 //! - **Who owns it**: the title and its source ride the resume handle (`metadata.sessionTitle`,
 //!   `metadata.sessionTitleSource`), which the pool saves with the tab, so the name survives a restart, a sleep and a
 //!   reopen. A name the person typed (`set_session_name`) is never replaced, and a named session is not named again;
@@ -23,10 +29,12 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::{Value, json};
+use tokio::sync::watch;
+use tokio::time::Instant;
 
 use crate::agent::{
-    AdapterRegistry, AgentEvent, ApprovalMode, BackendId, BackendKind, DirectApiConfig,
-    ResumeHandle, SessionSpec, TurnInput,
+    AdapterRegistry, AgentEvent, ApprovalMode, BackendId, DirectApiConfig, ResumeHandle,
+    SessionSpec, TurnInput,
 };
 
 /// The handle's metadata key holding the session's title.
@@ -37,7 +45,13 @@ pub(super) const TITLE_SOURCE_KEY: &str = "sessionTitleSource";
 pub(super) const AUTO_TITLE_PREF: &str = "autoTitle";
 
 /// How long one title model may take, from its start to its answer.
-pub(super) const ASK_TIMEOUT: Duration = Duration::from_secs(60);
+pub(super) const ASK_TIMEOUT: Duration = Duration::from_secs(20);
+/// How long a whole title request may take, every model it asks included. Its throwaway session's stop
+/// ([`STOP_TIMEOUT`]) still fits inside the ✨ request's own wait (`regenerate_session_title`, 55 s in
+/// `src/shared/rpc-client.ts`), so a ✨ always hears the request's real end.
+pub(super) const JOB_BUDGET: Duration = Duration::from_secs(45);
+/// How long a throwaway session may take to stop.
+const STOP_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// `TITLE_MAX_WORDS`, `TITLE_MAX_CJK_CHARS`, `TITLE_MAX_CHARS`, `TITLE_HARD_*` of `auto-title-core.ts`.
 const TITLE_MAX_WORDS: usize = 4;
@@ -66,10 +80,19 @@ pub(super) enum TitleSource {
 }
 
 impl TitleSource {
-    fn as_str(self) -> &'static str {
+    pub(super) fn as_str(self) -> &'static str {
         match self {
             Self::Auto => "auto",
             Self::User => "user",
+        }
+    }
+
+    /// A saved source: `auto` is automatic; anything else (unknown origin too) is the person's, never overwritten.
+    pub(super) fn parse(source: Option<&str>) -> Self {
+        if source == Some("auto") {
+            Self::Auto
+        } else {
+            Self::User
         }
     }
 }
@@ -88,11 +111,7 @@ impl SessionTitle {
         if text.is_empty() {
             return None;
         }
-        let source = match handle.metadata.get(TITLE_SOURCE_KEY).map(String::as_str) {
-            Some("auto") => TitleSource::Auto,
-            // A title of unknown origin is treated as the person's: never overwritten.
-            _ => TitleSource::User,
-        };
+        let source = TitleSource::parse(handle.metadata.get(TITLE_SOURCE_KEY).map(String::as_str));
         Some(Self {
             text: text.to_owned(),
             source,
@@ -117,8 +136,14 @@ impl SessionTitle {
 }
 
 /// The frame every window, the pool and a paired computer learn a tab's title from (as omp's own rename sends it).
-pub(super) fn title_frame(title: Option<&str>) -> Value {
-    json!({ "type": "session_info_update", "title": title })
+/// `titleSource` lets the pool save a title with the tab's layout before the backend gave the session a handle to
+/// carry it (a name typed before the first message).
+pub(super) fn title_frame(title: Option<&SessionTitle>) -> Value {
+    json!({
+        "type": "session_info_update",
+        "title": title.map(|title| title.text.as_str()),
+        "titleSource": title.map(|title| title.source.as_str()),
+    })
 }
 
 /// Whether this profile's prefs allow automatic titles (`autoTitle`, default on).
@@ -128,6 +153,101 @@ pub(super) fn enabled_in(user_data: &Path) -> bool {
         crate::prefs::get(&file.to_string_lossy(), AUTO_TITLE_PREF),
         Ok(Some(Value::Bool(false)))
     )
+}
+
+/// Windows-1252's characters for the bytes 0x80–0x9F (`CP1252_BYTE`); every other byte from 0x80 up is the Latin-1
+/// character of that code.
+const CP1252_HIGH: [(char, u8); 27] = [
+    ('€', 0x80),
+    ('‚', 0x82),
+    ('ƒ', 0x83),
+    ('„', 0x84),
+    ('…', 0x85),
+    ('†', 0x86),
+    ('‡', 0x87),
+    ('ˆ', 0x88),
+    ('‰', 0x89),
+    ('Š', 0x8a),
+    ('‹', 0x8b),
+    ('Œ', 0x8c),
+    ('Ž', 0x8e),
+    ('‘', 0x91),
+    ('’', 0x92),
+    ('“', 0x93),
+    ('”', 0x94),
+    ('•', 0x95),
+    ('–', 0x96),
+    ('—', 0x97),
+    ('˜', 0x98),
+    ('™', 0x99),
+    ('š', 0x9a),
+    ('›', 0x9b),
+    ('œ', 0x9c),
+    ('ž', 0x9e),
+    ('Ÿ', 0x9f),
+];
+
+/// The byte a Windows-1252 (or Latin-1) reading turned into `c`; none for ASCII and the rest (`byteOf`).
+fn byte_of(c: char) -> Option<u32> {
+    let code = u32::from(c);
+    if (0x80..=0xff).contains(&code) {
+        return Some(code);
+    }
+    CP1252_HIGH
+        .iter()
+        .find(|(high, _)| *high == c)
+        .map(|(_, byte)| u32::from(*byte))
+}
+
+/// `isUtf8Mojibake` (`resources/gui-bridge/mojibake.ts`, which automatic titles on an OMP tab go through): UTF-8 a
+/// model wrote as Windows-1252 ("지금" as "ì§€ê¸ˆ"), at least two whole sequences of three or four bytes, or of two
+/// led by Â or Ã. Real Latin-script text never forms them. A copy, because the bridge does not run for these tabs;
+/// pinned to `src/main/bridge-mojibake.test.ts`'s cases.
+pub(super) fn is_utf8_mojibake(text: &str) -> bool {
+    let chars: Vec<char> = text.chars().collect();
+    let mut found = 0;
+    let mut index = 0;
+    while index < chars.len() {
+        let at = index;
+        index += 1;
+        let Some(lead) = byte_of(chars[at]) else {
+            continue;
+        };
+        let tail = match lead {
+            0xc2..=0xc3 => 1,
+            0xe0..=0xef => 2,
+            0xf0..=0xf4 => 3,
+            _ => 0,
+        };
+        if tail == 0 || at + tail >= chars.len() {
+            continue;
+        }
+        // The lead byte's payload bits: 5 for a two-byte sequence, 4 for three, 3 for four.
+        let mut point = lead & (0xff >> (tail + 2));
+        let mut whole = true;
+        for offset in 1..=tail {
+            match byte_of(chars[at + offset]) {
+                Some(next) if next <= 0xbf => point = (point << 6) | (next & 0x3f),
+                _ => {
+                    whole = false;
+                    break;
+                }
+            }
+        }
+        // Overlong forms, surrogates and code points past U+10FFFF are no UTF-8 at all.
+        if !whole
+            || (tail == 2 && (point < 0x800 || (0xd800..=0xdfff).contains(&point)))
+            || (tail == 3 && !(0x10000..=0x10ffff).contains(&point))
+        {
+            continue;
+        }
+        found += 1;
+        if found == 2 {
+            return true;
+        }
+        index = at + tail + 1;
+    }
+    false
 }
 
 fn is_cjk_char(c: char) -> bool {
@@ -266,12 +386,15 @@ pub(super) fn concise_title(title: &str) -> String {
 }
 
 /// The model's answer as a title: the `<title>` it wrapped or its first meaningful line, plain, cut to the hard cap.
-/// None for an answer with no title in it.
+/// None for an answer with no title in it. UTF-8 the model wrote as Windows-1252 is no title (the bridge's `concise` refuses it too).
 pub(super) fn clean_title(answer: &str) -> Option<String> {
     let inner = match (answer.find("<title>"), answer.find("</title>")) {
         (Some(start), Some(end)) if end > start => &answer[start + "<title>".len()..end],
         _ => answer,
     };
+    if is_utf8_mojibake(inner) {
+        return None;
+    }
     let line = inner.lines().find(|line| !noise_line(line))?;
     let text = plain(line);
     if !is_word(&text) {
@@ -341,18 +464,19 @@ impl TitleTarget {
         spec.sub_provider.clone_from(&self.sub_provider);
         spec.isolated_env.clone_from(&self.isolated_env);
         spec.api_config.clone_from(&self.api_config);
-        // A title needs no tool: reads only, and no grant outlives the throwaway session.
+        // A title needs no tool and leaves nothing behind: reads only, no tool offered, no grant, no history.
         spec.approval_mode = ApprovalMode::ReadOnly;
         spec.allow_session_grants = false;
+        spec.ephemeral = true;
         spec
     }
 }
 
-/// `targets` without an OMP target (no adapter of its own answers here) or a repeat.
+/// `targets` without a repeat. An OMP target (an OMP `fastHelper`) stays: its own throwaway `omp` answers it.
 pub(super) fn usable_targets(targets: Vec<TitleTarget>) -> Vec<TitleTarget> {
     let mut out: Vec<TitleTarget> = Vec::new();
     for target in targets {
-        if target.backend.kind() == BackendKind::Omp || out.iter().any(|t| t.same_as(&target)) {
+        if out.iter().any(|t| t.same_as(&target)) {
             continue;
         }
         out.push(target);
@@ -366,14 +490,52 @@ fn now_ms() -> u128 {
         .map_or(0, |elapsed| elapsed.as_millis())
 }
 
-/// The folder throwaway title sessions run in: outside every project, so a CLI's own history of them lands nowhere
-/// the person works.
-fn scratch_dir() -> PathBuf {
-    let dir = std::env::temp_dir().join("momo-session-titles");
-    if std::fs::create_dir_all(&dir).is_ok() {
-        dir
-    } else {
-        std::env::temp_dir()
+/// Calls a running title request off. The lane holds one for the request it runs ([`TitleTask`]); the request checks
+/// it before each model and while one runs, then stops that model's throwaway session and applies nothing.
+#[derive(Clone)]
+pub(super) struct TitleCancel(Arc<watch::Sender<bool>>);
+
+impl TitleCancel {
+    pub(super) fn new() -> Self {
+        Self(Arc::new(watch::channel(false).0))
+    }
+
+    pub(super) fn cancel(&self) {
+        self.0.send_replace(true);
+    }
+
+    pub(super) fn is_cancelled(&self) -> bool {
+        *self.0.borrow()
+    }
+
+    /// Resolves once the request is called off.
+    pub(super) async fn cancelled(&self) {
+        let mut seen = self.0.subscribe();
+        let _ = seen.wait_for(|cancelled| *cancelled).await;
+    }
+}
+
+/// The title request a lane runs now: its epoch, and the handle that calls it off, used when dropped (the tab closed,
+/// a typed name, ⌘N, a newer ✨ took its place).
+pub(super) struct TitleTask {
+    pub epoch: u64,
+    cancel: TitleCancel,
+}
+
+impl TitleTask {
+    pub(super) fn new(epoch: u64, cancel: TitleCancel) -> Self {
+        Self { epoch, cancel }
+    }
+
+    /// Whether it was called off from outside the lane (a ✨ caller that gave up).
+    pub(super) fn cancelled(&self) -> bool {
+        self.cancel.is_cancelled()
+    }
+}
+
+impl Drop for TitleTask {
+    fn drop(&mut self) {
+        self.cancel.cancel();
     }
 }
 
@@ -384,47 +546,87 @@ pub(super) struct TitleJob {
     pub input: String,
     pub targets: Vec<TitleTarget>,
     pub registry: Arc<AdapterRegistry>,
+    /// How long each model may take ([`ASK_TIMEOUT`]).
     pub timeout: Duration,
-    /// ✨: replaces an automatic title, and a title the person typed.
+    /// How long the whole request may take ([`JOB_BUDGET`]).
+    pub budget: Duration,
+    /// ✨: replaces an automatic title, and a title the person typed, and asks whatever `autoTitle` says.
     pub force: bool,
+    /// The profile whose prefs say whether automatic titles are on, read again before each fallback.
+    pub user_data: PathBuf,
+    /// Where each throwaway session's own empty folder is made: the OS temp folder, never used itself.
+    pub scratch_root: PathBuf,
+    pub cancel: TitleCancel,
 }
 
 impl TitleJob {
-    /// The title: the first target's usable answer, else one cut from the message. None only for a message with no
-    /// words at all.
+    /// The title: the first target's usable answer, else one cut from the message. None for a message with no words,
+    /// and for a request called off or (an automatic one) switched off in Settings meanwhile.
     pub(super) async fn run(self) -> Option<String> {
         let prompt = title_prompt(&self.input);
-        let cwd = scratch_dir();
+        let deadline = Instant::now() + self.budget;
         for target in &self.targets {
-            if let Ok(answer) = ask(&self.registry, target, &prompt, &cwd, self.timeout).await
+            if self.stopped() || Instant::now() >= deadline {
+                break;
+            }
+            // Each model runs in a fresh empty folder of its own, gone when this request is (its end, a call-off, a
+            // panic). One that cannot be made skips that model: never a shared folder, never the temp folder itself.
+            let Ok(scratch) = tempfile::Builder::new()
+                .prefix("momo-title-")
+                .tempdir_in(&self.scratch_root)
+            else {
+                continue;
+            };
+            let until = (Instant::now() + self.timeout).min(deadline);
+            let answer = ask(
+                &self.registry,
+                target,
+                &prompt,
+                scratch.path(),
+                until,
+                &self.cancel,
+            )
+            .await;
+            drop(scratch);
+            if let Ok(answer) = answer
                 && let Some(title) = clean_title(&answer)
             {
                 return Some(title);
             }
         }
+        if self.stopped() {
+            return None;
+        }
         heuristic_title(&self.input)
+    }
+
+    /// Whether the request stops here: called off, or (automatic, not ✨) Settings › Session titles switched off.
+    fn stopped(&self) -> bool {
+        self.cancel.is_cancelled() || (!self.force && !enabled_in(&self.user_data))
     }
 }
 
-/// Asks `target` for `prompt` in a throwaway session and returns what it wrote. The session is stopped and its journal
-/// removed whatever happened.
+/// Asks `target` for `prompt` in a throwaway session in `cwd` and returns what it wrote, by `until`. The session is
+/// stopped and any journal of it removed whatever happened, a call-off included.
 async fn ask(
     registry: &AdapterRegistry,
     target: &TitleTarget,
     prompt: &str,
     cwd: &Path,
-    timeout: Duration,
+    until: Instant,
+    cancel: &TitleCancel,
 ) -> Result<String, String> {
     let adapter = registry
         .get(target.backend)
         .ok_or_else(|| format!("backend `{}` is not registered", target.backend))?;
-    let deadline = tokio::time::Instant::now() + timeout;
     let mut spec = target.spec(cwd);
     crate::agent::backends::detect::with_login_shell_path(&mut spec.env).await;
-    let mut session = tokio::time::timeout_at(deadline, adapter.start(spec))
-        .await
-        .map_err(|_| "the title model did not start in time".to_owned())?
-        .map_err(|error| error.to_string())?;
+    let mut session = tokio::select! {
+        started = tokio::time::timeout_at(until, adapter.start(spec)) => started
+            .map_err(|_| "the title model did not start in time".to_owned())?
+            .map_err(|error| error.to_string())?,
+        () = cancel.cancelled() => return Err("called off".to_owned()),
+    };
     let mut native = session.resume_handle().map(|h| h.native_id.clone());
     let answer = async {
         let mut events = session
@@ -440,6 +642,7 @@ async fn ask(
         let mut text = String::new();
         loop {
             tokio::select! {
+                () = cancel.cancelled() => return Err("called off".to_owned()),
                 result = &mut send, if !sent => {
                     result.map_err(|error| error.to_string())?;
                     sent = true;
@@ -469,13 +672,14 @@ async fn ask(
             }
         }
     };
-    let answer = tokio::time::timeout_at(deadline, answer)
+    let answer = tokio::time::timeout_at(until, answer)
         .await
         .unwrap_or_else(|_| Err("the title model did not answer in time".to_owned()));
     if let Some(handle) = session.resume_handle() {
         native = Some(handle.native_id.clone());
     }
-    let _ = tokio::time::timeout(Duration::from_secs(10), adapter.stop(&mut session)).await;
+    let _ = tokio::time::timeout(STOP_TIMEOUT, adapter.stop(&mut session)).await;
+    // A throwaway session writes no journal ([`SessionSpec::ephemeral`]); one an older adapter wrote anyway goes.
     if let (Some(store), Some(native)) = (registry.journal_store(), native)
         && let Some(id) = AdapterRegistry::journal_id(target.backend, &native)
     {
@@ -583,6 +787,80 @@ mod tests {
         assert!(prompt.contains("at most 12 characters in Korean"));
     }
 
+    /// `garbled` of `src/main/test-mojibake.ts`: `value`'s UTF-8 bytes read back as Windows-1252.
+    pub(super) fn garbled(value: &str) -> String {
+        value
+            .bytes()
+            .map(|byte| {
+                CP1252_HIGH
+                    .iter()
+                    .find(|(_, high)| *high == byte)
+                    .map_or_else(|| char::from(byte), |(c, _)| *c)
+            })
+            .collect()
+    }
+
+    /// `src/main/bridge-mojibake.test.ts`'s cases, so this copy says what the bridge's `isUtf8Mojibake` says.
+    #[test]
+    fn mojibake_is_caught_as_the_bridge_catches_it() {
+        assert!(is_utf8_mojibake("ì•Œê² ì–´ ê·¸ëŸ¼ ê³„ì† ì§„í–‰í•´"));
+        assert!(is_utf8_mojibake(
+            "ì§€ê¸ˆ ì—ì´ì „íŠ¸ë“¤ ìƒíƒœ ë‹¤ì‹œ í•œë²ˆ ì •ë¦¬í•´ì¤˜"
+        ));
+        for text in [
+            "지금 열린 탭들 상태 다시 한번 정리해줘",
+            "テストを実行して",
+            "修复登录错误",
+            "ship it 🎉🚀",
+            "été",
+        ] {
+            assert!(is_utf8_mojibake(&garbled(text)), "{text}");
+        }
+        let folded: String = garbled("지금 에이전트들 상태 다시 한번 정리해줘")
+            .chars()
+            .filter(|c| !('\u{80}'..='\u{9f}').contains(c))
+            .collect::<String>()
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(is_utf8_mojibake(&folded));
+        for text in [
+            "지금 열린 탭들 상태 다시 한번 정리해줘",
+            "テストを実行して",
+            "ship it 🎉🚀 — “done” … ½ © 2026",
+            "café… olé… déjà vu",
+            "„Straße“ und „Grüße“",
+            "São Paulo, ação, coração",
+            "Ça marche très bien, naïve façade",
+            "Ä Ö Ü ß ä ö ü",
+            "‘quoted’ – en dash • bullet ™",
+            "",
+        ] {
+            assert!(!is_utf8_mojibake(text), "{text}");
+        }
+        assert!(!is_utf8_mojibake("Ã©"));
+        assert!(!is_utf8_mojibake("ì§"));
+        assert!(!is_utf8_mojibake(&format!("{} and ì", garbled("지"))));
+    }
+
+    #[test]
+    fn a_garbled_answer_is_no_title() {
+        assert_eq!(clean_title(&garbled("로그인 오류 수정")), None);
+        assert_eq!(
+            clean_title(&format!("<title>{}</title>", garbled("결제 재시도"))),
+            None
+        );
+        assert_eq!(clean_title("Café menu").as_deref(), Some("Café menu"));
+    }
+
+    #[test]
+    fn the_whole_request_ends_before_the_sparkles_own_wait() {
+        // `regenerate_session_title` waits 55 s in the GUI (`src/shared/rpc-client.ts`): the request, its last
+        // model's stop included, ends before that, so a ✨ hears its real end and never a timeout.
+        assert!(ASK_TIMEOUT < JOB_BUDGET);
+        assert!(JOB_BUDGET + STOP_TIMEOUT < Duration::from_secs(55));
+    }
+
     #[test]
     fn the_pref_is_on_unless_switched_off() {
         let dir = tempfile::tempdir().unwrap();
@@ -624,6 +902,8 @@ mod lane_tests {
     struct TitleCli {
         reply: Reply,
         starts: Arc<StdMutex<Vec<SessionSpec>>>,
+        /// How many entries each session's folder held when it started.
+        cwd_entries: Arc<StdMutex<Vec<usize>>>,
         prompts: Arc<StdMutex<Vec<String>>>,
         stopped: Arc<StdMutex<usize>>,
         tx: Arc<StdMutex<Option<mpsc::Sender<AgentEvent>>>>,
@@ -634,6 +914,7 @@ mod lane_tests {
             Arc::new(Self {
                 reply,
                 starts: Arc::default(),
+                cwd_entries: Arc::default(),
                 prompts: Arc::default(),
                 stopped: Arc::default(),
                 tx: Arc::default(),
@@ -663,6 +944,10 @@ mod lane_tests {
                 let (tx, rx) = mpsc::channel(16);
                 *self.tx.lock().unwrap() = Some(tx);
                 let id = spec.session_id.clone();
+                self.cwd_entries
+                    .lock()
+                    .unwrap()
+                    .push(std::fs::read_dir(&spec.cwd).map_or(usize::MAX, Iterator::count));
                 self.starts.lock().unwrap().push(spec);
                 Ok(AgentSession::new(id, CLI, self.capabilities(), rx))
             })
@@ -771,13 +1056,22 @@ mod lane_tests {
             Ok("로그인 오류 수정".to_owned())
         );
 
-        // The title model ran in a throwaway, read-only session outside the tab's folder, on the tab's own model,
-        // with the first message in its one prompt; the session was stopped.
+        // The title model ran in a throwaway, read-only, tool-less session that keeps nothing, in a fresh empty folder
+        // of its own outside the tab's (gone now), on the tab's own model, with the first message in its one prompt;
+        // the session was stopped.
         let starts = cli.starts.lock().unwrap();
         assert_eq!(starts.len(), 1);
         assert_eq!(starts[0].approval_mode, ApprovalMode::ReadOnly);
         assert!(!starts[0].allow_session_grants);
+        assert!(starts[0].ephemeral);
         assert_ne!(starts[0].cwd, Path::new("/repo"));
+        assert_ne!(
+            starts[0].cwd,
+            std::env::temp_dir(),
+            "never the temp folder itself"
+        );
+        assert_eq!(cli.cwd_entries.lock().unwrap()[0], 0, "an empty folder");
+        assert!(!starts[0].cwd.exists(), "the folder goes with the request");
         assert_eq!(starts[0].model.as_deref(), Some("claude-haiku"));
         assert!(
             starts[0].resume.is_none(),
@@ -835,6 +1129,8 @@ mod lane_tests {
         assert_eq!(saved.metadata[TITLE_SOURCE_KEY], "user");
 
         let title = job.run().await;
+        assert_eq!(title, None, "the rename called the request off");
+        assert!(cli.starts.lock().unwrap().is_empty(), "no model was asked");
         assert_eq!(backend.finish_title(epoch, false, title), Err("superseded"));
         assert_eq!(backend.title(), Some("My CSV bug"));
         assert!(
@@ -983,5 +1279,297 @@ mod lane_tests {
                 (CLI, Some("claude-haiku".into())),
             ]
         );
+    }
+
+    /// ⌘N: the new conversation is named from its own first message only, and nothing of the old one (its history,
+    /// its first message) reaches the new session or its title model.
+    #[tokio::test]
+    async fn a_new_session_is_named_from_its_own_first_message_only() {
+        let profile = tempfile::tempdir().unwrap();
+        let cli = TitleCli::new(Reply::Answer("로그인 오류"));
+        let mut backend = tab(&cli, profile.path(), "CSV 내보내기");
+        backend.begin_new_session().unwrap();
+        assert!(
+            backend
+                .build_spec("tab-1", "/repo")
+                .initial_history
+                .is_empty(),
+            "the old conversation is not handed to the new session"
+        );
+        assert!(
+            backend.title_job(false).is_none(),
+            "no message of the new conversation yet"
+        );
+        backend
+            .transcript
+            .record_user_message("sess-2", "로그인 오류", &[], Some(2), 2_000);
+        let said = backend.transcript.extract_history_messages();
+        assert_eq!(said.len(), 1);
+        assert_eq!(said[0].content, "로그인 오류");
+        let job = backend.title_job(false).unwrap();
+        assert_eq!(job.input, "로그인 오류");
+        let epoch = job.epoch;
+        let title = job.run().await;
+        let prompts = cli.prompts.lock().unwrap().clone();
+        assert_eq!(prompts.len(), 1);
+        assert!(prompts[0].contains("로그인 오류") && !prompts[0].contains("CSV 내보내기"));
+        assert_eq!(
+            backend.finish_title(epoch, false, title),
+            Ok("로그인 오류".into())
+        );
+    }
+
+    /// A folder for the throwaway session that cannot be made skips that model; nothing ever runs in the temp folder
+    /// itself, and the first message still names the session.
+    #[tokio::test]
+    async fn no_scratch_folder_means_no_model_is_asked() {
+        let profile = tempfile::tempdir().unwrap();
+        let cli = TitleCli::new(Reply::Answer("Empty CSV export"));
+        let mut backend = tab(&cli, profile.path(), "Add dark mode to the settings page");
+        let mut job = backend.title_job(false).unwrap();
+        let blocked = profile.path().join("not-a-folder");
+        std::fs::write(&blocked, "x").unwrap();
+        job.scratch_root = blocked;
+        let epoch = job.epoch;
+        let title = job.run().await;
+        assert!(cli.starts.lock().unwrap().is_empty());
+        assert_eq!(
+            backend.finish_title(epoch, false, title),
+            Ok("Add dark mode".into())
+        );
+    }
+
+    /// A title model that answers in mojibake is no title: the first message names the session.
+    #[tokio::test]
+    async fn a_garbled_answer_falls_back_to_the_first_message() {
+        let profile = tempfile::tempdir().unwrap();
+        let answer: &'static str =
+            Box::leak(super::tests::garbled("로그인 오류 수정").into_boxed_str());
+        let cli = TitleCli::new(Reply::Answer(answer));
+        let mut backend = tab(
+            &cli,
+            profile.path(),
+            "로그인 비밀번호 에러 메시지 버그 수정해줘",
+        );
+        let job = backend.title_job(false).unwrap();
+        let epoch = job.epoch;
+        let title = job.run().await;
+        assert_eq!(
+            backend.finish_title(epoch, false, title),
+            Ok("로그인 비밀번호 에러".into())
+        );
+    }
+
+    /// Runs `job` off the test, as the lane does.
+    fn spawn(job: TitleJob) -> tokio::task::JoinHandle<Option<String>> {
+        tokio::spawn(job.run())
+    }
+
+    async fn until_started(cli: &TitleCli, count: usize) {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while cli.starts.lock().unwrap().len() < count {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the title model started");
+    }
+
+    async fn ended(running: tokio::task::JoinHandle<Option<String>>) -> Option<String> {
+        tokio::time::timeout(Duration::from_secs(5), running)
+            .await
+            .expect("the request stops at once")
+            .unwrap()
+    }
+
+    /// A title request still waiting on its model is called off, its throwaway session stopped at once, by a typed
+    /// name, by ⌘N, by a newer ✨ and by the tab's close; nothing is applied.
+    #[tokio::test]
+    async fn a_running_request_is_called_off_by_a_rename_a_new_session_a_newer_sparkle_and_the_close()
+     {
+        let profile = tempfile::tempdir().unwrap();
+        for how in ["rename", "new session", "sparkle", "close"] {
+            let cli = TitleCli::new(Reply::Hang);
+            let mut backend = tab(&cli, profile.path(), "Add dark mode to the settings page");
+            let job = backend.title_job(false).unwrap();
+            let epoch = job.epoch;
+            let running = spawn(job);
+            until_started(&cli, 1).await;
+            match how {
+                "rename" => {
+                    command(&mut backend, r#"{"type":"set_session_name","name":"Mine"}"#);
+                }
+                "new session" => backend.begin_new_session().unwrap(),
+                "sparkle" => {
+                    let newer = backend.title_job(true).expect("✨ asks again");
+                    assert_ne!(newer.epoch, epoch);
+                }
+                _ => backend.cancel_title(),
+            }
+            assert_eq!(ended(running).await, None, "{how}");
+            assert_eq!(
+                *cli.stopped.lock().unwrap(),
+                1,
+                "{how}: its session stopped"
+            );
+            assert_eq!(
+                backend.finish_title(epoch, false, Some("late".into())),
+                Err("superseded"),
+                "{how}"
+            );
+            assert_ne!(backend.title(), Some("late"), "{how}");
+        }
+
+        // The tab's lane going away (its backend dropped) calls it off too.
+        let cli = TitleCli::new(Reply::Hang);
+        let mut backend = tab(&cli, profile.path(), "Add dark mode");
+        let running = spawn(backend.title_job(false).unwrap());
+        until_started(&cli, 1).await;
+        drop(backend);
+        assert_eq!(ended(running).await, None);
+        assert_eq!(*cli.stopped.lock().unwrap(), 1);
+    }
+
+    /// Settings › Session titles switched off while an automatic request waits on its first model: the second model
+    /// is never asked and nothing is applied, not even the fallback. ✨ asks whatever the switch says.
+    #[tokio::test]
+    async fn switching_titles_off_mid_request_asks_no_other_model_and_applies_nothing() {
+        let profile = tempfile::tempdir().unwrap();
+        let cli = TitleCli::new(Reply::Hang);
+        let mut backend = tab(&cli, profile.path(), "Add dark mode to the settings page");
+        let mut job = backend.title_job(false).unwrap();
+        let mut second = job.targets[0].clone();
+        second.model = Some("claude-other".into());
+        job.targets.push(second);
+        job.timeout = Duration::from_millis(300);
+        let epoch = job.epoch;
+        let running = spawn(job);
+        until_started(&cli, 1).await;
+        std::fs::write(
+            profile.path().join("prefs.json"),
+            json!({"autoTitle": false}).to_string(),
+        )
+        .unwrap();
+        assert_eq!(ended(running).await, None);
+        assert_eq!(cli.starts.lock().unwrap().len(), 1, "no second model");
+        assert_eq!(
+            backend.finish_title(epoch, false, Some("Add dark mode".into())),
+            Err("disabled")
+        );
+        assert_eq!(backend.title(), None);
+
+        let job = backend.title_job(true).expect("✨ still asks");
+        let epoch = job.epoch;
+        assert_eq!(
+            backend.finish_title(epoch, true, Some("Dark mode".into())),
+            Ok("Dark mode".into())
+        );
+    }
+
+    /// Every model waits [`ASK_TIMEOUT`] at most and the whole request [`JOB_BUDGET`]: the last model gets what is left.
+    #[tokio::test]
+    async fn the_whole_request_keeps_to_its_budget() {
+        let profile = tempfile::tempdir().unwrap();
+        let cli = TitleCli::new(Reply::Hang);
+        let mut backend = tab(&cli, profile.path(), "Add dark mode to the settings page");
+        let mut job = backend.title_job(false).unwrap();
+        let mut second = job.targets[0].clone();
+        second.model = Some("claude-other".into());
+        job.targets.push(second);
+        job.timeout = Duration::from_millis(300);
+        job.budget = Duration::from_millis(450);
+        let began = std::time::Instant::now();
+        let title = job.run().await;
+        let took = began.elapsed();
+        assert_eq!(
+            title.as_deref(),
+            Some("Add dark mode"),
+            "the first message names it"
+        );
+        assert_eq!(cli.starts.lock().unwrap().len(), 2);
+        assert!(
+            took >= Duration::from_millis(450) && took < Duration::from_secs(3),
+            "{took:?}"
+        );
+    }
+
+    /// A name typed before the backend gave the session a handle comes back from the saved layout: the first turn asks
+    /// for no automatic title, and the session's first handle carries the name.
+    #[test]
+    fn a_name_saved_without_a_handle_is_kept_and_rides_the_first_handle() {
+        let profile = tempfile::tempdir().unwrap();
+        let mut backend = AgentBackend::new(CLI, Some("claude-haiku".into()), None, None)
+            .with_saved_title(Some("내 이름".into()), Some("user"));
+        backend.accounts_override = Some(Arc::new(crate::accounts::AccountRegistry::new(
+            profile.path(),
+        )));
+        backend.transcript.record_user_message(
+            "sess-1",
+            "CSV export is empty",
+            &[],
+            Some(1),
+            1_000,
+        );
+        assert_eq!(backend.title(), Some("내 이름"));
+        assert!(backend.title_job(false).is_none(), "never named over");
+        let first = backend.adopt_handle(ResumeHandle::new(CLI, "sess-1"));
+        assert_eq!(first.metadata[TITLE_KEY], "내 이름");
+        assert_eq!(first.metadata[TITLE_SOURCE_KEY], "user");
+
+        // A title on the handle wins over the layout's.
+        let mut handle = ResumeHandle::new(CLI, "sess-1");
+        SessionTitle::stamp(
+            Some(&SessionTitle {
+                text: "Handle".into(),
+                source: TitleSource::Auto,
+            }),
+            &mut handle,
+        );
+        let backend = AgentBackend::new(CLI, None, None, Some(handle))
+            .with_saved_title(Some("Layout".into()), Some("user"));
+        assert_eq!(backend.title(), Some("Handle"));
+    }
+
+    /// An OMP account picked as the `fastHelper` is asked first, through its own throwaway `omp`, never skipped for
+    /// the tab's account.
+    #[test]
+    fn an_omp_fast_helper_is_asked_first() {
+        let profile = tempfile::tempdir().unwrap();
+        let accounts = crate::accounts::AccountRegistry::new(profile.path());
+        let helper = accounts
+            .add_omp(crate::accounts::AddOmpRequest {
+                label: "OMP".into(),
+                mode: crate::accounts::OmpAddMode::ExistingHost,
+            })
+            .account
+            .unwrap();
+        let model = helper.cached_models[0].id.clone();
+        let config = crate::accounts::OrchestrationConfig {
+            fast_helper: Some(crate::accounts::AccountModelRef {
+                account_id: helper.id.clone(),
+                model_id: model.clone(),
+                sub_provider: None,
+                speed: crate::agent::speed::SpeedMode::default(),
+                effort: None,
+            }),
+            ..Default::default()
+        };
+        assert!(accounts.orchestration_update(config).ok, "the role saves");
+        let cli = TitleCli::new(Reply::Answer("x"));
+        let mut backend = tab(&cli, profile.path(), "hello there");
+        let job = backend.title_job(false).unwrap();
+        let order: Vec<(BackendId, Option<String>)> = job
+            .targets
+            .iter()
+            .map(|t| (t.backend, t.model.clone()))
+            .collect();
+        assert_eq!(
+            order,
+            vec![
+                (BackendId::Omp, Some(model)),
+                (CLI, Some("claude-haiku".into())),
+            ]
+        );
+        assert!(job.targets[0].spec(Path::new("/tmp/x")).ephemeral);
     }
 }

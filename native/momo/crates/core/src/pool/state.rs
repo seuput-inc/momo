@@ -61,6 +61,9 @@ pub(super) struct Entry {
     pub session_id: Option<String>,
     /// `undefined` / `null` / a name.
     pub title: Option<Option<String>>,
+    /// Who set `title` on a tab of another backend (`auto`/`user`, `sidecar::auto_title`): the layout keeps it with the
+    /// title, so a name typed before the backend gave the session a handle survives a restart. None for an OMP tab.
+    pub title_source: Option<String>,
     pub auto_title: Option<Option<String>>,
     pub task: Option<String>,
     pub opened_by: Option<String>,
@@ -148,6 +151,7 @@ impl Entry {
             run_across_link: false,
             session_id: None,
             title: None,
+            title_source: None,
             auto_title: None,
             task: None,
             opened_by: None,

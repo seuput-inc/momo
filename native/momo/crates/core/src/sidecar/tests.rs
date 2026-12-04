@@ -3481,10 +3481,33 @@ async fn another_backends_tab_shows_its_saved_title_and_keeps_a_typed_name() {
         "user"
     );
     rig.drain();
+    // The handle that keeps the name goes out before the name itself: a window never holds the new name beside the
+    // old handle, so a tab closed right after the rename reopens under the new name.
+    let handle_at = rig
+        .seen
+        .iter()
+        .position(|event| {
+            event.name == "sidecar.resumeHandle"
+                && event.data["resumeHandle"]["metadata"]["sessionTitle"] == "내 결제 작업"
+        })
+        .unwrap();
+    let frame_at = rig
+        .seen
+        .iter()
+        .position(|event| {
+            event.name == "sidecar.frame"
+                && serde_json::from_slice::<Value>(&event.bin).is_ok_and(|f| {
+                    f["type"] == "session_info_update" && f["title"] == "내 결제 작업"
+                })
+        })
+        .expect("the typed name reaches the windows");
+    assert!(handle_at < frame_at, "{handle_at} < {frame_at}");
     assert!(
         frames(&rig)
             .iter()
-            .any(|f| f["type"] == "session_info_update" && f["title"] == "내 결제 작업")
+            .any(|f| f["type"] == "session_info_update"
+                && f["title"] == "내 결제 작업"
+                && f["titleSource"] == "user")
     );
 
     let seen = rig.seen.len();
@@ -3506,5 +3529,54 @@ async fn another_backends_tab_shows_its_saved_title_and_keeps_a_typed_name() {
         .await
         .unwrap();
     assert!(state["response"]["data"]["sessionName"].is_null());
+    finish(rig).await;
+}
+
+/// A Claude Code tab renamed before its first message had no handle to keep the name: the pool saved it with the
+/// layout, and the restored tab's lane starts with it (`sessionTitle`, `sessionTitleSource`): every window learns it
+/// at once, `get_state` reports it, and its source stays the person's.
+#[tokio::test]
+async fn a_restored_tab_starts_with_the_name_its_layout_kept_without_a_handle() {
+    use crate::accounts::{AccountRegistry, AddApiRequest};
+    use crate::agent::types::{BackendId, DirectApiProvider};
+    let profile = tempfile::tempdir().unwrap();
+    let reg = AccountRegistry::new(profile.path());
+    let backend = BackendId::DirectApi(DirectApiProvider::OpenAi);
+    let account = reg
+        .add_api(AddApiRequest {
+            backend,
+            label: "Saved".into(),
+            api_key: "test-only".into(),
+            custom_base_url: None,
+        })
+        .account
+        .unwrap();
+    let mut rig = Rig::new("agent-saved-title", "ok").await;
+    let seq = rig.seq();
+    let mut params = rig.open_params(seq, no_queue());
+    params["accountsDir"] = json!(profile.path());
+    params["backend"] = json!(backend);
+    params["accountId"] = json!(account.id);
+    params["model"] = json!(account.cached_models[0].id);
+    params["sessionTitle"] = json!("내 결제 작업");
+    params["sessionTitleSource"] = json!("user");
+    let _open = rig.post("sidecar.open", params);
+    rig.tab_call("sidecar.start", json!({})).await.unwrap();
+    rig.status("ready").await;
+    rig.drain();
+    assert!(
+        frames(&rig)
+            .iter()
+            .any(|f| f["type"] == "session_info_update"
+                && f["title"] == "내 결제 작업"
+                && f["titleSource"] == "user"),
+        "{:?}",
+        frames(&rig)
+    );
+    let state = rig
+        .tab_call("sidecar.command", json!({"command":{"type":"get_state"}}))
+        .await
+        .unwrap();
+    assert_eq!(state["response"]["data"]["sessionName"], "내 결제 작업");
     finish(rig).await;
 }

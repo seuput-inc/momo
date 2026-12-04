@@ -1225,6 +1225,77 @@ async fn persists_and_restores_per_tab_backend_and_resume_handle() {
     );
 }
 
+/// A Claude Code tab renamed before its first message has no handle to carry the name: the layout keeps it with its
+/// source, and a restart's spawn hands both to the new lane, so the first automatic title never replaces it. A handle
+/// renamed later reaches the windows at once (TAB_STATUS), so a tab closed right after a rename keeps the new name in
+/// its closed-tab entry and reopens under it.
+#[tokio::test]
+async fn a_typed_title_without_a_handle_survives_a_restart_and_a_renamed_handle_reaches_the_windows()
+ {
+    let mut main = Main::start(json!({})).await;
+    let claude = json!({"kind": "provider_cli", "provider": "claude_code"});
+    main.call(
+        "acquire",
+        json!({"cwd": "/repo", "win": 1, "tab": "t-cc", "kind": "agent", "fresh": true, "backend": claude}),
+    )
+    .await;
+    main.call(
+        "feed",
+        json!({"tab": "t-cc", "event": "sessionInfoUpdate", "payload": {"title": "내 결제 작업", "titleSource": "user"}}),
+    )
+    .await;
+    let layout = main.call("tabLayoutForWindow", json!({"win": 1})).await;
+    assert_eq!(layout["tabs"][0]["title"], "내 결제 작업", "{layout}");
+    assert_eq!(layout["tabs"][0]["titleSource"], "user", "{layout}");
+    assert!(layout["tabs"][0].get("resumeHandle").is_none());
+
+    assert_eq!(
+        main.call("restoreLayout", json!({"win": 2, "layout": layout}))
+            .await,
+        1
+    );
+    let spawn = main
+        .asked
+        .iter()
+        .rev()
+        .find(|(q, item)| q == "spawn" && item["win"] == 2)
+        .expect("restored spawn asked");
+    assert_eq!(spawn.1["sessionTitle"], "내 결제 작업");
+    assert_eq!(spawn.1["sessionTitleSource"], "user");
+    // The restored tab, asleep until shown, saves the source again.
+    let again = main.call("tabLayoutForWindow", json!({"win": 2})).await;
+    assert_eq!(again["tabs"][0]["titleSource"], "user", "{again}");
+
+    // An OMP tab's title has no source: nothing rides along.
+    main.call(
+        "feed",
+        json!({"tab": "t-cc", "event": "sessionInfoUpdate", "payload": {"title": "stock title"}}),
+    )
+    .await;
+    let plain = main.call("tabLayoutForWindow", json!({"win": 1})).await;
+    assert!(plain["tabs"][0].get("titleSource").is_none(), "{plain}");
+
+    // A renamed handle (the lane saves it before it announces the name) reaches the windows with it.
+    let before = main.sends("TAB_STATUS").len();
+    let renamed = json!({
+        "backend": claude, "nativeId": "sess-1",
+        "metadata": {"sessionTitle": "B", "sessionTitleSource": "user"},
+    });
+    main.call(
+        "feed",
+        json!({"tab": "t-cc", "event": "resumeHandle", "payload": renamed}),
+    )
+    .await;
+    let pushed = main.sends("TAB_STATUS");
+    assert!(
+        pushed[before..]
+            .iter()
+            .any(|(_, data)| data["tabId"] == "t-cc"
+                && data["resumeHandle"]["metadata"]["sessionTitle"] == "B"),
+        "{pushed:?}"
+    );
+}
+
 #[tokio::test]
 async fn a_closed_antigravity_tab_lists_its_resume_handle_and_reopens_on_its_backend_and_journal() {
     let mut main = Main::start(json!({})).await;

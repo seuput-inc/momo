@@ -560,6 +560,13 @@ pub struct OpenParams {
     /// Host OMP agent directory (`~/.omp/agent`) used to read/persist `tools.approvalMode` for non-OMP tabs.
     #[serde(default)]
     pub agent_dir: Option<String>,
+    /// A restored non-OMP tab's title that its saved layout kept (`auto_title`): a name typed before the session had a
+    /// handle to carry it. A title on `resume_handle` wins.
+    #[serde(default)]
+    pub session_title: Option<String>,
+    /// Who set `session_title` (`auto`/`user`; anything else counts as the person's).
+    #[serde(default)]
+    pub session_title_source: Option<String>,
 }
 
 #[derive(Clone, Default, PartialEq, Debug)]
@@ -1029,7 +1036,8 @@ impl Lane {
                     params.model,
                     params.direct_api,
                     params.resume_handle,
-                );
+                )
+                .with_saved_title(params.session_title, params.session_title_source.as_deref());
                 agent.accounts_override = params
                     .accounts_dir
                     .as_deref()
@@ -2454,7 +2462,7 @@ impl Lane {
                 }
                 // A session reopened with its title (a restart, a wake, a reopened tab) shows it at once.
                 if self.agent.title().is_some() {
-                    let frame = super::auto_title::title_frame(self.agent.title());
+                    let frame = super::auto_title::title_frame(self.agent.session_title());
                     self.emit_frame(value_frame(&frame), None);
                 }
                 let session_scope = self
@@ -2744,7 +2752,7 @@ impl Lane {
 
     /// Starts the title request due for this tab's session (`AgentBackend::title_job`). `answer` is a ✨ request,
     /// answered when the request ends, or at once when none can start.
-    fn start_agent_title(&mut self, answer: Option<TitleAnswer>) {
+    fn start_agent_title(&mut self, mut answer: Option<TitleAnswer>) {
         let Some(job) = self.agent.title_job(answer.is_some()) else {
             if let Some(answer) = answer {
                 self.answer_title(answer, Err("none"));
@@ -2753,8 +2761,21 @@ impl Lane {
         };
         let inbox = self.inbox.clone();
         tokio::spawn(async move {
-            let (epoch, force) = (job.epoch, job.force);
-            let title = job.run().await;
+            let (epoch, force, cancel) = (job.epoch, job.force, job.cancel.clone());
+            let run = job.run();
+            tokio::pin!(run);
+            // A ✨ caller that gave up (its own deadline, a closed window) calls the request off: it stops its model
+            // and applies nothing, so no title changes after the caller was told it failed.
+            let title = match answer.as_mut() {
+                Some((_, _, reply)) => tokio::select! {
+                    title = &mut run => title,
+                    () = reply.closed() => {
+                        cancel.cancel();
+                        run.await
+                    }
+                },
+                None => run.await,
+            };
             let _ = inbox.send(Msg::AgentTitle {
                 epoch,
                 force,
@@ -2797,14 +2818,15 @@ impl Lane {
         let _ = reply.send(Ok(()));
     }
 
-    /// The tab's session got its title (or lost it): every window, the pool and a paired computer learn it, and the
-    /// pool saves the handle that carries it.
+    /// The tab's session got its title (or lost it): the pool saves the handle that carries it first, then every
+    /// window, the pool and a paired computer learn the title, so no window ever holds the new title beside the old
+    /// handle (a tab closed then would reopen under its old title).
     fn agent_title_named(&mut self) {
-        let frame = super::auto_title::title_frame(self.agent.title());
-        self.emit_frame(value_frame(&frame), None);
         if let Some(handle) = self.agent.take_changed_handle() {
             self.emit("sidecar.resumeHandle", json!({ "resumeHandle": handle }));
         }
+        let frame = super::auto_title::title_frame(self.agent.session_title());
+        self.emit_frame(value_frame(&frame), None);
     }
 
     /// A superseded turn's request is never shown, so nobody can approve it.
@@ -3710,11 +3732,10 @@ impl Lane {
                     if response["command"] == "set_model" {
                         self.emit_model_changed();
                     }
-                    // A typed name: every window and a paired computer learn it, as after omp's own rename; the
-                    // handle that keeps it is saved just below.
+                    // A typed name: the handle that keeps it is saved first, then every window and a paired computer
+                    // learn it, as after omp's own rename.
                     if response["command"] == "set_session_name" {
-                        let frame = super::auto_title::title_frame(self.agent.title());
-                        self.emit_frame(value_frame(&frame), None);
+                        self.agent_title_named();
                     }
                     if matches!(
                         response["command"].as_str(),
@@ -5239,6 +5260,8 @@ impl Lane {
     // formal/session-processes `Close`: the tab's tag ends only after the omps it stopped have exited.
     fn dispose(&mut self, stdin_grace: Duration) {
         self.disposed = true;
+        // A title request still on its way stops with its tab, its throwaway session too.
+        self.agent.cancel_title();
         self.stop_agent();
         // Stock omp emits `session_shutdown` (ai-memory's `session-end` hook, which makes the handoff) only when its stdin
         // ends; SIGTERM kills it before. With a grace period its stdin closes first.
@@ -5279,6 +5302,7 @@ impl Lane {
     /// and the tab starts nothing again.
     fn stop_all(&mut self, end: bool) -> Stopped {
         self.quit = true;
+        self.agent.cancel_title();
         self.stop_agent();
         self.restart_epoch += 1;
         self.prune_exiting();
