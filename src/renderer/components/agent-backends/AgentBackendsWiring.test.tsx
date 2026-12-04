@@ -298,9 +298,27 @@ describe("Stage 3B UI IPC wiring", () => {
 			expect(listAccounts).toHaveBeenCalledTimes(1);
 			expect(document.body.querySelector("[data-coordinator-model-picker]")).not.toBeNull();
 		});
-		expect(document.body.querySelectorAll("[data-model-option]").length).toBe(2);
+		// One provider tab per account backend; the tab's own backend opens first and lists only its models.
+		const providerTabs = [
+			...document.body.querySelectorAll("[data-model-provider-tabs] [role=tab]"),
+		] as HTMLElement[];
+		expect(providerTabs.map(tab => tab.getAttribute("data-tab-id"))).toEqual([
+			"provider_cli:claude_code",
+			"direct_api:anthropic",
+		]);
+		const selectedTab = () =>
+			document.body.querySelector("[data-model-provider-tabs] [aria-selected=true]")?.getAttribute("data-tab-id");
+		expect(selectedTab()).toBe("provider_cli:claude_code");
+		const accountsShown = () =>
+			[...document.body.querySelectorAll("[data-model-option]")].map(option =>
+				option.getAttribute("data-model-account-id"),
+			);
+		expect(accountsShown()).toEqual(["acct_claude_1"]);
 
-		// Pick the Anthropic Work API model option
+		// Switch to the Anthropic Work API tab, then pick its model option
+		await act(async () => document.body.querySelector<HTMLElement>('[data-tab-id="direct_api:anthropic"]')?.click());
+		expect(selectedTab()).toBe("direct_api:anthropic");
+		expect(accountsShown()).toEqual(["acct_api_1"]);
 		const apiOption = document.body.querySelector('[data-model-account-id="acct_api_1"]') as HTMLButtonElement | null;
 		expect(apiOption).not.toBeNull();
 		await act(async () => {

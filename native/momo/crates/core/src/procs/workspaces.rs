@@ -871,8 +871,9 @@ async fn footprints(
 }
 
 /// Reads for the tests of a provider CLI tab's children: this computer's read with one live provider CLI tab, as
-/// `pool.memoryTabs` lists it (its own id, the lane its sidecar runs beside it), the test process as the app.
-#[cfg(test)]
+/// `pool.memoryTabs` lists it (its own id, the lane its sidecar runs beside it), the test process as the app. Unix
+/// only, like the tests that use it (they start a fake CLI from a shell script).
+#[cfg(all(test, unix))]
 pub(crate) mod live_cli_reads {
     use super::*;
 
