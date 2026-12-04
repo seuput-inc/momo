@@ -125,19 +125,18 @@ describe("outbox delivery", () => {
 		expect(sentPrompts()[0]).toEqual({ message: "one", deliveryId: id });
 	});
 
-	it("tries a send the link cut again with the same id, and stops at one the computer refused until it is retried", async () => {
+	it.each(["rpc_delivery_unknown", "busy"])("retries %s with the same id", async code => {
 		vi.useFakeTimers();
 		const { holdMessage, installOutboxDelivery, useOutboxStore, tab } = await page();
 		holdMessage(tab, { text: "cut", images: [] });
 		holdMessage(tab, { text: "refused", images: [] });
 		holdMessage(tab, { text: "after", images: [] });
-		// The first try of "cut" is lost on the link, every try of "refused" until the person retries it is refused.
+		// The first prompt needs one retry; the second needs the person to intervene.
 		let cutTries = 0;
 		let refusing = true;
 		commandForTab.mockImplementation(async (_tabId, command) => {
 			if (command.type !== "prompt") return ok;
-			if (command.message === "cut" && cutTries++ === 0)
-				return { ...ok, success: false, code: "rpc_delivery_unknown", error: "lost" };
+			if (command.message === "cut" && cutTries++ === 0) return { ...ok, success: false, code, error: code };
 			if (command.message === "refused" && refusing) return { ...ok, success: false, error: "no model" };
 			return ok;
 		});
@@ -159,7 +158,10 @@ describe("outbox delivery", () => {
 		if (!refused) throw new Error("the refused message is gone");
 		refusing = false;
 		useOutboxStore.getState().patch(refused.id, { state: "held", error: undefined });
-		await vi.waitFor(() => expect(useOutboxStore.getState().items).toEqual([]), { timeout: 10_000, interval: 100 });
+		await vi.waitFor(() => expect(useOutboxStore.getState().items).toEqual([]), {
+			timeout: 10_000,
+			interval: 100,
+		});
 		expect(sentPrompts().map(prompt => prompt?.message)).toEqual(["cut", "cut", "refused", "refused", "after"]);
 	});
 

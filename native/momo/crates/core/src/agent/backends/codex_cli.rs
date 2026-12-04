@@ -677,9 +677,10 @@ fn exec_images(
         let path = file.into_temp_path().keep().map_err(|e| e.error)?;
         flags.extend(["--image".into(), path.to_string_lossy().into_owned()]);
     }
+    // Codex's variadic --image would consume the positional stdin marker as another image path.
+    flags.push("--".into());
     // With "-" Codex rejects empty stdin even with images. An explicit empty positional prompt accepts them.
     if prompt.is_empty() {
-        flags.push("--".into());
         cmd.args.last_mut().expect("exec stdin marker").clear();
     }
     cmd.args
@@ -3215,6 +3216,27 @@ mod tests {
     use super::*;
 
     use tokio::io::DuplexStream;
+
+    #[test]
+    fn first_exec_turn_with_text_and_images_keeps_stdin_positional() {
+        let mut spec = SessionSpec::new("tab", "/repo");
+        spec.approval_mode = ApprovalMode::ReadOnly;
+        let mut turn = TurnInput::text("describe both");
+        turn.attachments = crate::agent::attachments::pictures();
+        let mut cmd =
+            build_codex_exec_command("codex".into(), &spec, &turn, None, false, None).unwrap();
+        let _dir = exec_images(&mut cmd, &turn.prompt, &turn.attachments).unwrap();
+        let args: Vec<_> = cmd.args.iter().map(String::as_str).collect();
+        let (options, images_and_prompt) = args.split_at(6);
+        assert_eq!(
+            options,
+            ["exec", "--sandbox", "read-only", "--json", "-C", "/repo"]
+        );
+        assert!(
+            matches!(images_and_prompt, ["--image", _, "--image", _, "--", "-"]),
+            "{args:?}"
+        );
+    }
 
     #[test]
     fn images_reach_app_server_and_exec_files_last_only_for_the_turn() {
