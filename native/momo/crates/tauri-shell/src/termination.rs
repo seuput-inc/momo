@@ -2,7 +2,8 @@
 //! shut down and the cores end. A signal otherwise ends the process with no `Drop` and no chain, and each Preview
 //! browser (its own session, `shell-preview` sys.rs) went on under PID 1. When the orderly quit has not ended the
 //! process within `ORDERLY`, or a second signal arrives, the end is forced: every Preview process group is killed
-//! and the cores and Node are stopped before the process exits.
+//! and the cores and Node are stopped before the process exits. Unix only (`main.rs` gates the module): Windows has no
+//! such signals, and its Preview browsers end with their Job Object.
 
 use std::time::Duration;
 
@@ -11,7 +12,6 @@ pub const ORDERLY: Duration = Duration::from_secs(10);
 
 /// Watches the termination signals from now on: `orderly` on the first, `forced` (which ends the process) on a
 /// second one or once `ORDERLY` has passed. Tokio's signals register inside its runtime, hence in the task.
-#[cfg(unix)]
 pub fn watch(orderly: fn(&'static str), forced: fn(&'static str)) {
     use tokio::signal::unix::{SignalKind, signal};
     tauri::async_runtime::spawn(async move {

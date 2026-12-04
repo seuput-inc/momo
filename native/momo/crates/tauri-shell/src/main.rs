@@ -45,6 +45,7 @@ mod quit_chain;
 mod registry;
 mod runtime_inputs;
 mod sessions;
+#[cfg(unix)]
 mod termination;
 mod theme;
 mod tray;
