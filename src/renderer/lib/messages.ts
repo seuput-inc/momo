@@ -513,16 +513,28 @@ export async function abortActiveTurn(
 	}
 }
 
+/** Whether the tab has no omp to take a Stop: it waits for an account, or its omp is not up (asleep, starting, gone). */
+function noOmpBehind(tabId: string | null): boolean {
+	const tab = tabId ? useTabsStore.getState().tabs.find(candidate => candidate.id === tabId) : undefined;
+	return tab !== undefined && (tab.needsAccount === true || (tab.status !== "ready" && tab.status !== "running"));
+}
+
 /**
  * Esc, as the window-level handler reads it. While a turn runs and the field holds a draft (text or pictures) the
  * first Esc only arms ("Press Esc again to stop", `composer.stopArmedAt`, `DOUBLE_ESC_MS`): a stray Esc never
  * kills a turn with an unsent draft. With an empty field, no running turn, or a second Esc inside the window, it
- * stops the turn (`abortActiveTurn`). The Stop button never asks twice: clicking it is deliberate.
+ * stops the turn (`abortActiveTurn`). The Stop button never asks twice: clicking it is deliberate. With no turn
+ * running on a tab no omp stands behind (waiting for an account, or its omp not up) there is nothing to stop: Esc does
+ * nothing, where a Stop would only be refused ("Sidecar not connected") and claim the turn still runs.
  */
-export function stopFromEscape(now = Date.now()): "armed" | "stopping" {
+export function stopFromEscape(now = Date.now()): "armed" | "stopping" | "idle" {
 	const composer = useComposerStore.getState();
-	const running = (sessionRuntimeStore<SessionStore>(focusedRuntimeTabId(), "session") ?? useSessionStore).getState()
-		.isStreaming;
+	const tabId = focusedRuntimeTabId();
+	const running = (sessionRuntimeStore<SessionStore>(tabId, "session") ?? useSessionStore).getState().isStreaming;
+	if (!running && noOmpBehind(tabId ?? useTabsStore.getState().activeTabId)) {
+		composer.disarmStop();
+		return "idle";
+	}
 	const holdsDraft = composer.draft.trim() !== "" || composer.pictureSlots.length > 0;
 	const armed = composer.stopArmedAt !== null && now - composer.stopArmedAt < DOUBLE_ESC_MS;
 	if (running && holdsDraft && !armed) {
