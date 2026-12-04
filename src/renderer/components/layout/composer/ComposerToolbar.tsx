@@ -275,7 +275,10 @@ export const ComposerToolbar = memo(function ComposerToolbar({
 	// not "Claude So…" in the 6 em the name has). A desktop chip keeps Momo's own mark and the whole name.
 	const ompModel = activeCoordinator?.account.backend.kind === "omp" ? activeCoordinator.model : null;
 	const ompVendorId = phone && !accountsPending ? (ompModel?.subProvider ?? ompModel?.provider) : undefined;
-	const ompVendor = ompVendorId && ompVendorId !== "omp" ? { id: ompVendorId, name: ompVendorId } : null;
+	// A numbered Claude API key route (`anthropic-api-key-2`) runs Anthropic's models: it draws that mark and name too.
+	const ompVendorKey =
+		ompVendorId && modelProviderGroup(ompVendorId) === "anthropic-api-key" ? "anthropic" : ompVendorId;
+	const ompVendor = ompVendorKey && ompVendorKey !== "omp" ? { id: ompVendorKey, name: ompVendorKey } : null;
 	// The chip beside the provider's mark leaves the brand word out ("Claude Opus 5.5" → "Opus 5.5") and names Auto
 	// alone, not the effort Auto picked; the tooltip, the accessible name and the picker keep both in full.
 	const chipProvider = accountsPending
