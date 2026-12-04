@@ -135,6 +135,8 @@ export interface ResumeFact {
 	prompted?: number;
 	/** The run's prompt while the new session has no file yet (see {@link ResumeMarker.prompt}). */
 	unsavedPrompt?: string;
+	/** The tab runs a Provider CLI or a direct API: its cut-off prompt is never sent again (core `resume/facts.rs`). */
+	nonOmpBackend?: boolean;
 	/**
 	 * How often the tab's omp died and its manager started another (`restarting`): the run died with it, so a marker
 	 * the tab had then continues on the next omp as a relaunch's does.

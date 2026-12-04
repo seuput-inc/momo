@@ -16,6 +16,10 @@ use tokio::sync::{Mutex as AsyncMutex, mpsc};
 
 use super::auto_title::{SessionTitle, TitleCancel, TitleJob, TitleSource, TitleTarget, TitleTask};
 use crate::agent::speed::{self, SpeedMode, SpeedSupport};
+use crate::agent::turn_state::{
+    CompactionChange, DETAIL_COMPACTED, DETAIL_COMPACTING, TurnCapabilities, TurnObserver,
+};
+use crate::agent::types::streams_tool_arguments;
 use crate::agent::{
     AdapterRegistry, AgentAdapter, AgentCapabilities, AgentError, AgentEvent, AgentEventStream,
     AgentSession, ApprovalDecision, ApprovalMode, BackendId, DirectApiConfig, ResumeHandle,
@@ -1184,14 +1188,31 @@ impl AgentTranscriptBridge {
     }
 }
 
-/// Whether `backend` announces a call ([`AgentEvent::ToolCallStarted`] without arguments) before its arguments stream
-/// and it runs: Claude Code's `tool_use` block and a direct API's do, and report the call again whole before it runs.
-/// Codex and Antigravity report a call as it starts running.
-fn streams_tool_arguments(backend: BackendId) -> bool {
-    matches!(
-        backend,
-        BackendId::ProviderCli(crate::agent::ProviderCliKind::ClaudeCode) | BackendId::DirectApi(_)
-    )
+/// The frames an open chat hears when a non-omp backend's compaction starts or ends: the pair omp sends for its own
+/// (`auto_compaction_start` / `auto_compaction_end`, `use-rpc-events.ts`), so the chat shows the compaction row while
+/// it runs. An end the backend confirmed carries a `result`; one that only stopped being reported is `skipped`, a
+/// benign end with nothing to report. The backend compacted its own context, never the tab's transcript
+/// (`transcriptRewritten: false`): the chat reloads nothing, so a compaction mid-turn keeps the turn's live steps.
+fn compaction_frames(change: Option<CompactionChange>) -> Vec<Value> {
+    let start =
+        || json!({"type": "auto_compaction_start", "reason": "threshold", "action": "compact"});
+    let end = |confirmed: bool| {
+        json!({
+            "type": "auto_compaction_end",
+            "action": "compact",
+            "result": confirmed.then(|| json!({"source": "backend"})),
+            "aborted": false,
+            "willRetry": false,
+            "skipped": !confirmed,
+            "transcriptRewritten": false,
+        })
+    };
+    match change {
+        None => Vec::new(),
+        Some(CompactionChange::Started) => vec![start()],
+        Some(CompactionChange::Ended { confirmed }) => vec![end(confirmed)],
+        Some(CompactionChange::Completed) => vec![start(), end(true)],
+    }
 }
 
 /// Level of the notice an adapter's [`AgentEvent::Error`] becomes: Antigravity's codes ending in `_notice`
@@ -1354,8 +1375,16 @@ impl TurnGenState {
     }
 
     fn accept_event(&mut self, msg_turn_gen: Option<u64>, event: &AgentEvent) -> bool {
-        if matches!(event, AgentEvent::SessionStateChanged { .. }) {
-            return true;
+        // A session state is the session's, except a compaction or a running status (Claude Code's `status: null`
+        // that ends a compaction): those run in a turn, and a replaced turn's late one never marks or ends the
+        // turn that runs now.
+        if let AgentEvent::SessionStateChanged { state, detail } = event {
+            let of_turn = *state == crate::agent::SessionLifecycleState::Running
+                || matches!(
+                    detail.as_deref(),
+                    Some(DETAIL_COMPACTING | DETAIL_COMPACTED)
+                );
+            return !of_turn || msg_turn_gen.is_none_or(|gen_id| gen_id == self.turn_gen);
         }
         if let Some(gen_id) = msg_turn_gen {
             if gen_id != self.turn_gen {
@@ -1515,6 +1544,11 @@ pub(super) struct AgentBackend {
     /// A host-issued restriction for the next turn (`agent_turn_scope`, a bot's Look around): taken by the turn it
     /// starts, so it never outlives that turn, whether it ends, fails or is stopped.
     turn_scope: Option<crate::agent::TurnPermissionScope>,
+    /// What the session's turns do, as their accepted events showed it (`get_state` → `turnState`, `isCompacting`).
+    turn_observer: TurnObserver,
+    /// Frames a command produced besides its answer (the approval cards a Stop closed): the lane sends them right
+    /// after the command ([`Self::take_outbox`]).
+    outbox: Vec<Value>,
 }
 
 impl AgentBackend {
@@ -1569,7 +1603,14 @@ impl AgentBackend {
             title_task: None,
             title_epoch: 0,
             turn_scope: None,
+            turn_observer: TurnObserver::default(),
+            outbox: Vec::new(),
         }
+    }
+
+    /// The frames the last command produced besides its answer, to send now.
+    pub(super) fn take_outbox(&mut self) -> Vec<Value> {
+        std::mem::take(&mut self.outbox)
     }
 
     /// A restored tab's title that its saved layout kept rather than a handle (a name typed before the backend gave
@@ -2170,10 +2211,29 @@ impl AgentBackend {
     }
 
     pub(super) fn begin_turn(&mut self, requested_turn_id: Option<String>) -> (u64, String) {
-        self.turn_state
+        let (turn_gen, turn_id) = self
+            .turn_state
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .begin_turn(requested_turn_id)
+            .begin_turn(requested_turn_id);
+        let closed = self.follow_turn(turn_gen, Some(turn_id.clone()));
+        self.outbox.extend(closed);
+        (turn_gen, turn_id)
+    }
+
+    /// The observer follows turn generation `turn_gen` from now. A turn it replaces (a `steer` run as a new turn, the
+    /// backend cancelling the running one) is over for the open chat at once: the approval cards it held close
+    /// (their requests answered as cancelled) and a compaction it ran ends unconfirmed, so no window keeps a dead
+    /// card or a compaction row, and the pool no longer counts the tab busy compacting.
+    fn follow_turn(&mut self, turn_gen: u64, turn_id: Option<String>) -> Vec<Value> {
+        let was_compacting = self.turn_observer.begin_turn(Some(turn_gen), turn_id);
+        let mut frames = self.withdraw_approvals();
+        if was_compacting {
+            frames.extend(compaction_frames(Some(CompactionChange::Ended {
+                confirmed: false,
+            })));
+        }
+        frames
     }
 
     fn current_turn_gen(&self) -> u64 {
@@ -2243,6 +2303,49 @@ impl AgentBackend {
     }
 
     fn translate_accepted(
+        &mut self,
+        event: &AgentEvent,
+        turn_gen: u64,
+        session_id: &str,
+        now_ms: u64,
+    ) -> Vec<Value> {
+        let mut frames = self.sync_turn_observer();
+        // An approval the backend answers by itself (no card: a direct API tab's Ask policy denies the call and goes
+        // on) holds nothing: only one the person answers waits.
+        let held =
+            !matches!(event, AgentEvent::ApprovalRequested { .. }) || self.answers_approvals();
+        let compaction = if held {
+            self.turn_observer.observe(self.backend, event, now_ms)
+        } else {
+            None
+        };
+        frames.extend(compaction_frames(compaction));
+        frames.extend(self.translate_observed(event, turn_gen, session_id, now_ms));
+        frames
+    }
+
+    /// A turn the lane began on another task (a `steer` run as a new turn) is the one the observer follows from now:
+    /// its own id, no approval of the replaced turn's. Returns the frames that close what the replaced turn left
+    /// open ([`Self::follow_turn`]).
+    pub(super) fn sync_turn_observer(&mut self) -> Vec<Value> {
+        let (turn_gen, in_flight, turn_id) = {
+            let state = self
+                .turn_state
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            (
+                state.turn_gen,
+                state.active_turn_in_flight,
+                state.active_turn_id.clone(),
+            )
+        };
+        if in_flight && turn_gen > 0 && self.turn_observer.turn_gen() != Some(turn_gen) {
+            return self.follow_turn(turn_gen, turn_id);
+        }
+        Vec::new()
+    }
+
+    fn translate_observed(
         &mut self,
         event: &AgentEvent,
         turn_gen: u64,
@@ -2425,6 +2528,7 @@ impl AgentBackend {
         else {
             return false;
         };
+        self.turn_observer.approval_closed(&card.request_id);
         let read_only_blocks = self.approval_mode == ApprovalMode::ReadOnly
             && matches!(
                 card.kind,
@@ -2469,6 +2573,7 @@ impl AgentBackend {
         let mut frames = Vec::new();
         let mut denials = Vec::new();
         for (card_id, card) in self.approvals.drain() {
+            self.turn_observer.approval_closed(&card.request_id);
             frames.push(json!({
                 "type": "extension_ui_request",
                 "id": format!("withdrawn:{card_id}"),
@@ -2692,15 +2797,22 @@ impl AgentBackend {
         match command {
             // Every field the renderer's `RpcSessionState` requires (src/shared/rpc-types.ts) is present: a snapshot
             // missing one (`todoPhases`) threw in `applySessionState` and skipped the rest of the tab's ready sync.
-            // What omp settles in its own session (compaction, retry, queue modes, todos, the agents pause) holds
-            // its idle value on another backend.
+            // What omp settles in its own session (queue modes, todos, the agents pause) holds its idle value on
+            // another backend. The turn's own state is `turnState` (`agent::turn_state`): observed from the backend's
+            // events, unsupported, or unknown (`null`). The legacy booleans stay booleans for the renderer:
+            // `isCompacting` is the observed compaction; `autoCompactionEnabled`/`autoRetryEnabled` stay `false` because
+            // Momo runs neither on this backend, while whether a CLI does on its own is `turnState.capabilities`
+            // (`unknown`); `queuedMessageCount` is 0 because the lane holds no queue.
             "get_state" => {
+                let closed = self.sync_turn_observer();
+                self.outbox.extend(closed);
                 let speed_state = self.speed_state();
                 let mut data = json!({
                         "sessionId": self.resume_handle.as_ref().map(|h| h.native_id.as_str()).unwrap_or(tab),
                         "sessionFile": self.resume_handle.as_ref().map(|h| h.native_id.as_str()),
                         "cwd": cwd,
-                        "isCompacting": false,
+                        "isCompacting": self.turn_observer.is_compacting(),
+                        "turnState": self.turn_observer.snapshot(TurnCapabilities::for_backend(self.backend)),
                         "steeringMode": "one-at-a-time",
                         "followUpMode": "one-at-a-time",
                         "interruptMode": "immediate",
@@ -3542,6 +3654,15 @@ impl AgentBackend {
                     "success": true,
                 })))
             }
+            // Momo cannot compact a CLI's or a direct API's conversation: refused as unsupported, never answered as done
+            // (a backend that compacts by itself reports it, and `turnState` shows it).
+            "compact" => Err(Fault::new(
+                "unsupported_capability",
+                format!(
+                    "{} does not support compacting from Momo; nothing was compacted",
+                    crate::agent::backend_display_name(self.backend)
+                ),
+            )),
             "abort" | "abort_and_restore_queue" => {
                 let active = self.active.as_ref().ok_or_else(|| {
                     Fault::new("sidecar_disconnected", "Agent backend is not started")
@@ -3550,8 +3671,18 @@ impl AgentBackend {
                 let session = Arc::clone(&active.session);
                 let cmd_name = command.to_owned();
                 let reply = reply.take();
+                // A Stop while the backend holds an action for approval: the person can no longer answer it, so it is
+                // declined before the interrupt (a backend waiting on it would never end the turn) and its card closes.
+                let (cards, denials) = self.take_approvals();
+                self.outbox.extend(cards);
+                self.turn_observer.request_cancel();
                 tokio::spawn(async move {
                     let guard = session.lock().await;
+                    for (request_id, decision) in denials {
+                        let _ = adapter
+                            .respond_approval(&guard, &request_id, decision)
+                            .await;
+                    }
                     let result = match adapter.interrupt(&guard).await {
                         Ok(()) => Ok(json!({
                             "id": req_id,
@@ -3867,6 +3998,7 @@ impl AgentBackend {
         self.title = None;
         self.cancel_title();
         self.title_epoch += 1;
+        self.turn_observer = TurnObserver::default();
         Ok(())
     }
 
@@ -3935,7 +4067,13 @@ impl AgentBackend {
             state.active_turn_in_flight = false;
             state.superseded_turns = 0;
         }
-        let (frames, denials) = self.take_approvals();
+        let (mut frames, denials) = self.take_approvals();
+        // The stop ends any running turn; nothing its backend says afterwards changes the state.
+        if self.turn_observer.reset() {
+            frames.extend(compaction_frames(Some(CompactionChange::Ended {
+                confirmed: false,
+            })));
+        }
         if let Some(active) = self.active.take() {
             active.streaming.store(false, Ordering::Relaxed);
             // R8 P1-8: Serialize adapter stop behind `start_gate` so a subsequent start NEVER

@@ -1613,6 +1613,9 @@ impl Lane {
                     self.agent
                         .transcript
                         .assign_prompt_turn(&entry_id, turn_gen);
+                    // A `steer` the backend ran as a new turn: what the replaced turn left open closes now.
+                    let closed = self.agent.sync_turn_observer();
+                    self.emit_agent_frames(&closed);
                 }
             }
             Msg::AgentPromptUnsent {
@@ -1948,7 +1951,7 @@ impl Lane {
                         return;
                     }
                     let mut no_reply = None;
-                    if let Err(fault) = self.agent.dispatch_command(
+                    let dispatched = self.agent.dispatch_command(
                         frame.get(),
                         &self.tab,
                         &self.cwd,
@@ -1957,7 +1960,10 @@ impl Lane {
                         now_ms(),
                         self.inbox.clone(),
                         &mut no_reply,
-                    ) {
+                    );
+                    let outbox = self.agent.take_outbox();
+                    self.emit_agent_frames(&outbox);
+                    if let Err(fault) = dispatched {
                         self.on_agent_event(
                             self.generation,
                             None,
@@ -3785,7 +3791,7 @@ impl Lane {
                 }
             }
             let mut reply = Some(reply);
-            match self.agent.dispatch_command(
+            let dispatched = self.agent.dispatch_command(
                 command.get(),
                 &self.tab,
                 &self.cwd,
@@ -3794,7 +3800,10 @@ impl Lane {
                 now_ms(),
                 self.inbox.clone(),
                 &mut reply,
-            ) {
+            );
+            let outbox = self.agent.take_outbox();
+            self.emit_agent_frames(&outbox);
+            match dispatched {
                 Ok(DispatchOutcome::Immediate(response)) => {
                     if response["command"] == "set_model" {
                         self.emit_model_changed();

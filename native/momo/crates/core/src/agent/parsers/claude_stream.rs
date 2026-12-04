@@ -12,6 +12,7 @@ use super::{
     extract_text_content, map_anthropic_stop_reason, non_empty_str, parse_anthropic_usage,
     value_as_u32,
 };
+use crate::agent::turn_state::DETAIL_COMPACTED;
 use crate::agent::types::{
     AgentError, AgentEvent, ApprovalKind, BackendId, ProviderCliKind, ResumeHandle,
     SessionLifecycleState, TurnFinishReason,
@@ -91,9 +92,17 @@ impl ClaudeStreamParser {
                     && window.kind != crate::usage::WindowKind::Model
                     && window.status == crate::usage::WindowStatus::Exhausted
                 {
+                    // When the window resets rides along (`resets-at-ms`), so the tab's state can say when it frees.
+                    let message = match window.resets_at_ms {
+                        Some(at) => format!(
+                            "Account usage limit reached ({}: {at})",
+                            crate::agent::turn_state::RESETS_AT_TAG
+                        ),
+                        None => "Account usage limit reached".to_owned(),
+                    };
                     events.push(AgentEvent::Error {
                         code: "account_quota_exhausted".into(),
-                        message: "Account usage limit reached".into(),
+                        message,
                         retryable: false,
                     });
                 }
@@ -136,6 +145,14 @@ impl ClaudeStreamParser {
                 events.push(AgentEvent::SessionStateChanged {
                     state: SessionLifecycleState::Running,
                     detail: status,
+                });
+            }
+            // Claude Code's mark that the conversation was compacted (manual or automatic): `status: compacting` above
+            // said it began.
+            Some("compact_boundary") => {
+                events.push(AgentEvent::SessionStateChanged {
+                    state: SessionLifecycleState::Running,
+                    detail: Some(DETAIL_COMPACTED.to_owned()),
                 });
             }
             Some("api_retry") => {

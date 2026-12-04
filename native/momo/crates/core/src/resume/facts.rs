@@ -49,6 +49,9 @@ pub struct Fact {
     pub touched: Option<i64>,
     pub prompted: Option<i64>,
     pub unsaved_prompt: Option<String>,
+    /// The tab runs another backend than omp (a Provider CLI or a direct API; the pool's `backend`). Nothing confirms
+    /// whether such a backend received a prompt the relaunch cut off, so it is never sent again by itself.
+    pub non_omp_backend: bool,
     pub exits: Option<i64>,
     pub opened_by: Option<String>,
     pub opened_by_session: Option<String>,
@@ -183,7 +186,9 @@ pub fn derive_markers(
             started_at: before.map_or(now, |marker| marker.started_at),
             reason,
             peer: truthy(&fact.peer).then(|| fact.peer.clone().unwrap_or_default()),
-            prompt: truthy(&fact.unsaved_prompt)
+            // A prompt is sent again only to omp, whose session file says it never got it; another backend's turn
+            // whose completion cannot be confirmed is never re-sent.
+            prompt: (truthy(&fact.unsaved_prompt) && !fact.non_omp_backend)
                 .then(|| fact.unsaved_prompt.clone().unwrap_or_default()),
             background: (fact.settling
                 || (!fact.running && (fact.goal_active || fact.autopilot_active)))
@@ -292,6 +297,27 @@ mod tests {
             serde_json::to_string(&markers).expect("json"),
             r#"[{"window":1,"tab":"t1","sessionPath":"/s/a.jsonl","cwd":"/work","kind":"agent","startedAt":500.0,"reason":"running"}]"#
         );
+    }
+
+    #[test]
+    fn an_unsaved_prompt_is_kept_for_omp_only_never_for_another_backend() {
+        let omp = derive_markers(
+            &[fact(json!({"running": true, "unsavedPrompt": "hi"}))],
+            &[],
+            500.0,
+            &HashSet::new(),
+        );
+        assert_eq!(omp[0].prompt.as_deref(), Some("hi"));
+        let cli = derive_markers(
+            &[fact(
+                json!({"running": true, "unsavedPrompt": "hi", "nonOmpBackend": true}),
+            )],
+            &[],
+            500.0,
+            &HashSet::new(),
+        );
+        assert_eq!(cli.len(), 1, "the turn is still marked");
+        assert_eq!(cli[0].prompt, None, "but its prompt is never sent again");
     }
 
     #[test]

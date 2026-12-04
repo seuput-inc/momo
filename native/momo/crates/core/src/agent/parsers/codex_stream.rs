@@ -9,6 +9,7 @@ use std::collections::{HashMap, HashSet};
 use serde_json::{Map, Value};
 
 use super::{extract_text_content, non_empty_str, value_as_u64};
+use crate::agent::turn_state::{DETAIL_COMPACTED, DETAIL_COMPACTING};
 use crate::agent::types::{
     AgentError, AgentEvent, ApprovalKind, BackendId, ProviderCliKind, ResumeHandle,
     SessionLifecycleState, TokenUsage, TurnFinishReason,
@@ -270,6 +271,8 @@ impl CodexStreamParser {
                     });
                 }
             }
+            // The app-server's own word that the thread's context was compacted.
+            "thread/compacted" => events.push(compaction_event(DETAIL_COMPACTED)),
             "item/completed" => {
                 if let Some(item) = params_obj
                     .and_then(|map| map.get("item"))
@@ -438,6 +441,10 @@ impl CodexStreamParser {
         let Some(item_type) = non_empty_str(item, "type") else {
             return;
         };
+        if is_compaction_item(item_type) {
+            events.push(compaction_event(DETAIL_COMPACTING));
+            return;
+        }
         if !is_codex_tool_item(item_type) {
             return;
         }
@@ -504,6 +511,7 @@ impl CodexStreamParser {
         };
         let id = item_id(item);
         match item_type {
+            ty if is_compaction_item(ty) => events.push(compaction_event(DETAIL_COMPACTED)),
             "agent_message" | "agentMessage" => {
                 if !self.streamed_deltas.contains(&id)
                     && let Some(text) = codex_item_text(item)
@@ -553,6 +561,19 @@ impl CodexStreamParser {
             }
             _ => {}
         }
+    }
+}
+
+/// Codex's context-compaction item (`contextCompaction` on the app-server, `context_compaction` on `exec --json`).
+fn is_compaction_item(item_type: &str) -> bool {
+    matches!(item_type, "contextCompaction" | "context_compaction")
+}
+
+/// A compaction running (`DETAIL_COMPACTING`) or confirmed done (`DETAIL_COMPACTED`).
+fn compaction_event(detail: &str) -> AgentEvent {
+    AgentEvent::SessionStateChanged {
+        state: SessionLifecycleState::Running,
+        detail: Some(detail.to_owned()),
     }
 }
 

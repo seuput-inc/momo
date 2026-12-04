@@ -29,7 +29,7 @@ use super::detect::{
     spawn_bounded_stderr, spawn_cli_child,
 };
 use crate::agent::adapter::{AgentAdapter, AgentSession, BoxFuture};
-use crate::agent::journal::{CliTranscriptJournal, JournalStore};
+use crate::agent::journal::{CliTranscriptJournal, JournalStore, TurnCheckpointOutcome};
 use crate::agent::parsers::codex_stream::{
     CodexServerRequest, CodexStreamParser, codex_request_key,
 };
@@ -1042,7 +1042,17 @@ impl AppServerTurnTracker {
     }
 
     fn resolve_event(&mut self, raw_line: &str, event: &AgentEvent) -> Option<u64> {
-        if matches!(event, AgentEvent::SessionStateChanged { .. }) {
+        // A compaction belongs to the turn it runs in (the lane drops a replaced turn's late one); any other session
+        // state is the session's.
+        if let AgentEvent::SessionStateChanged { detail, .. } = event
+            && !matches!(
+                detail.as_deref(),
+                Some(
+                    crate::agent::turn_state::DETAIL_COMPACTING
+                        | crate::agent::turn_state::DETAIL_COMPACTED
+                )
+            )
+        {
             return None;
         }
         let line_turn_id = extract_turn_id_from_line(raw_line);
@@ -1066,8 +1076,11 @@ impl AppServerTurnTracker {
             }
             AgentEvent::TurnFinished { turn_id, .. } => {
                 let effective_id = turn_id.clone().or(line_turn_id);
+                // A finished turn's id stays known (the map keeps the last 64): a late event bearing it (a
+                // `thread/compacted` after the next turn started) is that turn's, which the lane drops, never the
+                // turn that runs now.
                 if let Some(ref tid) = effective_id
-                    && let Some(known) = self.by_turn_id.remove(tid)
+                    && let Some(&known) = self.by_turn_id.get(tid)
                 {
                     if self.in_flight == Some(known) {
                         self.in_flight = None;
@@ -1190,7 +1203,7 @@ async fn pump_codex_stream_inner<R: AsyncBufRead + Unpin>(
             if matches!(event, AgentEvent::TurnFinished { .. }) {
                 saw_turn_finished = true;
             }
-            if let Err(error) = runtime.observe_event(&event) {
+            if let Err(error) = runtime.observe_event(&event, event_gen) {
                 let _ = tx
                     .send((
                         event_gen,
@@ -1230,7 +1243,7 @@ async fn pump_codex_stream_inner<R: AsyncBufRead + Unpin>(
                         saw_turn_finished = true;
                     }
                     let event_gen = turn_gen_for(&line, &event);
-                    if let Err(error) = runtime.observe_event(&event) {
+                    if let Err(error) = runtime.observe_event(&event, event_gen) {
                         let _ = tx
                             .send((
                                 event_gen,
@@ -2009,18 +2022,34 @@ impl CodexSessionRuntime {
         Ok(())
     }
 
-    fn record_user(
+    /// Records the turn's input: the message, and the record that the turn began (crash recovery).
+    fn record_user(&self, input: &TurnInput) -> Result<(), AgentError> {
+        self.transcript
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .record_user(
+                &input.prompt,
+                &input.attachments,
+                input.turn_id.as_deref(),
+                input.turn_gen,
+            )
+    }
+
+    /// Ends the turn of generation `turn_gen` whose message Codex never got, with `notice` saying why.
+    fn record_not_sent(
         &self,
-        prompt: &str,
-        attachments: &[crate::agent::types::TurnAttachment],
+        notice: &str,
+        outcome: TurnCheckpointOutcome,
+        turn_gen: Option<u64>,
     ) -> Result<(), AgentError> {
         self.transcript
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .record_user(prompt, attachments)
+            .record_not_sent(notice, outcome, turn_gen)
     }
 
-    fn observe_event(&self, event: &AgentEvent) -> Result<(), AgentError> {
+    /// Records one event of the turn of generation `turn_gen` (a replaced turn's records nothing).
+    fn observe_event(&self, event: &AgentEvent, turn_gen: Option<u64>) -> Result<(), AgentError> {
         if let AgentEvent::TurnFinished { reason, .. } = event {
             let carried = self
                 .inline_instructions
@@ -2037,7 +2066,7 @@ impl CodexSessionRuntime {
         self.transcript
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .observe_event(event)
+            .observe_event(event, turn_gen)
     }
 
     fn transcript_messages(&self) -> Vec<Value> {
@@ -2387,7 +2416,7 @@ fn attach_app_server<R, W>(
                 },
                 resume_handle: runtime_bg.current_resume_handle().map(Box::new),
             };
-            if let Err(error) = runtime_bg.observe_event(&ev) {
+            if let Err(error) = runtime_bg.observe_event(&ev, aborted_gen) {
                 let _ = tx_bg
                     .send((
                         aborted_gen,
@@ -2655,192 +2684,175 @@ impl AgentAdapter for CodexCliAdapter {
                 _ => None,
             };
             let my_gen = input.turn_gen;
-            runtime.record_user(&input.prompt, &input.attachments)?;
-            let handoff = std::mem::take(
-                &mut *runtime
-                    .pending_handoff_history
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner()),
-            );
-            let effective_prompt =
-                crate::agent::types::format_history_handoff_prompt(&handoff, &input.prompt);
-            if transport_mode == CodexTransportMode::AppServer {
-                let Some(thread_id) = runtime.thread_id() else {
-                    runtime.restore_handoff(handoff);
-                    return Err(AgentError::SessionNotReady {
-                        state: SessionLifecycleState::Starting,
-                    });
-                };
-                let rpc_id = runtime.next_id();
-                let message = match &inline {
-                    Some(text) => format!("{text}\n\n{effective_prompt}"),
-                    None => effective_prompt,
-                };
-                let frame = app_server_turn_start_frame(
-                    rpc_id,
-                    &thread_id,
-                    &message,
-                    input.model_override.as_deref(),
-                    input.speed,
-                    input.effort.as_deref(),
+            runtime.record_user(&input)?;
+            let launched = async {
+                let handoff = std::mem::take(
+                    &mut *runtime
+                        .pending_handoff_history
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner()),
                 );
-                runtime.enqueue_app_server_turn(rpc_id, my_gen, input.turn_id.clone());
-                runtime.stage_inline_instructions(inline);
-                if let Err(err) = runtime.send_app_server_frame(&frame) {
-                    runtime.stage_inline_instructions(None);
-                    runtime.cancel_app_server_turn(rpc_id);
-                    runtime.restore_handoff(handoff);
-                    return Err(err);
+                let effective_prompt =
+                    crate::agent::types::format_history_handoff_prompt(&handoff, &input.prompt);
+                if transport_mode == CodexTransportMode::AppServer {
+                    let Some(thread_id) = runtime.thread_id() else {
+                        runtime.restore_handoff(handoff);
+                        return Err(AgentError::SessionNotReady {
+                            state: SessionLifecycleState::Starting,
+                        });
+                    };
+                    let rpc_id = runtime.next_id();
+                    let message = match &inline {
+                        Some(text) => format!("{text}\n\n{effective_prompt}"),
+                        None => effective_prompt,
+                    };
+                    let frame = app_server_turn_start_frame(
+                        rpc_id,
+                        &thread_id,
+                        &message,
+                        input.model_override.as_deref(),
+                        input.speed,
+                        input.effort.as_deref(),
+                    );
+                    runtime.enqueue_app_server_turn(rpc_id, my_gen, input.turn_id.clone());
+                    runtime.stage_inline_instructions(inline);
+                    if let Err(err) = runtime.send_app_server_frame(&frame) {
+                        runtime.stage_inline_instructions(None);
+                        runtime.cancel_app_server_turn(rpc_id);
+                        runtime.restore_handoff(handoff);
+                        return Err(err);
+                    }
+                    return Ok(());
                 }
-                return Ok(());
-            }
 
-            let resume_id = runtime
-                .current_resume_handle()
-                .map(|handle| handle.native_id);
-            let effective_env = resolve_effective_cli_env(backend, &runtime.spec)?;
-            let instructions = match input
-                .system_prompt
-                .as_deref()
-                .filter(|text| !text.is_empty())
-            {
-                Some(text) => Some(
-                    codex_home(&effective_env)
-                        .ok_or_else(|| AgentError::SpawnFailed {
-                            message: "no Codex home for the turn's instructions".to_owned(),
-                        })
-                        .and_then(|home| Ok(InstructionsProfile::write(&home, text)?))?,
-                ),
-                None => None,
-            };
-            let mut turn_spec = runtime.spec.clone();
-            turn_spec.approval_mode = runtime.current_approval_mode();
-            let cmd_spec = build_codex_exec_command(
-                runtime.binary.clone(),
-                &turn_spec,
-                &input,
-                resume_id.as_deref(),
-                runtime.is_windows,
-                instructions.as_ref(),
-            )?;
-            let mut cmd =
-                build_tokio_command(&cmd_spec, Some(&runtime.spec.cwd), &effective_env, &[]);
+                let resume_id = runtime
+                    .current_resume_handle()
+                    .map(|handle| handle.native_id);
+                let effective_env = resolve_effective_cli_env(backend, &runtime.spec)?;
+                let instructions = match input
+                    .system_prompt
+                    .as_deref()
+                    .filter(|text| !text.is_empty())
+                {
+                    Some(text) => Some(
+                        codex_home(&effective_env)
+                            .ok_or_else(|| AgentError::SpawnFailed {
+                                message: "no Codex home for the turn's instructions".to_owned(),
+                            })
+                            .and_then(|home| Ok(InstructionsProfile::write(&home, text)?))?,
+                    ),
+                    None => None,
+                };
+                let mut turn_spec = runtime.spec.clone();
+                turn_spec.approval_mode = runtime.current_approval_mode();
+                let cmd_spec = build_codex_exec_command(
+                    runtime.binary.clone(),
+                    &turn_spec,
+                    &input,
+                    resume_id.as_deref(),
+                    runtime.is_windows,
+                    instructions.as_ref(),
+                )?;
+                let mut cmd =
+                    build_tokio_command(&cmd_spec, Some(&runtime.spec.cwd), &effective_env, &[]);
 
-            let (mut child, mut process_tree) = match spawn_cli_child(
-                &mut cmd,
-                "codex CLI",
-                ProviderCliKind::Codex,
-                &runtime.binary,
-            ) {
-                Ok(pair) => pair,
-                Err(err) => {
-                    runtime.restore_handoff(handoff);
-                    return Err(err);
+                let (mut child, mut process_tree) = match spawn_cli_child(
+                    &mut cmd,
+                    "codex CLI",
+                    ProviderCliKind::Codex,
+                    &runtime.binary,
+                ) {
+                    Ok(pair) => pair,
+                    Err(err) => {
+                        runtime.restore_handoff(handoff);
+                        return Err(err);
+                    }
+                };
+                let stderr_task = spawn_bounded_stderr(child.stderr.take());
+
+                if let Some(mut stdin) = child.stdin.take() {
+                    stdin.write_all(effective_prompt.as_bytes()).await?;
+                    if !effective_prompt.ends_with('\n') {
+                        stdin.write_all(b"\n").await?;
+                    }
+                    stdin.shutdown().await?;
                 }
-            };
-            let stderr_task = spawn_bounded_stderr(child.stderr.take());
 
-            if let Some(mut stdin) = child.stdin.take() {
-                stdin.write_all(effective_prompt.as_bytes()).await?;
-                if !effective_prompt.ends_with('\n') {
-                    stdin.write_all(b"\n").await?;
-                }
-                stdin.shutdown().await?;
-            }
+                let stdout = child.stdout.take().ok_or_else(|| AgentError::SpawnFailed {
+                    message: "codex CLI child stdout pipe unavailable".to_owned(),
+                })?;
 
-            let stdout = child.stdout.take().ok_or_else(|| AgentError::SpawnFailed {
-                message: "codex CLI child stdout pipe unavailable".to_owned(),
-            })?;
+                let (turn_gen, mut cancel_rx) = runtime.active_cancel.begin();
 
-            let (turn_gen, mut cancel_rx) = runtime.active_cancel.begin();
+                let runtime_bg = Arc::clone(&runtime);
+                let exec_handle = tokio::spawn(async move {
+                    // Held until the turn's process has ended, then removed.
+                    let _instructions = instructions;
+                    let mut parser = CodexStreamParser::new();
+                    let reader = BufReader::new(stdout);
+                    let tx = runtime_bg.event_tx.clone();
+                    let mut stream_interrupted = false;
+                    let mut saw_turn_finished = false;
 
-            let runtime_bg = Arc::clone(&runtime);
-            let exec_handle = tokio::spawn(async move {
-                // Held until the turn's process has ended, then removed.
-                let _instructions = instructions;
-                let mut parser = CodexStreamParser::new();
-                let reader = BufReader::new(stdout);
-                let tx = runtime_bg.event_tx.clone();
-                let mut stream_interrupted = false;
-                let mut saw_turn_finished = false;
-
-                tokio::select! {
-                    result = pump_codex_stream_inner(
-                        reader,
-                        &mut parser,
-                        &tx,
-                        |_| Vec::new(),
-                        |_, _| my_gen,
-                        &runtime_bg,
-                    ) => {
-                        match result {
-                            Ok((Some(handle), finished)) => {
-                                if let Err(error) = runtime_bg.set_resume_handle(handle) {
+                    tokio::select! {
+                        result = pump_codex_stream_inner(
+                            reader,
+                            &mut parser,
+                            &tx,
+                            |_| Vec::new(),
+                            |_, _| my_gen,
+                            &runtime_bg,
+                        ) => {
+                            match result {
+                                Ok((Some(handle), finished)) => {
+                                    if let Err(error) = runtime_bg.set_resume_handle(handle) {
+                                        let _ = tx
+                                            .send((
+                                                my_gen,
+                                                AgentEvent::Error {
+                                                    code: error.code().to_owned(),
+                                                    message: error.to_string(),
+                                                    retryable: false,
+                                                },
+                                            ))
+                                            .await;
+                                    }
+                                    saw_turn_finished = finished;
+                                }
+                                Ok((None, finished)) => {
+                                    saw_turn_finished = finished;
+                                }
+                                Err(error) => {
                                     let _ = tx
                                         .send((
                                             my_gen,
                                             AgentEvent::Error {
                                                 code: error.code().to_owned(),
                                                 message: error.to_string(),
-                                                retryable: false,
+                                                retryable: error.is_retryable(),
                                             },
                                         ))
                                         .await;
                                 }
-                                saw_turn_finished = finished;
-                            }
-                            Ok((None, finished)) => {
-                                saw_turn_finished = finished;
-                            }
-                            Err(error) => {
-                                let _ = tx
-                                    .send((
-                                        my_gen,
-                                        AgentEvent::Error {
-                                            code: error.code().to_owned(),
-                                            message: error.to_string(),
-                                            retryable: error.is_retryable(),
-                                        },
-                                    ))
-                                    .await;
                             }
                         }
+                        _ = &mut cancel_rx => {
+                            stream_interrupted = true;
+                        }
                     }
-                    _ = &mut cancel_rx => {
-                        stream_interrupted = true;
-                    }
-                }
 
-                let (interrupted, exit_status, stderr_tail) = finish_cli_child(
-                    &mut child,
-                    &mut process_tree,
-                    stderr_task,
-                    &mut cancel_rx,
-                    stream_interrupted,
-                )
-                .await;
+                    let (interrupted, exit_status, stderr_tail) = finish_cli_child(
+                        &mut child,
+                        &mut process_tree,
+                        stderr_task,
+                        &mut cancel_rx,
+                        stream_interrupted,
+                    )
+                    .await;
 
-                if let Some(handle) = parser.resume_handle()
-                    && let Err(error) = runtime_bg.set_resume_handle(handle)
-                {
-                    let _ = tx
-                        .send((
-                            my_gen,
-                            AgentEvent::Error {
-                                code: error.code().to_owned(),
-                                message: error.to_string(),
-                                retryable: false,
-                            },
-                        ))
-                        .await;
-                }
-                if interrupted {
-                    let ev = AgentEvent::TurnFinished {
-                        turn_id: input.turn_id,
-                        reason: TurnFinishReason::Interrupted,
-                        resume_handle: runtime_bg.current_resume_handle().map(Box::new),
-                    };
-                    if let Err(error) = runtime_bg.observe_event(&ev) {
+                    if let Some(handle) = parser.resume_handle()
+                        && let Err(error) = runtime_bg.set_resume_handle(handle)
+                    {
                         let _ = tx
                             .send((
                                 my_gen,
@@ -2852,23 +2864,13 @@ impl AgentAdapter for CodexCliAdapter {
                             ))
                             .await;
                     }
-                    let _ = tx.send((my_gen, ev)).await;
-                } else if let Some(status) = exit_status
-                    && !status.success()
-                {
-                    let _ = tx
-                        .send((
-                            my_gen,
-                            runtime_bg.exit_error("codex CLI", status, &stderr_tail),
-                        ))
-                        .await;
-                    if !saw_turn_finished {
+                    if interrupted {
                         let ev = AgentEvent::TurnFinished {
                             turn_id: input.turn_id,
-                            reason: TurnFinishReason::Error,
+                            reason: TurnFinishReason::Interrupted,
                             resume_handle: runtime_bg.current_resume_handle().map(Box::new),
                         };
-                        if let Err(error) = runtime_bg.observe_event(&ev) {
+                        if let Err(error) = runtime_bg.observe_event(&ev, my_gen) {
                             let _ = tx
                                 .send((
                                     my_gen,
@@ -2881,16 +2883,56 @@ impl AgentAdapter for CodexCliAdapter {
                                 .await;
                         }
                         let _ = tx.send((my_gen, ev)).await;
+                    } else if let Some(status) = exit_status
+                        && !status.success()
+                    {
+                        let _ = tx
+                            .send((
+                                my_gen,
+                                runtime_bg.exit_error("codex CLI", status, &stderr_tail),
+                            ))
+                            .await;
+                        if !saw_turn_finished {
+                            let ev = AgentEvent::TurnFinished {
+                                turn_id: input.turn_id,
+                                reason: TurnFinishReason::Error,
+                                resume_handle: runtime_bg.current_resume_handle().map(Box::new),
+                            };
+                            if let Err(error) = runtime_bg.observe_event(&ev, my_gen) {
+                                let _ = tx
+                                    .send((
+                                        my_gen,
+                                        AgentEvent::Error {
+                                            code: error.code().to_owned(),
+                                            message: error.to_string(),
+                                            retryable: false,
+                                        },
+                                    ))
+                                    .await;
+                            }
+                            let _ = tx.send((my_gen, ev)).await;
+                        }
                     }
-                }
-                runtime_bg.active_cancel.finish(turn_gen);
-            });
-            *runtime
-                .exec_turn_task
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(exec_handle);
+                    runtime_bg.active_cancel.finish(turn_gen);
+                });
+                *runtime
+                    .exec_turn_task
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(exec_handle);
 
-            Ok(())
+                Ok(())
+            }
+            .await;
+            if let Err(error) = &launched {
+                // The turn ends here, as failed: a restart never revives it as one Momo was running. A failed
+                // write of that end is the next open's to close (interrupted).
+                let _ = runtime.record_not_sent(
+                    &format!("Codex could not start this turn: {error}"),
+                    TurnCheckpointOutcome::Error,
+                    my_gen,
+                );
+            }
+            launched
         })
     }
 
@@ -4591,17 +4633,17 @@ after restart"
         };
         for reason in [TurnFinishReason::Interrupted, TurnFinishReason::Error] {
             runtime.stage_inline_instructions(Some("contract".into()));
-            runtime.observe_event(&finished(reason)).unwrap();
+            runtime.observe_event(&finished(reason), None).unwrap();
             assert_eq!(held(&runtime), None, "{reason:?}");
         }
         runtime.stage_inline_instructions(Some("contract".into()));
         runtime
-            .observe_event(&finished(TurnFinishReason::Completed))
+            .observe_event(&finished(TurnFinishReason::Completed), None)
             .unwrap();
         assert_eq!(held(&runtime).as_deref(), Some("contract"));
         // A later turn that carried nothing leaves them as they are.
         runtime
-            .observe_event(&finished(TurnFinishReason::Completed))
+            .observe_event(&finished(TurnFinishReason::Completed), None)
             .unwrap();
         assert_eq!(held(&runtime).as_deref(), Some("contract"));
     }
@@ -6158,5 +6200,66 @@ done"#,
             .count();
         assert_eq!(spawn_count, 2, "expected clean app-server replacement");
         adapter.stop(&mut session).await.unwrap();
+    }
+
+    /// B9: a compaction notification of the app-server belongs to the turn it names, so the lane can drop a replaced
+    /// turn's late one; any other session state stays the session's (untagged).
+    #[test]
+    fn app_server_compaction_is_tagged_with_its_turns_generation() {
+        let mut tracker = AppServerTurnTracker::default();
+        tracker.record_turn_id("turn-old".to_owned(), Some(1));
+        tracker.record_turn_id("turn-new".to_owned(), Some(2));
+        let compacting = AgentEvent::SessionStateChanged {
+            state: SessionLifecycleState::Running,
+            detail: Some(crate::agent::turn_state::DETAIL_COMPACTING.to_owned()),
+        };
+        let compacted = AgentEvent::SessionStateChanged {
+            state: SessionLifecycleState::Running,
+            detail: Some(crate::agent::turn_state::DETAIL_COMPACTED.to_owned()),
+        };
+        assert_eq!(
+            tracker.resolve_event(
+                r#"{"method":"item/started","params":{"turnId":"turn-old","item":{"id":"c1","type":"contextCompaction"}}}"#,
+                &compacting,
+            ),
+            Some(1)
+        );
+        assert_eq!(
+            tracker.resolve_event(
+                r#"{"method":"thread/compacted","params":{"threadId":"thr","turnId":"turn-new"}}"#,
+                &compacted,
+            ),
+            Some(2)
+        );
+        // Turn A ends and turn B starts: A's late `thread/compacted` is still A's, never B's.
+        let ended = AgentEvent::TurnFinished {
+            turn_id: Some("turn-old".to_owned()),
+            reason: TurnFinishReason::Completed,
+            resume_handle: None,
+        };
+        assert_eq!(
+            tracker.resolve_event(r#"{"method":"turn/completed"}"#, &ended),
+            Some(1)
+        );
+        tracker.in_flight = Some(Some(2));
+        assert_eq!(
+            tracker.resolve_event(
+                r#"{"method":"thread/compacted","params":{"threadId":"thr","turnId":"turn-old"}}"#,
+                &compacted,
+            ),
+            Some(1),
+            "a finished turn's late compaction keeps its generation"
+        );
+        let ready = AgentEvent::SessionStateChanged {
+            state: SessionLifecycleState::Ready,
+            detail: None,
+        };
+        assert_eq!(
+            tracker.resolve_event(
+                r#"{"method":"thread/started","params":{"turnId":"turn-new"}}"#,
+                &ready
+            ),
+            None
+        );
     }
 }

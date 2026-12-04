@@ -29,8 +29,9 @@ use url::{Host, Position, Url};
 use super::detect::{TurnCancelSlot, resolve_env_base_url_in};
 use crate::agent::adapter::{AgentAdapter, AgentSession, BoxFuture};
 use crate::agent::journal::{
-    JournalEntry, JournalHeader, JournalStore, accumulate_usage, format_direct_resume_id,
-    now_unix_ms, parse_direct_journal_id, sanitize_journal_id,
+    JournalEntry, JournalHeader, JournalStore, TurnCheckpoint, TurnCheckpointOutcome,
+    accumulate_usage, format_direct_resume_id, now_unix_ms, parse_direct_journal_id,
+    sanitize_journal_id,
 };
 use crate::agent::parsers::direct_sse::DirectSseParser;
 use crate::agent::speed::SpeedMode;
@@ -422,6 +423,8 @@ pub fn build_http_request_with_sub_provider(
     model_override: Option<&str>,
     sub_provider: Option<&str>,
 ) -> Result<DirectApiHttpRequest, AgentError> {
+    let paired = paired_tool_history(messages);
+    let messages = paired.as_deref().unwrap_or(messages);
     let backend = BackendId::DirectApi(provider);
     let clean_key = api_key.map(str::trim).filter(|key| !key.is_empty());
     if clean_key.is_none() && provider != DirectApiProvider::OpenAiCompatible {
@@ -1179,6 +1182,190 @@ impl RoundCollector {
     }
 }
 
+/// How long a provider's failed reply says to wait before trying again, in ms: its `retry-after-ms` header, else its
+/// `Retry-After` (delay-seconds, or an HTTP-date counted from now). `None` when it says neither.
+fn retry_after_header_ms(headers: &hyper::HeaderMap) -> Option<u64> {
+    retry_after_header_ms_at(headers, now_unix_ms())
+}
+
+/// [`retry_after_header_ms`] at `now_ms`: a date already past is no wait.
+fn retry_after_header_ms_at(headers: &hyper::HeaderMap, now_ms: u64) -> Option<u64> {
+    let header = |name: &str| {
+        headers
+            .get(name)
+            .and_then(|value| value.to_str().ok())
+            .map(str::trim)
+    };
+    let number = |value: &str| {
+        value
+            .parse::<f64>()
+            .ok()
+            .filter(|value| value.is_finite() && *value >= 0.0)
+    };
+    header("retry-after-ms")
+        .and_then(number)
+        .or_else(|| {
+            let value = header("retry-after")?;
+            number(value)
+                .map(|seconds| seconds * 1000.0)
+                .or_else(|| http_date_ms(value).map(|at| at.saturating_sub(now_ms) as f64))
+        })
+        .map(|ms| ms.round() as u64)
+}
+
+/// The instant (Unix ms) of an RFC 7231 IMF-fixdate (`Fri, 04 Dec 2026 12:34:56 GMT`), the HTTP-date form servers
+/// send; `None` for anything else.
+fn http_date_ms(value: &str) -> Option<u64> {
+    let (_weekday, rest) = value.split_once(", ")?;
+    let fields: Vec<&str> = rest.split(' ').collect();
+    let [day, month, year, clock, "GMT"] = fields.as_slice() else {
+        return None;
+    };
+    let digits = |text: &str, len: usize| {
+        (text.len() == len && text.bytes().all(|b| b.is_ascii_digit()))
+            .then(|| text.parse::<i64>().ok())
+            .flatten()
+    };
+    let (day, year) = (digits(day, 2)?, digits(year, 4)?);
+    let month = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ]
+    .iter()
+    .position(|name| name == month)? as i64
+        + 1;
+    let clock: Vec<&str> = clock.split(':').collect();
+    let [hour, minute, second] = clock.as_slice() else {
+        return None;
+    };
+    let (hour, minute, second) = (digits(hour, 2)?, digits(minute, 2)?, digits(second, 2)?);
+    if !(1..=31).contains(&day) || hour > 23 || minute > 59 || second > 60 {
+        return None;
+    }
+    // Days since 1970-01-01 (Howard Hinnant's `days_from_civil`).
+    let shifted = if month <= 2 { year - 1 } else { year };
+    let era = shifted.div_euclid(400);
+    let of_era = shifted - era * 400;
+    let of_year = (153 * ((month + 9) % 12) + 2) / 5 + day - 1;
+    let days = era * 146_097 + of_era * 365 + of_era / 4 - of_era / 100 + of_year - 719_468;
+    u64::try_from(((days * 24 + hour) * 60 + minute) * 60 + second)
+        .ok()
+        .map(|secs| secs * 1000)
+}
+
+/// The error a provider's non-success HTTP reply becomes. A wait the reply named rides in the message as
+/// `retry-after-ms=<n>`, stock's own hint (`resume::retry_after_ms` reads it back), so the tab's state can say how long the provider
+/// asked to wait. Momo never retries a direct API request by itself: `retryable` says only that trying again later
+/// is safe.
+pub(crate) fn provider_http_error(
+    status: u16,
+    detail: &str,
+    retry_after_ms: Option<u64>,
+) -> AgentError {
+    let mut message = if detail.is_empty() {
+        format!("HTTP {status}")
+    } else {
+        detail.to_owned()
+    };
+    if let Some(ms) = retry_after_ms {
+        message.push_str(&format!(" retry-after-ms={ms}"));
+    }
+    AgentError::Provider {
+        status: Some(status),
+        message,
+        retryable: status == 429 || status >= 500,
+    }
+}
+
+/// What a tool call of a turn that ended before its result was recorded says in place of a result.
+pub const CANCELLED_TOOL_RESULT: &str = "Cancelled: the turn was stopped before this tool call's result was recorded. It was not run again.";
+/// What a tool call says in place of a result when its turn ended another way (an error, the round limit) first.
+pub const UNANSWERED_TOOL_RESULT: &str =
+    "No result: the turn ended before this tool call's result was recorded. It was not run again.";
+
+/// The tool calls in `messages` that no later tool result answers, in the order they were made.
+fn unanswered_tool_calls(messages: &[ConversationMessage]) -> Vec<(String, String)> {
+    let answered: std::collections::HashSet<&str> = messages
+        .iter()
+        .filter(|m| m.role == ConversationRole::Tool)
+        .filter_map(|m| m.tool_call_id.as_deref())
+        .collect();
+    let mut out: Vec<(String, String)> = Vec::new();
+    for message in messages {
+        if message.role != ConversationRole::Assistant {
+            continue;
+        }
+        for call in &message.tool_calls {
+            if !answered.contains(call.call_id.as_str())
+                && !out.iter().any(|(id, _)| *id == call.call_id)
+            {
+                out.push((call.call_id.clone(), call.name.clone()));
+            }
+        }
+    }
+    out
+}
+
+/// Whether every tool call of `messages` has its result in the tool results right after its assistant message, the
+/// adjacency a provider requires (`tool_use` then its `tool_result`, nothing between).
+fn tool_results_adjacent(messages: &[ConversationMessage]) -> bool {
+    messages.iter().enumerate().all(|(index, message)| {
+        if message.role != ConversationRole::Assistant || message.tool_calls.is_empty() {
+            return true;
+        }
+        let following: std::collections::HashSet<&str> = messages[index + 1..]
+            .iter()
+            .take_while(|next| next.role == ConversationRole::Tool)
+            .filter_map(|next| next.tool_call_id.as_deref())
+            .collect();
+        message
+            .tool_calls
+            .iter()
+            .all(|call| following.contains(call.call_id.as_str()))
+    })
+}
+
+/// `messages` with every tool call answered right after its assistant message, `None` when each already is. A
+/// result recorded later (a message steered in while the tool ran, then the tool's result or the stop's cancelled
+/// one) moves up to its call; a call with no result at all (a journal an older Momo left) gets
+/// [`UNANSWERED_TOOL_RESULT`]. A request never sends a `tool_use` without its `tool_result` right after it (a
+/// provider rejects it); the messages between keep their order after the results.
+fn paired_tool_history(messages: &[ConversationMessage]) -> Option<Vec<ConversationMessage>> {
+    if tool_results_adjacent(messages) {
+        return None;
+    }
+    let mut moved = vec![false; messages.len()];
+    let mut out = Vec::with_capacity(messages.len() + 1);
+    for (index, message) in messages.iter().enumerate() {
+        if moved[index] {
+            continue;
+        }
+        out.push(message.clone());
+        if message.role != ConversationRole::Assistant {
+            continue;
+        }
+        for call in &message.tool_calls {
+            let result = (index + 1..messages.len()).find(|&at| {
+                !moved[at]
+                    && messages[at].role == ConversationRole::Tool
+                    && messages[at].tool_call_id.as_deref() == Some(call.call_id.as_str())
+            });
+            match result {
+                Some(at) => {
+                    moved[at] = true;
+                    out.push(messages[at].clone());
+                }
+                None => out.push(ConversationMessage::tool_result(
+                    call.call_id.clone(),
+                    call.name.clone(),
+                    UNANSWERED_TOOL_RESULT,
+                    true,
+                )),
+            }
+        }
+    }
+    Some(out)
+}
+
 /// Pluggable SSE round transport used by [`DirectApiAdapter`] (defaults to [`HyperSseTransport`]).
 pub trait SseTransport: Send + Sync {
     fn stream_round<'a>(
@@ -1363,6 +1550,7 @@ async fn stream_http_sse(
         })?;
 
     let status = response.status();
+    let retry_after = retry_after_header_ms(response.headers());
     let mut body = response.into_body();
     if !status.is_success() {
         let mut raw_err = Vec::new();
@@ -1380,17 +1568,7 @@ async fn stream_http_sse(
             }
         }
         let detail = String::from_utf8_lossy(&raw_err).trim().to_owned();
-        let message = if detail.is_empty() {
-            format!("HTTP {}", status.as_u16())
-        } else {
-            detail
-        };
-        let code = status.as_u16();
-        return Err(AgentError::Provider {
-            status: Some(code),
-            message,
-            retryable: code == 429 || code >= 500,
-        });
+        return Err(provider_http_error(status.as_u16(), &detail, retry_after));
     }
 
     let mut collector = RoundCollector::new(round);
@@ -1554,8 +1732,105 @@ impl DirectSessionRuntime {
             timestamp_ms: now_unix_ms(),
             message_count,
             total_usage,
+            turn: None,
         };
         store.append_entry(&self.journal_id, &entry)
+    }
+
+    /// Answers every tool call of the conversation that has no result with `text` (an error result), in the history
+    /// and the journal (the message and its `ToolResult` record).
+    fn close_unanswered_tool_calls(&self, text: &str) -> Result<(), AgentError> {
+        let unanswered = unanswered_tool_calls(
+            &self
+                .history
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()),
+        );
+        for (call_id, name) in unanswered {
+            self.record_message(ConversationMessage::tool_result(
+                call_id.clone(),
+                name.clone(),
+                text,
+                true,
+            ))?;
+            self.checkpoint_turn(TurnCheckpoint::tool_result(
+                &call_id,
+                Some(&name),
+                text,
+                true,
+            ))?;
+        }
+        Ok(())
+    }
+
+    /// Writes one lifecycle record of the running turn (crash recovery, `journal::TurnCheckpoint`).
+    fn checkpoint_turn(&self, turn: TurnCheckpoint) -> Result<(), AgentError> {
+        let Some(store) = &self.journal_store else {
+            return Ok(());
+        };
+        let message_count = self
+            .history
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .len();
+        let entry = JournalEntry::Checkpoint {
+            seq: self.next_journal_seq(),
+            timestamp_ms: now_unix_ms(),
+            message_count,
+            total_usage: TokenUsage::default(),
+            turn: Some(turn),
+        };
+        store.append_entry(&self.journal_id, &entry)
+    }
+
+    /// Ends the running turn: its end is recorded first, then the lane hears it, so a crash in between replays an
+    /// ended turn (nothing to recover, nothing twice). A record that cannot be written is reported, and the turn still
+    /// ends; the next open closes it as interrupted.
+    async fn finish_turn(
+        &self,
+        tx: &mpsc::Sender<(Option<u64>, AgentEvent)>,
+        turn_gen: Option<u64>,
+        event: AgentEvent,
+    ) {
+        // A call the turn made and never answered (a stop mid-tool, the round limit, an error) gets its result now:
+        // the next request never carries a `tool_use` without its `tool_result`.
+        if let AgentEvent::TurnFinished { reason, .. } = &event {
+            let text = if *reason == TurnFinishReason::Interrupted {
+                CANCELLED_TOOL_RESULT
+            } else {
+                UNANSWERED_TOOL_RESULT
+            };
+            if let Err(error) = self.close_unanswered_tool_calls(text) {
+                let _ = tx
+                    .send((
+                        turn_gen,
+                        AgentEvent::Error {
+                            code: error.code().to_owned(),
+                            message: error.to_string(),
+                            retryable: false,
+                        },
+                    ))
+                    .await;
+            }
+        }
+        if let AgentEvent::TurnFinished { reason, .. } = &event
+            && let Err(error) = self.checkpoint_turn(TurnCheckpoint::Finished {
+                outcome: TurnCheckpointOutcome::from_finish(*reason),
+                recovered: false,
+            })
+        {
+            let _ = tx
+                .send((
+                    turn_gen,
+                    AgentEvent::Error {
+                        code: error.code().to_owned(),
+                        message: error.to_string(),
+                        retryable: false,
+                    },
+                ))
+                .await;
+        }
+        let _ = tx.send((turn_gen, event)).await;
     }
 
     fn record_provider_response_id(&self, response_id: &str) {
@@ -1848,7 +2123,7 @@ impl AgentAdapter for DirectApiAdapter {
 
             if let Some(store) = &journal_store {
                 if explicit_resume && store.exists(&journal_id)? {
-                    let snapshot = store.load_and_repair(&journal_id)?;
+                    let mut snapshot = store.load_and_repair(&journal_id)?;
                     if let Some(recorded_backend) = snapshot.backend
                         && recorded_backend != backend
                     {
@@ -1857,6 +2132,9 @@ impl AgentAdapter for DirectApiAdapter {
                             found: recorded_backend,
                         });
                     }
+                    // A turn a crash left open closes as interrupted: an executed call's confirmed result stays, a
+                    // started one without a result is marked unconfirmed, and nothing runs or is sent again.
+                    store.close_interrupted_turn(&mut snapshot)?;
                     initial_history = snapshot.messages;
                     initial_usage = snapshot.total_usage;
                     next_seq = snapshot.last_seq.saturating_add(1);
@@ -1976,6 +2254,11 @@ impl AgentAdapter for DirectApiAdapter {
                 input.prompt.clone(),
                 input.attachments.clone(),
             ))?;
+            runtime.checkpoint_turn(TurnCheckpoint::InputAccepted {
+                message_index: messages.len().saturating_sub(1),
+                turn_id: input.turn_id.clone(),
+                turn_gen: input.turn_gen,
+            })?;
 
             let effective_sub_provider = match &input.sub_provider_override {
                 Some(explicit) => explicit.clone(),
@@ -2085,8 +2368,9 @@ impl AgentAdapter for DirectApiAdapter {
                     let _ = forward_task.await;
 
                     let Some(round_result) = round_result else {
-                        let _ = tx
-                            .send((
+                        runtime_bg
+                            .finish_turn(
+                                &tx,
                                 my_gen,
                                 AgentEvent::TurnFinished {
                                     turn_id: input.turn_id.clone(),
@@ -2095,7 +2379,7 @@ impl AgentAdapter for DirectApiAdapter {
                                         runtime_bg.snapshot_resume_handle(),
                                     )),
                                 },
-                            ))
+                            )
                             .await;
                         break;
                     };
@@ -2162,7 +2446,7 @@ impl AgentAdapter for DirectApiAdapter {
                             reason: terminal_reason,
                             resume_handle: Some(Box::new(runtime_bg.snapshot_resume_handle())),
                         };
-                        let _ = tx.send((my_gen, final_event)).await;
+                        runtime_bg.finish_turn(&tx, my_gen, final_event).await;
                         break;
                     }
 
@@ -2177,8 +2461,9 @@ impl AgentAdapter for DirectApiAdapter {
                                 },
                             ))
                             .await;
-                        let _ = tx
-                            .send((
+                        runtime_bg
+                            .finish_turn(
+                                &tx,
                                 my_gen,
                                 AgentEvent::TurnFinished {
                                     turn_id: input.turn_id.clone(),
@@ -2187,7 +2472,7 @@ impl AgentAdapter for DirectApiAdapter {
                                         runtime_bg.snapshot_resume_handle(),
                                     )),
                                 },
-                            ))
+                            )
                             .await;
                         break;
                     }
@@ -2330,6 +2615,25 @@ impl AgentAdapter for DirectApiAdapter {
                         let (output, is_error) = if let Some(denied_json) = policy_denial {
                             (denied_json, true)
                         } else {
+                            // Recorded before it runs: a crash while it runs shows it interrupted, never runs it again.
+                            if let Err(error) =
+                                runtime_bg.checkpoint_turn(TurnCheckpoint::tool_started(
+                                    &call.call_id,
+                                    &call.name,
+                                    &call.arguments,
+                                ))
+                            {
+                                emit_turn_error(
+                                    &tx,
+                                    my_gen,
+                                    &error,
+                                    input.turn_id.clone(),
+                                    &runtime_bg,
+                                )
+                                .await;
+                                journal_failed = true;
+                                break;
+                            }
                             // The call is whole and runs now: its card turns from streaming to running.
                             let _ = tx
                                 .send((
@@ -2346,8 +2650,9 @@ impl AgentAdapter for DirectApiAdapter {
                                 _ = &mut cancel_rx => None,
                             };
                             let Some(exec_result) = exec_result else {
-                                let _ = tx
-                                    .send((
+                                runtime_bg
+                                    .finish_turn(
+                                        &tx,
                                         my_gen,
                                         AgentEvent::TurnFinished {
                                             turn_id: input.turn_id.clone(),
@@ -2356,7 +2661,7 @@ impl AgentAdapter for DirectApiAdapter {
                                                 runtime_bg.snapshot_resume_handle(),
                                             )),
                                         },
-                                    ))
+                                    )
                                     .await;
                                 cancelled = true;
                                 break;
@@ -2378,13 +2683,20 @@ impl AgentAdapter for DirectApiAdapter {
                                 },
                             ))
                             .await;
-                        if let Err(error) =
-                            runtime_bg.record_message(ConversationMessage::tool_result(
+                        let confirmed = TurnCheckpoint::tool_result(
+                            &call.call_id,
+                            Some(&call.name),
+                            &output,
+                            is_error,
+                        );
+                        if let Err(error) = runtime_bg
+                            .record_message(ConversationMessage::tool_result(
                                 call.call_id,
                                 call.name,
                                 output,
                                 is_error,
                             ))
+                            .and_then(|_| runtime_bg.checkpoint_turn(confirmed))
                         {
                             emit_turn_error(
                                 &tx,
@@ -2579,15 +2891,16 @@ async fn emit_turn_error(
             },
         ))
         .await;
-    let _ = tx
-        .send((
+    runtime
+        .finish_turn(
+            tx,
             turn_gen,
             AgentEvent::TurnFinished {
                 turn_id,
                 reason: TurnFinishReason::Error,
                 resume_handle: Some(Box::new(runtime.snapshot_resume_handle())),
             },
-        ))
+        )
         .await;
 }
 
@@ -3144,6 +3457,147 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(resumed.resume_handle(), Some(&handle));
+    }
+
+    /// Wave 1B: a Direct API turn writes its lifecycle records in order, and a crash while a tool ran reopens with that
+    /// call once, marked unconfirmed, without the model being asked again.
+    #[tokio::test]
+    async fn direct_api_turn_checkpoints_and_a_crash_mid_tool_resumes_without_rerunning() {
+        use crate::agent::journal::{
+            TurnCheckpoint, TurnCheckpointOutcome, UNCONFIRMED_TOOL_RESULT,
+        };
+
+        let ws = tempfile::tempdir().unwrap();
+        let journal_dir = tempfile::tempdir().unwrap();
+        fs::write(ws.path().join("note.txt"), "note\n").unwrap();
+        let round1 = concat!(
+            "event: message_start\n",
+            "data: {\"type\":\"message_start\",\"message\":{\"id\":\"m_c1\",\"model\":\"claude-sonnet-4-6\",\"usage\":{\"input_tokens\":5}}}\n\n",
+            "event: content_block_start\n",
+            "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"tu_c1\",\"name\":\"read_file\"}}\n\n",
+            "event: content_block_delta\n",
+            "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"path\\\":\\\"note.txt\\\"}\"}}\n\n",
+            "event: message_delta\n",
+            "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"tool_use\"},\"usage\":{\"output_tokens\":3}}\n\n",
+            "event: message_stop\n",
+            "data: {\"type\":\"message_stop\"}\n\n",
+        )
+        .to_owned();
+        let round2 = concat!(
+            "event: message_start\n",
+            "data: {\"type\":\"message_start\",\"message\":{\"id\":\"m_c2\",\"model\":\"claude-sonnet-4-6\",\"usage\":{\"input_tokens\":9}}}\n\n",
+            "event: content_block_delta\n",
+            "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"Done.\"}}\n\n",
+            "event: message_delta\n",
+            "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":2}}\n\n",
+            "event: message_stop\n",
+            "data: {\"type\":\"message_stop\"}\n\n",
+        )
+        .to_owned();
+        let transport = Arc::new(ScriptedSseTransport::new(vec![round1, round2]));
+        let adapter = DirectApiAdapter::new(
+            DirectApiProvider::Anthropic,
+            Arc::new(LocalToolExecutor::with_root(ws.path())),
+        )
+        .with_api_key("sk-ant-ckpt-test")
+        .with_journal_dir(journal_dir.path())
+        .with_transport(Arc::clone(&transport) as Arc<dyn SseTransport>);
+        let mut session = adapter
+            .start(SessionSpec::new("tab-ckpt", ws.path()))
+            .await
+            .unwrap();
+        let mut rx = session.take_events().unwrap();
+        let mut turn = TurnInput::text("Read note.txt");
+        turn.turn_id = Some("turn-9".to_owned());
+        turn.turn_gen = Some(9);
+        adapter.send_turn(&session, turn).await.unwrap();
+        while let Some(ev) = rx.recv().await {
+            if matches!(ev, AgentEvent::TurnFinished { .. }) {
+                break;
+            }
+        }
+        let handle = adapter.hibernate(&mut session).await.unwrap();
+
+        let store = JournalStore::new(journal_dir.path());
+        let path = store.path_for(&handle.native_id).unwrap();
+        let raw = fs::read_to_string(&path).unwrap();
+        let records: Vec<(usize, TurnCheckpoint)> = raw
+            .lines()
+            .enumerate()
+            .filter_map(
+                |(i, line)| match serde_json::from_str::<JournalEntry>(line).ok()? {
+                    JournalEntry::Checkpoint {
+                        turn: Some(turn), ..
+                    } => Some((i, turn)),
+                    _ => None,
+                },
+            )
+            .collect();
+        assert_eq!(records.len(), 4, "{records:?}");
+        assert!(
+            matches!(&records[0].1, TurnCheckpoint::InputAccepted { message_index: 0, turn_id: Some(id), turn_gen: Some(9) } if id == "turn-9")
+        );
+        assert!(
+            matches!(&records[1].1, TurnCheckpoint::ToolStarted { call_id, arguments, .. } if call_id == "tu_c1" && arguments["path"] == "note.txt")
+        );
+        assert!(
+            matches!(&records[2].1, TurnCheckpoint::ToolResult { call_id, is_error: false, .. } if call_id == "tu_c1")
+        );
+        assert!(matches!(
+            &records[3].1,
+            TurnCheckpoint::Finished {
+                outcome: TurnCheckpointOutcome::Completed,
+                recovered: false
+            }
+        ));
+
+        // The crash: everything after the tool's start record is lost, the last write torn.
+        let lines: Vec<&str> = raw.lines().collect();
+        let cut = lines[..=records[1].0].join("\n");
+        fs::write(
+            &path,
+            format!("{cut}\n{{\"type\":\"message\",\"seq\":77,\"mess"),
+        )
+        .unwrap();
+
+        let idle = Arc::new(ScriptedSseTransport::new(Vec::new()));
+        let reopened = DirectApiAdapter::new(
+            DirectApiProvider::Anthropic,
+            Arc::new(LocalToolExecutor::with_root(ws.path())),
+        )
+        .with_api_key("sk-ant-ckpt-test")
+        .with_journal_dir(journal_dir.path())
+        .with_transport(Arc::clone(&idle) as Arc<dyn SseTransport>);
+        for _ in 0..2 {
+            let session = reopened
+                .resume(handle.clone(), SessionSpec::new("tab-ckpt", ws.path()))
+                .await
+                .unwrap();
+            let messages = reopened.session_messages(&session).await;
+            let calls: Vec<&Value> = messages
+                .iter()
+                .flat_map(|m| m["content"].as_array().into_iter().flatten())
+                .filter(|block| block["type"] == "toolCall")
+                .collect();
+            assert_eq!(calls.len(), 1, "{messages:?}");
+            let results: Vec<&Value> = messages
+                .iter()
+                .filter(|m| m["role"] == "toolResult")
+                .collect();
+            assert_eq!(results.len(), 1);
+            assert_eq!(results[0]["toolCallId"], "tu_c1");
+            assert_eq!(results[0]["isError"], true);
+            assert_eq!(results[0]["content"][0]["text"], UNCONFIRMED_TOOL_RESULT);
+            assert_eq!(messages.last().unwrap()["stopReason"], "error");
+        }
+        assert!(
+            idle.captured().is_empty(),
+            "nothing is sent to the provider on resume"
+        );
+        assert_eq!(
+            fs::read_to_string(ws.path().join("note.txt")).unwrap(),
+            "note\n"
+        );
     }
 
     #[tokio::test]
@@ -4140,5 +4594,416 @@ mod tests {
 
         adapter.stop(&mut session_b).await.unwrap();
         assert!(adapter.lookup_session(session_b.instance_id()).is_err());
+    }
+
+    /// A tool that runs until the turn is stopped.
+    struct HangingTool;
+
+    impl ToolExecutor for HangingTool {
+        fn list_tools(&self) -> Vec<ToolSchema> {
+            MockEchoTool.list_tools()
+        }
+
+        fn execute(
+            &self,
+            _invocation: ToolInvocation,
+        ) -> BoxFuture<'_, Result<ToolExecutionResult, AgentError>> {
+            Box::pin(std::future::pending())
+        }
+    }
+
+    /// One Anthropic round that asks for `read_file` as call `call_id`.
+    fn tool_use_round(call_id: &str) -> String {
+        format!(
+            concat!(
+                "event: message_start\n",
+                "data: {{\"type\":\"message_start\",\"message\":{{\"id\":\"m_{id}\",\"model\":\"claude-sonnet-4-6\",\"usage\":{{\"input_tokens\":5}}}}}}\n\n",
+                "event: content_block_start\n",
+                "data: {{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{{\"type\":\"tool_use\",\"id\":\"{id}\",\"name\":\"read_file\"}}}}\n\n",
+                "event: content_block_delta\n",
+                "data: {{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{{\"type\":\"input_json_delta\",\"partial_json\":\"{{\\\"path\\\":\\\"note.txt\\\"}}\"}}}}\n\n",
+                "event: message_delta\n",
+                "data: {{\"type\":\"message_delta\",\"delta\":{{\"stop_reason\":\"tool_use\"}},\"usage\":{{\"output_tokens\":3}}}}\n\n",
+                "event: message_stop\n",
+                "data: {{\"type\":\"message_stop\"}}\n\n",
+            ),
+            id = call_id
+        )
+    }
+
+    fn text_round(text: &str) -> String {
+        format!(
+            concat!(
+                "event: message_start\n",
+                "data: {{\"type\":\"message_start\",\"message\":{{\"id\":\"m_t\",\"model\":\"claude-sonnet-4-6\",\"usage\":{{\"input_tokens\":9}}}}}}\n\n",
+                "event: content_block_delta\n",
+                "data: {{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{{\"type\":\"text_delta\",\"text\":\"{text}\"}}}}\n\n",
+                "event: message_delta\n",
+                "data: {{\"type\":\"message_delta\",\"delta\":{{\"stop_reason\":\"end_turn\"}},\"usage\":{{\"output_tokens\":2}}}}\n\n",
+                "event: message_stop\n",
+                "data: {{\"type\":\"message_stop\"}}\n\n",
+            ),
+            text = text
+        )
+    }
+
+    /// The `tool_use` ids of an Anthropic request body and the `tool_result` ids answering them, in order.
+    fn tool_pairs(body: &Value) -> (Vec<String>, Vec<String>) {
+        let blocks: Vec<&Value> = body["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|m| m["content"].as_array().into_iter().flatten())
+            .collect();
+        let uses = blocks
+            .iter()
+            .filter(|b| b["type"] == "tool_use")
+            .map(|b| b["id"].as_str().unwrap().to_owned())
+            .collect();
+        let results = blocks
+            .iter()
+            .filter(|b| b["type"] == "tool_result")
+            .map(|b| b["tool_use_id"].as_str().unwrap().to_owned())
+            .collect();
+        (uses, results)
+    }
+
+    async fn until_finished(rx: &mut crate::agent::adapter::AgentEventStream) -> Vec<AgentEvent> {
+        let mut seen = Vec::new();
+        loop {
+            let ev = tokio::time::timeout(std::time::Duration::from_secs(10), rx.recv())
+                .await
+                .expect("the turn ends")
+                .expect("events");
+            let done = matches!(ev, AgentEvent::TurnFinished { .. });
+            seen.push(ev);
+            if done {
+                return seen;
+            }
+        }
+    }
+
+    /// B2: a stop while a tool runs answers the call (cancelled) in the history and the journal, so the next message's
+    /// request pairs every `tool_use` with its `tool_result`, and a reopened tab shows the call answered.
+    #[tokio::test]
+    async fn a_stop_mid_tool_answers_the_call_and_the_next_request_pairs_every_tool_use() {
+        let ws = tempfile::tempdir().unwrap();
+        let journal_dir = tempfile::tempdir().unwrap();
+        let transport = Arc::new(ScriptedSseTransport::new(vec![
+            tool_use_round("tu_stop"),
+            text_round("Fine."),
+        ]));
+        let adapter = DirectApiAdapter::new(DirectApiProvider::Anthropic, Arc::new(HangingTool))
+            .with_api_key("sk-ant-stop-test")
+            .with_journal_dir(journal_dir.path())
+            .with_transport(Arc::clone(&transport) as Arc<dyn SseTransport>);
+        let mut session = adapter
+            .start(SessionSpec::new("tab-stop", ws.path()))
+            .await
+            .unwrap();
+        let mut events = session.take_events().unwrap();
+        adapter
+            .send_turn(&session, TurnInput::text("read it"))
+            .await
+            .unwrap();
+        loop {
+            let ev = tokio::time::timeout(std::time::Duration::from_secs(10), events.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            if matches!(&ev, AgentEvent::ToolCallStarted { call_id, arguments: Some(_), .. } if call_id == "tu_stop")
+            {
+                break;
+            }
+        }
+        adapter.interrupt(&session).await.unwrap();
+        let stopped = until_finished(&mut events).await;
+        assert!(matches!(
+            stopped.last(),
+            Some(AgentEvent::TurnFinished {
+                reason: TurnFinishReason::Interrupted,
+                ..
+            })
+        ));
+
+        adapter
+            .send_turn(&session, TurnInput::text("next"))
+            .await
+            .unwrap();
+        until_finished(&mut events).await;
+        let requests = transport.captured();
+        assert_eq!(requests.len(), 2);
+        let (uses, results) = tool_pairs(&requests[1].body);
+        assert_eq!(uses, vec!["tu_stop".to_owned()]);
+        assert_eq!(results, uses, "every tool_use has its tool_result");
+
+        let handle = adapter.hibernate(&mut session).await.unwrap();
+        let reopened = DirectApiAdapter::new(DirectApiProvider::Anthropic, Arc::new(HangingTool))
+            .with_api_key("sk-ant-stop-test")
+            .with_journal_dir(journal_dir.path())
+            .with_transport(
+                Arc::new(ScriptedSseTransport::new(Vec::new())) as Arc<dyn SseTransport>
+            );
+        let resumed = reopened
+            .resume(handle, SessionSpec::new("tab-stop", ws.path()))
+            .await
+            .unwrap();
+        let shown = reopened.session_messages(&resumed).await;
+        let results: Vec<&Value> = shown.iter().filter(|m| m["role"] == "toolResult").collect();
+        assert_eq!(results.len(), 1, "{shown:?}");
+        assert_eq!(results[0]["toolCallId"], "tu_stop");
+        assert_eq!(results[0]["content"][0]["text"], CANCELLED_TOOL_RESULT);
+        assert_eq!(results[0]["isError"], true);
+    }
+
+    /// B2: a message steered in while a tool runs, then a stop, leaves `tool_use -> steer -> cancelled result` in the
+    /// history; the next request still sends the call's result right after the call, before the steered message.
+    #[tokio::test]
+    async fn a_steer_mid_tool_then_a_stop_keeps_the_result_right_after_its_call() {
+        let ws = tempfile::tempdir().unwrap();
+        let transport = Arc::new(ScriptedSseTransport::new(vec![
+            tool_use_round("tu_steer"),
+            text_round("Fine."),
+        ]));
+        let adapter = DirectApiAdapter::new(DirectApiProvider::Anthropic, Arc::new(HangingTool))
+            .with_api_key("sk-ant-steer-test")
+            .with_transport(Arc::clone(&transport) as Arc<dyn SseTransport>);
+        let mut session = adapter
+            .start(SessionSpec::new("tab-steer", ws.path()))
+            .await
+            .unwrap();
+        let mut events = session.take_events().unwrap();
+        adapter
+            .send_turn(&session, TurnInput::text("read it"))
+            .await
+            .unwrap();
+        loop {
+            let ev = tokio::time::timeout(std::time::Duration::from_secs(10), events.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            if matches!(&ev, AgentEvent::ToolCallStarted { call_id, arguments: Some(_), .. } if call_id == "tu_steer")
+            {
+                break;
+            }
+        }
+        adapter
+            .steer(&session, TurnInput::text("also check the tests"))
+            .await
+            .unwrap();
+        adapter.interrupt(&session).await.unwrap();
+        until_finished(&mut events).await;
+        adapter
+            .send_turn(&session, TurnInput::text("next"))
+            .await
+            .unwrap();
+        until_finished(&mut events).await;
+
+        let requests = transport.captured();
+        assert_eq!(requests.len(), 2);
+        let wire = requests[1].body["messages"].as_array().unwrap();
+        let call_at = wire
+            .iter()
+            .position(|m| m.to_string().contains("\"tool_use\""))
+            .expect("the call is sent");
+        let answer = &wire[call_at + 1];
+        assert_eq!(answer["role"], "user");
+        assert_eq!(answer["content"][0]["type"], "tool_result", "{wire:?}");
+        assert_eq!(answer["content"][0]["tool_use_id"], "tu_steer");
+        assert_eq!(answer["content"][0]["content"], CANCELLED_TOOL_RESULT);
+        let rest: Vec<String> = wire[call_at + 2..].iter().map(Value::to_string).collect();
+        assert_eq!(rest.len(), 2, "{wire:?}");
+        assert!(rest[0].contains("also check the tests"), "{rest:?}");
+        assert!(rest[1].contains("next"), "{rest:?}");
+        assert!(
+            !rest.iter().any(|m| m.contains("tool_result")),
+            "the result is never sent again after the steer: {rest:?}"
+        );
+    }
+
+    /// B2: a turn that reaches its tool-round limit answers the calls it never ran, so the next request is valid.
+    #[tokio::test]
+    async fn the_tool_round_cap_answers_the_calls_it_never_ran() {
+        let ws = tempfile::tempdir().unwrap();
+        let transport = Arc::new(ScriptedSseTransport::new(vec![
+            tool_use_round("tu_cap"),
+            text_round("Fine."),
+        ]));
+        let adapter = DirectApiAdapter::new(DirectApiProvider::Anthropic, Arc::new(MockEchoTool))
+            .with_api_key("sk-ant-cap-test")
+            .with_transport(Arc::clone(&transport) as Arc<dyn SseTransport>);
+        let mut spec = SessionSpec::new("tab-cap", ws.path());
+        spec.api_config = Some(DirectApiConfig {
+            provider: DirectApiProvider::Anthropic,
+            base_url: None,
+            api_key_env: None,
+            max_output_tokens: None,
+            max_tool_rounds: Some(1),
+        });
+        let mut session = adapter.start(spec).await.unwrap();
+        let mut events = session.take_events().unwrap();
+        adapter
+            .send_turn(&session, TurnInput::text("loop"))
+            .await
+            .unwrap();
+        let capped = until_finished(&mut events).await;
+        assert!(
+            capped.iter().any(
+                |ev| matches!(ev, AgentEvent::Error { code, .. } if code == "max_tool_rounds")
+            )
+        );
+        assert!(
+            !capped
+                .iter()
+                .any(|ev| matches!(ev, AgentEvent::ToolCallFinished { .. })),
+            "the capped call never ran"
+        );
+        adapter
+            .send_turn(&session, TurnInput::text("go on"))
+            .await
+            .unwrap();
+        until_finished(&mut events).await;
+        let requests = transport.captured();
+        let (uses, results) = tool_pairs(&requests[1].body);
+        assert_eq!(uses, vec!["tu_cap".to_owned()]);
+        assert_eq!(results, uses);
+        let answer = requests[1].body["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|m| m["content"].as_array().into_iter().flatten())
+            .find(|b| b["type"] == "tool_result")
+            .unwrap()
+            .to_string();
+        assert!(answer.contains("No result"), "{answer}");
+    }
+
+    /// B2: a conversation an older Momo left with a `tool_use` and no result (a stop mid-tool, the turn closed) never
+    /// sends it unpaired: the request answers it right after its assistant message.
+    #[test]
+    fn a_request_never_sends_a_tool_use_without_its_result() {
+        let spec = SessionSpec::new("tab-old", "/repo");
+        let messages = vec![
+            ConversationMessage::user_with_attachments("read".to_owned(), Vec::new()),
+            ConversationMessage::assistant_with_tools(
+                String::new(),
+                vec![
+                    RecordedToolCall {
+                        call_id: "tu_a".to_owned(),
+                        name: "read_file".to_owned(),
+                        arguments: json!({"path": "a"}),
+                    },
+                    RecordedToolCall {
+                        call_id: "tu_b".to_owned(),
+                        name: "read_file".to_owned(),
+                        arguments: json!({"path": "b"}),
+                    },
+                ],
+            ),
+            ConversationMessage::tool_result("tu_a", "read_file", "a", false),
+            ConversationMessage::user_with_attachments("next".to_owned(), Vec::new()),
+        ];
+        let request = build_http_request(
+            DirectApiProvider::Anthropic,
+            &spec,
+            &messages,
+            &MockEchoTool.list_tools(),
+            Some("sk-ant-pair-test"),
+            None,
+        )
+        .unwrap();
+        let (uses, results) = tool_pairs(&request.body);
+        assert_eq!(uses, vec!["tu_a".to_owned(), "tu_b".to_owned()]);
+        assert_eq!(results, uses);
+        let wire = request.body["messages"].as_array().unwrap();
+        let last = wire.last().unwrap();
+        assert!(
+            last.to_string().contains("next"),
+            "the next message stays after the answers: {wire:?}"
+        );
+        assert!(paired_tool_history(&messages[..3]).is_some());
+        assert!(paired_tool_history(&messages[..1]).is_none());
+
+        // A result present but after another message is not adjacent: it moves up to its call.
+        let steered = vec![
+            messages[0].clone(),
+            ConversationMessage::assistant_with_tools(
+                String::new(),
+                vec![RecordedToolCall {
+                    call_id: "tu_c".to_owned(),
+                    name: "read_file".to_owned(),
+                    arguments: json!({"path": "c"}),
+                }],
+            ),
+            ConversationMessage::user_with_attachments("steer".to_owned(), Vec::new()),
+            ConversationMessage::tool_result("tu_c", "read_file", "c", false),
+        ];
+        let fixed = paired_tool_history(&steered).expect("a result after the steer is repaired");
+        let roles: Vec<ConversationRole> = fixed.iter().map(|m| m.role).collect();
+        assert_eq!(
+            roles,
+            vec![
+                ConversationRole::User,
+                ConversationRole::Assistant,
+                ConversationRole::Tool,
+                ConversationRole::User,
+            ]
+        );
+        assert_eq!(fixed[2].content, "c");
+        assert_eq!(fixed[3].content, "steer");
+        assert!(paired_tool_history(&fixed).is_none());
+    }
+
+    /// B8: a provider's 429 says how long to wait (`retry-after-ms`, or `Retry-After` seconds): the error carries it,
+    /// for the tab's state to read back.
+    #[test]
+    fn a_429_carries_the_providers_retry_after_into_the_error() {
+        let mut headers = hyper::HeaderMap::new();
+        assert_eq!(retry_after_header_ms(&headers), None);
+        headers.insert("retry-after", "30".parse().unwrap());
+        assert_eq!(retry_after_header_ms(&headers), Some(30_000));
+        headers.insert("retry-after-ms", "1500".parse().unwrap());
+        assert_eq!(
+            retry_after_header_ms(&headers),
+            Some(1_500),
+            "the finer one wins"
+        );
+        let mut dated = hyper::HeaderMap::new();
+        dated.insert(
+            "retry-after",
+            "Wed, 21 Oct 2015 07:28:00 GMT".parse().unwrap(),
+        );
+        let then = http_date_ms("Wed, 21 Oct 2015 07:28:00 GMT").unwrap();
+        assert_eq!(then, 1_445_412_480_000);
+        assert_eq!(
+            retry_after_header_ms_at(&dated, then - 90_000),
+            Some(90_000),
+            "an HTTP-date counts from now"
+        );
+        assert_eq!(
+            retry_after_header_ms_at(&dated, then + 5_000),
+            Some(0),
+            "a date already past is no wait"
+        );
+        assert_eq!(
+            http_date_ms("Fri, 04 Dec 2026 12:34:56 GMT"),
+            Some(1_796_387_696_000)
+        );
+        let mut garbled = hyper::HeaderMap::new();
+        garbled.insert("retry-after", "soon".parse().unwrap());
+        assert_eq!(retry_after_header_ms(&garbled), None);
+        assert_eq!(http_date_ms("Fri, 04 Dec 2026 12:34:56 PST"), None);
+
+        let error = provider_http_error(429, "rate_limit_error", Some(30_000));
+        assert!(error.is_retryable());
+        let message = error.to_string();
+        assert_eq!(
+            crate::resume::retry_after_ms(Some(&message)),
+            Some(30_000.0),
+            "{message}"
+        );
+        assert!(crate::resume::is_limit_error(Some(&message)));
+        let plain = provider_http_error(429, "", None).to_string();
+        assert_eq!(crate::resume::retry_after_ms(Some(&plain)), None);
     }
 }

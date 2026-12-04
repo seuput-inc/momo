@@ -1,0 +1,968 @@
+//! The honest turn-state contract of a Provider CLI or direct API tab (Item 185 Wave 1B): `get_state` says what the
+//! backend's accepted events showed (`turnState`), refuses what Momo cannot do there, and says `null` where the backend
+//! is silent. Each case drives the lane's own path: the generation gate (`accept_event`), the translation that feeds the
+//! observer (`translate_event`), and `dispatch_command` for `get_state`, `compact`, `prompt` and `abort`.
+
+use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, Mutex as StdMutex};
+
+use serde_json::{Value, json};
+use tokio::sync::{Mutex as AsyncMutex, mpsc};
+
+use crate::agent::parsers::claude_stream::ClaudeStreamParser;
+use crate::agent::parsers::codex_stream::CodexStreamParser;
+use crate::agent::{
+    AgentAdapter, AgentCapabilities, AgentError, AgentEvent, AgentSession, ApprovalDecision,
+    ApprovalKind, BackendId, BoxFuture, DirectApiProvider, DiscoverySource, InstalledBackend,
+    ProviderCliKind, ResumeHandle, SessionSpec, TurnFinishReason, TurnInput,
+};
+use crate::sidecar::agent_lane::{ActiveAgent, AgentBackend, DispatchOutcome};
+use crate::sidecar::lane::Msg;
+
+const CLAUDE: BackendId = BackendId::ProviderCli(ProviderCliKind::ClaudeCode);
+
+/// A backend that logs, in order, every prompt, decision and interrupt it gets; `answers`: it holds approvals for the
+/// person (a CLI), or answers them by itself (a direct API tab's policy).
+struct LoggingAdapter {
+    backend: BackendId,
+    log: Arc<StdMutex<Vec<String>>>,
+    answers: bool,
+}
+
+impl AgentAdapter for LoggingAdapter {
+    fn id(&self) -> BackendId {
+        self.backend
+    }
+
+    fn capabilities(&self) -> AgentCapabilities {
+        AgentCapabilities::provider_cli(ProviderCliKind::ClaudeCode)
+    }
+
+    fn detect_installed(&self) -> BoxFuture<'_, InstalledBackend> {
+        Box::pin(async { InstalledBackend::available(self.id(), DiscoverySource::UserInstall) })
+    }
+
+    fn start(&self, _spec: SessionSpec) -> BoxFuture<'_, Result<AgentSession, AgentError>> {
+        unreachable!("the test builds the session")
+    }
+
+    fn send_turn<'a>(
+        &'a self,
+        _session: &'a AgentSession,
+        input: TurnInput,
+    ) -> BoxFuture<'a, Result<(), AgentError>> {
+        self.log
+            .lock()
+            .unwrap()
+            .push(format!("send:{}", input.prompt));
+        Box::pin(async { Ok(()) })
+    }
+
+    fn interrupt<'a>(
+        &'a self,
+        _session: &'a AgentSession,
+    ) -> BoxFuture<'a, Result<(), AgentError>> {
+        self.log.lock().unwrap().push("interrupt".to_owned());
+        Box::pin(async { Ok(()) })
+    }
+
+    fn answers_approvals(&self) -> bool {
+        self.answers
+    }
+
+    fn offers_session_approval(&self, _session_id: &str, _request_id: &str) -> bool {
+        false
+    }
+
+    fn respond_approval<'a>(
+        &'a self,
+        _session: &'a AgentSession,
+        request_id: &'a str,
+        decision: ApprovalDecision,
+    ) -> BoxFuture<'a, Result<(), AgentError>> {
+        let word = match decision {
+            ApprovalDecision::AllowOnce => "allow",
+            ApprovalDecision::AllowSession => "allow_session",
+            ApprovalDecision::Deny { .. } => "deny",
+            ApprovalDecision::Cancelled => "cancelled",
+        };
+        self.log
+            .lock()
+            .unwrap()
+            .push(format!("{request_id}:{word}"));
+        Box::pin(async { Ok(()) })
+    }
+
+    fn hibernate<'a>(
+        &'a self,
+        _session: &'a mut AgentSession,
+    ) -> BoxFuture<'a, Result<ResumeHandle, AgentError>> {
+        let id = self.id();
+        Box::pin(async move { Ok(ResumeHandle::new(id, "sess")) })
+    }
+
+    fn stop<'a>(&'a self, _session: &'a mut AgentSession) -> BoxFuture<'a, Result<(), AgentError>> {
+        self.log.lock().unwrap().push("stop".to_owned());
+        Box::pin(async { Ok(()) })
+    }
+}
+
+fn started_backend(backend_id: BackendId) -> (AgentBackend, Arc<StdMutex<Vec<String>>>) {
+    started_backend_answering(backend_id, true)
+}
+
+fn started_backend_answering(
+    backend_id: BackendId,
+    answers: bool,
+) -> (AgentBackend, Arc<StdMutex<Vec<String>>>) {
+    let log = Arc::new(StdMutex::new(Vec::new()));
+    let mut backend = AgentBackend::new(backend_id, None, None, None);
+    let (_events_tx, events_rx) = mpsc::channel(1);
+    let caps = AgentCapabilities::provider_cli(ProviderCliKind::ClaudeCode);
+    backend.active = Some(ActiveAgent {
+        adapter: Arc::new(LoggingAdapter {
+            backend: backend_id,
+            log: Arc::clone(&log),
+            answers,
+        }),
+        session_id: "sess".to_owned(),
+        session: Arc::new(AsyncMutex::new(AgentSession::new(
+            "sess",
+            backend_id,
+            caps.clone(),
+            events_rx,
+        ))),
+        pid: None,
+        capabilities: caps,
+        streaming: Arc::new(AtomicBool::new(false)),
+    });
+    (backend, log)
+}
+
+/// What the lane does with an adapter event: the generation gate, then the translation that feeds the observer.
+/// `None` when the gate dropped it.
+fn deliver(
+    backend: &mut AgentBackend,
+    turn_gen: Option<u64>,
+    event: &AgentEvent,
+) -> Option<Vec<Value>> {
+    let accepted = backend.accept_event(turn_gen, event)?;
+    backend.translate_event(event, accepted, "sess", 1_000)
+}
+
+fn dispatch(
+    backend: &mut AgentBackend,
+    command: Value,
+) -> (
+    Result<DispatchOutcome, crate::server::Fault>,
+    mpsc::UnboundedReceiver<Msg>,
+) {
+    let (inbox, rx) = mpsc::unbounded_channel();
+    let mut no_reply = None;
+    let result = backend.dispatch_command(
+        &command.to_string(),
+        "tab",
+        "/repo",
+        1,
+        1,
+        1_000,
+        inbox,
+        &mut no_reply,
+    );
+    (result, rx)
+}
+
+fn state(backend: &mut AgentBackend) -> Value {
+    let (result, _rx) = dispatch(backend, json!({"type": "get_state", "id": "s"}));
+    let Ok(DispatchOutcome::Immediate(answer)) = result else {
+        panic!("get_state answers at once");
+    };
+    answer["data"].clone()
+}
+
+fn claude_events(lines: &[&str]) -> Vec<AgentEvent> {
+    let mut parser = ClaudeStreamParser::new();
+    lines
+        .iter()
+        .flat_map(|line| parser.parse_line(line).unwrap())
+        .collect()
+}
+
+/// Sends a real `prompt` through the lane and waits until the adapter has it: the turn generation it began.
+async fn prompt(backend: &mut AgentBackend, log: &Arc<StdMutex<Vec<String>>>, text: &str) -> u64 {
+    let (result, mut rx) = dispatch(backend, json!({"type": "prompt", "message": text}));
+    assert!(matches!(result, Ok(DispatchOutcome::Deferred)));
+    while let Some(msg) = rx.recv().await {
+        if matches!(msg, Msg::AgentCommandDone { .. }) {
+            break;
+        }
+    }
+    assert!(log.lock().unwrap().contains(&format!("send:{text}")));
+    state(backend)["turnState"]["turnGeneration"]
+        .as_u64()
+        .expect("a prompt begins a turn generation")
+}
+
+fn turn_started(turn_gen: u64) -> AgentEvent {
+    AgentEvent::TurnStarted {
+        turn_id: Some(format!("turn-{turn_gen}")),
+        model: None,
+        resume_handle: None,
+    }
+}
+
+fn turn_finished(turn_gen: u64, reason: TurnFinishReason) -> AgentEvent {
+    AgentEvent::TurnFinished {
+        turn_id: Some(format!("turn-{turn_gen}")),
+        reason,
+        resume_handle: None,
+    }
+}
+
+#[tokio::test]
+async fn a_cancel_while_an_approval_waits_declines_it_first_and_settles_as_aborted() {
+    let (mut backend, log) = started_backend(CLAUDE);
+    let turn = prompt(&mut backend, &log, "delete the build folder").await;
+    deliver(&mut backend, Some(turn), &turn_started(turn)).unwrap();
+    let card = deliver(
+        &mut backend,
+        Some(turn),
+        &AgentEvent::ApprovalRequested {
+            request_id: "perm-1".to_owned(),
+            tool_name: Some("Bash".to_owned()),
+            summary: "rm -rf build".to_owned(),
+            kind: ApprovalKind::CommandExecution,
+            payload: None,
+        },
+    )
+    .unwrap();
+    let card_id = card
+        .iter()
+        .find(|frame| frame["method"] == "select")
+        .and_then(|frame| frame["id"].as_str())
+        .expect("the approval card")
+        .to_owned();
+    let before = state(&mut backend);
+    assert_eq!(before["turnState"]["phase"], "awaiting_approval");
+    assert_eq!(before["turnState"]["pendingApprovals"], 1);
+
+    let (result, mut rx) = dispatch(&mut backend, json!({"type": "abort", "id": "stop-1"}));
+    assert!(matches!(result, Ok(DispatchOutcome::Deferred)));
+    // The card closes with the Stop, in the frames the lane sends right after the command.
+    let closed = backend.take_outbox();
+    assert_eq!(closed.len(), 1);
+    assert_eq!(closed[0]["method"], "cancel");
+    assert_eq!(closed[0]["targetId"], card_id.as_str());
+    let cancelling = state(&mut backend);
+    assert_eq!(cancelling["turnState"]["phase"], "cancelling");
+    assert_eq!(cancelling["turnState"]["pendingApprovals"], 0);
+    let Some(Msg::AgentCommandDone { result, .. }) = rx.recv().await else {
+        panic!("the abort is answered");
+    };
+    assert!(result.is_ok());
+    // Declined before the interrupt: the backend is never left waiting on an answer nobody can give.
+    assert_eq!(
+        *log.lock().unwrap(),
+        vec![
+            "send:delete the build folder".to_owned(),
+            "perm-1:cancelled".to_owned(),
+            "interrupt".to_owned()
+        ]
+    );
+
+    deliver(
+        &mut backend,
+        Some(turn),
+        &turn_finished(turn, TurnFinishReason::Interrupted),
+    )
+    .unwrap();
+    let after = state(&mut backend);
+    assert_eq!(after["turnState"]["phase"], "aborted");
+    assert_eq!(after["turnState"]["active"], false);
+    assert_eq!(after["turnState"]["lastOutcome"], "aborted");
+    // An answer to the withdrawn card reaches nothing.
+    let (answer, _rx) = dispatch(
+        &mut backend,
+        json!({"type": "extension_ui_response", "id": card_id, "value": "Approve"}),
+    );
+    assert!(answer.is_ok());
+    tokio::task::yield_now().await;
+    assert_eq!(log.lock().unwrap().len(), 3, "no decision after the cancel");
+}
+
+#[tokio::test]
+async fn a_state_query_during_compaction_reflects_it_and_compact_is_refused_never_done() {
+    let (mut backend, log) = started_backend(CLAUDE);
+    let turn = prompt(&mut backend, &log, "keep going").await;
+    for event in claude_events(&[
+        r#"{"type":"stream_event","event":{"type":"message_start","message":{"id":"msg_1","model":"claude-sonnet-4-6"}}}"#,
+        r#"{"type":"system","subtype":"status","status":"compacting","session_id":"sess"}"#,
+    ]) {
+        deliver(&mut backend, Some(turn), &event);
+    }
+    let during = state(&mut backend);
+    assert_eq!(
+        during["isCompacting"], true,
+        "a reload mid-compaction sees it"
+    );
+    assert_eq!(during["turnState"]["phase"], "compacting");
+    assert_eq!(during["turnState"]["compacting"], true);
+    assert_eq!(
+        during["turnState"]["capabilities"]["compact"],
+        "unsupported"
+    );
+    assert_eq!(
+        during["turnState"]["capabilities"]["autoCompaction"],
+        "unknown"
+    );
+
+    // Momo's own `compact` is refused as unsupported: never an answer that says it compacted.
+    let (refused, _rx) = dispatch(&mut backend, json!({"type": "compact", "id": "c-1"}));
+    let fault = refused.expect_err("compact is refused");
+    assert_eq!(fault.code, "unsupported_capability");
+    assert!(
+        fault.message.contains("nothing was compacted"),
+        "{}",
+        fault.message
+    );
+    assert_eq!(
+        state(&mut backend)["turnState"]["lastCompactionAt"],
+        Value::Null
+    );
+
+    for event in claude_events(&[
+        r#"{"type":"system","subtype":"compact_boundary","session_id":"sess","compact_metadata":{"trigger":"auto","pre_tokens":180000}}"#,
+    ]) {
+        deliver(&mut backend, Some(turn), &event);
+    }
+    let after = state(&mut backend);
+    assert_eq!(after["isCompacting"], false);
+    assert_eq!(after["turnState"]["lastCompactionAt"], 1_000);
+    assert_ne!(after["turnState"]["phase"], "compacting");
+
+    // A backend that never reports compaction says so: unknown, not "not compacting".
+    let (mut agy, _log) = started_backend(BackendId::ProviderCli(ProviderCliKind::Antigravity));
+    let agy_state = state(&mut agy);
+    assert_eq!(agy_state["turnState"]["compacting"], Value::Null);
+    assert_eq!(agy_state["isCompacting"], false);
+    // Every non-omp backend refuses `compact`.
+    for id in [
+        BackendId::ProviderCli(ProviderCliKind::Codex),
+        BackendId::ProviderCli(ProviderCliKind::Antigravity),
+        BackendId::DirectApi(DirectApiProvider::OpenAi),
+    ] {
+        let (mut other, _log) = started_backend(id);
+        let (refused, _rx) = dispatch(&mut other, json!({"type": "compact"}));
+        assert_eq!(refused.expect_err("refused").code, "unsupported_capability");
+    }
+    // Momo never compacts or retries a direct API conversation: known unsupported, not unknown.
+    let (mut direct, _log) = started_backend(BackendId::DirectApi(DirectApiProvider::Anthropic));
+    let direct_state = state(&mut direct);
+    assert_eq!(
+        direct_state["turnState"]["capabilities"]["autoCompaction"],
+        "unsupported"
+    );
+    assert_eq!(
+        direct_state["turnState"]["capabilities"]["autoRetry"],
+        "unsupported"
+    );
+    assert_eq!(direct_state["turnState"]["compacting"], false);
+}
+
+#[tokio::test]
+async fn codex_compaction_items_are_observed() {
+    let codex = BackendId::ProviderCli(ProviderCliKind::Codex);
+    let (mut backend, log) = started_backend(codex);
+    let turn = prompt(&mut backend, &log, "long task").await;
+    let mut parser = CodexStreamParser::new();
+    let started = parser
+        .parse_line(r#"{"method":"item/started","params":{"item":{"id":"cc1","type":"contextCompaction"}}}"#)
+        .unwrap();
+    for event in &started {
+        deliver(&mut backend, Some(turn), event);
+    }
+    assert_eq!(state(&mut backend)["isCompacting"], true);
+    let done = parser
+        .parse_line(r#"{"method":"item/completed","params":{"item":{"id":"cc1","type":"contextCompaction"}}}"#)
+        .unwrap();
+    for event in &done {
+        deliver(&mut backend, Some(turn), event);
+    }
+    let after = state(&mut backend);
+    assert_eq!(after["isCompacting"], false);
+    assert_eq!(after["turnState"]["lastCompactionAt"], 1_000);
+}
+
+#[tokio::test]
+async fn a_rate_limit_wait_surfaces_its_reason_in_the_state() {
+    let (mut backend, log) = started_backend(CLAUDE);
+    let turn = prompt(&mut backend, &log, "go").await;
+    deliver(&mut backend, Some(turn), &turn_started(turn));
+    for event in claude_events(&[
+        r#"{"type":"system","subtype":"api_retry","error":"rate_limit_error: 429 Too Many Requests retry-after-ms=20000","session_id":"sess"}"#,
+    ]) {
+        deliver(&mut backend, Some(turn), &event);
+    }
+    let waiting = state(&mut backend);
+    assert_eq!(waiting["turnState"]["phase"], "rate_limited");
+    assert_eq!(waiting["turnState"]["rateLimit"]["retrying"], true);
+    assert_eq!(waiting["turnState"]["rateLimit"]["retryAfterMs"], 20_000);
+    assert_eq!(waiting["turnState"]["active"], true);
+
+    // The provider's usage limit ends the turn: the state keeps why.
+    for event in claude_events(&[
+        r#"{"type":"rate_limit_event","rate_limit_info":{"status":"rejected","rateLimitType":"five_hour","resetsAt":1900000000,"utilization":1}}"#,
+    ]) {
+        deliver(&mut backend, Some(turn), &event);
+    }
+    deliver(
+        &mut backend,
+        Some(turn),
+        &turn_finished(turn, TurnFinishReason::Error),
+    )
+    .unwrap();
+    let held = state(&mut backend);
+    assert_eq!(held["turnState"]["phase"], "rate_limited");
+    assert_eq!(
+        held["turnState"]["rateLimit"]["code"],
+        "account_quota_exhausted"
+    );
+    assert_eq!(held["turnState"]["rateLimit"]["retrying"], false);
+    // B8: when the limit resets, as Claude Code said it, not a static message.
+    assert_eq!(
+        held["turnState"]["rateLimit"]["resetsAtMs"],
+        1_900_000_000_000_u64
+    );
+    assert_eq!(held["turnState"]["lastOutcome"], "error");
+    // Nothing was sent again by itself.
+    assert_eq!(*log.lock().unwrap(), vec!["send:go".to_owned()]);
+}
+
+#[tokio::test]
+async fn a_stale_generations_late_completion_never_touches_the_current_turn() {
+    let (mut backend, log) = started_backend(CLAUDE);
+    let first = prompt(&mut backend, &log, "first").await;
+    deliver(&mut backend, Some(first), &turn_started(first)).unwrap();
+    // The person replaced the running turn.
+    let second = prompt(&mut backend, &log, "second").await;
+    assert!(second > first);
+    deliver(&mut backend, Some(second), &turn_started(second)).unwrap();
+    deliver(
+        &mut backend,
+        Some(second),
+        &AgentEvent::TextDelta {
+            text: "working".to_owned(),
+            block_index: None,
+        },
+    )
+    .unwrap();
+
+    // The first turn's end, its rate limit and its compaction come late: the gate drops each.
+    for late in [
+        turn_finished(first, TurnFinishReason::Completed),
+        AgentEvent::Error {
+            code: "rate_limit_error".to_owned(),
+            message: "429".to_owned(),
+            retryable: true,
+        },
+        turn_finished(first, TurnFinishReason::Error),
+    ] {
+        assert!(
+            deliver(&mut backend, Some(first), &late).is_none(),
+            "{late:?}"
+        );
+    }
+    let now = state(&mut backend);
+    assert_eq!(now["turnState"]["turnGeneration"], second);
+    assert_eq!(now["turnState"]["active"], true);
+    assert_eq!(now["turnState"]["phase"], "responding");
+    assert_eq!(now["turnState"]["rateLimit"], Value::Null);
+    assert_eq!(now["turnState"]["lastOutcome"], Value::Null);
+
+    // Its own end settles it.
+    deliver(
+        &mut backend,
+        Some(second),
+        &turn_finished(second, TurnFinishReason::Completed),
+    )
+    .unwrap();
+    let done = state(&mut backend);
+    assert_eq!(done["turnState"]["phase"], "idle");
+    assert_eq!(done["turnState"]["lastOutcome"], "completed");
+    assert_eq!(
+        *log.lock().unwrap(),
+        vec!["send:first".to_owned(), "send:second".to_owned()],
+        "no turn was sent again"
+    );
+}
+
+#[tokio::test]
+async fn nothing_a_backend_says_after_the_session_stopped_changes_the_state() {
+    let (mut backend, log) = started_backend(CLAUDE);
+    let turn = prompt(&mut backend, &log, "run").await;
+    deliver(&mut backend, Some(turn), &turn_started(turn)).unwrap();
+    deliver(
+        &mut backend,
+        Some(turn),
+        &AgentEvent::ToolCallStarted {
+            call_id: "toolu_9".to_owned(),
+            name: "Bash".to_owned(),
+            arguments: Some(Box::new(json!({"command": "sleep 60"}))),
+        },
+    )
+    .unwrap();
+    assert_eq!(state(&mut backend)["turnState"]["phase"], "tool_running");
+
+    let _closed = backend.stop();
+    let stopped = state(&mut backend);
+    assert_eq!(stopped["turnState"]["phase"], "idle");
+    assert_eq!(stopped["turnState"]["lastOutcome"], "aborted");
+
+    // The dying process's last words: a completion, output, an approval, a compaction, tagged and untagged.
+    for late in [
+        turn_finished(turn, TurnFinishReason::Completed),
+        AgentEvent::TextDelta {
+            text: "late".to_owned(),
+            block_index: None,
+        },
+        AgentEvent::ApprovalRequested {
+            request_id: "perm-late".to_owned(),
+            tool_name: None,
+            summary: String::new(),
+            kind: ApprovalKind::Generic,
+            payload: None,
+        },
+        AgentEvent::SessionStateChanged {
+            state: crate::agent::SessionLifecycleState::Running,
+            detail: Some("compacting".to_owned()),
+        },
+    ] {
+        for tag in [Some(turn), None] {
+            if let Some(frames) = deliver(&mut backend, tag, &late) {
+                assert!(
+                    frames.iter().all(|f| f["method"] != "select"),
+                    "no approval card after the stop: {frames:?}"
+                );
+            }
+        }
+    }
+    let after = state(&mut backend);
+    assert_eq!(
+        after["turnState"], stopped["turnState"],
+        "the late events changed nothing"
+    );
+    assert_eq!(after["isCompacting"], false);
+    assert_eq!(after["isStreaming"], false);
+    tokio::task::yield_now().await;
+    assert!(
+        !log.lock()
+            .unwrap()
+            .iter()
+            .any(|entry| entry.starts_with("send:") && entry != "send:run"),
+        "nothing was sent again"
+    );
+}
+
+fn approval(request_id: &str) -> AgentEvent {
+    AgentEvent::ApprovalRequested {
+        request_id: request_id.to_owned(),
+        tool_name: Some("Bash".to_owned()),
+        summary: "rm -rf build".to_owned(),
+        kind: ApprovalKind::CommandExecution,
+        payload: None,
+    }
+}
+
+fn compaction(detail: &str) -> AgentEvent {
+    AgentEvent::SessionStateChanged {
+        state: crate::agent::SessionLifecycleState::Running,
+        detail: Some(detail.to_owned()),
+    }
+}
+
+/// B6: a `steer` on a backend that runs it as a new turn (Claude Code, Antigravity) gives that turn its own id and
+/// generation in the state, and none of the replaced turn's open approvals.
+#[tokio::test]
+async fn a_steer_run_as_a_new_turn_has_its_own_turn_id_and_no_approval_of_the_replaced_turn() {
+    let (mut backend, log) = started_backend(CLAUDE);
+    let first = prompt(&mut backend, &log, "first").await;
+    deliver(&mut backend, Some(first), &turn_started(first)).unwrap();
+    deliver(&mut backend, Some(first), &approval("perm-a")).unwrap();
+    let before = state(&mut backend);
+    assert_eq!(before["turnState"]["pendingApprovals"], 1);
+    assert_eq!(before["turnState"]["phase"], "awaiting_approval");
+    let first_id = before["turnState"]["turnId"].clone();
+
+    let (result, mut rx) = dispatch(
+        &mut backend,
+        json!({"type": "steer", "message": "do this instead"}),
+    );
+    assert!(matches!(result, Ok(DispatchOutcome::Deferred)));
+    while let Some(msg) = rx.recv().await {
+        if let Msg::AgentCommandDone { result, .. } = msg {
+            assert!(result.is_ok(), "{result:?}");
+            break;
+        }
+    }
+    assert!(
+        log.lock()
+            .unwrap()
+            .contains(&"send:do this instead".to_owned())
+    );
+    let now = state(&mut backend);
+    let second = now["turnState"]["turnGeneration"].as_u64().unwrap();
+    assert!(second > first);
+    assert_ne!(now["turnState"]["turnId"], first_id);
+    assert_eq!(now["turnState"]["turnId"], format!("turn-{second}"));
+    assert_eq!(now["turnState"]["pendingApprovals"], 0);
+    assert_eq!(now["turnState"]["phase"], "starting");
+    assert_eq!(now["turnState"]["active"], true);
+    // The new turn's own events move it on.
+    deliver(&mut backend, Some(second), &turn_started(second)).unwrap();
+    assert_eq!(state(&mut backend)["turnState"]["phase"], "thinking");
+}
+
+/// B7: a direct API tab's Ask policy with no card denies the call by itself and the turn streams on: the state never
+/// says it waits on an approval, and the denied call's result clears anything it held.
+#[tokio::test]
+async fn a_tool_the_backend_denied_by_itself_never_holds_the_turn_in_awaiting_approval() {
+    let direct = BackendId::DirectApi(DirectApiProvider::Anthropic);
+    let (mut backend, log) = started_backend_answering(direct, false);
+    let turn = prompt(&mut backend, &log, "edit the file").await;
+    deliver(&mut backend, Some(turn), &turn_started(turn)).unwrap();
+    deliver(&mut backend, Some(turn), &approval("tu_1")).unwrap();
+    let asked = state(&mut backend);
+    assert_ne!(asked["turnState"]["phase"], "awaiting_approval");
+    assert_eq!(asked["turnState"]["pendingApprovals"], 0);
+    deliver(
+        &mut backend,
+        Some(turn),
+        &AgentEvent::ToolCallFinished {
+            call_id: "tu_1".to_owned(),
+            name: Some("write_file".to_owned()),
+            output: Some("approval_required".to_owned()),
+            is_error: true,
+        },
+    )
+    .unwrap();
+    deliver(
+        &mut backend,
+        Some(turn),
+        &AgentEvent::TextDelta {
+            text: "I could not edit it.".to_owned(),
+            block_index: None,
+        },
+    )
+    .unwrap();
+    let streaming = state(&mut backend);
+    assert_eq!(streaming["turnState"]["phase"], "responding");
+    assert_eq!(streaming["turnState"]["pendingApprovals"], 0);
+
+    // A held approval (a CLI's card) is cleared by its call's result too, never left behind.
+    let (mut cli, cli_log) = started_backend(CLAUDE);
+    let cli_turn = prompt(&mut cli, &cli_log, "run").await;
+    deliver(&mut cli, Some(cli_turn), &turn_started(cli_turn)).unwrap();
+    deliver(&mut cli, Some(cli_turn), &approval("toolu_7")).unwrap();
+    assert_eq!(state(&mut cli)["turnState"]["pendingApprovals"], 1);
+    deliver(
+        &mut cli,
+        Some(cli_turn),
+        &AgentEvent::ToolCallFinished {
+            call_id: "toolu_7".to_owned(),
+            name: None,
+            output: Some("denied".to_owned()),
+            is_error: true,
+        },
+    )
+    .unwrap();
+    assert_eq!(state(&mut cli)["turnState"]["pendingApprovals"], 0);
+}
+
+/// B8: a direct API 429 says how long the provider asked to wait, and never that something retries it: Momo does
+/// not retry a direct request, and once the turn ended nothing does.
+#[tokio::test]
+async fn a_direct_api_429_reports_its_wait_and_never_retrying() {
+    let direct = BackendId::DirectApi(DirectApiProvider::Anthropic);
+    let (mut backend, log) = started_backend_answering(direct, false);
+    let turn = prompt(&mut backend, &log, "go").await;
+    deliver(&mut backend, Some(turn), &turn_started(turn)).unwrap();
+    let error = crate::agent::backends::direct_api::provider_http_error(
+        429,
+        r#"{"type":"error","error":{"type":"rate_limit_error"}}"#,
+        Some(30_000),
+    );
+    deliver(
+        &mut backend,
+        Some(turn),
+        &AgentEvent::Error {
+            code: error.code().to_owned(),
+            message: error.to_string(),
+            retryable: error.is_retryable(),
+        },
+    )
+    .unwrap();
+    let limited = state(&mut backend);
+    assert_eq!(limited["turnState"]["phase"], "rate_limited");
+    assert_eq!(limited["turnState"]["rateLimit"]["retrying"], false);
+    assert_eq!(limited["turnState"]["rateLimit"]["retryAfterMs"], 30_000);
+    deliver(
+        &mut backend,
+        Some(turn),
+        &turn_finished(turn, TurnFinishReason::Error),
+    )
+    .unwrap();
+    let ended = state(&mut backend);
+    assert_eq!(ended["turnState"]["phase"], "rate_limited");
+    assert_eq!(ended["turnState"]["rateLimit"]["retrying"], false);
+    assert_eq!(ended["turnState"]["rateLimit"]["retryAfterMs"], 30_000);
+    assert_eq!(ended["turnState"]["active"], false);
+
+    // A CLI that was retrying by itself is not retrying once its turn ended on the limit.
+    let (mut cli, cli_log) = started_backend(CLAUDE);
+    let cli_turn = prompt(&mut cli, &cli_log, "go").await;
+    deliver(&mut cli, Some(cli_turn), &turn_started(cli_turn)).unwrap();
+    for event in claude_events(&[
+        r#"{"type":"system","subtype":"api_retry","error":"rate_limit_error: 429 retry-after-ms=20000","session_id":"sess"}"#,
+    ]) {
+        deliver(&mut cli, Some(cli_turn), &event);
+    }
+    assert_eq!(state(&mut cli)["turnState"]["rateLimit"]["retrying"], true);
+    deliver(
+        &mut cli,
+        Some(cli_turn),
+        &turn_finished(cli_turn, TurnFinishReason::Error),
+    )
+    .unwrap();
+    let cli_ended = state(&mut cli);
+    assert_eq!(cli_ended["turnState"]["rateLimit"]["retrying"], false);
+    assert_eq!(cli_ended["turnState"]["rateLimit"]["retryAfterMs"], 20_000);
+    assert_eq!(
+        *log.lock().unwrap(),
+        vec!["send:go".to_owned()],
+        "nothing re-sent"
+    );
+}
+
+/// B9: a replaced turn's late compaction notification never marks the turn that runs now as compacting.
+#[tokio::test]
+async fn a_replaced_turns_late_compaction_never_marks_the_current_turn() {
+    let (mut backend, log) = started_backend(CLAUDE);
+    let first = prompt(&mut backend, &log, "first").await;
+    deliver(&mut backend, Some(first), &turn_started(first)).unwrap();
+    let second = prompt(&mut backend, &log, "second").await;
+    deliver(&mut backend, Some(second), &turn_started(second)).unwrap();
+
+    assert!(
+        deliver(&mut backend, Some(first), &compaction("compacting")).is_none(),
+        "dropped by the gate"
+    );
+    let now = state(&mut backend);
+    assert_eq!(now["isCompacting"], false);
+    assert_eq!(now["turnState"]["compacting"], false);
+    assert_ne!(now["turnState"]["phase"], "compacting");
+    // The current turn's own compaction still counts.
+    deliver(&mut backend, Some(second), &compaction("compacting")).unwrap();
+    assert_eq!(state(&mut backend)["isCompacting"], true);
+}
+
+/// B10: the open chat hears a non-omp compaction start and end live, as the pair omp sends for its own
+/// (`auto_compaction_start` / `auto_compaction_end`).
+#[tokio::test]
+async fn an_open_chat_hears_a_compaction_start_and_end_live() {
+    let (mut backend, log) = started_backend(CLAUDE);
+    let turn = prompt(&mut backend, &log, "long").await;
+    deliver(&mut backend, Some(turn), &turn_started(turn)).unwrap();
+    let starts = deliver(&mut backend, Some(turn), &compaction("compacting")).unwrap();
+    let start: Vec<&Value> = starts
+        .iter()
+        .filter(|f| f["type"] == "auto_compaction_start")
+        .collect();
+    assert_eq!(start.len(), 1, "{starts:?}");
+    assert_eq!(start[0]["action"], "compact");
+    // A repeated status is no second start.
+    let again = deliver(&mut backend, Some(turn), &compaction("compacting")).unwrap();
+    assert!(!again.iter().any(|f| f["type"] == "auto_compaction_start"));
+    let ends = deliver(&mut backend, Some(turn), &compaction("compacted")).unwrap();
+    let end: Vec<&Value> = ends
+        .iter()
+        .filter(|f| f["type"] == "auto_compaction_end")
+        .collect();
+    assert_eq!(end.len(), 1, "{ends:?}");
+    assert_eq!(end[0]["aborted"], false);
+    assert_eq!(end[0]["willRetry"], false);
+    assert_eq!(
+        end[0]["transcriptRewritten"], false,
+        "the chat reloads nothing mid-turn"
+    );
+    assert!(
+        end[0]["result"].is_object(),
+        "a confirmed compaction: {end:?}"
+    );
+    assert!(!ends.iter().any(|f| f["type"] == "auto_compaction_start"));
+
+    // A compaction the turn's end cut short closes without a result (no failure toast, no stuck row).
+    deliver(&mut backend, Some(turn), &compaction("compacting")).unwrap();
+    let finished = deliver(
+        &mut backend,
+        Some(turn),
+        &turn_finished(turn, TurnFinishReason::Completed),
+    )
+    .unwrap();
+    let cut: Vec<&Value> = finished
+        .iter()
+        .filter(|f| f["type"] == "auto_compaction_end")
+        .collect();
+    assert_eq!(cut.len(), 1, "{finished:?}");
+    assert_eq!(cut[0]["skipped"], true);
+    assert!(cut[0]["result"].is_null());
+
+    // A stop mid-compaction closes the row too.
+    let next = prompt(&mut backend, &log, "again").await;
+    deliver(&mut backend, Some(next), &turn_started(next)).unwrap();
+    deliver(&mut backend, Some(next), &compaction("compacting")).unwrap();
+    let stopped = backend.stop();
+    assert!(
+        stopped.iter().any(|f| f["type"] == "auto_compaction_end"),
+        "{stopped:?}"
+    );
+}
+
+/// Sends a `steer` the backend runs as a new turn, as the lane does: the capability says so up front (`mid_turn_steer:
+/// false`, the turn begins on the lane) or the backend refuses a mid-turn steer (`runtime_fallback`, the turn begins
+/// on the command's task and the lane follows it on `Msg::AgentPromptTurn`). The frames the open chat hears for it.
+async fn steer_as_a_new_turn(backend: &mut AgentBackend, text: &str) -> Vec<Value> {
+    let _ = backend.take_outbox();
+    let (result, mut rx) = dispatch(backend, json!({"type": "steer", "message": text}));
+    assert!(matches!(result, Ok(DispatchOutcome::Deferred)));
+    let mut heard = backend.take_outbox();
+    while let Some(msg) = rx.recv().await {
+        match msg {
+            Msg::AgentPromptTurn { .. } => heard.extend(backend.sync_turn_observer()),
+            Msg::AgentCommandDone { result, .. } => {
+                assert!(result.is_ok(), "{result:?}");
+                break;
+            }
+            _ => {}
+        }
+    }
+    heard
+}
+
+fn with_runtime_fallback(backend: &mut AgentBackend) {
+    backend
+        .active
+        .as_mut()
+        .expect("started")
+        .capabilities
+        .mid_turn_steer = true;
+}
+
+/// B6: a `steer` that replaces a turn waiting on an approval closes that card in the open chat at once (the
+/// replaced turn's end never reaches the lane) and answers its request as cancelled, never leaving a dead card.
+#[tokio::test]
+async fn a_steer_that_replaces_a_turn_withdraws_its_open_approval_card_at_once() {
+    for runtime_fallback in [false, true] {
+        let (mut backend, log) = started_backend(CLAUDE);
+        if runtime_fallback {
+            with_runtime_fallback(&mut backend);
+        }
+        let first = prompt(&mut backend, &log, "first").await;
+        deliver(&mut backend, Some(first), &turn_started(first)).unwrap();
+        let opened = deliver(&mut backend, Some(first), &approval("perm-a")).unwrap();
+        let card = opened
+            .iter()
+            .find(|f| f["method"] == "select")
+            .expect("a card opens")["id"]
+            .clone();
+
+        let heard = steer_as_a_new_turn(&mut backend, "do this instead").await;
+        let withdrawn: Vec<&Value> = heard.iter().filter(|f| f["method"] == "cancel").collect();
+        assert_eq!(withdrawn.len(), 1, "fallback={runtime_fallback}: {heard:?}");
+        assert_eq!(withdrawn[0]["type"], "extension_ui_request");
+        assert_eq!(withdrawn[0]["targetId"], card);
+        assert_eq!(state(&mut backend)["turnState"]["pendingApprovals"], 0);
+        // The replaced request is answered, never left waiting in the backend.
+        let answered = async {
+            while !log.lock().unwrap().contains(&"perm-a:cancelled".to_owned()) {
+                tokio::task::yield_now().await;
+            }
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(5), answered)
+            .await
+            .expect("the replaced request is declined");
+        // The replaced turn's late end changes nothing and closes nothing twice.
+        assert!(
+            deliver(
+                &mut backend,
+                Some(first),
+                &turn_finished(first, TurnFinishReason::Interrupted)
+            )
+            .is_none()
+        );
+    }
+}
+
+/// B10: a `steer` that replaces a compacting turn ends that compaction in the open chat at once
+/// (`auto_compaction_end`, nothing to reload), so no window keeps the compaction row and the pool no longer counts
+/// the tab busy compacting.
+#[tokio::test]
+async fn a_steer_that_replaces_a_compacting_turn_ends_its_compaction_at_once() {
+    for runtime_fallback in [false, true] {
+        let (mut backend, log) = started_backend(CLAUDE);
+        if runtime_fallback {
+            with_runtime_fallback(&mut backend);
+        }
+        let first = prompt(&mut backend, &log, "long").await;
+        deliver(&mut backend, Some(first), &turn_started(first)).unwrap();
+        deliver(&mut backend, Some(first), &compaction("compacting")).unwrap();
+        assert_eq!(state(&mut backend)["isCompacting"], true);
+
+        let heard = steer_as_a_new_turn(&mut backend, "stop and do this").await;
+        let ends: Vec<&Value> = heard
+            .iter()
+            .filter(|f| f["type"] == "auto_compaction_end")
+            .collect();
+        assert_eq!(ends.len(), 1, "fallback={runtime_fallback}: {heard:?}");
+        assert_eq!(ends[0]["transcriptRewritten"], false);
+        assert_eq!(ends[0]["aborted"], false);
+        assert_eq!(ends[0]["skipped"], true);
+        let now = state(&mut backend);
+        assert_eq!(now["isCompacting"], false);
+        assert_eq!(now["turnState"]["compacting"], false);
+        // Nothing ends it again.
+        let second = now["turnState"]["turnGeneration"].as_u64().unwrap();
+        let started = deliver(&mut backend, Some(second), &turn_started(second)).unwrap();
+        assert!(!started.iter().any(|f| f["type"] == "auto_compaction_end"));
+    }
+}
+
+/// B9: Claude Code's `status: null` (the end of a compaction) from a replaced turn arrives late: it never ends the
+/// compaction the current turn runs; the current turn's own does.
+#[tokio::test]
+async fn a_replaced_turns_late_status_null_never_ends_the_current_turns_compaction() {
+    let (mut backend, log) = started_backend(CLAUDE);
+    let first = prompt(&mut backend, &log, "first").await;
+    deliver(&mut backend, Some(first), &turn_started(first)).unwrap();
+    let second = prompt(&mut backend, &log, "second").await;
+    deliver(&mut backend, Some(second), &turn_started(second)).unwrap();
+    deliver(&mut backend, Some(second), &compaction("compacting")).unwrap();
+
+    let status_null = claude_events(&[
+        r#"{"type":"system","subtype":"status","status":null,"session_id":"sess"}"#,
+    ]);
+    assert_eq!(status_null.len(), 1, "{status_null:?}");
+    assert!(
+        deliver(&mut backend, Some(first), &status_null[0]).is_none(),
+        "dropped by the gate"
+    );
+    let still = state(&mut backend);
+    assert_eq!(still["isCompacting"], true);
+    assert_eq!(still["turnState"]["phase"], "compacting");
+
+    let ended = deliver(&mut backend, Some(second), &status_null[0]).unwrap();
+    assert!(
+        ended.iter().any(|f| f["type"] == "auto_compaction_end"),
+        "{ended:?}"
+    );
+    assert_eq!(state(&mut backend)["isCompacting"], false);
+}

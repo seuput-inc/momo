@@ -912,6 +912,16 @@ pub enum SessionLifecycleState {
     Error,
 }
 
+/// Whether `backend` announces a call ([`AgentEvent::ToolCallStarted`] without arguments) before its arguments stream
+/// and it runs: Claude Code's `tool_use` block and a direct API's do, and report the call again whole before it runs.
+/// Codex and Antigravity report a call as it starts running.
+pub fn streams_tool_arguments(backend: BackendId) -> bool {
+    matches!(
+        backend,
+        BackendId::ProviderCli(ProviderCliKind::ClaudeCode) | BackendId::DirectApi(_)
+    )
+}
+
 /// Normalized completion reason for an agent turn.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
