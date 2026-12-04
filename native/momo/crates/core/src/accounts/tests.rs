@@ -2923,7 +2923,8 @@ fn codex_r7_sweep_defers_on_read_error_unified_omp_env_scrub_and_cli_resume_acco
     assert_eq!(env.get("SAFE_CUSTOM_VAR").map(String::as_str), Some("keep"));
 
     // P1-5: Profile-private Provider CLI resume handles (e.g. Codex `threadId` in `CODEX_HOME`)
-    // MUST NOT be reused across different accounts, whereas Direct API handles remain portable!
+    // MUST NOT be reused across different accounts. Neither may a Direct API journal: resumed on
+    // another account it would reach that account's server. An owner-less (older) handle stays usable.
     let mut codex_handle =
         ResumeHandle::new(BackendId::ProviderCli(ProviderCliKind::Codex), "thread_123");
     codex_handle.set_account_id("acc_codex_a");
@@ -2933,8 +2934,11 @@ fn codex_r7_sweep_defers_on_read_error_unified_omp_env_scrub_and_cli_resume_acco
 
     let mut direct_handle =
         ResumeHandle::new(BackendId::DirectApi(DirectApiProvider::OpenAi), "direct:j1");
-    direct_handle.set_account_id("acc_openai_a");
     assert!(direct_handle.compatible_with_account(Some("acc_openai_b")));
+    direct_handle.set_account_id("acc_openai_a");
+    assert!(direct_handle.compatible_with_account(Some("acc_openai_a")));
+    assert!(!direct_handle.compatible_with_account(Some("acc_openai_b")));
+    assert!(!direct_handle.compatible_with_account(None));
 }
 
 #[tokio::test]

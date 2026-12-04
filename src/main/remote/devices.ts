@@ -817,6 +817,8 @@ export class RemoteDevices {
 		fresh: boolean,
 		backend?: IpcAgentBackendId,
 		resumeHandle?: unknown,
+		/** A title the saved layout kept for a tab of another backend before it had a handle (`tab.open` carries it). */
+		sessionTitle?: { text: string; source: string },
 	): RemoteSidecar {
 		const link = this.#links.get(deviceId);
 		if (!link) throw codedError("remote_unknown_device", "The device is not paired");
@@ -830,6 +832,7 @@ export class RemoteDevices {
 			kind,
 			fresh,
 			...(backend && backend.kind !== "omp" && resumeHandle !== undefined ? { backend, resumeHandle } : {}),
+			...(sessionTitle ? { sessionTitle } : {}),
 			offlineMessage: this.#deps.offlineMessage,
 			// Through the device's current link: Connect pressed again makes a new one and moves the tab onto it.
 			onDispose: () => {

@@ -385,6 +385,12 @@ export interface NativeResume {
 	resumeHandle: unknown;
 }
 
+/** A title and who set it, as a device's `tab.open` hands them to a new lane. */
+export interface SavedSessionTitle {
+	text: string;
+	source: "user" | "auto";
+}
+
 export interface HostServicesDeps {
 	/**
 	 * This machine's sidecar factory — the one the local pool uses. `origin`
@@ -399,6 +405,8 @@ export interface HostServicesDeps {
 		tab: string,
 		/** A closed non-OMP tab's conversation the device reopens (`tab.open` checked it against its handle). */
 		resume?: NativeResume,
+		/** The device's saved title of a tab of another backend that had no handle yet (`tab.open`). */
+		sessionTitle?: SavedSessionTitle,
 	) => SidecarLike;
 	allowsItemPeer?: (peer: PeerInfo) => boolean;
 	/** This computer's device name (Settings › Devices), for prompts typed on it. */
@@ -680,6 +688,8 @@ const DEVICE_VIEWER = "device";
  * A closed non-OMP tab's conversation id with the backend and resume handle that name it (tab-spawn.ts checks the
  * same on the device): the one session reference besides a stock file a device may open here.
  */
+/** The longest saved title `tab.open` carries (a typed name; automatic ones are a few words). */
+const MAX_OPEN_TITLE_CHARS = 500;
 function nativeOpen(params: { sessionPath?: string; backend?: unknown; resumeHandle?: unknown }) {
 	const { sessionPath } = params;
 	if (!sessionPath || sessionPath.endsWith(".jsonl")) return null;
@@ -697,10 +707,17 @@ const OpenParams = z
 		sessionPath: z.string().optional(),
 		backend: z.unknown().optional(),
 		resumeHandle: z.unknown().optional(),
+		// A tab of another backend's name typed before its first message (the device's saved layout keeps it).
+		sessionTitle: z.string().trim().min(1).max(MAX_OPEN_TITLE_CHARS).optional(),
+		sessionTitleSource: z.enum(["user", "auto"]).optional(),
 	})
 	.refine(
 		params => !params.sessionPath || params.sessionPath.endsWith(".jsonl") || nativeOpen(params) !== null,
 		"a session file or a non-OMP conversation id with its own resume handle required",
+	)
+	.refine(
+		params => (params.sessionTitle === undefined) === (params.sessionTitleSource === undefined),
+		"a session title comes with who set it",
 	);
 const RestartParams = z.object({
 	rtab: Rtab,
@@ -3089,6 +3106,9 @@ export class LocalHostServices implements HostServices {
 			conn,
 			undefined,
 			native ? { backend: native.backend, resumeHandle: native.resumeHandle } : undefined,
+			params.sessionTitle && params.sessionTitleSource
+				? { text: params.sessionTitle, source: params.sessionTitleSource }
+				: undefined,
 		);
 		// The device's sign-in state may come from a tab of this rtab that is gone (closed after its grace, or
 		// this computer restarted mid-login): a new omp runs none.
@@ -3273,9 +3293,11 @@ export class LocalHostServices implements HostServices {
 		view?: { sidecar: SidecarLike; of: "window" | HostTab },
 		/** A closed non-OMP tab's conversation `sessionPath` names: its backend and resume handle. */
 		resume?: NativeResume,
+		/** The device's saved title for a tab of another backend that had no handle yet. */
+		sessionTitle?: SavedSessionTitle,
 	): HostTab {
 		const origin: PromptOriginEnv = { deviceId: peer.deviceId, name: peer.name, hostName: this.#deps.hostName() };
-		const sidecar = view?.sidecar ?? this.#deps.createSidecar(cwd, kind, fresh, origin, rtab, resume);
+		const sidecar = view?.sidecar ?? this.#deps.createSidecar(cwd, kind, fresh, origin, rtab, resume, sessionTitle);
 		const tab: HostTab = {
 			peerId: peer.deviceId,
 			rtab,

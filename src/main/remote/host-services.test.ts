@@ -98,7 +98,13 @@ import {
 	TabStatusArg,
 } from "./app-protocol";
 import type { HostConnection } from "./host-server";
-import { HOST_WAIT_NOTICE_MS, type HostServicesDeps, LocalHostServices, type NativeResume } from "./host-services";
+import {
+	HOST_WAIT_NOTICE_MS,
+	type HostServicesDeps,
+	LocalHostServices,
+	type NativeResume,
+	type SavedSessionTitle,
+} from "./host-services";
 import type { HostedTabView } from "./hosted-view";
 import { ItemChallenge } from "./item-work";
 import { KeptCalls } from "./kept-calls";
@@ -423,12 +429,14 @@ function setup(graceMs = 60_000, extra: Partial<HostServicesDeps> = {}) {
 	const renameStoredSession = vi.fn(async (_path: string, _name: string) => {});
 	const recordedCwd = vi.fn(async (_path: string): Promise<string | null> => null);
 	const resumes: Array<NativeResume | undefined> = [];
+	const titles: Array<SavedSessionTitle | undefined> = [];
 	const services = new LocalHostServices({
-		createSidecar: (cwd, kind, _fresh, origin, _tab, resume) => {
+		createSidecar: (cwd, kind, _fresh, origin, _tab, resume, sessionTitle) => {
 			const sidecar = new FakeHostSidecar(cwd, kind);
 			sidecars.push(sidecar);
 			origins.push(origin);
 			resumes.push(resume);
+			titles.push(sessionTitle);
 			return sidecar as unknown as SidecarLike;
 		},
 		hostName: () => "Host B",
@@ -453,7 +461,18 @@ function setup(graceMs = 60_000, extra: Partial<HostServicesDeps> = {}) {
 		graceMs,
 		...extra,
 	});
-	return { services, sidecars, origins, resumes, local, deleteSession, renameStoredSession, machine, recordedCwd };
+	return {
+		services,
+		sidecars,
+		origins,
+		resumes,
+		titles,
+		local,
+		deleteSession,
+		renameStoredSession,
+		machine,
+		recordedCwd,
+	};
 }
 
 function fakeBots() {
@@ -1175,6 +1194,27 @@ describe("LocalHostServices", () => {
 		} finally {
 			rmSync(home, { recursive: true, force: true });
 		}
+	});
+
+	it("starts a device's restored tab with the name typed before its first message, and checks who set it", async () => {
+		const { services, sidecars, titles } = setup();
+		const x = new FakeConnection(peer("device-x"));
+		const open = (rtab: string, params: Record<string, unknown>) =>
+			services.call(x.peer, "tab.open", { rtab, cwd: workDir, kind: "agent", ...params }, x);
+		await open("named", { sessionTitle: "내 결제 작업", sessionTitleSource: "user" });
+		expect(titles[0]).toEqual({ text: "내 결제 작업", source: "user" });
+		await open("plain", {});
+		expect(titles[1]).toBeUndefined();
+		for (const params of [
+			{ sessionTitle: "x", sessionTitleSource: "bogus" },
+			{ sessionTitle: "x" },
+			{ sessionTitleSource: "user" },
+			{ sessionTitle: "   ", sessionTitleSource: "user" },
+			{ sessionTitle: 7, sessionTitleSource: "auto" },
+		]) {
+			await expect(open("refused", params)).rejects.toThrow("Invalid tab.open parameters");
+		}
+		expect(sidecars).toHaveLength(2);
 	});
 
 	it("tells the device each new resume handle of a CLI tab, also when it comes back, so its reopen sends the latest", async () => {

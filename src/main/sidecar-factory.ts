@@ -241,6 +241,14 @@ export interface RestoredTabAccountSpec {
 	sessionTitle?: { text: string; source: string };
 }
 
+/** The owning account a non-OMP resume handle records (`metadata.accountId`), if any. */
+function resumeOwnerOf(handle: unknown): string | undefined {
+	if (!handle || typeof handle !== "object") return undefined;
+	const { metadata } = handle as { metadata?: unknown };
+	const owner = metadata && typeof metadata === "object" ? (metadata as { accountId?: unknown }).accountId : undefined;
+	return typeof owner === "string" && owner ? owner : undefined;
+}
+
 export type LocalSidecarFactory = (
 	cwd: string,
 	kind: "agent" | "chat",
@@ -313,6 +321,8 @@ export function localSidecarFactory(deps: LocalSidecarDeps): LocalSidecarFactory
 		const existingChat = Boolean(
 			backend || botChat?.botChatSessionPath || (!fresh && !web && !origin && !isWorkerTab),
 		);
+		// The account a reopened conversation's handle records as its owner (`metadata.accountId`); none for OMP.
+		const handleOwner = savedBackend.kind === "omp" ? undefined : resumeOwnerOf(resumeHandle);
 		const selectAccount = () => {
 			if (hasRegisteredAccounts === false) return undefined;
 			if (restoredAccount?.accountId) {
@@ -325,15 +335,15 @@ export function localSidecarFactory(deps: LocalSidecarDeps): LocalSidecarFactory
 				// A CLI thread may be private to the removed account. Wait for an explicit switch.
 				if (savedBackend.kind !== "omp") return undefined;
 			}
+			// A conversation reopened by its handle (a paired device's closed tab on its host, a closed-tab entry) runs on
+			// the account that owns it (`metadata.accountId`), while that account is enabled here with the handle's
+			// backend. Without it the tab waits for an explicit pick: no other account (a role's, the default) resumes it,
+			// or a Direct API journal would go to that account's server and a CLI thread another home keeps would not open.
+			if (handleOwner) return ownerSelection(handleOwner, savedBackend);
 			if (!botChat && restoredAccount?.role) {
 				const role = deps.resolveRoleSelection?.(restoredAccount.role);
 				if (role) return role;
 			}
-			// A conversation reopened by its handle (a paired device's closed tab on its host, a closed-tab entry) runs on
-			// the account that owns it (`metadata.accountId`), while that account is enabled here with the handle's
-			// backend: the default one's lane would refuse a Provider CLI thread another account's home keeps.
-			const owned = ownerSelection(resumeHandle, savedBackend);
-			if (owned) return owned;
 			if (existingChat) {
 				// Keep a stock conversation's own model when OMP is registered. Without OMP,
 				// use the enabled Coordinator and hand it the saved conversation.
@@ -345,12 +355,7 @@ export function localSidecarFactory(deps: LocalSidecarDeps): LocalSidecarFactory
 			}
 			return deps.defaultCoordinatorSelection?.();
 		};
-		const ownerSelection = (handle: unknown, wanted: IpcAgentBackendId) => {
-			if (wanted.kind === "omp" || !handle || typeof handle !== "object") return undefined;
-			const { metadata } = handle as { metadata?: unknown };
-			const owner =
-				metadata && typeof metadata === "object" ? (metadata as { accountId?: unknown }).accountId : undefined;
-			if (typeof owner !== "string" || !owner) return undefined;
+		const ownerSelection = (owner: string, wanted: IpcAgentBackendId) => {
 			const selection = deps.resolveAccountSelection?.({ accountId: owner });
 			return selection && ipcBackendsEqual(selection.backend, wanted) ? selection : undefined;
 		};
@@ -432,8 +437,11 @@ export function localSidecarFactory(deps: LocalSidecarDeps): LocalSidecarFactory
 			orchestrationRole: requestedRole,
 			...(restoredAccount?.sessionTitle ? { sessionTitle: restoredAccount.sessionTitle } : {}),
 			...(resolveInitialBackend ? { resolveInitialBackend } : {}),
+			// Only the account that owns the handle resumes it (Rust's `compatible_with_account` checks the same).
 			...(resumeHandle !== undefined &&
-			(!activeSelection || !backend || ipcBackendsEqual(backend, activeSelection.backend))
+			(!activeSelection ||
+				((!backend || ipcBackendsEqual(backend, activeSelection.backend)) &&
+					(!handleOwner || handleOwner === activeSelection.accountId)))
 				? { resumeHandle }
 				: {}),
 			itemWorkerTab,

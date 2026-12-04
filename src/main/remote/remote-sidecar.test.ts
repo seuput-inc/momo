@@ -6,6 +6,7 @@ import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { codedError, ipcErrorCode } from "../../shared/ipc-error-codes";
 import type { RemoteLinkState } from "../../shared/ipc-types";
+import { nativeCliResume } from "../../shared/native-session";
 import type { RpcResponse, SidecarStatusPayload } from "../../shared/rpc-types";
 import type { BridgeConnectResult } from "../bridge-health";
 import { VIEW_ENDED_EVENT } from "../sidecar-types";
@@ -67,6 +68,7 @@ function setup(
 		imageBlobs?: ImageBlobCache;
 		backend?: RemoteSidecarOptions["backend"];
 		resumeHandle?: unknown;
+		sessionTitle?: RemoteSidecarOptions["sessionTitle"];
 	} = {},
 ): {
 	link: FakeLink;
@@ -152,6 +154,83 @@ describe("RemoteSidecar", () => {
 		// Something that is no handle changes nothing.
 		sidecar.handleEvent({ rtab: "tab-1", name: "resumeHandle", arg: { nativeId: 7 } });
 		expect(await reopenParams()).toMatchObject({ resumeHandle: handle(next, "C") });
+	});
+
+	it("learns a fresh Direct API tab's backend from its first handle, so its closed entry reopens by both", async () => {
+		const backend = { kind: "direct_api", provider: "anthropic" } as const;
+		const resumeHandle = { backend, nativeId: DIRECT_ID, cwd: "/p", metadata: {} };
+		const { sidecar } = setup();
+		expect(sidecar.backend).toBeUndefined();
+		const resolved: unknown[] = [];
+		const order: string[] = [];
+		sidecar.on("backendResolved", (b: unknown) => {
+			resolved.push(b);
+			order.push("backend");
+		});
+		sidecar.on("resumeHandle", () => order.push("handle"));
+		sidecar.start();
+		await settle();
+		sidecar.handleEvent({ rtab: "tab-1", name: "resumeHandle", arg: resumeHandle });
+		// The pool records the backend before the handle: the closed-tab entry has both.
+		expect(resolved).toEqual([backend]);
+		expect(order).toEqual(["backend", "handle"]);
+		expect(sidecar.backend).toEqual(backend);
+		// The same backend again is nothing new.
+		sidecar.handleEvent({ rtab: "tab-1", name: "resumeHandle", arg: { ...resumeHandle, metadata: { x: 1 } } });
+		expect(resolved).toHaveLength(1);
+
+		// Closed, then reopened from that entry: the host's check (`nativeCliResume`) passes on what it recorded.
+		const saved = { backend: sidecar.backend, resumeHandle };
+		expect(nativeCliResume(saved.backend, saved.resumeHandle, DIRECT_ID)).toMatchObject({
+			backend,
+			nativeId: DIRECT_ID,
+		});
+		const reopened = setup(saved);
+		reopened.sidecar.restart(undefined, DIRECT_ID);
+		await settle();
+		expect(reopened.link.sent[0]).toMatchObject({
+			method: "tab.open",
+			params: { sessionPath: DIRECT_ID, backend, resumeHandle },
+		});
+	});
+
+	it("hands the host the name a tab of another backend was given before its first message, as the host renames it", async () => {
+		const { link, sidecar } = setup({ sessionTitle: { text: "내 결제 작업", source: "user" } });
+		sidecar.start();
+		await settle();
+		expect(link.sent[0]).toMatchObject({
+			method: "tab.open",
+			params: { sessionTitle: "내 결제 작업", sessionTitleSource: "user" },
+		});
+		const reopen = async () => {
+			link.sent.length = 0;
+			link.state = "offline";
+			sidecar.linkStateChanged("offline");
+			link.state = "online";
+			sidecar.linkStateChanged("online");
+			await settle();
+			return link.sent.find(request => request.method === "tab.open")?.params;
+		};
+		sidecar.handleEvent({
+			rtab: "tab-1",
+			name: "sessionInfoUpdate",
+			arg: { type: "session_info_update", title: "결제 재시도", titleSource: "auto" },
+		});
+		expect(await reopen()).toMatchObject({ sessionTitle: "결제 재시도", sessionTitleSource: "auto" });
+		// Cleared on the host (⌘N): nothing to hand over.
+		sidecar.handleEvent({
+			rtab: "tab-1",
+			name: "sessionInfoUpdate",
+			arg: { type: "session_info_update", title: "", titleSource: null },
+		});
+		const cleared = await reopen();
+		expect(cleared).not.toHaveProperty("sessionTitle");
+		expect(cleared).not.toHaveProperty("sessionTitleSource");
+		// A source the host would refuse is never sent.
+		const odd = setup({ sessionTitle: { text: "x", source: "bogus" } });
+		odd.sidecar.start();
+		await settle();
+		expect(odd.link.sent[0]?.params).not.toHaveProperty("sessionTitle");
 	});
 
 	it("reopens a closed CLI or direct API conversation on the host with its backend and the handle that names it", async () => {

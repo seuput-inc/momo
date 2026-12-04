@@ -709,7 +709,9 @@ mod tests {
     }
 
     /// An OMP `fastHelper` picked under a sub-provider reaches its throwaway omp as `<subProvider>/<modelId>`, the
-    /// form the lane's own spawn passes; a model that already names its provider, or one with no sub-provider, as is.
+    /// form the lane's own spawn passes, also when the model id holds a `/` of its own (OpenRouter's
+    /// `anthropic/claude-sonnet-4-6`); a model that already starts with that sub-provider, or one with no
+    /// sub-provider, as is.
     #[test]
     fn an_omp_helper_names_its_sub_provider_in_the_throwaway_omps_model() {
         let model_arg = |target: &TitleTarget| {
@@ -730,8 +732,18 @@ mod tests {
             "anthropic/claude-haiku-4-5"
         );
         assert_eq!(
-            model_arg(&omp_helper("openai/gpt-5.4-mini", Some("anthropic"))),
-            "openai/gpt-5.4-mini"
+            model_arg(&omp_helper(
+                "anthropic/claude-sonnet-4-6",
+                Some("openrouter")
+            )),
+            "openrouter/anthropic/claude-sonnet-4-6"
+        );
+        assert_eq!(
+            model_arg(&omp_helper(
+                "openrouter/anthropic/claude-sonnet-4-6",
+                Some("openrouter")
+            )),
+            "openrouter/anthropic/claude-sonnet-4-6"
         );
         assert_eq!(
             model_arg(&omp_helper("claude-haiku-4-5", None)),

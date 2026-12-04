@@ -130,7 +130,13 @@ export type SidecarFactory = (
 	restoredWslTag?: string | null,
 	backend?: IpcAgentBackendId,
 	resumeHandle?: unknown,
-	restoredAccount?: { accountId?: string; model?: string; subProvider?: string | null },
+	restoredAccount?: {
+		accountId?: string;
+		model?: string;
+		subProvider?: string | null;
+		/** A tab of another backend's saved title (layout `title` + `titleSource`), for its new lane. */
+		sessionTitle?: { text: string; source: string };
+	},
 ) => SidecarLike;
 
 function forwardToWindow(win: ClientWindow, channel: string, data: unknown): void {

@@ -73,7 +73,8 @@ export class RpcClient {
 
 	/**
 	 * Send a command (GUI-side handler first) and await its correlated response. Optional per-call timeout;
-	 * `Number.POSITIVE_INFINITY`: no deadline, for a GUI-side handler as for omp. `signal` reaches only a stock command.
+	 * `Number.POSITIVE_INFINITY`: no deadline, for a GUI-side handler as for omp. `signal` reaches a stock command, and
+	 * calls a cancellable GUI-side handler off as its timeout does (a paired caller gone during ✨: no late title).
 	 */
 	command(cmd: RpcCommand, timeoutMs?: number, signal?: AbortSignal): Promise<RpcResponse> {
 		// Always a fresh id: renderer-chosen ids are only unique per window, except caller-allocated wire `gui-m-*` ids.
@@ -82,6 +83,17 @@ export class RpcClient {
 		if (!local) return this.stock(cmd, timeoutMs, signal);
 		const timeout = timeoutMs ?? this.#timeout;
 		const response = "response" in local ? local.response : local;
+		if (signal && "cancel" in local) {
+			if (signal.aborted) local.cancel();
+			else {
+				const cancel = () => local.cancel();
+				signal.addEventListener("abort", cancel, { once: true });
+				response.then(
+					() => signal.removeEventListener("abort", cancel),
+					() => signal.removeEventListener("abort", cancel),
+				);
+			}
+		}
 		// setTimeout would read Infinity as 1 ms.
 		if (!Number.isFinite(timeout)) return response;
 		const { promise, resolve, reject } = Promise.withResolvers<RpcResponse>();

@@ -65,22 +65,30 @@ const DEFAULT_MODEL_SELECTOR: &str = "@default";
 const OWNED_TEXT: &str = "This session is still open in another omp process.";
 
 /// The `--model` stock omp gets for a model and the sub-provider it is picked under: `<subProvider>/<model>`, or the
-/// model as given when it already names its provider, is the default selector, or has no sub-provider. None for no
-/// model.
+/// model as given when it already starts with `<subProvider>/` (case-insensitive, as `accounts-bridge.ts`
+/// `modelSpec`), is the default selector, or has no sub-provider. A model id that holds a `/` of its own
+/// (`anthropic/claude-sonnet-4-6` under `openrouter`) still gets the prefix, or omp would resolve its first segment
+/// as the provider. None for no model.
 pub(super) fn omp_model_selector(
     model: Option<&str>,
     sub_provider: Option<&str>,
 ) -> Option<String> {
     let raw = model.map(str::trim).filter(|s| !s.is_empty())?;
-    if raw == DEFAULT_MODEL_SELECTOR || raw.contains('/') {
+    if raw == DEFAULT_MODEL_SELECTOR {
         return Some(raw.to_owned());
     }
     match sub_provider
         .map(str::trim)
         .filter(|s| !s.is_empty() && *s != "omp")
     {
-        Some(sub) => Some(format!("{sub}/{raw}")),
-        None => Some(raw.to_owned()),
+        Some(sub)
+            if !raw
+                .to_ascii_lowercase()
+                .starts_with(&format!("{}/", sub.to_ascii_lowercase())) =>
+        {
+            Some(format!("{sub}/{raw}"))
+        }
+        _ => Some(raw.to_owned()),
     }
 }
 
@@ -5356,6 +5364,52 @@ fn value_frame(value: &Value) -> Frame {
 pub async fn wait_all(exits: Vec<watch::Receiver<bool>>) {
     for mut exit in exits {
         let _ = exit.wait_for(|done| *done).await;
+    }
+}
+
+#[cfg(test)]
+mod omp_model_selector_tests {
+    use super::omp_model_selector;
+
+    #[test]
+    fn a_slashed_model_keeps_its_sub_provider() {
+        assert_eq!(
+            omp_model_selector(Some("anthropic/claude-sonnet-4-6"), Some("openrouter")).as_deref(),
+            Some("openrouter/anthropic/claude-sonnet-4-6")
+        );
+        assert_eq!(
+            omp_model_selector(
+                Some("openrouter/anthropic/claude-sonnet-4-6"),
+                Some("openrouter")
+            )
+            .as_deref(),
+            Some("openrouter/anthropic/claude-sonnet-4-6")
+        );
+        assert_eq!(
+            omp_model_selector(
+                Some("OpenRouter/anthropic/claude-sonnet-4-6"),
+                Some("openrouter")
+            )
+            .as_deref(),
+            Some("OpenRouter/anthropic/claude-sonnet-4-6")
+        );
+        assert_eq!(
+            omp_model_selector(Some("claude-sonnet-4-6"), Some("anthropic")).as_deref(),
+            Some("anthropic/claude-sonnet-4-6")
+        );
+        assert_eq!(
+            omp_model_selector(Some("anthropic/claude-sonnet-4-6"), None).as_deref(),
+            Some("anthropic/claude-sonnet-4-6")
+        );
+        assert_eq!(
+            omp_model_selector(Some("@default"), Some("openrouter")).as_deref(),
+            Some("@default")
+        );
+        assert_eq!(
+            omp_model_selector(Some("x"), Some("omp")).as_deref(),
+            Some("x")
+        );
+        assert_eq!(omp_model_selector(None, Some("openrouter")), None);
     }
 }
 

@@ -639,6 +639,31 @@ describe("regenerate_title (the editor's auto button)", () => {
 		expect(world.manager.getSessionName()).toBe("Typed meanwhile");
 	});
 
+	it("writes nothing once its caller calls it off, also a call-off that overtook the request", async () => {
+		const world = build({ name: "My own name", source: "user" });
+		await attach(world.session);
+		// The paired caller's link drops while the title model works.
+		world.script.during = () =>
+			void handlers.regenerate_title_cancel({ requestId: "title-1" }, envFor(world.session));
+		expect(await handlers.regenerate_title({ requestId: "title-1" }, envFor(world.session))).toEqual({
+			title: null,
+			reason: "superseded",
+		});
+		expect(world.manager.setSessionName).not.toHaveBeenCalled();
+		expect(world.manager.getSessionName()).toBe("My own name");
+		world.script.during = undefined;
+		// The call-off reached the bridge first.
+		await handlers.regenerate_title_cancel({ requestId: "title-2" }, envFor(world.session));
+		expect(await handlers.regenerate_title({ requestId: "title-2" }, envFor(world.session))).toMatchObject({
+			title: null,
+		});
+		expect(world.manager.setSessionName).not.toHaveBeenCalled();
+		// Another request is not called off by them.
+		expect(await handlers.regenerate_title({ requestId: "title-3" }, envFor(world.session))).toEqual({
+			title: "Migrate build to Vite",
+		});
+	});
+
 	it("works with the pref off: it is the person's own request", async () => {
 		const world = build();
 		await attach(world.session, { enabled: false, evolve: false, suppressed: true });

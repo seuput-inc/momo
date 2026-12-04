@@ -499,11 +499,17 @@ impl ResumeHandle {
         }
     }
 
-    /// Returns `false` when this is a profile-local Provider CLI handle whose recorded owning
-    /// account differs from `target_account_id` (prevents `no rollout found` across `CODEX_HOME`
-    /// or `CLAUDE_CONFIG_DIR` switches).
+    /// Returns `false` when this Provider CLI or Direct API handle records an owning account that
+    /// differs from `target_account_id`. A Provider CLI thread is private to its account's home
+    /// (`no rollout found` across `CODEX_HOME` or `CLAUDE_CONFIG_DIR` switches); a Direct API journal
+    /// resumed on another account would send that conversation to the other account's server. An
+    /// explicit switch hands the conversation over itself (`apply_selection`), never through the
+    /// handle. A handle with no recorded owner (older ones) stays usable.
     pub fn compatible_with_account(&self, target_account_id: Option<&str>) -> bool {
-        if self.backend.kind() != BackendKind::ProviderCli {
+        if !matches!(
+            self.backend.kind(),
+            BackendKind::ProviderCli | BackendKind::DirectApi
+        ) {
             return true;
         }
         match (self.account_id(), target_account_id) {

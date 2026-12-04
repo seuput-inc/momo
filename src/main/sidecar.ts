@@ -2020,8 +2020,12 @@ export class SidecarManager extends EventEmitter {
 				if (!relay) return undefined;
 				const type = command.type;
 				const read = type === "get_turn_edits" ? new AbortController() : undefined;
-				const handler =
-					GUI_BRIDGE_COMMANDS[type] === true
+				// ✨ on an OMP tab carries an id its caller can call it off by (a timeout, a paired device's dropped link):
+				// the bridge then writes no title after the caller was told it failed.
+				const titleRequest = type === "regenerate_session_title" ? `title-${randomUUID()}` : undefined;
+				const handler = titleRequest
+					? () => relay.request("regenerate_title", { requestId: titleRequest })
+					: GUI_BRIDGE_COMMANDS[type] === true
 						? () => relay.guiCommand(type)
 						: read
 							? () => relay.turnEdits(read.signal)
@@ -2037,6 +2041,12 @@ export class SidecarManager extends EventEmitter {
 						await this.#barrier();
 						return response;
 					});
+				if (titleRequest)
+					return {
+						response,
+						cancel: () =>
+							void relay.request("regenerate_title_cancel", { requestId: titleRequest }).catch(() => {}),
+					};
 				return read ? { response, cancel: () => read.abort() } : response;
 			},
 		});

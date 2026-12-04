@@ -4755,6 +4755,41 @@ the task"
         );
     }
 
+    /// A Direct API journal whose owning account is disabled or gone never resumes on another account's lane: that
+    /// account's server would get the conversation. Its own account resumes it; an owner-less (older) handle still
+    /// resumes anywhere.
+    #[test]
+    fn a_direct_api_journal_resumes_only_on_the_account_that_owns_it() {
+        let direct = BackendId::DirectApi(crate::agent::types::DirectApiProvider::Anthropic);
+        let lane_on = |account: &str, handle: ResumeHandle| {
+            AgentBackend::new(direct, None, None, Some(handle)).with_account(
+                Some(account.to_owned()),
+                None,
+                BTreeMap::new(),
+            )
+        };
+        let mut owned = ResumeHandle::new(direct, "direct:3f1c2a9e-8b7d-4c6e-9a51-0d2e4f6b8c13");
+        owned.set_account_id("acc_direct_b");
+        let foreign = lane_on("acc_direct_a", owned.clone()).build_spec("tab", "/repo");
+        assert!(
+            foreign.resume.is_none(),
+            "B's journal must not reach A's server"
+        );
+        assert!(foreign.initial_history.is_empty());
+        let own = lane_on("acc_direct_b", owned.clone()).build_spec("tab", "/repo");
+        assert_eq!(
+            own.resume.map(|h| h.native_id),
+            Some(owned.native_id.clone())
+        );
+        let legacy = ResumeHandle::new(direct, "direct:legacy-1");
+        assert!(
+            lane_on("acc_direct_a", legacy)
+                .build_spec("tab", "/repo")
+                .resume
+                .is_some()
+        );
+    }
+
     /// An Antigravity worker opened with no message yet has no agy conversation: its mark rides a pending conversation
     /// handle the pool saves (as JSON, in the tab layout), so a restart before turn 1 restores a worker whose first
     /// prompt carries the contract.
