@@ -13,6 +13,7 @@ use serde_json::{Value, json};
 use crate::agent::backends::AntigravityStreamParser;
 use crate::agent::parsers::claude_stream::ClaudeStreamParser;
 use crate::agent::parsers::codex_stream::CodexStreamParser;
+use crate::agent::parsers::direct_sse::DirectSseParser;
 use crate::agent::{AgentEvent, BackendId, ProviderCliKind, TurnFinishReason};
 use crate::sidecar::agent_lane::AgentTranscriptBridge;
 
@@ -714,4 +715,172 @@ fn a_turn_stopped_or_failed_after_a_call_ends_with_an_empty_step_of_its_own() {
         assert_eq!(last["errorMessage"], error);
         assert_fixture(fixture, frames);
     }
+}
+
+/// Review of item 176 (delta, BLOCKER 1): while the first of a step's two calls runs, the lane names it as the one
+/// running (`get_state.runningToolCallIds`): a window that opens the tab then shows the second waiting, not running.
+#[test]
+fn the_bridge_names_the_calls_running_now() {
+    let backend = BackendId::DirectApi(crate::agent::DirectApiProvider::Anthropic);
+    let scope = "direct:s3";
+    let mut bridge = AgentTranscriptBridge::default();
+    bridge.record_user_message(scope, "10초 기다린 뒤 README를 읽어줘", &[], Some(1), 1_000);
+    let mut running = Vec::new();
+    for event in two_call_events() {
+        bridge.translate(backend, &event, 1, scope, 2_000);
+        running.push(bridge.running_tool_call_ids());
+    }
+    let none: Vec<String> = Vec::new();
+    assert_eq!(
+        running,
+        [
+            none.clone(),
+            none.clone(),
+            none.clone(),
+            none.clone(),
+            vec!["call_sleep".to_owned()],
+            none.clone(),
+            vec!["call_readme".to_owned()],
+            none.clone(),
+            none.clone(),
+            none,
+        ]
+    );
+}
+
+/// Review of item 176 (delta, BLOCKER 3): a prompt the person sends while the turn runs (a direct API steer, taken at
+/// the next round) sits after the call that ran before it, in the turn's commit as in the transcript a reload reads.
+#[test]
+fn a_prompt_sent_mid_turn_commits_where_a_reload_reads_it() {
+    let backend = BackendId::DirectApi(crate::agent::DirectApiProvider::Anthropic);
+    let scope = "direct:s4";
+    let mut bridge = AgentTranscriptBridge::default();
+    bridge.record_user_message(scope, "빌드를 돌려줘", &[], Some(1), 1_800_000_200_000);
+    let mut frames = Vec::new();
+    let mut at = 1_800_000_200_000;
+    let mut translate =
+        |bridge: &mut AgentTranscriptBridge, event: AgentEvent, frames: &mut Vec<Value>| {
+            at += 1;
+            frames.extend(bridge.translate(backend, &event, 1, scope, at));
+        };
+    for event in [
+        AgentEvent::ToolCallStarted {
+            call_id: "call_build".into(),
+            name: "run_command".into(),
+            arguments: None,
+        },
+        AgentEvent::ToolCallDelta {
+            call_id: "call_build".into(),
+            arguments_delta: Some(r#"{"command":"bun run build"}"#.into()),
+            output_delta: None,
+        },
+        AgentEvent::ToolCallStarted {
+            call_id: "call_build".into(),
+            name: "run_command".into(),
+            arguments: Some(Box::new(json!({ "command": "bun run build" }))),
+        },
+        AgentEvent::ToolCallFinished {
+            call_id: "call_build".into(),
+            name: Some("run_command".into()),
+            output: Some("built".into()),
+            is_error: false,
+        },
+    ] {
+        translate(&mut bridge, event, &mut frames);
+    }
+    // The steer: recorded for the running turn, sent with the turn's next event.
+    bridge.record_user_message(scope, "테스트도 돌려줘", &[], Some(1), 1_800_000_200_010);
+    for event in [
+        AgentEvent::TextDelta {
+            text: "빌드가 끝났고 테스트는 다음에 돌리겠습니다.".into(),
+            block_index: Some(0),
+        },
+        AgentEvent::TurnFinished {
+            turn_id: None,
+            reason: TurnFinishReason::Completed,
+            resume_handle: None,
+        },
+    ] {
+        translate(&mut bridge, event, &mut frames);
+    }
+    let end = frames.last().unwrap();
+    assert_eq!(end["type"], "agent_end");
+    let ids = |messages: &[Value]| -> Vec<String> {
+        messages
+            .iter()
+            .map(|message| message["entryId"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let committed = end["messages"].as_array().unwrap();
+    let page = bridge.transcript_page(&json!({ "fromEnd": true })).unwrap();
+    assert_eq!(ids(committed), ids(page["messages"].as_array().unwrap()));
+    let roles: Vec<&str> = committed
+        .iter()
+        .map(|message| message["role"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        roles,
+        ["user", "assistant", "toolResult", "user", "assistant"]
+    );
+    assert_fixture("agent-live-work-steer.json", frames);
+}
+
+/// The model's next request after a call ends with `finish_reason: "content_filter"` and `[DONE]`: an OpenAI-compatible
+/// provider says nothing more.
+const FILTERED_ROUND: &str = concat!(
+    "data: {\"id\":\"chatcmpl-2\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"content_filter\"}]}\n\n",
+    "data: [DONE]\n\n",
+);
+
+/// Review of item 176 (delta, BLOCKER 4): the turn fails with the provider's reason, and its empty error step says why.
+#[test]
+fn a_reply_the_content_filter_stopped_fails_the_turn_with_a_reason() {
+    let mut parser = DirectSseParser::new(crate::agent::DirectApiProvider::OpenRouter);
+    let round: Vec<AgentEvent> = parser
+        .feed_str(FILTERED_ROUND)
+        .unwrap()
+        .into_iter()
+        // The adapter forwards no second round's start (direct_api.rs `RoundCollector::accept`).
+        .filter(|event| !matches!(event, AgentEvent::TurnStarted { .. }))
+        .collect();
+    assert!(matches!(
+        round.as_slice(),
+        [
+            AgentEvent::Error { code, .. },
+            AgentEvent::TurnFinished {
+                reason: TurnFinishReason::Error,
+                ..
+            },
+        ] if code == "direct_api_content_filter"
+    ));
+    let mut events = two_call_events();
+    events.truncate(6);
+    events.extend(round);
+    let frames = two_call_frames(&events);
+    let end = frames.last().unwrap();
+    let last = end["messages"].as_array().unwrap().last().unwrap().clone();
+    assert_eq!(last["stopReason"], "error");
+    assert_eq!(
+        last["errorMessage"],
+        "The provider's content filter stopped the reply."
+    );
+    assert_fixture("agent-live-work-filtered.json", frames);
+
+    // A backend that ends the turn failed without a word: the step still says it failed.
+    let mut events = two_call_events();
+    events.truncate(6);
+    events.push(AgentEvent::TurnFinished {
+        turn_id: None,
+        reason: TurnFinishReason::Error,
+        resume_handle: None,
+    });
+    let frames = two_call_frames(&events);
+    let last = frames.last().unwrap()["messages"]
+        .as_array()
+        .unwrap()
+        .last()
+        .unwrap()
+        .clone();
+    assert_eq!(last["stopReason"], "error");
+    assert_eq!(last["errorMessage"], "The model request failed.");
 }

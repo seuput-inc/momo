@@ -749,6 +749,14 @@ impl DirectSseParser {
                     }
                 }
                 if let Some(finish) = non_empty_str(choice_obj, "finish_reason") {
+                    if finish == "content_filter" && self.stop_reason.is_none() {
+                        // The provider ends the reply itself and says nothing more: the turn fails with this reason.
+                        events.push(AgentEvent::Error {
+                            code: "direct_api_content_filter".to_owned(),
+                            message: "The provider's content filter stopped the reply.".to_owned(),
+                            retryable: false,
+                        });
+                    }
                     let reason = match finish {
                         "stop" => TurnFinishReason::Completed,
                         "length" => TurnFinishReason::MaxTokens,

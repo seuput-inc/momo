@@ -124,14 +124,15 @@ export interface ToolsStore {
 	revision: number;
 	/**
 	 * Rebuild the entries from a transcript. `turnIsLive` marks the trailing
-	 * unanswered calls of the streaming turn as still running; every other
-	 * unanswered call is terminal `aborted`. `keepChangedSince` is `revision` as
+	 * unanswered calls of the streaming turn as still running (only those
+	 * `runningCallIds` names when the host says which run: the others wait their
+	 * turn as `pending`); every other unanswered call is terminal `aborted`. `keepChangedSince` is `revision` as
 	 * it was when the transcript fetch began, and marks the rebuild as racing
 	 * live events: entries live events wrote after that, and in-flight calls the
 	 * transcript does not contain yet, survive the rebuild with their execution
 	 * routing. Everything else is rebuilt from the transcript.
 	 */
-	hydrateMessages: (messages: AgentMessage[], options?: { turnIsLive?: boolean; keepChangedSince?: number }) => void;
+	hydrateMessages: (messages: AgentMessage[], options?: HydrateOptions) => void;
 	/**
 	 * Add an older history page, `older`, in front of the transcript the entries
 	 * were hydrated from, `loaded`. Entries already there keep their objects, so
@@ -140,15 +141,19 @@ export interface ToolsStore {
 	 * call outside the page, a call answered outside it) rebuilds from the whole
 	 * transcript instead, as `hydrateMessages` with the same options.
 	 */
-	prependMessages: (
-		older: AgentMessage[],
-		loaded: AgentMessage[],
-		options?: { turnIsLive?: boolean; keepChangedSince?: number },
-	) => void;
+	prependMessages: (older: AgentMessage[], loaded: AgentMessage[], options?: HydrateOptions) => void;
 	applyEvents: (events: AgentSessionEvent[]) => void;
 	/** Resolve a stock call id to its latest occurrence-specific entry key. */
 	entryKeyForCallId: (id: string) => string;
 	reset: () => void;
+}
+
+/** How `hydrateMessages` reads a transcript of a turn that may still run. */
+interface HydrateOptions {
+	turnIsLive?: boolean;
+	keepChangedSince?: number;
+	/** The calls the host runs now (`RpcSessionState.runningToolCallIds`); absent: every trailing unanswered call. */
+	runningCallIds?: readonly string[];
 }
 
 type ToolEntries = Pick<ToolsStore, "finishedTools" | "liveTools">;
@@ -389,9 +394,12 @@ export const createToolsStore = () => {
 				trailingIndex >= 0 &&
 				messages.slice(trailingIndex + 1).every(message => message.role === "toolResult")
 			) {
+				const running = options.runningCallIds;
 				for (const key of trailingUnanswered) {
 					const entry = tools.get(key);
-					if (entry) tools.set(key, { ...entry, status: "running" });
+					if (!entry) continue;
+					const runs = !running || running.includes(callIdOfEntryKey(key));
+					tools.set(key, { ...entry, status: runs ? "running" : "pending" });
 				}
 			}
 			const partialResults = new Map<string, unknown>();

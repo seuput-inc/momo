@@ -533,6 +533,13 @@ impl AgentTranscriptBridge {
         self.history.clone()
     }
 
+    /// The running turn's calls that run now (their `tool_execution_start` went out, their end did not), sorted.
+    pub(super) fn running_tool_call_ids(&self) -> Vec<String> {
+        let mut ids: Vec<String> = self.running_tools.keys().cloned().collect();
+        ids.sort_unstable();
+        ids
+    }
+
     fn start_turn(&mut self, session_id: &str, turn_gen: u64, out: &mut Vec<Value>) {
         self.reset();
         session_id.clone_into(&mut self.turn_scope);
@@ -570,14 +577,16 @@ impl AgentTranscriptBridge {
             if let Some(model) = &self.model {
                 message["model"] = json!(model);
             }
-            // Stock's own words for a stopped request: the transcript folds that reply into the card it stopped.
+            // Stock's own words for a stopped request: the transcript folds that reply into the card it stopped. A
+            // failed one says why, or that it failed when its backend never said: an empty error step reads as nothing.
             let error = match stop_reason {
-                "aborted" => Some("Request was aborted"),
-                _ => self.turn_error.as_deref(),
+                "aborted" => "Request was aborted",
+                _ => self
+                    .turn_error
+                    .as_deref()
+                    .unwrap_or("The model request failed."),
             };
-            if let Some(error) = error {
-                message["errorMessage"] = json!(error);
-            }
+            message["errorMessage"] = json!(error);
             out.push(json!({ "type": "message_start", "message": message }));
             out.push(json!({ "type": "message_end", "message": message }));
             out.push(json!({ "type": "turn_end", "message": message }));
@@ -605,9 +614,19 @@ impl AgentTranscriptBridge {
                 out.push(json!({ "type": "turn_end" }));
             }
         }
-        let committed = std::mem::take(&mut self.turn_messages);
-        let mut messages = std::mem::take(&mut self.turn_users);
-        messages.extend(committed);
+        // The commit holds the turn's prompts, steps and results in `history`'s order: a prompt sent mid-turn (a steer)
+        // sits where it came, after the steps before it, as a reload reads it.
+        let ids: HashSet<String> = std::mem::take(&mut self.turn_users)
+            .into_iter()
+            .chain(std::mem::take(&mut self.turn_messages))
+            .filter_map(|message| message["entryId"].as_str().map(str::to_owned))
+            .collect();
+        let messages: Vec<Value> = self
+            .history
+            .iter()
+            .filter(|entry| entry["entryId"].as_str().is_some_and(|id| ids.contains(id)))
+            .cloned()
+            .collect();
         out.push(json!({
             "type": "agent_end",
             "messages": messages,
@@ -2523,6 +2542,11 @@ impl AgentBackend {
                 if let Some(effort) = &self.effort {
                     data["thinkingLevel"] = json!(effort);
                     data["thinkingConfigured"] = json!(effort);
+                }
+                // Which of the running turn's calls run now: a window that opens the tab mid-turn shows a step's
+                // calls that have not started yet as waiting, not running (`RpcSessionState.runningToolCallIds`).
+                if self.is_streaming() {
+                    data["runningToolCallIds"] = json!(self.transcript.running_tool_call_ids());
                 }
                 Ok(DispatchOutcome::Immediate(json!({
                     "id": req_id,

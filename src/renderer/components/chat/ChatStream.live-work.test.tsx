@@ -24,8 +24,9 @@ import { selectLiveStep } from "./work/live-step";
 const { document, window, Event, HTMLElement, Element, Node } = parseHTML("<html><body></body></html>");
 const browser = {
 	matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
-	requestAnimationFrame: () => 0,
-	cancelAnimationFrame: () => {},
+	// Frames run: the work card redraws what the store says on the next one (`useFrameSelector`).
+	requestAnimationFrame: (callback: FrameRequestCallback) => setTimeout(() => callback(0), 0),
+	cancelAnimationFrame: (handle: number) => clearTimeout(handle),
 	ResizeObserver: class {
 		observe() {}
 		unobserve() {}
@@ -64,6 +65,8 @@ let deliver: Batch = () => {};
 let streaming = false;
 /** What `get_transcript_page` serves: the host's transcript when the window opens. */
 let served: AgentMessage[] = [];
+/** What `get_state` says runs now (`runningToolCallIds`): a non-omp lane's, absent from stock's. */
+let runningIds: string[] | undefined;
 let root: Root | undefined;
 let host: HTMLElement;
 
@@ -77,6 +80,7 @@ function respond(command: RpcCommand): RpcResponse {
 					isCompacting: false,
 					messageCount: 0,
 					todoPhases: [],
+					...(runningIds ? { runningToolCallIds: runningIds } : {}),
 				}
 			: command.type === "get_transcript_page"
 				? { messages: served, totalMessages: served.length, startIndex: 0, version: `v${served.length}` }
@@ -170,6 +174,7 @@ afterEach(async () => {
 	document.body.innerHTML = "";
 	streaming = false;
 	served = [];
+	runningIds = undefined;
 	deliver = () => {};
 	useMessagesStore.getState().reset();
 	useSessionStore.getState().reset();
@@ -456,4 +461,169 @@ describe("a turn that stops or fails after its call succeeded", () => {
 			expect(useSessionStore.getState().isStreaming).toBe(false);
 		});
 	}
+});
+
+/** Order of the transcript's messages by entry. */
+function entryOrder(): (string | undefined)[] {
+	return useMessagesStore.getState().messages.map(message => message.entryId);
+}
+
+describe("a window that opens a step's two calls mid-turn", () => {
+	// Item 176 delta review, BLOCKER 1: `sleep 10` runs and README.md waits for it when another window reads the tab.
+	const frames = fixture("agent-live-work-two-calls.json");
+	const first = upTo(frames, isType("tool_execution_start"));
+
+	it("shows the call the host runs as running and the other waiting", async () => {
+		served = endedMessages(frames.slice(0, first));
+		streaming = true;
+		runningIds = ["call_sleep"];
+		await open();
+		await act(async () => hydrateSession());
+		expect([...toolEntries().values()].map(entry => [entry.toolName, entry.status])).toEqual([
+			["run_command", "running"],
+			["read_file", "pending"],
+		]);
+		expect(liveStepEntry()?.args).toEqual({ command: "sleep 10" });
+		expect(transcript().running).toBe(true);
+		expect(host.querySelector(".omp-work-parallel")).toBeNull();
+
+		await play(frames.slice(first));
+		expect([...toolEntries().values()].map(entry => [entry.toolName, entry.status])).toEqual([
+			["run_command", "done"],
+			["read_file", "done"],
+		]);
+		const ids = entryOrder();
+		expect(new Set(ids).size).toBe(ids.length);
+	});
+});
+
+describe("the running card's list of calls running at once", () => {
+	// Item 176 delta review, BLOCKER 2: one call runs and the next waits: nothing runs at the same time.
+	const frames = fixture("agent-live-work-two-calls.json");
+	const first = upTo(frames, isType("tool_execution_start"));
+
+	/** The list shows once calls have overlapped for a moment (`PICKS_APPEAR_MS`): wait past it. */
+	async function settle(): Promise<void> {
+		await act(async () => {
+			await new Promise(resolve => setTimeout(resolve, 300));
+		});
+	}
+
+	it("lists no parallel calls while one runs and the next waits", async () => {
+		await open();
+		await play(frames.slice(0, first));
+		await settle();
+		expect(host.querySelector(".omp-work-parallel")).toBeNull();
+	});
+
+	it("lists both calls when both run", async () => {
+		await open();
+		await play(frames.slice(0, first));
+		await play([
+			{
+				type: "tool_execution_start",
+				toolCallId: "call_readme",
+				toolName: "read_file",
+				args: { path: "README.md" },
+			},
+		] as AgentSessionEvent[]);
+		await settle();
+		expect([...toolEntries().values()].map(entry => entry.status)).toEqual(["running", "running"]);
+		expect(host.querySelector(".omp-work-parallel")?.querySelectorAll("li")).toHaveLength(2);
+	});
+});
+
+describe("a prompt sent while the turn runs", () => {
+	// Item 176 delta review, BLOCKER 3: the steer reads after the build call both when the turn commits and when a
+	// window reads the tab afterwards.
+	const frames = fixture("agent-live-work-steer.json");
+	const end = frames.at(-1) as Extract<AgentSessionEvent, { type: "agent_end" }>;
+
+	it("sits in the same place in the commit and in a reload", async () => {
+		await open();
+		await play(frames);
+		const committed = entryOrder();
+		expect(committed).toEqual(end.messages?.map(message => message.entryId));
+		expect(useMessagesStore.getState().messages.map(message => message.role)).toEqual([
+			"user",
+			"assistant",
+			"toolResult",
+			"user",
+			"assistant",
+		]);
+		await act(async () => root?.unmount());
+		useMessagesStore.getState().reset();
+		useToolsStore.getState().reset();
+		served = end.messages ?? [];
+		await open();
+		await act(async () => hydrateSession());
+		expect(entryOrder()).toEqual(committed);
+	});
+});
+
+describe("a turn the provider's content filter stopped after a call", () => {
+	// Item 176 delta review, BLOCKER 4: `finish_reason: "content_filter"` and `[DONE]`, no error of its own.
+	it("reads the card as failed", async () => {
+		await open();
+		await play(fixture("agent-live-work-filtered.json"));
+		expect(transcript().running).toBe(false);
+		expect(cardState()).toBe("failed");
+	});
+});
+
+describe("an omp turn whose error the auto-retry answered past", () => {
+	// Item 176 delta review, BLOCKER 5: stock keeps the error it recovered from (`retryRecovery`) in the transcript.
+	const at = Date.now() - 60_000;
+	const user: AgentMessage = {
+		role: "user",
+		content: [{ type: "text", text: "빌드해줘" }],
+		timestamp: at,
+		entryId: "e1",
+	};
+	const call = { type: "toolCall" as const, id: "call-1", name: "bash", arguments: { command: "bun run build" } };
+	const step: AgentMessage = {
+		role: "assistant",
+		content: [call],
+		timestamp: at + 1,
+		stopReason: "toolUse",
+		entryId: "e2",
+	};
+	const result: AgentMessage = {
+		role: "toolResult",
+		toolCallId: "call-1",
+		toolName: "bash",
+		content: [{ type: "text", text: "built" }],
+		timestamp: at + 2,
+		entryId: "e3",
+	};
+	const error = (recovered: boolean): AgentMessage => ({
+		role: "assistant",
+		content: [],
+		timestamp: at + 3,
+		stopReason: "error",
+		errorMessage: "overloaded_error",
+		entryId: "e4",
+		...(recovered ? { retryRecovery: { status: "recovered" } } : {}),
+	});
+	const reply: AgentMessage = {
+		role: "assistant",
+		content: [{ type: "text", text: "빌드가 끝났습니다." }],
+		timestamp: at + 4,
+		stopReason: "stop",
+		entryId: "e5",
+	};
+
+	it("reads the card as complete when the retry answered", async () => {
+		served = [user, step, result, error(true), reply];
+		await open();
+		await act(async () => hydrateSession());
+		expect(cardState()).toBe("complete");
+	});
+
+	it("reads the card as failed when the error ended the turn", async () => {
+		served = [user, step, result, error(false)];
+		await open();
+		await act(async () => hydrateSession());
+		expect(cardState()).toBe("failed");
+	});
 });

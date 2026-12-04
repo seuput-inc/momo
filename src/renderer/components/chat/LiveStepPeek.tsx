@@ -304,10 +304,11 @@ export function LiveStepPeek({
 	const kind = surfaceKey === "thinking" ? "thinking" : (header?.tool ?? "thinking");
 	const latest = kind === "bash" || kind === "eval" || kind === "write" || kind === "edit" || kind === "ast_edit";
 	const selectedStep = steps.find(step => step.ids.includes(surfaceKey));
-	// Calls running at the same time (parallel tool calls): each is listed so none hides behind another.
+	// Calls running at the same time (parallel tool calls): each is listed so none hides behind another. A call that
+	// waits for its step's earlier call to end (`pending`) does not run yet.
 	const concurrent = steps.filter(step => {
 		const item = selectToolEntry(tools.getState(), step.id);
-		return turnIsLive && (item?.status === "running" || item?.status === "pending");
+		return turnIsLive && item?.status === "running";
 	});
 	const overlapping = concurrent.length > 1;
 	const [picksOpen, setPicksOpen] = useState(overlapping);
@@ -780,7 +781,7 @@ export function LiveStepPeek({
 					const meta = getToolHeader(item.toolName, item.args);
 					const StepIcon = meta.icon;
 					const current = step.ids.includes(surfaceKey);
-					const active = item.status === "running" || item.status === "pending";
+					const active = item.status === "running";
 					const failed = item.status === "error" || (item.isError && item.status !== "aborted");
 					const label = workNarrative(item.toolName, settledArgs(item), t, undefined, item.intent);
 					return (
