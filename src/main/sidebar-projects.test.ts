@@ -244,6 +244,27 @@ describe("SidebarProjects", () => {
 		]);
 	});
 
+	// The owner's v0.7.4 report: a folder opened as `/tmp/…` listed a second group beside its sessions' `/private/tmp/…`.
+	it.skipIf(process.platform === "win32")(
+		"lists a folder opened through a symlink once, by its real path, as its tabs and sessions name it",
+		async () => {
+			const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "omp-sidebar-link-")));
+			try {
+				const real = path.join(root, "real", "proj");
+				await fs.mkdir(real, { recursive: true });
+				const link = path.join(root, "link");
+				await fs.symlink(path.join(root, "real"), link, "dir");
+				const h = harness();
+				await h.projects.add(path.join(link, "proj"));
+				await h.projects.add(real);
+				await h.projects.command({ action: "add", path: `${link}/proj/` });
+				expect(paths(h.projects)).toEqual([real]);
+			} finally {
+				await fs.rm(root, { recursive: true, force: true });
+			}
+		},
+	);
+
 	it("reads a linked worktree's main checkout from its .git file when git cannot answer", async () => {
 		const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "omp-sidebar-wt-")));
 		try {

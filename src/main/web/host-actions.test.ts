@@ -1,4 +1,13 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
+import {
+	mkdirSync,
+	mkdtempSync,
+	readFileSync,
+	realpathSync,
+	rmSync,
+	symlinkSync,
+	truncateSync,
+	writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative, sep } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -18,7 +27,8 @@ import type { WebCallContext } from "./ws-router";
 
 let home: string;
 beforeEach(() => {
-	home = mkdtempSync(join(tmpdir(), "web-host-"));
+	// A listing names folders by their real path (macOS's temp folder is under `/private`).
+	home = realpathSync(mkdtempSync(join(tmpdir(), "web-host-")));
 });
 afterEach(() => rmSync(home, { recursive: true, force: true }));
 
@@ -121,6 +131,19 @@ describe("host disk browser", () => {
 		const all = await call<WebHostListing>(WEB_HOST_CHANNELS.LIST_DIRS, { path: "~/" });
 		expect(all.entries.map(entry => entry.name)).toEqual(["link", "Projects", "target"]);
 	});
+
+	// The owner's v0.7.4 report: a folder picked from `/tmp/…` listed a second sidebar group beside `/private/tmp/…`.
+	it.skipIf(process.platform === "win32")(
+		"lists a folder reached through a symlink by its real path, so a folder picked from it is its tabs' spelling",
+		async () => {
+			mkdirSync(join(home, "real", "proj"), { recursive: true });
+			symlinkSync(join(home, "real"), join(home, "link"), "dir");
+			const { call } = rig();
+			const listing = await call<WebHostListing>(WEB_HOST_CHANNELS.LIST_DIRS, { path: join(home, "link") });
+			expect(listing.path).toBe(join(home, "real"));
+			expect(listing.entries.map(entry => entry.path)).toEqual([join(home, "real", "proj")]);
+		},
+	);
 
 	it("fails with a code for a relative path, a file and a missing folder, and refuses a malformed request", async () => {
 		writeFileSync(join(home, "f"), "x");

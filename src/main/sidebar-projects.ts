@@ -37,7 +37,7 @@ import {
 	type SidebarProjectsState,
 	sameProjectPath,
 } from "../shared/sidebar-projects";
-import { directoryExists } from "./canonical-cwd";
+import { canonicalCwd, directoryExists } from "./canonical-cwd";
 import { core } from "./core/process";
 import { readProjectOrigin } from "./local/git/origin";
 import { sessionKey } from "./session-scratch";
@@ -233,8 +233,13 @@ export class SidebarProjects {
 		return this.state();
 	}
 
-	/** The person opened or added a folder: it is listed (its project, for a worktree) as theirs, removed or not before. */
-	async add(path: string): Promise<void> {
+	/**
+	 * The person opened or added a folder: it is listed (its project, for a worktree) as theirs, removed or not before.
+	 * It is listed by its real path, as every tab's cwd is (`canonical-cwd.ts`): a folder reached through a symlink
+	 * (`/tmp` for `/private/tmp` on macOS) would otherwise list a second group beside its sessions' (v0.7.4).
+	 */
+	async add(asked: string): Promise<void> {
+		const path = asked ? canonicalCwd(asked) : asked;
 		if (!path || inBotRoot(path, this.#deps.botsRoot) || path === this.#deps.defaultWorkspace()) return;
 		const project = (await this.#projectOf(path)) ?? path;
 		if (project === this.#deps.defaultWorkspace()) return;
