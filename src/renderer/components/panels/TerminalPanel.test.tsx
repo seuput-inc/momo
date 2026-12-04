@@ -118,6 +118,63 @@ describe("TerminalPanel", () => {
 		expect(dispose).toHaveBeenCalledOnce();
 		expect(request.mock.calls.some(([, operation]) => operation.action === "close")).toBe(false);
 	});
+	it("sends a same-tick burst of input in typed order, one write at a time", async () => {
+		vi.useFakeTimers();
+		for (const Observer of ["ResizeObserver", "MutationObserver"])
+			vi.stubGlobal(
+				Observer,
+				class {
+					observe() {}
+					disconnect() {}
+				},
+			);
+		const snapshot = { id: "term", output: "", offset: 0, exited: false };
+		const writes: string[] = [];
+		const answers: Array<() => void> = [];
+		const request = vi.fn((_tabId: string, operation: { action: string; data?: string }) => {
+			if (operation.action !== "write") return Promise.resolve([snapshot]);
+			writes.push(operation.data ?? "");
+			return new Promise(resolve => answers.push(() => resolve(null)));
+		});
+		Reflect.set(window, "omp", { terminal: { request } });
+		const data = { callback: (_value: string) => {} };
+		const view: TerminalMount = {
+			terminal: {
+				cols: 80,
+				rows: 24,
+				options: {},
+				write: vi.fn(),
+				onData: callback => {
+					data.callback = callback;
+					return { dispose: vi.fn() };
+				},
+				focus: vi.fn(),
+				clear: vi.fn(),
+				getSelection: () => "",
+				dispose: vi.fn(),
+				attachCustomKeyEventHandler: vi.fn(),
+			},
+			fit: vi.fn(),
+		};
+		await mount(
+			<TerminalViewport
+				tabId="tab"
+				id="term"
+				onStatus={vi.fn()}
+				onError={vi.fn()}
+				mount={() => view}
+				handle={{ current: null }}
+			/>,
+		);
+		for (const key of ["c", "l", "e", "a", "r", "\r"]) data.callback(key);
+		expect(writes).toEqual(["c"]);
+		answers.shift()?.();
+		await act(async () => {});
+		expect(writes).toEqual(["c", "lear\r"]);
+		answers.shift()?.();
+		await act(async () => {});
+		expect(writes.join("")).toBe("clear\r");
+	});
 	it("starts clean after a replay past the cut and asks for a redraw only while the screen stays blank", async () => {
 		vi.useFakeTimers();
 		for (const Observer of ["ResizeObserver", "MutationObserver"])

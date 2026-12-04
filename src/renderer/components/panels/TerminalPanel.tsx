@@ -67,6 +67,7 @@ import {
 } from "../../lib/terminal-appearance";
 import { markTabOnBell } from "../../lib/terminal-bell";
 import { trackTerminalGpu } from "../../lib/terminal-gpu";
+import { orderedTerminalInput } from "../../lib/terminal-input";
 import {
 	applyModifiers,
 	FONT_SCALE_DEFAULT,
@@ -376,9 +377,11 @@ export function TerminalViewport({
 						cols: () => view.terminal.cols,
 					})
 				: null;
+			// Typing, motions and pastes share one ordered line to the PTY (terminal-input.ts).
+			const type = orderedTerminalInput(data => request({ action: "write", id, data }));
 			const input = view.terminal.onData(data => {
 				echo?.input(data);
-				void request({ action: "write", id, data: latest.current.transform?.(data) ?? data });
+				type(latest.current.transform?.(data) ?? data);
 			});
 			const bell = view.terminal.onBell?.(() => markTabOnBell(tabId));
 			const title = view.terminal.onTitleChange?.(value => latest.current.onTitle?.(value));
@@ -441,7 +444,7 @@ export function TerminalViewport({
 				const motion = MAC ? optionWordMotion(event) : null;
 				if (motion) {
 					event.preventDefault();
-					void request({ action: "write", id, data: motion });
+					type(motion);
 					return false;
 				}
 				const copyKey =
@@ -457,7 +460,7 @@ export function TerminalViewport({
 				if (pasteKey) {
 					void navigator.clipboard
 						.readText()
-						.then(data => request({ action: "write", id, data }))
+						.then(type)
 						.catch(error => onError(String(error)));
 					return false;
 				}
