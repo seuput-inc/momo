@@ -243,9 +243,9 @@ impl AgentTranscriptBridge {
         self.turn_error = None;
     }
 
-    /// A new conversation in the same tab (⌘N): nothing of the old one stays, neither its history (a new session's
-    /// automatic title and its handoff read it) nor a prompt still waiting to be sent. Entry ids keep counting, so an
-    /// old entry's id is never reused.
+    /// A new conversation in the same tab (⌘N): nothing of the old one stays, neither its history (handed to the next
+    /// backend start, read by a new session's automatic title and by the prompt suggestion) nor a prompt recorded but
+    /// not yet sent. Entry ids keep counting, so no id of the old conversation is ever reused.
     pub(super) fn clear_conversation(&mut self) {
         self.reset();
         self.pending_users.clear();
@@ -3811,7 +3811,7 @@ impl AgentBackend {
         self.resume_handle = None;
         self.handoff_history.clear();
         // Nothing of the old conversation goes with the new one: not its history (its first message would name the
-        // new session, and a backend would be handed it), not a prompt still queued for it.
+        // new session, a backend would be handed it, the prompt suggestion would read it), not a prompt still queued.
         self.transcript.clear_conversation();
         self.worker = false;
         self.worker_contract_pending = false;

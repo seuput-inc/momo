@@ -143,13 +143,16 @@ pub fn build_claude_command(
 
     args.push("--permission-mode".to_owned());
     args.push(claude_permission_mode(spec.approval_mode).to_owned());
-
+    // A one-off session (`SessionSpec::ephemeral`: automatic titles, prompt suggestions): nothing in Claude Code's
+    // own session history.
     if spec.ephemeral {
-        // A throwaway session (automatic titles): nothing in Claude Code's own session history, no built-in tool
-        // (`--tools ""`), no MCP server and no skill or command (Claude Code 2.1.336).
+        args.push("--no-session-persistence".to_owned());
+    }
+    // No built-in tool (`--tools ""`), no MCP server (`--strict-mcp-config` with no `--mcp-config` loads none) and no
+    // skill or command (Claude Code 2.1.336).
+    if spec.disable_tools {
         args.extend(
             [
-                "--no-session-persistence",
                 "--tools",
                 "",
                 "--strict-mcp-config",
@@ -491,7 +494,7 @@ impl AgentAdapter for ClaudeCliAdapter {
         let backend = self.id();
         let caps = self.capabilities();
         let sessions = Arc::clone(&self.sessions);
-        // A throwaway session keeps no journal.
+        // An ephemeral session (`SessionSpec::ephemeral`) leaves no journal of Momo's behind.
         let journal_store = self.journal_store.clone().filter(|_| !spec.ephemeral);
         Box::pin(async move {
             // A CLI that is missing is installed now (a new chat, a resumed one, a bot or a worker alike).
@@ -974,6 +977,7 @@ mod tests {
         let mut spec = SessionSpec::new("momo-title-1", "/tmp/momo-title-x");
         spec.approval_mode = ApprovalMode::ReadOnly;
         spec.ephemeral = true;
+        spec.disable_tools = true;
         let turn = TurnInput::text("Name this chat");
         let args = build_claude_command(
             PathBuf::from("claude"),
@@ -1001,6 +1005,7 @@ mod tests {
         assert_eq!(super::super::detect::quote_cmd_arg(""), "\"\"");
 
         spec.ephemeral = false;
+        spec.disable_tools = false;
         let args = build_claude_command(
             PathBuf::from("claude"),
             &spec,
@@ -1013,6 +1018,124 @@ mod tests {
         for flag in ["--no-session-persistence", "--tools", "--strict-mcp-config"] {
             assert!(!args.iter().any(|a| a == flag), "{flag} in {args:?}");
         }
+    }
+
+    #[test]
+    fn a_session_without_tools_starts_claude_code_with_none() {
+        let mut spec = SessionSpec::new("momo-suggest", "/tmp/momo-suggest-1");
+        spec.approval_mode = ApprovalMode::ReadOnly;
+        let build = |spec: &SessionSpec| {
+            build_claude_command(PathBuf::from("claude"), spec, None, None, false, None).args
+        };
+        let normal = build(&spec);
+        assert!(
+            !normal
+                .iter()
+                .any(|arg| arg == "--tools" || arg == "--strict-mcp-config")
+        );
+        spec.ephemeral = true;
+        spec.disable_tools = true;
+        let args = build(&spec);
+        let at = args
+            .iter()
+            .position(|arg| arg == "--tools")
+            .expect("--tools");
+        assert_eq!(args[at + 1], "", "{args:?}");
+        assert!(args.iter().any(|arg| arg == "--strict-mcp-config"));
+        assert!(args.iter().any(|arg| arg == "--no-session-persistence"));
+        // On Windows an npm `claude.cmd` gets the empty list as `""`, not as nothing.
+        let windows =
+            build_claude_command(PathBuf::from("claude.cmd"), &spec, None, None, true, None);
+        assert!(windows.use_cmd_shim);
+    }
+
+    /// An ephemeral session (the prompt suggestion) leaves no journal of Momo's behind, though its turn runs as any.
+    #[tokio::test]
+    async fn an_ephemeral_session_writes_no_journal() {
+        let dir = tempfile::tempdir().unwrap();
+        let journal_dir = dir.path().join("journals");
+        let store = Arc::new(JournalStore::new(&journal_dir));
+        let ndjson_path = dir.path().join("claude-turn.ndjson");
+        std::fs::write(
+            &ndjson_path,
+            concat!(
+                "{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"cl-eph-1\",\"model\":\"claude-haiku-4-5\"}\n",
+                "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"show the log\"}]}}\n",
+                "{\"type\":\"result\",\"subtype\":\"success\",\"session_id\":\"cl-eph-1\"}\n"
+            ),
+        )
+        .unwrap();
+        #[cfg(windows)]
+        let script = {
+            let path = dir.path().join("fake-claude-eph.cmd");
+            std::fs::write(
+                &path,
+                format!("@echo off\r\ntype \"{}\"\r\n", ndjson_path.display()),
+            )
+            .unwrap();
+            path
+        };
+        #[cfg(not(windows))]
+        let script = {
+            use std::os::unix::fs::PermissionsExt;
+            let path = dir.path().join("fake-claude-eph.sh");
+            let escaped = ndjson_path.display().to_string().replace('\'', "'\''");
+            std::fs::write(
+                &path,
+                format!("#!/bin/sh\ncat >/dev/null\ncat '{escaped}'\n"),
+            )
+            .unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            path
+        };
+        let adapter = ClaudeCliAdapter::with_binary(&script).with_journal_store(Arc::clone(&store));
+        let mut spec = SessionSpec::new("momo-suggest-1", dir.path());
+        spec.ephemeral = true;
+        spec.disable_tools = true;
+        let mut session = adapter.start(spec).await.unwrap();
+        let mut rx = session.take_events().unwrap();
+        adapter
+            .send_turn(&session, TurnInput::text("suggest"))
+            .await
+            .unwrap();
+        let mut text = String::new();
+        while let Some(ev) = tokio::time::timeout(std::time::Duration::from_secs(15), rx.recv())
+            .await
+            .expect("turn must finish promptly")
+        {
+            if let AgentEvent::TextDelta { text: delta, .. } = &ev {
+                text.push_str(delta);
+            }
+            if matches!(ev, AgentEvent::TurnFinished { .. }) {
+                break;
+            }
+        }
+        assert!(text.contains("show the log"), "{text}");
+        adapter.stop(&mut session).await.unwrap();
+        assert_eq!(
+            std::fs::read_dir(&journal_dir).map_or(0, Iterator::count),
+            0,
+            "no journal for an ephemeral session"
+        );
+    }
+
+    #[test]
+    fn an_ephemeral_session_keeps_no_claude_code_transcript() {
+        let mut spec = SessionSpec::new("momo-suggest", "/tmp/momo-suggest-1");
+        let build = |spec: &SessionSpec| {
+            build_claude_command(PathBuf::from("claude"), spec, None, None, false, None).args
+        };
+        assert!(
+            !build(&spec)
+                .iter()
+                .any(|arg| arg == "--no-session-persistence")
+        );
+        spec.ephemeral = true;
+        assert!(
+            build(&spec)
+                .iter()
+                .any(|arg| arg == "--no-session-persistence")
+        );
     }
 
     #[test]

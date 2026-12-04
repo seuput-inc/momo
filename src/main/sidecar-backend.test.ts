@@ -9,6 +9,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { ipcErrorCode } from "../shared/ipc-error-codes";
 import type { IpcAgentBackendId } from "../shared/ipc-types";
 import type { AgentSessionEvent } from "../shared/rpc-types";
 import { nativeBinPath } from "./native-bin";
@@ -92,6 +93,16 @@ const stockHelper = vi.hoisted(() => ({
 vi.mock("./stock-helper", async importOriginal => ({
 	...(await importOriginal<typeof import("./stock-helper")>()),
 	stockHelperRequest: stockHelper.request,
+}));
+
+/** The core's tombstones (a hub instance): a paired device's tab here opens no deleted session. */
+vi.mock("./deleted-sessions", async importOriginal => ({
+	...(await importOriginal<typeof import("./deleted-sessions")>()),
+	deletedSessions: () => ({
+		has: () => false,
+		which: (paths: readonly string[]) => paths.map(() => false),
+		at: () => undefined,
+	}),
 }));
 
 const { SidecarManager } = await import("./sidecar");
@@ -318,6 +329,144 @@ describe("SidecarManager multi-backend wiring", () => {
 			await rm(userData, { recursive: true, force: true });
 		}
 	}, 60_000);
+
+	it("tells a tab on another backend's lane its prompt-suggestion switch and viewers, then only what changes", async () => {
+		const prefs = { suggestions: true, inline: true };
+		const sidecar = new SidecarManager({
+			omp: async () => ({ ok: false, error: "omp not needed" }),
+			cwd: "/repo",
+			fresh: true,
+			backend: CODEX_BACKEND,
+			nextPrompt: () => ({ ...prefs }),
+			suggestFile: "/data/next-prompt-kept.json",
+		});
+		sidecar.start();
+		const openCall = coreState.calls.find(c => c.method === "sidecar.open");
+		// The lane starts from what main knew at its open: on, and nobody shows the tab yet; it keeps its last
+		// suggestion across a relaunch in the file main names.
+		expect(openCall?.params).toMatchObject({
+			suggestions: true,
+			suggestShown: false,
+			suggestFile: "/data/next-prompt-kept.json",
+		});
+		const tab = String(openCall?.params.tab);
+		const sent = () =>
+			coreState.calls
+				.filter(c => c.method === "sidecar.command")
+				.filter(c => (c.params.command as { type: string }).type.startsWith("next_prompt_"));
+		const told = () => sent().map(c => c.params.command as { type: string });
+		let answered = 0;
+		/** The lane answers every command sent since the last answer: accepted, or refused. */
+		const answer = (success: boolean) => {
+			for (const call of sent().slice(answered)) {
+				const command = (call.params.command as { type: string }).type;
+				const response = success
+					? { type: "response", command, success: true }
+					: { type: "response", command, success: false, error: "busy" };
+				coreState.mockCore.emit(
+					"sidecar.answer",
+					{ tab, cmd: 2, seq: call.params.seq },
+					new Uint8Array(Buffer.from(JSON.stringify(response), "utf8")),
+				);
+			}
+			answered = sent().length;
+		};
+
+		// A window shows it before the spawn: the lane hears it once it spawned, never through a bridge.
+		sidecar.setShown("windows", true);
+		expect(told()).toEqual([]);
+		coreState.mockCore.emit("sidecar.spawned", { tab, cmd: 2, spawnId: 1, wrapped: false, executionHost: "agent" });
+		await vi.waitFor(() => expect(told()).toEqual([{ type: "next_prompt_shown", shown: true }]));
+
+		// While it is in flight nothing else goes; once accepted, unchanged pushes send nothing.
+		prefs.suggestions = false;
+		sidecar.syncNextPrompt();
+		expect(told()).toHaveLength(1);
+		answer(true);
+		await vi.waitFor(() =>
+			expect(told()).toEqual([
+				{ type: "next_prompt_shown", shown: true },
+				{ type: "next_prompt_set", suggestions: false, inline: true },
+			]),
+		);
+		answer(true);
+		await new Promise(resolve => setTimeout(resolve, 0));
+		sidecar.syncNextPrompt();
+		sidecar.setShown("device", true);
+		expect(told()).toHaveLength(2);
+
+		// A refused command was never heard: the next change sends it again, with the newest state.
+		sidecar.setShown("windows", false);
+		sidecar.setShown("device", false);
+		await vi.waitFor(() => expect(told()).toHaveLength(3));
+		answer(false);
+		await new Promise(resolve => setTimeout(resolve, 0));
+		expect(told()).toHaveLength(3);
+		prefs.suggestions = true;
+		sidecar.syncNextPrompt();
+		await vi.waitFor(() =>
+			expect(told().slice(3)).toEqual([
+				{ type: "next_prompt_set", suggestions: true, inline: true },
+				{ type: "next_prompt_shown", shown: false },
+			]),
+		);
+		sidecar.dispose();
+	});
+
+	it("still tells a tab on another backend's lane a change made while a send it then refused was in flight", async () => {
+		const prefs = { suggestions: true, inline: true };
+		const sidecar = new SidecarManager({
+			omp: async () => ({ ok: false, error: "omp not needed" }),
+			cwd: "/repo",
+			fresh: true,
+			backend: CODEX_BACKEND,
+			nextPrompt: () => ({ ...prefs }),
+		});
+		sidecar.start();
+		const openCall = coreState.calls.find(c => c.method === "sidecar.open");
+		const tab = String(openCall?.params.tab);
+		const sent = () =>
+			coreState.calls
+				.filter(c => c.method === "sidecar.command")
+				.filter(c => (c.params.command as { type: string }).type.startsWith("next_prompt_"));
+		const told = () => sent().map(c => c.params.command as { type: string });
+		let answered = 0;
+		const answer = (success: boolean) => {
+			for (const call of sent().slice(answered)) {
+				const command = (call.params.command as { type: string }).type;
+				const response = success
+					? { type: "response", command, success: true }
+					: { type: "response", command, success: false, error: "busy" };
+				coreState.mockCore.emit(
+					"sidecar.answer",
+					{ tab, cmd: 2, seq: call.params.seq },
+					new Uint8Array(Buffer.from(JSON.stringify(response), "utf8")),
+				);
+			}
+			answered = sent().length;
+		};
+		coreState.mockCore.emit("sidecar.spawned", { tab, cmd: 2, spawnId: 1, wrapped: false, executionHost: "agent" });
+
+		// The switch goes off; while that send is in flight a window starts showing the tab.
+		prefs.suggestions = false;
+		sidecar.syncNextPrompt();
+		await vi.waitFor(() => expect(told()).toEqual([{ type: "next_prompt_set", suggestions: false, inline: true }]));
+		sidecar.setShown("windows", true);
+		expect(told()).toHaveLength(1);
+		// The lane refuses it: the newer state still goes, once, the refused switch with it.
+		answer(false);
+		await vi.waitFor(() =>
+			expect(told().slice(1)).toEqual([
+				{ type: "next_prompt_set", suggestions: false, inline: true },
+				{ type: "next_prompt_shown", shown: true },
+			]),
+		);
+		// Refused again with nothing new meanwhile: no loop.
+		answer(false);
+		await new Promise(resolve => setTimeout(resolve, 0));
+		expect(told()).toHaveLength(3);
+		sidecar.dispose();
+	});
 
 	it("delivers non-OMP translated transcript frames and agentEvent to live subscribers", async () => {
 		const sidecar = new SidecarManager({
@@ -1807,6 +1956,215 @@ describe("SidecarManager multi-backend wiring", () => {
 		expect(sidecar.status).toBe("error");
 		await expect(sidecar.snapshotHistoryForSwitch(1_000)).resolves.toEqual({ ok: true, history: [] });
 		sidecar.dispose();
+	});
+});
+
+/**
+ * A tab on another backend names its session only in the lane's `sidecar.resumeHandle` (never `sidecar.session`):
+ * SidecarManager turns a verified handle into the tab's `"session"`, so a paired device's tab holds its native id, the
+ * host keeps it when the idle grace closes the tab, and the device's reopen continues it. ⌘N's `null` clears it.
+ */
+describe("a tab on another backend's native session from its lane's resume handle", () => {
+	const DIRECT_HANDLE = { backend: DIRECT_ANTHROPIC, nativeId: "direct:abc", cwd: "/repo" };
+	/** Lane `tab` tells main its resume handle (fenced by its last command), as the core's agent lane does. */
+	const tellHandle = (tab: string, resumeHandle: unknown) => {
+		const cmd = coreState.calls.findLast(c => c.params.tab === tab && typeof c.params.seq === "number")?.params.seq;
+		coreState.mockCore.emit("sidecar.resumeHandle", { tab, cmd: cmd ?? 2, resumeHandle });
+	};
+	const laneOf = (index = -1) =>
+		String(coreState.calls.filter(c => c.method === "sidecar.open").at(index)?.params.tab);
+
+	afterEach(() => {
+		vi.useRealTimers();
+		coreState.mockCore.reset();
+	});
+
+	it("names the verified native id once, an empty session on ⌘N, and nothing for an OMP tab or a foreign handle", () => {
+		const sidecar = new SidecarManager({
+			omp: async () => ({ ok: false, error: "omp not needed" }),
+			cwd: "/repo",
+			fresh: true,
+			backend: DIRECT_ANTHROPIC,
+		});
+		const sessions: unknown[] = [];
+		sidecar.on("session", identity => sessions.push(identity));
+		sidecar.start();
+		const tab = laneOf();
+
+		// Turn 1 mints the id; every later turn reports the same handle again.
+		tellHandle(tab, DIRECT_HANDLE);
+		tellHandle(tab, DIRECT_HANDLE);
+		expect(sessions).toEqual([{ sessionId: "direct:abc", sessionFile: "direct:abc" }]);
+		// A handle of another backend owns no session of this tab.
+		tellHandle(tab, { backend: CODEX_BACKEND, nativeId: "thread-9" });
+		expect(sessions).toHaveLength(1);
+		// ⌘N: the new conversation has no handle yet.
+		tellHandle(tab, null);
+		tellHandle(tab, null);
+		expect(sessions).toEqual([{ sessionId: "direct:abc", sessionFile: "direct:abc" }, {}]);
+		expect(sidecar.resumeHandle).toBeUndefined();
+		sidecar.dispose();
+
+		// A stock omp's tab names its session in `sidecar.session` only.
+		const omp = new SidecarManager({
+			omp: async () => ({ ok: false, error: "omp not needed" }),
+			cwd: "/repo",
+			fresh: true,
+		});
+		const ompSessions: unknown[] = [];
+		omp.on("session", identity => ompSessions.push(identity));
+		omp.start();
+		const ompTab = laneOf();
+		tellHandle(ompTab, DIRECT_HANDLE);
+		tellHandle(ompTab, null);
+		expect(ompSessions).toEqual([]);
+		omp.dispose();
+	});
+
+	it("a paired device's tab: Turn 1's id survives the idle grace close and reopens; ⌘N clears it", async () => {
+		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+		const { LocalHostServices } = await import("./remote/host-services");
+		const work = await mkdtemp(join(tmpdir(), "momo-native-host-"));
+		// The core's folder check (`fs.directory`) answers the folder itself.
+		coreState.answers.set("fs.directory", work);
+		const managers: Array<InstanceType<typeof SidecarManager>> = [];
+		const restores: unknown[] = [];
+		const services = new LocalHostServices({
+			createSidecar: (cwd, kind, fresh, _origin, _tab, restore) => {
+				restores.push(restore);
+				const sidecar = new SidecarManager({
+					omp: async () => ({ ok: false, error: "omp not needed" }),
+					cwd,
+					kind,
+					fresh,
+					backend: restore?.backend ?? DIRECT_ANTHROPIC,
+					resumeHandle: restore?.resumeHandle,
+					accountId: restore?.accountId ?? "acct-claude",
+					model: restore?.model ?? "claude-haiku-4-5",
+				});
+				managers.push(sidecar);
+				return sidecar;
+			},
+			hostName: () => "Host B",
+			sessionIndex: {
+				list: async () => [],
+				relist: () => {},
+				searchContent: async () => [],
+				kindFor: async () => "agent",
+				recordedCwd: async () => null,
+				deleteSession: async () => {},
+				moveSession: async (path: string) => path,
+				sessionsDir: join(work, "sessions"),
+				readMessages: async () => [],
+			},
+			renameStoredSession: async () => {},
+			defaultWorkspace: () => work,
+			launchProfiles: { launchProfile: () => ({}), updateLaunchProfile: () => ({}) },
+			machine: { abortBenchmark: async () => {}, abortModelSetup: async () => {} } as never,
+			localTabs: {
+				sessionOwner: () => null,
+				sessionOwnerIsLive: () => false,
+				sessionRunning: () => false,
+				commandForSession: async () => {
+					throw new Error("no window tab");
+				},
+				closeSessionTab: async () => true,
+				noteSessionName: () => {},
+				allSidecars: () => [],
+				viewForDevice: () => null,
+				stopSession: async () => {},
+				windowSessionFiles: () => new Set(),
+				noteTouched: () => {},
+				notePrompted: () => {},
+				beginMove: () => () => {},
+			},
+			trashItem: async () => {},
+			graceMs: 1_000,
+		});
+		const device = (id = "device-x") => {
+			const events: Array<{ event: string; data: unknown }> = [];
+			const peer = { deviceId: id, name: id, staticPub: "pub", nodeId: `n-${id}`, login: null, pairedAt: 0 };
+			const conn = { peer, emit: (event: string, data: unknown) => void events.push({ event, data }), close() {} };
+			const sessions = () =>
+				events
+					.map(entry => entry.data as { name?: string; arg?: unknown })
+					.filter(data => data?.name === "session")
+					.map(data => data.arg);
+			return { peer, conn, sessions };
+		};
+		const disposed = (index: number) =>
+			coreState.calls.some(c => c.method === "sidecar.dispose" && c.params.tab === laneOf(index));
+		try {
+			const x = device();
+			await services.call(x.peer, "tab.open", { rtab: "t1", cwd: work, fresh: true }, x.conn as never);
+			await services.call(x.peer, "tab.start", { rtab: "t1" }, x.conn as never);
+			// Turn 1 on the Direct API lane mints the native session: the device's tab holds it for its reconnect.
+			const handle = { backend: DIRECT_ANTHROPIC, nativeId: "direct:abc", cwd: work };
+			tellHandle(laneOf(0), handle);
+			expect(x.sessions()).toEqual([{ sessionId: "direct:abc", sessionFile: "direct:abc" }]);
+
+			// The device goes away; the idle grace closes the tab and keeps its native session for that device.
+			services.disconnected(x.peer as never, x.conn as never);
+			vi.advanceTimersByTime(1_000);
+			expect(disposed(0)).toBe(true);
+
+			// Another device never reopens it, and an id this device's tab never held opens nothing.
+			for (const [other, sessionPath] of [
+				[device("device-y"), "direct:abc"],
+				[device(), "direct:forged"],
+			] as const) {
+				const refused = await services
+					.call(other.peer, "tab.open", { rtab: "r", cwd: work, sessionPath }, other.conn as never)
+					.catch((error: unknown) => error);
+				expect(ipcErrorCode(refused)).toBe("session_not_open");
+			}
+			expect(managers).toHaveLength(1);
+
+			const back = device();
+			const reopened = await services.call(
+				back.peer,
+				"tab.open",
+				{ rtab: "t1", cwd: "/elsewhere", sessionPath: "direct:abc" },
+				back.conn as never,
+			);
+			expect(reopened).toEqual({ cwd: work, kind: "agent", attached: false });
+			expect(restores[1]).toEqual({
+				cwd: work,
+				kind: "agent",
+				backend: DIRECT_ANTHROPIC,
+				resumeHandle: handle,
+				accountId: "acct-claude",
+				model: "claude-haiku-4-5",
+			});
+			await services.call(back.peer, "tab.start", { rtab: "t1" }, back.conn as never);
+			const reopenedLane = laneOf(1);
+			expect(
+				coreState.calls.find(c => c.method === "sidecar.open" && c.params.tab === reopenedLane)?.params,
+			).toMatchObject({
+				backend: DIRECT_ANTHROPIC,
+				resumeHandle: handle,
+				accountId: "acct-claude",
+				model: "claude-haiku-4-5",
+			});
+			// The lane reports the handle it resumed: the same session, so the device hears nothing new.
+			tellHandle(reopenedLane, handle);
+			expect(back.sessions()).toEqual([]);
+
+			// ⌘N: the new conversation has no handle; the device's tab drops the old id, and the grace close keeps none.
+			tellHandle(reopenedLane, null);
+			expect(back.sessions()).toEqual([{}]);
+			services.disconnected(back.peer as never, back.conn as never);
+			vi.advanceTimersByTime(1_000);
+			expect(disposed(1)).toBe(true);
+			const again = device();
+			const refused = await services
+				.call(again.peer, "tab.open", { rtab: "t1", cwd: work, sessionPath: "direct:abc" }, again.conn as never)
+				.catch((error: unknown) => error);
+			expect(ipcErrorCode(refused)).toBe("session_not_open");
+		} finally {
+			for (const sidecar of managers) sidecar.dispose();
+			await rm(work, { recursive: true, force: true });
+		}
 	});
 });
 

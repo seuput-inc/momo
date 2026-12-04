@@ -258,12 +258,13 @@ pub fn build_codex_exec_command(
         args.push("-c".to_owned());
         args.push(format!("service_tier={}", toml_basic_string(tier)));
     }
-    if spec.ephemeral {
-        // A throwaway session (automatic titles) reads the user's config.toml (its `model_provider` and `base_url`
-        // pick the endpoint the account signs in to) but starts none of its MCP servers, offers no web search and
-        // none of Codex's switchable tools or side effects: shell and exec, image viewing and generation, sleep, apps,
-        // plugins, browser and computer use, hooks, memories. Each name is one `codex features list` knows (Codex
-        // ignores an unknown one without a word). What Codex 0.172 cannot switch off (its JavaScript `exec` cell,
+    if spec.disable_tools {
+        // A session whose model may use no tool (`SessionSpec::disable_tools`: automatic titles, prompt suggestions)
+        // reads the user's config.toml (its `model_provider` and `base_url` pick the endpoint the account signs in to)
+        // but starts none of its MCP servers, offers no web search and none of Codex's switchable tools or side
+        // effects (`CODEX_TOOL_FEATURES_OFF`). Features go as `-c features.<name>=false`, never `--disable`: `--disable`
+        // refuses a name the installed Codex does not know (Codex 0.172.0: `Unknown feature flag`), while an unknown
+        // config key is only ignored, so the list holds across versions. What Codex 0.172 cannot switch off (its JavaScript `exec` cell,
         // `apply_patch`, the clock, asking the user, sub-agents) runs under the read-only sandbox in the empty scratch
         // folder. `-c mcp_servers={}` merges into the user's servers instead of clearing them, so each server the
         // account's config.toml declares is turned off by name (`codex mcp list` then shows every one disabled).
@@ -277,7 +278,7 @@ pub fn build_codex_exec_command(
             args.extend(["-c".to_owned(), off]);
         }
         args.extend(["-c".to_owned(), "web_search=\"disabled\"".to_owned()]);
-        for feature in CODEX_THROWAWAY_FEATURES_OFF {
+        for feature in CODEX_TOOL_FEATURES_OFF {
             args.extend(["-c".to_owned(), format!("features.{feature}=false")]);
         }
     }
@@ -286,9 +287,9 @@ pub fn build_codex_exec_command(
     }
     args.push("--json".to_owned());
     if spec.ephemeral {
-        // No rollout in Codex's own history and no trust check of the scratch folder (not a Git repository: Codex
-        // 0.173 exits 1 without it). Never `--ignore-user-config`: it would drop the account's own `model_provider`
-        // and `base_url` and send the title to the default endpoint.
+        // A one-off session (`SessionSpec::ephemeral`): no rollout in Codex's own history and no trust check of the
+        // scratch folder (not a Git repository: Codex 0.173 exits 1 without it). Never `--ignore-user-config`: it
+        // would drop the account's own `model_provider` and `base_url` and send the turn to the default endpoint.
         args.extend(["--ephemeral", "--skip-git-repo-check"].map(str::to_owned));
     }
 
@@ -319,9 +320,9 @@ pub fn build_codex_exec_command(
     Ok(CliCommandSpec::new(binary, args, is_windows))
 }
 
-/// The Codex features a throwaway session turns off (`-c features.<name>=false`), each a name `codex features list`
-/// shows.
-const CODEX_THROWAWAY_FEATURES_OFF: [&str; 11] = [
+/// The Codex features a tool-less session (`SessionSpec::disable_tools`) turns off (`-c features.<name>=false`), each
+/// a name `codex features list` shows.
+const CODEX_TOOL_FEATURES_OFF: [&str; 16] = [
     "shell_tool",
     "unified_exec",
     "view_image",
@@ -329,8 +330,13 @@ const CODEX_THROWAWAY_FEATURES_OFF: [&str; 11] = [
     "sleep_tool",
     "apps",
     "plugins",
+    "multi_agent",
     "browser_use",
+    "browser_use_external",
     "computer_use",
+    "in_app_browser",
+    "tool_suggest",
+    "skill_search",
     "hooks",
     "memories",
 ];
@@ -1581,17 +1587,27 @@ impl CodexSessionRuntime {
     fn on_server_request(&self, id: &Value, method: &str, params: Option<&Value>) {
         let request = CodexServerRequest::from_method(method);
         if request.approval_kind().is_some() {
+            let key = codex_request_key(id);
             self.server_requests
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
                 .insert(
-                    codex_request_key(id),
+                    key.clone(),
                     PendingServerRequest {
                         id: id.clone(),
                         request,
                         params: params.cloned().unwrap_or(Value::Null),
                     },
                 );
+            // A session whose model may use no tool (`SessionSpec::disable_tools`) refuses at once: nobody answers.
+            if self.spec.disable_tools {
+                let _ = self.answer_server_request(
+                    &key,
+                    &ApprovalDecision::Deny {
+                        reason: Some("This session runs no tools".to_owned()),
+                    },
+                );
+            }
         } else {
             let _ =
                 self.send_app_server_frame(&app_server_refusal_frame(id.clone(), request, method));
@@ -1795,7 +1811,7 @@ impl CodexSessionRuntime {
             model: self.spec.model.as_deref(),
             policy,
             developer_instructions: instructions,
-            ephemeral: false,
+            ephemeral: self.spec.ephemeral,
             service_tier: self.spec.speed.openai_service_tier(),
         };
         let frame = match existing_resume.as_ref() {
@@ -1858,7 +1874,7 @@ impl CodexSessionRuntime {
             model: self.spec.model.as_deref(),
             policy,
             developer_instructions: Some(text),
-            ephemeral: false,
+            ephemeral: self.spec.ephemeral,
             service_tier: self.spec.speed.openai_service_tier(),
         };
         let result = self
@@ -2479,7 +2495,7 @@ impl AgentAdapter for CodexCliAdapter {
         let mode = self.transport_for(spec.approval_mode);
         let caps = Self::capabilities_for(mode);
         let sessions = Arc::clone(&self.sessions);
-        // A throwaway session keeps no journal.
+        // An ephemeral session (`SessionSpec::ephemeral`) leaves no journal of Momo's behind.
         let journal_store = self.journal_store.clone().filter(|_| !spec.ephemeral);
         let app_server = self.app_server.clone();
         Box::pin(async move {
@@ -3340,6 +3356,7 @@ url = "http://127.0.0.1:9/mcp"
         spec.model = Some("gpt-5.4-mini".to_owned());
         spec.approval_mode = ApprovalMode::ReadOnly;
         spec.ephemeral = true;
+        spec.disable_tools = true;
         spec.env.insert(
             "CODEX_HOME".to_owned(),
             home.path().to_string_lossy().into_owned(),
@@ -3379,9 +3396,19 @@ url = "http://127.0.0.1:9/mcp"
                 "-c",
                 "features.plugins=false",
                 "-c",
+                "features.multi_agent=false",
+                "-c",
                 "features.browser_use=false",
                 "-c",
+                "features.browser_use_external=false",
+                "-c",
                 "features.computer_use=false",
+                "-c",
+                "features.in_app_browser=false",
+                "-c",
+                "features.tool_suggest=false",
+                "-c",
+                "features.skill_search=false",
                 "-c",
                 "features.hooks=false",
                 "-c",
@@ -3810,6 +3837,166 @@ url = "http://127.0.0.1:9/mcp"
     fn exit_status(code: i32) -> std::process::ExitStatus {
         use std::os::windows::process::ExitStatusExt as _;
         std::process::ExitStatus::from_raw(code as u32)
+    }
+
+    /// The prompt suggestion's one-off `codex exec` (`SessionSpec::ephemeral`, `disable_tools`): no rollout, allowed in
+    /// a folder that is no Git repository (Codex refuses one without `--skip-git-repo-check`), and no tool; an ordinary
+    /// session's turn carries none of these flags.
+    #[test]
+    fn an_ephemeral_exec_keeps_no_rollout_runs_outside_git_and_has_no_tools() {
+        let home = tempfile::tempdir().unwrap();
+        let mut spec = SessionSpec::new("momo-suggest-1", "/tmp/momo-suggest-x");
+        spec.approval_mode = ApprovalMode::ReadOnly;
+        spec.env.insert(
+            "CODEX_HOME".to_owned(),
+            home.path().to_string_lossy().into_owned(),
+        );
+        let args = |spec: &SessionSpec| {
+            build_codex_exec_command(
+                PathBuf::from("codex"),
+                spec,
+                &TurnInput::text("suggest"),
+                None,
+                false,
+                None,
+            )
+            .unwrap()
+            .args
+        };
+        let normal = args(&spec);
+        for flag in [
+            "--ephemeral",
+            "--skip-git-repo-check",
+            "features.shell_tool=false",
+            "web_search=\"disabled\"",
+        ] {
+            assert!(!normal.iter().any(|arg| arg == flag), "{flag}: {normal:?}");
+        }
+        assert_eq!(
+            normal[..4],
+            ["exec", "--sandbox", "read-only", "--json"].map(str::to_owned)
+        );
+        spec.ephemeral = true;
+        spec.disable_tools = true;
+        let suggest = args(&spec);
+        let json = suggest.iter().position(|arg| arg == "--json").unwrap();
+        let before_json = &suggest[..json];
+        for flag in ["--ephemeral", "--skip-git-repo-check"] {
+            assert_eq!(
+                suggest.iter().filter(|arg| *arg == flag).count(),
+                1,
+                "{flag}: {suggest:?}"
+            );
+        }
+        let configured: Vec<&str> = before_json
+            .windows(2)
+            .filter(|pair| pair[0] == "-c")
+            .map(|pair| pair[1].as_str())
+            .collect();
+        for feature in ["shell_tool", "unified_exec", "view_image", "apps"] {
+            let off = format!("features.{feature}=false");
+            assert!(configured.contains(&off.as_str()), "{feature}: {suggest:?}");
+        }
+        // Never `--disable`: a Codex that does not know a name refuses to start.
+        assert!(!suggest.iter().any(|arg| arg == "--disable"), "{suggest:?}");
+        // An account whose config.toml declares no MCP server gets no override (a name it does not declare would
+        // break Codex's load); declared servers are turned off by name (`a_throwaway_exec_skips_the_git_check_keeps_no_rollout_and_gets_no_tools`).
+        assert!(!suggest.iter().any(|arg| arg.starts_with("mcp_servers")));
+        assert!(
+            before_json
+                .iter()
+                .any(|arg| arg == "web_search=\"disabled\"")
+        );
+        assert_eq!(suggest.last().map(String::as_str), Some("-"));
+        // Interactive (Ask) sessions run on the app-server and never build an exec command.
+        spec.approval_mode = ApprovalMode::Ask;
+        assert!(
+            build_codex_exec_command(
+                PathBuf::from("codex"),
+                &spec,
+                &TurnInput::text("x"),
+                None,
+                false,
+                None
+            )
+            .is_err()
+        );
+    }
+
+    /// An ephemeral Codex session leaves no journal of Momo's behind.
+    #[tokio::test]
+    async fn an_ephemeral_codex_session_writes_no_journal() {
+        let dir = tempfile::tempdir().unwrap();
+        let journal_dir = dir.path().join("journals");
+        let store = Arc::new(JournalStore::new(&journal_dir));
+        let out = dir.path().join("codex-turn.jsonl");
+        std::fs::write(
+            &out,
+            concat!(
+                "{\"type\":\"thread.started\",\"thread_id\":\"thr-eph-1\"}\n",
+                "{\"type\":\"item.completed\",\"item\":{\"id\":\"m1\",\"type\":\"agent_message\",\"text\":\"show the log\"}}\n",
+                "{\"type\":\"turn.completed\"}\n"
+            ),
+        )
+        .unwrap();
+        #[cfg(windows)]
+        let bin = {
+            let path = dir.path().join("codex.cmd");
+            std::fs::write(
+                &path,
+                format!(
+                    "@echo off\r\nif \"%~1\"==\"--version\" (\r\necho codex-cli 0.172.0\r\nexit /b 0\r\n)\r\ntype \"{}\"\r\n",
+                    out.display()
+                ),
+            )
+            .unwrap();
+            path
+        };
+        #[cfg(not(windows))]
+        let bin = {
+            use std::os::unix::fs::PermissionsExt;
+            let path = dir.path().join("codex");
+            std::fs::write(
+                &path,
+                format!(
+                    "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo \"codex-cli 0.172.0\"; exit 0; fi\ncat >/dev/null\ncat '{}'\n",
+                    out.display()
+                ),
+            )
+            .unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            path
+        };
+        let adapter = CodexCliAdapter::with_binary(bin).with_journal_store(Arc::clone(&store));
+        let mut spec = SessionSpec::new("momo-suggest-codex", dir.path());
+        spec.approval_mode = ApprovalMode::ReadOnly;
+        spec.ephemeral = true;
+        spec.disable_tools = true;
+        let mut session = adapter.start(spec).await.unwrap();
+        let mut events = session.take_events().unwrap();
+        adapter
+            .send_turn(&session, TurnInput::text("suggest"))
+            .await
+            .unwrap();
+        let mut text = String::new();
+        while let Some(ev) = tokio::time::timeout(std::time::Duration::from_secs(15), events.recv())
+            .await
+            .expect("turn must finish promptly")
+        {
+            if let AgentEvent::TextDelta { text: delta, .. } = &ev {
+                text.push_str(delta);
+            }
+            if matches!(ev, AgentEvent::TurnFinished { .. }) {
+                break;
+            }
+        }
+        assert!(text.contains("show the log"), "{text}");
+        adapter.stop(&mut session).await.unwrap();
+        assert_eq!(
+            std::fs::read_dir(&journal_dir).map_or(0, Iterator::count),
+            0,
+            "no journal for an ephemeral session"
+        );
     }
 
     #[test]
@@ -5149,6 +5336,7 @@ url = "http://127.0.0.1:9/mcp"
         spec.model = Some("gpt-5.4".to_owned());
         spec.approval_mode = ApprovalMode::ReadOnly;
         spec.ephemeral = true;
+        spec.disable_tools = true;
         spec.env.clone_from(&home.env);
         let built = build_codex_exec_command(
             codex.clone(),

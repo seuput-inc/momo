@@ -610,11 +610,17 @@ pub struct SessionSpec {
     pub speed: SpeedMode,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
-    /// A throwaway session (automatic session titles, `sidecar::auto_title`): it leaves nothing behind (no Momo
-    /// journal, no session in the backend's own history where the backend can skip it) and the model gets no tool,
-    /// and a tool call it makes anyway is never run.
+    /// A one-off session the backend keeps no history of (no Momo journal, no Claude Code transcript, no Codex
+    /// rollout, no omp session file): automatic session titles (`sidecar::auto_title`) and the lane's prompt-suggestion
+    /// request (`sidecar/suggest.rs`). A backend without such a switch ignores it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub ephemeral: bool,
+    /// The model gets no tool at all and nothing it asks to run runs: Direct API sends no tool definitions, Claude Code
+    /// starts with `--tools ""`, no MCP server and no slash command, Codex with its shell tool, the MCP servers its
+    /// config declares and web search off, omp with `--no-tools`, and every approval or permission request any backend
+    /// raises is refused. Automatic titles and prompt suggestions, which only write text.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub disable_tools: bool,
 }
 
 impl SessionSpec {
@@ -639,6 +645,7 @@ impl SessionSpec {
             speed: SpeedMode::Standard,
             effort: None,
             ephemeral: false,
+            disable_tools: false,
         }
     }
 

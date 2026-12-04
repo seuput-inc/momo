@@ -1815,7 +1815,7 @@ impl AgentAdapter for DirectApiAdapter {
         let backend = self.id();
         let caps = self.capabilities();
         let sessions = Arc::clone(&self.sessions);
-        // A throwaway session keeps no journal.
+        // An ephemeral session (`SessionSpec::ephemeral`) leaves no journal behind.
         let journal_store = self.journal_store.clone().filter(|_| !spec.ephemeral);
         Box::pin(async move {
             if let Some(resume) = &spec.resume
@@ -1954,20 +1954,19 @@ impl AgentAdapter for DirectApiAdapter {
         let tool_executor = Arc::clone(&self.tool_executor);
         let transport = Arc::clone(&self.transport);
         let approval_callback = self.approval_callback.clone();
-        let tools = tool_executor.list_tools();
+        // A session whose model may use no tool (`SessionSpec::disable_tools`) sends no tool definition, and a tool call
+        // the model writes anyway ends the turn unexecuted (`tools.is_empty()` below).
+        let tools = if runtime.as_ref().is_ok_and(|rt| rt.spec.disable_tools) {
+            Vec::new()
+        } else {
+            tool_executor.list_tools()
+        };
         let api_key_res = runtime
             .as_ref()
             .ok()
             .map(|rt| self.resolve_api_key(&rt.spec));
         Box::pin(async move {
             let runtime = runtime?;
-            // A throwaway session (automatic titles) offers the model no tool: the request carries none, and a tool
-            // call it makes anyway ends the turn below (`tools.is_empty()`), never run.
-            let tools = if runtime.spec.ephemeral {
-                Vec::new()
-            } else {
-                tools
-            };
             let api_key = match api_key_res {
                 Some(res) => res?,
                 None => None,
@@ -2830,6 +2829,67 @@ mod tests {
         );
     }
 
+    /// A session without tools (`SessionSpec::disable_tools`, the prompt suggestion) sends no tool definition, and a tool
+    /// call the model writes anyway is never run: the turn ends on it.
+    #[tokio::test]
+    async fn a_session_without_tools_sends_none_and_runs_no_tool_call() {
+        let ws = tempfile::tempdir().unwrap();
+        fs::write(ws.path().join("hello.txt"), "secret workspace text\n").unwrap();
+        let round1 = concat!(
+            "event: message_start\n",
+            "data: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_r1\",\"model\":\"claude-haiku-4-5\",\"usage\":{\"input_tokens\":20}}}\n\n",
+            "event: content_block_start\n",
+            "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"tu_read_1\",\"name\":\"read_file\"}}\n\n",
+            "event: content_block_delta\n",
+            "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"path\\\":\\\"hello.txt\\\"}\"}}\n\n",
+            "event: message_delta\n",
+            "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"tool_use\"},\"usage\":{\"output_tokens\":10}}\n\n",
+            "event: message_stop\n",
+            "data: {\"type\":\"message_stop\"}\n\n",
+        )
+        .to_owned();
+        let transport = Arc::new(ScriptedSseTransport::new(vec![round1]));
+        let executor = Arc::new(LocalToolExecutor::with_root(ws.path()));
+        let adapter = DirectApiAdapter::new(DirectApiProvider::Anthropic, executor)
+            .with_api_key("sk-ant-no-tools")
+            .with_transport(Arc::clone(&transport) as Arc<dyn SseTransport>);
+        let mut spec = SessionSpec::new("momo-suggest", ws.path());
+        spec.ephemeral = true;
+        spec.disable_tools = true;
+        spec.approval_mode = ApprovalMode::ReadOnly;
+        let mut session = adapter.start(spec).await.unwrap();
+        let mut rx = session.take_events().unwrap();
+        adapter
+            .send_turn(&session, TurnInput::text("suggest"))
+            .await
+            .unwrap();
+        let mut events = Vec::new();
+        while let Some(ev) = rx.recv().await {
+            let done = matches!(ev, AgentEvent::TurnFinished { .. });
+            events.push(ev);
+            if done {
+                break;
+            }
+        }
+        let requests = transport.captured();
+        assert_eq!(requests.len(), 1, "one request, no tool round");
+        assert!(
+            requests[0].body.get("tools").is_none(),
+            "{}",
+            requests[0].body
+        );
+        assert!(
+            !events
+                .iter()
+                .any(|ev| matches!(ev, AgentEvent::ToolCallFinished { .. })),
+            "no tool ran: {events:?}"
+        );
+        assert!(
+            !format!("{events:?}").contains("secret workspace text"),
+            "{events:?}"
+        );
+    }
+
     #[tokio::test]
     async fn executes_two_round_tool_loop_end_to_end_with_local_tool_executor() {
         let ws = tempfile::tempdir().unwrap();
@@ -2967,6 +3027,7 @@ mod tests {
         let mut spec = SessionSpec::new("momo-title-1", ws.path());
         spec.approval_mode = ApprovalMode::ReadOnly;
         spec.ephemeral = true;
+        spec.disable_tools = true;
         let mut session = adapter.start(spec).await.unwrap();
         let mut rx = session.take_events().unwrap();
         adapter
@@ -3423,6 +3484,25 @@ mod tests {
             })
             .count();
         assert_eq!(ask_denied_count, 2);
+    }
+
+    #[tokio::test]
+    async fn an_ephemeral_session_writes_no_journal() {
+        let dir = tempfile::tempdir().unwrap();
+        let ws = tempfile::tempdir().unwrap();
+        let adapter =
+            DirectApiAdapter::new(DirectApiProvider::Anthropic, Arc::new(NoopToolExecutor))
+                .with_api_key("sk-ant-ephemeral")
+                .with_journal_dir(dir.path());
+        let mut spec = SessionSpec::new("momo-suggest", ws.path());
+        spec.ephemeral = true;
+        adapter.start(spec).await.unwrap();
+        assert_eq!(fs::read_dir(dir.path()).map_or(0, Iterator::count), 0);
+        adapter
+            .start(SessionSpec::new("tab-kept", ws.path()))
+            .await
+            .unwrap();
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
     }
 
     #[tokio::test]

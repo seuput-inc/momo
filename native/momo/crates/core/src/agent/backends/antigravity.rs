@@ -2863,21 +2863,6 @@ async fn ensure_acp_session(
                 if let (Some(method), Some(id)) = (non_empty_str(obj, "method"), id_val) {
                     if method == "session/request_permission" {
                         let params = obj.get("params").cloned().unwrap_or(Value::Null);
-                        // A throwaway session (automatic titles) uses no tool: every request is refused here, never
-                        // shown or granted.
-                        if runtime_sup.spec.ephemeral {
-                            let _ = send_acp_frame(
-                                &stdin_tx_sup,
-                                &acp_permission_response_frame(
-                                    id.clone(),
-                                    &params,
-                                    &ApprovalDecision::Deny {
-                                        reason: Some("This session uses no tools".to_owned()),
-                                    },
-                                ),
-                            );
-                            continue;
-                        }
                         if runtime_sup.replaying_history.load(Ordering::SeqCst) {
                             let _ = send_acp_frame(
                                 &stdin_tx_sup,
@@ -2889,8 +2874,17 @@ async fn ensure_acp_session(
                             );
                             continue;
                         }
-                        if runtime_sup.current_approval_mode() == ApprovalMode::ReadOnly {
-                            let decision = if is_read_only_safe_permission(&params) {
+                        // A session whose model may use no tool (`SessionSpec::disable_tools`: automatic titles,
+                        // prompt suggestions) refuses every request, never shown or granted; read-only mode lets only
+                        // reads through.
+                        if runtime_sup.spec.disable_tools
+                            || runtime_sup.current_approval_mode() == ApprovalMode::ReadOnly
+                        {
+                            let decision = if runtime_sup.spec.disable_tools {
+                                ApprovalDecision::Deny {
+                                    reason: Some("This session runs no tools".to_owned()),
+                                }
+                            } else if is_read_only_safe_permission(&params) {
                                 ApprovalDecision::AllowOnce
                             } else {
                                 ApprovalDecision::Deny {
@@ -3495,8 +3489,9 @@ impl AgentAdapter for AntigravityCliAdapter {
         let backend = self.id();
         let caps = self.capabilities();
         let sessions = Arc::clone(&self.sessions);
-        // A throwaway session keeps no journal. agy itself keeps its conversation (ACP has no delete; `session/close`
-        // at stop is all it offers), so an automatic title's lives on only in agy's own list.
+        // An ephemeral session (`SessionSpec::ephemeral`) leaves no journal of Momo's behind. agy itself keeps its
+        // conversation (ACP has no delete; `session/close` at stop is all it offers), so a one-off session's lives on
+        // only in agy's own list.
         let journal_store = self.journal_store.clone().filter(|_| !spec.ephemeral);
         Box::pin(async move {
             // A CLI that is missing is installed now (a new chat, a resumed one, a bot or a worker alike).
@@ -5386,6 +5381,41 @@ done"#,
         adapter.stop(&mut session).await.unwrap();
     }
 
+    /// A session without tools (`SessionSpec::disable_tools`, the prompt suggestion) refuses every permission request
+    /// at once, even under Ask, and an ephemeral one keeps no journal of Momo's.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_session_without_tools_refuses_every_request_and_keeps_no_journal() {
+        let dir = tempfile::tempdir().unwrap();
+        let journal = dir.path().join("journal");
+        let store = Arc::new(JournalStore::new(&journal));
+        let body = fake_acp_script(dir.path(), "execute");
+        let adapter = AntigravityCliAdapter::with_binary(fake_agy(dir.path(), "1.5.23", &body))
+            .with_journal_store(Arc::clone(&store));
+        let mut spec = SessionSpec::new("momo-suggest", dir.path());
+        spec.approval_mode = ApprovalMode::Ask;
+        spec.ephemeral = true;
+        spec.disable_tools = true;
+        let mut session = adapter.start(spec).await.unwrap();
+        let mut events = session.take_events().unwrap();
+        adapter
+            .send_turn(&session, TurnInput::text("suggest"))
+            .await
+            .unwrap();
+        let seen = until_finished(&mut events).await;
+        assert!(
+            !seen
+                .iter()
+                .any(|e| matches!(e, AgentEvent::ApprovalRequested { .. })),
+            "no card for a session without tools: {seen:?}"
+        );
+        assert!(!dir.path().join("edited.txt").exists());
+        let rpc_log = std::fs::read_to_string(dir.path().join("rpc.log")).unwrap();
+        assert!(rpc_log.contains(r#""optionId":"reject-once""#), "{rpc_log}");
+        adapter.stop(&mut session).await.unwrap();
+        assert_eq!(std::fs::read_dir(&journal).map_or(0, Iterator::count), 0);
+    }
+
     #[cfg(unix)]
     #[tokio::test]
     async fn acp_read_only_auto_denies_mutating_requests_without_card() {
@@ -5427,6 +5457,7 @@ done"#,
         let mut spec = SessionSpec::new("momo-title-1", dir.path());
         spec.approval_mode = ApprovalMode::Ask;
         spec.ephemeral = true;
+        spec.disable_tools = true;
         let mut session = adapter.start(spec).await.unwrap();
         let mut events = session.take_events().unwrap();
 

@@ -18,6 +18,9 @@ use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use tokio::sync::{mpsc, oneshot, watch};
 
+#[path = "lane_suggest.rs"]
+mod lane_suggest;
+
 use super::agent_lane::{
     ActiveAgent, AgentBackend, DispatchOutcome, HibernatedAgent, PendingSwitchReply, StartedAgent,
 };
@@ -484,6 +487,8 @@ pub enum Msg {
         title: Option<String>,
         answer: Option<TitleAnswer>,
     },
+    /// A prompt-suggestion request of a tab on another backend ended (`lane_suggest.rs`).
+    AgentSuggestDone(Box<lane_suggest::SuggestDone>),
     AgentApprovalModeDone {
         generation: u64,
         seq: u64,
@@ -537,6 +542,9 @@ pub struct OpenParams {
     pub items_file: Option<String>,
     /// The journal of the person's queued messages (`held_queue.rs`); absent: kept in memory only (tests).
     pub held_queue_file: Option<String>,
+    /// Where a tab on another backend keeps its last prompt suggestion (`suggest_kept.rs`); absent: not kept (tests).
+    #[serde(default)]
+    pub suggest_file: Option<String>,
     pub start_slow_ms: Option<u64>,
     pub entry_id_timeout_ms: Option<u64>,
     pub tuning: Option<Tuning>,
@@ -595,6 +603,13 @@ pub struct OpenParams {
     /// Who set `session_title` (`auto`/`user`; anything else counts as the person's).
     #[serde(default)]
     pub session_title_source: Option<String>,
+    /// A tab on another backend: pref `nextPromptSuggestions` and whether any window or device shows the tab, as main
+    /// knew them when it opened the lane (`suggest.rs`); a change comes later as `next_prompt_set` / `next_prompt_shown`.
+    /// Absent: on, shown.
+    #[serde(default)]
+    pub suggestions: Option<bool>,
+    #[serde(default)]
+    pub suggest_shown: Option<bool>,
 }
 
 #[derive(Clone, Default, PartialEq, Debug)]
@@ -923,6 +938,12 @@ pub struct Lane {
 
     /// Multi-backend runtime state (defaults to `BackendId::Omp` for legacy sidecar path).
     agent: AgentBackend,
+    /// Prompt suggestions of a tab on another backend (`suggest.rs`; omp's bridge makes an OMP tab's).
+    suggest: super::suggest::Suggest,
+    /// How long one suggestion request may take ([`super::suggest::TIMEOUT`]; a test shortens it).
+    suggest_timeout: Duration,
+    /// Where the last suggestion is kept across a relaunch (`suggest_kept.rs`).
+    suggest_file: Option<std::path::PathBuf>,
 }
 
 fn now_ms() -> u64 {
@@ -1107,7 +1128,17 @@ impl Lane {
                 }
                 agent
             },
+            suggest: super::suggest::Suggest {
+                enabled: params.suggestions.unwrap_or(true),
+                shown: params.suggest_shown.unwrap_or(true),
+                ..super::suggest::Suggest::default()
+            },
+            suggest_timeout: super::suggest::TIMEOUT,
+            suggest_file: params.suggest_file.map(Into::into),
         };
+        if !is_omp {
+            lane.suggest_restore();
+        }
         // R14: An OMP lane's handoff lives in its authority (`handoff.rs`); an agent backend's adapter takes its own.
         if is_omp {
             lane.handoff.stage(params.initial_history);
@@ -1609,6 +1640,7 @@ impl Lane {
                 title,
                 answer,
             } => self.on_agent_title(epoch, force, title, answer),
+            Msg::AgentSuggestDone(done) => self.on_suggest_done(*done),
             Msg::AgentApprovalModeDone {
                 generation,
                 seq,
@@ -1910,6 +1942,11 @@ impl Lane {
             }
             Command::Send(frame) => {
                 if !self.agent.is_omp() {
+                    if let Ok(request) = serde_json::from_str::<Value>(frame.get())
+                        && self.suggest_command(&request).is_some()
+                    {
+                        return;
+                    }
                     let mut no_reply = None;
                     if let Err(fault) = self.agent.dispatch_command(
                         frame.get(),
@@ -2623,10 +2660,13 @@ impl Lane {
     /// `new_session` (⌘N) on a tab of another backend: the backend starts again on a fresh conversation in the tab's own
     /// folder (`AgentBackend::begin_new_session`), and main hydrates the empty tab from the answer, as after omp's.
     fn agent_new_session(&mut self, seq: u64, request: &Value, reply: StockReply) {
+        let old_session = self.suggest_session();
         if let Err(fault) = self.agent.begin_new_session() {
             let _ = reply.send(Err(fault));
             return;
         }
+        // Nothing the old conversation was suggested for stays, in memory or on disk.
+        self.suggest_start_over(&old_session);
         self.set_tab_session(None, true);
         // The old conversation's handle goes from main and the pool too, before anything starts: a backend whose new
         // conversation has no handle until its first prompt (Antigravity) would otherwise reopen the old one after a
@@ -2764,6 +2804,7 @@ impl Lane {
             AgentEvent::TurnStarted { .. } | AgentEvent::TurnFinished { .. }
         );
         self.emit_agent_frames(&translated);
+        self.suggest_on_event(&event);
         self.emit(
             "sidecar.agentEvent",
             json!({
@@ -3728,6 +3769,19 @@ impl Lane {
                         .map_or_else(|| format!("gui-{seq}"), str::to_owned);
                     self.start_agent_title(Some((seq, id, reply)));
                     return;
+                }
+                // The bridge's next-prompt commands: this lane makes the suggestions itself (`suggest.rs`).
+                match self.suggest_command(&request) {
+                    Some(Ok(response)) => {
+                        self.answer_event(seq, Some(response.to_string().into_bytes()));
+                        let _ = reply.send(Ok(()));
+                        return;
+                    }
+                    Some(Err(fault)) => {
+                        let _ = reply.send(Err(fault));
+                        return;
+                    }
+                    None => {}
                 }
             }
             let mut reply = Some(reply);
@@ -5275,6 +5329,7 @@ impl Lane {
         self.disposed = true;
         // A title request still on its way stops with its tab, its throwaway session too.
         self.agent.cancel_title();
+        self.suggest.cancel();
         self.stop_agent();
         // Stock omp emits `session_shutdown` (ai-memory's `session-end` hook, which makes the handoff) only when its stdin
         // ends; SIGTERM kills it before. With a grace period its stdin closes first.
@@ -5316,6 +5371,7 @@ impl Lane {
     fn stop_all(&mut self, end: bool) -> Stopped {
         self.quit = true;
         self.agent.cancel_title();
+        self.suggest.cancel();
         self.stop_agent();
         self.restart_epoch += 1;
         self.prune_exiting();
@@ -5423,7 +5479,7 @@ mod codex_r10_lane_tests {
     };
     use crate::sidecar::agent_lane::StartedAgent;
 
-    fn bare_lane(
+    pub(super) fn bare_lane(
         tab: &str,
         inbox: mpsc::UnboundedSender<Msg>,
         events: Events,
@@ -5494,6 +5550,9 @@ mod codex_r10_lane_tests {
             omp_turn_active: false,
 
             agent,
+            suggest: super::super::suggest::Suggest::default(),
+            suggest_timeout: super::super::suggest::TIMEOUT,
+            suggest_file: None,
         }
     }
 

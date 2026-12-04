@@ -8,7 +8,7 @@
 //!
 //! - **Who asks**: the `fastHelper` orchestration role (omp's `smol` slot holds the same pick; an OMP one runs a
 //!   throwaway `omp` of its own), then the tab's own account and model, each once, through its own adapter in a
-//!   throwaway session ([`SessionSpec::ephemeral`]): read-only, no tool, nothing kept in Momo's journals or the
+//!   throwaway session ([`SessionSpec::ephemeral`], [`SessionSpec::disable_tools`]): read-only, no tool, nothing kept in Momo's journals or the
 //!   backend's own history where it can skip it, in a fresh empty folder of its own outside every project that goes
 //!   with the request. Nothing usable within [`ASK_TIMEOUT`] per model and [`JOB_BUDGET`] in all (offline, no
 //!   credentials, a refusal, mojibake) → a title cut from the first message itself ([`heuristic_title`]). Never a
@@ -476,6 +476,7 @@ impl TitleTarget {
         spec.approval_mode = ApprovalMode::ReadOnly;
         spec.allow_session_grants = false;
         spec.ephemeral = true;
+        spec.disable_tools = true;
         spec
     }
 }
@@ -1141,6 +1142,7 @@ mod lane_tests {
         assert_eq!(starts[0].approval_mode, ApprovalMode::ReadOnly);
         assert!(!starts[0].allow_session_grants);
         assert!(starts[0].ephemeral);
+        assert!(starts[0].disable_tools);
         assert_ne!(starts[0].cwd, Path::new("/repo"));
         assert_ne!(
             starts[0].cwd,
@@ -1647,6 +1649,7 @@ mod lane_tests {
                 (CLI, Some("claude-haiku".into())),
             ]
         );
-        assert!(job.targets[0].spec(Path::new("/tmp/x")).ephemeral);
+        let spec = job.targets[0].spec(Path::new("/tmp/x"));
+        assert!(spec.ephemeral && spec.disable_tools);
     }
 }

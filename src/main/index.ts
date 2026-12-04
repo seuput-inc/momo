@@ -1311,6 +1311,7 @@ const appStartup = app.whenReady().then(async () => {
 		startQueue: {},
 		ledgerFile: ompProcesses.file,
 		heldQueueFile: join(app.getPath("userData"), "held-queue.json"),
+		suggestFile: join(app.getPath("userData"), "next-prompt-kept.json"),
 		sessionProcesses,
 	});
 	initDeletedSessions(join(app.getPath("userData"), "deleted-sessions.json"));
@@ -1667,7 +1668,7 @@ const appStartup = app.whenReady().then(async () => {
 	]);
 	sidecarPool.summaries = sessionSummaries;
 	const hostServices = new LocalHostServices({
-		createSidecar: (cwd, kind, fresh, origin, tab, resume, sessionTitle) =>
+		createSidecar: (cwd, kind, fresh, origin, tab, restore, sessionTitle) =>
 			createLocalSidecar(
 				cwd,
 				kind,
@@ -1678,9 +1679,16 @@ const appStartup = app.whenReady().then(async () => {
 				tab,
 				undefined,
 				undefined,
-				resume?.backend,
-				resume?.resumeHandle,
-				sessionTitle ? { sessionTitle } : undefined,
+				restore?.backend,
+				restore?.resumeHandle,
+				restore || sessionTitle
+					? {
+							...(restore
+								? { accountId: restore.accountId, model: restore.model, subProvider: restore.subProvider }
+								: {}),
+							...(sessionTitle ? { sessionTitle } : {}),
+						}
+					: undefined,
 			),
 		allowsItemPeer: peer => devices.allowsItemPeer(peer),
 		// A paired computer's attached files land in the phones' upload folder (24 h); `webHost` is made later.

@@ -28,6 +28,7 @@ import type {
 	CustomProviderView,
 	HostDesktopState,
 	HostUpdateAction,
+	IpcAgentBackendId,
 	IpcBenchmarkRunOptions,
 	IpcBenchmarkRunResult,
 	IpcModelSetupRunResult,
@@ -101,9 +102,9 @@ import {
 import type { HostConnection } from "./host-server";
 import {
 	HOST_WAIT_NOTICE_MS,
+	type HostNativeRestore,
 	type HostServicesDeps,
 	LocalHostServices,
-	type NativeResume,
 	type SavedSessionTitle,
 } from "./host-services";
 import type { HostedTabView } from "./hosted-view";
@@ -119,8 +120,6 @@ import { FrameTooLargeError } from "./wire";
 /** A SidecarManager stand-in for the host side. */
 class FakeHostSidecar extends EventEmitter {
 	status: SidecarStatus = "asleep";
-	backend?: SidecarLike["backend"];
-	resumeHandle?: unknown;
 	pid?: number;
 	processAlive = false;
 	bridgeRequest?: SidecarLike["bridgeRequest"];
@@ -137,6 +136,12 @@ class FakeHostSidecar extends EventEmitter {
 	judgeAssistSyncs = 0;
 	accountRotationSyncs = 0;
 	creditSpendSyncs = 0;
+	/** A tab on another backend: its backend, resume handle and account, as SidecarManager reports them. */
+	backend?: IpcAgentBackendId;
+	resumeHandle?: unknown;
+	accountId?: string;
+	model?: string;
+	subProvider?: string | null;
 	/** Who shows the tab now (`setShown`), as SidecarManager counts them. */
 	readonly shownBy = new Set<string>();
 	setShown(viewer: string, shown: boolean): void {
@@ -424,19 +429,23 @@ it("closes a fresh hosted bot tab and tells only the device that holds it", asyn
 function setup(graceMs = 60_000, extra: Partial<HostServicesDeps> = {}) {
 	const sidecars: FakeHostSidecar[] = [];
 	const origins: PromptOriginEnv[] = [];
+	/** What each sidecar was made to continue (`createSidecar`'s `restore`), in order. */
+	const restores: Array<HostNativeRestore | undefined> = [];
 	const machine = fakeMachine();
 	const local = fakeLocalTabs();
 	const deleteSession = vi.fn(async (_path: string) => {});
 	const renameStoredSession = vi.fn(async (_path: string, _name: string) => {});
 	const recordedCwd = vi.fn(async (_path: string): Promise<string | null> => null);
-	const resumes: Array<NativeResume | undefined> = [];
+	const resumes: Array<Pick<HostNativeRestore, "backend" | "resumeHandle"> | undefined> = [];
 	const titles: Array<SavedSessionTitle | undefined> = [];
 	const services = new LocalHostServices({
-		createSidecar: (cwd, kind, _fresh, origin, _tab, resume, sessionTitle) => {
+		createSidecar: (cwd, kind, _fresh, origin, _tab, restore, sessionTitle) => {
 			const sidecar = new FakeHostSidecar(cwd, kind);
+			if (restore) Object.assign(sidecar, { ...restore, cwd, kind });
 			sidecars.push(sidecar);
 			origins.push(origin);
-			resumes.push(resume);
+			restores.push(restore);
+			resumes.push(restore && { backend: restore.backend, resumeHandle: restore.resumeHandle });
 			titles.push(sessionTitle);
 			return sidecar as unknown as SidecarLike;
 		},
@@ -466,6 +475,7 @@ function setup(graceMs = 60_000, extra: Partial<HostServicesDeps> = {}) {
 		services,
 		sidecars,
 		origins,
+		restores,
 		resumes,
 		titles,
 		local,
@@ -1087,6 +1097,61 @@ describe("LocalHostServices", () => {
 		expect(sidecars[0]?.commands).toEqual([]);
 	});
 
+	it("refuses a paired computer's prompt-suggestion switch and shown state, which follow this computer only", async () => {
+		const { services, sidecars } = setup();
+		const x = new FakeConnection(peer("device-x"));
+		await services.call(x.peer, "tab.open", { rtab: "t1", cwd: workDir, fresh: true }, x);
+		await services.call(x.peer, "tab.start", { rtab: "t1" }, x);
+		for (const command of [
+			{ type: "next_prompt_set", suggestions: true, inline: true },
+			{ type: "next_prompt_shown", shown: true },
+		]) {
+			const refused = await services
+				.call(x.peer, "tab.command", { rtab: "t1", command }, x)
+				.catch((error: unknown) => error);
+			expect(ipcErrorCode(refused)).toBe("remote_blocked");
+		}
+		expect(sidecars[0]?.commands).toEqual([]);
+		// A device still says whether it shows the tab.
+		await services.call(x.peer, "tab.shown", { rtab: "t1", shown: false }, x);
+		expect(sidecars[0]?.shownBy.size).toBe(0);
+	});
+
+	it("takes only a device's answers through the side channel, never a command of this computer's own", async () => {
+		const { services, sidecars } = setup();
+		const x = new FakeConnection(peer("device-x"));
+		await services.call(x.peer, "tab.open", { rtab: "t1", cwd: workDir, fresh: true }, x);
+		await services.call(x.peer, "tab.start", { rtab: "t1" }, x);
+		// The side channel reaches the tab's omp or lane as is: a suggestion switch, a viewer or a prompt sent there
+		// would set this computer's suggestions or start a model request past `tab.command`'s checks.
+		for (const frame of [
+			{ type: "next_prompt_set", suggestions: true, inline: true },
+			{ type: "next_prompt_shown", shown: true },
+			{ type: "refresh_next_prompt" },
+			{ type: "prompt", message: "hi" },
+			{ id: "no-type" },
+		]) {
+			const refused = await services
+				.call(x.peer, "tab.sideChannel", { rtab: "t1", frame }, x)
+				.catch((error: unknown) => error);
+			expect(ipcErrorCode(refused)).toBe("remote_blocked");
+		}
+		expect(sidecars[0]?.sideFrames).toEqual([]);
+		expect(sidecars[0]?.commands).toEqual([]);
+		// Its answers still go.
+		for (const frame of [
+			{ type: "extension_ui_response", id: "ask-1", cancelled: true },
+			{ type: "host_tool_result", id: "ht-1" },
+			{ type: "host_uri_result", id: "hu-1", isError: true },
+		])
+			await services.call(x.peer, "tab.sideChannel", { rtab: "t1", frame }, x);
+		expect(sidecars[0]?.sideFrames.map(frame => (frame as { type: string }).type)).toEqual([
+			"extension_ui_response",
+			"host_tool_result",
+			"host_uri_result",
+		]);
+	});
+
 	it("never reopens a session deleted on this computer for a device whose layout still names it", async () => {
 		const { services, sidecars } = setup();
 		const x = new FakeConnection(peer("device-x"));
@@ -1149,14 +1214,17 @@ describe("LocalHostServices", () => {
 			}
 			expect(recordedCwd).not.toHaveBeenCalled();
 
-			// Anything else that is no stock file is refused before a tab exists: no handle, another backend's or
-			// another conversation's handle, OMP, or a path dressed as an id.
+			// An id without a handle is no tab this computer closed for this device: nothing to continue it from.
+			const bare = await open("bare", { sessionPath: "thread_x" }).catch((error: unknown) => error);
+			expect(ipcErrorCode(bare)).toBe("session_not_open");
+
+			// Anything else that is no stock file is refused before a tab exists: a backend without a handle, another
+			// backend's or another conversation's handle, OMP, or a path dressed as an id.
 			const codex = { kind: "provider_cli", provider: "codex" } as const;
 			const handle = (nativeId: string, backend: object = codex) => ({ backend, nativeId, cwd: home });
 			const direct = { kind: "direct_api", provider: "anthropic" } as const;
 			const directId = "direct:3f1c2a9e-8b7d-4c6e-9a51-0d2e4f6b8c13";
 			for (const params of [
-				{ sessionPath: "thread_x" },
 				{ sessionPath: "thread_x", backend: codex },
 				{ sessionPath: "thread_x", backend: codex, resumeHandle: handle("thread_y") },
 				{
@@ -3015,6 +3083,40 @@ describe("LocalHostServices", () => {
 			.call(second.peer, "tab.command", { rtab: "t1", command: { type: "get_state" } }, second)
 			.catch((error: unknown) => error);
 		expect(ipcErrorCode(gone)).toBe("unknown_tab");
+	});
+
+	it("a relaunched device takes back its tab on another backend by the native session id its layout keeps", async () => {
+		const { services, sidecars } = setup();
+		const before = new FakeConnection(peer("device-x"));
+		await services.call(before.peer, "tab.open", { rtab: "old", cwd: workDir, fresh: true }, before);
+		await services.call(before.peer, "tab.start", { rtab: "old" }, before);
+		sidecars[0]?.setStatus("ready");
+		// A Direct API tab's session is its native id, never a `.jsonl` file (remote-sidecar sends it as `sessionPath`).
+		sidecars[0]?.emit("session", { sessionId: "direct:abc", sessionFile: "direct:abc" });
+		services.disconnected(before.peer, before);
+
+		const after = new FakeConnection(peer("device-x"));
+		const reopened = await services.call(
+			after.peer,
+			"tab.open",
+			{ rtab: "new", cwd: workDir, sessionPath: "direct:abc" },
+			after,
+		);
+		expect(reopened).toEqual({ cwd: workDir, kind: "agent", attached: true });
+		expect(sidecars).toHaveLength(1);
+
+		// No tab here holds that id: nothing to open it from, and a fresh session would lose the conversation.
+		const gone = await services
+			.call(after.peer, "tab.open", { rtab: "other", cwd: workDir, sessionPath: "direct:gone" }, after)
+			.catch((error: unknown) => error);
+		expect(ipcErrorCode(gone)).toBe("session_not_open");
+		// A path is still never a native id.
+		const bad = await services
+			.call(after.peer, "tab.open", { rtab: "bad", cwd: workDir, sessionPath: "../x" }, after)
+			.catch((error: unknown) => error);
+		expect(bad).toBeInstanceOf(Error);
+		expect(ipcErrorCode(bad)).not.toBe("session_not_open");
+		expect(sidecars).toHaveLength(1);
 	});
 
 	it("a relaunched device's reopen under a new rtab takes over the tab its last connection left on that session", async () => {
