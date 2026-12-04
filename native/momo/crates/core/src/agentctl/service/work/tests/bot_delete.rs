@@ -251,3 +251,77 @@ async fn custom_bot_folder_delete_plan_keeps_user_subprojects_even_with_a_stale_
         .collect();
     assert_eq!(removed, [json!("/s/bot.jsonl")]);
 }
+
+/// A bot made in `~/.momo/bots/<slug>` whose folder later became a link to an ordinary project owns no session there by
+/// its folder: the project's unmarked sessions stay out of its delete and of its rows; its registered chat still goes.
+#[tokio::test]
+async fn a_managed_bot_folder_that_became_a_link_owns_no_project_session() {
+    use crate::agentctl::journal::bots::BotStorage;
+    let tmp = Scratch::new();
+    let home = tmp.0.join("home");
+    let project = tmp.0.join("project");
+    let root = crate::paths::bots_root(&home);
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::create_dir_all(&project).unwrap();
+    let folder = root.join("ada");
+    if !crate::fs::disk::test_symlink(&project, &folder) {
+        return;
+    }
+    let mut files = bot_files(&tmp);
+    files.bots_root = Some(root.clone());
+    let (in_project, in_link) = (project.clone(), folder.clone());
+    let (control, asked) = rig_files(
+        bot_world(folder.to_str().unwrap()),
+        Caps::default(),
+        &files,
+        move |method, _| match method {
+            "stored" => Ok(json!([
+                {"id":"mine","path":"/s/mine.jsonl","cwd":in_project},
+                {"id":"via","path":"/s/via.jsonl","cwd":in_link}
+            ])),
+            "schedules.command" => Ok(json!({"schedules":[]})),
+            _ => Ok(Value::Null),
+        },
+    );
+    control.bots().add(BotRecord {
+        id: "ada".into(),
+        name: "Ada".into(),
+        folder: folder.display().to_string(),
+        sessions: vec!["/s/bot.jsonl".into()],
+        ..Default::default()
+    });
+    let preview = control
+        .bots_command(json!({"action":"deletePreview","id":"ada"}))
+        .await
+        .unwrap();
+    assert_eq!(preview["chats"], 1, "{preview}");
+    control
+        .bots_command(json!({"action":"delete","id":"ada","expected":preview}))
+        .await
+        .unwrap();
+    let removed: Vec<_> = asked
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(m, _)| m == "bots.cleanupSession")
+        .map(|(_, a)| a["session"].clone())
+        .collect();
+    assert_eq!(removed, [json!("/s/bot.jsonl")]);
+
+    // The session list's owner: no row in the project, nor in the link, is the bot's or an orphan of it.
+    let file = tmp.0.join("bots.json");
+    std::fs::write(
+        &file,
+        json!([{"id":"ada","name":"Ada","folder":folder}]).to_string(),
+    )
+    .unwrap();
+    let bots = serde_json::from_value::<BotStorage>(json!({"file":file,"root":root}))
+        .unwrap()
+        .load()
+        .unwrap();
+    assert_eq!(bots.owner(project.to_str().unwrap(), None, None), None);
+    assert_eq!(
+        bots.owner(project.join("web").to_str().unwrap(), None, None),
+        None
+    );
+}

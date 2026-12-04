@@ -58,12 +58,15 @@ pub struct Package {
     pub stale_days: Option<f64>,
 }
 
-/// `path` inside `folder`, reached with no link or junction on any part of it below the folder: an export reads only
-/// the bot's own files, never one a link leads to elsewhere.
+/// `path` inside `folder`, reached with no link or junction on the folder itself or any part of it below: an export
+/// reads only the bot's own files, never one a link leads to elsewhere.
 fn unlinked(folder: &Path, path: &Path) -> bool {
     let Ok(rest) = path.strip_prefix(folder) else {
         return false;
     };
+    if !bot_files::real_bot_folder(folder) {
+        return false;
+    }
     let mut at = folder.to_path_buf();
     rest.components().all(|part| {
         at.push(part);
@@ -75,7 +78,13 @@ fn read_text(folder: &Path, path: &Path) -> Option<String> {
     if !unlinked(folder, path) {
         return None;
     }
-    let bytes = std::fs::read(path).ok()?;
+    let file = bot_files::no_follow(std::fs::OpenOptions::new().read(true))
+        .open(path)
+        .ok()?;
+    let mut bytes = Vec::new();
+    file.take(TEXT_MAX as u64 + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
     (bytes.len() <= TEXT_MAX).then(|| String::from_utf8_lossy(&bytes).into_owned())
 }
 
@@ -291,6 +300,17 @@ mod tests {
             folder: folder.to_string_lossy().into_owned(),
             ..BotRecord::default()
         };
+        // The bot's folder itself a link to the real one: nothing is read through it.
+        let link = dir.join("link");
+        if crate::fs::disk::test_symlink(&folder, &link) {
+            let package = export(&BotRecord {
+                folder: link.to_string_lossy().into_owned(),
+                ..bot.clone()
+            })
+            .unwrap();
+            assert!(package.skills.is_empty() && package.memory.is_empty());
+            assert_eq!(package.soul, None);
+        }
         let package = export(&bot).unwrap();
         let names: Vec<&str> = package
             .skills

@@ -242,12 +242,22 @@ impl BotStorage {
             folders: Default::default(),
             chats: Default::default(),
         };
-        for bot in bots {
-            known.folders.insert(key(&bot.folder), bot.id.clone());
-            if let Some(moving) = &bot.moving {
-                known.folders.insert(key(&moving.from), bot.id.clone());
-                known.folders.insert(key(&moving.to), bot.id.clone());
+        // A bot folder in a managed bots folder reached through a link (`paths::bot_folder_through_link`) owns no row
+        // by its folder: its key is wherever the link leads.
+        let root = std::path::Path::new(&self.root);
+        let mut own_folder = |folder: &str, id: &str| {
+            if !crate::paths::bot_folder_through_link(root, std::path::Path::new(folder)) {
+                known.folders.insert(key(folder), id.to_owned());
             }
+        };
+        for bot in &bots {
+            own_folder(&bot.folder, &bot.id);
+            if let Some(moving) = &bot.moving {
+                own_folder(&moving.from, &bot.id);
+                own_folder(&moving.to, &bot.id);
+            }
+        }
+        for bot in bots {
             for path in bot
                 .home
                 .iter()

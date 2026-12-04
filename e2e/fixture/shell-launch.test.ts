@@ -15,6 +15,7 @@ import {
 	leavesTheApp,
 	shellExecutable,
 	stagedShell,
+	testMomoHome,
 	userDataFromArgs,
 } from "./shell-launch";
 
@@ -45,6 +46,23 @@ describe("the shell launcher's pure parts", () => {
 		expect(readFileSync(path.join(output, "gui-runtime.jsonl"), "utf8")).toBe('{"event":"preview-state"}\n');
 		expect(readFileSync(path.join(output, "host-output.txt"), "utf8")).toContain("ban violation in t1");
 	});
+	it("keeps Momo's own folders in a spec's named home, else the home it gave the app, else its userData, never the person's", () => {
+		const dir = mkdtempSync(path.join(os.tmpdir(), "momo-home-"));
+		dirs.push(dir);
+		const userData = path.join(dir, "desktop");
+		const homeKey = process.platform === "win32" ? "USERPROFILE" : "HOME";
+		const real = os.userInfo().homedir;
+		const named = path.join(dir, "named");
+		expect(testMomoHome({ OMP_GUI_TEST_MOMO_HOME: named, [homeKey]: dir }, userData)).toBe(named);
+		// bot-rename.e2e.ts seeds its bot under the home it gives the app.
+		expect(testMomoHome({ [homeKey]: dir }, userData)).toBe(dir);
+		// sidebar-delete-live.e2e.ts and any launch that keeps the runner's home.
+		expect(testMomoHome({ [homeKey]: real }, userData)).toBe(path.join(userData, "momo-home"));
+		expect(testMomoHome({}, userData)).toBe(path.join(userData, "momo-home"));
+		expect(existsSync(path.join(userData, "momo-home"))).toBe(true);
+		expect(existsSync(named)).toBe(true);
+	});
+
 	it("stages the Tauri host per platform and arch", () => {
 		expect(stagedShell("win32", "x64", "/r")).toBe(
 			path.join("/r", "resources", "momo-tauri", "win32-x64", "momo-shell.exe"),

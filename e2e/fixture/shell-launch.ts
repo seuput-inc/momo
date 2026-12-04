@@ -20,6 +20,7 @@ import { type ChildProcess, spawn } from "node:child_process";
 import { EventEmitter } from "node:events";
 import * as fs from "node:fs";
 import { createServer } from "node:net";
+import * as os from "node:os";
 import * as path from "node:path";
 import { type TestInfo, test } from "@playwright/test";
 import { type Browser, type BrowserContext, type CDPSession, chromium, type Page } from "playwright-core";
@@ -650,6 +651,24 @@ export function pinNodeRuntime(env: NodeJS.ProcessEnv): void {
 }
 
 /**
+ * The home a test app keeps Momo's own folders under (`~/momo/chats`, `~/.momo/bots`; `OMP_GUI_TEST_MOMO_HOME`, main's
+ * `momoHome`), never the person's: the one a spec names, else the home folder a spec gave the app (`HOME`, on Windows
+ * `USERPROFILE`, where it seeds its bots), else `momo-home` in the launch's userData. The folder exists afterwards.
+ */
+export function testMomoHome(env: NodeJS.ProcessEnv, userData: string): string {
+	const key = (folder: string) => {
+		const resolved = path.resolve(folder);
+		return process.platform === "win32" ? resolved.toLowerCase() : resolved;
+	};
+	const given = process.platform === "win32" ? env.USERPROFILE : env.HOME;
+	const home =
+		env.OMP_GUI_TEST_MOMO_HOME ||
+		(given && key(given) !== key(os.userInfo().homedir) ? given : path.join(userData, "momo-home"));
+	fs.mkdirSync(home, { recursive: true });
+	return home;
+}
+
+/**
  * Start the shell and connect to it, as `electron.launch` did for Electron. `args[0]` is the built app's entry
  * (`<checkout>/out(-<hash>)/main/index.js`) unless `executablePath` names a packaged app. The userData folder
  * (`--user-data-dir`, else `OMP_GUI_TEST_USER_DATA_DIR`) is required: a launch without one would work in the
@@ -680,6 +699,7 @@ export async function launchShell(options: ShellLaunchOptions = {}): Promise<She
 		throw new Error("launchShell: pass --user-data-dir=<private dir>; the shell would use the real profile");
 	// Every test profile has an account its tabs start under (`seedOmpAccount`), whichever launcher made it.
 	await (await accountSeed()).seedOmpAccount(userData);
+	env.OMP_GUI_TEST_MOMO_HOME = testMomoHome(env, userData);
 	env.OMP_GUI_TEST_NODE_INSPECT = "1";
 	// The person is at the computer (shell-calls.ts `desktopAway`) unless a spec says otherwise: a runner has no input
 	// and reads away, which would show the banners a focused window keeps quiet.

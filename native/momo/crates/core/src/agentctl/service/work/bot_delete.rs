@@ -229,7 +229,12 @@ impl AgentControl {
                     .iter()
                     .any(|root| below_bots_root(&folder, root))
             });
-        let here = |cwd: &str| !cwd.is_empty() && path_key(cwd) == folder;
+        // A bot in a managed bots folder reached through a link owns no session by its folder alone: the link may lead
+        // into a project whose sessions are the owner's own.
+        let through_link = self.bots_root.as_deref().is_some_and(|root| {
+            crate::paths::bot_folder_through_link(root, Path::new(&bot.folder))
+        });
+        let here = |cwd: &str| !through_link && !cwd.is_empty() && path_key(cwd) == folder;
         let chat = |cwd: &str, stamp: Option<&str>, path: &str| {
             here(cwd)
                 || bot.has_session(path)

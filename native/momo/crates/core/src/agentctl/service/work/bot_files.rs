@@ -23,6 +23,21 @@ pub const PURPOSE_MAX: usize = 200;
 /// The most sources `importSources` lists.
 const SOURCES_MAX: usize = 20;
 
+/// The bot's folder itself is a real folder: not a link, a junction or another reparse point (`lstat`), so nothing read
+/// or written below it is led elsewhere by its own name.
+pub(super) fn real_bot_folder(folder: &Path) -> bool {
+    std::fs::symlink_metadata(folder)
+        .is_ok_and(|meta| meta.is_dir() && !crate::fs::disk::linked(&meta))
+}
+
+/// Never opens through a link at the last part of the path (`O_NOFOLLOW`); on Windows the caller's `lstat` checks and
+/// `create_new` (which never follows a link) stand in.
+pub(super) fn no_follow(options: &mut std::fs::OpenOptions) -> &mut std::fs::OpenOptions {
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::custom_flags(options, libc::O_NOFOLLOW);
+    options
+}
+
 /// Makes `rel` (`/`-separated) inside `folder` with `text` unless something is already there. Each folder on the way
 /// is made one at a time and must be a real one (no link or junction) inside the folder's real place, and the file is
 /// made new, so an existing file, or a link where it would go, is kept as it is and nothing is written through it.
@@ -33,6 +48,12 @@ fn seed_file(folder: &Path, rel: &str, text: &str) -> R<()> {
             "{rel} goes through a link; Momo writes no file outside the bot's folder."
         ))
     };
+    if !real_bot_folder(folder) {
+        return fail(format!(
+            "{} is a link or no folder; Momo writes no file outside the bot's folder.",
+            folder.display()
+        ));
+    }
     let real = match std::fs::canonicalize(folder) {
         Ok(real) => real,
         Err(error) => return fail(format!("Could not read {}: {error}", folder.display())),
@@ -56,10 +77,7 @@ fn seed_file(folder: &Path, rel: &str, text: &str) -> R<()> {
         return outside();
     }
     let path = at.join(name);
-    let made = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&path);
+    let made = no_follow(std::fs::OpenOptions::new().write(true).create_new(true)).open(&path);
     match made {
         Ok(mut file) => file
             .write_all(text.as_bytes())
@@ -549,6 +567,18 @@ mod tests {
             assert!(!elsewhere.join("pr-review/SKILL.md").exists());
             std::fs::remove_dir_all(&bot).unwrap();
             std::fs::create_dir_all(&bot).unwrap();
+        }
+        // The bot's folder itself a link: refused, nothing lands where it leads.
+        let linked_bot = dir.0.join("linked-bot");
+        if crate::fs::disk::test_symlink(&elsewhere, &linked_bot) {
+            let refused = seed(&linked_bot, "Ada", Some("Reviews."), None, &skills).unwrap_err();
+            assert!(
+                refused.message().contains("is a link"),
+                "{}",
+                refused.message()
+            );
+            assert!(!elsewhere.join("SOUL.md").exists());
+            assert!(!elsewhere.join("skills").exists());
         }
         // `skills/pr-review` a link: refused too.
         std::fs::create_dir_all(bot.join("skills")).unwrap();

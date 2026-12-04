@@ -124,6 +124,37 @@ pub fn make_real_bots_root(root: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// Whether the bot folder `folder` sits in one of the bots folders `root` manages (by its path) and some folder from the
+/// home folder down to it is a link, a junction or no folder: its chats' folder may then lead into any project, so a
+/// session is never its chat by working there. A part not made yet stops the walk; a folder outside the managed bots
+/// folders (one the owner picked) is never such a one.
+pub fn bot_folder_through_link(root: &Path, folder: &Path) -> bool {
+    managed_bot_roots(root).iter().any(|managed| {
+        let Ok(rest) = folder.strip_prefix(managed) else {
+            return false;
+        };
+        let (base, parts) = bots_root_chain(managed);
+        let mut at = base.to_path_buf();
+        let below = parts
+            .iter()
+            .map(std::ffi::OsStr::new)
+            .chain(rest.iter())
+            .map(Some);
+        for part in std::iter::once(None).chain(below) {
+            if let Some(part) = part {
+                at.push(part);
+            }
+            match std::fs::symlink_metadata(&at) {
+                Ok(meta) if crate::fs::disk::linked(&meta) || !meta.is_dir() => return true,
+                Ok(_) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => return false,
+                Err(_) => return true,
+            }
+        }
+        false
+    })
+}
+
 /// `~/momo/chats`: the workspace of chats without a project.
 pub fn chats_dir(home: &Path) -> PathBuf {
     below(home, &CHATS)
@@ -200,6 +231,16 @@ mod tests {
                     .unwrap_err()
                     .contains("is a link")
             );
+            assert!(bot_folder_through_link(&root, &legacy.join("old")));
+        }
+        let canonical_bot = root.join("rex");
+        std::fs::create_dir_all(&canonical_bot).unwrap();
+        assert!(!bot_folder_through_link(&root, &canonical_bot));
+        assert!(!bot_folder_through_link(&root, &root.join("not-made-yet")));
+        // A folder the owner picked outside the bots folders is theirs, links or not.
+        assert!(!bot_folder_through_link(&root, &elsewhere));
+        if crate::fs::disk::test_symlink(&elsewhere, &root.join("linked")) {
+            assert!(bot_folder_through_link(&root, &root.join("linked")));
         }
         let _ = std::fs::remove_dir_all(&home);
     }
