@@ -8,13 +8,16 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
+use serde_json::json;
 use serde_json::value::RawValue;
 use tokio::time::Instant;
 
 use super::events::Sink;
 use super::frame::{self, Frame, Kind};
 use super::js;
-use super::link::{Link, Look, StepKind, Watching};
+use super::link::{Answer, Link, Look, StepKind, Watching};
+use super::requests::{self, Action, Claim, MAX_REQUEST_ID, Shown};
+use super::terminals::{self, Listed};
 use super::{Caller, SessionState, View};
 
 /// A request's refusal: one of the wire's error codes and its message.
@@ -139,6 +142,8 @@ pub async fn handle(
     let method = request.text("method").unwrap_or_default();
     match method.as_str() {
         "tool" => tool(&link, &connection, &request).await,
+        "request" => request_show(&link, &connection, &request).await,
+        "terminal" => terminal(&link, &connection, &request).await,
         "state" => {
             let (view, _) = resolve(&link, &connection.caller, session_name(&request)?).await?;
             json(&view)
@@ -158,10 +163,23 @@ pub async fn handle(
     }
 }
 
-async fn tool(link: &Link, connection: &Connection, request: &Frame) -> Result<String, Failure> {
+async fn tool(
+    link: &Arc<Link>,
+    connection: &Connection,
+    request: &Frame,
+) -> Result<String, Failure> {
     let Some(tool) = request.value("tool").filter(|_| request.has_text("tool")) else {
         return Err(failure("bad_request", "tool must be a tool name"));
     };
+    if let Some(id) = request_id_of(request)? {
+        if request.text("tool").as_deref() != Some(OPEN_TOOL) {
+            return Err(failure(
+                "bad_request",
+                "requestId goes with momo_session_open (momo open) and send only",
+            ));
+        }
+        return open_once(link, connection, request, tool.to_owned(), id).await;
+    }
     let answer = link
         .run(
             &connection.caller,
@@ -329,6 +347,7 @@ async fn send(
     if request_id.is_some_and(|raw| frame::kind(raw) != Kind::Text) {
         return Err(failure("bad_request", "requestId must be text"));
     }
+    let journal_id = request_id_of(request)?;
     let wait = match request.raw("wait") {
         None => None,
         Some(raw) => Some(
@@ -341,6 +360,28 @@ async fn send(
         "wait.timeoutMs",
     )?;
     let force = request.raw("force") == Some("true");
+    // The same request id again: its first outcome, and nothing sent twice.
+    let ticket = match journal_id {
+        None => None,
+        Some(id) => {
+            let named: serde_json::Value = serde_json::from_str(name.get()).unwrap_or_default();
+            let said: serde_json::Value = serde_json::from_str(message).unwrap_or_default();
+            let print = requests::fingerprint(&json!({
+                "action": "send", "session": named, "message": said,
+            }));
+            let claim = link.requests().claim(
+                &connection.caller.name,
+                &id,
+                Action::Send,
+                &print,
+                json!({ "session": named }),
+            );
+            match claim {
+                Claim::Fresh => Some(Ticket::new(link, &connection.caller.name, &id)),
+                other => return replay(link, connection, &id, Action::Send, other).await,
+            }
+        }
+    };
     let deadline = timeout.map(after);
     let watching = link.watch();
     let flow = sent(
@@ -354,6 +395,7 @@ async fn send(
             force,
             wait: wait.is_some(),
             until,
+            ticket,
         },
     );
     // Herdr's prompt --wait: one timeout covers the send, the gate and the wait.
@@ -376,6 +418,8 @@ struct Sending<'a> {
     force: bool,
     wait: bool,
     until: Option<Until>,
+    /// The request id's reservation in the journal, when the caller gave one.
+    ticket: Option<Ticket>,
 }
 
 async fn sent(
@@ -408,13 +452,16 @@ async fn sent(
     let raw = |text: String| {
         RawValue::from_string(text).map_err(|error| failure("unavailable", error.to_string()))
     };
-    let answer = link
-        .run(
-            &connection.caller,
-            raw("\"momo_session_send\"".into())?,
-            Some(raw(args)?),
-        )
-        .await;
+    let tool = raw("\"momo_session_send\"".into())?;
+    let args = Some(raw(args)?);
+    let answer = match sending.ticket {
+        None => link.run(&connection.caller, tool, args).await,
+        Some(ticket) => {
+            ticket
+                .run(link, &connection.caller, tool, args, vec![tab.to_owned()])
+                .await
+        }
+    };
     let receipt = answer.at;
     // Herdr's prompt --wait: the gate and the final wait both read what happened after main started on the send.
     let pre_send = answer.began.unwrap_or(resolved);
@@ -479,4 +526,448 @@ async fn sent(
         "{{\"receipt\":{},\"waited\":{waited}}}",
         json(&outcome.text)?
     ))
+}
+
+const OPEN_TOOL: &str = "momo_session_open";
+
+/// The request id a request carries for the journal: none, or text of at most `MAX_REQUEST_ID` bytes. An empty one
+/// is none, as the send tool reads it.
+fn request_id_of(request: &Frame) -> Result<Option<String>, Failure> {
+    let Some(raw) = request.raw("requestId") else {
+        return Ok(None);
+    };
+    let Some(id) = frame::text_of(raw) else {
+        return Err(failure("bad_request", "requestId must be text"));
+    };
+    if id.len() > MAX_REQUEST_ID {
+        return Err(failure(
+            "bad_request",
+            format!("requestId is at most {MAX_REQUEST_ID} bytes"),
+        ));
+    }
+    if id.chars().any(char::is_control) {
+        return Err(failure(
+            "bad_request",
+            "requestId must not hold control characters",
+        ));
+    }
+    Ok((!id.is_empty()).then_some(id))
+}
+
+/// A request id reserved in the journal: released if the call never reaches main, else finished by a task of its
+/// own, so a caller that stops waiting (a dropped connection, a timeout) still leaves the outcome for a replay.
+struct Ticket {
+    link: Arc<Link>,
+    scope: String,
+    id: String,
+    started: bool,
+}
+
+impl Ticket {
+    fn new(link: &Arc<Link>, scope: &str, id: &str) -> Ticket {
+        Ticket {
+            link: Arc::clone(link),
+            scope: scope.to_owned(),
+            id: id.to_owned(),
+            started: false,
+        }
+    }
+
+    /// Runs the tool call and records how it ended. `sessions`: the tabs its receipt names (an open's are read from
+    /// the receipt itself).
+    async fn run(
+        mut self,
+        link: &Arc<Link>,
+        caller: &Arc<Caller>,
+        tool: Box<RawValue>,
+        args: Option<Box<RawValue>>,
+        sessions: Vec<String>,
+    ) -> Answer {
+        self.link.requests().started(&self.scope, &self.id);
+        self.started = true;
+        let pending = link.run_owned(caller, tool, args);
+        let finishing = tokio::spawn(async move {
+            let answer = pending.await;
+            let outcome = match &answer.result {
+                Ok(raw) => match serde_json::from_str::<Outcome>(raw.get()) {
+                    Ok(told) if told.is_error => requests::Outcome::Failed {
+                        code: "tool_error".into(),
+                        message: told.text,
+                    },
+                    Ok(told) => requests::Outcome::Completed { receipt: told.text },
+                    Err(error) => requests::Outcome::Interrupted {
+                        message: format!("Momo's answer could not be read: {error}"),
+                    },
+                },
+                Err(message) => requests::Outcome::Interrupted {
+                    message: format!("Momo did not answer: {message}"),
+                },
+            };
+            let sessions = match &outcome {
+                requests::Outcome::Completed { receipt } if sessions.is_empty() => {
+                    requests::opened_sessions(receipt)
+                }
+                _ => sessions,
+            };
+            self.link
+                .requests()
+                .finish(&self.scope, &self.id, outcome, sessions);
+            answer
+        });
+        finishing.await.unwrap_or_else(|_| Answer {
+            result: Err("The request's task ended before Momo answered".into()),
+            at: 0,
+            began: None,
+        })
+    }
+}
+
+impl Drop for Ticket {
+    fn drop(&mut self) {
+        if !self.started {
+            self.link.requests().release(&self.scope, &self.id);
+        }
+    }
+}
+
+/// `momo open --request-id`: the open runs once per id and payload (with the caller's folder, where an open without
+/// one starts).
+async fn open_once(
+    link: &Arc<Link>,
+    connection: &Connection,
+    request: &Frame,
+    tool: Box<RawValue>,
+    id: String,
+) -> Result<String, Failure> {
+    let args: serde_json::Value = request
+        .value("args")
+        .and_then(|args| serde_json::from_str(args.get()).ok())
+        .unwrap_or_default();
+    let print = requests::fingerprint(&json!({
+        "action": "open", "args": args, "cwd": connection.caller.cwd,
+    }));
+    let target = json!({
+        "folder": args.get("folder").cloned().unwrap_or_else(|| json!(connection.caller.cwd)),
+        "device": args.get("device"),
+        "reopen": args.get("reopen"),
+    });
+    let claim = link
+        .requests()
+        .claim(&connection.caller.name, &id, Action::Open, &print, target);
+    if claim != Claim::Fresh {
+        return replay(link, connection, &id, Action::Open, claim).await;
+    }
+    let ticket = Ticket::new(link, &connection.caller.name, &id);
+    let answer = ticket
+        .run(
+            link,
+            &connection.caller,
+            tool,
+            request.value("args").map(ToOwned::to_owned),
+            Vec::new(),
+        )
+        .await;
+    let outcome: Outcome = match answer.result {
+        Ok(outcome) => serde_json::from_str(outcome.get())
+            .map_err(|error| failure("unavailable", error.to_string()))?,
+        Err(message) => return Err(failure("unavailable", message)),
+    };
+    json(&json!({ "text": outcome.text, "isError": outcome.is_error, "requestId": id }))
+}
+
+/// Whether every session in `sessions` still resolves for the caller: one hidden from agents (or gone) withholds a
+/// receipt that names it.
+async fn visible(link: &Link, caller: &Arc<Caller>, sessions: &[String]) -> bool {
+    for session in sessions {
+        let Ok(name) = RawValue::from_string(json!(session).to_string()) else {
+            return false;
+        };
+        if link.resolve(caller, name).await.result.is_err() {
+            return false;
+        }
+    }
+    true
+}
+
+const WITHHELD: &str = "its receipt is withheld: a session it names is no longer one you can see (hidden from agents, or closed)";
+
+/// The `--caller` a next step needs to reach the same ids.
+fn caller_flag(caller: &Caller) -> Vec<String> {
+    if caller.name == "cli" {
+        Vec::new()
+    } else {
+        vec!["--caller".into(), caller.name.clone()]
+    }
+}
+
+/// An id `claim` found used: its first outcome when it is the same call, else why nothing ran.
+async fn replay(
+    link: &Link,
+    connection: &Connection,
+    id: &str,
+    action: Action,
+    claim: Claim,
+) -> Result<String, Failure> {
+    match claim {
+        Claim::Fresh => Err(failure("unavailable", "the request was not replayed")),
+        Claim::Replay(record) => match record.outcome {
+            Some(requests::Outcome::Completed { receipt }) => {
+                let shown = visible(link, &connection.caller, &record.sessions).await;
+                let text = if shown {
+                    format!("{receipt} (request {id} was already done; nothing ran again)")
+                } else {
+                    format!("Request {id} was already done, so nothing ran again; {WITHHELD}.")
+                };
+                match action {
+                    Action::Send => json(&json!({
+                        "receipt": text, "replayed": true, "requestId": id, "receiptWithheld": !shown,
+                    })),
+                    Action::Open => json(&json!({
+                        "text": text, "isError": false, "replayed": true, "requestId": id,
+                        "receiptWithheld": !shown,
+                    })),
+                }
+            }
+            Some(requests::Outcome::Failed { message, .. }) => Err(failure(
+                "request_failed",
+                format!(
+                    "Request {id} already ran and failed, so nothing ran again: {message}. To try again, use a new request id."
+                ),
+            )),
+            Some(requests::Outcome::Interrupted { message }) => Err(failure(
+                "request_outcome_unknown",
+                format!(
+                    "Request {id} was started but how it ended is unknown ({message}): it may have taken effect, so nothing ran again. Check the session before trying again with a new request id."
+                ),
+            )),
+            None => Err(failure(
+                "request_in_progress",
+                format!("Request {id} is still running; nothing ran again."),
+            )),
+        },
+        Claim::Conflict(record) => Err(failure(
+            "request_conflict",
+            format!(
+                "Request id {id} was already used for another {} ({}), so nothing ran. Replay it with exactly the same command, or use a new request id.",
+                record.action.name(),
+                record.state(),
+            ),
+        )),
+        Claim::InProgress(_) => Err(failure(
+            "request_in_progress",
+            format!("Request {id} is still running; nothing ran again."),
+        )),
+        Claim::Expired(expired) => Err(failure(
+            "request_expired",
+            format!(
+                "Request id {id} ({} at {}) has expired: its outcome is no longer kept, so nothing ran. Check the sessions before sending again with a new request id.",
+                expired.action.name(),
+                crate::agentctl::app::text::iso_ms(expired.at),
+            ),
+        )),
+    }
+}
+
+/// `momo request show ID`: what became of one of this caller name's request ids.
+async fn request_show(
+    link: &Link,
+    connection: &Connection,
+    request: &Frame,
+) -> Result<String, Failure> {
+    if request.text("action").as_deref() != Some("show") {
+        return Err(failure("bad_request", "action must be show"));
+    }
+    let Some(id) = request_id_of(request)? else {
+        return Err(failure("bad_request", "requestId must be text"));
+    };
+    let caller = &connection.caller;
+    let mut show = vec![
+        "momo".to_owned(),
+        "request".into(),
+        "show".into(),
+        id.clone(),
+    ];
+    show.extend(caller_flag(caller));
+    show.push("--json".into());
+    let shown = link.requests().show(&caller.name, &id);
+    let doc = match shown {
+        Shown::Unknown => {
+            return Err(failure(
+                "request_unknown",
+                format!(
+                    "No request \"{id}\" of caller \"{}\" is known: it never reached Momo, or it was forgotten (an expired id is kept 7 days), so nothing ran under it here.",
+                    caller.name
+                ),
+            ));
+        }
+        Shown::Expired(expired) => json!({
+            "requestId": id,
+            "state": "expired",
+            "action": expired.action.name(),
+            "at": crate::agentctl::app::text::iso_ms(expired.at),
+            "expiredAt": crate::agentctl::app::text::iso_ms(expired.expired_at),
+            "receipt": null,
+            "nextSteps": [{
+                "argv": ["momo", "sessions", "--json"],
+                "why": "Its outcome is gone: check the sessions before doing it again under a new request id.",
+            }],
+        }),
+        Shown::Record(record) => {
+            let mut doc = json!({
+                "requestId": id,
+                "state": record.state(),
+                "action": record.action.name(),
+                "target": record.target,
+                "at": crate::agentctl::app::text::iso_ms(record.at),
+                "finishedAt": record.finished_at.map(crate::agentctl::app::text::iso_ms),
+                "receipt": null,
+            });
+            let steps = match &record.outcome {
+                None => {
+                    json!([{ "argv": show, "why": "It is still running: ask again in a moment." }])
+                }
+                Some(requests::Outcome::Completed { receipt }) => {
+                    if visible(link, caller, &record.sessions).await {
+                        doc["receipt"] = json!(receipt);
+                        doc["sessions"] = json!(record.sessions);
+                    } else {
+                        doc["receiptWithheld"] = json!(true);
+                        doc["withheld"] = json!(WITHHELD);
+                    }
+                    match record.sessions.first() {
+                        Some(session) if doc["receipt"].is_string() => json!([{
+                            "argv": ["momo", "state", session],
+                            "why": "Where the session is now.",
+                        }]),
+                        _ => {
+                            json!([{ "argv": ["momo", "sessions", "--json"], "why": "The sessions you can reach." }])
+                        }
+                    }
+                }
+                Some(requests::Outcome::Failed { code, message }) => {
+                    doc["error"] = json!({ "code": code, "message": message });
+                    json!([{ "why": "It failed and runs no more: to try again, use a new request id." }])
+                }
+                Some(requests::Outcome::Interrupted { message }) => {
+                    doc["error"] = json!({ "code": "outcome_unknown", "message": message });
+                    doc["outcomeUnknown"] = json!(true);
+                    json!([
+                        { "argv": ["momo", "sessions", "--json"], "why": "It may have taken effect: check before trying again." },
+                        { "why": "Then use a new request id; this one never runs again." },
+                    ])
+                }
+            };
+            doc["nextSteps"] = steps;
+            doc
+        }
+    };
+    json(&doc)
+}
+
+/// Main's terminal list for `tab` (all agents may see when none), each read from `offsets`.
+async fn listed(
+    link: &Link,
+    caller: &Arc<Caller>,
+    tab: Option<&str>,
+    offsets: serde_json::Value,
+) -> Result<Listed, Failure> {
+    let query = json!({ "tab": tab, "offsets": offsets }).to_string();
+    let query =
+        RawValue::from_string(query).map_err(|error| failure("unavailable", error.to_string()))?;
+    match link.terminals(caller, query).await.result {
+        Ok(text) => Listed::parse(text.get()),
+        Err(message) => Err(failure("unavailable", message)),
+    }
+}
+
+/// `momo terminal list|read|wait` (read only).
+async fn terminal(
+    link: &Arc<Link>,
+    connection: &Connection,
+    request: &Frame,
+) -> Result<String, Failure> {
+    if let Some(device) = request.text("device")
+        && device != "local"
+    {
+        return Err(failure(
+            "device_unsupported",
+            format!(
+                "Only this computer's terminals can be read from the CLI (--device local), not \"{device}\"'s"
+            ),
+        ));
+    }
+    let caller = &connection.caller;
+    match request.text("action").as_deref() {
+        Some("list") => {
+            let tab = match request.value("session") {
+                Some(name) if request.has_text("session") => {
+                    Some(resolve(link, caller, name.to_owned()).await?.0.session)
+                }
+                Some(_) => return Err(failure("bad_request", "session must be a name")),
+                None => None,
+            };
+            let listed = listed(link, caller, tab.as_deref(), json!({})).await?;
+            json(&listed.list())
+        }
+        Some("read") => {
+            let selector = terminal_name(request)?;
+            let cursor = terminals::cursor_of(request.raw("cursor"))?;
+            let lines = terminals::lines_of(request.raw("lines"))?;
+            let now = listed(link, caller, None, json!({})).await?;
+            let row = now.find(&selector)?;
+            let from = cursor.unwrap_or_else(|| row.offset.saturating_sub(terminals::TAIL_WINDOW));
+            let (id, tab) = (row.terminal.clone(), row.tab.clone());
+            let read = listed(link, caller, Some(&tab), json!({ id.clone(): from })).await?;
+            let row = read
+                .terminals
+                .iter()
+                .find(|row| row.terminal == id)
+                .ok_or_else(|| terminals::closed(&id))?;
+            json(&terminals::read(row, read.host.as_deref(), cursor, lines))
+        }
+        Some("wait") => {
+            let selector = terminal_name(request)?;
+            if request.text("for").is_some_and(|wanted| wanted != "exit") {
+                return Err(failure("bad_request", "for must be exit"));
+            }
+            let timeout = positive_ms(request.raw("timeoutMs"), "timeoutMs")?;
+            let deadline = timeout.map(after);
+            let beat = Duration::from_millis(link.tuning.poll_ms);
+            let flow = async {
+                let id = listed(link, caller, None, json!({}))
+                    .await?
+                    .find(&selector)?
+                    .terminal
+                    .clone();
+                loop {
+                    let now = listed(link, caller, None, json!({})).await?;
+                    let Some(row) = now.terminals.iter().find(|row| row.terminal == id) else {
+                        return Err(terminals::closed(&id));
+                    };
+                    if row.status() != "running" {
+                        return json(&terminals::ended(row, now.host.as_deref()));
+                    }
+                    tokio::time::sleep(beat).await;
+                }
+            };
+            bounded(deadline, flow, || {
+                failure(
+                    "timeout",
+                    format!(
+                        "The terminal was still running after {} ms (this is no exit: wait again, or read it)",
+                        js::number(timeout.unwrap_or_default())
+                    ),
+                )
+            })
+            .await
+        }
+        _ => Err(failure("bad_request", "action must be list, read or wait")),
+    }
+}
+
+fn terminal_name(request: &Frame) -> Result<String, Failure> {
+    request
+        .text("terminal")
+        .filter(|name| !name.is_empty())
+        .ok_or_else(|| failure("bad_request", "terminal must be a terminal id"))
 }

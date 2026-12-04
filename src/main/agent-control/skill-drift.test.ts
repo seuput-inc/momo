@@ -120,8 +120,13 @@ function invocations(text: string): string[] {
 describe("the CLI the momo skill teaches is the real one", () => {
 	it("reads the command table", () => {
 		expect(cli.size).toBeGreaterThan(15);
-		expect(cli.get("send")).toEqual(new Set(["text-file", "request-id", "force", "wait", "until", "timeout"]));
+		expect(cli.get("send")).toEqual(
+			new Set(["text-file", "request-id", "retry-request", "force", "wait", "until", "timeout"]),
+		);
+		expect(cli.get("read")).toEqual(new Set(["limit", "before", "cursor", "after"]));
 		expect(actions.get("worktree")).toEqual(["ps", "show"]);
+		expect(actions.get("request")).toEqual(["show"]);
+		expect(actions.get("terminal")).toEqual(["list", "read", "wait"]);
 		expect(actions.get("skills")).toEqual(["list", "get"]);
 	});
 

@@ -84,7 +84,7 @@ const GLOBAL_FLAGS: &[&str] = &["--json", "--socket", "--caller", "--help"];
 fn socket_exit_codes() -> Value {
     json!({
         "0": "ok",
-        "1": "failed (tool error, agent_blocked, agent_prompt_stalled, timeout, session_gone, events_lost, not_found, ambiguous)",
+        "1": "failed (tool error, agent_blocked, agent_prompt_stalled, timeout, session_gone, events_lost, not_found, ambiguous, request_conflict, request_unknown, request_expired, terminal_closed, disconnected)",
         "2": "usage",
         "3": "Momo not running or refused (reason app_not_running, control_off, socket_denied)",
     })

@@ -70,6 +70,52 @@ export async function readTabTerminals(
 	const owner = `${tab.webContentsId}:${tab.tabId}`;
 	return owners.has(owner) ? readTerminalOutput(owner, tab.cwd, read) : null;
 }
+/** What the control socket's read-only `momo terminal` asks: one tab's terminals or all, with output from `offsets`. */
+export interface AgentTerminalsQuery {
+	tab?: string | null;
+	offsets?: Record<string, number>;
+}
+
+/**
+ * This computer's terminals of the tabs agents may see (`tabs`: hidden ones never come), for the core's read-only
+ * `momo terminal`. A terminal is never started, written or closed here; an id in `offsets` also returns its output
+ * from that offset. Paired devices' tabs and the scratch terminal are none of these.
+ */
+export async function agentTerminals(
+	tabs: readonly { tabId: string; title: string }[],
+	query: AgentTerminalsQuery,
+	/** Test seams: the owners whose terminals run, and how one is asked. */
+	seams: { owners?: Iterable<string>; request?: typeof terminalRequest } = {},
+): Promise<{ host: string; terminals: unknown[] }> {
+	const request = seams.request ?? terminalRequest;
+	const titles = new Map(tabs.map(tab => [tab.tabId, tab.title]));
+	const offsets = query.offsets ?? {};
+	const terminals: unknown[] = [];
+	for (const owner of [...(seams.owners ?? owners)]) {
+		const tab = owner.slice(owner.indexOf(":") + 1);
+		const title = titles.get(tab);
+		if (title === undefined || (query.tab && query.tab !== tab)) continue;
+		const rows = await request(owner, os.homedir(), { action: "list", offsets }, {});
+		for (const row of rows) {
+			terminals.push({
+				terminal: row.id,
+				tab,
+				sessionTitle: title,
+				name: row.title ?? null,
+				shell: row.shell ?? null,
+				exited: row.exited,
+				exitCode: row.exitCode ?? null,
+				error: row.error ?? null,
+				offset: row.offset,
+				// A lone surrogate is no JSON string the core reads.
+				output: (row.output ?? "").toWellFormed(),
+				gap: row.gap === true,
+			});
+		}
+	}
+	return { host: stockHelperHost(), terminals };
+}
+
 export interface TerminalIpcPortCall {
 	args?: unknown[];
 	caller?: {

@@ -103,6 +103,15 @@ export class TestBackend implements ControlBackend {
 		return outcome;
 	}
 
+	/** The rows `terminals` answers, as main lists this computer's terminals; every query it was asked, in order. */
+	terminalRows: unknown[] = [];
+	readonly terminalQueries: unknown[] = [];
+
+	async terminals(_caller: OutsideCaller, query: unknown): Promise<unknown> {
+		this.terminalQueries.push(query);
+		return { host: "test", terminals: this.terminalRows };
+	}
+
 	async resolve(_caller: OutsideCaller, name: string): Promise<SessionStatus> {
 		this.resolved.push(name);
 		this.#changes.notify();

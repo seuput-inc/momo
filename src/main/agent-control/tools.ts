@@ -358,6 +358,11 @@ export const AGENT_CONTROL_DEFINITIONS: readonly HostToolDefinition[] = [
 					description:
 						"The cursor a previous page returned, for the page before it. A cursor the session has outgrown (it wrote more since, or its tab closed) returns its newest page instead, saying so.",
 				},
+				after: {
+					type: "string",
+					description:
+						"Read forward instead (not with before): 0 from the first message, end from now on, or the nextCursor a forward read returned. Answers JSON with items, nextCursor, state, stopReason and exitReason; rolledOver says messages were skipped or the cursor's source changed.",
+				},
 			},
 			required: ["session"],
 			additionalProperties: false,
@@ -1191,8 +1196,12 @@ export const ARGS = {
 			session: sessionArg,
 			limit: z.number().int().min(1).max(READ_MAX_MESSAGES).optional(),
 			before: z.string().min(1).max(500).optional(),
+			after: z.string().min(1).max(500).optional(),
 		})
-		.strict(),
+		.strict()
+		.refine(args => args.before === undefined || args.after === undefined, {
+			message: "give before or after, not both",
+		}),
 	[T.answer]: z
 		.object({
 			session: sessionArg,

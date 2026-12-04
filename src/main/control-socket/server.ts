@@ -40,6 +40,7 @@ export class SocketInUse extends Error {
 type Ask = { server: number } & (
 	| { kind: "run"; call: number; caller: OutsideCaller; tool: string; args?: unknown }
 	| { kind: "resolve"; call: number; caller: OutsideCaller; name: string }
+	| { kind: "terminals"; call: number; caller: OutsideCaller; query?: unknown }
 	| { kind: "release"; caller: OutsideCaller }
 	| { kind: "watch"; on: boolean }
 	| { kind: "poll" }
@@ -160,11 +161,16 @@ export class ControlServer {
 		const epoch = this.#epoch;
 		switch (ask.kind) {
 			case "run":
-			case "resolve": {
+			case "resolve":
+			case "terminals": {
 				this.#callers.set(ask.caller.id, ask.caller);
 				const began = this.#sequence;
-				const answer = async (): Promise<unknown> =>
-					ask.kind === "run" ? backend.run(ask.caller, ask.tool, ask.args) : backend.resolve(ask.caller, ask.name);
+				const answer = async (): Promise<unknown> => {
+					if (ask.kind === "run") return backend.run(ask.caller, ask.tool, ask.args);
+					if (ask.kind === "resolve") return backend.resolve(ask.caller, ask.name);
+					if (!backend.terminals) throw new Error("Terminals cannot be read here.");
+					return backend.terminals(ask.caller, ask.query);
+				};
 				void answer().then(
 					value => {
 						if (epoch === this.#epoch) this.#push({ kind: "reply", call: ask.call, began, ok: true, value });

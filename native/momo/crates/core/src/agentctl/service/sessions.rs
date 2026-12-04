@@ -10,6 +10,7 @@
 //! Already shared (not ported again): `find`, `open`, `join`, `when_ready`, `reach`, `reach_tab`, `session_state`,
 //! `state_line`, `with_pickup`, `opened_by`, `open_elsewhere`, `devices_line`, `refuse_in_use`, `folder_gone`.
 
+mod follow;
 mod open;
 mod stop;
 #[cfg(test)]
@@ -842,6 +843,7 @@ impl AgentControl {
             ..target.clone()
         };
         self.refuse_hidden(target, &nobody)?;
+        let after = after_of(args)?;
         if !target.status.is_up() {
             // A tab with no omp (deferred after a relaunch, asleep): its saved file on the computer it runs on
             // answers, and nothing starts it.
@@ -850,12 +852,19 @@ impl AgentControl {
                 .as_deref()
                 .filter(|path| !path.is_empty())
             {
-                return self.read_stored(&self.tab_row(target, path), args).await;
+                let row = self.tab_row(target, path);
+                return match &after {
+                    Some(cursor) => self.follow_stored(&row, args, cursor, Some(target)).await,
+                    None => self.read_stored(&row, args).await,
+                };
             }
             return fail(format!(
                 "{} has not started; there is no transcript to read yet.",
                 label(target)
             ));
+        }
+        if let Some(cursor) = &after {
+            return self.follow_live(target, args, cursor).await;
         }
         let limit = args.limit.unwrap_or(READ_DEFAULT_MESSAGES);
         let ask = |cursor: Option<&str>| {
@@ -865,22 +874,7 @@ impl AgentControl {
                 }
                 _ => json!({ "type": "get_transcript_page", "fromEnd": true, "limit": limit }),
             };
-            self.over_link(target.device.as_deref(), move || {
-                let command = command.clone();
-                async move {
-                    let response = self
-                        .host
-                        .command(&target.tab_id, &command, Deadline::Ms(30_000))
-                        .await?;
-                    if !response.success && response.code.as_deref() == Some("remote_offline") {
-                        return Err(super::fail::Fail::other(format!(
-                            "[remote_offline] {}",
-                            response.error.as_deref().unwrap_or("undefined")
-                        )));
-                    }
-                    Ok(response)
-                }
-            })
+            self.transcript_command(target, command)
         };
         let mut response = ask(args.before.as_deref()).await?;
         // A cursor names a page of the transcript as it was: one more message since makes it stale
@@ -916,24 +910,10 @@ impl AgentControl {
         row: &StoredSession,
         args: &ReadArgs,
     ) -> R<String> {
-        if row.hidden {
-            return fail("The user hid this session from other agents.");
+        if let Some(cursor) = after_of(args)? {
+            return self.follow_stored(row, args, &cursor, None).await;
         }
-        let (messages, now) = tokio::join!(
-            self.over_link(row.device.as_deref(), || self.host.stored_messages(row)),
-            async {
-                if row.tab_id.is_some() {
-                    row.clone()
-                } else {
-                    self.current_row(row).await
-                }
-            }
-        );
-        let messages = messages?;
-        // The row a closed tab's id resolved to says what was true when it closed; the list says what is true now.
-        if now.hidden {
-            return fail("The user hid this session from other agents.");
-        }
+        let (messages, _, open) = self.stored_read(row).await?;
         let limit = args.limit.unwrap_or(READ_DEFAULT_MESSAGES);
         let asked: Option<f64> = args
             .before
@@ -950,24 +930,6 @@ impl AgentControl {
             _ => messages.len(),
         };
         let start = end.saturating_sub(limit);
-        let open = match &now.tab_id {
-            Some(tab_id) => format!("open in tab {tab_id}"),
-            None => {
-                let step = if now.elsewhere.as_ref().and_then(|open| open.work)
-                    == Some(super::types::StoredWork::Turn)
-                {
-                    current_step(&messages)
-                } else {
-                    None
-                };
-                let text = open_elsewhere_text(&now, step.as_deref());
-                if text.is_empty() {
-                    "not open".to_owned()
-                } else {
-                    text
-                }
-            }
-        };
         let title = format!(
             "\"{}\" (saved{}, {open})",
             one_line(&stored_title(row), 80),
@@ -988,6 +950,88 @@ impl AgentControl {
                 .as_deref(),
         ))
     }
+
+    /// One `get_transcript_page` of an open tab, over the link when a paired device runs it.
+    pub(in crate::agentctl::service) async fn transcript_command(
+        &self,
+        target: &ControlTab,
+        command: serde_json::Value,
+    ) -> R<super::types::RpcResponse> {
+        self.over_link(target.device.as_deref(), move || {
+            let command = command.clone();
+            async move {
+                let response = self
+                    .host
+                    .command(&target.tab_id, &command, Deadline::Ms(30_000))
+                    .await?;
+                if !response.success && response.code.as_deref() == Some("remote_offline") {
+                    return Err(super::fail::Fail::other(format!(
+                        "[remote_offline] {}",
+                        response.error.as_deref().unwrap_or("undefined")
+                    )));
+                }
+                Ok(response)
+            }
+        })
+        .await
+    }
+
+    /// A saved session's messages, the row as the list says it is now, and where it is open. Refuses a hidden one.
+    pub(in crate::agentctl::service) async fn stored_read(
+        &self,
+        row: &StoredSession,
+    ) -> R<(Vec<super::types::AgentMessage>, StoredSession, String)> {
+        if row.hidden {
+            return fail("The user hid this session from other agents.");
+        }
+        let (messages, now) = tokio::join!(
+            self.over_link(row.device.as_deref(), || self.host.stored_messages(row)),
+            async {
+                if row.tab_id.is_some() {
+                    row.clone()
+                } else {
+                    self.current_row(row).await
+                }
+            }
+        );
+        let messages = messages?;
+        // The row a closed tab's id resolved to says what was true when it closed; the list says what is true now.
+        if now.hidden {
+            return fail("The user hid this session from other agents.");
+        }
+        let open = match &now.tab_id {
+            Some(tab_id) => format!("open in tab {tab_id}"),
+            None => {
+                let step = if now.elsewhere.as_ref().and_then(|open| open.work)
+                    == Some(super::types::StoredWork::Turn)
+                {
+                    current_step(&messages)
+                } else {
+                    None
+                };
+                let text = open_elsewhere_text(&now, step.as_deref());
+                if text.is_empty() {
+                    "not open".to_owned()
+                } else {
+                    text
+                }
+            }
+        };
+        Ok((messages, now, open))
+    }
+}
+
+/// The forward cursor a read asks for; `before` and `after` page in opposite directions and never go together.
+fn after_of(args: &ReadArgs) -> R<Option<follow::Cursor>> {
+    let Some(after) = args.after.as_deref() else {
+        return Ok(None);
+    };
+    if args.before.is_some() {
+        return fail(
+            "Pass before or after, not both: before pages back from a cursor, after reads forward from one.",
+        );
+    }
+    follow::parse_cursor(after).map(Some)
 }
 
 /// The TCP ports each of `tabs`' processes on this computer listen on, by process tag, ascending. A scan that fails

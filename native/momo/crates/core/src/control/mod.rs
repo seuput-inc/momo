@@ -22,7 +22,9 @@ mod frame;
 pub(crate) mod js;
 mod link;
 mod listen;
+pub(crate) mod requests;
 mod router;
+mod terminals;
 #[cfg(test)]
 mod tests;
 
@@ -314,6 +316,8 @@ struct AskEvent<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     name: Option<&'a RawValue>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    query: Option<&'a RawValue>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     on: Option<bool>,
 }
 
@@ -326,6 +330,7 @@ fn ask_event(server: u64, ask: &Ask) -> AskEvent<'_> {
         tool: None,
         args: None,
         name: None,
+        query: None,
         on: None,
     };
     match ask {
@@ -346,6 +351,16 @@ fn ask_event(server: u64, ask: &Ask) -> AskEvent<'_> {
             event.call = Some(*call);
             event.caller = Some(caller);
             event.name = Some(name);
+        }
+        Ask::Terminals {
+            call,
+            caller,
+            query,
+        } => {
+            event.kind = "terminals";
+            event.call = Some(*call);
+            event.caller = Some(caller);
+            event.query = Some(query);
         }
         Ask::Release { caller } => {
             event.kind = "release";
@@ -381,6 +396,12 @@ async fn listen(call: Call) -> Result<Reply, Fault> {
         let events = events.clone();
         move |ask| events.send("control", &ask_event(server, &ask))
     });
+    // The request journal lives beside the endpoint it serves, in the user's own control folder.
+    if let Some(publish) = &params.publish {
+        let dir = publish.dir.clone();
+        let requests = blocking(move || Ok(requests::Requests::in_dir(&dir))).await?;
+        link.keep_requests(requests);
+    }
     // Registered before the bind: a connection can ask main something as soon as the listener takes it, and main's
     // push answering it must find this link, or it is dropped with its number and every later push waits for it.
     {

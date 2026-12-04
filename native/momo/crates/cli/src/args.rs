@@ -90,6 +90,8 @@ pub enum Render {
         selector: String,
         device: Option<String>,
     },
+    /// `read --cursor`: the tool's JSON page as lines, or the document itself with `--json`.
+    Forward,
 }
 
 /// `-` was given: `run` reads stdin and puts it at `path` of the body (parsed as JSON when `json`).
@@ -307,6 +309,7 @@ fn build_open(p: &Parsed) -> Result<Built, String> {
     let mut a = p.args(&[
         "folder", "device", "model", "mode", "reopen", "restore", "show",
     ]);
+    let request = request_id(p);
     let (branch, base) = (p.str("branch"), p.str("base"));
     if branch.is_some() || base.is_some() {
         let mut worktree = Map::new();
@@ -320,12 +323,16 @@ fn build_open(p: &Parsed) -> Result<Built, String> {
     } else if p.bool("worktree") {
         a.insert("worktree".into(), true.into());
     }
-    Ok(text_arg(
-        p.pos(0),
-        "momo_session_open",
-        a,
-        &["args", "message"],
-    ))
+    let mut built = text_arg(p.pos(0), "momo_session_open", a, &["args", "message"]);
+    if let Some(id) = request {
+        built.body.insert("requestId".into(), id.into());
+    }
+    Ok(built)
+}
+
+/// `--request-id ID` or its alias `--retry-request ID`: one id names one open or send, run at most once.
+fn request_id(p: &Parsed) -> Option<&str> {
+    p.str("request-id").or(p.str("retry-request"))
 }
 
 fn wait_fields(out: &mut Map<String, Value>, until: Option<&str>, timeout: Option<f64>) {
@@ -354,7 +361,7 @@ fn build_send(p: &Parsed) -> Result<Built, String> {
         }
         .into(),
     );
-    if let Some(id) = p.str("request-id") {
+    if let Some(id) = request_id(p) {
         b.insert("requestId".into(), id.into());
     }
     if p.bool("force") {
@@ -406,7 +413,63 @@ fn build_result(p: &Parsed) -> Result<Built, String> {
 fn build_read(p: &Parsed) -> Result<Built, String> {
     let mut a = session(p);
     p.args_into(&mut a, &["limit", "before"]);
-    Ok(tool("momo_session_read", a))
+    let Some(after) = p.str("cursor").or(p.str("after")) else {
+        return Ok(tool("momo_session_read", a));
+    };
+    a.insert("after".into(), after.into());
+    let mut built = tool("momo_session_read", a);
+    built.render = Render::Forward;
+    Ok(built)
+}
+
+/// `request show ID`: what a `--request-id` did.
+fn build_request(p: &Parsed) -> Result<Built, String> {
+    let action = p.pos(0).unwrap_or_default();
+    one_of(Some(action), REQUEST_ACTIONS, "action")?;
+    action_shape(p, "request", &["ID"], &[])?;
+    Ok(Built::of(body(json!({
+        "method": "request",
+        "action": action,
+        "requestId": p.pos(1).unwrap_or_default(),
+    }))))
+}
+
+pub const REQUEST_ACTIONS: &[&str] = &["show"];
+pub const TERMINAL_ACTIONS: &[&str] = &["list", "read", "wait"];
+
+/// `terminal list|read|wait`: this computer's terminals, read only.
+fn build_terminal(p: &Parsed) -> Result<Built, String> {
+    let action = p.pos(0).unwrap_or_default();
+    one_of(Some(action), TERMINAL_ACTIONS, "action")?;
+    let mut b = Map::new();
+    b.insert("method".into(), "terminal".into());
+    b.insert("action".into(), action.into());
+    match action {
+        "list" => action_shape(p, "terminal", &[], &["session", "device"])?,
+        "read" => action_shape(p, "terminal", &["ID"], &["cursor", "lines", "device"])?,
+        _ => {
+            action_shape(p, "terminal", &["ID"], &["for", "timeout", "device"])?;
+            one_of(p.str("for"), &["exit"], "for")?;
+        }
+    }
+    if let Some(id) = p.pos(1) {
+        b.insert("terminal".into(), id.into());
+    }
+    for flag in ["session", "device", "for"] {
+        if let Some(value) = p.str(flag) {
+            b.insert(flag.into(), value.into());
+        }
+    }
+    if let Some(cursor) = p.num("cursor") {
+        b.insert("cursor".into(), to_json(cursor));
+    }
+    if let Some(lines) = p.num("lines") {
+        b.insert("lines".into(), to_json(lines));
+    }
+    if let Some(timeout) = p.num("timeout") {
+        b.insert("timeoutMs".into(), to_json(timeout * 1000.0));
+    }
+    Ok(Built::of(b))
 }
 
 fn build_answer(p: &Parsed) -> Result<Built, String> {
@@ -946,7 +1009,7 @@ pub static SPECS: &[Spec] = &[
     },
     Spec {
         name: "open",
-        usage: "open [MESSAGE|-] [--prompt-file PATH|-] [--folder F] [--device D] [--model M] [--mode goal] [--worktree [--branch B] [--base REF]] [--reopen ID [--restore]] [--show background|focus|split-right|split-down]",
+        usage: "open [MESSAGE|-] [--prompt-file PATH|-] [--folder F] [--device D] [--model M] [--mode goal] [--worktree [--branch B] [--base REF]] [--reopen ID [--restore]] [--show background|focus|split-right|split-down] [--request-id ID | --retry-request ID]",
         summary: "Open a session (momo_session_open); MESSAGE `-` reads stdin.",
         flags: &[
             ("folder", S),
@@ -960,6 +1023,8 @@ pub static SPECS: &[Spec] = &[
             ("restore", B),
             ("show", S),
             ("prompt-file", S),
+            ("request-id", S),
+            ("retry-request", S),
         ],
         min: 0,
         max: 1,
@@ -974,14 +1039,15 @@ pub static SPECS: &[Spec] = &[
             Replaces::Positional(0, "MESSAGE"),
             &["args", "message"],
         )],
-        exclusive: &[],
+        exclusive: &[("request-id", "retry-request")],
     },
     Spec {
         name: "send",
-        usage: "send SESSION MESSAGE|- [--text-file PATH|-] [--request-id ID] [--force] [--wait] [--until idle|blocked|done|any] [--timeout SECONDS]",
+        usage: "send SESSION MESSAGE|- [--text-file PATH|-] [--request-id ID | --retry-request ID] [--force] [--wait] [--until idle|blocked|done|any] [--timeout SECONDS]",
         summary: "Message a session; --wait returns after its turn. Refused while it waits on the person unless --force.",
         flags: &[
             ("request-id", S),
+            ("retry-request", S),
             ("force", B),
             ("wait", B),
             ("until", S),
@@ -1001,7 +1067,7 @@ pub static SPECS: &[Spec] = &[
             Replaces::Positional(1, "MESSAGE"),
             &["message"],
         )],
-        exclusive: &[],
+        exclusive: &[("request-id", "retry-request")],
     },
     Spec {
         name: "wait",
@@ -1053,9 +1119,9 @@ pub static SPECS: &[Spec] = &[
     },
     Spec {
         name: "read",
-        usage: "read SESSION [--limit N] [--before CURSOR]",
-        summary: "Read a session's transcript, newest first (momo_session_read).",
-        flags: &[("limit", N), ("before", S)],
+        usage: "read SESSION [--limit N] [--before CURSOR | --cursor CURSOR]",
+        summary: "Read a session's transcript, newest first (momo_session_read); --cursor (alias --after) reads forward from 0, end or a nextCursor, each message once.",
+        flags: &[("limit", N), ("before", S), ("cursor", S), ("after", S)],
         min: 1,
         max: 1,
         build: build_read,
@@ -1064,6 +1130,49 @@ pub static SPECS: &[Spec] = &[
         positionals: &["SESSION"],
         actions: &[],
         aliases: &[],
+        files: &[],
+        exclusive: &[
+            ("cursor", "after"),
+            ("before", "cursor"),
+            ("before", "after"),
+        ],
+    },
+    Spec {
+        name: "request",
+        usage: "request show ID",
+        summary: "What an open or send under --request-id did: completed, in_progress, failed or expired, with its receipt (this caller's ids only).",
+        flags: &[],
+        min: 1,
+        max: 2,
+        build: build_request,
+        scope: OutsideCli,
+        tool: "",
+        positionals: &["show", "[ID]"],
+        actions: REQUEST_ACTIONS,
+        aliases: &[],
+        files: &[],
+        exclusive: &[],
+    },
+    Spec {
+        name: "terminal",
+        usage: "terminal list|read|wait [ID] [--session S] [--device local] [--cursor N] [--lines N] [--for exit] [--timeout SECONDS]",
+        summary: "This computer's terminals of the sessions you can see, read only: list them, read one forward from --cursor, or wait for it to exit (timeout, close and exit answer apart).",
+        flags: &[
+            ("session", S),
+            ("device", S),
+            ("cursor", N),
+            ("lines", N),
+            ("for", S),
+            ("timeout", N),
+        ],
+        min: 1,
+        max: 2,
+        build: build_terminal,
+        scope: OutsideCli,
+        tool: "",
+        positionals: &["list|read|wait", "[ID]"],
+        actions: TERMINAL_ACTIONS,
+        aliases: &["terminals"],
         files: &[],
         exclusive: &[],
     },
@@ -1459,7 +1568,7 @@ pub fn help_text(topic: Option<&str>) -> String {
     }
     out.push_str("  help      `momo help <command>` shows a command's flags.\n\n");
     out.push_str("A message argument of `-` reads it from stdin; --prompt-file, --text-file and --body-file read it from a UTF-8\nfile (or `-`), the safe way from PowerShell. --json prints the raw result (or {ok:false,error} with nextSteps) as JSON.\n");
-    out.push_str("Exit codes: 0 ok, 1 failed (tool error, agent_blocked, timeout, session_gone, events_lost), 2 usage, 3 Momo not running or refused.\n");
+    out.push_str("Exit codes: 0 ok, 1 failed (tool error, agent_blocked, timeout, session_gone, events_lost, request_conflict, terminal_closed), 2 usage, 3 Momo not running or refused.\n");
     out
 }
 

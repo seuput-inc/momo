@@ -583,6 +583,152 @@ async fn a_saved_session_reads_from_its_file_and_restarts_from_a_cursor_past_its
 }
 
 #[tokio::test]
+async fn a_forward_read_of_an_open_session_walks_back_to_its_cursor_and_never_repeats() {
+    let (control, _) = rig(
+        7_380,
+        vec![tab("a", "/s/x_1.jsonl"), tab("b", "/s/y_2.jsonl")],
+        json!({}),
+        |method, args| match method {
+            "command" if args["command"]["type"] == "get_transcript_page" => {
+                let page = if args["command"]["cursor"] == "back" {
+                    json!({ "messages": [
+                        { "role": "user", "content": "m0" }, { "role": "assistant", "content": "m1" }
+                    ], "totalMessages": 4, "startIndex": 0 })
+                } else {
+                    json!({ "messages": [
+                        { "role": "user", "content": "m2" },
+                        { "role": "assistant", "content": "m3", "stopReason": "stop" }
+                    ], "totalMessages": 4, "startIndex": 2, "prevCursor": "back" })
+                };
+                Ok(json!({ "success": true, "data": page }))
+            }
+            other => main_of(other, args),
+        },
+    );
+    let read = |args: Value| {
+        let control = &control;
+        async move {
+            let outcome = control.run("a", "momo_session_read", args, None).await;
+            assert!(!outcome.is_error, "{}", outcome.text);
+            serde_json::from_str::<Value>(&outcome.text).unwrap()
+        }
+    };
+    let first = read(json!({ "session": "b", "after": "0", "limit": 3 })).await;
+    let texts: Vec<&str> = first["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item["text"].as_str().unwrap())
+        .collect();
+    assert_eq!(texts.len(), 3);
+    assert!(
+        texts[0].contains("m0") && texts[2].contains("m2"),
+        "{texts:?}"
+    );
+    assert_eq!(first["source"], "live");
+    assert_eq!(first["truncated"], true);
+    assert_eq!(first["rolledOver"], false);
+    assert_eq!(first["state"], "idle");
+    assert_eq!(first["stopReason"], "stop");
+    assert_eq!(first["exitReason"], Value::Null);
+    let next = first["nextCursor"].as_str().unwrap().to_owned();
+    assert!(next.starts_with("l3."), "{next}");
+    let second = read(json!({ "session": "b", "after": next })).await;
+    assert_eq!(second["items"].as_array().unwrap().len(), 1);
+    assert_eq!(second["items"][0]["index"], 3);
+    assert_eq!(second["truncated"], false);
+
+    let both = control
+        .run(
+            "a",
+            "momo_session_read",
+            json!({ "session": "b", "after": "0", "before": "x" }),
+            None,
+        )
+        .await;
+    assert!(
+        both.is_error && both.text.contains("not both"),
+        "{}",
+        both.text
+    );
+    let bad = control
+        .run(
+            "a",
+            "momo_session_read",
+            json!({ "session": "b", "after": "nope" }),
+            None,
+        )
+        .await;
+    assert!(
+        bad.is_error && bad.text.contains("is no read cursor"),
+        "{}",
+        bad.text
+    );
+    control.host.port().close();
+}
+
+#[tokio::test]
+async fn a_forward_read_of_a_saved_session_says_a_live_cursor_was_released_and_hides_hidden_ones() {
+    let row = json!({ "id": "sid", "path": "/s/z_sid.jsonl", "title": "Old", "cwd": "/w", "modified": "2026-11-01", "messages": 2, "status": "idle" });
+    let hidden = json!({ "id": "hid", "path": "/s/h_hid.jsonl", "title": "Secret", "cwd": "/w", "modified": "2026-11-01", "messages": 1, "status": "idle", "hidden": true });
+    let listed = json!([row, hidden]);
+    let (control, _) = rig(
+        7_381,
+        vec![tab("a", "/s/x_1.jsonl")],
+        json!({}),
+        move |method, args| match method {
+            "stored" => Ok(listed.clone()),
+            "storedMessages" => Ok(json!([
+                { "role": "user", "content": "one" },
+                { "role": "assistant", "content": "two" }
+            ])),
+            other => main_of(other, args),
+        },
+    );
+    let outcome = control
+        .run(
+            "a",
+            "momo_session_read",
+            json!({ "session": "sid", "after": "0" }),
+            None,
+        )
+        .await;
+    assert!(!outcome.is_error, "{}", outcome.text);
+    let page: Value = serde_json::from_str(&outcome.text).unwrap();
+    assert_eq!(page["source"], "saved");
+    assert_eq!(page["items"].as_array().unwrap().len(), 2);
+    assert_eq!(page["released"], false);
+    assert_eq!(page["disconnected"], false);
+    assert!(page["nextCursor"].as_str().unwrap().starts_with("s2."));
+
+    // A cursor a live read gave: the tab let go, and only the saved file answers now.
+    let outcome = control
+        .run(
+            "a",
+            "momo_session_read",
+            json!({ "session": "sid", "after": "l1.abcdef01" }),
+            None,
+        )
+        .await;
+    let page: Value = serde_json::from_str(&outcome.text).unwrap();
+    assert_eq!(page["released"], true);
+    assert_eq!(page["rolledOver"], true);
+    assert_eq!(page["sourceChanged"], true);
+
+    let outcome = control
+        .run(
+            "a",
+            "momo_session_read",
+            json!({ "session": "hid", "after": "0" }),
+            None,
+        )
+        .await;
+    assert!(outcome.is_error, "{}", outcome.text);
+    assert!(!outcome.text.contains("one"), "{}", outcome.text);
+    control.host.port().close();
+}
+
+#[tokio::test]
 async fn a_result_without_wait_answers_at_once_and_marks_what_was_collected() {
     let (control, _) = rig(
         7_307,

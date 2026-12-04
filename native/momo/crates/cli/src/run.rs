@@ -173,8 +173,173 @@ fn render(method: &str, result: Option<&Value>) -> String {
             waited(field(result, "waited"))
         ),
         "send" => js_str(field(result, "receipt")),
+        "request" => request_text(result),
+        "terminal" => terminal_text(result),
         _ => stringify(result),
     }
+}
+
+/// `request show` as text: its state, what it did and what to do next.
+fn request_text(result: Option<&Value>) -> String {
+    let get = |key: &str| js_str(field(result, key));
+    let mut out = format!(
+        "request {}: {} ({})",
+        get("requestId"),
+        get("state"),
+        get("action")
+    );
+    if let Some(receipt) = field(result, "receipt").and_then(Value::as_str) {
+        out.push_str(&format!(
+            "\n{receipt}"
+        ));
+    }
+    if let Some(error) = field(result, "error").filter(|error| error.is_object()) {
+        out.push_str(&format!(
+            "\nfailed: {}: {}",
+            js_str(error.get("code")),
+            js_str(error.get("message"))
+        ));
+    }
+    for step in field(result, "nextSteps")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let argv = step.get("argv").and_then(Value::as_array).map(|argv| {
+            argv.iter()
+                .filter_map(Value::as_str)
+                .collect::<Vec<_>>()
+                .join(" ")
+        });
+        match argv {
+            Some(argv) => out.push_str(&format!(
+                "\nnext: {argv} ({})",
+                js_str(step.get("why"))
+            )),
+            None => out.push_str(&format!(
+                "\nnext: {}",
+                js_str(step.get("why"))
+            )),
+        }
+    }
+    out
+}
+
+/// `terminal list|read|wait` as text.
+fn terminal_text(result: Option<&Value>) -> String {
+    let status = |row: &Value| {
+        let code = row.get("exitCode").and_then(Value::as_i64);
+        match (js_str(row.get("status")).as_str(), code) {
+            ("exited", Some(code)) => format!("exited {code}"),
+            ("failed", _) => format!("failed: {}", js_str(row.get("error"))),
+            (status, _) => status.to_owned(),
+        }
+    };
+    if let Some(rows) = field(result, "terminals").and_then(Value::as_array) {
+        if rows.is_empty() {
+            return "No terminals.".into();
+        }
+        return rows
+            .iter()
+            .map(|row| {
+                let name = row
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .or(row.get("shell").and_then(Value::as_str))
+                    .unwrap_or("terminal");
+                format!(
+                    "{}\t{}\t{name}\tsession {} \"{}\"\tcursor {}",
+                    js_str(row.get("id")),
+                    status(row),
+                    js_str(row.get("session")),
+                    one_line(&js_str(row.get("sessionTitle"))),
+                    js_str(row.get("cursor"))
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(
+                "\n",
+            );
+    }
+    let Some(doc) = result else {
+        return "undefined".into();
+    };
+    if let Some(lines) = doc.get("lines").and_then(Value::as_array) {
+        let mut out: Vec<String> = lines.iter().map(|line| js_str(Some(line))).collect();
+        if truthy(doc.get("rolledOver")) {
+            out.insert(
+                0,
+                "(output before this was dropped from the scrollback)".into(),
+            );
+        }
+        out.push(format!(
+            "[{} · next: --cursor {}{}]",
+            status(doc),
+            js_str(doc.get("nextCursor")),
+            if truthy(doc.get("truncated")) {
+                ", more"
+            } else {
+                ""
+            }
+        ));
+        return out.join(
+            "\n",
+        );
+    }
+    format!("terminal {} {}", js_str(doc.get("id")), status(doc))
+}
+
+/// `read --cursor` as text: each message once, then where to read next.
+fn forward_text(doc: &Value) -> String {
+    let mut out = Vec::new();
+    if truthy(doc.get("rolledOver")) {
+        out.push(if truthy(doc.get("sourceChanged")) {
+            "(the cursor was from another copy of this session: from its newest messages)"
+                .to_owned()
+        } else {
+            format!(
+                "(messages were skipped: {} older ones are no longer within reach)",
+                js_str(doc.get("skipped"))
+            )
+        });
+    }
+    for item in doc
+        .get("items")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        out.push(format!(
+            "[{}] {}",
+            js_str(item.get("index")),
+            js_str(item.get("text"))
+        ));
+    }
+    let mut tail = vec![format!("state {}", js_str(doc.get("state")))];
+    if let Some(reason) = doc.get("stopReason").and_then(Value::as_str) {
+        tail.push(format!("stopped: {reason}"));
+    }
+    if truthy(doc.get("disconnected")) {
+        tail.push("its device is offline (no exit)".into());
+    } else if let Some(reason) = doc.get("exitReason").and_then(Value::as_str) {
+        tail.push(format!("exited: {reason}"));
+    }
+    if truthy(doc.get("released")) {
+        tail.push("its omp let go: read from the saved file".into());
+    }
+    out.push(format!(
+        "[{} · next: --cursor {}{}]",
+        tail.join(", "),
+        js_str(doc.get("nextCursor")),
+        if truthy(doc.get("truncated")) {
+            ", more"
+        } else {
+            ""
+        }
+    ));
+    out.join(
+        "\n",
+    )
 }
 
 fn set_path(target: &mut Map<String, Value>, path: &[&str], value: Value) {
@@ -197,9 +362,9 @@ fn set_path(target: &mut Map<String, Value>, path: &[&str], value: Value) {
 
 /// The error path: `{ok:false,error}` on stdout with `--json`, `code: message` on stderr. The error keeps Momo's
 /// `code` and `message` as they were and always carries `reason` and `nextSteps` (`envelope`).
-fn failure(io: &mut Io, json: bool, error: Option<&Value>, session: Option<&str>) -> i32 {
+fn failure(io: &mut Io, json: bool, error: Option<&Value>, about: &About) -> i32 {
     if json {
-        let shown = json!({ "ok": false, "error": envelope(error, session) });
+        let shown = json!({ "ok": false, "error": envelope(error, about) });
         put(io.stdout, &format!("{shown}\n"));
     }
     let code = field(error, "code");
@@ -219,7 +384,7 @@ fn failure(io: &mut Io, json: bool, error: Option<&Value>, session: Option<&str>
 
 /// `error` as every `--json` refusal shows it: its own fields, plus `reason` (its own, else read from `code`) and
 /// `nextSteps` (its own, else what that code asks of the caller).
-fn envelope(error: Option<&Value>, session: Option<&str>) -> Value {
+fn envelope(error: Option<&Value>, about: &About) -> Value {
     let mut shown = match error {
         Some(Value::Object(map)) => map.clone(),
         _ => Map::new(),
@@ -233,19 +398,117 @@ fn envelope(error: Option<&Value>, session: Option<&str>) -> Value {
     shown
         .entry("message")
         .or_insert_with(|| "Momo refused the request".into());
-    let (reason, next) = explain(&code, session);
+    // A dropped connection keeps its `unavailable` code but asks for other steps than a Momo that is not running.
+    let disconnected = shown.get("reason").and_then(Value::as_str) == Some("disconnected");
+    let (reason, next) = explain(if disconnected { "disconnected" } else { &code }, about);
     shown.entry("reason").or_insert_with(|| reason.into());
     shown.entry("nextSteps").or_insert_with(|| next.into());
     Value::Object(shown)
 }
 
+/// What a refused request was about, for the steps its refusal suggests.
+#[derive(Default)]
+struct About {
+    session: Option<String>,
+    /// Its `--request-id`.
+    request: Option<String>,
+    /// The `--caller` name it said, whose request ids `momo request show` reads (none: the default `cli`).
+    caller: Option<String>,
+}
+
 /// What a refusal's `code` means for the caller: its `reason` and the steps to take next.
-fn explain(code: &str, session: Option<&str>) -> (&'static str, Vec<Value>) {
-    let state = |why: &str| match session {
+fn explain(code: &str, about: &About) -> (&'static str, Vec<Value>) {
+    let state = |why: &str| match about.session.as_deref() {
         Some(session) => next_step(&["momo", "state", session], why),
         None => next_step(&["momo", "sessions", "--json"], why),
     };
+    let show = |why: &str| {
+        about.request.as_deref().map(|id| {
+            let mut argv = vec!["momo", "request", "show", id];
+            if let Some(caller) = about.caller.as_deref() {
+                argv.extend(["--caller", caller]);
+            }
+            argv.push("--json");
+            next_step(&argv, why)
+        })
+    };
+    let terminals = || {
+        next_step(
+            &["momo", "terminal", "list", "--json"],
+            "The terminals you can read.",
+        )
+    };
     match code {
+        "request_conflict" => (
+            "request_conflict",
+            show("What that request id already did.")
+                .into_iter()
+                .chain([next_step(
+                    &[],
+                    "A request id names one request: use a new --request-id for a different message or target.",
+                )])
+                .collect(),
+        ),
+        "request_in_progress" => (
+            "request_in_progress",
+            show("Whether it finished; nothing runs twice under one id.")
+                .into_iter()
+                .collect(),
+        ),
+        "request_failed" => (
+            "request_failed",
+            show("How it failed.")
+                .into_iter()
+                .chain([next_step(
+                    &[],
+                    "It never runs again under this id: fix the cause, then retry with a new --request-id.",
+                )])
+                .collect(),
+        ),
+        "request_outcome_unknown" => (
+            "request_outcome_unknown",
+            vec![state(
+                "Momo stopped before it learned how the request ended: read the session before retrying with a new --request-id.",
+            )],
+        ),
+        "request_expired" => (
+            "request_expired",
+            vec![state(
+                "Momo no longer keeps what that request did: read the session before sending again under a new --request-id.",
+            )],
+        ),
+        "request_unknown" => (
+            "request_unknown",
+            vec![next_step(
+                &[],
+                "No request of this caller has that id: request ids belong to the --caller name that sent them.",
+            )],
+        ),
+        "disconnected" => (
+            "disconnected",
+            show("Whether the request ran before the connection dropped (this is no exit and no timeout).")
+                .into_iter()
+                .chain([state(
+                    "The connection dropped before Momo answered (no exit, no timeout): read the state before retrying one that changes something.",
+                )])
+                .collect(),
+        ),
+        "terminal_not_found" | "ambiguous_selector" => (
+            if code == "terminal_not_found" {
+                "terminal_not_found"
+            } else {
+                "ambiguous_selector"
+            },
+            vec![terminals()],
+        ),
+        "terminal_closed" => ("terminal_closed", vec![terminals()]),
+        "device_unsupported" => (
+            "device_unsupported",
+            vec![next_step(
+                &[],
+                "Only this computer's terminals are read from the CLI; another device's are read there.",
+            )],
+        ),
         "agent_blocked" => (
             "agent_blocked",
             vec![
@@ -598,12 +861,22 @@ pub fn run(argv: &[String], io: &mut Io) -> i32 {
         return offline(&command, &body, io);
     }
 
-    let session = session_of(&body);
+    let about = About {
+        session: session_of(&body),
+        request: body
+            .get("requestId")
+            .and_then(Value::as_str)
+            .filter(|id| !id.is_empty())
+            .map(str::to_owned),
+        caller: caller_name(&command, io)
+            .filter(|name| *name != "cli")
+            .map(str::to_owned),
+    };
     let mut conn = match connect(&command, io) {
         Ok(conn) => conn,
         Err(Opened::Refused(refused)) => return not_running(io, command.json, &refused),
         Err(Opened::HelloFailed(response)) => {
-            return failure(io, command.json, response.get("error"), None);
+            return failure(io, command.json, response.get("error"), &About::default());
         }
     };
     let method = body
@@ -627,7 +900,7 @@ pub fn run(argv: &[String], io: &mut Io) -> i32 {
     }
     let response = conn.request(body);
     if !truthy(response.get("ok")) {
-        return failure(io, command.json, response.get("error"), session.as_deref());
+        return failure(io, command.json, response.get("error"), &about);
     }
     let result = response.get("result");
     if method == "tool" && truthy(field(result, "isError")) {
@@ -637,7 +910,7 @@ pub fn run(argv: &[String], io: &mut Io) -> i32 {
             let error = json!({ "code": "tool_error", "message": text });
             let shown = json!({
                 "ok": false,
-                "error": envelope(Some(&error), session.as_deref()),
+                "error": envelope(Some(&error), &about),
                 "text": text,
                 "isError": true,
             });
@@ -645,6 +918,25 @@ pub fn run(argv: &[String], io: &mut Io) -> i32 {
         }
         put(io.stderr, &line(format!("momo: {text}")));
         return EXIT_FAILED;
+    }
+    if command.render == Render::Forward && method == "tool" {
+        let text = js_str(field(result, "text"));
+        let Some(doc) = crate::json::parse(text.as_bytes()).filter(Value::is_object) else {
+            // Momo answered the plain page (an app from before forward reads).
+            put(io.stdout, &line(text));
+            return EXIT_OK;
+        };
+        if command.json {
+            put(
+                io.stdout,
+                &format!(
+                    "{doc}\n"
+                ),
+            );
+        } else {
+            put(io.stdout, &line(forward_text(&doc)));
+        }
+        return EXIT_OK;
     }
     if command.render != Render::Plain && method == "tool" {
         return worktrees(&command, &js_str(field(result, "text")), io);
@@ -836,14 +1128,19 @@ fn connect(command: &RunCommand, io: &Io) -> Result<Conn, Opened> {
     open(&endpoint.path, hello)
 }
 
-/// The endpoint to reach and the hello to say there; reading them needs `io`, the rest does not.
-fn hello_for(command: &RunCommand, io: &Io) -> Result<(crate::endpoint::Endpoint, Frame), Refused> {
-    let endpoint = read_endpoint(command.socket.as_deref(), io).map_err(Refused::of)?;
-    let caller = command
+/// The caller name this run says in its hello (`--caller`, else the environment's), when it is a valid one.
+fn caller_name<'a>(command: &'a RunCommand, io: &'a Io) -> Option<&'a str> {
+    command
         .caller
         .as_deref()
         .or(io.env.get(CONTROL_CALLER_ENV).map(String::as_str))
-        .filter(|name| is_caller_name(name));
+        .filter(|name| is_caller_name(name))
+}
+
+/// The endpoint to reach and the hello to say there; reading them needs `io`, the rest does not.
+fn hello_for(command: &RunCommand, io: &Io) -> Result<(crate::endpoint::Endpoint, Frame), Refused> {
+    let endpoint = read_endpoint(command.socket.as_deref(), io).map_err(Refused::of)?;
+    let caller = caller_name(command, io);
     let mut hello = Map::new();
     hello.insert("method".into(), "hello".into());
     hello.insert("token".into(), endpoint.token.clone().into());
@@ -899,7 +1196,12 @@ fn follow(conn: &mut Conn, body: Frame, command: &RunCommand, io: &mut Io) -> i3
                     "message".into(),
                     (js_str(error.get("message")) + &lost).into(),
                 );
-                return failure(io, command.json, Some(&Value::Object(shown)), None);
+                return failure(
+                    io,
+                    command.json,
+                    Some(&Value::Object(shown)),
+                    &About::default(),
+                );
             }
             let event = frame.get("event");
             let text = if command.json {
@@ -922,14 +1224,14 @@ fn follow(conn: &mut Conn, body: Frame, command: &RunCommand, io: &mut Io) -> i3
         {
             answered = true;
             if !truthy(frame.get("ok")) {
-                return failure(io, command.json, frame.get("error"), None);
+                return failure(io, command.json, frame.get("error"), &About::default());
             }
         }
     }
     put(io.stderr, "momo: Momo closed the connection\n");
     if !answered {
         let response = gone(id.unwrap_or(0));
-        failure(io, command.json, response.get("error"), None);
+        failure(io, command.json, response.get("error"), &About::default());
     }
     EXIT_NOT_RUNNING
 }

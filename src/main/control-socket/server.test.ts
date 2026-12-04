@@ -91,6 +91,65 @@ describe("control socket", () => {
 			expect(hello).toMatchObject({ result: { caller: backend.runs[0]?.caller.id } });
 		});
 
+		it("replays an open with the same request id instead of opening twice, and shows the request", async () => {
+			const { handle, token, backend } = await start();
+			backend.onRun = async () => ({ text: "Opened session s1 in tab s1.", isError: false });
+			const client = await rig.open(handle.socket);
+			client.send({ id: 1, method: "hello", token, protocol: CONTROL_PROTOCOL_VERSION, cwd: userData });
+			await client.next();
+			const open = { method: "tool", tool: "momo_session_open", args: { prompt: "p" }, requestId: "r-1" };
+			client.send({ id: 2, ...open });
+			expect(await client.next()).toMatchObject({ id: 2, ok: true, result: { isError: false, requestId: "r-1" } });
+			client.send({ id: 3, ...open });
+			expect(await client.next()).toMatchObject({ id: 3, ok: true, result: { replayed: true, requestId: "r-1" } });
+			expect(backend.runs).toHaveLength(1);
+			client.send({ id: 4, ...open, args: { prompt: "other" } });
+			expect(await client.next()).toMatchObject({ id: 4, ok: false, error: { code: "request_conflict" } });
+			client.send({ id: 5, method: "request", action: "show", requestId: "r-1" });
+			expect(await client.next()).toMatchObject({
+				id: 5,
+				ok: true,
+				result: { requestId: "r-1", state: "completed", action: "open" },
+			});
+			client.send({ id: 6, method: "request", action: "show", requestId: "nope" });
+			expect(await client.next()).toMatchObject({ id: 6, ok: false, error: { code: "request_unknown" } });
+		});
+
+		it("lists and reads this computer's terminals read only through main", async () => {
+			const { handle, token, backend } = await start();
+			backend.terminalRows = [
+				{ terminal: "pty1", tab: "s1", sessionTitle: "Alpha", exited: false, offset: 6, output: "", gap: false },
+			];
+			const client = await rig.open(handle.socket);
+			client.send({ id: 1, method: "hello", token, protocol: CONTROL_PROTOCOL_VERSION, cwd: userData });
+			await client.next();
+			client.send({ id: 2, method: "terminal", action: "list" });
+			expect(await client.next()).toMatchObject({
+				id: 2,
+				ok: true,
+				result: { terminals: [{ id: "pty1", session: "s1", status: "running", cursor: 6 }] },
+			});
+			expect(backend.terminalQueries).toEqual([{ tab: null, offsets: {} }]);
+			backend.terminalRows = [
+				{
+					terminal: "pty1",
+					tab: "s1",
+					sessionTitle: "Alpha",
+					exited: false,
+					offset: 6,
+					output: "a\nb\n",
+					gap: false,
+				},
+			];
+			client.send({ id: 3, method: "terminal", action: "read", terminal: "pty1", cursor: 2 });
+			expect(await client.next()).toMatchObject({
+				id: 3,
+				ok: true,
+				result: { source: "terminal", nextCursor: 6, rolledOver: false },
+			});
+			expect(backend.runs).toEqual([]);
+		});
+
 		it("falls back to the default caller name and the home folder for a bad name or folder", async () => {
 			const { handle, token, backend } = await start();
 			const client = await rig.open(handle.socket);

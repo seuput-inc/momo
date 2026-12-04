@@ -21,7 +21,9 @@ pub struct Conn {
 
 /// The response a request gets when the connection ends before its answer.
 pub fn gone(id: u64) -> Frame {
-    match json!({ "id": id, "ok": false, "error": { "code": "unavailable", "message": "Momo closed the connection" } })
+    // `disconnected`: the connection dropped mid-request, which says nothing of whether the request ran (no exit, no
+    // timeout).
+    match json!({ "id": id, "ok": false, "error": { "code": "unavailable", "reason": "disconnected", "message": "Momo closed the connection" } })
     {
         Value::Object(map) => map,
         _ => Map::new(),

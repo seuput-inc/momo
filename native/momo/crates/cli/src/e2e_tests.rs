@@ -14,6 +14,9 @@ use crate::run::{Io, run};
 
 type Reply = Box<dyn Fn(&Value) -> Vec<Value> + Send + 'static>;
 
+/// A reply line that makes the fake Momo drop the connection instead of answering.
+const CLOSE: &str = "\u{0}close";
+
 struct Fake {
     dir: PathBuf,
     server: JoinHandle<Vec<Value>>,
@@ -90,6 +93,9 @@ fn serve_with(reply: Reply, hello: bool) -> Fake {
         for text in BufReader::new(stream).lines() {
             let Ok(text) = text else { break };
             for line in answer(&text, &reply, hello, &mut seen) {
+                if line == CLOSE {
+                    return seen;
+                }
                 if writeln!(writer, "{line}").is_err() {
                     break;
                 }
@@ -128,6 +134,9 @@ fn serve_with(reply: Reply, hello: bool) -> Fake {
             let mut seen = Vec::new();
             while let Ok(Some(text)) = lines.next_line().await {
                 for line in answer(&text, &reply, hello, &mut seen) {
+                    if line == CLOSE {
+                        return seen;
+                    }
                     if write
                         .write_all(format!("{line}\n").as_bytes())
                         .await
@@ -842,5 +851,334 @@ fn worktree_ps_lists_and_show_resolves_without_opening_anything() {
             .contains("note: Air (d3) is offline: its checkouts are not listed (partial result)."),
         "{}",
         ran.out
+    );
+}
+
+fn refused(request: &Value, code: &str, message: &str) -> Vec<Value> {
+    vec![json!({ "id": request["id"], "ok": false, "error": { "code": code, "message": message } })]
+}
+
+#[test]
+fn request_ids_ride_on_open_and_send_and_refusals_point_to_request_show() {
+    let fake = serve(Box::new(|request| {
+        answered(
+            request,
+            json!({
+                "text": "Opened session s1 in tab s1. (request r1 was already done; nothing ran again)",
+                "isError": false,
+                "replayed": true,
+                "requestId": "r1",
+            }),
+        )
+    }));
+    let dir = fake.dir.clone();
+    let ran = invoke(&["open", "go", "--retry-request", "r1"], &dir, &dir, &[]);
+    let seen = fake.finish();
+    assert_eq!(ran.code, 0, "{}", ran.err);
+    assert!(ran.out.contains("nothing ran again"), "{}", ran.out);
+    assert_eq!(seen[1]["method"], "tool");
+    assert_eq!(seen[1]["tool"], "momo_session_open");
+    assert_eq!(seen[1]["requestId"], "r1");
+    assert_eq!(seen[1]["args"], json!({ "message": "go" }));
+
+    // A different message under the same id: a conflict, and the way to see what the id already did, as this
+    // caller (ids are per --caller name).
+    let fake = serve(Box::new(|request| {
+        refused(
+            request,
+            "request_conflict",
+            "Request r2 already sent a different message",
+        )
+    }));
+    let dir = fake.dir.clone();
+    let ran = invoke(
+        &[
+            "send",
+            "s1",
+            "other",
+            "--request-id",
+            "r2",
+            "--caller",
+            "bot",
+            "--json",
+        ],
+        &dir,
+        &dir,
+        &[],
+    );
+    let seen = fake.finish();
+    assert_eq!(ran.code, 1);
+    assert_eq!(seen[0]["caller"], "bot");
+    assert_eq!(seen[1]["requestId"], "r2");
+    let error = &ran.json()["error"];
+    assert_eq!(error["code"], "request_conflict");
+    assert_eq!(error["reason"], "request_conflict");
+    assert_eq!(
+        error["nextSteps"][0]["argv"],
+        json!(["momo", "request", "show", "r2", "--caller", "bot", "--json"])
+    );
+
+    // One id flag at a time, refused before any socket.
+    let none = fresh_dir("request-flags");
+    let ran = invoke(
+        &[
+            "send",
+            "s1",
+            "hi",
+            "--request-id",
+            "a",
+            "--retry-request",
+            "b",
+        ],
+        &none,
+        &none,
+        &[],
+    );
+    assert_eq!(ran.code, 2, "{}", ran.err);
+}
+
+#[test]
+fn request_show_tells_completed_expired_and_unknown_apart() {
+    let fake = serve(Box::new(|request| {
+        answered(
+            request,
+            json!({
+                "requestId": "r1",
+                "state": "completed",
+                "action": "send",
+                "receipt": "Sent to s1.",
+                "nextSteps": [{ "argv": ["momo", "state", "s1"], "why": "Where it is now." }],
+            }),
+        )
+    }));
+    let dir = fake.dir.clone();
+    let ran = invoke(&["request", "show", "r1"], &dir, &dir, &[]);
+    let seen = fake.finish();
+    assert_eq!(ran.code, 0, "{}", ran.err);
+    assert_eq!(
+        seen[1],
+        json!({ "id": seen[1]["id"], "method": "request", "action": "show", "requestId": "r1" })
+    );
+    assert!(
+        ran.out
+            .starts_with("request r1: completed (send)\nSent to s1.\nnext: momo state s1"),
+        "{}",
+        ran.out
+    );
+
+    for (code, reason) in [
+        ("request_unknown", "request_unknown"),
+        ("request_expired", "request_expired"),
+    ] {
+        let fake = serve(Box::new(move |request| {
+            refused(request, code, "no such request")
+        }));
+        let dir = fake.dir.clone();
+        let ran = invoke(&["request", "show", "r9", "--json"], &dir, &dir, &[]);
+        fake.finish();
+        assert_eq!(ran.code, 1);
+        assert_eq!(ran.json()["error"]["reason"], reason);
+    }
+
+    let none = fresh_dir("request-show");
+    let ran = invoke(&["request", "show"], &none, &none, &[]);
+    assert_eq!(ran.code, 2);
+    assert!(ran.err.contains("request show needs ID"), "{}", ran.err);
+}
+
+#[test]
+fn read_cursor_reads_forward_and_never_goes_with_before() {
+    let page = json!({
+        "session": "s1",
+        "source": "live",
+        "items": [{ "index": 4, "role": "assistant", "text": "assistant: done" }],
+        "nextCursor": "l5.abcdef01",
+        "truncated": false,
+        "rolledOver": false,
+        "state": "idle",
+        "stopReason": "stop",
+        "exitReason": null,
+        "disconnected": false,
+        "released": false,
+    });
+    let doc = page.clone();
+    let fake = serve(Box::new(move |request| {
+        answered(request, tool_text(&doc.to_string()))
+    }));
+    let dir = fake.dir.clone();
+    let ran = invoke(
+        &["read", "s1", "--cursor", "l4.abcdef01", "--json"],
+        &dir,
+        &dir,
+        &[],
+    );
+    let seen = fake.finish();
+    assert_eq!(ran.code, 0, "{}", ran.err);
+    assert_eq!(
+        seen[1]["args"],
+        json!({ "session": "s1", "after": "l4.abcdef01" })
+    );
+    assert_eq!(ran.json(), page);
+
+    let doc = page.clone();
+    let fake = serve(Box::new(move |request| {
+        answered(request, tool_text(&doc.to_string()))
+    }));
+    let dir = fake.dir.clone();
+    let ran = invoke(&["read", "s1", "--after", "0"], &dir, &dir, &[]);
+    fake.finish();
+    assert_eq!(
+        ran.out,
+        "[4] assistant: done\n[state idle, stopped: stop · next: --cursor l5.abcdef01]\n"
+    );
+
+    let none = fresh_dir("read-cursor");
+    for argv in [
+        &["read", "s1", "--cursor", "0", "--before", "3"][..],
+        &["read", "s1", "--cursor", "0", "--after", "0"][..],
+    ] {
+        assert_eq!(invoke(argv, &none, &none, &[]).code, 2, "{argv:?}");
+    }
+}
+
+#[test]
+fn terminal_commands_read_only_and_tell_exit_timeout_and_disconnect_apart() {
+    let fake = serve(Box::new(|request| {
+        answered(
+            request,
+            json!({ "terminals": [{
+                "id": "pty1", "session": "s1", "sessionTitle": "Alpha", "name": null, "shell": "zsh",
+                "status": "running", "exitCode": null, "error": null, "cursor": 12,
+            }] }),
+        )
+    }));
+    let dir = fake.dir.clone();
+    let ran = invoke(&["terminal", "list", "--session", "s1"], &dir, &dir, &[]);
+    let seen = fake.finish();
+    assert_eq!(ran.code, 0, "{}", ran.err);
+    assert_eq!(
+        seen[1],
+        json!({ "id": seen[1]["id"], "method": "terminal", "action": "list", "session": "s1" })
+    );
+    assert_eq!(
+        ran.out,
+        "pty1\trunning\tzsh\tsession s1 \"Alpha\"\tcursor 12\n"
+    );
+
+    let fake = serve(Box::new(|request| {
+        answered(
+            request,
+            json!({ "id": "pty1", "status": "running", "lines": ["a", "b"], "nextCursor": 16,
+                    "truncated": false, "rolledOver": true, "source": "terminal" }),
+        )
+    }));
+    let dir = fake.dir.clone();
+    let ran = invoke(
+        &["terminal", "read", "pty1", "--cursor", "2", "--lines", "10"],
+        &dir,
+        &dir,
+        &[],
+    );
+    let seen = fake.finish();
+    assert_eq!(ran.code, 0, "{}", ran.err);
+    assert_eq!(seen[1]["cursor"], 2);
+    assert_eq!(seen[1]["lines"], 10);
+    assert_eq!(
+        ran.out,
+        "(output before this was dropped from the scrollback)\na\nb\n[running · next: --cursor 16]\n"
+    );
+
+    // An exit, a timeout and a dropped connection are three answers.
+    let fake = serve(Box::new(|request| {
+        answered(
+            request,
+            json!({ "id": "pty1", "status": "exited", "exitCode": 0, "matched": "exit" }),
+        )
+    }));
+    let dir = fake.dir.clone();
+    let ran = invoke(
+        &[
+            "terminal",
+            "wait",
+            "pty1",
+            "--for",
+            "exit",
+            "--timeout",
+            "5",
+        ],
+        &dir,
+        &dir,
+        &[],
+    );
+    let seen = fake.finish();
+    assert_eq!(ran.code, 0, "{}", ran.err);
+    assert_eq!(seen[1]["timeoutMs"], 5000);
+    assert_eq!(seen[1]["for"], "exit");
+    assert_eq!(ran.out, "terminal pty1 exited 0\n");
+
+    let fake = serve(Box::new(|request| {
+        refused(request, "timeout", "still running (this is no exit)")
+    }));
+    let dir = fake.dir.clone();
+    let ran = invoke(
+        &["terminal", "wait", "pty1", "--timeout", "1", "--json"],
+        &dir,
+        &dir,
+        &[],
+    );
+    fake.finish();
+    assert_eq!(ran.code, 1);
+    assert_eq!(ran.json()["error"]["reason"], "timeout");
+
+    let fake = serve(Box::new(|_| vec![json!(CLOSE)]));
+    let dir = fake.dir.clone();
+    let ran = invoke(&["terminal", "wait", "pty1", "--json"], &dir, &dir, &[]);
+    fake.finish();
+    assert_eq!(ran.code, 1);
+    let error = &ran.json()["error"];
+    assert_eq!(error["code"], "unavailable");
+    assert_eq!(error["reason"], "disconnected");
+    assert!(
+        error["nextSteps"][0]["why"]
+            .as_str()
+            .unwrap()
+            .contains("no exit, no timeout"),
+        "{error}"
+    );
+
+    let fake = serve(Box::new(|request| {
+        refused(
+            request,
+            "device_unsupported",
+            "Only this computer's terminals can be read",
+        )
+    }));
+    let dir = fake.dir.clone();
+    let ran = invoke(
+        &["terminal", "list", "--device", "d2", "--json"],
+        &dir,
+        &dir,
+        &[],
+    );
+    let seen = fake.finish();
+    assert_eq!(seen[1]["device"], "d2");
+    assert_eq!(ran.json()["error"]["reason"], "device_unsupported");
+
+    // Nothing but list, read and wait: writing to, starting or closing a terminal is no CLI command.
+    let none = fresh_dir("terminal");
+    for action in ["write", "send", "create", "close"] {
+        let ran = invoke(&["terminal", action, "pty1"], &none, &none, &[]);
+        assert_eq!(ran.code, 2, "{action}");
+    }
+    assert_eq!(invoke(&["terminal", "read"], &none, &none, &[]).code, 2);
+    assert_eq!(
+        invoke(
+            &["terminal", "wait", "pty1", "--for", "idle"],
+            &none,
+            &none,
+            &[]
+        )
+        .code,
+        2
     );
 }

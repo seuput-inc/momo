@@ -1447,6 +1447,9 @@ pub struct ReadArgs {
     pub limit: Option<usize>,
     #[serde(default)]
     pub before: Option<String>,
+    /// A forward cursor (`momo_session_read`'s `after`): the read returns JSON from it on.
+    #[serde(default)]
+    pub after: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]

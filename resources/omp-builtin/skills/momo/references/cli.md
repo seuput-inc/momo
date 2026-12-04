@@ -2,7 +2,7 @@
 
 People, scripts and `task` subagents (which have no host tools) can use the CLI from any shell while Momo is running. Unlike the session tools, CLI `open` and `send` have no opener or sender session. `momo help` lists the commands; `momo help <command>` lists its flags. Parts adapted from the Orca CLI guide (MIT, Copyright (c) 2026 Lovecast Inc.).
 
-Commands: `sessions`, `open`, `send`, `wait`, `state`, `result`, `read`, `answer`, `stop`, `show`, `notify`, `compare`, `merge`, `report`, `schedule`, `autopilot`, `bot`, `item`, `app list`, `app <action> [json]`, `call <tool> [json]` (any tool, raw args), `events` (one line per event until interrupted), `worktree ps` and `worktree show` (checkouts across computers, read-only), `skills list`, `skills get` and `agent-context` (all three answer without a running Momo).
+Commands: `sessions`, `open`, `send`, `wait`, `state`, `result`, `read`, `answer`, `stop`, `show`, `notify`, `compare`, `merge`, `report`, `schedule`, `autopilot`, `bot`, `item`, `app list`, `app <action> [json]`, `call <tool> [json]` (any tool, raw args), `events` (one line per event until interrupted), `request show` (what a `--request-id` did), `terminal list`, `terminal read` and `terminal wait` (this computer's terminals, read-only), `worktree ps` and `worktree show` (checkouts across computers, read-only), `skills list`, `skills get` and `agent-context` (all three answer without a running Momo).
 
 ## Start here
 
@@ -26,7 +26,17 @@ A handoff gives the work away: `momo open - --folder F --worktree < brief.md` (o
 - `agent_prompt_stalled`: the session did not start working on the message; check `momo state`.
 - A command that failed may still have taken effect: read `momo state SESSION` (or `momo sessions`) before you retry one that changes something, and give a retried send the same `--request-id`.
 
-Exit codes: 0 ok; 1 failed (tool error, `agent_blocked`, `agent_prompt_stalled`, `timeout`, `session_gone`, `events_lost`); 2 usage; 3 Momo not running or refused.
+## Retrying safely
+
+- `momo open ... --request-id ID` and `momo send SESSION "..." --request-id ID` (alias `--retry-request ID`) run at most once per id: the same id with the same message (and target) answers the first receipt again (`replayed: true`) and does nothing twice; a different message under it is refused with `request_conflict`. Pick a fresh id for each new request; a retry after a timeout or a dropped connection (`reason` `disconnected`, which is no exit and no timeout) keeps the id.
+- `momo request show ID [--json]` says what it did: `completed` (with its receipt), `in_progress`, `failed` (it never runs again under that id: use a new one), or `expired`; an id Momo never saw is `request_unknown`. Ids belong to the `--caller` name that sent them and are kept a day; a receipt about a session now hidden from agents is withheld.
+
+## Following output
+
+- `momo read SESSION --cursor 0 --json` (alias `--after`) reads a transcript forward; pass each answer's `nextCursor` to the next call and every message comes once. `--cursor end` starts from now. `rolledOver` says messages were skipped (out of reach, or the cursor's copy changed: `sourceChanged`); `released` says the tab's omp let go and its saved file answered. `state`, `stopReason` and `exitReason` say how the session stands; `disconnected` means only its device went offline, never an exit. `--before` pages back instead; the two never go together.
+- `momo terminal list [--session S] [--json]` lists this computer's terminals of the sessions you can see, each with its `cursor`. `momo terminal read ID [--cursor N] [--lines N] [--json]` reads one: without `--cursor` its last lines, with it the lines from there; pass `nextCursor` on. `rolledOver` means output before it left the scrollback. `momo terminal wait ID --for exit [--timeout SECONDS]` returns its exit code once it exits; a timeout (`timeout`), a closed terminal (`terminal_closed`) and a dropped connection (`disconnected`) are each their own refusal, never an exit. Only `--device local` works; nothing here writes to, starts or closes a terminal.
+
+Exit codes: 0 ok; 1 failed (tool error, `agent_blocked`, `agent_prompt_stalled`, `timeout`, `session_gone`, `events_lost`, `request_conflict`, `terminal_closed`); 2 usage; 3 Momo not running or refused.
 
 ## Checkouts across computers
 

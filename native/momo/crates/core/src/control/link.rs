@@ -23,6 +23,7 @@ use tokio::task::JoinHandle;
 use tokio::time::{Instant, MissedTickBehavior};
 
 use super::events::{Hub, Sink};
+use super::requests::Requests;
 use super::{Activity, Caller, Tuning, View};
 use crate::server::Fault;
 
@@ -41,6 +42,13 @@ pub enum Ask {
         call: u64,
         caller: Arc<Caller>,
         name: Box<RawValue>,
+    },
+    /// This computer's side-panel terminals of the sessions agents may see (read only): `query` names a tab to keep
+    /// to (`tab`) and the stream offsets to read from (`offsets`, by terminal id).
+    Terminals {
+        call: u64,
+        caller: Arc<Caller>,
+        query: Box<RawValue>,
     },
     /// The caller's connection closed.
     Release { caller: Arc<Caller> },
@@ -156,6 +164,8 @@ pub struct Link {
     turn: watch::Sender<u64>,
     ask: Box<dyn Fn(Ask) + Send + Sync>,
     pub tuning: Tuning,
+    /// The outside callers' request ids (`requests.rs`): in memory until the listener names its folder.
+    requests: Mutex<Requests>,
 }
 
 /// A push whose turn never comes (main skipped a number) fails after this, instead of holding its request for ever.
@@ -186,7 +196,20 @@ impl Link {
             turn: watch::channel(1).0,
             ask: Box::new(ask),
             tuning,
+            requests: Mutex::new(Requests::default()),
         })
+    }
+
+    /// The request journal, which no await may hold.
+    pub fn requests(&self) -> MutexGuard<'_, Requests> {
+        self.requests
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Keeps the request journal in `requests` (the listener's control folder) from now on.
+    pub fn keep_requests(&self, requests: Requests) {
+        *self.requests() = requests;
     }
 
     fn state(&self) -> MutexGuard<'_, State> {
@@ -355,6 +378,49 @@ impl Link {
             caller: Arc::clone(caller),
             tool,
             args,
+        })
+        .await
+    }
+
+    /// `run`, with the ask sent now and an answer that owns all it needs: a request that stops waiting (its
+    /// connection closed, its timeout passed) can hand it to a task that still hears how the call ended.
+    pub fn run_owned(
+        self: &Arc<Self>,
+        caller: &Arc<Caller>,
+        tool: Box<RawValue>,
+        args: Option<Box<RawValue>>,
+    ) -> impl Future<Output = Answer> + Send + 'static {
+        let (waiting, answered) = oneshot::channel();
+        let call = {
+            let mut state = self.state();
+            state.last_call += 1;
+            let call = state.last_call;
+            state.calls.insert(call, waiting);
+            (self.ask)(Ask::Run {
+                call,
+                caller: Arc::clone(caller),
+                tool,
+                args,
+            });
+            call
+        };
+        let link = Arc::clone(self);
+        async move {
+            let _forget = Forget { link: &link, call };
+            answered.await.unwrap_or_else(|_| Answer {
+                result: Err("Momo closed the control socket".into()),
+                at: 0,
+                began: None,
+            })
+        }
+    }
+
+    /// This computer's terminals of the sessions agents may see, as main reads them now (`Ask::Terminals`).
+    pub async fn terminals(&self, caller: &Arc<Caller>, query: Box<RawValue>) -> Answer {
+        self.call(|call| Ask::Terminals {
+            call,
+            caller: Arc::clone(caller),
+            query,
         })
         .await
     }

@@ -27,6 +27,8 @@ export interface ControlBackend {
 	onOutsideMail(listener: (callerId: string, text: string) => void): () => void;
 	/** The caller's connection closed: it no longer acts or hears reports. */
 	release(caller: OutsideCaller): void;
+	/** This computer's terminals of the sessions agents may see, read only (`momo terminal`); absent: none to read. */
+	terminals?(caller: OutsideCaller, query: unknown): Promise<unknown>;
 }
 
 /** The backend over the app's control runtime and pool. A session hidden from agents is never seen. */
@@ -36,6 +38,7 @@ export function createControlBackend(
 		"runOutside" | "resolveOutside" | "controlTabs" | "onOutsideMail" | "releaseOutside"
 	>,
 	pool: Pick<SidecarPool, "observeTabs">,
+	terminals?: (tabs: ControlTabSnapshot[], query: unknown) => Promise<unknown>,
 ): ControlBackend {
 	return {
 		run: (caller, tool, args) => runtime.runOutside(caller, tool, args),
@@ -45,5 +48,6 @@ export function createControlBackend(
 		observe: listener => pool.observeTabs(activity => activity.type !== "askHeld" && listener(activity)),
 		onOutsideMail: listener => runtime.onOutsideMail(listener),
 		release: caller => runtime.releaseOutside(caller),
+		...(terminals ? { terminals: (_caller, query) => terminals(runtime.controlTabs(), query) } : {}),
 	};
 }
