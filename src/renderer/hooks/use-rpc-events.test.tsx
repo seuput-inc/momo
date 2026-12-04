@@ -1320,6 +1320,32 @@ describe("useRpcEvents awaiting-model marker", () => {
 		expect(useSessionStore.getState().compactionRuns).toEqual([]);
 	});
 
+	it("shows a Provider CLI's own compaction without reloading the transcript it left unchanged", async () => {
+		const { omp, emitBatch } = installMockOmp();
+		await mount(<RpcEventsProbe />);
+		await act(async () => {
+			emitBatch([{ type: "auto_compaction_start", reason: "threshold", action: "compact" }]);
+		});
+		expect(useSessionStore.getState().isCompacting).toBe(true);
+		const reads = omp.rpc.getTranscriptPage.mock.calls.length;
+		await act(async () => {
+			emitBatch([
+				{
+					type: "auto_compaction_end",
+					action: "compact",
+					result: { source: "backend" },
+					aborted: false,
+					willRetry: false,
+					skipped: false,
+					transcriptRewritten: false,
+				},
+			]);
+		});
+		expect(useSessionStore.getState().isCompacting).toBe(false);
+		expect(useSessionStore.getState().compactionInfo).toBeNull();
+		expect(omp.rpc.getTranscriptPage.mock.calls.length).toBe(reads);
+	});
+
 	it("keeps how long a finished compaction took, measured from its start to its end", async () => {
 		const { emitBatch } = installMockOmp();
 		await mount(<RpcEventsProbe />);

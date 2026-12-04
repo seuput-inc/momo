@@ -21,10 +21,12 @@ use crate::sidecar::lane::Msg;
 
 const CLAUDE: BackendId = BackendId::ProviderCli(ProviderCliKind::ClaudeCode);
 
-/// A backend that holds approvals for the person and logs, in order, every prompt, decision and interrupt it gets.
+/// A backend that logs, in order, every prompt, decision and interrupt it gets; `answers`: it holds approvals for the
+/// person (a CLI), or answers them by itself (a direct API tab's policy).
 struct LoggingAdapter {
     backend: BackendId,
     log: Arc<StdMutex<Vec<String>>>,
+    answers: bool,
 }
 
 impl AgentAdapter for LoggingAdapter {
@@ -65,7 +67,7 @@ impl AgentAdapter for LoggingAdapter {
     }
 
     fn answers_approvals(&self) -> bool {
-        true
+        self.answers
     }
 
     fn offers_session_approval(&self, _session_id: &str, _request_id: &str) -> bool {
@@ -106,6 +108,13 @@ impl AgentAdapter for LoggingAdapter {
 }
 
 fn started_backend(backend_id: BackendId) -> (AgentBackend, Arc<StdMutex<Vec<String>>>) {
+    started_backend_answering(backend_id, true)
+}
+
+fn started_backend_answering(
+    backend_id: BackendId,
+    answers: bool,
+) -> (AgentBackend, Arc<StdMutex<Vec<String>>>) {
     let log = Arc::new(StdMutex::new(Vec::new()));
     let mut backend = AgentBackend::new(backend_id, None, None, None);
     let (_events_tx, events_rx) = mpsc::channel(1);
@@ -114,6 +123,7 @@ fn started_backend(backend_id: BackendId) -> (AgentBackend, Arc<StdMutex<Vec<Str
         adapter: Arc::new(LoggingAdapter {
             backend: backend_id,
             log: Arc::clone(&log),
+            answers,
         }),
         session_id: "sess".to_owned(),
         session: Arc::new(AsyncMutex::new(AgentSession::new(
@@ -418,6 +428,11 @@ async fn a_rate_limit_wait_surfaces_its_reason_in_the_state() {
         "account_quota_exhausted"
     );
     assert_eq!(held["turnState"]["rateLimit"]["retrying"], false);
+    // B8: when the limit resets, as Claude Code said it, not a static message.
+    assert_eq!(
+        held["turnState"]["rateLimit"]["resetsAtMs"],
+        1_900_000_000_000_u64
+    );
     assert_eq!(held["turnState"]["lastOutcome"], "error");
     // Nothing was sent again by itself.
     assert_eq!(*log.lock().unwrap(), vec!["send:go".to_owned()]);
@@ -545,5 +560,269 @@ async fn nothing_a_backend_says_after_the_session_stopped_changes_the_state() {
             .iter()
             .any(|entry| entry.starts_with("send:") && entry != "send:run"),
         "nothing was sent again"
+    );
+}
+
+fn approval(request_id: &str) -> AgentEvent {
+    AgentEvent::ApprovalRequested {
+        request_id: request_id.to_owned(),
+        tool_name: Some("Bash".to_owned()),
+        summary: "rm -rf build".to_owned(),
+        kind: ApprovalKind::CommandExecution,
+        payload: None,
+    }
+}
+
+fn compaction(detail: &str) -> AgentEvent {
+    AgentEvent::SessionStateChanged {
+        state: crate::agent::SessionLifecycleState::Running,
+        detail: Some(detail.to_owned()),
+    }
+}
+
+/// B6: a `steer` on a backend that runs it as a new turn (Claude Code, Antigravity) gives that turn its own id and
+/// generation in the state, and none of the replaced turn's open approvals.
+#[tokio::test]
+async fn a_steer_run_as_a_new_turn_has_its_own_turn_id_and_no_approval_of_the_replaced_turn() {
+    let (mut backend, log) = started_backend(CLAUDE);
+    let first = prompt(&mut backend, &log, "first").await;
+    deliver(&mut backend, Some(first), &turn_started(first)).unwrap();
+    deliver(&mut backend, Some(first), &approval("perm-a")).unwrap();
+    let before = state(&mut backend);
+    assert_eq!(before["turnState"]["pendingApprovals"], 1);
+    assert_eq!(before["turnState"]["phase"], "awaiting_approval");
+    let first_id = before["turnState"]["turnId"].clone();
+
+    let (result, mut rx) = dispatch(
+        &mut backend,
+        json!({"type": "steer", "message": "do this instead"}),
+    );
+    assert!(matches!(result, Ok(DispatchOutcome::Deferred)));
+    while let Some(msg) = rx.recv().await {
+        if let Msg::AgentCommandDone { result, .. } = msg {
+            assert!(result.is_ok(), "{result:?}");
+            break;
+        }
+    }
+    assert!(
+        log.lock()
+            .unwrap()
+            .contains(&"send:do this instead".to_owned())
+    );
+    let now = state(&mut backend);
+    let second = now["turnState"]["turnGeneration"].as_u64().unwrap();
+    assert!(second > first);
+    assert_ne!(now["turnState"]["turnId"], first_id);
+    assert_eq!(now["turnState"]["turnId"], format!("turn-{second}"));
+    assert_eq!(now["turnState"]["pendingApprovals"], 0);
+    assert_eq!(now["turnState"]["phase"], "starting");
+    assert_eq!(now["turnState"]["active"], true);
+    // The new turn's own events move it on.
+    deliver(&mut backend, Some(second), &turn_started(second)).unwrap();
+    assert_eq!(state(&mut backend)["turnState"]["phase"], "thinking");
+}
+
+/// B7: a direct API tab's Ask policy with no card denies the call by itself and the turn streams on: the state never
+/// says it waits on an approval, and the denied call's result clears anything it held.
+#[tokio::test]
+async fn a_tool_the_backend_denied_by_itself_never_holds_the_turn_in_awaiting_approval() {
+    let direct = BackendId::DirectApi(DirectApiProvider::Anthropic);
+    let (mut backend, log) = started_backend_answering(direct, false);
+    let turn = prompt(&mut backend, &log, "edit the file").await;
+    deliver(&mut backend, Some(turn), &turn_started(turn)).unwrap();
+    deliver(&mut backend, Some(turn), &approval("tu_1")).unwrap();
+    let asked = state(&mut backend);
+    assert_ne!(asked["turnState"]["phase"], "awaiting_approval");
+    assert_eq!(asked["turnState"]["pendingApprovals"], 0);
+    deliver(
+        &mut backend,
+        Some(turn),
+        &AgentEvent::ToolCallFinished {
+            call_id: "tu_1".to_owned(),
+            name: Some("write_file".to_owned()),
+            output: Some("approval_required".to_owned()),
+            is_error: true,
+        },
+    )
+    .unwrap();
+    deliver(
+        &mut backend,
+        Some(turn),
+        &AgentEvent::TextDelta {
+            text: "I could not edit it.".to_owned(),
+            block_index: None,
+        },
+    )
+    .unwrap();
+    let streaming = state(&mut backend);
+    assert_eq!(streaming["turnState"]["phase"], "responding");
+    assert_eq!(streaming["turnState"]["pendingApprovals"], 0);
+
+    // A held approval (a CLI's card) is cleared by its call's result too, never left behind.
+    let (mut cli, cli_log) = started_backend(CLAUDE);
+    let cli_turn = prompt(&mut cli, &cli_log, "run").await;
+    deliver(&mut cli, Some(cli_turn), &turn_started(cli_turn)).unwrap();
+    deliver(&mut cli, Some(cli_turn), &approval("toolu_7")).unwrap();
+    assert_eq!(state(&mut cli)["turnState"]["pendingApprovals"], 1);
+    deliver(
+        &mut cli,
+        Some(cli_turn),
+        &AgentEvent::ToolCallFinished {
+            call_id: "toolu_7".to_owned(),
+            name: None,
+            output: Some("denied".to_owned()),
+            is_error: true,
+        },
+    )
+    .unwrap();
+    assert_eq!(state(&mut cli)["turnState"]["pendingApprovals"], 0);
+}
+
+/// B8: a direct API 429 says how long the provider asked to wait, and never that something retries it: Momo does
+/// not retry a direct request, and once the turn ended nothing does.
+#[tokio::test]
+async fn a_direct_api_429_reports_its_wait_and_never_retrying() {
+    let direct = BackendId::DirectApi(DirectApiProvider::Anthropic);
+    let (mut backend, log) = started_backend_answering(direct, false);
+    let turn = prompt(&mut backend, &log, "go").await;
+    deliver(&mut backend, Some(turn), &turn_started(turn)).unwrap();
+    let error = crate::agent::backends::direct_api::provider_http_error(
+        429,
+        r#"{"type":"error","error":{"type":"rate_limit_error"}}"#,
+        Some(30_000),
+    );
+    deliver(
+        &mut backend,
+        Some(turn),
+        &AgentEvent::Error {
+            code: error.code().to_owned(),
+            message: error.to_string(),
+            retryable: error.is_retryable(),
+        },
+    )
+    .unwrap();
+    let limited = state(&mut backend);
+    assert_eq!(limited["turnState"]["phase"], "rate_limited");
+    assert_eq!(limited["turnState"]["rateLimit"]["retrying"], false);
+    assert_eq!(limited["turnState"]["rateLimit"]["retryAfterMs"], 30_000);
+    deliver(
+        &mut backend,
+        Some(turn),
+        &turn_finished(turn, TurnFinishReason::Error),
+    )
+    .unwrap();
+    let ended = state(&mut backend);
+    assert_eq!(ended["turnState"]["phase"], "rate_limited");
+    assert_eq!(ended["turnState"]["rateLimit"]["retrying"], false);
+    assert_eq!(ended["turnState"]["rateLimit"]["retryAfterMs"], 30_000);
+    assert_eq!(ended["turnState"]["active"], false);
+
+    // A CLI that was retrying by itself is not retrying once its turn ended on the limit.
+    let (mut cli, cli_log) = started_backend(CLAUDE);
+    let cli_turn = prompt(&mut cli, &cli_log, "go").await;
+    deliver(&mut cli, Some(cli_turn), &turn_started(cli_turn)).unwrap();
+    for event in claude_events(&[
+        r#"{"type":"system","subtype":"api_retry","error":"rate_limit_error: 429 retry-after-ms=20000","session_id":"sess"}"#,
+    ]) {
+        deliver(&mut cli, Some(cli_turn), &event);
+    }
+    assert_eq!(state(&mut cli)["turnState"]["rateLimit"]["retrying"], true);
+    deliver(
+        &mut cli,
+        Some(cli_turn),
+        &turn_finished(cli_turn, TurnFinishReason::Error),
+    )
+    .unwrap();
+    let cli_ended = state(&mut cli);
+    assert_eq!(cli_ended["turnState"]["rateLimit"]["retrying"], false);
+    assert_eq!(cli_ended["turnState"]["rateLimit"]["retryAfterMs"], 20_000);
+    assert_eq!(
+        *log.lock().unwrap(),
+        vec!["send:go".to_owned()],
+        "nothing re-sent"
+    );
+}
+
+/// B9: a replaced turn's late compaction notification never marks the turn that runs now as compacting.
+#[tokio::test]
+async fn a_replaced_turns_late_compaction_never_marks_the_current_turn() {
+    let (mut backend, log) = started_backend(CLAUDE);
+    let first = prompt(&mut backend, &log, "first").await;
+    deliver(&mut backend, Some(first), &turn_started(first)).unwrap();
+    let second = prompt(&mut backend, &log, "second").await;
+    deliver(&mut backend, Some(second), &turn_started(second)).unwrap();
+
+    assert!(
+        deliver(&mut backend, Some(first), &compaction("compacting")).is_none(),
+        "dropped by the gate"
+    );
+    let now = state(&mut backend);
+    assert_eq!(now["isCompacting"], false);
+    assert_eq!(now["turnState"]["compacting"], false);
+    assert_ne!(now["turnState"]["phase"], "compacting");
+    // The current turn's own compaction still counts.
+    deliver(&mut backend, Some(second), &compaction("compacting")).unwrap();
+    assert_eq!(state(&mut backend)["isCompacting"], true);
+}
+
+/// B10: the open chat hears a non-omp compaction start and end live, as the pair omp sends for its own
+/// (`auto_compaction_start` / `auto_compaction_end`).
+#[tokio::test]
+async fn an_open_chat_hears_a_compaction_start_and_end_live() {
+    let (mut backend, log) = started_backend(CLAUDE);
+    let turn = prompt(&mut backend, &log, "long").await;
+    deliver(&mut backend, Some(turn), &turn_started(turn)).unwrap();
+    let starts = deliver(&mut backend, Some(turn), &compaction("compacting")).unwrap();
+    let start: Vec<&Value> = starts
+        .iter()
+        .filter(|f| f["type"] == "auto_compaction_start")
+        .collect();
+    assert_eq!(start.len(), 1, "{starts:?}");
+    assert_eq!(start[0]["action"], "compact");
+    // A repeated status is no second start.
+    let again = deliver(&mut backend, Some(turn), &compaction("compacting")).unwrap();
+    assert!(!again.iter().any(|f| f["type"] == "auto_compaction_start"));
+    let ends = deliver(&mut backend, Some(turn), &compaction("compacted")).unwrap();
+    let end: Vec<&Value> = ends
+        .iter()
+        .filter(|f| f["type"] == "auto_compaction_end")
+        .collect();
+    assert_eq!(end.len(), 1, "{ends:?}");
+    assert_eq!(end[0]["aborted"], false);
+    assert_eq!(end[0]["willRetry"], false);
+    assert_eq!(
+        end[0]["transcriptRewritten"], false,
+        "the chat reloads nothing mid-turn"
+    );
+    assert!(
+        end[0]["result"].is_object(),
+        "a confirmed compaction: {end:?}"
+    );
+    assert!(!ends.iter().any(|f| f["type"] == "auto_compaction_start"));
+
+    // A compaction the turn's end cut short closes without a result (no failure toast, no stuck row).
+    deliver(&mut backend, Some(turn), &compaction("compacting")).unwrap();
+    let finished = deliver(
+        &mut backend,
+        Some(turn),
+        &turn_finished(turn, TurnFinishReason::Completed),
+    )
+    .unwrap();
+    let cut: Vec<&Value> = finished
+        .iter()
+        .filter(|f| f["type"] == "auto_compaction_end")
+        .collect();
+    assert_eq!(cut.len(), 1, "{finished:?}");
+    assert_eq!(cut[0]["skipped"], true);
+    assert!(cut[0]["result"].is_null());
+
+    // A stop mid-compaction closes the row too.
+    let next = prompt(&mut backend, &log, "again").await;
+    deliver(&mut backend, Some(next), &turn_started(next)).unwrap();
+    deliver(&mut backend, Some(next), &compaction("compacting")).unwrap();
+    let stopped = backend.stop();
+    assert!(
+        stopped.iter().any(|f| f["type"] == "auto_compaction_end"),
+        "{stopped:?}"
     );
 }

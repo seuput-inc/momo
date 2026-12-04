@@ -3370,6 +3370,8 @@ export type AgentSessionEvent =
 			willRetry: boolean;
 			errorMessage?: string;
 			skipped?: boolean;
+			/** `false`: the backend compacted its own context and the tab's transcript is unchanged (a Provider CLI). */
+			transcriptRewritten?: boolean;
 	  }
 	/** One pair per manual compaction (RPC `compact`, `/compact`, a handoff, an extension's `ctx.compact()`), whoever asked. */
 	| { type: "manual_compaction_start"; mode?: string }

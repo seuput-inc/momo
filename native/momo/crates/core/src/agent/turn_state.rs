@@ -137,7 +137,22 @@ pub struct RateLimitNote {
     /// How long the provider said to wait, when it said.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub retry_after_ms: Option<u64>,
+    /// When the provider said the limit resets (Unix ms), when it said.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub resets_at_ms: Option<u64>,
     pub at_ms: u64,
+}
+
+/// How an observed event moved a compaction: what the open chat hears as `auto_compaction_start` / `_end`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CompactionChange {
+    /// A compaction began.
+    Started,
+    /// The running compaction ended: `confirmed` when the backend reported it done, otherwise it stopped being
+    /// reported (the turn ended, or a status that is no longer compacting) without a confirmation.
+    Ended { confirmed: bool },
+    /// The backend confirmed a compaction it never reported starting.
+    Completed,
 }
 
 /// The last error the running turn reported.
@@ -180,6 +195,11 @@ impl TurnObserver {
         self.turn_active
     }
 
+    /// The lane's generation of the turn this observer follows.
+    pub fn turn_gen(&self) -> Option<u64> {
+        self.turn_gen
+    }
+
     /// A prompt went to the backend as turn generation `turn_gen`: whatever the last turn left (its rate limit, its
     /// error, a cancel) belongs to it.
     pub fn begin_turn(&mut self, turn_gen: Option<u64>, turn_id: Option<String>) {
@@ -215,8 +235,10 @@ impl TurnObserver {
     }
 
     /// The session stopped (the tab stops, restarts, switches or starts a new conversation): no turn runs, and nothing
-    /// a backend says afterwards changes this until the next turn begins.
-    pub fn reset(&mut self) {
+    /// a backend says afterwards changes this until the next turn begins. Returns whether a compaction was running
+    /// (it ended unconfirmed).
+    pub fn reset(&mut self) -> bool {
+        let was_compacting = self.compacting;
         let interrupted = self.turn_active;
         *self = Self {
             last_outcome: if interrupted {
@@ -227,10 +249,18 @@ impl TurnObserver {
             last_compaction_ms: self.last_compaction_ms,
             ..Self::default()
         };
+        was_compacting
     }
 
-    /// One event the lane accepted for the current turn generation.
-    pub fn observe(&mut self, backend: BackendId, event: &AgentEvent, now_ms: u64) {
+    /// One event the lane accepted for the current turn generation. Returns how it moved a compaction, if it did.
+    /// An `ApprovalRequested` given here is one the backend holds for the person: the lane never passes one it
+    /// answers by itself (a direct API tab's Ask policy that has no card denies the call and goes on).
+    pub fn observe(
+        &mut self,
+        backend: BackendId,
+        event: &AgentEvent,
+        now_ms: u64,
+    ) -> Option<CompactionChange> {
         if let AgentEvent::TurnStarted { turn_id, .. } = event {
             if !self.turn_active {
                 // A turn the backend began without a prompt of the lane's (none of the lane's paths does today).
@@ -239,12 +269,13 @@ impl TurnObserver {
                 self.turn_id.clone_from(turn_id);
             }
             self.progress(TurnPhase::Thinking);
-            return;
+            return None;
         }
         // Outside a turn nothing changes: a late event of a stopped session or an ended turn says nothing now.
         if !self.turn_active {
-            return;
+            return None;
         }
+        let was_compacting = self.compacting;
         match event {
             AgentEvent::TurnStarted { .. } | AgentEvent::Usage { .. } => {}
             AgentEvent::ThinkingDelta { .. } => self.progress(TurnPhase::Thinking),
@@ -259,6 +290,8 @@ impl TurnObserver {
                 let runs = self.announced_tools.contains(call_id)
                     || has_args
                     || !streams_tool_arguments(backend);
+                // A call that runs was approved: its card, if it had one, is answered.
+                self.pending_approvals.remove(call_id);
                 if runs {
                     self.announced_tools.remove(call_id);
                     self.running_tools.insert(call_id.clone());
@@ -280,6 +313,8 @@ impl TurnObserver {
                 }
             }
             AgentEvent::ToolCallFinished { call_id, .. } => {
+                // A call with a result (run, or denied) waits on no approval any more.
+                self.pending_approvals.remove(call_id);
                 self.announced_tools.remove(call_id);
                 self.running_tools.remove(call_id);
                 let next = if self.running_tools.is_empty() {
@@ -322,15 +357,20 @@ impl TurnObserver {
                 retryable,
             } => {
                 if is_informational(code) {
-                    return;
+                    return None;
                 }
                 if is_rate_limit(code, message) {
+                    // Retrying only where the backend retries by itself: Momo never retries a direct API request, so
+                    // a retryable error there is still the end of the request.
+                    let backend_retries =
+                        TurnCapabilities::for_backend(backend).auto_retry != Support::Unsupported;
                     self.rate_limit = Some(RateLimitNote {
                         code: code.clone(),
                         message: message.clone(),
-                        retrying: *retryable,
+                        retrying: *retryable && backend_retries,
                         retry_after_ms: crate::resume::retry_after_ms(Some(message))
                             .map(|ms| ms as u64),
+                        resets_at_ms: tagged_number(message, RESETS_AT_TAG),
                         at_ms: now_ms,
                     });
                     self.settle(TurnPhase::RateLimited);
@@ -350,6 +390,10 @@ impl TurnObserver {
                 self.compacting = false;
                 self.cancel_requested = false;
                 self.last_outcome = Some(outcome);
+                // Whatever limit the turn hit, nothing retries it once the turn is over.
+                if let Some(limit) = self.rate_limit.as_mut() {
+                    limit.retrying = false;
+                }
                 self.phase = match outcome {
                     TurnCheckpointOutcome::Completed => {
                         self.rate_limit = None;
@@ -365,6 +409,16 @@ impl TurnObserver {
                     TurnCheckpointOutcome::Error => TurnPhase::Error,
                 };
             }
+        }
+        let confirmed = matches!(
+            event,
+            AgentEvent::SessionStateChanged { detail: Some(detail), .. } if detail == DETAIL_COMPACTED
+        );
+        match (was_compacting, self.compacting) {
+            (false, true) => Some(CompactionChange::Started),
+            (true, false) => Some(CompactionChange::Ended { confirmed }),
+            (false, false) if confirmed => Some(CompactionChange::Completed),
+            _ => None,
         }
     }
 
@@ -411,6 +465,18 @@ impl TurnObserver {
             "capabilities": capabilities,
         })
     }
+}
+
+/// The tag a message carries a provider's reset time in (`resets-at-ms: <Unix ms>`), as `retry-after-ms` carries a
+/// wait (`resume::retry_after_ms`).
+pub const RESETS_AT_TAG: &str = "resets-at-ms";
+
+/// The number after `tag` and a `:` or `=` in `message`.
+fn tagged_number(message: &str, tag: &str) -> Option<u64> {
+    let rest = &message[message.find(tag)? + tag.len()..];
+    let rest = rest.trim_start().strip_prefix([':', '='])?.trim_start();
+    let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+    digits.parse().ok()
 }
 
 /// Antigravity's information and warning notices (`antigravity_*_notice`, `*_warning`) are not failures.

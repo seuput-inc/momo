@@ -537,7 +537,9 @@ export function useRpcEvents(heartbeatMs = 15_000): void {
 									? { compactionRuns: withCompactionRun(state.compactionRuns, state.compactionInfo) }
 									: {}),
 							}));
-							if (!event.aborted) {
+							// A compaction that left the transcript as it was (a Provider CLI's own) has nothing to reload:
+							// a reload mid-turn would drop the turn's steps the transcript commits only at its end.
+							if (!event.aborted && event.transcriptRewritten !== false) {
 								void (tabId && sessionRuntime(tabId) ? hydrateTabSession(tabId) : hydrateSession());
 								bumpVersion = true;
 							}

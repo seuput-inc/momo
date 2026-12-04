@@ -16,7 +16,9 @@ use tokio::sync::{Mutex as AsyncMutex, mpsc};
 
 use super::auto_title::{SessionTitle, TitleCancel, TitleJob, TitleSource, TitleTarget, TitleTask};
 use crate::agent::speed::{self, SpeedMode, SpeedSupport};
-use crate::agent::turn_state::{TurnCapabilities, TurnObserver};
+use crate::agent::turn_state::{
+    CompactionChange, DETAIL_COMPACTED, DETAIL_COMPACTING, TurnCapabilities, TurnObserver,
+};
 use crate::agent::types::streams_tool_arguments;
 use crate::agent::{
     AdapterRegistry, AgentAdapter, AgentCapabilities, AgentError, AgentEvent, AgentEventStream,
@@ -1186,6 +1188,33 @@ impl AgentTranscriptBridge {
     }
 }
 
+/// The frames an open chat hears when a non-omp backend's compaction starts or ends: the pair omp sends for its own
+/// (`auto_compaction_start` / `auto_compaction_end`, `use-rpc-events.ts`), so the chat shows the compaction row while
+/// it runs. An end the backend confirmed carries a `result`; one that only stopped being reported is `skipped`, a
+/// benign end with nothing to report. The backend compacted its own context, never the tab's transcript
+/// (`transcriptRewritten: false`): the chat reloads nothing, so a compaction mid-turn keeps the turn's live steps.
+fn compaction_frames(change: Option<CompactionChange>) -> Vec<Value> {
+    let start =
+        || json!({"type": "auto_compaction_start", "reason": "threshold", "action": "compact"});
+    let end = |confirmed: bool| {
+        json!({
+            "type": "auto_compaction_end",
+            "action": "compact",
+            "result": confirmed.then(|| json!({"source": "backend"})),
+            "aborted": false,
+            "willRetry": false,
+            "skipped": !confirmed,
+            "transcriptRewritten": false,
+        })
+    };
+    match change {
+        None => Vec::new(),
+        Some(CompactionChange::Started) => vec![start()],
+        Some(CompactionChange::Ended { confirmed }) => vec![end(confirmed)],
+        Some(CompactionChange::Completed) => vec![start(), end(true)],
+    }
+}
+
 /// Level of the notice an adapter's [`AgentEvent::Error`] becomes: Antigravity's codes ending in `_notice`
 /// are information and those ending in `_warning` (a mode agy did not apply, a denied action, a cut-off
 /// answer) are warnings; every other code is an error.
@@ -1346,8 +1375,14 @@ impl TurnGenState {
     }
 
     fn accept_event(&mut self, msg_turn_gen: Option<u64>, event: &AgentEvent) -> bool {
-        if matches!(event, AgentEvent::SessionStateChanged { .. }) {
-            return true;
+        // A session state is the session's, except a compaction: that runs in a turn, and a replaced turn's late one
+        // never marks the turn that runs now.
+        if let AgentEvent::SessionStateChanged { detail, .. } = event {
+            let compaction = matches!(
+                detail.as_deref(),
+                Some(DETAIL_COMPACTING | DETAIL_COMPACTED)
+            );
+            return !compaction || msg_turn_gen.is_none_or(|gen_id| gen_id == self.turn_gen);
         }
         if let Some(gen_id) = msg_turn_gen {
             if gen_id != self.turn_gen {
@@ -2253,7 +2288,47 @@ impl AgentBackend {
         session_id: &str,
         now_ms: u64,
     ) -> Vec<Value> {
-        self.turn_observer.observe(self.backend, event, now_ms);
+        self.sync_turn_observer();
+        // An approval the backend answers by itself (no card: a direct API tab's Ask policy denies the call and goes
+        // on) holds nothing: only one the person answers waits.
+        let held =
+            !matches!(event, AgentEvent::ApprovalRequested { .. }) || self.answers_approvals();
+        let compaction = if held {
+            self.turn_observer.observe(self.backend, event, now_ms)
+        } else {
+            None
+        };
+        let mut frames = compaction_frames(compaction);
+        frames.extend(self.translate_observed(event, turn_gen, session_id, now_ms));
+        frames
+    }
+
+    /// A turn the lane began on another task (a `steer` run as a new turn) is the one the observer follows from now:
+    /// its own id, no approval of the replaced turn's.
+    fn sync_turn_observer(&mut self) {
+        let (turn_gen, in_flight, turn_id) = {
+            let state = self
+                .turn_state
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            (
+                state.turn_gen,
+                state.active_turn_in_flight,
+                state.active_turn_id.clone(),
+            )
+        };
+        if in_flight && turn_gen > 0 && self.turn_observer.turn_gen() != Some(turn_gen) {
+            self.turn_observer.begin_turn(Some(turn_gen), turn_id);
+        }
+    }
+
+    fn translate_observed(
+        &mut self,
+        event: &AgentEvent,
+        turn_gen: u64,
+        session_id: &str,
+        now_ms: u64,
+    ) -> Vec<Value> {
         match event {
             AgentEvent::ApprovalRequested {
                 request_id,
@@ -2706,6 +2781,7 @@ impl AgentBackend {
             // Momo runs neither on this backend, while whether a CLI does on its own is `turnState.capabilities`
             // (`unknown`); `queuedMessageCount` is 0 because the lane holds no queue.
             "get_state" => {
+                self.sync_turn_observer();
                 let speed_state = self.speed_state();
                 let mut data = json!({
                         "sessionId": self.resume_handle.as_ref().map(|h| h.native_id.as_str()).unwrap_or(tab),
@@ -3924,9 +4000,13 @@ impl AgentBackend {
             state.active_turn_in_flight = false;
             state.superseded_turns = 0;
         }
-        let (frames, denials) = self.take_approvals();
+        let (mut frames, denials) = self.take_approvals();
         // The stop ends any running turn; nothing its backend says afterwards changes the state.
-        self.turn_observer.reset();
+        if self.turn_observer.reset() {
+            frames.extend(compaction_frames(Some(CompactionChange::Ended {
+                confirmed: false,
+            })));
+        }
         if let Some(active) = self.active.take() {
             active.streaming.store(false, Ordering::Relaxed);
             // R8 P1-8: Serialize adapter stop behind `start_gate` so a subsequent start NEVER

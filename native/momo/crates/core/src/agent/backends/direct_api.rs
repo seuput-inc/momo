@@ -423,6 +423,8 @@ pub fn build_http_request_with_sub_provider(
     model_override: Option<&str>,
     sub_provider: Option<&str>,
 ) -> Result<DirectApiHttpRequest, AgentError> {
+    let paired = paired_tool_history(messages);
+    let messages = paired.as_deref().unwrap_or(messages);
     let backend = BackendId::DirectApi(provider);
     let clean_key = api_key.map(str::trim).filter(|key| !key.is_empty());
     if clean_key.is_none() && provider != DirectApiProvider::OpenAiCompatible {
@@ -1180,6 +1182,113 @@ impl RoundCollector {
     }
 }
 
+/// How long a provider's failed reply says to wait before trying again, in ms: its `retry-after-ms` header, else its
+/// `Retry-After` in seconds. `None` when it says neither (a `Retry-After` date is not read).
+fn retry_after_header_ms(headers: &hyper::HeaderMap) -> Option<u64> {
+    let read = |name: &str| {
+        headers
+            .get(name)
+            .and_then(|value| value.to_str().ok())
+            .map(str::trim)
+            .and_then(|value| value.parse::<f64>().ok())
+            .filter(|value| value.is_finite() && *value >= 0.0)
+    };
+    read("retry-after-ms")
+        .or_else(|| read("retry-after").map(|seconds| seconds * 1000.0))
+        .map(|ms| ms.round() as u64)
+}
+
+/// The error a provider's non-success HTTP reply becomes. A wait the reply named rides in the message as
+/// `retry-after-ms=<n>`, stock's own hint (`resume::retry_after_ms` reads it back), so the tab's state can say how long the provider
+/// asked to wait. Momo never retries a direct API request by itself: `retryable` says only that trying again later
+/// is safe.
+pub(crate) fn provider_http_error(
+    status: u16,
+    detail: &str,
+    retry_after_ms: Option<u64>,
+) -> AgentError {
+    let mut message = if detail.is_empty() {
+        format!("HTTP {status}")
+    } else {
+        detail.to_owned()
+    };
+    if let Some(ms) = retry_after_ms {
+        message.push_str(&format!(" retry-after-ms={ms}"));
+    }
+    AgentError::Provider {
+        status: Some(status),
+        message,
+        retryable: status == 429 || status >= 500,
+    }
+}
+
+/// What a tool call of a turn that ended before its result was recorded says in place of a result.
+pub const CANCELLED_TOOL_RESULT: &str = "Cancelled: the turn was stopped before this tool call's result was recorded. It was not run again.";
+/// What a tool call says in place of a result when its turn ended another way (an error, the round limit) first.
+pub const UNANSWERED_TOOL_RESULT: &str =
+    "No result: the turn ended before this tool call's result was recorded. It was not run again.";
+
+/// The tool calls in `messages` that no later tool result answers, in the order they were made.
+fn unanswered_tool_calls(messages: &[ConversationMessage]) -> Vec<(String, String)> {
+    let answered: std::collections::HashSet<&str> = messages
+        .iter()
+        .filter(|m| m.role == ConversationRole::Tool)
+        .filter_map(|m| m.tool_call_id.as_deref())
+        .collect();
+    let mut out: Vec<(String, String)> = Vec::new();
+    for message in messages {
+        if message.role != ConversationRole::Assistant {
+            continue;
+        }
+        for call in &message.tool_calls {
+            if !answered.contains(call.call_id.as_str())
+                && !out.iter().any(|(id, _)| *id == call.call_id)
+            {
+                out.push((call.call_id.clone(), call.name.clone()));
+            }
+        }
+    }
+    out
+}
+
+/// `messages` with every tool call answered, `None` when each already is: a call without a result (a journal an
+/// older Momo left after a stop mid-tool) gets [`UNANSWERED_TOOL_RESULT`] right after the results its assistant
+/// message has, so a request never sends a `tool_use` without its `tool_result` (a provider rejects it).
+fn paired_tool_history(messages: &[ConversationMessage]) -> Option<Vec<ConversationMessage>> {
+    if unanswered_tool_calls(messages).is_empty() {
+        return None;
+    }
+    let mut out = Vec::with_capacity(messages.len() + 1);
+    let mut index = 0;
+    while index < messages.len() {
+        let message = &messages[index];
+        out.push(message.clone());
+        index += 1;
+        if message.role != ConversationRole::Assistant || message.tool_calls.is_empty() {
+            continue;
+        }
+        while index < messages.len() && messages[index].role == ConversationRole::Tool {
+            out.push(messages[index].clone());
+            index += 1;
+        }
+        for call in &message.tool_calls {
+            let answered = messages.iter().any(|m| {
+                m.role == ConversationRole::Tool
+                    && m.tool_call_id.as_deref() == Some(call.call_id.as_str())
+            });
+            if !answered {
+                out.push(ConversationMessage::tool_result(
+                    call.call_id.clone(),
+                    call.name.clone(),
+                    UNANSWERED_TOOL_RESULT,
+                    true,
+                ));
+            }
+        }
+    }
+    Some(out)
+}
+
 /// Pluggable SSE round transport used by [`DirectApiAdapter`] (defaults to [`HyperSseTransport`]).
 pub trait SseTransport: Send + Sync {
     fn stream_round<'a>(
@@ -1364,6 +1473,7 @@ async fn stream_http_sse(
         })?;
 
     let status = response.status();
+    let retry_after = retry_after_header_ms(response.headers());
     let mut body = response.into_body();
     if !status.is_success() {
         let mut raw_err = Vec::new();
@@ -1381,17 +1491,7 @@ async fn stream_http_sse(
             }
         }
         let detail = String::from_utf8_lossy(&raw_err).trim().to_owned();
-        let message = if detail.is_empty() {
-            format!("HTTP {}", status.as_u16())
-        } else {
-            detail
-        };
-        let code = status.as_u16();
-        return Err(AgentError::Provider {
-            status: Some(code),
-            message,
-            retryable: code == 429 || code >= 500,
-        });
+        return Err(provider_http_error(status.as_u16(), &detail, retry_after));
     }
 
     let mut collector = RoundCollector::new(round);
@@ -1560,6 +1660,32 @@ impl DirectSessionRuntime {
         store.append_entry(&self.journal_id, &entry)
     }
 
+    /// Answers every tool call of the conversation that has no result with `text` (an error result), in the history
+    /// and the journal (the message and its `ToolResult` record).
+    fn close_unanswered_tool_calls(&self, text: &str) -> Result<(), AgentError> {
+        let unanswered = unanswered_tool_calls(
+            &self
+                .history
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()),
+        );
+        for (call_id, name) in unanswered {
+            self.record_message(ConversationMessage::tool_result(
+                call_id.clone(),
+                name.clone(),
+                text,
+                true,
+            ))?;
+            self.checkpoint_turn(TurnCheckpoint::tool_result(
+                &call_id,
+                Some(&name),
+                text,
+                true,
+            ))?;
+        }
+        Ok(())
+    }
+
     /// Writes one lifecycle record of the running turn (crash recovery, `journal::TurnCheckpoint`).
     fn checkpoint_turn(&self, turn: TurnCheckpoint) -> Result<(), AgentError> {
         let Some(store) = &self.journal_store else {
@@ -1589,6 +1715,27 @@ impl DirectSessionRuntime {
         turn_gen: Option<u64>,
         event: AgentEvent,
     ) {
+        // A call the turn made and never answered (a stop mid-tool, the round limit, an error) gets its result now:
+        // the next request never carries a `tool_use` without its `tool_result`.
+        if let AgentEvent::TurnFinished { reason, .. } = &event {
+            let text = if *reason == TurnFinishReason::Interrupted {
+                CANCELLED_TOOL_RESULT
+            } else {
+                UNANSWERED_TOOL_RESULT
+            };
+            if let Err(error) = self.close_unanswered_tool_calls(text) {
+                let _ = tx
+                    .send((
+                        turn_gen,
+                        AgentEvent::Error {
+                            code: error.code().to_owned(),
+                            message: error.to_string(),
+                            retryable: false,
+                        },
+                    ))
+                    .await;
+            }
+        }
         if let AgentEvent::TurnFinished { reason, .. } = &event
             && let Err(error) = self.checkpoint_turn(TurnCheckpoint::Finished {
                 outcome: TurnCheckpointOutcome::from_finish(*reason),
@@ -4241,5 +4388,307 @@ mod tests {
 
         adapter.stop(&mut session_b).await.unwrap();
         assert!(adapter.lookup_session(session_b.instance_id()).is_err());
+    }
+
+    /// A tool that runs until the turn is stopped.
+    struct HangingTool;
+
+    impl ToolExecutor for HangingTool {
+        fn list_tools(&self) -> Vec<ToolSchema> {
+            MockEchoTool.list_tools()
+        }
+
+        fn execute(
+            &self,
+            _invocation: ToolInvocation,
+        ) -> BoxFuture<'_, Result<ToolExecutionResult, AgentError>> {
+            Box::pin(std::future::pending())
+        }
+    }
+
+    /// One Anthropic round that asks for `read_file` as call `call_id`.
+    fn tool_use_round(call_id: &str) -> String {
+        format!(
+            concat!(
+                "event: message_start\n",
+                "data: {{\"type\":\"message_start\",\"message\":{{\"id\":\"m_{id}\",\"model\":\"claude-sonnet-4-6\",\"usage\":{{\"input_tokens\":5}}}}}}\n\n",
+                "event: content_block_start\n",
+                "data: {{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{{\"type\":\"tool_use\",\"id\":\"{id}\",\"name\":\"read_file\"}}}}\n\n",
+                "event: content_block_delta\n",
+                "data: {{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{{\"type\":\"input_json_delta\",\"partial_json\":\"{{\\\"path\\\":\\\"note.txt\\\"}}\"}}}}\n\n",
+                "event: message_delta\n",
+                "data: {{\"type\":\"message_delta\",\"delta\":{{\"stop_reason\":\"tool_use\"}},\"usage\":{{\"output_tokens\":3}}}}\n\n",
+                "event: message_stop\n",
+                "data: {{\"type\":\"message_stop\"}}\n\n",
+            ),
+            id = call_id
+        )
+    }
+
+    fn text_round(text: &str) -> String {
+        format!(
+            concat!(
+                "event: message_start\n",
+                "data: {{\"type\":\"message_start\",\"message\":{{\"id\":\"m_t\",\"model\":\"claude-sonnet-4-6\",\"usage\":{{\"input_tokens\":9}}}}}}\n\n",
+                "event: content_block_delta\n",
+                "data: {{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{{\"type\":\"text_delta\",\"text\":\"{text}\"}}}}\n\n",
+                "event: message_delta\n",
+                "data: {{\"type\":\"message_delta\",\"delta\":{{\"stop_reason\":\"end_turn\"}},\"usage\":{{\"output_tokens\":2}}}}\n\n",
+                "event: message_stop\n",
+                "data: {{\"type\":\"message_stop\"}}\n\n",
+            ),
+            text = text
+        )
+    }
+
+    /// The `tool_use` ids of an Anthropic request body and the `tool_result` ids answering them, in order.
+    fn tool_pairs(body: &Value) -> (Vec<String>, Vec<String>) {
+        let blocks: Vec<&Value> = body["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|m| m["content"].as_array().into_iter().flatten())
+            .collect();
+        let uses = blocks
+            .iter()
+            .filter(|b| b["type"] == "tool_use")
+            .map(|b| b["id"].as_str().unwrap().to_owned())
+            .collect();
+        let results = blocks
+            .iter()
+            .filter(|b| b["type"] == "tool_result")
+            .map(|b| b["tool_use_id"].as_str().unwrap().to_owned())
+            .collect();
+        (uses, results)
+    }
+
+    async fn until_finished(rx: &mut crate::agent::adapter::AgentEventStream) -> Vec<AgentEvent> {
+        let mut seen = Vec::new();
+        loop {
+            let ev = tokio::time::timeout(std::time::Duration::from_secs(10), rx.recv())
+                .await
+                .expect("the turn ends")
+                .expect("events");
+            let done = matches!(ev, AgentEvent::TurnFinished { .. });
+            seen.push(ev);
+            if done {
+                return seen;
+            }
+        }
+    }
+
+    /// B2: a stop while a tool runs answers the call (cancelled) in the history and the journal, so the next message's
+    /// request pairs every `tool_use` with its `tool_result`, and a reopened tab shows the call answered.
+    #[tokio::test]
+    async fn a_stop_mid_tool_answers_the_call_and_the_next_request_pairs_every_tool_use() {
+        let ws = tempfile::tempdir().unwrap();
+        let journal_dir = tempfile::tempdir().unwrap();
+        let transport = Arc::new(ScriptedSseTransport::new(vec![
+            tool_use_round("tu_stop"),
+            text_round("Fine."),
+        ]));
+        let adapter = DirectApiAdapter::new(DirectApiProvider::Anthropic, Arc::new(HangingTool))
+            .with_api_key("sk-ant-stop-test")
+            .with_journal_dir(journal_dir.path())
+            .with_transport(Arc::clone(&transport) as Arc<dyn SseTransport>);
+        let mut session = adapter
+            .start(SessionSpec::new("tab-stop", ws.path()))
+            .await
+            .unwrap();
+        let mut events = session.take_events().unwrap();
+        adapter
+            .send_turn(&session, TurnInput::text("read it"))
+            .await
+            .unwrap();
+        loop {
+            let ev = tokio::time::timeout(std::time::Duration::from_secs(10), events.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            if matches!(&ev, AgentEvent::ToolCallStarted { call_id, arguments: Some(_), .. } if call_id == "tu_stop")
+            {
+                break;
+            }
+        }
+        adapter.interrupt(&session).await.unwrap();
+        let stopped = until_finished(&mut events).await;
+        assert!(matches!(
+            stopped.last(),
+            Some(AgentEvent::TurnFinished {
+                reason: TurnFinishReason::Interrupted,
+                ..
+            })
+        ));
+
+        adapter
+            .send_turn(&session, TurnInput::text("next"))
+            .await
+            .unwrap();
+        until_finished(&mut events).await;
+        let requests = transport.captured();
+        assert_eq!(requests.len(), 2);
+        let (uses, results) = tool_pairs(&requests[1].body);
+        assert_eq!(uses, vec!["tu_stop".to_owned()]);
+        assert_eq!(results, uses, "every tool_use has its tool_result");
+
+        let handle = adapter.hibernate(&mut session).await.unwrap();
+        let reopened = DirectApiAdapter::new(DirectApiProvider::Anthropic, Arc::new(HangingTool))
+            .with_api_key("sk-ant-stop-test")
+            .with_journal_dir(journal_dir.path())
+            .with_transport(
+                Arc::new(ScriptedSseTransport::new(Vec::new())) as Arc<dyn SseTransport>
+            );
+        let resumed = reopened
+            .resume(handle, SessionSpec::new("tab-stop", ws.path()))
+            .await
+            .unwrap();
+        let shown = reopened.session_messages(&resumed).await;
+        let results: Vec<&Value> = shown.iter().filter(|m| m["role"] == "toolResult").collect();
+        assert_eq!(results.len(), 1, "{shown:?}");
+        assert_eq!(results[0]["toolCallId"], "tu_stop");
+        assert_eq!(results[0]["content"][0]["text"], CANCELLED_TOOL_RESULT);
+        assert_eq!(results[0]["isError"], true);
+    }
+
+    /// B2: a turn that reaches its tool-round limit answers the calls it never ran, so the next request is valid.
+    #[tokio::test]
+    async fn the_tool_round_cap_answers_the_calls_it_never_ran() {
+        let ws = tempfile::tempdir().unwrap();
+        let transport = Arc::new(ScriptedSseTransport::new(vec![
+            tool_use_round("tu_cap"),
+            text_round("Fine."),
+        ]));
+        let adapter = DirectApiAdapter::new(DirectApiProvider::Anthropic, Arc::new(MockEchoTool))
+            .with_api_key("sk-ant-cap-test")
+            .with_transport(Arc::clone(&transport) as Arc<dyn SseTransport>);
+        let mut spec = SessionSpec::new("tab-cap", ws.path());
+        spec.api_config = Some(DirectApiConfig {
+            provider: DirectApiProvider::Anthropic,
+            base_url: None,
+            api_key_env: None,
+            max_output_tokens: None,
+            max_tool_rounds: Some(1),
+        });
+        let mut session = adapter.start(spec).await.unwrap();
+        let mut events = session.take_events().unwrap();
+        adapter
+            .send_turn(&session, TurnInput::text("loop"))
+            .await
+            .unwrap();
+        let capped = until_finished(&mut events).await;
+        assert!(
+            capped.iter().any(
+                |ev| matches!(ev, AgentEvent::Error { code, .. } if code == "max_tool_rounds")
+            )
+        );
+        assert!(
+            !capped
+                .iter()
+                .any(|ev| matches!(ev, AgentEvent::ToolCallFinished { .. })),
+            "the capped call never ran"
+        );
+        adapter
+            .send_turn(&session, TurnInput::text("go on"))
+            .await
+            .unwrap();
+        until_finished(&mut events).await;
+        let requests = transport.captured();
+        let (uses, results) = tool_pairs(&requests[1].body);
+        assert_eq!(uses, vec!["tu_cap".to_owned()]);
+        assert_eq!(results, uses);
+        let answer = requests[1].body["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|m| m["content"].as_array().into_iter().flatten())
+            .find(|b| b["type"] == "tool_result")
+            .unwrap()
+            .to_string();
+        assert!(answer.contains("No result"), "{answer}");
+    }
+
+    /// B2: a conversation an older Momo left with a `tool_use` and no result (a stop mid-tool, the turn closed) never
+    /// sends it unpaired: the request answers it right after its assistant message.
+    #[test]
+    fn a_request_never_sends_a_tool_use_without_its_result() {
+        let spec = SessionSpec::new("tab-old", "/repo");
+        let messages = vec![
+            ConversationMessage::user_with_attachments("read".to_owned(), Vec::new()),
+            ConversationMessage::assistant_with_tools(
+                String::new(),
+                vec![
+                    RecordedToolCall {
+                        call_id: "tu_a".to_owned(),
+                        name: "read_file".to_owned(),
+                        arguments: json!({"path": "a"}),
+                    },
+                    RecordedToolCall {
+                        call_id: "tu_b".to_owned(),
+                        name: "read_file".to_owned(),
+                        arguments: json!({"path": "b"}),
+                    },
+                ],
+            ),
+            ConversationMessage::tool_result("tu_a", "read_file", "a", false),
+            ConversationMessage::user_with_attachments("next".to_owned(), Vec::new()),
+        ];
+        let request = build_http_request(
+            DirectApiProvider::Anthropic,
+            &spec,
+            &messages,
+            &MockEchoTool.list_tools(),
+            Some("sk-ant-pair-test"),
+            None,
+        )
+        .unwrap();
+        let (uses, results) = tool_pairs(&request.body);
+        assert_eq!(uses, vec!["tu_a".to_owned(), "tu_b".to_owned()]);
+        assert_eq!(results, uses);
+        let wire = request.body["messages"].as_array().unwrap();
+        let last = wire.last().unwrap();
+        assert!(
+            last.to_string().contains("next"),
+            "the next message stays after the answers: {wire:?}"
+        );
+        assert!(paired_tool_history(&messages[..3]).is_some());
+        assert!(paired_tool_history(&messages[..1]).is_none());
+    }
+
+    /// B8: a provider's 429 says how long to wait (`retry-after-ms`, or `Retry-After` seconds): the error carries it,
+    /// for the tab's state to read back.
+    #[test]
+    fn a_429_carries_the_providers_retry_after_into_the_error() {
+        let mut headers = hyper::HeaderMap::new();
+        assert_eq!(retry_after_header_ms(&headers), None);
+        headers.insert("retry-after", "30".parse().unwrap());
+        assert_eq!(retry_after_header_ms(&headers), Some(30_000));
+        headers.insert("retry-after-ms", "1500".parse().unwrap());
+        assert_eq!(
+            retry_after_header_ms(&headers),
+            Some(1_500),
+            "the finer one wins"
+        );
+        let mut dated = hyper::HeaderMap::new();
+        dated.insert(
+            "retry-after",
+            "Wed, 21 Oct 2015 07:28:00 GMT".parse().unwrap(),
+        );
+        assert_eq!(
+            retry_after_header_ms(&dated),
+            None,
+            "a date is not guessed at"
+        );
+
+        let error = provider_http_error(429, "rate_limit_error", Some(30_000));
+        assert!(error.is_retryable());
+        let message = error.to_string();
+        assert_eq!(
+            crate::resume::retry_after_ms(Some(&message)),
+            Some(30_000.0),
+            "{message}"
+        );
+        assert!(crate::resume::is_limit_error(Some(&message)));
+        let plain = provider_http_error(429, "", None).to_string();
+        assert_eq!(crate::resume::retry_after_ms(Some(&plain)), None);
     }
 }

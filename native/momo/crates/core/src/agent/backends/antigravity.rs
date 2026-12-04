@@ -31,7 +31,10 @@ use super::detect::{
     spawn_cli_child,
 };
 use crate::agent::adapter::{AgentAdapter, AgentSession, BoxFuture};
-use crate::agent::journal::{CliTranscriptJournal, JournalStore};
+use crate::agent::journal::{
+    CliTranscriptJournal, JournalStore, TurnCheckpointOutcome, is_pending_native_id,
+    new_pending_handle,
+};
 use crate::agent::parsers::{extract_text_content, non_empty_str, value_as_u32, value_as_u64};
 use crate::agent::types::{
     AgentCapabilities, AgentError, AgentEvent, ApprovalDecision, ApprovalKind, ApprovalMode,
@@ -159,25 +162,16 @@ const AGY_ACP_HANDSHAKE_TIMEOUT: std::time::Duration = std::time::Duration::from
 /// How long `interrupt` waits for `agy acp` to reply `cancelled` after `session/cancel`.
 const AGY_ACP_CANCEL_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
 
-/// Prefix of the id a tab's conversation has before agy reports its own: it names the tab's journal so the first
-/// message is on disk before agy may run, and it is never passed to agy as `--resume`.
-const PENDING_CONVERSATION_PREFIX: &str = "momo-pending-";
-
+/// Whether `native_id` is the Momo-named id a tab's conversation has before agy reports its own
+/// ([`crate::agent::journal::PENDING_NATIVE_PREFIX`]): it names the tab's journal so the first message is on disk
+/// before agy may run, and it is never passed to agy as `--resume`.
 pub(crate) fn is_pending_conversation(native_id: &str) -> bool {
-    native_id.starts_with(PENDING_CONVERSATION_PREFIX)
+    is_pending_native_id(native_id)
 }
 
 /// A conversation id for a tab whose agy conversation has none yet (its first turn's, or a worker's held before it).
 pub(crate) fn new_pending_conversation() -> Result<ResumeHandle, AgentError> {
-    let mut bytes = [0u8; 16];
-    crate::sys::random(&mut bytes).map_err(|error| AgentError::SpawnFailed {
-        message: format!("could not name the Antigravity conversation: {error}"),
-    })?;
-    let hex: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
-    Ok(ResumeHandle::new(
-        BackendId::ProviderCli(ProviderCliKind::Antigravity),
-        format!("{PENDING_CONVERSATION_PREFIX}{hex}"),
-    ))
+    new_pending_handle(BackendId::ProviderCli(ProviderCliKind::Antigravity))
 }
 
 /// Builds the `agy acp` invocation spec for persistent bidirectional ACP JSON-RPC 2.0 sessions.
@@ -1630,7 +1624,7 @@ async fn send_tagged(
     runtime: &AntigravitySessionRuntime,
     event: AgentEvent,
 ) -> bool {
-    if let Err(error) = runtime.observe_event(&event) {
+    if let Err(error) = runtime.observe_event(&event, my_gen) {
         let _ = tx
             .send((
                 my_gen,
@@ -2266,11 +2260,18 @@ impl AntigravitySessionRuntime {
         Ok(())
     }
 
-    fn record_not_sent(&self, notice: &str) -> Result<(), AgentError> {
+    /// Ends the turn of generation `turn_gen` whose message agy never got, with `notice` saying why: `Aborted` when
+    /// the person stopped it, `Error` when agy could not take it.
+    fn record_not_sent(
+        &self,
+        notice: &str,
+        outcome: TurnCheckpointOutcome,
+        turn_gen: Option<u64>,
+    ) -> Result<(), AgentError> {
         self.transcript
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .record_not_sent(notice)
+            .record_not_sent(notice, outcome, turn_gen)
     }
 
     fn flush_checkpoint(&self, handle: &ResumeHandle) -> Result<(), AgentError> {
@@ -2298,11 +2299,12 @@ impl AntigravitySessionRuntime {
             )
     }
 
-    fn observe_event(&self, event: &AgentEvent) -> Result<(), AgentError> {
+    /// Records one event of the turn of generation `turn_gen` (a replaced turn's records nothing).
+    fn observe_event(&self, event: &AgentEvent, turn_gen: Option<u64>) -> Result<(), AgentError> {
         self.transcript
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .observe_event(event)
+            .observe_event(event, turn_gen)
     }
 
     fn transcript_messages(&self) -> Vec<Value> {
@@ -3646,7 +3648,9 @@ impl AgentAdapter for AntigravityCliAdapter {
                 if cancel_rx.try_recv().is_ok() {
                     let notice =
                         "Stopped before Antigravity received this message, so it was not sent.";
-                    if let Err(rec_err) = runtime_bg.record_not_sent(notice) {
+                    if let Err(rec_err) =
+                        runtime_bg.record_not_sent(notice, TurnCheckpointOutcome::Aborted, my_gen)
+                    {
                         let _ = send_tagged(
                             &tx,
                             my_gen,
@@ -3686,7 +3690,9 @@ impl AgentAdapter for AntigravityCliAdapter {
                     Some(Ok(triple)) => triple,
                     Some(Err(err)) => {
                         let msg = err.to_string();
-                        if let Err(rec_err) = runtime_bg.record_not_sent(&msg) {
+                        if let Err(rec_err) =
+                            runtime_bg.record_not_sent(&msg, TurnCheckpointOutcome::Error, my_gen)
+                        {
                             let _ = send_tagged(
                                 &tx,
                                 my_gen,
@@ -3711,7 +3717,11 @@ impl AgentAdapter for AntigravityCliAdapter {
                     None => {
                         let notice =
                             "Stopped before Antigravity received this message, so it was not sent.";
-                        if let Err(rec_err) = runtime_bg.record_not_sent(notice) {
+                        if let Err(rec_err) = runtime_bg.record_not_sent(
+                            notice,
+                            TurnCheckpointOutcome::Aborted,
+                            my_gen,
+                        ) {
                             let _ = send_tagged(
                                 &tx,
                                 my_gen,
@@ -5592,6 +5602,19 @@ done"#,
         let handle = (**handle).clone();
         assert!(is_pending_conversation(&handle.native_id));
         adapter.stop(&mut session).await.unwrap();
+        // B11: the Stop during the session's preparation ends the turn as aborted on disk, as the live state says,
+        // never as an error.
+        let snapshot = store
+            .load(&crate::agent::journal::cli_journal_id(
+                BackendId::ProviderCli(ProviderCliKind::Antigravity),
+                &handle.native_id,
+            ))
+            .unwrap();
+        assert!(snapshot.open_turn.is_none());
+        assert_eq!(
+            snapshot.last_turn_outcome,
+            Some(TurnCheckpointOutcome::Aborted)
+        );
 
         let second = dir.path().join("second");
         std::fs::create_dir_all(&second).unwrap();

@@ -1431,6 +1431,29 @@ pub(crate) fn cli_journal_id(backend: BackendId, native_id: &str) -> String {
     format!("cli-{prefix}-{hex}")
 }
 
+/// Prefix of the conversation id Momo names a Provider CLI tab's conversation with before the CLI reports its own: it
+/// names the tab's journal so the first message is on disk before the CLI may run, and it is never passed to the CLI
+/// as `--resume`.
+pub(crate) const PENDING_NATIVE_PREFIX: &str = "momo-pending-";
+
+/// Whether `native_id` is a conversation id Momo named ([`new_pending_handle`]), not one the CLI reported.
+pub(crate) fn is_pending_native_id(native_id: &str) -> bool {
+    native_id.starts_with(PENDING_NATIVE_PREFIX)
+}
+
+/// A conversation id for a `backend` tab whose CLI has named none yet.
+pub(crate) fn new_pending_handle(backend: BackendId) -> Result<ResumeHandle, AgentError> {
+    let mut bytes = [0u8; 16];
+    crate::sys::random(&mut bytes).map_err(|error| AgentError::SpawnFailed {
+        message: format!("could not name the conversation: {error}"),
+    })?;
+    let hex: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
+    Ok(ResumeHandle::new(
+        backend,
+        format!("{PENDING_NATIVE_PREFIX}{hex}"),
+    ))
+}
+
 #[derive(Debug, Clone)]
 struct PendingCliToolCall {
     call_id: String,
@@ -1450,27 +1473,47 @@ impl PendingCliToolCall {
     }
 }
 
+/// One step of the running turn, in the order the CLI reported it: an assistant message (its text and the tool calls
+/// that followed it), or a tool's result.
+#[derive(Debug, Clone)]
+enum PendingCliItem {
+    Assistant {
+        text: String,
+        calls: Vec<PendingCliToolCall>,
+    },
+    Result(ConversationMessage),
+}
+
 /// Shared transcript recorder and [`JournalStore`] persister for Provider CLI adapters
 /// (`ClaudeCliAdapter`, `CodexCliAdapter`, `AntigravityCliAdapter`) so restored CLI sessions
 /// hydrate their prior user/assistant/tool history through `session_messages` and
 /// `get_transcript_page`.
 ///
 /// Besides the conversation it writes each turn's lifecycle records ([`TurnCheckpoint`]): the input accepted, every
-/// tool call as it starts running, every confirmed result, the end. A turn's streamed text and its assistant message
-/// are committed only at its end (never a write per delta), so after a crash mid-turn those records are what
-/// [`JournalStore::close_interrupted_turn`] rebuilds the turn's tool calls from when the session opens again.
+/// tool call as it starts running, every confirmed result, the end. A turn's streamed text and its assistant messages
+/// are committed only at its end (never a write per delta), in the order the turn said them (text, calls, results,
+/// more text), so a reopened tab shows the steps as the live transcript did. After a crash mid-turn the lifecycle
+/// records are what [`JournalStore::close_interrupted_turn`] rebuilds the turn's tool calls from when the session
+/// opens again.
+///
+/// Every CLI runs a message sent during a turn as a new turn that replaces the running one: [`Self::record_user`]
+/// closes the running turn (aborted) before it opens the new one, and anything the replaced turn's generation reports
+/// afterwards ([`Self::observe_event`]'s `turn_gen`) is dropped, never written into the new turn.
 pub(crate) struct CliTranscriptJournal {
     backend: BackendId,
     cwd: PathBuf,
     model: Option<String>,
     store: Option<Arc<JournalStore>>,
     journal_id: Option<String>,
+    /// The conversation id `journal_id` is named after.
+    native_id: Option<String>,
+    /// The journal of a Momo-named conversation id ([`is_pending_native_id`]) the CLI's own id replaced: deleted once
+    /// the turn that moved the conversation off it has ended (the tab's saved handle names the new id by then).
+    retired_journal: Option<String>,
     next_seq: u64,
     persisted_count: usize,
     history: Vec<ConversationMessage>,
-    pending_text: String,
-    pending_tool_calls: Vec<PendingCliToolCall>,
-    pending_tool_results: Vec<ConversationMessage>,
+    pending: Vec<PendingCliItem>,
     tool_names: HashMap<String, String>,
     /// The open turn's lifecycle records so far: a journal the session moves to mid-turn gets them again.
     turn_log: Vec<TurnCheckpoint>,
@@ -1479,6 +1522,8 @@ pub(crate) struct CliTranscriptJournal {
     pending_checkpoints: Vec<TurnCheckpoint>,
     /// A turn's input was accepted and its end not recorded.
     turn_open: bool,
+    /// The lane's generation of the latest input: events tagged with another are a replaced turn's.
+    turn_gen: Option<u64>,
 }
 
 impl CliTranscriptJournal {
@@ -1495,16 +1540,17 @@ impl CliTranscriptJournal {
             model,
             store,
             journal_id: None,
+            native_id: None,
+            retired_journal: None,
             next_seq: 1,
             persisted_count: 0,
             history: Vec::new(),
-            pending_text: String::new(),
-            pending_tool_calls: Vec::new(),
-            pending_tool_results: Vec::new(),
+            pending: Vec::new(),
             tool_names: HashMap::new(),
             turn_log: Vec::new(),
             pending_checkpoints: Vec::new(),
             turn_open: false,
+            turn_gen: None,
         };
         if let Some(native_id) = initial_native_id.map(str::trim).filter(|id| !id.is_empty()) {
             let jid = cli_journal_id(backend, native_id);
@@ -1521,6 +1567,7 @@ impl CliTranscriptJournal {
                 journal.next_seq = snapshot.last_seq.saturating_add(1);
             }
             journal.journal_id = Some(jid);
+            journal.native_id = Some(native_id.to_owned());
         }
         journal
     }
@@ -1532,7 +1579,14 @@ impl CliTranscriptJournal {
         }
         let jid = cli_journal_id(self.backend, trimmed);
         if self.journal_id.as_deref() != Some(jid.as_str()) {
+            // A Momo-named conversation the CLI just named: its journal goes once this turn has ended.
+            if self.native_id.as_deref().is_some_and(is_pending_native_id)
+                && !is_pending_native_id(trimmed)
+            {
+                self.retired_journal = self.journal_id.take();
+            }
             self.journal_id = Some(jid);
+            self.native_id = Some(trimmed.to_owned());
             self.persisted_count = 0;
             // The new journal gets the whole conversation and, mid-turn, the open turn's records so far.
             self.pending_checkpoints.clone_from(&self.turn_log);
@@ -1540,8 +1594,9 @@ impl CliTranscriptJournal {
         self.flush_to_disk()
     }
 
-    /// Records the person's message as the input of a new turn (`turn_id`, `turn_gen`: the lane's ids of it). A
-    /// message while a turn is open joins it (a steer): no second turn opens.
+    /// Records the person's message as the input of a new turn (`turn_id`, `turn_gen`: the lane's ids of it). A turn
+    /// still open is the one this message replaces: it ends first (aborted, with what it said so far), so the new
+    /// turn has its own input record and the old one's late end never closes it.
     pub(crate) fn record_user(
         &mut self,
         text: &str,
@@ -1549,27 +1604,31 @@ impl CliTranscriptJournal {
         turn_id: Option<&str>,
         turn_gen: Option<u64>,
     ) -> Result<(), AgentError> {
+        self.commit_pending_items();
+        self.finish_turn(TurnCheckpointOutcome::Aborted);
+        self.turn_gen = turn_gen;
         let index = self.history.len();
         self.history
             .push(ConversationMessage::user_with_attachments(
                 text.to_owned(),
                 attachments.to_vec(),
             ));
-        let opens = !self.turn_open;
-        if opens {
-            self.checkpoint(TurnCheckpoint::InputAccepted {
-                message_index: index,
-                turn_id: turn_id.map(str::to_owned),
-                turn_gen,
-            });
-            self.turn_open = true;
-        }
+        self.checkpoint(TurnCheckpoint::InputAccepted {
+            message_index: index,
+            turn_id: turn_id.map(str::to_owned),
+            turn_gen,
+        });
+        self.turn_open = true;
         if let Err(err) = self.flush_to_disk() {
-            // The turn never starts: its input record goes, and the message too unless it is already on disk.
-            if opens {
-                self.turn_open = false;
-                self.turn_log.clear();
-                self.pending_checkpoints.clear();
+            // The turn never starts: its input record goes, and the message too unless it is already on disk. What
+            // the replaced turn left stays queued for the next write.
+            self.turn_open = false;
+            self.turn_log.clear();
+            if matches!(
+                self.pending_checkpoints.last(),
+                Some(TurnCheckpoint::InputAccepted { message_index, .. }) if *message_index == index
+            ) {
+                self.pending_checkpoints.pop();
             }
             if self.persisted_count <= index {
                 self.history.truncate(index);
@@ -1588,33 +1647,68 @@ impl CliTranscriptJournal {
         Ok(())
     }
 
-    /// Records that the last user message was not sent to the CLI, with `notice` saying why, so a reopened tab shows
-    /// the message and the notice (the message is never replayed). The turn it opened ends as failed.
-    pub(crate) fn record_not_sent(&mut self, notice: &str) -> Result<(), AgentError> {
+    /// Records that the last user message of generation `turn_gen` was not sent to the CLI (or the CLI could not start
+    /// it), with `notice` saying why, so a reopened tab shows the message and the notice (the message is never
+    /// replayed). The turn it opened ends as `outcome`: stopped by the person is aborted, a failure is an error. A
+    /// replaced turn's generation records nothing: its turn already ended when the newer message came.
+    pub(crate) fn record_not_sent(
+        &mut self,
+        notice: &str,
+        outcome: TurnCheckpointOutcome,
+        turn_gen: Option<u64>,
+    ) -> Result<(), AgentError> {
+        if self.is_stale(turn_gen) {
+            return Ok(());
+        }
+        self.commit_pending_items();
         let mut message = ConversationMessage::assistant(notice);
         message.is_error = true;
         self.history.push(message);
-        let closes = self.turn_open;
-        if closes {
-            self.finish_turn(TurnCheckpointOutcome::Error);
-        }
+        self.finish_turn(outcome);
         if let Err(err) = self.flush_to_disk() {
             if self.persisted_count < self.history.len() {
                 self.history.pop();
             }
             return Err(err);
         }
+        self.release_retired_journal();
         Ok(())
     }
 
-    pub(crate) fn observe_event(&mut self, event: &AgentEvent) -> Result<(), AgentError> {
+    /// Whether `turn_gen` is a replaced turn's: the lane tagged it, and a newer input has another generation.
+    fn is_stale(&self, turn_gen: Option<u64>) -> bool {
+        matches!((turn_gen, self.turn_gen), (Some(event), Some(current)) if event != current)
+    }
+
+    /// Records one event of the CLI, `turn_gen` the lane's generation it belongs to (`None`: untagged). An event of a
+    /// replaced turn changes nothing.
+    pub(crate) fn observe_event(
+        &mut self,
+        event: &AgentEvent,
+        turn_gen: Option<u64>,
+    ) -> Result<(), AgentError> {
+        if self.is_stale(turn_gen) {
+            return Ok(());
+        }
         match event {
             AgentEvent::TurnStarted {
                 resume_handle: Some(handle),
                 ..
             } => self.bind_native_id(&handle.native_id),
             AgentEvent::TextDelta { text, .. } => {
-                self.pending_text.push_str(text);
+                match self.pending.last_mut() {
+                    Some(PendingCliItem::Assistant {
+                        text: so_far,
+                        calls,
+                    }) if calls.is_empty() => {
+                        so_far.push_str(text);
+                    }
+                    // Text after a tool call is the next step: its own message, after the call's result.
+                    _ => self.pending.push(PendingCliItem::Assistant {
+                        text: text.clone(),
+                        calls: Vec::new(),
+                    }),
+                }
                 Ok(())
             }
             AgentEvent::ToolCallStarted {
@@ -1631,23 +1725,16 @@ impl CliTranscriptJournal {
                 self.tool_names.insert(call_id.clone(), name.clone());
                 // The call runs now unless this is a streaming backend's first announcement of it, whose arguments
                 // are still to come (`streams_tool_arguments`): it runs when it is reported again whole.
-                let announced = self
-                    .pending_tool_calls
-                    .iter()
-                    .any(|c| c.call_id == *call_id);
+                let announced = self.pending_call_mut(call_id).is_some();
                 let runs =
                     announced || has_args || !super::types::streams_tool_arguments(self.backend);
-                if let Some(existing) = self
-                    .pending_tool_calls
-                    .iter_mut()
-                    .find(|c| c.call_id == *call_id)
-                {
+                if let Some(existing) = self.pending_call_mut(call_id) {
                     existing.name.clone_from(name);
                     if has_args {
                         existing.initial_args = args;
                     }
                 } else {
-                    self.pending_tool_calls.push(PendingCliToolCall {
+                    self.push_call(PendingCliToolCall {
                         call_id: call_id.clone(),
                         name: name.clone(),
                         initial_args: args,
@@ -1656,10 +1743,8 @@ impl CliTranscriptJournal {
                 }
                 if runs && !self.tool_started_recorded(call_id) {
                     let arguments = self
-                        .pending_tool_calls
-                        .iter()
-                        .find(|c| c.call_id == *call_id)
-                        .map_or_else(|| json!({}), PendingCliToolCall::finalized_arguments);
+                        .pending_call_mut(call_id)
+                        .map_or_else(|| json!({}), |call| call.finalized_arguments());
                     self.checkpoint(TurnCheckpoint::tool_started(call_id, name, &arguments));
                     return self.flush_to_disk();
                 }
@@ -1670,11 +1755,7 @@ impl CliTranscriptJournal {
                 arguments_delta: Some(delta),
                 ..
             } => {
-                if let Some(existing) = self
-                    .pending_tool_calls
-                    .iter_mut()
-                    .find(|c| c.call_id == *call_id)
-                {
+                if let Some(existing) = self.pending_call_mut(call_id) {
                     existing.raw_args.push_str(delta);
                 } else {
                     let name = self
@@ -1682,7 +1763,7 @@ impl CliTranscriptJournal {
                         .get(call_id)
                         .cloned()
                         .unwrap_or_else(|| "tool".to_owned());
-                    self.pending_tool_calls.push(PendingCliToolCall {
+                    self.push_call(PendingCliToolCall {
                         call_id: call_id.clone(),
                         name,
                         initial_args: json!({}),
@@ -1703,20 +1784,18 @@ impl CliTranscriptJournal {
                     .unwrap_or_else(|| "tool".to_owned());
                 let output = output.clone().unwrap_or_default();
                 // A result reported twice is kept once.
-                if self
-                    .pending_tool_results
-                    .iter()
-                    .any(|m| m.tool_call_id.as_deref() == Some(call_id.as_str()))
-                {
+                if self.pending.iter().any(|item| {
+                    matches!(item, PendingCliItem::Result(m) if m.tool_call_id.as_deref() == Some(call_id.as_str()))
+                }) {
                     return Ok(());
                 }
-                self.pending_tool_results
-                    .push(ConversationMessage::tool_result(
+                self.pending
+                    .push(PendingCliItem::Result(ConversationMessage::tool_result(
                         call_id.clone(),
                         tool_name.clone(),
                         output.clone(),
                         *is_error,
-                    ));
+                    )));
                 self.checkpoint(TurnCheckpoint::tool_result(
                     call_id,
                     Some(&tool_name),
@@ -1740,6 +1819,28 @@ impl CliTranscriptJournal {
                 bind_res.and(commit_res)
             }
             _ => Ok(()),
+        }
+    }
+
+    /// The running turn's call `call_id`, wherever it stands in the turn.
+    fn pending_call_mut(&mut self, call_id: &str) -> Option<&mut PendingCliToolCall> {
+        self.pending.iter_mut().find_map(|item| match item {
+            PendingCliItem::Assistant { calls, .. } => {
+                calls.iter_mut().find(|call| call.call_id == call_id)
+            }
+            PendingCliItem::Result(_) => None,
+        })
+    }
+
+    /// A new tool call: it joins the assistant message it follows, or after a result starts the next one.
+    fn push_call(&mut self, call: PendingCliToolCall) {
+        if let Some(PendingCliItem::Assistant { calls, .. }) = self.pending.last_mut() {
+            calls.push(call);
+        } else {
+            self.pending.push(PendingCliItem::Assistant {
+                text: String::new(),
+                calls: vec![call],
+            });
         }
     }
 
@@ -1777,27 +1878,53 @@ impl CliTranscriptJournal {
         });
     }
 
-    fn commit_pending_turn(&mut self, outcome: TurnCheckpointOutcome) -> Result<(), AgentError> {
-        let text = std::mem::take(&mut self.pending_text);
-        let calls: Vec<RecordedToolCall> = std::mem::take(&mut self.pending_tool_calls)
-            .into_iter()
-            .map(|c| {
-                let arguments = c.finalized_arguments();
-                RecordedToolCall {
-                    call_id: c.call_id,
-                    name: c.name,
-                    arguments,
+    /// Moves the running turn's steps into the conversation, in the order they came.
+    fn commit_pending_items(&mut self) {
+        for item in std::mem::take(&mut self.pending) {
+            match item {
+                PendingCliItem::Assistant { text, calls } => {
+                    let calls: Vec<RecordedToolCall> = calls
+                        .into_iter()
+                        .map(|c| {
+                            let arguments = c.finalized_arguments();
+                            RecordedToolCall {
+                                call_id: c.call_id,
+                                name: c.name,
+                                arguments,
+                            }
+                        })
+                        .collect();
+                    if !text.is_empty() || !calls.is_empty() {
+                        self.history
+                            .push(ConversationMessage::assistant_with_tools(text, calls));
+                    }
                 }
-            })
-            .collect();
-        if !text.is_empty() || !calls.is_empty() {
-            self.history
-                .push(ConversationMessage::assistant_with_tools(text, calls));
+                PendingCliItem::Result(message) => self.history.push(message),
+            }
         }
-        self.history.append(&mut self.pending_tool_results);
         self.tool_names.clear();
+    }
+
+    fn commit_pending_turn(&mut self, outcome: TurnCheckpointOutcome) -> Result<(), AgentError> {
+        self.commit_pending_items();
         self.finish_turn(outcome);
-        self.flush_to_disk()
+        self.flush_to_disk()?;
+        self.release_retired_journal();
+        Ok(())
+    }
+
+    /// Deletes the journal a Momo-named conversation id kept before the CLI named it, once no turn is open (a failed
+    /// delete is tried again after the next turn).
+    fn release_retired_journal(&mut self) {
+        if self.turn_open {
+            return;
+        }
+        let (Some(store), Some(jid)) = (&self.store, &self.retired_journal) else {
+            return;
+        };
+        if store.delete(jid, Some(self.backend)).is_ok() {
+            self.retired_journal = None;
+        }
     }
 
     /// Writes the messages and lifecycle records not on disk yet, messages first: a record never lands before the
@@ -2341,45 +2468,63 @@ mod tests {
             .record_user("Inspect Cargo.toml", &[], None, None)
             .unwrap();
         writer
-            .observe_event(&AgentEvent::TurnStarted {
-                turn_id: Some("t1".to_owned()),
-                model: Some("claude-sonnet-4-6".to_owned()),
-                resume_handle: Some(Box::new(ResumeHandle::new(backend, native_id))),
-            })
+            .observe_event(
+                &AgentEvent::TurnStarted {
+                    turn_id: Some("t1".to_owned()),
+                    model: Some("claude-sonnet-4-6".to_owned()),
+                    resume_handle: Some(Box::new(ResumeHandle::new(backend, native_id))),
+                },
+                None,
+            )
             .unwrap();
         writer
-            .observe_event(&AgentEvent::TextDelta {
-                text: "Checking ".to_owned(),
-                block_index: Some(0),
-            })
+            .observe_event(
+                &AgentEvent::TextDelta {
+                    text: "Checking ".to_owned(),
+                    block_index: Some(0),
+                },
+                None,
+            )
             .unwrap();
         writer
-            .observe_event(&AgentEvent::TextDelta {
-                text: "Cargo.toml.".to_owned(),
-                block_index: Some(0),
-            })
+            .observe_event(
+                &AgentEvent::TextDelta {
+                    text: "Cargo.toml.".to_owned(),
+                    block_index: Some(0),
+                },
+                None,
+            )
             .unwrap();
         writer
-            .observe_event(&AgentEvent::ToolCallStarted {
-                call_id: "call-1".to_owned(),
-                name: "read_file".to_owned(),
-                arguments: Some(Box::new(json!({ "path": "Cargo.toml" }))),
-            })
+            .observe_event(
+                &AgentEvent::ToolCallStarted {
+                    call_id: "call-1".to_owned(),
+                    name: "read_file".to_owned(),
+                    arguments: Some(Box::new(json!({ "path": "Cargo.toml" }))),
+                },
+                None,
+            )
             .unwrap();
         writer
-            .observe_event(&AgentEvent::ToolCallFinished {
-                call_id: "call-1".to_owned(),
-                name: Some("read_file".to_owned()),
-                output: Some("[package]\nname = \"demo\"".to_owned()),
-                is_error: false,
-            })
+            .observe_event(
+                &AgentEvent::ToolCallFinished {
+                    call_id: "call-1".to_owned(),
+                    name: Some("read_file".to_owned()),
+                    output: Some("[package]\nname = \"demo\"".to_owned()),
+                    is_error: false,
+                },
+                None,
+            )
             .unwrap();
         writer
-            .observe_event(&AgentEvent::TurnFinished {
-                turn_id: Some("t1".to_owned()),
-                reason: TurnFinishReason::Completed,
-                resume_handle: Some(Box::new(ResumeHandle::new(backend, native_id))),
-            })
+            .observe_event(
+                &AgentEvent::TurnFinished {
+                    turn_id: Some("t1".to_owned()),
+                    reason: TurnFinishReason::Completed,
+                    resume_handle: Some(Box::new(ResumeHandle::new(backend, native_id))),
+                },
+                None,
+            )
             .unwrap();
 
         let restored = CliTranscriptJournal::new(
@@ -2445,7 +2590,7 @@ mod tests {
                         resume_handle: Some(Box::new(ResumeHandle::new(backend, native_id))),
                     },
                 ] {
-                    writer.observe_event(&event).unwrap();
+                    writer.observe_event(&event, None).unwrap();
                 }
             }
 
@@ -2558,17 +2703,23 @@ mod tests {
             .record_user("Remember alpha", &[], None, None)
             .unwrap();
         journal
-            .observe_event(&AgentEvent::TextDelta {
-                text: "Noted alpha.".to_owned(),
-                block_index: Some(0),
-            })
+            .observe_event(
+                &AgentEvent::TextDelta {
+                    text: "Noted alpha.".to_owned(),
+                    block_index: Some(0),
+                },
+                None,
+            )
             .unwrap();
         journal
-            .observe_event(&AgentEvent::TurnFinished {
-                turn_id: Some("t1".to_owned()),
-                reason: TurnFinishReason::Completed,
-                resume_handle: Some(Box::new(ResumeHandle::new(backend, native_id))),
-            })
+            .observe_event(
+                &AgentEvent::TurnFinished {
+                    turn_id: Some("t1".to_owned()),
+                    reason: TurnFinishReason::Completed,
+                    resume_handle: Some(Box::new(ResumeHandle::new(backend, native_id))),
+                },
+                None,
+            )
             .unwrap();
 
         let jid = cli_journal_id(backend, native_id);
@@ -2725,7 +2876,7 @@ mod tests {
             },
         ];
         for event in script.iter().take(stop) {
-            journal.observe_event(event).unwrap();
+            journal.observe_event(event, None).unwrap();
         }
     }
 
@@ -2889,8 +3040,11 @@ mod tests {
         assert!(before.open_turn.is_none());
 
         let history = reopen_twice(&store);
-        assert_eq!(history.len(), 3, "{history:?}");
-        assert_eq!(history[1].content, "Reading");
+        // The steps in the order they came: the call (announced before the text), the text, the call's result.
+        assert_eq!(history.len(), 4, "{history:?}");
+        assert_eq!(history[1].tool_calls.len(), 1);
+        assert_eq!(history[2].content, "Reading");
+        assert_eq!(history[3].tool_call_id.as_deref(), Some("toolu_1"));
         let (declared, answered) = call_ids(&history);
         assert_eq!(declared, vec!["toolu_1".to_owned()]);
         assert_eq!(answered, vec!["toolu_1".to_owned()]);
@@ -2994,27 +3148,36 @@ mod tests {
         // Streamed text writes nothing.
         for _ in 0..500 {
             journal
-                .observe_event(&AgentEvent::TextDelta {
-                    text: "token ".to_owned(),
-                    block_index: Some(0),
-                })
+                .observe_event(
+                    &AgentEvent::TextDelta {
+                        text: "token ".to_owned(),
+                        block_index: Some(0),
+                    },
+                    None,
+                )
                 .unwrap();
         }
         // A huge result is kept cut.
         journal
-            .observe_event(&AgentEvent::ToolCallStarted {
-                call_id: "c1".to_owned(),
-                name: "Bash".to_owned(),
-                arguments: Some(Box::new(json!({ "command": "x".repeat(10_000) }))),
-            })
+            .observe_event(
+                &AgentEvent::ToolCallStarted {
+                    call_id: "c1".to_owned(),
+                    name: "Bash".to_owned(),
+                    arguments: Some(Box::new(json!({ "command": "x".repeat(10_000) }))),
+                },
+                None,
+            )
             .unwrap();
         journal
-            .observe_event(&AgentEvent::ToolCallFinished {
-                call_id: "c1".to_owned(),
-                name: None,
-                output: Some("é".repeat(20_000)),
-                is_error: false,
-            })
+            .observe_event(
+                &AgentEvent::ToolCallFinished {
+                    call_id: "c1".to_owned(),
+                    name: None,
+                    output: Some("é".repeat(20_000)),
+                    is_error: false,
+                },
+                None,
+            )
             .unwrap();
         let raw = fs::read_to_string(store.path_for(&jid).unwrap()).unwrap();
         assert_eq!(
@@ -3149,5 +3312,305 @@ mod tests {
             0,
             "nothing left to recover"
         );
+    }
+
+    fn text(text: &str) -> AgentEvent {
+        AgentEvent::TextDelta {
+            text: text.to_owned(),
+            block_index: Some(0),
+        }
+    }
+
+    fn tool_start(call_id: &str, name: &str) -> AgentEvent {
+        AgentEvent::ToolCallStarted {
+            call_id: call_id.to_owned(),
+            name: name.to_owned(),
+            arguments: Some(Box::new(json!({ "id": call_id }))),
+        }
+    }
+
+    fn tool_done(call_id: &str, output: &str) -> AgentEvent {
+        AgentEvent::ToolCallFinished {
+            call_id: call_id.to_owned(),
+            name: None,
+            output: Some(output.to_owned()),
+            is_error: false,
+        }
+    }
+
+    fn turn_end(reason: TurnFinishReason) -> AgentEvent {
+        AgentEvent::TurnFinished {
+            turn_id: None,
+            reason,
+            resume_handle: None,
+        }
+    }
+
+    /// B1: a message sent while a turn runs replaces it (every CLI runs it as a new turn). The new turn gets its own
+    /// input record, the replaced one ends first (aborted), and the replaced turn's late end and output never touch
+    /// the new turn: its tool records survive a crash and recovery closes it with them.
+    #[test]
+    fn a_replacement_turn_keeps_its_own_checkpoints_and_the_replaced_turns_late_end_never_closes_it()
+     {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(JournalStore::new(dir.path()));
+        let jid = cli_journal_id(crash_backend(), CRASH_NATIVE_ID);
+        {
+            let mut journal = open_cli(&store);
+            journal
+                .record_user("first", &[], Some("turn-1"), Some(1))
+                .unwrap();
+            journal
+                .observe_event(&text("Working on A"), Some(1))
+                .unwrap();
+            journal
+                .observe_event(&tool_start("a1", "Bash"), Some(1))
+                .unwrap();
+            // The person sends B while A runs.
+            journal
+                .record_user("second", &[], Some("turn-2"), Some(2))
+                .unwrap();
+            // A's process dies late: its last output and its end, tagged with A's generation.
+            journal.observe_event(&text("late A"), Some(1)).unwrap();
+            journal
+                .observe_event(&turn_end(TurnFinishReason::Interrupted), Some(1))
+                .unwrap();
+            journal
+                .observe_event(&tool_start("b1", "Read"), Some(2))
+                .unwrap();
+            journal
+                .observe_event(&tool_done("b1", "B read it"), Some(2))
+                .unwrap();
+            // The crash: B never ends.
+        }
+        let records = lifecycle_records(&store, &jid);
+        let kinds: Vec<String> = records
+            .iter()
+            .map(|r| match r {
+                TurnCheckpoint::InputAccepted { turn_gen, .. } => format!("input:{turn_gen:?}"),
+                TurnCheckpoint::ToolStarted { call_id, .. } => format!("start:{call_id}"),
+                TurnCheckpoint::ToolResult { call_id, .. } => format!("result:{call_id}"),
+                TurnCheckpoint::Finished { outcome, .. } => format!("end:{outcome:?}"),
+            })
+            .collect();
+        assert_eq!(
+            kinds,
+            vec![
+                "input:Some(1)",
+                "start:a1",
+                "end:Aborted",
+                "input:Some(2)",
+                "start:b1",
+                "result:b1",
+            ],
+            "B has its own turn; A's late end closed nothing"
+        );
+
+        let history = reopen_twice(&store);
+        let texts: Vec<(ConversationRole, String)> = history
+            .iter()
+            .map(|m| (m.role, m.content.clone()))
+            .collect();
+        assert_eq!(texts[0], (ConversationRole::User, "first".to_owned()));
+        assert_eq!(
+            texts[1],
+            (ConversationRole::Assistant, "Working on A".to_owned())
+        );
+        assert_eq!(texts[2], (ConversationRole::User, "second".to_owned()));
+        assert!(
+            !history.iter().any(|m| m.content.contains("late A")),
+            "the replaced turn's late output is nobody's"
+        );
+        // B's confirmed result is kept once, and B (not A) is the turn recovery closed.
+        let b_results: Vec<&ConversationMessage> = history
+            .iter()
+            .filter(|m| m.tool_call_id.as_deref() == Some("b1"))
+            .collect();
+        assert_eq!(b_results.len(), 1);
+        assert_eq!(b_results[0].content, "B read it");
+        assert!(is_interrupted_notice(history.last().unwrap()));
+        let snapshot = store.load(&jid).unwrap();
+        assert_eq!(
+            snapshot.last_turn_outcome,
+            Some(TurnCheckpointOutcome::Interrupted)
+        );
+    }
+
+    /// B5: a reopened conversation shows a turn's steps in the order they ran: text, a call, its result, more text,
+    /// the next call, its result, the summary, never the summary ahead of the calls.
+    #[test]
+    fn a_reopened_turn_keeps_its_text_and_tool_steps_in_the_order_they_ran() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(JournalStore::new(dir.path()));
+        {
+            let mut journal = open_cli(&store);
+            journal
+                .record_user("check and test", &[], Some("turn-1"), Some(1))
+                .unwrap();
+            for event in [
+                text("Reading the file."),
+                tool_start("read-1", "Read"),
+                tool_done("read-1", "contents"),
+                text("Running the tests."),
+                tool_start("test-1", "Bash"),
+                tool_done("test-1", "ok"),
+                text("All good: the summary."),
+                turn_end(TurnFinishReason::Completed),
+            ] {
+                journal.observe_event(&event, Some(1)).unwrap();
+            }
+        }
+        let shown = open_cli(&store).omp_messages();
+        let steps: Vec<String> = shown
+            .iter()
+            .map(|m| match m["role"].as_str().unwrap() {
+                "toolResult" => format!("result:{}", m["toolCallId"].as_str().unwrap()),
+                "user" => "user".to_owned(),
+                _ => m["content"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|block| match block["type"].as_str().unwrap() {
+                        "toolCall" => format!("call:{}", block["id"].as_str().unwrap()),
+                        _ => format!("text:{}", block["text"].as_str().unwrap()),
+                    })
+                    .collect::<Vec<_>>()
+                    .join("+"),
+            })
+            .collect();
+        assert_eq!(
+            steps,
+            vec![
+                "user",
+                "text:Reading the file.+call:read-1",
+                "result:read-1",
+                "text:Running the tests.+call:test-1",
+                "result:test-1",
+                "text:All good: the summary.",
+            ]
+        );
+    }
+
+    /// B3: before the CLI names its session, a tab's conversation is named by Momo (`momo-pending-…`) and its first
+    /// message is on disk under that name: a crash then reopens it (interrupted, nothing re-sent). Once the CLI names
+    /// the session, the conversation moves to that name, and the Momo-named journal goes when the turn has ended.
+    #[test]
+    fn a_first_message_before_the_cli_names_its_session_survives_a_crash_and_moves_to_the_cli_name()
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(JournalStore::new(dir.path()));
+        let backend = crash_backend();
+        let pending = new_pending_handle(backend).unwrap();
+        assert!(is_pending_native_id(&pending.native_id));
+        let pending_jid = cli_journal_id(backend, &pending.native_id);
+        let open_pending = || {
+            CliTranscriptJournal::new(
+                backend,
+                PathBuf::from("/repo"),
+                None,
+                Some(Arc::clone(&store)),
+                Some(&pending.native_id),
+            )
+        };
+        {
+            let mut journal = open_pending();
+            journal
+                .record_user("first words", &[], Some("turn-1"), Some(1))
+                .unwrap();
+            // The crash: the CLI never reported a session id.
+        }
+        assert!(store.exists(&pending_jid).unwrap(), "the input is on disk");
+        let reopened = open_pending();
+        assert_eq!(reopened.history.len(), 2);
+        assert_eq!(reopened.history[0].content, "first words");
+        assert!(is_interrupted_notice(&reopened.history[1]));
+        drop(reopened);
+
+        // The next turn: the CLI names the session mid-turn.
+        let mut journal = open_pending();
+        journal
+            .record_user("again", &[], Some("turn-2"), Some(2))
+            .unwrap();
+        journal
+            .observe_event(
+                &AgentEvent::TurnStarted {
+                    turn_id: None,
+                    model: None,
+                    resume_handle: Some(Box::new(ResumeHandle::new(backend, "cli-named-7"))),
+                },
+                Some(2),
+            )
+            .unwrap();
+        let named_jid = cli_journal_id(backend, "cli-named-7");
+        assert!(store.exists(&named_jid).unwrap());
+        assert!(
+            store.exists(&pending_jid).unwrap(),
+            "kept while the turn that moved it runs"
+        );
+        journal.observe_event(&text("answer"), Some(2)).unwrap();
+        journal
+            .observe_event(&turn_end(TurnFinishReason::Completed), Some(2))
+            .unwrap();
+        assert!(
+            !store.exists(&pending_jid).unwrap(),
+            "cleaned up at the end"
+        );
+        let moved = CliTranscriptJournal::new(
+            backend,
+            PathBuf::from("/repo"),
+            None,
+            Some(Arc::clone(&store)),
+            Some("cli-named-7"),
+        );
+        let contents: Vec<&str> = moved.history.iter().map(|m| m.content.as_str()).collect();
+        assert_eq!(
+            contents,
+            vec!["first words", INTERRUPTED_TURN_NOTICE, "again", "answer"]
+        );
+        assert!(store.load(&named_jid).unwrap().open_turn.is_none());
+    }
+
+    /// B4 and B11: a turn the CLI never started ends there, as failed when it could not start and as aborted when the
+    /// person stopped it first; a restart never revives either as a turn Momo was running, and the backend's own
+    /// late end of it adds nothing.
+    #[test]
+    fn a_turn_that_never_reached_the_cli_ends_as_failed_or_aborted_and_is_not_revived() {
+        for (outcome, late) in [
+            (TurnCheckpointOutcome::Error, TurnFinishReason::Error),
+            (
+                TurnCheckpointOutcome::Aborted,
+                TurnFinishReason::Interrupted,
+            ),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let store = Arc::new(JournalStore::new(dir.path()));
+            let jid = cli_journal_id(crash_backend(), CRASH_NATIVE_ID);
+            {
+                let mut journal = open_cli(&store);
+                journal
+                    .record_user("go", &[], Some("turn-1"), Some(1))
+                    .unwrap();
+                journal
+                    .record_not_sent("could not start", outcome, Some(1))
+                    .unwrap();
+                journal.observe_event(&turn_end(late), Some(1)).unwrap();
+            }
+            let records = lifecycle_records(&store, &jid);
+            assert!(
+                matches!(
+                    records.as_slice(),
+                    [
+                        TurnCheckpoint::InputAccepted { .. },
+                        TurnCheckpoint::Finished { outcome: recorded, recovered: false },
+                    ] if *recorded == outcome
+                ),
+                "{records:?}"
+            );
+            let history = reopen_twice(&store);
+            assert_eq!(history.len(), 2, "{history:?}");
+            assert_eq!(history[1].content, "could not start");
+            assert!(!history.iter().any(is_interrupted_notice));
+            assert_eq!(store.load(&jid).unwrap().last_turn_outcome, Some(outcome));
+        }
     }
 }

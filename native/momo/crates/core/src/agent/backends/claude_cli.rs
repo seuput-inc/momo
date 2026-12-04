@@ -19,7 +19,10 @@ use super::detect::{
     spawn_cli_child,
 };
 use crate::agent::adapter::{AgentAdapter, AgentSession, BoxFuture};
-use crate::agent::journal::{CliTranscriptJournal, JournalStore};
+use crate::agent::journal::{
+    CliTranscriptJournal, JournalStore, TurnCheckpointOutcome, is_pending_native_id,
+    new_pending_handle,
+};
 use crate::agent::parsers::claude_stream::ClaudeStreamParser;
 use crate::agent::types::{
     AgentCapabilities, AgentError, AgentEvent, ApprovalMode, BackendId, InstalledBackend,
@@ -249,7 +252,7 @@ async fn pump_claude_stream_inner<R: AsyncBufRead + Unpin>(
                     if matches!(event, AgentEvent::TurnFinished { .. }) {
                         saw_turn_finished = true;
                     }
-                    if let Err(error) = runtime.observe_event(&event) {
+                    if let Err(error) = runtime.observe_event(&event, my_gen) {
                         let _ = tx
                             .send((
                                 my_gen,
@@ -364,11 +367,25 @@ impl ClaudeSessionRuntime {
             )
     }
 
-    fn observe_event(&self, event: &AgentEvent) -> Result<(), AgentError> {
+    /// Records one event of the turn of generation `turn_gen` (a replaced turn's records nothing).
+    fn observe_event(&self, event: &AgentEvent, turn_gen: Option<u64>) -> Result<(), AgentError> {
         self.transcript
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .observe_event(event)
+            .observe_event(event, turn_gen)
+    }
+
+    /// Ends the turn of generation `turn_gen` whose message Claude Code never got, with `notice` saying why.
+    fn record_not_sent(
+        &self,
+        notice: &str,
+        outcome: TurnCheckpointOutcome,
+        turn_gen: Option<u64>,
+    ) -> Result<(), AgentError> {
+        self.transcript
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .record_not_sent(notice, outcome, turn_gen)
     }
 
     fn transcript_messages(&self) -> Vec<Value> {
@@ -513,11 +530,31 @@ impl AgentAdapter for ClaudeCliAdapter {
             // Fail closed on invalid isolated_env / unisolated account_id before accepting the session.
             let _ = resolve_effective_cli_env(backend, &spec)?;
             let (tx, rx) = mpsc::channel(EVENT_CHANNEL_CAPACITY);
-            let initial_resume = spec
+            let mut initial_resume = spec
                 .resume
                 .clone()
                 .filter(|h| h.compatible_with_account(spec.account_id.as_deref()));
             spec.resume = initial_resume.clone();
+            // A conversation Claude Code has not named yet (a new tab, or one whose first turn never got that far) has
+            // what has reached Claude Code to hand over; one it named has its own history there.
+            let handoff_history = if initial_resume
+                .as_ref()
+                .is_none_or(|h| is_pending_native_id(&h.native_id))
+            {
+                spec.initial_history.clone()
+            } else {
+                Vec::new()
+            };
+            // A new tab's conversation gets a Momo id at once, so the pool saves it before the first turn and that
+            // turn's message is on disk before Claude Code may run (and stays there if Momo stops before Claude Code
+            // names the session). Claude Code's own id replaces it as soon as it reports one.
+            if initial_resume.is_none() && journal_store.is_some() {
+                let mut pending = new_pending_handle(backend)?;
+                if let Some(acct) = &spec.account_id {
+                    pending.set_account_id(acct.clone());
+                }
+                initial_resume = Some(pending);
+            }
             let session_id = spec.session_id.clone();
             let transcript = CliTranscriptJournal::new(
                 backend,
@@ -527,11 +564,6 @@ impl AgentAdapter for ClaudeCliAdapter {
                 initial_resume.as_ref().map(|h| h.native_id.as_str()),
             );
 
-            let handoff_history = if initial_resume.is_none() {
-                spec.initial_history.clone()
-            } else {
-                Vec::new()
-            };
             let initial_mode = spec.approval_mode;
             let runtime = Arc::new(ClaudeSessionRuntime {
                 spec,
@@ -586,59 +618,86 @@ impl AgentAdapter for ClaudeCliAdapter {
             let runtime = runtime?;
             let my_gen = input.turn_gen;
             runtime.record_user(&input)?;
+            // A Momo-named conversation is not Claude Code's: its first turn starts a new Claude Code session.
             let resume_id = runtime
                 .current_resume_handle()
-                .map(|handle| handle.native_id);
-            let instructions = claude_instructions(&runtime.spec, Some(&input))
-                .map(InstructionsFile::write)
-                .transpose()?;
-            let mut turn_spec = runtime.spec.clone();
-            turn_spec.approval_mode = runtime.current_approval_mode();
-            let cmd_spec = build_claude_command(
-                runtime.binary.clone(),
-                &turn_spec,
-                Some(&input),
-                resume_id.as_deref(),
-                runtime.is_windows,
-                instructions.as_ref().map(InstructionsFile::path),
-            );
-            let effective_env = resolve_effective_cli_env(backend, &runtime.spec)?;
-            let mut cmd = build_tokio_command(
-                &cmd_spec,
-                Some(&runtime.spec.cwd),
-                &effective_env,
-                CLAUDE_ENV_REMOVE,
-            );
+                .map(|handle| handle.native_id)
+                .filter(|id| !is_pending_native_id(id));
+            let launch = async {
+                let instructions = claude_instructions(&runtime.spec, Some(&input))
+                    .map(InstructionsFile::write)
+                    .transpose()?;
+                let mut turn_spec = runtime.spec.clone();
+                turn_spec.approval_mode = runtime.current_approval_mode();
+                let cmd_spec = build_claude_command(
+                    runtime.binary.clone(),
+                    &turn_spec,
+                    Some(&input),
+                    resume_id.as_deref(),
+                    runtime.is_windows,
+                    instructions.as_ref().map(InstructionsFile::path),
+                );
+                let effective_env = resolve_effective_cli_env(backend, &runtime.spec)?;
+                let mut cmd = build_tokio_command(
+                    &cmd_spec,
+                    Some(&runtime.spec.cwd),
+                    &effective_env,
+                    CLAUDE_ENV_REMOVE,
+                );
 
-            let (mut child, mut process_tree) = spawn_cli_child(
-                &mut cmd,
-                "claude CLI",
-                ProviderCliKind::ClaudeCode,
-                &runtime.binary,
-            )?;
-            // Counted under this chat tab's row in the resources view until the child is reaped.
-            let live_cli = crate::procs::live_cli::register(&runtime.spec.session_id, child.id());
-            let stderr_task = spawn_bounded_stderr(child.stderr.take());
+                let (mut child, process_tree) = spawn_cli_child(
+                    &mut cmd,
+                    "claude CLI",
+                    ProviderCliKind::ClaudeCode,
+                    &runtime.binary,
+                )?;
+                // Counted under this chat tab's row in the resources view until the child is reaped.
+                let live_cli =
+                    crate::procs::live_cli::register(&runtime.spec.session_id, child.id());
+                let stderr_task = spawn_bounded_stderr(child.stderr.take());
 
-            let handoff = std::mem::take(
-                &mut *runtime
-                    .pending_handoff_history
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner()),
-            );
-            let effective_prompt =
-                crate::agent::types::format_history_handoff_prompt(&handoff, &input.prompt);
-            if let Some(mut stdin) = child.stdin.take() {
-                stdin.write_all(effective_prompt.as_bytes()).await?;
-                if !effective_prompt.ends_with('\n') {
-                    stdin.write_all(b"\n").await?;
+                let handoff = std::mem::take(
+                    &mut *runtime
+                        .pending_handoff_history
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner()),
+                );
+                let effective_prompt =
+                    crate::agent::types::format_history_handoff_prompt(&handoff, &input.prompt);
+                if let Some(mut stdin) = child.stdin.take() {
+                    stdin.write_all(effective_prompt.as_bytes()).await?;
+                    if !effective_prompt.ends_with('\n') {
+                        stdin.write_all(b"\n").await?;
+                    }
+                    stdin.shutdown().await?;
                 }
-                stdin.shutdown().await?;
-            }
 
-            let stdout = child.stdout.take().ok_or_else(|| AgentError::SpawnFailed {
-                message: "claude CLI child stdout pipe unavailable".to_owned(),
-            })?;
+                let stdout = child.stdout.take().ok_or_else(|| AgentError::SpawnFailed {
+                    message: "claude CLI child stdout pipe unavailable".to_owned(),
+                })?;
+                Ok::<_, AgentError>((
+                    instructions,
+                    child,
+                    process_tree,
+                    live_cli,
+                    stderr_task,
+                    stdout,
+                ))
+            };
+            let (instructions, mut child, mut process_tree, live_cli, stderr_task, stdout) =
+                match launch.await {
+                    Ok(launched) => launched,
+                    Err(error) => {
+                        // The turn ends here, as failed: a restart never revives it as one Momo was running. A
+                        // failed write of that end is the next open's to close (interrupted).
+                        let _ = runtime.record_not_sent(
+                            &format!("Claude Code could not start this turn: {error}"),
+                            TurnCheckpointOutcome::Error,
+                            my_gen,
+                        );
+                        return Err(error);
+                    }
+                };
 
             let (turn_gen, mut cancel_rx) = runtime.active_cancel.begin();
 
@@ -722,7 +781,7 @@ impl AgentAdapter for ClaudeCliAdapter {
                         reason: TurnFinishReason::Interrupted,
                         resume_handle: runtime_bg.current_resume_handle().map(Box::new),
                     };
-                    if let Err(error) = runtime_bg.observe_event(&ev) {
+                    if let Err(error) = runtime_bg.observe_event(&ev, my_gen) {
                         let _ = tx
                             .send((
                                 my_gen,
@@ -754,7 +813,7 @@ impl AgentAdapter for ClaudeCliAdapter {
                             reason: TurnFinishReason::Error,
                             resume_handle: runtime_bg.current_resume_handle().map(Box::new),
                         };
-                        if let Err(error) = runtime_bg.observe_event(&ev) {
+                        if let Err(error) = runtime_bg.observe_event(&ev, my_gen) {
                             let _ = tx
                                 .send((
                                     my_gen,
@@ -1466,6 +1525,9 @@ mod tests {
             .start(SessionSpec::new("tab-cli-restore-1", dir.path()))
             .await
             .unwrap();
+        // B3: a new tab's conversation has a Momo-named id from the start, until Claude Code names its session.
+        let pending = session1.resume_handle().cloned().expect("named at start");
+        assert!(is_pending_native_id(&pending.native_id));
         let mut rx = session1.take_events().unwrap();
 
         let mut input = TurnInput::text("Remember this prompt");
@@ -1493,6 +1555,16 @@ mod tests {
 
         let handle = adapter1.hibernate(&mut session1).await.unwrap();
         assert_eq!(handle.native_id, "cl-restore-99");
+        // The conversation moved to Claude Code's id and the Momo-named journal is gone with the turn's end.
+        let backend = BackendId::ProviderCli(ProviderCliKind::ClaudeCode);
+        assert!(
+            !store
+                .exists(&crate::agent::journal::cli_journal_id(
+                    backend,
+                    &pending.native_id
+                ))
+                .unwrap()
+        );
 
         // Simulate a fresh adapter instance after app restart and resume the session.
         let adapter2 = ClaudeCliAdapter::with_binary(&script).with_journal_store(store);
@@ -1513,6 +1585,112 @@ mod tests {
             messages[1]["content"][0]["text"],
             "Restored hello from Claude!"
         );
+    }
+
+    /// A fake `claude` that reads its prompt and exits without a word: no session id ever comes.
+    fn silent_claude(dir: &std::path::Path) -> PathBuf {
+        #[cfg(windows)]
+        {
+            let path = dir.join("fake-claude-silent.cmd");
+            std::fs::write(
+                &path,
+                "@echo off\r\nfindstr /v \"momo-never-matches\" >nul\r\nexit /b 0\r\n",
+            )
+            .unwrap();
+            path
+        }
+        #[cfg(not(windows))]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let path = dir.join("fake-claude-silent.sh");
+            std::fs::write(&path, "#!/bin/sh\ncat >/dev/null\nexit 0\n").unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            path
+        }
+    }
+
+    /// B3: a new tab's first message is on disk before Claude Code runs, under the Momo-named id the pool saved at
+    /// start. Momo dies before Claude Code reports a session id: the restart reopens the message (the turn shown as
+    /// interrupted) and sends nothing again.
+    #[tokio::test]
+    async fn a_new_tabs_first_message_survives_a_crash_before_claude_code_names_its_session() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(JournalStore::new(dir.path().join("journals")));
+        let script = silent_claude(dir.path());
+        let adapter = ClaudeCliAdapter::with_binary(&script).with_journal_store(Arc::clone(&store));
+        let session = adapter
+            .start(SessionSpec::new("tab-new-crash", dir.path()))
+            .await
+            .unwrap();
+        // What the pool saves at start (no id injected by the test).
+        let saved = session.resume_handle().cloned().expect("named at start");
+        assert!(is_pending_native_id(&saved.native_id));
+        let mut input = TurnInput::text("do not lose me");
+        input.turn_gen = Some(1);
+        adapter.send_turn(&session, input).await.unwrap();
+
+        // The restart: a fresh adapter reopens the saved handle while the first one never finished the turn.
+        let restarted =
+            ClaudeCliAdapter::with_binary(&script).with_journal_store(Arc::clone(&store));
+        let reopened = restarted
+            .resume(saved.clone(), SessionSpec::new("tab-new-crash", dir.path()))
+            .await
+            .unwrap();
+        let messages = restarted.session_messages(&reopened).await;
+        assert_eq!(messages.len(), 2, "{messages:?}");
+        assert_eq!(messages[0]["content"][0]["text"], "do not lose me");
+        assert_eq!(messages[1]["stopReason"], "error");
+        assert_eq!(
+            messages[1]["errorMessage"],
+            crate::agent::journal::INTERRUPTED_TURN_NOTICE
+        );
+        assert_eq!(
+            reopened.resume_handle().map(|h| h.native_id.as_str()),
+            Some(saved.native_id.as_str())
+        );
+    }
+
+    /// B4: a turn whose Claude Code process never started ends there as failed, on disk: a restart shows the message
+    /// and why, and never revives it as a turn that was running.
+    #[tokio::test]
+    async fn a_turn_whose_claude_code_never_spawned_is_closed_as_failed_and_not_revived() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(JournalStore::new(dir.path().join("journals")));
+        let missing = dir.path().join("no-such-claude-binary");
+        let adapter =
+            ClaudeCliAdapter::with_binary(&missing).with_journal_store(Arc::clone(&store));
+        let session = adapter
+            .start(SessionSpec::new("tab-spawn-fail", dir.path()))
+            .await
+            .unwrap();
+        let saved = session.resume_handle().cloned().expect("named at start");
+        let mut input = TurnInput::text("never ran");
+        input.turn_gen = Some(1);
+        let err = adapter
+            .send_turn(&session, input)
+            .await
+            .expect_err("the binary does not exist");
+
+        let backend = BackendId::ProviderCli(ProviderCliKind::ClaudeCode);
+        let jid = crate::agent::journal::cli_journal_id(backend, &saved.native_id);
+        let snapshot = store.load(&jid).unwrap();
+        assert!(snapshot.open_turn.is_none(), "no turn is left open on disk");
+        assert_eq!(
+            snapshot.last_turn_outcome,
+            Some(TurnCheckpointOutcome::Error)
+        );
+        let restarted = ClaudeCliAdapter::with_binary(&missing).with_journal_store(store);
+        let reopened = restarted
+            .resume(saved, SessionSpec::new("tab-spawn-fail", dir.path()))
+            .await
+            .unwrap();
+        let messages = restarted.session_messages(&reopened).await;
+        assert_eq!(messages.len(), 2, "{messages:?}");
+        assert_eq!(messages[0]["content"][0]["text"], "never ran");
+        let why = messages[1]["errorMessage"].as_str().unwrap();
+        assert!(why.contains("could not start"), "{why}");
+        assert!(why.contains(&err.to_string()), "{why}");
+        assert_ne!(why, crate::agent::journal::INTERRUPTED_TURN_NOTICE);
     }
 
     #[tokio::test]

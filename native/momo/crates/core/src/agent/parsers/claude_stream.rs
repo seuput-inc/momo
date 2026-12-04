@@ -92,9 +92,17 @@ impl ClaudeStreamParser {
                     && window.kind != crate::usage::WindowKind::Model
                     && window.status == crate::usage::WindowStatus::Exhausted
                 {
+                    // When the window resets rides along (`resets-at-ms`), so the tab's state can say when it frees.
+                    let message = match window.resets_at_ms {
+                        Some(at) => format!(
+                            "Account usage limit reached ({}: {at})",
+                            crate::agent::turn_state::RESETS_AT_TAG
+                        ),
+                        None => "Account usage limit reached".to_owned(),
+                    };
                     events.push(AgentEvent::Error {
                         code: "account_quota_exhausted".into(),
-                        message: "Account usage limit reached".into(),
+                        message,
                         retryable: false,
                     });
                 }
