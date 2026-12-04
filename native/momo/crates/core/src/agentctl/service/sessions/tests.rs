@@ -773,6 +773,14 @@ async fn a_forward_read_of_a_paired_tab_takes_its_hosts_word_that_agents_may_see
     let shown = read("shown").await;
     assert!(!shown.is_error, "{}", shown.text);
     assert!(shown.text.contains("secret words"));
+    // The page read names the session it was let read, for the host to check as it reads.
+    let pages = names(&asked, "command");
+    assert!(
+        pages
+            .iter()
+            .all(|args| args["command"]["forAgentsSession"] == "/s/s_1.jsonl"),
+        "{pages:?}"
+    );
     for refused in ["hid", "unlisted"] {
         let outcome = read(refused).await;
         assert!(outcome.is_error, "{refused}: {}", outcome.text);
@@ -855,6 +863,117 @@ async fn the_control_sockets_lookup_reads_only_and_refuses_what_agents_may_not_s
         let refused = control.lookup_target("outside:cli#1", name).await.unwrap();
         assert_eq!(refused["refused"]["code"], "control_off", "{refused}");
     }
+    control.host.port().close();
+}
+
+#[tokio::test]
+async fn a_session_closed_while_shown_and_hidden_since_is_refused_by_the_lookup() {
+    let outside = json!({
+        "outsideCallers": { "outside:cli#1": { "tabId": "outside:cli#1", "title": "cli", "cwd": "/w", "status": "ready", "busy": false, "asks": [], "hidden": false } },
+        "outsideWindow": "w",
+    });
+    // What the index says of the closed session now: hidden, shown, or nothing (not read yet).
+    let now = Arc::new(Mutex::new(Some(true)));
+    let index = Arc::clone(&now);
+    let (control, _) = rig(
+        7_386,
+        vec![tab("b", "/s/b_1.jsonl")],
+        outside,
+        move |method, args| match method {
+            "stored" => match *index.lock().unwrap() {
+                Some(hidden) => Ok(json!([
+                    { "id": "g1", "path": "/s/g_g1.jsonl", "title": "Gone", "cwd": "/w", "modified": "2026-11-01", "messages": 1, "status": "idle", "hidden": hidden }
+                ])),
+                None => Err(
+                    "This computer has not read its saved sessions yet; try again in a moment."
+                        .into(),
+                ),
+            },
+            other => main_of(other, args),
+        },
+    );
+    // It closed while agents could see it: its fate remembers it shown.
+    control.fates().closed(
+        crate::agentctl::journal::session_fates::FatedSession {
+            ids: vec!["gonetab1".into()],
+            path: Some("/s/g_g1.jsonl".into()),
+            device: None,
+            title: "Gone".into(),
+            hidden: false,
+            cwd: "/w".into(),
+            opened_by_session: None,
+            opened_by_device: None,
+        },
+        "test",
+    );
+    let hidden = control
+        .lookup_target("outside:cli#1", Some("gonetab1"))
+        .await
+        .unwrap();
+    assert_eq!(hidden["refused"]["code"], "session_not_found", "{hidden}");
+    *now.lock().unwrap() = None;
+    let unknown = control
+        .lookup_target("outside:cli#1", Some("gonetab1"))
+        .await
+        .unwrap();
+    assert_eq!(unknown["refused"]["code"], "session_not_found", "{unknown}");
+    *now.lock().unwrap() = Some(false);
+    let shown = control
+        .lookup_target("outside:cli#1", Some("gonetab1"))
+        .await
+        .unwrap();
+    assert!(shown.get("refused").is_none(), "{shown}");
+    control.host.port().close();
+}
+
+#[tokio::test]
+async fn a_forward_read_of_a_tab_on_an_offline_device_answers_disconnected_at_once() {
+    let mut paired = tab("r", "/s/r_1.jsonl");
+    paired["device"] = json!("d1");
+    paired["deviceName"] = json!("Desk");
+    let (control, asked) = rig(
+        7_387,
+        vec![tab("a", "/s/x_1.jsonl"), paired],
+        json!({ "devices": [{ "id": "d1", "name": "Desk", "state": "offline" }] }),
+        main_of,
+    );
+    let cursor = "l3.abcdef01.11111111.00000000";
+    let read = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        control.run(
+            "a",
+            "momo_session_read",
+            json!({ "session": "r", "after": cursor }),
+            None,
+        ),
+    )
+    .await
+    .expect("answered without waiting for the device");
+    assert!(!read.is_error, "{}", read.text);
+    let page: Value = serde_json::from_str(&read.text).unwrap();
+    assert_eq!(page["disconnected"], true);
+    assert_eq!(page["nextCursor"], cursor);
+    assert_eq!(page["items"], json!([]));
+    assert_eq!(page["exitReason"], Value::Null);
+    assert_eq!(page["session"], "r");
+    assert!(
+        names(&asked, "command").is_empty(),
+        "nothing is read from an offline device"
+    );
+    // A bad cursor is still refused as one.
+    let bad = control
+        .run(
+            "a",
+            "momo_session_read",
+            json!({ "session": "r", "after": "nope" }),
+            None,
+        )
+        .await;
+    assert!(
+        bad.is_error && bad.text.contains("is no read cursor"),
+        "{}",
+        bad.text
+    );
     control.host.port().close();
 }
 

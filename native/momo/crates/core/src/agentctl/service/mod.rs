@@ -690,11 +690,15 @@ impl AgentControl {
                 }
                 Ok(json!({ "tab": tab.tab_id, "device": tab.device }))
             }
-            Some(Target::Stored(row)) if !row.hidden => Ok(json!({ "device": row.device })),
-            Some(Target::Stored(_)) => Ok(refused(
-                "session_not_found",
-                "The user hid this session from other agents.",
-            )),
+            // A remembered row (a tab that closed) says only what was true then: its computer's index says now.
+            Some(Target::Stored(row)) => match self.stored_shows(&row).await {
+                Ok(()) if !row.hidden => Ok(json!({ "device": row.device })),
+                Ok(()) => Ok(refused(
+                    "session_not_found",
+                    "The user hid this session from other agents.",
+                )),
+                Err(error) => Ok(refused("session_not_found", &error.message())),
+            },
             None => Ok(refused(
                 "session_not_found",
                 &format!("No session named \"{session}\"."),
@@ -1219,12 +1223,17 @@ impl AgentControl {
             }
             Tool::Read => {
                 let args: types::ReadArgs = typed(parsed, tool)?;
-                match self
-                    .resolve_any(tabs, &args.session, &caller, "read", None)
-                    .await?
-                {
-                    Target::Tab(tab) => self.read(&tab, &args).await,
-                    Target::Stored(row) => self.read_stored(&row, &args).await,
+                // A forward read of a paired tab whose computer is away answers `disconnected` without waiting for it.
+                if let Some(page) = self.away_page(tabs, &args, &caller).await? {
+                    Ok(page)
+                } else {
+                    match self
+                        .resolve_any(tabs, &args.session, &caller, "read", None)
+                        .await?
+                    {
+                        Target::Tab(tab) => self.read(&tab, &args).await,
+                        Target::Stored(row) => self.read_stored(&row, &args).await,
+                    }
                 }
             }
             Tool::Answer => {

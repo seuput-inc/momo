@@ -961,6 +961,37 @@ async fn a_failed_request_of_a_hidden_session_says_nothing_of_it() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn an_interrupted_request_of_a_hidden_session_says_nothing_of_it() {
+    let mut main = Main::new(Tuning::default());
+    main.sessions.add("t1", SessionState::Idle);
+    let cli = caller_named("cli", 1);
+    // Main failed the call: how it ended is unknown, and the record keeps main's words ("boom").
+    main.run = json!("throw");
+    let send = json!({ "method": "send", "session": "t1", "message": "hi", "requestId": "ih" });
+    assert_eq!(
+        routed(&mut main, &cli, send.clone(), 4).await["code"],
+        json!("unavailable")
+    );
+    let shown = json!({ "method": "request", "action": "show", "requestId": "ih" });
+    let visible = routed(&mut main, &cli, shown.clone(), 4).await;
+    assert!(visible.to_string().contains("boom"), "{visible}");
+    // Hidden since (or no longer verifiable): neither the replay nor show tells main's words or the target.
+    main.hidden.push("t1".into());
+    let again = routed(&mut main, &cli, send, 4).await;
+    assert_eq!(again["code"], json!("request_outcome_unknown"), "{again}");
+    assert!(
+        !again["message"].as_str().unwrap().contains("boom"),
+        "{again}"
+    );
+    let hidden = routed(&mut main, &cli, shown, 4).await;
+    assert_eq!(hidden["result"]["receiptWithheld"], json!(true), "{hidden}");
+    assert_eq!(hidden["result"]["target"], Value::Null);
+    assert!(!hidden.to_string().contains("boom"), "{hidden}");
+    assert!(!hidden.to_string().contains("t1"), "{hidden}");
+    assert_eq!(sends(&main, "momo_session_send"), 0);
+}
+
+#[tokio::test(start_paused = true)]
 async fn an_empty_request_id_is_refused_before_anything_runs() {
     let mut main = Main::new(Tuning::default());
     main.sessions.add("t1", SessionState::Idle);
@@ -1037,6 +1068,62 @@ async fn a_journal_that_cannot_be_kept_runs_nothing() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// Runs `request` through the router while main answers, and after `before` beats lets `then` change main.
+async fn routed_while(
+    main: &mut Main,
+    caller: &Arc<Caller>,
+    request: Value,
+    before: usize,
+    then: impl FnOnce(&mut Main),
+    after: usize,
+) -> Value {
+    let mut request = request;
+    request["id"] = json!(1);
+    let frame = Frame::parse(&request.to_string()).unwrap();
+    let connection = Connection {
+        caller: Arc::clone(caller),
+        number: 1,
+        sink: Arc::new(Nowhere),
+    };
+    let answering = tokio::spawn(router::handle(
+        Arc::clone(&main.link),
+        connection,
+        "1".into(),
+        frame,
+    ));
+    for _ in 0..before {
+        settle().await;
+        main.serve();
+        tokio::time::advance(Duration::from_millis(250)).await;
+    }
+    assert!(!answering.is_finished(), "answered before main changed");
+    then(main);
+    for _ in 0..after {
+        settle().await;
+        main.serve();
+        if answering.is_finished() {
+            break;
+        }
+        tokio::time::advance(Duration::from_millis(250)).await;
+    }
+    match answering.await.unwrap() {
+        Ok(result) => {
+            json!({ "ok": true, "result": serde_json::from_str::<Value>(&result).unwrap() })
+        }
+        Err(failure) => json!({ "ok": false, "code": failure.code, "message": failure.message }),
+    }
+}
+
+fn ended() -> Op {
+    Op::Fire(super::Activity {
+        kind: "idle".into(),
+        tab_id: "t1".into(),
+        request_id: None,
+        text: None,
+        stop_reason: Some("stop".into()),
+    })
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_replayed_send_with_a_wait_waits_and_sends_nothing_again() {
     let mut main = Main::new(Tuning::default());
@@ -1052,13 +1139,80 @@ async fn a_replayed_send_with_a_wait_waits_and_sends_nothing_again() {
     let late = routed(&mut main, &cli, waited.clone(), 12).await;
     assert_eq!(late["code"], json!("timeout"), "{late}");
     assert!(late["message"].as_str().unwrap().contains("not sent again"));
-    // Done now: the receipt as it was, and the wait it asked for met.
-    main.sessions.set("t1", SessionState::Idle);
-    let done = routed(&mut main, &cli, waited, 4).await;
+    // The turn ends while the replay waits: done, with the receipt as it was.
+    let mut open = send.clone();
+    open["wait"] = json!({ "until": "done", "timeoutMs": 60_000 });
+    let done = routed_while(
+        &mut main,
+        &cli,
+        open,
+        4,
+        |main| {
+            main.apply(&Op::State(SessionState::Idle));
+            main.apply(&ended());
+        },
+        8,
+    )
+    .await;
     assert_eq!(done["result"]["replayed"], json!(true), "{done}");
     assert_eq!(done["result"]["receipt"], receipt);
     assert_eq!(done["result"]["waited"]["matched"], json!("done"));
     assert_eq!(done["result"]["waited"]["state"], json!("idle"));
+    assert_eq!(sends(&main, "momo_session_send"), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_replayed_send_waiting_for_done_never_takes_blocked_or_a_quiet_idle_for_done() {
+    let mut main = Main::new(Tuning::default());
+    main.sessions.add("t1", SessionState::Idle);
+    let cli = caller_named("cli", 1);
+    let send = json!({ "method": "send", "session": "t1", "message": "hi", "requestId": "bd" });
+    routed(&mut main, &cli, send.clone(), 4).await;
+    // Paused on the person's approval: blocked is no done, so the wait runs out.
+    main.sessions.set("t1", SessionState::Blocked);
+    let mut done = send.clone();
+    done["wait"] = json!({ "until": "done", "timeoutMs": 3_000 });
+    let blocked = routed(&mut main, &cli, done.clone(), 20).await;
+    assert_eq!(blocked["code"], json!("timeout"), "{blocked}");
+    // Asked for blocked, it is met at once.
+    let mut until_blocked = send.clone();
+    until_blocked["wait"] = json!({ "until": "blocked", "timeoutMs": 3_000 });
+    let met = routed(&mut main, &cli, until_blocked, 4).await;
+    assert_eq!(
+        met["result"]["waited"]["matched"],
+        json!("blocked"),
+        "{met}"
+    );
+    // Idle with no turn end heard (it ended before, or never started): unverified, never done.
+    main.sessions.set("t1", SessionState::Idle);
+    let mut quiet = send.clone();
+    quiet["wait"] = json!({ "until": "done", "timeoutMs": 60_000 });
+    let idle = routed(&mut main, &cli, quiet.clone(), 40).await;
+    assert_eq!(
+        idle["result"]["waited"]["matched"],
+        json!("unverified"),
+        "{idle}"
+    );
+    assert_eq!(idle["result"]["waited"]["state"], json!("idle"));
+    // Idle right after the send, then the turn starts and ends within the start wait: done.
+    let started = routed_while(
+        &mut main,
+        &cli,
+        quiet,
+        2,
+        |main| {
+            main.apply(&Op::State(SessionState::Working));
+            main.apply(&Op::State(SessionState::Idle));
+            main.apply(&ended());
+        },
+        8,
+    )
+    .await;
+    assert_eq!(
+        started["result"]["waited"]["matched"],
+        json!("done"),
+        "{started}"
+    );
     assert_eq!(sends(&main, "momo_session_send"), 1);
 }
 

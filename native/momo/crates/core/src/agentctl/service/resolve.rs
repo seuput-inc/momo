@@ -331,6 +331,29 @@ impl AgentControl {
         }
     }
 
+    /// A saved session no tab holds, as its computer's index says now: what a name found may be a closed tab's
+    /// remembered row, whose `hidden` was true only when it closed. It must be listed now and not hidden from agents;
+    /// an index that cannot say (not read yet, offline, an older host) fails closed.
+    pub async fn stored_shows(&self, row: &StoredSession) -> R<()> {
+        let rows = self
+            .host
+            .stored(row.device.as_deref(), None)
+            .await
+            .map_err(|error| {
+                Fail::Tool(format!(
+                    "Whether the user lets agents see this session could not be read now ({}).",
+                    error.message()
+                ))
+            })?;
+        match rows.iter().find(|entry| entry.path == row.path) {
+            Some(entry) if !entry.hidden => Ok(()),
+            Some(_) => fail(
+                "The user hid this session from other agents. Ask them to show it or to tell you what they need from it.",
+            ),
+            None => fail("This session is not among those agents may see now."),
+        }
+    }
+
     /// `#liveTab`: the tab that has a saved session open now. A listed row's `tabId` is only what was true when it was
     /// listed; only the tab holding the row's file is it.
     pub fn live_tab(&self, tabs: &[ControlTab], row: &StoredSession) -> Option<ControlTab> {

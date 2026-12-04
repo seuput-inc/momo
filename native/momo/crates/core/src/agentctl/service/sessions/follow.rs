@@ -3,10 +3,12 @@
 //!
 //! The cursor is `{l|s}{index}.{session}.{tab}.{last}`: `l` for an open tab's live transcript, `s` for a saved file,
 //! the index of the next message to read, then short hashes of the session (its saved file on its device, the same for
-//! both sources), of the tab that answered (`00000000` for none) and of the last message read before it. `0` (or
-//! `start`) reads from the first message, `end` from now on. The same session from the other source (its tab let go
-//! and only its saved file answers, or the reverse) goes on after the last message read, found by its hash (else by
-//! count): the indexes of the two need not line up. Another session in the same tab (the tab switched sessions) reads
+//! both sources), of the tab that answered (`00000000` for none) and of the run of up to `WINDOW` messages read
+//! last before it (its length, one hex digit, then seven of its hash). `0` (or `start`) reads from the first message,
+//! `end` from now on. The same session from the other source (its tab let go and only its saved file answers, or the
+//! reverse) goes on right after the one place that run of messages appears, so repeated messages are neither read
+//! twice nor skipped: the indexes of the two need not line up. Where that run appears nowhere or more than once, the
+//! read says so (`continuityUnverified`, with `rolledOver`) and starts at the newest page rather than guess. Another session in the same tab (the tab switched sessions) reads
 //! that session from its first message with `rolledOver` and `sessionSwitched`. A cursor of anything else restarts at
 //! the newest page with `rolledOver`.
 
@@ -147,9 +149,22 @@ pub(super) fn tab_sig(tab_id: &str) -> String {
     signature(&["tab", tab_id])
 }
 
-/// One message, as the cursor remembers the last one read.
+/// One message, as the cursor remembers what was read last.
 fn entry_sig(message: &AgentMessage) -> String {
     signature(&[&message.role, &render_message(message).unwrap_or_default()])
+}
+
+/// How many messages read last a cursor remembers, in order.
+const WINDOW: usize = 8;
+
+/// The mark of the messages read last (`run`, at most `WINDOW`, oldest first): their count, then their hash.
+fn run_mark(run: &[AgentMessage]) -> String {
+    if run.is_empty() {
+        return NONE.to_owned();
+    }
+    let sigs: Vec<String> = run.iter().map(entry_sig).collect();
+    let refs: Vec<&str> = sigs.iter().map(String::as_str).collect();
+    format!("{:x}{}", run.len(), &signature(&refs)[..7])
 }
 
 /// The messages a source holds around the cursor: `known` starts at index `start` of `total`.
@@ -162,24 +177,25 @@ pub(super) struct Known<'a> {
     pub known: &'a [AgentMessage],
 }
 
-/// Where the same session read from the other source goes on: after the last message read (its hash, nearest the
-/// index), else at the same count. None: neither is within what this source holds.
+/// Where the same session read from the other source goes on: right after the one place the messages read last
+/// appear in it, in order. None: they appear nowhere, or in more than one place (repeated messages), so where to go
+/// on cannot be told; nothing read yet goes on from the first message.
 fn aligned(known: &Known<'_>, mark: &Mark, index: usize) -> Option<usize> {
-    let end = known.start + known.known.len();
-    if mark.last != NONE {
-        let near = index.saturating_sub(1);
-        let found = known
-            .known
-            .iter()
-            .enumerate()
-            .filter(|(_, message)| entry_sig(message) == mark.last)
-            .map(|(offset, _)| known.start + offset)
-            .min_by_key(|at| at.abs_diff(near));
-        if let Some(at) = found {
-            return Some(at + 1);
-        }
+    if mark.last == NONE {
+        return (index == 0 && known.start == 0).then_some(0);
     }
-    (known.start..=end).contains(&index).then_some(index)
+    let length = usize::from_str_radix(&mark.last[..1], 16).ok()?;
+    if length == 0 || length > WINDOW || length > known.known.len() {
+        return None;
+    }
+    let mut found = known
+        .known
+        .windows(length)
+        .enumerate()
+        .filter(|(_, run)| run_mark(run) == mark.last)
+        .map(|(offset, _)| known.start + offset + length);
+    let at = found.next()?;
+    found.next().is_none().then_some(at)
 }
 
 /// The forward page: the messages from the cursor on that fit `limit` and `READ_MAX_CHARS`.
@@ -188,6 +204,7 @@ pub(super) fn forward(known: &Known<'_>, cursor: &Cursor, limit: usize) -> Value
     let mut rolled_over = false;
     let mut source_changed = false;
     let mut session_switched = false;
+    let mut unverified = false;
     let mut skipped = 0;
     let newest = end.saturating_sub(limit).max(known.start);
     let mut by_index = |index: usize, rolled_over: &mut bool| {
@@ -216,6 +233,7 @@ pub(super) fn forward(known: &Known<'_>, cursor: &Cursor, limit: usize) -> Value
                 source_changed = true;
                 aligned(known, mark, *index).unwrap_or_else(|| {
                     rolled_over = true;
+                    unverified = true;
                     newest
                 })
             } else if mark.tab != NONE && mark.tab == known.tab {
@@ -259,7 +277,8 @@ pub(super) fn forward(known: &Known<'_>, cursor: &Cursor, limit: usize) -> Value
         next = index + 1;
     }
     let last = if next > known.start {
-        entry_sig(&known.known[next - 1 - known.start])
+        let upto = next - known.start;
+        run_mark(&known.known[upto.saturating_sub(WINDOW)..upto])
     } else {
         match cursor {
             Cursor::At {
@@ -280,6 +299,7 @@ pub(super) fn forward(known: &Known<'_>, cursor: &Cursor, limit: usize) -> Value
         "skipped": skipped,
         "sourceChanged": source_changed,
         "sessionSwitched": session_switched,
+        "continuityUnverified": unverified,
     })
 }
 
@@ -652,7 +672,7 @@ mod tests {
         assert_eq!(indexes(&second), [4, 5, 6, 7, 8, 9]);
         assert_eq!(second["truncated"], false);
         assert_eq!(second["rolledOver"], false);
-        let tail = format!("s10.abcdef01.11111111.{}", entry_sig(&all[9]));
+        let tail = format!("s10.abcdef01.11111111.{}", run_mark(&all[2..10]));
         assert_eq!(second["nextCursor"], tail);
         // Nothing new: an empty page with the same cursor.
         let third = forward(&known, &at(&tail), 100);
@@ -712,10 +732,65 @@ mod tests {
         assert!(next["items"][0]["text"].as_str().unwrap().contains("m6"));
         assert_eq!(next["sourceChanged"], true);
         assert_eq!(next["rolledOver"], false);
-        // No message to match (nothing read before): by count.
+        assert_eq!(next["continuityUnverified"], false);
+        // Nothing read before: from the first message.
         let none = forward(&saved_page, &at("l0.abcdef01.11111111.00000000"), 2);
         assert_eq!(indexes(&none), [0, 1]);
         assert_eq!(none["rolledOver"], false);
+    }
+
+    #[test]
+    fn repeated_messages_go_on_from_live_to_saved_with_none_twice_and_none_skipped() {
+        let live = vec![
+            message("user", "start"),
+            message("assistant", "working"),
+            message("assistant", "same"),
+            message("assistant", "same"),
+            message("user", "next"),
+        ];
+        // The saved file holds one more row at its head, and one message more since.
+        let mut saved = vec![message("user", "header")];
+        saved.extend(live.iter().cloned());
+        saved.push(message("assistant", "done"));
+        let live_page = page(Source::Live, 0, live.len(), &live);
+        let saved_page = Known {
+            tab: NONE.into(),
+            ..page(Source::Saved, 0, saved.len(), &saved)
+        };
+        let texts = |out: &Value| -> Vec<String> {
+            out["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|item| item["text"].as_str().unwrap().to_owned())
+                .collect()
+        };
+        // Cut after each place: between the two equal messages, after both, and before them.
+        for read in 1..=live.len() {
+            let first = forward(&live_page, &at("0"), read);
+            let cursor = at(first["nextCursor"].as_str().unwrap());
+            let rest = forward(&saved_page, &cursor, 100);
+            assert_eq!(rest["continuityUnverified"], false, "cut {read}: {rest}");
+            assert_eq!(rest["rolledOver"], false, "cut {read}");
+            let mut seen = texts(&first);
+            seen.extend(texts(&rest));
+            let whole: Vec<String> = saved[1..]
+                .iter()
+                .map(|message| render_message(message).unwrap())
+                .collect();
+            assert_eq!(seen, whole, "cut {read}: nothing twice, nothing skipped");
+        }
+        // The run read last appears twice in the other source: not told apart, so said so rather than guessed.
+        let repeated: Vec<AgentMessage> = (0..6).map(|_| message("assistant", "same")).collect();
+        let short = page(Source::Live, 0, 2, &repeated[..2]);
+        let cursor = at(forward(&short, &at("0"), 2)["nextCursor"].as_str().unwrap());
+        let ambiguous = Known {
+            tab: NONE.into(),
+            ..page(Source::Saved, 0, 6, &repeated)
+        };
+        let out = forward(&ambiguous, &cursor, 100);
+        assert_eq!(out["continuityUnverified"], true, "{out}");
+        assert_eq!(out["rolledOver"], true);
     }
 
     #[test]

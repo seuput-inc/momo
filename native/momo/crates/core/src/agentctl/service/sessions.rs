@@ -831,6 +831,45 @@ impl AgentControl {
         }
     }
 
+    /// A forward read of a paired tab whose computer is offline or connecting, or whose link reconnects: the
+    /// `disconnected` page at once (the cursor back as given, nothing read), never a wait for the link to come back
+    /// nor a failed read. None: the read goes the usual way (any refusal included).
+    pub(in crate::agentctl::service) async fn away_page(
+        &self,
+        tabs: &[ControlTab],
+        args: &ReadArgs,
+        caller: &ControlTab,
+    ) -> R<Option<String>> {
+        let Some(after) = args.after.as_deref() else {
+            return Ok(None);
+        };
+        after_of(args)?;
+        let Ok(found) = self.find(tabs, &args.session, None).await else {
+            return Ok(None);
+        };
+        let Some(super::types::Target::Tab(tab)) = found.target else {
+            return Ok(None);
+        };
+        let Some(device) = tab.device.as_deref() else {
+            return Ok(None);
+        };
+        let away = self
+            .host
+            .state()
+            .device(device)
+            .is_some_and(|device| device.state != super::types::DeviceState::Online);
+        if tab.tab_id == caller.tab_id || !(away || follow::link_down(&tab)) {
+            return Ok(None);
+        }
+        // Nobody calls: a hidden session is hidden from every caller, offline or not.
+        let nobody = ControlTab {
+            tab_id: String::new(),
+            ..(*tab).clone()
+        };
+        self.refuse_hidden(&tab, &nobody)?;
+        Ok(Some(follow::disconnected(&tab, after)))
+    }
+
     /// `momo_session_read` of an open session (`#read`).
     pub(in crate::agentctl::service) async fn read(
         &self,
@@ -969,6 +1008,19 @@ impl AgentControl {
         target: &ControlTab,
         command: serde_json::Value,
     ) -> R<super::types::RpcResponse> {
+        // A paired tab's page is read only while its host still says the tab holds the session the agent was let see
+        // and that its user has not hidden it since (`forAgentsSession`, checked by the host as it reads).
+        let mut command = command;
+        if target.device.is_some()
+            && command["type"] == "get_transcript_page"
+            && let Some(path) = target
+                .session_path
+                .as_deref()
+                .filter(|path| !path.is_empty())
+        {
+            command["forAgentsSession"] = serde_json::Value::String(path.to_owned());
+        }
+        let command = &command;
         self.over_link(target.device.as_deref(), move || {
             let command = command.clone();
             async move {

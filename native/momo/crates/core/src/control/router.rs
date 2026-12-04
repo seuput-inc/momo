@@ -778,14 +778,17 @@ struct Resume {
     timeout: Option<f64>,
 }
 
-/// What a replayed send's wait settles on. The message was sent before, so the turn it started ran already or runs
-/// now: `done` and `any` hold once the session no longer works (or a turn ends from now on); the states hold as a
-/// plain wait reads them.
+/// What a replayed send's wait settles on. The message was sent before, and only what happens from now on is seen:
+/// `done` holds on a turn end heard since the replay began (never on `blocked`, which waits on the person, nor on an
+/// idle session alone); `any` on any step heard. A session that stays idle or stopped past `grace` (its turn ended
+/// before the replay, or never started) cannot be told done: it answers `unverified`, never `done`. The states hold as
+/// a plain wait reads them.
 fn resumed(
     look: &Look,
     tab: &str,
     until: Option<Until>,
     mark: u64,
+    grace: Instant,
 ) -> Result<Option<String>, Failure> {
     let Some(view) = look.view() else {
         return Err(gone(tab));
@@ -793,29 +796,58 @@ fn resumed(
     if look.since(mark).any(|step| step.kind == StepKind::Released) {
         return Err(gone(tab));
     }
-    let matched = until.map_or("settled", Until::name);
     let ended = look.since(mark).rfind(|step| step.kind == StepKind::Ended);
-    let settled = match until {
-        None => matches!(
-            view.state,
-            SessionState::Idle | SessionState::Blocked | SessionState::Stopped
-        ),
-        Some(Until::Idle) => view.state == SessionState::Idle,
-        Some(Until::Blocked) => view.state == SessionState::Blocked,
-        Some(Until::Done | Until::Any) => {
-            ended.is_some() || !matches!(view.state, SessionState::Working | SessionState::Starting)
-        }
+    let answer = |state: SessionState, matched: &'static str, stop_reason: Option<&str>| {
+        json(&Waited {
+            session: &view.session,
+            title: &view.title,
+            state,
+            matched,
+            stop_reason,
+        })
+        .map(Some)
     };
-    if !settled {
-        return Ok(None);
+    match until {
+        Some(Until::Done) | Some(Until::Any) => {
+            let edge = match until {
+                Some(Until::Done) => ended,
+                _ => look.since(mark).next(),
+            };
+            if let Some(step) = edge {
+                let state = match step.kind {
+                    StepKind::Working => SessionState::Working,
+                    StepKind::Blocked => SessionState::Blocked,
+                    StepKind::Ended | StepKind::Released => SessionState::Idle,
+                };
+                let matched = until.map_or("settled", Until::name);
+                return answer(state, matched, step.stop_reason.as_deref());
+            }
+            let quiet = matches!(view.state, SessionState::Idle | SessionState::Stopped);
+            if quiet && look.at >= grace {
+                return answer(view.state, "unverified", None);
+            }
+            Ok(None)
+        }
+        _ => {
+            let settled = match until {
+                Some(Until::Idle) => view.state == SessionState::Idle,
+                Some(Until::Blocked) => view.state == SessionState::Blocked,
+                _ => matches!(
+                    view.state,
+                    SessionState::Idle | SessionState::Blocked | SessionState::Stopped
+                ),
+            };
+            if !settled {
+                return Ok(None);
+            }
+            let matched = until.map_or("settled", Until::name);
+            answer(
+                view.state,
+                matched,
+                ended.and_then(|step| step.stop_reason.as_deref()),
+            )
+        }
     }
-    Ok(Some(json(&Waited {
-        session: &view.session,
-        title: &view.title,
-        state: view.state,
-        matched,
-        stop_reason: ended.and_then(|step| step.stop_reason.as_deref()),
-    })?))
 }
 
 /// A replayed send's wait on the session it went to: nothing is sent again.
@@ -832,8 +864,10 @@ async fn rewait(
             .map_err(|error| failure("unavailable", error.to_string()))?;
         let (view, _) = resolve(link, &connection.caller, name).await?;
         watching.bind(&view.session);
+        // A turn the replayed message starts may not have begun yet: an idle session gets the send's start wait.
+        let grace = Instant::now() + Duration::from_millis(link.tuning.start_wait_ms);
         link.until(&watching, |look| {
-            resumed(look, &view.session, resume.until, watching.born)
+            resumed(look, &view.session, resume.until, watching.born, grace)
         })
         .await
     };
@@ -915,12 +949,19 @@ async fn replay(
                     ),
                 ))
             }
-            Some(requests::Outcome::Interrupted { message }) => Err(failure(
-                "request_outcome_unknown",
-                format!(
-                    "Request {id} was started but how it ended is unknown ({message}): it may have taken effect, so nothing ran again. Check the session before trying again with a new request id."
-                ),
-            )),
+            Some(requests::Outcome::Interrupted { message }) => {
+                let why = if visible(link, &connection.caller, &about(&record)).await {
+                    message.clone()
+                } else {
+                    "withheld: a session it names is no longer one you can see".into()
+                };
+                Err(failure(
+                    "request_outcome_unknown",
+                    format!(
+                        "Request {id} was started but how it ended is unknown ({why}): it may have taken effect, so nothing ran again. Check the session before trying again with a new request id."
+                    ),
+                ))
+            }
             None => Err(failure(
                 "request_in_progress",
                 format!("Request {id} is still running; nothing ran again."),

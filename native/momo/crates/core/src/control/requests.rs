@@ -16,11 +16,12 @@
 //! - A finished record answers replays for `RECEIPT_TTL_MS`; then only that it existed is kept (`expired`) for
 //!   `EXPIRED_KEPT_MS`, so an old id is told apart from one never seen (`unknown`).
 //!
-//! Kept in `<control dir>/requests.json` (0600 in the 0700 control folder, through `write_kept`), or in memory only
-//! when the listener publishes no endpoint (tests).
+//! Kept in `<control dir>/requests.json` (0600 in the 0700 control folder, written atomically and never queued for a
+//! later retry: a reservation whose write failed is refused and released, and must never reach the disk afterwards),
+//! or in memory only when the listener publishes no endpoint (tests).
 
 use std::collections::HashSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
@@ -160,8 +161,20 @@ pub enum Shown {
     Unavailable(String),
 }
 
+/// How the journal's bytes reach its file: one atomic write, now or never (no retry later).
+pub type Save = Arc<dyn Fn(&Path, &[u8]) -> Result<(), String> + Send + Sync>;
+
+fn save_now() -> Save {
+    Arc::new(|file, bytes| {
+        crate::disk::tree::write_atomic_if(file, bytes, Some(0o600), 0o700, &|| true)
+            .map(|_| ())
+            .map_err(|fault| fault.message)
+    })
+}
+
 pub struct Requests {
     file: Option<PathBuf>,
+    save: Save,
     now: Clock,
     records: Vec<Record>,
     expired: Vec<Expired>,
@@ -222,6 +235,7 @@ impl Requests {
         }
         let mut requests = Requests {
             file,
+            save: save_now(),
             now,
             records: stored.records,
             expired: stored.expired,
@@ -430,7 +444,8 @@ impl Requests {
         }
     }
 
-    /// Writes the journal (`write_kept` retries a full disk); in memory only, nothing to write.
+    /// Writes the journal at once (in memory only, nothing to write). A failure is returned and nothing is kept to
+    /// try again: a reservation refused for it must never be written later.
     fn write(&self) -> Result<(), String> {
         let Some(file) = &self.file else {
             return Ok(());
@@ -447,9 +462,14 @@ impl Requests {
         };
         let bytes = serde_json::to_vec(&stored)
             .map_err(|error| format!("the request journal was not saved: {error}"))?;
-        crate::disk::saves::write_kept(file, &bytes, Some(0o600), 0o700)
-            .map_err(|fault| format!("the request journal was not saved: {}", fault.message))
-            .map(|_| ())
+        (self.save)(file, &bytes).map_err(|why| format!("the request journal was not saved: {why}"))
+    }
+
+    /// Tests: how the journal reaches its file.
+    #[cfg(test)]
+    pub fn with_save(mut self, save: Save) -> Requests {
+        self.save = save;
+        self
     }
 }
 
@@ -697,6 +717,50 @@ mod tests {
             vec!["t-1".to_owned(), "t2".to_owned()]
         );
         assert!(opened_sessions("Could not open a session: no").is_empty());
+    }
+
+    #[test]
+    fn a_reservation_refused_on_a_full_disk_never_reaches_the_disk_later() {
+        let dir = crate::fs::disk::make_temp_dir("momo-requests-full-").unwrap();
+        let file = dir.join(FILE);
+        let full = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let save: Save = {
+            let full = Arc::clone(&full);
+            Arc::new(move |file, bytes| {
+                if full.load(std::sync::atomic::Ordering::SeqCst) {
+                    return Err("ENOSPC: no space left on device".into());
+                }
+                std::fs::write(file, bytes).map_err(|error| error.to_string())
+            })
+        };
+        let (now, _) = clock();
+        let mut requests = Requests::new(Some(file.clone()), Arc::clone(&now)).with_save(save);
+        let payload = print(json!({}));
+        assert_eq!(
+            requests.claim("cli", "refused", Action::Send, &payload, json!({})),
+            Claim::Fresh
+        );
+        assert!(requests.started("cli", "refused").is_err());
+        requests.release("cli", "refused");
+        // Nothing waits to be written once there is room again.
+        assert!(crate::disk::saves::waiting_content(&file).is_none());
+        // Room again, and another request's write: the refused id is not in it.
+        full.store(false, std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(
+            requests.claim("cli", "later", Action::Send, &payload, json!({})),
+            Claim::Fresh
+        );
+        requests.started("cli", "later").unwrap();
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert!(!text.contains("refused"), "{text}");
+        // After a restart the refused id was never seen (never `request_outcome_unknown`).
+        let mut restarted = Requests::new(Some(file), now);
+        assert_eq!(restarted.show("cli", "refused"), Shown::Unknown);
+        assert_eq!(
+            restarted.claim("cli", "refused", Action::Send, &payload, json!({})),
+            Claim::Fresh
+        );
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

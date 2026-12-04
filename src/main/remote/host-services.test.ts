@@ -6747,6 +6747,71 @@ describe("LocalHostServices a get_autopilot answer on the link", () => {
 	});
 });
 
+describe("LocalHostServices an agent's read of an open tab's page", () => {
+	it("reads only while the tab still holds the session the agent was let read and agents may still see it", async () => {
+		let hidden = new Set<string>();
+		const { services, sidecars } = setup(60_000, { agentHidden: () => hidden });
+		const x = new FakeConnection(peer("device-x"));
+		await services.call(x.peer, "tab.open", { rtab: "t1", cwd: workDir, sessionPath: "/s/one.jsonl" }, x);
+		await services.call(x.peer, "tab.start", { rtab: "t1" }, x);
+		const sidecar = sidecars[0];
+		if (!sidecar) throw new Error("no sidecar");
+		const seen: RpcCommand[] = [];
+		sidecar.rpcClient.command = async (command: RpcCommand): Promise<RpcResponse> => {
+			seen.push(command);
+			return { type: "response", command: command.type, success: true, data: { messages: [] } };
+		};
+		const read = (forAgentsSession: unknown) =>
+			services.call(
+				x.peer,
+				"tab.command",
+				{ rtab: "t1", command: { type: "get_transcript_page", fromEnd: true, limit: 200, forAgentsSession } },
+				x,
+			);
+
+		await expect(read("/s/one.jsonl")).resolves.toMatchObject({ success: true });
+		// What the agent was let read is the host's to check, never omp's to see.
+		expect(seen).toEqual([{ type: "get_transcript_page", fromEnd: true, limit: 200 }]);
+
+		// Hidden since the lookup, or nothing to tell: nothing is read.
+		hidden = new Set(["/s/one.jsonl"]);
+		await expect(read("/s/one.jsonl")).rejects.toThrow(/\[remote_blocked\]/);
+		hidden = new Set();
+
+		// The tab went on to another session since the lookup: nothing is read.
+		sidecar.emit("session", { sessionId: "s2", sessionFile: "/s/two.jsonl" });
+		await expect(read("/s/one.jsonl")).rejects.toThrow(/\[remote_blocked\]/);
+		await expect(read("")).rejects.toThrow(/\[remote_blocked\]/);
+		expect(seen).toHaveLength(1);
+		await expect(read("/s/two.jsonl")).resolves.toMatchObject({ success: true });
+	});
+
+	it("reads nothing where it cannot tell which sessions agents may see", async () => {
+		const { services, sidecars } = setup(60_000, { agentHidden: undefined });
+		const x = new FakeConnection(peer("device-x"));
+		await services.call(x.peer, "tab.open", { rtab: "t1", cwd: workDir, sessionPath: "/s/one.jsonl" }, x);
+		await services.call(x.peer, "tab.start", { rtab: "t1" }, x);
+		const sidecar = sidecars[0];
+		if (!sidecar) throw new Error("no sidecar");
+		const command = vi.fn(async (): Promise<RpcResponse> => ({ type: "response", command: "x", success: true }));
+		sidecar.rpcClient.command = command;
+		const page = { type: "get_transcript_page", fromEnd: true, limit: 200 };
+		await expect(
+			services.call(
+				x.peer,
+				"tab.command",
+				{ rtab: "t1", command: { ...page, forAgentsSession: "/s/one.jsonl" } },
+				x,
+			),
+		).rejects.toThrow(/\[remote_blocked\]/);
+		expect(command).not.toHaveBeenCalled();
+		// The device's own read names no session and goes as ever.
+		await expect(services.call(x.peer, "tab.command", { rtab: "t1", command: page }, x)).resolves.toMatchObject({
+			success: true,
+		});
+	});
+});
+
 describe("LocalHostServices the reads a device repeats on every hydration", () => {
 	const commands = (n: number) => ({
 		commands: Array.from({ length: n }, (_, i) => ({

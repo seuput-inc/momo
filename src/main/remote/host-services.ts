@@ -1665,15 +1665,16 @@ export class LocalHostServices implements HostServices {
 			}
 			case "host.item.command":
 			case "tab.command": {
-				const input = parse(CommandParams, method, params);
+				const parsed = parse(CommandParams, method, params);
 				// The panels and editors a plugin brings run on this computer: only its own windows and a paired page
 				// holding `extensions-admin` approve them (`local/plugin-ui.ts`), never another computer.
-				if (input.command.type === "plugin_ui_consent")
+				if (parsed.command.type === "plugin_ui_consent")
 					throw codedError(
 						"remote_blocked",
 						"Plugin panels and editors are approved on the computer that runs them.",
 					);
-				const tab = this.#tab(peer, input.rtab);
+				const tab = this.#tab(peer, parsed.rtab);
+				const input = this.#agentPageRead(tab, parsed);
 				if (
 					method === "host.item.command" ||
 					tab.itemTab ||
@@ -4239,6 +4240,29 @@ export class LocalHostServices implements HostServices {
 	#fsRoot(peer: PeerInfo, rtab: string | undefined, cwd: string | undefined): string | null {
 		const tab = rtab ? this.#tabs.get(this.#key(peer.deviceId, rtab)) : undefined;
 		return tab?.sidecar.cwd ?? cwd ?? null;
+	}
+
+	/**
+	 * An agent's page read of a tab here (`forAgentsSession`: the session file the asking computer last saw this
+	 * user let agents see). It is checked as the page is read: the tab must still hold that session, and this user
+	 * must not have hidden it from agents since; a tab that switched sessions, a hidden one, or a computer that
+	 * cannot say (no hidden list) refuses it, so nothing the asker did not vouch for crosses. The field never
+	 * reaches omp.
+	 */
+	#agentPageRead<T extends z.infer<typeof CommandParams>>(tab: { sessionFile: string | undefined }, input: T): T {
+		if (!("forAgentsSession" in input.command)) return input;
+		const { forAgentsSession: expected, ...command } = input.command;
+		if (command.type !== "get_transcript_page" || typeof expected !== "string" || expected.length === 0)
+			throw codedError("remote_blocked", "An agent's read names the session it may read.");
+		if (tab.sessionFile !== expected)
+			throw codedError(
+				"remote_blocked",
+				"This tab no longer holds the session the agent was let read; nothing was read.",
+			);
+		const hidden = this.#deps.agentHidden?.();
+		if (!hidden || hidden.has(expected))
+			throw codedError("remote_blocked", "The user hid this session from other agents; nothing was read.");
+		return { ...input, command };
 	}
 
 	#closeTabIfIdle(key: string): boolean {
