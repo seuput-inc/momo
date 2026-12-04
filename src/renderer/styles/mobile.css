@@ -1268,6 +1268,13 @@ html[data-shell="phone"] .omp-composer-scroll > .omp-composer-send-cluster {
 	margin-left: auto;
 }
 
+/* The desktop row's spacer before the send cluster: in the phone's scroller the cluster's own auto margin does its job,
+   and the empty spacer only added one more 10 px gap, which pushed a 360 px phone's idle row 7 px under Send once the
+   model chip carried its speed glyph (the context ring kept 2/3 of its taps). */
+html[data-shell="phone"] .omp-composer-scroll > .omp-composer-spacer {
+	display: none;
+}
+
 html[data-shell="phone"] .omp-composer-toolbar > .omp-composer-actions {
 	flex: none;
 	margin-right: 4px;
@@ -1302,9 +1309,20 @@ html[data-shell="phone"] .omp-composer-scroll > .omp-composer-send-cluster {
 	min-width: auto;
 }
 
+/* The chip lays its mark and name out as a grid whose name column is `minmax(3.5em, max-content)`: a nowrap name's
+   min-content is its whole text (6 em at most), so as a flex row the chip never went below 6 em and the row scrolled
+   (and ran under Send) instead. The grid's minimum is the 3.5 em the name keeps, its maximum the name up to 6 em. Mark
+   and name sit 4 px apart and 4 px in: with the Workflow button in the row, a 390 px phone has room for the 3.5 em name
+   only so. */
 html[data-shell="phone"] .omp-composer-send-cluster > [data-model-chip] {
 	flex-shrink: 1;
 	min-width: auto;
+	display: inline-grid;
+	grid-auto-flow: column;
+	grid-template-columns: auto;
+	grid-auto-columns: minmax(3.5em, max-content);
+	gap: 4px;
+	padding-inline: 4px;
 }
 
 html[data-shell="phone"] .omp-composer-fold-4 .omp-composer-model-label {
@@ -1331,8 +1349,10 @@ html[data-shell="phone"] .omp-composer-fold-4 .omp-composer-model-label {
 
 /* The Run chip is its glyph on a phone (a mode's icon, the name while one is on): the approval shield and speed
    glyphs would crowd the row (the sheet shows both, and the accessible name spells them). Full access, the one
-   standing risk, stays visible as a warning pip. */
-html[data-shell="phone"] .omp-composer-glyphs {
+   standing risk, stays visible as a warning pip. The model chip's Fast/Ultrafast glyph gives way for the same reason:
+   its 20 px made the chip 132 px (over its 130) and, beside the Workflow button, pushed the context ring under Send at
+   360-412 px; the Run sheet shows the speed, and the chip's name and tooltip say it. */
+html[data-shell="phone"] :is(.omp-composer-glyphs, .omp-composer-speed) {
 	display: none;
 }
 

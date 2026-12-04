@@ -206,8 +206,12 @@ export default function RunSettings({ onClose }: { onClose: () => void }) {
 						<Suspense fallback={null}>
 							<ContextSizeField />
 						</Suspense>
+						{/* The pairs below start their own row (`col-start-1`): the context cells above are one, two or (until
+						    their chunk loads, or for a model with neither) no cells, and a missing one shifted every tile after it
+						    one cell, so "Batch steers" / "추가 지시 묶음" landed in the narrow right column and was cut. */}
 						<SwitchTile
 							infoEnd
+							className="col-start-1"
 							checked={autoRetry}
 							description={t("input.more.autoRetryDesc")}
 							disabled={pending}
