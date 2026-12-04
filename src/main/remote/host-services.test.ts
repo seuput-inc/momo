@@ -3119,6 +3119,45 @@ describe("LocalHostServices", () => {
 		expect(sidecars).toHaveLength(1);
 	});
 
+	it("answers a device's kind lookup of a conversation id a window here runs on another backend, then shows that tab", async () => {
+		const { services, sidecars, local } = setup();
+		const x = new FakeConnection(peer("device-x"));
+		// A Claude Code chat one of this computer's windows runs: the device's sidebar row names it by its session id.
+		const claudeId = "6f1c2a9e-8b7d-4c6e-9a51-0d2e4f6b8c13";
+		const window = new FakeHostSidecar(workDir, "chat");
+		window.setStatus("ready");
+		local.owned.set(claudeId, { tabId: "win-claude", winId: 1 });
+		local.localTabs.sidecarOf = tabId => (tabId === "win-claude" ? (window as unknown as SidecarLike) : null);
+		local.views.set(claudeId, window);
+
+		// v0.7.4 refused it: Invalid sessions.kindFor parameters: Invalid string: must end with ".jsonl".
+		expect(await services.call(x.peer, "sessions.kindFor", { sessionPath: claudeId }, x)).toBe("chat");
+		const opened = await services.call(
+			x.peer,
+			"tab.open",
+			{ rtab: "v", cwd: workDir, kind: "chat", sessionPath: claudeId },
+			x,
+		);
+		expect(opened).toMatchObject({ kind: "chat", viewing: true });
+		expect(sidecars).toHaveLength(0);
+		// The device's own tab here on it now answers.
+		expect(await services.call(x.peer, "sessions.kindFor", { sessionPath: claudeId }, x)).toBe("chat");
+
+		// Another backend's id no tab here holds has no file for the index (whose answer here is "chat") to read.
+		for (const id of ["thread_abc", "direct:3f1c2a9e-8b7d-4c6e-9a51-0d2e4f6b8c13", "momo-pending-0a1b"])
+			expect(await services.call(x.peer, "sessions.kindFor", { sessionPath: id }, x)).toBe("agent");
+		// A stock file still goes to the index.
+		expect(await services.call(x.peer, "sessions.kindFor", { sessionPath: "/s/a.jsonl" }, x)).toBe("chat");
+		// Nothing else is a session reference: no path, `tab:` row or WSL key passes as a conversation id.
+		for (const sessionPath of ["../x", "/etc/passwd", "C:\\Users\\x", "tab:1", "momo-wsl:abc", " thread_x", ""]) {
+			const refused = await services
+				.call(x.peer, "sessions.kindFor", { sessionPath }, x)
+				.catch((error: unknown) => error);
+			expect(refused).toBeInstanceOf(Error);
+			expect((refused as Error).message).toContain("Invalid sessions.kindFor parameters");
+		}
+	});
+
 	it("a relaunched device's reopen under a new rtab takes over the tab its last connection left on that session", async () => {
 		const { services, sidecars } = setup();
 		const before = new FakeConnection(peer("device-x"));

@@ -20,7 +20,9 @@
  * - `tab.shown {rtab, shown}`: whether a window of the device shows the tab, sent after every open and on each change;
  *   the host's omp makes prompt suggestions only while someone shows it (an older host answers `unsupported`)
  * - `sessions.list|search|kindFor|delete|rename|move`, `fs.list|read|readImage|listDirs`,
- *   `workspace.default`, `launchProfile.get|update`
+ *   `workspace.default`, `launchProfile.get|update`; `kindFor` takes what `tab.open` does: a stock file, or a native
+ *   session id, answered with the kind of the tab that holds it here (a v0.7.4 host refuses an id, so a device's own
+ *   open leaves one to `tab.open`)
  * - `sidebar.deviceOrder.exchange` → the merged device ranks, keyed only by hashes of Momo device identities.
  *   `sidebar.deviceOrder.changed` carries no data: the device exchanges again, as it does on every link-up.
  * - `sessions.targets {sessions: SessionTargetQuery[]}` → SessionTargets, `sessions.artwork {roots}` → SessionArtworks

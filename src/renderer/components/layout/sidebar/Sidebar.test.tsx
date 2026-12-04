@@ -5339,6 +5339,54 @@ describe("Sidebar device sections", () => {
 			expect(menuItemLabels()).toEqual(deskLabels);
 		});
 
+		it("opens a third computer's child on another backend in a new window by its session id and kind", async () => {
+			await mountHost(hostRows(path => ({ openedBySession: path === BOSS ? null : BOSS })));
+			const omp = window.omp as unknown as MockOmp;
+			// A Claude Code chat the host's session opened on the desk: its row names it by its session id, not a file.
+			const claudeId = "6f1c2a9e-8b7d-4c6e-9a51-0d2e4f6b8c13";
+			act(() => {
+				const remote = useRemoteStore.getState().state;
+				if (!remote) throw new Error("no remote state");
+				useRemoteStore.getState().apply({
+					...remote,
+					hosts: [
+						{
+							deviceId: "dev-studio",
+							name: "studio",
+							state: "online",
+							remoteOpened: [
+								{
+									tabId: "tz",
+									device: "dev-desk",
+									sessionPath: claudeId,
+									cwd: "C:\\work",
+									kind: "chat",
+									openedBySession: BOSS,
+									status: "running",
+									task: "Build on the desk",
+								},
+							],
+						},
+						{ deviceId: "dev-desk", name: "desk", state: "online" },
+					],
+				});
+				useSidebarSubagentsStore.setState({ expanded: new Set([BOSS_KEY]) });
+			});
+			await flush();
+			const onDesk = device()?.querySelector(
+				`[data-sidebar-family="${BOSS_KEY}"] [data-session-path="${claudeId}"]`,
+			);
+			expect(await rightClick(onDesk, 50, 60)).toBe(true);
+			await fire(menuItem("Open in new window"), "onClick");
+			// Main opens it on the desk's `tab.open` with this kind: a v0.7.4 desk refuses a kind lookup of an id.
+			expect(omp.sessions.openInNewWindow).toHaveBeenLastCalledWith({
+				sessionPath: claudeId,
+				cwd: "C:\\work",
+				kind: "chat",
+				device: "dev-desk",
+			});
+		});
+
 		it("a host's child menu follows its run while open: Close session disables once it starts, and its close is refused if busy", async () => {
 			// An unmerged child stays listed idle; a tab here holds it.
 			await mountHost(

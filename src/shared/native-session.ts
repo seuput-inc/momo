@@ -12,8 +12,8 @@ export interface NativeSessionDeleteTarget {
 
 /**
  * Safe non-path Provider CLI / Direct API session identifier (UUID, `momo-pending-*`, `thread_*`, `direct:*`, or a
- * journal stem). Never contains path separators, `..`, whitespace, or control characters, and never matches `.jsonl`,
- * `tab:*`, or `momo-wsl:*`.
+ * journal stem). Never contains path separators, `..`, whitespace, or control characters, never starts with a drive
+ * (`C:`), and never matches `.jsonl`, `tab:*`, or `momo-wsl:*`.
  */
 const NATIVE_SESSION_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$/;
 
@@ -22,6 +22,8 @@ export function isNativeSessionId(value: string): boolean {
 	if (/\.jsonl$/i.test(value)) return false;
 	if (value.startsWith("tab:") || isWslSessionRef(value)) return false;
 	if (value.includes("..") || value.includes("/") || value.includes("\\")) return false;
+	// A Windows drive-relative path (`C:relative`): no backend's id is one letter and a colon.
+	if (/^[A-Za-z]:/.test(value)) return false;
 	return NATIVE_SESSION_ID_RE.test(value);
 }
 
@@ -34,9 +36,17 @@ export function isNonFileSessionKey(value: string): boolean {
 	return isNativeSessionId(value) || isWslSessionRef(value);
 }
 
+/**
+ * A session reference a tab opens by: a stock `.jsonl` session file path or a safe Provider CLI / Direct API native
+ * session ID. A paired host's `tab.open` and `sessions.kindFor` take exactly these.
+ */
+export function isSessionRef(value: string): boolean {
+	return value.endsWith(".jsonl") || isNativeSessionId(value);
+}
+
 /** True when `value` is either a stock `.jsonl` session file path or a safe Provider CLI / Direct API native session ID. */
 export function isDeletableSessionPath(value: unknown): value is string {
-	return typeof value === "string" && (value.endsWith(".jsonl") || isNativeSessionId(value));
+	return typeof value === "string" && isSessionRef(value);
 }
 
 /** Extract verified non-OMP delete target from an owning tab when `sessionPath` is a native session ID. */

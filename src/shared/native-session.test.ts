@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { IpcAgentBackendId } from "./ipc-types";
-import { isCleanAbsoluteFolder, nativeCliResume } from "./native-session";
+import { isCleanAbsoluteFolder, isNativeSessionId, isSessionRef, nativeCliResume } from "./native-session";
 
 const DIRECT: IpcAgentBackendId = { kind: "direct_api", provider: "anthropic" };
 const CODEX: IpcAgentBackendId = { kind: "provider_cli", provider: "codex" };
@@ -51,5 +51,35 @@ describe("isCleanAbsoluteFolder", () => {
 		expect(isCleanAbsoluteFolder("/a/\0b")).toBe(false);
 		expect(isCleanAbsoluteFolder("C:relative")).toBe(false);
 		expect(isCleanAbsoluteFolder("")).toBe(false);
+	});
+});
+
+describe("isNativeSessionId", () => {
+	it("takes each backend's ids and refuses paths, reserved keys and a drive-relative path", () => {
+		for (const id of [
+			"6f1c2a9e-8b7d-4c6e-9a51-0d2e4f6b8c13",
+			"thread_abc",
+			DIRECT_ID,
+			"momo-pending-0a1b",
+			"conv.pb",
+		])
+			expect(isNativeSessionId(id), id).toBe(true);
+		for (const id of [
+			"C:relative",
+			"c:x",
+			"C:\\Users\\x",
+			"../x",
+			"/s/a",
+			"tab:1",
+			"momo-wsl:abc",
+			" x",
+			"a.jsonl",
+			"",
+		])
+			expect(isNativeSessionId(id), id).toBe(false);
+		// Real session files on either system stay session references.
+		for (const file of ["/Users/x/.omp/agent/sessions/p/s.jsonl", "C:\\Users\\x\\s.jsonl"])
+			expect(isSessionRef(file), file).toBe(true);
+		expect(isSessionRef("C:relative")).toBe(false);
 	});
 });

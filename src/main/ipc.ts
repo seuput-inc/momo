@@ -282,7 +282,7 @@ import {
 	type TabPortSelectionPayload,
 } from "./tab-account-selection";
 import { closeWindowTab, type TabReleaseDeps } from "./tab-release";
-import { type SessionFolderState, type SpawnTabRemote, sessionFolderState, spawnTabForWindow } from "./tab-spawn";
+import { newWindowSession, type SessionFolderState, type SpawnTabRemote, spawnTabForWindow } from "./tab-spawn";
 import { TERMINAL_READ_TOOL } from "./terminal/agent-tool";
 import { closeTabTerminals, readTabTerminals, registerTerminalIpc } from "./terminal/ipc";
 import { parseTrackersAccountsRequest, parseTrackersRequest, type TrackerAccounts } from "./tracker-accounts";
@@ -2797,39 +2797,14 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 			// The new window's sidecar must spawn with the target file's kind, or the
 			// boot-time switch_session hits the agent-side kind guard and the pool
 			// entry would lie about its kind (I1).
-			const kind = sessionPath
-				? device
-					? await remoteKindFor(device, sessionPath)
-					: await sessionIndex.kindFor(sessionPath)
-				: undefined;
-			const requested = typeof payload?.cwd === "string" && payload.cwd.length > 0 ? payload.cwd : undefined;
-			// A chat runs outside any project, in the default workspace.
-			const cwd =
-				kind === "chat"
-					? device
-						? await remoteDefaultWorkspace(device)
-						: await defaultWorkspace()
-					: (requested ??
-						cwdOnDevice(deps, caller, device) ??
-						(device ? await remoteDefaultWorkspace(device) : await deps.initialCwd()));
-			// Its boot switch_session runs in the window's omp, which stock refuses for a session recorded in another
-			// folder: a stored session's window starts where its file says (tab-spawn.ts' rule), never elsewhere.
-			const folder =
-				sessionPath && kind !== "chat"
-					? device
-						? await spawnRemote.sessionFolder?.(device, sessionPath, false).catch(() => null)
-						: await sessionFolderState(
-								{ recordedCwd: path => sessionIndex.recordedCwd(path), savedWorktrees: savedWorktreesForSpawn },
-								sessionPath,
-								false,
-							)
-					: null;
-			if (folder?.missing)
-				throw codedError(
-					"session_folder_missing",
-					`The folder this session belongs in no longer exists: ${folder.folder}`,
-				);
-			return (await deps.spawnWindow(folder?.folder ?? cwd, sessionPath, kind, device)) !== null;
+			const { cwd, kind } = await newWindowSession(agentSpawnDeps, {
+				sessionPath,
+				device,
+				kind: payload?.kind === "chat" || payload?.kind === "agent" ? payload.kind : undefined,
+				cwd: typeof payload?.cwd === "string" && payload.cwd.length > 0 ? payload.cwd : undefined,
+				callerCwd: cwdOnDevice(deps, caller, device),
+			});
+			return (await deps.spawnWindow(cwd, sessionPath, kind, device)) !== null;
 		},
 		// The all-sessions board in a window of its own (Orca's pop-out dashboard): a new window on its usual start tab
 		// that opens on the board page.
