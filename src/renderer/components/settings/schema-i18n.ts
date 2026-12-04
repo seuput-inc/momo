@@ -1,6 +1,6 @@
 /**
  * Language-aware lookups for backend-provided settings schema text. English
- * comes from the schema itself; the ko overlay falls back to it per entry.
+ * comes from the schema itself (but for `EN_SETTINGS`); the ko overlay falls back to it per entry.
  */
 
 import type { Lang } from "../../lib/i18n";
@@ -9,7 +9,23 @@ import { KO_SCHEMA_OPTION_TEXT } from "./schema-option-ko";
 
 type SettingText = { label: string; description?: string };
 
-const SETTINGS: Record<Lang, Record<string, SettingText>> = { en: {}, ko: KO_SETTINGS };
+/**
+ * English words for the Advanced rows stock ships without `ui` text (the row would show only its raw path); every
+ * other setting's English is the schema's own.
+ */
+const EN_SETTINGS: Record<string, SettingText> = {
+	"auth.encrypt": {
+		label: "Encrypt credentials",
+		description:
+			"Seal new credentials on this computer under a master key kept in the OS keychain. Unset keeps the store's current mode. Usually set with the OMP_AUTH_ENCRYPT environment variable",
+	},
+	"toolInterceptor.rules": {
+		label: "Tool interceptor rules",
+		description: "The patterns and judge questions the tool interceptor checks before a tool call asks for approval",
+	},
+};
+
+const SETTINGS: Record<Lang, Record<string, SettingText>> = { en: EN_SETTINGS, ko: KO_SETTINGS };
 const GROUP_TITLES: Record<Lang, Record<string, string>> = { en: {}, ko: KO_GROUP_TITLES };
 const OPTION_TEXT: Record<Lang, Readonly<Record<string, string>>> = { en: {}, ko: KO_SCHEMA_OPTION_TEXT };
 
