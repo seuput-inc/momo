@@ -72,6 +72,7 @@ import {
 import { SpeedModeField, ThinkingLevelField, useSpeedModeOptions } from "../layout/composer/ThinkingControl";
 import { AccountTargetNotice, useAccountTarget } from "../settings/accounts/account-target";
 import { ProviderMark } from "../settings/providers/ProviderMark";
+import { sameNameSuffixes } from "../settings/providers/provider-marks";
 import {
 	AUTO_ACCOUNT,
 	accountChoices,
@@ -686,8 +687,11 @@ export function CoordinatorModelPicker() {
 						<EmptyState size="sm" title={t("modelPicker.noMatch", { query })} />
 					) : (
 						sections.map(({ tab, rows: sectionRows }) => {
+							// An alias and its dated snapshot read the same: the snapshot's date tells its row apart.
+							const suffixes = sameNameSuffixes(sectionRows.map(row => row.model));
 							const items = sectionRows.map(row => {
 								const { model } = row;
+								const suffix = suffixes.get(model.id);
 								const account = accountFor(row);
 								const optionIndex = indexByKey.get(row.key);
 								const isActive = optionIndex !== undefined && optionIndex === activeIndex;
@@ -726,6 +730,14 @@ export function CoordinatorModelPicker() {
 											)}
 										>
 											<span className="min-w-0 truncate">{model.name || model.id}</span>
+											{suffix && (
+												<span
+													className="shrink-0 text-sc-2xs font-normal text-(--sc-text-muted) tabular-nums"
+													data-model-suffix
+												>
+													{suffix}
+												</span>
+											)}
 										</span>
 										{model.contextWindow != null && (
 											<span className="shrink-0 text-sc-2xs text-(--sc-text-muted) tabular-nums">

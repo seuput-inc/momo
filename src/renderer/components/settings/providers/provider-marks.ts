@@ -357,9 +357,40 @@ function idTails(ids: readonly string[]): string[] {
 	return ids.map(id => id.slice(end).replace(/^[-_./:@]+/, ""));
 }
 
+/** A dated snapshot's tail ("20251101") as the date it names ("2025-11-01"); any other tail as it is. */
+function tailText(tail: string): string {
+	const date = /^(\d{4})(\d{2})(\d{2})$/.exec(tail);
+	return date ? `${date[1]}-${date[2]}-${date[3]}` : tail;
+}
+
+/**
+ * The muted words that tell apart models whose names read the same, by id: the part of their ids that differs (a
+ * dated snapshot's date, "2025-11-01"; the alias it pins keeps none). Every distinct id stays listed: a pinned
+ * snapshot is a choice of its own (Item 197), but two rows must never look alike.
+ */
+export function sameNameSuffixes(models: readonly { id: string; name?: string }[]): Map<string, string> {
+	const groups = new Map<string, string[]>();
+	for (const model of models) {
+		const key = (model.name || model.id).trim().toLocaleLowerCase();
+		const ids = groups.get(key) ?? [];
+		if (!ids.includes(model.id)) ids.push(model.id);
+		groups.set(key, ids);
+	}
+	const suffixes = new Map<string, string>();
+	for (const ids of groups.values()) {
+		if (ids.length < 2) continue;
+		const tails = idTails(ids);
+		ids.forEach((id, index) => {
+			const tail = tails[index] ?? "";
+			if (tail) suffixes.set(id, tailText(tail));
+		});
+	}
+	return suffixes;
+}
+
 /**
  * Compact labels for a list of models, keyed by `provider/id`. Rows that would look the same (same mark, same name)
- * get the part of their ids that differs as `suffix` ("Haiku 4.5" and "Haiku 4.5 20251001"); the one whose id is the
+ * get the part of their ids that differs as `suffix` ("Haiku 4.5" and "Haiku 4.5 2025-10-01"); the one whose id is the
  * shared part keeps none. The same id under two providers drawn with one mark (openai, openai-codex) is told apart
  * by its provider id.
  */
@@ -380,7 +411,7 @@ export function compactModelLabels(models: readonly ModelRef[]): Map<string, Com
 		group.forEach(({ model, label }, index) => {
 			const tail = tails[index] ?? "";
 			const shared = tails.filter(other => other === tail).length > 1;
-			const suffix = shared ? [model.provider, tail].filter(Boolean).join(" ") : tail;
+			const suffix = shared ? [model.provider, tailText(tail)].filter(Boolean).join(" ") : tailText(tail);
 			if (suffix) label.suffix = suffix;
 		});
 	}

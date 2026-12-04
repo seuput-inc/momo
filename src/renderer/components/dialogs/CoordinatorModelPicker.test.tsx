@@ -553,6 +553,64 @@ describe("CoordinatorModelPicker", () => {
 		});
 	});
 
+	it("tells an alias from its dated snapshot by the date, listing both and no two rows alike", async () => {
+		const ompAccount: RegisteredAccount = {
+			id: "acct_omp",
+			kind: "omp",
+			backend: { kind: "omp" },
+			label: "OMP",
+			enabled: true,
+			identity: null,
+			storage: { kind: "omp_profile", isolated: false },
+			customBaseUrl: null,
+			cachedModels: [
+				{ id: "claude-opus-4-5", name: "Claude Opus 4.5", provider: "anthropic", subProvider: "anthropic" },
+				{
+					id: "claude-opus-4-5-20251101",
+					name: "Claude Opus 4.5",
+					provider: "anthropic",
+					subProvider: "anthropic",
+				},
+				{ id: "claude-haiku-4-5", name: "Claude Haiku 4.5", provider: "anthropic", subProvider: "anthropic" },
+				{
+					id: "claude-haiku-4-5-20251001",
+					name: "Claude Haiku 4.5",
+					provider: "anthropic",
+					subProvider: "anthropic",
+				},
+				{ id: "claude-sonnet-5-5", name: "Claude Sonnet 5.5", provider: "anthropic", subProvider: "anthropic" },
+			],
+			status: { state: "ready" },
+			createdAtMs: 1,
+			updatedAtMs: 1,
+			lastVerifiedAtMs: 1,
+		};
+		Reflect.set(window, "omp", {
+			accounts: { list: vi.fn(async () => ({ accounts: [ompAccount], revision: 1 })) },
+			orchestration: { get: vi.fn(async () => ({ config: emptyOrchestrationConfig(), revision: 1 })) },
+			tabs: { setSelection: vi.fn(async () => ({ ok: true, error: null })) },
+		});
+		useTabsStore.setState({ activeTabId: "tab-dated" });
+		useUiStore.setState({ modelPickerOpen: true });
+
+		await mount();
+		await act(async () => {});
+
+		const options = [...document.body.querySelectorAll("[data-model-option]")] as HTMLElement[];
+		const texts = options.map(option => option.textContent?.replace(/\d+K$/, ""));
+		// Item 197 keeps both concrete ids: a pinned snapshot is still a choice, told apart by its date.
+		expect(texts).toEqual([
+			"Claude Opus 4.5",
+			"Claude Opus 4.52025-11-01",
+			"Claude Haiku 4.5",
+			"Claude Haiku 4.52025-10-01",
+			"Claude Sonnet 5.5",
+		]);
+		expect(new Set(texts).size).toBe(texts.length);
+		expect(options[1]?.querySelector("[data-model-suffix]")?.textContent).toBe("2025-11-01");
+		expect(options[0]?.querySelector("[data-model-suffix]")).toBeNull();
+	});
+
 	it("shows no tab strip for an OMP account running one sub-provider alone", async () => {
 		const ompAccount = {
 			...ACCOUNTS[0],
