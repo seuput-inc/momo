@@ -1381,11 +1381,26 @@ async fn an_asleep_tab_of_another_backend_keeps_a_typed_name_on_its_handle() {
         json!({"cwd": "/repo", "win": 1, "tab": "t-omp", "kind": "agent", "fresh": true}),
     )
     .await;
+    let asked = main.asked.len();
+    // Main sends `wt` with every call while it saves window layouts (sidecar-pool.ts `#call`).
     main.call(
         "noteSessionName",
-        json!({"tab": "t-cx", "title": "결제 버그"}),
+        json!({"tab": "t-cx", "title": "결제 버그", "wt": true}),
     )
     .await;
+    // The rename itself saves the window's layout: an approved quit (⌘Q) writes none, so nothing later would.
+    let saved = main.asked[asked..]
+        .iter()
+        .rev()
+        .find(|(method, item)| method == "onWindowTabsChanged" && item["win"] == 1)
+        .map(|(_, item)| item["layout"]["tabs"][0].clone())
+        .expect("the rename saves the window's layout");
+    assert_eq!(saved["title"], "결제 버그", "{saved}");
+    assert_eq!(saved["titleSource"], "user", "{saved}");
+    assert_eq!(
+        saved["resumeHandle"]["metadata"]["sessionTitle"],
+        "결제 버그"
+    );
     main.call(
         "noteSessionName",
         json!({"tab": "t-omp", "title": "stock name"}),
