@@ -432,6 +432,8 @@ export interface AgentControlHost {
 	/** A command through the GUI's RPC dispatcher for `tabId` (local handlers, host link, quota). */
 	command(tabId: string, command: RpcCommand, timeoutMs?: number): Promise<RpcResponse>;
 	itemHostReady?(device: string): Promise<boolean>;
+	/** The backend a fresh child of the caller would start on; null when main cannot say. Asked before a child is made. */
+	spawnBackend?(callerTabId: string): import("../../shared/ipc-types").IpcAgentBackendId | null;
 	checkPeerItem?(ask: PeerItemAsk): Promise<boolean>;
 	/** One part of a paired worker's file from its execution host (`host.item.artifact`), for the owner's core. */
 	recallPairedArtifact?(ask: PairedArtifactAsk): Promise<unknown>;
@@ -840,6 +842,7 @@ export class RuntimeClient {
 		fromTitle: string;
 		text: string;
 		stoppedCode: number;
+		scheduleId?: string;
 	}): Promise<void> {
 		return this.#control.callRuntime("wake", args);
 	}
@@ -1348,6 +1351,7 @@ export class AgentControl {
 					return host.command(tabId, command, noDeadline ? NO_DEADLINE : timeoutMs);
 				}),
 			itemHostReady: ({ device }: { device: string }) => host.itemHostReady?.(device) ?? false,
+			spawnBackend: ({ callerTabId }: { callerTabId: string }) => host.spawnBackend?.(callerTabId) ?? null,
 			checkPeerItem: (ask: PeerItemAsk) => host.checkPeerItem?.(ask) ?? false,
 			recallPairedArtifact: (ask: PairedArtifactAsk) =>
 				coded(() => {

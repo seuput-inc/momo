@@ -129,6 +129,7 @@ import {
 	type HostUpdateAction,
 	IPC_COMMANDS,
 	IPC_EVENTS,
+	type IpcAgentBackendId,
 	type IpcInstallBrowserRelayPayload,
 	type IpcInstallBrowserRelayResult,
 	type IpcSessionLinksChanged,
@@ -323,6 +324,8 @@ function agentCaller(win: ClientWindow): IpcCaller {
 }
 
 export interface IpcDeps {
+	/** The backend a fresh worker tab would start on (`freshWorkerBackend`), for the control tools' pre-flight check. */
+	workerBackend?: () => IpcAgentBackendId | undefined;
 	openPageExternal(url: string): Promise<void>;
 	/** "Remove Momo from this computer": asks the running-work guard, removes the launchers, starts the app's removal. */
 	removeFromComputer(): Promise<IpcRemoveFromComputerResult | null>;
@@ -2313,6 +2316,7 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 	// Momo control tools (src/main/agent-control): the same pool, dispatcher, spawn path and notifications the GUI uses.
 	const agentControl: AgentControlRuntime = new AgentControlRuntime({
 		fileEdits: fileEditReports,
+		workerBackend: deps.workerBackend,
 		workerWorktrees: (() => {
 			const ledger = worktreeProvenance(path.join(app.getPath("userData"), "disk-care", "provenance.json"));
 			return {

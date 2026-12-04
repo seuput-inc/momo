@@ -256,7 +256,7 @@ import {
 } from "./shell-host/shell-calls";
 import { SidebarProjects } from "./sidebar-projects";
 import type { RecoveryStuck, SidecarManager } from "./sidecar";
-import { deviceLanguage, localSidecarFactory } from "./sidecar-factory";
+import { deviceLanguage, freshWorkerBackend, type LocalSidecarDeps, localSidecarFactory } from "./sidecar-factory";
 import { SidecarPool } from "./sidecar-pool";
 import type { BotLaunch } from "./sidecar-types";
 import { installSlowSteps, loopMaxMs } from "./slow-steps";
@@ -1218,18 +1218,23 @@ const appStartup = app.whenReady().then(async () => {
 			}
 		},
 	});
-	const createLocalSidecar = localSidecarFactory({
-		bridgeDir,
+	// What picks a new tab's backend: the factory's, and the control tools' pre-flight check of a worker's backend.
+	const backendSelection = {
 		hasRegisteredAccounts: () => accountsBridge.hasEnabledAccounts(),
 		defaultCoordinatorSelection: () => accountsBridge.defaultCoordinatorSelection(),
-		defaultSelectionFor: backend => accountsBridge.defaultSelectionFor(backend),
-		resolveRoleSelection: role => accountsBridge.resolveRoleSelection(role),
-		resolveAccountSelection: ref => accountsBridge.resolveAccountSelection(ref),
+		resolveRoleSelection: (role: "defaultCoordinator" | "worker" | "review" | "fastHelper") =>
+			accountsBridge.resolveRoleSelection(role),
 		defaultBackend: () =>
 			accountsBridge.defaultCoordinatorBackend() ??
 			(accountsBridge.hasEnabledAccounts()
 				? parseIpcAgentBackendId(prefsStore().get(DEFAULT_AGENT_BACKEND_PREF))
 				: undefined),
+	} satisfies Partial<LocalSidecarDeps>;
+	const createLocalSidecar = localSidecarFactory({
+		bridgeDir,
+		...backendSelection,
+		defaultSelectionFor: backend => accountsBridge.defaultSelectionFor(backend),
+		resolveAccountSelection: ref => accountsBridge.resolveAccountSelection(ref),
 		awaitDetectedDefaultBackend: () =>
 			accountsBridge.hasEnabledAccounts() ? awaitInitialBackendDetection() : Promise.resolve(undefined),
 		...(process.platform === "win32"
@@ -3043,6 +3048,7 @@ const appStartup = app.whenReady().then(async () => {
 	});
 	registerIpcHandlers({
 		accountsBridge,
+		workerBackend: () => freshWorkerBackend(backendSelection),
 		openPageExternal,
 		removeFromComputer,
 		admitNotification,

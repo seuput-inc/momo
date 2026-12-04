@@ -4,11 +4,12 @@ import * as path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import type { AutoTitleSettings } from "../../resources/gui-bridge/modes/auto-title-contracts";
 import type { NextPromptSettings } from "../../resources/gui-bridge/modes/next-prompt-contracts";
+import type { IpcAgentBackendId } from "../shared/ipc-types";
 import { BridgeHealth } from "./bridge-health";
 import { setControlEndpoint } from "./control-socket/env";
 import { SessionKindStore } from "./session-kinds";
 import type { SidecarOptions } from "./sidecar";
-import { localSidecarFactory } from "./sidecar-factory";
+import { freshWorkerBackend, localSidecarFactory } from "./sidecar-factory";
 import type { BotLaunch } from "./sidecar-types";
 
 const ALWAYS = [
@@ -865,5 +866,44 @@ describe("localSidecarFactory", () => {
 		const phoneOpts = created.at(-1);
 		expect(phoneOpts?.accountId).toBe("acc_claude_web");
 		expect(phoneOpts?.backend).toEqual(claudeBackend);
+	});
+});
+
+describe("freshWorkerBackend", () => {
+	const selection = (backend: IpcAgentBackendId) => ({
+		accountId: `acc_${backend.kind}`,
+		backend,
+		modelSpec: "model",
+		subProvider: null,
+		env: {},
+	});
+	const claude = { kind: "provider_cli" as const, provider: "claude_code" as const };
+	const none = () => undefined;
+
+	it("names the worker role's backend first, else the default coordinator's", () => {
+		expect(
+			freshWorkerBackend({
+				hasRegisteredAccounts: () => true,
+				resolveRoleSelection: role => (role === "worker" ? selection(claude) : undefined),
+				defaultCoordinatorSelection: () => selection({ kind: "omp" }),
+				detectedDefaultBackend: none,
+			}),
+		).toEqual(claude);
+		expect(
+			freshWorkerBackend({
+				hasRegisteredAccounts: () => true,
+				resolveRoleSelection: none,
+				defaultCoordinatorSelection: () => selection(claude),
+				detectedDefaultBackend: none,
+			}),
+		).toEqual(claude);
+	});
+
+	it("knows none while no account is enabled, and is stock omp without accounts or defaults", () => {
+		expect(
+			freshWorkerBackend({ hasRegisteredAccounts: () => false, detectedDefaultBackend: () => claude }),
+		).toBeUndefined();
+		expect(freshWorkerBackend({ detectedDefaultBackend: none })).toEqual({ kind: "omp" });
+		expect(freshWorkerBackend({ defaultBackend: () => claude, detectedDefaultBackend: none })).toEqual(claude);
 	});
 });

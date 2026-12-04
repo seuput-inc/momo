@@ -46,6 +46,7 @@ import { codedError } from "../../shared/ipc-error-codes";
 import type {
 	AutoCloseTurn,
 	HostView,
+	IpcAgentBackendId,
 	IpcSpawnTabPayload,
 	IpcSpawnTabResult,
 	IpcTabInfo,
@@ -310,6 +311,8 @@ export interface AgentControlHostDeps {
 		made(path: string, owner: string): Promise<void>;
 		released(owner: string): Promise<void>;
 	};
+	/** The backend a fresh worker tab would start on (`freshWorkerBackend`); absent: the core cannot check before it opens one. */
+	workerBackend?: () => IpcAgentBackendId | undefined;
 	/** Where sent messages wait for their receiver's journal (`send-outbox`); absent: kept in memory only. */
 	sendOutboxFile?: string | null;
 	/** Where the control-tool calls that change something are recorded (`call-journal`); absent: in memory only. */
@@ -646,6 +649,8 @@ export class AgentControlRuntime {
 				fromTitle: schedule.name.replace(AGENT_SCHEDULE_PREFIX, "").trim() || "Scheduled wake",
 				text: schedule.prompt,
 				stoppedCode: SUPERVISOR_STOPPED_CODE,
+				// The core knows a bot's Look around by this id and holds that run to reading (`turn_scope.rs`).
+				scheduleId: schedule.id,
 			});
 		} catch (error) {
 			// Nothing woke: the run fails, and the mail is not left to turn up in this session later.
@@ -1570,6 +1575,7 @@ export class AgentControlRuntime {
 					),
 				),
 			spawn: (callerTabId, request) => this.#spawn(callerTabId, request),
+			spawnBackend: () => this.#deps.workerBackend?.() ?? null,
 			autopilot: this.#autopilotSource(),
 			start: tabId => void deps.pool.startTab(tabId),
 			setTask: (tabId, task) => deps.pool.setTabTask(tabId, task),

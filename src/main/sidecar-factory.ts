@@ -283,6 +283,39 @@ export function resolveEffectiveBackend(
 	return opts.savedDefault ?? opts.detectedDefault;
 }
 
+/**
+ * The backend a fresh worker tab (one another session's agent opens: a parent and nothing restored) starts on, as
+ * `localSidecarFactory` resolves it: the worker role's account, else the default coordinator's, else the saved or
+ * detected default, else stock omp. Undefined while no account is enabled (such a tab waits for one). Read before the
+ * tab exists, so a request its backend cannot serve is refused with nothing made (the core's `spawnBackend`).
+ */
+export function freshWorkerBackend(
+	deps: Pick<
+		LocalSidecarDeps,
+		| "hasRegisteredAccounts"
+		| "resolveRoleSelection"
+		| "defaultCoordinatorSelection"
+		| "defaultBackend"
+		| "detectedDefaultBackend"
+	>,
+): IpcAgentBackendId | undefined {
+	const hasRegisteredAccounts = deps.hasRegisteredAccounts?.();
+	const selection =
+		hasRegisteredAccounts === false
+			? undefined
+			: (deps.resolveRoleSelection?.("worker") ?? deps.defaultCoordinatorSelection?.());
+	// A worker held for an account (none enabled) starts on nothing yet: which backend it gets is not known.
+	if (hasRegisteredAccounts !== undefined && !selection) return undefined;
+	return (
+		resolveEffectiveBackend(selection?.backend, {
+			fresh: true,
+			savedDefault: selection?.backend ?? deps.defaultBackend?.(),
+			detectedDefault: (deps.detectedDefaultBackend ?? detectedDefaultAgentBackend)(),
+			hasRegisteredAccounts,
+		}) ?? { kind: "omp" }
+	);
+}
+
 export function localSidecarFactory(deps: LocalSidecarDeps): LocalSidecarFactory {
 	const { bridgeDir, bridgeHealth, sessionKinds } = deps;
 	let reportedPriorityFailure = false;
