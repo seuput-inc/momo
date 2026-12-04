@@ -32,7 +32,6 @@ struct Policy {
     /// Characters a POSIX shell or `cmd.exe` gives a meaning: refused anywhere in a command, quoted or not.
     shell_metacharacters: String,
     shell_commands: Vec<ShellCommand>,
-    shell_args_refused: Vec<String>,
     /// A control tool and the actions it may take (`None`: any, it only reads).
     control_tools: BTreeMap<String, Option<Vec<String>>>,
 }
@@ -50,10 +49,13 @@ struct ShellCommand {
     prefix: Vec<String>,
     /// Options it must hold in option position, before any `--` (a diff that runs no helper).
     requires: Vec<String>,
-    /// When set, the only options it may take before `--`, by whole name (git takes an unambiguous abbreviation, so a
-    /// prefix of a refused one is never a near miss); one ending in `=` takes its value inline. None of them takes a
-    /// value as the next word, so a required option is never another's value. Unset (`gh`): `shellArgsRefused`.
-    flags: Option<Vec<String>>,
+    /// The only options it may take before `--`, by whole name (git takes an unambiguous abbreviation, so a prefix of
+    /// a refused one is never a near miss); one ending in `=` takes a value, inline after it.
+    flags: Vec<String>,
+    /// Such a value may also be the next word (`gh`'s flags), never one that starts with `-`. Unset (`git`): none of
+    /// its options takes the next word, so a required option is never another's value.
+    #[serde(default)]
+    spaced: bool,
 }
 
 fn policy() -> &'static Policy {
@@ -230,9 +232,9 @@ fn plain_words(command: &str) -> Option<Vec<String>> {
     Some(words)
 }
 
-/// Whether `command` is one of the policy's read-only commands: plain words and a listed start; then, for a command
-/// with its own options (`git`), only those options before any `--` with every required one among them, else (`gh`)
-/// none of the refused arguments.
+/// Whether `command` is one of the policy's read-only commands: plain words and a listed start (git's safe global
+/// options all before its subcommand); then only its own options before any `--`, each by its whole name, with every
+/// required one among them.
 pub fn read_only_command(command: &str) -> bool {
     let policy = policy();
     let Some(words) = plain_words(command) else {
@@ -249,40 +251,39 @@ pub fn read_only_command(command: &str) -> bool {
         return false;
     };
     let rest = &words[listed.prefix.len()..];
-    let Some(flags) = &listed.flags else {
-        return listed
-            .requires
-            .iter()
-            .all(|required| rest.iter().any(|word| word == required))
-            && !rest.iter().any(|word| {
-                policy.shell_args_refused.iter().any(|refused| {
-                    word == refused
-                        || word
-                            .strip_prefix(refused.as_str())
-                            .is_some_and(|tail| tail.starts_with('='))
-                })
-            });
-    };
     // Options are what comes before `--`; after it, only paths.
     let options = &rest[..rest
         .iter()
         .position(|word| word == "--")
         .unwrap_or(rest.len())];
-    listed
+    if !listed
         .requires
         .iter()
         .all(|required| options.iter().any(|word| word == required))
-        && options
+    {
+        return false;
+    }
+    let mut words = options.iter().peekable();
+    while let Some(word) = words.next() {
+        if !word.starts_with('-') || listed.flags.iter().any(|flag| flag == word) {
+            continue;
+        }
+        if listed.flags.iter().any(|flag| {
+            flag.ends_with('=') && word.len() > flag.len() && word.starts_with(flag.as_str())
+        }) {
+            continue;
+        }
+        let takes_value = listed
+            .flags
             .iter()
-            .filter(|word| word.starts_with('-'))
-            .all(|word| {
-                flags.iter().any(|flag| {
-                    word == flag
-                        || flag.ends_with('=')
-                            && word.len() > flag.len()
-                            && word.starts_with(flag.as_str())
-                })
-            })
+            .any(|flag| flag.strip_suffix('=') == Some(word.as_str()));
+        if listed.spaced && takes_value && words.next_if(|value| !value.starts_with('-')).is_some()
+        {
+            continue;
+        }
+        return false;
+    }
+    true
 }
 
 #[cfg(test)]

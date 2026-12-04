@@ -32,7 +32,14 @@ import { latestBot } from "./modes/bots-core";
 import { completeOnSmol, type ModelLike, type NextPromptSession } from "./modes/next-prompt-engine";
 import { type PromptSectionContext, type PromptSectionHost, registerPromptSection } from "./prompt-sections";
 import { turnClock } from "./turn-clock";
-import { clearScopedTurn, startScopedTurn, TURN_SCOPE_CLEAR, TURN_SCOPE_START } from "./turn-scope";
+import {
+	clearScopedTurn,
+	startScopedTurn,
+	stopScopedTurn,
+	TURN_SCOPE_CLEAR,
+	TURN_SCOPE_START,
+	TURN_SCOPE_STOP,
+} from "./turn-scope";
 import WORKER from "./worker-contract.json" with { type: "json" };
 
 /**
@@ -67,6 +74,8 @@ interface ControlSession {
 	): Promise<boolean>;
 	/** Stock `AgentSession.hasAdmittedSubmission` (19.3+): a prompt is being set up and has not started its turn yet. */
 	hasAdmittedSubmission?: boolean;
+	/** Stock `AgentSession.abort`: aborts the current turn (an admitted prompt's setup too) and waits for idle. */
+	abort(): Promise<void>;
 	sessionManager: BotHomeManager & {
 		getEntries(): readonly unknown[];
 		flush(): Promise<void>;
@@ -469,8 +478,13 @@ export const methods: BridgeMethods = {
 			throw error;
 		}
 	},
-	/** `{token}` → `{released, ended}`: how the core's Look around's turn stands here (turn-scope.ts `clearScopedTurn`). */
+	/** `{token}` → `{released, end?}`: how the core's Look around's turn stands here (turn-scope.ts `clearScopedTurn`). */
 	[TURN_SCOPE_CLEAR]: async params => clearScopedTurn(params),
+	/** `{token}` → `{stopped}`: the core's stop of its Look around, that token's turn alone (turn-scope.ts `stopScopedTurn`). */
+	[TURN_SCOPE_STOP]: async (params, env) => {
+		const session = env.session();
+		return stopScopedTurn(params, () => void session.abort().catch(() => undefined));
+	},
 	"agent_control.item_mail": async (params, env) => {
 		const { item, generation, session, key, message } = (params ?? {}) as Record<string, unknown>;
 		if (

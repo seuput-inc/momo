@@ -873,8 +873,11 @@ export class RuntimeClient {
 		return this.#control.callRuntime("wake", args);
 	}
 
-	/** Stops a run waiting for its turn: who held the session, and whether its turn had started. */
-	wakeStop(runId: string): Promise<{ holder: string | null; started: boolean }> {
+	/**
+	 * Stops a run waiting for its turn: who held the session, whether its turn had started, and a Look around's scope
+	 * token (its turn is stopped by that token alone).
+	 */
+	wakeStop(runId: string): Promise<{ holder: string | null; started: boolean; token?: string | null }> {
 		return this.#control.callRuntime("wakeStop", { runId });
 	}
 }

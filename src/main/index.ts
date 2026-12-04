@@ -1671,8 +1671,8 @@ const appStartup = app.whenReady().then(async () => {
 	]);
 	sidecarPool.summaries = sessionSummaries;
 	const hostServices = new LocalHostServices({
-		createSidecar: (cwd, kind, fresh, origin, tab) =>
-			createLocalSidecar(cwd, kind, fresh, origin, undefined, undefined, tab),
+		createSidecar: (cwd, kind, fresh, origin, tab, backend) =>
+			createLocalSidecar(cwd, kind, fresh, origin, undefined, undefined, tab, undefined, undefined, backend),
 		allowsItemPeer: peer => devices.allowsItemPeer(peer),
 		peerTabBackend: () => freshPeerTabBackend(backendSelection),
 		// A paired computer's attached files land in the phones' upload folder (24 h); `webHost` is made later.

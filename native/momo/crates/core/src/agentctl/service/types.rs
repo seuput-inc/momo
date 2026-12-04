@@ -1044,6 +1044,11 @@ pub struct ScheduleDraft {
 /// `ScheduleRoutine.kind` of a bot's Look around.
 pub const LOOK_AROUND_ROUTINE: &str = "look_around";
 
+/// `ScheduleRoutine.kind` of an ordinary schedule, stamped by every save (`schedules/engine.rs` `save`) and by the
+/// launch's stamp of a bot's own memory upkeep and connectors: its wake runs with the chat's own permissions. One saved
+/// before the mark that wakes a bot's home chat is refused instead (`runtime/wake.rs`), never run unscoped.
+pub const NORMAL_ROUTINE: &str = "normal";
+
 /// How every Look around's prompt has begun (`work/bots.rs` `look_prompt`): what tells one saved before the core stamped
 /// its routine.
 pub const LOOK_PROMPT_OPENING: &str = "Look around: find what is waiting on your owner";
@@ -1052,6 +1057,8 @@ pub const LOOK_PROMPT_OPENING: &str = "Look around: find what is waiting on your
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ScheduleRoutine {
     pub kind: String,
+    /// The bot of a Look around; none for an ordinary schedule ([`NORMAL_ROUTINE`]).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub bot: String,
 }
 

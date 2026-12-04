@@ -387,6 +387,8 @@ export interface HostServicesDeps {
 		fresh: boolean,
 		origin: PromptOriginEnv,
 		tab: string,
+		/** A new managed worker's backend its owner checked and pinned: the tab starts on it, never on another. */
+		backend?: IpcAgentBackendId,
 	) => SidecarLike;
 	allowsItemPeer?: (peer: PeerInfo) => boolean;
 	/**
@@ -2894,12 +2896,18 @@ export class LocalHostServices implements HostServices {
 		return !wanted || !ipcBackendsEqual(this.#deps.peerTabBackend?.(), wanted);
 	}
 
-	/** A new tab whose owner pinned the backend it checked is refused while this computer would start it on another. */
-	#checkPinnedBackend(key: string, pinned: unknown): void {
-		if (pinned === undefined || this.#tabs.has(key) || !this.#backendMoved(pinned)) return;
+	/**
+	 * The backend a new tab whose owner pinned the one it checked starts on: that one, whatever this computer's default
+	 * moved to since its accept (the owner made its reservation and worktree for it), so nothing is refused or left
+	 * behind mid-open. Undefined for none pinned or a tab that exists; one that cannot be read is refused.
+	 */
+	#pinnedBackend(key: string, pinned: unknown): IpcAgentBackendId | undefined {
+		if (pinned === undefined || this.#tabs.has(key)) return undefined;
+		const wanted = parseIpcAgentBackendId(pinned);
+		if (wanted) return wanted;
 		throw codedError(
 			"remote_blocked",
-			"unsupported_capability: the backend this worker would start on here changed after its check, so nothing was opened.",
+			"unsupported_capability: the backend this worker was checked on cannot be read here, so nothing was opened.",
 		);
 	}
 
@@ -2912,7 +2920,7 @@ export class LocalHostServices implements HostServices {
 		this.#checkOpenSession(params.sessionPath);
 		const key = this.#key(peer.deviceId, params.rtab);
 		const managed = ItemTab.safeParse(params.rtab).success;
-		this.#checkPinnedBackend(key, params.backend);
+		this.#pinnedBackend(key, params.backend);
 		if (managed) {
 			const opens = this.#opening.get(key) ?? new Set<{ sessionPath?: string }>();
 			opens.add(params);
@@ -3066,9 +3074,19 @@ export class LocalHostServices implements HostServices {
 		}
 		// A worktree being removed (worktree-orphans.ts) is not opened until git is done with it.
 		if (removalHolds(cwd)) throw codedError("worktree_removing", "That worktree is being removed");
-		// Checked again with nothing awaited before the tab is made: it starts on the backend that was pinned.
-		this.#checkPinnedBackend(key, params.backend);
-		const tab = this.#createTab(peer, params.rtab, cwd, kind, params.fresh === true, params.sessionPath, conn);
+		// A new managed worker starts on the backend its owner pinned, even when this computer's default moved since.
+		const pinned = this.#pinnedBackend(key, params.backend);
+		const tab = this.#createTab(
+			peer,
+			params.rtab,
+			cwd,
+			kind,
+			params.fresh === true,
+			params.sessionPath,
+			conn,
+			undefined,
+			pinned,
+		);
 		// The device's sign-in state may come from a tab of this rtab that is gone (closed after its grace, or
 		// this computer restarted mid-login): a new omp runs none.
 		this.#emit(tab, "signIn", { active: [] } satisfies TabSignInArg);
@@ -3250,9 +3268,14 @@ export class LocalHostServices implements HostServices {
 		conn: HostConnection | null,
 		/** Another tab's omp the device views instead of one of its own: a window's tab here, or another device's tab. */
 		view?: { sidecar: SidecarLike; of: "window" | HostTab },
+		pinned?: IpcAgentBackendId,
 	): HostTab {
 		const origin: PromptOriginEnv = { deviceId: peer.deviceId, name: peer.name, hostName: this.#deps.hostName() };
-		const sidecar = view?.sidecar ?? this.#deps.createSidecar(cwd, kind, fresh, origin, rtab);
+		const sidecar =
+			view?.sidecar ??
+			(pinned
+				? this.#deps.createSidecar(cwd, kind, fresh, origin, rtab, pinned)
+				: this.#deps.createSidecar(cwd, kind, fresh, origin, rtab));
 		const tab: HostTab = {
 			peerId: peer.deviceId,
 			rtab,

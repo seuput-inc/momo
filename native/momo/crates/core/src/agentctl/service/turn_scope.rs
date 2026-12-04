@@ -6,6 +6,9 @@
 //! wake's delivery until the tab's boundary released the scope (its turn ended, however it ended, or the tab went),
 //! never only until the run was reported, and the next turn of the same chat has the chat's own permissions again.
 
+use std::sync::Arc;
+use std::time::Duration;
+
 use serde_json::{Value, json};
 
 use super::AgentControl;
@@ -38,11 +41,50 @@ const RELEASE_ASK_MS: u64 = 10_000;
 /// How many times a scope's ask is sent while its answer is lost (`Tuning::scope_ask_retry_ms`, doubling between).
 pub const SCOPE_ASK_ATTEMPTS: u32 = 5;
 
+/// How a scope's turn ended, as the tab's boundary kept it (`turn-scope.ts` `TurnEnd`).
+#[derive(Clone, Debug, PartialEq)]
+pub enum TurnEnd {
+    /// Its terminal `agent_end`, with the last assistant message's stop reason and error.
+    Ended {
+        stop_reason: Option<String>,
+        error: Option<String>,
+    },
+    /// Admitted, and stock's prompt settled before the turn started (its setup or delivery failed).
+    Failed { error: Option<String> },
+    /// The core's stop (`agent_turn_scope` `stop`) ended it.
+    Stopped,
+}
+
+impl TurnEnd {
+    fn of(end: &Value) -> Option<TurnEnd> {
+        let text = |name: &str| {
+            end.get(name)
+                .and_then(Value::as_str)
+                .filter(|text| !text.is_empty())
+                .map(str::to_owned)
+        };
+        match end.get("status").and_then(Value::as_str)? {
+            "ended" => Some(TurnEnd::Ended {
+                stop_reason: text("stopReason"),
+                error: text("error"),
+            }),
+            "failed" => Some(TurnEnd::Failed {
+                error: text("error"),
+            }),
+            "stopped" => Some(TurnEnd::Stopped),
+            _ => None,
+        }
+    }
+}
+
+/// The tab and token a scope's question goes to (`reconcile_scope`).
+pub type ScopeTarget = (String, String);
+
 /// How the tab's boundary answered about one scope's token (`agent_turn_scope` `clear`).
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum ScopeAsk {
-    /// Nothing holds the tab for the token any more; `ended`: its turn ran there and ended.
-    Released { ended: bool },
+    /// Nothing holds the tab for the token any more; `end`: how its turn ended, when it was admitted there.
+    Released { end: Option<TurnEnd> },
     /// Its turn runs, or goes on (a retry's, a compaction's continuation): the tab lets go at its terminal end.
     Held,
     /// The tab is gone: the scope went with its omp.
@@ -121,8 +163,8 @@ impl AgentControl {
         None
     }
 
-    /// Run `run`'s scope goes once its tab's boundary released it: asked now, and again at each of the tab's idles
-    /// (`try_release_scope`) until it says it did, which it does only once no turn runs (a stopped turn's abort
+    /// Run `run`'s scope goes once its tab's boundary released it: asked now, and again at each of the tab's idles and
+    /// after a growing pause (`try_release_scope`) until it says it did, which it does only once no turn runs (a stopped turn's abort
     /// included); a tab that closed took the scope with its omp. Until then the chat stays held here too.
     pub fn release_scope(&self, run: &str, release: ScopeRelease) {
         self.mem().scope_releases.insert(run.to_owned(), release);
@@ -157,17 +199,15 @@ impl AgentControl {
                 )
                 .await;
             let Ok(answer) = answer else { continue };
-            let field = |name: &str| {
-                answer
-                    .data
-                    .as_ref()
-                    .and_then(|data| data.get(name))
-                    .and_then(Value::as_bool)
-            };
-            match (answer.success, field("released")) {
+            let data = answer.data.as_ref();
+            match (
+                answer.success,
+                data.and_then(|data| data.get("released"))
+                    .and_then(Value::as_bool),
+            ) {
                 (true, Some(true)) => {
                     return ScopeAsk::Released {
-                        ended: field("ended") == Some(true),
+                        end: data.and_then(|data| data.get("end")).and_then(TurnEnd::of),
                     };
                 }
                 (true, Some(false)) => return ScopeAsk::Held,
@@ -177,29 +217,89 @@ impl AgentControl {
         ScopeAsk::Unanswered
     }
 
+    /// Asks the tab, by `target` (the tab and token still asked about; None once nothing is), how a scope stands
+    /// until `settle` takes an answer (returns true): at once, then after a pause that doubles from
+    /// `Tuning::scope_reconcile_ms` up to `scope_reconcile_max_ms`, so a scope still held (stock's `idle` comes before
+    /// the boundary's own async `agent_end`) or unanswered (the link dropped) is settled once its turn ended or the tab
+    /// answers again, with no later idle. One question per `key`: asked again for it, the running one asks at once.
+    pub fn reconcile_scope(
+        &self,
+        key: String,
+        target: impl Fn() -> Option<ScopeTarget> + Send + 'static,
+        mut settle: impl FnMut(&ScopeTarget, ScopeAsk) -> bool + Send + 'static,
+    ) {
+        let nudge = {
+            let mut mem = self.mem();
+            if let Some(running) = mem.scope_probes.get(&key) {
+                running.notify_one();
+                return;
+            }
+            let nudge = Arc::new(tokio::sync::Notify::new());
+            mem.scope_probes.insert(key.clone(), nudge.clone());
+            nudge
+        };
+        let control = self.clone();
+        tokio::spawn(async move {
+            let first = Duration::from_millis(control.tuning.scope_reconcile_ms);
+            let most = Duration::from_millis(control.tuning.scope_reconcile_max_ms).max(first);
+            let mut pause = first;
+            while let Some(asked) = target() {
+                let answer = control.ask_scope(&asked.0, &asked.1).await;
+                if settle(&asked, answer) {
+                    break;
+                }
+                // Asked for again (an idle of its tab): its turn likely just ended, so the pauses start over.
+                let nudged = tokio::select! {
+                    () = tokio::time::sleep(pause) => false,
+                    () = nudge.notified() => true,
+                };
+                pause = if nudged { first } else { (pause * 2).min(most) };
+            }
+            let mut mem = control.mem();
+            if mem
+                .scope_probes
+                .get(&key)
+                .is_some_and(|running| Arc::ptr_eq(running, &nudge))
+            {
+                mem.scope_probes.remove(&key);
+            }
+        });
+    }
+
     /// Asks the tab to release run `run`'s scope by its token; the core's hold goes when it did, or when the tab is
-    /// gone. While its turn runs the tab's next idle asks again.
+    /// gone. While its turn runs (or its answer is lost) it is asked again (`reconcile_scope`), and at each idle.
     pub fn try_release_scope(&self, run: &str) {
         let Some(release) = self.mem().scope_releases.get(run).cloned() else {
             return;
         };
-        let Some(tab) = release.tab_id.clone() else {
+        if release.tab_id.is_none() {
             self.scope_released(run);
             return;
-        };
-        let (control, run) = (self.clone(), run.to_owned());
-        tokio::spawn(async move {
-            let answer = control.ask_scope(&tab, &release.token).await;
-            if matches!(answer, ScopeAsk::Released { .. } | ScopeAsk::Gone)
-                && control
+        }
+        let (current, control) = (self.clone(), self.clone());
+        let (asked_run, settled_run) = (run.to_owned(), run.to_owned());
+        self.reconcile_scope(
+            format!("release:{run}"),
+            move || {
+                let mem = current.mem();
+                let held = mem.scope_releases.get(&asked_run)?;
+                Some((held.tab_id.clone()?, held.token.clone()))
+            },
+            move |(_, token), answer| {
+                if !matches!(answer, ScopeAsk::Released { .. } | ScopeAsk::Gone) {
+                    return false;
+                }
+                if control
                     .mem()
                     .scope_releases
-                    .get(&run)
-                    .is_some_and(|held| held.token == release.token)
-            {
-                control.scope_released(&run);
-            }
-        });
+                    .get(&settled_run)
+                    .is_some_and(|held| held.token == *token)
+                {
+                    control.scope_released(&settled_run);
+                }
+                true
+            },
+        );
     }
 
     /// Run `run`'s scope is gone from its tab: the core's hold goes too (a newer run's stays).

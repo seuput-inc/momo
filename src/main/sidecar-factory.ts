@@ -356,12 +356,17 @@ export function localSidecarFactory(deps: LocalSidecarDeps): LocalSidecarFactory
 			backend || botChat?.botChatSessionPath || (!fresh && !web && !origin && !isWorkerTab),
 		);
 		// A new worker another session's agent opens carries the backend the core's pre-flight checked
-		// (`agent-control/host.ts` `#spawn`): it starts on that one, or waits for an account of it, never on another.
-		const pinned = fresh && isWorkerTab && !restoredAccount?.accountId ? backend : undefined;
+		// (`agent-control/host.ts` `#spawn`): it starts on that one, or waits for an account of it, never on another. So
+		// does a paired owner's new managed worker opened here (`origin`, `remote/host-services.ts` `#open`), on the
+		// account a tab a paired computer opens takes (`freshPeerTabBackend`) when that is of it.
+		const peerWorker = Boolean(origin && itemWorkerTab);
+		const pinned = fresh && (isWorkerTab || peerWorker) && !restoredAccount?.accountId ? backend : undefined;
 		const selectAccount = () => {
 			if (hasRegisteredAccounts === false) return undefined;
 			if (pinned) {
-				const role = deps.resolveRoleSelection?.("worker") ?? deps.defaultCoordinatorSelection?.();
+				const role = isWorkerTab
+					? (deps.resolveRoleSelection?.("worker") ?? deps.defaultCoordinatorSelection?.())
+					: deps.defaultCoordinatorSelection?.();
 				return role && ipcBackendsEqual(role.backend, pinned) ? role : deps.defaultSelectionFor?.(pinned);
 			}
 			if (restoredAccount?.accountId) {

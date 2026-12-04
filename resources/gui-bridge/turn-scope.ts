@@ -4,14 +4,14 @@
  * a paired device's command): `turn_scope.start` takes the scope and starts the wake-up's own turn in one step
  * (`agent-control.ts`, stock `promptCustomMessage` with no streaming behavior: a chat whose main agent works, or whose
  * prompt is being set up, refuses it instead of steering it into that turn). `turn_scope.clear` with the same token
- * asks how that turn stands and releases what is left of it. The `tool_call` guard refuses, on every bind (the main
+ * asks how that turn stands and releases what is left of it; `turn_scope.stop` with it stops that turn alone. The `tool_call` guard refuses, on every bind (the main
  * agent, a subagent's rebind, a task worker), what `turn-scope-policy.json` refuses. The core reads the same policy
  * (`native/momo/crates/core/src/agent/permission_scope.rs`) and both check `permission_scope_cases.json`.
  *
  * The scope follows the one turn it admitted: it never lifts while that turn runs, and it lifts at that turn's terminal
  * `agent_end` (stock's `willContinue: true`, an automatic retry's or a compaction's continuation, is not one). An
- * admitted wake-up whose turn never started lets go when stock's prompt settles. The tokens whose turn ended are kept a
- * while, so the core finishes its run on that turn's end alone, never on another turn's idle.
+ * admitted wake-up whose turn never started lets go when stock's prompt settles, as a failed turn. How each token's turn
+ * ended is kept a while, so the core finishes its run on that turn's own end alone, never on another turn's idle.
  * Dependency-free: loaded before the area modules, its state on `globalThis` (an isolated subagent's module graph
  * is evaluated afresh).
  */
@@ -19,8 +19,9 @@ import POLICY from "./turn-scope-policy.json" with { type: "json" };
 
 export const TURN_SCOPE_START = "turn_scope.start";
 export const TURN_SCOPE_CLEAR = "turn_scope.clear";
+export const TURN_SCOPE_STOP = "turn_scope.stop";
 export const READ_ONLY_LOOK_AROUND = "read_only_look_around";
-/** How many ended scopes' tokens are kept for the core's late question. */
+/** How many ended scopes' outcomes are kept for the core's late question. */
 export const ENDED_KEPT = 16;
 
 interface HeldScope {
@@ -31,10 +32,24 @@ interface HeldScope {
 	phase: "starting" | "running";
 	/** The admitted turn's main agent started (its `agent_start`). */
 	started: boolean;
+	/** The core stopped this run (`turn_scope.stop`): its turn is aborted as soon as there is one. */
+	stopRequested?: boolean;
+	/** Aborts the chat's current turn (stock `AgentSession.abort`), given by the stop. */
+	abort?: () => void;
+}
+
+/**
+ * How a scope's turn ended: `ended` at its terminal `agent_end` (with the last assistant message's stop reason and
+ * error), `failed` when stock's prompt settled before the turn started, `stopped` when the core's stop ended it.
+ */
+export interface TurnEnd {
+	status: "ended" | "failed" | "stopped";
+	stopReason?: string;
+	error?: string;
 }
 
 const STATE = Symbol.for("momo.gui-bridge.turn-scope");
-const holder = globalThis as Record<symbol, { held?: HeldScope; ended?: string[] } | undefined>;
+const holder = globalThis as Record<symbol, { held?: HeldScope; ends?: (TurnEnd & { token: string })[] } | undefined>;
 holder[STATE] ??= {};
 const state = holder[STATE];
 
@@ -49,11 +64,19 @@ export function turnScope(): { scope: string; bot: string; phase: HeldScope["pha
 	return held && { scope: held.scope, bot: held.bot, phase: held.phase };
 }
 
-/** Ends `held` (if it still holds): its token is kept as one whose turn ended. */
-function end(held: HeldScope): void {
+/** Ends `held` (if it still holds): how its turn ended is kept under its token; a stopped turn reads as stopped. */
+function end(held: HeldScope, outcome: TurnEnd): void {
 	if (state.held !== held) return;
 	state.held = undefined;
-	state.ended = [...(state.ended ?? []).filter(token => token !== held.token), held.token].slice(-ENDED_KEPT);
+	const kept = held.stopRequested ? { status: "stopped" as const } : outcome;
+	state.ends = [
+		...(state.ends ?? []).filter(({ token }) => token !== held.token),
+		{ ...kept, token: held.token },
+	].slice(-ENDED_KEPT);
+}
+
+function messageOf(error: unknown): string {
+	return error instanceof Error ? error.message : String(error);
 }
 
 function tokenOf(value: unknown): string {
@@ -93,12 +116,18 @@ export function startScopedTurn(
 			if (admitted || state.held !== held) return;
 			admitted = true;
 			held.phase = "running";
+			// Stopped while stock admitted it: the admitted prompt is aborted (outside stock's own admission call).
+			if (held.stopRequested) queueMicrotask(() => held.abort?.());
 			resolve({ scope });
 		};
 		const settled = (error?: unknown) => {
 			if (admitted) {
-				// Stock's prompt is over: an admitted turn that never started holds nothing any more.
-				if (!held.started) end(held);
+				// Stock's prompt is over: an admitted turn that never started failed (its prompt's setup or delivery).
+				if (!held.started)
+					end(held, {
+						status: "failed",
+						error: error === undefined ? "The Look around's turn ended before it started." : messageOf(error),
+					});
 				return;
 			}
 			if (state.held === held) state.held = undefined;
@@ -120,24 +149,63 @@ export function startScopedTurn(
 
 /**
  * The core's question and release for the scope its `token` names: `{released: true}` once nothing holds this omp for
- * it, with `ended` when its turn ran here and ended; `{released: false}` while that turn runs or goes on (the scope
- * lifts at its terminal end, never at a clear). Another run's token answers for that run alone.
+ * it, with `end` (how its turn ended) when it was admitted here; `{released: false}` while that turn runs or goes on (the
+ * scope lifts at its terminal end, never at a clear). Another run's token answers for that run alone.
  */
-export function clearScopedTurn(params: unknown): { released: boolean; ended: boolean } {
+export function clearScopedTurn(params: unknown): { released: boolean; end?: TurnEnd } {
 	const token = tokenOf((params as { token?: unknown } | undefined)?.token);
-	if (state.held?.token === token) return { released: false, ended: false };
-	return { released: true, ended: state.ended?.includes(token) === true };
+	if (state.held?.token === token) return { released: false };
+	const kept = state.ends?.find(ended => ended.token === token);
+	if (!kept) return { released: true };
+	const { token: _token, ...end } = kept;
+	return { released: true, end };
+}
+
+/**
+ * The core's stop for the run its `token` names: aborts that run's turn alone (`abort`, stock's), and only while this
+ * omp holds that token's scope; admitted but not started yet, the turn is aborted as it is admitted or starts. Any other
+ * turn (a person's, after the Look around ended) is never touched: `{stopped: false}`.
+ */
+export function stopScopedTurn(params: unknown, abort: () => void): { stopped: boolean } {
+	const token = tokenOf((params as { token?: unknown } | undefined)?.token);
+	const held = state.held;
+	if (held?.token !== token) return { stopped: false };
+	held.stopRequested = true;
+	held.abort = abort;
+	if (held.phase === "running") abort();
+	return { stopped: true };
+}
+
+/** The last assistant message's stop reason and error in stock's `agent_end` messages. */
+function lastAssistant(messages: readonly unknown[] | undefined): { stopReason?: string; error?: string } {
+	const last = [...(messages ?? [])]
+		.reverse()
+		.find(message => (message as { role?: unknown } | null)?.role === "assistant") as
+		| { stopReason?: unknown; errorMessage?: unknown }
+		| undefined;
+	return {
+		...(typeof last?.stopReason === "string" ? { stopReason: last.stopReason } : {}),
+		...(typeof last?.errorMessage === "string" ? { error: last.errorMessage } : {}),
+	};
 }
 
 /**
  * The main agent's turn hooks (`agent_start`, `agent_end`); a subagent's leave it alone. `terminal`: no automatic
- * continuation follows (stock's `willContinue` is not true).
+ * continuation follows (stock's `willContinue` is not true). `abort`: the hook's own (`ctx.abort`), for a stopped run's
+ * turn that starts after all.
  */
-export function noteMainTurn(event: "agent_start" | "agent_end", terminal = true): void {
+export function noteMainTurn(
+	event: "agent_start" | "agent_end",
+	terminal = true,
+	messages?: readonly unknown[],
+	abort?: () => void,
+): void {
 	const held = state.held;
 	if (held?.phase !== "running") return;
-	if (event === "agent_start") held.started = true;
-	else if (terminal && held.started) end(held);
+	if (event === "agent_start") {
+		held.started = true;
+		if (held.stopRequested) (abort ?? held.abort)?.();
+	} else if (terminal && held.started) end(held, { status: "ended", ...lastAssistant(messages) });
 }
 
 function refusal(what: string): string {
@@ -181,16 +249,17 @@ function plainWords(command: string): string[] | undefined {
 interface ShellCommand {
 	prefix: string[];
 	requires: string[];
-	/** The only options it may take before `--`, by whole name (`=`: a value inline); null: `shellArgsRefused`. */
-	flags: string[] | null;
+	/** The only options it may take before `--`, by whole name; one ending in `=` takes a value, inline after it. */
+	flags: string[];
+	/** Such a value may also be the next word (`gh`'s flags), never one that starts with `-`. */
+	spaced?: boolean;
 }
 const SHELL_COMMANDS = POLICY.shellCommands as ShellCommand[];
 
 /**
  * Whether `command` is one of the policy's read-only commands: plain words and a listed start (git's safe global
- * options all before its subcommand); then, for a command with its own options, only those options before any `--`
- * with every required one among them (git takes an unambiguous abbreviation, so only whole names pass), else none of
- * the refused arguments.
+ * options all before its subcommand); then only its own options before any `--`, each by its whole name (git takes an
+ * unambiguous abbreviation, so only whole names pass), with every required one among them.
  */
 export function readOnlyCommand(command: string): boolean {
 	const words = plainWords(command);
@@ -200,24 +269,22 @@ export function readOnlyCommand(command: string): boolean {
 	);
 	if (!listed) return false;
 	const rest = words.slice(listed.prefix.length);
-	const { flags } = listed;
-	if (!flags)
-		return (
-			listed.requires.every(required => rest.includes(required)) &&
-			!rest.some(word => POLICY.shellArgsRefused.some(refused => word === refused || word.startsWith(`${refused}=`)))
-		);
 	const end = rest.indexOf("--");
 	const options = end < 0 ? rest : rest.slice(0, end);
-	return (
-		listed.requires.every(required => options.includes(required)) &&
-		options
-			.filter(word => word.startsWith("-"))
-			.every(word =>
-				flags.some(
-					flag => word === flag || (flag.endsWith("=") && word.length > flag.length && word.startsWith(flag)),
-				),
-			)
-	);
+	if (!listed.requires.every(required => options.includes(required))) return false;
+	for (let i = 0; i < options.length; i++) {
+		const word = options[i];
+		if (!word.startsWith("-")) continue;
+		if (listed.flags.includes(word)) continue;
+		if (listed.flags.some(flag => flag.endsWith("=") && word.length > flag.length && word.startsWith(flag))) continue;
+		const value = options[i + 1];
+		if (listed.spaced && listed.flags.includes(`${word}=`) && value !== undefined && !value.startsWith("-")) {
+			i++;
+			continue;
+		}
+		return false;
+	}
+	return true;
 }
 
 const CONTROL_TOOLS = POLICY.controlTools as Record<string, string[] | null>;
@@ -250,9 +317,12 @@ export function toolRefusal(tool: string, input: unknown): string | undefined {
 }
 
 /** The slice of omp's ExtensionAPI the guard needs; `ctx.agent` names whose event it is. */
-type AgentContext = { agent?: { kind?: string } } | undefined;
-/** Stock's `AgentEndEvent`: `willContinue` true when an automatic continuation (a retry, a compaction's) follows. */
-type AgentEnd = { willContinue?: boolean; isTerminal?: boolean } | undefined;
+type AgentContext = { agent?: { kind?: string }; abort?(): void } | undefined;
+/**
+ * Stock's `AgentEndEvent`: `willContinue` true when an automatic continuation (a retry, a compaction's) follows;
+ * `messages` the turn's, its last assistant message with the turn's stop reason and error.
+ */
+type AgentEnd = { willContinue?: boolean; isTerminal?: boolean; messages?: readonly unknown[] } | undefined;
 interface ToolCallHost {
 	on(
 		event: "tool_call",
@@ -283,10 +353,10 @@ export function installTurnScopeGuard(pi: ToolCallHost): void {
 	});
 	const main = (ctx: AgentContext) => ctx?.agent?.kind === "main";
 	pi.on("agent_start", (_event, ctx) => {
-		if (main(ctx)) noteMainTurn("agent_start");
+		if (main(ctx)) noteMainTurn("agent_start", true, undefined, ctx?.abort && (() => ctx.abort?.()));
 		return undefined;
 	});
 	pi.on("agent_end", (event, ctx) => {
-		if (main(ctx)) noteMainTurn("agent_end", terminalEnd(event));
+		if (main(ctx)) noteMainTurn("agent_end", terminalEnd(event), event?.messages);
 	});
 }

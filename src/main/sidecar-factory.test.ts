@@ -916,6 +916,20 @@ describe("localSidecarFactory", () => {
 		// Unpinned, it follows the worker account as before.
 		worker = selection(omp, "acc_worker_omp");
 		expect(spawn()).toMatchObject({ accountId: "acc_worker_omp", backend: omp });
+
+		// A paired owner's managed worker opened here (an origin, its item tab, no parent) checked on omp while this
+		// computer's default moved to claude after its accept: it still starts on omp.
+		ompAccount = selection(omp, "acc_omp");
+		worker = selection(claude, "acc_claude");
+		const origin = { deviceId: "owner", name: "Owner", hostName: "Host" };
+		const peerOpen = (backend?: IpcAgentBackendId) => {
+			create("/w", "agent", true, origin, false, undefined, "item-abc", undefined, undefined, backend);
+			return created.at(-1);
+		};
+		expect(peerOpen(omp)).toMatchObject({ accountId: "acc_omp", backend: omp });
+		expect(peerOpen(claude)).toMatchObject({ accountId: "acc_claude", backend: claude });
+		// Nothing pinned: the default coordinator's, as every tab a paired computer opens here.
+		expect(peerOpen()).toMatchObject({ accountId: "acc_claude", backend: claude });
 	});
 });
 

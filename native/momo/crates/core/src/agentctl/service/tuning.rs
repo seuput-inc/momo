@@ -63,6 +63,10 @@ pub struct Tuning {
     pub background_note_ms: u64,
     /// A Look around's scope asked about once more after its answer was lost waits this long, doubling each time.
     pub scope_ask_retry_ms: u64,
+    /// A Look around's scope still held, or unanswered, after an ask is asked again after this long, doubling each
+    /// time up to `scope_reconcile_max_ms` (`turn_scope.rs` `reconcile_scope`).
+    pub scope_reconcile_ms: u64,
+    pub scope_reconcile_max_ms: u64,
 }
 
 impl Default for Tuning {
@@ -96,6 +100,8 @@ impl Default for Tuning {
             failure_settle_ms: 5_000,
             background_note_ms: 20 * 60_000,
             scope_ask_retry_ms: 500,
+            scope_reconcile_ms: 2_000,
+            scope_reconcile_max_ms: 30_000,
         }
     }
 }

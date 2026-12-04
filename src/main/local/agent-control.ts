@@ -8,7 +8,12 @@
 import { z } from "zod";
 import { ATTACHMENT_MAX_BYTES } from "../../../resources/gui-bridge/agent-control-contracts";
 import { BOT_METHOD, type BotContext } from "../../../resources/gui-bridge/modes/bots-contracts";
-import { READ_ONLY_LOOK_AROUND, TURN_SCOPE_CLEAR, TURN_SCOPE_START } from "../../../resources/gui-bridge/turn-scope";
+import {
+	READ_ONLY_LOOK_AROUND,
+	TURN_SCOPE_CLEAR,
+	TURN_SCOPE_START,
+	TURN_SCOPE_STOP,
+} from "../../../resources/gui-bridge/turn-scope";
 import { BOT_HOST_MCP_MAX, BOT_HOST_MCP_NAME_MAX } from "../../shared/bot-limits";
 import type { LocalHandler } from "./types";
 
@@ -25,6 +30,7 @@ const turnScopeCommand = z.discriminatedUnion("action", [
 		details: z.record(z.string(), z.unknown()),
 	}),
 	z.object({ action: z.literal("clear"), token: scopeToken }),
+	z.object({ action: z.literal("stop"), token: scopeToken }),
 ]);
 const workerCommand = z.object({ from: z.string().min(1).max(200), managed: z.literal(true).optional() });
 const botItem = z.object({
@@ -141,12 +147,14 @@ export const handlers: Record<string, LocalHandler> = {
 	},
 	/**
 	 * The core's Look around wake (`runtime/wake.rs`): `start` holds this tab's omp to reading and sends the wake-up in
-	 * the same step, refused while it works; `clear` releases the scope its token names once no turn runs (the bridge's
-	 * turn-scope.ts). Host-only: main refuses it from a window, a page and a paired device (`hostOnlyCommandRefusal`).
+	 * the same step, refused while it works; `clear` releases the scope its token names once no turn runs; `stop` aborts
+	 * that token's turn alone, never another (the bridge's turn-scope.ts). Host-only: main refuses it from a window, a
+	 * page and a paired device (`hostOnlyCommandRefusal`).
 	 */
 	agent_turn_scope: async (command, ctx) => {
 		const parsed = turnScopeCommand.parse(command);
 		if (parsed.action === "clear") return ctx.bridge.request(TURN_SCOPE_CLEAR, { token: parsed.token });
+		if (parsed.action === "stop") return ctx.bridge.request(TURN_SCOPE_STOP, { token: parsed.token });
 		const { action: _action, ...start } = parsed;
 		return ctx.bridge.request(TURN_SCOPE_START, start);
 	},

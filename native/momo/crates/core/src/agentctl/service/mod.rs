@@ -193,6 +193,8 @@ pub struct Mem {
     pub turn_scopes: HashMap<String, turn_scope::ScopedTurn>,
     /// Scopes whose run ended, held until their tab's boundary released them (`turn_scope.rs`).
     pub scope_releases: HashMap<String, turn_scope::ScopeRelease>,
+    /// The scope questions asked again until answered (`turn_scope.rs` `reconcile_scope`), each woken early by its key.
+    pub scope_probes: HashMap<String, Arc<tokio::sync::Notify>>,
     /// Bots whose Look around schedule could not be saved this launch (`arm_looks`): not tried again every pass.
     pub look_unarmed: HashSet<String>,
     /// The Look around schedules were stamped this launch (`arm_looks`, `crate::schedules::stamp_look_arounds`).

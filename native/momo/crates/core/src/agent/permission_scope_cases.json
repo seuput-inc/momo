@@ -498,6 +498,181 @@
 	{
 		"tool": "bash",
 		"input": {
+			"command": "gh pr view 12 --comments -R owner/repo"
+		},
+		"allowed": true
+	},
+	{
+		"tool": "bash",
+		"input": {
+			"command": "gh pr list --state open --limit 20 --json number,title"
+		},
+		"allowed": true
+	},
+	{
+		"tool": "bash",
+		"input": {
+			"command": "gh pr list -d -A octocat -L 5"
+		},
+		"allowed": true
+	},
+	{
+		"tool": "bash",
+		"input": {
+			"command": "gh pr checks 7 --required --json name,state"
+		},
+		"allowed": true
+	},
+	{
+		"tool": "bash",
+		"input": {
+			"command": "gh pr diff 7 --name-only"
+		},
+		"allowed": true
+	},
+	{
+		"tool": "bash",
+		"input": {
+			"command": "gh pr diff 7 --color=never --patch"
+		},
+		"allowed": true
+	},
+	{
+		"tool": "bash",
+		"input": {
+			"command": "gh issue view 4 -c --jq .title"
+		},
+		"allowed": true
+	},
+	{
+		"tool": "bash",
+		"input": {
+			"command": "gh issue list --label bug -L 5 --repo=owner/repo"
+		},
+		"allowed": true
+	},
+	{
+		"tool": "bash",
+		"input": {
+			"command": "gh issue list --milestone v1 --state=closed"
+		},
+		"allowed": true
+	},
+	{
+		"tool": "bash",
+		"input": {
+			"command": "gh pr checks 7 --watch"
+		},
+		"allowed": false
+	},
+	{
+		"tool": "bash",
+		"input": {
+			"command": "gh pr checks 7 --watch --interval 5"
+		},
+		"allowed": false
+	},
+	{
+		"tool": "bash",
+		"input": {
+			"command": "gh pr checks 7 -i 5"
+		},
+		"allowed": false
+	},
+	{
+		"tool": "bash",
+		"input": {
+			"command": "gh pr checks 7 --fail-fast"
+		},
+		"allowed": false
+	},
+	{
+		"tool": "bash",
+		"input": {
+			"command": "gh pr list --web"
+		},
+		"allowed": false
+	},
+	{
+		"tool": "bash",
+		"input": {
+			"command": "gh issue view 4 --web"
+		},
+		"allowed": false
+	},
+	{
+		"tool": "bash",
+		"input": {
+			"command": "gh issue list -w"
+		},
+		"allowed": false
+	},
+	{
+		"tool": "bash",
+		"input": {
+			"command": "gh pr diff 7 --web"
+		},
+		"allowed": false
+	},
+	{
+		"tool": "bash",
+		"input": {
+			"command": "gh pr view 3 --comm"
+		},
+		"allowed": false
+	},
+	{
+		"tool": "bash",
+		"input": {
+			"command": "gh pr view 3 --unknown"
+		},
+		"allowed": false
+	},
+	{
+		"tool": "bash",
+		"input": {
+			"command": "gh pr list --limit --web"
+		},
+		"allowed": false
+	},
+	{
+		"tool": "bash",
+		"input": {
+			"command": "gh pr list --limit"
+		},
+		"allowed": false
+	},
+	{
+		"tool": "bash",
+		"input": {
+			"command": "gh issue list --search=x --browse"
+		},
+		"allowed": false
+	},
+	{
+		"tool": "bash",
+		"input": {
+			"command": "gh pr checkout 3"
+		},
+		"allowed": false
+	},
+	{
+		"tool": "bash",
+		"input": {
+			"command": "gh pr view 3 --json title --watch"
+		},
+		"allowed": false
+	},
+	{
+		"tool": "bash",
+		"input": {
+			"command": "gh pr diff 7 -R owner/repo --exit-status"
+		},
+		"allowed": false
+	},
+	{
+		"tool": "bash",
+		"input": {
 			"command": "rm -rf build"
 		},
 		"allowed": false

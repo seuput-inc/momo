@@ -2,7 +2,8 @@
  * gui-bridge turn-scope.ts: a bot's Look around holds every bind's tool calls to reading, from the core's `start` (the
  * scope and the wake-up's own turn in one step through stock `promptCustomMessage`, refused while the chat works or a
  * prompt is being set up, never steered into another turn) until that turn's terminal `agent_end` (stock's
- * `willContinue: true` is not one). The core asks by its token how the turn stands. The cases are the core's
+ * `willContinue: true` is not one). The core asks by its token how the turn stands and how it ended, and stops that
+ * token's turn alone. The cases are the core's
  * (`permission_scope_cases.json`), so the omp bridge and the core refuse the same calls.
  */
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -14,6 +15,7 @@ import {
 	READ_ONLY_LOOK_AROUND,
 	startScopedTurn,
 	TURN_SCOPE_START,
+	TURN_SCOPE_STOP,
 	TurnScopeBusy,
 	terminalEnd,
 	toolRefusal,
@@ -51,11 +53,14 @@ class AgentBusyError extends Error {
  * Stock's `AgentSession` as the start handler meets it: `promptCustomMessage` with no streaming behavior admits a turn
  * at once (`onPromptAdmitted`) and settles when it is over, or throws `AgentBusyError` when a turn started first.
  */
-function stock(options: { streaming?: boolean; admitted?: boolean; raceLost?: boolean } = {}) {
+function stock(options: { streaming?: boolean; admitted?: boolean; raceLost?: boolean; deferAdmit?: boolean } = {}) {
 	const ended = Promise.withResolvers<boolean>();
 	const prompted: { message: unknown; options: Record<string, unknown> }[] = [];
 	const sendMessage = vi.fn();
+	const abort = vi.fn(async () => undefined);
+	let admit: (() => void) | undefined;
 	const session = {
+		abort,
 		isStreaming: options.streaming ?? false,
 		hasAdmittedSubmission: options.admitted ?? false,
 		messages: [],
@@ -65,12 +70,22 @@ function stock(options: { streaming?: boolean; admitted?: boolean; raceLost?: bo
 		promptCustomMessage: (message: unknown, opts: Record<string, unknown>) => {
 			prompted.push({ message, options: opts });
 			if (options.raceLost) return Promise.reject(new AgentBusyError("busy"));
-			(opts.onPromptAdmitted as () => void)();
+			admit = opts.onPromptAdmitted as () => void;
+			if (!options.deferAdmit) admit();
 			return ended.promise;
 		},
 	};
 	const env = { session: () => session } as unknown as BridgeEnv;
-	return { env, prompted, sendMessage, turnOver: () => ended.resolve(true) };
+	return {
+		env,
+		prompted,
+		sendMessage,
+		abort,
+		admit: () => admit?.(),
+		turnOver: () => ended.resolve(true),
+		/** Stock's prompt failed after its admission (a usage preflight, the prompt's setup), before any turn started. */
+		failed: (error: Error) => ended.reject(error),
+	};
 }
 
 const look = (token = TOKEN) => ({ scope: READ_ONLY_LOOK_AROUND, bot: "bot1", token });
@@ -82,6 +97,7 @@ const wake = (token = TOKEN, id = `wake-${++wakes}`) => ({
 });
 const write: Call = { toolName: "write", input: { path: "a.txt", content: "x" } };
 const start = methods[TURN_SCOPE_START] as (params: unknown, env: BridgeEnv) => Promise<unknown>;
+const stop = methods[TURN_SCOPE_STOP] as (params: unknown, env: BridgeEnv) => Promise<{ stopped: boolean }>;
 
 afterEach(() => {
 	// Whatever a test left held goes with its turn's terminal end.
@@ -209,11 +225,11 @@ describe("a Look around's scope", () => {
 		expect(main.call(write)?.block).toBe(true);
 		main.end({ willContinue: true, awaitingAsyncWork: true });
 		expect(main.call(write)?.block).toBe(true);
-		expect(clearScopedTurn({ token: TOKEN })).toEqual({ released: false, ended: false });
+		expect(clearScopedTurn({ token: TOKEN })).toEqual({ released: false });
 		// The terminal end, `willContinue: false` or none.
 		main.end({ willContinue: false });
 		expect(main.call(write)).toBeUndefined();
-		expect(clearScopedTurn({ token: TOKEN })).toEqual({ released: true, ended: true });
+		expect(clearScopedTurn({ token: TOKEN })).toEqual({ released: true, end: { status: "ended" } });
 		// The chat's next turn runs freely.
 		main.start();
 		expect(main.call(write)).toBeUndefined();
@@ -232,14 +248,20 @@ describe("a Look around's scope", () => {
 		await start(wake(), stock().env);
 		main.start();
 		// Another run's token (an older look's late question): nothing of this run's is touched.
-		expect(clearScopedTurn({ token: OTHER })).toEqual({ released: true, ended: false });
+		expect(clearScopedTurn({ token: OTHER })).toEqual({ released: true });
 		expect(() => clearScopedTurn({})).toThrow(/token/);
 		// The core's own token while its turn runs (a stop's clear before the abort finished): held until the end.
-		expect(clearScopedTurn({ token: TOKEN })).toEqual({ released: false, ended: false });
+		expect(clearScopedTurn({ token: TOKEN })).toEqual({ released: false });
 		expect(main.call(write)?.block).toBe(true);
-		main.end();
+		main.end({
+			messages: [{ role: "user" }, { role: "assistant", stopReason: "error", errorMessage: "rate limited" }],
+		});
 		expect(main.call(write)).toBeUndefined();
-		expect(clearScopedTurn({ token: TOKEN })).toEqual({ released: true, ended: true });
+		// How it ended is the last assistant message's.
+		expect(clearScopedTurn({ token: TOKEN })).toEqual({
+			released: true,
+			end: { status: "ended", stopReason: "error", error: "rate limited" },
+		});
 	});
 
 	it("lets go of an admitted wake-up whose turn never started once stock's prompt settled", async () => {
@@ -249,7 +271,72 @@ describe("a Look around's scope", () => {
 		expect(main.call(write)?.block).toBe(true);
 		tab.turnOver();
 		await vi.waitFor(() => expect(turnScope()).toBeUndefined());
-		expect(clearScopedTurn({ token: TOKEN })).toEqual({ released: true, ended: true });
+		// Never a success: the core fails the run.
+		expect(clearScopedTurn({ token: TOKEN })).toEqual({
+			released: true,
+			end: { status: "failed", error: "The Look around's turn ended before it started." },
+		});
+	});
+
+	it("reports a wake-up whose prompt failed after its admission, before agent_start, as failed", async () => {
+		const main = bind();
+		const tab = stock();
+		await start(wake(), tab.env);
+		tab.failed(new Error("Usage limit reached"));
+		await vi.waitFor(() => expect(turnScope()).toBeUndefined());
+		expect(main.call(write)).toBeUndefined();
+		expect(clearScopedTurn({ token: TOKEN })).toEqual({
+			released: true,
+			end: { status: "failed", error: "Usage limit reached" },
+		});
+	});
+});
+
+describe("a Look around's stop", () => {
+	it("aborts its admitted turn before stock said busy, and it ends as stopped", async () => {
+		const main = bind();
+		const tab = stock();
+		await start(wake(), tab.env);
+		await expect(stop({ token: TOKEN }, tab.env)).resolves.toEqual({ stopped: true });
+		expect(tab.abort).toHaveBeenCalledTimes(1);
+		// Stock's abort ends the admitted prompt with no turn started.
+		tab.turnOver();
+		await vi.waitFor(() => expect(turnScope()).toBeUndefined());
+		expect(main.call(write)).toBeUndefined();
+		expect(clearScopedTurn({ token: TOKEN })).toEqual({ released: true, end: { status: "stopped" } });
+	});
+
+	it("aborts a wake-up stopped while stock admits it, and its turn if it starts after all", async () => {
+		const main = bind();
+		const tab = stock({ deferAdmit: true });
+		const started = start(wake(), tab.env);
+		await expect(stop({ token: TOKEN }, tab.env)).resolves.toEqual({ stopped: true });
+		expect(tab.abort).not.toHaveBeenCalled();
+		tab.admit();
+		await started;
+		await vi.waitFor(() => expect(tab.abort).toHaveBeenCalledTimes(1));
+		const ctxAbort = vi.fn();
+		main.start({ ...MAIN, abort: ctxAbort });
+		expect(ctxAbort).toHaveBeenCalledTimes(1);
+		main.end({ messages: [{ role: "assistant", stopReason: "aborted" }] });
+		expect(clearScopedTurn({ token: TOKEN })).toEqual({ released: true, end: { status: "stopped" } });
+	});
+
+	it("never aborts a turn that is not its token's: another run's, or a person's after the Look around ended", async () => {
+		const main = bind();
+		const tab = stock();
+		await start(wake(), tab.env);
+		main.start();
+		await expect(stop({ token: OTHER }, tab.env)).resolves.toEqual({ stopped: false });
+		main.end();
+		// The person's own turn runs in the same chat now: the Look around's late stop touches nothing.
+		main.start();
+		await expect(stop({ token: TOKEN }, tab.env)).resolves.toEqual({ stopped: false });
+		expect(tab.abort).not.toHaveBeenCalled();
+		expect(main.call(write)).toBeUndefined();
+		expect(clearScopedTurn({ token: TOKEN })).toEqual({ released: true, end: { status: "ended" } });
+		main.end();
+		await expect(stop({}, tab.env)).rejects.toThrow(/token/);
 	});
 
 	it("keeps a started turn held when stock's prompt settles before its terminal end", async () => {

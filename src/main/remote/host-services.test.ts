@@ -415,16 +415,19 @@ it("closes a fresh hosted bot tab and tells only the device that holds it", asyn
 function setup(graceMs = 60_000, extra: Partial<HostServicesDeps> = {}) {
 	const sidecars: FakeHostSidecar[] = [];
 	const origins: PromptOriginEnv[] = [];
+	/** The backend each tab was pinned to, when one was. */
+	const backends: unknown[] = [];
 	const machine = fakeMachine();
 	const local = fakeLocalTabs();
 	const deleteSession = vi.fn(async (_path: string) => {});
 	const renameStoredSession = vi.fn(async (_path: string, _name: string) => {});
 	const recordedCwd = vi.fn(async (_path: string): Promise<string | null> => null);
 	const services = new LocalHostServices({
-		createSidecar: (cwd, kind, _fresh, origin) => {
+		createSidecar: (cwd, kind, _fresh, origin, _tab, backend) => {
 			const sidecar = new FakeHostSidecar(cwd, kind);
 			sidecars.push(sidecar);
 			origins.push(origin);
+			if (backend) backends.push(backend);
 			return sidecar as unknown as SidecarLike;
 		},
 		hostName: () => "Host B",
@@ -449,7 +452,7 @@ function setup(graceMs = 60_000, extra: Partial<HostServicesDeps> = {}) {
 		graceMs,
 		...extra,
 	});
-	return { services, sidecars, origins, local, deleteSession, renameStoredSession, machine, recordedCwd };
+	return { services, sidecars, origins, backends, local, deleteSession, renameStoredSession, machine, recordedCwd };
 }
 
 function fakeBots() {
@@ -498,7 +501,7 @@ describe("managed item receiver", () => {
 		expect(sidecars).toHaveLength(0);
 	});
 
-	it("accepts and opens a managed worker only while it would start here on the backend the owner checked", async () => {
+	it("accepts a managed worker only while it would start here on the backend the owner checked, and opens it on that one", async () => {
 		const bots = fakeBots();
 		bots.peerItemReceipt.mockImplementation(async (_peer, _tab, step) =>
 			step.op === "read" ? { ...effect, session: null } : true,
@@ -507,7 +510,7 @@ describe("managed item receiver", () => {
 		const omp = { kind: "omp" as const };
 		const claude = { kind: "provider_cli" as const, provider: "claude_code" as const };
 		let backend: typeof omp | typeof claude | undefined = claude;
-		const { services, sidecars } = setup(60_000, {
+		const { services, sidecars, backends } = setup(60_000, {
 			bots: () => bots,
 			allowsItemPeer: () => true,
 			peerTabBackend: () => backend,
@@ -518,9 +521,6 @@ describe("managed item receiver", () => {
 		// Checked on omp; this computer's account moved to Claude Code: nothing accepted, no tab.
 		await expect(call("host.item.accept", { effect, backend: omp })).resolves.toEqual({ backendChanged: true });
 		expect(accepts()).toBe(0);
-		await expect(call("host.item.open", { rtab, cwd: workDir, backend: omp })).rejects.toThrow(
-			"unsupported_capability",
-		);
 		// Unknown here (no account enabled) or unreadable: refused the same way.
 		backend = undefined;
 		await expect(call("host.item.accept", { effect, backend: omp })).resolves.toEqual({ backendChanged: true });
@@ -530,10 +530,18 @@ describe("managed item receiver", () => {
 		});
 		expect(accepts()).toBe(0);
 		expect(sidecars).toHaveLength(0);
-		// Back on omp: accepted and opened once.
+		// Back on omp: accepted. This computer's default moves to Claude Code before the open (the owner made its
+		// reservation and worktree meanwhile): the worker opens once, on the omp it was checked and accepted on.
 		await expect(call("host.item.accept", { effect, backend: omp })).resolves.toBe(true);
 		expect(accepts()).toBe(1);
+		backend = claude;
 		await call("host.item.open", { rtab, cwd: workDir, backend: omp });
+		expect(sidecars).toHaveLength(1);
+		expect(backends).toEqual([omp]);
+		// One that cannot be read is refused with no tab.
+		await expect(
+			call("host.item.open", { rtab: `item-${"b".repeat(32)}`, cwd: workDir, backend: { kind: "nonsense" } }),
+		).rejects.toThrow("unsupported_capability");
 		expect(sidecars).toHaveLength(1);
 		// A re-open of the tab it already has is not refused when the account moves on later.
 		backend = claude;

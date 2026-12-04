@@ -667,8 +667,15 @@ export class AgentControlRuntime {
 			done,
 			stop: () => {
 				void this.control.runtime.wakeStop(runId).then(
-					({ holder, started }) => {
-						if (holder && started) {
+					({ holder, started, token }) => {
+						// A Look around's run: its own turn alone is stopped, by its scope's token, started or not yet
+						// (the bridge aborts it as it is admitted); never a turn that came after it.
+						if (holder && token) {
+							recordTurnStop({ command: "abort", tab: holder, by: "schedule", surface: "routine-stop" });
+							void this.#hostCommand(holder, { type: "agent_turn_scope", action: "stop", token }).catch(
+								() => undefined,
+							);
+						} else if (holder && started) {
 							recordTurnStop({ command: "abort", tab: holder, by: "schedule", surface: "routine-stop" });
 							void this.#hostCommand(holder, { type: "abort" }).catch(() => undefined);
 						}
