@@ -809,7 +809,15 @@ export class RemoteDevices {
 	}
 
 	/** A tab on a known host; throws `remote_unknown_device` when the host is not known. */
-	createSidecar(deviceId: string, rtab: string, cwd: string, kind: "agent" | "chat", fresh: boolean): RemoteSidecar {
+	createSidecar(
+		deviceId: string,
+		rtab: string,
+		cwd: string,
+		kind: "agent" | "chat",
+		fresh: boolean,
+		backend?: IpcAgentBackendId,
+		resumeHandle?: unknown,
+	): RemoteSidecar {
 		const link = this.#links.get(deviceId);
 		if (!link) throw codedError("remote_unknown_device", "The device is not paired");
 		// Opened again under an id the host was still to be told to close: that tab is live.
@@ -821,6 +829,7 @@ export class RemoteDevices {
 			cwd,
 			kind,
 			fresh,
+			...(backend && backend.kind !== "omp" && resumeHandle !== undefined ? { backend, resumeHandle } : {}),
 			offlineMessage: this.#deps.offlineMessage,
 			// Through the device's current link: Connect pressed again makes a new one and moves the tab onto it.
 			onDispose: () => {

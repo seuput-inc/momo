@@ -49,3 +49,25 @@ export function canDeleteSessionRow(
 		? nativeDeleteTargetOf(sessionPath, tab) !== undefined
 		: isDeletableSessionPath(sessionPath);
 }
+
+/**
+ * The resume handle of a closed non-OMP tab reopening by its conversation id, or null when the request is not one: an
+ * explicit non-OMP `backend`, a handle of that same backend, and a `sessionPath` that is the handle's id and no path.
+ * Anything else (OMP, an omitted backend, a WSL key, a path, a mismatched handle) is a stock session file to look up.
+ * This computer's windows (tab-spawn.ts) and a paired device's `tab.open` (remote/host-services.ts) check alike.
+ */
+export function nativeCliResume(
+	backend: IpcAgentBackendId | undefined,
+	handle: unknown,
+	sessionPath: string,
+): { backend: IpcAgentBackendId; nativeId: string; cwd?: string } | null {
+	if (!backend || backend.kind === "omp") return null;
+	if (!handle || typeof handle !== "object") return null;
+	const { backend: own, nativeId, cwd } = handle as Record<string, unknown>;
+	if (!own || typeof own !== "object") return null;
+	const { kind, provider } = own as Record<string, unknown>;
+	if (kind !== backend.kind || provider !== backend.provider) return null;
+	// A conversation id, never a file: no separator, drive, WSL key or dot segment can pass as one.
+	if (nativeId !== sessionPath || !isNativeSessionId(sessionPath) || /[\\/:]/.test(sessionPath)) return null;
+	return { backend, nativeId, ...(typeof cwd === "string" && cwd ? { cwd } : {}) };
+}

@@ -52,6 +52,7 @@ import {
 } from "../../../resources/gui-bridge/stock-helper/session-path";
 import { pairedAccountRequest } from "../../shared/account-channels";
 import { ACCOUNT_ROTATION_MODES } from "../../shared/account-rotation";
+import { parseIpcAgentBackendId } from "../../shared/agent-backend-channels";
 import { AGENT_CARD_PREFIX, type AgentReviewResult, reviewUnmerged } from "../../shared/agent-control";
 import { BOT_CREATE_REFUSED, type SharedBotsDelta } from "../../shared/bots";
 import { codedError, ipcErrorCode, isIpcErrorCode } from "../../shared/ipc-error-codes";
@@ -70,7 +71,12 @@ import {
 	parseItemsV2Reply,
 } from "../../shared/items-v2";
 import { ModelSetupRequestSchema, ModelSetupResearchPickSchema } from "../../shared/model-setup";
-import { isDeletableSessionPath, isNativeSessionId, type NativeSessionDeleteTarget } from "../../shared/native-session";
+import {
+	isDeletableSessionPath,
+	isNativeSessionId,
+	type NativeSessionDeleteTarget,
+	nativeCliResume,
+} from "../../shared/native-session";
 import type { OmpUpdateState } from "../../shared/omp-update";
 import { MAX_RPC_COMMAND_TIMEOUT_MS } from "../../shared/rpc-client";
 import {
@@ -373,6 +379,12 @@ export async function servePairedAccounts(deviceId: string, params: unknown, cli
 	return result.value;
 }
 
+/** A non-OMP backend and the resume handle of its conversation, for a host tab that resumes it. */
+export interface NativeResume {
+	backend: IpcAgentBackendId;
+	resumeHandle: unknown;
+}
+
 export interface HostServicesDeps {
 	/**
 	 * This machine's sidecar factory — the one the local pool uses. `origin`
@@ -385,6 +397,8 @@ export interface HostServicesDeps {
 		fresh: boolean,
 		origin: PromptOriginEnv,
 		tab: string,
+		/** A closed non-OMP tab's conversation the device reopens (`tab.open` checked it against its handle). */
+		resume?: NativeResume,
 	) => SidecarLike;
 	allowsItemPeer?: (peer: PeerInfo) => boolean;
 	/** This computer's device name (Settings › Devices), for prompts typed on it. */
@@ -662,14 +676,36 @@ function sameLocalSession(file: string | undefined, target: string, canonicalTar
 const ShownParams = z.object({ rtab: Rtab, shown: z.boolean() });
 /** The device's own `setShown` viewer of its tab here; this computer's windows and other devices' views count apart. */
 const DEVICE_VIEWER = "device";
-const OpenParams = z.object({
+/**
+ * A closed non-OMP tab's conversation id with the backend and resume handle that name it (tab-spawn.ts checks the
+ * same on the device): the one session reference besides a stock file a device may open here.
+ */
+function nativeOpen(params: { sessionPath?: string; backend?: unknown; resumeHandle?: unknown }) {
+	const { sessionPath } = params;
+	if (!sessionPath || sessionPath.endsWith(".jsonl")) return null;
+	const native = nativeCliResume(parseIpcAgentBackendId(params.backend), params.resumeHandle, sessionPath);
+	return native && { ...native, resumeHandle: params.resumeHandle };
+}
+const OpenParams = z
+	.object({
+		rtab: Rtab,
+		cwd: AbsolutePath.optional(),
+		kind: z.enum(["agent", "chat"]).optional(),
+		fresh: z.boolean().optional(),
+		sessionPath: z.string().optional(),
+		backend: z.unknown().optional(),
+		resumeHandle: z.unknown().optional(),
+	})
+	.refine(
+		params => !params.sessionPath || params.sessionPath.endsWith(".jsonl") || nativeOpen(params) !== null,
+		"a session file or a non-OMP conversation id with its own resume handle required",
+	);
+const RestartParams = z.object({
 	rtab: Rtab,
 	cwd: AbsolutePath.optional(),
-	kind: z.enum(["agent", "chat"]).optional(),
-	fresh: z.boolean().optional(),
-	sessionPath: SessionPath.optional(),
+	// The tab's own session only (checked against it): a stock file or the conversation id it resumed.
+	sessionPath: z.union([SessionPath, z.string().refine(isNativeSessionId)]).optional(),
 });
-const RestartParams = z.object({ rtab: Rtab, cwd: AbsolutePath.optional(), sessionPath: SessionPath.optional() });
 const AdoptCwdParams = z.object({ rtab: Rtab, cwd: AbsolutePath });
 const PresenceReportParams = z.object({ away: z.boolean() });
 const CommandParams = z.object({
@@ -2979,15 +3015,20 @@ export class LocalHostServices implements HostServices {
 		this.#opening.set(key, opens);
 		let cwd: string;
 		let kind: "agent" | "chat";
+		// A closed non-OMP tab's conversation: its backend keeps it, so no stock file gives its kind or folder.
+		const native = nativeOpen(params);
 		try {
 			kind =
-				params.kind ?? (params.sessionPath ? await this.#deps.sessionIndex.kindFor(params.sessionPath) : "agent");
+				params.kind ??
+				(params.sessionPath && !native ? await this.#deps.sessionIndex.kindFor(params.sessionPath) : "agent");
 			this.#checkOpenSession(params.sessionPath);
-			// A stored agent session runs in the folder its file records here, never in the folder the device guessed
-			// (tab-spawn.ts does the same for this computer's own windows); a folder that is gone is refused.
+			// A stored agent session runs in the folder its file (or its handle) records here, never in the folder the
+			// device guessed (tab-spawn.ts does the same for this computer's own windows); a folder that is gone is refused.
 			const recorded =
 				params.sessionPath && kind === "agent"
-					? await this.#deps.sessionIndex.recordedCwd(params.sessionPath)
+					? native
+						? (native.cwd ?? null)
+						: await this.#deps.sessionIndex.recordedCwd(params.sessionPath)
 					: null;
 			this.#checkOpenSession(params.sessionPath);
 			cwd = recorded
@@ -3030,7 +3071,17 @@ export class LocalHostServices implements HostServices {
 		}
 		// A worktree being removed (worktree-orphans.ts) is not opened until git is done with it.
 		if (removalHolds(cwd)) throw codedError("worktree_removing", "That worktree is being removed");
-		const tab = this.#createTab(peer, params.rtab, cwd, kind, params.fresh === true, params.sessionPath, conn);
+		const tab = this.#createTab(
+			peer,
+			params.rtab,
+			cwd,
+			kind,
+			params.fresh === true,
+			params.sessionPath,
+			conn,
+			undefined,
+			native ? { backend: native.backend, resumeHandle: native.resumeHandle } : undefined,
+		);
 		// The device's sign-in state may come from a tab of this rtab that is gone (closed after its grace, or
 		// this computer restarted mid-login): a new omp runs none.
 		this.#emit(tab, "signIn", { active: [] } satisfies TabSignInArg);
@@ -3212,9 +3263,11 @@ export class LocalHostServices implements HostServices {
 		conn: HostConnection | null,
 		/** Another tab's omp the device views instead of one of its own: a window's tab here, or another device's tab. */
 		view?: { sidecar: SidecarLike; of: "window" | HostTab },
+		/** A closed non-OMP tab's conversation `sessionPath` names: its backend and resume handle. */
+		resume?: NativeResume,
 	): HostTab {
 		const origin: PromptOriginEnv = { deviceId: peer.deviceId, name: peer.name, hostName: this.#deps.hostName() };
-		const sidecar = view?.sidecar ?? this.#deps.createSidecar(cwd, kind, fresh, origin, rtab);
+		const sidecar = view?.sidecar ?? this.#deps.createSidecar(cwd, kind, fresh, origin, rtab, resume);
 		const tab: HostTab = {
 			peerId: peer.deviceId,
 			rtab,

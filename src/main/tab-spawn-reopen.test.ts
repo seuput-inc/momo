@@ -94,6 +94,35 @@ describe("Reopen Closed Tab of a CLI tab with the product's session index", () =
 		expect(args[14]).toEqual(payload.resumeHandle);
 	});
 
+	it("reopens a paired host's CLI or direct API conversation there with its backend and handle", async () => {
+		const DIRECT: IpcAgentBackendId = { kind: "direct_api", provider: "anthropic" };
+		const kindFor = vi.fn(async () => "agent" as const);
+		deps.remote = { ...deps.remote, kindFor };
+		for (const backend of [CODEX, DIRECT]) {
+			acquire.mockClear();
+			// The host's folder: never checked or canonicalized on this computer (its `tab.open` checks both).
+			const payload = {
+				...reopen(backend, "native-7", "/host/project"),
+				device: "host-b",
+				resumeHandle: {
+					backend,
+					nativeId: "native-7",
+					cwd: "/host/project",
+					metadata: { sessionTitle: "CSV 내보내기 필터", sessionTitleSource: "user" },
+				},
+			};
+			expect(await spawnTabForWindow(deps, win, payload)).toEqual({ tabId: expect.any(String) });
+			const args = acquire.mock.calls[0] ?? [];
+			expect(args[0]).toBe("/host/project");
+			expect(args[3]).toBe("native-7");
+			expect(args[10]).toBe("host-b");
+			expect(args[13]).toEqual(backend);
+			expect(args[14]).toEqual(payload.resumeHandle);
+		}
+		// No stock file on the host to ask a kind of.
+		expect(kindFor).not.toHaveBeenCalled();
+	});
+
 	it("refuses a CLI tab whose recorded folder is gone instead of opening it elsewhere", async () => {
 		const gone = path.join(agent, "removed-worktree");
 		expect(await spawnTabForWindow(deps, win, reopen(CLAUDE, "claude-sess-3", gone))).toEqual({

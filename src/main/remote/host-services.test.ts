@@ -98,7 +98,7 @@ import {
 	TabStatusArg,
 } from "./app-protocol";
 import type { HostConnection } from "./host-server";
-import { HOST_WAIT_NOTICE_MS, type HostServicesDeps, LocalHostServices } from "./host-services";
+import { HOST_WAIT_NOTICE_MS, type HostServicesDeps, LocalHostServices, type NativeResume } from "./host-services";
 import type { HostedTabView } from "./hosted-view";
 import { ItemChallenge } from "./item-work";
 import { KeptCalls } from "./kept-calls";
@@ -420,11 +420,13 @@ function setup(graceMs = 60_000, extra: Partial<HostServicesDeps> = {}) {
 	const deleteSession = vi.fn(async (_path: string) => {});
 	const renameStoredSession = vi.fn(async (_path: string, _name: string) => {});
 	const recordedCwd = vi.fn(async (_path: string): Promise<string | null> => null);
+	const resumes: Array<NativeResume | undefined> = [];
 	const services = new LocalHostServices({
-		createSidecar: (cwd, kind, _fresh, origin) => {
+		createSidecar: (cwd, kind, _fresh, origin, _tab, resume) => {
 			const sidecar = new FakeHostSidecar(cwd, kind);
 			sidecars.push(sidecar);
 			origins.push(origin);
+			resumes.push(resume);
 			return sidecar as unknown as SidecarLike;
 		},
 		hostName: () => "Host B",
@@ -449,7 +451,7 @@ function setup(graceMs = 60_000, extra: Partial<HostServicesDeps> = {}) {
 		graceMs,
 		...extra,
 	});
-	return { services, sidecars, origins, local, deleteSession, renameStoredSession, machine, recordedCwd };
+	return { services, sidecars, origins, resumes, local, deleteSession, renameStoredSession, machine, recordedCwd };
 }
 
 function fakeBots() {
@@ -1090,6 +1092,70 @@ describe("LocalHostServices", () => {
 			);
 			expect(opened).toMatchObject({ cwd: realpathSync(home), attached: false });
 			expect(sidecars[0]?.cwd).toBe(realpathSync(home));
+		} finally {
+			rmSync(home, { recursive: true, force: true });
+		}
+	});
+
+	it("reopens a device's closed CLI or direct API conversation by its checked handle, with the name it kept", async () => {
+		const { services, sidecars, resumes, recordedCwd } = setup();
+		const x = new FakeConnection(peer("device-x"));
+		const home = mkdtempSync(join(tmpdir(), "omp-host-native-home-"));
+		const open = (rtab: string, params: Record<string, unknown>) =>
+			services.call(x.peer, "tab.open", { rtab, cwd: workDir, ...params }, x);
+		try {
+			for (const [backend, nativeId] of [
+				[{ kind: "provider_cli", provider: "codex" }, "thread_abc"],
+				[{ kind: "direct_api", provider: "anthropic" }, "momo-direct-7"],
+			] as const) {
+				const resumeHandle = {
+					backend,
+					nativeId,
+					cwd: home,
+					metadata: { sessionTitle: "CSV 내보내기 필터", sessionTitleSource: "user" },
+				};
+				const at = sidecars.length;
+				const opened = await open(nativeId, { kind: "agent", sessionPath: nativeId, backend, resumeHandle });
+				// Its handle's folder, never the device's guess; no stock file is read for its kind or folder.
+				expect(opened).toMatchObject({ cwd: realpathSync(home), kind: "agent", attached: false });
+				expect(sidecars[at]?.kind).toBe("agent");
+				// The host's lane gets the backend and the handle, whose metadata carries the kept name.
+				expect(resumes[at]).toEqual({ backend, resumeHandle });
+				await services.call(x.peer, "tab.start", { rtab: nativeId }, x);
+				expect(sidecars[at]?.started).toEqual([{ resume: nativeId }]);
+			}
+			expect(recordedCwd).not.toHaveBeenCalled();
+
+			// Anything else that is no stock file is refused before a tab exists: no handle, another backend's or
+			// another conversation's handle, OMP, or a path dressed as an id.
+			const codex = { kind: "provider_cli", provider: "codex" } as const;
+			const handle = (nativeId: string, backend: object = codex) => ({ backend, nativeId, cwd: home });
+			for (const params of [
+				{ sessionPath: "thread_x" },
+				{ sessionPath: "thread_x", backend: codex },
+				{ sessionPath: "thread_x", backend: codex, resumeHandle: handle("thread_y") },
+				{
+					sessionPath: "thread_x",
+					backend: codex,
+					resumeHandle: handle("thread_x", { kind: "provider_cli", provider: "claude_code" }),
+				},
+				{ sessionPath: "thread_x", backend: { kind: "omp" }, resumeHandle: handle("thread_x", { kind: "omp" }) },
+				{ sessionPath: "../secret", backend: codex, resumeHandle: handle("../secret") },
+				{ sessionPath: "C:secret", backend: codex, resumeHandle: handle("C:secret") },
+			]) {
+				await expect(open("refused", params)).rejects.toThrow("Invalid tab.open parameters");
+			}
+			expect(sidecars).toHaveLength(2);
+
+			// A handle whose folder is gone is refused like a stored session's.
+			rmSync(home, { recursive: true, force: true });
+			const gone = await open("gone", {
+				sessionPath: "thread_g",
+				backend: codex,
+				resumeHandle: handle("thread_g"),
+			}).catch((error: unknown) => error);
+			expect(ipcErrorCode(gone)).toBe("session_folder_missing");
+			expect(sidecars).toHaveLength(2);
 		} finally {
 			rmSync(home, { recursive: true, force: true });
 		}

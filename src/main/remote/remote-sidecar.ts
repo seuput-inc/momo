@@ -31,7 +31,7 @@
 import { EventEmitter } from "node:events";
 import { z } from "zod";
 import { codedError, ipcErrorCode } from "../../shared/ipc-error-codes";
-import type { HostCloseTurn, IpcScheduledRetry, RemoteLinkState } from "../../shared/ipc-types";
+import type { HostCloseTurn, IpcAgentBackendId, IpcScheduledRetry, RemoteLinkState } from "../../shared/ipc-types";
 import { isMomoWorktreeFolder } from "../../shared/project-origin";
 import { MAX_RPC_COMMAND_TIMEOUT_MS } from "../../shared/rpc-client";
 import type { RpcCommand, RpcResponse, SidecarStatus, SidecarStatusPayload } from "../../shared/rpc-types";
@@ -70,6 +70,12 @@ export interface RemoteLink {
 	request<T>(method: string, params: unknown, timeoutMs?: number): Promise<T>;
 }
 
+/** The conversation id a non-OMP resume handle names, if any. */
+function nativeIdOf(handle: unknown): string | undefined {
+	const id = handle && typeof handle === "object" ? (handle as { nativeId?: unknown }).nativeId : undefined;
+	return typeof id === "string" ? id : undefined;
+}
+
 export interface RemoteSidecarOptions {
 	link: RemoteLink;
 	/** This tab's id; the host scopes it to this device. */
@@ -77,6 +83,12 @@ export interface RemoteSidecarOptions {
 	cwd: string;
 	kind: "agent" | "chat";
 	fresh: boolean;
+	/**
+	 * A closed non-OMP tab reopening by its conversation id: its backend and resume handle (the saved title on it) ride
+	 * `tab.open` with that id, which the host checks before resuming it.
+	 */
+	backend?: IpcAgentBackendId;
+	resumeHandle?: unknown;
 	/** Status message while the host is unreachable, in the UI language. */
 	offlineMessage: () => string;
 	/** Called once from dispose(), so the owner can drop its routing entry. */
@@ -176,6 +188,7 @@ export class RemoteSidecar extends EventEmitter implements SidecarLike {
 	readonly #reads = new Map<string, (wire: unknown) => unknown>();
 	readonly #kind: "agent" | "chat";
 	readonly #fresh: boolean;
+	readonly #native: { backend: IpcAgentBackendId; resumeHandle: unknown } | undefined;
 	readonly #offlineMessage: () => string;
 	readonly #onDispose: (() => void) | undefined;
 	readonly #deferClose: (rtab: string) => void;
@@ -241,6 +254,10 @@ export class RemoteSidecar extends EventEmitter implements SidecarLike {
 		this.#cwd = options.cwd;
 		this.#kind = options.kind;
 		this.#fresh = options.fresh;
+		this.#native =
+			options.backend && options.resumeHandle !== undefined
+				? { backend: options.backend, resumeHandle: options.resumeHandle }
+				: undefined;
 		this.#offlineMessage = options.offlineMessage;
 		this.#onDispose = options.onDispose;
 		this.#deferClose = options.deferClose;
@@ -850,6 +867,10 @@ export class RemoteSidecar extends EventEmitter implements SidecarLike {
 				kind: this.#kind,
 				fresh: this.#fresh,
 				...(this.#resume ? { sessionPath: this.#resume } : {}),
+				// Only with the conversation id the handle names: any other session is a stock file there.
+				...(this.#resume && this.#native && nativeIdOf(this.#native.resumeHandle) === this.#resume
+					? this.#native
+					: {}),
 			})
 			.then(raw => {
 				const result = TabOpenResult.parse(raw);

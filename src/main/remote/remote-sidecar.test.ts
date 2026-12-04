@@ -65,6 +65,8 @@ function setup(
 		cwd?: string;
 		signInRelay?: RemoteSidecarOptions["signInRelay"];
 		imageBlobs?: ImageBlobCache;
+		backend?: RemoteSidecarOptions["backend"];
+		resumeHandle?: unknown;
 	} = {},
 ): {
 	link: FakeLink;
@@ -101,6 +103,35 @@ async function settle(): Promise<void> {
 }
 
 describe("RemoteSidecar", () => {
+	it("reopens a closed CLI or direct API conversation on the host with its backend and the handle that names it", async () => {
+		const backend = { kind: "direct_api", provider: "anthropic" } as const;
+		const resumeHandle = {
+			backend,
+			nativeId: "momo-direct-7",
+			cwd: "/p",
+			metadata: { sessionTitle: "CSV 내보내기 필터", sessionTitleSource: "user" },
+		};
+		const reopened = setup({ backend, resumeHandle });
+		// The pool starts a restored tab by restarting it on its session.
+		reopened.sidecar.restart(undefined, "momo-direct-7");
+		await settle();
+		expect(reopened.link.sent[0]).toMatchObject({
+			method: "tab.open",
+			params: { rtab: "tab-1", sessionPath: "momo-direct-7", backend, resumeHandle },
+		});
+		// Another session on the same tab is a stock file there: the handle is not its.
+		const other = setup({ backend, resumeHandle });
+		other.sidecar.restart(undefined, "/s/next.jsonl");
+		await settle();
+		expect(other.link.sent[0]?.params).toEqual({
+			rtab: "tab-1",
+			cwd: "/p",
+			kind: "agent",
+			fresh: true,
+			sessionPath: "/s/next.jsonl",
+		});
+	});
+
 	it("opens and starts the tab on the host, then re-emits the host's events verbatim", async () => {
 		const { link, sidecar, statuses } = setup();
 		expect(sidecar.status).toBe("asleep");
