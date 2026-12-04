@@ -615,7 +615,7 @@ export const ComposerToolbar = memo(function ComposerToolbar({
 				</Tooltip>
 			)}
 
-			<div className="flex-1" />
+			<div className="omp-composer-spacer flex-1" />
 
 			<div className="omp-composer-send-cluster flex min-w-0 shrink items-center gap-1">
 				<Tooltip

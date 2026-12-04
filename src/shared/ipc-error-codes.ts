@@ -13,6 +13,8 @@
 export const IPC_ERROR_CODES = [
 	"invalid_session_path",
 	"wsl_session_unavailable",
+	// A tab asked for an agent backend this build does not know, or a resume handle that does not name its conversation.
+	"invalid_agent_backend",
 	"wsl_host_local_only",
 	"wsl_project_unavailable",
 	// Local profiles and moving a project between them (core `profiles/`, main sidebar-projects.ts).

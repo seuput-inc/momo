@@ -153,7 +153,7 @@ export function DesktopSessionTabs() {
 	const closable = tabs.some(tab => !tab.ghost && tab.id !== activeId);
 	if (!active) return null;
 	const focusedTitle =
-		active.ghost || (!sessionId && active.title) ? tabChipParts(active, tabs, listedRowOf(active)) : runtimeTitle;
+		active.ghost || (!sessionId && active.title) ? tabChipParts(active, tabs, listedRowOf) : runtimeTitle;
 	return (
 		<div
 			className="no-drag flex min-w-0 max-w-full items-center gap-1"
@@ -177,7 +177,7 @@ export function DesktopSessionTabs() {
 				onChange={id => void focusSessionTab(id)}
 				tabs={tabs.map((tab): TabItem => {
 					const selected = tab.id === active.id;
-					const parts = selected ? focusedTitle : tabChipParts(tab, tabs, listedRowOf(tab));
+					const parts = selected ? focusedTitle : tabChipParts(tab, tabs, listedRowOf);
 					const name = combinedTitle(parts);
 					const item: TabItem = {
 						id: tab.id,

@@ -49,7 +49,7 @@ use serde_json::{Map, Number, Value, json};
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 
-use self::device::{Here, Report};
+use self::device::{Here, Report, SkippedKey};
 use self::host::Offer;
 use self::state::{HostState, SyncFile};
 use self::store::Store;
@@ -182,6 +182,8 @@ struct Inner {
     unsupported: HashSet<String>,
     /// Hosts that sync pages but have no conclusion methods (older): asked again when their link comes up.
     conclusions_unsupported: HashSet<String>,
+    /// Per host, the projects whose `skipped-project` warning was logged in this run: a round logs only a new one.
+    skipped_logged: HashMap<String, HashSet<SkippedKey>>,
     disposed: bool,
     timer: Option<JoinHandle<()>>,
 }
@@ -208,6 +210,22 @@ impl Instance {
         lock(&self.inner)
             .conclusions_unsupported
             .insert(host.to_owned());
+    }
+
+    /// The skipped projects already logged for `host` in this run.
+    fn skipped_logged(&self, host: &str) -> HashSet<SkippedKey> {
+        lock(&self.inner)
+            .skipped_logged
+            .get(host)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    /// What a round with `host` skipped (`remember_skipped`).
+    fn note_skipped(&self, host: &str, seen: HashSet<SkippedKey>, complete: bool) {
+        let mut inner = lock(&self.inner);
+        let logged = inner.skipped_logged.entry(host.to_owned()).or_default();
+        remember_skipped(logged, seen, complete);
     }
 
     fn conclusions_unsupported_for(&self, host: &str) -> bool {
@@ -268,6 +286,23 @@ struct SyncParams {
     started: bool,
     #[serde(default)]
     host: Option<String>,
+}
+
+/// Adds what a round `seen` skipped to what was `logged`. A round that ran every step (`complete`) is the whole
+/// picture of which projects are skipped: a project no step of it met any more is forgotten, and logs again once it is
+/// skipped again. A step that meets a still-skipped project only some rounds (conclusions come when there are new
+/// ones) keeps its line logged. A round cut short adds what it saw and forgets nothing.
+fn remember_skipped(logged: &mut HashSet<SkippedKey>, seen: HashSet<SkippedKey>, complete: bool) {
+    if complete {
+        let still: HashSet<(&str, &str)> = seen
+            .iter()
+            .map(|(_, workspace, project)| (workspace.as_str(), project.as_str()))
+            .collect();
+        logged.retain(|(_, workspace, project)| {
+            still.contains(&(workspace.as_str(), project.as_str()))
+        });
+    }
+    logged.extend(seen);
 }
 
 /// The instance main names, made on its first call (or the first after this core started).

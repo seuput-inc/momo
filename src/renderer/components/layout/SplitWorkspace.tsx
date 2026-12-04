@@ -429,7 +429,7 @@ export function SplitWorkspace() {
 				? undefined
 				: ((tab.sessionPath ? sessionsByPath.get(tab.sessionPath) : undefined) ??
 					(tab.sessionId ? sessionsById.get(tab.sessionId) : undefined));
-		return tabDisplayParts(tab, tabs, indexedSession, t("sidebar.untitled"), listedRowOf(tab));
+		return tabDisplayParts(tab, tabs, indexedSession, t("sidebar.untitled"), listedRowOf);
 	};
 	// The Files editor is retained while any split of the window holds it (its draft lives in its pane, on screen or
 	// not); the side panel points to it meanwhile (PanelContainer).

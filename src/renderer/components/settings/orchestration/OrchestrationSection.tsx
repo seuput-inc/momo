@@ -127,7 +127,14 @@ export function OrchestrationSection({ sub, device, deviceName }: AccountTargetP
 								id="settings-orchestration-fallback"
 								title={t("orchestration.fallback.title")}
 							>
-								<Button variant="ghost" size="sm" onClick={() => useUiStore.getState().openAccounts()}>
+								{/* The label is a whole sentence: it wraps inside the column (a phone's 358 px) instead of a
+								    nowrap line running 455 px past the page. */}
+								<Button
+									className="h-auto! min-h-(--sc-control-sm) max-w-full py-1 text-left whitespace-normal!"
+									onClick={() => useUiStore.getState().openAccounts()}
+									size="sm"
+									variant="ghost"
+								>
 									{t("accounts.rotation.onLimit")}
 								</Button>
 								<OrchestrationFallbackCard

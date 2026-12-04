@@ -1,3 +1,4 @@
+import { parseIpcAgentBackendId } from "./agent-backend-channels";
 import type { IpcAgentBackendId } from "./ipc-types";
 import { isWslSessionRef } from "./wsl-session-ref";
 
@@ -101,17 +102,20 @@ export function nativeCliResume(
 	handle: unknown,
 	sessionPath: string,
 ): { backend: IpcAgentBackendId; nativeId: string; cwd?: string } | null {
-	if (!backend || backend.kind === "omp") return null;
+	// Both ids must be backends this build knows (kind and provider), not only the same kind: an unknown provider
+	// would otherwise reach the core, which starts an OMP session in its place.
+	const asked = parseIpcAgentBackendId(backend);
+	if (!asked || asked.kind === "omp") return null;
 	if (!handle || typeof handle !== "object") return null;
 	const { backend: own, nativeId, cwd } = handle as Record<string, unknown>;
-	if (!own || typeof own !== "object") return null;
-	const { kind, provider } = own as Record<string, unknown>;
-	if (kind !== backend.kind || provider !== backend.provider) return null;
+	const recorded = parseIpcAgentBackendId(own);
+	if (!recorded || recorded.kind === "omp" || recorded.kind !== asked.kind || recorded.provider !== asked.provider)
+		return null;
 	// A conversation id, never a file: no separator, drive, WSL key or dot segment can pass as one.
-	if (nativeId !== sessionPath || !reopenableNativeId(backend, sessionPath)) return null;
+	if (nativeId !== sessionPath || !reopenableNativeId(asked, sessionPath)) return null;
 	if (cwd !== undefined && cwd !== null && cwd !== "" && (typeof cwd !== "string" || !isCleanAbsoluteFolder(cwd)))
 		return null;
-	return { backend, nativeId, ...(typeof cwd === "string" && cwd ? { cwd } : {}) };
+	return { backend: asked, nativeId, ...(typeof cwd === "string" && cwd ? { cwd } : {}) };
 }
 
 /** The owning account a non-OMP resume handle records (`metadata.accountId`), if any. */

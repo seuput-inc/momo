@@ -2791,6 +2791,36 @@ describe("tabChipLabel (F-HYDRATE)", () => {
 		expect(tabChipLabel({ ...chip("t1", "/wt/y"), task: "Title: Fix it" }, [])).toBe("Fix it");
 	});
 
+	it("names an inactive untitled tab by its listed first message, as the focused tab and the sidebar do", () => {
+		// Two tabs in one project, neither with an automatic title yet: only the one whose row holds no prompt is unnamed.
+		const tabs = [
+			{ ...chip("t0", "/work/momo"), sessionId: "s0" },
+			{ ...chip("t1", "/work/momo"), sessionId: "s1" },
+			{ ...chip("t2", "/work/momo"), sessionId: "s2" },
+		];
+		const rows = new Map([
+			["s0", { title: null, firstMessage: "Fix the Windows updater cache" }],
+			["s1", { title: null, firstMessage: "  " }],
+			["s2", { title: "", firstMessage: "Title: 안내 문구 점검" }],
+		]);
+		const rowOf = (tab: SessionTab) => (tab.sessionId ? rows.get(tab.sessionId) : undefined);
+		expect(tabs.map(tab => tabChipLabel(tab, tabs, rowOf))).toEqual([
+			"Fix the Windows updater cache",
+			// The only truly empty one: no "#2", since the others are named.
+			"momo",
+			"안내 문구 점검",
+		]);
+		expect(tabChipParts(tabs[0] as SessionTab, tabs, rowOf)).toEqual({ title: "Fix the Windows updater cache" });
+		// A stored title in the row names it too; the tab's own title and task still come first.
+		expect(tabChipLabel(tabs[1] as SessionTab, tabs, () => ({ title: "Release prep", firstMessage: "" }))).toBe(
+			"Release prep",
+		);
+		expect(tabChipLabel({ ...(tabs[0] as SessionTab), title: "Own" }, tabs, rowOf)).toBe("Own");
+		expect(tabChipLabel({ ...(tabs[0] as SessionTab), task: "Its task" }, tabs, rowOf)).toBe("Its task");
+		// Without rows, the project with its index stays the fallback.
+		expect(tabs.map(tab => tabChipLabel(tab, tabs))).toEqual(["momo", "momo #2", "momo #3"]);
+	});
+
 	it("uses indexed session content instead of a cwd fallback on every tab surface", () => {
 		const tab = chip("t0", "/work/Infron");
 		expect(tabDisplayTitle(tab, [tab], { title: null, firstMessage: "Review the MySQL migration" }, "Untitled")).toBe(
@@ -2849,15 +2879,15 @@ describe("a tab's name beside its automatic title", () => {
 	it("a paired host's tab that has not reported takes the host row's automatic title, only for the same title", () => {
 		const silent = { ...named, autoTitle: undefined };
 		const hostRow = { title: "Release prep", autoTitle: "Host's own" };
-		expect(tabDisplayParts(silent, [silent], undefined, "Untitled", hostRow)).toEqual({
+		expect(tabDisplayParts(silent, [silent], undefined, "Untitled", () => hostRow)).toEqual({
 			title: "Release prep",
 			auto: "Host's own",
 		});
-		expect(tabDisplayParts(silent, [silent], undefined, "Untitled", { ...hostRow, title: "Other" })).toEqual({
+		expect(tabDisplayParts(silent, [silent], undefined, "Untitled", () => ({ ...hostRow, title: "Other" }))).toEqual({
 			title: "Release prep",
 		});
 		const none = { ...named, autoTitle: null };
-		expect(tabChipParts(none, [none], hostRow)).toEqual({ title: "Release prep" });
+		expect(tabChipParts(none, [none], () => hostRow)).toEqual({ title: "Release prep" });
 	});
 });
 

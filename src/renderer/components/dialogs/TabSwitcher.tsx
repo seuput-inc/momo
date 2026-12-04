@@ -111,7 +111,7 @@ export function TabSwitcher() {
 					>
 						<SessionTitle
 							className="flex-1 text-sc-md text-(--sc-text)"
-							parts={tabChipParts(tab, tabs, listedRowOf(tab))}
+							parts={tabChipParts(tab, tabs, listedRowOf)}
 						/>
 						{tab.id === useTabsStore.getState().activeTabId && (
 							<span className="shrink-0 text-sc-xs text-(--sc-text-muted)">{t("tabSwitcher.current")}</span>
