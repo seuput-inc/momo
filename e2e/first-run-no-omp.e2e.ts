@@ -106,7 +106,7 @@ async function launch(
 	mode: "installing" | "present" | "real",
 ): Promise<Launched> {
 	const installing = mode === "installing";
-	const root = await fs.mkdtemp(path.join(os.tmpdir(), `omp-gui-first-run-${name}-`));
+	const root = await fs.mkdtemp(path.join(os.tmpdir(), `momo-first-run-${name}-`));
 	const project = path.join(root, "project");
 	const desktop = path.join(root, "desktop");
 	const agent = path.join(root, "agent");

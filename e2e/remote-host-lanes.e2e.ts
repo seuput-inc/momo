@@ -15,7 +15,7 @@ import { connectHost, launchRemote, makeRemoteProfile, openHostFolder, type Remo
 
 test("a host's work-folder sessions sit among the chats on the host and on the device", async () => {
 	test.setTimeout(240_000);
-	const parent = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-host-lanes-")));
+	const parent = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "momo-host-lanes-")));
 	let host: RemoteInstance | undefined;
 	let client: RemoteInstance | undefined;
 	try {

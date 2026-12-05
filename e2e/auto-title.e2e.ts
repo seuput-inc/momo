@@ -25,7 +25,7 @@ let launches = 0;
 async function launch(
 	options: { prefs?: Record<string, unknown>; script?: Record<string, unknown> } = {},
 ): Promise<Launched> {
-	const profile = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-auto-title-")));
+	const profile = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "momo-auto-title-")));
 	const project = path.join(profile, "project");
 	const desktop = path.join(profile, "desktop");
 	const agent = path.join(profile, "agent");

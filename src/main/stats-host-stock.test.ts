@@ -82,7 +82,7 @@ async function requestCount(host: StatsServerManager): Promise<number | undefine
 
 describe.skipIf(!existsSync(path.join(realRoot, "package.json")))("the stats host on the real omp", () => {
 	it("ingests the sessions on disk and every reply written after it started, with no dashboard page open", async () => {
-		const home = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-stats-host-")));
+		const home = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "momo-stats-host-")));
 		tempDirs.push(home);
 		const sessions = path.join(home, ".omp", "agent", "sessions", "-tmp-project");
 		await fs.mkdir(sessions, { recursive: true });

@@ -49,7 +49,7 @@ test("recognizes every stock no-model boot failure", () => {
 });
 
 test("picks the boot model from the installed omp's catalog defaults", async () => {
-	const dir = await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-boot-model-"));
+	const dir = await fs.mkdtemp(path.join(os.tmpdir(), "momo-boot-model-"));
 	try {
 		const bin = await fakeInstall(dir, { abliteration: "x-1", anthropic: "claude-next", openai: "gpt-next" });
 		expect(await bootModelSelector({ bin, version: "18.6.3", run }, bridgeDir)).toBe("anthropic/claude-next");
@@ -59,7 +59,7 @@ test("picks the boot model from the installed omp's catalog defaults", async () 
 }, 30_000);
 
 test("falls back to a known selector when the catalog cannot be read", async () => {
-	const dir = await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-boot-model-missing-"));
+	const dir = await fs.mkdtemp(path.join(os.tmpdir(), "momo-boot-model-missing-"));
 	try {
 		const bin = path.join(dir, "omp");
 		await fs.writeFile(bin, "");
@@ -70,7 +70,7 @@ test("falls back to a known selector when the catalog cannot be read", async () 
 });
 
 test("shares the first probe and its warning, and probes again for a new omp version", async () => {
-	const dir = await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-boot-model-cache-"));
+	const dir = await fs.mkdtemp(path.join(os.tmpdir(), "momo-boot-model-cache-"));
 	const warn = vi.spyOn(console, "warn");
 	try {
 		const bin = await fakeInstall(dir, {});

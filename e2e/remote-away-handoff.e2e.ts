@@ -33,7 +33,7 @@ let host: RemoteInstance | undefined;
 let client: RemoteInstance | undefined;
 
 test.beforeEach(async () => {
-	parent = await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-away-handoff-"));
+	parent = await fs.mkdtemp(path.join(os.tmpdir(), "momo-away-handoff-"));
 });
 
 test.afterEach(async () => {

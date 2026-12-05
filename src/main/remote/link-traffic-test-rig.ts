@@ -355,7 +355,7 @@ const recorders: LinkRecorder[] = [];
 export async function openSession(
 	options: { device?: DeviceKind; bridge?: boolean; summaries?: boolean } = {},
 ): Promise<Session> {
-	const dir = await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-link-traffic-"));
+	const dir = await fs.mkdtemp(path.join(os.tmpdir(), "momo-link-traffic-"));
 	WORK_DIRS.push(dir);
 	const bin = await writeFakeOmp(
 		dir,

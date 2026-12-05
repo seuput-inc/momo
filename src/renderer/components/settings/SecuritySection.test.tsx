@@ -33,7 +33,7 @@ function dashboard(overrides?: Partial<RpcSecurityDashboardResult>): RpcSecurity
 	return {
 		enabled: false,
 		modelReady: true,
-		repositoryRoot: "/tmp/omp-gui-fixtures/demo",
+		repositoryRoot: "/tmp/momo-fixtures/demo",
 		scans: [],
 		operations: [],
 		...overrides,
@@ -261,7 +261,7 @@ describe("SecuritySection with nothing found", () => {
 	it("names the full repository path on hover where the row truncates it", async () => {
 		await mount();
 
-		const path = document.querySelector('[title="/tmp/omp-gui-fixtures/demo"]');
-		expect(path?.textContent).toBe("/tmp/omp-gui-fixtures/demo");
+		const path = document.querySelector('[title="/tmp/momo-fixtures/demo"]');
+		expect(path?.textContent).toBe("/tmp/momo-fixtures/demo");
 	});
 });

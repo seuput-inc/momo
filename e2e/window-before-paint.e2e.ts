@@ -54,7 +54,7 @@ function captureWindow(hwnd: number, file: string): void {
 }
 
 test("a window whose page paints late shows before it, and the late paint is measured", async () => {
-	const profile = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-before-paint-")));
+	const profile = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "momo-before-paint-")));
 	const [project, desktop, agent] = ["project", "desktop", "agent"].map(name => path.join(profile, name));
 	await Promise.all([fs.mkdir(project), fs.mkdir(desktop), fs.mkdir(agent)]);
 	await fs.writeFile(

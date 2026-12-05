@@ -76,7 +76,7 @@ Opening 6–15+ concurrent sessions in Momo today causes severe RAM accumulation
      - Evict `tools.ts` `finishedTools` payload bodies (`result.content`, `result.details`) and `partialResults` for hidden/asleep tabs.
      - Evict `subagents.ts` per-subagent `surfaces` (`ToolsStore`) and `subagent-transcripts.ts` `entries` cache (already cursor-resumable on demand via `hydrateSurface`).
 2. **Lazy Re-Hydration on Tab Focus**:
-   - Leverage existing `attachTabSession(tabId)` + `tailVersion` (`ifVersion`) + paged transcript loading so returning to a dehydrated or freshly woken tab transparently re-hydrates the visible tail without flash or data loss (honoring `.omp/rules/no-loading-screens.md` via cached snapshot preview).
+   - Leverage existing `attachTabSession(tabId)` + `tailVersion` (`ifVersion`) + paged transcript loading so returning to a dehydrated or freshly woken tab transparently re-hydrates the visible tail without flash or data loss (honoring `.momo/rules/no-loading-screens.md` via cached snapshot preview).
 3. **Bounded Per-Tab Tool Output & Scrollback Limits**:
    - Cap in-memory `finishedTools` result preview bytes per entry in `tools.ts` (large tool outputs load full detail on card expand) and cap `SubagentTranscripts` LRU size across tabs.
 

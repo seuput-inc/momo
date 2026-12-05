@@ -31,7 +31,7 @@ test("a host's local engine comes and goes in a paired computer's open provider 
 	});
 	await new Promise<void>(resolve => engine.listen(0, "127.0.0.1", resolve));
 	const { port } = engine.address() as AddressInfo;
-	const parent = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-local-engines-remote-")));
+	const parent = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "momo-local-engines-remote-")));
 	let host: RemoteInstance | null = null;
 	let client: RemoteInstance | null = null;
 	try {

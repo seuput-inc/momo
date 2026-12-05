@@ -96,7 +96,7 @@ interface LaunchOptions {
 
 async function launch(name: string, prefs: Record<string, unknown>, options: LaunchOptions = {}): Promise<Launched> {
 	const latest = options.latest ?? NEWER;
-	const root = await fs.mkdtemp(path.join(os.tmpdir(), `omp-gui-update-${name}-`));
+	const root = await fs.mkdtemp(path.join(os.tmpdir(), `momo-update-${name}-`));
 	const project = path.join(root, "project");
 	const desktop = path.join(root, "desktop");
 	const agent = path.join(root, "agent");

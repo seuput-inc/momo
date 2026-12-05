@@ -47,7 +47,7 @@ function descendants(root: number): { pid: number; command: string }[] {
 }
 
 test.beforeAll(async () => {
-	profile = await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-audit-"));
+	profile = await fs.mkdtemp(path.join(os.tmpdir(), "momo-audit-"));
 	const project = path.join(profile, "project");
 	const userData = path.join(profile, "desktop");
 	const agent = path.join(profile, "agent");

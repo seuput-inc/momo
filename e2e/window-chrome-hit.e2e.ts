@@ -67,7 +67,7 @@ function geometry(page: Page, beforeFullscreen?: Geometry): Promise<Geometry> {
 
 test("@smoke Windows title bar returns native hit codes for the rendered controls", async () => {
 	test.skip(process.platform !== "win32", "WM_NCHITTEST is a Windows window message");
-	const profile = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-chrome-hit-")));
+	const profile = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "momo-chrome-hit-")));
 	const [project, desktop, agent] = ["project", "desktop", "agent"].map(name => path.join(profile, name));
 	await Promise.all([fs.mkdir(project), fs.mkdir(desktop), fs.mkdir(agent)]);
 	await fs.writeFile(

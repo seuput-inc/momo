@@ -63,7 +63,7 @@ for (const [hostOld, label] of [
 	test(`pairs and runs a prompt over the link: ${label}`, async () => {
 		test.skip(!OLD, "OMP_GUI_E2E_OLD_APP names no older build");
 		test.setTimeout(180_000);
-		const profile = await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-remote-mixed-"));
+		const profile = await fs.mkdtemp(path.join(os.tmpdir(), "momo-remote-mixed-"));
 		const port = await freePort();
 		let host: Instance | null = null;
 		let client: Instance | null = null;

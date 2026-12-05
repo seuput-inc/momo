@@ -217,7 +217,7 @@ describe.skipIf(!OUT || !stockRoot)("session lists across windows and paired com
 	it(
 		"measures asks, bytes and CPU idle and while agents append",
 		async () => {
-			const agent = await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-session-lists-"));
+			const agent = await fs.mkdtemp(path.join(os.tmpdir(), "momo-session-lists-"));
 			const previousAgent = process.env.PI_CODING_AGENT_DIR;
 			process.env.PI_CODING_AGENT_DIR = agent;
 			const realAgent = path.join(os.homedir(), ".omp", "agent");

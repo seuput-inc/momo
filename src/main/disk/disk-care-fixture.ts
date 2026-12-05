@@ -168,7 +168,7 @@ export function diskCareWorld(): DiskCareWorld {
 	};
 
 	beforeEach(async () => {
-		const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "omp-disk-care-")));
+		const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "momo-disk-care-")));
 		// Every run ends by measuring the home's `.omp`, the agent dir and bun's install cache. Windows reads the home from
 		// USERPROFILE (not HOME), and CI names its real bun cache in BUN_INSTALL_CACHE_DIR: left alone, each case walked
 		// the runner's whole cache file by file, about 20 s of a Windows case.

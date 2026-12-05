@@ -29,7 +29,7 @@ async function launch(
 	extraEnv: Record<string, string> = {},
 	content: [number, number] = [1280, 860],
 ): Promise<Launched> {
-	const profile = await fs.mkdtemp(path.join(os.tmpdir(), `omp-gui-${name}-`));
+	const profile = await fs.mkdtemp(path.join(os.tmpdir(), `momo-${name}-`));
 	const project = path.join(profile, "project");
 	const desktop = path.join(profile, "desktop");
 	const agent = path.join(profile, "agent");

@@ -417,7 +417,7 @@ describe("mac bundle configs", () => {
 
 	it("ships the bundled skill packs on both platforms", () => {
 		for (const file of ["darwin", "win32"]) {
-			expect(packagedResources(file), file).toContainEqual({ from: "resources/omp-builtin", to: "omp-builtin" });
+			expect(packagedResources(file), file).toContainEqual({ from: "resources/momo-builtin", to: "momo-builtin" });
 			for (const name of [
 				"builtin-packs.json",
 				"pstack/pstack-config.json",
@@ -443,23 +443,24 @@ describe("mac bundle configs", () => {
 				"formal/skills/momo-formal-verify/scripts/setup.ts",
 				"formal/skills/momo-formal-verify/examples/job-lease/formal/manifest.json",
 			]) {
-				expect(fs.existsSync(path.join(PACKAGE_ROOT, "resources/omp-builtin", name)), `${file} omits ${name}`).toBe(
-					true,
-				);
+				expect(
+					fs.existsSync(path.join(PACKAGE_ROOT, "resources/momo-builtin", name)),
+					`${file} omits ${name}`,
+				).toBe(true);
 			}
 		}
-		expect(fs.existsSync(path.join(PACKAGE_ROOT, "resources/omp-builtin/pstack/plugin.json"))).toBe(false);
-		expect(fs.existsSync(path.join(PACKAGE_ROOT, "resources/omp-builtin/ecc/plugin.json"))).toBe(false);
-		expect(fs.existsSync(path.join(PACKAGE_ROOT, "resources/omp-builtin/ecc/package.json"))).toBe(false);
-		expect(fs.existsSync(path.join(PACKAGE_ROOT, "resources/omp-builtin/formal/plugin.json"))).toBe(false);
+		expect(fs.existsSync(path.join(PACKAGE_ROOT, "resources/momo-builtin/pstack/plugin.json"))).toBe(false);
+		expect(fs.existsSync(path.join(PACKAGE_ROOT, "resources/momo-builtin/ecc/plugin.json"))).toBe(false);
+		expect(fs.existsSync(path.join(PACKAGE_ROOT, "resources/momo-builtin/ecc/package.json"))).toBe(false);
+		expect(fs.existsSync(path.join(PACKAGE_ROOT, "resources/momo-builtin/formal/plugin.json"))).toBe(false);
 	});
 
 	it("ships the agent-desktop root: one stdio server whose command is the executable the spawn names", () => {
-		// `-e omp-builtin/agent-desktop` only while the engine is agent-desktop and the executable exists
+		// `-e momo-builtin/agent-desktop` only while the engine is agent-desktop and the executable exists
 		// (src/main/agent-desktop.ts); stock expands `${…}` in a plugin root's `.mcp.json` from the omp's env. Its request
 		// deadline is pinned against stock in bridge-computer-use-mcp-stock.test.ts.
 		const declaration: unknown = JSON.parse(
-			fs.readFileSync(path.join(PACKAGE_ROOT, "resources/omp-builtin/agent-desktop/.mcp.json"), "utf8"),
+			fs.readFileSync(path.join(PACKAGE_ROOT, "resources/momo-builtin/agent-desktop/.mcp.json"), "utf8"),
 		);
 		expect(declaration).toMatchObject({
 			mcpServers: {
@@ -473,7 +474,7 @@ describe("mac bundle configs", () => {
 	});
 
 	it("keeps Momo's own extension root to its skills", () => {
-		const root = path.join(PACKAGE_ROOT, "resources/omp-builtin");
+		const root = path.join(PACKAGE_ROOT, "resources/momo-builtin");
 		expect(fs.readdirSync(root).sort()).toEqual([
 			"agent-desktop",
 			"builtin-packs.json",
@@ -494,9 +495,9 @@ describe("mac bundle configs", () => {
 	});
 
 	it("ships the formal-verification skill as its own model-invocable root, under a name no installed skill shares", () => {
-		// `-e omp-builtin/formal` on every spawn (sidecar-factory.ts). Stock dedups skills by name, so a user's own
+		// `-e momo-builtin/formal` on every spawn (sidecar-factory.ts). Stock dedups skills by name, so a user's own
 		// `formal-verify` (proof-skills, agent-formal-verify) would shadow or rename ours: it is `momo-formal-verify`.
-		const root = path.join(PACKAGE_ROOT, "resources/omp-builtin/formal");
+		const root = path.join(PACKAGE_ROOT, "resources/momo-builtin/formal");
 		expect(fs.readdirSync(path.join(root, "skills"))).toEqual(["momo-formal-verify"]);
 		const skillDir = path.join(root, "skills/momo-formal-verify");
 		const skill = fs.readFileSync(path.join(skillDir, "SKILL.md"), "utf8");
@@ -914,7 +915,7 @@ describe("mac bundle configs", () => {
 								from.includes("-bin/") ||
 								from.endsWith("darwin-arm64") ||
 								from === "LICENSES" ||
-								from === "resources/omp-builtin"
+								from === "resources/momo-builtin"
 								? `${from}/marker`
 								: from,
 						);
@@ -1594,7 +1595,7 @@ describe("workflows", () => {
 		expect(formal.jobs.publish?.permissions).toEqual({ contents: "write" });
 		expect(formal.concurrency.group).toContain("github.ref");
 		expect(formal.concurrency.group).toContain("inputs.only");
-		expect(formal.env.SKILL).toBe("resources/omp-builtin/formal/skills/momo-formal-verify");
+		expect(formal.env.SKILL).toBe("resources/momo-builtin/formal/skills/momo-formal-verify");
 		const runsOf = (job: string): string => formal.jobs[job]?.steps.map(step => step.run ?? "").join("\n") ?? "";
 		// plan -> one job per check -> collect: the checks run side by side and verify-all prints the one report.
 		expect(formal.jobs.plan?.steps[0]?.if).toBe("inputs.stamp && github.ref == 'refs/heads/main'");

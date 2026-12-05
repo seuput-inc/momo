@@ -41,7 +41,7 @@ interface Profile {
 }
 
 async function profile(name: string): Promise<Profile> {
-	const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), `omp-gui-composer-${name}-`)));
+	const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), `momo-composer-${name}-`)));
 	const dirs = {
 		root,
 		project: path.join(root, "project"),

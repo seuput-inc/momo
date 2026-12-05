@@ -8,11 +8,11 @@ import {
 	esc,
 	parseGraph,
 	renderGraphSvg,
-} from "../../../resources/omp-builtin/formal/skills/momo-formal-verify/scripts/lib/graph-svg";
-import { renderReport } from "../../../resources/omp-builtin/formal/skills/momo-formal-verify/scripts/lib/report-render";
-import { validate } from "../../../resources/omp-builtin/formal/skills/momo-formal-verify/scripts/lib/schema";
+} from "../../../resources/momo-builtin/formal/skills/momo-formal-verify/scripts/lib/graph-svg";
+import { renderReport } from "../../../resources/momo-builtin/formal/skills/momo-formal-verify/scripts/lib/report-render";
+import { validate } from "../../../resources/momo-builtin/formal/skills/momo-formal-verify/scripts/lib/schema";
 
-const SKILL = path.join(__dirname, "../../../resources/omp-builtin/formal/skills/momo-formal-verify");
+const SKILL = path.join(__dirname, "../../../resources/momo-builtin/formal/skills/momo-formal-verify");
 const schema = JSON.parse(fs.readFileSync(path.join(SKILL, "assets/findings.schema.json"), "utf8"));
 const example = JSON.parse(fs.readFileSync(path.join(SKILL, "assets/templates/findings.example.json"), "utf8"));
 const temp = fs.mkdtempSync(path.join(os.tmpdir(), "formal-report-"));

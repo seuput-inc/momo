@@ -17,7 +17,7 @@ import {
 	runMutations,
 	runMutationUnit,
 	type UnitResult,
-} from "../../../resources/omp-builtin/formal/skills/momo-formal-verify/scripts/lib/mutate-core";
+} from "../../../resources/momo-builtin/formal/skills/momo-formal-verify/scripts/lib/mutate-core";
 import {
 	type CheckVerdict,
 	cacheGet,
@@ -34,18 +34,18 @@ import {
 	safetyOnly,
 	VERDICT_VERSION,
 	writeVerdict,
-} from "../../../resources/omp-builtin/formal/skills/momo-formal-verify/scripts/lib/shard";
-import type { TlcResult } from "../../../resources/omp-builtin/formal/skills/momo-formal-verify/scripts/lib/tlc-parse";
+} from "../../../resources/momo-builtin/formal/skills/momo-formal-verify/scripts/lib/shard";
+import type { TlcResult } from "../../../resources/momo-builtin/formal/skills/momo-formal-verify/scripts/lib/tlc-parse";
 import {
 	loadCosts,
 	modelUnits,
 	planUnits,
 	main as shardMain,
-} from "../../../resources/omp-builtin/formal/skills/momo-formal-verify/scripts/shard";
+} from "../../../resources/momo-builtin/formal/skills/momo-formal-verify/scripts/shard";
 import {
 	parseArgs,
 	main as verifyAll,
-} from "../../../resources/omp-builtin/formal/skills/momo-formal-verify/scripts/verify-all";
+} from "../../../resources/momo-builtin/formal/skills/momo-formal-verify/scripts/verify-all";
 
 const temp = fs.mkdtempSync(path.join(os.tmpdir(), "formal-shard-"));
 afterAll(() => fs.rmSync(temp, { recursive: true, force: true }));

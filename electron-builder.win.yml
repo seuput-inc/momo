@@ -39,8 +39,8 @@ extraResources:
   # fills the gitignored directory; scripts/after-pack.cjs checks the binaries against the record.
   - from: .cache/momo-bin/win32-x64
     to: momo-bin
-  - from: resources/omp-builtin
-    to: omp-builtin
+  - from: resources/momo-builtin
+    to: momo-builtin
   # The memory binary built from native/memory and its build record, nothing else.
   # bun run build:memory fills the gitignored directory; scripts/after-pack.cjs checks the binary against the record.
   - from: resources/ai-memory-bin/win32-x64

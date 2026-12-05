@@ -333,7 +333,7 @@ const kb = (bytes: number) => `${(bytes / 1000).toFixed(1)} KB`;
  * renderer's reads counted as the JSON each answer carries over the IPC.
  */
 async function windowHours() {
-	const dir = await mkdtemp(path.join(tmpdir(), "omp-gui-window-reads-"));
+	const dir = await mkdtemp(path.join(tmpdir(), "momo-window-reads-"));
 	const bin = await writeFakeOmp(
 		dir,
 		readFileSync(fileURLToPath(new URL("./test-traffic-omp.ts", import.meta.url)), "utf8"),

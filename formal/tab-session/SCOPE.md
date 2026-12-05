@@ -29,7 +29,7 @@ When it breaks, a crash, machine setup, the desktop slot or an omp update puts t
 | Name | Kind | Source |
 |---|---|---|
 | `NoMissingSession` | invariant | `lane.rs` comment at `launch` ("`--session` on it only fails"), sidecar.test.ts "starts a fresh session in its folder when the session's file was never written" |
-| `KeepsSession` | invariant | `.omp/rules/interrupted-work.md` "One conversation stays one session across a relaunch"; a10eb6877 |
+| `KeepsSession` | invariant | `.momo/rules/interrupted-work.md` "One conversation stays one session across a relaunch"; a10eb6877 |
 | `MoveLeavesChoice` | invariant (added after freezing) | the comment once at `#handleReady` ("Freshness is a creation contract, not a restart policy"); review of 29 Oct 2026 |
 | `NeverAnother` | invariant | `resources/gui-bridge/fresh-launch.yml` ("a new tab must open a new session even when the user enabled autoResume") |
 

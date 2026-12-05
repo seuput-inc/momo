@@ -1,5 +1,5 @@
 /**
- * This repository's rules: a small AGENTS.md in front of every request, and each area's detail in `.omp/rules/` that
+ * This repository's rules: a small AGENTS.md in front of every request, and each area's detail in `.momo/rules/` that
  * omp lists as domain rules and serves as `rule://<name>` (read on demand).
  *
  * Why: AGENTS.md grew to 792 KB, and omp put all of it in front of every request of every session here (a one-word
@@ -14,7 +14,7 @@ import { afterAll, describe, expect, it } from "vitest";
 import { ompPackageRoot, systemOmp } from "./omp-runtime";
 
 const REPO = path.join(__dirname, "../..");
-const RULES = path.join(REPO, ".omp/rules");
+const RULES = path.join(REPO, ".momo/rules");
 const AGENTS_MD_MAX_BYTES = 64 * 1024;
 const agents = readFileSync(path.join(REPO, "AGENTS.md"), "utf8");
 const ruleNames = readdirSync(RULES)
@@ -28,7 +28,7 @@ describe("AGENTS.md and the area rules", () => {
 	});
 
 	it("lists every area rule in AGENTS.md, and no rule that does not exist", () => {
-		const listed = [...agents.matchAll(/^- `([a-z0-9-]+)` \(`\.omp\/rules\/\1\.md`\)/gm)]
+		const listed = [...agents.matchAll(/^- `([a-z0-9-]+)` \(`\.momo\/rules\/\1\.md`\)/gm)]
 			.map(match => match[1])
 			.sort();
 		expect(listed).toEqual(ruleNames);

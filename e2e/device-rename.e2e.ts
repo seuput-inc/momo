@@ -45,7 +45,7 @@ async function shoot(instance: RemoteInstance, name: string): Promise<void> {
 
 test("renames the host from the device, the host itself and the device from the host", async () => {
 	test.setTimeout(240_000);
-	const parent = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-device-rename-")));
+	const parent = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "momo-device-rename-")));
 	let host: RemoteInstance | undefined;
 	let client: RemoteInstance | undefined;
 	try {

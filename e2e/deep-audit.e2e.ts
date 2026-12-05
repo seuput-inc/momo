@@ -773,7 +773,7 @@ async function runAudit(
 	body: (session: AuditSession, evidence: DeepAuditEvidence) => Promise<void>,
 ): Promise<void> {
 	test.setTimeout(600_000);
-	const profile = await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-deep-audit-"));
+	const profile = await fs.mkdtemp(path.join(os.tmpdir(), "momo-deep-audit-"));
 	const project = path.join(profile, "project");
 	const desktop = path.join(profile, "desktop");
 	const agent = path.join(profile, "agent");

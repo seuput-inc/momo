@@ -10,7 +10,7 @@ import { dirname, join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { type LocateInputs, locateTailscale } from "./locate";
 
-const dir = mkdtempSync(join(tmpdir(), "omp-gui-tailscale-locate-"));
+const dir = mkdtempSync(join(tmpdir(), "momo-tailscale-locate-"));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
 
 /** An executable file with `text` in it. */

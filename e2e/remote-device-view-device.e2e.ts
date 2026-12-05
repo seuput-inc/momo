@@ -25,7 +25,7 @@ const SECOND_DEVICE = "::1";
 
 test("a device opens a session another device's tab runs on the host, and both work in one omp", async () => {
 	test.setTimeout(300_000);
-	const parent = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-device-view-")));
+	const parent = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "momo-device-view-")));
 	const apps: RemoteInstance[] = [];
 	try {
 		const hostProfile = await makeRemoteProfile(parent, "host", {

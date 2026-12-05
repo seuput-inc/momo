@@ -527,8 +527,8 @@ describe("after the core process ended", () => {
 describe("code-paired computers", () => {
 	it("keeps a host found on the tailnet, forgets the rest once, and binds a code-paired device on first contact", async () => {
 		const port = await rig.pickPort();
-		const bDir = await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-legacy-b-"));
-		const aDir = await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-legacy-a-"));
+		const bDir = await fs.mkdtemp(path.join(os.tmpdir(), "momo-legacy-b-"));
+		const aDir = await fs.mkdtemp(path.join(os.tmpdir(), "momo-legacy-a-"));
 		dirs.push(bDir, aDir);
 		const hostIdentity = await loadIdentity(bDir);
 		const deviceIdentity = await loadIdentity(aDir);
@@ -576,8 +576,8 @@ describe("code-paired computers", () => {
 		// fallback); after a reboot the PC listens on its tailnet address and the usual port, and Tailscale reports the
 		// LAN address only as the node's endpoint (`CurAddr`), never among its TailscaleIPs.
 		await rig.pickPort();
-		const bDir = await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-legacy-b-"));
-		const aDir = await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-legacy-a-"));
+		const bDir = await fs.mkdtemp(path.join(os.tmpdir(), "momo-legacy-b-"));
+		const aDir = await fs.mkdtemp(path.join(os.tmpdir(), "momo-legacy-a-"));
 		dirs.push(bDir, aDir);
 		const hostIdentity = await loadIdentity(bDir);
 		const deviceIdentity = await loadIdentity(aDir);

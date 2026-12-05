@@ -55,7 +55,7 @@ for (const language of variants(["en", "ko"] as const satisfies readonly Languag
 		test(`figure boxes have one header row in ${language} ${theme}`, async () => {
 			test.setTimeout(180_000);
 			const names = NAMES[language];
-			const profile = await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-figure-header-"));
+			const profile = await fs.mkdtemp(path.join(os.tmpdir(), "momo-figure-header-"));
 			const project = path.join(profile, "project");
 			const desktop = path.join(profile, "desktop");
 			const agent = path.join(profile, "agent");

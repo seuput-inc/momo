@@ -56,7 +56,7 @@ async function activeIs(page: Page, tabId: string): Promise<void> {
 
 test("a computer keeps what it sends to a paired host's tab during a long outage and delivers each once, in order", async () => {
 	test.setTimeout(300_000);
-	const parent = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-remote-outbox-")));
+	const parent = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "momo-remote-outbox-")));
 	const hostPort = await freePort();
 	const proxy = await linkProxy(hostPort);
 	let host: RemoteInstance | null = null;

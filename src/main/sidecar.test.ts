@@ -89,7 +89,7 @@ describe("get_turn_edits through a live sidecar", () => {
 	const prompt = (timestamp: string | number) => ({ role: "user", content: "go", timestamp });
 
 	async function open(fixture: TurnFixture) {
-		const cwd = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-turn-")));
+		const cwd = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "momo-turn-")));
 		const source = new URL("./test-turn-edits-omp.ts", import.meta.url).href;
 		const bin = await writeFakeOmp(cwd, `import ${JSON.stringify(source)};`);
 		const sidecar = createSidecar({ cwd, omp: ompAt(bin), bridgeDir: cwd, fresh: true });
@@ -236,7 +236,7 @@ describe("get_turn_edits through a live sidecar", () => {
 
 describe("SidecarManager", () => {
 	it("passes the active session path on a manual restart", async () => {
-		const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-sidecar-"));
+		const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "momo-sidecar-"));
 		const logPath = path.join(tempDir, "argv.json");
 		const sessionPath = path.join(tempDir, "session.jsonl");
 		const binaryPath = await writeFakeOmp(
@@ -264,7 +264,7 @@ describe("SidecarManager", () => {
 	});
 
 	it("runs the omp and its tool at below-normal CPU priority", async () => {
-		const dir = await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-priority-"));
+		const dir = await fs.mkdtemp(path.join(os.tmpdir(), "momo-priority-"));
 		const probe = `const os = require("node:os"); console.log(JSON.stringify({omp: os.getPriority(process.ppid), tool: os.getPriority()}))`;
 		const bin = await writeFakeOmp(
 			dir,
@@ -301,7 +301,7 @@ describe("SidecarManager", () => {
 	])(
 		"configures v2 sidecars with the GUI event filter and host tools (agent control: $hostTools)",
 		async ({ hostTools, extra }) => {
-			const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-sidecar-filter-"));
+			const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "momo-sidecar-filter-"));
 			const commandLog = path.join(tempDir, "commands.json");
 			const binaryPath = await writeFakeOmp(
 				tempDir,
@@ -356,7 +356,7 @@ describe("SidecarManager", () => {
 	);
 
 	it("spawns a chat sidecar with the same full-tool argv as an agent", async () => {
-		const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-sidecar-chat-"));
+		const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "momo-sidecar-chat-"));
 		const logPath = path.join(tempDir, "argv.json");
 		const binaryPath = await writeFakeOmp(
 			tempDir,
@@ -381,7 +381,7 @@ describe("SidecarManager", () => {
 	// formal/tab-session F1: this case once expected the restart to drop the pin as soon as the tab booted, which left
 	// an omp that crashed before naming its session to stock's autoResume (another conversation in a new tab).
 	it("pins autoResume off for a freshly created tab until its omp names a session", async () => {
-		const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-sidecar-fresh-"));
+		const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "momo-sidecar-fresh-"));
 		const logPath = path.join(tempDir, "argv.json");
 		const binaryPath = await writeFakeOmp(
 			tempDir,
@@ -418,7 +418,7 @@ describe("SidecarManager", () => {
 	});
 
 	it("starts a fresh session in its folder when the session's file was never written", async () => {
-		const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-sidecar-unwritten-"));
+		const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "momo-sidecar-unwritten-"));
 		const logPath = path.join(tempDir, "argv.json");
 		const binaryPath = await writeFakeOmp(
 			tempDir,
@@ -449,7 +449,7 @@ describe("SidecarManager", () => {
 	});
 
 	it("opens a stored session only once no other omp owns it, so the session never moves to a new file", async () => {
-		const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-sidecar-owned-"));
+		const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "momo-sidecar-owned-"));
 		const logPath = path.join(tempDir, "argv.json");
 		const sessionPath = path.join(tempDir, "s.jsonl");
 		await fs.writeFile(sessionPath, "{}\n");
@@ -487,7 +487,7 @@ describe("SidecarManager", () => {
 	});
 
 	it("opens nothing on a session another omp keeps owning, says why, and opens it by itself once that omp lets go", async () => {
-		const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-sidecar-held-"));
+		const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "momo-sidecar-held-"));
 		const logPath = path.join(tempDir, "argv.json");
 		const sessionPath = path.join(tempDir, "s.jsonl");
 		await fs.writeFile(sessionPath, "{}\n");
@@ -531,7 +531,7 @@ describe("SidecarManager", () => {
 	});
 
 	it("routes prompt results, settled state, and text-mode command output as dedicated frames", async () => {
-		const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-sidecar-output-"));
+		const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "momo-sidecar-output-"));
 		const binaryPath = await writeFakeOmp(
 			tempDir,
 			`process.stdout.write(JSON.stringify({ type: "ready", protocolVersion: 1, supportedProtocolVersions: [1] }) + "\\n");\nprocess.stdout.write(JSON.stringify({ type: "prompt_result", id: "local-command", agentInvoked: false }) + "\\n");\nprocess.stdout.write(JSON.stringify({ type: "session_settled" }) + "\\n");\nprocess.stdout.write(JSON.stringify({ type: "command_output", text: "Enabled models" }) + "\\n");\n${ANSWERS_COMMANDS}\n`,
@@ -558,7 +558,7 @@ describe("SidecarManager", () => {
 	});
 
 	it("keeps GUI and stock commands separate and delivers agent_end with its entry ids", async () => {
-		const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-sidecar-local-"));
+		const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "momo-sidecar-local-"));
 		const commandLog = path.join(tempDir, "commands.json");
 		const titleLog = path.join(tempDir, "titles.json");
 		const script = [
@@ -730,7 +730,7 @@ describe("SidecarManager", () => {
 	});
 
 	it("tells its listeners the live session's new name when a rename succeeds, as stock's RPC rename does not", async () => {
-		const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-sidecar-rename-"));
+		const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "momo-sidecar-rename-"));
 		const sessionFile = path.join(tempDir, "session.jsonl");
 		// Stock 18.14: `set_session_name` answers success and sends no `session_info_update`.
 		const script = [
@@ -772,7 +772,7 @@ describe("SidecarManager", () => {
 	});
 
 	it("delivers the events omp sent before a response ahead of that response", async () => {
-		const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-sidecar-order-"));
+		const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "momo-sidecar-order-"));
 		const script = [
 			'import { createInterface } from "node:readline";',
 			'import * as net from "node:net";',
@@ -827,7 +827,7 @@ describe("SidecarManager", () => {
 	});
 
 	it("passes the bridge's goal time limit frame on with the agent events, so the window toasts it", async () => {
-		const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-sidecar-goal-limit-"));
+		const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "momo-sidecar-goal-limit-"));
 		const script = [
 			'import { createInterface } from "node:readline";',
 			'import * as net from "node:net";',
@@ -863,7 +863,7 @@ describe("SidecarManager", () => {
 	});
 
 	it("keeps every response behind an agent_end that waits for its entry ids", async () => {
-		const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-sidecar-held-"));
+		const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "momo-sidecar-held-"));
 		const answered = path.join(tempDir, "transcript-answered");
 		const script = [
 			'import * as fs from "node:fs";',
@@ -943,7 +943,7 @@ describe("SidecarManager", () => {
 	});
 
 	it("commits every message a deferred or compacted agent_end left out, with entry ids, in stream order", async () => {
-		const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-sidecar-run-"));
+		const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "momo-sidecar-run-"));
 		// Stock's real order for "Use your todo tool …": run 1 (user prompt, todo/bash/todo/bash) ends,
 		// a todo reminder continues it as run 2, and only run 2's deferred agent_end reaches the wire.
 		const script = [
@@ -1000,7 +1000,7 @@ describe("SidecarManager", () => {
 	});
 
 	it("appends the workspace launch profile flags at spawn, denylist-proof", async () => {
-		const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-sidecar-profile-"));
+		const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "momo-sidecar-profile-"));
 		const workspaceCwd = path.join(tempDir, "workspace");
 		await fs.mkdir(workspaceCwd, { recursive: true });
 		const logPath = path.join(tempDir, "argv.json");
@@ -1053,9 +1053,9 @@ describe("SidecarManager", () => {
 	});
 
 	it("adoptCwd re-roots the reported cwd and plain restarts spawn there", async () => {
-		const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-sidecar-adopt-"));
+		const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "momo-sidecar-adopt-"));
 		// realpath: the spawned process's process.cwd() resolves /var symlinks.
-		const adoptedCwd = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-sidecar-adopted-")));
+		const adoptedCwd = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "momo-sidecar-adopted-")));
 		const logPath = path.join(tempDir, "spawn.json");
 		const binaryPath = await writeFakeOmp(
 			tempDir,
@@ -1085,7 +1085,7 @@ describe("SidecarManager", () => {
 	});
 
 	it("keeps a boot-crashing sidecar in the restart loop instead of a false ready", async () => {
-		const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-sidecar-boot-crash-"));
+		const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "momo-sidecar-boot-crash-"));
 		// Advertises protocol v2 and never answers `negotiate_protocol`, then dies:
 		// teardown rejects the pending negotiation on a generation that is already
 		// gone, which is what used to report "ready" and zero the restart counter.
@@ -1117,7 +1117,7 @@ describe("SidecarManager", () => {
 	}, 15_000);
 
 	it("drops a spawn whose env resolution was superseded by a restart", async () => {
-		const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-sidecar-superseded-"));
+		const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "momo-sidecar-superseded-"));
 		const pidPath = path.join(tempDir, "pids.txt");
 		const binaryPath = await writeFakeOmp(
 			tempDir,
@@ -1157,7 +1157,7 @@ describe("SidecarManager", () => {
 	}, 15_000);
 
 	it("waits for omp (missing or too old) instead of spawning, keeping the reason", async () => {
-		const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-sidecar-noomp-"));
+		const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "momo-sidecar-noomp-"));
 		const statuses: SidecarStatusPayload[] = [];
 		const error = "omp 18.0.0 is too old; this GUI needs omp 18.6.0 or newer. Run `omp update`, then relaunch.";
 		const sidecar = createSidecar({ omp: async () => ({ ok: false, error }), cwd: tempDir });
@@ -1174,7 +1174,7 @@ describe("SidecarManager", () => {
 	});
 
 	it("resumes on the default model when the saved session model cannot be restored at boot", async () => {
-		const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-sidecar-model-"));
+		const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "momo-sidecar-model-"));
 		const logPath = path.join(tempDir, "argv.json");
 		const sessionPath = path.join(tempDir, "session.jsonl");
 		const binaryPath = await writeFakeOmp(
@@ -1220,7 +1220,7 @@ describe("SidecarManager", () => {
 	});
 
 	it("falls back to the crash loop when the default-model respawn fails the same way", async () => {
-		const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-sidecar-model-loop-"));
+		const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "momo-sidecar-model-loop-"));
 		const binaryPath = await writeFakeOmp(
 			tempDir,
 			`process.stderr.write("error: Could not restore model gone/model-x\\n");\nprocess.exit(1);\n`,
@@ -1256,7 +1256,7 @@ describe("SidecarManager", () => {
 	])(
 		"boots on a catalog model when omp %s has no usable model, then drops it once ready",
 		async (_version, stderr) => {
-			const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-sidecar-no-model-"));
+			const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "momo-sidecar-no-model-"));
 			const logPath = path.join(tempDir, "argv.jsonl");
 			const binaryPath = await writeFakeOmp(
 				tempDir,
@@ -1314,7 +1314,7 @@ describe("SidecarManager", () => {
 	it.skipIf(process.platform === "win32")(
 		"diagnoses a boot failure whose stderr lands after the process exited",
 		async () => {
-			const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-sidecar-late-stderr-"));
+			const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "momo-sidecar-late-stderr-"));
 			const binaryPath = await writeFakeOmp(
 				tempDir,
 				[
@@ -1351,7 +1351,7 @@ describe("SidecarManager", () => {
 	);
 
 	it("falls back to the crash loop when the catalog-model respawn has no model either", async () => {
-		const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-sidecar-no-model-loop-"));
+		const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "momo-sidecar-no-model-loop-"));
 		const binaryPath = await writeFakeOmp(
 			tempDir,
 			`process.stderr.write("No models available.\\n");\nprocess.exit(1);\n`,
@@ -1375,7 +1375,7 @@ describe("SidecarManager", () => {
 	}, 15_000);
 
 	it("carries the crashed spawn's stderr into the restart reason and the crash report", async () => {
-		const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-sidecar-stderr-"));
+		const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "momo-sidecar-stderr-"));
 		const binaryPath = await writeFakeOmp(
 			tempDir,
 			`process.stderr.write("dyld: Library not loaded: pi_natives\\n  Referenced by: omp\\n");\nsetTimeout(() => process.exit(4), 120);\n`,
@@ -1412,7 +1412,7 @@ describe("SidecarManager", () => {
 	it.skipIf(process.platform === "win32")(
 		"survives writes to a child that stopped reading stdin (EPIPE)",
 		async () => {
-			const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-sidecar-epipe-"));
+			const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "momo-sidecar-epipe-"));
 			const binaryPath = await writeFakeOmp(
 				tempDir,
 				`import * as fs from "node:fs";\nprocess.stdout.write(JSON.stringify({ type: "ready", protocolVersion: 1, supportedProtocolVersions: [1] }) + "\\n");\nfs.closeSync(0);\nsetInterval(() => {}, 1000);\n`,
@@ -1442,8 +1442,8 @@ describe("SidecarManager", () => {
 	);
 
 	it("holds a fresh tab at starting until its start gate settles, then restarts fresh in the gate's cwd", async () => {
-		const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-sidecar-gate-"));
-		const gatedCwd = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-sidecar-gated-")));
+		const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "momo-sidecar-gate-"));
+		const gatedCwd = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "momo-sidecar-gated-")));
 		const logPath = path.join(tempDir, "spawns.jsonl");
 		// Listens on the bridge address like the real extension, then reports ready.
 		const binaryPath = await writeFakeOmp(
@@ -1508,7 +1508,7 @@ describe("SidecarManager", () => {
 		 * pid being gone.
 		 */
 		async function gracefulOmp(exitOnEnd: boolean) {
-			const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-sidecar-grace-"));
+			const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "momo-sidecar-grace-"));
 			const logPath = path.join(tempDir, "signals.log");
 			const pidPath = path.join(tempDir, "pid");
 			const binaryPath = await writeFakeOmp(
@@ -1634,7 +1634,7 @@ describe("SidecarManager", () => {
 			"still stops the omp when taskkill fails, as it does while WMI, which it walks the process tree through, is down",
 			async () => {
 				const { tempDir, binaryPath, stopped } = await gracefulOmp(true);
-				const fakeBin = await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-taskkill-"));
+				const fakeBin = await fs.mkdtemp(path.join(os.tmpdir(), "momo-taskkill-"));
 				// ping.exe under taskkill's name: `/pid` is a bad option, so it exits 1 and kills nothing.
 				await fs.copyFile(
 					path.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "ping.exe"),
@@ -1660,7 +1660,7 @@ describe("SidecarManager", () => {
 		it.skipIf(process.platform !== "win32")(
 			"reports the omp exited only once the omp itself is gone, not its shim, when taskkill fails",
 			async () => {
-				const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-sidecar-late-"));
+				const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "momo-sidecar-late-"));
 				const pidPath = path.join(tempDir, "pid");
 				const binaryPath = await writeFakeOmp(
 					tempDir,
@@ -1674,7 +1674,7 @@ describe("SidecarManager", () => {
 						"setInterval(() => {}, 1000);",
 					].join("\n"),
 				);
-				const fakeBin = await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-taskkill-"));
+				const fakeBin = await fs.mkdtemp(path.join(os.tmpdir(), "momo-taskkill-"));
 				await fs.copyFile(
 					path.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "ping.exe"),
 					path.join(fakeBin, "taskkill.exe"),
@@ -1708,7 +1708,7 @@ describe("SidecarManager", () => {
 		 * frame names it first).
 		 */
 		async function loggedOmp(options: { onTerm: OnTerm; answers: "always" | "never" | { gate: string } }) {
-			const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-sidecar-life-"));
+			const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "momo-sidecar-life-"));
 			const logPath = path.join(tempDir, "life.log");
 			const config = JSON.stringify({ logPath, ...options });
 			const binaryPath = await writeFakeOmp(
@@ -1845,7 +1845,7 @@ describe("SidecarManager", () => {
 		}, 15_000);
 
 		it("never has more omps starting at once than the start queue allows", async () => {
-			const gate = path.join(os.tmpdir(), `omp-gui-sidecar-gate-${process.pid}-${Date.now()}`);
+			const gate = path.join(os.tmpdir(), `momo-sidecar-gate-${process.pid}-${Date.now()}`);
 			const { tempDir, binaryPath, lines } = await loggedOmp({ onTerm: "exit", answers: { gate } });
 			const queue = { startsAtOnce: 2, startSlotCapMs: 60_000 };
 			const tabs = [0, 1, 2, 3].map(() =>
@@ -1889,7 +1889,7 @@ describe("SidecarManager", () => {
 		}, 20_000);
 
 		it("waits for an omp slow to answer, however long: never stopped, never error, its start place goes to the next tab", async () => {
-			const gate = path.join(os.tmpdir(), `omp-gui-sidecar-slow-${process.pid}-${Date.now()}`);
+			const gate = path.join(os.tmpdir(), `momo-sidecar-slow-${process.pid}-${Date.now()}`);
 			const slow = await loggedOmp({ onTerm: "exit", answers: { gate } });
 			const quick = await loggedOmp({ onTerm: "exit", answers: "always" });
 			// One start at a time, with no cap of the queue's own: only the slow bound lets the second tab start.
@@ -1936,7 +1936,7 @@ describe("SidecarManager", () => {
 		}, 20_000);
 
 		it("a slow start with nothing on stderr shows the omp's own log, and its log line says it printed ready and holds get_state", async () => {
-			const gate = path.join(os.tmpdir(), `omp-gui-sidecar-slowlog-${process.pid}-${Date.now()}`);
+			const gate = path.join(os.tmpdir(), `momo-sidecar-slowlog-${process.pid}-${Date.now()}`);
 			const slow = await loggedOmp({ onTerm: "exit", answers: { gate } });
 			const logLine = "14:15:30 warn model discovery failed for provider provider=llama.cpp";
 			const asked: number[] = [];
@@ -1986,7 +1986,7 @@ describe("SidecarManager", () => {
 		}, 20_000);
 
 		it("says a start waits for its place in the start queue, then starts it", async () => {
-			const gate = path.join(os.tmpdir(), `omp-gui-sidecar-queued-${process.pid}-${Date.now()}`);
+			const gate = path.join(os.tmpdir(), `momo-sidecar-queued-${process.pid}-${Date.now()}`);
 			const held = await loggedOmp({ onTerm: "exit", answers: { gate } });
 			const quick = await loggedOmp({ onTerm: "exit", answers: "always" });
 			const queue = { startsAtOnce: 1, startSlotCapMs: 60_000 };
@@ -2021,7 +2021,7 @@ describe("SidecarManager", () => {
 		}, 20_000);
 
 		it("fails closed with needs_account and spawns nothing when no accountId is bound", async () => {
-			const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-sidecar-unbound-"));
+			const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "momo-sidecar-unbound-"));
 			const omp = vi.fn(async () => ({
 				ok: true as const,
 				runtime: {

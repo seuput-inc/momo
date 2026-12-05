@@ -249,7 +249,7 @@ async function fakeInstall(
 	calls: () => unknown[][];
 	setConfig: (patch: Partial<FakeConfig>) => void;
 }> {
-	const dir = await tempDir("omp-gui-extensions-fake-");
+	const dir = await tempDir("momo-extensions-fake-");
 	const root = path.join(dir, "node_modules", "@oh-my-pi", "pi-coding-agent");
 	const utils = path.join(dir, "node_modules", "@oh-my-pi", "pi-utils");
 	await fs.mkdir(root, { recursive: true });
@@ -337,7 +337,7 @@ const userScope = (id: string, channel: PluginSelector["channel"] = "npm"): Plug
 
 describe("extensions worker on a fake install", () => {
 	it("shapes the inventory: no credential or environment value, project registries deduplicated, specs classified", async () => {
-		const dir = await tempDir("omp-gui-extensions-home-");
+		const dir = await tempDir("momo-extensions-home-");
 		const projectA = path.join(dir, "projA");
 		const fake = await fakeInstall({
 			marketplaces: [
@@ -683,7 +683,7 @@ describe("extensions worker on a fake install", () => {
 	});
 
 	it("reads a marketplace plugin's latest from the catalog check, and unversioned when the catalog gives none", async () => {
-		const dir = await tempDir("omp-gui-extensions-home-");
+		const dir = await tempDir("momo-extensions-home-");
 		const project = path.join(dir, "proj");
 		const fake = await fakeInstall({
 			projectRegistries: { [project]: "/fake/proj/installed_plugins.json" },
@@ -802,7 +802,7 @@ describe("extensions worker on a fake install", () => {
 	});
 
 	it("upgrades a marketplace plugin with the project registry for project scope", async () => {
-		const dir = await tempDir("omp-gui-extensions-home-");
+		const dir = await tempDir("momo-extensions-home-");
 		const project = path.join(dir, "proj");
 		const registry = "/fake/proj/installed_plugins.json";
 		const fake = await fakeInstall({
@@ -854,7 +854,7 @@ describe("extensions worker on a fake install", () => {
 	});
 
 	it("checks a registry skill against its packument and maps a skill that needs approval to a coded outcome", async () => {
-		const dir = await tempDir("omp-gui-extensions-home-");
+		const dir = await tempDir("momo-extensions-home-");
 		const project = path.join(dir, "proj");
 		const fake = await fakeInstall({
 			installedSkills: [
@@ -1037,7 +1037,7 @@ async function realEnv(
 	extraEnv: Record<string, string> = {},
 	agentFiles: Record<string, string> = {},
 ): Promise<RealEnv> {
-	const home = await tempDir("omp-gui-extensions-real-");
+	const home = await tempDir("momo-extensions-real-");
 	const agent = path.join(home, "agent");
 	await fs.mkdir(agent, { recursive: true });
 	for (const [file, text] of Object.entries(agentFiles)) {

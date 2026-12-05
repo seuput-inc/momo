@@ -184,7 +184,7 @@ pub struct Opts {
     pub system_root: String,
     #[serde(default)]
     pub agent_desktop_bundle: Option<String>,
-    /// Momo's bundled `omp-builtin` root (`resources/omp-builtin`): canonical built-in default skill packs.
+    /// Momo's bundled `momo-builtin` root (`resources/momo-builtin`): canonical built-in default skill packs.
     #[serde(default)]
     pub builtin_dir: Option<String>,
     #[serde(default)]

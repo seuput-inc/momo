@@ -389,7 +389,7 @@ mod tests {
     fn a_socket_path_is_short_and_one_per_user_data_folder() {
         let tmp = Path::new("/var/folders/xx/yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy/T");
         let long = Path::new(
-            "/var/folders/xx/yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy/T/momo-run-1234-abcdef/omp-gui-smoke-abcdef/desktop",
+            "/var/folders/xx/yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy/T/momo-run-1234-abcdef/momo-smoke-abcdef/desktop",
         );
         let path = unix_socket_path(long, tmp, "shell");
         assert!(path.starts_with(tmp));

@@ -14,7 +14,7 @@ import {
 /** A launch with every extension, setting and origin there is. */
 const FULL: OmpLaunch = {
 	open: "new",
-	bridge: { dir: "/bridge", address: "/tmp/omp-gui-1.sock" },
+	bridge: { dir: "/bridge", address: "/tmp/momo-bridge-1.sock" },
 	builtin: {
 		args: ["-e", "/builtin"],
 		// sidecar-factory.ts `builtinMcp` with every pack and memory on, agent-desktop mounted, and the MCP hub's address.

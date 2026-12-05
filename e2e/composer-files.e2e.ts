@@ -21,7 +21,7 @@ async function launch(
 	language: Language,
 	theme: Theme,
 ): Promise<{ app: ElectronApplication; page: Page; profile: string; project: string }> {
-	const profile = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-composer-files-")));
+	const profile = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "momo-composer-files-")));
 	const project = path.join(profile, "project");
 	const desktop = path.join(profile, "desktop");
 	const agent = path.join(profile, "agent");

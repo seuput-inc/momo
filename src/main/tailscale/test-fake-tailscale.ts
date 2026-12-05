@@ -368,7 +368,7 @@ function startRelay(): Promise<Relay> {
 	server.unref();
 	server.once("error", reject);
 	server.listen(0, "127.0.0.1", () => {
-		const dir = mkdtempSync(join(tmpdir(), "omp-gui-fake-tailscale-"));
+		const dir = mkdtempSync(join(tmpdir(), "momo-fake-tailscale-"));
 		process.once("exit", () => rmSync(dir, { recursive: true, force: true }));
 		const script = join(dir, "relay.cjs");
 		writeFileSync(script, RELAY);

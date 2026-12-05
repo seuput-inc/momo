@@ -24,7 +24,7 @@ import {
 
 test("a host's window says when a paired device's session waits on that device while it is away, once, until it is back", async () => {
 	test.setTimeout(240_000);
-	const parent = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-host-wait-")));
+	const parent = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "momo-host-wait-")));
 	const hostPort = await freePort();
 	const proxy = await linkProxy(hostPort);
 	let host: RemoteInstance | undefined;

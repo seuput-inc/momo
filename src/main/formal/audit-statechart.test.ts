@@ -10,7 +10,7 @@ import path from "node:path";
 import { afterAll, beforeEach, describe, expect, it } from "vitest";
 import { inBun } from "./in-bun";
 
-const SKILL = path.join(__dirname, "../../../resources/omp-builtin/formal/skills/momo-formal-verify");
+const SKILL = path.join(__dirname, "../../../resources/momo-builtin/formal/skills/momo-formal-verify");
 const STATECHART = path.join(SKILL, "scripts/statechart");
 const REAL = process.env.OMP_GUI_REAL_FORMAL === "1";
 const CACHE = process.env.MOMO_FORMAL_CACHE ?? path.join(os.tmpdir(), "formal-cache");

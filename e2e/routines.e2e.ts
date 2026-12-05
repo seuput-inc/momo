@@ -52,7 +52,7 @@ async function start(): Promise<void> {
 }
 
 test.beforeEach(async () => {
-	profile = await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-routines-"));
+	profile = await fs.mkdtemp(path.join(os.tmpdir(), "momo-routines-"));
 	dirs = {
 		project: path.join(profile, "project"),
 		desktop: path.join(profile, "desktop"),

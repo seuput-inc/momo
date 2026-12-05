@@ -1,7 +1,7 @@
 /**
  * pstack's always-on prompt section, pure half: which text (if any) a session gets. The wiring is in
  * ./pstack.ts, the static texts in ./pstack-text.ts (generated from the built-in pack), the pack itself is
- * `resources/omp-builtin/pstack/`.
+ * `resources/momo-builtin/pstack/`.
  *
  * Off (no text) for: the switch off or a project-less chat session (main sets `OMP_GUI_PSTACK=0`) and every subagent
  * (they get the `pstack-agent` wrapper). Autopilot sessions get the condensed section instead: its protocol and HARD

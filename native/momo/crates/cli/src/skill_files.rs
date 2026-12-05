@@ -136,7 +136,7 @@ mod tests {
     use super::*;
     use std::fs;
 
-    const PARTS: &[&str] = &["resources", "omp-builtin", "skills"];
+    const PARTS: &[&str] = &["resources", "momo-builtin", "skills"];
 
     /// A link at `link` to the folder `target`, or false where this account may not make one (Windows without
     /// Developer Mode; `scripts/build-native.test.ts` covers a junction there, which needs no right).
@@ -207,7 +207,7 @@ mod tests {
     fn a_skills_folder_that_is_a_link_out_of_the_checkout_is_refused() {
         let (base, checkout, outside) = checkout("root");
         let result = std::panic::catch_unwind(|| {
-            let builtin = checkout.join("resources").join("omp-builtin");
+            let builtin = checkout.join("resources").join("momo-builtin");
             let skills = builtin.join("skills");
             fs::remove_dir_all(&skills).unwrap();
             if !link_folder(&outside, &skills) {

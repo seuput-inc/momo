@@ -29,7 +29,7 @@ async function launch(
 	theme: Theme,
 	env: Record<string, string>,
 ): Promise<{ app: ElectronApplication; page: Page; profile: string }> {
-	const profile = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-usage-resume-")));
+	const profile = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "momo-usage-resume-")));
 	const project = path.join(profile, "project");
 	const desktop = path.join(profile, "desktop");
 	const agent = path.join(profile, "agent");

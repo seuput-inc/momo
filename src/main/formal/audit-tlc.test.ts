@@ -12,28 +12,28 @@ import {
 	isolateProperties,
 	overrideConstants,
 	parseCfg,
-} from "../../../resources/omp-builtin/formal/skills/momo-formal-verify/scripts/lib/cfg";
+} from "../../../resources/momo-builtin/formal/skills/momo-formal-verify/scripts/lib/cfg";
 import {
 	extractTags,
 	formatTag,
 	indexDefinitions,
 	tagsFor,
-} from "../../../resources/omp-builtin/formal/skills/momo-formal-verify/scripts/lib/code-tags";
-import { judge } from "../../../resources/omp-builtin/formal/skills/momo-formal-verify/scripts/lib/matrix";
+} from "../../../resources/momo-builtin/formal/skills/momo-formal-verify/scripts/lib/code-tags";
+import { judge } from "../../../resources/momo-builtin/formal/skills/momo-formal-verify/scripts/lib/matrix";
 import {
 	applyMutation,
 	type Checker,
 	parseMutations,
 	runMutations,
-} from "../../../resources/omp-builtin/formal/skills/momo-formal-verify/scripts/lib/mutate-core";
+} from "../../../resources/momo-builtin/formal/skills/momo-formal-verify/scripts/lib/mutate-core";
 import {
 	defaultJobs,
 	poolPromises,
-} from "../../../resources/omp-builtin/formal/skills/momo-formal-verify/scripts/lib/pool";
-import { removeTree } from "../../../resources/omp-builtin/formal/skills/momo-formal-verify/scripts/lib/scratch";
-import { parseTlcOutput } from "../../../resources/omp-builtin/formal/skills/momo-formal-verify/scripts/lib/tlc-parse";
+} from "../../../resources/momo-builtin/formal/skills/momo-formal-verify/scripts/lib/pool";
+import { removeTree } from "../../../resources/momo-builtin/formal/skills/momo-formal-verify/scripts/lib/scratch";
+import { parseTlcOutput } from "../../../resources/momo-builtin/formal/skills/momo-formal-verify/scripts/lib/tlc-parse";
 
-const SKILL = path.join(__dirname, "../../../resources/omp-builtin/formal/skills/momo-formal-verify");
+const SKILL = path.join(__dirname, "../../../resources/momo-builtin/formal/skills/momo-formal-verify");
 const REAL = process.env.OMP_GUI_REAL_FORMAL === "1";
 const CACHE = process.env.MOMO_FORMAL_CACHE ?? path.join(os.tmpdir(), "formal-cache");
 const temp = fs.mkdtempSync(path.join(os.tmpdir(), "formal-audit-tlc-"));

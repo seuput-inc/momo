@@ -155,7 +155,7 @@ function checkKeepAnchors(absRoot: string, files: readonly string[], findings: A
 	}
 
 	// 2. Formal toolchain.json must keep pointing to external companion repo seuput-inc/ompdesk-formal-tools.
-	const toolchainPath = "resources/omp-builtin/formal/skills/momo-formal-verify/assets/toolchain.json";
+	const toolchainPath = "resources/momo-builtin/formal/skills/momo-formal-verify/assets/toolchain.json";
 	if (fileSet.has(toolchainPath)) {
 		const text = fs.readFileSync(path.join(absRoot, toolchainPath), "utf8");
 		if (!text.includes("seuput-inc/ompdesk-formal-tools")) {

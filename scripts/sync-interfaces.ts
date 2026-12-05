@@ -1,6 +1,6 @@
 /**
  * Copies Jakub Krehel's interface skills (https://github.com/jakubkrehel/skills, MIT) at the pin in
- * `resources/omp-builtin/interfaces/interfaces-config.json` into `resources/omp-builtin/interfaces/skills/`, unmodified:
+ * `resources/momo-builtin/interfaces/interfaces-config.json` into `resources/momo-builtin/interfaces/skills/`, unmodified:
  * every Markdown file of each skill the pin's `curation.kept` names. Upstream's `agents/openai.yaml` (Codex metadata)
  * is never copied; any other file, an executable or a symlink fails the sync, and so does an upstream skill the
  * curation neither keeps nor excludes. `bun run sync:interfaces` (`INTERFACES_SRC=<clone>` uses a local clone);
@@ -11,7 +11,7 @@ import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import config from "../resources/omp-builtin/interfaces/interfaces-config.json" with { type: "json" };
+import config from "../resources/momo-builtin/interfaces/interfaces-config.json" with { type: "json" };
 import { withoutGitSelectors } from "../src/shared/git-env";
 import { assertMitLicense } from "./sync-ponytail";
 
@@ -57,7 +57,7 @@ export function syncInterfaces(source: string, root: string, { commit, version, 
 	}
 	const gone = [...kept, ...Object.keys(curation.excluded)].filter(skill => !seen.has(skill));
 	if (gone.length) throw new Error(`Curated skills missing upstream: ${gone.join(", ")}`);
-	const pack = join(root, "resources/omp-builtin/interfaces");
+	const pack = join(root, "resources/momo-builtin/interfaces");
 	rmSync(join(pack, "skills"), { recursive: true, force: true });
 	const hashes: Record<string, string> = { LICENSE: createHash("sha256").update(license).digest("hex") };
 	writeFileSync(join(root, "LICENSES/MIT-interfaces.txt"), license);

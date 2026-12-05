@@ -30,7 +30,7 @@ let record: string;
 let errors: string[];
 
 async function launch(language: "en" | "ko"): Promise<void> {
-	profile = await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-desktop-slot-"));
+	profile = await fs.mkdtemp(path.join(os.tmpdir(), "momo-desktop-slot-"));
 	const project = path.join(profile, "project");
 	const desktop = path.join(profile, "desktop");
 	const agent = path.join(profile, "agent");

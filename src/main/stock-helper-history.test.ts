@@ -15,7 +15,7 @@ afterEach(async () => {
 
 /** A stock install whose `HistoryStorage` keeps rows in a file and whose session scan runs until `release` exists. */
 async function install(rows: Array<{ prompt: string; cwd?: string }>) {
-	const dir = await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-helper-history-"));
+	const dir = await fs.mkdtemp(path.join(os.tmpdir(), "momo-helper-history-"));
 	tempDirs.push(dir);
 	const root = path.join(dir, "node_modules", "@oh-my-pi", "pi-coding-agent");
 	await fs.mkdir(root, { recursive: true });

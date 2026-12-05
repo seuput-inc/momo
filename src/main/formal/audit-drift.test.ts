@@ -12,18 +12,18 @@ import {
 	findSymbolSpans,
 	parseCover,
 	rangeChanges,
-} from "../../../resources/omp-builtin/formal/skills/momo-formal-verify/scripts/lib/covers";
+} from "../../../resources/momo-builtin/formal/skills/momo-formal-verify/scripts/lib/covers";
 import {
 	checkDrift,
 	hasUncommitted,
 	stampDigest,
-} from "../../../resources/omp-builtin/formal/skills/momo-formal-verify/scripts/lib/drift";
+} from "../../../resources/momo-builtin/formal/skills/momo-formal-verify/scripts/lib/drift";
 import {
 	parseGraph,
 	renderGraphSvg,
-} from "../../../resources/omp-builtin/formal/skills/momo-formal-verify/scripts/lib/graph-svg";
-import { parseManifest } from "../../../resources/omp-builtin/formal/skills/momo-formal-verify/scripts/lib/manifest";
-import { renderReport } from "../../../resources/omp-builtin/formal/skills/momo-formal-verify/scripts/lib/report-render";
+} from "../../../resources/momo-builtin/formal/skills/momo-formal-verify/scripts/lib/graph-svg";
+import { parseManifest } from "../../../resources/momo-builtin/formal/skills/momo-formal-verify/scripts/lib/manifest";
+import { renderReport } from "../../../resources/momo-builtin/formal/skills/momo-formal-verify/scripts/lib/report-render";
 import {
 	type ModelResult,
 	matrixForTier,
@@ -31,9 +31,9 @@ import {
 	parseArgs,
 	stampModels,
 	summarize,
-} from "../../../resources/omp-builtin/formal/skills/momo-formal-verify/scripts/verify-all";
+} from "../../../resources/momo-builtin/formal/skills/momo-formal-verify/scripts/verify-all";
 
-const SKILL = path.join(__dirname, "../../../resources/omp-builtin/formal/skills/momo-formal-verify");
+const SKILL = path.join(__dirname, "../../../resources/momo-builtin/formal/skills/momo-formal-verify");
 const REAL = process.env.OMP_GUI_REAL_FORMAL === "1";
 const CACHE = process.env.MOMO_FORMAL_CACHE ?? path.join(os.tmpdir(), "formal-cache");
 const temp = fs.mkdtempSync(path.join(os.tmpdir(), "formal-audit-drift-"));

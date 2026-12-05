@@ -20,7 +20,7 @@ afterEach(async () => {
  * session-loader is still mapped, to a module that records being imported.
  */
 async function listingOnlyInstall(rows: Array<{ path: string; firstMessage: string }>) {
-	const dir = await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-helper-"));
+	const dir = await fs.mkdtemp(path.join(os.tmpdir(), "momo-helper-"));
 	tempDirs.push(dir);
 	const root = path.join(dir, "node_modules", "@oh-my-pi", "pi-coding-agent");
 	await fs.mkdir(root, { recursive: true });

@@ -12,7 +12,7 @@ import { cssString, exitApp, launchApp, untilAnswered } from "./harness";
 
 test("a quiet hidden session is released only while memory is short, and comes back with its conversation", async () => {
 	test.setTimeout(120_000);
-	const profile = await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-idle-release-"));
+	const profile = await fs.mkdtemp(path.join(os.tmpdir(), "momo-idle-release-"));
 	const project = path.join(profile, "project");
 	const desktop = path.join(profile, "desktop");
 	const agent = path.join(profile, "agent");

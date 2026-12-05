@@ -23,7 +23,7 @@ afterEach(async () => {
 
 describe.skipIf(!stockRoot)("SessionIndex first prompt", () => {
 	it("lists the first prompt that stock persists after a long xd:// mount notice", async () => {
-		agent = await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-first-prompt-"));
+		agent = await fs.mkdtemp(path.join(os.tmpdir(), "momo-first-prompt-"));
 		await fs.chmod(agent, 0o700);
 		process.env.PI_CODING_AGENT_DIR = agent;
 		const dir = path.join(agent, "sessions");
@@ -63,7 +63,7 @@ describe.skipIf(!stockRoot)("SessionIndex first prompt", () => {
 	// prompt (the fixture had it in front, which the bridge never writes: the read stopped at the prompt and missed it).
 	// The sidebar must tell such a session from a child of a session listed here.
 	it("reports the device the first prompt came from, journaled after it, behind a long notice or not", async () => {
-		agent = await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-first-prompt-"));
+		agent = await fs.mkdtemp(path.join(os.tmpdir(), "momo-first-prompt-"));
 		await fs.chmod(agent, 0o700);
 		process.env.PI_CODING_AGENT_DIR = agent;
 		const dir = path.join(agent, "sessions");
@@ -114,7 +114,7 @@ describe.skipIf(!stockRoot)("SessionIndex first prompt", () => {
 	// settings entries only). Stock's listing reads "(no messages)", which the sidebar took for
 	// content, so the row came back after every delete.
 	it("lists a header-only session with no first message", async () => {
-		agent = await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-first-prompt-"));
+		agent = await fs.mkdtemp(path.join(os.tmpdir(), "momo-first-prompt-"));
 		await fs.chmod(agent, 0o700);
 		process.env.PI_CODING_AGENT_DIR = agent;
 		const dir = path.join(agent, "sessions");
@@ -138,7 +138,7 @@ describe.skipIf(!stockRoot)("SessionIndex first prompt", () => {
 	// An image-only prompt has no text, and after a long mount notice stock's 4 KB prefix also
 	// counts no messages: the row must stay listed, not be taken for an empty session.
 	it("keeps a session whose only prompt is an image behind a long mount notice", async () => {
-		agent = await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-first-prompt-"));
+		agent = await fs.mkdtemp(path.join(os.tmpdir(), "momo-first-prompt-"));
 		await fs.chmod(agent, 0o700);
 		process.env.PI_CODING_AGENT_DIR = agent;
 		const dir = path.join(agent, "sessions");

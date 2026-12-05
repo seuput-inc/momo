@@ -101,7 +101,7 @@ async function seedStoredBot(
 
 test("a bot made on one computer is listed, chatted with and answered on its paired computer, and reads offline", async () => {
 	test.setTimeout(240_000);
-	const parent = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-bots-remote-")));
+	const parent = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "momo-bots-remote-")));
 	const hostPort = await freePort();
 	const proxy = await linkProxy(hostPort);
 	let host: RemoteInstance | null = null;

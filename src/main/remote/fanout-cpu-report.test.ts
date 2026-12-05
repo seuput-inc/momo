@@ -64,7 +64,7 @@ const SCENARIOS = [
 ];
 
 async function record(file: string): Promise<void> {
-	const dir = await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-fanout-"));
+	const dir = await fs.mkdtemp(path.join(os.tmpdir(), "momo-fanout-"));
 	try {
 		const bin = await writeFakeOmp(
 			dir,
@@ -395,7 +395,7 @@ interface Replay {
 async function replay(items: Item[], options: { hashing: boolean; profile?: InspectorSession }): Promise<Replay> {
 	const { profile } = options;
 	// One folder and one clock for every run: the cwd and the times frames carry are the same before and after.
-	const workDir = path.join(os.tmpdir(), "omp-gui-fanout-replay");
+	const workDir = path.join(os.tmpdir(), "momo-fanout-replay");
 	mkdirSync(workDir, { recursive: true });
 	vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"] });
 	vi.setSystemTime(1_760_000_000_000);

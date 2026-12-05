@@ -158,7 +158,7 @@ async function savedSidebar(desktop: string): Promise<{ visible: unknown; groups
 }
 
 test("a collapsed sidebar and two folded projects come back on the first frame after a relaunch", async () => {
-	profile = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-sidebar-memory-")));
+	profile = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "momo-sidebar-memory-")));
 	const project = path.join(profile, "project");
 	const second = path.join(profile, "second");
 	const desktop = path.join(profile, "desktop");

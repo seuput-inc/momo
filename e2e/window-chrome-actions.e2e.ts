@@ -20,7 +20,7 @@ for (const [language, theme] of looks) {
 	test(`${smoke}Windows caption buttons operate the window by keyboard (${language}-${theme})`, async () => {
 		test.skip(process.platform !== "win32", "Windows caption buttons");
 		test.setTimeout(120_000);
-		const profile = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-chrome-actions-")));
+		const profile = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "momo-chrome-actions-")));
 		const [project, desktop, agent] = ["project", "desktop", "agent"].map(name => path.join(profile, name));
 		await Promise.all([fs.mkdir(project), fs.mkdir(desktop), fs.mkdir(agent)]);
 		await fs.writeFile(

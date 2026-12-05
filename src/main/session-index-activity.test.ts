@@ -24,7 +24,7 @@ const DAY = 24 * 60 * 60 * 1000;
 const iso = (ms: number) => new Date(ms).toISOString();
 
 async function sessionsRoot(): Promise<{ dir: string; project: string }> {
-	agent = await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-activity-"));
+	agent = await fs.mkdtemp(path.join(os.tmpdir(), "momo-activity-"));
 	await fs.chmod(agent, 0o700);
 	process.env.PI_CODING_AGENT_DIR = agent;
 	const dir = path.join(agent, "sessions");

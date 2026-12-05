@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 const STATECHART = join(
 	process.cwd(),
 	"resources",
-	"omp-builtin",
+	"momo-builtin",
 	"formal",
 	"skills",
 	"momo-formal-verify",

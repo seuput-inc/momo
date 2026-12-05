@@ -19,7 +19,7 @@ let errors: string[];
 let main: string;
 
 test.beforeEach(async () => {
-	profile = await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-agent-wait-wake-"));
+	profile = await fs.mkdtemp(path.join(os.tmpdir(), "momo-agent-wait-wake-"));
 	const project = path.join(profile, "project");
 	const desktop = path.join(profile, "desktop");
 	const agent = path.join(profile, "agent");

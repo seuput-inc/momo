@@ -60,7 +60,7 @@ async function dragTo(page: Page, from: string, to: string, release: boolean): P
 for (const { language, theme } of VARIANTS) {
 	test(`reorders the device sections by dragging and keeps the order (${language} ${theme})`, async () => {
 		test.setTimeout(300_000);
-		const parent = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-device-order-")));
+		const parent = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "momo-device-order-")));
 		let host: RemoteInstance | undefined;
 		let client: RemoteInstance | undefined;
 		const shoot = async (name: string) => {
@@ -198,7 +198,7 @@ async function launchProbed(profile: RemoteProfile): Promise<RemoteInstance> {
 
 test("the local rows do not move across the first remote read of a relaunch", async () => {
 	test.setTimeout(240_000);
-	const parent = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-device-order-")));
+	const parent = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "momo-device-order-")));
 	let host: RemoteInstance | undefined;
 	let client: RemoteInstance | undefined;
 	try {
@@ -286,7 +286,7 @@ test("the local rows do not move across the first remote read of a relaunch", as
 
 test("a cached host row survives a stale offline preference delivered before live host state", async () => {
 	test.setTimeout(180_000);
-	const parent = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-offline-pref-")));
+	const parent = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "momo-offline-pref-")));
 	let host: RemoteInstance | undefined;
 	let client: RemoteInstance | undefined;
 	try {
@@ -509,7 +509,7 @@ test("a cached host row survives a stale offline preference delivered before liv
 
 test("the drag chip stays under the pointer while the sidebar list scrolls", async () => {
 	test.setTimeout(240_000);
-	const parent = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-device-order-")));
+	const parent = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "momo-device-order-")));
 	let host: RemoteInstance | undefined;
 	let client: RemoteInstance | undefined;
 	try {

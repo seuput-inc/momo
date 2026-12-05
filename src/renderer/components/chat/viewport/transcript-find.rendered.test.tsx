@@ -4,7 +4,7 @@
  * link, inline code, inline code that wraps, a block's edge), the count over rows drawn off screen and the marks in
  * the mounted row must both be exactly the occurrences in the visible text, as an independent reference counts them,
  * and each mark must cover exactly the query's text. Reasoning and tool rows are not a prompt's or a reply's text:
- * their words count and mark nothing (`.omp/rules/composer.md` › Find).
+ * their words count and mark nothing (`.momo/rules/composer.md` › Find).
  */
 import { DOMParser, parseHTML } from "linkedom";
 import { act } from "react";

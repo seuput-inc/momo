@@ -101,7 +101,7 @@ async function openRemoteSettings(page: Page): Promise<void> {
 
 test("@smoke connects two computers over the tailnet with no code, runs a prompt on the host, and shows the link drop", async () => {
 	test.setTimeout(180_000);
-	const profile = await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-remote-"));
+	const profile = await fs.mkdtemp(path.join(os.tmpdir(), "momo-remote-"));
 	const port = await freePort();
 	// A port this test holds stands in for B's sign-in callback port taken on A's loopback (sign-in-relay.ts).
 	const taken = net.createServer();
@@ -327,7 +327,7 @@ test("@smoke connects two computers over the tailnet with no code, runs a prompt
 
 test("refuses a login the host does not allow and a blocked node, finds a host on its next port, and keeps code-paired computers found on the tailnet", async () => {
 	test.setTimeout(240_000);
-	const parent = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-tailnet-")));
+	const parent = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "momo-tailnet-")));
 	let host: RemoteInstance | null = null;
 	let client: RemoteInstance | null = null;
 	// B's first port is taken by another program: B takes the next one, and A still finds it.

@@ -1,7 +1,7 @@
 //! Runtime check and automatic update of Momo's built-in default skill packs (`ext::builtin_packs`).
 //!
 //! Each canonical pack listed in `<builtinDir>/builtin-packs.json` checks Momo's verified, curated pack
-//! manifest (`resources/omp-builtin/<id>/<id>-manifest.json` on the configured repository branch), verifies
+//! manifest (`resources/momo-builtin/<id>/<id>-manifest.json` on the configured repository branch), verifies
 //! every file's SHA-256 digest, and atomically installs newer copies into `<userData>/builtin-skill-packs/<id>/`
 //! without any AI review gate (Owner Policy #63) and without touching user account-folder skills (`~/.agents`,
 //! `~/.claude`, `~/.omp/agent/skills`).

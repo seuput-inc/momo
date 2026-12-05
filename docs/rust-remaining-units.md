@@ -29,7 +29,7 @@ A unit is complete when its production caller uses Rust, its previous host imple
 
 ## Historical inventory at `b0c90dd3`
 
-Status 12 Nov 2026, read from `main` at `b0c90dd3`. Units 1, 2a–2i, 3a–3d and 4a–4c are on `main`; 4d (GitHub sign-in) and 4e (routines) are running. This document cuts what is left of the scope below into units for the strangler in `.omp/rules/native-rust.md`. It was made by reading and counting only: nothing was built or run. Every count is measured (Appendix A says how). A claim this document could not check by reading is marked **[not determined]**.
+Status 12 Nov 2026, read from `main` at `b0c90dd3`. Units 1, 2a–2i, 3a–3d and 4a–4c are on `main`; 4d (GitHub sign-in) and 4e (routines) are running. This document cuts what is left of the scope below into units for the strangler in `.momo/rules/native-rust.md`. It was made by reading and counting only: nothing was built or run. Every count is measured (Appendix A says how). A claim this document could not check by reading is marked **[not determined]**.
 
 Scope: `src/main/remote/**`, `src/main/web/**`, `src/main/ai-memory/**`, `src/main/agent-control/**`, `src/main/setup/**`, `src/main/cli-tools/**`, the hubs (`sidecar*.ts`, `turn-resume*.ts`, `autopilot*.ts`) and the root files over 300 lines that reach no Electron at runtime (`schedules.ts`, `models-config.ts`, `omp-processes.ts`, `agent-browsers.ts`, `model-setup-runner.ts`, `desktop-slot.ts`, `i18n-text.ts`, `omp-runtime.ts`, `updater-state.ts`), plus `workspace-search.ts` (71 lines, named in the order). 147 files, 59,062 lines.
 
@@ -274,7 +274,7 @@ That repair path is 4,880 lines.
 
 ### 3.1 What every unit shares on the Rust side
 
-Each unit adds a module folder under `crates/core/src/`, one `register` line in `server.rs` and one `mod` line in `lib.rs` (trivial conflicts, a rebase fixes them). Real conflicts come from: `Cargo.toml`/`Cargo.lock` and `LICENSES/momo-native-dependencies.txt` (any two units that add crates), `sys.rs` (5a's process times, 6a's job and process group, R1's random bytes), `run.rs` (5c, 6b, 7d run processes through `Exec`), `main.rs` (6a's mode), the ledger in `.omp/rules/native-rust.md` (every unit appends) and the `mac-native` list in the workflows (a workflow change goes in its own commit before a release commit, AGENTS.md › Release). `server.rs`, `run.rs`, `sys.rs` and `main.rs` are covered whole by `repo-lock-core`, so two units touching them both re-run its verification.
+Each unit adds a module folder under `crates/core/src/`, one `register` line in `server.rs` and one `mod` line in `lib.rs` (trivial conflicts, a rebase fixes them). Real conflicts come from: `Cargo.toml`/`Cargo.lock` and `LICENSES/momo-native-dependencies.txt` (any two units that add crates), `sys.rs` (5a's process times, 6a's job and process group, R1's random bytes), `run.rs` (5c, 6b, 7d run processes through `Exec`), `main.rs` (6a's mode), the ledger in `.momo/rules/native-rust.md` (every unit appends) and the `mac-native` list in the workflows (a workflow change goes in its own commit before a release commit, AGENTS.md › Release). `server.rs`, `run.rs`, `sys.rs` and `main.rs` are covered whole by `repo-lock-core`, so two units touching them both re-run its verification.
 
 ### 3.2 Waves (waves 1 and 2 as landed; the rest runs as the batches of §3.4)
 
@@ -321,7 +321,7 @@ Before the shell is swapped, each hub unit adds a pipe hop to every command it s
 
 ### 3.4 Batches (from 12 Nov 2026)
 
-The owner's call: the units above move in batches, one session per batch, checked once before the batch lands (`.omp/rules/native-rust.md` › Batches). Waves 1 and 2 landed unit by unit (5a, 5b, 5c, 5d, 6a, 7a; 6b finishing). What remains, in order:
+The owner's call: the units above move in batches, one session per batch, checked once before the batch lands (`.momo/rules/native-rust.md` › Batches). Waves 1 and 2 landed unit by unit (5a, 5b, 5c, 5d, 6a, 7a; 6b finishing). What remains, in order:
 
 | Batch | Units | Needs | Runs beside |
 |---|---|---|---|

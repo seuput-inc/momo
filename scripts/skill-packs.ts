@@ -38,7 +38,7 @@ interface Pack {
 
 const PACKAGING_TESTS = ["src/main/packaging-config.test.ts", "src/renderer/lib/command-registry-coverage.test.ts"];
 /**
- * The built-in formal-verification skill (resources/omp-builtin/formal) is no pack's, so no bump rewrites it; these
+ * The built-in formal-verification skill (resources/momo-builtin/formal) is no pack's, so no bump rewrites it; these
  * keep any pack's bump from undoing it: a rival skill, a link to the pstack skills it replaced, its routing dropped,
  * or stock no longer listing it next to the bumped pack (the stock test needs omp, which the bump job installs).
  */
@@ -70,14 +70,14 @@ const BuiltinPackManifest = z.object({
 		.min(1),
 });
 
-const BUILTIN_ROOT = path.join(ROOT, "resources/omp-builtin");
+const BUILTIN_ROOT = path.join(ROOT, "resources/momo-builtin");
 
 const PACKS: Pack[] = BuiltinPackManifest.parse(
 	JSON.parse(fs.readFileSync(path.join(BUILTIN_ROOT, "builtin-packs.json"), "utf8")),
 ).packs.map(entry => ({
 	name: entry.id,
 	writes: entry.writes,
-	config: path.posix.join("resources/omp-builtin", entry.config),
+	config: path.posix.join("resources/momo-builtin", entry.config),
 	repo: entry.repo,
 	paths: entry.paths,
 	versionFile: entry.versionFile,

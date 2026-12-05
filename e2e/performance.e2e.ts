@@ -16,7 +16,7 @@ test("bounded history rendering and input responsiveness across 5k, 20k and 50k 
 	for (const count of [5_000, 20_000, 50_000])
 		for (let run = 0; run < 3; run++)
 			for (const subject of run % 2 ? [...roots].reverse() : roots) {
-				const profile = await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-perf-"));
+				const profile = await fs.mkdtemp(path.join(os.tmpdir(), "momo-perf-"));
 				const project = path.join(profile, "project"),
 					desktop = path.join(profile, "desktop"),
 					agent = path.join(profile, "agent");

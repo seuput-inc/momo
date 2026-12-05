@@ -10,7 +10,7 @@ import {
 	indexDefinitions,
 	parseTagLine,
 	tagsFor,
-} from "../../../resources/omp-builtin/formal/skills/momo-formal-verify/scripts/lib/code-tags";
+} from "../../../resources/momo-builtin/formal/skills/momo-formal-verify/scripts/lib/code-tags";
 
 const temp = fs.mkdtempSync(path.join(os.tmpdir(), "formal-tags-"));
 afterAll(() => fs.rmSync(temp, { recursive: true, force: true }));

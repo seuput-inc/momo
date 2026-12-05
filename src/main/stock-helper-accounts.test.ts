@@ -50,7 +50,7 @@ async function ask(
 }
 
 async function fakeInstall(sdk: string | null): Promise<{ root: string; closed: string }> {
-	const dir = await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-accounts-"));
+	const dir = await fs.mkdtemp(path.join(os.tmpdir(), "momo-accounts-"));
 	tempDirs.push(dir);
 	const root = path.join(dir, "node_modules", "@oh-my-pi", "pi-coding-agent");
 	await fs.mkdir(root, { recursive: true });
@@ -120,7 +120,7 @@ export async function discoverAuthStorage() {
 const realRoot = path.join(os.homedir(), ".bun", "install", "global", "node_modules", "@oh-my-pi", "pi-coding-agent");
 describe.skipIf(!existsSync(path.join(realRoot, "package.json")))("the real stock omp", () => {
 	it("reads the providers of a throwaway agent dir's agent.db, and never the user's", async () => {
-		const agentDir = await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-accounts-real-"));
+		const agentDir = await fs.mkdtemp(path.join(os.tmpdir(), "momo-accounts-real-"));
 		tempDirs.push(agentDir);
 		const env = { PI_CODING_AGENT_DIR: agentDir, PI_CONFIG_DIR: "omp-config", OMP_PROFILE: "", PI_PROFILE: "" };
 		const seed = spawnSync(
@@ -145,7 +145,7 @@ auth.close();`,
 	}, 60_000);
 
 	it("counts an agent dir holding only an MCP sign-in as not signed in to any model", async () => {
-		const agentDir = await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-accounts-mcp-"));
+		const agentDir = await fs.mkdtemp(path.join(os.tmpdir(), "momo-accounts-mcp-"));
 		tempDirs.push(agentDir);
 		// No model key from the developer's environment: only PATH and a private HOME, and no AWS host's instance role.
 		const base: Record<string, string | undefined> = {

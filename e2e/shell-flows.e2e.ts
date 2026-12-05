@@ -89,7 +89,7 @@ async function launch(
 	theme: string,
 	options: { sessions?: number; real?: boolean } = {},
 ): Promise<Launched> {
-	const profile = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-shell-flows-")));
+	const profile = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "momo-shell-flows-")));
 	const projects = ["project", "website", "api-server"].map(name => path.join(profile, name));
 	const project = projects[0];
 	const desktop = path.join(profile, "desktop");

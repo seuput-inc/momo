@@ -33,7 +33,7 @@ const ompAt = (bin: string) => async (): Promise<OmpResolution> => ({
 async function endingOmp(
 	code: number,
 ): Promise<{ tempDir: string; binaryPath: string; spawns: () => Promise<number> }> {
-	const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-os-shutdown-"));
+	const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "momo-os-shutdown-"));
 	const log = path.join(tempDir, "spawns.txt");
 	const script = path.join(tempDir, "omp.cjs");
 	await fs.writeFile(

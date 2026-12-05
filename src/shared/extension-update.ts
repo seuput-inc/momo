@@ -15,7 +15,7 @@ export type ExtensionKind = (typeof EXTENSION_KINDS)[number];
 
 /**
  * How Momo keeps a row current.
- * - `builtin-pack`: one of Momo's canonical built-in default skill packs (`resources/omp-builtin/builtin-packs.json`),
+ * - `builtin-pack`: one of Momo's canonical built-in default skill packs (`resources/momo-builtin/builtin-packs.json`),
  *   checked against Momo's verified pack snapshots and updated automatically into `<userData>/builtin-skill-packs/`.
  * - `catalog`: a marketplace's catalog, refreshed by stock's `MarketplaceManager.updateMarketplace`.
  * - `marketplace`: a plugin installed from a marketplace, upgraded by stock's `upgradePlugin`.

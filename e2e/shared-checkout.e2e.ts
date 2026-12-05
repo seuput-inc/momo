@@ -24,7 +24,7 @@ const git = (...args: string[]) =>
 	execFileSync("git", ["-c", "user.email=t@t", "-c", "user.name=t", ...args], { cwd: project, encoding: "utf8" });
 
 test.beforeEach(async () => {
-	profile = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-shared-checkout-")));
+	profile = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "momo-shared-checkout-")));
 	record = path.join(profile, "rpc.jsonl");
 	project = path.join(profile, "project");
 	const desktop = path.join(profile, "desktop");

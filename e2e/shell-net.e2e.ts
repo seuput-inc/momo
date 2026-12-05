@@ -19,7 +19,7 @@ const seen: { path: string; authorization?: string; proxyAuthorization?: string 
 const basic = (user: string, password: string) => `Basic ${Buffer.from(`${user}:${password}`).toString("base64")}`;
 
 test.beforeAll(async () => {
-	profile = await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-net-"));
+	profile = await fs.mkdtemp(path.join(os.tmpdir(), "momo-net-"));
 	const project = path.join(profile, "project");
 	const userData = path.join(profile, "desktop");
 	const agent = path.join(profile, "agent");

@@ -44,7 +44,7 @@ async function openUpdates(page: Page, phone: boolean): Promise<void> {
 
 test("the restart countdown shows the same here, on a paired computer and on the phone while a background subagent runs", async () => {
 	test.setTimeout(300_000);
-	const parent = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-update-parity-")));
+	const parent = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "momo-update-parity-")));
 	let host: RemoteInstance | undefined;
 	let client: RemoteInstance | undefined;
 	let proxy: ServeProxy | null = null;

@@ -3189,7 +3189,11 @@ async fn only_the_owner_picks_the_approval_mode_and_skill_projects_a_bots_chats_
     let folder = control.bot_named(&id).unwrap().folder;
     assert_eq!(control.bot_launch_for(&folder)["args"], flags);
     let overlay = std::fs::read_to_string(flags[3].as_str().unwrap()).unwrap();
-    assert!(overlay.contains("skills"), "{overlay}");
+    let overlay: Value = serde_json::from_str(&overlay).unwrap();
+    let dirs = overlay["skills"]["customDirectories"].as_array().unwrap();
+    for kind in [".momo", ".omp"] {
+        assert!(dirs.contains(&json!(Path::new(&repo).join(kind).join("skills"))));
+    }
     assert!(
         control
             .bots_command(json!({ "action": "update", "id": id, "chatApproval": "everything" }))

@@ -7,7 +7,7 @@
 # alone, `native`'s Linux leg among them. Windows packaging, the real-omp e2e
 # and the NSIS/DMG packages stay in release.yml.
 #
-# The queue is managed by the workflow, not by whoever dispatches (.omp/rules/e2e-ci-windows.md › CI › The check
+# The queue is managed by the workflow, not by whoever dispatches (.momo/rules/e2e-ci-windows.md › CI › The check
 # queue): each push branch has one run going and the newest waiting, a dispatch replaces its own older run, `gate`
 # (queue-gate.yml) cancels a commit's second identical run.
 # A push's macOS checks run separately in mac-main.yml so a runner wait does not delay the Linux and Windows verdict.

@@ -38,7 +38,7 @@ function surfaces(page: Page) {
 for (const scheme of ["light", "dark"] as const) {
 	test(`@smoke a new window opens in the saved ${scheme} theme, same as the first`, async () => {
 		test.setTimeout(120_000);
-		const profile = await fs.mkdtemp(path.join(os.tmpdir(), `omp-gui-window-theme-${scheme}-`));
+		const profile = await fs.mkdtemp(path.join(os.tmpdir(), `momo-window-theme-${scheme}-`));
 		const project = path.join(profile, "project");
 		const desktop = path.join(profile, "desktop");
 		const agent = path.join(profile, "agent");

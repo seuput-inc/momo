@@ -1,5 +1,5 @@
 /**
- * Four measured wastes of agent sessions (rules; wiring: waste-guards.ts; `.omp/rules/waste-guards.md`).
+ * Four measured wastes of agent sessions (rules; wiring: waste-guards.ts; `.momo/rules/waste-guards.md`).
  *
  * 1. A `bash` service start whose `ready.log` can never match. Stock watches the service's output for the pattern, and a
  *    command whose stdout goes to a file shows none of it: the call waited the whole `ready.timeout` (5 calls, 55 min in

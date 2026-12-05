@@ -15,7 +15,7 @@ const WARMUP_TIMEOUT_MS = 180_000;
  * its 60 s launch. One app launch here pays it before any test, and its time and runtime are printed.
  */
 async function warmWebView2(): Promise<void> {
-	const profile = await mkdtemp(path.join(os.tmpdir(), "omp-gui-webview2-warmup-"));
+	const profile = await mkdtemp(path.join(os.tmpdir(), "momo-webview2-warmup-"));
 	const world = {
 		project: path.join(profile, "project"),
 		desktop: path.join(profile, "desktop"),

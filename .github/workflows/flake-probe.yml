@@ -4,7 +4,7 @@
 # developer's machine: Playwright `--repeat-each` for an e2e spec (after `bun run build`), `n` separate `vitest run`s
 # for a vitest file (vitest 3 has no repeat flag), retries off, every repeat run to the end. Each OS's job summary
 # holds its passes and failures, the failures per test and the first failure's message. See
-# .omp/rules/e2e-ci-windows.md › Flaky tests.
+# .momo/rules/e2e-ci-windows.md › Flaky tests.
 #
 # Its own workflow, not a ci.yml input: ci.yml's pre-flight jobs run on every dispatch, and its per-ref
 # concurrency would cancel a probe on the next push (or one probe the next). Manual only; inputs reach the
@@ -14,7 +14,7 @@
 # Playwright, which cannot attach to macOS's WKWebView, so `--os all` runs an e2e spec on Windows alone and `--os macos`
 # fails it at once (macOS's app check is scripts/tauri-native-smoke.ts, in mac-checks.yml). A probe is meant to be
 # repeated, so no green run of the same name cancels a new one; an identical dispatch waits for the one running, and a
-# third replaces the waiting one. See .omp/rules/e2e-ci-windows.md › CI › The check queue.
+# third replaces the waiting one. See .momo/rules/e2e-ci-windows.md › CI › The check queue.
 name: flake-probe
 run-name: "flake ${{ inputs.spec }} ×${{ inputs.repeat }} (${{ inputs.os }})"
 

@@ -26,7 +26,7 @@ let main: string;
  * profile counts as already migrated: the one-time agent-power migration would otherwise turn a seeded off back on.
  */
 async function start(prefs: Record<string, unknown> = {}): Promise<void> {
-	profile = await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-agent-app-"));
+	profile = await fs.mkdtemp(path.join(os.tmpdir(), "momo-agent-app-"));
 	const project = path.join(profile, "project");
 	desktop = path.join(profile, "desktop");
 	const agent = path.join(profile, "agent");

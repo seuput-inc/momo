@@ -30,7 +30,7 @@ At no time can both computers run the session, and once the link stays up and bo
 
 | Name | Kind | Source |
 |---|---|---|
-| `AtMostOneRunnable` | invariant | reviewer's request; `.omp/rules/remote-devices.md` › "Handing a session to a paired computer" ("at most one computer can run the session during an outage") |
+| `AtMostOneRunnable` | invariant | reviewer's request; `.momo/rules/remote-devices.md` › "Handing a session to a paired computer" ("at most one computer can run the session during an outage") |
 | `NoCommitAfterAbort` | invariant | `remote/handoff.rs` module doc and `abort` comment ("no part or commit of this id may land after that") |
 | `ExactlyOneRunnable` | liveness | same rules section ("exactly one after it") |
 

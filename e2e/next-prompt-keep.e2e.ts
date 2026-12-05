@@ -26,7 +26,7 @@ interface Launched {
 
 async function launch(options: { profile?: string; latencyMs: number; sessionFiles?: boolean }): Promise<Launched> {
 	const profile =
-		options.profile ?? (await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-next-prompt-keep-"))));
+		options.profile ?? (await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "momo-next-prompt-keep-"))));
 	const project = path.join(profile, "project");
 	const desktop = path.join(profile, "desktop");
 	const agent = path.join(profile, "agent");

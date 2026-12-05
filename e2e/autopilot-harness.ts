@@ -53,7 +53,7 @@ export function git(cwd: string, ...args: string[]): string {
 }
 
 export async function makeApProfile(options: ApProfileOptions = {}): Promise<ApProfile> {
-	const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-autopilot-")));
+	const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "momo-autopilot-")));
 	const project = path.join(root, "project");
 	const remote = path.join(root, "remote.git");
 	const desktop = path.join(root, "desktop");

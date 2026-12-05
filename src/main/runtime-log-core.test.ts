@@ -13,7 +13,7 @@ afterEach(async () => {
 
 describe("runtime crash log", () => {
 	it("persists a renderer failure as one parseable JSONL record with process context", async () => {
-		const dir = await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-runtime-log-"));
+		const dir = await fs.mkdtemp(path.join(os.tmpdir(), "momo-runtime-log-"));
 		tempDirs.push(dir);
 		const filePath = path.join(dir, "nested", "gui-runtime.jsonl");
 
@@ -56,7 +56,7 @@ describe("runtime crash log", () => {
 	});
 
 	it("keeps only bridge-health's unavailable list structured; every other nested detail is dropped", async () => {
-		const dir = await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-runtime-log-"));
+		const dir = await fs.mkdtemp(path.join(os.tmpdir(), "momo-runtime-log-"));
 		tempDirs.push(dir);
 		const filePath = path.join(dir, "gui-runtime.jsonl");
 		const context = { appVersion: "1", platform: "darwin", pid: 1 };
@@ -135,7 +135,7 @@ describe("runtime crash log", () => {
 		"machine-state",
 		"sidebar",
 	])("writes a main-side line under its own source %s, not unknown", async source => {
-		const dir = await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-runtime-log-"));
+		const dir = await fs.mkdtemp(path.join(os.tmpdir(), "momo-runtime-log-"));
 		tempDirs.push(dir);
 		const filePath = path.join(dir, "gui-runtime.jsonl");
 
@@ -159,7 +159,7 @@ describe("a line that repeats", () => {
 	});
 
 	async function logFile(): Promise<string> {
-		const dir = await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-runtime-log-"));
+		const dir = await fs.mkdtemp(path.join(os.tmpdir(), "momo-runtime-log-"));
 		tempDirs.push(dir);
 		return path.join(dir, "gui-runtime.jsonl");
 	}
@@ -248,7 +248,7 @@ describe("a line that repeats", () => {
 
 describe("tailLogLines", () => {
 	async function logWith(content: string): Promise<string> {
-		const dir = await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-log-tail-"));
+		const dir = await fs.mkdtemp(path.join(os.tmpdir(), "momo-log-tail-"));
 		tempDirs.push(dir);
 		const filePath = path.join(dir, "gui-runtime.jsonl");
 		await fs.writeFile(filePath, content);
@@ -267,6 +267,6 @@ describe("tailLogLines", () => {
 	});
 
 	it("is empty for a missing file", async () => {
-		expect(await tailLogLines(path.join(os.tmpdir(), "omp-gui-no-such-log.jsonl"), 5)).toEqual([]);
+		expect(await tailLogLines(path.join(os.tmpdir(), "momo-no-such-log.jsonl"), 5)).toEqual([]);
 	});
 });

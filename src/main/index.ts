@@ -1029,7 +1029,7 @@ const appStartup = app.whenReady().then(async () => {
 		setTimeout(() => requestQuit("command", { detail: "remove from this computer" }), 0);
 		return { removed, app: leaves, terminal };
 	};
-	const builtinDir = join(process.resourcesPath, "omp-builtin");
+	const builtinDir = join(process.resourcesPath, "momo-builtin");
 	// The agent-desktop the app ships (bun run build:agent-desktop); a dev run without it falls back to the managed copy.
 	// OMP_GUI_TEST_AGENT_DESKTOP_BUNDLE (unpacked runs only) points a spec at its own, so it never depends on whether
 	// the checkout ran the build.

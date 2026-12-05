@@ -4,7 +4,7 @@ import path from "node:path";
 
 const SKILL =
 	process.env.FORMAL_SKILL_DIR ??
-	path.join(__dirname, "../../../resources/omp-builtin/formal/skills/momo-formal-verify");
+	path.join(__dirname, "../../../resources/momo-builtin/formal/skills/momo-formal-verify");
 
 let scripts = 0;
 

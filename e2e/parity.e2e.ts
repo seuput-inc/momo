@@ -383,7 +383,7 @@ if (dir) {
 	): Promise<void> => {
 		const fresh = surfaces.length === 1 && surfaces[0]?.parity.session === "start";
 		await fs.mkdir(out, { recursive: true });
-		const parent = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-parity-")));
+		const parent = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "momo-parity-")));
 		// The composer dictation surfaces script the fake omp's speech through this file (e2e/fixture/rpc-ui.ts `voiceScript`).
 		if (!fresh) process.env.OMP_GUI_TEST_VOICE_FILE = path.join(parent, "voice.json");
 		// `session-slow-start` holds the fake omp's `get_state` through this file (e2e/fixture/rpc-ui.ts `startFile`).

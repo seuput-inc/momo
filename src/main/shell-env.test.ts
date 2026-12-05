@@ -369,7 +369,7 @@ else fs.writeFileSync(file, draft);
 
 describe("SidecarManager spawn env", () => {
 	it("injects the shellEnv overlay into the spawned process", async () => {
-		const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-sidecar-env-"));
+		const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "momo-sidecar-env-"));
 		const envPath = path.join(tempDir, "env.json");
 		const binaryPath = await writeFakeOmp(
 			tempDir,
@@ -407,7 +407,7 @@ describe("SidecarManager spawn env", () => {
 	});
 
 	it("passes the reply language as OMP_GUI_REPLY_LANGUAGE, resolved on every spawn", async () => {
-		const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-sidecar-env-"));
+		const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "momo-sidecar-env-"));
 		const envPath = path.join(tempDir, "language.txt");
 		const binaryPath = await writeFakeOmp(
 			tempDir,
@@ -444,7 +444,7 @@ describe("SidecarManager spawn env", () => {
 	});
 
 	it("passes the default browser as OMP_GUI_BROWSER, resolved on every start (an async source included)", async () => {
-		const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-sidecar-env-"));
+		const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "momo-sidecar-env-"));
 		const envPath = path.join(tempDir, "browser.txt");
 		const binaryPath = await writeFakeOmp(
 			tempDir,
@@ -500,7 +500,7 @@ describe("SidecarManager spawn env", () => {
 	// The browser section tells agents to run a bare `ego-browser`; it is found in `~/.local/bin` too, which a login
 	// shell's PATH may lack. The session's PATH must then hold its folder, or the command the section names fails.
 	it("puts ego-browser's folder on the session's PATH, also when the login shell's PATH lacks it", async () => {
-		const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-sidecar-ego-"));
+		const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "momo-sidecar-ego-"));
 		const envPath = path.join(tempDir, "path.txt");
 		const egoDir = path.join(tempDir, "ego-bin");
 		const binaryPath = await writeFakeOmp(
@@ -533,7 +533,7 @@ describe("SidecarManager spawn env", () => {
 	});
 
 	it("spawns omp with OTLP telemetry export off, over whatever the user's environment says", async () => {
-		const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-sidecar-otel-"));
+		const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "momo-sidecar-otel-"));
 		const envPath = path.join(tempDir, "otel.json");
 		const binaryPath = await writeFakeOmp(
 			tempDir,
@@ -566,7 +566,7 @@ describe("SidecarManager spawn env", () => {
 	});
 
 	it("spawns omp with the platform's bun defaults, under whatever the user's environment sets", async () => {
-		const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-sidecar-bun-"));
+		const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "momo-sidecar-bun-"));
 		const envPath = path.join(tempDir, "bun.json");
 		const binaryPath = await writeFakeOmp(
 			tempDir,
@@ -606,7 +606,7 @@ describe("SidecarManager spawn env", () => {
 	});
 
 	it("pushes the current reply language over the gui-bridge on connect and on syncReplyLanguage()", async () => {
-		const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-sidecar-bridge-"));
+		const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "momo-sidecar-bridge-"));
 		const logPath = path.join(tempDir, "bridge.jsonl");
 		const binaryPath = await writeFakeOmp(tempDir, loggingBridgeOmp(logPath));
 		let language: string | undefined = "Korean";
@@ -636,7 +636,7 @@ describe("SidecarManager spawn env", () => {
 	});
 
 	it("reloadExtensions() sends extension_update.reload, then extension_update.reconnect with the names", async () => {
-		const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-sidecar-extreload-"));
+		const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "momo-sidecar-extreload-"));
 		const logPath = path.join(tempDir, "bridge.jsonl");
 		const binaryPath = await writeFakeOmp(tempDir, loggingBridgeOmp(logPath));
 		const sidecar = new SidecarManager({
@@ -671,7 +671,7 @@ describe("SidecarManager spawn env", () => {
 	});
 
 	it("passes the account-rotation mode and ledger at spawn and pushes the mode on connect and on syncAccountRotation()", async () => {
-		const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-sidecar-rotation-"));
+		const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "momo-sidecar-rotation-"));
 		const logPath = path.join(tempDir, "bridge.jsonl");
 		const envPath = path.join(tempDir, "rotation.json");
 		const binaryPath = await writeFakeOmp(
@@ -708,7 +708,7 @@ describe("SidecarManager spawn env", () => {
 	});
 
 	it("passes a set profile as OMP_GUI_USER_PROFILE and pushes it on connect and on syncUserProfile()", async () => {
-		const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-sidecar-profile-"));
+		const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "momo-sidecar-profile-"));
 		const logPath = path.join(tempDir, "bridge.jsonl");
 		const envPath = path.join(tempDir, "profile.txt");
 		const binaryPath = await writeFakeOmp(
@@ -744,7 +744,7 @@ describe("SidecarManager spawn env", () => {
 	});
 
 	it("passes the prompt-suggestion switches as OMP_GUI_NEXT_PROMPT and pushes them on connect and on syncNextPrompt()", async () => {
-		const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-sidecar-next-prompt-"));
+		const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "momo-sidecar-next-prompt-"));
 		const logPath = path.join(tempDir, "bridge.jsonl");
 		const envPath = path.join(tempDir, "next-prompt.txt");
 		const binaryPath = await writeFakeOmp(
@@ -780,7 +780,7 @@ describe("SidecarManager spawn env", () => {
 	});
 
 	it("passes the automatic-title switches as OMP_GUI_AUTO_TITLE, pushes them on connect and on syncAutoTitle(), and reports the user's own no-title environment as suppressed", async () => {
-		const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-sidecar-auto-title-"));
+		const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "momo-sidecar-auto-title-"));
 		const logPath = path.join(tempDir, "bridge.jsonl");
 		const envPath = path.join(tempDir, "auto-title.txt");
 		const binaryPath = await writeFakeOmp(
@@ -841,7 +841,7 @@ describe("SidecarManager spawn env", () => {
 	}, 20_000);
 
 	it('passes the judge-assist switch as OMP_GUI_JUDGE_ASSIST ("1"/"0"), pushes it on connect and on syncJudgeAssist(), and passes nothing without the option', async () => {
-		const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-sidecar-judge-assist-"));
+		const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "momo-sidecar-judge-assist-"));
 		const logPath = path.join(tempDir, "bridge.jsonl");
 		const envPath = path.join(tempDir, "judge-assist.txt");
 		const binaryPath = await writeFakeOmp(
@@ -901,7 +901,7 @@ describe("SidecarManager spawn env", () => {
 	}, 20_000);
 
 	it("passes a chosen delegation strength as OMP_GUI_DELEGATION, read on every spawn, and nothing for default", async () => {
-		const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-sidecar-delegation-"));
+		const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "momo-sidecar-delegation-"));
 		const envPath = path.join(tempDir, "delegation.txt");
 		const binaryPath = await writeFakeOmp(
 			tempDir,
@@ -932,7 +932,7 @@ describe("SidecarManager spawn env", () => {
 	});
 
 	it("never passes on the session variables another Momo session left in the app's or the login shell's environment", async () => {
-		const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-sidecar-inherited-"));
+		const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "momo-sidecar-inherited-"));
 		const envPath = path.join(tempDir, "env.json");
 		const binaryPath = await writeFakeOmp(
 			tempDir,
@@ -979,7 +979,7 @@ describe("SidecarManager spawn env", () => {
 		}
 	});
 	it("gives a tab's omp a scratch folder of its own, named by its tag and made before it starts", async () => {
-		const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-sidecar-scratch-"));
+		const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "momo-sidecar-scratch-"));
 		const envPath = path.join(tempDir, "env.json");
 		const binaryPath = await writeFakeOmp(
 			tempDir,

@@ -1,6 +1,6 @@
 /**
  * Vendor pstack (cursor/plugins `pstack`, MIT, Lauren Tan) at the commit pinned in
- * `resources/omp-builtin/pstack/pstack-config.json` into `resources/omp-builtin/pstack/` and translate its Cursor and
+ * `resources/momo-builtin/pstack/pstack-config.json` into `resources/momo-builtin/pstack/` and translate its Cursor and
  * Claude names to omp and Momo ones. Run after every pin bump:
  *
  *   bun run sync:pstack            copy + translate + regenerate (needs network, or PSTACK_SRC=<clone at the pin>)
@@ -17,11 +17,11 @@ import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import config from "../resources/omp-builtin/pstack/pstack-config.json" with { type: "json" };
+import config from "../resources/momo-builtin/pstack/pstack-config.json" with { type: "json" };
 import { assemblePstackSections, renderTextModule } from "./pstack-section";
 
 const ROOT = path.resolve(import.meta.dir, "..");
-const PACK = path.join(ROOT, "resources/omp-builtin/pstack");
+const PACK = path.join(ROOT, "resources/momo-builtin/pstack");
 const TEXT_MODULE = path.join(ROOT, "resources/gui-bridge/modes/pstack-text.ts");
 const LICENSE_COPY = path.join(ROOT, "LICENSES/MIT-pstack.txt");
 const MANIFEST = path.join(PACK, "pstack-manifest.json");
@@ -347,7 +347,7 @@ const RULES: Rule[] = [
 		"automate-find",
 		/^automate-me\/SKILL\.md$/,
 		/Look recursively for `\.cursor\/skills\/\*\*\/\*-mode\/SKILL\.md` and `~\/\.cursor\/skills\/\*-mode\/SKILL\.md`/,
-		"Look recursively for `.omp/skills/**/*-mode/SKILL.md`, `.agents/skills/**/*-mode/SKILL.md`, `~/.omp/agent/skills/*-mode/SKILL.md` and `~/.agents/skills/*-mode/SKILL.md`",
+		"Look recursively for `.momo/skills/**/*-mode/SKILL.md`, `.omp/skills/**/*-mode/SKILL.md`, `.agents/skills/**/*-mode/SKILL.md`, `~/.omp/agent/skills/*-mode/SKILL.md` and `~/.agents/skills/*-mode/SKILL.md`",
 	),
 	rule(
 		"automate-category",
