@@ -1,5 +1,5 @@
 //! A local lane owns its credential. Dropping it also disconnects every authenticated socket.
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::{LazyLock, Mutex};
 
 use tokio::sync::watch;
@@ -28,6 +28,20 @@ impl SessionToken {
             },
         );
         Ok(Self(token))
+    }
+
+    pub(crate) fn for_backend(
+        tab: Option<&str>,
+        backend: crate::agent::BackendId,
+        env: &mut BTreeMap<String, String>,
+    ) -> std::io::Result<Option<Self>> {
+        env.retain(|key, _| !key.eq_ignore_ascii_case(ENV));
+        let Some(tab) = tab.filter(|_| backend.uses_session_cli()) else {
+            return Ok(None);
+        };
+        let token = Self::issue(tab)?;
+        env.insert(ENV.into(), token.value().into());
+        Ok(Some(token))
     }
 
     pub(crate) fn value(&self) -> &str {

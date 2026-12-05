@@ -6,6 +6,8 @@
 //! run through this module via [`AdapterRegistry`], emitting normalized `sidecar.agentEvent`
 //! payloads and persisting [`ResumeHandle`] across `sidecar.sleep` / `sidecar.wake`.
 
+mod mail;
+
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -50,6 +52,7 @@ pub(super) struct PendingSwitchReply {
 /// Account/backend metadata committed onto [`AgentBackend`] ONLY after a replacement adapter
 /// starts cleanly (R8 P1-8: prevents failed replacement starts from corrupting active account state).
 pub(super) struct CommittedAccountSwitch {
+    pub identity: Option<crate::control::identity::SessionToken>,
     pub account_id: String,
     pub backend: BackendId,
     pub model: String,
@@ -1481,6 +1484,8 @@ const PENDING: &str = "pending";
 
 /// Per-lane multi-backend state held alongside the legacy OMP fields.
 pub(super) struct AgentBackend {
+    pub local_control_tab: Option<String>,
+    mail_notes: Vec<crate::agent::journal::SessionMail>,
     pub(super) accounts_override: Option<Arc<crate::accounts::AccountRegistry>>,
     pub backend: BackendId,
     pub account_id: Option<String>,
@@ -1590,6 +1595,8 @@ impl AgentBackend {
             .unwrap_or_default();
         let title = resume_handle.as_ref().and_then(SessionTitle::of_handle);
         Self {
+            local_control_tab: None,
+            mail_notes: Vec::new(),
             accounts_override: None,
             backend,
             account_id: None,
@@ -1958,6 +1965,9 @@ impl AgentBackend {
         let AgentEvent::TurnFinished { reason, .. } = event else {
             return;
         };
+        if !reason.delivered() {
+            self.restore_mail();
+        }
         if std::mem::take(&mut self.contract_sent) && reason.delivered() {
             self.worker_contract_pending = false;
             self.restamp_worker();
@@ -3116,6 +3126,12 @@ impl AgentBackend {
                     };
                     let mut spec = SessionSpec::new(tab, PathBuf::from(cwd));
                     spec.env.clone_from(&self.control_env);
+                    let identity = crate::control::identity::SessionToken::for_backend(
+                        self.local_control_tab.as_deref(),
+                        target_backend,
+                        &mut spec.env,
+                    )
+                    .map_err(|_| Fault::new("unavailable", "Cannot issue a local session token"))?;
                     spec.backend = Some(target_backend);
                     spec.account_id = Some(target_account_id.clone());
                     spec.model = Some(model_id.clone());
@@ -3151,6 +3167,7 @@ impl AgentBackend {
                         }
                     });
                     let committed = CommittedAccountSwitch {
+                        identity,
                         account_id: target_account_id.clone(),
                         backend: target_backend,
                         model: model_id,
@@ -3379,13 +3396,18 @@ impl AgentBackend {
                         .resume_handle
                         .as_ref()
                         .map_or(tab, |h| h.native_id.as_str());
-                    self.transcript.record_user_message(
-                        scope,
-                        &text,
-                        &attachments,
-                        Some(turn.0),
-                        now_ms,
-                    );
+                    if !self.transcript.history.iter().any(|m| {
+                        m["customType"] == "momo.mail"
+                            && m["entryId"].as_str() == parsed["turnId"].as_str()
+                    }) {
+                        self.transcript.record_user_message(
+                            scope,
+                            &text,
+                            &attachments,
+                            Some(turn.0),
+                            now_ms,
+                        );
+                    }
                     let _ = inbox.send(super::lane::Msg::AgentEvent {
                         generation,
                         turn_gen: Some(turn.0),
@@ -3447,13 +3469,18 @@ impl AgentBackend {
                             .as_ref()
                             .map_or(tab, |h| h.native_id.as_str())
                             .to_owned();
-                        self.transcript.record_user_message(
-                            &session_scope,
-                            &text,
-                            &attachments,
-                            Some(turn_gen),
-                            now_ms,
-                        );
+                        if !self.transcript.history.iter().any(|m| {
+                            m["customType"] == "momo.mail"
+                                && m["entryId"].as_str() == parsed["turnId"].as_str()
+                        }) {
+                            self.transcript.record_user_message(
+                                &session_scope,
+                                &text,
+                                &attachments,
+                                Some(turn_gen),
+                                now_ms,
+                            );
+                        }
                         (turn_gen, turn_id)
                     };
                 if let Some((_, _, streaming)) = &active_triple {
@@ -3467,6 +3494,7 @@ impl AgentBackend {
                 input.turn_id = Some(turn_id.clone());
                 input.turn_gen = Some(turn_gen);
                 input.attachments = attachments;
+                self.include_mail_notes(&mut input);
                 input.model_override = parsed
                     .get("model")
                     .and_then(Value::as_str)
@@ -4040,6 +4068,9 @@ impl AgentBackend {
             }
             // `momo open`: another session's agent opened this chat. omp's bridge journals it and registers the worker
             // contract (`agent_control.worker`); here the contract rides the instruction channel of each turn.
+            "agent_control_mail" => {
+                self.receive_mail(parsed, tab, cwd, seq, generation, now_ms, inbox)
+            }
             "agent_control_worker" => {
                 let from = parsed
                     .get("from")
@@ -4260,6 +4291,7 @@ impl AgentBackend {
         self.handoff_history.clear();
         // Nothing of the old conversation goes with the new one: not its history (its first message would name the
         // new session, a backend would be handed it, the prompt suggestion would read it), not a prompt still queued.
+        self.mail_notes.clear();
         self.transcript.clear_conversation();
         self.worker = false;
         self.worker_contract_pending = false;

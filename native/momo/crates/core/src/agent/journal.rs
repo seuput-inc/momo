@@ -258,9 +258,40 @@ impl<'de> Deserialize<'de> for JournalEntry {
     }
 }
 
+/// Host mail belongs to the receiver's conversation. The adapter's input-accepted checkpoint
+/// acknowledges a wake; the sender keeps its outbox entry until that checkpoint exists.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SessionMail {
+    pub key: String,
+    pub details: Value,
+    pub content: Value,
+    pub wake: bool,
+    pub timestamp: u64,
+    #[serde(default)]
+    pub accepted: bool,
+}
+
+impl SessionMail {
+    pub fn message(&self) -> Value {
+        json!({"role": "custom", "customType": "momo.mail", "details": self.details,
+            "content": self.content, "display": true, "timestamp": self.timestamp, "entryId": self.key})
+    }
+
+    // Stored as metadata for compatibility with older journal readers.
+    pub fn entry(&self) -> Result<JournalEntry, AgentError> {
+        Ok(JournalEntry::Metadata {
+            seq: 0,
+            timestamp_ms: self.timestamp,
+            key: self.key.clone(),
+            value: serde_json::to_string(self)?,
+        })
+    }
+}
+
 /// Reconstructed in-memory state after replaying a Direct API session journal from disk.
 #[derive(Debug, Clone, PartialEq)]
 pub struct JournalSnapshot {
+    pub mail: BTreeMap<String, SessionMail>,
     pub journal_id: String,
     pub backend: Option<BackendId>,
     pub cwd: Option<PathBuf>,
@@ -285,6 +316,7 @@ impl JournalSnapshot {
     pub fn empty(journal_id: impl Into<String>) -> Self {
         Self {
             journal_id: journal_id.into(),
+            mail: BTreeMap::new(),
             backend: None,
             cwd: None,
             model: None,
@@ -918,6 +950,9 @@ impl JournalStore {
                 },
             )?;
         }
+        for mail in snapshot.mail.values() {
+            encode_jsonl_line(&mut buf, &mail.entry()?)?;
+        }
         for usage in &snapshot.usage_records {
             seq += 1;
             encode_jsonl_line(
@@ -1487,6 +1522,16 @@ fn apply_entry(snapshot: &mut JournalSnapshot, entry: JournalEntry) {
         }
         JournalEntry::Message { seq, message, .. } => {
             snapshot.last_seq = snapshot.last_seq.max(seq);
+            if message.role == ConversationRole::User && !snapshot.mail.is_empty() {
+                for line in message.content.lines() {
+                    if let Some(key) = line.strip_prefix('[').and_then(|s| s.strip_suffix(']'))
+                        && let Some(mail) = snapshot.mail.get_mut(key)
+                        && !mail.wake
+                    {
+                        mail.accepted = true;
+                    }
+                }
+            }
             snapshot.messages.push(message);
         }
         JournalEntry::Usage { seq, usage, .. } => {
@@ -1498,7 +1543,20 @@ fn apply_entry(snapshot: &mut JournalSnapshot, entry: JournalEntry) {
             seq, key, value, ..
         } => {
             snapshot.last_seq = snapshot.last_seq.max(seq);
-            snapshot.metadata.insert(key, value);
+            if key.starts_with("momo-mail:")
+                && let Ok(mut mail) = serde_json::from_str::<SessionMail>(&value)
+                && mail.key == key
+            {
+                mail.accepted |= snapshot.mail.get(&key).is_some_and(|prior| prior.accepted)
+                    || snapshot
+                        .open_turn
+                        .as_ref()
+                        .and_then(|open| open.turn_id.as_ref())
+                        == Some(&key);
+                snapshot.mail.insert(key, mail);
+            } else {
+                snapshot.metadata.insert(key, value);
+            }
         }
         JournalEntry::Checkpoint { seq, turn, .. } => {
             snapshot.last_seq = snapshot.last_seq.max(seq);
@@ -1509,6 +1567,9 @@ fn apply_entry(snapshot: &mut JournalSnapshot, entry: JournalEntry) {
                     turn_id,
                     turn_gen,
                 }) => {
+                    if let Some(mail) = turn_id.as_ref().and_then(|id| snapshot.mail.get_mut(id)) {
+                        mail.accepted = true;
+                    }
                     snapshot.open_turn = Some(OpenTurnCheckpoint {
                         turn_id,
                         turn_gen,
@@ -1764,11 +1825,17 @@ impl CliTranscriptJournal {
             return Ok(());
         }
         let jid = cli_journal_id(self.backend, trimmed);
+        let mut mail = BTreeMap::new();
         if self.journal_id.as_deref() != Some(jid.as_str()) {
             // A Momo-named conversation the CLI just named: its journal goes once this turn has ended.
             if self.native_id.as_deref().is_some_and(is_pending_native_id)
                 && !is_pending_native_id(trimmed)
             {
+                if let (Some(store), Some(old)) = (&self.store, &self.journal_id)
+                    && store.exists(old)?
+                {
+                    mail = store.catalog_history(old)?.mail;
+                }
                 self.retired_native_id = self.native_id.take();
             }
             self.journal_id = Some(jid);
@@ -1777,7 +1844,13 @@ impl CliTranscriptJournal {
             // The new journal gets the whole conversation and, mid-turn, the open turn's records so far.
             self.pending_checkpoints.clone_from(&self.turn_log);
         }
-        self.flush_to_disk()
+        self.flush_to_disk()?;
+        if let (Some(store), Some(id)) = (&self.store, &self.journal_id) {
+            for report in mail.into_values() {
+                store.append_entry(id, &report.entry()?)?;
+            }
+        }
+        Ok(())
     }
 
     /// Records the person's message as the input of a new turn (`turn_id`, `turn_gen`: the lane's ids of it). A turn
@@ -2242,6 +2315,50 @@ mod tests {
                 .unwrap();
             assert!(status.success(), "mklink /J failed");
         }
+    }
+
+    #[test]
+    fn mail_ack_follows_accepted_input_and_survives_a_snapshot_rewrite() {
+        let folder = tempfile::tempdir().unwrap();
+        let store = JournalStore::new(folder.path());
+        let id = "direct-test";
+        store
+            .create_new(&JournalHeader::new(
+                id,
+                BackendId::DirectApi(crate::agent::types::DirectApiProvider::OpenAiCompatible),
+            ))
+            .unwrap();
+        let mail = SessionMail {
+            key: "momo-mail:worker-question".to_owned(),
+            details: json!({"id":"worker-question"}),
+            content: json!("Question"),
+            wake: true,
+            timestamp: 42,
+            accepted: false,
+        };
+        store.append_entry(id, &mail.entry().unwrap()).unwrap();
+        assert!(!store.load(id).unwrap().mail[&mail.key].accepted);
+        store
+            .append_entry(
+                id,
+                &JournalEntry::Checkpoint {
+                    seq: 1,
+                    timestamp_ms: 43,
+                    message_count: 1,
+                    total_usage: TokenUsage::default(),
+                    turn: Some(TurnCheckpoint::InputAccepted {
+                        message_index: 0,
+                        turn_id: Some(mail.key.clone()),
+                        turn_gen: Some(1),
+                    }),
+                },
+            )
+            .unwrap();
+        let saved = store.load(id).unwrap();
+        assert!(saved.mail[&mail.key].accepted);
+        store.save_snapshot_atomic(&saved).unwrap();
+        assert_eq!(store.load(id).unwrap().mail, saved.mail);
+        assert!(saved.to_resume_handle(BackendId::Omp).metadata.is_empty());
     }
 
     #[test]

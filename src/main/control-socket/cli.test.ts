@@ -114,7 +114,7 @@ describe("momo CLI", () => {
 		expect((await momo(dir, ["skills", "get", "momo"], { env })).stdout).toContain("## Tools");
 	});
 
-	it("routes the CLI from each local child to its pool tab and rejects a stale credential", async () => {
+	it("keeps stock omp and its descendants outside and rejects an inherited credential", async () => {
 		const { dir } = await start();
 		const accountId = await testOmpAccount();
 		const bin = await writeFakeOmp(
@@ -137,7 +137,8 @@ describe("momo CLI", () => {
 			});
 			try {
 				lane.start();
-				await expect.poll(() => backend.calls.at(-1)?.caller.tabId, { timeout: 15000 }).toBe(tabId);
+				await expect.poll(() => backend.calls.length, { timeout: 15000 }).toBe(tabId === "home-tab" ? 1 : 2);
+				expect(backend.calls.at(-1)?.caller.tabId).toBeUndefined();
 			} finally {
 				lane.dispose();
 				await lane.whenExited();

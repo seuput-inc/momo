@@ -127,6 +127,18 @@ pub enum BackendId {
 }
 
 impl BackendId {
+    pub(crate) fn uses_session_cli(self) -> bool {
+        matches!(
+            self,
+            Self::DirectApi(_)
+                | Self::ProviderCli(
+                    ProviderCliKind::ClaudeCode
+                        | ProviderCliKind::Codex
+                        | ProviderCliKind::Antigravity
+                )
+        )
+    }
+
     /// The capability profile of this backend (what its adapter advertises), without building an adapter: what the
     /// pool reads to tell whether a tab of it may sleep (`idle_hibernation`).
     pub const fn capabilities(self) -> AgentCapabilities {

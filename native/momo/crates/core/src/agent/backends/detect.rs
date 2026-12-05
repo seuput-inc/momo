@@ -1861,6 +1861,7 @@ mod tests {
             .map(|(key, _)| key.to_string_lossy().into_owned())
             .collect();
         for key in [
+            crate::control::identity::ENV,
             "MOMO_CONTROL_DIR",
             "MOMO_SOCKET",
             "MOMO_CONTROL_OFF",

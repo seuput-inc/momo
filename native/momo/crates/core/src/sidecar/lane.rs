@@ -873,7 +873,6 @@ struct ReadyProgress {
 }
 
 pub struct Lane {
-    local_control_tab: Option<String>,
     cli_identity: Option<crate::control::identity::SessionToken>,
     tab: String,
     inbox: mpsc::UnboundedSender<Msg>,
@@ -1028,7 +1027,6 @@ impl Lane {
         let backend = params.backend.unwrap_or(BackendId::Omp);
         let is_omp = backend == BackendId::Omp;
         let mut lane = Lane {
-            local_control_tab: params.local_control_tab,
             cli_identity: None,
             tab: params.tab,
             inbox: inbox.clone(),
@@ -1107,7 +1105,9 @@ impl Lane {
                     params.resume_handle,
                 )
                 .with_saved_title(params.session_title, params.session_title_source.as_deref());
+                agent.local_control_tab = params.local_control_tab;
                 agent.control_env = crate::agent::types::control_env(&params.control_env);
+                agent.control_env.remove(crate::control::identity::ENV);
                 agent.accounts_override = params
                     .accounts_dir
                     .as_deref()
@@ -1267,6 +1267,7 @@ impl Lane {
     fn set_status(&mut self, status: &'static str, detail: Detail) {
         if matches!(status, "asleep" | "exited" | "error") {
             self.cli_identity = None;
+            self.agent.control_env.remove(crate::control::identity::ENV);
         }
         self.status = status;
         self.detail = detail;
@@ -2450,15 +2451,13 @@ impl Lane {
     fn renew_cli_identity(&mut self) -> bool {
         self.cli_identity = None;
         self.agent.control_env.remove(crate::control::identity::ENV);
-        let Some(tab) = &self.local_control_tab else {
-            return true;
-        };
-        match crate::control::identity::SessionToken::issue(tab) {
+        match crate::control::identity::SessionToken::for_backend(
+            self.agent.local_control_tab.as_deref(),
+            self.agent.backend,
+            &mut self.agent.control_env,
+        ) {
             Ok(token) => {
-                self.agent
-                    .control_env
-                    .insert(crate::control::identity::ENV.into(), token.value().into());
-                self.cli_identity = Some(token);
+                self.cli_identity = token;
                 true
             }
             Err(_) => {
@@ -2574,6 +2573,13 @@ impl Lane {
                             let _ = old_active.adapter.stop(&mut guard).await;
                         });
                     }
+                    self.cli_identity = sw.identity;
+                    self.agent.control_env.remove(crate::control::identity::ENV);
+                    if let Some(token) = &self.cli_identity {
+                        self.agent
+                            .control_env
+                            .insert(crate::control::identity::ENV.into(), token.value().into());
+                    }
                     self.agent.account_id = Some(sw.account_id);
                     self.agent.backend = sw.backend;
                     self.agent.model = Some(sw.model);
@@ -2667,6 +2673,7 @@ impl Lane {
                 self.agent
                     .transcript
                     .hydrate_history(&session_scope, hydrate_messages);
+                self.agent.restore_mail();
                 let streaming = Arc::new(std::sync::atomic::AtomicBool::new(false));
                 let session_id = started.session.id().to_owned();
                 let session = Arc::new(tokio::sync::Mutex::new(started.session));
@@ -2933,6 +2940,7 @@ impl Lane {
     /// Stops the tab's non-OMP session; the approval cards it still held close.
     fn stop_agent(&mut self) {
         self.cli_identity = None;
+        self.agent.control_env.remove(crate::control::identity::ENV);
         let withdrawn = self.agent.stop();
         self.emit_agent_frames(&withdrawn);
     }
@@ -3578,15 +3586,6 @@ impl Lane {
                 start
                     .env
                     .retain(|k, _| !k.eq_ignore_ascii_case(crate::control::identity::ENV));
-                if !self.renew_cli_identity() {
-                    self.release_slot = None;
-                    return;
-                }
-                if let Some(token) = &self.cli_identity {
-                    start
-                        .env
-                        .insert(crate::control::identity::ENV.into(), token.value().into());
-                }
                 self.host_tools = host_tools;
                 self.start_process(generation, &start, bridge_address, proof)
             }
@@ -5373,6 +5372,7 @@ impl Lane {
     /// on, even before the replacement spawns. Returns the omp that was running, for its stop.
     fn cleanup(&mut self) -> Option<Running> {
         self.cli_identity = None;
+        self.agent.control_env.remove(crate::control::identity::ENV);
         // Main drops what the lane sent before the command that tears this down: nothing after leans on it.
         self.revoke_bot();
         #[cfg(test)]
@@ -5736,7 +5736,6 @@ mod codex_r10_lane_tests {
         agent: AgentBackend,
     ) -> Lane {
         Lane {
-            local_control_tab: None,
             cli_identity: None,
             tab: tab.into(),
             inbox,
@@ -5926,8 +5925,11 @@ mod codex_r10_lane_tests {
         use crate::control::identity::{ENV, authenticate};
         let (mut parent, ..) = omp_handoff_lane("internal-1");
         let (mut worker, ..) = omp_handoff_lane("internal-2");
-        parent.local_control_tab = Some("bot".into());
-        worker.local_control_tab = Some("child".into());
+        parent.agent.backend = BackendId::ProviderCli(crate::agent::types::ProviderCliKind::Codex);
+        worker.agent.backend =
+            BackendId::ProviderCli(crate::agent::types::ProviderCliKind::ClaudeCode);
+        parent.agent.local_control_tab = Some("bot".into());
+        worker.agent.local_control_tab = Some("child".into());
         assert!(parent.renew_cli_identity());
         let old = parent.agent.control_env[ENV].clone();
         let (tab, mut lifetime) = authenticate(&old).unwrap();
@@ -5943,9 +5945,28 @@ mod codex_r10_lane_tests {
         assert!(authenticate(&child).is_some());
         worker.dispose(Duration::ZERO);
         assert!(authenticate(&child).is_none());
-        parent.local_control_tab = None;
+        parent.agent.local_control_tab = None;
         assert!(parent.renew_cli_identity());
         assert!(!parent.agent.control_env.contains_key(ENV));
+        use crate::agent::types::{DirectApiProvider, ProviderCliKind};
+        parent.agent.local_control_tab = Some("same-pool-tab".into());
+        for (backend, issued) in [
+            (BackendId::ProviderCli(ProviderCliKind::Antigravity), true),
+            (
+                BackendId::DirectApi(DirectApiProvider::OpenAiCompatible),
+                true,
+            ),
+            (BackendId::Omp, false),
+            (BackendId::ProviderCli(ProviderCliKind::GenericPty), false),
+        ] {
+            parent.agent.backend = backend;
+            parent
+                .agent
+                .control_env
+                .insert(ENV.into(), "inherited".into());
+            assert!(parent.renew_cli_identity());
+            assert_eq!(parent.agent.control_env.contains_key(ENV), issued);
+        }
     }
 
     fn omp_handoff_lane(

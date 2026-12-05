@@ -58,6 +58,7 @@ import type {
 	SessionInfo,
 } from "../../shared/ipc-types";
 import { IPC_COMMANDS } from "../../shared/ipc-types";
+import { isNativeSessionId } from "../../shared/native-session";
 import { AGENT_BRANCH_PREFIX } from "../../shared/project-origin";
 import { MAX_RPC_COMMAND_TIMEOUT_MS } from "../../shared/rpc-client";
 import {
@@ -443,6 +444,7 @@ export interface AgentControlHostDeps {
 	 * opens are tabs of it. Null while the app has no window.
 	 */
 	outsideWindow?: () => ClientWindow | null;
+	spawnWindow?: () => Promise<ClientWindow | null>;
 	/** A confirmation card for a caller outside Momo, which has no session of its own to show one in. */
 	confirmOutside?: (win: ClientWindow, caller: OutsideCaller, title: string, message: string) => Promise<boolean>;
 }
@@ -709,7 +711,10 @@ export class AgentControlRuntime {
 	async wakeSession(schedule: ThreadWake, runId: string): Promise<RunProcess> {
 		let sessionPath = schedule.wakeSession;
 		let opened: string | undefined;
-		const kept = sessionPath !== undefined && (await localPathIs(sessionPath, "file"));
+		const kept =
+			sessionPath !== undefined &&
+			((isNativeSessionId(sessionPath) && !!this.#deps.pool.sessionOwner(sessionPath)) ||
+				(await localPathIs(sessionPath, "file")));
 		if (schedule.thread && !kept) {
 			opened = await this.#openThreadChat(schedule.cwd);
 			sessionPath = opened;
@@ -783,7 +788,11 @@ export class AgentControlRuntime {
 		const { pool } = this.#deps;
 		const owner = pool.sessionOwner(sessionPath);
 		const ownerWin = owner ? this.#win(owner.tabId) : undefined;
-		const tab = ownerWin ? pool.tabsForWindow(ownerWin).find(entry => entry.tabId === owner?.tabId) : undefined;
+		const tab =
+			owner &&
+			(ownerWin ? pool.tabsForWindow(ownerWin) : pool.controlTabs().flatMap(group => group.tabs)).find(
+				entry => entry.tabId === owner.tabId,
+			);
 		if (tab?.status === "asleep") void pool.startTab(tab.tabId);
 		if (tab) return tab.tabId;
 		const win = this.#deps.outsideWindow?.();
@@ -832,7 +841,10 @@ export class AgentControlRuntime {
 		const known = this.#parents.get(tabId)?.callerTabId;
 		if (known) return known;
 		const win = this.#win(tabId);
-		const info = win ? this.#deps.pool.tabsForWindow(win).find(entry => entry.tabId === tabId) : undefined;
+		const pool = this.#deps.pool;
+		const info = (win ? pool.tabsForWindow(win) : pool.controlTabs().flatMap(group => group.tabs)).find(
+			entry => entry.tabId === tabId,
+		);
 		return info ? this.#restoredOpener(info) : undefined;
 	}
 
@@ -1037,7 +1049,10 @@ export class AgentControlRuntime {
 
 	/** The window a tab's calls go through: the one remembered for it, else the window that owns it (any window). */
 	#win(tabId: string): ClientWindow | undefined {
-		return this.#windows.get(tabId) ?? this.#deps.pool.windowOfTab(tabId) ?? undefined;
+		const remembered = this.#windows.get(tabId);
+		if (remembered && !remembered.isDestroyed()) return remembered;
+		const owner = this.#deps.pool.windowOfTab(tabId);
+		return owner && !owner.isDestroyed() ? owner : undefined;
 	}
 
 	#sidecar(tabId: string): SidecarLike {
@@ -1172,8 +1187,13 @@ export class AgentControlRuntime {
 		callerTabId: string,
 		request: SpawnRequest,
 	): Promise<{ tabId: string; worktree?: IpcTabWorktree; prepared?: string }> {
-		const win = this.#win(callerTabId);
-		if (!win) throw new Error("This session's window is gone.");
+		let win = this.#win(callerTabId);
+		if (!win) {
+			const lane = this.#deps.pool.sidecarOf(callerTabId);
+			if (lane?.processAlive && !lane.device && !lane.shared)
+				win = this.#deps.outsideWindow?.() ?? (await this.#deps.spawnWindow?.()) ?? undefined;
+			if (!win || win.isDestroyed()) throw new Error("This session's window is gone.");
+		}
 		// A caller outside Momo runs on this computer and has no tab: its folder is where it was started.
 		const outside = this.#outside.get(callerTabId);
 		const caller = outside ? { cwd: outside.cwd, device: undefined } : this.#sidecar(callerTabId);
@@ -2046,6 +2066,17 @@ export class AgentControlRuntime {
 			} as RpcResponse;
 		const win = this.#win(tabId);
 		const sidecar = this.#deps.pool.sidecarOf(tabId);
+		if (
+			!win &&
+			(command.type === "agent_control_mail" || command.type === "abort") &&
+			sidecar?.backend &&
+			sidecar.backend.kind !== "omp" &&
+			!sidecar.device &&
+			!sidecar.shared &&
+			sidecar.rpcClient
+		) {
+			return sidecar.rpcClient.command(command, timeoutMs);
+		}
 		if (!win || !sidecar) return { type: "response", success: false, error: "That session is gone." } as RpcResponse;
 		return this.#deps.dispatch(win, sidecar, tabId, command, timeoutMs).catch(
 			error =>
