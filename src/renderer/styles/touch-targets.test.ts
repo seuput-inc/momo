@@ -49,7 +49,10 @@ describe("touch targets and type", () => {
 		expect(phone).toMatch(/--sc-control-sm:\s*24px/);
 		expect(phone).toMatch(/--sc-control-md:\s*28px/);
 		expect(phone).toMatch(/--sc-control-lg:\s*32px/);
-		// Every kit button reads the button token, falling back to the control step off the phone.
+		// Inline chip and diff actions stay within their row. Standalone buttons use the touch floor.
+		expect(rule('html[data-input="touch"] [data-icon-button]:not([data-icon-size="inline"])')).toContain(
+			"min-block-size: 32px",
+		);
 		expect(read("../components/common/IconButton.tsx")).toContain("size-(--sc-button-md)");
 		expect(read("../components/common/Button.tsx")).toContain("h-(--sc-button-md)");
 		expect(read("../components/common/Switch.tsx")).toContain("h-[var(--sc-switch-box,var(--sc-hit-min))]");

@@ -807,6 +807,10 @@
 	pointer-events: none;
 }
 
+.omp-work-board-slot:not(:empty) {
+	border-inline-start: var(--sc-hairline) solid var(--sc-line);
+}
+
 /* What's new card (layout/WhatsNewCard.tsx): one in-flow row under the title bar (AppShell), so nothing is covered. */
 
 @keyframes omp-whats-new-in {
@@ -1993,7 +1997,7 @@ button.omp-children-at-work-row:hover {
 	margin-inline-end: var(--sc-space-1-5);
 }
 
-/* On a narrow transcript the facts take a second row and can wrap at word boundaries. */
+/* On a narrow transcript the facts get their own line beneath the title. */
 @container omp-workspace (max-width: 48rem) {
 	.omp-work-head {
 		grid-template-columns: var(--sc-icon-sm) minmax(0, 1fr);
@@ -2008,12 +2012,8 @@ button.omp-children-at-work-row:hover {
 		margin: 0;
 	}
 	.omp-summary-line {
-		height: auto;
+		flex-wrap: nowrap;
 		justify-content: flex-start;
-	}
-	.omp-summary-part {
-		white-space: normal;
-		overflow-wrap: anywhere;
 	}
 }
 
@@ -3979,8 +3979,8 @@ button.omp-children-at-work-row:hover {
 }
 
 .omp-composer-action > .omp-composer-stop-glyph {
-	width: var(--sc-icon-lg);
-	height: var(--sc-icon-lg);
+	width: 0.75rem;
+	height: 0.75rem;
 }
 
 /* While a turn runs and the button is Send, a small ■ inside its disc says a long press (touch) or right click still

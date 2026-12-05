@@ -37,7 +37,7 @@ export function JumpToLatest({ pinned, className, type, ...rest }: JumpToLatestP
 			type={type ?? "button"}
 			{...rest}
 		>
-			<ArrowDown aria-hidden size={14} />
+			<ArrowDown aria-hidden className="size-(--sc-icon-sm)" />
 			<span className="omp-jump-label">{label}</span>
 		</button>
 	);

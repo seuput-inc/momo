@@ -5,13 +5,20 @@
  */
 
 import { describe, expect, it } from "vitest";
-import { deltaE } from "./theme-color";
+import { deltaE, luminance } from "./theme-color";
 import { contrastPairs, textFloorFor } from "./theme-contrast";
-import { THEMES, type ThemeName } from "./themes";
+import { scTokensFor, THEMES, type ThemeName } from "./themes";
 
 const NAMES = Object.keys(THEMES) as ThemeName[];
 
 describe("theme contrast (WCAG 2)", () => {
+	it.each(NAMES.filter(name => THEMES[name].scheme === "dark"))("%s lifts popovers above canvas and cards", name => {
+		const roles = scTokensFor(THEMES[name]);
+		const overlay = luminance(roles["--sc-surface-popover"]);
+		expect(overlay).toBeGreaterThan(luminance(roles["--sc-surface-canvas"]));
+		expect(overlay).toBeGreaterThan(luminance(roles["--sc-surface-elevated"]));
+	});
+
 	it.each(NAMES)("%s holds AA for text and 3:1 for interface boundaries", name => {
 		const failures = contrastPairs(THEMES[name], textFloorFor(name))
 			.filter(pair => pair.ratio < pair.floor)

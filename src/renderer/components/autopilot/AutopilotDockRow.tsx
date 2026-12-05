@@ -19,7 +19,7 @@ export function AutopilotDockRow() {
 			className="flex min-w-0 items-center gap-2 rounded-(--sc-radius-lg) border border-(--sc-line) bg-(--sc-surface-popover) py-1.5 pr-1.5 pl-3"
 			data-autopilot-dock
 		>
-			<Rocket aria-hidden="true" className="shrink-0 text-(--sc-text-muted)" size={16} />
+			<Rocket aria-hidden="true" className="size-(--sc-icon-md) shrink-0 text-(--sc-text-muted)" />
 			<span className="sr-only">{t("autopilot.name")}</span>
 			<span className="min-w-0 flex-1 truncate text-sc-sm text-(--sc-text-muted)">{text}</span>
 			<IconButton

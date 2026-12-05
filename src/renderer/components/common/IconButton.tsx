@@ -5,7 +5,7 @@
  * `shortcut` to show the chord too). Square hit targets on the control
  * scale — sm 24px (row actions), md 28px (toolbars, default),
  * lg 32px — with icons at 14 / 16 / 18px; the icon's own size is overridden.
- * `inline` is compact (24px box, 14px icon) for a glyph that sits inside a line of text (a ✓ or ⚠ after a value
+ * `inline` is compact (16px box, 14px icon) for a glyph that sits inside a line of text (a ✓ or ⚠ after a value
  * whose tooltip says more); it carries no hover wash, only the focus ring.
  * `pressed` makes it a toggle (aria-pressed). `loading` swaps the icon for a
  * still ring in the icon's place (same box, so nothing shifts), marks the button
@@ -28,7 +28,7 @@ export type IconButtonSize = "inline" | "sm" | "md" | "lg";
 export type IconButtonTone = "success" | "warning" | "danger";
 
 const SIZE_CLASSES: Record<IconButtonSize, string> = {
-	inline: "size-(--sc-button-sm) rounded-(--sc-radius-sm) [&>svg]:size-(--sc-icon-sm)",
+	inline: "size-(--sc-icon-md) rounded-(--sc-radius-sm) [&>svg]:size-(--sc-icon-sm)",
 	sm: "size-(--sc-button-sm) rounded-(--sc-radius-sm) [&>svg]:size-(--sc-icon-sm)",
 	md: "size-(--sc-button-md) rounded-(--sc-radius-md) [&>svg]:size-(--sc-icon-md)",
 	lg: "size-(--sc-button-lg) rounded-(--sc-radius-md) [&>svg]:size-(--sc-icon-lg)",
@@ -94,6 +94,7 @@ export function IconButton({
 	const button = (
 		<button
 			data-icon-button=""
+			data-icon-size={size}
 			aria-busy={loading || undefined}
 			aria-label={label}
 			aria-pressed={pressed}

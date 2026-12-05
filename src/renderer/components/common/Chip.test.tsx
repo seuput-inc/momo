@@ -83,6 +83,8 @@ it("carries a label action and a remove action, each named, and refuses both whi
 		</ul>,
 	);
 	expect(document.querySelectorAll("li")).toHaveLength(2);
+	expect(byName("Remove fix tests").dataset.iconSize).toBe("inline");
+	expect(byName("Remove fix tests").classList.contains("size-(--sc-icon-md)")).toBe(true);
 	await act(async () => byName("Edit queued: fix tests").click());
 	await act(async () => byName("Remove fix tests").click());
 	expect(edit).toHaveBeenCalledTimes(1);

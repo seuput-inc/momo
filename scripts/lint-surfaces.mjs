@@ -121,12 +121,32 @@ const oldReferences = new Map([
 	["styles/usage-gauges.css", 1],
 ]);
 
+// Each of these remaining stylesheet declarations may occur once in its original file.
+const legacyDeclaration = {
+	"styles/theme-light.css": /^scrollbar-thumb$/,
+	"styles/theme-dark.css": /^scrollbar-thumb$/,
+	"styles/tokens.css": /^(?:code-bg|scrollbar-track|streaming-cursor)$/,
+	"styles/global.css":
+		/^(?:ansi-(?:bright-)?(?:black|red|green|yellow|blue|magenta|cyan|white)|chart-[1-6]|(?:accent|success|error)(?:-dim)?|warning)$/,
+};
+
 for (const file of collect(ROOT, true)) {
 	const rel = relative(ROOT, file).split(sep).join("/");
 	if (/\.test\.[cm]?[jt]sx?$/.test(rel)) continue;
 	const source = readFileSync(file, "utf8");
 	const scoped =
 		workspace.test(rel) || corePrimitive.test(rel) || rel === "components/settings/accounts/AccountCard.tsx";
+	if (rel.endsWith(".css")) {
+		const seen = new Set();
+		for (const match of source.matchAll(/--omp-([a-z0-9-]+)\s*:/g)) {
+			const name = match[1];
+			if (!legacyDeclaration[rel]?.test(name) || seen.has(name)) {
+				const line = source.slice(0, match.index).split("\n").length;
+				violations.push(`${rel}:${line}  new legacy CSS declaration --omp-${name}`);
+			}
+			seen.add(name);
+		}
+	}
 	let legacy = 0;
 	for (const [index, line] of source.split("\n").entries()) {
 		if (retiredRole.test(line)) violations.push(`${rel}:${index + 1}  retired surface token`);

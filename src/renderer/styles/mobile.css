@@ -1229,11 +1229,6 @@ html[data-shell="phone"] :is(.omp-composer-add, .omp-composer-mic, .omp-composer
 	height: var(--sc-icon-lg);
 }
 
-html[data-shell="phone"] .omp-composer-action > .omp-composer-stop-glyph {
-	width: var(--sc-icon-lg);
-	height: var(--sc-icon-lg);
-}
-
 /* The phone composer is always open: the field spans the box's full inner width on its own row, and the controls sit
    in one row under it, inside the box: + at the left, Send at the right (the mic while the field is empty and
    dictation is on), with the Run chip, the model chip and the context ring between them: every composer control stays
@@ -2718,7 +2713,7 @@ html[data-input="touch"] [data-debug-examples] {
 	--hit-gap-y: 14px;
 }
 
-html[data-input="touch"] [data-icon-button] {
+html[data-input="touch"] [data-icon-button]:not([data-icon-size="inline"]) {
 	min-inline-size: 32px;
 	min-block-size: 32px;
 }

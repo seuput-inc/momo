@@ -45,6 +45,17 @@ describe("lint-surfaces --only", () => {
 		expect(good.stdout).toContain("surface policy: clean");
 	});
 
+	it("allows existing CSS aliases once and rejects duplicate or new declarations", () => {
+		const file = "src/renderer/styles/global.css";
+		write(file, ":root { --omp-chart-1: red; }\n");
+		expect(run("--only", file).status).toBe(0);
+		write(file, ":root { --omp-chart-1: red; --omp-new-alias\n: red; --omp-chart-1: blue; }\n");
+		const bad = run("--only", file);
+		expect(bad.status).toBe(1);
+		expect(bad.stderr).toContain("new legacy CSS declaration --omp-new-alias");
+		expect(bad.stderr).toContain("new legacy CSS declaration --omp-chart-1");
+	});
+
 	it("runs the duplicate rules on the whole tree whichever files it names", () => {
 		const rule = "export const SAME = /^same-rule-[a-z]+$/;\n";
 		write("src/main/a.ts", rule);

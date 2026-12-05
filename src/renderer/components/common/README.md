@@ -132,8 +132,8 @@ for `Modal`, `Sheet` or `Popover` first; these give a surface the same behaviour
   `--sc-surface-sidebar`. In-flow cards and the composer use `--sc-surface-elevated`, floating layers use
   `--sc-surface-popover` and fields use `--sc-surface-input`. Use `--sc-line` for dividers, `--sc-line-strong` for
   field edges and `--sc-line-control` for unfilled controls. Raised shadows belong to floating layers.
-- IconButton boxes are 24, 28 and 32 px with 14, 16 and 18 px glyphs. Inline actions use the 24 px box.
-  A visible touch action is at least 32 px. Lucide uses its default stroke of 2. Use the icon and radius tokens.
+- IconButton boxes are 24, 28 and 32 px with 14, 16 and 18 px glyphs. Inline actions fit a 14 px glyph inside a 16 px box at every input size.
+  Standalone touch actions are at least 32 px. Lucide uses its default stroke of 2. Use the icon and radius tokens.
 - EmptyState uses a bare glyph and one action. An empty sidebar section keeps its creation action in its header.
 - User-visible text goes through `useT()` with the same key in `locales/en.ts` and `locales/ko.ts`.
 
