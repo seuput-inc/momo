@@ -3421,7 +3421,7 @@
 			"generated": "{\"mcpServers\":{\"momo-memory\":{\"command\":\"old\"},\"ai-memory\":{}}}",
 			"ok": true,
 			"error": null,
-			"mcp": "{\n  \"mcpServers\": {\n    \"momo-memory\": {\n      \"command\": \"old\"\n    }\n  }\n}\n"
+			"mcp": "{\n  \"mcpServers\": {\n    \"momo-memory\": {\n      \"type\": \"http\",\n      \"url\": \"${MOMO_MCP_HUB}/memory\",\n      \"headers\": {\n        \"Authorization\": \"${MOMO_MCP_AUTH}\"\n      }\n    }\n  }\n}\n"
 		},
 		{
 			"generated": "{\"mcpServers\":{\"ai-memory\":null}}",
