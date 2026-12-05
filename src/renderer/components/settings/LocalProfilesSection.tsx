@@ -1,10 +1,3 @@
-/**
- * Settings › General › Local profiles (under the display profile, `ProfileSection`): this computer's profiles, each
- * its own space of projects and their sessions (contract `src/shared/profiles.ts`, files and rules in the core). Add,
- * rename, switch; delete is for good (no copy is kept), so it asks first, and the core refuses the active, the
- * default and any profile that still owns projects. Absent on a paired page, which has no profile channel.
- */
-import { UserPlus, UsersRound } from "lucide-react";
 import { useCallback, useId, useState } from "react";
 import {
 	DEFAULT_PROFILE_ID,
@@ -64,12 +57,7 @@ export function LocalProfilesSection() {
 	};
 
 	return (
-		<SettingsSection
-			description={t("settings.profiles.desc")}
-			id="local-profiles"
-			list
-			title={t("settings.profiles.title")}
-		>
+		<SettingsSection id="local-profiles" list title={t("settings.profiles.title")}>
 			{state?.profiles.map(profile => {
 				const active = profile.id === state.active;
 				const label = profileLabel(profile, defaultLabel);
@@ -130,8 +118,7 @@ export function LocalProfilesSection() {
 								</div>
 							)
 						}
-						description={t("settings.profiles.projects", { count: profile.projects.length })}
-						icon={<UsersRound />}
+						status={t("settings.profiles.projects", { count: profile.projects.length })}
 						id={`setting-profile-${profile.id}`}
 						key={profile.id}
 						label={active ? t("settings.profiles.activeLabel", { name: label }) : label}
@@ -166,14 +153,13 @@ export function LocalProfilesSection() {
 					</form>
 				}
 				htmlFor={newId}
-				icon={<UserPlus />}
 				id="setting-profile-new"
 				label={t("settings.profiles.create")}
 			/>
 			<ConfirmDialog
 				busy={busy}
 				confirmLabel={t("common.delete")}
-				message={t("settings.profiles.deleteBody")}
+				consequence={t("settings.profiles.deleteBody")}
 				onCancel={() => setDeleting(null)}
 				onConfirm={() => {
 					const target = deleting;

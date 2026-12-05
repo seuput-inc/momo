@@ -1,9 +1,3 @@
-/**
- * Settings › Models & accounts › Custom endpoints: the one switch for finding FreeToken and colibri on the computer
- * whose models these are (src/main/local-engines.ts). A paired host's tab shows the host's own switch: its detector
- * writes its own models.yml, so the switch follows the list it sits under. A host too old to answer has no row.
- */
-import { Radar } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { useT } from "../../../lib/i18n";
 import { toastError } from "../../../stores/toast";
@@ -46,9 +40,7 @@ export function LocalEnginesRow({ device }: { device?: string }) {
 		<div data-local-engine-detect>
 			<SettingsSwitchRow
 				checked={enabled ?? true}
-				description={t("settings.models.localEnginesDesc")}
 				disabled={enabled === null}
-				icon={<Radar />}
 				id="setting-models-localEngines"
 				label={t("settings.models.localEngines")}
 				onCheckedChange={choose}

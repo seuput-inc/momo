@@ -93,7 +93,7 @@ function RuleRows({
 			{row("unchanged", t("autoCleanup.rule.unchangedDesc"))}
 			{row("inactive", t("autoCleanup.rule.inactiveDesc", { count: rules.inactive.afterDays }))}
 			{rules.inactive.enabled && (
-				<div className="updates-card-inset px-3.5 py-1 pl-7" data-auto-cleanup-inactive-days>
+				<div className="py-1" data-auto-cleanup-inactive-days>
 					<SettingsRow
 						control={
 							<Input
@@ -303,9 +303,9 @@ export function AutoCleanupSection() {
 			)}
 			<RuleRows disabled={busy} onChange={setRules} prefix="auto-cleanup" rules={report.rules} />
 			<div className="px-3.5 py-1.5">
-				<div className="updates-card-inset">
+				<div>
 					<SettingsAdvanced label={t("autoCleanup.advanced")}>
-						<p className="text-sc-xs text-(--sc-text-muted)">{t("autoCleanup.advancedDesc")}</p>
+						<p className="text-sc-md text-(--sc-text-muted)">{t("autoCleanup.advancedDesc")}</p>
 						<SettingsSwitchRow
 							checked={report.rules.automationRuns.enabled}
 							description={t("autoCleanup.rule.automationRunsDesc")}
@@ -337,7 +337,7 @@ export function AutoCleanupSection() {
 						/>
 						{report.knownProjects.length > 0 && (
 							<div className="flex flex-col" data-auto-cleanup-projects>
-								<p className="pt-1 text-sc-xs font-medium text-(--sc-text-secondary)">
+								<p className="pt-1 text-sc-md font-medium text-(--sc-text-secondary)">
 									{t("autoCleanup.projects")}
 								</p>
 								{report.knownProjects.map(project => (
@@ -354,7 +354,7 @@ export function AutoCleanupSection() {
 						)}
 					</SettingsAdvanced>
 				</div>
-				<p className="mt-1 text-sc-xs text-(--sc-text-muted)" data-auto-cleanup-branch-note>
+				<p className="mt-1 text-sc-md text-(--sc-text-muted)" data-auto-cleanup-branch-note>
 					{t("autoCleanup.branchNote")}
 				</p>
 			</div>

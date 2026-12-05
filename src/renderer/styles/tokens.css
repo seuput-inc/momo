@@ -99,6 +99,7 @@
 	--sc-button-sm: 24px;
 	--sc-button-md: 28px;
 	--sc-button-lg: 32px;
+	--sc-icon-glyph-fill: 0.75rem;
 	--sc-icon-sm: 14px;
 	--sc-icon-md: 16px;
 	--sc-icon-lg: 18px;
@@ -233,7 +234,7 @@
 	--sc-user-msg-border: var(--sc-line);
 	--sc-custom-msg-bg: var(--sc-surface-elevated);
 	--sc-custom-msg-label: var(--sc-accent);
-	--omp-code-bg: var(--sc-surface-sidebar);
+
 	/* Tool cards */
 	--sc-tool-pending-bg: var(--sc-surface-elevated);
 	--sc-tool-output: var(--sc-text-secondary);
@@ -277,8 +278,8 @@
 	--sc-status-dim: var(--sc-text-subtle);
 	--sc-status-text: var(--sc-text);
 	/* Misc */
-	--omp-scrollbar-track: transparent;
-	--omp-streaming-cursor: var(--sc-accent);
+	--sc-scrollbar-track: transparent;
+
 }
 
 /* A dark page swallows a light shadow: the notice deepens and takes a top highlight, as Orca's does.

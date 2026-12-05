@@ -574,7 +574,7 @@ export function ModelValueSelect({
 						</div>
 						{notice !== undefined && (
 							<p
-								className="border-b border-(--sc-line) px-2.5 py-1.5 text-sc-xs text-(--sc-warning)"
+								className="border-b border-(--sc-line) px-2.5 py-1.5 text-sc-md text-(--sc-warning)"
 								data-model-value-notice
 							>
 								{notice}

@@ -55,14 +55,12 @@ export function BotsSection() {
 					{t("bots.add.new")}
 				</Button>
 			}
-			description={t("bots.settings.sectionDescription")}
 			id="settings-bots"
 			scope="app"
 			title={t("bots.settings.listTitle")}
 		>
 			<SwitchField
 				checked={shown}
-				description={t("bots.settings.showInSidebarHint")}
 				id="setting-bots-sidebar"
 				label={t("bots.settings.showInSidebar")}
 				onCheckedChange={on => useSidebarFolds.getState().setNavHidden("bots", !on)}
@@ -76,7 +74,7 @@ export function BotsSection() {
 					{bots.map(item => (
 						<ListRow
 							buttonProps={{ "data-settings-bot": item.id }}
-							description={item.specialty}
+							secondary={item.specialty}
 							key={item.id}
 							leading={<BotAvatar bot={item} size={28} />}
 							meta={
@@ -123,7 +121,6 @@ function LegacyPeerAccess({ bots }: { bots: readonly Bot[] }) {
 		<Modal
 			open
 			title={title}
-			description={t("bots.access.legacyHint")}
 			onClose={() => setPicked(null)}
 			footer={
 				<>
@@ -140,6 +137,7 @@ function LegacyPeerAccess({ bots }: { bots: readonly Bot[] }) {
 				</>
 			}
 		>
+			<div className="mb-2 text-sc-sm text-(--sc-text-muted)">{t("bots.access.legacyHint")}</div>
 			{eligible.map(bot => (
 				<label key={bot.id} className="flex items-center gap-2 py-1 text-sc-sm">
 					<Checkbox

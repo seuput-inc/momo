@@ -672,7 +672,7 @@ function FilePreview({
 			<ConfirmDialog
 				open={confirmRun}
 				title={t("filesPanel.runTitle")}
-				message={t("filesPanel.runMessage", { name: path.split("/").pop() ?? path })}
+				consequence={t("filesPanel.runMessage", { name: path.split("/").pop() ?? path })}
 				confirmLabel={t("filesPanel.runConfirm")}
 				onConfirm={() => void runExternal()}
 				onCancel={() => setConfirmRun(false)}
@@ -680,7 +680,7 @@ function FilePreview({
 			<ConfirmDialog
 				open={pendingLeave !== null || pendingSwitch}
 				title={t("fileViewer.discardTitle")}
-				message={t("fileViewer.discardMessage", { name: path.split("/").pop() ?? path })}
+				consequence={t("fileViewer.discardMessage", { name: path.split("/").pop() ?? path })}
 				confirmLabel={t("fileViewer.discard")}
 				onConfirm={() => {
 					const action = pendingLeave;
@@ -1598,7 +1598,7 @@ export function FilesPanel() {
 						? t("filesPanel.trashPickedTitle", { count: trashing.length })
 						: t(trashing?.[0]?.kind === "dir" ? "filesPanel.trashFolderTitle" : "filesPanel.trashFileTitle")
 				}
-				message={
+				consequence={
 					trashing && trashing.length > 1
 						? t("filesPanel.trashPickedMessage", { names: trashing.map(entry => entry.path).join(", ") })
 						: t("filesPanel.trashMessage", { name: trashing?.[0]?.path ?? "" })

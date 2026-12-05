@@ -27,6 +27,7 @@ import { useT } from "../../lib/i18n";
 import { useMailReentryStore } from "../../stores/mail-reentry";
 import { toastError } from "../../stores/toast";
 import { Banner, Button, ConfirmDialog, ErrorDetail, MenuButton, SkeletonRows, Spinner } from "../common";
+import { SettingInfo } from "../common/SettingInfo";
 import { MailAccountDialog } from "./MailAccountDialog";
 import { SettingsSection } from "./SettingsLayout";
 
@@ -38,7 +39,7 @@ export function MailAccounts({ device }: { device: string | undefined }) {
 	if (device !== undefined) {
 		return (
 			<SettingsSection id="settings-mail-accounts" title={t("mail.title")}>
-				<p className="text-sc-xs text-(--sc-text-muted)" data-mail-elsewhere>
+				<p className="text-sc-md text-(--sc-text-muted)" data-mail-elsewhere>
 					{t("mail.elsewhere")}
 				</p>
 			</SettingsSection>
@@ -145,8 +146,7 @@ function LocalMailAccounts() {
 						{t("mail.add")}
 					</Button>
 				}
-				// The "only while Momo is open" note sits behind the title's (i), never as a paragraph under the list.
-				description={t("mail.note")}
+				badge={<SettingInfo text={t("mail.note")} />}
 				id="settings-mail-accounts"
 				title={t("mail.title")}
 			>
@@ -171,7 +171,7 @@ function LocalMailAccounts() {
 										</span>
 										{account.needsReentry && (
 											<span
-												className="flex min-w-0 items-start gap-1 text-sc-xs break-words text-(--sc-warning)"
+												className="flex min-w-0 items-start gap-1 text-sc-md break-words text-(--sc-warning)"
 												data-mail-needs-reentry
 											>
 												<KeyRound aria-hidden className="mt-px size-(--sc-icon-sm) shrink-0" />
@@ -245,7 +245,7 @@ function LocalMailAccounts() {
 			/>
 			<ConfirmDialog
 				confirmLabel={t("mail.remove")}
-				message={t("mail.removeMessage", { name: removing?.label ?? "" })}
+				consequence={t("mail.removeMessage", { name: removing?.label ?? "" })}
 				onCancel={() => setRemoving(null)}
 				onConfirm={() => {
 					const target = removing;

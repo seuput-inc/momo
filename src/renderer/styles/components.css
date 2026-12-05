@@ -18,7 +18,7 @@
 	margin-left: 0.2em;
 	vertical-align: baseline;
 	border-radius: var(--sc-radius-full);
-	background: var(--omp-streaming-cursor);
+	background: var(--sc-accent);
 	animation: omp-caret-breathe 1.2s var(--sc-ease-standard) infinite; /* motion-ok: caret loop */
 }
 
@@ -633,13 +633,13 @@
 
 /* Dense list picker (model picker): one-line rows, so a narrow column fits. */
 .omp-dialog-size-picker-compact {
-	width: min(clamp(22rem, 28vw, 30rem), calc(100vw - 2rem));
+	width: min(22.5rem, calc(100vw - 2rem));
 	max-height: min(72dvh, 36rem, var(--sc-dialog-room));
 }
 
 /* A dialog placed above its anchor (the model picker over the composer) is no taller than the room above it. */
 .omp-dialog-overlay--above .omp-dialog-panel {
-	max-height: min(var(--omp-dialog-room), 36rem);
+	max-height: min(var(--sc-dialog-room), 36rem);
 }
 
 .omp-dialog-size-full {
@@ -680,12 +680,12 @@
 	container: omp-workspace / size;
 }
 
-/* A question or approval card above the composer, capped by --omp-prompt-room
+/* A question or approval card above the composer, capped by --sc-prompt-room
    (ask-dock.tsx, which keeps a 240 px transcript floor). Its body scrolls so
    the answer controls and the composer stay in the pane; the dock's cards
    yield to it (--sc-dock-room). */
 .omp-prompt-card {
-	max-height: min(55vh, 38rem, max(9rem, var(--omp-prompt-room, 100vh)));
+	max-height: min(55vh, 38rem, max(9rem, var(--sc-prompt-room, 100vh)));
 }
 
 /* The card's and the widgets' margins stay inside the ask dock, so the
@@ -809,6 +809,7 @@
 
 .omp-work-board-slot:not(:empty) {
 	border-inline-start: var(--sc-hairline) solid var(--sc-line);
+	padding-inline-start: var(--sc-space-3);
 }
 
 /* What's new card (layout/WhatsNewCard.tsx): one in-flow row under the title bar (AppShell), so nothing is covered. */
@@ -2006,6 +2007,10 @@ button.omp-children-at-work-row:hover {
 		grid-column: 2;
 		justify-content: flex-start;
 		margin: 0;
+	}
+	.omp-work-head-side > .omp-work-copy {
+		order: 1;
+		margin-inline-start: auto;
 	}
 	.omp-execution-group-header--embedded {
 		max-width: 100%;
@@ -3777,7 +3782,7 @@ button.omp-children-at-work-row:hover {
 }
 
 :where(html:not([data-input="touch"])) .omp-transcript-editorial .markdown-body :is(.katex-display, table):hover::-webkit-scrollbar-thumb {
-	background-color: var(--omp-scrollbar-thumb);
+	background-color: var(--sc-scrollbar-thumb);
 }
 
 .omp-transcript-editorial .markdown-body h1 {
@@ -3979,8 +3984,8 @@ button.omp-children-at-work-row:hover {
 }
 
 .omp-composer-action > .omp-composer-stop-glyph {
-	width: 0.75rem;
-	height: 0.75rem;
+	width: var(--sc-icon-glyph-fill);
+	height: var(--sc-icon-glyph-fill);
 }
 
 /* While a turn runs and the button is Send, a small ■ inside its disc says a long press (touch) or right click still
@@ -4566,8 +4571,8 @@ html[data-gpu="software"] :is(.omp-context-ring, .omp-context-ring > circle) {
 	flex: 1;
 }
 .omp-pane-gutter {
-	/* The diff sets --omp-gutter-digits to its longest line number; .omp-pane-diff breaks anywhere, a number never. */
-	width: max(calc(var(--sc-space-8) + var(--sc-space-1)), calc(var(--omp-gutter-digits, 3) * 1ch + var(--sc-space-2)));
+	/* The diff sets --sc-gutter-digits to its longest line number; .omp-pane-diff breaks anywhere, a number never. */
+	width: max(calc(var(--sc-space-8) + var(--sc-space-1)), calc(var(--sc-gutter-digits, 3) * 1ch + var(--sc-space-2)));
 	overflow-wrap: normal;
 	white-space: nowrap;
 }

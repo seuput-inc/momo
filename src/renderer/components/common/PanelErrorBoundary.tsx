@@ -26,7 +26,7 @@ function Fallback({ error, onRetry }: { error: Error; onRetry: () => void }) {
 			<button
 				type="button"
 				onClick={onRetry}
-				className="omp-pressable mt-1 rounded-lg border border-[var(--sc-line)] px-3 py-1 text-omp-sm font-medium text-[var(--sc-text-muted)] hover:bg-[var(--sc-selected)] hover:text-[var(--sc-text)]"
+				className="omp-pressable mt-1 rounded-(--sc-radius-lg) border border-[var(--sc-line)] px-3 py-1 text-omp-sm font-medium text-[var(--sc-text-muted)] hover:bg-[var(--sc-selected)] hover:text-[var(--sc-text)]"
 			>
 				{t("common.retry")}
 			</button>

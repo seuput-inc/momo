@@ -710,7 +710,7 @@ export function GithubProjects({ target, repoName, targetKey }: GithubSectionPro
 			</GithubToolbar>
 			<div className="min-h-0 flex-1 overflow-y-auto px-3 py-2">
 				{list.data?.partialFailure && (
-					<p className="px-3 pb-2 text-sc-xs text-(--sc-text-muted)">
+					<p className="px-3 pb-2 text-sc-md text-(--sc-text-muted)">
 						{t("github.projects.partial", { reason: list.data.partialFailure })}
 					</p>
 				)}

@@ -8,7 +8,7 @@
  * Firefox get their menu steps. A closed Connection fold lists this page's recent link events and what to check
  * when the link or notifications fail.
  */
-import { Bell, Download, Send } from "lucide-react";
+import { Download, Send } from "lucide-react";
 import { useEffect, useState, useSyncExternalStore } from "react";
 import type { IpcPushTestResult } from "../../../shared/ipc-types";
 import { WEB_PUSH_CATEGORIES, type WebPushCategory } from "../../../shared/web-push";
@@ -227,7 +227,6 @@ function NotificationsSection({ pwa }: { pwa: WebPwa }) {
 							</p>
 						)
 					}
-					icon={<Bell />}
 					id="settings-web-push"
 					label={t("web.push.label")}
 				/>
@@ -235,7 +234,6 @@ function NotificationsSection({ pwa }: { pwa: WebPwa }) {
 					<>
 						<SettingsSwitchRow
 							checked={view.hideContent}
-							description={t("web.push.hideContentDesc")}
 							tipOnly
 							disabled={busy}
 							id="settings-web-push-hide"

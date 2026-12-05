@@ -12,7 +12,6 @@
  */
 import {
 	CalendarClock,
-	CalendarPlus,
 	ChevronDown,
 	ChevronRight,
 	LayoutTemplate,
@@ -381,9 +380,8 @@ export function SchedulesSection() {
 									onCheckedChange={checked => void send({ action: "setPaused", paused: !checked })}
 								/>
 							}
-							description={`${t("schedules.note")} ${t("schedules.masterDesc")}`}
+							status={t("schedules.note")}
 							htmlFor={masterId}
-							icon={<CalendarClock />}
 							label={t("schedules.master")}
 							tipOnly
 						/>
@@ -392,7 +390,6 @@ export function SchedulesSection() {
 								<SettingsRow
 									compactControl
 									control={newButton}
-									icon={<CalendarPlus />}
 									id="settings-schedules-empty"
 									label={<span className="text-(--sc-text-muted)">{t("schedules.empty")}</span>}
 								/>
@@ -484,7 +481,7 @@ export function SchedulesSection() {
 			/>
 			<ConfirmDialog
 				confirmLabel={t("schedules.delete")}
-				message={t("schedules.deleteMessage", { name: deleting?.name ?? "" })}
+				consequence={t("schedules.deleteMessage", { name: deleting?.name ?? "" })}
 				onCancel={() => setDeleting(null)}
 				onConfirm={() => {
 					const target = deleting;
@@ -557,12 +554,12 @@ function RunRow({
 				)}
 			</div>
 			{(run.error || (run.status === "failed" && run.exitCode !== null)) && (
-				<p className="pb-2 text-sc-xs text-(--sc-text-muted)">
+				<p className="pb-2 text-sc-md text-(--sc-text-muted)">
 					{run.error ?? t("schedules.exitCode", { code: run.exitCode ?? "" })}
 				</p>
 			)}
 			{run.detail && (
-				<p className="pb-2 text-sc-xs whitespace-pre-wrap text-(--sc-text-muted)" data-schedule-run-detail>
+				<p className="pb-2 text-sc-md whitespace-pre-wrap text-(--sc-text-muted)" data-schedule-run-detail>
 					{run.detail}
 				</p>
 			)}

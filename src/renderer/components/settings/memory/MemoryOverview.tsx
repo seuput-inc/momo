@@ -194,7 +194,6 @@ export function MemoryOverview({
 								</span>
 							)
 						}
-						description={t("memory.overview.scope.info")}
 						id="setting-aiMemory-scope"
 						label={t("memory.overview.scope")}
 					/>
@@ -305,7 +304,6 @@ export function MemoryOverview({
 								/>
 							</span>
 						}
-						description={t("memory.overview.console.info")}
 						id="setting-aiMemory-console"
 						label={t("memory.overview.console")}
 					/>
@@ -352,7 +350,6 @@ export function MemoryOverview({
 							</Button>
 						</span>
 					}
-					description={t("memory.overview.terminal.info")}
 					id="setting-aiMemory-terminal"
 					label={t("memory.overview.terminal")}
 					tipOnly

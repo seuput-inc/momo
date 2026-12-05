@@ -12,7 +12,6 @@
  *    still asks.
  */
 
-import { AppWindow, ShieldCheck, ShieldOff, ShieldQuestion } from "lucide-react";
 import { useEffect, useState } from "react";
 import {
 	AGENT_CONTROL_APPROVE_PREF,
@@ -49,51 +48,46 @@ export function AgentControlRow({ query = "" }: { query?: string }) {
 	if (query && !`${label} ${SEARCH}`.toLowerCase().includes(query.toLowerCase())) return null;
 	const covered = on && full;
 	// A switch that is off-limits says why next to it: a pale track alone reads as half-on.
-	const hint = (text: string) => <p className="mt-1 text-sc-xs text-(--sc-text-muted)">{text}</p>;
+	const hint = (text: string) => <p className="mt-1 text-sc-md text-(--sc-text-muted)">{text}</p>;
 	const needsOn = hint(t("settings.gui.agentControlNeedsOn"));
 	return (
 		<>
 			<SettingsSwitchRow
 				checked={full}
-				description={t("settings.gui.agentControlFullDesc")}
 				disabled={!on}
 				footer={on ? undefined : needsOn}
-				icon={<ShieldOff />}
+				description={t("settings.gui.agentControlFullDesc")}
 				id="setting-gui-agentControlFull"
 				label={t("settings.gui.agentControlFull")}
 				onCheckedChange={setFull}
 			/>
 			<SettingsSwitchRow
 				checked={on}
-				description={t("settings.gui.agentControlDesc")}
 				footer={
 					socketFailure ? (
-						<p className="mt-1 text-sc-xs text-(--sc-warning)" data-control-socket-failure>
+						<p className="mt-1 text-sc-md text-(--sc-warning)" data-control-socket-failure>
 							{t("settings.gui.controlSocketFailed", { reason: socketFailure })}
 						</p>
 					) : undefined
 				}
-				icon={<AppWindow />}
 				id="setting-gui-agentControl"
 				label={label}
 				onCheckedChange={setOn}
 			/>
 			<SettingsSwitchRow
 				checked={covered || approve}
-				description={t("settings.gui.agentControlApproveDesc")}
 				disabled={!on || covered}
 				footer={covered ? hint(t("settings.gui.agentControlCovered")) : on ? undefined : needsOn}
-				icon={<ShieldCheck />}
+				description={t("settings.gui.agentControlApproveDesc")}
 				id="setting-gui-agentControlApprove"
 				label={t("settings.gui.agentControlApprove")}
 				onCheckedChange={setApprove}
 			/>
 			<SettingsSwitchRow
 				checked={covered || manage}
-				description={t("settings.gui.agentControlManageDesc")}
 				disabled={!on || covered}
 				footer={covered ? hint(t("settings.gui.agentControlCovered")) : on ? undefined : needsOn}
-				icon={<ShieldQuestion />}
+				description={t("settings.gui.agentControlManageDesc")}
 				id="setting-gui-agentControlManage"
 				label={t("settings.gui.agentControlManage")}
 				onCheckedChange={setManage}

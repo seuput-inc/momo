@@ -17,21 +17,7 @@
  *
  * Main owns the state; every action answers with the whole new RemoteState.
  */
-import {
-	Ban,
-	Coffee,
-	Gauge,
-	Monitor,
-	MonitorSmartphone,
-	MoreHorizontal,
-	Network,
-	Palette,
-	Pencil,
-	RefreshCw,
-	Router,
-	Tag,
-	Trash2,
-} from "lucide-react";
+import { Ban, Gauge, Monitor, MoreHorizontal, Pencil, RefreshCw, Trash2 } from "lucide-react";
 import { useEffect, useId, useState } from "react";
 import type { RemoteHostState, RemoteState, TailnetComputer } from "../../../shared/ipc-types";
 import { compareVersions } from "../../../shared/version";
@@ -60,7 +46,7 @@ import { LINK_BADGE } from "../remote/DeviceChip";
 import { DeviceNameField } from "./DeviceNameField";
 import { ConfirmNewDevicesRow, MobileWebAllowedUsers, MobileWebBlocked } from "./MobileWebDevices";
 import { PeerLimitsDialog, peerUsageLine } from "./PeerLimitsDialog";
-import { SettingsRow, SettingsSection, SettingsSwitchRow, SettingsTipOnly } from "./SettingsLayout";
+import { SettingsRow, SettingsSection, SettingsSwitchRow } from "./SettingsLayout";
 
 /** Apply a mutation's reply, or toast why it failed. */
 async function mutate(action: () => Promise<RemoteState>, failureTitle: string): Promise<void> {
@@ -108,7 +94,6 @@ function TailscaleRow({ phase }: { phase: RemoteState["tailnet"] }) {
 					{t(action === "install" ? "remote.tailscale.install" : "remote.tailscale.open")}
 				</Button>
 			}
-			icon={<Network />}
 			id="settings-remote-tailscale"
 			label={<span data-remote-tailscale={phase}>{t(`remote.tailscale.${phase}`)}</span>}
 		/>
@@ -181,15 +166,13 @@ function TailnetComputers({ ready }: { ready: boolean }) {
 						</span>
 					)
 				}
-				description={t("remote.tailnet.desc")}
-				icon={<Router />}
 				label={t("remote.tailnet.title")}
 				tipOnly
 			/>
 		);
 	}
 	return (
-		<SettingsRow description={t("remote.tailnet.desc")} icon={<Router />} label={t("remote.tailnet.title")} tipOnly>
+		<SettingsRow label={t("remote.tailnet.title")} tipOnly>
 			<div className="flex flex-col gap-px" data-remote-tailnet>
 				{computers.map(computer => {
 					const status =
@@ -274,7 +257,6 @@ function DeviceNameRow({ name }: { name: string }) {
 				/>
 			}
 			htmlFor={inputId}
-			icon={<Tag />}
 			label={t("remote.host.name")}
 		/>
 	);
@@ -291,7 +273,6 @@ function KeepAwakeRow({ host }: { host: RemoteHostState }) {
 					<span data-remote-keep-awake-state>{t("remote.host.usedBy", { names: host.usedBy.join(", ") })}</span>
 				) : undefined
 			}
-			icon={<Coffee />}
 			id="settings-remote-keep-awake"
 			label={t("remote.host.keepingAwake")}
 		/>
@@ -320,9 +301,7 @@ function HostAppearanceRow() {
 	const setEnabled = useHostAppearanceStore(state => state.setEnabled);
 	return (
 		<SettingsSwitchRow
-			icon={<Palette />}
 			checked={enabled}
-			description={t("remote.hosts.useHostAppearanceDesc")}
 			tipOnly
 			id="setting-remote-host-appearance"
 			label={t("remote.hosts.useHostAppearance")}
@@ -405,9 +384,7 @@ export function RemoteSection() {
 			<SettingsSection title={t("remote.host.title")}>
 				<TailscaleRow phase={state.tailnet} />
 				<SettingsSwitchRow
-					icon={<MonitorSmartphone />}
 					checked={host.enabled}
-					description={t("remote.host.toggleDesc")}
 					tipOnly
 					disabled={toggling}
 					id="settings-remote-host"
@@ -436,8 +413,6 @@ export function RemoteSection() {
 									</ul>
 								) : undefined
 							}
-							description={t("remote.host.addressesDesc")}
-							icon={<Network />}
 							label={t("remote.host.addresses")}
 							status={
 								host.listenError ? (
@@ -451,205 +426,203 @@ export function RemoteSection() {
 							tipOnly
 						/>
 						{mobileWeb && <ConfirmNewDevicesRow state={mobileWeb} />}
-						<SettingsSection list title={t("remote.host.peers")}>
-							{host.peers.length > 0 ? (
-								<div className="flex flex-col gap-px" data-remote-peers>
-									{host.peers.map((peer, index) => {
-										// While connected the record holds when it connected, which would read as "last seen hours
-										// ago" next to its Online badge: only a device away says when it was last here.
-										const seen = peer.online
-											? null
-											: peer.lastSeenAt === null
-												? t("remote.host.neverSeen")
-												: t("remote.host.lastSeen", { time: peerSeen[index] ?? "" });
-										const usage = peerUsageLine(peer, t);
-										// The version a connected device runs: an older one is the one to update.
-										const version = peer.appVersion
-											? versionLabel(peer.appVersion, state.appVersion, t)
-											: null;
-										const line = [seen, usage, version].filter(Boolean).join(" · ");
-										return (
-											<ListRow
-												actions={
-													<RenameButton
-														name={peer.name}
-														offline={!peer.online}
-														onClick={() => setRenaming(`peer:${peer.deviceId}`)}
-													/>
-												}
-												// A narrow window truncates both lines; hover names them in full.
-												description={
-													<span data-peer-usage title={line}>
-														{line}
-													</span>
-												}
-												key={peer.deviceId}
-												leading={<Monitor aria-hidden />}
-												meta={
-													<Badge dot variant={peer.online ? "success" : "muted"}>
-														{t(peer.online ? "remote.state.online" : "remote.state.offline")}
-													</Badge>
-												}
-												rowProps={{ "data-remote-peer": peer.deviceId }}
-												title={
-													renaming === `peer:${peer.deviceId}` ? (
-														<DeviceNameField
-															name={peer.name}
-															onDone={() => setRenaming(null)}
-															onSave={next =>
-																void mutate(
-																	() => window.omp.remote.renamePeer(peer.deviceId, next),
-																	t("remote.renameFailed"),
-																)
-															}
-														/>
-													) : (
-														peer.name
-													)
-												}
-												titleText={peer.name}
-												trailing={
-													// Secondary actions sit behind one overflow button, like every collection in Settings.
-													<MenuButton
-														align="end"
-														icon={<MoreHorizontal />}
-														items={[
-															{
-																id: "limits",
-																label: t("remote.limits.button"),
-																icon: Gauge,
-																onSelect: () => setLimitsFor(peer.deviceId),
-															},
-															{
-																id: "remove",
-																label: t("remote.remove"),
-																icon: Trash2,
-																onSelect: () =>
-																	setPendingRemove({
-																		kind: "peer",
-																		deviceId: peer.deviceId,
-																		name: peer.name,
-																	}),
-															},
-															{
-																id: "block",
-																label: t("remote.block"),
-																icon: Ban,
-																danger: true,
-																onSelect: () =>
-																	setPendingRemove({
-																		kind: "block",
-																		deviceId: peer.deviceId,
-																		name: peer.name,
-																	}),
-															},
-														]}
-														label={t("remote.peerMenu", { name: peer.name })}
-														size="sm"
-													/>
-												}
-											/>
-										);
-									})}
-								</div>
-							) : (
-								<p className="text-sc-sm text-(--sc-text-muted)">{t("remote.host.noPeers")}</p>
-							)}
-						</SettingsSection>
 					</>
 				)}
 			</SettingsSection>
+			{host.enabled && (
+				<SettingsSection list title={t("remote.host.peers")}>
+					{host.peers.length > 0 ? (
+						<div className="flex flex-col gap-px" data-remote-peers>
+							{host.peers.map((peer, index) => {
+								// While connected the record holds when it connected, which would read as "last seen hours
+								// ago" next to its Online badge: only a device away says when it was last here.
+								const seen = peer.online
+									? null
+									: peer.lastSeenAt === null
+										? t("remote.host.neverSeen")
+										: t("remote.host.lastSeen", { time: peerSeen[index] ?? "" });
+								const usage = peerUsageLine(peer, t);
+								// The version a connected device runs: an older one is the one to update.
+								const version = peer.appVersion ? versionLabel(peer.appVersion, state.appVersion, t) : null;
+								const line = [seen, usage, version].filter(Boolean).join(" · ");
+								return (
+									<ListRow
+										actions={
+											<RenameButton
+												name={peer.name}
+												offline={!peer.online}
+												onClick={() => setRenaming(`peer:${peer.deviceId}`)}
+											/>
+										}
+										// A narrow window truncates both lines; hover names them in full.
+										description={
+											<span data-peer-usage title={line}>
+												{line}
+											</span>
+										}
+										key={peer.deviceId}
+										leading={<Monitor aria-hidden />}
+										meta={
+											<Badge dot variant={peer.online ? "success" : "muted"}>
+												{t(peer.online ? "remote.state.online" : "remote.state.offline")}
+											</Badge>
+										}
+										rowProps={{ "data-remote-peer": peer.deviceId }}
+										title={
+											renaming === `peer:${peer.deviceId}` ? (
+												<DeviceNameField
+													name={peer.name}
+													onDone={() => setRenaming(null)}
+													onSave={next =>
+														void mutate(
+															() => window.omp.remote.renamePeer(peer.deviceId, next),
+															t("remote.renameFailed"),
+														)
+													}
+												/>
+											) : (
+												peer.name
+											)
+										}
+										titleText={peer.name}
+										trailing={
+											// Secondary actions sit behind one overflow button, like every collection in Settings.
+											<MenuButton
+												align="end"
+												icon={<MoreHorizontal />}
+												items={[
+													{
+														id: "limits",
+														label: t("remote.limits.button"),
+														icon: Gauge,
+														onSelect: () => setLimitsFor(peer.deviceId),
+													},
+													{
+														id: "remove",
+														label: t("remote.remove"),
+														icon: Trash2,
+														onSelect: () =>
+															setPendingRemove({
+																kind: "peer",
+																deviceId: peer.deviceId,
+																name: peer.name,
+															}),
+													},
+													{
+														id: "block",
+														label: t("remote.block"),
+														icon: Ban,
+														danger: true,
+														onSelect: () =>
+															setPendingRemove({
+																kind: "block",
+																deviceId: peer.deviceId,
+																name: peer.name,
+															}),
+													},
+												]}
+												label={t("remote.peerMenu", { name: peer.name })}
+												size="sm"
+											/>
+										}
+									/>
+								);
+							})}
+						</div>
+					) : (
+						<p className="text-sc-sm text-(--sc-text-muted)">{t("remote.host.noPeers")}</p>
+					)}
+				</SettingsSection>
+			)}
 			{host.enabled && mobileWeb && <MobileWebAllowedUsers state={mobileWeb} />}
 			{host.enabled && blocked && blocked.length > 0 && <MobileWebBlocked blocked={blocked} />}
 
-			<SettingsTipOnly value>
-				<SettingsSection description={t("remote.hosts.desc")} title={t("remote.hosts.title")}>
-					{hosts.length > 0 && (
-						<div className="flex flex-col gap-px py-2" data-remote-hosts>
-							{hosts.map(entry => (
-								<ListRow
-									actions={
-										<RenameButton
+			<SettingsSection title={t("remote.hosts.title")}>
+				{hosts.length > 0 && (
+					<div className="flex flex-col gap-px py-2" data-remote-hosts>
+						{hosts.map(entry => (
+							<ListRow
+								actions={
+									<RenameButton
+										name={entry.name}
+										offline={entry.state !== "online"}
+										onClick={() => setRenaming(`host:${entry.deviceId}`)}
+									/>
+								}
+								description={
+									entry.home || entry.appVersion ? (
+										// The row truncates the host's folder; hover names it in full.
+										<span
+											data-remote-host-detail
+											title={[
+												entry.appVersion && versionLabel(entry.appVersion, state.appVersion, t),
+												entry.home,
+											]
+												.filter(Boolean)
+												.join(" · ")}
+										>
+											{entry.appVersion ? versionLabel(entry.appVersion, state.appVersion, t) : null}
+											{entry.appVersion && entry.home ? " · " : null}
+											{entry.home ? <span className="font-mono">{entry.home}</span> : null}
+										</span>
+									) : undefined
+								}
+								key={entry.deviceId}
+								leading={<Monitor aria-hidden />}
+								meta={
+									<Badge dot variant={LINK_BADGE[entry.state]}>
+										{t(`remote.state.${entry.state}`)}
+									</Badge>
+								}
+								rowProps={{ "data-remote-host": entry.deviceId }}
+								title={
+									renaming === `host:${entry.deviceId}` ? (
+										<DeviceNameField
 											name={entry.name}
-											offline={entry.state !== "online"}
-											onClick={() => setRenaming(`host:${entry.deviceId}`)}
+											onDone={() => setRenaming(null)}
+											onSave={next =>
+												void mutate(
+													() => window.omp.remote.renameHost(entry.deviceId, next),
+													t("remote.renameFailed"),
+												)
+											}
 										/>
-									}
-									description={
-										entry.home || entry.appVersion ? (
-											// The row truncates the host's folder; hover names it in full.
-											<span
-												data-remote-host-detail
-												title={[
-													entry.appVersion && versionLabel(entry.appVersion, state.appVersion, t),
-													entry.home,
-												]
-													.filter(Boolean)
-													.join(" · ")}
-											>
-												{entry.appVersion ? versionLabel(entry.appVersion, state.appVersion, t) : null}
-												{entry.appVersion && entry.home ? " · " : null}
-												{entry.home ? <span className="font-mono">{entry.home}</span> : null}
-											</span>
-										) : undefined
-									}
-									key={entry.deviceId}
-									leading={<Monitor aria-hidden />}
-									meta={
-										<Badge dot variant={LINK_BADGE[entry.state]}>
-											{t(`remote.state.${entry.state}`)}
-										</Badge>
-									}
-									rowProps={{ "data-remote-host": entry.deviceId }}
-									title={
-										renaming === `host:${entry.deviceId}` ? (
-											<DeviceNameField
-												name={entry.name}
-												onDone={() => setRenaming(null)}
-												onSave={next =>
-													void mutate(
-														() => window.omp.remote.renameHost(entry.deviceId, next),
-														t("remote.renameFailed"),
-													)
-												}
-											/>
-										) : (
-											entry.name
-										)
-									}
-									titleText={entry.name}
-									trailing={
-										<MenuButton
-											align="end"
-											icon={<MoreHorizontal />}
-											items={[
-												{
-													id: "remove",
-													label: t("remote.remove"),
-													icon: Trash2,
-													onSelect: () =>
-														setPendingRemove({
-															kind: "host",
-															deviceId: entry.deviceId,
-															name: entry.name,
-														}),
-												},
-											]}
-											label={t("remote.peerMenu", { name: entry.name })}
-											size="sm"
-										/>
-									}
-								/>
-							))}
-						</div>
-					)}
-					<TailnetComputers ready={state.tailnet === "ready"} />
-					<HostAppearanceRow />
-				</SettingsSection>
-			</SettingsTipOnly>
+									) : (
+										entry.name
+									)
+								}
+								titleText={entry.name}
+								trailing={
+									<MenuButton
+										align="end"
+										icon={<MoreHorizontal />}
+										items={[
+											{
+												id: "remove",
+												label: t("remote.remove"),
+												icon: Trash2,
+												onSelect: () =>
+													setPendingRemove({
+														kind: "host",
+														deviceId: entry.deviceId,
+														name: entry.name,
+													}),
+											},
+										]}
+										label={t("remote.peerMenu", { name: entry.name })}
+										size="sm"
+									/>
+								}
+							/>
+						))}
+					</div>
+				)}
+				<TailnetComputers ready={state.tailnet === "ready"} />
+				<HostAppearanceRow />
+			</SettingsSection>
 			<ConfirmDialog
 				confirmLabel={t(pendingRemove?.kind === "block" ? "remote.block" : "remote.remove")}
-				message={t(
+				consequence={t(
 					pendingRemove?.kind === "host"
 						? "remote.removeHostBody"
 						: pendingRemove?.kind === "block"

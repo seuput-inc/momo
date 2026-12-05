@@ -1,13 +1,3 @@
-/**
- * Settings › Agent behavior › Advanced › Smart automation, beside the dev server's Preview: Preview Memory Saver (prefs `previewMemorySaver`, on unless a stored `false`)
- * and, while it is on, how many awake hours a Preview tab may go unseen before its page is freed
- * (`previewMemorySaverHours`, whole hours 1..168, default 4; `shared/preview-memory-saver.ts`). Main applies both at
- * once (`index.ts` `onPrefChanged`); a freed tab loads again when it is shown.
- *
- * After Orca's Memory Saver rows, stablyai/orca `src/renderer/src/components/settings/browser/BrowserMemorySaverSetting.tsx`
- * at d75eb51c, MIT; re-implemented.
- */
-import { Clock3, MemoryStick } from "lucide-react";
 import { useEffect, useId, useState } from "react";
 import {
 	MAX_PREVIEW_MEMORY_SAVER_HOURS,
@@ -53,8 +43,6 @@ export function PreviewMemorySaverRows() {
 		<>
 			<SettingsSwitchRow
 				checked={enabled}
-				description={t("settings.gui.previewMemorySaverDesc")}
-				icon={<MemoryStick />}
 				id="setting-gui-previewMemorySaver"
 				label={t("settings.gui.previewMemorySaver")}
 				onCheckedChange={setEnabled}
@@ -78,9 +66,7 @@ export function PreviewMemorySaverRows() {
 								value={draft ?? String(hours)}
 							/>
 						}
-						description={t("settings.gui.previewMemorySaverHoursDesc")}
 						htmlFor={hoursId}
-						icon={<Clock3 />}
 						id="setting-gui-previewMemorySaverHours"
 						label={t("settings.gui.previewMemorySaverHours")}
 					/>

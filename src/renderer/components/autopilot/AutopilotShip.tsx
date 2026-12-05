@@ -284,7 +284,7 @@ export function AutopilotShipSection() {
 						/>
 					)}
 					{procedure && (
-						<p className="text-sc-xs text-(--sc-text-muted)" data-ship-procedure>
+						<p className="text-sc-md text-(--sc-text-muted)" data-ship-procedure>
 							{t("autopilot.ship.procedure", { file: procedure.file, anchors: procedure.anchors.join(" › ") })}
 						</p>
 					)}
@@ -300,7 +300,7 @@ export function AutopilotShipSection() {
 						</ul>
 					)}
 					{ship.inFlight && (
-						<p className="text-sc-xs text-(--sc-warning)" data-ship-inflight={ship.inFlight.kind}>
+						<p className="text-sc-md text-(--sc-warning)" data-ship-inflight={ship.inFlight.kind}>
 							{t(
 								ship.inFlight.kind === "release"
 									? "autopilot.ship.inFlightRelease"
@@ -312,19 +312,7 @@ export function AutopilotShipSection() {
 					<ConfirmDialog
 						busy={pending === "ship"}
 						confirmLabel={t("autopilot.ship.mergeConfirm.action")}
-						message={
-							<div className="flex flex-col gap-2">
-								<p>{t("autopilot.ship.mergeConfirm.body", { count: ahead ?? 0, base: base ?? "main" })}</p>
-								<label className="flex items-center gap-2 text-sc-sm">
-									<Checkbox
-										checked={mergeCommit}
-										data-ship-merge-commit
-										onChange={event => setMergeCommit(event.target.checked)}
-									/>
-									{t("autopilot.ship.mergeConfirm.commit")}
-								</label>
-							</div>
-						}
+						consequence={t("autopilot.ship.mergeConfirm.warning")}
 						onCancel={() => setMerging(false)}
 						onConfirm={() => {
 							setMerging(false);
@@ -332,11 +320,22 @@ export function AutopilotShipSection() {
 						}}
 						open={merging}
 						title={t("autopilot.ship.mergeConfirm.title", { base: base ?? "main" })}
-						warning={t("autopilot.ship.mergeConfirm.warning")}
-					/>
+					>
+						<div className="flex flex-col gap-2">
+							<p>{t("autopilot.ship.mergeConfirm.body", { count: ahead ?? 0, base: base ?? "main" })}</p>
+							<label className="flex items-center gap-2 text-sc-sm">
+								<Checkbox
+									checked={mergeCommit}
+									data-ship-merge-commit
+									onChange={event => setMergeCommit(event.target.checked)}
+								/>
+								{t("autopilot.ship.mergeConfirm.commit")}
+							</label>
+						</div>
+					</ConfirmDialog>
 					<ConfirmDialog
 						confirmLabel={t("autopilot.ship.release")}
-						message={t("autopilot.ship.releaseConfirm.body")}
+						consequence={t("autopilot.ship.releaseConfirm.body")}
 						onCancel={() => setReleasing(false)}
 						onConfirm={() => {
 							setReleasing(false);

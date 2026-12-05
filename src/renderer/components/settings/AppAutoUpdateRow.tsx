@@ -1,4 +1,3 @@
-import { Download } from "lucide-react";
 /**
  * Settings › Updates & about › Momo: "Install updates automatically" (pref `appAutoUpdate`, default on; only a
  * stored `false` turns it off). On, a downloaded update installs and restarts by itself (main `app-auto-update.ts`:
@@ -32,7 +31,6 @@ export function AppAutoUpdateRow() {
 	const unavailable = mode === "manual";
 	return (
 		<SettingsSwitchRow
-			icon={<Download />}
 			checked={enabled && !unavailable}
 			description={unavailable ? t("updates.appAutoManual") : t("updates.appAutoDesc")}
 			tipOnly={!unavailable}

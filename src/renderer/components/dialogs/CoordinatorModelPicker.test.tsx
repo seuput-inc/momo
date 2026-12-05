@@ -1501,8 +1501,8 @@ describe("CoordinatorModelPicker", () => {
 
 	it("removes stale Coordinator references from orchestration and model picker copy (P2-7)", () => {
 		expect(accountsOrchestrationKo["orchestration.role.inheritCoordinator"]).not.toContain("조율 모델");
-		expect(accountsOrchestrationKo["orchestration.role.worker.desc"]).not.toContain("조율 모델");
-		expect(accountsOrchestrationKo["orchestration.role.review.desc"]).not.toContain("조율 모델");
+		expect(accountsOrchestrationKo).not.toHaveProperty(["orchestration.role.worker.desc"]);
+		expect(accountsOrchestrationKo).not.toHaveProperty(["orchestration.role.review.desc"]);
 		expect(accountsOrchestrationEn["orchestration.role.inheritCoordinator"]).not.toContain("Coordinator");
 		expect(accountsOrchestrationEn["modelPicker.coordinatorTitle"]).toBe("Model");
 		expect(accountsOrchestrationKo["modelPicker.coordinatorTitle"]).toBe("모델");

@@ -83,7 +83,7 @@ export function SshPromptDialog({ initialPrompts }: { initialPrompts?: SshPrompt
 								{prompt.fingerprint}
 							</Card>
 						)}
-						<p className="text-sc-xs text-(--sc-text-muted)">{t("ssh.prompt.hostKeyHint")}</p>
+						<p className="text-sc-md text-(--sc-text-muted)">{t("ssh.prompt.hostKeyHint")}</p>
 					</>
 				) : (
 					<form
@@ -103,7 +103,7 @@ export function SshPromptDialog({ initialPrompts }: { initialPrompts?: SshPrompt
 						/>
 					</form>
 				)}
-				<p className="text-sc-xs text-(--sc-text-muted)" role="timer">
+				<p className="text-sc-md text-(--sc-text-muted)" role="timer">
 					{t("ssh.prompt.expires", { seconds })}
 					{prompts.length > 1 ? ` · ${t("ssh.prompt.more", { count: prompts.length - 1 })}` : ""}
 				</p>

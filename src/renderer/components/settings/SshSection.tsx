@@ -272,8 +272,6 @@ export function SshSection() {
 		<SettingsRow
 			compactControl
 			control={creating ? undefined : addButton}
-			description={t("ssh.empty.description")}
-			icon={<Server />}
 			id="settings-ssh-empty"
 			label={<span className="text-(--sc-text-muted)">{t("ssh.empty.title")}</span>}
 			tipOnly
@@ -564,16 +562,17 @@ export function SshSection() {
 
 			<ConfirmDialog
 				busy={deleting}
-				message={t("ssh.deleteBody", {
-					name: selected?.name ?? "",
-					target: selected ? targetText(selected) : "",
-				})}
+				consequence={t("ssh.deleteWarning")}
 				onCancel={() => setConfirmDelete(false)}
 				onConfirm={() => void remove()}
 				open={confirmDelete}
 				title={t("ssh.deleteTitle", { name: selected?.name ?? "" })}
-				warning={t("ssh.deleteWarning")}
-			/>
+			>
+				{t("ssh.deleteBody", {
+					name: selected?.name ?? "",
+					target: selected ? targetText(selected) : "",
+				})}
+			</ConfirmDialog>
 		</SettingsSection>
 	);
 }

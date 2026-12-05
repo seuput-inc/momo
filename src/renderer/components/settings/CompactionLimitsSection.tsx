@@ -157,11 +157,7 @@ export function CompactionLimitsSection() {
 	};
 
 	return (
-		<SettingsSection
-			description={t("compactionLimits.desc")}
-			id="settings-models-compaction-limits"
-			title={t("compactionLimits.title")}
-		>
+		<SettingsSection id="settings-models-compaction-limits" title={t("compactionLimits.title")}>
 			<div className="divide-y divide-(--sc-line)">
 				{rows.map(({ key, value, text }) => {
 					const own = Object.hasOwn(globalLayer, key) && globalLayer[key] === value;
@@ -182,7 +178,7 @@ export function CompactionLimitsSection() {
 									)}
 								</div>
 							}
-							description={
+							status={
 								point || !own ? (
 									<>
 										{point && <CompactsAt className="block" point={point} />}
@@ -205,11 +201,7 @@ export function CompactionLimitsSection() {
 						{t(loadingRows ? "common.loading" : "compactionLimits.empty")}
 					</p>
 				)}
-				<SettingsRow
-					description={t("compactionLimits.addHint")}
-					id="compaction-limits-add"
-					label={t("compactionLimits.addLabel")}
-				>
+				<SettingsRow id="compaction-limits-add" label={t("compactionLimits.addLabel")}>
 					<div className="flex flex-wrap items-start gap-2">
 						<div className="min-w-[min(100%,16rem)] flex-1">
 							<ModelValueSelect
@@ -224,7 +216,7 @@ export function CompactionLimitsSection() {
 								value={model}
 							/>
 							{modelError && (
-								<p className="mt-1 text-sc-xs text-(--sc-danger)" role="alert">
+								<p className="mt-1 text-sc-md text-(--sc-danger)" role="alert">
 									{modelError}
 								</p>
 							)}

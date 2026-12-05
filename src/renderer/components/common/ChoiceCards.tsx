@@ -114,7 +114,7 @@ export function ChoiceCards<V extends string>({
 							{option.preview}
 							{checked && (
 								<span className="absolute top-1 right-1 flex size-4 items-center justify-center rounded-(--sc-radius-full) bg-(--sc-accent) text-(--sc-accent-fg)">
-									<Check className="size-3" strokeWidth={3} />
+									<Check className="size-(--sc-icon-sm)" />
 								</span>
 							)}
 						</span>

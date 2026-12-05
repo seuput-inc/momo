@@ -93,7 +93,6 @@ export function ImportBotDialog({ onClose }: { onClose: () => void }) {
 
 	return (
 		<Modal
-			description={t("bots.import.description")}
 			footer={
 				<>
 					<Button onClick={onClose} type="button" variant="ghost">
@@ -127,7 +126,7 @@ export function ImportBotDialog({ onClose }: { onClose: () => void }) {
 			>
 				<div aria-hidden className="flex items-center justify-center gap-3 py-1">
 					<BotAvatar bot={{ name: source?.name ?? "?" }} size={40} />
-					<ArrowRight className="size-4 text-(--sc-text-muted)" />
+					<ArrowRight className="size-(--sc-icon-md) text-(--sc-text-muted)" />
 					<BotAvatar bot={{ name: name || "?" }} size={40} />
 				</div>
 				<fieldset className="flex flex-col gap-1">
@@ -151,7 +150,7 @@ export function ImportBotDialog({ onClose }: { onClose: () => void }) {
 									setName(freeBotName(found.name, bots));
 								}}
 							/>
-							<PackageOpen aria-hidden className="size-4 shrink-0 text-(--sc-text-muted)" />
+							<PackageOpen aria-hidden className="size-(--sc-icon-md) shrink-0 text-(--sc-text-muted)" />
 							<span className="flex min-w-0 flex-1 flex-col">
 								<span className="text-sc-sm text-(--sc-text)">
 									{found.name}
@@ -226,7 +225,7 @@ export function ImportBotDialog({ onClose }: { onClose: () => void }) {
 					placeholder={t("bots.import.namePlaceholder")}
 					value={name}
 				/>
-				<p className="text-sc-xs text-(--sc-text-muted)">{t("bots.import.keysStay")}</p>
+				<p className="text-sc-md text-(--sc-text-muted)">{t("bots.import.keysStay")}</p>
 				{error && (
 					<p className="text-sc-sm text-(--sc-danger)" role="alert">
 						{error}

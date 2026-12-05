@@ -88,19 +88,19 @@ export interface ThemePalette {
 
 const ANSI_NAMES = ["black", "red", "green", "yellow", "blue", "magenta", "cyan", "white"] as const;
 
-/** `--omp-ansi-*` keys in xterm order: the eight normal colors, then the bright row. */
+/** `--sc-ansi-*` keys in xterm order: the eight normal colors, then the bright row. */
 export const ANSI_KEYS = [
-	...ANSI_NAMES.map(name => `--omp-ansi-${name}`),
-	...ANSI_NAMES.map(name => `--omp-ansi-bright-${name}`),
+	...ANSI_NAMES.map(name => `--sc-ansi-${name}`),
+	...ANSI_NAMES.map(name => `--sc-ansi-bright-${name}`),
 ] as const;
 
 export const CHART_KEYS = [
-	"--omp-chart-1",
-	"--omp-chart-2",
-	"--omp-chart-3",
-	"--omp-chart-4",
-	"--omp-chart-5",
-	"--omp-chart-6",
+	"--sc-chart-1",
+	"--sc-chart-2",
+	"--sc-chart-3",
+	"--sc-chart-4",
+	"--sc-chart-5",
+	"--sc-chart-6",
 ] as const;
 
 export function ansiRow(palette: Pick<ThemePalette, "ansi" | "ansiBright" | "text">): string[] {
@@ -147,7 +147,7 @@ export function buildTheme(p: ThemePalette) {
 		"--sc-tool-pending-bg": p.elevated,
 		"--sc-tool-error-bg": withAlpha(p.error, dark ? 0.07 : 0.06),
 		"--sc-tool-output": p.textSecondary,
-		"--sc-tool-rail-running": "var(--omp-accent)",
+		"--sc-tool-rail-running": p.accent,
 		"--sc-tool-rail-done": p.success,
 		"--sc-tool-rail-error": p.error,
 		"--sc-md-heading": p.text,
@@ -187,7 +187,7 @@ export function buildTheme(p: ThemePalette) {
 		"--sc-status-git-dirty": p.warning,
 		"--sc-status-context": p.textSecondary,
 		"--sc-status-spend": p.textSecondary,
-		"--sc-status-subagents": "var(--omp-accent)",
+		"--sc-status-subagents": p.accent,
 		"--sc-status-muted": p.muted,
 		"--sc-status-dim": p.dim,
 		"--sc-status-text": p.text,
@@ -219,9 +219,9 @@ export function buildTheme(p: ThemePalette) {
 		"--omp-sidebar-item-hover": withAlpha(p.text, 0.05),
 		"--omp-sidebar-item-active": withAlpha(p.text, 0.07),
 		"--omp-selection-bg": p.selection ?? withAlpha(p.accent, 0.24),
-		"--omp-scrollbar-thumb": mix(p.canvas, p.borderStrong, 0.6),
-		"--omp-scrollbar-track": "transparent",
-		"--omp-streaming-cursor": "var(--omp-accent)",
+		"--sc-scrollbar-thumb": mix(p.canvas, p.borderStrong, 0.6),
+		"--sc-scrollbar-track": "transparent",
+		"--omp-streaming-cursor": p.accent,
 		"--omp-panel-bg": p.sidebar,
 		"--omp-panel-border": p.borderMuted,
 		"--omp-panel-header": p.muted,

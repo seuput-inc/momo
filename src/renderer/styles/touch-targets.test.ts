@@ -166,9 +166,7 @@ describe("hit areas that fill the room they have", () => {
 		);
 		expect(rule('html[data-shell="phone"]')).toMatch(/--sc-row-touch:\s*36px/);
 		// The pitch is the touch padding's: a mouse row may be denser, and has no 44 px reach (data-input="touch" only).
-		expect(read("../components/settings/SettingsLayout.tsx")).toMatch(
-			/"settings-row scroll-mt-4 [^"]*\[html\[data-input=touch\]_&\]:py-1[\s"]/,
-		);
+		expect(read("../components/common/SettingRow.tsx")).toContain("min-h-10 py-1");
 	});
 
 	it("lets a terminal key reach through the bar's padding, which its scroller holds so the reach is not clipped", () => {

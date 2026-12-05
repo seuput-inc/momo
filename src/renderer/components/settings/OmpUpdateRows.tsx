@@ -4,7 +4,7 @@
  * last learned from npm sit on omp's machine-setup row (`OmpUpdateNowButton`, `OmpUpdateStatus`): one row for omp,
  * not two. Momo's own update stays manual (the section above).
  */
-import { RefreshCcw, RefreshCw } from "lucide-react";
+import { RefreshCw } from "lucide-react";
 import { type ReactNode, useEffect } from "react";
 import { TOOLS_AUTO_UPDATE_PREF } from "../../../shared/desktop-prefs";
 import {
@@ -195,7 +195,7 @@ export function OmpUpdateStatus() {
 	return (
 		<>
 			{text && (
-				<p className="ps-6 text-sc-xs break-words text-(--sc-text-muted)" data-testid="omp-update-status">
+				<p className="ps-6 text-sc-md break-words text-(--sc-text-muted)" data-testid="omp-update-status">
 					{text}
 				</p>
 			)}
@@ -217,9 +217,7 @@ export function OmpUpdateRows({ badge }: { badge?: ReactNode } = {}) {
 		<>
 			<SettingsSwitchRow
 				badge={badge}
-				icon={<RefreshCcw />}
 				checked={state?.enabled ?? true}
-				description={t("toolsUpdate.autoDesc")}
 				tipOnly
 				disabled={state === null}
 				id="setting-gui-toolsAutoUpdate"
@@ -228,7 +226,7 @@ export function OmpUpdateRows({ badge }: { badge?: ReactNode } = {}) {
 			/>
 			{state?.stockAutoTaken && (
 				<p
-					className="px-3.5 py-1.5 text-sc-xs break-words text-(--sc-text-muted)"
+					className="px-3.5 py-1.5 text-sc-md break-words text-(--sc-text-muted)"
 					data-testid="omp-stock-auto-taken"
 				>
 					{t("ompUpdate.stockAutoTaken")}

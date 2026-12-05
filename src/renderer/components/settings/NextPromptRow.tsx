@@ -6,7 +6,6 @@
  * The cost note names the model the active tab's bridge last used, once known.
  */
 
-import { Lightbulb, TextCursorInput } from "lucide-react";
 import { useSyncExternalStore } from "react";
 import {
 	NEXT_PROMPT_INLINE_PREF,
@@ -40,23 +39,20 @@ export function NextPromptRow() {
 					.join(" ")}
 				footer={
 					state?.legacyExtension && (
-						<p className="mt-1 text-sc-xs break-keep text-(--sc-text-muted)" data-next-prompt-legacy="true">
+						<p className="mt-1 text-sc-md break-keep text-(--sc-text-muted)" data-next-prompt-legacy="true">
 							{t("settings.gui.nextPromptLegacy")}
 						</p>
 					)
 				}
 				id="setting-gui-nextPromptSuggestions"
-				icon={<Lightbulb />}
 				label={t("settings.gui.nextPromptSuggestions")}
 				onCheckedChange={setSuggestions}
 			/>
 			<div className="pl-4" data-next-prompt-inline="true">
 				<SettingsSwitchRow
 					checked={inline}
-					description={t("settings.gui.nextPromptInlineDesc")}
 					disabled={!suggestions}
 					id="setting-gui-nextPromptInline"
-					icon={<TextCursorInput />}
 					label={t("settings.gui.nextPromptInline")}
 					onCheckedChange={setInline}
 				/>

@@ -59,7 +59,6 @@ function PairingRequestDialog({
 	const computer = request.kind === "computer";
 	return (
 		<Modal
-			description={t(computer ? "mobileWeb.request.computerBody" : "mobileWeb.request.body")}
 			footer={
 				<>
 					<Button disabled={busy} onClick={() => void respond(false)} variant="secondary">
@@ -81,6 +80,9 @@ function PairingRequestDialog({
 			size="sm"
 			title={t(computer ? "mobileWeb.request.computerTitle" : "mobileWeb.request.title", { name: request.name })}
 		>
+			<div className="mb-2 text-sc-sm text-(--sc-text-muted)">
+				{t(computer ? "mobileWeb.request.computerBody" : "mobileWeb.request.body")}
+			</div>
 			<div className="flex flex-col gap-3" data-web-pairing-request={request.id}>
 				<dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-sc-sm">
 					<Detail label={t("mobileWeb.request.device")} value={request.name} />

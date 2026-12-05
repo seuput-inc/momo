@@ -136,7 +136,7 @@ export function BotRoom({ room }: { room: Room }) {
 			</div>
 			<ConfirmDialog
 				confirmLabel={t("bots.groups.deleteConfirm")}
-				message={t("bots.groups.deleteMessage")}
+				consequence={t("bots.groups.deleteMessage")}
 				onCancel={() => setDeleting(false)}
 				onConfirm={() => {
 					setDeleting(false);
@@ -217,7 +217,7 @@ function RoomChat({ room, members }: { room: Room; members: readonly Bot[] }) {
 						))}
 						{sending && (
 							<div className="text-sc-sm opacity-70" data-bot-room-sending>
-								<p className="text-sc-xs text-(--sc-text-muted)">{t("bots.items.comment.sending")}</p>
+								<p className="text-sc-md text-(--sc-text-muted)">{t("bots.items.comment.sending")}</p>
 								<MarkdownRenderer content={sending.text} userText />
 							</div>
 						)}
@@ -315,7 +315,7 @@ function RoomPost({
 				)}
 			</span>
 			<div className="min-w-0 flex-1">
-				<p className="flex items-center gap-1.5 text-sc-xs">
+				<p className="flex items-center gap-1.5 text-sc-md">
 					<span className="font-medium">{owner ? t("bots.items.activity.you") : (bot?.name ?? message.name)}</span>
 					<span className="text-(--sc-text-subtle)" title={formatClock(message.at)}>
 						{formatTimeAgo(message.at)}

@@ -87,7 +87,7 @@ export function JobsPanel() {
 					style={{ paddingInlineStart: ROW_INSET_PX + indent, paddingInlineEnd: ROW_INSET_PX }}
 				>
 					{connector}
-					<Bot aria-hidden className="size-3 shrink-0" />
+					<Bot aria-hidden className="size-(--sc-icon-sm) shrink-0" />
 					<span className="min-w-0 truncate" title={name}>
 						{name}
 					</span>
@@ -157,7 +157,7 @@ export function JobsPanel() {
 					{preview && (
 						<details className="group/job mt-1 [html[data-input=touch]_&]:mt-1.5" open={live}>
 							<summary className="flex min-h-(--sc-control-sm) cursor-pointer list-none items-center gap-1 rounded-(--sc-radius-sm) text-sc-xs text-(--sc-text-muted) hover:text-(--sc-text) focus-visible:outline-(length:--sc-focus-width) focus-visible:outline-(--sc-focus-ring) [&::-webkit-details-marker]:hidden">
-								<ChevronRight aria-hidden className="size-3 shrink-0 group-open/job:rotate-90" />
+								<ChevronRight aria-hidden className="size-(--sc-icon-sm) shrink-0 group-open/job:rotate-90" />
 								{t("jobs.result")}
 							</summary>
 							<pre

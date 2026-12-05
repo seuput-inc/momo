@@ -3507,18 +3507,7 @@ export function Sidebar({ desktopChrome = false, rail = false }: { desktopChrome
 							? t("sidebar.deletePickedConfirm", { count: pendingDelete.sessions.length })
 							: t("sidebar.deleteConfirm")
 				}
-				message={
-					pendingDelete?.kind === "archived"
-						? t("sidebar.deleteArchivedMessage", { count: pendingDelete.sessions.length })
-						: pendingDelete?.kind === "picked"
-							? t("sidebar.deletePickedMessage", { count: pendingDelete.sessions.length })
-							: pendingDelete?.kind === "session"
-								? t("sidebar.deleteMessage", {
-										name: sessionDisplayTitle(pendingDelete.session, t("sidebar.untitled")),
-									})
-								: ""
-				}
-				warning={
+				consequence={
 					pendingDelete?.kind === "archived" || pendingDelete?.kind === "picked"
 						? t("sidebar.deleteGroupWarning")
 						: undefined
@@ -3530,7 +3519,17 @@ export function Sidebar({ desktopChrome = false, rail = false }: { desktopChrome
 					else if (pendingDelete?.kind === "session") void confirmDeleteSession(pendingDelete.session);
 				}}
 				onCancel={() => setPendingDelete(null)}
-			/>
+			>
+				{pendingDelete?.kind === "archived"
+					? t("sidebar.deleteArchivedMessage", { count: pendingDelete.sessions.length })
+					: pendingDelete?.kind === "picked"
+						? t("sidebar.deletePickedMessage", { count: pendingDelete.sessions.length })
+						: pendingDelete?.kind === "session"
+							? t("sidebar.deleteMessage", {
+									name: sessionDisplayTitle(pendingDelete.session, t("sidebar.untitled")),
+								})
+							: ""}
+			</ConfirmDialog>
 			<ProjectDeleteDialog
 				busy={deleting}
 				onCancel={() => setPendingDelete(null)}

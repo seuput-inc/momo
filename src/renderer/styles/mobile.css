@@ -746,11 +746,6 @@ html[data-shell="phone"] .settings-page[data-stacked] .settings-nav [data-settin
 	width: 100%;
 }
 
-html[data-shell="phone"] .settings-page[data-stacked] .settings-column {
-	padding-inline: var(--sc-space-4);
-	padding-bottom: calc(var(--sc-space-12) + var(--safe-b));
-}
-
 /* A tablet (web build) beside its docked sidebar often leaves the page under the 700 px at which global.css turns the
    section list into a wrapping chip bar; wrapped, twelve chips took five rows (55 % of a landscape 600 px height).
    Here the bar is ONE row that scrolls sideways, and the search field is as high as a chip. An Electron window never
@@ -2129,19 +2124,8 @@ html[data-shell] :is(.omp-session-sidebar:not(.omp-drawer .omp-session-sidebar),
 /* ── Phone density: pages, Settings, dialogs, toasts, banners ─────────────────────────────────────────────── */
 /* Destination pages (Agents, Stats): a 16 px gutter, an 18.7 px title and a one-line caption, not the desktop's
    24 px gutter and 24 px head room. */
-html[data-shell="phone"] .omp-page-header {
-	padding-top: var(--sc-space-3);
-	padding-inline: var(--sc-space-4);
-}
 
-html[data-shell="phone"] .omp-page-header:not(:has(.omp-page-tabs)) {
-	padding-bottom: var(--sc-space-2);
-}
 
-html[data-shell="phone"] .omp-page-desc {
-	margin-top: 2px;
-	font-size: var(--sc-font-xs);
-}
 
 html[data-shell="phone"] .omp-page-tabs {
 	margin-top: var(--sc-space-2);
@@ -2156,19 +2140,15 @@ html[data-shell] :is(.omp-page-body, .settings-column) {
 	padding-bottom: calc(var(--sc-space-8) + var(--safe-b));
 }
 
-/* Settings: a 16 px gutter, a compact head, tight groups, rows that keep their hit area off the row below. */
+/* Settings: a 12 px gutter, a compact head, tight groups, rows that keep their hit area off the row below. */
 html[data-shell="phone"] .settings-column {
-	padding: var(--sc-space-2) var(--sc-space-4) calc(var(--sc-space-8) + var(--safe-b));
+	padding: var(--sc-space-2) var(--sc-space-3) calc(var(--sc-space-8) + var(--safe-b));
 }
 
 html[data-shell="phone"] .settings-column > header {
 	margin-bottom: var(--sc-space-2);
 }
 
-html[data-shell="phone"] .settings-section + .settings-section,
-html[data-shell="phone"] .settings-sections > * + .settings-section {
-	margin-top: var(--sc-space-4);
-}
 
 html[data-shell="phone"] .settings-sections > * + .settings-advanced {
 	margin-top: var(--sc-space-4);
@@ -2403,12 +2383,6 @@ html[data-shell="phone"] .omp-metric-card > :nth-child(2) {
 	font-size: var(--sc-font-xl);
 }
 
-html[data-shell="phone"] .omp-page-desc {
-	display: -webkit-box;
-	-webkit-line-clamp: 1;
-	-webkit-box-orient: vertical;
-	overflow: hidden;
-}
 
 /* List rows inside a settings page (paired devices, hosts, accounts): the title and its description wrap instead of
    cutting at 8 characters, and the status/actions drop under the title when the row cannot hold them. */

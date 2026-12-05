@@ -88,7 +88,7 @@ function FileRow({
 						<span className="shrink-0 text-sc-xs tabular-nums text-(--sc-danger)">−{deletions}</span>
 					</DisclosureButton>
 					{viewed !== undefined && (
-						<label className="mx-3 flex shrink-0 items-center gap-1.5 text-sc-xs text-(--sc-text-muted)">
+						<label className="mx-3 flex shrink-0 items-center gap-1.5 text-sc-md text-(--sc-text-muted)">
 							<Checkbox
 								aria-label={t("prCenter.files.viewedLabel", { path })}
 								checked={viewed}

@@ -293,7 +293,7 @@ export interface SearchFieldProps extends Omit<InputProps, "type" | "trailing" |
  * to close the surrounding picker.
  */
 export const SearchField = forwardRef<HTMLInputElement, SearchFieldProps>(function SearchField(
-	{ label, value, onValueChange, shortcut, onKeyDown, listbox, leadingIcon = <Search />, ...rest },
+	{ label, value, onValueChange, shortcut, onKeyDown, listbox, leadingIcon = <Search />, className, ...rest },
 	ref,
 ) {
 	const t = useT();
@@ -310,7 +310,7 @@ export const SearchField = forwardRef<HTMLInputElement, SearchFieldProps>(functi
 					}
 				: {})}
 			aria-label={label}
-			className="[&::-webkit-search-cancel-button]:appearance-none"
+			className={cx("[&::-webkit-search-cancel-button]:appearance-none", className)}
 			leadingIcon={leadingIcon}
 			onChange={event => onValueChange(event.target.value)}
 			onKeyDown={event => {

@@ -53,18 +53,12 @@ import { UpdateBanner } from "./UpdateBanner";
 import { ViewSheetHost } from "./ViewSheetHost";
 import { WhatsNewCard } from "./WhatsNewCard";
 
-const AgentsPage = lazyChunk(() => import("../agents/AgentsPage").then(m => ({ default: m.AgentsPage })));
-const BoardPage = lazyChunk(() => import("../board/BoardPage").then(m => ({ default: m.BoardPage })));
-const BotsPage = lazyChunk(() => import("../bots/BotsPage").then(m => ({ default: m.BotsPage })));
 const LegacyPeerRequests = lazyChunk(() => import("../bots/LegacyPeerRequests"));
 // A tip row decides once per launch; its own chunk keeps it off a phone's first screen.
 const FeatureTipCard = lazyChunk(() => import("./FeatureTipCard").then(m => ({ default: m.FeatureTipCard })));
-const InsightsPage = lazyChunk(() => import("../insights/InsightsPage").then(m => ({ default: m.InsightsPage })));
-const SettingsPage = lazyChunk(() => import("../settings/SettingsPage").then(m => ({ default: m.SettingsPage })));
 /**
  * The pages once their chunk has loaded (the idle preload in AppShell, or the pointer reaching their button first):
- * rendered directly, never through lazy()'s suspend and the ~300 ms Suspense throttle behind it. The same
- * specifiers as the lazy() calls above, so each resolves to one module record.
+ * rendered directly, never through lazy()'s suspend and the ~300 ms Suspense throttle behind it. Both preload and cold navigation use the same loader.
  */
 const loadedPages: Partial<Record<PageDestination, ComponentType>> = {};
 const PAGE_LOADERS: Record<PageDestination, () => Promise<ComponentType>> = {
@@ -113,6 +107,18 @@ function QuestionInbox() {
 		<PageFrameSkeleton />
 	);
 }
+
+function lazyPage(destination: PageDestination) {
+	return lazyChunk(async () => ({ default: await PAGE_LOADERS[destination]() }));
+}
+const COLD_PAGES: Record<PageDestination, ComponentType> = {
+	agents: lazyPage("agents"),
+	board: lazyPage("board"),
+	bots: lazyPage("bots"),
+	questions: QuestionInbox,
+	insights: lazyPage("insights"),
+	settings: lazyPage("settings"),
+};
 
 /** A preload that fails is the open's to retry (lazyChunk); the chip reports a chunk that never loads. */
 function preloadPage(destination: PageDestination): Promise<void> {
@@ -170,18 +176,7 @@ const PAGE_LABEL_KEY: Record<PageDestination, string> = {
  * remounts it.
  */
 function DestinationPage({ destination }: { destination: PageDestination }): ReactNode {
-	const [Page] = useState<ComponentType>(
-		() =>
-			loadedPages[destination] ??
-			{
-				agents: AgentsPage,
-				board: BoardPage,
-				bots: BotsPage,
-				questions: QuestionInbox,
-				insights: InsightsPage,
-				settings: SettingsPage,
-			}[destination],
-	);
+	const [Page] = useState<ComponentType>(() => loadedPages[destination] ?? COLD_PAGES[destination]);
 	return (
 		<div className="omp-page-in flex min-h-0 flex-1 flex-col">
 			<Page />
@@ -488,7 +483,7 @@ export function AppShell({ desktopChrome }: { desktopChrome: boolean }) {
 				// The docked panel's side as a mark, never asked as `:has(> .omp-inspector)`: a `:has()` on this root made
 				// every node streaming output inserted restyle the shell's matching descendants (has-anchors.test.ts).
 				data-panel={panelDocked ? panelSide : undefined}
-				data-sidebar={sidebarVisible && !drawer ? "docked" : "hidden"}
+				data-sidebar={sidebarVisible && !onPage && !drawer ? "docked" : "hidden"}
 				onFocusCapture={event => preloadForIntent(event.target)}
 				onPointerOverCapture={event => preloadForIntent(event.target)}
 				onTouchStartCapture={event => preloadForIntent(event.target)}
@@ -504,7 +499,7 @@ export function AppShell({ desktopChrome }: { desktopChrome: boolean }) {
 					// Two levels where the list docks (Orca's app rail and list): the rail always, the list as left.
 					<>
 						<SidebarRail />
-						{sidebarVisible && <Sidebar desktopChrome={desktopChrome} rail />}
+						{!onPage && sidebarVisible && <Sidebar desktopChrome={desktopChrome} rail />}
 					</>
 				) : (
 					// The rail's 40 px held until its chunk lands (a page widened out of the drawer before it): the
@@ -528,12 +523,12 @@ export function AppShell({ desktopChrome }: { desktopChrome: boolean }) {
 					{onPage && (
 						<section
 							aria-label={t(PAGE_LABEL_KEY[destination])}
-							className="flex min-h-0 flex-1 flex-col outline-none"
+							className="mr-2 mb-2 flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-(--sc-radius-lg) border border-(--sc-line) bg-(--sc-surface-canvas) outline-none"
 							data-destination={destination}
 							ref={pageRef}
 							tabIndex={-1}
 						>
-							{!desktopChrome && <PageTopBar showSidebarToggle={!sidebarVisible} />}
+							{!desktopChrome && <PageTopBar showSidebarToggle={drawer && !sidebarVisible} />}
 							<Suspense fallback={<PageFrameSkeleton />}>
 								<DestinationPage destination={destination} key={destination} />
 							</Suspense>

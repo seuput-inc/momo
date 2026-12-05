@@ -254,7 +254,7 @@ export function ProviderAccountRows({
 				<ConfirmDialog
 					busy={pendingRemove !== null && removing === pendingRemove.credentialId}
 					confirmLabel={t("providers.accounts.removeConfirm")}
-					message={
+					consequence={
 						accounts.length + apiKeys.length > 1
 							? t("providers.accounts.removeBody", { account: pendingRemove?.label ?? "", provider: shortName })
 							: t("providers.accounts.removeLastBody", {

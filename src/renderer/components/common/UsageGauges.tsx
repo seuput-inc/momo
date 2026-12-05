@@ -120,7 +120,7 @@ export function UsageGauges({
 			style={
 				columns
 					? ({
-							"--omp-usage-columns": Math.min(
+							"--sc-usage-columns": Math.min(
 								Math.max(columns.length, tracks ?? 0),
 								stackedLabels ? 3 : MAX_USAGE_COLUMNS,
 							),

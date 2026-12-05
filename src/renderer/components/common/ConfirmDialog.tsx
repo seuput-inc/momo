@@ -13,9 +13,8 @@ import { Modal } from "./Modal";
 export interface ConfirmDialogProps {
 	open: boolean;
 	title: string;
-	message: ReactNode;
-	/** Extra consequence line, rendered in the warning colour. */
-	warning?: ReactNode;
+	consequence: ReactNode;
+	children?: ReactNode;
 	confirmLabel?: string;
 	cancelLabel?: string;
 	busy?: boolean;
@@ -26,8 +25,8 @@ export interface ConfirmDialogProps {
 export function ConfirmDialog({
 	open,
 	title,
-	message,
-	warning,
+	consequence,
+	children,
 	confirmLabel,
 	cancelLabel,
 	busy = false,
@@ -52,8 +51,10 @@ export function ConfirmDialog({
 			size="sm"
 			title={title}
 		>
-			<div className="text-sc-sm break-words whitespace-pre-wrap text-(--sc-text-secondary)">{message}</div>
-			{warning && <div className="mt-2 text-sc-sm text-(--sc-warning)">{warning}</div>}
+			<div className="space-y-2 text-sc-sm break-words whitespace-pre-wrap text-(--sc-text-secondary)">
+				{children}
+				{consequence && <div>{consequence}</div>}
+			</div>
 		</Modal>
 	);
 }

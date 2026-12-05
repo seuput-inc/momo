@@ -1,4 +1,3 @@
-import { Brain } from "lucide-react";
 import { useId } from "react";
 import { saveGuiPreference, setDisplayPreference, useDisplayPreference } from "../../lib/display-preferences";
 import { useT } from "../../lib/i18n";
@@ -39,9 +38,7 @@ export function ThinkingDisplayRow() {
 					value={value}
 				/>
 			}
-			description={t("settings.gui.thinkingDisplayDesc")}
 			htmlFor={id}
-			icon={<Brain />}
 			id="setting-gui-thinkingDisplay"
 			label={t("settings.gui.thinkingDisplay")}
 		/>

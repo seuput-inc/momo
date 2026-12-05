@@ -235,8 +235,8 @@ export function ConnectedRow({
 					// 3px: the 22px bar on the centre line of the 28px controls beside it. An account without a report
 					// keeps the slot on the one-line row and takes no line of its own under it.
 					<div
-						className="order-4 basis-full empty:hidden @2xl:order-2 @2xl:w-[calc(var(--omp-quota-columns)*6.5rem)] @2xl:shrink-0 @2xl:basis-auto @2xl:pt-[3px] @2xl:empty:block"
-						style={{ "--omp-quota-columns": quotaColumns } as CSSProperties}
+						className="order-4 basis-full empty:hidden @2xl:order-2 @2xl:w-[calc(var(--sc-quota-columns)*6.5rem)] @2xl:shrink-0 @2xl:basis-auto @2xl:pt-[3px] @2xl:empty:block"
+						style={{ "--sc-quota-columns": quotaColumns } as CSSProperties}
 					>
 						{quota}
 					</div>

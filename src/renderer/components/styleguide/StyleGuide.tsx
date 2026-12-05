@@ -785,7 +785,7 @@ export default function StyleGuide() {
 							<div className="text-(--sc-text-muted)">text-muted — metadata</div>
 							<div className="text-(--sc-text-subtle)">text-subtle — placeholders</div>
 						</div>
-						<pre className="rounded-(--sc-radius-md) bg-(--omp-code-bg) p-3 font-mono text-sc-sm text-(--sc-text)">
+						<pre className="rounded-(--sc-radius-md) bg-(--sc-surface-elevated) p-3 font-mono text-sc-sm text-(--sc-text)">
 							{"const session = await omp.resume(id);\n// 계획 모드: plan first"}
 						</pre>
 					</Block>
@@ -1462,7 +1462,6 @@ export default function StyleGuide() {
 											New agent
 										</Button>
 									}
-									description="Agents this project can start."
 									title="Agents"
 								>
 									<p className="text-sc-sm text-(--sc-text-secondary)">The page's body scrolls here.</p>
@@ -1854,7 +1853,6 @@ export default function StyleGuide() {
 					<div className="h-80 overflow-hidden rounded-(--sc-radius-xl) border border-(--sc-line) bg-(--sc-overlay)">
 						<div className="ml-auto h-full w-[420px]">
 							<SheetSurface
-								description="3 files changed · +42 −7"
 								footer={<Button variant="primary">Commit</Button>}
 								onClose={() => {}}
 								title="Changes"
@@ -1895,7 +1893,7 @@ export default function StyleGuide() {
 			>
 				<Input aria-label="Session name" defaultValue="Redesign the settings page" />
 			</Modal>
-			<Sheet description="Session details" onClose={() => setSheetOpen(false)} open={sheetOpen} title="Session">
+			<Sheet onClose={() => setSheetOpen(false)} open={sheetOpen} title="Session">
 				<ListRow meta="acme-opus-5" title="Model" />
 				<ListRow meta="42%" title="Context" />
 				<ListRow meta="$0.06" title="Cost" />
@@ -1932,13 +1930,14 @@ export default function StyleGuide() {
 			</Popover>
 			<ConfirmDialog
 				confirmLabel="Delete"
-				message="“Redesign the settings page” and its 48 messages will be removed from this Mac."
+				consequence={"This can't be undone."}
 				onCancel={() => setConfirmOpen(false)}
 				onConfirm={() => setConfirmOpen(false)}
 				open={confirmOpen}
 				title="Delete this session?"
-				warning="This can't be undone."
-			/>
+			>
+				“Redesign the settings page” and its 48 messages will be removed from this Mac.
+			</ConfirmDialog>
 			<ToastStack />
 		</div>
 	);

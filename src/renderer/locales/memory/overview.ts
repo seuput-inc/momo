@@ -17,8 +17,6 @@ export const en: Record<string, string> = {
 	"memory.overview.status": "Status",
 	"memory.overview.retry": "Try again",
 	"memory.overview.scope": "Project",
-	"memory.overview.scope.info":
-		"The project the tabs show: your pick in the selector, else the one named after the active session's folder, else the latest.",
 	"memory.overview.scope.none": "Nothing remembered yet",
 	"memory.overview.scope.unsorted": "Nothing filed under a project yet",
 	"memory.overview.scope.failed": "Couldn't read the projects",
@@ -37,15 +35,11 @@ export const en: Record<string, string> = {
 	"memory.overview.reveal": "Reveal",
 	"memory.overview.copyPath": "Copy path",
 	"memory.overview.console": "Web console",
-	"memory.overview.console.info":
-		"The local server's own web page: browse and search everything stored. The key button copies its sign-in password; any username works.",
 	"memory.overview.console.open": "Open web console",
 	"memory.overview.console.openShort": "Open",
 	"memory.overview.password": "Copy password",
 	"memory.overview.passwordCopied": "Password copied",
 	"memory.overview.terminal": "Terminal omp",
-	"memory.overview.terminal.info":
-		"Momo loads Memory only into its own sessions and writes nothing to ~/.omp. Use records the omp you run in a terminal too: one extension and one MCP entry go into omp's agent folder, and Remove takes out only those.",
 	"memory.overview.terminal.connect": "Also use in the terminal omp",
 	"memory.overview.terminal.use": "Use",
 	"memory.overview.terminal.remove": "Remove from the terminal omp",
@@ -77,8 +71,6 @@ export const ko: Record<string, string> = {
 	"memory.overview.status": "상태",
 	"memory.overview.retry": "다시 시도",
 	"memory.overview.scope": "프로젝트",
-	"memory.overview.scope.info":
-		"탭이 보여 주는 프로젝트예요. 선택기에서 고른 것, 없으면 활성 세션의 폴더 이름과 맞는 것, 그것도 없으면 가장 최근 것이에요.",
 	"memory.overview.scope.none": "아직 기억한 게 없어요",
 	"memory.overview.scope.unsorted": "아직 프로젝트로 묶인 기록이 없어요",
 	"memory.overview.scope.failed": "프로젝트 목록을 읽지 못했어요",
@@ -97,15 +89,11 @@ export const ko: Record<string, string> = {
 	"memory.overview.reveal": "폴더 열기",
 	"memory.overview.copyPath": "경로 복사",
 	"memory.overview.console": "웹 화면",
-	"memory.overview.console.info":
-		"로컬 서버의 웹 페이지예요. 저장된 모든 내용을 둘러보고 검색할 수 있어요. 열쇠 버튼은 로그인 비밀번호를 복사하고, 사용자 이름은 아무거나 괜찮아요.",
 	"memory.overview.console.open": "웹 화면 열기",
 	"memory.overview.console.openShort": "열기",
 	"memory.overview.password": "비밀번호 복사",
 	"memory.overview.passwordCopied": "비밀번호를 복사했어요",
 	"memory.overview.terminal": "터미널 omp",
-	"memory.overview.terminal.info":
-		"Momo는 자기 세션에만 메모리를 불러오고 ~/.omp에는 아무것도 쓰지 않아요. 터미널에서 실행하는 omp도 기록하려면 사용을 누르세요. omp 에이전트 폴더에 확장 하나와 MCP 항목 하나가 들어가고, 제거하면 그 둘만 빠져요.",
 	"memory.overview.terminal.connect": "터미널 omp에서도 사용",
 	"memory.overview.terminal.use": "사용",
 	"memory.overview.terminal.remove": "터미널 omp에서 제거",

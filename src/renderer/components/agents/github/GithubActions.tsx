@@ -184,7 +184,7 @@ export function RunDetail({
 						{logLoad.data && (
 							<>
 								{logLoad.data.truncated && (
-									<p className="mb-1 text-sc-xs text-(--sc-text-muted)">{t("github.runs.logTruncated")}</p>
+									<p className="mb-1 text-sc-md text-(--sc-text-muted)">{t("github.runs.logTruncated")}</p>
 								)}
 								<Card className="relative" padding="none" surface="1">
 									<CopyButton
@@ -213,7 +213,7 @@ export function RunDetail({
 							? "github.runs.rerunFailed"
 							: "github.runs.rerunAll",
 				)}
-				message={t(confirm?.kind === "cancel" ? "github.runs.cancelConfirm" : "github.runs.rerunConfirm", {
+				consequence={t(confirm?.kind === "cancel" ? "github.runs.cancelConfirm" : "github.runs.rerunConfirm", {
 					name: run.title || run.workflow,
 				})}
 				onCancel={() => setConfirm(null)}

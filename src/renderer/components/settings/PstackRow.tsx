@@ -4,7 +4,6 @@
  * opened or restarted afterwards.
  */
 
-import { Layers } from "lucide-react";
 import { PSTACK_PREF } from "../../../shared/pstack";
 import { useT } from "../../lib/i18n";
 import { useMainPreference } from "./GeneralSection";
@@ -16,8 +15,6 @@ export function PstackRow() {
 	return (
 		<SettingsSwitchRow
 			checked={on}
-			description={t("settings.gui.pstackDesc")}
-			icon={<Layers />}
 			id="setting-gui-pstack"
 			label={t("settings.gui.pstack")}
 			onCheckedChange={setOn}

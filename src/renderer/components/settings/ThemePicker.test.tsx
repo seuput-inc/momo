@@ -134,7 +134,7 @@ describe("ThemePicker", () => {
 			await press(card(id));
 			expect(shown()).toEqual({ name: light, scheme: "light" });
 			expect(root_().style.getPropertyValue("--omp-bg-primary")).toBe(THEMES[light].tokens["--omp-bg-primary"]);
-			expect(root_().style.getPropertyValue("--omp-ansi-red")).toBe(THEMES[light].ansi[1]);
+			expect(root_().style.getPropertyValue("--sc-ansi-red")).toBe(THEMES[light].ansi[1]);
 			expect(prefs).toMatchObject({
 				themeName: "system",
 				theme: "system",

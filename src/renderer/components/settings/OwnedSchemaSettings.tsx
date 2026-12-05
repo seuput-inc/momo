@@ -122,7 +122,7 @@ export function OwnedSchemaSettings({
 								key={entry.path}
 								id={`setting-${entry.path}`}
 								label={schemaSettingText(lang, entry.path)?.label ?? entry.label ?? entry.path}
-								description={t("settings.condition.inactive")}
+								status={t("settings.condition.inactive")}
 								control={
 									parent ? (
 										<Button

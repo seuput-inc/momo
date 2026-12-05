@@ -224,7 +224,7 @@ export function SessionInsights() {
 					)}
 				</MetricGrid>
 			</div>
-			{history && <p className="mt-3 text-sc-xs text-(--sc-text-muted)">{t("sessionInfo.scope")}</p>}
+			{history && <p className="mt-3 text-sc-md text-(--sc-text-muted)">{t("sessionInfo.scope")}</p>}
 
 			<ModelUsage stats={stats} />
 			<AdvisorInsights refreshKey={`${trigger}:${refreshKey}`} sessionCost={history?.cost ?? stats.cost} />

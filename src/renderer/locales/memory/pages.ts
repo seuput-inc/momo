@@ -32,7 +32,6 @@ export const en: Record<string, string> = {
 	"memory.pages.pin": "Pin",
 	"memory.pages.unpin": "Unpin",
 	"memory.pages.edit": "Edit",
-	"memory.pages.edit.info": "Saving writes a new version; the old one stays in history.",
 	"memory.pages.editor": "Page text (Markdown)",
 	"memory.pages.saved": "Page saved",
 	"memory.pages.sessionReadOnly":
@@ -79,7 +78,6 @@ export const ko: Record<string, string> = {
 	"memory.pages.pin": "고정",
 	"memory.pages.unpin": "고정 해제",
 	"memory.pages.edit": "편집",
-	"memory.pages.edit.info": "저장하면 새 버전이 만들어지고, 이전 버전은 기록에 남아요.",
 	"memory.pages.editor": "페이지 내용 (마크다운)",
 	"memory.pages.saved": "페이지를 저장했어요",
 	"memory.pages.sessionReadOnly": "세션 페이지는 기록된 세션으로 만들어져서 편집하거나 고정할 수 없어요.",

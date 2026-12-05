@@ -45,17 +45,17 @@ function token(name: ScTokenKey): string {
 
 /**
  * Categorical palette for multi-series charts (cycled): the theme's six series
- * (`--omp-chart-1…6`, each at least 3:1 on the page), falling back to the
+ * (`--sc-chart-1…6`, each at least 3:1 on the page), falling back to the
  * semantic tokens when a stylesheet-only paint has not defined them. Exact
  * duplicates are removed.
  */
 const SERIES_TOKENS = [
-	["--omp-chart-1", "--sc-accent"],
-	["--omp-chart-2", "--sc-info"],
-	["--omp-chart-3", "--sc-success"],
-	["--omp-chart-4", "--sc-warning"],
-	["--omp-chart-5", "--sc-danger"],
-	["--omp-chart-6", "--sc-text-muted"],
+	["--sc-chart-1", "--sc-accent"],
+	["--sc-chart-2", "--sc-info"],
+	["--sc-chart-3", "--sc-success"],
+	["--sc-chart-4", "--sc-warning"],
+	["--sc-chart-5", "--sc-danger"],
+	["--sc-chart-6", "--sc-text-muted"],
 ] as const;
 
 export function chartColors(): string[] {

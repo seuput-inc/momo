@@ -160,7 +160,6 @@ export function ModelSetupEntry() {
 						</Button>
 					</div>
 				}
-				description={t("modelSetup.entryDesc")}
 				footer={
 					offer && (
 						<LinkButton

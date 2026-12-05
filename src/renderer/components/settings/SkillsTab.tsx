@@ -299,7 +299,7 @@ export function SkillsTab({ query }: { query: string }) {
 					const active = skill.name === selectedName && editor?.mode !== "create";
 					return (
 						<ListRow
-							description={`${skill.providerName} · ${t(`settings.skills.scope.${skill.level}`)}`}
+							secondary={`${skill.providerName} · ${t(`settings.skills.scope.${skill.level}`)}`}
 							key={`${skill.provider}:${skill.name}`}
 							leading={<FileText />}
 							meta={
@@ -532,7 +532,7 @@ export function SkillsTab({ query }: { query: string }) {
 			<ConfirmDialog
 				busy={busyName !== null}
 				confirmLabel={t("common.delete")}
-				message={t("settings.skills.deleteConfirm")}
+				consequence={t("settings.skills.deleteConfirm")}
 				onCancel={() => setDeleteArmed(false)}
 				onConfirm={() => void remove()}
 				open={deleteArmed && selected?.managed === true}

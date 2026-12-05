@@ -9,7 +9,6 @@
  * display profile above stays one per computer whichever local profile is active.
  */
 
-import { GraduationCap, UserRound } from "lucide-react";
 import { useEffect, useId, useRef, useState } from "react";
 import {
 	EXPERIENCE_LEVELS,
@@ -105,10 +104,8 @@ export function ProfileSection() {
 							value={draft ?? profile?.name ?? ""}
 						/>
 					}
-					description={t("settings.gui.profileNameDesc")}
 					htmlFor={nameId}
 					id="setting-gui-profileName"
-					icon={<UserRound />}
 					label={t("settings.gui.profileName")}
 				/>
 				<SettingsRow
@@ -133,10 +130,8 @@ export function ProfileSection() {
 							value={profile?.experience ?? ""}
 						/>
 					}
-					description={t("settings.gui.profileExperienceDesc")}
 					htmlFor={experienceId}
 					id="setting-gui-profileExperience"
-					icon={<GraduationCap />}
 					label={t("settings.gui.profileExperience")}
 				/>
 			</SettingsSection>

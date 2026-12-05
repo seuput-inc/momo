@@ -112,21 +112,18 @@ export function WorktreeLifecycleDialog({ initialPrompts }: { initialPrompts?: I
 			open
 			busy={busy}
 			title={t("worktreeLifecycle.exitTitle")}
-			message={
-				<>
-					<span className="block font-mono text-sc-sm break-all text-(--sc-text-muted)">
-						{prompt.branch} — {prompt.path}
-					</span>
-					<span className="mt-2 block">
-						{risks.length > 0 ? risks.join(" ") : t("worktreeLifecycle.exitBody")}
-					</span>
-				</>
-			}
-			warning={t("worktreeLifecycle.ignoredNote")}
+			consequence={t("worktreeLifecycle.ignoredNote")}
 			confirmLabel={t("worktreeLifecycle.remove")}
 			cancelLabel={t("worktreeLifecycle.keep")}
 			onConfirm={() => answer(true)}
 			onCancel={() => answer(false)}
-		/>
+		>
+			<>
+				<span className="block font-mono text-sc-sm break-all text-(--sc-text-muted)">
+					{prompt.branch} — {prompt.path}
+				</span>
+				<span className="mt-2 block">{risks.length > 0 ? risks.join(" ") : t("worktreeLifecycle.exitBody")}</span>
+			</>
+		</ConfirmDialog>
 	);
 }

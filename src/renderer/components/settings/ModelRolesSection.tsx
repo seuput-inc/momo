@@ -28,7 +28,7 @@ import { useTabRpc } from "../../lib/tab-rpc";
 import { useModelStore } from "../../stores/model";
 import { useSessionStore } from "../../stores/session";
 import { toast, toastError } from "../../stores/toast";
-import { Button, EmptyState, IconButton, InlineNotice, SettingInfo, SkeletonRows } from "../common";
+import { Button, EmptyState, IconButton, InlineNotice, SkeletonRows } from "../common";
 import { ModelRoleRow } from "./ModelRoleRow";
 import { compactModelLabel, compactModelLabels, compactModelText, modelRefOf } from "./providers/provider-marks";
 import { SettingsSection } from "./SettingsLayout";
@@ -166,7 +166,6 @@ export function ModelRolesSection() {
 					size="sm"
 				/>
 			}
-			description={t("settings.models.rolesDesc")}
 			id="settings-models-roles"
 			title={t("settings.models.roles")}
 		>
@@ -202,7 +201,6 @@ export function ModelRolesSection() {
 							<h4 className="text-sc-xs font-medium text-(--sc-text-muted)" id={`model-roles-${group.id}`}>
 								{t(`modelRoles.group.${group.id}`)}
 							</h4>
-							<SettingInfo text={t(`modelRoles.group.${group.id}.desc`)} />
 						</div>
 					</div>
 					<div className="divide-y divide-(--sc-line)">

@@ -247,11 +247,11 @@ export function FeedbackDialog() {
 						</div>
 					)}
 					{pictureError && (
-						<p className="mt-1 text-sc-xs text-(--sc-danger)" role="alert">
+						<p className="mt-1 text-sc-md text-(--sc-danger)" role="alert">
 							{pictureError}
 						</p>
 					)}
-					{picture && <p className="mt-1 text-sc-xs text-(--sc-text-muted)">{t("feedback.pictureHint")}</p>}
+					{picture && <p className="mt-1 text-sc-md text-(--sc-text-muted)">{t("feedback.pictureHint")}</p>}
 					<input
 						accept="image/*"
 						className="hidden"

@@ -158,7 +158,7 @@ export function BotTemplatesDialog({
 							</div>
 							<div aria-label={t("bots.templates.filter")} className="flex flex-wrap gap-1" role="group">
 								<Chip onPressedChange={() => setCategory(null)} pressed={category === null}>
-									<LayoutGrid aria-hidden className="size-3" />
+									<LayoutGrid aria-hidden className="size-(--sc-icon-sm)" />
 									{t("bots.templates.category.all")}
 								</Chip>
 								{BOT_TEMPLATE_CATEGORIES.map(id => (
@@ -258,7 +258,7 @@ function TemplateDetail({ template, onUse, onBack }: { template: BotTemplate; on
 				<BotAvatar bot={{ name, id: template.id }} size={56} />
 				<div className="min-w-0">
 					<h3 className="text-sc-md font-semibold text-(--sc-text)">{name}</h3>
-					<p className="text-sc-xs text-(--sc-text-muted)">
+					<p className="text-sc-md text-(--sc-text-muted)">
 						{t("bots.templates.by", { category: t(`bots.templates.category.${template.category}`) })}
 					</p>
 				</div>
@@ -286,21 +286,21 @@ function TemplateDetail({ template, onUse, onBack }: { template: BotTemplate; on
 				<ul className="flex flex-col gap-1 text-sc-sm">
 					{template.skills.map(id => (
 						<li className="flex items-center gap-2" key={id}>
-							<Sparkles aria-hidden className="size-3.5 shrink-0 text-(--sc-text-muted)" />
+							<Sparkles aria-hidden className="size-(--sc-icon-sm) shrink-0 text-(--sc-text-muted)" />
 							<span className="font-mono text-sc-xs">{id}</span>
 							<span className="ml-auto text-sc-xs text-(--sc-text-muted)">{t("bots.templates.skill")}</span>
 						</li>
 					))}
 					{template.routines.map(routine => (
 						<li className="flex items-center gap-2" key={routine.label}>
-							<CalendarClock aria-hidden className="size-3.5 shrink-0 text-(--sc-text-muted)" />
+							<CalendarClock aria-hidden className="size-(--sc-icon-sm) shrink-0 text-(--sc-text-muted)" />
 							<span>{routine.label}</span>
 							<span className="ml-auto text-sc-xs text-(--sc-text-muted)">{t("bots.templates.off")}</span>
 						</li>
 					))}
 					{template.events.map(event => (
 						<li className="flex items-center gap-2" key={event}>
-							<Zap aria-hidden className="size-3.5 shrink-0 text-(--sc-text-muted)" />
+							<Zap aria-hidden className="size-(--sc-icon-sm) shrink-0 text-(--sc-text-muted)" />
 							<span className="min-w-0">{event}</span>
 							<span className="ml-auto shrink-0 text-sc-xs text-(--sc-text-muted)">
 								{t("bots.templates.inFirstChat")}
@@ -309,7 +309,7 @@ function TemplateDetail({ template, onUse, onBack }: { template: BotTemplate; on
 					))}
 					{template.connectors.map(connector => (
 						<li className="flex items-center gap-2" key={connector}>
-							<Plug aria-hidden className="size-3.5 shrink-0 text-(--sc-text-muted)" />
+							<Plug aria-hidden className="size-(--sc-icon-sm) shrink-0 text-(--sc-text-muted)" />
 							<span>{t(`bots.connector.${connector}`)}</span>
 							<span className="ml-auto text-sc-xs text-(--sc-text-muted)">
 								{t("bots.templates.notConnected")}

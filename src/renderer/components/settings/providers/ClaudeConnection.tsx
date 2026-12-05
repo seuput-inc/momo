@@ -70,7 +70,6 @@ export function useProviderConnection(
 	};
 	const claudePanel = step && (
 		<Modal
-			description={step === "key" ? t("providers.claude.keyHint") : undefined}
 			onClose={close}
 			open
 			size="sm"

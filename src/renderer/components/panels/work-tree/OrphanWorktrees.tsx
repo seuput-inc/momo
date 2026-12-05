@@ -202,17 +202,16 @@ export function OrphanWorktrees() {
 			<ConfirmDialog
 				busy={removing}
 				confirmLabel={t("workTree.orphans.removeConfirm")}
-				message={
-					pending?.length === 1
-						? t("workTree.orphans.confirmOne", { name: worktreeName(pending[0] as RpcOrphanWorktree) })
-						: t("workTree.orphans.confirmMany", { count: pending?.length ?? 0 })
-				}
+				consequence={t("workTree.orphans.confirmSafe")}
 				onCancel={() => setPending(null)}
 				onConfirm={() => pending && void remove(pending)}
 				open={pending !== null}
 				title={t("workTree.orphans.confirmTitle")}
-				warning={t("workTree.orphans.confirmSafe")}
-			/>
+			>
+				{pending?.length === 1
+					? t("workTree.orphans.confirmOne", { name: worktreeName(pending[0] as RpcOrphanWorktree) })
+					: t("workTree.orphans.confirmMany", { count: pending?.length ?? 0 })}
+			</ConfirmDialog>
 		</section>
 	);
 }

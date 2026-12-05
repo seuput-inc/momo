@@ -5,7 +5,6 @@
  * on a paired host follows the host's own setting, as General's scope line says once (SettingsPage).
  */
 
-import { MessagesSquare } from "lucide-react";
 import { useEffect, useId, useState } from "react";
 import {
 	isReplyLanguagePref,
@@ -104,10 +103,9 @@ export function ReplyLanguageRow() {
 					value={pref ?? "auto"}
 				/>
 			}
-			description={description}
+			status={description}
 			htmlFor={id}
 			id="setting-gui-replyLanguage"
-			icon={<MessagesSquare />}
 			label={t("settings.gui.replyLanguage")}
 		/>
 	);

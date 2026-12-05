@@ -92,7 +92,7 @@ function RefMarks({ commit }: { commit: RpcGitCommit }) {
 					className="flex items-center gap-0.5 truncate rounded-(--sc-radius-sm) border border-(--sc-line) px-1 text-sc-xs text-(--sc-text-secondary)"
 					key={tag}
 				>
-					<Tag aria-hidden className="size-3" />
+					<Tag aria-hidden className="size-(--sc-icon-sm)" />
 					{tag}
 				</span>
 			))}
@@ -670,7 +670,7 @@ export function CommitHistory({ sourceSelector }: { sourceSelector?: ReactNode }
 			)}
 			<ConfirmDialog
 				confirmLabel={t("scm.history.resetHard")}
-				message={t("scm.history.resetHardBody", { sha: hardReset?.shortSha ?? "" })}
+				consequence={t("scm.discardWarning")}
 				onCancel={() => setHardReset(null)}
 				onConfirm={() => {
 					const target = hardReset;
@@ -684,8 +684,9 @@ export function CommitHistory({ sourceSelector }: { sourceSelector?: ReactNode }
 				}}
 				open={hardReset !== null}
 				title={t("scm.history.resetHardTitle")}
-				warning={t("scm.discardWarning")}
-			/>
+			>
+				{t("scm.history.resetHardBody", { sha: hardReset?.shortSha ?? "" })}
+			</ConfirmDialog>
 			<NameDialog onClose={() => setNameRequest(null)} request={nameRequest} />
 		</div>
 	);

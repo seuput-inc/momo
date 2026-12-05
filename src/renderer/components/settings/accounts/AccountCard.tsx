@@ -100,7 +100,7 @@ export function AccountCard({
 		<>
 			<div
 				className={cx(
-					"flex flex-wrap items-center gap-x-3 gap-y-1.5 px-3 py-2 transition-colors",
+					"flex flex-wrap items-center gap-x-3 gap-y-1.5 py-2 transition-colors",
 					!account.enabled && "opacity-70",
 				)}
 				data-account-card={account.id}
@@ -121,7 +121,7 @@ export function AccountCard({
 						{account.enabled && usage && <AccountUsageLimits accountId={account.id} scope={usage} />}
 						{account.storage.kind !== "encrypted_secret" && account.storage.isolated && (
 							<Badge variant="default">
-								<ShieldCheck aria-hidden className="mr-0.5 inline size-3" />
+								<ShieldCheck aria-hidden className="mr-0.5 inline size-(--sc-icon-sm)" />
 								{t("accounts.badge.isolated")}
 							</Badge>
 						)}
@@ -130,7 +130,7 @@ export function AccountCard({
 						{subtitleParts.join(" · ")}
 					</p>
 					{account.status.state === "error" && account.status.message && (
-						<p className="mt-0.5 text-sc-xs text-(--sc-danger)">{account.status.message}</p>
+						<p className="mt-0.5 text-sc-md text-(--sc-danger)">{account.status.message}</p>
 					)}
 				</div>
 				<div className="ml-auto flex max-w-full flex-wrap items-center gap-1.5">
@@ -208,7 +208,7 @@ export function AccountCard({
 				title={t("accounts.rename.title")}
 			>
 				<div className="flex flex-col gap-2">
-					<label className="text-sc-xs font-medium text-(--sc-text-secondary)" htmlFor={`rename-${account.id}`}>
+					<label className="text-sc-md font-medium text-(--sc-text-secondary)" htmlFor={`rename-${account.id}`}>
 						{t("accounts.field.label")}
 					</label>
 					<Input
@@ -228,7 +228,7 @@ export function AccountCard({
 
 			<ConfirmDialog
 				confirmLabel={t("accounts.action.remove")}
-				message={t("accounts.remove.confirmDesc", { label: account.label })}
+				consequence={t("accounts.remove.confirmDesc", { label: account.label })}
 				onCancel={() => setConfirmRemoveOpen(false)}
 				onConfirm={() => {
 					setConfirmRemoveOpen(false);

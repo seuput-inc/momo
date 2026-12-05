@@ -278,7 +278,7 @@ export function NotesShelf({ onOpen }: { onOpen?: (note: ReviewNote) => void }) 
 			</Collapse>
 			<ConfirmDialog
 				confirmLabel={t("reviewNotes.clearConfirm")}
-				message={t("reviewNotes.clearBody", { count: notes.length })}
+				consequence={t("reviewNotes.clearBody", { count: notes.length })}
 				onCancel={() => setClearing(false)}
 				onConfirm={() => {
 					setClearing(false);

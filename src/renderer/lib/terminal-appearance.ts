@@ -2,7 +2,7 @@
  * The Terminal panel's look on this device (unit 12, Orca's terminal appearance): its text size and the colors a
  * person imported from Ghostty, Kitty or a Warp theme, and whether it may draw with the GPU (unit 14). All are the
  * device's own, kept in this page's storage beside each other (a phone's size is not the desktop's), and every open
- * panel and the settings preview follow a change at once. No palette means the app theme's (`--omp-ansi-*`); an imported one only ever holds colors that passed the
+ * panel and the settings preview follow a change at once. No palette means the app theme's (`--sc-ansi-*`); an imported one only ever holds colors that passed the
  * contrast floor when it was imported (terminal-import.ts).
  */
 import type { ITheme } from "@xterm/xterm";

@@ -81,13 +81,14 @@ describe("ConfirmDialog", () => {
 	it("opens as a dialog named by its title, with the message and warning", async () => {
 		await mount(
 			<ConfirmDialog
-				message="This removes the worktree."
+				consequence={"Uncommitted work is lost."}
 				onCancel={() => {}}
 				onConfirm={() => {}}
 				open
 				title="Delete worktree?"
-				warning="Uncommitted work is lost."
-			/>,
+			>
+				This removes the worktree.
+			</ConfirmDialog>,
 		);
 		expect(dialog()).not.toBeNull();
 		const labelId = dialog()?.getAttribute("aria-labelledby") ?? "";
@@ -97,7 +98,7 @@ describe("ConfirmDialog", () => {
 	});
 
 	it("renders nothing while closed", async () => {
-		await mount(<ConfirmDialog message="m" onCancel={() => {}} onConfirm={() => {}} open={false} title="T" />);
+		await mount(<ConfirmDialog consequence="m" onCancel={() => {}} onConfirm={() => {}} open={false} title="T" />);
 		expect(dialog()).toBeNull();
 	});
 
@@ -108,7 +109,7 @@ describe("ConfirmDialog", () => {
 			<ConfirmDialog
 				cancelLabel="Keep"
 				confirmLabel="Remove"
-				message="m"
+				consequence="m"
 				onCancel={cancel}
 				onConfirm={confirm}
 				open
@@ -127,7 +128,7 @@ describe("ConfirmDialog", () => {
 			<ConfirmDialog
 				cancelLabel="Keep"
 				confirmLabel="Remove"
-				message="m"
+				consequence="m"
 				onCancel={cancel}
 				onConfirm={confirm}
 				open
@@ -142,7 +143,7 @@ describe("ConfirmDialog", () => {
 	it("calls onCancel on Escape and never confirms", async () => {
 		const confirm = vi.fn();
 		const cancel = vi.fn();
-		await mount(<ConfirmDialog message="m" onCancel={cancel} onConfirm={confirm} open title="T" />);
+		await mount(<ConfirmDialog consequence="m" onCancel={cancel} onConfirm={confirm} open title="T" />);
 		await pressEscape();
 		expect(cancel).toHaveBeenCalledTimes(1);
 		expect(confirm).not.toHaveBeenCalled();
@@ -156,7 +157,7 @@ describe("ConfirmDialog", () => {
 			<ConfirmDialog
 				cancelLabel="Keep"
 				confirmLabel="Remove"
-				message="m"
+				consequence="m"
 				onCancel={() => {}}
 				onConfirm={() => {}}
 				open
@@ -175,7 +176,7 @@ describe("ConfirmDialog", () => {
 				busy
 				cancelLabel="Keep"
 				confirmLabel="Remove"
-				message="m"
+				consequence="m"
 				onCancel={cancel}
 				onConfirm={confirm}
 				open

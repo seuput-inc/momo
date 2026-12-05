@@ -118,7 +118,7 @@ function EntryPreview({ id }: { id: string }) {
 				{preview.text || t("contextInspector.previewEmpty")}
 			</Card>
 			{preview.truncated && (
-				<p className="text-sc-xs text-(--sc-text-muted)">
+				<p className="text-sc-md text-(--sc-text-muted)">
 					{t("contextInspector.previewTruncated", {
 						shown: preview.text.length.toLocaleString(uiLocale()),
 						total: preview.totalChars.toLocaleString(uiLocale()),
@@ -220,7 +220,7 @@ function InspectorBody({ data }: { data: RpcContextInspectResult }) {
 						/>
 					))}
 				</div>
-				<p className="text-sc-xs text-(--sc-text-muted)">
+				<p className="text-sc-md text-(--sc-text-muted)">
 					{t("contextInspector.perBlock", { tokens: formatTokens(Math.round(perBlock)) })}
 					{" · "}
 					{data.anchored ? t("contextReport.anchored") : t("contextReport.estimated")}
@@ -258,7 +258,7 @@ function InspectorBody({ data }: { data: RpcContextInspectResult }) {
 				))}
 			</div>
 			<div className="flex flex-col gap-1">
-				<p className="text-sc-xs text-(--sc-text-muted)">{t("contextInspector.entriesNote")}</p>
+				<p className="text-sc-md text-(--sc-text-muted)">{t("contextInspector.entriesNote")}</p>
 				{entries.length === 0 ? (
 					<p className="py-4 text-center text-sc-sm text-(--sc-text-muted)">{t("contextInspector.empty")}</p>
 				) : (
@@ -324,13 +324,7 @@ export function ContextInspector({ open, onClose }: { open: boolean; onClose: ()
 	}, [open, load]);
 
 	return (
-		<Sheet
-			description={t("contextInspector.description")}
-			onClose={onClose}
-			open={open}
-			size="lg"
-			title={t("contextInspector.title")}
-		>
+		<Sheet onClose={onClose} open={open} size="lg" title={t("contextInspector.title")}>
 			{error ? (
 				<Banner live title={t("contextInspector.error")} variant="warning">
 					<ErrorDetail error={error} />

@@ -6,7 +6,7 @@
  * build back when the new one does not start. This computer's window only: never a paired page or a paired host.
  */
 
-import { FlaskConical, FolderOpen, RotateCcw, X } from "lucide-react";
+import { FolderOpen, RotateCcw, X } from "lucide-react";
 import { useEffect, useState } from "react";
 import type { LocalBuildRefusal, LocalBuildRequest, LocalBuildState } from "../../../shared/ipc-types";
 import { useT } from "../../lib/i18n";
@@ -120,7 +120,6 @@ export function LocalBuildRow() {
 	return (
 		<SettingsRow
 			control={control}
-			description={t("updates.localBuild.desc")}
 			footer={
 				<div
 					className="mt-1 text-sc-xs break-words break-keep text-(--sc-text-muted)"
@@ -154,7 +153,6 @@ export function LocalBuildRow() {
 					)}
 				</div>
 			}
-			icon={<FlaskConical />}
 			id="setting-local-build"
 			label={t("updates.localBuild.label")}
 		/>

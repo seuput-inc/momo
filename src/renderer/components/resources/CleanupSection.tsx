@@ -184,7 +184,7 @@ export function CleanupSection({ sizes }: { sizes: readonly SpaceWorktree[] }) {
 			</div>
 			{state === "failed" && <InlineNotice title={t("resources.cleanup.failed")} tone="warning" />}
 			{scan && linked.length === 0 && (
-				<p className="px-1 text-sc-xs text-(--sc-text-muted)">{t("resources.cleanup.none")}</p>
+				<p className="px-1 text-sc-md text-(--sc-text-muted)">{t("resources.cleanup.none")}</p>
 			)}
 			{linked.length > 0 && (
 				<ul className="flex flex-col">
@@ -246,51 +246,8 @@ export function CleanupSection({ sizes }: { sizes: readonly SpaceWorktree[] }) {
 			<ConfirmDialog
 				busy={busy}
 				confirmLabel={t(first ? "resources.cleanup.confirm.action" : "resources.cleanup.force.action")}
-				message={
-					target ? (
-						first ? (
-							<span className="flex flex-col gap-1" data-resources-remove-confirm>
-								<span>
-									{t("resources.cleanup.confirm.message", {
-										path: target.path,
-										size: size === undefined ? "?" : formatBytes(size),
-									})}
-								</span>
-								<span>
-									{!target.branch
-										? t("resources.cleanup.confirm.keptDetached")
-										: target.reasons.includes("merged")
-											? t("resources.cleanup.confirm.keptMerged", { branch: target.branch })
-											: t("resources.cleanup.confirm.kept", { branch: target.branch })}
-								</span>
-							</span>
-						) : (
-							<span className="flex flex-col gap-1" data-resources-force-confirm>
-								<span>{t("resources.cleanup.force.intro")}</span>
-								{approval && (
-									<ul className="flex list-disc flex-col gap-0.5 pl-4">
-										{workLines(t, approval.work, approval.needs, target.branch, approval.branchKept).map(
-											({ line, items }) => (
-												<li className="break-words" key={line}>
-													{line}
-													{items && (
-														<ul className="mt-0.5 max-h-28 overflow-y-auto font-mono text-sc-xs break-all text-(--sc-text-muted) select-text">
-															{items.map(item => (
-																<li data-resources-approved-item key={item}>
-																	{item}
-																</li>
-															))}
-														</ul>
-													)}
-												</li>
-											),
-										)}
-									</ul>
-								)}
-								<span>{t("resources.cleanup.force.outro")}</span>
-							</span>
-						)
-					) : null
+				consequence={
+					target && first && !target.processesKnown ? t("resources.cleanup.confirm.processesUnknown") : undefined
 				}
 				onCancel={busy ? null : () => setConfirm(null)}
 				onConfirm={
@@ -310,10 +267,52 @@ export function CleanupSection({ sizes }: { sizes: readonly SpaceWorktree[] }) {
 							})
 						: ""
 				}
-				warning={
-					target && first && !target.processesKnown ? t("resources.cleanup.confirm.processesUnknown") : undefined
-				}
-			/>
+			>
+				{target ? (
+					first ? (
+						<span className="flex flex-col gap-1" data-resources-remove-confirm>
+							<span>
+								{t("resources.cleanup.confirm.message", {
+									path: target.path,
+									size: size === undefined ? "?" : formatBytes(size),
+								})}
+							</span>
+							<span>
+								{!target.branch
+									? t("resources.cleanup.confirm.keptDetached")
+									: target.reasons.includes("merged")
+										? t("resources.cleanup.confirm.keptMerged", { branch: target.branch })
+										: t("resources.cleanup.confirm.kept", { branch: target.branch })}
+							</span>
+						</span>
+					) : (
+						<span className="flex flex-col gap-1" data-resources-force-confirm>
+							<span>{t("resources.cleanup.force.intro")}</span>
+							{approval && (
+								<ul className="flex list-disc flex-col gap-0.5 pl-4">
+									{workLines(t, approval.work, approval.needs, target.branch, approval.branchKept).map(
+										({ line, items }) => (
+											<li className="break-words" key={line}>
+												{line}
+												{items && (
+													<ul className="mt-0.5 max-h-28 overflow-y-auto font-mono text-sc-xs break-all text-(--sc-text-muted) select-text">
+														{items.map(item => (
+															<li data-resources-approved-item key={item}>
+																{item}
+															</li>
+														))}
+													</ul>
+												)}
+											</li>
+										),
+									)}
+								</ul>
+							)}
+							<span>{t("resources.cleanup.force.outro")}</span>
+						</span>
+					)
+				) : null}
+			</ConfirmDialog>
 		</section>
 	);
 }

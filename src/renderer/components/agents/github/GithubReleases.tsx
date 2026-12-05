@@ -243,7 +243,7 @@ function ReleaseDetail({
 			<ConfirmDialog
 				busy={busy !== null}
 				confirmLabel={t("github.releases.publish")}
-				message={t("github.releases.publishConfirm", { tag: release.tag })}
+				consequence={t("github.releases.publishConfirm", { tag: release.tag })}
 				onCancel={() => setPublishing(false)}
 				onConfirm={() =>
 					void save(

@@ -45,15 +45,26 @@ describe("lint-surfaces --only", () => {
 		expect(good.stdout).toContain("surface policy: clean");
 	});
 
+	it("rejects destination subtitles and numeric icons in secondary panels", () => {
+		const file = "src/renderer/components/panels/Example.tsx";
+		write(
+			file,
+			'import { Plus } from "lucide-react"; export const a = <PageLayout description="intro"><Plus size={11} /></PageLayout>;',
+		);
+		const result = run("--only", file);
+		expect(result.status).toBe(1);
+		expect(result.stderr).toContain("page headers have no description slot");
+		expect(result.stderr).toContain("use an icon scale token");
+	});
 	it("allows existing CSS aliases once and rejects duplicate or new declarations", () => {
 		const file = "src/renderer/styles/global.css";
-		write(file, ":root { --omp-chart-1: red; }\n");
+		write(file, ":root { --omp-accent: red; }\n");
 		expect(run("--only", file).status).toBe(0);
-		write(file, ":root { --omp-chart-1: red; --omp-new-alias\n: red; --omp-chart-1: blue; }\n");
+		write(file, ":root { --omp-accent: red; --omp-new-alias\n: red; --omp-accent: blue; }\n");
 		const bad = run("--only", file);
 		expect(bad.status).toBe(1);
 		expect(bad.stderr).toContain("new legacy CSS declaration --omp-new-alias");
-		expect(bad.stderr).toContain("new legacy CSS declaration --omp-chart-1");
+		expect(bad.stderr).toContain("new legacy CSS declaration --omp-accent");
 	});
 
 	it("runs the duplicate rules on the whole tree whichever files it names", () => {

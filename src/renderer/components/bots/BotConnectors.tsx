@@ -56,11 +56,11 @@ const SLACK_APPS_URL = "https://api.slack.com/apps?new_app=1";
 const GOOGLE_CLOUD_URL = "https://console.cloud.google.com/apis/credentials";
 
 const ICONS: Record<BotConnector["service"], ReactNode> = {
-	slack: <Hash aria-hidden className="size-4 text-(--sc-text-muted)" />,
-	github: <GitPullRequest aria-hidden className="size-4 text-(--sc-text-muted)" />,
-	linear: <ListChecks aria-hidden className="size-4 text-(--sc-text-muted)" />,
-	google: <CalendarDays aria-hidden className="size-4 text-(--sc-text-muted)" />,
-	gmail: <Mail aria-hidden className="size-4 text-(--sc-text-muted)" />,
+	slack: <Hash aria-hidden className="size-(--sc-icon-md) text-(--sc-text-muted)" />,
+	github: <GitPullRequest aria-hidden className="size-(--sc-icon-md) text-(--sc-text-muted)" />,
+	linear: <ListChecks aria-hidden className="size-(--sc-icon-md) text-(--sc-text-muted)" />,
+	google: <CalendarDays aria-hidden className="size-(--sc-icon-md) text-(--sc-text-muted)" />,
+	gmail: <Mail aria-hidden className="size-(--sc-icon-md) text-(--sc-text-muted)" />,
 };
 
 /** The setup a connector is changed in: a bot's Gmail and its calendar share the Google one. */
@@ -269,7 +269,6 @@ export function ConnectorDialog({
 			: undefined;
 	return (
 		<Modal
-			description={step.kind === "pick" ? t("bots.connectors.pickHint") : undefined}
 			footer={
 				step.kind === "done" ? (
 					<Button onClick={onClose} variant="primary">
@@ -355,7 +354,7 @@ function TryIt({ bot, connector }: { bot: Bot; connector: BotConnector }) {
 					<HowToAsk bot={bot} connector={connector} />
 				</p>
 			</Card>
-			<p className="text-sc-xs text-(--sc-text-muted)">{t(`bots.connectors.answers.${connector.service}`)}</p>
+			<p className="text-sc-md text-(--sc-text-muted)">{t(`bots.connectors.answers.${connector.service}`)}</p>
 			{connector.service === "slack" && (
 				<div className="flex min-w-0 items-center gap-2 text-sc-xs" data-connector-hook>
 					<span className="shrink-0 text-(--sc-text-muted)">{t("bots.connectors.slack.hookPath")}</span>
@@ -526,7 +525,7 @@ function SlackSetup({
 				]}
 				value={mode}
 			/>
-			<p className="text-sc-xs text-(--sc-text-muted)">
+			<p className="text-sc-md text-(--sc-text-muted)">
 				{mode === "socket" ? t("bots.connectors.slack.socketHint") : t("bots.connectors.slack.urlHint")}
 			</p>
 			<section className="flex flex-col gap-2">
@@ -545,7 +544,7 @@ function SlackSetup({
 			</section>
 			<section className="flex flex-col gap-2">
 				<SectionLabel as="h4">{t("bots.connectors.slack.step2")}</SectionLabel>
-				<p className="text-sc-xs text-(--sc-text-muted)">
+				<p className="text-sc-md text-(--sc-text-muted)">
 					{t(mode === "socket" ? "bots.connectors.slack.socketFile" : "bots.connectors.slack.urlFile")}
 				</p>
 				{apps.slack.length > 0 && (
@@ -643,7 +642,7 @@ function GithubSetup({
 				onPeople={setPeople}
 				people={people}
 			/>
-			<p className="text-sc-xs text-(--sc-text-muted)">
+			<p className="text-sc-md text-(--sc-text-muted)">
 				{t("bots.connectors.github.asYou", { login: login ?? "—", handle })}
 			</p>
 			<SetupFooter
@@ -712,7 +711,7 @@ function LinearSetup({
 				/>
 			) : (
 				<>
-					<p className="text-sc-xs text-(--sc-text-muted)">{t("bots.connectors.linear.keyHint")}</p>
+					<p className="text-sc-md text-(--sc-text-muted)">{t("bots.connectors.linear.keyHint")}</p>
 					<CredentialFileButton
 						onImport={async () => {
 							const state = await window.omp.botConnectors.command({ action: "importLinear" });
@@ -730,7 +729,7 @@ function LinearSetup({
 				onPeople={setPeople}
 				people={people}
 			/>
-			<p className="text-sc-xs text-(--sc-text-muted)">{t("bots.connectors.linear.asYou", { handle })}</p>
+			<p className="text-sc-md text-(--sc-text-muted)">{t("bots.connectors.linear.asYou", { handle })}</p>
 			<SetupFooter
 				disabled={!ready}
 				onCancel={onCancel}
@@ -836,18 +835,18 @@ function GoogleSetup({
 					{!kept && (
 						<section className="flex flex-col gap-2">
 							<SectionLabel as="h4">{t("bots.connectors.google.step1")}</SectionLabel>
-							<p className="text-sc-xs text-(--sc-text-muted)">{t("bots.connectors.google.step1Hint")}</p>
+							<p className="text-sc-md text-(--sc-text-muted)">{t("bots.connectors.google.step1Hint")}</p>
 							<div className="flex gap-2">
 								<Button onClick={() => openExternal(GOOGLE_CLOUD_URL)} size="sm" variant="secondary">
 									{t("bots.connectors.google.open")}
 								</Button>
 							</div>
-							<p className="text-sc-xs text-(--sc-text-muted)">{t("bots.connectors.google.clientFileHint")}</p>
+							<p className="text-sc-md text-(--sc-text-muted)">{t("bots.connectors.google.clientFileHint")}</p>
 						</section>
 					)}
 					<section className="flex flex-col gap-2">
 						<SectionLabel as="h4">{t("bots.connectors.google.step2")}</SectionLabel>
-						<p className="text-sc-xs text-(--sc-text-muted)">
+						<p className="text-sc-md text-(--sc-text-muted)">
 							{t(
 								chromePlatform() === "web"
 									? "bots.connectors.hostImport"

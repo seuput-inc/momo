@@ -217,7 +217,7 @@ export function QuickOpenDialog() {
 					)}
 				</div>
 				{listing.state === "ready" && listing.truncated && (
-					<p className="border-t border-(--sc-line) px-4 py-2 text-sc-xs text-(--sc-text-muted)">
+					<p className="border-t border-(--sc-line) px-4 py-2 text-sc-md text-(--sc-text-muted)">
 						{t("quickOpen.truncated", { count: listing.paths.length })}
 					</p>
 				)}

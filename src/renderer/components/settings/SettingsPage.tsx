@@ -1,3 +1,4 @@
+import { cx } from "../../lib/format";
 /**
  * Settings — a destination page in the main area. A
  * flat left sub-nav (always fully visible), one search field, and the
@@ -71,7 +72,7 @@ import { PermissionsSection } from "./PermissionsSection";
 import { RemoteSection } from "./RemoteSection";
 import { SchedulesSection } from "./SchedulesSection";
 import { SettingsDeviceSwitch } from "./SettingsDeviceSwitch";
-import { SettingsScopeProvider, SettingsSection, SettingsTipOnly } from "./SettingsLayout";
+import { SettingsScopeProvider, SettingsSection } from "./SettingsLayout";
 import { SshSection } from "./SshSection";
 import { schemaSettingText } from "./schema-i18n";
 import {
@@ -436,7 +437,7 @@ export function SettingsPage() {
 				);
 			case "updates":
 				return (
-					<div className="updates-stack">
+					<div className="space-y-6">
 						<UpdatesSection />
 						<MachineSetupSection />
 						<UpdatesAdvancedFooter />
@@ -477,12 +478,12 @@ export function SettingsPage() {
 	const resultsList =
 		results &&
 		(results.length === 0 ? (
-			<EmptyState description={t("settings.search.emptyDesc")} size="sm" title={t("settings.noMatches")} />
+			<EmptyState size="sm" title={t("settings.noMatches")} />
 		) : (
 			<div className="flex flex-col gap-px" data-settings-search-results="true">
 				{results.map(result => (
 					<ListRow
-						description={result.path ? `${result.location} · ${result.path}` : result.location}
+						secondary={result.path ? `${result.location} · ${result.path}` : result.location}
 						key={result.key}
 						onClick={() => navigate(result.target, result.rowId)}
 						rowProps={{ "data-search-key": result.key, "data-search-path": result.path }}
@@ -517,7 +518,7 @@ export function SettingsPage() {
 								{/* A phone types its search here, so its results replace the section list. */}
 								{stacked && resultsList ? (
 									<div data-settings-nav-results="true">
-										<p className="px-2 pb-1 text-sc-xs text-(--sc-text-muted)">
+										<p className="px-2 pb-1 text-sc-md text-(--sc-text-muted)">
 											{t("settings.search.count", { count: results?.length ?? 0 })}
 										</p>
 										{resultsList}
@@ -572,23 +573,28 @@ export function SettingsPage() {
 							<div className="settings-content min-h-0 min-w-0 flex-1 overflow-y-auto" ref={contentRef}>
 								<section aria-labelledby="settings-section-title" className="settings-column">
 									{host && <SettingsDeviceBanner host={host} />}
-									<header className="mb-3 border-b border-(--sc-line) pb-2.5">
+									<header
+										className={cx(
+											"mb-3 flex min-h-11 items-center gap-2 border-b border-(--sc-line)",
+											stacked && !host && !results && "sr-only",
+										)}
+									>
 										<h2
-											className={`text-sc-xl font-semibold tracking-(--sc-tracking-tight) text-(--sc-text)${stacked && !results ? " sr-only" : ""}`}
+											className={`text-sc-lg font-semibold tracking-(--sc-tracking-tight) text-(--sc-text)${stacked && !results ? " sr-only" : ""}`}
 											id="settings-section-title"
 										>
 											{results ? t("settings.search.title") : sectionTitle}
 										</h2>
-										{/* Section intros (`settings.section.*.desc`) only feed the nav search's keywords. */}
+
 										{results && (
-											<p className="mt-0.5 text-sc-xs break-keep text-(--sc-text-muted)">
+											<p className="mt-0.5 text-sc-md break-keep text-(--sc-text-muted)">
 												{t("settings.search.count", { count: results.length })}
 											</p>
 										)}
 										{/* Whose settings these are only matters while the focused tab runs on a paired host. */}
 										{!results && host && (
 											<p
-												className="mt-1 text-sc-xs text-(--sc-text-muted)"
+												className="mt-1 text-sc-md text-(--sc-text-muted)"
 												data-settings-section-scope={SECTION_SCOPE[section]}
 											>
 												{SECTION_SCOPE[section] === "app" ? (
@@ -654,18 +660,14 @@ export function SettingsPage() {
 												</div>
 											)}
 											<SettingsScopeProvider value={SECTION_SCOPE[section]}>
-												{/* Every section but Memory reads icon + label + control, each description behind its (i); a
-												    warning or a cost is passed as a node and stays a visible note (`splitDescription`). */}
-												<SettingsTipOnly value={section !== "memory"}>
-													{/* A section that fails on bad data shows its own error here, never takes the page down. */}
-													<PanelErrorBoundary key={section}>
-														{SECTION_SCOPE[section] === "host" ? (
-															<HostScoped>{renderSection()}</HostScoped>
-														) : (
-															renderSection()
-														)}
-													</PanelErrorBoundary>
-												</SettingsTipOnly>
+												{/* A section that fails on bad data shows its own error here, never takes the page down. */}
+												<PanelErrorBoundary key={section}>
+													{SECTION_SCOPE[section] === "host" ? (
+														<HostScoped>{renderSection()}</HostScoped>
+													) : (
+														renderSection()
+													)}
+												</PanelErrorBoundary>
 											</SettingsScopeProvider>
 										</div>
 									)}

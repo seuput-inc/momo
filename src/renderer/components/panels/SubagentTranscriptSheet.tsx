@@ -106,7 +106,7 @@ export function SteerSubagentForm({ agent }: { agent: SubagentSnapshot }) {
 				<IconButton
 					className="omp-composer-action"
 					disabled={text.trim() === ""}
-					icon={<ArrowUp strokeWidth={2.25} />}
+					icon={<ArrowUp />}
 					label={t("subagent.steer.send")}
 					loading={sending}
 					tooltip={false}
@@ -135,13 +135,15 @@ export function SubagentTranscriptSheet({ agent, onClose }: { agent: SubagentSna
 	return (
 		<Sheet
 			bodyClassName="flex flex-col p-0"
-			description={agent ? `${agent.agent} · ${t(statusMeta(agent.status).labelKey)}` : undefined}
 			footer={steerable ? <SteerSubagentForm agent={agent} key={agent.id} /> : undefined}
 			onClose={onClose}
 			open={agent !== null}
 			size="lg"
 			title={agent ? subagentPrimaryLabel(agent) : ""}
 		>
+			<div className="mb-2 text-sc-sm text-(--sc-text-muted)">
+				{agent ? `${agent.agent} · ${t(statusMeta(agent.status).labelKey)}` : undefined}
+			</div>
 			{agent && <SheetTranscript agent={agent} key={agent.id} />}
 		</Sheet>
 	);

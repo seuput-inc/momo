@@ -7,7 +7,6 @@
  * looks again when the window regains focus: the person installs a browser or ego-browser, then comes back.
  */
 
-import { Globe } from "lucide-react";
 import { type ReactNode, useCallback, useEffect, useId, useState } from "react";
 import {
 	type AgentBrowserStatus,
@@ -160,10 +159,8 @@ export function DefaultBrowserRow() {
 					value={pref ?? "auto"}
 				/>
 			}
-			description={t("settings.gui.defaultBrowserDesc")}
 			status={note ?? undefined}
 			htmlFor={id}
-			icon={<Globe />}
 			id="setting-gui-defaultBrowser"
 			label={t("settings.gui.defaultBrowser")}
 		/>

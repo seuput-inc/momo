@@ -125,7 +125,7 @@ export default function ItemArtifacts({ item }: { item: ListedItem }) {
 			)}
 			<ConfirmDialog
 				confirmLabel={t("bots.items.artifacts.revoke")}
-				message={t("bots.items.artifacts.revokeMessage", { name: revoking?.name ?? "" })}
+				consequence={t("bots.items.artifacts.revokeMessage", { name: revoking?.name ?? "" })}
 				onCancel={() => setRevoking(null)}
 				onConfirm={() => {
 					const artifact = revoking;
@@ -161,7 +161,7 @@ function ArtifactRow({
 	return (
 		<Card as="li" data-item-artifact={artifact.id} padding="row">
 			<div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-sc-xs">
-				<FileText aria-hidden className="size-3.5 shrink-0 text-(--sc-text-muted)" />
+				<FileText aria-hidden className="size-(--sc-icon-sm) shrink-0 text-(--sc-text-muted)" />
 				<span className="min-w-0 truncate font-mono" title={artifact.name}>
 					{artifact.name}
 				</span>
@@ -198,14 +198,14 @@ function ArtifactRow({
 			{preview && (
 				<div className="mt-2">
 					{preview.text === null ? (
-						<p className="text-sc-xs text-(--sc-text-muted)">{t("bots.items.artifacts.noText")}</p>
+						<p className="text-sc-md text-(--sc-text-muted)">{t("bots.items.artifacts.noText")}</p>
 					) : (
 						<Card as="pre" className="max-h-64 overflow-auto whitespace-pre-wrap text-sc-xs" surface="code">
 							{preview.text}
 						</Card>
 					)}
 					{preview.truncated && (
-						<p className="mt-1 text-sc-xs text-(--sc-text-muted)">{t("bots.items.artifacts.truncated")}</p>
+						<p className="mt-1 text-sc-md text-(--sc-text-muted)">{t("bots.items.artifacts.truncated")}</p>
 					)}
 				</div>
 			)}

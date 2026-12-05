@@ -156,9 +156,9 @@ export interface McpServerWizardProps {
 }
 
 const TRANSPORTS: Array<{ id: McpTransport; icon: ReactNode; hintKey: string }> = [
-	{ id: "stdio", icon: <Terminal size={14} />, hintKey: "mcp.wizard.transport.stdioHint" },
-	{ id: "http", icon: <Globe size={14} />, hintKey: "mcp.wizard.transport.httpHint" },
-	{ id: "sse", icon: <Radio size={14} />, hintKey: "mcp.wizard.transport.sseHint" },
+	{ id: "stdio", icon: <Terminal className="size-(--sc-icon-sm)" />, hintKey: "mcp.wizard.transport.stdioHint" },
+	{ id: "http", icon: <Globe className="size-(--sc-icon-sm)" />, hintKey: "mcp.wizard.transport.httpHint" },
+	{ id: "sse", icon: <Radio className="size-(--sc-icon-sm)" />, hintKey: "mcp.wizard.transport.sseHint" },
 ];
 
 const SCOPES: Array<{ id: McpScope; labelKey: string; hintKey: string }> = [

@@ -36,12 +36,6 @@ export function PreviewAuthDialog({
 			onClose={() => answer(null)}
 			size="sm"
 			title={t("panel.preview.auth.title")}
-			description={
-				auth &&
-				(auth.realm
-					? t("panel.preview.auth.bodyRealm", { origin: auth.origin, realm: auth.realm })
-					: t("panel.preview.auth.body", { origin: auth.origin }))
-			}
 			footer={
 				<>
 					<Button size="sm" variant="secondary" onClick={() => answer(null)}>
@@ -53,6 +47,12 @@ export function PreviewAuthDialog({
 				</>
 			}
 		>
+			<div className="mb-2 text-sc-sm text-(--sc-text-muted)">
+				{auth &&
+					(auth.realm
+						? t("panel.preview.auth.bodyRealm", { origin: auth.origin, realm: auth.realm })
+						: t("panel.preview.auth.body", { origin: auth.origin }))}
+			</div>
 			<form
 				className="flex flex-col gap-2"
 				data-preview-auth

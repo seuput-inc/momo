@@ -312,7 +312,7 @@ export function BotItemPage({
 					</div>
 					{item.snoozedUntil && isSnoozed(item, now) && (
 						<div className="flex items-center gap-2 text-sc-xs text-(--sc-text-muted)" data-bot-item-snoozed>
-							<AlarmClock aria-hidden className="size-3.5" />
+							<AlarmClock aria-hidden className="size-(--sc-icon-sm)" />
 							<span className="flex-1">
 								{t("bots.items.snooze.until", { when: formatSnooze(Date.parse(item.snoozedUntil), now) })}
 							</span>
@@ -332,7 +332,7 @@ export function BotItemPage({
 					)}
 					{item.limitUntil && (
 						<div className="flex items-center gap-2 text-sc-xs text-(--sc-text-muted)" data-bot-item-limit>
-							<AlarmClock aria-hidden className="size-3.5" />
+							<AlarmClock aria-hidden className="size-(--sc-icon-sm)" />
 							<span className="flex-1">
 								{t("bots.items.limitUntil", { when: formatSnooze(Date.parse(item.limitUntil), now) })}
 							</span>
@@ -355,9 +355,9 @@ export function BotItemPage({
 							<LinkButton onClick={() => void openBotChat(bot, item.session).catch(() => {})} tone="inherit">
 								<span className="inline-flex items-center gap-1">
 									{item.session === botChatHome(bot) ? (
-										<House aria-hidden className="size-3" />
+										<House aria-hidden className="size-(--sc-icon-sm)" />
 									) : (
-										<MessageSquare aria-hidden className="size-3" />
+										<MessageSquare aria-hidden className="size-(--sc-icon-sm)" />
 									)}
 									{item.session === botChatHome(bot) ? t("bots.chats.home") : t("bots.items.chatFallback")}
 								</span>
@@ -440,9 +440,9 @@ function SessionChip({ link, device }: { link: ItemLink; device?: string }) {
 		state === "working" || state === "waiting" ? (
 			<ItemStatusIcon live status="working" />
 		) : state === "failed" || state === "stopped" ? (
-			<CircleX aria-hidden className="size-3.5 text-(--sc-danger)" />
+			<CircleX aria-hidden className="size-(--sc-icon-sm) text-(--sc-danger)" />
 		) : (
-			<CircleCheck aria-hidden className="size-3.5 text-(--sc-success)" />
+			<CircleCheck aria-hidden className="size-(--sc-icon-sm) text-(--sc-success)" />
 		);
 	const name = link.title ?? tab?.title ?? t("bots.items.link.session");
 	return (
@@ -500,9 +500,15 @@ function PrChip({ link }: { link: ItemLink }) {
 			{pr.title && <span className="text-(--sc-text-subtle)">#{pr.number}</span>}
 			{ci &&
 				(pr.checks === "success" ? (
-					<CircleCheck aria-label={t("bots.items.link.checks.success")} className="size-3 text-(--sc-success)" />
+					<CircleCheck
+						aria-label={t("bots.items.link.checks.success")}
+						className="size-(--sc-icon-sm) text-(--sc-success)"
+					/>
 				) : (
-					<CircleX aria-label={t("bots.items.link.checks.failure")} className="size-3 text-(--sc-danger)" />
+					<CircleX
+						aria-label={t("bots.items.link.checks.failure")}
+						className="size-(--sc-icon-sm) text-(--sc-danger)"
+					/>
 				))}
 		</Button>
 	);
@@ -568,7 +574,7 @@ function Activity({
 			)}
 			{item.status === "waiting" && item.wait && (
 				<Card data-bot-item-wait-card padding="row" surface="elevated">
-					<p className="flex items-center gap-1.5 text-sc-xs font-medium">
+					<p className="flex items-center gap-1.5 text-sc-md font-medium">
 						<ItemStatusIcon status="waiting" />
 						{t("bots.items.activity.waitingOn")}
 						{item.wait.at && (
@@ -582,7 +588,7 @@ function Activity({
 				<PendingCard entry={entry} item={item} key={entry.requestId} t={t} />
 			))}
 			{events && !hasEarlier && !comments && !question && (
-				<p className="text-sc-xs text-(--sc-text-muted)">{t("bots.items.activity.noComments")}</p>
+				<p className="text-sc-md text-(--sc-text-muted)">{t("bots.items.activity.noComments")}</p>
 			)}
 		</div>
 	);
@@ -592,7 +598,7 @@ function CommentCard({ bot, asked, event, t }: { bot: Bot; asked?: ItemEvent; ev
 	const who = event.actor === "owner" ? t("bots.items.activity.you") : bot.name;
 	return (
 		<Card data-bot-item-comment={event.id} padding="row">
-			<p className="flex items-center gap-1.5 text-sc-xs">
+			<p className="flex items-center gap-1.5 text-sc-md">
 				<span className="font-medium">{who}</span>
 				{(event.kind === "asked" || event.kind === "withdrawn" || event.kind === "self_decided") && (
 					<span className="text-(--sc-text-muted)">{t(`bots.items.activity.${event.kind}`)}</span>
@@ -616,7 +622,7 @@ function CommentCard({ bot, asked, event, t }: { bot: Bot; asked?: ItemEvent; ev
 function PendingCard({ item, entry, t }: { item: ListedItem; entry: PendingComment; t: T }) {
 	return (
 		<Card data-bot-item-pending={entry.failed ? "failed" : "sending"} padding="row">
-			<p className="flex items-center gap-1.5 text-sc-xs">
+			<p className="flex items-center gap-1.5 text-sc-md">
 				<span className="font-medium">{t("bots.items.activity.you")}</span>
 				<span className={cx("ml-auto", entry.failed ? "text-(--sc-danger)" : "text-(--sc-text-subtle)")}>
 					{entry.failed ? t("bots.items.comment.notSent") : t("bots.items.comment.sending")}
@@ -652,14 +658,14 @@ function EventLine({ event, device, t }: { event: ItemEvent; device?: string; t:
 	let body: ReactNode = null;
 	switch (event.kind) {
 		case "made":
-			icon = <Plus className="size-3" />;
+			icon = <Plus className="size-(--sc-icon-sm)" />;
 			body =
 				event.text === "needs_you"
 					? t("bots.items.activity.madeNeedsYou", { by })
 					: t("bots.items.activity.made", { by });
 			break;
 		case "edited": {
-			icon = <Pencil className="size-3" />;
+			icon = <Pencil className="size-(--sc-icon-sm)" />;
 			const field = t(`bots.items.field.${event.field ?? "title"}Lower`);
 			body = (
 				<span className="flex flex-col">
@@ -695,22 +701,22 @@ function EventLine({ event, device, t }: { event: ItemEvent; device?: string; t:
 			break;
 		}
 		case "linked":
-			icon = <Play className="size-3" />;
+			icon = <Play className="size-(--sc-icon-sm)" />;
 			body = t("bots.items.activity.linked", { by, link: event.text ?? "" });
 			break;
 		case "snoozed":
-			icon = <AlarmClock className="size-3" />;
+			icon = <AlarmClock className="size-(--sc-icon-sm)" />;
 			body = event.text
 				? t("bots.items.activity.snoozed", { by, when: formatSnooze(Date.parse(event.text), Date.parse(event.at)) })
 				: t("bots.items.activity.snoozedBare", { by });
 			break;
 		case "unsnoozed":
-			icon = <AlarmClockOff className="size-3" />;
+			icon = <AlarmClockOff className="size-(--sc-icon-sm)" />;
 			body = event.early ? t("bots.items.activity.snoozeEnded") : t("bots.items.activity.unsnoozed", { by });
 			break;
 		case "worker": {
 			const stopped = event.state === "blocked";
-			icon = stopped ? <CircleX className="size-3" /> : <CircleCheck className="size-3" />;
+			icon = stopped ? <CircleX className="size-(--sc-icon-sm)" /> : <CircleCheck className="size-(--sc-icon-sm)" />;
 			body = (
 				<>
 					{stopped ? t("bots.items.activity.workerStopped") : t("bots.items.activity.workerFinished")}{" "}
@@ -782,7 +788,7 @@ function QuestionCard({
 			ref={questionRef}
 		>
 			<Card padding="row" surface="elevated">
-				<p className="flex items-center gap-1.5 text-sc-xs">
+				<p className="flex items-center gap-1.5 text-sc-md">
 					<span className="font-medium">{bot.name}</span>
 					<span className="text-(--sc-attention)">{t("bots.items.ask.needsYou")}</span>
 					{event && (

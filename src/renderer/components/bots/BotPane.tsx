@@ -17,7 +17,6 @@ import { BotActionsMenu, setBotPaused } from "./BotActionsMenu";
 import { BotActivity } from "./BotActivity";
 import { BotAvatar } from "./BotAvatar";
 import { BotChats } from "./BotChats";
-import { BotLineText } from "./BotLineText";
 import { BotOwner, useBotHostName, useOfflineBotHosts } from "./BotOwner";
 import { BotSettings } from "./BotSettings";
 import { openBotHome } from "./bot-launch";
@@ -86,7 +85,7 @@ export function BotPane({ bot, facts, onDeleted }: { bot: Bot; facts: BotFacts; 
 					{t("bots.remote.offlineBanner", { device: hostName })}
 				</Banner>
 			)}
-			<header className="flex items-center gap-3 px-4 pt-3 pb-2" data-bot-pane-header>
+			<div className="flex min-h-11 items-center gap-2 px-4 py-1" data-bot-pane-header>
 				<BotAvatar bot={bot} mark={mark} size={36} working={facts.working} />
 				<div className="flex min-w-0 flex-1 flex-col">
 					{renaming ? (
@@ -121,7 +120,6 @@ export function BotPane({ bot, facts, onDeleted }: { bot: Bot; facts: BotFacts; 
 						</LinkButton>
 					)}
 					<BotOwner device={bot.device} />
-					<BotLineText bot={bot} className="text-sc-xs text-(--sc-text-muted)" line={facts.line} />
 				</div>
 				<Button data-bot-open-home icon={<House />} onClick={() => openBotHome(bot)} size="sm" variant="secondary">
 					{t("bots.pane.openHome")}
@@ -134,7 +132,7 @@ export function BotPane({ bot, facts, onDeleted }: { bot: Bot; facts: BotFacts; 
 					size="sm"
 				/>
 				<BotActionsMenu bot={bot} />
-			</header>
+			</div>
 			<Tabs
 				activeId={tab}
 				ariaLabel={bot.name}

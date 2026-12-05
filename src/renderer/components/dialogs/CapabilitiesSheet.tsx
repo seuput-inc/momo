@@ -62,14 +62,7 @@ export function CapabilitiesSheet() {
 	const onPhone = webRuntime() !== null;
 
 	return (
-		<Sheet
-			description={t("capabilities.description")}
-			kind="capabilities"
-			onClose={close}
-			open={open}
-			size="md"
-			title={t("capabilities.title")}
-		>
+		<Sheet kind="capabilities" onClose={close} open={open} size="md" title={t("capabilities.title")}>
 			<ul className="flex flex-col gap-0.5" data-capabilities>
 				{CAPABILITIES.filter(item => !(onPhone && item.desktopOnly)).map(item => {
 					const Icon = item.icon;
@@ -90,7 +83,7 @@ export function CapabilitiesSheet() {
 								actionsAtRest
 								description={t(`capabilities.${item.id}.body`)}
 								descriptionLines={2}
-								leading={<Icon aria-hidden className="size-4 text-(--sc-text-muted)" />}
+								leading={<Icon aria-hidden className="size-(--sc-icon-md) text-(--sc-text-muted)" />}
 								meta={inUse ? <Badge variant="success">{t("capabilities.inUse")}</Badge> : undefined}
 								title={t(`capabilities.${item.id}.title`)}
 							/>

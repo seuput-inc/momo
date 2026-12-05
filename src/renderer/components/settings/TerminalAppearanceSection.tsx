@@ -7,7 +7,7 @@
  * what it could not take before anything applies (lib/terminal-import.ts); the panel's font face and cursor are the
  * app's own (FT20), so the file's are among the latter.
  */
-import { FileUp, Gpu, Palette, RotateCcw, Type } from "lucide-react";
+import { FileUp, RotateCcw } from "lucide-react";
 import { type CSSProperties, useEffect, useId, useState, useSyncExternalStore } from "react";
 import { useT } from "../../lib/i18n";
 import { THIS_COMPUTER_TAB } from "../../lib/local-files";
@@ -42,9 +42,9 @@ const SCALES = Array.from(
 	(_, index) => FONT_SCALE_MIN + index * FONT_SCALE_STEP,
 );
 
-/** `--omp-ansi-bright-red` for `brightRed`: the app theme's color where the palette has none. */
+/** `--sc-ansi-bright-red` for `brightRed`: the app theme's color where the palette has none. */
 function ansiVar(key: TerminalAnsiKey): string {
-	return `var(--omp-ansi-${key.replace(/[A-Z]/g, letter => `-${letter.toLowerCase()}`)})`;
+	return `var(--sc-ansi-${key.replace(/[A-Z]/g, letter => `-${letter.toLowerCase()}`)})`;
 }
 
 /** A few lines of a shell session and the sixteen colors, drawn as the panel would. */
@@ -83,7 +83,12 @@ export function TerminalPreview({ scale, palette }: { scale: number; palette: Te
 			</div>
 			<div className="mt-2 flex flex-wrap gap-1">
 				{TERMINAL_ANSI_KEYS.map(key => (
-					<span className="size-3 rounded-sm" data-ansi={key} key={key} style={{ background: color(key) }} />
+					<span
+						className="size-3 rounded-(--sc-radius-sm)"
+						data-ansi={key}
+						key={key}
+						style={{ background: color(key) }}
+					/>
 				))}
 			</div>
 		</div>
@@ -93,7 +98,7 @@ export function TerminalPreview({ scale, palette }: { scale: number; palette: Te
 function Swatch({ color }: { color: string }) {
 	return (
 		<span
-			className="inline-block size-3 rounded-sm border border-(--sc-line) align-middle"
+			className="inline-block size-3 rounded-(--sc-radius-sm) border border-(--sc-line) align-middle"
 			style={{ background: color }}
 		/>
 	);
@@ -205,7 +210,6 @@ export function TerminalAppearanceSection() {
 					/>
 				}
 				htmlFor={sizeId}
-				icon={<Type />}
 				id="setting-gui-terminalFontScale"
 				label={t("settings.terminal.fontScale")}
 			/>
@@ -225,21 +229,17 @@ export function TerminalAppearanceSection() {
 					palette ? t("settings.terminal.colorsFrom", { name: palette.name }) : t("settings.terminal.colorsApp")
 				}
 				footer={<TerminalPreview palette={palette} scale={scale} />}
-				icon={<Palette />}
 				id="setting-gui-terminalColors"
 				label={t("settings.terminal.colors")}
 			/>
 			{/* Unit 14: where people differ is a driver whose glyphs look wrong; a software GPU is kept off by itself. */}
 			<SettingsSwitchRow
 				checked={gpu}
-				description={t("settings.terminal.gpuDesc")}
-				icon={<Gpu />}
 				id="setting-gui-terminalGpu"
 				label={t("settings.terminal.gpu")}
 				onCheckedChange={setTerminalGpu}
 			/>
 			<Modal
-				description={pending?.file}
 				footer={
 					<>
 						<Button onClick={() => setPending(null)} variant="ghost">
@@ -258,6 +258,7 @@ export function TerminalAppearanceSection() {
 				open={pending !== null}
 				title={next ? t(`settings.terminal.previewTitle.${next.source}`) : undefined}
 			>
+				<div className="mb-2 text-sc-sm text-(--sc-text-muted)">{pending?.file}</div>
 				{next && (
 					<div className="flex flex-col gap-3 text-sc-sm" data-terminal-import-preview>
 						<TerminalPreview palette={next.palette ?? palette} scale={next.fontScale ?? scale} />

@@ -109,11 +109,7 @@ export function OrchestrationSection({ sub, device, deviceName }: AccountTargetP
 						<SkeletonRows className="py-2" label={t("orchestration.loading")} widths={[60, 52, 64]} />
 					) : (
 						<>
-							<SettingsSection
-								description={t("orchestration.roles.description")}
-								id="settings-orchestration-roles"
-								title={t("orchestration.roles.title")}
-							>
+							<SettingsSection id="settings-orchestration-roles" title={t("orchestration.roles.title")}>
 								<OrchestrationRolesCard
 									accounts={accounts}
 									config={config}
@@ -122,11 +118,7 @@ export function OrchestrationSection({ sub, device, deviceName }: AccountTargetP
 								/>
 							</SettingsSection>
 
-							<SettingsSection
-								description={t("orchestration.fallback.description")}
-								id="settings-orchestration-fallback"
-								title={t("orchestration.fallback.title")}
-							>
+							<SettingsSection id="settings-orchestration-fallback" title={t("orchestration.fallback.title")}>
 								{/* The label is a whole sentence: it wraps inside the column (a phone's 358 px) instead of a
 								    nowrap line running 455 px past the page. */}
 								<Button
@@ -176,7 +168,6 @@ export function OrchestrationSection({ sub, device, deviceName }: AccountTargetP
 									{compareOpen ? t("settings.models.compareHide") : t("settings.models.compareShow")}
 								</Button>
 							}
-							description={t("settings.models.compareDesc")}
 							id="settings-models-compare"
 							title={t("settings.models.compare")}
 						>
@@ -210,7 +201,6 @@ export function OrchestrationSection({ sub, device, deviceName }: AccountTargetP
 									{compareOpen ? t("settings.models.compareHide") : t("settings.models.compareShow")}
 								</Button>
 							}
-							description={t("settings.models.compareDesc")}
 							id="settings-models-compare"
 							title={t("settings.models.compare")}
 						>

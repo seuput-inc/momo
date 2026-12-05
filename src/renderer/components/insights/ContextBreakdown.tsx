@@ -133,7 +133,7 @@ export function ContextBreakdown({ refreshKey = 0 }: { refreshKey?: number }) {
 				))}
 			</ul>
 			<div className="flex flex-wrap items-center justify-between gap-2">
-				<p className="text-sc-xs text-(--sc-text-muted)">
+				<p className="text-sc-md text-(--sc-text-muted)">
 					{report.anchored ? t("contextReport.anchored") : t("contextReport.estimated")}
 				</p>
 				<Button icon={<ScanSearch />} onClick={() => setInspecting(true)} size="sm">

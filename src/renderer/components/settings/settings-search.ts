@@ -33,24 +33,46 @@ export interface SettingsSearchResult {
 }
 
 /** Extra match terms per section (wire words and the things a section manages). */
-const SECTION_ALIASES: Record<SettingsSectionId, string> = {
-	general: "general language notifications profile window side panel sidebar shortcuts github proxy network",
-	appearance: "appearance theme dark light font size density color transcript display",
-	keyboard: "keyboard shortcuts hotkeys keymap",
-	accounts: "accounts providers sign in login logout api key cli claude codex gemini omp 계정 프로바이더 로그인 인증",
-	orchestration:
+const SECTION_ALIASES: Record<SettingsSectionId, string[]> = {
+	general: [
+		"general language notifications profile window side panel sidebar shortcuts github proxy network",
+		"언어 알림 프로필 창 프록시 네트워크",
+	],
+	appearance: [
+		"appearance theme dark light font size density color transcript display",
+		"테마 밝기 글꼴 크기 색상 표시",
+	],
+	keyboard: ["keyboard shortcuts hotkeys keymap", "단축키 키보드"],
+	accounts: [
+		"accounts providers sign in login logout api key cli claude codex gemini omp 계정 프로바이더 로그인 인증",
+		"인증 제공자",
+	],
+	orchestration: [
 		"orchestration worker review fast helper roles fallback failover models compare benchmark thinking retry 오케스트레이션 워커 리뷰 폴백 페일오버 역할",
-	permissions: "permissions security approval secrets scan",
-	agent: "agent behavior plan goal loop ttsr advisor compaction retry speech",
-	tools: "tools extensions skills mcp servers hooks commands plugins marketplace templates resources",
-	workspace: "workspace project folders directories dirs worktrees launch profile system prompt",
-	memory:
+		"모델 비교",
+	],
+	permissions: ["permissions security approval secrets scan", "권한 보안 승인 비밀 검사"],
+	agent: ["agent behavior plan goal loop ttsr advisor compaction retry speech", "에이전트 압축 재시도 음성"],
+	tools: [
+		"tools extensions skills mcp servers hooks commands plugins marketplace templates resources",
+		"도구 확장 스킬 서버 훅 명령 플러그인",
+	],
+	workspace: [
+		"workspace project folders directories dirs worktrees launch profile system prompt",
+		"프로젝트 폴더 작업트리",
+	],
+	memory: [
 		"memory remember pages search sessions handoff profile console password privacy delete purge lint sweep recorded 메모리 기억 페이지 검색 인계 핸드오프 프로필 개인정보 삭제",
-	schedules: "schedules scheduled runs timer cron daily interval omp -p print 예약 실행",
-	bots: "bots bot soul memory look around tidy who can ask templates 봇 소울 기억",
-	connections: "ssh remote devices tailscale tailnet host connect other computer 원격 기기 연결 테일스케일",
-	updates: "updates version upgrade omp update about this computer setup doctor",
-	advanced: "advanced other stock settings schema",
+		"기록 검색",
+	],
+	schedules: ["schedules scheduled runs timer cron daily interval omp -p print 예약 실행", "일정"],
+	bots: ["bots bot soul memory look around tidy who can ask templates 봇 소울 기억", "자동화"],
+	connections: [
+		"ssh remote devices tailscale tailnet host connect other computer 원격 기기 연결 테일스케일",
+		"장치 원격",
+	],
+	updates: ["updates version upgrade omp update about this computer setup doctor", "업데이트 버전 설치 진단"],
+	advanced: ["advanced other stock settings schema", "기타 고급 설정"],
 };
 
 const DICTIONARIES = [en, ko] as const;
@@ -101,7 +123,7 @@ export function searchSettings({
 			title: sectionLabel(id),
 			location: t("settings.search.page"),
 			target: id,
-			haystack: `${id} ${allLanguages(`settings.section.${id}`)} ${allLanguages(`settings.section.${id}.desc`)} ${SECTION_ALIASES[id]}`,
+			haystack: `${id} ${allLanguages(`settings.section.${id}`)} ${SECTION_ALIASES[id].join(" ")}`,
 		});
 	}
 	for (const item of GUI_SEARCH_ITEMS) {

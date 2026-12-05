@@ -1535,7 +1535,7 @@ function DeviceSessions({
 		<>
 			<ConfirmDialog
 				busy={deleting}
-				message={
+				consequence={
 					pendingDelete
 						? t("remote.sidebar.deleteMessage", {
 								name: sessionDisplayTitle(pendingDelete, t("sidebar.untitled")),

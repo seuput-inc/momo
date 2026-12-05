@@ -332,13 +332,10 @@ export function PluginDetailSheet({
 	if (plugin) lastRef.current = plugin;
 	const shown = plugin ?? lastRef.current;
 	return (
-		<Sheet
-			description={shown ? <PluginMeta plugin={shown} /> : undefined}
-			onClose={onClose}
-			open={plugin !== null}
-			size="lg"
-			title={shown?.name ?? ""}
-		>
+		<Sheet onClose={onClose} open={plugin !== null} size="lg" title={shown?.name ?? ""}>
+			<div className="mb-2 text-sc-sm text-(--sc-text-muted)">
+				{shown ? <PluginMeta plugin={shown} /> : undefined}
+			</div>
 			{shown && <PluginDetailBody key={shown.id ?? shown.name} onChanged={onChanged} plugin={shown} />}
 		</Sheet>
 	);

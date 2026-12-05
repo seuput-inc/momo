@@ -470,7 +470,7 @@ export function MemoryPane({
 		>
 			{failed && <InlineNotice title={t("resources.memory.unreadable")} tone="warning" />}
 			{remote && (
-				<p className="px-1 text-sc-xs text-(--sc-text-muted)" data-resources-remote={remote.deviceId}>
+				<p className="px-1 text-sc-md text-(--sc-text-muted)" data-resources-remote={remote.deviceId}>
 					{t("resources.thisComputer", { host: remote.name ?? remote.deviceId })}
 				</p>
 			)}
@@ -556,7 +556,7 @@ export function MemoryPane({
 							<div key={b.id} style={{ flexGrow: b.bytes, background: b.color }} />
 						))}
 					</div>
-					<p className="text-sc-xs text-(--sc-text-muted)" data-resources-breakdown>
+					<p className="text-sc-md text-(--sc-text-muted)" data-resources-breakdown>
 						{t("resources.ram.breakdown", {
 							app: formatBytes(usage.app.bytes),
 							agents: formatBytes(usage.agentBytes),
@@ -653,7 +653,7 @@ export function MemoryPane({
 			<ConfirmDialog
 				busy={busy}
 				confirmLabel={pending?.confirm}
-				message={
+				consequence={
 					pending ? (
 						<span className="flex flex-col gap-1" data-resource-confirm>
 							<span>{pending.message}</span>
@@ -667,7 +667,7 @@ export function MemoryPane({
 				title={pending?.title ?? ""}
 			/>
 			{!pty && usage.workspaces.length === 0 && (
-				<p className="px-1 text-sc-xs text-(--sc-text-muted)">{t("board.resources.none")}</p>
+				<p className="px-1 text-sc-md text-(--sc-text-muted)">{t("board.resources.none")}</p>
 			)}
 		</div>
 	);

@@ -83,3 +83,7 @@ globs:
 - Desktop, compact and phone use the same six surface roles and three line roles in both schemes. Keep the title bar 36 px, the status bar 24 px and slim session rows 40 px. Windows Mica tints the rail and sidebar separately.
 - Workspace Lucide glyphs use 14, 16 or 18 px at stroke 2. The filled Stop square is 12 px. Standalone touch icon buttons have a visible minimum of 32 px; inline actions inside chips and gutters keep a 16 px box. The goal lives above the composer. Older messages reveal their actions on hover or keyboard focus.
 - Compare the populated Korean renderer fixture at 1440×900, 1000×720 and 390×844 when changing workspace geometry. At phone width the account identity and action strip can occupy separate rows.
+
+## Destination pages
+
+The desktop rail stays at 40 px while a destination is open. The session list returns to its saved state on the way back. Destination headings use the single-line, 44 px PageBand. A phone keeps the drawer, back gesture and master/detail navigation.

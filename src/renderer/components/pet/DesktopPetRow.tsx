@@ -1,8 +1,3 @@
-/**
- * Settings › Appearance & input › Desktop pet: the switch for the pet (pref `desktopPet`, off by default) and, while
- * it is on, the sprite choice the pet's own context menu offers too. Desktop windows only: a phone page draws no pet.
- */
-import { PawPrint } from "lucide-react";
 import { useEffect } from "react";
 import { useT } from "../../lib/i18n";
 import { webRuntime } from "../../web/runtime";
@@ -37,7 +32,6 @@ export function DesktopPetRow() {
 					</div>
 				) : undefined
 			}
-			icon={<PawPrint />}
 			id="setting-gui-desktopPet"
 			label={t("settings.gui.desktopPet")}
 			onCheckedChange={next => void setPetEnabled(next)}

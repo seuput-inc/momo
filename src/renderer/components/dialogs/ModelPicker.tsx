@@ -296,10 +296,13 @@ function LegacyOmpModelPicker() {
 					id,
 					label,
 					tooltip: label,
-					className: "w-9 justify-center [&>.truncate]:sr-only",
+
 					leading: (
 						<span aria-hidden className="relative">
-							<ProviderMark className="size-4" provider={{ id: api ? "anthropic" : id, name: label }} />
+							<ProviderMark
+								className="size-(--sc-icon-md)"
+								provider={{ id: api ? "anthropic" : id, name: label }}
+							/>
 							{(api || auth === "apikey") && (
 								<KeyRound className="absolute -right-1.5 -bottom-1 size-(--sc-icon-sm) rounded-(--sc-radius-sm) bg-(--sc-surface-popover)" />
 							)}
@@ -582,6 +585,7 @@ function LegacyOmpModelPicker() {
 				<div className="flex shrink-0 items-center gap-1 border-b border-(--sc-line) p-1.5">
 					<div className="min-w-0 flex-1">
 						<SearchField
+							className="focus:border-(--sc-line-control)! focus-visible:outline-none"
 							data-dialog-nofocus={pickerSearchUsesKeyboard() ? undefined : ""}
 							listbox={{
 								id: listboxId,

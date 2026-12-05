@@ -9,7 +9,8 @@ import { useEffect } from "react";
 import { useT } from "../../lib/i18n";
 import { ensureBots, useBotsStore } from "../../stores/bots";
 import { useBotsView } from "../../stores/bots-view";
-import { Button, EmptyState, ListRow, MasterDetail, MenuButton, PageLayout, SectionLabel } from "../common";
+import { Button, EmptyState, ListRow, MasterDetail, MenuButton, SectionLabel } from "../common";
+import { PageBand } from "../common/PageLayout";
 import { BotAvatar } from "./BotAvatar";
 import { BotLineText } from "./BotLineText";
 import { BotOwner, useOfflineBotHosts } from "./BotOwner";
@@ -78,9 +79,10 @@ export function BotsPage() {
 		</MenuButton>
 	);
 	return (
-		<PageLayout actions={addMenu} body="fill" description={t("bots.page.description")} title={t("destination.bots")}>
+		<div className="flex min-h-0 flex-1 flex-col">
 			{bots.length === 0 ? (
-				<div className="flex min-h-64 flex-1 items-center justify-center" data-bots-page>
+				<div className="px-4" data-bots-page>
+					<PageBand title={t("destination.bots")} count={0} actions={addMenu} />
 					<EmptyState
 						actions={
 							<>
@@ -96,7 +98,6 @@ export function BotsPage() {
 								</Button>
 							</>
 						}
-						description={t("bots.empty.description")}
 						icon={<BotIcon />}
 						title={t("bots.empty.title")}
 					/>
@@ -117,15 +118,12 @@ export function BotsPage() {
 									onDeleted={() => useBotPage.setState({ botId: null })}
 								/>
 							) : (
-								<EmptyState
-									description={t("bots.page.pick")}
-									icon={<BotIcon />}
-									title={t("bots.page.pickTitle")}
-								/>
+								<EmptyState icon={<BotIcon />} title={t("bots.page.pickTitle")} />
 							)
 						}
 						label={t("destination.bots")}
 						list={[
+							<PageBand key="heading" title={t("destination.bots")} count={bots.length} actions={addMenu} />,
 							...sorted.map(item => {
 								const itemFacts = facts.get(botPageKey(item.id, item.device));
 								return (
@@ -181,10 +179,10 @@ export function BotsPage() {
 								: []),
 						]}
 						onBack={() => useBotPage.setState({ botId: null, roomId: null })}
-						open={bot !== null || room !== null}
+						open={Boolean(bot || room)}
 					/>
 				</div>
 			)}
-		</PageLayout>
+		</div>
 	);
 }

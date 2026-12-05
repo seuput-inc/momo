@@ -213,7 +213,7 @@ export function ApprovalCard({
 		>
 			<div className="mb-3 overflow-hidden rounded-(--sc-radius-lg) border border-(--sc-line) bg-(--sc-surface-elevated)">
 				<div className="flex items-center gap-2 border-b border-(--sc-line) bg-(--sc-surface-sidebar) px-3 py-1.5">
-					<Terminal aria-hidden className="size-3.5 shrink-0 text-(--sc-text-muted)" />
+					<Terminal aria-hidden className="size-(--sc-icon-sm) shrink-0 text-(--sc-text-muted)" />
 					<span className="truncate font-mono text-sc-sm font-semibold text-(--sc-text)">{toolName}</span>
 				</div>
 				<div className="max-h-[30vh] overflow-y-auto px-3 py-2.5">

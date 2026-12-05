@@ -12,7 +12,7 @@ import type {
 } from "../../../../shared/ai-memory";
 import { formatTimeAgo } from "../../../lib/format";
 import { useT } from "../../../lib/i18n";
-import { Badge, Button, CopyButton, ListRow, MasterDetail, SettingInfo, SkeletonRows, TimeAgo } from "../../common";
+import { Badge, Button, CopyButton, ListRow, MasterDetail, SkeletonRows, TimeAgo } from "../../common";
 import { HOME_AGENT, MemoryFrame, MutedLine, ReadError } from "./memory-ui";
 import { projectKey, useMemoryRead } from "./use-memory-read";
 
@@ -45,9 +45,8 @@ export function MemorySessions({ project }: { project: AiMemoryProjectRef }) {
 
 	const list = (
 		<div className="flex flex-col gap-0.5" data-memory-sessions-list>
-			<p className="flex items-center gap-1 px-1 pb-3 text-sc-xs text-(--sc-text-muted)">
+			<p className="flex items-center gap-1 px-1 pb-3 text-sc-md text-(--sc-text-muted)">
 				{t("memory.sessions.title")}
-				<SettingInfo text={t("memory.sessions.info")} />
 			</p>
 			<ReadError error={read.error} onRetry={read.refresh} />
 			{read.data === undefined && !read.error && <SkeletonRows label={t("common.loading")} widths={[70, 55]} />}
@@ -168,7 +167,7 @@ function ObservationBlock({ observation }: { observation: AiMemoryObservation })
 			className="flex min-w-0 flex-col gap-0.5 border-b border-(--sc-line) pb-2"
 			data-memory-observation={observation.id}
 		>
-			<p className="flex min-w-0 items-center gap-2 text-sc-xs text-(--sc-text-muted)">
+			<p className="flex min-w-0 items-center gap-2 text-sc-md text-(--sc-text-muted)">
 				<Badge variant="muted">
 					{Object.hasOwn(OBSERVATION_KINDS, observation.kind)
 						? t(`memory.observation.kind.${observation.kind}`)

@@ -99,7 +99,6 @@ export function BenchmarkDialog({ open, onClose }: { open: boolean; onClose: () 
 			open={open}
 			size="lg"
 			title={t("benchmark.title")}
-			description={t("benchmark.description")}
 			footer={
 				<>
 					{running && (

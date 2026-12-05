@@ -334,12 +334,12 @@ export async function getPersistedThemeSelection(prefs?: Readonly<Record<string,
 }
 
 /**
- * Resolves one level of `var(--omp-…)` indirection for swatch previews.
+ * Resolves one custom property reference for a theme swatch, including imported palettes.
  * Values that are not a bare var() reference are returned unchanged.
  */
 export function resolveTokenColor(theme: ThemeDefinition, key: ThemeTokenKey): string {
 	const value = theme.tokens[key];
-	const match = /^var\((--omp-[a-z-]+)\)$/.exec(value);
+	const match = /^var\((--(?:omp|sc)-[a-z0-9-]+)\)$/.exec(value);
 	if (!match) return value;
 	return theme.tokens[match[1] as ThemeTokenKey] ?? value;
 }
@@ -384,8 +384,8 @@ export function scTokensFor(theme: ThemeDefinition): Record<ScTokenKey, string> 
 }
 
 /**
- * The custom properties a theme sets beyond THEME_TOKEN_KEYS: the terminal's ANSI 16 (`--omp-ansi-*`),
- * the chart series (`--omp-chart-1…6`), the focus ring (`--sc-focus-ring`) and the floating glass's opacity
+ * The custom properties a theme sets beyond THEME_TOKEN_KEYS: the terminal's ANSI 16 (`--sc-ansi-*`),
+ * the chart series (`--sc-chart-1…6`), the focus ring (`--sc-focus-ring`) and the floating glass's opacity
  * (`--sc-floating-mix`). global.css gives the first two defaults taken from the semantic tokens, so a
  * stylesheet-only first paint still reads.
  */

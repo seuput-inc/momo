@@ -281,7 +281,7 @@ export function DiffLines({
 			className="omp-pane-diff font-mono text-sc-xs leading-(--sc-leading-relaxed)"
 			data-highlighted={tokens ? "true" : undefined}
 			data-language={language}
-			style={{ "--omp-gutter-digits": gutterDigits } as CSSProperties}
+			style={{ "--sc-gutter-digits": gutterDigits } as CSSProperties}
 		>
 			<VirtualRows
 				estimate={20}

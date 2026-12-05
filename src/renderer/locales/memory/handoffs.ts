@@ -1,8 +1,6 @@
 /** Memory › Handoffs. `en` and `ko` carry exactly the same keys (locales.test.ts). */
 export const en: Record<string, string> = {
 	"memory.handoffs.title": "Handoffs",
-	"memory.handoffs.info":
-		"The note the next session in a folder starts from. Reading one here doesn't use it up: the next session still gets it. Cancel discards it.",
 	"memory.handoffs.empty": "No handoffs.",
 	"memory.handoffs.pick": "Pick a handoff.",
 	"memory.handoffs.state.open": "Open",
@@ -19,8 +17,6 @@ export const en: Record<string, string> = {
 };
 export const ko: Record<string, string> = {
 	"memory.handoffs.title": "핸드오프",
-	"memory.handoffs.info":
-		"같은 폴더의 다음 세션이 이어서 시작하는 메모예요. 여기서 읽어도 소모되지 않고, 다음 세션이 그대로 받아요. 취소하면 버려져요.",
 	"memory.handoffs.empty": "핸드오프가 없어요.",
 	"memory.handoffs.pick": "핸드오프를 골라 보세요.",
 	"memory.handoffs.state.open": "열림",

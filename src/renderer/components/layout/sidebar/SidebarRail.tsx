@@ -44,7 +44,7 @@ export function SidebarRail() {
 	const t = useT();
 	const destination = useUiStore(s => s.destination);
 	const settingsTab = useUiStore(s => s.settingsTab);
-	const listShown = useUiStore(s => s.sidebarVisible);
+	const listShown = useUiStore(s => s.destination === "session" && s.sidebarVisible);
 	const keymapOverrides = useUiStore(s => s.keymapOverrides);
 	const hidden = useSidebarFolds(s => s.navHidden);
 	const offered = useOfferedNavRows();

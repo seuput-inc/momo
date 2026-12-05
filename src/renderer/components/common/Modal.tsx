@@ -59,8 +59,6 @@ const SIZE_CLASSES: Record<ModalSize, string> = {
 export interface DialogSurfaceProps extends Omit<HTMLAttributes<HTMLDivElement>, "title"> {
 	title?: ReactNode;
 	titleId?: string;
-	description?: ReactNode;
-	descriptionId?: string;
 	/** Renders the close button in the header when set. */
 	onClose?: () => void;
 	chromeless?: boolean;
@@ -82,8 +80,6 @@ export const DialogSurface = forwardRef<HTMLDivElement, DialogSurfaceProps>(func
 	{
 		title,
 		titleId,
-		description,
-		descriptionId,
 		onClose,
 		chromeless,
 		bodyClassName = SHELL_BODY_PAD,
@@ -117,8 +113,7 @@ export const DialogSurface = forwardRef<HTMLDivElement, DialogSurfaceProps>(func
 			{!chromeless && (
 				<div
 					className={cx(
-						"omp-dialog-head flex min-h-11 shrink-0 items-start justify-between gap-3 [html[data-input=touch]_&]:min-h-13",
-						!description && "[html[data-shell=phone]_&]:items-center",
+						"omp-dialog-head flex h-11 shrink-0 items-center justify-between gap-3 [html[data-input=touch]_&]:min-h-13",
 						SHELL_HEAD_PAD,
 					)}
 				>
@@ -126,11 +121,6 @@ export const DialogSurface = forwardRef<HTMLDivElement, DialogSurfaceProps>(func
 						<h2 className="text-sc-lg font-semibold tracking-(--sc-tracking-tight) break-words" id={titleId}>
 							{title}
 						</h2>
-						{description && (
-							<p className="mt-0.5 text-sc-sm text-(--sc-text-muted)" id={descriptionId}>
-								{description}
-							</p>
-						)}
 					</div>
 					{onClose && (
 						<IconButton
@@ -138,7 +128,7 @@ export const DialogSurface = forwardRef<HTMLDivElement, DialogSurfaceProps>(func
 							icon={<X />}
 							label={t("common.close")}
 							onClick={onClose}
-							size="sm"
+							size="lg"
 							tooltip={false}
 						/>
 					)}
@@ -171,8 +161,6 @@ export interface ModalProps {
 	/** Null while a submitted action cannot be cancelled. */
 	onClose: (() => void) | null;
 	title?: ReactNode;
-	/** Short supporting copy below the title, associated with the dialog. */
-	description?: ReactNode;
 	size?: ModalSize;
 	/** Hide the title bar entirely (chromeless dialogs like the command palette). */
 	chromeless?: boolean;
@@ -207,7 +195,6 @@ export function Modal({
 	open,
 	onClose,
 	title,
-	description,
 	size = "md",
 	chromeless,
 	placement = "center",
@@ -221,7 +208,6 @@ export function Modal({
 	children,
 }: ModalProps) {
 	const titleId = useId();
-	const descriptionId = useId();
 	const panelRef = useRef<HTMLDivElement>(null);
 	// On a phone every dialog is a bottom sheet (mobile.css lays it out); a dialog scoped to a container stays put.
 	const sheet = useShellMode() === "phone" && !container;
@@ -238,11 +224,10 @@ export function Modal({
 	const shownRef = useRef<{
 		ariaLabel?: string;
 		body: ReactNode;
-		description?: ReactNode;
 		footer: ReactNode;
 		title: ReactNode;
 	} | null>(null);
-	if (open) shownRef.current = { ariaLabel, body: children, description, footer, title };
+	if (open) shownRef.current = { ariaLabel, body: children, footer, title };
 	const shown = shownRef.current;
 
 	useModalLayer(open, panelRef, () => onClose?.());
@@ -271,7 +256,7 @@ export function Modal({
 					? ({
 							paddingBottom: `${Math.max(16, window.innerHeight - above.top + 8)}px`,
 							paddingRight: `${Math.max(16, window.innerWidth - above.right)}px`,
-							"--omp-dialog-room": `${Math.max(160, above.top - 24)}px`,
+							"--sc-dialog-room": `${Math.max(160, above.top - 24)}px`,
 						} as CSSProperties)
 					: undefined
 			}
@@ -284,13 +269,10 @@ export function Modal({
 		>
 			<DialogSurface
 				aria-label={shown.ariaLabel ?? (typeof shown.title === "string" ? shown.title : undefined)}
-				aria-describedby={!chromeless && shown.description ? descriptionId : undefined}
 				aria-labelledby={!chromeless && shown.title ? titleId : undefined}
 				aria-modal={!closing}
 				bodyClassName={bodyClassName}
 				chromeless={chromeless}
-				description={shown.description}
-				descriptionId={descriptionId}
 				className={cx(
 					"omp-dialog-panel",
 					closing ? "omp-scale-out" : "omp-scale-in",

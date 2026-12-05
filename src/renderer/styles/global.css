@@ -57,30 +57,30 @@
 /* Shared semantic aliases follow every named theme and system mode. Keeping
    literal colors here would leak the default palette into custom transcripts. */
 :root {
-	--omp-ansi-black: var(--sc-text-subtle);
-	--omp-ansi-red: var(--sc-danger);
-	--omp-ansi-green: var(--sc-success);
-	--omp-ansi-yellow: var(--sc-warning);
-	--omp-ansi-blue: var(--sc-syntax-keyword);
-	--omp-ansi-magenta: var(--sc-syntax-number);
-	--omp-ansi-cyan: var(--sc-syntax-function);
-	--omp-ansi-white: var(--sc-text-secondary);
-	--omp-ansi-bright-black: var(--sc-text-muted);
-	--omp-ansi-bright-red: var(--sc-danger);
-	--omp-ansi-bright-green: var(--sc-success);
-	--omp-ansi-bright-yellow: var(--sc-warning);
-	--omp-ansi-bright-blue: var(--sc-syntax-keyword);
-	--omp-ansi-bright-magenta: var(--sc-syntax-number);
-	--omp-ansi-bright-cyan: var(--sc-syntax-function);
-	--omp-ansi-bright-white: var(--sc-text);
+	--sc-ansi-black: var(--sc-text-subtle);
+	--sc-ansi-red: var(--sc-danger);
+	--sc-ansi-green: var(--sc-success);
+	--sc-ansi-yellow: var(--sc-warning);
+	--sc-ansi-blue: var(--sc-syntax-keyword);
+	--sc-ansi-magenta: var(--sc-syntax-number);
+	--sc-ansi-cyan: var(--sc-syntax-function);
+	--sc-ansi-white: var(--sc-text-secondary);
+	--sc-ansi-bright-black: var(--sc-text-muted);
+	--sc-ansi-bright-red: var(--sc-danger);
+	--sc-ansi-bright-green: var(--sc-success);
+	--sc-ansi-bright-yellow: var(--sc-warning);
+	--sc-ansi-bright-blue: var(--sc-syntax-keyword);
+	--sc-ansi-bright-magenta: var(--sc-syntax-number);
+	--sc-ansi-bright-cyan: var(--sc-syntax-function);
+	--sc-ansi-bright-white: var(--sc-text);
 	/* Chart series: a named theme writes its own six inline (lib/themes.ts themeExtrasFor);
 	   these are what a stylesheet-only paint reads. */
-	--omp-chart-1: var(--sc-accent);
-	--omp-chart-2: var(--sc-info);
-	--omp-chart-3: var(--sc-success);
-	--omp-chart-4: var(--sc-warning);
-	--omp-chart-5: var(--sc-danger);
-	--omp-chart-6: var(--sc-text-muted);
+	--sc-chart-1: var(--sc-accent);
+	--sc-chart-2: var(--sc-info);
+	--sc-chart-3: var(--sc-success);
+	--sc-chart-4: var(--sc-warning);
+	--sc-chart-5: var(--sc-danger);
+	--sc-chart-6: var(--sc-text-muted);
 }
 
 *,
@@ -1045,18 +1045,14 @@ html[data-gpu="software"] .omp-updating-hint {
 }
 
 .settings-column {
-	max-width: 56rem;
+	max-width: 46rem;
 	margin-inline: auto;
 	padding: var(--sc-space-4) var(--sc-space-8) var(--sc-space-12);
 }
 
 .settings-section + .settings-section,
 .settings-sections > * + .settings-section {
-	margin-top: var(--sc-space-4);
-}
-
-.settings-section-nested + .settings-section-nested {
-	margin-top: var(--sc-space-3);
+	margin-top: var(--sc-space-6);
 }
 
 /* A group none of whose rows rendered (a stock setting this omp lacks, a mode switched off) would leave
@@ -1089,42 +1085,16 @@ html[data-gpu="software"] .omp-updating-hint {
 	border-top: var(--sc-hairline) solid var(--sc-line);
 }
 
-/* Settings › Updates & about: cohesive surface cards with 1px border, internal hairlines, and dense rows. */
-.updates-stack {
-	display: flex;
-	flex-direction: column;
-	gap: var(--sc-space-3);
+.settings-section-body {
+	border: var(--sc-hairline) solid var(--sc-line-strong);
+	border-radius: var(--sc-radius-lg);
+	background: var(--sc-surface-elevated);
+	padding-inline: var(--sc-space-4);
 }
-
-.updates-card > * + * {
-	border-top: var(--sc-hairline) solid var(--sc-line);
-}
-
-.updates-card [data-setting-row] {
-	padding-inline: 0.875rem;
-	padding-block: 0.25rem;
-}
-
-html[data-input="touch"] .updates-card [data-setting-row] {
-	padding-block: 0.5rem;
-}
-
-.updates-card .updates-card-inset [data-setting-row] {
-	padding-inline: 0;
-	padding-block: 0.25rem;
-}
-
-.updates-card .settings-advanced {
-	border-top: 0;
-	padding-top: 0;
-}
-
-.updates-card .settings-advanced-body > :first-child {
-	margin-top: var(--sc-space-2);
-}
-
-.updates-card .settings-advanced-body > * + :not(:empty) {
-	margin-top: var(--sc-space-2);
+.settings-section-body:has(.settings-section) {
+	border: 0;
+	background: transparent;
+	padding: 0;
 }
 
 /* Deep-link and search target feedback (Orca `.settings-target-highlight` parity, compositor-only opacity fade). */
@@ -1171,9 +1141,6 @@ html[data-input="touch"] .updates-card [data-setting-row] {
 
 /* What a row shows under its label (the model a role runs on): under the label text, past the icon. A row that stacks
    puts the control above it, so it then lines up with that control. */
-[data-settings-row-detail] {
-	padding-inline-start: calc(var(--sc-icon-lg) + var(--sc-space-2));
-}
 
 .settings-theme-grid {
 	display: grid;
@@ -1191,10 +1158,6 @@ html[data-input="touch"] .updates-card [data-setting-row] {
 	.settings-field-row:not(.settings-field-row-compact) {
 		grid-template-columns: minmax(0, 1fr);
 		gap: var(--sc-space-2);
-	}
-
-	[data-settings-row-detail] {
-		padding-inline-start: 0;
 	}
 }
 
@@ -1276,14 +1239,11 @@ html[data-input="touch"] .updates-card [data-setting-row] {
 	}
 
 	.skills-list-pane {
-		height: min(17rem, 42dvh);
+		max-height: min(15rem, 35dvh);
 		border-right: 0;
 		border-bottom: var(--sc-hairline) solid var(--sc-line);
 	}
 
-	.skills-detail-pane {
-		min-height: 24rem;
-	}
 
 	.security-findings-pane {
 		border-right: 0;

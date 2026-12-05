@@ -101,7 +101,7 @@ afterEach(async () => {
 describe("AskDockSlot", () => {
 	it("caps the dock's cards only while a card waits", async () => {
 		await mount();
-		expect(askDock().style.getPropertyValue("--omp-prompt-room")).not.toBe("");
+		expect(askDock().style.getPropertyValue("--sc-prompt-room")).not.toBe("");
 		expect(dock().style.getPropertyValue("--sc-dock-room")).toBe("");
 
 		await showCard();

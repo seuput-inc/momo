@@ -756,13 +756,14 @@ export function AgentDefinitions() {
 			<ConfirmDialog
 				busy={deleteBusy}
 				confirmLabel={t("agentStudio.row.delete")}
-				message={deleting?.filePath ?? ""}
+				consequence={t("agentStudio.delete.warning")}
 				onCancel={() => setDeleting(null)}
 				onConfirm={() => void confirmDelete()}
 				open={deleting !== null}
 				title={t("agentStudio.delete.title", { name: deleting?.name ?? "" })}
-				warning={t("agentStudio.delete.warning")}
-			/>
+			>
+				{deleting?.filePath ?? ""}
+			</ConfirmDialog>
 		</div>
 	);
 }

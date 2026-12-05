@@ -1,10 +1,3 @@
-/**
- * Settings › Updates & about › This computer › Disk: what Momo's disk care (main `src/main/disk/`) measured and
- * what its last run freed, with a quiet "Clean up". The breakdown and the run's action totals sit behind the row's
- * (i). Paints the last known state at the first frame (`lib/last-read.ts`) and follows the push; a paired web page
- * shows its computer's state, because the channels pass.
- */
-import { HardDrive } from "lucide-react";
 import { useEffect, useState } from "react";
 import { DISK_CARE_ARTIFACT_IDLE_DAYS, type DiskCareState } from "../../../shared/disk-care";
 import { basename, formatBytes } from "../../lib/format";
@@ -120,7 +113,6 @@ export function DiskCareRow() {
 					{valueLine(t, state, lastRunAgo)}
 				</p>
 			}
-			icon={<HardDrive />}
 			id="setting-disk-care"
 			label={t("diskCare.label")}
 			tipOnly

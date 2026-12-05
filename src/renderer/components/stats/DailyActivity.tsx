@@ -148,7 +148,7 @@ export function DailyActivitySection() {
 					))}
 					{grid.cells.map(cell => (
 						<span
-							className="size-3.5 rounded-[3px]"
+							className="size-3.5 rounded-(--sc-radius-xs)"
 							data-level={cell.level}
 							key={cell.day}
 							style={{ backgroundColor: levelColor(cell.level) }}
@@ -161,7 +161,11 @@ export function DailyActivitySection() {
 					<span className="flex-1" />
 					<span>{t("stats.daily.less")}</span>
 					{([0, 1, 2, 3, 4] as const).map(level => (
-						<span className="size-2.5 rounded-[2px]" key={level} style={{ backgroundColor: levelColor(level) }} />
+						<span
+							className="size-2.5 rounded-(--sc-radius-xs)"
+							key={level}
+							style={{ backgroundColor: levelColor(level) }}
+						/>
 					))}
 					<span>{t("stats.daily.more")}</span>
 					<span className="flex-1" />

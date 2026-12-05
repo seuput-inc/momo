@@ -3,7 +3,6 @@
  * them whether the chosen set follows the OS or stays on its light or dark half. Every choice applies at once.
  */
 
-import { SunMoon } from "lucide-react";
 import { useEffect, useState } from "react";
 import { THEME_SETS, type ThemeSet } from "../../../shared/theme-names";
 import { useT } from "../../lib/i18n";
@@ -123,7 +122,6 @@ export function ThemePicker() {
 						value: set.id,
 						title: t(`themePicker.set.${set.id}.label`),
 						preview: <ThemeSetPreview set={set} />,
-						tooltip: t(`themePicker.set.${set.id}.description`),
 					}))}
 					value={choice?.set ?? null}
 				/>
@@ -138,7 +136,6 @@ export function ThemePicker() {
 						value={mode}
 					/>
 				}
-				icon={<SunMoon />}
 				id="setting-gui-themeMode"
 				label={t("themePicker.mode")}
 			/>

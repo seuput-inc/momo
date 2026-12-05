@@ -102,7 +102,6 @@ export function ProviderPicker({
 						)
 					}
 					className="py-6"
-					description={searching ? t("providerList.noMatchHint") : undefined}
 					size="sm"
 					title={searching ? t("providerList.noMatch", { query: query.trim() }) : t("providers.picker.none")}
 				/>

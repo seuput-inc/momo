@@ -120,7 +120,7 @@ export function SwipeActions({ leading, trailing = [], children }: SwipeActionsP
 				}}
 				type="button"
 			>
-				<Icon aria-hidden className="size-4" />
+				<Icon aria-hidden className="size-(--sc-icon-md)" />
 				{item.label}
 			</button>
 		);

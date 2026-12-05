@@ -419,7 +419,6 @@ export function SecuritySection() {
 							</span>
 						) : undefined
 					}
-					icon={<ScanSearch />}
 					label={t("security.scan.label")}
 					status={
 						[
@@ -500,7 +499,6 @@ export function SecuritySection() {
 							) : findings.length === 0 ? (
 								<div role="status">
 									<EmptyState
-										description={emptyState === "clear" ? t("security.empty.description") : undefined}
 										icon={
 											emptyState === "clear" ? (
 												<ShieldCheck className="text-(--sc-success)" />
@@ -696,12 +694,11 @@ export function SecuritySection() {
 			<ConfirmDialog
 				busy={running}
 				confirmLabel={t("security.enableScanAction")}
-				message={t("security.enableScanBody")}
+				consequence={t("security.enableScanBody")}
 				onCancel={() => setPendingScan(false)}
 				onConfirm={() => void runScan()}
 				open={pendingScan}
 				title={t("security.enableScanTitle")}
-				warning={t("security.enableScanWarning")}
 			/>
 		</SettingsSection>
 	);

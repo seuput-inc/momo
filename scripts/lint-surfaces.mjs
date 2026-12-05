@@ -103,39 +103,21 @@ function collect(dir, includeStyles = false) {
 }
 
 const violations = [];
-const workspace = /^(?:components\/(?:layout|chat|tools\/renderers)\/|lib\/markdown\.tsx$)/;
-const corePrimitive =
-	/^components\/common\/(?:Button|IconButton|Input|Select|Card|EmptyState|Badge|Chip|ListRow)\.tsx$/;
+const workspace =
+	/^(?:components\/(?:layout|chat|common|autopilot|panels|resources|stats|tools\/renderers)\/|lib\/markdown\.tsx$)/;
 const retiredRole =
 	/--sc-(?:bg|surface-[123]|elevated|field|divider|border(?:-subtle|-strong)?|(?:code|dialog|composer|inline-code)-border(?:-focus)?|sidebar-section-divider|sidebar-row-selected|composer-bg|code-bg)(?![\w-])/;
 const rawRadius = /\brounded-(?:sm|md|lg|xl|2xl|\[)/;
 // The remaining consumers outside the workspace. Removing one lowers the allowance in the same change.
-const oldReferences = new Map([
-	["lib/ansi.tsx", 2],
-	["lib/theme-builder.ts", 3],
-	["lib/themes.ts", 2],
-	["components/settings/TerminalAppearanceSection.tsx", 1],
-	["components/settings/providers/ConnectedRow.tsx", 1],
-	["components/styleguide/StyleGuide.tsx", 1],
-	["styles/components.css", 5],
-	["styles/usage-gauges.css", 1],
-]);
-
-// Each of these remaining stylesheet declarations may occur once in its original file.
 const legacyDeclaration = {
-	"styles/theme-light.css": /^scrollbar-thumb$/,
-	"styles/theme-dark.css": /^scrollbar-thumb$/,
-	"styles/tokens.css": /^(?:code-bg|scrollbar-track|streaming-cursor)$/,
-	"styles/global.css":
-		/^(?:ansi-(?:bright-)?(?:black|red|green|yellow|blue|magenta|cyan|white)|chart-[1-6]|(?:accent|success|error)(?:-dim)?|warning)$/,
+	"styles/global.css": /^(?:(?:accent|success|error)(?:-dim)?|warning)$/,
 };
 
 for (const file of collect(ROOT, true)) {
 	const rel = relative(ROOT, file).split(sep).join("/");
 	if (/\.test\.[cm]?[jt]sx?$/.test(rel)) continue;
 	const source = readFileSync(file, "utf8");
-	const scoped =
-		workspace.test(rel) || corePrimitive.test(rel) || rel === "components/settings/accounts/AccountCard.tsx";
+	const scoped = workspace.test(rel) || rel === "components/settings/accounts/AccountCard.tsx";
 	if (rel.endsWith(".css")) {
 		const seen = new Set();
 		for (const match of source.matchAll(/--omp-([a-z0-9-]+)\s*:/g)) {
@@ -153,9 +135,8 @@ for (const file of collect(ROOT, true)) {
 		if (line.includes("(--omp-")) legacy++;
 		if (scoped && rawRadius.test(line)) violations.push(`${rel}:${index + 1}  use a radius token`);
 	}
-	if (legacy > (oldReferences.get(rel) ?? 0))
-		violations.push(`${rel}  legacy color or geometry reference (${legacy})`);
-	if (!scoped || !file.endsWith(".tsx") || !/\bsize\s*=/.test(source)) continue;
+	if (legacy > 0) violations.push(`${rel}  legacy color or geometry reference (${legacy})`);
+	if (!file.endsWith(".tsx") || !((scoped && /\bsize\s*=/.test(source)) || source.includes("<PageLayout"))) continue;
 	const tree = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, false, ts.ScriptKind.TSX);
 	const icons = new Set(["Icon", "Glyph", "HeadIcon", "StatusIcon", "LeadingIcon"]);
 	for (const stmt of tree.statements) {
@@ -164,7 +145,19 @@ for (const file of collect(ROOT, true)) {
 		if (bindings && ts.isNamedImports(bindings)) for (const item of bindings.elements) icons.add(item.name.text);
 	}
 	function visit(node) {
-		if ((ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) && icons.has(node.tagName.getText(tree))) {
+		if (
+			(ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) &&
+			node.tagName.getText(tree) === "PageLayout" &&
+			node.attributes.properties.some(prop => ts.isJsxAttribute(prop) && prop.name.getText(tree) === "description")
+		)
+			violations.push(
+				`${rel}:${tree.getLineAndCharacterOfPosition(node.getStart(tree)).line + 1}  page headers have no description slot`,
+			);
+		if (
+			scoped &&
+			(ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) &&
+			icons.has(node.tagName.getText(tree))
+		) {
 			for (const prop of node.attributes.properties) {
 				if (!ts.isJsxAttribute(prop) || prop.name.getText(tree) !== "size" || !prop.initializer) continue;
 				const value = prop.initializer;

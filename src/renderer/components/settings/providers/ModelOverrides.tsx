@@ -182,7 +182,6 @@ export function ModelOverrides({ catalog }: { catalog: ProviderCatalog }) {
 					{t("modelOverrides.add")}
 				</Button>
 			}
-			description={t("modelOverrides.description")}
 			id="settings-models-overrides"
 			title={t("modelOverrides.title")}
 		>
@@ -209,7 +208,7 @@ export function ModelOverrides({ catalog }: { catalog: ProviderCatalog }) {
 										/>
 									</>
 								}
-								description={summary(row.override, t)}
+								secondary={summary(row.override, t)}
 								onClick={() => setEditing(draftOf(row, row.override))}
 								rowProps={{ "data-model-override": `${row.provider}/${row.modelId}` }}
 								title={<span className="font-mono">{`${row.provider}/${row.modelId}`}</span>}
@@ -236,7 +235,7 @@ export function ModelOverrides({ catalog }: { catalog: ProviderCatalog }) {
 			<ConfirmDialog
 				busy={busy}
 				confirmLabel={t("modelOverrides.resetConfirm")}
-				message={t("modelOverrides.resetBody", {
+				consequence={t("modelOverrides.resetBody", {
 					model: pendingReset ? `${pendingReset.provider}/${pendingReset.modelId}` : "",
 				})}
 				onCancel={() => setPendingReset(null)}

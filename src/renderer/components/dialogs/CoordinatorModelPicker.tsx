@@ -232,9 +232,7 @@ export function CoordinatorModelPicker() {
 	const activeTab = showTabs ? viewTab?.id : undefined;
 	/** A search looks through every provider; otherwise the list is the chosen tab's. */
 	const searching = query.trim().length > 0;
-	// The chosen tab spells its provider beside the mark; the others are their marks alone (the name in their tooltip
-	// and accessible name), so any number of providers fits the picker's width without cutting a name. A Direct API tab
-	// wears a key, an OMP tab the OMP mark, over its provider's.
+	// Each provider keeps a visible name and mark on the scrollable strip.
 	const providerTabs = useMemo<TabItem[]>(
 		() =>
 			providers.map(({ id, label, account, subProvider }) => ({
@@ -249,7 +247,6 @@ export function CoordinatorModelPicker() {
 				) : undefined,
 				tooltip: label,
 				attrs: { "data-model-provider-tab": id },
-				className: id === activeTab && !searching ? undefined : "w-9 justify-center [&>.truncate]:sr-only",
 				leading: (
 					<span aria-hidden className="relative">
 						{subProvider ? (
@@ -265,7 +262,7 @@ export function CoordinatorModelPicker() {
 						)}
 						{subProvider && (
 							<span
-								className="absolute -right-1.5 -bottom-1 flex rounded-sm bg-(--sc-surface-popover)"
+								className="absolute -right-1.5 -bottom-1 flex rounded-(--sc-radius-sm) bg-(--sc-surface-popover)"
 								data-omp-badge
 							>
 								<BrandMark size={10} />
@@ -274,7 +271,7 @@ export function CoordinatorModelPicker() {
 					</span>
 				),
 			})),
-		[providers, activeTab, searching],
+		[providers],
 	);
 
 	// Which account a tab's picks run on: `auto` until the person names one of its ready accounts.
@@ -527,6 +524,7 @@ export function CoordinatorModelPicker() {
 				<div className="flex shrink-0 items-center gap-1 border-b border-(--sc-line) p-1.5">
 					<div className="min-w-0 flex-1">
 						<SearchField
+							className="focus:border-(--sc-line-control)! focus-visible:outline-none"
 							data-dialog-nofocus={pickerSearchUsesKeyboard() ? undefined : ""}
 							controlSize="sm"
 							label={t("modelPicker.searchLabel")}

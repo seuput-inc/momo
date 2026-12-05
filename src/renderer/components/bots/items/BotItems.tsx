@@ -448,7 +448,7 @@ export function BotItems({ bots, group, active = true, onOpen, onOrder }: BotIte
 			{moves.dialog}
 			<ConfirmDialog
 				confirmLabel={t("bots.items.stale.confirmMany", { count: cancelling?.length ?? 0 })}
-				message={t("bots.items.stale.confirmWhy", { reason: staleReason })}
+				consequence={t("bots.items.stale.confirmWhy", { reason: staleReason })}
 				onCancel={() => setCancelling(null)}
 				onConfirm={() => {
 					if (cancelling)

@@ -58,7 +58,6 @@ export function MacosRequirementNotice() {
 
 	return (
 		<Modal
-			description={t("macosRequirement.description", { version: requirement.version, macos })}
 			footer={
 				<>
 					<Button onClick={close} variant="ghost">
@@ -82,6 +81,9 @@ export function MacosRequirementNotice() {
 			size="sm"
 			title={t("macosRequirement.title", { macos })}
 		>
+			<div className="mb-2 text-sc-sm text-(--sc-text-muted)">
+				{t("macosRequirement.description", { version: requirement.version, macos })}
+			</div>
 			<p className="text-sc-sm text-(--sc-text-muted)" data-macos-requirement={macos}>
 				{t("macosRequirement.body", { macos })}
 			</p>

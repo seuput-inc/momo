@@ -60,19 +60,19 @@ export function ChoiceList({ choices, onChoose, selected, mode = "action", label
 	const role = mode === "single" ? "radiogroup" : mode === "multi" ? "group" : undefined;
 	const touch = useShellInput() === "touch";
 	return (
-		<div aria-labelledby={labelledBy} className="space-y-1.5" data-choice-list role={role}>
+		<div aria-labelledby={labelledBy} className="divide-y divide-(--sc-line)" data-choice-list role={role}>
 			{choices.map((choice, index) => {
 				const checked = selected?.has(choice.key) ?? false;
 				return (
 					<button
 						aria-checked={mode === "action" ? undefined : checked}
 						className={cx(
-							"group flex w-full items-start gap-2.5 rounded-(--sc-radius-lg) border px-3 py-2 text-left transition-colors duration-(--sc-duration-fast) focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-(--sc-focus-ring) disabled:cursor-not-allowed disabled:opacity-50",
+							"group flex w-full items-start gap-2.5 rounded-(--sc-radius-sm) px-2 py-2 text-left transition-colors duration-(--sc-duration-fast) focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-(--sc-focus-ring) disabled:cursor-not-allowed disabled:opacity-50",
 							checked
-								? "border-(--sc-accent-border) bg-(--sc-accent-soft)"
+								? "bg-(--sc-selected)"
 								: choice.tone === "danger"
-									? "border-(--sc-line) bg-(--sc-surface-sidebar) enabled:hover:border-(--sc-danger)/40 enabled:hover:bg-(--sc-danger-soft) focus-visible:bg-(--sc-danger-soft)"
-									: "border-(--sc-line) bg-(--sc-surface-sidebar) enabled:hover:border-(--sc-line-strong) enabled:hover:bg-(--sc-hover) focus-visible:bg-(--sc-hover)",
+									? "enabled:hover:bg-(--sc-danger-soft) focus-visible:bg-(--sc-danger-soft)"
+									: "enabled:hover:bg-(--sc-hover) focus-visible:bg-(--sc-hover)",
 						)}
 						data-choice={choice.key}
 						data-prompt-default={choice.primary ? "" : undefined}
@@ -93,7 +93,7 @@ export function ChoiceList({ choices, onChoose, selected, mode = "action", label
 										: "border-(--sc-line-strong) bg-(--sc-surface-popover) text-(--sc-text-muted)",
 								)}
 							>
-								{touch ? checked && <Check className="size-3.5" /> : index < 9 ? index + 1 : "·"}
+								{touch ? checked && <Check className="size-(--sc-icon-sm)" /> : index < 9 ? index + 1 : "·"}
 							</span>
 						)}
 						<span className="min-w-0 flex-1">

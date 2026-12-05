@@ -84,7 +84,6 @@ export function MemoryMaintenance({ project, state }: { project: AiMemoryProject
 							</Button>
 						) : undefined
 					}
-					description={[t("memory.maint.care.info"), ...cared.pages.map(page => `· ${page.title}`)].join("\n")}
 					id="setting-memory-care"
 					label={careLabel}
 				/>
@@ -107,7 +106,6 @@ export function MemoryMaintenance({ project, state }: { project: AiMemoryProject
 						{t("memory.maint.lint.run")}
 					</Button>
 				}
-				description={t("memory.maint.lint.info")}
 				id="setting-memory-lint"
 				label={t("memory.maint.lint")}
 			/>
@@ -170,7 +168,6 @@ export function MemoryMaintenance({ project, state }: { project: AiMemoryProject
 						</Button>
 					</span>
 				}
-				description={t("memory.maint.sweep.info")}
 				id="setting-memory-sweep"
 				label={t("memory.maint.sweep")}
 			>
@@ -211,7 +208,7 @@ export function MemoryMaintenance({ project, state }: { project: AiMemoryProject
 			<ConfirmDialog
 				busy={busy === "sweep"}
 				confirmLabel={t("memory.maint.sweep.run")}
-				message={t("memory.maint.sweep.confirm")}
+				consequence={t("memory.maint.sweep.confirm")}
 				onCancel={() => setConfirmSweep(false)}
 				onConfirm={() =>
 					void run(

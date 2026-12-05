@@ -20,7 +20,7 @@ import {
 import { useT } from "../../../lib/i18n";
 import { effortLabel } from "../../../lib/thinking-label";
 import { BackendMark } from "../../agent-backends/BackendMark";
-import { Badge, Button, Card, Collapse, DisclosureButton, IconButton, Switch } from "../../common";
+import { Badge, Button, Collapse, DisclosureButton, IconButton, Switch } from "../../common";
 import { AccountModelSelect } from "../accounts/AccountModelSelect";
 
 export interface OrchestrationFallbackCardProps {
@@ -92,7 +92,7 @@ function ChainEditor({
 	return (
 		<div className="flex flex-col gap-2">
 			{chain.length === 0 ? (
-				<p className="px-1 py-1 text-sc-xs text-(--sc-text-muted)">{emptyHint}</p>
+				<p className="px-1 py-1 text-sc-md text-(--sc-text-muted)">{emptyHint}</p>
 			) : (
 				<div className="flex flex-col divide-y divide-(--sc-line) rounded-(--sc-radius-md) border border-(--sc-line-strong) bg-(--sc-surface-sidebar)">
 					{chain.map((ref, index) => {
@@ -193,13 +193,13 @@ export function OrchestrationFallbackCard({
 
 	return (
 		<div className="flex flex-col gap-3" data-orchestration-fallback="true">
-			<Card className="flex flex-col gap-4" padding="md" radius="lg">
+			<div className="flex flex-col gap-3 py-2">
 				<div className="flex items-center justify-between gap-3">
 					<div className="min-w-0 flex-1">
 						<div className="text-sc-md font-medium text-(--sc-text)">
 							{t("orchestration.fallback.enableTitle")}
 						</div>
-						<p className="mt-0.5 text-sc-xs break-keep text-(--sc-text-muted)">
+						<p className="mt-0.5 text-sc-md break-keep text-(--sc-text-muted)">
 							{t("orchestration.fallback.enableDesc")}
 						</p>
 					</div>
@@ -250,7 +250,7 @@ export function OrchestrationFallbackCard({
 						onChange={next => void onChangeDefaultChain(next)}
 					/>
 				</div>
-			</Card>
+			</div>
 
 			{activeAccounts.length > 0 && (
 				<div className="flex flex-col gap-2">
@@ -264,7 +264,7 @@ export function OrchestrationFallbackCard({
 						{t("orchestration.fallback.roleOverridesToggle")}
 					</DisclosureButton>
 					<Collapse open={overridesOpen}>
-						<Card className="flex flex-col gap-4" padding="md" radius="lg">
+						<div className="flex flex-col gap-3 py-2">
 							{OVERRIDE_ROLES.map(role => (
 								<div className="flex flex-col gap-1.5" data-role-fallback-chain={role.key} key={role.key}>
 									<span className="text-sc-xs font-medium text-(--sc-text-secondary)">{t(role.labelKey)}</span>
@@ -278,7 +278,7 @@ export function OrchestrationFallbackCard({
 									/>
 								</div>
 							))}
-						</Card>
+						</div>
 					</Collapse>
 				</div>
 			)}

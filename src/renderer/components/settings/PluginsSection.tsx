@@ -206,7 +206,7 @@ function TabPanel({
 				</div>
 			)}
 			{children}
-			{footer && <p className="text-sc-xs text-(--sc-text-muted)">{footer}</p>}
+			{footer && <p className="text-sc-md text-(--sc-text-muted)">{footer}</p>}
 		</div>
 	);
 }
@@ -360,7 +360,7 @@ function PluginsTab({
 								const busy = busyKey === key;
 								return (
 									<ListRow
-										description={[p.version && `v${p.version}`, p.id && p.id !== p.name ? p.id : null]
+										secondary={[p.version && `v${p.version}`, p.id && p.id !== p.name ? p.id : null]
 											.filter(Boolean)
 											.join(" · ")}
 										key={key}
@@ -442,12 +442,7 @@ function MarketplacesTab({
 						<AddMarketplaceForm onAdded={resource.reload} ready={resource.ready} />
 						{marketplaces.length === 0 ? (
 							total === 0 ? (
-								<EmptyState
-									description={t("invPanel.marketplaces.emptyHint")}
-									icon={<Store />}
-									size="row"
-									title={t("invPanel.marketplaces.empty")}
-								/>
+								<EmptyState icon={<Store />} size="row" title={t("invPanel.marketplaces.empty")} />
 							) : (
 								<EmptyState icon={<Search />} size="sm" title={t("invPanel.noMatch")} />
 							)
@@ -517,12 +512,7 @@ function TemplatesTab({
 				{() =>
 					templates.length === 0 ? (
 						total === 0 ? (
-							<EmptyState
-								description={t("invPanel.templates.emptyHint")}
-								icon={<FileText />}
-								size="row"
-								title={t("invPanel.templates.empty")}
-							/>
+							<EmptyState icon={<FileText />} size="row" title={t("invPanel.templates.empty")} />
 						) : (
 							<EmptyState icon={<Search />} size="sm" title={t("invPanel.noMatch")} />
 						)

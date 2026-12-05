@@ -50,13 +50,13 @@ function RootErrorFallback({ error }: { error: Error }) {
 
 	return (
 		<main className="flex h-full w-full items-center justify-center px-6 text-[var(--sc-text)]">
-			<section className="w-full max-w-xl rounded-2xl border border-[var(--sc-line)] p-6 shadow-2xl">
+			<section className="w-full max-w-xl rounded-(--sc-radius-xl) border border-[var(--sc-line)] p-6 shadow-2xl">
 				<div className="mb-4 h-1 w-12 rounded-full bg-[var(--sc-danger)]" />
 				<h1 className="font-display text-lg font-semibold">{translate("appError.title")}</h1>
 				<p className="mt-2 text-sm leading-relaxed text-[var(--sc-text-muted)]">
 					{translate("appError.description")}
 				</p>
-				<pre className="mt-4 max-h-40 overflow-auto whitespace-pre-wrap break-words rounded-xl border border-[var(--sc-line)] bg-[var(--sc-surface-elevated)] p-3 font-mono text-omp-sm leading-relaxed text-[var(--sc-danger)]">
+				<pre className="mt-4 max-h-40 overflow-auto whitespace-pre-wrap break-words rounded-(--sc-radius-xl) border border-[var(--sc-line)] bg-[var(--sc-surface-elevated)] p-3 font-mono text-omp-sm leading-relaxed text-[var(--sc-danger)]">
 					{error.message}
 				</pre>
 				{logPath ? (
@@ -68,14 +68,14 @@ function RootErrorFallback({ error }: { error: Error }) {
 					<button
 						type="button"
 						onClick={() => reloadPage("error-boundary")}
-						className="omp-pressable rounded-lg bg-(--sc-accent) px-4 py-2 text-xs font-semibold text-(--sc-accent-fg) hover:brightness-110"
+						className="omp-pressable rounded-(--sc-radius-lg) bg-(--sc-accent) px-4 py-2 text-xs font-semibold text-(--sc-accent-fg) hover:brightness-110"
 					>
 						{translate("appError.reload")}
 					</button>
 					<button
 						type="button"
 						onClick={() => reportOnGithub(error)}
-						className="omp-pressable rounded-lg border border-(--sc-line) px-4 py-2 text-xs font-semibold text-(--sc-text-muted) hover:text-(--sc-text)"
+						className="omp-pressable rounded-(--sc-radius-lg) border border-(--sc-line) px-4 py-2 text-xs font-semibold text-(--sc-text-muted) hover:text-(--sc-text)"
 					>
 						{translate("appError.report")}
 					</button>

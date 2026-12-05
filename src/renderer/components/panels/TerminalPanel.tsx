@@ -131,7 +131,7 @@ const BUSY_PROBE_MS = 4000;
 
 /**
  * xterm's palette for the page's theme: the surface, the text, the selection and the theme's own ANSI 16
- * (`--omp-ansi-*`), under the colors imported on this device (terminal-appearance.ts).
+ * (`--sc-ansi-*`), under the colors imported on this device (terminal-appearance.ts).
  */
 export function terminalTheme(element: HTMLElement): ITheme {
 	return withPalette(appTerminalTheme(element), terminalPalette());
@@ -141,7 +141,7 @@ function appTerminalTheme(element: HTMLElement): ITheme {
 	const style = getComputedStyle(element);
 	const read = (name: string) => style.getPropertyValue(name).trim();
 	const color = (name: string) => read(`--sc-${name}`);
-	const ansi = (name: string) => read(`--omp-ansi-${name}`);
+	const ansi = (name: string) => read(`--sc-ansi-${name}`);
 	return {
 		background: color("surface-1"),
 		foreground: color("text"),
@@ -1471,7 +1471,7 @@ export function TerminalSet({ tabId, scratch = false }: { tabId: string; scratch
 			)}
 			<ConfirmDialog
 				confirmLabel={t("panel.terminal.closeRunning.confirm")}
-				message={t("panel.terminal.closeRunning.message", {
+				consequence={t("panel.terminal.closeRunning.message", {
 					name: closing ? (labels[closing.index] ?? "") : "",
 				})}
 				onCancel={() => setClosing(null)}

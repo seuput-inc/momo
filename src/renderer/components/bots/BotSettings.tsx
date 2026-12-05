@@ -120,7 +120,7 @@ function BotHostMcp({ bot, update }: { bot: Bot; update: ReturnType<typeof useUp
 			{allowed !== null && (
 				<>
 					{allowed.length === 0 && (
-						<p className="text-sc-xs text-(--sc-text-muted)">{t("bots.settings.hostMcpNone")}</p>
+						<p className="text-sc-md text-(--sc-text-muted)">{t("bots.settings.hostMcpNone")}</p>
 					)}
 					{allowed.map(name => (
 						<ListRow
@@ -133,7 +133,7 @@ function BotHostMcp({ bot, update }: { bot: Bot; update: ReturnType<typeof useUp
 								/>
 							}
 							key={name}
-							leading={<Plug aria-hidden className="size-4 text-(--sc-text-muted)" />}
+							leading={<Plug aria-hidden className="size-(--sc-icon-md) text-(--sc-text-muted)" />}
 							size="sm"
 							title={name}
 						/>
@@ -261,7 +261,7 @@ function BotSettingsRoot({
 					onCheckedChange={active => update({ paused: !active })}
 				/>
 				<div className="flex items-center gap-2 text-sc-sm" data-bot-computer>
-					<Laptop aria-hidden className="size-4 shrink-0 text-(--sc-text-muted)" />
+					<Laptop aria-hidden className="size-(--sc-icon-md) shrink-0 text-(--sc-text-muted)" />
 					<span className="shrink-0">{t("bots.settings.thisComputer")}</span>
 					<PathText className="min-w-0 flex-1 text-sc-xs text-(--sc-text-muted)" path={bot.folder} />
 					<Button
@@ -365,25 +365,25 @@ function BotSettingsRoot({
 			<section className="flex flex-col gap-1">
 				<SectionLabel>{t("bots.settings.soulMemory")}</SectionLabel>
 				<ListRow
-					leading={<Smile aria-hidden className="size-4 text-(--sc-text-muted)" />}
+					leading={<Smile aria-hidden className="size-(--sc-icon-md) text-(--sc-text-muted)" />}
 					onClick={() => onPage("soul")}
 					size="sm"
 					title={t("bots.settings.soul")}
-					trailing={<ChevronRight aria-hidden className="size-4 text-(--sc-text-subtle)" />}
+					trailing={<ChevronRight aria-hidden className="size-(--sc-icon-md) text-(--sc-text-subtle)" />}
 				/>
 				<ListRow
-					leading={<Brain aria-hidden className="size-4 text-(--sc-text-muted)" />}
+					leading={<Brain aria-hidden className="size-(--sc-icon-md) text-(--sc-text-muted)" />}
 					onClick={() => onPage("memory")}
 					size="sm"
 					title={t("bots.settings.memory")}
-					trailing={<ChevronRight aria-hidden className="size-4 text-(--sc-text-subtle)" />}
+					trailing={<ChevronRight aria-hidden className="size-(--sc-icon-md) text-(--sc-text-subtle)" />}
 				/>
 			</section>
 
 			<section className="flex flex-col gap-1">
 				<SectionLabel>{t("bots.settings.access")}</SectionLabel>
 				<ListRow
-					leading={<Users aria-hidden className="size-4 text-(--sc-text-muted)" />}
+					leading={<Users aria-hidden className="size-(--sc-icon-md) text-(--sc-text-muted)" />}
 					meta={
 						bot.allPaired
 							? t("bots.access.allPaired")
@@ -395,12 +395,14 @@ function BotSettingsRoot({
 					size="sm"
 					title={t("bots.access.title")}
 					trailing={
-						bot.device ? undefined : <ChevronRight aria-hidden className="size-4 text-(--sc-text-subtle)" />
+						bot.device ? undefined : (
+							<ChevronRight aria-hidden className="size-(--sc-icon-md) text-(--sc-text-subtle)" />
+						)
 					}
 				/>
 				<ListRow
 					description={t("bots.settings.skillsHint")}
-					leading={<BookOpen aria-hidden className="size-4 text-(--sc-text-muted)" />}
+					leading={<BookOpen aria-hidden className="size-(--sc-icon-md) text-(--sc-text-muted)" />}
 					onClick={() =>
 						void openBotChat(bot, botChatHome(bot))
 							.then(tab => {
@@ -415,7 +417,7 @@ function BotSettingsRoot({
 					<>
 						<div className="flex flex-col gap-1" data-bot-skill-projects>
 							<FieldLabel>{t("bots.settings.skillProjects")}</FieldLabel>
-							<p className="text-sc-xs text-(--sc-text-muted)">{t("bots.settings.skillProjectsHint")}</p>
+							<p className="text-sc-md text-(--sc-text-muted)">{t("bots.settings.skillProjectsHint")}</p>
 							{(bot.skillProjects ?? []).map(project => (
 								<ListRow
 									actions={
@@ -431,7 +433,7 @@ function BotSettingsRoot({
 										/>
 									}
 									key={project}
-									leading={<FolderGit2 aria-hidden className="size-4 text-(--sc-text-muted)" />}
+									leading={<FolderGit2 aria-hidden className="size-(--sc-icon-md) text-(--sc-text-muted)" />}
 									size="sm"
 									title={<PathText path={project} />}
 								/>
@@ -456,11 +458,11 @@ function BotSettingsRoot({
 						</div>
 						<ListRow
 							description={t("bots.settings.mcpHint")}
-							leading={<Plug aria-hidden className="size-4 text-(--sc-text-muted)" />}
+							leading={<Plug aria-hidden className="size-(--sc-icon-md) text-(--sc-text-muted)" />}
 							onClick={() => useUiStore.getState().openSettings("tools:mcp")}
 							size="sm"
 							title={t("bots.settings.mcp")}
-							trailing={<ChevronRight aria-hidden className="size-4 text-(--sc-text-subtle)" />}
+							trailing={<ChevronRight aria-hidden className="size-(--sc-icon-md) text-(--sc-text-subtle)" />}
 						/>
 						<BotHostMcp bot={bot} update={update} />
 					</>
@@ -472,7 +474,7 @@ function BotSettingsRoot({
 					<SectionLabel>{t("bots.settings.package")}</SectionLabel>
 					<ListRow
 						description={t("bots.settings.exportHint")}
-						leading={<FileDown aria-hidden className="size-4 text-(--sc-text-muted)" />}
+						leading={<FileDown aria-hidden className="size-(--sc-icon-md) text-(--sc-text-muted)" />}
 						onClick={() => void exportBot(bot)}
 						size="sm"
 						title={t("bots.settings.export")}
@@ -653,7 +655,7 @@ function BotFilePage({ bot, file, onBack }: { bot: Bot; file: "SOUL.md" | "MEMOR
 					value={draft}
 				/>
 			)}
-			<p className="text-sc-xs text-(--sc-text-muted)">
+			<p className="text-sc-md text-(--sc-text-muted)">
 				{t("bots.file.count", { lines, words })} · {t("bots.file.doubleClick")}
 			</p>
 			{file === "MEMORY.md" && read && read.topics.length > 0 && (
@@ -703,7 +705,7 @@ function BotAccessPage({ bot, onBack }: { bot: Bot; onBack: () => void }) {
 							? t("bots.access.summaryYou", { bot: bot.name })
 							: t("bots.access.summary", { bot: bot.name, devices: names.join(", ") })}
 				</p>
-				<p className="mt-1 text-sc-xs text-(--sc-text-muted)">{t("bots.access.what")}</p>
+				<p className="mt-1 text-sc-md text-(--sc-text-muted)">{t("bots.access.what")}</p>
 				{(bot.allPaired || names.length > 0) && (
 					<Button className="mt-2" onClick={() => update({ reach: [] })} size="sm" variant="ghost">
 						{t("bots.access.onlyMe")}

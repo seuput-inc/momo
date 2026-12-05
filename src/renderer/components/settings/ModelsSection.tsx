@@ -57,7 +57,6 @@ export function ModelsSection({ sub }: { sub?: string }) {
 								{compareOpen ? t("settings.models.compareHide") : t("settings.models.compareShow")}
 							</Button>
 						}
-						description={t("settings.models.compareDesc")}
 						id="settings-models-compare"
 						title={t("settings.models.compare")}
 					>

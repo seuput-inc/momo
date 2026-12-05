@@ -43,6 +43,7 @@ allow-list beside the marker.
 | A table column the rows sort by | `SortHeader` (the `<th>` with `aria-sort` and the direction glyph; `direction`, `onSort`, `align`) | a header button with its own arrows |
 | A row of a picker's listbox driven from its field (`aria-activedescendant`) | `OptionRow` (`active` highlight, `selected`, `size` `md`/`sm`/`xs` for a dense 28 px list) | a copied row class string |
 | A group of those rows under its name (a provider, a category) | `OptionGroup` (`role="group"` named by `label`; the header is `SectionLabel`'s look with an optional `icon`, `count`, `action`, `sticky`) | a heading inside a listbox, a header class of your own |
+| A group of settings | `SettingsGroup` with an external heading and `SettingRow` for each label/control pair | per-section cards and leading row icons |
 | A navigable row (sessions, agents, providers, a side panel's files and branches, pull requests) | `ListRow` (one click target, actions on hover/focus; `size="sm"` the dense panel row; `titleLines`/`descriptionLines={2}`; a `secondary` line of parts; `accessibleName="row"` names the button by the whole row; `tooltip` says more in the kit Tooltip on hover, keyboard focus and a tap, and makes a row with no `onClick` one tab stop for it; a current row that cannot be pressed stays undimmed) | a copied row class string, a panel row button of your own, the row's words only in `titleText` (a native title) |
 | Actions a phone uncovers by swiping a row sideways | `SwipeActions` around the row (`trailing` behind a left swipe, `leading` behind a right one; touch only, inert at rest, so the same actions also stay in the row's menu) | a pointer handler of your own on the row |
 | A header that opens and folds what is under it (a diff file, an entry, an Advanced group) | `DisclosureButton` (`open`, `onToggle`; owns `aria-expanded`, the turning chevron and the focus ring; `chevron` `start`, `end` for a card head that ends in it, `none` for a row that cannot open) | a `<button aria-expanded>` with its own chevron swap |
@@ -54,7 +55,7 @@ allow-list beside the marker.
 | A "show N more" control that disappears once the rest shows | `revealAndFocus` (`lib/reveal-focus.ts`: focus moves to the first revealed row; a list whose rows land in groups names it with `firstRevealed`) | a button that unmounts and drops focus on the page |
 | A tree | `TreeView` | nested lists with your own keys |
 | List beside detail, one pane on a phone | `MasterDetail`, `useMasterDetail`, `MasterDetailBack` (a page that lays out its own list) | your own two-column switch |
-| A destination page | `PageLayout` | a page frame of your own |
+| A destination page | `PageLayout` with a 44 px single-line `PageBand` (title, optional count, metadata and actions) | a page frame of your own |
 | A small form, confirm or picker | `Modal` (focus trapped, Escape closes, footer primary last, Cancel `ghost`; it opens on the control it marks with `data-dialog-autofocus`, else its first text field, else the first control of its body that a key cannot change (never a select, switch, checkbox or radio), else the panel, never on the header's ✕; `data-dialog-nofocus` opts a control out; on close focus returns to the opener, or to what took its place when the dialog's action removed it) | a dialog from a dialog |
 | "Yes, really" before something irreversible | `ConfirmDialog` (the safe `ghost` Cancel focused, the danger button the one fill) | `window.confirm` |
 | Detail too big for a popover, smaller than a page | `Sheet` (`right`, `left` drawer, `bottom` action sheet, `full`; `closeButton={false}` when the footer has Cancel; first focus as `Modal`'s) | a Sheet over a Modal |
@@ -62,7 +63,7 @@ allow-list beside the marker.
 | A peek at what a link points to (a pull request, a web page), on hover or keyboard focus | `HoverCard` (opens after 400 ms of hover or at once on keyboard focus; leave, blur, a press, Escape or a scroll close it; takes no pointer and holds no controls; never on a touch screen; `content` mounts only while open) | a Popover that takes focus from the link, a hand-made floating card |
 | Actions on text the person selected (Add to chat, Add note, Copy) | `SelectionActions` (a bar above a settled selection inside `rootRef`; waits 500 ms after a double click, keeps the selection, follows the scroller, `accept` limits what may be taken; `useCopySelectionAction` is its Copy) | a popover that steals focus, a context menu as the only way |
 | A label for an unspelled control | `Tooltip` (prefer `IconButton`, which wires it) | essential information only in a tooltip |
-| A longer explanation of a row | `SettingInfo` (the (i) glyph), `splitDescription` | a paragraph under a label |
+| A consequence, hidden value or error explanation | `SettingInfo` (the (i) glyph), `splitDescription` | a paragraph under a label |
 | A short status or count | `Badge` (`dot` + `pulse` while live; text says the state; `size="xs"` 16 px in a dense line, `truncate` for a long one; DOM attributes reach it) | a clickable badge, a `rounded-full` span of your own |
 | A state as a coloured dot and its word (a device online, a task running) | `StatusDot` (`tone`; the word beside it, or `labelHidden` where the row already says it, `labelClassName`; `decorative` for the dot alone where the row says the state in words; `ring` hollow; `pulse`, on by default for `working`; DOM attributes reach it, no native title unless given) | a bare `size-1.5 rounded-full` span, colour with no word |
 | A section heading: the small label over a group of rows or fields, or a content page's section title | `SectionLabel` (`size` `label`/`title`; `as` `h3`/`h4`/`div`, `count`, one group `action`) | a hand `text-sc-xs uppercase` heading, a hand `text-sc-md font-semibold` `<h3>` |
@@ -145,3 +146,5 @@ for `Modal`, `Sheet` or `Popover` first; these give a surface the same behaviour
   exported component is named in it; `catalog.test.ts` fails otherwise) and a sample to
   `components/styleguide/StyleGuide.tsx`.
 - Test behaviour (roles, names, keyboard, callbacks) with the linkedom harness, as `Switch.test.tsx` does.
+
+Dialogs and sheets use a title and a 32 px close button. A destructive confirmation puts its consequence in the body. Searchable provider tabs show their names at every width.

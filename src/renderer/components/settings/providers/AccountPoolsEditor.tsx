@@ -273,11 +273,7 @@ export function AccountPoolsEditor({
 	if (loaded && pools && agents.length === 0 && !error) return null;
 
 	return (
-		<SettingsSection
-			description={t("accountPools.desc")}
-			id="settings-models-account-pools"
-			title={t("accountPools.title")}
-		>
+		<SettingsSection id="settings-models-account-pools" title={t("accountPools.title")}>
 			{error && (
 				<InlineNotice
 					action={

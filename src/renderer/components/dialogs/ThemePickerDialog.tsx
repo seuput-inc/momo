@@ -29,7 +29,6 @@ interface ThemeEntry {
 	choice: ThemeSetChoice;
 	preview: ReactNode;
 	label: string;
-	description: string;
 }
 
 export function ThemePickerDialog() {
@@ -53,14 +52,12 @@ export function ThemePickerDialog() {
 					choice: { set: set.id, mode: "system" },
 					preview: <ThemeSetPreview set={set} />,
 					label: t(`themePicker.set.${set.id}.label`),
-					description: t("themePicker.systemDesc"),
 				},
 				...(["light", "dark"] as const).map(mode => ({
 					id: set[mode],
 					choice: { set: set.id, mode },
 					preview: <ThemePreview theme={THEMES[set[mode]]} />,
 					label: t(`themePicker.theme.${set[mode]}.label`),
-					description: t(`themePicker.theme.${set[mode]}.description`),
 				})),
 			]),
 		[t],
@@ -69,7 +66,7 @@ export function ThemePickerDialog() {
 	const filtered = useMemo(() => {
 		const q = query.trim().toLowerCase();
 		if (!q) return entries;
-		return entries.filter(e => e.label.toLowerCase().includes(q) || e.description.toLowerCase().includes(q));
+		return entries.filter(e => e.label.toLowerCase().includes(q));
 	}, [entries, query]);
 
 	useEffect(() => {
@@ -180,9 +177,6 @@ export function ThemePickerDialog() {
 											<span className="sr-only">{t("tabSwitcher.current")}</span>
 										</>
 									)}
-								</span>
-								<span className="block text-sc-sm leading-relaxed text-(--sc-text-muted)">
-									{entry.description}
 								</span>
 							</span>
 						</OptionRow>

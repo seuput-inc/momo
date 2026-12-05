@@ -14,6 +14,7 @@ import { useCliUpdateStore } from "../../stores/cli-update";
 import { useMachineSetupStore } from "../../stores/machine-setup";
 import { useFocusedHost } from "../../stores/remote";
 import { Badge, Button, InlineNotice, PathText, SettingInfo } from "../common";
+import { SettingsGroup } from "../common/SettingsGroup";
 import {
 	SETUP_DETAILED,
 	SETUP_ITEM_NAMES,
@@ -39,7 +40,6 @@ import {
 import { ExtensionUpdateRows } from "./ExtensionUpdateRows";
 import { MemoryComponentRow } from "./memory/MemoryComponentRow";
 import { OmpUpdateNowButton, OmpUpdateStatus } from "./OmpUpdateRows";
-import { UpdatesCard } from "./UpdatesSection";
 
 /**
  * The Git item under Mandatory ASLR: the probe's finding with one Fix button, or, once Windows holds the
@@ -168,7 +168,7 @@ function SetupItemRow({ item, windows }: { item: SetupItemState; windows: boolea
 			</div>
 			{cli && cliState && cliSays && (
 				<p
-					className="flex min-w-0 ps-6 text-sc-xs text-(--sc-text-muted)"
+					className="flex min-w-0 ps-6 text-sc-md text-(--sc-text-muted)"
 					data-cli-tool={cli.id}
 					data-phase={cli.phase}
 				>
@@ -230,7 +230,7 @@ export function MachineSetupSection() {
 	const loadError = useMachineSetupStore(store => store.loadError);
 	if (state?.platform === "other") return null;
 	return (
-		<UpdatesCard
+		<SettingsGroup
 			badge={
 				host ? (
 					<Badge data-settings-group-scope="app" variant="muted">
@@ -238,7 +238,7 @@ export function MachineSetupSection() {
 					</Badge>
 				) : undefined
 			}
-			cardId="machine"
+			groupId="machine"
 			id="setting-machine-setup"
 			title={t("machineSetup.settings.title")}
 		>
@@ -265,6 +265,6 @@ export function MachineSetupSection() {
 			{state && <CliUpdateRows />}
 			{state && <ExtensionUpdateRows />}
 			{state && <MemoryComponentRow />}
-		</UpdatesCard>
+		</SettingsGroup>
 	);
 }

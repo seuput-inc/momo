@@ -762,11 +762,7 @@ export function RepositoryChanges({ sourceSelector, repo }: { sourceSelector?: R
 			)}
 			<ConfirmDialog
 				confirmLabel={t("scm.discard")}
-				message={
-					discarding?.length === 1
-						? t("scm.discardBody", { path: discarding[0] ?? "" })
-						: t("scm.discardAllBody", { count: discarding?.length ?? 0 })
-				}
+				consequence={t("scm.discardWarning")}
 				onCancel={() => setDiscarding(null)}
 				onConfirm={() => {
 					const paths = discarding;
@@ -777,8 +773,11 @@ export function RepositoryChanges({ sourceSelector, repo }: { sourceSelector?: R
 				}}
 				open={discarding !== null}
 				title={discarding?.length === 1 ? t("scm.discardTitle") : t("scm.discardAllTitle")}
-				warning={t("scm.discardWarning")}
-			/>
+			>
+				{discarding?.length === 1
+					? t("scm.discardBody", { path: discarding[0] ?? "" })
+					: t("scm.discardAllBody", { count: discarding?.length ?? 0 })}
+			</ConfirmDialog>
 			<NameDialog onClose={() => setNameRequest(null)} request={nameRequest} />
 		</div>
 	);

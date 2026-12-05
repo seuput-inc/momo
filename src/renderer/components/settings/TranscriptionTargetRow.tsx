@@ -105,7 +105,6 @@ export function TranscriptionTargetRow() {
 					value={choice}
 				/>
 			}
-			description={t("settings.dictation.targetDesc")}
 			footer={
 				choice === "openai-compatible" ? (
 					<form
@@ -153,7 +152,7 @@ export function TranscriptionTargetRow() {
 							value={apiKey}
 						/>
 						{error && (
-							<p className="text-sc-xs text-(--sc-danger)" data-transcription-error role="alert">
+							<p className="text-sc-md text-(--sc-danger)" data-transcription-error role="alert">
 								{error}
 							</p>
 						)}

@@ -288,7 +288,7 @@ export function BranchPicker({
 			</Popover>
 			<ConfirmDialog
 				confirmLabel={deleting?.force ? t("scm.branch.forceDelete") : t("scm.branch.delete")}
-				message={t(deleting?.force ? "scm.branch.forceDeleteBody" : "scm.branch.deleteBody", {
+				consequence={t(deleting?.force ? "scm.branch.forceDeleteBody" : "scm.branch.deleteBody", {
 					name: deleting?.name ?? "",
 				})}
 				onCancel={() => setDeleting(null)}

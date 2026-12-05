@@ -1,12 +1,11 @@
 import { parseHTML } from "linkedom";
-import { Bell } from "lucide-react";
 import type { ReactNode } from "react";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { describe, expect, it } from "vitest";
 import { I18nProvider } from "../../lib/i18n";
 import { INLINE_DESCRIPTION_MAX } from "../common";
-import { SettingsRow, SettingsScopeProvider, SettingsSection, SettingsTipOnly } from "./SettingsLayout";
+import { SettingsRow, SettingsScopeProvider, SettingsSection } from "./SettingsLayout";
 import { schemaGroupTitle } from "./schema-i18n";
 
 describe("settings group presentation", () => {
@@ -60,14 +59,14 @@ describe("settings group presentation", () => {
 		const long = "x".repeat(INLINE_DESCRIPTION_MAX + 1);
 		await mounted(
 			<>
-				<SettingsRow description={short} icon={<Bell />} id="a" label="Alpha" />
+				<SettingsRow description={short} id="a" label="Alpha" />
 				<SettingsRow description={long} id="b" label="Beta" />
 				<SettingsRow description={<span>Costs a request.</span>} id="c" label="Gamma" />
 			</>,
 			document => {
 				const a = document.getElementById("a");
 				expect(a?.querySelector("[data-setting-info]")).toBeNull();
-				expect(a?.querySelector("[data-setting-icon]")).not.toBeNull();
+				expect(a?.querySelector("[data-setting-icon]")).toBeNull();
 				expect(a?.textContent).toContain(short);
 				const b = document.getElementById("b");
 				expect(b?.querySelector("[data-setting-info]")?.getAttribute("aria-label")).toBe("More about this setting");
@@ -77,36 +76,6 @@ describe("settings group presentation", () => {
 				const c = document.getElementById("c");
 				expect(c?.querySelector("[data-setting-info]")).toBeNull();
 				expect(c?.textContent).toContain("Costs a request.");
-			},
-		);
-	});
-
-	it("puts even a short description behind the info glyph inside a tip-only section, warnings stay visible", async () => {
-		await mounted(
-			<SettingsTipOnly value>
-				<SettingsSection description="Group note." title="Group">
-					<SettingsRow description="Short." id="a" label="Alpha" />
-					<SettingsRow description={<span>Costs a request.</span>} id="c" label="Gamma" />
-				</SettingsSection>
-			</SettingsTipOnly>,
-			document => {
-				expect(document.querySelector("[data-setting-desc]")).toBeNull();
-				expect(document.getElementById("a")?.querySelector(".sr-only")?.textContent).toBe("Short.");
-				expect(document.querySelectorAll("[data-setting-info]").length).toBe(2);
-				expect(document.getElementById("c")?.textContent).toContain("Costs a request.");
-			},
-		);
-	});
-
-	it("moves a titled group's long description behind its info glyph", async () => {
-		const long = "y".repeat(INLINE_DESCRIPTION_MAX + 1);
-		await mounted(
-			<SettingsSection description={long} title="Group">
-				<div data-setting-row>Row</div>
-			</SettingsSection>,
-			document => {
-				expect(document.querySelector("h3 + [data-setting-info]")).not.toBeNull();
-				expect(document.querySelector(".sr-only")?.textContent).toBe(long);
 			},
 		);
 	});

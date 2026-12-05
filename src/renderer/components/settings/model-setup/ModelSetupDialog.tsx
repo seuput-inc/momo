@@ -655,7 +655,7 @@ export function ModelSetupDialog() {
 														title={source.url}
 													>
 														<span className="truncate">{source.title}</span>
-														<ExternalLink aria-hidden className="size-3 shrink-0" />
+														<ExternalLink aria-hidden className="size-(--sc-icon-sm) shrink-0" />
 													</a>
 												</li>
 											))}

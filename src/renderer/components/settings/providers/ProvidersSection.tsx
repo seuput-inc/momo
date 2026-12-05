@@ -231,7 +231,6 @@ function CustomEndpoints({
 					</Button>
 				</>
 			}
-			description={t("settings.models.customDesc")}
 			id="settings-models-custom"
 			title={t("settings.models.custom")}
 		>
@@ -512,7 +511,6 @@ export function ProvidersSection({
 						size="sm"
 					/>
 				}
-				description={t("providerList.intro")}
 				id="settings-models-accounts"
 				title={t("settings.models.providers")}
 			>
@@ -620,19 +618,20 @@ export function ProvidersSection({
 				<ConfirmDialog
 					busy={pendingLogout !== null && busyProvider === pendingLogout.id}
 					confirmLabel={t("providers.logoutConfirm")}
-					message={t("providers.logoutBody", { provider: pendingLogout ? shortProviderName(pendingLogout) : "" })}
+					consequence={t("providers.logoutWarning")}
 					onCancel={() => setPendingLogout(null)}
 					onConfirm={() => {
 						if (pendingLogout) void logout(pendingLogout);
 					}}
 					open={pendingLogout !== null}
 					title={t("providers.logoutTitle", { provider: pendingLogout ? shortProviderName(pendingLogout) : "" })}
-					warning={t("providers.logoutWarning")}
-				/>
+				>
+					{t("providers.logoutBody", { provider: pendingLogout ? shortProviderName(pendingLogout) : "" })}
+				</ConfirmDialog>
 				<ConfirmDialog
 					busy={pendingDelete !== null && busyProvider === pendingDelete.id}
 					confirmLabel={t("providerCfg.delete.confirm")}
-					message={t("providerCfg.delete.body", { id: pendingDelete?.id ?? "" })}
+					consequence={t("providerCfg.delete.body", { id: pendingDelete?.id ?? "" })}
 					onCancel={() => setPendingDelete(null)}
 					onConfirm={() => {
 						if (pendingDelete) void deleteConfig(pendingDelete);

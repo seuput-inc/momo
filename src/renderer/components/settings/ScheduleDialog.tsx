@@ -403,7 +403,7 @@ export function ScheduleDialog({
 							) : form.kind === "webhook" ? (
 								<>
 									{!form.key && (
-										<p className="text-sc-xs text-(--sc-text-muted)">{t("schedules.field.webhookHint")}</p>
+										<p className="text-sc-md text-(--sc-text-muted)">{t("schedules.field.webhookHint")}</p>
 									)}
 									<WebhookFilterFields
 										error={touched && problem === "event" ? t("schedules.problem.webhook") : undefined}
@@ -482,7 +482,7 @@ export function ScheduleDialog({
 												);
 											})}
 										</div>
-										<p className="text-sc-xs text-(--sc-text-muted)">{t("schedules.field.daysHint")}</p>
+										<p className="text-sc-md text-(--sc-text-muted)">{t("schedules.field.daysHint")}</p>
 									</fieldset>
 								</div>
 							)}

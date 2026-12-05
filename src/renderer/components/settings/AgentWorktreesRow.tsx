@@ -4,7 +4,7 @@
  * `omp worktree clear --json` on a click, which removes only the orphaned ones. Finished agent worktrees
  * need no switch: main sweeps the landed ones by itself (worktree-orphans.ts `WorktreeSweeper`).
  */
-import { FolderTree, RefreshCw, Trash2 } from "lucide-react";
+import { RefreshCw, Trash2 } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import type { RpcAgentWorktree, RpcAgentWorktreeClear, RpcAgentWorktreeList } from "../../../shared/rpc-types";
 import { type InlineFailure, inlineFailure } from "../../lib/error-detail";
@@ -88,17 +88,16 @@ export function AgentWorktreesRows() {
 						)}
 					</div>
 				}
-				description={t("settings.agentWorktrees.desc")}
 				footer={
 					<div className="mt-2 flex flex-col gap-1" data-agent-worktrees>
 						{error && (
-							<div className="text-sc-xs text-(--sc-danger)" role="alert">
+							<div className="text-sc-md text-(--sc-danger)" role="alert">
 								<span className="block">{error.message}</span>
 								{error.cause !== undefined && <ErrorDetail error={error.cause} />}
 							</div>
 						)}
 						{cleared && (
-							<p className="text-sc-xs text-(--sc-text-muted)" role="status">
+							<p className="text-sc-md text-(--sc-text-muted)" role="status">
 								{failures.length > 0
 									? t("settings.agentWorktrees.clearedSome", {
 											removed: cleared.removed,
@@ -114,7 +113,7 @@ export function AgentWorktreesRows() {
 							</p>
 						))}
 						{entries && (
-							<p className="text-sc-xs text-(--sc-text-muted)">
+							<p className="text-sc-md text-(--sc-text-muted)">
 								{entries.length === 0
 									? t("settings.agentWorktrees.none")
 									: t("settings.agentWorktrees.summary", {
@@ -135,7 +134,6 @@ export function AgentWorktreesRows() {
 						)}
 					</div>
 				}
-				icon={<FolderTree />}
 				id="setting-agent-worktrees"
 				label={t("settings.agentWorktrees")}
 			/>

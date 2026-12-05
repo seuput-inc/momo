@@ -142,8 +142,8 @@ export function AskDockSlot() {
 		const write = () => {
 			frame = 0;
 			const room = measurePromptRoom(element);
-			if (room === null) element.style.removeProperty("--omp-prompt-room");
-			else element.style.setProperty("--omp-prompt-room", `${room.card}px`);
+			if (room === null) element.style.removeProperty("--sc-prompt-room");
+			else element.style.setProperty("--sc-prompt-room", `${room.card}px`);
 			const dock = pane.querySelector<HTMLElement>("[data-workspace-dock]");
 			if (!dock) return;
 			if (room === null || room.dock === null) dock.style.removeProperty("--sc-dock-room");

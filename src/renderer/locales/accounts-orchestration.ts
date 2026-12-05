@@ -6,14 +6,9 @@
 export const accountsOrchestrationEn = {
 	"common.back": "Back",
 	"settings.section.accounts": "Accounts",
-	"settings.section.accounts.desc": "Connect and manage CLI, direct API, and OMP accounts.",
 	"settings.section.orchestration": "Orchestration",
-	"settings.section.orchestration.desc":
-		"Assign accounts and models to coordinator, worker, review, and fallback roles.",
 
 	"accounts.section.title": "Connected accounts",
-	"accounts.section.description":
-		"Only accounts you explicitly add appear in the model selector and orchestration settings.",
 	"accounts.add": "Add account",
 	"accounts.connectCta": "Connect account",
 	"accounts.loading": "Loading accounts",
@@ -56,10 +51,6 @@ export const accountsOrchestrationEn = {
 
 	"accounts.wizard.title": "Add account",
 	"accounts.wizard.chooseType": "Choose how you want to connect an account.",
-	"accounts.wizard.cliDesc":
-		"Sign in to Claude Code, Codex CLI, or Antigravity CLI with isolated per-account storage.",
-	"accounts.wizard.apiDesc": "Connect Anthropic, OpenAI, Google Gemini, OpenRouter, or an OpenAI-compatible API key.",
-	"accounts.wizard.ompDesc": "Register an OMP runtime profile for multi-provider orchestration and extensions.",
 	"accounts.wizard.selectCli": "Choose CLI",
 	"accounts.wizard.selectProvider": "Choose API provider",
 	"accounts.wizard.installed": "Installed",
@@ -77,9 +68,7 @@ export const accountsOrchestrationEn = {
 	"accounts.wizard.saveApiAccount": "Save API account",
 	"accounts.wizard.addOmpAction": "Register OMP account",
 	"accounts.wizard.ompIsolatedTitle": "Isolated OMP profile",
-	"accounts.wizard.ompIsolatedDesc": "Creates a separate OMP configuration directory managed by Momo.",
 	"accounts.wizard.ompExistingTitle": "Use existing host OMP config",
-	"accounts.wizard.ompExistingDesc": "Connects your existing OMP installation and saved providers on this computer.",
 	"accounts.wizard.apiKeyRequired": "Enter an API key to continue.",
 	"accounts.wizard.baseUrlRequired": "Enter a base URL for this OpenAI-compatible endpoint.",
 	"accounts.wizard.addFailed": "Couldn't add account",
@@ -92,27 +81,16 @@ export const accountsOrchestrationEn = {
 
 	"orchestration.loading": "Loading orchestration settings",
 	"orchestration.roles.title": "Model roles",
-	"orchestration.roles.description":
-		"Assign enabled accounts to each role. The chat model selector controls the active session's model.",
 	"orchestration.noAccounts.title": "Connect an account first",
 	"orchestration.noAccounts.desc": "Add at least one account before assigning Worker, Review, or fallback models.",
 	"orchestration.role.coordinator.title": "Coordinator",
-	"orchestration.role.coordinator.desc":
-		"Default model for new chats. The chat input model selector switches the active session's model.",
 	"orchestration.role.worker.title": "Worker",
-	"orchestration.role.worker.desc":
-		"Handles delegated tasks and subagents. Follows the current chat model when unset.",
 	"orchestration.role.review.title": "Review",
-	"orchestration.role.review.desc":
-		"Runs code reviews and verification checks. Follows the current chat model when unset.",
 	"orchestration.role.fastHelper.title": "Fast helper",
-	"orchestration.role.fastHelper.desc": "Used for lightweight summaries, titles, and quick assists.",
 	"orchestration.role.optionalToggle": "Optional roles",
 	"orchestration.role.inheritCoordinator": "Follow current chat model",
 	"orchestration.role.chooseModel": "Select account and model",
 	"orchestration.fallback.title": "Automatic failover",
-	"orchestration.fallback.description":
-		"Automatically fall back to another account or model when a request hits limits or errors.",
 	"orchestration.fallback.enableTitle": "Enable automatic failover",
 	"orchestration.fallback.enableDesc": "Try backup accounts in order when any selected trigger happens.",
 	"orchestration.fallback.triggersTitle": "Trigger failover on",
@@ -144,12 +122,9 @@ export const accountsOrchestrationEn = {
 export const accountsOrchestrationKo: Record<keyof typeof accountsOrchestrationEn, string> = {
 	"common.back": "뒤로",
 	"settings.section.accounts": "계정",
-	"settings.section.accounts.desc": "CLI, 직접 API, OMP 계정을 연결하고 관리해요.",
 	"settings.section.orchestration": "오케스트레이션",
-	"settings.section.orchestration.desc": "조율, 워커, 리뷰, 자동 폴백에 쓸 계정과 모델을 정해요.",
 
 	"accounts.section.title": "연결된 계정",
-	"accounts.section.description": "직접 추가한 계정만 모델 선택기와 오케스트레이션 설정에 표시돼요.",
 	"accounts.add": "계정 추가",
 	"accounts.connectCta": "계정 연결하기",
 	"accounts.loading": "계정을 불러오는 중이에요",
@@ -192,9 +167,6 @@ export const accountsOrchestrationKo: Record<keyof typeof accountsOrchestrationE
 
 	"accounts.wizard.title": "계정 추가",
 	"accounts.wizard.chooseType": "연결할 계정 유형을 골라 주세요.",
-	"accounts.wizard.cliDesc": "계정마다 분리된 저장소로 Claude Code, Codex CLI, Antigravity CLI에 로그인해요.",
-	"accounts.wizard.apiDesc": "Anthropic, OpenAI, Google Gemini, OpenRouter 또는 OpenAI 호환 API 키를 연결해요.",
-	"accounts.wizard.ompDesc": "다중 프로바이더와 확장을 쓰는 OMP 런타임 프로필을 등록해요.",
 	"accounts.wizard.selectCli": "CLI 선택",
 	"accounts.wizard.selectProvider": "API 프로바이더 선택",
 	"accounts.wizard.installed": "설치됨",
@@ -212,9 +184,7 @@ export const accountsOrchestrationKo: Record<keyof typeof accountsOrchestrationE
 	"accounts.wizard.saveApiAccount": "API 계정 저장",
 	"accounts.wizard.addOmpAction": "OMP 계정 등록",
 	"accounts.wizard.ompIsolatedTitle": "분리된 OMP 프로필",
-	"accounts.wizard.ompIsolatedDesc": "Momo가 관리하는 독립 OMP 설정 폴더를 새로 만들어요.",
 	"accounts.wizard.ompExistingTitle": "기존 호스트 OMP 설정 연결",
-	"accounts.wizard.ompExistingDesc": "이 컴퓨터에 이미 설치된 OMP와 저장된 프로바이더를 연결해요.",
 	"accounts.wizard.apiKeyRequired": "계속하려면 API 키를 입력해 주세요.",
 	"accounts.wizard.baseUrlRequired": "OpenAI 호환 엔드포인트의 기본 URL을 입력해 주세요.",
 	"accounts.wizard.addFailed": "계정을 추가하지 못했어요",
@@ -227,24 +197,16 @@ export const accountsOrchestrationKo: Record<keyof typeof accountsOrchestrationE
 
 	"orchestration.loading": "오케스트레이션 설정을 불러오는 중이에요",
 	"orchestration.roles.title": "역할별 모델",
-	"orchestration.roles.description":
-		"활성화된 계정을 역할마다 지정해요. 채팅 입력창 모델 선택기가 현재 세션의 모델을 제어해요.",
 	"orchestration.noAccounts.title": "먼저 계정을 연결해 주세요",
 	"orchestration.noAccounts.desc": "워커, 리뷰, 자동 폴백 모델을 지정하려면 계정을 하나 이상 추가해야 해요.",
 	"orchestration.role.coordinator.title": "조율",
-	"orchestration.role.coordinator.desc":
-		"새 세션의 기본 모델이에요. 채팅 입력창 모델 선택기에서 현재 세션의 모델을 바꿀 수 있어요.",
 	"orchestration.role.worker.title": "워커",
-	"orchestration.role.worker.desc": "위임된 작업과 서브에이전트를 실행해요. 비워 두면 현재 채팅 모델을 따라가요.",
 	"orchestration.role.review.title": "리뷰",
-	"orchestration.role.review.desc": "코드 리뷰와 검증을 맡아요. 비워 두면 현재 채팅 모델을 따라가요.",
 	"orchestration.role.fastHelper.title": "빠른 보조",
-	"orchestration.role.fastHelper.desc": "가벼운 요약, 제목 생성, 빠른 보조 작업에 써요.",
 	"orchestration.role.optionalToggle": "선택 역할",
 	"orchestration.role.inheritCoordinator": "현재 채팅 모델 따라가기",
 	"orchestration.role.chooseModel": "계정과 모델 선택",
 	"orchestration.fallback.title": "자동 폴백",
-	"orchestration.fallback.description": "요청 한도나 오류가 나면 다른 계정이나 모델로 자동 전환해요.",
 	"orchestration.fallback.enableTitle": "자동 폴백 사용",
 	"orchestration.fallback.enableDesc": "선택한 조건이 발생하면 아래 순서대로 예비 계정을 시도해요.",
 	"orchestration.fallback.triggersTitle": "전환 조건",

@@ -114,7 +114,6 @@ export function AgentEditorSheet({ target, definitions, onClose, onSaved }: Agen
 			: t("agentStudio.editor.titleNew");
 	return (
 		<Sheet
-			description={t("agentStudio.editor.description")}
 			footer={
 				<>
 					<Button disabled={saving} onClick={onClose} variant="ghost">

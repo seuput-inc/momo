@@ -49,7 +49,6 @@ export function EditorSheet({
 	return (
 		<Sheet
 			bodyClassName="flex min-h-0 flex-1 flex-col gap-3 px-4 py-3"
-			description={t("hostUi.editor.description")}
 			footer={
 				<>
 					<Button disabled={waiting} icon={<Monitor />} onClick={() => void onComputer()} variant="secondary">

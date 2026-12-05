@@ -1,10 +1,3 @@
-/**
- * Settings › Project folders › Worktree branch prefix (C82): what new worktree
- * branches start with, for worktree tabs and for session worktrees
- * (`worktree.onStart`). Empty keeps the defaults (momo/ and stock's wt/).
- * Saved when the field loses focus or on Enter, only when git would accept it.
- */
-import { GitBranch } from "lucide-react";
 import { useEffect, useId, useState } from "react";
 import {
 	GUI_WORKTREE_BRANCH_PREFIX,
@@ -73,7 +66,6 @@ export function WorktreeBranchPrefixRow() {
 					value={draft}
 				/>
 			}
-			description={`${t("settings.worktreeBranchPrefix.desc")} ${example}`}
 			footer={
 				<span className="sr-only" id={`${id}-example`}>
 					{example}
@@ -81,7 +73,6 @@ export function WorktreeBranchPrefixRow() {
 			}
 			htmlFor={id}
 			id="setting-gui-worktreeBranchPrefix"
-			icon={<GitBranch />}
 			label={t("settings.worktreeBranchPrefix")}
 		/>
 	);

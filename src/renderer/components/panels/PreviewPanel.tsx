@@ -535,7 +535,7 @@ export function PreviewPanel() {
 						data-preview-profile-badge={state.profile.id}
 						title={t("panel.preview.profiles.badge", { name: state.profile.name })}
 					>
-						<UserRound aria-hidden className="size-3.5 shrink-0 text-(--sc-accent)" />
+						<UserRound aria-hidden className="size-(--sc-icon-sm) shrink-0 text-(--sc-accent)" />
 						<span className="truncate">{state.profile.name}</span>
 					</span>
 				)}
