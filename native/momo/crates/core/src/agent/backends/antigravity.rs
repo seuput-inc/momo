@@ -3544,21 +3544,27 @@ impl AgentAdapter for AntigravityCliAdapter {
                 .clone()
                 .filter(|h| h.compatible_with_account(spec.account_id.as_deref()));
             spec.resume = initial_resume.clone();
+            // Publish the journal identity at start, before record_user can make its first row visible.
+            // A pending id never goes to ACP as a provider conversation to resume.
+            let mut journal_handle = match initial_resume {
+                Some(handle) => handle,
+                None => new_pending_conversation()?,
+            };
+            if let Some(account) = &spec.account_id {
+                journal_handle.set_account_id(account.clone());
+            }
             let session_id = spec.session_id.clone();
             let transcript = CliTranscriptJournal::new(
                 backend,
                 spec.cwd.clone(),
                 spec.model.clone(),
                 journal_store,
-                initial_resume.as_ref().map(|h| h.native_id.as_str()),
+                Some(&journal_handle.native_id),
             )
             .with_account(spec.account_id.clone());
 
             // A pending conversation has reached no agy yet: what a switch handed over still goes with its first turn.
-            let handoff_history = if initial_resume
-                .as_ref()
-                .is_none_or(|h| is_pending_conversation(&h.native_id))
-            {
+            let handoff_history = if is_pending_conversation(&journal_handle.native_id) {
                 spec.initial_history.clone()
             } else {
                 Vec::new()
@@ -3572,7 +3578,7 @@ impl AgentAdapter for AntigravityCliAdapter {
                 _cli_hold: cli_hold,
                 is_windows,
                 event_tx: tx.clone(),
-                resume_handle: StdMutex::new(initial_resume.clone()),
+                resume_handle: StdMutex::new(Some(journal_handle.clone())),
                 transcript: StdMutex::new(transcript),
                 active_cancel: TurnCancelSlot::new(),
                 turn_gate: Arc::new(tokio::sync::Mutex::new(())),
@@ -3593,9 +3599,7 @@ impl AgentAdapter for AntigravityCliAdapter {
                 pending_handoff_history: StdMutex::new(handoff_history),
             });
             let mut session = AgentSession::new_tagged(session_id, backend, caps, rx);
-            if let Some(handle) = initial_resume {
-                session.set_resume_handle(handle);
-            }
+            session.set_resume_handle(journal_handle);
             sessions
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -3626,11 +3630,6 @@ impl AgentAdapter for AntigravityCliAdapter {
             crate::agent::attachments::validate(backend, &input.attachments)?;
             let runtime = runtime?;
             let my_gen = input.turn_gen;
-            // A new tab's conversation gets a Momo id first, so its message is on disk before agy may run (and stays
-            // there if agy is refused or stopped before it receives it).
-            if runtime.current_resume_handle().is_none() {
-                runtime.set_resume_handle(new_pending_conversation()?)?;
-            }
             runtime.record_user(&input)?;
 
             let handoff = std::mem::take(
@@ -4012,7 +4011,17 @@ impl AgentAdapter for AntigravityCliAdapter {
                 let found = rt
                     .current_resume_handle()
                     .or_else(|| session.resume_handle().cloned())
-                    .or_else(|| rt.spec.resume.clone());
+                    .or_else(|| rt.spec.resume.clone())
+                    .filter(|handle| {
+                        // A reserved journal id alone gives a never-started tab nothing to hibernate.
+                        !is_pending_conversation(&handle.native_id)
+                            || rt.spec.resume.is_some()
+                            || rt
+                                .transcript
+                                .lock()
+                                .unwrap_or_else(|p| p.into_inner())
+                                .has_messages()
+                    });
                 let Some(handle) = found else {
                     return Err(AgentError::InvalidSpec {
                         message: "Antigravity session has no observed session_id to hibernate with"
@@ -5641,11 +5650,20 @@ done"#,
             .start(SessionSpec::new("tab-new", dir.path()))
             .await
             .unwrap();
+        let backing = session.resume_handle().unwrap().journal_id().unwrap();
+        assert!(!store.exists(&backing).unwrap());
+        assert_eq!(
+            adapter.hibernate(&mut session).await.unwrap_err().code(),
+            "invalid_spec"
+        );
+        assert!(!store.exists(&backing).unwrap());
         let mut events = session.take_events().unwrap();
         adapter
             .send_turn(&session, TurnInput::text("keep this message"))
             .await
             .unwrap();
+        let header = store.header(&backing).unwrap().unwrap();
+        assert_eq!(header.metadata["firstPromptTitle"], "keep this message");
         tokio::time::sleep(std::time::Duration::from_millis(250)).await;
         adapter.interrupt(&session).await.unwrap();
         let seen = until_finished(&mut events).await;

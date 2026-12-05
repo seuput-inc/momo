@@ -547,7 +547,12 @@ it("shares a started native host lane with a second peer and keeps its journal w
 		file,
 		`${[
 			{ type: "header", version: 1, journalId: id, backend, cwd: workDir, createdAtMs: 1 },
-			{ type: "message", seq: 1, timestamp_ms: 1, message: { role: "user", content: "Synthetic fixture" } },
+			{
+				type: "message",
+				seq: 1,
+				timestamp_ms: 1,
+				message: { role: "user", content: "Synthetic headline\nPrivate fixture detail" },
+			},
 		]
 			.map(v => JSON.stringify(v))
 			.join("\n")}\n`,
@@ -565,7 +570,7 @@ it("shares a started native host lane with a second peer and keeps its journal w
 		c,
 	);
 	expect(transcript).toMatchObject([{ role: "user" }]);
-	expect(JSON.stringify(await list())).not.toContain("Synthetic fixture");
+	expect(JSON.stringify(await list())).not.toContain("Private fixture detail");
 
 	const { DevicesRig, until } = await import("./test-devices");
 	const wire = new DevicesRig();

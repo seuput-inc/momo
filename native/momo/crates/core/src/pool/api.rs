@@ -1627,7 +1627,8 @@ impl Ctx {
                 let e = pool.entry(tab)?;
                 if e.device.is_some() || e.hosted_view || e.unstarted || e.placeholder { return None; }
                 Some(json!({"tabId":tab,"sessionPath":e.session_file,"cwd":f["cwd"],"kind":e.kind,
-                    "title":f["title"],"status":f["status"],"backend":e.backend}))
+                    "title":f["title"],"status":f["status"],"backend":e.backend,
+                    "journalId":e.resume_handle.as_ref().filter(|h| Some(h.backend) == e.backend).and_then(|h| h.journal_id())}))
             })
         }).collect()))
     }

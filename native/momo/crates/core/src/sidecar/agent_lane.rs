@@ -2013,7 +2013,7 @@ impl AgentBackend {
             return;
         }
         if let Some(handle) = self.resume_handle.as_ref()
-            && let Some(id) = AdapterRegistry::journal_id(handle.backend, &handle.native_id)
+            && let Some(id) = handle.journal_id()
             && let Some(store) = self.effective_registry().journal_store()
             && store
                 .set_catalog_title(&id, handle.backend, &title.text)

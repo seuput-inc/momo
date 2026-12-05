@@ -112,7 +112,8 @@ test("@smoke connects two computers over the tailnet with no code, runs a prompt
 	let host: Instance | null = null;
 	let client: Instance | null = null;
 	try {
-		host = await launch(profile, "b", port, "host-b-provider");
+		// B writes the prompted OMP session to disk so its owner row can refocus A's open view.
+		host = await launch(profile, "b", port, "host-b-provider", { OMP_GUI_TEST_SESSION_FILES: "1" });
 		client = await launch(profile, "a", port, "host-a-provider", {
 			OMP_GUI_TEST_SIGN_IN_RELAY_PORT: String(takenPort),
 		});
@@ -144,7 +145,8 @@ test("@smoke connects two computers over the tailnet with no code, runs a prompt
 		await expect(a.locator("[data-settings-page]")).toHaveCount(0);
 
 		// ── A: its own tab holds work (an empty new session left for another is closed, `unstarted`) ──
-		const startTab = (await a.evaluate(() => window.omp.tabs.list())).find(tab => tab.active)?.tabId ?? "";
+		const startTab = (await a.evaluate(() => window.omp.tabs.list())).find(tab => tab.active)?.tabId;
+		if (!startTab) throw new Error("expected an active local tab");
 		await a.evaluate(
 			id => window.omp.rpc.commandForTab(id, { type: "bash", command: "fixture:title:Local work" }),
 			startTab,
@@ -176,7 +178,31 @@ test("@smoke connects two computers over the tailnet with no code, runs a prompt
 		await expect(a.locator(`[data-session-tab-details] [data-device-chip="${deviceId}"]`)).toBeVisible();
 		await a.keyboard.press("Escape");
 
-		await a.locator("textarea").first().fill("remote hello");
+		// A typed draft keeps the remote view open when we leave it before its first send.
+		const composer = a.locator("textarea").first();
+		await composer.fill("remote hello");
+		if (!remoteTab) throw new Error("expected the remote tab");
+		const expectActive = (tabId: string) =>
+			expect
+				.poll(async () => (await a.evaluate(() => window.omp.tabs.list())).find(tab => tab.active)?.tabId)
+				.toBe(tabId);
+		const switchView = async (tabId: string) => {
+			await a.keyboard.down("Control");
+			try {
+				await a.keyboard.press("Tab");
+				await a
+					.getByRole("listbox", { name: "Open tabs, most recent first" })
+					.locator(`[data-tab-id="${tabId}"]`)
+					.click();
+			} finally {
+				await a.keyboard.up("Control");
+			}
+			await expectActive(tabId);
+		};
+		await switchView(startTab);
+		await switchView(remoteTab.tabId);
+
+		await expect(composer).toHaveValue("remote hello");
 		await a.getByRole("button", { name: "Send", exact: true }).click();
 		await expect(a.locator("[data-transcript-kind]").filter({ hasText: "Local fixture reply" })).toHaveCount(1);
 		await a.screenshot({ path: "test-results/remote-client-session.png", scale: "css", animations: "disabled" });
@@ -187,20 +213,6 @@ test("@smoke connects two computers over the tailnet with no code, runs a prompt
 		expect((await readRecords(client.record)).some(isPrompt)).toBe(false);
 
 		// ── Settings follow the focused tab: B's machine settings, A's app settings ──
-		const tabs = await a.evaluate(() => window.omp.tabs.list());
-		const localTab = tabs.find(tab => tab.device === undefined);
-		if (!localTab || !remoteTab) throw new Error("expected a local and a remote tab");
-		// The local tab's sidebar row is under This device; the remote tab's is under B's section.
-		const rows = {
-			[localTab.tabId]: a.locator(`[data-session-path="tab:${localTab.tabId}"]`),
-			[remoteTab.tabId]: section.locator("[data-device-session]").first(),
-		};
-		const focusTab = async (tabId: string) => {
-			await rows[tabId].locator("button[data-roving-item]").click();
-			await expect
-				.poll(async () => (await a.evaluate(() => window.omp.tabs.list())).find(tab => tab.active)?.tabId)
-				.toBe(tabId);
-		};
 		const settings = a.locator("[data-settings-page]");
 		const openModels = async () => {
 			await a.keyboard.press("ControlOrMeta+Comma");
@@ -257,7 +269,7 @@ test("@smoke connects two computers over the tailnet with no code, runs a prompt
 		// A local tab: A's own models.yml, no device banner, "Edit config" back.
 		await a.keyboard.press("Escape");
 		await expect(settings).toHaveCount(0);
-		await focusTab(localTab.tabId);
+		await switchView(startTab);
 		await openModels();
 		await expect(settings.getByText("host-a-provider", { exact: true })).toBeVisible();
 		await expect(settings.getByText("host-b-provider", { exact: true })).toHaveCount(0);
@@ -266,7 +278,9 @@ test("@smoke connects two computers over the tailnet with no code, runs a prompt
 		await expect(settings.getByRole("button", { name: "Edit config" })).toBeVisible();
 		await a.keyboard.press("Escape");
 		await expect(settings).toHaveCount(0);
-		await focusTab(remoteTab.tabId);
+		// Once prompted, the host-owned row also focuses the same remote view.
+		await section.locator("[data-device-session] button[data-roving-item]").click();
+		await expectActive(remoteTab.tabId);
 
 		// C114: the remote tab's terminal is B's shell, started in B's project folder.
 		if (process.platform !== "win32") {
