@@ -1,6 +1,6 @@
 # Bots and their items
 
-A bot is a folder on this computer (default `~/.momo/bots/<name>`; one an older Momo made stays in `~/.omp/bots/<name>`); every session in that folder is one of its chats, the first one its home chat. `SOUL.md` there says who it is (the bot writes it on its first run; its first paragraph is the bot's specialty), `MEMORY.md` there is what it remembers (one fact per list line; it forgets a fact by deleting its line). Its own skills are `skills/<name>/SKILL.md` there, on every runtime its chats run on (an older bot's `.omp/skills` is still read). The owner sees bots and items on the Bots page; only the owner deletes a bot.
+A bot is a folder on this computer (default `~/.momo/bots/<name>`; one an older Momo made stays in `~/.omp/bots/<name>`); every session in that folder is one of its chats, one of them its current home chat. `SOUL.md` there says who it is (the bot writes it on its first run; its first paragraph is the bot's specialty), `MEMORY.md` there is what it remembers (one fact per list line; it forgets a fact by deleting its line). Its own skills are `skills/<name>/SKILL.md` there, on every runtime its chats run on (an older bot's `.omp/skills` is still read). The owner sees bots and items on the Bots page; only the owner deletes a bot.
 
 ## `momo_bot`
 
@@ -8,6 +8,9 @@ A bot is a folder on this computer (default `~/.momo/bots/<name>`; one an older 
 - `create` — `name`, `folder` (absolute; default `~/.momo/bots/<name>`, made unique). Makes the folder and sends nothing: the owner writes first. Asks the user first only when "Let agents manage other sessions" is off.
 - `offer` — `name`, `text` (what it would do, one or two sentences): proposes a bot instead of making it. The owner sees a card in this chat with Create bot; nothing is made until they press it, so do not `create` it yourself afterwards. Prefer it when the owner has not asked for the bot by name.
 - `list` — each bot with its folder, home chat, pause, specialty, open items and the items waiting on the owner.
+- `home_chat` — return the current home session path for `bot` (name or id), creating the home if needed. Repeated calls return the same home.
+- `new_chat` — start a new home for `bot` and return its session path. The previous home stays in chat history.
+- `workers` — from the bot’s own chat, list its workers visible to the caller.
 - `pause` / `resume` — `bot` (name or id). A paused bot takes nothing: a send to one of its chats, a routine's wake-up and a hand-over are refused ("The bot <name> is paused"), and reports to it are held. `resume` hands each held report over once.
 - `set` — `bot`, `model` (its new chats and routines; `""` = omp's default), `auto_approve` (its routines run every tool without asking), `stale_days` (an open item untouched this long reads stale; `0` never), `reach` (paired devices whose agents may message it; `[]` = this computer only).
 - `rename` — `bot`, `name`: renames it, gives its own routines (`<name>: …`) the new name and tells its home chat to update its own files (SOUL.md, MEMORY.md). Its folder moves beside itself to the new name's slug, with its chats' sessions and its routines, when it sits inside `~/.momo/bots` (or an older bot's `~/.omp/bots`) with no link on its path; a folder outside it never moves, nor one that is, holds or sits in another bot's folder, or one whose new folder is taken. While a chat there runs a turn the folder moves once the turn ends. The same name moves a folder still named for an earlier name, once; when the folder already matches it does nothing.

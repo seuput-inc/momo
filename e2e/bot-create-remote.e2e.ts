@@ -67,7 +67,10 @@ test("creating a template bot writes only to the selected loopback profile (desk
 		const client = a.page;
 		const device = await connectHost(host, client, "Studio");
 		await client.locator("[data-sidebar-bots-open]").click();
-		await client.locator("[data-bots-page]").getByRole("button", { name: "New bot", exact: true }).click();
+		await client
+			.locator("[data-bots-page] [data-empty-actions]")
+			.getByRole("button", { name: "New bot", exact: true })
+			.click();
 		const form = client.locator("[data-new-bot]");
 		const computer = form.getByRole("combobox", { name: "Computer", exact: true });
 		await expect(computer.locator(`option[value="${device}"]`)).toBeEnabled(wait);

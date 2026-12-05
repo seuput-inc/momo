@@ -193,8 +193,10 @@ async function expectTakeover(page: Page): Promise<void> {
 	// Clicks reach the screen, not the sidebar: forced clicks land on whatever is on top.
 	const settingsRow = covered.locator('[data-destination="settings"]');
 	await settingsRow.click({ force: true });
-	await page.locator("[data-command-center-entry]").first().click({ force: true });
-	// Shortcuts: settings, command palette, new tab, quick open.
+	await expect(page.locator("[data-settings-page]")).toHaveCount(0);
+	// The desktop command palette opens by shortcut. Setup must suppress it and new-tab navigation.
+	const tabIds = () => page.evaluate(async () => (await window.omp.tabs.list()).map(tab => tab.tabId));
+	const before = await tabIds();
 	for (const chord of ["ControlOrMeta+Comma", "ControlOrMeta+K", "ControlOrMeta+T", "ControlOrMeta+P"]) {
 		await page.keyboard.press(chord);
 	}
@@ -204,6 +206,7 @@ async function expectTakeover(page: Page): Promise<void> {
 		requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
 		return promise;
 	});
+	expect(await tabIds()).toEqual(before);
 	await expect(settingsRow).not.toHaveAttribute("aria-current", "page");
 	await expect(page.locator("[data-settings-page]")).toHaveCount(0);
 	await expect(page.getByRole("dialog")).toHaveCount(1);

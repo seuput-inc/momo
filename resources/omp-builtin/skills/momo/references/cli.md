@@ -2,7 +2,7 @@
 
 People, scripts and `task` subagents (which have no host tools) can use the CLI from any shell while Momo is running. Unlike the session tools, CLI `open` and `send` have no opener or sender session. `momo help` lists the commands; `momo help <command>` lists its flags. Parts adapted from the Orca CLI guide (MIT, Copyright (c) 2026 Lovecast Inc.).
 
-Commands: `sessions`, `open`, `send`, `wait`, `state`, `result`, `read`, `answer`, `stop`, `show`, `notify`, `compare`, `merge`, `report`, `schedule`, `autopilot`, `bot`, `item`, `app list`, `app <action> [json]`, `call <tool> [json]` (any tool, raw args), `events` (one line per event until interrupted), `request show` (what a `--request-id` did), `terminal list`, `terminal read` and `terminal wait` (this computer's terminals, read-only), `worktree ps` and `worktree show` (checkouts across computers, read-only), `skills list`, `skills get` and `agent-context` (all three answer without a running Momo).
+Commands: `device list` (paired computers and connection status), `repo list` (registered projects on this computer, or on a paired computer with `--on DEVICE`), `sessions`, `open`, `send`, `wait`, `state`, `result`, `read`, `answer`, `stop`, `show`, `notify`, `compare`, `merge`, `report`, `schedule`, `autopilot`, `bot`, `item`, `app list`, `app <action> [json]`, `call <tool> [json]` (any tool, raw args), `events` (one line per event until interrupted), `request show` (what a `--request-id` did), `terminal list`, `terminal read` and `terminal wait` (this computer's terminals, read-only), `worktree ps` and `worktree show` (checkouts across computers, read-only), `skills list`, `skills get` and `agent-context` (all three answer without a running Momo).
 
 ## Start here
 
