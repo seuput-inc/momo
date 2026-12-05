@@ -941,7 +941,10 @@ async fn revoked_item_lane_ends_its_worker_and_child_only_for_the_matching_gener
     use crate::agentctl::journal::items::{ItemRecord, Items};
     let mut rig = Rig::new("item-tree", "item-tree").await;
     let file = rig.dir.join("items.json");
-    let tag = rig.tab.clone();
+    let mut bytes = [0; 16];
+    crate::sys::random(&mut bytes).unwrap();
+    let tag = crate::hex(&bytes);
+    rig.tab = tag.clone();
     {
         let mut board = Items::new(Some(file.clone())).unwrap();
         board
@@ -984,7 +987,11 @@ async fn revoked_item_lane_ends_its_worker_and_child_only_for_the_matching_gener
     .await
     .unwrap();
     assert_eq!(exited, Ok(true));
-    assert!(gone && crate::procs::item_worker_gone(&tag).await);
+    assert!(gone, "the worker process group/job still exists");
+    assert!(
+        crate::procs::item_worker_gone(&tag).await,
+        "a tagged worker process remains"
+    );
     finish(rig).await;
 }
 

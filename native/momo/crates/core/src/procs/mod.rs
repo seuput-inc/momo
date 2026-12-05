@@ -485,6 +485,9 @@ pub(crate) fn track_session_job(tag: &str, job: std::sync::Arc<crate::sys::Proce
 
 /// Stop the actual provider groups/jobs, including children that outlived their group leader.
 pub(crate) async fn stop_worker_groups(tag: &str) -> bool {
+    if check_tag(tag).is_err() {
+        return false;
+    }
     #[cfg(target_os = "macos")]
     {
         let groups = hidden::worker_groups(tag);
