@@ -1,5 +1,6 @@
 /** Filesystem-backed fake stock exports for the fake omp install, not app logic. */
-import { readdir, readFile, rm, stat } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
+import { mkdir, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
 /** Stock session-listing reads a session's first prompt from this prefix only. */
@@ -42,9 +43,25 @@ export class FileSessionStorage {
 	}
 }
 
-/** session-manager `SessionManager.getDefaultSessionDir`: the fake omp keeps every session in one folder (rpc-ui.ts). */
+/** The fake omp creates and lists its stock-shaped journals in the same directory as rpc-ui.ts. */
 export const SessionManager = {
 	getDefaultSessionDir: (_cwd: string): string => join(process.env.PI_CODING_AGENT_DIR ?? "", "sessions", "fixture"),
+	create(cwd: string) {
+		const dir = SessionManager.getDefaultSessionDir(cwd);
+		const id = randomUUID();
+		const file = join(dir, `${Date.now()}_${id}.jsonl`);
+		const header = { type: "session", version: 3, id, timestamp: new Date().toISOString(), cwd };
+		let saved: Promise<void> | undefined;
+		return {
+			getSessionId: () => id,
+			getSessionFile: () => file,
+			ensureOnDisk: () =>
+				(saved ??= mkdir(dir, { recursive: true }).then(() =>
+					writeFile(file, `${JSON.stringify(header)}\n`, { flag: "wx" }),
+				)),
+			close: async () => {},
+		};
+	},
 };
 
 export async function listSessionsReadOnly(dir: string): Promise<unknown[]> {

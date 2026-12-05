@@ -13,12 +13,19 @@ import {
 import { createServer } from "node:http";
 import { type AddressInfo, createServer as createNetServer, type Server, type Socket } from "node:net";
 import { tmpdir } from "node:os";
-import { join, sep } from "node:path";
+import { join, resolve, sep } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { WebSocket, WebSocketServer } from "ws";
+import { fixtureOmp } from "../../../e2e/harness";
 import { fixtureProviderOptions } from "../../../e2e/models-config-fixture";
 import { BOT_HOME_OBSERVATION, BOT_HOME_PERSIST, BOT_METHOD } from "../../../resources/gui-bridge/modes/bots-contracts";
 import type { PromptOriginEnv } from "../../../resources/gui-bridge/prompt-origin-contracts";
+import {
+	BOT_TEMPLATES,
+	templateKickoff,
+	templateSkills,
+	templateSoul,
+} from "../../renderer/components/bots/bot-templates";
 import { sessionDisplayTitle, sessionHasContent } from "../../renderer/lib/session-title";
 import type { AccountRotationMode, AccountRotationState } from "../../shared/account-rotation";
 import {
@@ -27,6 +34,7 @@ import {
 	parseAgentMessage,
 	wrapAgentMessage,
 } from "../../shared/agent-control";
+import type { BotHomeChat, SharedBots } from "../../shared/bots";
 import { ipcErrorCode } from "../../shared/ipc-error-codes";
 import type {
 	CustomProviderInput,
@@ -65,18 +73,24 @@ import { serveMemoryStore } from "../ai-memory/memory-store-test-rig";
 import { serveConclusionPull, serveConclusionPush, servePull, servePush } from "../ai-memory/sync";
 import type { HostBots } from "../bots";
 import { canonicalCwd } from "../canonical-cwd";
-import { CoreError, stopCore } from "../core/process";
+import { CorePort } from "../core/ports";
+import { CoreError, core, stopCore } from "../core/process";
 import { advanceCoreTimers, fakeCoreTimers, realCoreTimers } from "../core/test-clock";
 import { deletedSessions, initDeletedSessions } from "../deleted-sessions";
 import { SavedWorktreeStore, setSavedWorktreeStore } from "../disk/saved-worktrees";
 import { gitSync, initRepo } from "../local/git/test-repos";
 import type { MachineServices } from "../machine-services";
 import { localDay } from "../omp-log-tail";
+import { ompPackageRoot, resolveOmpAmong } from "../omp-runtime";
 import { PrefsStore } from "../prefs-store";
 import { RpcTimeoutError } from "../rpc-client";
+import { ScheduleService } from "../schedules";
 import { SessionSummaries, SUMMARY_DEBOUNCE_MS } from "../session-summaries";
 import { SidebarProjects } from "../sidebar-projects";
+import { SidecarManager } from "../sidecar";
 import { type SidecarLike, VIEW_ENDED_EVENT } from "../sidecar-types";
+import { StockHelper } from "../stock-helper";
+import { testOmpAccount } from "../test-omp-account";
 import { setTurnStopLog } from "../turn-stop-log";
 import { UploadStore } from "../web/uploads";
 import { FS_BINARY_REMOTE_MAX_BYTES } from "../workspace-fs";
@@ -121,6 +135,7 @@ import { linkSlimFixture } from "./link-slim-fixture";
 import { PeerQuota } from "./peer-quota";
 import type { PeerInfo } from "./peers-store";
 import { tabHolderOf } from "./protocol";
+import { DevicesRig } from "./test-devices";
 import { FrameTooLargeError } from "./wire";
 
 /** A SidecarManager stand-in for the host side. */
@@ -1012,6 +1027,112 @@ describe("paired item reads", () => {
 });
 
 describe("peer bot homes", () => {
+	it("creates a template bot over loopback, journals its kickoff and reopens the same host Home", async () => {
+		const rig = new DevicesRig();
+		const registry = join(workDir, "bots.json");
+		const accountId = await testOmpAccount();
+		const bin = await fixtureOmp(workDir);
+		const omp = await resolveOmpAmong([bin], process.env.PATH ?? "");
+		const root = ompPackageRoot(bin);
+		if (!omp?.ok || !root) throw new Error("Could not resolve the fixture omp");
+		const bridgeDir = resolve("resources/gui-bridge");
+		const stock = new StockHelper(bridgeDir, {
+			launch: async worker => ({
+				bin: "bun",
+				args: [join(bridgeDir, "stock-helper", "host.ts"), worker],
+				env: { ...process.env, OMP_PACKAGE_ROOT: root, PI_CODING_AGENT_DIR: workDir },
+			}),
+		});
+		const schedules = new ScheduleService({
+			file: join(workDir, "schedules.json"),
+			logDir: join(workDir, "logs"),
+			launch: vi.fn(),
+			onState: vi.fn(),
+		});
+		const port = new CorePort({
+			"bots.stockHomes": ({ cwd }) => stock.request("sessions.botHome", { cwd, list: true }),
+			"bots.createHome": ({ cwd }) => stock.request("sessions.botHome", { cwd }),
+		});
+		const call = async <T>(method: string, args: object = {}) =>
+			(await core().call<T>("agentControl.call", { port: port.id, method, args })).result;
+		const bots: HostBots = {
+			...fakeBots(),
+			from: (request, device, deviceName, createKey) => call("botsFrom", { request, device, deviceName, createKey }),
+			created: (device, createKey) => call("botPeerCreated", { device, createKey }),
+			candidate: home => call("botPeerCandidate", home),
+			observe: home => call("botPeerObserve", home),
+			receipt: mail => call("botPeerReceipt", mail),
+			share: () => call("botsShare"),
+		};
+		let lane: SidecarManager | undefined;
+		const { services } = setup(60_000, {
+			bots: () => bots,
+			createSidecar: (cwd, kind, fresh) => {
+				lane = new SidecarManager({
+					cwd,
+					kind,
+					fresh,
+					accountId,
+					omp: async () => omp,
+					bridgeDir,
+					shellEnv: async () => ({ OMP_GUI_TEST_SESSION_FILES: "1", PI_CODING_AGENT_DIR: workDir }),
+				});
+				return lane;
+			},
+		});
+		try {
+			await schedules.start();
+			await core().call("agentControl.open", {
+				port: port.id,
+				state: {},
+				files: { bots: registry, botsRoot: join(workDir, "bots") },
+			});
+			const { a, hostId } = await rig.connected({ services });
+			const command = <T>(request: object) => a.devices.request<T>(hostId, "host.bots.command", { request });
+			const template = BOT_TEMPLATES.find(t => t.id === "dependency-updates")!;
+			const name = "Studio courier";
+			const made = await command<SharedBots>({
+				action: "create",
+				name,
+				soul: templateSoul(template, name, template.does),
+				skills: templateSkills(template),
+				routines: template.routines,
+				kickoff: templateKickoff(template),
+			});
+			const [bot] = made.state.bots;
+			expect(bot).toMatchObject({ name, home: null, peerPending: "home" });
+			const openHome = () => command<BotHomeChat>({ action: "homeChat", id: bot.id });
+			const { path, cwd } = await openHome();
+			expect(JSON.parse(readFileSync(registry, "utf8"))).toMatchObject([{ id: bot.id, home: path }]);
+			const tab = a.devices.createSidecar(hostId, "home", cwd, "agent", false);
+			tab.restart(undefined, path);
+			await expect
+				.poll(async () => (await bots.share()).state.bots[0], { timeout: 10_000 })
+				.toSatisfy(row => row?.home === path && row.peerPending === undefined);
+			await expect(openHome()).resolves.toMatchObject({ cwd, path });
+			expect(JSON.parse(readFileSync(registry, "utf8"))).toMatchObject([
+				{ id: bot.id, home: path, sessions: [path] },
+			]);
+			const entries = readFileSync(path, "utf8")
+				.trim()
+				.split("\n")
+				.map(line => JSON.parse(line));
+			expect(
+				entries.filter(
+					e => e.message?.customType === "momo.mail" && e.message.details?.id?.startsWith("peer-kickoff-"),
+				),
+			).toHaveLength(1);
+		} finally {
+			services.disposeAll();
+			await lane?.whenExited();
+			await rig.dispose();
+			await schedules.dispose();
+			await stock.stop();
+			await core().call("agentControl.close", { port: port.id });
+			port.close();
+		}
+	}, 20_000);
+
 	async function fixture() {
 		const bots = fakeBots();
 		const { services, sidecars } = setup(60_000, { bots: () => bots });
