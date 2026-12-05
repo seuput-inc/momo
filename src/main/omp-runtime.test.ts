@@ -17,6 +17,8 @@ import {
 	parseUpdateCheck,
 	resolveOmp,
 	resolveOmpAmong,
+	setOmpAccountCheck,
+	systemOmp,
 	TESTED_OMP_VERSION,
 } from "./omp-runtime";
 import { RM_TEMP, writeFakeOmp } from "./test-fake-omp";
@@ -403,7 +405,13 @@ describe("resolveOmp", () => {
 				].join("\n"),
 			);
 			process.env.MOMO_OMP = bin;
-			expect(await installedOmpPresence()).toEqual({ ok: true, runtime: { bin } });
+			setOmpAccountCheck(() => false);
+			try {
+				expect((await systemOmp()).ok).toBe(false);
+				expect(await installedOmpPresence()).toEqual({ ok: true, runtime: { bin } });
+			} finally {
+				setOmpAccountCheck(() => true);
+			}
 			await expect(fs.stat(record)).rejects.toMatchObject({ code: "ENOENT" });
 			const base = [dir, LOOKUP_PATH].join(path.delimiter);
 			expect(await resolveOmpAmong([bin], base)).toMatchObject({ ok: true, runtime: { bin } });

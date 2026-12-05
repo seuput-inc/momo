@@ -14,6 +14,7 @@ import type { AutopilotAction, AutopilotStatus } from "../../../resources/gui-br
 import { isWithinSessionsRoot } from "../../../resources/gui-bridge/stock-helper/session-path";
 import { ipcBackendsEqual } from "../../shared/account-channels";
 import { parseIpcAgentBackendId } from "../../shared/agent-backend-channels";
+import type { ResumeHandle } from "../../shared/agent-backends";
 import {
 	AGENT_CARD_PREFIX,
 	AGENT_CLOSED_CHILDREN_PREF,
@@ -59,7 +60,7 @@ import type {
 	SessionInfo,
 } from "../../shared/ipc-types";
 import { IPC_COMMANDS } from "../../shared/ipc-types";
-import { isNativeSessionId } from "../../shared/native-session";
+import { isNativeSessionId, nativeCliResume } from "../../shared/native-session";
 import { AGENT_BRANCH_PREFIX } from "../../shared/project-origin";
 import { MAX_RPC_COMMAND_TIMEOUT_MS } from "../../shared/rpc-client";
 import {
@@ -307,6 +308,7 @@ export interface AgentControlHostDeps {
 	/** This computer's session index (stored sessions the control tools list, search and read). */
 	sessions?: {
 		list(): Promise<SessionInfo[]>;
+		wakeResume?(sessionPath: string): Promise<ResumeHandle | null>;
 		/** Every session, or null while the index has read nothing (no usable omp yet). */
 		listKnown?(): Promise<SessionInfo[] | null>;
 		search(query: string, paths: string[]): Promise<SessionContentMatch[]>;
@@ -715,8 +717,11 @@ export class AgentControlRuntime {
 		let opened: string | undefined;
 		const kept =
 			sessionPath !== undefined &&
-			((isNativeSessionId(sessionPath) && !!this.#deps.pool.sessionOwner(sessionPath)) ||
-				(await localPathIs(sessionPath, "file")));
+			(isNativeSessionId(sessionPath)
+				? !schedule.thread ||
+					!!this.#deps.pool.sessionOwner(sessionPath) ||
+					!!(await this.#deps.sessions?.wakeResume?.(sessionPath))
+				: await localPathIs(sessionPath, "file"));
 		if (schedule.thread && !kept) {
 			opened = await this.#openThreadChat(schedule.cwd);
 			sessionPath = opened;
@@ -799,7 +804,15 @@ export class AgentControlRuntime {
 		if (tab) return tab.tabId;
 		const win = this.#deps.outsideWindow?.();
 		if (!win) throw new Error("No window to open the session in.");
-		await this.#deps.spawnTab(win, { sessionPath });
+		let payload: IpcSpawnTabPayload = { sessionPath };
+		if (isNativeSessionId(sessionPath)) {
+			const handle = await this.#deps.sessions?.wakeResume?.(sessionPath);
+			if (!handle || !nativeCliResume(handle.backend, handle, sessionPath))
+				throw new Error(`The session to wake is gone (${sessionPath})`);
+			payload = { sessionPath, backend: handle.backend, resumeHandle: handle };
+		}
+		const opened = await this.#deps.spawnTab(win, payload);
+		if (!opened?.tabId && !opened?.ownerTabId) throw new Error("Could not open the session to wake.");
 		return null;
 	}
 

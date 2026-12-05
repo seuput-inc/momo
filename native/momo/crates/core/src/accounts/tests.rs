@@ -250,7 +250,8 @@ async fn fresh_install_returns_zero_accounts_and_probe_host_never_auto_registers
     assert!(!reg.accounts_file().exists());
 
     // Passive probe detects installed CLIs + host login presence + OMP...
-    let probe = reg.probe_host(false, 500).await;
+    let probe = reg.probe_host(true, 1500).await;
+    assert_eq!(probe.omp_version, None);
     assert!(probe.omp_installed);
     assert_eq!(probe.clis.len(), 3);
     let claude_probe = probe

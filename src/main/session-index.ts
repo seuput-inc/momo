@@ -10,6 +10,7 @@
 import { join, resolve } from "node:path";
 import { z } from "zod";
 import { isWithinSessionsRoot } from "../../resources/gui-bridge/stock-helper/session-path";
+import type { ResumeHandle } from "../shared/agent-backends";
 import { codedError } from "../shared/ipc-error-codes";
 import type { IpcAgentBackendId, SessionContentMatch, SessionInfo, SessionKind } from "../shared/ipc-types";
 import { isNativeSessionId, type NativeSessionDeleteTarget } from "../shared/native-session";
@@ -143,6 +144,16 @@ export class SessionIndex {
 			...action,
 		});
 		this.onNativeChanged?.();
+	}
+
+	async wakeResume(sessionRef: string) {
+		return (
+			await core().call<ResumeHandle | null>("sessions.wakeResume", {
+				profile: this.#profileRoot,
+				bots: this.bots,
+				sessionRef,
+			})
+		).result;
 	}
 
 	async nativeResume(sessionRef: string) {

@@ -1144,6 +1144,37 @@ fn a_run_that_could_not_start_is_sent_again_once_whoever_asks() {
 }
 
 #[test]
+fn native_session_timers_dispatch_to_the_saved_conversation() {
+    for session in [
+        "direct:9625b136-3956-4966-b3fa-d4c3034c6691",
+        "thread_123",
+        "claude-conversation",
+        "agy-session",
+    ] {
+        let mut play = Play::new(0);
+        let mut wake = draft(serde_json::json!({"kind":"interval","minutes":60}));
+        wake["wakeSession"] = session.into();
+        play.engine.create(&wake, None, 0).unwrap();
+        play.settle();
+        play.now = HOUR;
+        play.engine.tick(HOUR);
+        play.settle();
+        assert!(play.launches[0].2);
+        assert_eq!(play.told[0]["wakeSession"], session);
+    }
+    for invalid in [
+        "./session",
+        "self.jsonl",
+        "C:folder",
+        "tab:id",
+        "MOMO-WSL:guest",
+        "a..b",
+    ] {
+        assert!(!super::rules::native_session_id(invalid));
+    }
+}
+
+#[test]
 fn a_wake_up_that_fails_three_times_in_a_row_turns_itself_off_and_tells_its_session() {
     let mut play = Play::new(0);
     let mut wake = draft(serde_json::json!({"kind": "interval", "minutes": 60}));

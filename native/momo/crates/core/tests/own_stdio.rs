@@ -96,4 +96,27 @@ fn a_pipe_inheritable_while_the_owner_starts_is_not_held_by_the_owner() {
         .expect("the owner kept another process's pipe open");
     answers(&mut running, &mut out);
     end(running, out);
+
+    // An installer runs under --supervise. A stray pipe must end while that command is still alive.
+    let (ended, write) = stray_pipe();
+    let mut supervisor = Command::new(env!("CARGO_BIN_EXE_momo-core"))
+        .arg("--supervise")
+        .env(
+            "MOMO_SETUP_SPEC",
+            r#"{"file":"ping.exe","args":["-n","120","127.0.0.1"]}"#,
+        )
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    drop(write);
+    let released = ended.recv_timeout(Duration::from_secs(10));
+    let running = supervisor.try_wait().unwrap().is_none();
+    drop(supervisor.stdin.take());
+    supervisor.wait().unwrap();
+    assert!(
+        running && released.is_ok(),
+        "supervised installer kept the unrelated pipe or exited too soon"
+    );
 }

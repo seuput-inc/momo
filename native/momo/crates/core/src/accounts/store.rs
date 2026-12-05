@@ -1543,6 +1543,7 @@ impl AccountRegistry {
             &env,
             home.as_deref(),
             probe_versions,
+            self.has_enabled_account_for(BackendId::Omp),
             Duration::from_millis(timeout_ms.clamp(100, 10_000)),
         )
         .await;

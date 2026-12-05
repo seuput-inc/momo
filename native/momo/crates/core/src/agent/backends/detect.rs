@@ -453,6 +453,7 @@ pub async fn probe_host_environment_in(
     env: &DiscoveryEnv,
     home: Option<&Path>,
     probe_versions: bool,
+    omp_account: bool,
     timeout: Duration,
 ) -> HostEnvironmentProbe {
     let cli_kinds = [
@@ -476,7 +477,7 @@ pub async fn probe_host_environment_in(
     }
 
     let mut omp_info = detect_cli_in(BackendId::Omp, env);
-    if probe_versions && omp_info.is_available() {
+    if probe_versions && omp_account && omp_info.is_available() {
         probe_cli_version(&mut omp_info, timeout).await;
     }
 
@@ -510,6 +511,7 @@ pub async fn probe_host_environment(
         &DiscoveryEnv::from_host(),
         home.as_deref(),
         probe_versions,
+        crate::accounts::has_enabled_account_for(BackendId::Omp),
         timeout,
     )
     .await

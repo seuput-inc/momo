@@ -274,6 +274,23 @@ pub fn is_absolute(path: &str) -> bool {
     }
 }
 
+/// A non-file conversation key, matching `isNativeSessionId` in src/shared/native-session.ts.
+pub(crate) fn native_session_id(id: &str) -> bool {
+    let bytes = id.as_bytes();
+    (1..=256).contains(&bytes.len())
+        && bytes[0].is_ascii_alphanumeric()
+        && !(bytes[0].is_ascii_alphabetic() && bytes.get(1) == Some(&b':'))
+        && bytes
+            .iter()
+            .all(|b| b.is_ascii_alphanumeric() || b"._:-".contains(b))
+        && !id.contains("..")
+        && !id.starts_with("tab:")
+        && !id
+            .get(..9)
+            .is_some_and(|p| p.eq_ignore_ascii_case("momo-wsl:"))
+        && !id.to_ascii_lowercase().ends_with(".jsonl")
+}
+
 /// `^[A-Za-z0-9-]+\/[A-Za-z0-9._-]+$`: `owner/name` as GitHub spells a repository.
 fn is_github_repo(text: &str) -> bool {
     let Some((owner, name)) = text.split_once('/') else {

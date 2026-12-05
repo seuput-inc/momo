@@ -1017,7 +1017,18 @@ impl AgentControl {
         if let (Some(current), Some(saved)) = (tab_tag, &work.process_tag)
             && current != saved
         {
-            return false;
+            // A reopened native tab owns a fresh tag. Confirm the old group separately, and require
+            // the durable session identity before treating the new lane as this generation's worker.
+            if work.session.is_none()
+                || observed.and_then(|tab| tab.session_path.as_ref()) != work.session.as_ref()
+                || state
+                    .tabs
+                    .iter()
+                    .any(|tab| tab.process_tag.as_ref() == Some(saved))
+                || !Self::finish_worker_tag(Some(saved)).await
+            {
+                return false;
+            }
         }
         let tag = tab_tag.or(work.process_tag.as_ref());
         let dormant = |tab: &ControlTab| {

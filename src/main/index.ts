@@ -196,6 +196,7 @@ import {
 	ompPackageRoot,
 	ompPathEnv,
 	refreshSystemOmp,
+	setOmpAccountCheck,
 	systemOmp,
 	TESTED_OMP_VERSION,
 } from "./omp-runtime";
@@ -1190,6 +1191,8 @@ const appStartup = app.whenReady().then(async () => {
 	const accountsBridge = new AccountsCoreBridge(app.getPath("userData"), {
 		momoRolesFile: join(app.getPath("userData"), MOMO_ROLES_FILE),
 	});
+	const hasOmpAccount = () => accountsBridge.hasEnabledBackend({ kind: "omp" });
+	setOmpAccountCheck(hasOmpAccount);
 	// Item 3 & R6/R7 P1-9: Wire live OMP catalog reads into Rust Core's `accounts.syncOmpModels` scoped
 	// to the originating `accountId`, stamp host account metadata (`accountId`, `accountLabel`) onto
 	// served OMP catalog rows, merge all enabled host accounts into `get_providers`, and route remote
@@ -1334,7 +1337,6 @@ const appStartup = app.whenReady().then(async () => {
 	]);
 	const initialCwd = startup.cwd;
 	const explicitStartupCwd = startup.explicit ? initialCwd : undefined;
-	const hasOmpAccount = () => accountsBridge.hasEnabledBackend({ kind: "omp" });
 	sessionIndex = new SessionIndex(
 		undefined,
 		initialCwd,

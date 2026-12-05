@@ -32,6 +32,7 @@ import { ompFact, ompLaunch } from "./misc";
 import type { OmpRuntime } from "./types";
 
 export interface AgentHostContext {
+	lane(command: RpcCommand, timeoutMs?: number): Promise<RpcResponse>;
 	/** The tab's folder. */
 	cwd: string;
 	/** A ready omp tab of this computer: one in `cwd` when there is one, else (unless `sameFolder`) any. */
@@ -203,6 +204,28 @@ export function agentHostCommand(
 		);
 	const route = ROUTES[type];
 	if (!route) return undefined;
+	const approval = "tools.approvalMode";
+	// The lane enforces and owns this setting even when an OMP tab shares its folder.
+	if (command.type === "get_settings" && (!command.paths?.length || command.paths.includes(approval))) {
+		if (command.paths?.every(path => path === approval) && command.paths.length) return undefined;
+		const folder = { ...command, paths: command.paths?.filter(path => path !== approval) };
+		const tab = ctx.ompTab(true);
+		return Promise.all([
+			tab ? tab.command(folder, timeoutMs) : settle(folder, fromDisk("folder.settings", "paths")(folder, ctx)),
+			ctx.lane({ ...command, paths: [approval] }, timeoutMs),
+		]).then(([other, own]) => {
+			if (!own.success) return own;
+			if (!other.success) return other;
+			type Settings = { values?: Record<string, unknown>; provenance?: Record<string, unknown> };
+			const host = other.data as Settings;
+			const lane = own.data as Settings;
+			return answered(command, {
+				...host,
+				values: { ...host?.values, ...lane.values },
+				provenance: { ...host?.provenance, ...lane.provenance },
+			});
+		});
+	}
 	const tab = route.own ? null : ctx.ompTab(route.user !== true);
 	if (tab) return tab.command(command, timeoutMs);
 	if (route.answer) return settle(command, route.answer(command, ctx));

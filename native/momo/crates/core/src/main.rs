@@ -23,6 +23,12 @@ fn main() -> ExitCode {
         .nth(1)
         .is_some_and(|arg| arg == "--supervise")
     {
+        // A Windows installer (including winget) needs the supervisor's output, but no stray
+        // pipe from the spawning app or test runner. Discard those before starting its tree.
+        #[cfg(windows)]
+        if let Err(error) = momo_core::close_inherited_handles() {
+            eprintln!("momo-core --supervise: inherited handles stay open: {error}");
+        }
         std::process::exit(momo_core::supervise::run());
     }
     // The owner joins no job: the cores it starts must not die with it, but end with their stdin's end.

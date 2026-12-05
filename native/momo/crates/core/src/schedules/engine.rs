@@ -2018,7 +2018,7 @@ impl Engine {
         }
         if let Some(session) = text(&clean, "wakeSession") {
             let drive = matches!(session.as_bytes(), [drive, b':', b'\\' | b'/', ..] if drive.is_ascii_alphabetic());
-            if !(session.starts_with('/') || drive) {
+            if !(session.starts_with('/') || drive || super::rules::native_session_id(session)) {
                 return Err(fault("Invalid schedule: session"));
             }
             if origin.is_some() {

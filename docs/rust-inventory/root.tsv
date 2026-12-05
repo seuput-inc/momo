@@ -391,6 +391,7 @@ src/main/save-copy.test.ts	tooling	-	Vitest suite: fileNameOf.
 src/main/save-copy.ts	mixed	3	fs.saveCopy copies local files after the destination dialog. Remote downloads still hold one exclusive temporary file across the peer's readRange callbacks; move the writer with that peer transport.
 src/main/saved-layouts.test.ts	tooling	-	Vitest suite: layoutsToSave.
 src/main/saved-layouts.ts	port	1	index.persistTabLayouts compares the live windows, previous layout and quit approval before writing the store; teardown must not persist a transient empty layout. layoutsToSave itself performs no file operation.
+src/main/schedule-runtime.test.ts	tooling	-	Exercises the schedule service with the native provider CLI fixture.
 src/main/schedules.test.ts	tooling	-	Vitest suite: ScheduleService.
 src/main/schedules.ts	mixed	2	Core owns drafts, journals, timers, live sources and supervised runs. Main forwards state changes, orders commands, supplies quota and launch inputs, and wakes the live session (§1.3c). Receiver: session/pool and device quota owners.
 src/main/secret-files.ts	exception	-	Keystore-sealed secret files of mail and tracker accounts. safeStorage stays with the credential consumer and the core has no keystore (native-rust › Ledger, Updater files).
@@ -488,6 +489,7 @@ src/main/test-bridge-probe.ts	tooling	-	runBridgeProbe and runStock prepare isol
 src/main/test-codex-picker.ts	tooling	-	Builds synthetic account fixtures for picker tests.
 src/main/test-fake-judge.ts	tooling	-	fakeJudge records judge requests and returns test-controlled answers.
 src/main/test-fake-omp.ts	tooling	-	writeFakeOmp/writeFakeBin create platform-specific test launchers tied to the test runner's lifetime.
+src/main/test-fixtures/schedule-cli.mjs	tooling	-	Provider CLI fixture for headless schedule runs.
 src/main/test-folders.ts	tooling	-	removeWhenFree retries test-folder cleanup after transient filesystem locks.
 src/main/test-full-disk.ts	tooling	-	withFullDisk injects partial writes and ENOSPC for disk-full tests.
 src/main/test-hold-open.ts	tooling	-	holdOpen launches a child to keep a file open for lock-contention tests.

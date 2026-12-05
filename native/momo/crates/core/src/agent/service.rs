@@ -281,6 +281,10 @@ pub struct AgentBackendService {
     cached_discovery: StdMutex<Option<BTreeMap<BackendId, InstalledBackend>>>,
 }
 
+fn version_probe_allowed(backend: BackendId) -> bool {
+    backend != BackendId::Omp || crate::accounts::has_enabled_account_for(backend)
+}
+
 impl AgentBackendService {
     /// Creates a service backed by `registry` using the live host environment for discovery.
     pub fn new(registry: Arc<AdapterRegistry>) -> Self {
@@ -482,6 +486,7 @@ impl AgentBackendService {
         // For CLI backends with an explicit binary override, optionally verify the version if
         // probing is enabled and the executable exists on disk.
         if self.probe_versions
+            && version_probe_allowed(backend_id)
             && installed.status == InstallStatus::Available
             && installed.version.is_none()
             && let Some(path) = installed.executable_path.clone()
@@ -573,7 +578,7 @@ impl AgentBackendService {
             BackendId::ProviderCli(ProviderCliKind::GenericPty) => adapter.detect_installed().await,
             _ if cli_descriptor(id).is_some() => {
                 let mut info = detect_cli_in(id, env);
-                if probe_versions && info.is_available() {
+                if probe_versions && version_probe_allowed(id) && info.is_available() {
                     probe_cli_version(&mut info, timeout).await;
                 }
                 info.to_installed_backend()

@@ -2089,7 +2089,7 @@ export class SidecarManager extends EventEmitter {
 							}),
 						);
 					}
-					const host = agentHostCommand(command, this.#agentHost(), timeoutMs);
+					const host = agentHostCommand(command, this.#agentHost(client), timeoutMs);
 					if (host) return host;
 					if (command.type === "set_model") {
 						const switched = switchAccountForModel(command, this.#selectionContext());
@@ -2146,8 +2146,9 @@ export class SidecarManager extends EventEmitter {
 	}
 
 	/** What a tab on another backend answers the app's host-level asks with (`local/agent-host.ts`). */
-	#agentHost(): AgentHostContext {
+	#agentHost(client: RpcClient): AgentHostContext {
 		return {
+			lane: (command, timeoutMs) => client.stock(command, timeoutMs),
 			cwd: this.#options.cwd,
 			ompTab: sameFolder => this.#ompTab(sameFolder),
 			omp: () =>

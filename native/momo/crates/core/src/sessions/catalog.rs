@@ -74,7 +74,7 @@ impl Audience {
         !self.foreign.iter().any(|root| folder.starts_with(root))
     }
 
-    fn native_visible(&self, header: &JournalHeader) -> bool {
+    fn native_visible(&self, header: &JournalHeader, allow_bot: bool) -> bool {
         if self.managed.iter().any(|id| {
             AdapterRegistry::journal_id(header.backend, id).as_deref() == Some(&header.journal_id)
         }) {
@@ -103,7 +103,11 @@ impl Audience {
                         .all(|part| part != std::path::Component::ParentDir)
                     && p.to_str().is_some_and(|cwd| {
                         self.visible(cwd)
-                            && self.bots.owner(cwd, native_id.as_deref(), None).is_none()
+                            && match self.bots.owner(cwd, native_id.as_deref(), None) {
+                                None => true,
+                                Some(Some(_)) => allow_bot,
+                                Some(None) => false,
+                            }
                     })
             })
     }
@@ -235,7 +239,7 @@ fn list(input: List) -> Result<Reply, Fault> {
                         continue;
                     }
                 };
-                if !audience.native_visible(&header) {
+                if !audience.native_visible(&header, false) {
                     continue;
                 }
                 let path = journal_ref(header.backend, &id);
@@ -442,7 +446,7 @@ fn verified(input: Lookup) -> Result<(Audience, JournalStore, JournalHeader), Fa
         .filter(|h| {
             h.version == JOURNAL_FORMAT_VERSION
                 && h.backend.canonical_name() == backend
-                && audience.native_visible(h)
+                && audience.native_visible(h, false)
         })
         .ok_or_else(missing)?;
     if input.hidden.iter().any(|hidden| {
@@ -472,7 +476,41 @@ fn lookup(input: Lookup, history: bool) -> Result<Reply, Fault> {
     )
 }
 
+/// An unattended wake has a native id, not a sidebar row. Reopen only one matching, owned journal.
+fn wake_resume(input: Lookup) -> Result<Reply, Fault> {
+    let session = &input.session_ref;
+    if !crate::schedules::rules::native_session_id(session) {
+        return Err(unavailable("Invalid native wake session"));
+    }
+    let (audience, store) = Audience::load(input.scope)?;
+    let mut found = None;
+    for &backend in crate::agent::registry::DEFAULT_PREFERENCE_ORDER {
+        if matches!(backend, BackendId::DirectApi(_)) != session.starts_with("direct:") {
+            continue;
+        }
+        let Some(id) = AdapterRegistry::journal_id(backend, session) else {
+            continue;
+        };
+        if let Some(header) = store
+            .header(&id)
+            .map_err(|_| unavailable("Unreadable wake journal"))?
+            && header.backend == backend
+            && header.version == JOURNAL_FORMAT_VERSION
+            && audience.native_visible(&header, true)
+            && let Some(handle) = resume(&header, &audience.accounts)
+            && handle.native_id == *session
+            && found.replace(handle).is_some()
+        {
+            return Err(unavailable("Ambiguous native wake session"));
+        }
+    }
+    Reply::json(&found)
+}
+
 pub(super) fn register(registry: &mut Registry) {
+    registry.add("sessions.wakeResume", |call| {
+        Box::pin(super::blocking(move || wake_resume(call.params()?)))
+    });
     #[derive(Deserialize)]
     struct Edit {
         #[serde(flatten)]

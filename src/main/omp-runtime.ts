@@ -434,6 +434,12 @@ async function examineOmp(bin: string, basePath: string): Promise<OmpResolution>
 }
 
 let cached: Promise<OmpResolution> | null = null;
+let profileUsesOmp = () => true;
+
+/** Installed-tool discovery can read presence without starting a launcher in a CLI-only profile. */
+export function setOmpAccountCheck(check: () => boolean): void {
+	profileUsesOmp = check;
+}
 
 /**
  * Process-wide resolution, shared by every sidecar and helper process. A
@@ -441,6 +447,10 @@ let cached: Promise<OmpResolution> | null = null;
  * installs omp) resolves again.
  */
 export function systemOmp(): Promise<OmpResolution> {
+	if (!profileUsesOmp()) {
+		cached = null;
+		return Promise.resolve({ ok: false, error: "No enabled omp account in this profile." });
+	}
 	if (cached) return cached;
 	const pending = resolveOmp();
 	cached = pending;

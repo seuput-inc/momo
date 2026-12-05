@@ -40,7 +40,11 @@ vi.mock("electron", () => ({
 		return holder.safeStorage;
 	},
 }));
-vi.mock("./shell-env", () => ({ resolveLoginShellEnv: async () => ({ env: {} }), spawnPath: async () => "" }));
+vi.mock("./shell-env", () => ({
+	resolveLoginShellEnv: async () => ({ env: {} }),
+	shellSpawnEnv: async () => ({}),
+	spawnPath: async () => "",
+}));
 vi.mock("./core/process", () => ({
 	core: () => ({
 		async call() {

@@ -945,16 +945,33 @@ fn no_queue() -> Value {
 /// Register a restored worker's real lane without starting a provider process.
 pub(crate) async fn with_sleeping_item_worker(
     file: &std::path::Path,
+    restored: Option<(&str, &str)>,
     exercise: impl AsyncFnOnce(&str),
 ) {
-    let mut rig = Rig::new("sleeping-item", "ok").await;
+    let name = if restored.is_some() {
+        "restored-native-item"
+    } else {
+        "sleeping-item"
+    };
+    let mut rig = Rig::new(name, "ok").await;
     let seq = rig.seq();
     let mut params = rig.open_params(seq, no_queue());
-    params["itemWorkerTab"] = json!("old-worker");
+    params["itemWorkerTab"] = json!(if restored.is_some() {
+        "restored-worker"
+    } else {
+        "old-worker"
+    });
+    if let Some((id, tag)) = restored {
+        params["fresh"] = false.into();
+        params["backend"] = json!({"kind":"direct_api","provider":"open_ai_compatible"});
+        params["processTag"] = json!(tag);
+        params["resumeHandle"] = json!({"backend":params["backend"],"nativeId":id});
+    }
     params["itemsFile"] = json!(file);
-    params["sessionPath"] = json!("/s/old.jsonl");
+    params["sessionPath"] = json!(restored.map_or("/s/old.jsonl", |(id, _)| id));
     let _opened = rig.post("sidecar.open", params);
     rig.tab_call("sidecar.sleep", json!({})).await.unwrap();
+    assert!(super::has_live_lane(&rig.tab));
     exercise(&rig.tab).await;
     finish(rig).await;
 }

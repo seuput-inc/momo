@@ -404,30 +404,103 @@ async fn cancelling_a_sleeping_worker_reassigns_on_the_first_request_using_its_s
     use crate::agentctl::service::{INSTANCES, lock};
     let port = control.host.port().id();
     lock(&INSTANCES).insert(port, control.clone());
-    crate::sidecar::tests::with_sleeping_item_worker(&root.0.join("items.json"), async |lane| {
-        let mut world = bot_world(&control.bot_named("Ada").unwrap().folder);
-        world["tabs"].as_array_mut().unwrap().push(tab(
-            "old-worker",
-            json!({
-                "sessionPath":"/s/old.jsonl","laneTab":lane,"status":"asleep"
-            }),
-        ));
-        crate::ports::apply_state(control.host.port(), 2, &world.to_string()).unwrap();
-        for status in ["canceled", "planned"] {
-            control
-                .bots_command(json!({"action":"item","id":id,"status":status}))
-                .await
-                .unwrap();
-        }
-        assert_reassigned(&control, &asked, &id).await;
-        assert!(
-            asked
-                .lock()
-                .unwrap()
-                .iter()
-                .any(|(method, args)| method == "endWorkerProcesses" && args["tag"] == tag)
-        );
-    })
+    crate::sidecar::tests::with_sleeping_item_worker(
+        &root.0.join("items.json"),
+        None,
+        async |lane| {
+            let mut world = bot_world(&control.bot_named("Ada").unwrap().folder);
+            world["tabs"].as_array_mut().unwrap().push(tab(
+                "old-worker",
+                json!({
+                    "sessionPath":"/s/old.jsonl","laneTab":lane,"status":"asleep"
+                }),
+            ));
+            crate::ports::apply_state(control.host.port(), 2, &world.to_string()).unwrap();
+            for status in ["canceled", "planned"] {
+                control
+                    .bots_command(json!({"action":"item","id":id,"status":status}))
+                    .await
+                    .unwrap();
+            }
+            assert_reassigned(&control, &asked, &id).await;
+            assert!(
+                asked
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .any(|(method, args)| method == "endWorkerProcesses" && args["tag"] == tag)
+            );
+        },
+    )
+    .await;
+    lock(&INSTANCES).remove(&port);
+    control.host.port().close();
+}
+
+#[tokio::test]
+async fn restarted_native_worker_with_new_tab_and_tag_releases_the_persisted_generation() {
+    use crate::agentctl::service::{INSTANCES, lock};
+    let root = Scratch::new();
+    let saved = crate::hex(&[119; 16]);
+    let current = crate::hex(&[120; 16]);
+    let session = "direct:716f3645-cf90-4eff-a41b-19f001fea8fa";
+    let files = Files {
+        bots: Some(root.0.join("bots.json")),
+        ..bot_files(&root)
+    };
+    let (original, _, _) = ada_in(&root, &files, Mails::default(), |_, _| None).await;
+    let id = add(&original, "Restored worker", None).await;
+    let work = serde_json::from_value(json!({"generation":1,"requestedBy":"/s/bot.jsonl",
+        "acceptedTab":"old-worker","session":session,"effectKey":"before-restart","processTag":saved})).unwrap();
+    original.items().commit_work(&id, work).unwrap();
+    original.host.port().close();
+    quit(original).await;
+
+    let receiver = Receiver::default();
+    let opening = opener(receiver.clone(), Arc::default());
+    let (control, asked) = rig_files(
+        bot_world(&root.0.join("ada").to_string_lossy()),
+        Caps::default(),
+        &files,
+        bots_main(Mails::default(), move |method, args| {
+            if method == "endWorkerProcesses" {
+                return Some(json!(true));
+            }
+            opening(method, args)
+        }),
+    );
+    *receiver.lock().unwrap() = Some(control.clone());
+    let port = control.host.port().id();
+    lock(&INSTANCES).insert(port, control.clone());
+    crate::sidecar::tests::with_sleeping_item_worker(
+        &root.0.join("items.json"),
+        Some((session, &current)),
+        async |lane| {
+            let mut world = bot_world(&control.bot_named("Ada").unwrap().folder);
+            world["tabs"].as_array_mut().unwrap().push(tab(
+                "restored-worker",
+                json!({
+                    "sessionPath":session, "laneTab":lane, "processTag":current, "status":"asleep",
+                    "backend":{"kind":"direct_api","provider":"open_ai_compatible"}
+                }),
+            ));
+            crate::ports::apply_state(control.host.port(), 2, &world.to_string()).unwrap();
+            for status in ["canceled", "planned"] {
+                control
+                    .bots_command(json!({"action":"item","id":id,"status":status}))
+                    .await
+                    .unwrap();
+            }
+            assert_reassigned(&control, &asked, &id).await;
+            assert!(
+                asked
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .any(|(method, args)| method == "endWorkerProcesses" && args["tag"] == current)
+            );
+        },
+    )
     .await;
     lock(&INSTANCES).remove(&port);
     control.host.port().close();

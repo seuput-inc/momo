@@ -104,6 +104,20 @@ function fakeFileEdits(): FakeFileEdits {
 	};
 }
 
+const wakeable = (file: string, overrides: Partial<Schedule> = {}): Schedule => ({
+	id: "sched-1",
+	createdAt: "2026-10-31T09:00:00.000Z",
+	name: "[agent] check the build",
+	prompt: "Look at the build and tell the owner if it failed",
+	cwd: "/repo",
+	frequency: { kind: "interval", minutes: 30 },
+	model: null,
+	autoApprove: false,
+	enabled: true,
+	wakeSession: file,
+	...overrides,
+});
+
 /** Every runtime a test made: its service in the core is closed after the test. */
 const runtimes: AgentControlRuntime[] = [];
 async function closeRuntimes() {
@@ -439,7 +453,7 @@ describe("AgentControlRuntime", () => {
 			});
 			expect(socket).toBeTruthy();
 			const prefsFile = path.join(dir, "prefs.json");
-			await fs.writeFile(prefsFile, JSON.stringify({ chatApproval: "yolo" }));
+			await fs.writeFile(prefsFile, JSON.stringify({ chatApproval: "yolo", autoTitle: false }));
 			const added = await core().call<{ account?: { id: string }; error?: string }>("accounts.addApi", {
 				backend: { kind: "direct_api", provider: "open_ai_compatible" },
 				label: "Local mail test",
@@ -448,6 +462,7 @@ describe("AgentControlRuntime", () => {
 			});
 			const accountId = added.result.account?.id;
 			if (!accountId) throw new Error(added.result.error ?? "Missing test account");
+			const homeApproval = stop === "abort" ? "write" : "always-ask";
 			const open = async (id: string, resumeHandle?: unknown) => {
 				const lane = new SidecarManager({
 					cwd: dir,
@@ -456,6 +471,7 @@ describe("AgentControlRuntime", () => {
 					prefsFile,
 					backend: { kind: "direct_api", provider: "open_ai_compatible" },
 					model: id === home ? "mail-parent" : "mail-worker",
+					botLaunch: async () => ({ args: [], env: {}, approvalMode: id === home ? homeApproval : "yolo" }),
 					resumeHandle,
 					directApi: { provider: "open_ai_compatible", baseUrl: base },
 					omp: async () => {
@@ -472,6 +488,15 @@ describe("AgentControlRuntime", () => {
 			rig.deps.pool.windowOfTab = () => null;
 			const parent = await open(home);
 			const worker = await open(child);
+			const approval = { type: "get_settings", paths: ["tools.approvalMode"] } as const;
+			for (const [lane, mode] of [
+				[parent, homeApproval],
+				[worker, "yolo"],
+			] as const) {
+				expect((await lane.rpcClient!.command({ ...approval, paths: [...approval.paths] })).data).toMatchObject({
+					values: { "tools.approvalMode": mode },
+				});
+			}
 			rig.runtime.control.changed();
 			const turns = (text: string) => received.filter(s => s.includes(text)).length;
 			await worker.rpcClient!.command({ type: "prompt", message: "Report to your opener" });
@@ -573,11 +598,30 @@ describe("AgentControlRuntime", () => {
 			const settled = restored.resumeHandle;
 			restored.dispose();
 			await restored.whenExited();
-			const reopened = await open(home, settled);
+			const session = (settled as { nativeId: string }).nativeId;
+			const { result: saved } = await core().call("sessions.wakeResume", {
+				profile: dir,
+				bots: { root: path.join(dir, "bots"), file: path.join(dir, "bots.json") },
+				sessionRef: session,
+			});
+			expect(saved).toMatchObject({
+				nativeId: session,
+				backend: { kind: "direct_api", provider: "open_ai_compatible" },
+				metadata: { accountId },
+			});
+			const reopened = await open(home, saved);
 			await reopened.rpcClient!.command({ type: "prompt", message: "Human continues" });
 			await expect.poll(() => received.at(-1)).toContain("Human continues");
 			expect(turns(stopped.content)).toBe(1);
 			expect(turns("second report")).toBe(1);
+			await expect
+				.poll(async () => (await reopened.rpcClient!.command({ type: "get_state" })).data)
+				.toMatchObject({ isStreaming: false });
+			expect((reopened.resumeHandle as { nativeId: string }).nativeId).toBe(session);
+			rig.deps.pool.sessionOwner = id => (id === session ? { tabId: home, winId: 1 } : null);
+			const prompt = "Only this scheduled conversation should receive the wake";
+			await rig.runtime.wakeSession(wakeable(session, { prompt, cwd: dir }), "scheduled-native");
+			await expect.poll(() => received.at(-1), { timeout: 10000 }).toContain(prompt);
 		},
 		60000,
 	);
@@ -2896,20 +2940,6 @@ describe("a caller outside Momo (the control socket)", () => {
 });
 
 describe("a session's own wake-up", () => {
-	const wakeable = (file: string, overrides: Partial<Schedule> = {}): Schedule => ({
-		id: "sched-1",
-		createdAt: "2026-10-31T09:00:00.000Z",
-		name: "[agent] check the build",
-		prompt: "Look at the build and tell the owner if it failed",
-		cwd: "/repo",
-		frequency: { kind: "interval", minutes: 30 },
-		model: null,
-		autoApprove: false,
-		enabled: true,
-		wakeSession: file,
-		...overrides,
-	});
-
 	async function sessionFile(): Promise<string> {
 		const dir = await fs.mkdtemp(path.join(os.tmpdir(), "momo-wake-"));
 		const file = path.join(dir, "s.jsonl");
@@ -3025,6 +3055,25 @@ describe("a session's own wake-up", () => {
 		await asleep.runtime.wakeSession(wakeable(native), "run-3");
 		expect(asleep.deps.pool.startTab).toHaveBeenCalledWith("main0001");
 		expect(asleep.spawned).toEqual([]);
+	});
+
+	it("reopens the verified native conversation and refuses an unresolvable id", async () => {
+		const session = "direct:dfc1f65f-2d59-43f2-8249-49262d5cf9b4";
+		const backend = { kind: "direct_api", provider: "open_ai" } as const;
+		const handle = { backend, nativeId: session, cwd: "/repo", metadata: { accountId: "acc_direct" } };
+		const rig = setup({ outsideWindow: true });
+		rig.deps.sessions = {
+			list: async () => [],
+			search: async () => [],
+			read: async () => [],
+			wakeResume: async id => (id === session ? handle : null),
+		};
+		await rig.runtime.wakeSession(wakeable(session), "closed-native");
+		expect(rig.spawned).toEqual([{ sessionPath: session, backend, resumeHandle: handle }]);
+		await expect(rig.runtime.wakeSession(wakeable("missing-native"), "missing-native")).rejects.toThrow(
+			"session to wake is gone",
+		);
+		expect(rig.spawned).toHaveLength(1);
 	});
 
 	it("fails with the reason when the session file is gone or there is no window to open it in", async () => {
