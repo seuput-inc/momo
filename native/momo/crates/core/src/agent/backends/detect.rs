@@ -947,6 +947,13 @@ pub(crate) fn resolve_effective_cli_env_with_policy(
     for (key, value) in authoritative_isolated {
         env.insert(key, value);
     }
+    // Process ownership and the session control lease come from a core-opened lane.
+    if !spec.hosted {
+        env.retain(|key, _| {
+            !key.eq_ignore_ascii_case(crate::procs::SESSION_TAG_ENV)
+                && !key.eq_ignore_ascii_case(crate::control::session::ENV)
+        });
+    }
     Ok(env)
 }
 
@@ -962,6 +969,7 @@ pub(crate) fn clear_control_locators(cmd: &mut Command) {
     for key in [
         "MOMO_CONTROL_DIR",
         "MOMO_SOCKET",
+        crate::procs::SESSION_TAG_ENV,
         crate::control::session::ENV,
         "MOMO_CONTROL_OFF",
         "MOMO_CLI_COMMAND",
@@ -1825,6 +1833,27 @@ mod tests {
     use std::fs;
 
     use super::*;
+
+    #[test]
+    fn unhosted_processes_cannot_claim_another_lanes_process_tag_or_lease() {
+        let backend = BackendId::ProviderCli(crate::agent::ProviderCliKind::ClaudeCode);
+        let mut spec = crate::agent::SessionSpec::new("raw", ".");
+        spec.env
+            .insert(crate::procs::SESSION_TAG_ENV.into(), "other-tag".into());
+        spec.env
+            .insert(crate::control::session::ENV.into(), "other-lease".into());
+        let env = resolve_effective_cli_env_with_policy(backend, &spec, false).unwrap();
+        assert!(
+            !env.contains_key(crate::procs::SESSION_TAG_ENV)
+                && !env.contains_key(crate::control::session::ENV)
+        );
+        spec.hosted = true;
+        let env = resolve_effective_cli_env_with_policy(backend, &spec, false).unwrap();
+        assert_eq!(
+            env.get(crate::procs::SESSION_TAG_ENV),
+            spec.env.get(crate::procs::SESSION_TAG_ENV)
+        );
+    }
 
     #[tokio::test]
     async fn child_env_keeps_control_locators_and_removes_test_switches() {
