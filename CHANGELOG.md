@@ -1,5 +1,27 @@
 # Changelog
 
+## [0.7.10] - 2026-12-06
+
+다섯 런타임 모두에서 봇에 일을 맡기고, 등록한 계정으로 예약을 실행하고, 예약한 대화에서 작업을 이어갈 수 있습니다.
+
+- Antigravity, Claude Code, Codex CLI, 직접 API, OMP 세션에서 실제 `HOME`·`USERPROFILE`을 사용합니다. 계정을 바꿔도 `gh`, Git, SSH, macOS 키체인과 로그인 셸의 로캘·프록시·인증서(CA)·개발 도구 설정을 쓸 수 있습니다. 계정별로 제공자 설정만 분리하며 Antigravity는 `agy acp --gemini-dir`로 설정 폴더를 지정합니다. 격리된 OMP 계정에서는 미등록 `amazon-bedrock`·`bedrock-mantle`을 자동 선택하지 않습니다. OMP가 설치돼 있으면 활성 OMP 계정이 없어도 `omp --version` 실행이나 `~/.omp` 생성 없이 터미널을 열 수 있습니다.
+- 다섯 런타임 모두에서 `momo_session_open`으로 워커를 열고 봇 아이템(`managed_items`)을 위임할 수 있습니다. `momo` CLI는 실행할 때마다 발급하는 `MOMO_SESSION_LEASE`로 호출한 세션을 확인합니다. Antigravity·Claude·Codex의 `momo mcp`는 동시 요청과 `notifications/cancelled`를 처리하고, Codex의 MCP 도구 제한 시간은 3,600초입니다. 직접 API는 Momo 호스트 도구를 사용하고 각 제공자의 내장 도구도 계속 사용할 수 있습니다.
+- 비OMP 워커의 보고는 창이 없어도 부모 대화를 깨웁니다. 중지를 누르면 대기 중인 보고는 다음 사용자 턴에 전달하고, 재시작해도 이미 받은 보고를 다시 보내지 않습니다. 취소한 워커는 macOS 프로세스 그룹이나 Windows Job Object의 종료를 확인한 뒤 재배정합니다. 재시작 후 복원된 대기 워커와 이전 버전에서 만든 워커에도 적용됩니다.
+- 비OMP 봇도 각 봇의 도구 승인 설정(`chatApproval`)을 따르고 실행 설정에 실제 승인 모드를 표시합니다. Codex의 `exec`와 `exec resume`은 `--skip-git-repo-check`로 Git 저장소가 아닌 봇 폴더에서도 동작합니다. 직접 API의 `run_command`는 최대 600초간 실행할 수 있고, 전체 접근(`FullAccess`)에서는 작업공간 밖의 파일도 다룰 수 있습니다. Windows `cmd` 인자는 `raw_arg`로 전달해 따옴표를 보존합니다. Antigravity는 전체 접근에서 추가로 들어오는 `session/request_permission`에 자동 응답합니다.
+- 창 없이 실행하는 예약은 등록한 계정의 런타임을 사용합니다. 모델에 맞춰 추론 강도를 조정하고 재시도할 오류와 경고를 구분합니다. 비OMP 봇도 `momo schedule create --target self`로 현재 대화에 알림을 예약하면 그 대화에서 작업을 이어갑니다. Windows의 `--supervise` 프로세스는 불필요하게 상속한 표준 입출력 핸들을 닫습니다.
+- 내장 `matt` 스킬 팩을 1.3.2로 업데이트했습니다.
+
+<!-- en -->
+
+Bots on all five runtimes can delegate work, run schedules with a registered account and resume the conversation that set the schedule.
+
+- Antigravity, Claude Code, Codex CLI, Direct API and OMP sessions use your real `HOME` or `USERPROFILE`. Switching accounts preserves access to `gh`, Git, SSH and macOS Keychain, along with your login shell’s locale, proxy, CA certificates and toolchain settings. Only provider configuration is isolated per account. Antigravity selects its configuration directory with `agy acp --gemini-dir`. Isolated OMP accounts block automatic discovery of unregistered `amazon-bedrock` and `bedrock-mantle` providers. With OMP installed and no enabled OMP accounts, you can open a terminal without running `omp --version` or creating `~/.omp`.
+- All five runtimes can open workers with `momo_session_open` and delegate bot items (`managed_items`). The `momo` CLI authenticates the calling session with a `MOMO_SESSION_LEASE` issued for each launch. On Antigravity, Claude and Codex, `momo mcp` supports concurrent requests and `notifications/cancelled`. Codex allows up to 3,600 seconds for an MCP tool call. Direct API sessions can call Momo host tools, and each provider’s built-in tools remain available.
+- Reports from non-OMP workers wake the parent conversation even when no window is open. Pressing Stop folds queued reports into the next user turn. Restarting the app does not deliver an acknowledged report twice. Before reassigning a canceled item, Momo confirms its worker’s macOS process group or Windows Job Object has ended. This also covers sleeping workers restored after a restart and workers from earlier versions.
+- Non-OMP bots honor their own tool approval setting (`chatApproval`), and Run Settings shows the effective mode. Codex passes `--skip-git-repo-check` to `exec` and `exec resume` so both work in bot homes outside Git repositories. Direct API’s `run_command` can run for up to 600 seconds, and `FullAccess` permits file access outside the workspace. Windows `cmd` preserves argument quoting through `raw_arg`. Antigravity automatically answers additional `session/request_permission` requests in `FullAccess` mode.
+- Headless schedules use the runtime of a registered account, adjust reasoning effort to the model and distinguish retryable errors from warnings. Non-OMP bots can use `momo schedule create --target self` to wake the conversation that created the schedule. On Windows, `--supervise` processes close extra inherited standard I/O handles.
+- Updated the built-in `matt` skill pack to 1.3.2.
+
 ## [0.7.9] - 2026-12-06
 
 페어링한 기기에서도 데스크톱과 같은 명령을 쓰고, 제공자별로 계정을 관리하고, 봇을 눌러 홈 채팅을 바로 이어갈 수 있습니다.
