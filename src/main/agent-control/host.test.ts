@@ -322,203 +322,259 @@ function setup(
 }
 
 describe("AgentControlRuntime", () => {
-	it("delivers a Direct API worker's CLI question to a windowless parent, drains busy mail and ACKs after restart", async () => {
-		const dir = await fs.mkdtemp(path.join(os.tmpdir(), "momo-native-mail-"));
-		const previousProfile = core().userDataDir;
-		await core().stop();
-		core().userDataDir = dir;
-		const received: string[] = [];
-		let toolReply: string | undefined;
-		const busy = Promise.withResolvers<void>();
-		const release = Promise.withResolvers<void>();
-		const fixture = createServer(async (req, res) => {
-			if (req.method !== "POST" || !req.url?.endsWith("/chat/completions")) {
-				res.writeHead(200, { "Content-Type": "application/json" });
-				res.end(JSON.stringify({ data: [{ id: "mail-parent" }, { id: "mail-worker" }] }));
-				return;
-			}
-			const chunks: Buffer[] = [];
-			for await (const chunk of req) chunks.push(Buffer.from(chunk));
-			const body = JSON.parse(Buffer.concat(chunks).toString());
-			const latest = body.messages.at(-1);
-			const prompt = typeof latest.content === "string" ? latest.content : JSON.stringify(latest.content);
-			const fromWorker = body.model === "mail-worker";
-			if (!fromWorker) received.push(prompt);
-			if (fromWorker && latest.role === "tool") toolReply = prompt;
-			const livePort = process.env.MOMO_TEST_MAIL_MODEL_PORT;
-			if (!fromWorker && prompt.includes("AMBER42") && livePort && /^\d{1,5}$/.test(livePort)) {
-				const upstream = await fetch(`http://127.0.0.1:${livePort}/v1/chat/completions`, {
-					method: "POST",
-					headers: { "Content-Type": "application/json" },
-					body: JSON.stringify({
-						...body,
-						tools: undefined,
-						tool_choice: undefined,
-						max_tokens: 128,
-						chat_template_kwargs: { enable_thinking: false },
-					}),
-				});
-				res.writeHead(upstream.status, { "Content-Type": "text/event-stream" });
-				if (upstream.body) for await (const bytes of upstream.body) res.write(bytes);
-				res.end();
-				return;
-			}
-			if (prompt.endsWith("Hold the parent turn")) {
-				busy.resolve();
-				await release.promise;
-			}
-			res.writeHead(200, { "Content-Type": "text/event-stream" });
-			const command =
-				process.platform === "win32"
-					? '"%MOMO_CLI_COMMAND%" report question "Reply with just the code AMBER42"'
-					: '"$MOMO_CLI_COMMAND" report question "Reply with just the code AMBER42"';
-			const useTool = fromWorker && latest.role === "user";
-			const delta = useTool
-				? {
-						tool_calls: [
-							{
-								index: 0,
-								id: "cli-call",
-								type: "function",
-								function: { name: "run_command", arguments: JSON.stringify({ command }) },
-							},
-						],
-					}
-				: { content: "Received AMBER42" };
-			for (const choice of [
-				{ delta, finish_reason: null },
-				{ delta: {}, finish_reason: useTool ? "tool_calls" : "stop" },
-			])
-				res.write(`data: ${JSON.stringify({ choices: [{ index: 0, ...choice }] })}\n\n`);
-			res.end("data: [DONE]\n\n");
-		});
-		await new Promise<void>(resolve => fixture.listen(0, "127.0.0.1", resolve));
-		const addr = fixture.address();
-		if (!addr || typeof addr === "string") throw new Error("No local provider port");
-		const base = `http://127.0.0.1:${addr.port}/v1`;
-		const home = "bot-home";
-		const child = "child-tab";
-		const rig = setup({
-			tabs: [
-				{ tabId: home, cwd: dir },
-				{ tabId: child, cwd: dir, openedBy: home },
-			],
-			sweepMs: 0,
-		});
-		const backend = createControlBackend(rig.runtime, rig.deps.pool);
-		const socket = await startControlSocket({ userData: dir, backend });
-		const lanes = new Map<string, SidecarManager>();
-		onTestFinished(async () => {
-			release.resolve();
-			for (const lane of lanes.values()) {
-				lane.dispose();
-				await lane.whenExited();
-			}
-			await socket?.close();
-			await closeRuntimes();
+	it.each(["abort_and_restore_queue", "abort"] as const)(
+		"delivers a Direct API worker's CLI question and folds stopped mail across restart (%s)",
+		async stop => {
+			const dir = await fs.mkdtemp(path.join(os.tmpdir(), "momo-native-mail-"));
+			const previousProfile = core().userDataDir;
 			await core().stop();
-			core().userDataDir = previousProfile;
-			fixture.closeAllConnections();
-			await new Promise<void>(resolve => fixture.close(() => resolve()));
-			await fs.rm(dir, { recursive: true, force: true });
-		});
-		expect(socket).toBeTruthy();
-		const prefsFile = path.join(dir, "prefs.json");
-		await fs.writeFile(prefsFile, JSON.stringify({ chatApproval: "yolo" }));
-		const added = await core().call<{ account?: { id: string }; error?: string }>("accounts.addApi", {
-			backend: { kind: "direct_api", provider: "open_ai_compatible" },
-			label: "Local mail test",
-			customBaseUrl: base,
-			apiKey: "test-only",
-		});
-		const accountId = added.result.account?.id;
-		if (!accountId) throw new Error(added.result.error ?? "Missing test account");
-		const open = async (id: string, resumeHandle?: unknown) => {
-			const lane = new SidecarManager({
-				cwd: dir,
-				localControlTab: id,
-				accountId,
-				controlEnv,
-				prefsFile,
-				backend: { kind: "direct_api", provider: "open_ai_compatible" },
-				model: id === home ? "mail-parent" : "mail-worker",
-				resumeHandle,
-				directApi: { provider: "open_ai_compatible", baseUrl: base },
-				omp: async () => {
-					throw new Error("A Direct API lane must not launch omp");
-				},
+			core().userDataDir = dir;
+			const received: string[] = [];
+			let toolReply: string | undefined;
+			let busy = Promise.withResolvers<void>();
+			let release = Promise.withResolvers<void>();
+			const fixture = createServer(async (req, res) => {
+				if (req.method !== "POST" || !req.url?.endsWith("/chat/completions")) {
+					res.writeHead(200, { "Content-Type": "application/json" });
+					res.end(JSON.stringify({ data: [{ id: "mail-parent" }, { id: "mail-worker" }] }));
+					return;
+				}
+				const chunks: Buffer[] = [];
+				for await (const chunk of req) chunks.push(Buffer.from(chunk));
+				const body = JSON.parse(Buffer.concat(chunks).toString());
+				const latest = body.messages.at(-1);
+				const prompt = typeof latest.content === "string" ? latest.content : JSON.stringify(latest.content);
+				const fromWorker = body.model === "mail-worker";
+				if (!fromWorker) received.push(prompt);
+				if (fromWorker && latest.role === "tool") toolReply = prompt;
+				const livePort = process.env.MOMO_TEST_MAIL_MODEL_PORT;
+				if (!fromWorker && prompt.includes("AMBER42") && livePort && /^\d{1,5}$/.test(livePort)) {
+					const upstream = await fetch(`http://127.0.0.1:${livePort}/v1/chat/completions`, {
+						method: "POST",
+						headers: { "Content-Type": "application/json" },
+						body: JSON.stringify({
+							...body,
+							tools: undefined,
+							tool_choice: undefined,
+							max_tokens: 128,
+							chat_template_kwargs: { enable_thinking: false },
+						}),
+					});
+					res.writeHead(upstream.status, { "Content-Type": "text/event-stream" });
+					if (upstream.body) for await (const bytes of upstream.body) res.write(bytes);
+					res.end();
+					return;
+				}
+				if (prompt.endsWith("Hold the parent turn")) {
+					busy.resolve();
+					await release.promise;
+				}
+				res.writeHead(200, { "Content-Type": "text/event-stream" });
+				const command =
+					process.platform === "win32"
+						? '"%MOMO_CLI_COMMAND%" report question "Reply with just the code AMBER42"'
+						: '"$MOMO_CLI_COMMAND" report question "Reply with just the code AMBER42"';
+				const useTool = fromWorker && latest.role === "user";
+				const delta = useTool
+					? {
+							tool_calls: [
+								{
+									index: 0,
+									id: "cli-call",
+									type: "function",
+									function: { name: "run_command", arguments: JSON.stringify({ command }) },
+								},
+							],
+						}
+					: { content: "Received AMBER42" };
+				for (const choice of [
+					{ delta, finish_reason: null },
+					{ delta: {}, finish_reason: useTool ? "tool_calls" : "stop" },
+				])
+					res.write(`data: ${JSON.stringify({ choices: [{ index: 0, ...choice }] })}\n\n`);
+				res.end("data: [DONE]\n\n");
 			});
-			lanes.set(id, lane);
-			lane.start();
-			await expect.poll(() => lane.statusPayload, { timeout: 15000 }).toMatchObject({ status: "ready" });
-			rig.tabs.find(t => t.tabId === id)!.sessionPath = (lane.resumeHandle as { nativeId: string }).nativeId;
-			return lane;
-		};
-		rig.deps.pool.sidecarOf = id => lanes.get(id) ?? null;
-		rig.deps.pool.windowOfTab = () => null;
-		const parent = await open(home);
-		const worker = await open(child);
-		const turns = (text: string) => received.filter(s => s.includes(text)).length;
-		await worker.rpcClient!.command({ type: "prompt", message: "Report to your opener" });
-		await expect.poll(() => ({ wakes: turns("AMBER42"), toolReply }), { timeout: 30000 }).toMatchObject({ wakes: 1 });
-		const messages = async () =>
-			(await parent.rpcClient!.command({ type: "get_messages" })).data as {
-				messages: { customType?: string; content: unknown; details?: Record<string, unknown> }[];
+			await new Promise<void>(resolve => fixture.listen(0, "127.0.0.1", resolve));
+			const addr = fixture.address();
+			if (!addr || typeof addr === "string") throw new Error("No local provider port");
+			const base = `http://127.0.0.1:${addr.port}/v1`;
+			const home = "bot-home";
+			const child = "child-tab";
+			const mailOutboxFile = path.join(dir, "mail-outbox.json");
+			const pendingMail = async () =>
+				JSON.parse(await fs.readFile(mailOutboxFile, "utf8")) as {
+					content: string;
+					details: Record<string, unknown> & { id: string };
+				}[];
+			const rig = setup({
+				tabs: [
+					{ tabId: home, cwd: dir },
+					{ tabId: child, cwd: dir, openedBy: home },
+				],
+				sweepMs: 100,
+				mailOutboxFile,
+			});
+			const backend = createControlBackend(rig.runtime, rig.deps.pool);
+			const socket = await startControlSocket({ userData: dir, backend });
+			const lanes = new Map<string, SidecarManager>();
+			onTestFinished(async () => {
+				release.resolve();
+				for (const lane of lanes.values()) {
+					lane.dispose();
+					await lane.whenExited();
+				}
+				await socket?.close();
+				await closeRuntimes();
+				await core().stop();
+				core().userDataDir = previousProfile;
+				fixture.closeAllConnections();
+				await new Promise<void>(resolve => fixture.close(() => resolve()));
+				await fs.rm(dir, { recursive: true, force: true });
+			});
+			expect(socket).toBeTruthy();
+			const prefsFile = path.join(dir, "prefs.json");
+			await fs.writeFile(prefsFile, JSON.stringify({ chatApproval: "yolo" }));
+			const added = await core().call<{ account?: { id: string }; error?: string }>("accounts.addApi", {
+				backend: { kind: "direct_api", provider: "open_ai_compatible" },
+				label: "Local mail test",
+				customBaseUrl: base,
+				apiKey: "test-only",
+			});
+			const accountId = added.result.account?.id;
+			if (!accountId) throw new Error(added.result.error ?? "Missing test account");
+			const open = async (id: string, resumeHandle?: unknown) => {
+				const lane = new SidecarManager({
+					cwd: dir,
+					localControlTab: id,
+					accountId,
+					controlEnv,
+					prefsFile,
+					backend: { kind: "direct_api", provider: "open_ai_compatible" },
+					model: id === home ? "mail-parent" : "mail-worker",
+					resumeHandle,
+					directApi: { provider: "open_ai_compatible", baseUrl: base },
+					omp: async () => {
+						throw new Error("A Direct API lane must not launch omp");
+					},
+				});
+				lanes.set(id, lane);
+				lane.start();
+				await expect.poll(() => lane.statusPayload, { timeout: 15000 }).toMatchObject({ status: "ready" });
+				rig.tabs.find(t => t.tabId === id)!.sessionPath = (lane.resumeHandle as { nativeId: string }).nativeId;
+				return lane;
 			};
-		const report = (await messages()).messages.find(m => m.customType === "momo.mail")!;
-		expect(report.details).toMatchObject({ kind: "question", from: child });
-		await expect
-			.poll(async () => (await parent.rpcClient!.command({ type: "get_state" })).data, { timeout: 20000 })
-			.toMatchObject({ isStreaming: false });
-		expect(
-			(await messages()).messages.some(
-				m => "role" in m && m.role === "assistant" && JSON.stringify(m.content).includes("AMBER42"),
-			),
-		).toBe(true);
-		const progress = {
-			type: "agent_control_mail" as const,
-			content: "Progress before next turn",
-			details: { ...report.details, kind: "progress", id: "passive-progress" },
-			triggerTurn: false,
-		};
-		for (const fence of [
-			{ id: "item-mail:reserved" },
-			{ peerBotHome: {} },
-			{ turnScope: "read_only_look_around" },
-			{ itemSession: "other-session" },
-			{ quotaRecipient: { sessionId: "other-session", sessionPath: "other-session" } },
-		]) {
-			await expect(
-				parent.rpcClient!.command({ ...progress, details: { ...progress.details, ...fence } }),
-			).rejects.toThrow(/verified item|scoped turn|another item session|session changed/i);
-		}
-		expect((await parent.rpcClient!.command(progress)).data).toMatchObject({ duplicate: false, journaled: true });
-		expect(turns("Progress before next turn")).toBe(0);
-		await parent.rpcClient!.command({ type: "prompt", message: "Hold the parent turn" });
-		await busy.promise;
-		expect(turns("Progress before next turn")).toBe(1);
-		const mail = {
-			type: "agent_control_mail" as const,
-			content: "second report",
-			details: { ...report.details, id: "busy-report" },
-			triggerTurn: true,
-		};
-		await parent.rpcClient!.command(mail);
-		await parent.rpcClient!.command(mail);
-		expect(turns("second report")).toBe(0);
-		release.resolve();
-		await expect.poll(() => turns("second report"), { timeout: 10000 }).toBe(1);
-		await expect
-			.poll(async () => (await parent.rpcClient!.command({ type: "get_state" })).data)
-			.toMatchObject({ isStreaming: false });
-		const handle = parent.resumeHandle;
-		parent.dispose();
-		await parent.whenExited();
-		const restored = await open(home, handle);
-		expect((await restored.rpcClient!.command(mail)).data).toMatchObject({ duplicate: true, journaled: true });
-		expect((await restored.rpcClient!.command(progress)).data).toMatchObject({ duplicate: true, journaled: true });
-		expect(turns("second report")).toBe(1);
-	}, 60000);
+			rig.deps.pool.sidecarOf = id => lanes.get(id) ?? null;
+			rig.deps.pool.windowOfTab = () => null;
+			const parent = await open(home);
+			const worker = await open(child);
+			const turns = (text: string) => received.filter(s => s.includes(text)).length;
+			await worker.rpcClient!.command({ type: "prompt", message: "Report to your opener" });
+			await expect
+				.poll(() => ({ wakes: turns("AMBER42"), toolReply }), { timeout: 30000 })
+				.toMatchObject({ wakes: 1 });
+			const messages = async () =>
+				(await parent.rpcClient!.command({ type: "get_messages" })).data as {
+					messages: { customType?: string; content: unknown; details?: Record<string, unknown> }[];
+				};
+			const report = (await messages()).messages.find(m => m.customType === "momo.mail")!;
+			expect(report.details).toMatchObject({ kind: "question", from: child });
+			await expect
+				.poll(async () => (await parent.rpcClient!.command({ type: "get_state" })).data, { timeout: 20000 })
+				.toMatchObject({ isStreaming: false });
+			expect(
+				(await messages()).messages.some(
+					m => "role" in m && m.role === "assistant" && JSON.stringify(m.content).includes("AMBER42"),
+				),
+			).toBe(true);
+			const progress = {
+				type: "agent_control_mail" as const,
+				content: "Progress before next turn",
+				details: { ...report.details, kind: "progress", id: "passive-progress" },
+				triggerTurn: false,
+			};
+			for (const fence of [
+				{ id: "item-mail:reserved" },
+				{ peerBotHome: {} },
+				{ turnScope: "read_only_look_around" },
+				{ itemSession: "other-session" },
+				{ quotaRecipient: { sessionId: "other-session", sessionPath: "other-session" } },
+			]) {
+				await expect(
+					parent.rpcClient!.command({ ...progress, details: { ...progress.details, ...fence } }),
+				).rejects.toThrow(/verified item|scoped turn|another item session|session changed/i);
+			}
+			expect((await parent.rpcClient!.command(progress)).data).toMatchObject({ duplicate: false, journaled: true });
+			expect(turns("Progress before next turn")).toBe(0);
+			await parent.rpcClient!.command({ type: "prompt", message: "Hold the parent turn" });
+			await busy.promise;
+			expect(turns("Progress before next turn")).toBe(1);
+			const mail = {
+				type: "agent_control_mail" as const,
+				content: "second report",
+				details: { ...report.details, id: "busy-report" },
+				triggerTurn: true,
+			};
+			await parent.rpcClient!.command(mail);
+			await parent.rpcClient!.command(mail);
+			expect(turns("second report")).toBe(0);
+			release.resolve();
+			await expect.poll(() => turns("second report"), { timeout: 10000 }).toBe(1);
+			await expect
+				.poll(async () => (await parent.rpcClient!.command({ type: "get_state" })).data)
+				.toMatchObject({ isStreaming: false });
+			// A human Stop restores only the draft. Wait for the real sender sweep to settle its outbox before reopening.
+			busy = Promise.withResolvers<void>();
+			release = Promise.withResolvers<void>();
+			await parent.rpcClient!.command({ type: "prompt", message: "Hold the parent turn" });
+			await busy.promise;
+			const question = "Fold the queued worker question";
+			const reported = await rig.runtime.control.run(child, T.report, { kind: "question", text: question });
+			expect(reported.isError, reported.text).toBe(false);
+			const queued = (await pendingMail()).find(entry => entry.content.includes(question));
+			if (!queued) throw new Error("Missing queued question in the sender's outbox");
+			const stopped = { ...mail, content: queued.content, details: queued.details };
+			expect((await parent.rpcClient!.command(stopped)).data).toMatchObject({ duplicate: true, journaled: false });
+			if (stop === "abort_and_restore_queue")
+				await parent.rpcClient!.command({ type: "prompt", message: "human draft" });
+			const result = await parent.rpcClient!.command({ type: stop });
+			expect(result.success).toBe(true);
+			if (stop === "abort_and_restore_queue")
+				expect(result.data).toEqual({ steering: [], followUp: [{ text: "human draft" }] });
+			release.resolve();
+			await expect
+				.poll(async () => (await parent.rpcClient!.command({ type: "get_state" })).data)
+				.toMatchObject({ isStreaming: false });
+			await expect
+				.poll(async () => (await pendingMail()).map(entry => entry.details.id))
+				.not.toContain(queued.details.id);
+			expect((await parent.rpcClient!.command(stopped)).data).toMatchObject({ duplicate: true, journaled: true });
+			expect(turns(stopped.content)).toBe(0);
+			const handle = parent.resumeHandle;
+			parent.dispose();
+			await parent.whenExited();
+			const restored = await open(home, handle);
+			expect((await restored.rpcClient!.command(mail)).data).toMatchObject({ duplicate: true, journaled: true });
+			expect((await restored.rpcClient!.command(progress)).data).toMatchObject({ duplicate: true, journaled: true });
+			expect((await restored.rpcClient!.command(stopped)).data).toMatchObject({ duplicate: true, journaled: true });
+			expect(turns(stopped.content)).toBe(0);
+			await restored.rpcClient!.command({ type: "prompt", message: "Human resumes" });
+			await expect.poll(() => received.at(-1)).toContain("Human resumes");
+			expect(received.at(-1)).toContain(stopped.content);
+			await expect
+				.poll(async () => (await restored.rpcClient!.command({ type: "get_state" })).data)
+				.toMatchObject({ isStreaming: false });
+			expect((await restored.rpcClient!.command(stopped)).data).toMatchObject({ duplicate: true, journaled: true });
+			const settled = restored.resumeHandle;
+			restored.dispose();
+			await restored.whenExited();
+			const reopened = await open(home, settled);
+			await reopened.rpcClient!.command({ type: "prompt", message: "Human continues" });
+			await expect.poll(() => received.at(-1)).toContain("Human continues");
+			expect(turns(stopped.content)).toBe(1);
+			expect(turns("second report")).toBe(1);
+		},
+		60000,
+	);
 
 	it("checks every bot journal before a rename and bypasses stock for an empty bot", async () => {
 		const root = await fs.mkdtemp(path.join(os.tmpdir(), "momo-bot-move-"));

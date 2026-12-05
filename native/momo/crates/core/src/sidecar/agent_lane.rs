@@ -1486,6 +1486,8 @@ const PENDING: &str = "pending";
 pub(super) struct AgentBackend {
     pub local_control_tab: Option<String>,
     mail_notes: Vec<crate::agent::journal::SessionMail>,
+    stopped_mail: Vec<String>,
+    pub(super) cli_identity: Option<crate::control::identity::SessionToken>,
     pub(super) accounts_override: Option<Arc<crate::accounts::AccountRegistry>>,
     pub backend: BackendId,
     pub account_id: Option<String>,
@@ -1597,6 +1599,8 @@ impl AgentBackend {
         Self {
             local_control_tab: None,
             mail_notes: Vec::new(),
+            stopped_mail: Vec::new(),
+            cli_identity: None,
             accounts_override: None,
             backend,
             account_id: None,
@@ -1966,7 +1970,7 @@ impl AgentBackend {
             return;
         };
         if !reason.delivered() {
-            self.restore_mail();
+            let _ = self.restore_mail();
         }
         if std::mem::take(&mut self.contract_sent) && reason.delivered() {
             self.worker_contract_pending = false;
@@ -2733,6 +2737,19 @@ impl AgentBackend {
         spec
     }
 
+    /// All adapter launches, including a judge boot and the first prompt after a stop, get a fresh local grant.
+    pub(super) fn build_start_spec(&mut self, tab: &str, cwd: &str) -> Result<SessionSpec, Fault> {
+        let mut spec = self.build_spec(tab, cwd);
+        self.cli_identity = None;
+        self.cli_identity = crate::control::identity::SessionToken::for_backend(
+            self.local_control_tab.as_deref(),
+            self.backend,
+            &mut spec.env,
+        )
+        .map_err(|_| Fault::new("unavailable", "Cannot issue a local session token"))?;
+        Ok(spec)
+    }
+
     /// The account's isolated environment the tab runs with.
     pub(super) fn own_isolated_env(&self) -> BTreeMap<String, String> {
         if !self.isolated_env.is_empty() {
@@ -2779,8 +2796,7 @@ impl AgentBackend {
     ) {
         let registry = self.effective_registry();
         let backend = self.backend;
-        let spec = self.build_spec(&tab, &cwd);
-        let resume_handle = spec.resume.clone();
+        let spec = self.build_start_spec(&tab, &cwd);
         let policy_shared = Arc::clone(&self.approval_policy_shared);
         let (my_epoch, latest_epoch, start_gate) = self.begin_start();
 
@@ -2796,7 +2812,8 @@ impl AgentBackend {
                         format!("Agent backend `{backend}` is not registered"),
                     ));
                 };
-                let mut spec = spec;
+                let mut spec = spec?;
+                let resume_handle = spec.resume.clone();
                 let (start_mode, start_allow) = *policy_shared
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -3341,6 +3358,7 @@ impl AgentBackend {
                     .unwrap_or_default()
                     .to_owned();
                 let attachments = parse_turn_attachments(parsed, self.backend)?;
+                self.settle_stopped_mail(now_ms)?;
                 if text.trim().is_empty() && attachments.is_empty() {
                     return Err(Fault::new(
                         "invalid_params",
@@ -3435,7 +3453,7 @@ impl AgentBackend {
                             format!("Agent backend `{}` is not registered", self.backend),
                         ));
                     };
-                    let spec = self.build_spec(tab, cwd);
+                    let spec = self.build_start_spec(tab, cwd)?;
                     let policy_shared = Arc::clone(&self.approval_policy_shared);
                     let (my_epoch, latest_epoch, start_gate) = self.begin_start();
                     Some((
@@ -3918,6 +3936,7 @@ impl AgentBackend {
                 ),
             )),
             "abort" | "abort_and_restore_queue" => {
+                self.stop_queued_mail(now_ms);
                 let restored = (command == "abort_and_restore_queue").then(|| {
                     let entries: Vec<_> = self
                         .judge
@@ -4292,6 +4311,7 @@ impl AgentBackend {
         // Nothing of the old conversation goes with the new one: not its history (its first message would name the
         // new session, a backend would be handed it, the prompt suggestion would read it), not a prompt still queued.
         self.mail_notes.clear();
+        self.stopped_mail.clear();
         self.transcript.clear_conversation();
         self.worker = false;
         self.worker_contract_pending = false;
@@ -8676,6 +8696,11 @@ the task"
                 let id = self.id();
                 let caps = self.capabilities();
                 Box::pin(async move {
+                    let token = &spec.env[crate::control::identity::ENV];
+                    assert_eq!(
+                        crate::control::identity::authenticate(token).unwrap().0,
+                        "local-tab"
+                    );
                     seen_accounts
                         .lock()
                         .unwrap()
@@ -8736,6 +8761,7 @@ the task"
         .with_account(Some(acct_a.id.clone()), None, BTreeMap::new())
         .with_speed(SpeedMode::Fast);
         backend.registry = Some(Arc::new(reg));
+        backend.local_control_tab = Some("local-tab".into());
 
         let (inbox, mut rx) = mpsc::unbounded_channel();
         backend.spawn_start("tab-r6".into(), "/repo".into(), 1, inbox.clone());
@@ -8859,6 +8885,7 @@ the task"
         // Even if `active` were momentarily cleared, `"prompt"` lazily restarts for `acct_b` instead
         // of returning `sidecar_disconnected`!
         backend.active = None;
+        backend.cli_identity = None;
         backend
             .dispatch_command(
                 r#"{"type":"prompt","id":"p-lazy","message":"hello lazy"}"#,

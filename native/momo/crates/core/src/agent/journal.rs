@@ -266,12 +266,18 @@ pub struct SessionMail {
     pub details: Value,
     pub content: Value,
     pub wake: bool,
+    #[serde(default)]
+    pub folded: bool,
     pub timestamp: u64,
     #[serde(default)]
     pub accepted: bool,
 }
 
 impl SessionMail {
+    pub fn wakes_turn(&self) -> bool {
+        self.wake && !self.folded
+    }
+
     pub fn message(&self) -> Value {
         json!({"role": "custom", "customType": "momo.mail", "details": self.details,
             "content": self.content, "display": true, "timestamp": self.timestamp, "entryId": self.key})
@@ -1526,7 +1532,7 @@ fn apply_entry(snapshot: &mut JournalSnapshot, entry: JournalEntry) {
                 for line in message.content.lines() {
                     if let Some(key) = line.strip_prefix('[').and_then(|s| s.strip_suffix(']'))
                         && let Some(mail) = snapshot.mail.get_mut(key)
-                        && !mail.wake
+                        && !mail.wakes_turn()
                     {
                         mail.accepted = true;
                     }
@@ -1543,10 +1549,19 @@ fn apply_entry(snapshot: &mut JournalSnapshot, entry: JournalEntry) {
             seq, key, value, ..
         } => {
             snapshot.last_seq = snapshot.last_seq.max(seq);
-            if key.starts_with("momo-mail:")
+            if key == "momo-folded-mail" {
+                if let Ok(keys) = serde_json::from_str::<Vec<String>>(&value) {
+                    for key in keys {
+                        if let Some(mail) = snapshot.mail.get_mut(&key) {
+                            mail.folded = true;
+                        }
+                    }
+                }
+            } else if key.starts_with("momo-mail:")
                 && let Ok(mut mail) = serde_json::from_str::<SessionMail>(&value)
                 && mail.key == key
             {
+                mail.folded |= snapshot.mail.get(&key).is_some_and(|prior| prior.folded);
                 mail.accepted |= snapshot.mail.get(&key).is_some_and(|prior| prior.accepted)
                     || snapshot
                         .open_turn
@@ -2333,6 +2348,7 @@ mod tests {
             details: json!({"id":"worker-question"}),
             content: json!("Question"),
             wake: true,
+            folded: false,
             timestamp: 42,
             accepted: false,
         };

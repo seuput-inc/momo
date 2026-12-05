@@ -1,6 +1,6 @@
 //! A non-stock lane receives worker mail through its own adapter and journal.
 use super::*;
-use crate::agent::journal::SessionMail;
+use crate::agent::journal::{JournalEntry, SessionMail};
 use sha2::{Digest, Sha256};
 
 fn fault(error: impl std::fmt::Display) -> Fault {
@@ -63,13 +63,9 @@ impl AgentBackend {
         input.prompt.insert_str(0, &prefix);
     }
 
-    pub(in crate::sidecar) fn restore_mail(&mut self) {
-        let Ok((store, journal)) = self.mail_store() else {
-            return;
-        };
-        let Ok(saved) = store.catalog_history(&journal) else {
-            return;
-        };
+    pub(in crate::sidecar) fn restore_mail(&mut self) -> Result<(), Fault> {
+        let (store, journal) = self.mail_store()?;
+        let saved = store.catalog_history(&journal).map_err(fault)?;
         self.mail_notes.clear();
         let mut reports: Vec<_> = saved.mail.values().collect();
         reports.sort_by_key(|m| m.timestamp);
@@ -86,9 +82,9 @@ impl AgentBackend {
                 else {
                     continue;
                 };
-                if mail.wake && text.starts_with(&marker) {
+                if mail.wakes_turn() && text.starts_with(&marker) {
                     *msg = mail.message();
-                } else if !mail.wake
+                } else if !mail.wakes_turn()
                     && let Ok((body, _)) = parts(&mail.content)
                 {
                     let restored = text.replace(&format!("{marker}{body}\n\n"), "");
@@ -102,10 +98,52 @@ impl AgentBackend {
                 }
             }
             self.show_mail(mail, false);
-            if !mail.wake && !mail.accepted {
+            if !mail.wakes_turn() && !mail.accepted {
                 self.mail_notes.push(mail.clone());
             }
         }
+        Ok(())
+    }
+
+    // Take worker wakes out of the runnable queue before interrupting, even when disk is full.
+    // A failed settlement is retried before the next delivery or prompt, never as a new wake.
+    pub(super) fn stop_queued_mail(&mut self, now_ms: u64) {
+        self.judge.queue.retain(|(_, request)| {
+            if let Some(key) = request["turnId"]
+                .as_str()
+                .filter(|s| s.starts_with("momo-mail:"))
+            {
+                self.stopped_mail.push(key.to_owned());
+                return false;
+            }
+            true
+        });
+        if let Err(error) = self.settle_stopped_mail(now_ms) {
+            self.outbox.push(
+                json!({"type":"notice","level":"error","code":error.code,"message":error.message}),
+            );
+        }
+    }
+
+    pub(super) fn settle_stopped_mail(&mut self, now_ms: u64) -> Result<(), Fault> {
+        if self.stopped_mail.is_empty() {
+            return Ok(());
+        }
+        let (store, journal) = self.mail_store()?;
+        store
+            .append_entry(
+                &journal,
+                &JournalEntry::Metadata {
+                    seq: 0,
+                    timestamp_ms: now_ms,
+                    key: "momo-folded-mail".into(),
+                    value: serde_json::to_string(&self.stopped_mail).map_err(fault)?,
+                },
+            )
+            .map_err(fault)?;
+        self.restore_mail()?;
+        self.stopped_mail.clear();
+        Ok(())
     }
 
     fn show_mail(&mut self, mail: &SessionMail, emit: bool) {
@@ -138,6 +176,7 @@ impl AgentBackend {
         now_ms: u64,
         inbox: mpsc::UnboundedSender<super::super::lane::Msg>,
     ) -> Result<DispatchOutcome, Fault> {
+        self.settle_stopped_mail(now_ms)?;
         let details = &request["details"];
         // Scoped wakes belong to agent_turn_scope, which binds the restriction to its turn.
         if details.get("turnScope").is_some() {
@@ -192,6 +231,7 @@ impl AgentBackend {
             details: details.clone(),
             content: request["content"].clone(),
             wake,
+            folded: false,
             timestamp: now_ms,
             accepted: false,
         };
@@ -208,12 +248,12 @@ impl AgentBackend {
             return Err(fault("This report id already names another report"));
         }
         self.show_mail(mail, true);
-        let journaled = !wake || mail.accepted;
+        let journaled = !mail.wakes_turn() || mail.accepted;
         let mut duplicate = prior.is_some();
         if !wake && prior.is_none() && !self.mail_notes.iter().any(|m| m.key == key) {
             self.mail_notes.push(mail.clone());
         }
-        if wake && !mail.accepted {
+        if !journaled {
             let running = self.turn_state.lock().unwrap_or_else(|p| p.into_inner());
             let already_running =
                 running.active_turn_in_flight && running.active_turn_id.as_ref() == Some(&key);
