@@ -2,7 +2,7 @@
 
 **Decision (2 Dec 2026): ship.** The Terminal panel draws with xterm's WebGL addon (`@xterm/addon-webgl` 0.19.0, its own
 lazy chunk) where WebGL is a hardware GPU's, and keeps xterm's DOM renderer everywhere else. A switch in Settings ›
-Appearance › Terminal turns it off on a device. Lifecycle rules: `.omp/rules/panels-sidebar.md` › Side panel ("Drawn by
+Appearance › Terminal turns it off on a device. Lifecycle rules: `.momo/rules/panels-sidebar.md` › Side panel ("Drawn by
 the GPU where there is one"); code: `src/renderer/lib/terminal-gpu.ts`.
 
 ## How it was measured

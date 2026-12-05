@@ -22,13 +22,13 @@ let desktop: string;
 let project: string;
 
 test.beforeEach(async () => {
-	profile = await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-cli-"));
+	profile = await fs.mkdtemp(path.join(os.tmpdir(), "momo-cli-"));
 	project = path.join(profile, "project");
 	desktop = path.join(profile, "desktop");
 	const agent = path.join(profile, "agent");
 	await Promise.all([fs.mkdir(project), fs.mkdir(desktop), fs.mkdir(agent)]);
 	await fs.writeFile(path.join(desktop, "prefs.json"), JSON.stringify({ language: "en", firstRunComplete: true }));
-	app = await launchApp({ project, desktop, agent, profile, env: { OMP_GUI_HEADLESS: "1" } });
+	app = await launchApp({ project, desktop, agent, profile, env: { MOMO_HEADLESS: "1" } });
 	const page = await app.firstWindow();
 	await page.waitForFunction(() => window.omp?.rpc != null);
 	await expect.poll(async () => (await page.evaluate(() => window.omp.sidecar.getStatus())).status).toBe("ready");
@@ -55,7 +55,6 @@ function momo(...args: string[]): Promise<Run> {
 	// A test run from inside an Momo session must never reach that app.
 	delete env.MOMO_SOCKET;
 	delete env.MOMO_CALLER;
-	delete env.MOMO_CONTROL_OFF;
 	const { promise, resolve } = Promise.withResolvers<Run>();
 	execFile(
 		"/bin/sh",

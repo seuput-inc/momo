@@ -37,7 +37,7 @@ function pickModels(config: string): { smol: string; main: string; distinct: boo
 }
 
 test("real omp built-in next prompt runs on smol and reaches the composer", async () => {
-	test.skip(process.env.OMP_GUI_REAL_WORK !== "1", "Opt-in model audit");
+	test.skip(process.env.MOMO_REAL_WORK !== "1", "Opt-in model audit");
 	test.setTimeout(420_000);
 	const { profile, project, desktop, agent, env } = await realOmpProfile();
 	const configPath = path.join(agent, "config.yml");
@@ -50,11 +50,7 @@ test("real omp built-in next prompt runs on smol and reaches the composer", asyn
 	await fs.writeFile(configPath, isolated);
 
 	const app = await electron.launch({
-		args: [
-			path.resolve(process.env.OMP_GUI_E2E_OUT ?? "out", "main/index.js"),
-			project,
-			`--user-data-dir=${desktop}`,
-		],
+		args: [path.resolve(process.env.MOMO_E2E_OUT ?? "out", "main/index.js"), project, `--user-data-dir=${desktop}`],
 		env,
 	});
 	try {

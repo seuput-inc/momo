@@ -1,6 +1,6 @@
 /**
  * The rig the Memory e2e specs share (`ai-memory.e2e.ts`, `memory-page.e2e.ts`): a private HOME, agent dir and desktop
- * profile, the fake binary (`fake-ai-memory.ts`) as `OMP_GUI_AI_MEMORY_BIN`, and another agent's wiring planted first.
+ * profile, the fake binary (`fake-ai-memory.ts`) as `MOMO_AI_MEMORY_BIN`, and another agent's wiring planted first.
  */
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
@@ -72,9 +72,9 @@ export async function launch(rig: Rig, extraEnv: Record<string, string> = {}): P
 			USERPROFILE: rig.home,
 			PI_CONFIG_DIR: "omp-config",
 			AI_MEMORY_DATA_DIR: undefined,
-			OMP_GUI_TEST_RECORD: rig.record,
+			MOMO_TEST_RECORD: rig.record,
 			// The fake's "service" is its pid file: that is the unit the app may stop.
-			OMP_GUI_AI_MEMORY_UNIT_PIDFILE: path.join(rig.home, ".fake-ai-memory", "server.pid"),
+			MOMO_AI_MEMORY_UNIT_PIDFILE: path.join(rig.home, ".fake-ai-memory", "server.pid"),
 			...extraEnv,
 		},
 	});

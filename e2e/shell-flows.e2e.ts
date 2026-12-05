@@ -8,7 +8,7 @@ import { type ElectronApplication, _electron as electron } from "playwright";
 import { exitApp, fixtureOmp, pressShortcutUntilVisible } from "./harness";
 import { capturer, type Finding, resize } from "./shell-capture";
 
-// Opt-in flow audit of the app shell (OMP_GUI_SHELL_FLOWS=<dir>): multi-step
+// Opt-in flow audit of the app shell (MOMO_SHELL_FLOWS=<dir>): multi-step
 // real use instead of single screens. A sidebar with 120 stored sessions
 // (filter, pin, rename, delete, by mouse and by keyboard), a keyboard-only walk
 // through the whole window plus every remappable shortcut, the command palette's
@@ -16,9 +16,9 @@ import { capturer, type Finding, resize } from "./shell-capture";
 // panes, a resize from maximized to the minimum, and the first run on the real
 // omp up to the first answer from a local OpenAI-compatible endpoint.
 
-const directory = process.env.OMP_GUI_SHELL_FLOWS;
+const directory = process.env.MOMO_SHELL_FLOWS;
 test.describe.configure({ mode: "parallel" });
-test.skip(!directory, "set OMP_GUI_SHELL_FLOWS=<dir> to capture the shell flows");
+test.skip(!directory, "set MOMO_SHELL_FLOWS=<dir> to capture the shell flows");
 
 type Language = "en" | "ko";
 const VARIANTS = [
@@ -89,7 +89,7 @@ async function launch(
 	theme: string,
 	options: { sessions?: number; real?: boolean } = {},
 ): Promise<Launched> {
-	const profile = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-shell-flows-")));
+	const profile = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "momo-shell-flows-")));
 	const projects = ["project", "website", "api-server"].map(name => path.join(profile, name));
 	const project = projects[0];
 	const desktop = path.join(profile, "desktop");
@@ -111,17 +111,13 @@ async function launch(
 		PI_CONFIG_DIR: path.relative(os.homedir(), profile),
 		OMP_PROFILE: "",
 		PI_PROFILE: "",
-		OMP_GUI_TEST_SESSION_FILES: "1",
+		MOMO_TEST_SESSION_FILES: "1",
 	};
-	if (options.real) Reflect.deleteProperty(env, "OMP_GUI_OMP");
-	else env.OMP_GUI_OMP = await fixtureOmp(profile);
+	if (options.real) Reflect.deleteProperty(env, "MOMO_OMP");
+	else env.MOMO_OMP = await fixtureOmp(profile);
 	Reflect.deleteProperty(env, "ELECTRON_RUN_AS_NODE");
 	const app = await electron.launch({
-		args: [
-			path.resolve(process.env.OMP_GUI_E2E_OUT ?? "out", "main/index.js"),
-			project,
-			`--user-data-dir=${desktop}`,
-		],
+		args: [path.resolve(process.env.MOMO_E2E_OUT ?? "out", "main/index.js"), project, `--user-data-dir=${desktop}`],
 		env: Object.fromEntries(Object.entries(env).filter((entry): entry is [string, string] => entry[1] !== undefined)),
 	});
 	const page = await app.firstWindow();

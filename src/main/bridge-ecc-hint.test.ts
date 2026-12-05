@@ -63,7 +63,7 @@ describe("eccMatches", () => {
 	});
 
 	it("names only skills the pack ships", () => {
-		const shipped = readdirSync(path.join(__dirname, "../../resources/omp-builtin/ecc/skills"));
+		const shipped = readdirSync(path.join(__dirname, "../../resources/momo-builtin/ecc/skills"));
 		const named = ECC_RULES.flatMap(rule => rule.skills);
 		expect(named.filter(name => !shipped.includes(name))).toEqual([]);
 	});

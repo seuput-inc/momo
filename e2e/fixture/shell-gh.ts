@@ -69,7 +69,7 @@ export async function writeShellBin(bin: string, name: string, script: string): 
 	}
 	const target = path.join(bin, `${name}.exe`);
 	const shared = await launcherExe();
-	// A hard link costs nothing; another volume (OMP_GUI temp on a different drive) falls back to a copy.
+	// A hard link costs nothing; another volume (test temp on a different drive) falls back to a copy.
 	await fs.link(shared, target).catch(() => fs.copyFile(shared, target));
 	await fs.writeFile(path.join(bin, `${name}.sh`), script);
 	await fs.writeFile(path.join(bin, `${name}.argv.json`), JSON.stringify([gitSh(), path.join(bin, `${name}.sh`)]));

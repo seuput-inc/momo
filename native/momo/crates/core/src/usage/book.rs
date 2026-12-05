@@ -13,7 +13,9 @@ use super::model::{
     Reading, SortKey, SortOrder, UsageEntry, UsageHistory, UsageOverview, UsageSample, UsageSort,
     UsageSource, UsageState, UsageWindow, WindowKind, WindowStatus,
 };
-use crate::accounts::{AccountRuntimeKind, AccountStatus, RegisteredAccount};
+use crate::accounts::{
+    AccountRuntimeKind, AccountStatus, AccountStorageSummary, RegisteredAccount,
+};
 
 pub const BOOK_FILE: &str = "usage-book.json";
 /// History older than this goes.
@@ -302,7 +304,9 @@ impl UsageBook {
         let mut entries = Vec::new();
         let enabled: Vec<&RegisteredAccount> =
             accounts.iter().filter(|account| account.enabled).collect();
+        let labels = account_labels(accounts);
         for account in &enabled {
+            let label = &labels[account.id.as_str()];
             let failure = doc.failures.get(&account.id);
             let mut own: Vec<(&String, &Stored)> = doc
                 .readings
@@ -311,10 +315,17 @@ impl UsageBook {
                 .collect();
             own.sort_by(|a, b| a.0.cmp(b.0));
             if own.is_empty() {
-                entries.push(entry(account, &account.id, None, failure, now_ms));
+                entries.push(entry(account, label, &account.id, None, failure, now_ms));
             }
             for (key, stored) in own {
-                entries.push(entry(account, key, Some(&stored.reading), failure, now_ms));
+                entries.push(entry(
+                    account,
+                    label,
+                    key,
+                    Some(&stored.reading),
+                    failure,
+                    now_ms,
+                ));
             }
         }
         doc.cooldowns.retain(|id, scopes| {
@@ -463,8 +474,79 @@ fn tightest(candidates: Vec<&UsageWindow>) -> Option<&UsageWindow> {
     })
 }
 
+// The native lane can switch before a renderer exists. Keep the wire label readable for both
+// old clients and the current renderer (shared/accounts.ts also localizes OMP profile names).
+fn primary_identity(account: &RegisteredAccount) -> String {
+    if let Some(name) = account
+        .identity
+        .email
+        .as_deref()
+        .into_iter()
+        .chain(account.identity.org_name.as_deref())
+        .map(str::trim)
+        .find(|name| !name.is_empty())
+    {
+        return name.to_owned();
+    }
+    if let AccountStorageSummary::OmpProfile { isolated } = account.storage {
+        return if isolated {
+            "Isolated OMP profile"
+        } else {
+            "Existing host OMP"
+        }
+        .to_owned();
+    }
+    if account.kind == AccountRuntimeKind::DirectApi
+        && let Some(url) = account
+            .custom_base_url
+            .as_deref()
+            .and_then(|base| url::Url::parse(base).ok())
+        && url.has_host()
+    {
+        return url[url::Position::BeforeHost..url::Position::AfterPort].to_owned();
+    }
+    crate::agent::service::backend_display_name(account.backend).to_owned()
+}
+
+fn account_labels(accounts: &[RegisteredAccount]) -> HashMap<&str, String> {
+    let names: Vec<_> = accounts.iter().map(|a| (a, primary_identity(a))).collect();
+    names
+        .iter()
+        .map(|(account, name)| {
+            let suffix = names
+                .iter()
+                .filter(|(other, text)| {
+                    other.id != account.id && other.backend == account.backend && text == name
+                })
+                .map(|(other, _)| {
+                    account
+                        .id
+                        .chars()
+                        .rev()
+                        .zip(other.id.chars().rev())
+                        .take_while(|(a, b)| a == b)
+                        .count()
+                        + 1
+                })
+                .max();
+            let label = match suffix {
+                Some(len) => {
+                    let start = account.id.chars().count().saturating_sub(len.max(6));
+                    format!(
+                        "{name} · #{}",
+                        account.id.chars().skip(start).collect::<String>()
+                    )
+                }
+                None => name.clone(),
+            };
+            (account.id.as_str(), label)
+        })
+        .collect()
+}
+
 fn entry(
     account: &RegisteredAccount,
+    label: &str,
     key: &str,
     reading: Option<&Reading>,
     failure: Option<&Failure>,
@@ -524,7 +606,7 @@ fn entry(
         next_account_id: None,
         key: key.to_owned(),
         account_id: account.id.clone(),
-        account_label: account.label.clone(),
+        account_label: label.to_owned(),
         backend: account.backend,
         provider,
         credential: reading.and_then(|reading| reading.credential.clone()),

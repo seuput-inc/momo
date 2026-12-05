@@ -51,7 +51,7 @@ async function turn(page: Page, prompt: string): Promise<void> {
 }
 
 test("real omp: inspector shows the per-turn prompt sections; Preview offers a wildcard-address server", async () => {
-	test.skip(process.env.OMP_GUI_REAL_WORK !== "1", "Opt-in model audit");
+	test.skip(process.env.MOMO_REAL_WORK !== "1", "Opt-in model audit");
 	test.setTimeout(900_000);
 	const { profile, project, desktop, env } = await realOmpProfile({
 		replyLanguage: "Korean",
@@ -60,11 +60,7 @@ test("real omp: inspector shows the per-turn prompt sections; Preview offers a w
 	});
 	const log = path.join(profile, "server.log");
 	const app = await electron.launch({
-		args: [
-			path.resolve(process.env.OMP_GUI_E2E_OUT ?? "out", "main/index.js"),
-			project,
-			`--user-data-dir=${desktop}`,
-		],
+		args: [path.resolve(process.env.MOMO_E2E_OUT ?? "out", "main/index.js"), project, `--user-data-dir=${desktop}`],
 		env,
 	});
 	try {

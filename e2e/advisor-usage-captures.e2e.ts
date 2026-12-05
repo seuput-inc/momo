@@ -5,10 +5,10 @@ import { captureTo } from "./harness";
 
 // The advisor's spend on the dev harness (fixture `ADVISOR_USAGE`: $0.454, 18 calls, concern 2 · nit 1): the Run
 // popover's one-line row (a bottom sheet on a phone) and Insights › This session's Advisor section, desktop 1280×800
-// and phone 390 × light/dark × en/ko. Opt-in: OMP_GUI_ADVISOR_SHOTS=<dir> writes advisor-<shape>-<theme>-<lang>-<surface>.png.
+// and phone 390 × light/dark × en/ko. Opt-in: MOMO_ADVISOR_SHOTS=<dir> writes advisor-<shape>-<theme>-<lang>-<surface>.png.
 // Behaviour is pinned by AdvisorUsageRow.test.tsx and the Insights test; this file only captures.
 
-const captureDir = process.env.OMP_GUI_ADVISOR_SHOTS;
+const captureDir = process.env.MOMO_ADVISOR_SHOTS;
 
 const SHAPES = [
 	{ name: "desktop", preset: devices["Desktop Chrome"], viewport: { width: 1280, height: 800 } },

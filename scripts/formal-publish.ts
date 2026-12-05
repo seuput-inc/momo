@@ -8,7 +8,7 @@
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { checkDrift, git } from "../resources/omp-builtin/formal/skills/momo-formal-verify/scripts/lib/drift";
+import { checkDrift, git } from "../resources/momo-builtin/formal/skills/momo-formal-verify/scripts/lib/drift";
 
 export interface Entry {
 	id: string;

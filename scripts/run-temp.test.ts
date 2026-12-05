@@ -83,7 +83,7 @@ process.kill(process.pid, "SIGKILL");`);
 		const held = entry("momo-run-333-cccccc");
 		entry("momo-run-222-bbbbbb");
 		entry("momo-run-zzz");
-		entry("omp-gui-smoke-111-abc");
+		entry("momo-smoke-111-abc");
 
 		const asked: string[] = [];
 		const cleared = sweepStaleRunTemps(parent, {

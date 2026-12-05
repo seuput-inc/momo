@@ -59,9 +59,9 @@ for (const engine of ENGINES)
 			PI_CONFIG_DIR: path.relative(os.homedir(), root),
 			OMP_PROFILE: "",
 			PI_PROFILE: "",
-			OMP_GUI_OMP: await fixtureOmp(root),
-			OMP_GUI_TEST_SESSION_FILES: "1",
-			OMP_GUI_TEST_RECORD: record,
+			MOMO_OMP: await fixtureOmp(root),
+			MOMO_TEST_SESSION_FILES: "1",
+			MOMO_TEST_RECORD: record,
 			...tailscale.env,
 		});
 		Reflect.deleteProperty(env, "ELECTRON_RUN_AS_NODE");
@@ -70,7 +70,7 @@ for (const engine of ENGINES)
 		const browser = await launchBrowser(engine.type);
 		try {
 			app = await electron.launch({
-				args: [path.resolve(process.env.OMP_GUI_E2E_OUT ?? "out", "main/index.js"), `--user-data-dir=${desktop}`],
+				args: [path.resolve(process.env.MOMO_E2E_OUT ?? "out", "main/index.js"), `--user-data-dir=${desktop}`],
 				env,
 			});
 			const desk = await app.firstWindow();

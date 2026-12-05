@@ -2,7 +2,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import builtinPacks from "../../resources/omp-builtin/builtin-packs.json";
+import builtinPacks from "../../resources/momo-builtin/builtin-packs.json";
 import { BUILTIN_PACKS_MANAGED_DIR, resolveBuiltinPackDir } from "./builtin-packs";
 
 const tempDirs: string[] = [];
@@ -21,7 +21,7 @@ afterEach(() => {
 
 describe("builtin-packs registry and active directory resolution", () => {
 	it("declares every canonical built-in default skill pack with valid config and manifest files", () => {
-		const root = path.resolve(__dirname, "../../resources/omp-builtin");
+		const root = path.resolve(__dirname, "../../resources/momo-builtin");
 		const ids = builtinPacks.packs.map(pack => pack.id);
 		expect(ids).toEqual(["pstack", "ecc", "ponytail", "interfaces", "matt"]);
 		for (const pack of builtinPacks.packs) {
@@ -42,7 +42,7 @@ describe("builtin-packs registry and active directory resolution", () => {
 
 	it("uses a newer managed copy from userData, falls back when bundled is newer, and refuses symlinks", () => {
 		const root = mktemp("momo-builtin-packs-");
-		const builtinDir = path.join(root, "omp-builtin");
+		const builtinDir = path.join(root, "momo-builtin");
 		const userDataDir = path.join(root, "user-data");
 		const bundledPack = path.join(builtinDir, "demo");
 		const managedPack = path.join(userDataDir, BUILTIN_PACKS_MANAGED_DIR, "demo");

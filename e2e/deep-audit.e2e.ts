@@ -708,7 +708,7 @@ async function launchAuditApp(
 			launchProfiles: { [project]: { noRules: true, noLsp: true } },
 		}),
 	);
-	return launchApp({ project, desktop, agent, profile, env: { OMP_GUI_OMP: undefined } });
+	return launchApp({ project, desktop, agent, profile, env: { MOMO_OMP: undefined } });
 }
 
 /**
@@ -773,7 +773,7 @@ async function runAudit(
 	body: (session: AuditSession, evidence: DeepAuditEvidence) => Promise<void>,
 ): Promise<void> {
 	test.setTimeout(600_000);
-	const profile = await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-deep-audit-"));
+	const profile = await fs.mkdtemp(path.join(os.tmpdir(), "momo-deep-audit-"));
 	const project = path.join(profile, "project");
 	const desktop = path.join(profile, "desktop");
 	const agent = path.join(profile, "agent");
@@ -811,7 +811,7 @@ async function runAudit(
 			isPackaged: app.isPackaged,
 			appPath: app.getAppPath(),
 			resourcesPath: process.resourcesPath,
-			sidecarOverride: process.env.OMP_GUI_OMP ?? null,
+			sidecarOverride: process.env.MOMO_OMP ?? null,
 		}));
 		// The audit profile has no provider, so the inline first-run setup takes the empty session.
 		const setup = page.getByRole("region", { name: "Set up Momo", exact: true });

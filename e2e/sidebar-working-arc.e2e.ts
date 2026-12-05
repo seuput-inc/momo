@@ -4,8 +4,8 @@
  * arc (two stepped transform loops, nothing else), the row keeps its width, a session waiting on the person shows its
  * waiting token instead, the arcs rest while the page is hidden and hold still under reduced motion.
  *
- * Opt-in: `OMP_GUI_WORKING_ARC=<dir>` writes captures (ko, light and dark, desktop and an iPhone 15, a frame strip of
- * the motion, the still form); `OMP_GUI_WORKING_ARC_CPU=1` measures what the ten arcs cost (Chromium's own process
+ * Opt-in: `MOMO_WORKING_ARC=<dir>` writes captures (ko, light and dark, desktop and an iPhone 15, a frame strip of
+ * the motion, the still form); `MOMO_WORKING_ARC_CPU=1` measures what the ten arcs cost (Chromium's own process
  * CPU times through CDP `SystemInfo.getProcessInfo`, three runs of 15 s per phase: no work, ten working rows with
  * their arcs, the same rows with the arcs hidden).
  */
@@ -15,8 +15,8 @@ import * as path from "node:path";
 import { type Browser, chromium, devices, expect, type Page, test } from "@playwright/test";
 import { createServer, type ViteDevServer } from "vite";
 
-const SHOTS = process.env.OMP_GUI_WORKING_ARC;
-const CPU = process.env.OMP_GUI_WORKING_ARC_CPU === "1";
+const SHOTS = process.env.MOMO_WORKING_ARC;
+const CPU = process.env.MOMO_WORKING_ARC_CPU === "1";
 const ROWS = 50;
 const WORKING = 10;
 

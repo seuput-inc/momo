@@ -1,0 +1,10 @@
+{
+	"mcpServers": {
+		"agent-desktop": {
+			"type": "stdio",
+			"command": "${MOMO_AGENT_DESKTOP}",
+			"args": ["mcp"],
+			"timeout": 120000
+		}
+	}
+}

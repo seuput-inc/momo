@@ -7,7 +7,7 @@
  *   state (the side panel opened) and its "Show me" spotlights the real control;
  * - a risky switch (secret masking off) waits for "Accept risk";
  * - a reply's code block carries its copy button (wave-4 copy buttons).
- * A plain run checks English on a light window; OMP_GUI_STARTER_CAPTURES=<dir>
+ * A plain run checks English on a light window; MOMO_STARTER_CAPTURES=<dir>
  * adds dark and Korean windows and a narrow one, and saves each screen.
  */
 
@@ -18,7 +18,7 @@ import * as path from "node:path";
 import { expect, type Locator, type Page, test } from "@playwright/test";
 import { exitApp, launchApp, pressShortcutUntilVisible } from "./harness";
 
-const OUT = process.env.OMP_GUI_STARTER_CAPTURES ?? "";
+const OUT = process.env.MOMO_STARTER_CAPTURES ?? "";
 // The release before the newest one in the shipped changelog: an update by exactly one version.
 const PREVIOUS_VERSION =
 	readFileSync("CHANGELOG.md", "utf8")
@@ -145,7 +145,7 @@ test("the What's new card clears every composer: wide, narrow, split and with th
 		}),
 	);
 	// Stock-shaped session files: dragging a session into a split needs saved sessions.
-	const app = await launchApp({ project, desktop, agent, profile: root, env: { OMP_GUI_TEST_SESSION_FILES: "1" } });
+	const app = await launchApp({ project, desktop, agent, profile: root, env: { MOMO_TEST_SESSION_FILES: "1" } });
 	const resize = (width: number, height: number) =>
 		app.evaluate(
 			({ BrowserWindow }, size) => BrowserWindow.getAllWindows()[0]?.setContentSize(size.width, size.height),

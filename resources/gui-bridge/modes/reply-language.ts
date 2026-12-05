@@ -1,7 +1,7 @@
 /**
  * Reply language: the GUI resolves the user's setting (Settings › General;
  * default: the device language) and passes its English name in
- * `OMP_GUI_REPLY_LANGUAGE` at spawn (src/shared/reply-language.ts), then
+ * `MOMO_REPLY_LANGUAGE` at spawn (src/shared/reply-language.ts), then
  * `reply_language_set` whenever the setting changes, so open sessions follow
  * from their next turn without a restart. Stock omp has no such setting, so
  * the public `before_agent_start` hook appends one soft instruction to the
@@ -65,7 +65,7 @@ export function replyLanguageInstruction(language: string | undefined): string |
 }
 
 /** The current language (see {@link steeredReplyLanguage}); undefined = none. */
-let language = steeredReplyLanguage(process.env.OMP_GUI_REPLY_LANGUAGE);
+let language = steeredReplyLanguage(process.env.MOMO_REPLY_LANGUAGE);
 /** The instruction every hooked prompt gets; undefined = none. */
 let instruction = replyLanguageInstruction(language);
 

@@ -860,7 +860,7 @@ fn wire_shape_is_camel_case_with_tagged_state() {
         entry["backend"],
         json!({"kind": "provider_cli", "provider": "claude_code"})
     );
-    assert_eq!(entry["accountLabel"], "Claude");
+    assert_eq!(entry["accountLabel"], "Claude Code");
     assert!(entry.get("peak").is_none());
 }
 
@@ -868,11 +868,13 @@ fn wire_shape_is_camel_case_with_tagged_state() {
 fn account_rotation_uses_whole_account_windows_and_one_explicit_cooldown() {
     use super::rotation::{Request, decide};
     let (_dir, book) = fresh_book();
-    let accounts = [
+    let mut accounts = [
         account("a", CODEX, "A"),
-        account("b", CODEX, "B"),
+        account("b", CODEX, "A"),
         account("foreign", CLAUDE, "C"),
     ];
+    accounts[1].identity.email = Some("next@example.test".into());
+    accounts[1].identity.org_name = Some("Studio".into());
     let record = |id, percent, reset| {
         let reading = codex_reading(
             &json!({"primary":{"usedPercent":percent,"windowDurationMins":300,"resetsAt":reset}}),
@@ -900,6 +902,22 @@ fn account_rotation_uses_whole_account_windows_and_one_explicit_cooldown() {
     record("b", 25, NOW + DAY);
     assert_eq!(pick(None, false)["action"], "stay");
     assert_eq!(pick(None, true)["accountId"], "b");
+    assert_eq!(pick(None, true)["label"], "next@example.test");
+    let mut without_email = accounts.clone();
+    without_email[1].identity.email = None;
+    let current = Request {
+        account_id: "a".into(),
+        ..Default::default()
+    };
+    assert_eq!(
+        decide(&book, &without_email, &current, true, NOW)["label"],
+        "Studio"
+    );
+    without_email[1].identity.org_name = None;
+    assert_eq!(
+        decide(&book, &without_email, &current, true, NOW)["label"],
+        "Codex CLI · #b"
+    );
     record("a", 10, NOW + HOUR);
     for message in [
         "429 retry-after-ms=5000",

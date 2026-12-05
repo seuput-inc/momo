@@ -112,11 +112,11 @@ const BREW_BIN_DIRS: readonly string[] = ["/opt/homebrew/bin", "/usr/local/bin"]
 
 /**
  * Where a brew-installed tool is looked for even when the shell's PATH omits Homebrew's bin dir.
- * `OMP_GUI_TEST_BREW_DIRS` (a PATH-style list, empty for none) replaces it so a test launch is not
+ * `MOMO_TEST_BREW_DIRS` (a PATH-style list, empty for none) replaces it so a test launch is not
  * answered by the developer's own Homebrew.
  */
 export function brewBinDirs(): readonly string[] {
-	const override = process.env.OMP_GUI_TEST_BREW_DIRS;
+	const override = process.env.MOMO_TEST_BREW_DIRS;
 	return override === undefined ? BREW_BIN_DIRS : override.split(delimiter).filter(Boolean);
 }
 

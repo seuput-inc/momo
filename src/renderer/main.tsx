@@ -23,7 +23,7 @@ import "./styles/subagent-view.css";
 import "./styles/usage-gauges.css";
 import "./styles/mobile.css";
 
-/** Internal design review page: OMP_GUI_STYLEGUIDE=1 opens the window at this hash. */
+/** Internal design review page: MOMO_STYLEGUIDE=1 opens the window at this hash. */
 const StyleGuide = lazyChunk(() => import("./components/styleguide/StyleGuide"));
 
 installGlobalRuntimeErrorHandlers();

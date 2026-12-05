@@ -51,9 +51,9 @@ for (const [language, theme] of variants([
 			agent,
 			profile: root,
 			env: {
-				OMP_GUI_TEST_RECORD: path.join(root, "rpc.jsonl"),
+				MOMO_TEST_RECORD: path.join(root, "rpc.jsonl"),
 				// Prompts write stock-shaped session files, so ⌥⌘T and ⇧⌘F have a saved session to find.
-				OMP_GUI_TEST_SESSION_FILES: "1",
+				MOMO_TEST_SESSION_FILES: "1",
 			},
 		});
 		const page = await app.firstWindow();

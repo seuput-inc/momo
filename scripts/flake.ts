@@ -11,7 +11,7 @@
  * the end prints the passes and failures, the failures per test and the first failure's message (also to
  * `$GITHUB_STEP_SUMMARY` on a runner). Exit 1 when anything failed, 2 when nothing ran or the call was wrong.
  * `--ci` dispatches flake-probe.yml on the current branch, which must be pushed as it is, and prints the run's URL.
- * See .omp/rules/e2e-ci-windows.md › Flaky tests.
+ * See .momo/rules/e2e-ci-windows.md › Flaky tests.
  */
 import { spawnSync } from "node:child_process";
 import { appendFileSync, existsSync, mkdtempSync, readFileSync } from "node:fs";

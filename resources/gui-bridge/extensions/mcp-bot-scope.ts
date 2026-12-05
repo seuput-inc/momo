@@ -1,7 +1,7 @@
 /**
  * Which host MCP servers a bot's chat may use (the core's `BotRecord.host_mcp`, handed in `BotContext.hostMcp`), as
  * this omp process holds it, and the pure rules that enforce it. Dependency-free: index.ts seeds it from the spawn's
- * `OMP_GUI_BOT_HOST_MCP`, modes/bots.ts sets it from each payload (or the journal), the `tool_call` guard
+ * `MOMO_BOT_HOST_MCP`, modes/bots.ts sets it from each payload (or the journal), the `tool_call` guard
  * (mcp-bot-guard.ts) refuses by it, the MCP module (extensions/mcp.ts) drops the servers it leaves out and lists them
  * as `botScope`, and the GUI's vitest loads it directly.
  *
@@ -46,7 +46,7 @@ export function setBotMcpScope(
  * The scope a bot chat's omp starts with (the core's `bot_launch_for`, set at every spawn in a bot's folder): JSON
  * null for every server or a list of names. Absent outside a bot's folder.
  */
-export const BOT_HOST_MCP_ENV = "OMP_GUI_BOT_HOST_MCP";
+export const BOT_HOST_MCP_ENV = "MOMO_BOT_HOST_MCP";
 
 /** `BOT_HOST_MCP_ENV`'s value: undefined when absent, else what `parseHostMcp` reads (unreadable allows nothing). */
 export function parseHostMcpSeed(raw: string | undefined): string[] | null | undefined {
@@ -70,7 +70,7 @@ export function seedBotMcpScope(raw: string | undefined): void {
 /**
  * Momo's own MCP servers, mounted from the extension roots Momo hands every session (`-e`), not host servers the
  * person configured: memory through Momo's MCP hub (the core's `aimemory/service/root.rs` `ROOT_SERVER`) and computer
- * use (`resources/omp-builtin/agent-desktop/.mcp.json`). Their own switches govern them; a bot's scope never drops
+ * use (`resources/momo-builtin/agent-desktop/.mcp.json`). Their own switches govern them; a bot's scope never drops
  * them (the memory proxy's boundary stays the hub's).
  */
 export const MOMO_OWN_MCP_SERVERS: readonly string[] = ["momo-memory", "agent-desktop"];

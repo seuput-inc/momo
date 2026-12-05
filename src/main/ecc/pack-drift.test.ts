@@ -1,5 +1,5 @@
 /**
- * The built-in ECC pack (`resources/omp-builtin/ecc/`, vendored by `bun run sync:ecc`):
+ * The built-in ECC pack (`resources/momo-builtin/ecc/`, vendored by `bun run sync:ecc`):
  * - every generated file is what the sync wrote (the manifest's checksums), and the pack has neither `plugin.json`
  *   nor `package.json` (omp reads an extension root's `skills/` and `commands/` itself);
  * - only the index skill `ecc` is listed to the model; it names every other skill exactly once, and those are hidden;
@@ -14,7 +14,7 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 
 const REPO = path.join(__dirname, "../../..");
-const BUILTIN = path.join(REPO, "resources/omp-builtin");
+const BUILTIN = path.join(REPO, "resources/momo-builtin");
 const PACK = path.join(BUILTIN, "ecc");
 const SKILLS = path.join(PACK, "skills");
 

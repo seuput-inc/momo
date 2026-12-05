@@ -26,7 +26,7 @@ interface Launched {
 
 async function launch(options: { profile?: string; latencyMs: number; sessionFiles?: boolean }): Promise<Launched> {
 	const profile =
-		options.profile ?? (await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-next-prompt-keep-"))));
+		options.profile ?? (await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "momo-next-prompt-keep-"))));
 	const project = path.join(profile, "project");
 	const desktop = path.join(profile, "desktop");
 	const agent = path.join(profile, "agent");
@@ -43,8 +43,8 @@ async function launch(options: { profile?: string; latencyMs: number; sessionFil
 		agent,
 		profile,
 		env: {
-			OMP_GUI_TEST_NEXT_PROMPT: JSON.stringify({ latencyMs: options.latencyMs }),
-			...(options.sessionFiles ? { OMP_GUI_TEST_SESSION_FILES: "1" } : {}),
+			MOMO_TEST_NEXT_PROMPT: JSON.stringify({ latencyMs: options.latencyMs }),
+			...(options.sessionFiles ? { MOMO_TEST_SESSION_FILES: "1" } : {}),
 		},
 	});
 	// A relaunch names no folder, so the app restores the saved layout (the session's tab) as it does for a person.

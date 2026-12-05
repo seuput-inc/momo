@@ -903,7 +903,7 @@ const prompt = await Bun.stdin.text();
 console.log("args:" + JSON.stringify(process.argv.slice(2)));
 console.log("prompt:" + prompt);
 console.log("cwd:" + process.cwd());
-console.log("credit:" + process.env.OMP_GUI_CREDIT_SPEND);
+console.log("credit:" + process.env.MOMO_CREDIT_SPEND);
 if (prompt.includes("hang")) {
 	await Bun.write(process.env.FAKE_PID_FILE, String(process.pid));
 	setInterval(() => {}, 1000);
@@ -975,7 +975,7 @@ if (prompt.includes("hang")) {
 
 	it("a run carries the Credit use switch and the extension that applies it, since it has no bridge", async () => {
 		const dir = await tempDir();
-		const creditSpend = { args: ["-e", "/app/gui-bridge/credit-spend-run.ts"], env: { OMP_GUI_CREDIT_SPEND: "0" } };
+		const creditSpend = { args: ["-e", "/app/gui-bridge/credit-spend-run.ts"], env: { MOMO_CREDIT_SPEND: "0" } };
 		const { run, files } = await launch(dir, "x", join(dir, "run.log"), undefined, [], creditSpend);
 		await run.done;
 		const log = await readFile(files.log, "utf8");

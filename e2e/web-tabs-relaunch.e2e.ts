@@ -49,8 +49,8 @@ async function makeProfile(): Promise<Profile> {
 		PI_CONFIG_DIR: path.relative(os.homedir(), root),
 		OMP_PROFILE: "",
 		PI_PROFILE: "",
-		OMP_GUI_OMP: await fixtureOmp(root),
-		OMP_GUI_TEST_SESSION_FILES: "1",
+		MOMO_OMP: await fixtureOmp(root),
+		MOMO_TEST_SESSION_FILES: "1",
 		...tailscale.env,
 	});
 	Reflect.deleteProperty(env, "ELECTRON_RUN_AS_NODE");
@@ -60,7 +60,7 @@ async function makeProfile(): Promise<Profile> {
 /** Launch on the profile's userData with no argv cwd, so a relaunch restores what the last run saved. */
 async function launch(profile: Profile): Promise<{ app: ElectronApplication; page: Page }> {
 	const app = await electron.launch({
-		args: [path.resolve(process.env.OMP_GUI_E2E_OUT ?? "out", "main/index.js"), `--user-data-dir=${profile.desktop}`],
+		args: [path.resolve(process.env.MOMO_E2E_OUT ?? "out", "main/index.js"), `--user-data-dir=${profile.desktop}`],
 		env: profile.env,
 	});
 	const page = await app.firstWindow();

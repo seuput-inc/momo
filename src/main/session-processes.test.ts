@@ -109,7 +109,7 @@ function registry(frozen = false, deps: Partial<SessionProcessesDeps> = {}): Ses
 }
 
 beforeEach(() => {
-	dir = fs.mkdtempSync(path.join(os.tmpdir(), "omp-gui-session-processes-"));
+	dir = fs.mkdtempSync(path.join(os.tmpdir(), "momo-session-processes-"));
 	file = path.join(dir, SESSION_PROCESSES_FILE);
 	logs.length = 0;
 });

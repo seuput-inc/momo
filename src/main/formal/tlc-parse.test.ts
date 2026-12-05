@@ -5,13 +5,13 @@
 import fs from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { indexDefinitions } from "../../../resources/omp-builtin/formal/skills/momo-formal-verify/scripts/lib/code-tags";
+import { indexDefinitions } from "../../../resources/momo-builtin/formal/skills/momo-formal-verify/scripts/lib/code-tags";
 import {
 	describeOutcome,
 	formatTrace,
 	parseTlcOutput,
 	reduceTrace,
-} from "../../../resources/omp-builtin/formal/skills/momo-formal-verify/scripts/lib/tlc-parse";
+} from "../../../resources/momo-builtin/formal/skills/momo-formal-verify/scripts/lib/tlc-parse";
 
 const fixture = (name: string): string => fs.readFileSync(path.join(__dirname, "fixtures", name), "utf8");
 const definitions = indexDefinitions(fixture("JobLease.tla"));

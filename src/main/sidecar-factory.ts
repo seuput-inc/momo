@@ -31,7 +31,7 @@ import { computerUseSpawn } from "./agent-desktop";
 import { bootModelSelector } from "./boot-model";
 import type { BridgeConnectResult, BridgeHealth } from "./bridge-health";
 import { resolveBuiltinPackDir } from "./builtin-packs";
-import { controlEnvFor } from "./control-socket/env";
+import { controlEnv } from "./control-socket/env";
 import { mainT, ompFailureText } from "./i18n";
 import { detectedDefaultAgentBackend, ompAvailability } from "./omp-availability";
 import { systemOmp } from "./omp-runtime";
@@ -53,7 +53,7 @@ export interface LocalSidecarDeps {
 	bridgeDir: string;
 	wslProfile?: string;
 	wslProjectRoot?: (cwd: string) => string | undefined;
-	/** Momo's own extension root (`resources/omp-builtin`). */
+	/** Momo's own extension root (`resources/momo-builtin`). */
 	builtinDir: string;
 	/** User data directory (`<userData>/builtin-skill-packs/` for auto-updated built-in skill packs). */
 	userDataDir?: string;
@@ -113,7 +113,7 @@ export interface LocalSidecarDeps {
 	botLaunch?: (cwd: string) => Promise<BotLaunch>;
 	itemsFile?: string;
 	/**
-	 * The file memory's address is kept in (written by the core's memory service), passed as `OMP_GUI_MEMORY` at every spawn
+	 * The file memory's address is kept in (written by the core's memory service), passed as `MOMO_MEMORY` at every spawn
 	 * for the bridge's memory recall; absent: no recall (tests).
 	 */
 	memoryStateFile?: string;
@@ -232,7 +232,7 @@ export function deviceLanguage(): string | undefined {
 
 /**
  * `origin`: the paired device a host tab serves (absent for this machine's own tabs). `web`: a tab the phone page
- * owns. Neither is told where this computer's control socket is (`controlEnvFor`).
+ * owns. Both are told where this computer's control socket is, as its own tabs are (`controlEnv`).
  */
 export interface RestoredTabAccountSpec {
 	accountId?: string;
@@ -534,15 +534,15 @@ export function localSidecarFactory(deps: LocalSidecarDeps): LocalSidecarFactory
 				const pstack = deps.pstackPref && pstackEnabled(deps.pstackPref()) ? ["-e", pstackRoot] : [];
 				const eccRoot = resolveBuiltinPackDir(deps.builtinDir, deps.userDataDir, "ecc");
 				const ecc = deps.eccPref && eccEnabled(deps.eccPref()) ? ["-e", eccRoot] : [];
-				// The formal-verification skill (resources/omp-builtin/formal): no switch, every spawn, skill only.
+				// The formal-verification skill (resources/momo-builtin/formal): no switch, every spawn, skill only.
 				const formal = ["-e", join(deps.builtinDir, "formal")];
-				// Jakub Krehel's interface skills (resources/omp-builtin/interfaces): no switch, every spawn, skills only.
+				// Jakub Krehel's interface skills (resources/momo-builtin/interfaces): no switch, every spawn, skills only.
 				const interfaces = ["-e", resolveBuiltinPackDir(deps.builtinDir, deps.userDataDir, "interfaces")];
 				const matt = ["-e", resolveBuiltinPackDir(deps.builtinDir, deps.userDataDir, "matt")];
 				const ponytailDir = resolveBuiltinPackDir(deps.builtinDir, deps.userDataDir, "ponytail");
 				const ponytailManagedEnv: Record<string, string> =
 					ponytailDir !== join(deps.builtinDir, "ponytail")
-						? { OMP_GUI_PONYTAIL_DIR: join(ponytailDir, "skills") }
+						? { MOMO_PONYTAIL_DIR: join(ponytailDir, "skills") }
 						: {};
 				const ponytail = ["-e", join(bridgeDir, "ponytail.ts")];
 				const memory = (await deps.aiMemoryExtensionArgs?.(cwd)) ?? [];
@@ -571,8 +571,8 @@ export function localSidecarFactory(deps: LocalSidecarDeps): LocalSidecarFactory
 					],
 					// A chat (no project) keeps the packs' roots but not their section texts.
 					env: {
-						OMP_GUI_PSTACK: pstack.length && kind === "agent" ? "1" : "0",
-						OMP_GUI_ECC: ecc.length && kind === "agent" ? "1" : "0",
+						MOMO_PSTACK: pstack.length && kind === "agent" ? "1" : "0",
+						MOMO_ECC: ecc.length && kind === "agent" ? "1" : "0",
 						// The official extension resolves its session journal before this process-local default.
 						PONYTAIL_DEFAULT_MODE: "full",
 						...ponytailManagedEnv,
@@ -589,7 +589,7 @@ export function localSidecarFactory(deps: LocalSidecarDeps): LocalSidecarFactory
 			fresh,
 			...botChat,
 			promptOrigin: origin,
-			controlEnv: () => controlEnvFor(origin !== undefined || web === true),
+			controlEnv,
 			proxyEnv: deps.proxyEnv,
 			shellEnv: shellSpawnEnv,
 			...(sessionFree ? { sessionFree, sessionOwnedText: () => mainT("omp.sessionOwned") } : {}),
@@ -633,9 +633,7 @@ export function localSidecarFactory(deps: LocalSidecarDeps): LocalSidecarFactory
 			...(deps.tuning ? { tuning: deps.tuning } : {}),
 			...(deps.sessionProcesses ? { sessionProcesses: deps.sessionProcesses } : {}),
 			// Test seam: the slow-start parity surface (e2e/parity.e2e.ts) waits seconds, not START_SLOW_MS.
-			...(Number(process.env.OMP_GUI_START_SLOW_MS) > 0
-				? { startSlowMs: Number(process.env.OMP_GUI_START_SLOW_MS) }
-				: {}),
+			...(Number(process.env.MOMO_START_SLOW_MS) > 0 ? { startSlowMs: Number(process.env.MOMO_START_SLOW_MS) } : {}),
 			bootModel: runtime => bootModelSelector(runtime, bridgeDir),
 			// Finder-launched omp has no terminal, and a sidecar that dies before
 			// it can write its own log only speaks through stderr — land the tail

@@ -51,7 +51,7 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 		area: "launch",
 		contract: "internal",
 		summary:
-			"Finds the omp executable: the OMP_GUI_OMP override, then the login-shell PATH, then Bun, Homebrew and npm install locations; only a package install is run.",
+			"Finds the omp executable: the MOMO_OMP override, then the login-shell PATH, then Bun, Homebrew and npm install locations; only a package install is run.",
 		files: ["src/main/omp-runtime.ts"],
 		stock: [
 			"omp executable on PATH",

@@ -46,9 +46,9 @@ const chat = (path: string, over: Partial<BotChatFacts> = {}): BotChatFacts => (
 	...over,
 });
 
-it("prefers the local host-created home without changing the paired bot's destination", () => {
+it("shows the same host-owned Home on desktop and paired clients", () => {
 	const ada = bot("a", { chatHome: "/s/new" });
-	expect(botChatHome(ada)).toBe("/s/new");
+	expect(botChatHome(ada)).toBe(ada.home);
 	expect(botChatHome({ ...ada, device: "peer" })).toBe("/s/a-home.jsonl");
 	expect(botChatHome(bot("a"))).toBe("/s/a-home.jsonl");
 });

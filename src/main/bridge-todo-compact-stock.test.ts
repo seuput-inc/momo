@@ -21,7 +21,7 @@ import { INSTALLED_OMP as omp, runStock, stockSource } from "./test-bridge-probe
  *
  * 1. Installed omp, scripted provider, no spend: the line reaches the model in the request right after the append that
  *    passed 20 items, not after the append that reached 20, and a `done` on the long list adds no second one.
- * 2. Opt-in (`OMP_GUI_REAL_WORK=1`, `TODO_COMPACT_BEFORE_REF=<commit before the feature>`): the user's real `smol`
+ * 2. Opt-in (`MOMO_REAL_WORK=1`, `TODO_COMPACT_BEFORE_REF=<commit before the feature>`): the user's real `smol`
  *    model takes a blocked item and then batch after batch of small file tasks, each tracked in its todo list, on the
  *    bridge of that commit and on this one; prints `TODO_COMPACT_REAL` lines with each turn's list size and ops.
  */
@@ -151,8 +151,7 @@ describe.skipIf(!existsSync(omp))("a todo list grown long by appends, on stock o
 	});
 });
 
-const real =
-	process.env.OMP_GUI_REAL_WORK === "1" && process.env.TODO_COMPACT_BEFORE_REF !== undefined && existsSync(omp);
+const real = process.env.MOMO_REAL_WORK === "1" && process.env.TODO_COMPACT_BEFORE_REF !== undefined && existsSync(omp);
 const RUNS = Number(process.env.TODO_COMPACT_REAL_RUNS ?? 1);
 const BATCHES = Number(process.env.TODO_COMPACT_REAL_BATCHES ?? 8);
 const BLOCKED = "Benchmark the parser";

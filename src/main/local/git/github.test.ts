@@ -98,22 +98,22 @@ const VIEW: Rule = {
 describe.skipIf(process.platform === "win32")("gh through the core, against a stand-in gh", () => {
 	let dir = "";
 	let repo = "";
-	const saved = { PATH: process.env.PATH, BREW: process.env.OMP_GUI_TEST_BREW_DIRS };
+	const saved = { PATH: process.env.PATH, BREW: process.env.MOMO_TEST_BREW_DIRS };
 	beforeAll(async () => {
 		dir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "momo-gh-core-")));
 		await fs.mkdir(path.join(dir, "bin"));
 		await fs.writeFile(path.join(dir, "bin", "gh"), STAND_IN, { mode: 0o755 });
 		// The stand-in answers before any gh the machine has (`resolveBin` reads the inherited PATH first).
 		process.env.PATH = `${path.join(dir, "bin")}${path.delimiter}${process.env.PATH ?? ""}`;
-		process.env.OMP_GUI_TEST_BREW_DIRS = "";
+		process.env.MOMO_TEST_BREW_DIRS = "";
 		process.env.STAND_IN_GH = dir;
 		repo = path.join(dir, "repo");
 		await initRepo(repo);
 	});
 	afterAll(async () => {
 		process.env.PATH = saved.PATH;
-		if (saved.BREW === undefined) delete process.env.OMP_GUI_TEST_BREW_DIRS;
-		else process.env.OMP_GUI_TEST_BREW_DIRS = saved.BREW;
+		if (saved.BREW === undefined) delete process.env.MOMO_TEST_BREW_DIRS;
+		else process.env.MOMO_TEST_BREW_DIRS = saved.BREW;
 		await fs.rm(dir, { recursive: true, force: true });
 	});
 

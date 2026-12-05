@@ -9,9 +9,9 @@ import { variants } from "./harness";
 // Prompt suggestions on a phone (touch input, Chromium device emulation on the dev harness): the best candidate
 // is the first chip of ONE sideways-scrolling row above the field, never the placeholder; a tap fills the field
 // without sending; a long press offers "Send now"; no key hints; no inline completion requests.
-// OMP_GUI_SUGGEST_TOUCH=<dir> writes the en/ko light captures (the task's /tmp/suggest-touch/).
+// MOMO_SUGGEST_TOUCH=<dir> writes the en/ko light captures (the task's /tmp/suggest-touch/).
 
-const captures = process.env.OMP_GUI_SUGGEST_TOUCH;
+const captures = process.env.MOMO_SUGGEST_TOUCH;
 
 test.describe.configure({ retries: 1 });
 

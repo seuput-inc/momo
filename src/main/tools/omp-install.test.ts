@@ -156,7 +156,7 @@ describe.skipIf(bun === null)("omp update through the tools instance with a real
 		env = {
 			...Object.fromEntries(
 				Object.entries(process.env).filter(
-					([key]) => !/^(BUN_INSTALL|OMP_GUI_OMP|https?_proxy|all_proxy|npm_config_registry)/i.test(key),
+					([key]) => !/^(BUN_INSTALL|MOMO_OMP|https?_proxy|all_proxy|npm_config_registry)/i.test(key),
 				),
 			),
 			HOME: home,

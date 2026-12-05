@@ -42,13 +42,13 @@ async function relaunch(profile: ApProfile): Promise<{ app: ElectronApplication;
 		PI_CONFIG_DIR: path.relative(os.homedir(), profile.root),
 		OMP_PROFILE: "",
 		PI_PROFILE: "",
-		OMP_GUI_OMP: await fixtureOmp(profile.root),
+		MOMO_OMP: await fixtureOmp(profile.root),
 		...profile.env,
 	})) {
 		if (value !== undefined && key !== "ELECTRON_RUN_AS_NODE") env[key] = value;
 	}
 	const app = await electron.launch({
-		args: [path.resolve(process.env.OMP_GUI_E2E_OUT ?? "out", "main/index.js"), `--user-data-dir=${profile.desktop}`],
+		args: [path.resolve(process.env.MOMO_E2E_OUT ?? "out", "main/index.js"), `--user-data-dir=${profile.desktop}`],
 		env,
 	});
 	// What main printed, for a relaunch that never shows a window (nightly 39510409009: none within 30 s after a kill).

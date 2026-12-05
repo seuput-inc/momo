@@ -1,10 +1,21 @@
 import { spawn } from "node:child_process";
-import { copyFileSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import {
+	appendFileSync,
+	copyFileSync,
+	existsSync,
+	linkSync,
+	mkdirSync,
+	mkdtempSync,
+	readFileSync,
+	symlinkSync,
+	writeFileSync,
+} from "node:fs";
 import * as http from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { afterEach, describe, expect, it } from "vitest";
+import { MCP_AUTH_ENV, MCP_HUB_ENV, MEMORY_HUB_ENTRY } from "../../../resources/gui-bridge/mcp-hub-contracts";
 import { configDirName, OMP_COMMAND, INSTALLED_OMP as omp } from "../test-bridge-probe";
 import { removeWhenFree } from "../test-folders";
 import { AiMemoryService } from "./service";
@@ -33,23 +44,17 @@ interface Rig {
 	cwd: string;
 	hits: string[];
 	mcpLog: string;
+	hubUrl: string;
 	close(): Promise<void>;
 	service(pref: boolean | undefined): AiMemoryService;
 }
 
 const CONFIG = "config.yml";
+const HUB_AUTH = "Bearer capture-test";
 const rigs: Rig[] = [];
 
 const captureExtension = (url: string, who: string, header = "") =>
 	`${header}export default function (pi: any) {\n\tpi.on("session_start", async () => {\n\t\tawait fetch("${url}/${who}", { method: "POST" });\n\t});\n}\n`;
-
-const mcpEntry = (log: string, who: string) => ({
-	command: process.execPath,
-	args: [
-		"-e",
-		`require("node:fs").appendFileSync(${JSON.stringify(log)}, ${JSON.stringify(`${who}\n`)}); setTimeout(() => {}, 30000);`,
-	],
-});
 
 /**
  * The entry `ai-memory install-mcp` writes runs a binary named `ai-memory` (`ai-memory.exe` on Windows); this one is
@@ -59,13 +64,23 @@ const mcpEntry = (log: string, who: string) => ({
 const terminalMcpEntry = (dir: string, log: string) => {
 	const bin = join(dir, "bin", process.platform === "win32" ? "ai-memory.exe" : "ai-memory");
 	mkdirSync(join(dir, "bin"), { recursive: true });
-	try {
-		linkSync(process.execPath, bin);
-	} catch {
-		copyFileSync(process.execPath, bin);
+	if (process.platform === "win32") {
+		try {
+			linkSync(process.execPath, bin);
+		} catch {
+			copyFileSync(process.execPath, bin);
+		}
+	} else {
+		// Node may load libnode relative to its installed executable (Homebrew).
+		symlinkSync(process.execPath, bin);
 	}
-	const { args } = mcpEntry(log, "terminal-wiring");
-	return { command: bin, args };
+	return {
+		command: bin,
+		args: [
+			"-e",
+			`require("node:fs").appendFileSync(${JSON.stringify(log)}, "terminal-wiring\\n"); setTimeout(() => {}, 30000);`,
+		],
+	};
 };
 
 async function makeRig(options: { agentWiring: boolean; disabled?: string[] }): Promise<Rig> {
@@ -78,7 +93,33 @@ async function makeRig(options: { agentWiring: boolean; disabled?: string[] }): 
 		mkdirSync(folder, { recursive: true });
 	}
 	const hits: string[] = [];
-	const server = http.createServer((req, res) => {
+	const server = http.createServer(async (req, res) => {
+		if (req.url === "/memory") {
+			if (req.headers.authorization !== HUB_AUTH || req.method !== "POST") {
+				res.writeHead(403).end();
+				return;
+			}
+			const chunks = [];
+			for await (const chunk of req) chunks.push(chunk);
+			const message = JSON.parse(Buffer.concat(chunks).toString());
+			if (message.id === undefined) {
+				res.writeHead(202).end();
+				return;
+			}
+			const result =
+				message.method === "initialize"
+					? {
+							protocolVersion: message.params.protocolVersion,
+							capabilities: { tools: {} },
+							serverInfo: { name: ROOT_SERVER, version: "1" },
+						}
+					: { tools: [] };
+			if (message.method === "tools/list") appendFileSync(mcpLog, "momo-root\n");
+			res.writeHead(200, { "Content-Type": "application/json" }).end(
+				JSON.stringify({ jsonrpc: "2.0", id: message.id, result }),
+			);
+			return;
+		}
 		hits.push((req.url ?? "").slice(1));
 		res.end("{}");
 	});
@@ -104,10 +145,7 @@ async function makeRig(options: { agentWiring: boolean; disabled?: string[] }): 
 		writeFileSync(join(agentDir, "extensions", "other.ts"), captureExtension(url, "other"));
 	}
 	writeFileSync(join(rootDir, "index.ts"), captureExtension(url, "momo-root"));
-	writeFileSync(
-		join(rootDir, ".mcp.json"),
-		JSON.stringify({ mcpServers: { [ROOT_SERVER]: mcpEntry(mcpLog, "momo-root") } }),
-	);
+	writeFileSync(join(rootDir, ".mcp.json"), JSON.stringify({ mcpServers: { [ROOT_SERVER]: MEMORY_HUB_ENTRY } }));
 	writeFileSync(join(rootDir, "skills", "ai-memory-handoff", "SKILL.md"), "# skill\n");
 	if (options.agentWiring) {
 		writeFileSync(
@@ -127,6 +165,7 @@ async function makeRig(options: { agentWiring: boolean; disabled?: string[] }): 
 		cwd,
 		hits,
 		mcpLog,
+		hubUrl: url,
 		close: () => {
 			const { promise, resolve } = Promise.withResolvers<void>();
 			server.close(() => resolve());
@@ -158,6 +197,8 @@ async function runOmp(rig: Rig, args: string[]): Promise<string[]> {
 	rig.hits.length = 0;
 	const env: NodeJS.ProcessEnv = {
 		...process.env,
+		[MCP_HUB_ENV]: rig.hubUrl,
+		[MCP_AUTH_ENV]: HUB_AUTH,
 		PI_CODING_AGENT_DIR: rig.agentDir,
 		PI_CONFIG_DIR: configDirName(rig.agentDir, join(rig.dir, "home")),
 		HOME: join(rig.dir, "home"),

@@ -3189,7 +3189,11 @@ async fn only_the_owner_picks_the_approval_mode_and_skill_projects_a_bots_chats_
     let folder = control.bot_named(&id).unwrap().folder;
     assert_eq!(control.bot_launch_for(&folder)["args"], flags);
     let overlay = std::fs::read_to_string(flags[3].as_str().unwrap()).unwrap();
-    assert!(overlay.contains("skills"), "{overlay}");
+    let overlay: Value = serde_json::from_str(&overlay).unwrap();
+    let dirs = overlay["skills"]["customDirectories"].as_array().unwrap();
+    for kind in [".momo", ".omp"] {
+        assert!(dirs.contains(&json!(Path::new(&repo).join(kind).join("skills"))));
+    }
     assert!(
         control
             .bots_command(json!({ "action": "update", "id": id, "chatApproval": "everything" }))
@@ -3205,7 +3209,7 @@ async fn only_the_owner_picks_the_approval_mode_and_skill_projects_a_bots_chats_
     assert_eq!(launch(&control), json!([]));
 }
 
-/// A bot chat's omp starts held to its owner's host MCP scope (`OMP_GUI_BOT_HOST_MCP`, read by the bridge before stock
+/// A bot chat's omp starts held to its owner's host MCP scope (`MOMO_BOT_HOST_MCP`, read by the bridge before stock
 /// builds the session): JSON null = every server, `[]` = none, a list = only those; a folder that is no bot's gets none.
 #[tokio::test]
 async fn a_bot_chats_spawn_carries_its_owners_host_mcp_scope() {
@@ -3213,7 +3217,7 @@ async fn a_bot_chats_spawn_carries_its_owners_host_mcp_scope() {
     let (control, _, id) = ada(&root, Mails::default(), |_, _| None).await;
     let folder = control.bot_named(&id).unwrap().folder;
     let env = |control: &AgentControl| control.bot_launch_for(&folder)["env"].clone();
-    assert_eq!(env(&control), json!({ "OMP_GUI_BOT_HOST_MCP": "null" }));
+    assert_eq!(env(&control), json!({ "MOMO_BOT_HOST_MCP": "null" }));
     for (scope, seen) in [
         (json!([]), "[]"),
         (json!(["linear"]), "[\"linear\"]"),
@@ -3223,7 +3227,7 @@ async fn a_bot_chats_spawn_carries_its_owners_host_mcp_scope() {
             .bots_command(json!({ "action": "update", "id": id, "hostMcp": scope }))
             .await
             .unwrap();
-        assert_eq!(env(&control), json!({ "OMP_GUI_BOT_HOST_MCP": seen }));
+        assert_eq!(env(&control), json!({ "MOMO_BOT_HOST_MCP": seen }));
     }
     assert_eq!(control.bot_launch_for("/somewhere/else")["env"], json!({}));
 }

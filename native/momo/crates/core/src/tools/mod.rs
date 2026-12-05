@@ -68,7 +68,7 @@
 //! the blocking pool ([`spawn::off_hub`]): a PATH entry on an unreachable share or a slow process start costs a step
 //! time, never the hub its deadline.
 //!
-//! **The omp part** (T2.3, `omp/`) adds: opt `testOmpCompat` (the file `OMP_GUI_TEST_OMP_COMPAT` names, an unpacked
+//! **The omp part** (T2.3, `omp/`) adds: opt `testOmpCompat` (the file `MOMO_TEST_OMP_COMPAT` names, an unpacked
 //! app only); calls `omp.repair` (BridgeHealth: setup's retry of omp while setup holds omp missing or broken, else the
 //! repair pass) and `omp.prefChanged` (`toolsAutoUpdate` or `ompFollowVerified` changed); item `ompUpdated {version}`
 //! (main's one "omp updated" toast); it writes the prefs `ompHeldSeen` and `ompHoldTold` and asks `notify {kind:
@@ -184,7 +184,7 @@ pub struct Opts {
     pub system_root: String,
     #[serde(default)]
     pub agent_desktop_bundle: Option<String>,
-    /// Momo's bundled `omp-builtin` root (`resources/omp-builtin`): canonical built-in default skill packs.
+    /// Momo's bundled `momo-builtin` root (`resources/momo-builtin`): canonical built-in default skill packs.
     #[serde(default)]
     pub builtin_dir: Option<String>,
     #[serde(default)]

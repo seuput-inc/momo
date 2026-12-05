@@ -48,9 +48,9 @@ export const useMobileWebStore = create<MobileWebStore>()(set => ({
 
 /**
  * Read the state, the devices and the blocks from main; a push that lands meanwhile wins over the reply. The device
- * and block lists are the computer's (`pairing-admin`, ipc-policy.ts): a paired web page, which is never granted that,
- * reads only the state and never asks for what the host refuses (`web_forbidden` on every visit of Devices &
- * connections, live QA Dec 2026).
+ * and block lists need `pairing-admin` (ipc-policy.ts), which a paired web page holds by default (item 216): a page a
+ * person narrowed reads only the state and never asks for what the host refuses (`web_forbidden` on every visit of
+ * Devices & connections, live QA Dec 2026).
  */
 export async function loadMobileWeb(): Promise<void> {
 	const { revision, devicesRevision } = useMobileWebStore.getState();

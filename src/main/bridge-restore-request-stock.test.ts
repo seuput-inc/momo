@@ -215,7 +215,7 @@ async function startOmp(
 		PI_CONFIG_DIR: configDirName(isolated),
 		OMP_PROFILE: "",
 		PI_PROFILE: "",
-		OMP_GUI_BRIDGE: address,
+		MOMO_BRIDGE: address,
 		...extraEnv,
 	};
 	Reflect.deleteProperty(env, "ELECTRON_RUN_AS_NODE");

@@ -12,9 +12,9 @@ import { connectHost, launchRemote, makeRemoteProfile, openHostFolder, type Remo
  * (a tab of the host is focused there) without anyone reloading it: the host tells its devices
  * (`host.models.changed`). Two apps on the fake omp; the host's models.yml is what `host.models.list` reads.
  *
- * `OMP_GUI_LOCAL_ENGINES_SHOTS=<dir>` captures the device's window once online and once offline.
+ * `MOMO_LOCAL_ENGINES_SHOTS=<dir>` captures the device's window once online and once offline.
  */
-const SHOTS = process.env.OMP_GUI_LOCAL_ENGINES_SHOTS;
+const SHOTS = process.env.MOMO_LOCAL_ENGINES_SHOTS;
 const PROVIDER = "stand-in-engine";
 
 test("a host's local engine comes and goes in a paired computer's open provider list", async () => {
@@ -31,7 +31,7 @@ test("a host's local engine comes and goes in a paired computer's open provider 
 	});
 	await new Promise<void>(resolve => engine.listen(0, "127.0.0.1", resolve));
 	const { port } = engine.address() as AddressInfo;
-	const parent = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-local-engines-remote-")));
+	const parent = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "momo-local-engines-remote-")));
 	let host: RemoteInstance | null = null;
 	let client: RemoteInstance | null = null;
 	try {
@@ -39,10 +39,10 @@ test("a host's local engine comes and goes in a paired computer's open provider 
 			language: "en",
 			theme: "light",
 			env: {
-				OMP_GUI_TEST_LOCAL_ENGINES: JSON.stringify([
+				MOMO_TEST_LOCAL_ENGINES: JSON.stringify([
 					{ id: PROVIDER, name: "Stand-in engine", baseUrl: `http://127.0.0.1:${port}/v1` },
 				]),
-				OMP_GUI_TEST_LOCAL_ENGINE_INTERVAL_MS: "400",
+				MOMO_TEST_LOCAL_ENGINE_INTERVAL_MS: "400",
 			},
 		});
 		const clientProfile = await makeRemoteProfile(parent, "a", {

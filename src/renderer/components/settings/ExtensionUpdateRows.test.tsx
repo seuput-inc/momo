@@ -8,7 +8,7 @@ import { parseHTML } from "linkedom";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import builtinPacksManifest from "../../../../resources/omp-builtin/builtin-packs.json";
+import builtinPacksManifest from "../../../../resources/momo-builtin/builtin-packs.json";
 import type { ExtensionRow, ExtensionUpdateState } from "../../../shared/extension-update";
 import { I18nProvider, translate } from "../../lib/i18n";
 import { useExtensionUpdateStore } from "../../stores/extension-update";

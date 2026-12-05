@@ -9,7 +9,7 @@ import { exitApp, fixtureOmp, variants } from "./harness";
 // Preview, keeps versions (C141) and "All visuals"; the user comments on an
 // element (C137/C138), tweaks a CSS variable (C139) and sends both to the
 // composer; `choose` counts only a real click (C143).
-// OMP_GUI_PREVIEW_VISUALIZE_CAPTURES=<dir> keeps the captures.
+// MOMO_PREVIEW_VISUALIZE_CAPTURES=<dir> keeps the captures.
 
 const LABELS = {
 	en: {
@@ -50,7 +50,7 @@ for (const [language, theme] of variants([
 	test(`gui_visualize: versions, element comments, CSS variables, real-click choice (${language}-${theme})`, async () => {
 		test.setTimeout(120_000);
 		const label = LABELS[language];
-		const captures = process.env.OMP_GUI_PREVIEW_VISUALIZE_CAPTURES;
+		const captures = process.env.MOMO_PREVIEW_VISUALIZE_CAPTURES;
 		const profile = await fs.mkdtemp(path.join(os.tmpdir(), "omp-preview-visualize-"));
 		const desktop = path.join(profile, "desktop");
 		const project = path.join(profile, "project");
@@ -66,15 +66,15 @@ for (const [language, theme] of variants([
 		await fs.writeFile(path.join(project, ".env"), "SECRET=1");
 		const env = {
 			...process.env,
-			OMP_GUI_HEADLESS: "1",
+			MOMO_HEADLESS: "1",
 			PI_CODING_AGENT_DIR: agent,
-			OMP_GUI_OMP: await fixtureOmp(profile),
-			OMP_GUI_TEST_RECORD: record,
+			MOMO_OMP: await fixtureOmp(profile),
+			MOMO_TEST_RECORD: record,
 		};
 		Reflect.deleteProperty(env, "ELECTRON_RUN_AS_NODE");
 		const app = await electron.launch({
 			args: [
-				path.resolve(process.env.OMP_GUI_E2E_OUT ?? "out", "main/index.js"),
+				path.resolve(process.env.MOMO_E2E_OUT ?? "out", "main/index.js"),
 				project,
 				`--user-data-dir=${desktop}`,
 			],

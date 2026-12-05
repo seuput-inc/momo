@@ -52,7 +52,7 @@ export const MAX_HOLD_MS = 15 * 60_000;
 const TICKET_STALE_MS = 60_000;
 
 export const WORKERS: Readonly<Partial<Record<SlotKind, { env: string }>>> = {
-	playwright: { env: "OMP_GUI_WORKERS" },
+	playwright: { env: "MOMO_WORKERS" },
 	vitest: { env: "OMP_VITEST_WORKERS" },
 };
 

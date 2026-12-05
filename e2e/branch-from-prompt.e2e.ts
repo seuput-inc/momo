@@ -14,13 +14,13 @@ import { expect, test } from "@playwright/test";
 import { exitApp, launchApp } from "./harness";
 
 test("a branch from a prompt ends before it and puts the prompt in the new tab's composer", async () => {
-	const profile = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-branch-")));
+	const profile = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "momo-branch-")));
 	const project = path.join(profile, "project");
 	const desktop = path.join(profile, "desktop");
 	const agent = path.join(profile, "agent");
 	await Promise.all([fs.mkdir(project), fs.mkdir(desktop), fs.mkdir(agent)]);
 	await fs.writeFile(path.join(desktop, "prefs.json"), JSON.stringify({ language: "en", firstRunComplete: true }));
-	const app = await launchApp({ project, desktop, agent, profile, env: { OMP_GUI_TEST_SESSION_FILES: "1" } });
+	const app = await launchApp({ project, desktop, agent, profile, env: { MOMO_TEST_SESSION_FILES: "1" } });
 	try {
 		const page = await app.firstWindow();
 		await page.waitForFunction(() => window.omp?.rpc != null);

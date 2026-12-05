@@ -12,7 +12,7 @@ import { removeWhenFree } from "./test-folders";
  * it (`omp --mode rpc … -e`, an empty folder, stdin held open) and a loopback server stands in for the `typesafe`
  * provider. With a native `judge` role the host's questions go through stock's own `resolveJudge` to
  * `POST /v1/systemone` and the choice comes back as the verdict; with a prompted `judge` role it reports "not
- * available" and not one request leaves. `OMP_GUI_JUDGE_ASSIST=0` (the switch off) is read by stock's engine.
+ * available" and not one request leaves. `MOMO_JUDGE_ASSIST=0` (the switch off) is read by stock's engine.
  */
 
 const pair: PagePair = {

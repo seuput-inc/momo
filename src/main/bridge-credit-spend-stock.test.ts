@@ -435,7 +435,7 @@ function ompEnv(isolated: string, fake: string, extra: Record<string, string>): 
 		"CLAUDE_CODE_OAUTH_TOKEN",
 		"OPENROUTER_API_KEY",
 		"TYPESAFE_API_KEY",
-		"OMP_GUI_BRIDGE",
+		"MOMO_BRIDGE",
 	]) {
 		Reflect.deleteProperty(env, key);
 	}
@@ -448,7 +448,7 @@ function runProbe(fake: string, scenario: Scenario, home?: string): Promise<Prob
 	const { cli, bridge } = stage(isolated);
 	const env = ompEnv(isolated, fake, {
 		// The switch as main passes it at spawn (omp-launch.ts `sessionEnv`), never this test run's own.
-		OMP_GUI_CREDIT_SPEND: scenario.mode === "on" ? "1" : "0",
+		MOMO_CREDIT_SPEND: scenario.mode === "on" ? "1" : "0",
 		MOMO_CREDIT_SCENARIO: JSON.stringify(scenario),
 	});
 	const args = [
@@ -706,7 +706,7 @@ describe.skipIf(!existsSync(INSTALLED_OMP))("credit spend on the installed omp",
 				expect(off).toContain("Credit use setting is off");
 			}
 			received.length = 0;
-			// A scheduled run's usage: the same extension writes stock's tally where `OMP_GUI_RUN_USAGE` says.
+			// A scheduled run's usage: the same extension writes stock's tally where `MOMO_RUN_USAGE` says.
 			const usageFile = join(home, "run.usage.json");
 			const on = await runPrint(base, home, model, true, PRINT_RUN, { [RUN_USAGE_ENV]: usageFile });
 			expect(posts(), on.slice(-800)).toEqual(["spent"]);

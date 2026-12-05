@@ -42,7 +42,7 @@ async function lanes(page: Page): Promise<{ steering: string[]; followUp: string
 
 test("@smoke a message sent while a turn runs steers it from Enter, the Send button, the send chord and the retired follow-up chord", async () => {
 	test.setTimeout(90_000);
-	const profile = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-steer-send-")));
+	const profile = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "momo-steer-send-")));
 	const desktop = path.join(profile, "desktop");
 	const agent = path.join(profile, "agent");
 	const project = path.join(profile, "project");
@@ -55,7 +55,7 @@ test("@smoke a message sent while a turn runs steers it from Enter, the Send but
 		agent,
 		profile,
 		env: {
-			OMP_GUI_TEST_RECORD: record,
+			MOMO_TEST_RECORD: record,
 		},
 	});
 	const page = await app.firstWindow();
@@ -128,7 +128,7 @@ const PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwA
 for (const language of ["en", "ko"] as const) {
 	test(`a picture sent as a steer shows in the queue popover, and a picture-only steer reads in the interface language (${language})`, async () => {
 		test.setTimeout(90_000);
-		const profile = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-steer-image-")));
+		const profile = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "momo-steer-image-")));
 		const desktop = path.join(profile, "desktop");
 		const agent = path.join(profile, "agent");
 		const project = path.join(profile, "project");
@@ -198,7 +198,7 @@ for (const language of ["en", "ko"] as const) {
 
 test("queued messages sit in one toolbar pill: the transcript and the composer never move, the popover lists both lanes, Steer now and Edit work from it", async () => {
 	test.setTimeout(150_000);
-	const profile = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-queue-pill-")));
+	const profile = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "momo-queue-pill-")));
 	const desktop = path.join(profile, "desktop");
 	const agent = path.join(profile, "agent");
 	const project = path.join(profile, "project");

@@ -1,7 +1,7 @@
 /**
  * Common UI primitives barrel — the momo design system. Usage rules live
  * in each file's header and in README.md (the catalog); every primitive renders in
- * the internal style guide (OMP_GUI_STYLEGUIDE=1).
+ * the internal style guide (MOMO_STYLEGUIDE=1).
  */
 
 export { AsyncSection, type AsyncSectionProps } from "./AsyncSection";

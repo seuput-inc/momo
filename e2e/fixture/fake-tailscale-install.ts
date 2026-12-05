@@ -22,9 +22,9 @@ import {
 } from "./tailscale-scenario";
 
 export interface FixtureTailscale {
-	/** The fake CLI (`OMP_GUI_TAILSCALE`). */
+	/** The fake CLI (`MOMO_TAILSCALE`). */
 	bin: string;
-	/** The "open the Tailscale app" stand-in (`OMP_GUI_TEST_TAILSCALE_OPEN`). */
+	/** The "open the Tailscale app" stand-in (`MOMO_TEST_TAILSCALE_OPEN`). */
 	openApp: string;
 	statePath: string;
 	logPath: string;
@@ -77,8 +77,8 @@ export async function fixtureTailscale(
 		statePath,
 		logPath,
 		env: {
-			OMP_GUI_TAILSCALE: bin,
-			OMP_GUI_TEST_TAILSCALE_OPEN: openApp,
+			MOMO_TAILSCALE: bin,
+			MOMO_TEST_TAILSCALE_OPEN: openApp,
 			FAKE_TAILSCALE_STATE: statePath,
 			FAKE_TAILSCALE_LOG: logPath,
 		},

@@ -12,6 +12,7 @@ import type { SessionInfo } from "../../shared/ipc-types";
 import { I18nProvider, translate } from "../lib/i18n";
 import { combinedTitle } from "../lib/session-title";
 import { useSessionStore } from "../stores/session";
+import * as botHome from "./use-bot-home-name";
 import { useCurrentSessionTitle } from "./use-current-session-title";
 
 const { document, window, Event, HTMLElement, Node } = parseHTML("<html><body></body></html>");
@@ -86,10 +87,19 @@ afterEach(async () => {
 		root.unmount();
 	});
 	container.remove();
+	vi.restoreAllMocks();
 	useSessionStore.getState().reset();
 });
 
 describe("useCurrentSessionTitle", () => {
+	it.each([
+		[null, "Maple · Home"],
+		["Custom", "Custom"],
+	])("names a bot home with session name %s", async (name, expected) => {
+		vi.spyOn(botHome, "useBotHomeName").mockReturnValue("Maple");
+		expect(await titleFor(name, { firstMessage: "shell output" })).toBe(expected);
+	});
+
 	it("falls back to the first prompt, as the sidebar row does", async () => {
 		expect(await titleFor(null, { firstMessage: "Build the Tally app" })).toBe("Build the Tally app");
 	});

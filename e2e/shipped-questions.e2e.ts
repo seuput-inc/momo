@@ -124,7 +124,7 @@ if (shots) {
 					else await expect(page.locator(badge)).toContainText("3", { timeout });
 					await picture("sidebar");
 					await bots.click();
-					await page.locator(`[data-bots-page-row="${bot.id}"]:visible`).click();
+					await page.locator(`[data-bots-page-detail="${bot.id}"]:visible`).click();
 					const needs = page.locator("[data-bot-needs-you]");
 					await expect(needs.getByRole("heading")).toContainText("3", { timeout });
 					await expect(needs).toContainText(release);

@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 
 // Momo updates its ai-memory build only with the app. Upstream's `upgrade` command and anything
 // that fetches upstream releases are deleted from native/memory; a subtree pull brings them back,
-// and this test fails until they are deleted again (see .omp/rules/memory.md, "Merging upstream").
+// and this test fails until they are deleted again (see .momo/rules/memory.md, "Merging upstream").
 const ROOT = join(__dirname, "../../../native/memory");
 const CLI = join(ROOT, "crates/ai-memory-cli");
 

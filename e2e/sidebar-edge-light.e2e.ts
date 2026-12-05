@@ -8,7 +8,7 @@ import { exitApp, launchApp } from "./harness";
 
 // What the running rows' working cue costs (the shared `LiveText`, components.css `.omp-live-text`): each running
 // row's own title shimmers (two transform animations: a masked window and the copy of its words). 16 s of sampling, so it runs with
-// the other performance measurements (OMP_GUI_PERFORMANCE=1), not in every run. Three tabs run in the background
+// the other performance measurements (MOMO_PERFORMANCE=1), not in every run. Three tabs run in the background
 // while a fourth sits idle in front, so the composer's own cue is not part of the number. Measured earlier for the
 // border lights (1100x800, fake omp, mean of 4 s, three runs each): the old left-edge bar 0.3-0.6 % GPU / 0.3-0.4 %
 // renderer; a masked + clipped conic ring per row 1.3-1.7 % GPU; the comet of pills 0.3 % GPU / 0.2-0.3 % renderer.
@@ -31,9 +31,9 @@ async function cpu(app: ElectronApplication, ms: number): Promise<{ renderer: nu
 }
 
 test("three running rows add no visible renderer or GPU cost", async () => {
-	test.skip(process.env.OMP_GUI_PERFORMANCE !== "1", "performance measurement: OMP_GUI_PERFORMANCE=1");
+	test.skip(process.env.MOMO_PERFORMANCE !== "1", "performance measurement: MOMO_PERFORMANCE=1");
 	test.setTimeout(180_000);
-	const profile = await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-edge-light-"));
+	const profile = await fs.mkdtemp(path.join(os.tmpdir(), "momo-edge-light-"));
 	const [project, desktop, agent] = ["project", "desktop", "agent"].map(name => path.join(profile, name));
 	await Promise.all([project, desktop, agent].map(dir => fs.mkdir(dir as string)));
 	await fs.writeFile(

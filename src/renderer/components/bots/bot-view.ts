@@ -19,12 +19,11 @@ import { type SessionPathMatchOptions, sameSessionPath } from "../../../shared/s
 import type { SidebarProjectsState } from "../../../shared/sidebar-projects";
 import type { RowGroup } from "../../../shared/sidebar-rows";
 import { sessionHasContent } from "../../lib/session-title";
-import { webRuntime } from "../../web/runtime";
 import { botPageKey } from "./bot-page";
 
-/** The local owner's chat destination; delivery, schedules and paired views still use `home`. */
+/** The owning host resolves one Home for every viewer. */
 export function botChatHome(bot: Bot): string | null {
-	return !bot.device && !webRuntime() ? (bot.chatHome ?? bot.home) : bot.home;
+	return bot.home;
 }
 
 /** One chat of a bot as its sidebar row reads it. */

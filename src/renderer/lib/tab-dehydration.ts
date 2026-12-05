@@ -8,7 +8,7 @@
  * (`session`, `tabs`, `composer` unsent draft/pictures, `extensionUi`, `subagents` roster).
  *
  * Returning focus to a dehydrated or dirty tab synchronously seeds its cached snapshot preview
- * (honoring `.omp/rules/no-loading-screens.md` — no spinner, no blank frame) and triggers lazy
+ * (honoring `.momo/rules/no-loading-screens.md` — no spinner, no blank frame) and triggers lazy
  * hydration (and sidecar wake via `focusTab`'s routing when `asleep`).
  */
 import type { AgentMessage } from "../../shared/rpc-types";

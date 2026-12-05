@@ -30,14 +30,14 @@ let record: string;
 let errors: string[];
 
 async function launch(language: "en" | "ko"): Promise<void> {
-	profile = await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-desktop-slot-"));
+	profile = await fs.mkdtemp(path.join(os.tmpdir(), "momo-desktop-slot-"));
 	const project = path.join(profile, "project");
 	const desktop = path.join(profile, "desktop");
 	const agent = path.join(profile, "agent");
 	await Promise.all([fs.mkdir(project), fs.mkdir(desktop), fs.mkdir(agent)]);
 	record = path.join(profile, "rpc.jsonl");
 	await fs.writeFile(path.join(desktop, "prefs.json"), JSON.stringify({ language, firstRunComplete: true }));
-	app = await launchApp({ project, desktop, agent, profile, env: { OMP_GUI_TEST_RECORD: record } });
+	app = await launchApp({ project, desktop, agent, profile, env: { MOMO_TEST_RECORD: record } });
 	page = await app.firstWindow();
 	errors = [];
 	page.on("pageerror", error => errors.push(error.message));

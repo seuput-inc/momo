@@ -4,3 +4,5 @@
 *.png binary
 *.icns binary
 *.ico binary
+/.agents/rules symlink=dir
+/.agents/skills symlink=dir

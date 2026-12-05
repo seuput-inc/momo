@@ -3,7 +3,7 @@
  * margin — the running subagents and the todo list here — and shifts the transcript and composer
  * columns left together. It leaves when the pane gets narrow and when the side panel opens; the
  * sidebar's usage block lists every account, grouped by provider. The board's sections, ⌥B and its folds are
- * component-tested (WorkBoard, work-board-focus). Captures go to `OMP_GUI_WORK_BOARD_CAPTURES`
+ * component-tested (WorkBoard, work-board-focus). Captures go to `MOMO_WORK_BOARD_CAPTURES`
  * (default: the test output directory).
  */
 import * as fs from "node:fs/promises";
@@ -43,7 +43,7 @@ async function launch(language: Language, theme: Theme): Promise<Launched> {
 		profile: root,
 		env: {
 			// Stock-shaped session files: the split drag needs saved sessions.
-			OMP_GUI_TEST_SESSION_FILES: "1",
+			MOMO_TEST_SESSION_FILES: "1",
 		},
 	});
 	const page = await app.firstWindow();
@@ -96,7 +96,7 @@ for (const language of variants(["en", "ko"] as const))
 			test.setTimeout(180_000);
 			const text = TEXT[language];
 			const { app, page, root } = await launch(language, theme);
-			const captures = process.env.OMP_GUI_WORK_BOARD_CAPTURES;
+			const captures = process.env.MOMO_WORK_BOARD_CAPTURES;
 			if (captures) await fs.mkdir(captures, { recursive: true });
 			const capture = async (stage: string) => {
 				const file = `work-board-${stage}-${language}-${theme}.png`;
@@ -241,7 +241,7 @@ for (const language of variants(["en", "ko"] as const))
 			test.setTimeout(180_000);
 			const { app, page, root } = await launch(language, theme);
 			try {
-				const captures = process.env.OMP_GUI_WORK_BOARD_CAPTURES;
+				const captures = process.env.MOMO_WORK_BOARD_CAPTURES;
 				if (captures) await fs.mkdir(captures, { recursive: true });
 				const shot = async (stage: string) => {
 					if (captures)
@@ -366,7 +366,7 @@ test("after a session switch in the same tab, the room above the composer follow
 			.map(line => JSON.stringify(line))
 			.join("\n")}\n`,
 	);
-	const app = await launchApp({ project, desktop, agent, profile: root, env: { OMP_GUI_TEST_SESSION_FILES: "1" } });
+	const app = await launchApp({ project, desktop, agent, profile: root, env: { MOMO_TEST_SESSION_FILES: "1" } });
 	try {
 		const page = await app.firstWindow();
 		const errors: string[] = [];

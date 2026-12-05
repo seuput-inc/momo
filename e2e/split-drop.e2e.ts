@@ -10,7 +10,7 @@ import { animationsDone, exitApp, launchApp } from "./harness";
 // take (and only while over the workspace), a chip with the session title
 // follows the cursor, and dropping splits on that side.
 test("dragging a session previews and splits on the hovered side", async () => {
-	const profile = await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-split-drop-"));
+	const profile = await fs.mkdtemp(path.join(os.tmpdir(), "momo-split-drop-"));
 	const project = path.join(profile, "project");
 	const desktop = path.join(profile, "desktop");
 	const agent = path.join(profile, "agent");
@@ -23,7 +23,7 @@ test("dragging a session previews and splits on the hovered side", async () => {
 		agent,
 		profile,
 		env: {
-			OMP_GUI_TEST_RECORD: recordFile,
+			MOMO_TEST_RECORD: recordFile,
 		},
 	});
 	try {
@@ -198,7 +198,7 @@ test("dragging a session previews and splits on the hovered side", async () => {
 			return target;
 		};
 		const capture = async (layout: string) => {
-			const directory = process.env.OMP_GUI_SPLIT_SCREENSHOTS;
+			const directory = process.env.MOMO_SPLIT_SCREENSHOTS;
 			if (!directory) return;
 			await fs.mkdir(directory, { recursive: true });
 			// Select real named themes: changing only data-theme leaves the

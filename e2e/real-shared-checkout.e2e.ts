@@ -7,7 +7,7 @@ import type { Page } from "playwright";
 import { exitApp, launchApp } from "./harness";
 import { field, realOmpProfile, spentIn } from "./real-omp";
 
-// Explicit opt-in (OMP_GUI_REAL_WORK=1): spends a few turns of two concurrent sessions per run on the user's
+// Explicit opt-in (MOMO_REAL_WORK=1): spends a few turns of two concurrent sessions per run on the user's
 // `smol` model in a private disposable profile. Two real stock omp sessions share ONE git checkout (a tiny JS
 // project) and are sent two tasks in the same instant (the baseline is /tmp/shared-checkout-measure/RESULTS.md: one
 // session's work landed in the other's commit in 3 of 9 runs):
@@ -460,7 +460,7 @@ for (const scenario of SCENARIOS) {
 	for (const variant of VARIANTS) {
 		for (let run = 1; run <= RUNS; run++) {
 			test(`${scenario.name}: ${variant.name} run ${run}`, async () => {
-				test.skip(process.env.OMP_GUI_REAL_WORK !== "1", "Opt-in model audit");
+				test.skip(process.env.MOMO_REAL_WORK !== "1", "Opt-in model audit");
 				test.setTimeout(720_000);
 				const real = await realOmpProfile({ launchProfiles: {}, ...variant.prefs });
 				// Under the home dir, not the temp dir: macOS reaches the temp dir through a symlink (/var → /private/var), and
@@ -483,7 +483,7 @@ for (const scenario of SCENARIOS) {
 					desktop: real.desktop,
 					agent: real.agent,
 					profile: real.profile,
-					env: { ...real.env, OMP_GUI_OMP: undefined },
+					env: { ...real.env, MOMO_OMP: undefined },
 				});
 				let record: Record<string, unknown> = { scenario: scenario.name, variant: variant.name, run };
 				try {

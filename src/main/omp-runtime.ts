@@ -2,7 +2,7 @@
  * The user's installed omp CLI. The GUI drives the system omp (so `omp update`
  * reaches the GUI directly) instead of bundling an agent build.
  *
- * Resolution: `OMP_GUI_OMP` (dev/test override), then every PATH entry — the
+ * Resolution: `MOMO_OMP` (dev/test override), then every PATH entry — the
  * inherited PATH merged with the login-shell PATH, because a Finder-launched
  * app inherits launchd's bare PATH — then the well-known install locations.
  * The npm/bun build of omp is a `#!/usr/bin/env bun` script, so every spawn
@@ -301,24 +301,35 @@ function runOmp(
 	return promise;
 }
 
-/** Find omp among the lookup's candidates (`resolveOmpAmong`); the override, when set, is the only candidate. */
-export async function resolveOmp(): Promise<OmpResolution> {
-	const basePath = await spawnPath();
-	const override = process.env.OMP_GUI_OMP;
-	const candidates = override
+function installedCandidates(basePath: string): string[] {
+	const override = process.env.MOMO_OMP;
+	return override
 		? existsSync(override)
 			? [override]
 			: []
 		: ompCandidates(basePath, homedir(), process.platform).filter(file => isExecutableFile(file, process.platform));
-	const resolution = await resolveOmpAmong(candidates, basePath);
-	if (resolution) return resolution;
+}
+
+function missingOmp(): Extract<OmpResolution, { ok: false }> {
+	const override = process.env.MOMO_OMP;
 	return override
 		? {
 				ok: false,
-				error: `OMP_GUI_OMP points at a missing file (${override}).`,
+				error: `MOMO_OMP points at a missing file (${override}).`,
 				reason: { kind: "override-missing", path: override },
 			}
 		: { ok: false, error: `omp not found. ${INSTALL_HINT}`, reason: { kind: "not-found" } };
+}
+
+/** Accountless machine setup can report the installed path without running an unknown launcher for its version. */
+export async function installedOmpPresence() {
+	const [bin] = installedCandidates(await spawnPath());
+	return bin ? { ok: true as const, runtime: { bin } } : missingOmp();
+}
+
+export async function resolveOmp(): Promise<OmpResolution> {
+	const basePath = await spawnPath();
+	return (await resolveOmpAmong(installedCandidates(basePath), basePath)) ?? missingOmp();
 }
 
 /** Skip consecutive standalone binaries in one request. Do not open candidates after the first package launcher. */

@@ -316,7 +316,7 @@ export interface HubInstanceHandler {
 	lost(error: CoreError): void;
 }
 
-/** Per-call timing of main's blocked waits, for the ledger's measurement (`OMP_GUI_HUB_STATS=1` logs it). */
+/** Per-call timing of main's blocked waits, for the ledger's measurement (`MOMO_HUB_STATS=1` logs it). */
 export interface HubStats {
 	calls: number;
 	/** Every wait's duration in microseconds, in order (kept only while measuring). */
@@ -400,7 +400,7 @@ export class Hub {
 	 */
 	readonly #gaveUp = new Map<number, { method: string; at: number }>();
 	readonly stats: HubStats = { calls: 0, waitsUs: [], totalUs: 0, methods: new Map() };
-	measuring = process.env.OMP_GUI_HUB_STATS === "1";
+	measuring = process.env.MOMO_HUB_STATS === "1";
 	/** Where the hub listens: the running core's, or a test's that nobody answers. */
 	readonly #endpoint: () => { address: string; token: string; generation: number };
 
@@ -784,7 +784,7 @@ function noQuestions(q: string): never {
 	throw new Error(`these rules ask nothing (${q})`);
 }
 
-/** One minute of main's blocked waits on the hub, for the ledger's measurement (`OMP_GUI_HUB_STATS=1`). */
+/** One minute of main's blocked waits on the hub, for the ledger's measurement (`MOMO_HUB_STATS=1`). */
 export interface HubMinute {
 	calls: number;
 	waits: number;

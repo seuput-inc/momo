@@ -15,7 +15,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { isFormalRequest } from "../../../resources/gui-bridge/modes/formal-hint-core";
-import config from "../../../resources/omp-builtin/interfaces/interfaces-config.json";
+import config from "../../../resources/momo-builtin/interfaces/interfaces-config.json";
 import { ompPackageRoot, systemOmp } from "../omp-runtime";
 import { stockFixtureEnv, stopOmpDaemon } from "../test-bridge-probe";
 import { removeWhenFree } from "../test-folders";
@@ -27,7 +27,7 @@ interface Probe {
 	invoked: string[];
 }
 
-const BUILTIN = path.join(__dirname, "../../../resources/omp-builtin");
+const BUILTIN = path.join(__dirname, "../../../resources/momo-builtin");
 const PACK = path.join(BUILTIN, "interfaces");
 const READ = ["skill://better-interface", "skill://interface-review/scope-resolution.md"];
 const stock = await systemOmp();

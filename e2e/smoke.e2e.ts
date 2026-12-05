@@ -9,7 +9,7 @@ import { exitApp, launchApp, pressShortcutUntilVisible } from "./harness";
 // socket (a named pipe on Windows), a new tab, one prompt round-trip, and the
 // settings window.
 test("@smoke app boots on omp, connects the bridge, opens a tab, answers a prompt, opens settings", async () => {
-	const profile = await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-smoke-"));
+	const profile = await fs.mkdtemp(path.join(os.tmpdir(), "momo-smoke-"));
 	const project = path.join(profile, "project");
 	const desktop = path.join(profile, "desktop");
 	const agent = path.join(profile, "agent");

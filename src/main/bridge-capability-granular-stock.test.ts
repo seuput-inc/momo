@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { afterAll, describe, expect, it } from "vitest";
+import { guiEnvNames } from "../../scripts/gui-env";
 import { GuiBridgeClient, newBridgeAddress, removeBridgeAddress } from "./bridge-client";
 import {
 	configDirName,
@@ -15,7 +16,7 @@ import {
 
 /**
  * On the installed omp, as a newer omp that dropped two internals: an AgentSession member (hidden from the probe,
- * `OMP_GUI_BRIDGE_PROBE_HIDE`) and a stock export (gone from the bridge copy's one-line adapter too, so Bun's linker
+ * `MOMO_BRIDGE_PROBE_HIDE`) and a stock export (gone from the bridge copy's one-line adapter too, so Bun's linker
  * sees it missing). The bridge refuses only the two actions that use them; the other actions of the same areas answer.
  * omp 19 dropped `abortHandoff`/`isGeneratingHandoff` while every composer method shared one id, and ten composer
  * actions and the relaunch resume went dark at once; an area that linked a vanished export lost all its methods.
@@ -54,10 +55,10 @@ describe.skipIf(!existsSync(omp))("one missing omp internal, on stock omp", () =
 		};
 		for (const key of ["ELECTRON_RUN_AS_NODE", "ANTHROPIC_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_OAUTH_TOKEN"])
 			Reflect.deleteProperty(env, key);
-		for (const key of Object.keys(env)) if (key.startsWith("OMP_GUI_")) Reflect.deleteProperty(env, key);
+		for (const key of guiEnvNames) Reflect.deleteProperty(env, key);
 		withoutAwsCredentials(env, isolated);
-		env.OMP_GUI_BRIDGE = address;
-		env.OMP_GUI_BRIDGE_PROBE_HIDE = `${HIDDEN},${GONE}`;
+		env.MOMO_BRIDGE = address;
+		env.MOMO_BRIDGE_PROBE_HIDE = `${HIDDEN},${GONE}`;
 		// The bridge beside the test's own adapter for the completions module, which no longer has the export.
 		const bridgeCopy = join(isolated, "bridge");
 		cpSync(resolve("resources/gui-bridge"), bridgeCopy, { recursive: true });

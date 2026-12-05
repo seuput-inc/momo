@@ -74,7 +74,7 @@ test("agent editor and template gallery write definitions omp discovers", async 
 			JSON.stringify({ language, launchProfiles: { [project]: { noExtensions: true, noRules: true } } }),
 		);
 	await writePrefs("en");
-	const app = await launchApp({ project, desktop, agent, profile, env: { OMP_GUI_OMP: undefined } });
+	const app = await launchApp({ project, desktop, agent, profile, env: { MOMO_OMP: undefined } });
 	const page = await app.firstWindow();
 	const errors: string[] = [];
 	page.on("pageerror", error => errors.push(error.message));

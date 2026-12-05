@@ -1,6 +1,6 @@
 /**
- * Opt-in captures of the side panel and the views it no longer holds (`OMP_GUI_PANEL_COMPRESS_SHOTS=<dir>`, optional
- * `OMP_GUI_PANEL_COMPRESS_LABEL=<prefix>`), on the dev harness (`vite.harness.config.ts`) in a wide desktop window ×
+ * Opt-in captures of the side panel and the views it no longer holds (`MOMO_PANEL_COMPRESS_SHOTS=<dir>`, optional
+ * `MOMO_PANEL_COMPRESS_LABEL=<prefix>`), on the dev harness (`vite.harness.config.ts`) in a wide desktop window ×
  * light/dark × en/ko: the panel with its header (and, where it still has one, the ⋮ View options list open), then
  * each secondary view where it lives: in the panel before, in its sheet (Background tasks, Session tree, Logs, Work
  * tree) or its new home (Memory → Settings › Memory) after. Writes `<label>-<view>-<theme>-<lang>.png`.
@@ -12,8 +12,8 @@ import * as path from "node:path";
 import { type Browser, chromium, expect, type Page, test } from "@playwright/test";
 import { createServer, type ViteDevServer } from "vite";
 
-const SHOTS = process.env.OMP_GUI_PANEL_COMPRESS_SHOTS;
-const LABEL = process.env.OMP_GUI_PANEL_COMPRESS_LABEL ?? "after";
+const SHOTS = process.env.MOMO_PANEL_COMPRESS_SHOTS;
+const LABEL = process.env.MOMO_PANEL_COMPRESS_LABEL ?? "after";
 
 let server: ViteDevServer | undefined;
 let origin = "";

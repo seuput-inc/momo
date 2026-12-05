@@ -289,7 +289,7 @@ fn desktop_away_from(forced: Option<&str>, native: Option<bool>) -> Value {
 }
 
 fn desktop_away() -> Value {
-    let forced = std::env::var("OMP_GUI_TEST_DESKTOP_AWAY").ok();
+    let forced = std::env::var("MOMO_TEST_DESKTOP_AWAY").ok();
     desktop_away_from(forced.as_deref(), power::desktop_away())
 }
 

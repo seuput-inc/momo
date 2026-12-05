@@ -46,10 +46,7 @@ const CLOSE_POLICY = 1008;
 const CLOSE_TOO_BIG = 1009;
 const CLOSE_RATE_LIMITED = 4429;
 
-const device = (
-	deviceId: string,
-	grants: readonly WebPermission[] = WEB_PERMISSIONS.filter(p => p !== "pairing-admin"),
-): WebDevice => ({
+const device = (deviceId: string, grants: readonly WebPermission[] = WEB_PERMISSIONS): WebDevice => ({
 	deviceId,
 	name: "Phone",
 	userAgent: "UA",
@@ -422,10 +419,10 @@ describe("channel policy and grants", () => {
 		return r.socket.sent.slice(before)[0];
 	}
 
-	it("refuses unknown channels, push channels, the pairing boundary and the wrong direction", async () => {
+	it("refuses unknown channels, push channels, a window-bound boundary and the wrong direction", async () => {
 		const r = await rig();
 		const refused = { t: "res", id: 1, ok: false, e: { code: "web_forbidden" } };
-		for (const channel of ["nope:nothing", IPC_EVENTS.EVENTS_BATCH, WEB_DEVICES_LIST]) {
+		for (const channel of ["nope:nothing", IPC_EVENTS.EVENTS_BATCH, IPC_COMMANDS.UPDATER_LOCAL_BUILD]) {
 			expect(await call(r, channel), channel).toMatchObject(refused);
 		}
 		// RUNTIME_ERROR_REPORT is a send channel; SESSIONS_LIST is an invoke channel.
@@ -471,7 +468,7 @@ describe("channel policy and grants", () => {
 
 	it("runs a notebook kernel (code on this computer) only for a device that holds workspace", async () => {
 		const start = ["tab-active", { action: "start", path: "a.ipynb" }];
-		const without = await rig({ grants: WEB_PERMISSIONS.filter(p => p !== "workspace" && p !== "pairing-admin") });
+		const without = await rig({ grants: WEB_PERMISSIONS.filter(p => p !== "workspace") });
 		await without.frame({ t: "inv", id: 1, ch: "notebook:request", a: start });
 		await without.settle();
 		expect(without.socket.frames("res").at(-1)).toMatchObject({ id: 1, ok: false, e: { code: "web_forbidden" } });
@@ -487,7 +484,7 @@ describe("channel policy and grants", () => {
 		const request = [
 			{ request: { action: "trust", path: "README.md", digest: "a".repeat(64) }, tabId: "tab-active" },
 		];
-		for (const grants of [["device-self"], WEB_PERMISSIONS.filter(p => p !== "workspace" && p !== "pairing-admin")]) {
+		for (const grants of [["device-self"], WEB_PERMISSIONS.filter(p => p !== "workspace")]) {
 			const without = await rig({ grants: grants as (typeof WEB_PERMISSIONS)[number][] });
 			await without.frame({ t: "inv", id: 1, ch: "fs:format", a: request });
 			await without.settle();
@@ -597,7 +594,7 @@ describe("channel policy and grants", () => {
 			if (policy.dir === "invoke") expect(allowed, channel).toMatchObject({ t: "res", ok: true });
 			else expect(only.send, channel).toHaveBeenCalledOnce();
 			const without = await rig({
-				grants: WEB_PERMISSIONS.filter(p => p !== policy.permission && p !== "pairing-admin"),
+				grants: WEB_PERMISSIONS.filter(p => p !== policy.permission),
 			});
 			const refused = await call(without, channel, policy.dir === "invoke" ? "inv" : "snd");
 			if (policy.dir === "invoke")
@@ -615,12 +612,16 @@ describe("channel policy and grants", () => {
 		expect(r.invoke).not.toHaveBeenCalled();
 	});
 
-	it("never serves pairing-admin, even to a device that somehow holds it", async () => {
-		const r = await rig({ grants: ["pairing-admin", "workspace"] });
-		expect(await call(r, WEB_DEVICES_LIST)).toMatchObject({ ok: false, e: { code: "web_forbidden" } });
+	it("serves pairing administration to a device with the default grants and refuses one a person narrowed (item 216)", async () => {
+		const owner = await rig();
+		expect(await call(owner, WEB_DEVICES_LIST)).toMatchObject({ t: "res", ok: true });
+		expect(owner.invoke).toHaveBeenCalledOnce();
+		const narrowed = await rig({ grants: ["workspace", "device-self"] });
+		expect(await call(narrowed, WEB_DEVICES_LIST)).toMatchObject({ ok: false, e: { code: "web_forbidden" } });
+		expect(narrowed.invoke).not.toHaveBeenCalled();
+		// The project host selection stays a desktop window's (a `boundary`), whatever the device holds.
 		for (const channel of [IPC_COMMANDS.WSL_PROJECT_GET, IPC_COMMANDS.WSL_PROJECT_SET])
-			expect(await call(r, channel)).toMatchObject({ ok: false, e: { code: "web_forbidden" } });
-		expect(r.invoke).not.toHaveBeenCalled();
+			expect(await call(owner, channel)).toMatchObject({ ok: false, e: { code: "web_forbidden" } });
 	});
 
 	it("serves a web-only channel with the device's context and its own permission", async () => {
@@ -666,14 +667,19 @@ describe("channel policy and grants", () => {
 		expect(keyed).toMatchObject({ ok: true, v: "secret-value" });
 	});
 
-	it("keeps Mobile web settings for the computer", async () => {
-		const r = await rig();
-		const refused = await call(r, IPC_COMMANDS.PREFS_SET);
-		expect(refused).toMatchObject({ ok: true });
-		await r.frame({ t: "inv", id: 4, ch: IPC_COMMANDS.PREFS_SET, a: [{ key: "mobileWeb.enabled", value: false }] });
-		await r.settle();
-		expect(r.socket.frames("res").at(-1)).toMatchObject({ id: 4, ok: false, e: { code: "web_forbidden" } });
-		expect(r.invoke).toHaveBeenCalledOnce();
+	it("lets a device write Mobile web settings only while it holds pairing-admin (item 216)", async () => {
+		const mobileWeb = [{ key: "mobileWeb.enabled", value: false }];
+		const owner = await rig();
+		await owner.frame({ t: "inv", id: 4, ch: IPC_COMMANDS.PREFS_SET, a: mobileWeb });
+		await owner.settle();
+		expect(owner.socket.frames("res").at(-1)).toMatchObject({ id: 4, ok: true });
+		expect(owner.invoke).toHaveBeenCalledOnce();
+		const narrowed = await rig({ grants: WEB_PERMISSIONS.filter(p => p !== "pairing-admin") });
+		expect(await call(narrowed, IPC_COMMANDS.PREFS_SET)).toMatchObject({ ok: true });
+		await narrowed.frame({ t: "inv", id: 4, ch: IPC_COMMANDS.PREFS_SET, a: mobileWeb });
+		await narrowed.settle();
+		expect(narrowed.socket.frames("res").at(-1)).toMatchObject({ id: 4, ok: false, e: { code: "web_forbidden" } });
+		expect(narrowed.invoke).toHaveBeenCalledOnce();
 	});
 });
 

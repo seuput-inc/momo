@@ -13,7 +13,7 @@ interface ReadingAnchor {
 
 test("streaming with 50k history preserves the reading anchor, supports five tasks, and recovers a draft after restart", async () => {
 	test.setTimeout(180_000);
-	const profile = await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-runtime-"));
+	const profile = await fs.mkdtemp(path.join(os.tmpdir(), "momo-runtime-"));
 	const desktop = path.join(profile, "desktop"),
 		agent = path.join(profile, "agent"),
 		project = path.join(profile, "project");
@@ -25,7 +25,7 @@ test("streaming with 50k history preserves the reading anchor, supports five tas
 		agent,
 		profile,
 		env: {
-			OMP_GUI_TEST_HISTORY: "50000",
+			MOMO_TEST_HISTORY: "50000",
 		},
 	});
 	const page = await app.firstWindow();
@@ -162,7 +162,7 @@ test("streaming with 50k history preserves the reading anchor, supports five tas
 			await expect(page.locator("[data-transcript-kind]").first()).toBeVisible();
 		}
 		const switchMs: number[] = [];
-		const profiler = process.env.OMP_GUI_PROFILE === "1" ? await page.context().newCDPSession(page) : null;
+		const profiler = process.env.MOMO_PROFILE === "1" ? await page.context().newCDPSession(page) : null;
 		if (profiler) {
 			await profiler.send("Profiler.enable");
 			await profiler.send("Profiler.start");

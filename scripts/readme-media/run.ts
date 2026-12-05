@@ -27,11 +27,11 @@ const args = ["test", "-c", "scripts/readme-media/playwright.config.ts", ...file
 // A Playwright slot is held already when this runs under `bun run locked` (the env var lists the kinds held, `1` is the old single lock).
 const held = /(^|,)(1|playwright)(,|$)/.test(process.env.MOMO_BUILD_LOCK_HELD ?? "");
 const result = held
-	? spawnSync(playwright, args, { cwd: ROOT, stdio: "inherit", env: { ...process.env, OMP_GUI_HEADLESS: "1" } })
+	? spawnSync(playwright, args, { cwd: ROOT, stdio: "inherit", env: { ...process.env, MOMO_HEADLESS: "1" } })
 	: spawnSync("bun", ["scripts/build-lock.ts", playwright, ...args], {
 			cwd: ROOT,
 			stdio: "inherit",
-			env: { ...process.env, OMP_GUI_HEADLESS: "1" },
+			env: { ...process.env, MOMO_HEADLESS: "1" },
 		});
 if (result.status !== 0) process.exit(result.status ?? 1);
 encodeAll();

@@ -19,7 +19,7 @@ let record: string;
 let errors: string[];
 
 test.beforeEach(async () => {
-	profile = await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-agent-mail-"));
+	profile = await fs.mkdtemp(path.join(os.tmpdir(), "momo-agent-mail-"));
 	const project = path.join(profile, "project");
 	const desktop = path.join(profile, "desktop");
 	const agent = path.join(profile, "agent");
@@ -31,7 +31,7 @@ test.beforeEach(async () => {
 		desktop,
 		agent,
 		profile,
-		env: { OMP_GUI_HEADLESS: "1", OMP_GUI_TEST_RECORD: record },
+		env: { MOMO_HEADLESS: "1", MOMO_TEST_RECORD: record },
 	});
 	page = await app.firstWindow();
 	errors = [];
@@ -190,7 +190,7 @@ test("a report repeated after a relaunch arrives once: the receiver's journal is
 	// Windows will not remove a folder a process works in.
 	await exitApp(app);
 	await fs.rm(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
-	profile = await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-agent-mail-relaunch-"));
+	profile = await fs.mkdtemp(path.join(os.tmpdir(), "momo-agent-mail-relaunch-"));
 	const relaunchProfile = await makeRemoteProfile(profile, "one", {
 		language: "en",
 		theme: "light",

@@ -4,6 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from "vitest";
 import type { Bot, BotsRequest, BotsState, Item } from "../../../shared/bots";
 import { useChatInspector } from "../../hooks/use-chat-inspector";
+import { useCurrentSessionTitle } from "../../hooks/use-current-session-title";
 import { I18nProvider } from "../../lib/i18n";
 import { TabRuntimeProvider } from "../../lib/tab-runtime-provider";
 import { useBotsStore } from "../../stores/bots";
@@ -13,6 +14,7 @@ import { useUiStore } from "../../stores/ui";
 import { BotToolCard } from "../chat/bots/BotCards";
 import { PanelToggle } from "../layout/PanelToggle";
 import { BotInspectorHome } from "./BotActivity";
+import { BotsPage } from "./BotsPage";
 import { itemPlace, panelItemsOwner, showBotItemInPanel } from "./items/item-place";
 import { useItemsUi } from "./items/item-store";
 
@@ -256,4 +258,52 @@ describe("the bot chat's item chip", () => {
 		expect(useUiStore.getState()).toMatchObject({ panelVisible: true, panelTab: "bot-home" });
 		expect(useItemsUi.getState().open[panelItemsOwner(bot)]).toBe(itemPlace(bot.id, undefined, "ask-3"));
 	});
+});
+
+function HomeTitle() {
+	return <h1>{useCurrentSessionTitle().title}</h1>;
+}
+
+it("names an unindexed Home in the title bar and opens it directly from the Bots list", async () => {
+	const open = vi.spyOn(useTabsStore.getState(), "openTab").mockResolvedValue(botTab.id);
+	try {
+		await act(async () =>
+			root.render(
+				<I18nProvider>
+					<HomeTitle />
+					<BotsPage />
+					<BotToolCard
+						kind="botOffers"
+						toolName="momo_bot"
+						args={{ name: bot.name }}
+						result={null}
+						failed={false}
+					/>
+					<BotToolCard
+						kind="botRequests"
+						toolName="momo_session_send"
+						args={{ session: "bot:Maple" }}
+						result={null}
+						failed={false}
+					/>
+				</I18nProvider>,
+			),
+		);
+		expect(document.querySelector("h1")?.textContent).toBe("Maple · Home");
+		await click('[data-bots-page-row="maple"]');
+		for (const [group, text] of [
+			["botOffers", "Maple"],
+			["botRequests", "Maple"],
+		]) {
+			const button = [...document.querySelectorAll(`[data-bot-card="${group}"] button`)].find(b =>
+				b.textContent?.includes(text),
+			);
+			expect(button).toBeDefined();
+			await act(async () => (button as HTMLButtonElement).click());
+		}
+		expect(open).toHaveBeenCalledTimes(3);
+		expect(open).toHaveBeenCalledWith({ cwd: bot.folder, localBot: bot.id, botHome: { id: bot.id, rotate: false } });
+	} finally {
+		open.mockRestore();
+	}
 });

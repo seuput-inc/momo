@@ -16,13 +16,13 @@ import { createServer, type ViteDevServer } from "vite";
 import { closeBrowser, hitSizes, launchBrowser, variants } from "./harness";
 
 // The side panels on a phone (mobile web, design §7) in Chromium device emulation (a tablet and WebKit with
-// OMP_GUI_VARIANTS=1), on the dev harness (src/renderer/dev-harness): the Preview as streamed frames with touch
+// MOMO_VARIANTS=1), on the dev harness (src/renderer/dev-harness): the Preview as streamed frames with touch
 // and the soft keyboard field; the Terminal's touch-sized key bar; Changes and Files as a list and then one item.
 // The page's dialogs, the text size, the size-lease banner and Changes polling only while on screen are
-// component-tested (PreviewStreamView, TerminalPanel, RepositoryChanges). OMP_GUI_MOBILE_PANELS=<dir> also
+// component-tested (PreviewStreamView, TerminalPanel, RepositoryChanges). MOMO_MOBILE_PANELS=<dir> also
 // writes the light/dark × en/ko captures.
 
-const captures = process.env.OMP_GUI_MOBILE_PANELS;
+const captures = process.env.MOMO_MOBILE_PANELS;
 
 // A cold Vite dev server can reload once while it optimizes dependencies; a second try is that, not a flake.
 test.describe.configure({ retries: 1 });
@@ -160,7 +160,7 @@ async function calls(page: Page, channel: string): Promise<Recorded[][]> {
 	);
 }
 
-// The default run keeps Chromium on a phone; the tablet and WebKit run with OMP_GUI_VARIANTS=1.
+// The default run keeps Chromium on a phone; the tablet and WebKit run with MOMO_VARIANTS=1.
 for (const { engine, device } of variants(
 	ENGINES.flatMap(engine => DEVICES.map(device => ({ engine, device }))),
 	({ engine, device }) => engine.name === "chromium" && device.phone,
@@ -335,7 +335,7 @@ for (const { engine, device } of variants(
 			await page.context().close();
 		});
 
-		// Registered only with OMP_GUI_MOBILE_PANELS=<dir>: a capture asserts nothing the tests above do not.
+		// Registered only with MOMO_MOBILE_PANELS=<dir>: a capture asserts nothing the tests above do not.
 		for (const theme of captures ? (["light", "dark"] as const) : []) {
 			for (const lang of ["en", "ko"] as const) {
 				test(`captures: ${theme} ${lang}`, async () => {

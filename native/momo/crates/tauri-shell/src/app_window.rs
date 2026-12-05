@@ -69,7 +69,7 @@ enum Presence {
     Behind,
 }
 
-/// The `win.op` that first shows a window: none for one that comes back in the tray. A test run (`OMP_GUI_HEADLESS`)
+/// The `win.op` that first shows a window: none for one that comes back in the tray. A test run (`MOMO_HEADLESS`)
 /// never takes the focus.
 fn first_show(presence: Option<Presence>, headless: bool) -> Option<&'static str> {
     match presence {
@@ -349,7 +349,7 @@ pub fn page_url(wc: u64, url: &str) -> String {
 }
 
 fn headless() -> bool {
-    std::env::var("OMP_GUI_HEADLESS").as_deref() == Ok("1")
+    std::env::var("MOMO_HEADLESS").as_deref() == Ok("1")
 }
 
 fn show_window(win: u64, op: &'static str) {

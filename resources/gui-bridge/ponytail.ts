@@ -9,8 +9,7 @@ import { parseFrontmatter } from "./omp/pi-utils";
 import { type JournalEntry, registerPromptSection } from "./prompt-sections";
 
 const providerId = "momo-ponytail";
-const dir =
-	process.env.OMP_GUI_PONYTAIL_DIR || fileURLToPath(new URL("../omp-builtin/ponytail/skills", import.meta.url));
+const dir = process.env.MOMO_PONYTAIL_DIR || fileURLToPath(new URL("../momo-builtin/ponytail/skills", import.meta.url));
 const skillFile = join(dir, "ponytail", "SKILL.md");
 const modeEntry = "ponytail-mode";
 type Level = "lite" | "full" | "ultra" | "off";

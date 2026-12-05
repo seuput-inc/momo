@@ -8,7 +8,7 @@ import type { ToolOutcome } from "../agent-control/service";
 import { nativeBinPath } from "../native-bin";
 import type { TabActivity } from "../sidecar-pool";
 import type { ControlBackend, OutsideCaller } from "./backend";
-import { controlEnvFor } from "./env";
+import { controlEnv } from "./env";
 import { type ControlSocketHandle, startControlSocket } from "./index";
 
 // The `momo` CLI (Rust, native/momo/crates/cli) against main's own control socket: what a script sees (output,
@@ -73,7 +73,7 @@ describe("momo CLI", () => {
 	function momo(dir: string, args: string[], options: { env?: NodeJS.ProcessEnv; stdin?: string } = {}) {
 		const env: NodeJS.ProcessEnv = { ...process.env, MOMO_CONTROL_DIR: dir, ...options.env };
 		// A test run from inside an Momo session must never reach that app.
-		for (const name of ["MOMO_CLI_COMMAND", "MOMO_SOCKET", "MOMO_CALLER", "MOMO_CONTROL_OFF"])
+		for (const name of ["MOMO_CLI_COMMAND", "MOMO_SOCKET", "MOMO_CALLER"])
 			if (options.env?.[name] === undefined) delete env[name];
 		const { promise, resolve, reject } = Promise.withResolvers<Run>();
 		const child = spawn(env.MOMO_CLI_COMMAND ?? binary, args, {
@@ -101,7 +101,7 @@ describe("momo CLI", () => {
 		const { dir } = await start();
 		const isolated = join(userData, "accounts", "antigravity", "acc-1");
 		mkdirSync(isolated, { recursive: true });
-		const env = { ...controlEnvFor(false), HOME: isolated, USERPROFILE: isolated };
+		const env = { ...controlEnv(), HOME: isolated, USERPROFILE: isolated };
 		expect((await momo(dir, ["app", "sidebar.projects"], { env })).code).toBe(0);
 		expect(backend.calls[0]?.args).toEqual({ action: "sidebar.projects" });
 		const legacy = await momo(dir, ["app", "sidebar.projects"], {
@@ -183,12 +183,22 @@ describe("momo CLI", () => {
 		expect(run.stderr).toContain("not running");
 	});
 
-	it("refuses to run in a session Momo hosts for another device", async () => {
+	it("runs in a session Momo hosts for a paired computer or the phone page as in a local one (item 216)", async () => {
 		const { dir } = await start();
-		const run = await momo(dir, ["sessions"], { env: { MOMO_CONTROL_OFF: "1" } });
-		expect(run.code).toBe(3);
-		expect(run.stderr).toContain("another device");
-		expect(backend.calls).toEqual([]);
+		// Such a session's env (`controlEnv`, one for every spawn) from an isolated provider home, plus the marker an
+		// older Momo exported: the CLI reads neither as a refusal.
+		const isolated = join(userData, "accounts", "claude", "acc-2");
+		mkdirSync(isolated, { recursive: true });
+		const env = { ...controlEnv(), HOME: isolated, USERPROFILE: isolated, MOMO_CONTROL_OFF: "1" };
+		for (const args of [["sessions"], ["repo", "list"], ["device", "list"]]) {
+			const run = await momo(dir, args, { env });
+			expect({ args, code: run.code, stderr: run.stderr }).toEqual({ args, code: 0, stderr: "" });
+		}
+		expect(backend.calls.map(call => call.tool)).toEqual(["momo_sessions", "momo_app", "momo_app"]);
+		expect(backend.calls.slice(1).map(call => (call.args as { action?: string }).action)).toEqual([
+			"sidebar.projects",
+			"remote.devices",
+		]);
 	});
 
 	it.skipIf(process.platform === "win32")(

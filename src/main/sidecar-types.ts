@@ -29,7 +29,7 @@ export interface DesktopSlotProcess {
 /**
  * What a spawn in a bot's folder adds (the core's `botLaunchFor`): the flags its owner picked (`Bot.launch`) and the
  * environment, which holds the chat to the host MCP servers its owner allows from its omp's start
- * (`OMP_GUI_BOT_HOST_MCP`, gui-bridge `extensions/mcp-bot-scope.ts`). Both empty outside a bot's folder.
+ * (`MOMO_BOT_HOST_MCP`, gui-bridge `extensions/mcp-bot-scope.ts`). Both empty outside a bot's folder.
  */
 export interface BotLaunch {
 	args: string[];

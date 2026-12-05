@@ -16,6 +16,7 @@ import { tmpdir } from "node:os";
 import { join, resolve, sep } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { WebSocket, WebSocketServer } from "ws";
+import { writeFixtureSettings } from "../../../e2e/fixture/account-seed";
 import { fixtureOmp } from "../../../e2e/harness";
 import { fixtureProviderOptions } from "../../../e2e/models-config-fixture";
 import { BOT_HOME_OBSERVATION, BOT_HOME_PERSIST, BOT_METHOD } from "../../../resources/gui-bridge/modes/bots-contracts";
@@ -1031,6 +1032,7 @@ describe("peer bot homes", () => {
 		const rig = new DevicesRig();
 		const registry = join(workDir, "bots.json");
 		const accountId = await testOmpAccount();
+		await writeFixtureSettings(workDir, { MOMO_TEST_SESSION_FILES: "1" });
 		const bin = await fixtureOmp(workDir);
 		const omp = await resolveOmpAmong([bin], process.env.PATH ?? "");
 		const root = ompPackageRoot(bin);
@@ -1075,7 +1077,8 @@ describe("peer bot homes", () => {
 					accountId,
 					omp: async () => omp,
 					bridgeDir,
-					shellEnv: async () => ({ OMP_GUI_TEST_SESSION_FILES: "1", PI_CODING_AGENT_DIR: workDir }),
+					controlEnv: () => ({ MOMO_CONTROL_DIR: join(workDir, "control") }),
+					shellEnv: async () => ({ PI_CODING_AGENT_DIR: workDir }),
 				});
 				return lane;
 			},
@@ -6983,11 +6986,11 @@ describe("LocalHostServices host.git.*: a device's agent working on a session th
 	});
 
 	it("makes a worktree with no session running here, in Momo's own worktrees folder as worktree_create's is", async () => {
-		const savedMomoHome = process.env.OMP_GUI_TEST_MOMO_HOME;
-		process.env.OMP_GUI_TEST_MOMO_HOME = workDir;
+		const savedMomoHome = process.env.MOMO_TEST_MOMO_HOME;
+		process.env.MOMO_TEST_MOMO_HOME = workDir;
 		onTestFinished(() => {
-			if (savedMomoHome === undefined) delete process.env.OMP_GUI_TEST_MOMO_HOME;
-			else process.env.OMP_GUI_TEST_MOMO_HOME = savedMomoHome;
+			if (savedMomoHome === undefined) delete process.env.MOMO_TEST_MOMO_HOME;
+			else process.env.MOMO_TEST_MOMO_HOME = savedMomoHome;
 		});
 		const { services, local } = setup();
 		// No omp runs on this computer: nothing asks a session where the worktree goes.

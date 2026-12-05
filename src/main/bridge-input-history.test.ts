@@ -47,7 +47,7 @@ describe.skipIf(!existsSync(omp) || !existsSync(stockRoot))("stock history and c
 			PI_CONFIG_DIR: configDirName(profile),
 			OMP_PROFILE: "",
 			PI_PROFILE: "",
-			OMP_GUI_BRIDGE: address,
+			MOMO_BRIDGE: address,
 		};
 		const child = spawn(
 			OMP_COMMAND.file,

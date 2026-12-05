@@ -911,7 +911,7 @@ describe("AiMemoryService", () => {
 			await service.start();
 			// Safe mode and a development build alike: paused, not a platform without a build.
 			expect(service.state()).toMatchObject({ phase: "unsupported", unsupported: "paused" });
-			expect(service.state().detail).toContain("OMP_GUI_AI_MEMORY_BIN");
+			expect(service.state().detail).toContain("MOMO_AI_MEMORY_BIN");
 			await service.retry();
 			await expect(service.purge()).rejects.toThrow("not managed by this build");
 			await expect(service.setTerminal(true)).rejects.toThrow("not managed by this build");

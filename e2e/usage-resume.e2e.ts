@@ -29,7 +29,7 @@ async function launch(
 	theme: Theme,
 	env: Record<string, string>,
 ): Promise<{ app: ElectronApplication; page: Page; profile: string }> {
-	const profile = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-usage-resume-")));
+	const profile = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "momo-usage-resume-")));
 	const project = path.join(profile, "project");
 	const desktop = path.join(profile, "desktop");
 	const agent = path.join(profile, "agent");
@@ -39,7 +39,7 @@ async function launch(
 		JSON.stringify({ language, themeName: theme, firstRunComplete: true }),
 	);
 	// A wait is armed for a session with a file (stock writes one at the first reply): the fake writes it only on request.
-	const app = await launchApp({ project, desktop, agent, profile, env: { OMP_GUI_TEST_SESSION_FILES: "1", ...env } });
+	const app = await launchApp({ project, desktop, agent, profile, env: { MOMO_TEST_SESSION_FILES: "1", ...env } });
 	const page = await app.firstWindow();
 	await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.setContentSize(1280, 860));
 	await page.waitForFunction(() => window.omp?.rpc != null);
@@ -62,7 +62,7 @@ for (const language of variants(["en", "ko"] as const))
 		test(`a usage limit says when the turn is tried again and resumes it then, with no click (${language} ${theme})`, async () => {
 			test.setTimeout(120_000);
 			const { app, page, profile } = await launch(language, theme, {
-				OMP_GUI_TEST_USAGE_RESET_MS: String(RESET_MS),
+				MOMO_TEST_USAGE_RESET_MS: String(RESET_MS),
 			});
 			const text = TEXT[language];
 			const shot = (name: string) =>
@@ -101,9 +101,9 @@ test("a limit that lifts before its time is picked up at the next look, and noth
 	// The provider names an hour; the account's usage report frees it after eight seconds (a reset pass), and main
 	// looks every second and a half. The fixture refuses a retry sent while the account is limited with a second error.
 	const { app, page, profile } = await launch("en", "light", {
-		OMP_GUI_TEST_RETRY_AFTER_MS: "3600000",
-		OMP_GUI_TEST_USAGE_RESET_MS: "8000",
-		OMP_GUI_LIMIT_LOOK_MS: "1500",
+		MOMO_TEST_RETRY_AFTER_MS: "3600000",
+		MOMO_TEST_USAGE_RESET_MS: "8000",
+		MOMO_LIMIT_LOOK_MS: "1500",
 	});
 	try {
 		await send(page, "fixture rate limit");
@@ -123,8 +123,8 @@ test("a limit that lifts before its time is picked up at the next look, and noth
 test("Cancel on the card calls the wait off: the failure stays and nothing is tried", async () => {
 	test.setTimeout(120_000);
 	const { app, page, profile } = await launch("en", "light", {
-		OMP_GUI_TEST_RETRY_AFTER_MS: "5000",
-		OMP_GUI_TEST_USAGE_RESET_MS: "5000",
+		MOMO_TEST_RETRY_AFTER_MS: "5000",
+		MOMO_TEST_USAGE_RESET_MS: "5000",
 	});
 	try {
 		await send(page, "fixture rate limit");

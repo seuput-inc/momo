@@ -1,7 +1,7 @@
 /**
  * Test-only rig: RemoteDevices on 127.0.0.1 with a fake Tailscale per computer (what `status --json` and `whois`
  * would say), each with its own userData and prefs. Loopback counts as the tailnet (`loopback: true`, as the e2e
- * harness's `OMP_GUI_TEST_REMOTE_LOOPBACK`), so a host and a device in one process share through real sockets.
+ * harness's `MOMO_TEST_REMOTE_LOOPBACK`), so a host and a device in one process share through real sockets.
  */
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
@@ -90,12 +90,12 @@ export interface Computer {
 export class DevicesRig {
 	readonly #dirs: string[] = [];
 	readonly #running: RemoteDevices[] = [];
-	readonly #savedPort = process.env.OMP_GUI_REMOTE_PORT;
+	readonly #savedPort = process.env.MOMO_REMOTE_PORT;
 
 	/** A run of free ports (`freePortRun`); the host takes its first (or a successor) and the device probes the same list. */
 	async pickPort(): Promise<number> {
 		const port = await freePortRun();
-		process.env.OMP_GUI_REMOTE_PORT = String(port);
+		process.env.MOMO_REMOTE_PORT = String(port);
 		return port;
 	}
 
@@ -104,7 +104,7 @@ export class DevicesRig {
 		fake: FakeTailnet,
 		options: { userData?: string; prefs?: Map<string, unknown> } & HostOptions = {},
 	): Promise<Computer> {
-		const dir = options.userData ?? (await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-devices-")));
+		const dir = options.userData ?? (await fs.mkdtemp(path.join(os.tmpdir(), "momo-devices-")));
 		if (!options.userData) this.#dirs.push(dir);
 		const prefs = options.prefs ?? new Map<string, unknown>();
 		if (!prefs.has("remote.deviceName")) prefs.set("remote.deviceName", name);
@@ -208,8 +208,8 @@ export class DevicesRig {
 	async dispose(): Promise<void> {
 		for (const devices of this.#running.splice(0)) await devices.dispose();
 		for (const dir of this.#dirs.splice(0)) await fs.rm(dir, { recursive: true, force: true });
-		if (this.#savedPort === undefined) delete process.env.OMP_GUI_REMOTE_PORT;
-		else process.env.OMP_GUI_REMOTE_PORT = this.#savedPort;
+		if (this.#savedPort === undefined) delete process.env.MOMO_REMOTE_PORT;
+		else process.env.MOMO_REMOTE_PORT = this.#savedPort;
 	}
 }
 

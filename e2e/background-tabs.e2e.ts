@@ -23,7 +23,7 @@ let record: string;
 let errors: string[];
 
 test.beforeEach(async () => {
-	profile = await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-background-"));
+	profile = await fs.mkdtemp(path.join(os.tmpdir(), "momo-background-"));
 	const project = path.join(profile, "project");
 	const desktop = path.join(profile, "desktop");
 	const agent = path.join(profile, "agent");
@@ -35,7 +35,7 @@ test.beforeEach(async () => {
 		desktop,
 		agent,
 		profile,
-		env: { OMP_GUI_TEST_RECORD: record },
+		env: { MOMO_TEST_RECORD: record },
 	});
 	page = await app.firstWindow();
 	errors = [];
@@ -228,7 +228,7 @@ test("a running row's own title sweeps and keeps the whole row, at rest and on h
 		await page.emulateMedia({ colorScheme: scheme });
 		await expect(page.locator("html")).toHaveAttribute("data-theme", scheme);
 		await capture(page, `sidebar-running-${scheme}`);
-		await captureTo(process.env.OMP_GUI_ROW_GLOW, page, `desktop-running-${scheme}`);
+		await captureTo(process.env.MOMO_ROW_GLOW, page, `desktop-running-${scheme}`);
 	}
 	await fixtureCommand(owner, "fixture:confirm");
 	await expect(ownerRow).toHaveAttribute("data-signal", "waiting");
@@ -238,7 +238,7 @@ test("a running row's own title sweeps and keeps the whole row, at rest and on h
 		await page.emulateMedia({ colorScheme: scheme });
 		await expect(page.locator("html")).toHaveAttribute("data-theme", scheme);
 		await capture(page, `sidebar-waiting-${scheme}`);
-		await captureTo(process.env.OMP_GUI_ROW_GLOW, page, `desktop-waiting-${scheme}`);
+		await captureTo(process.env.MOMO_ROW_GLOW, page, `desktop-waiting-${scheme}`);
 	}
 	await page.emulateMedia({ colorScheme: "light" });
 	await fixtureCommand(owner, "fixture:confirm:cancel");

@@ -9,7 +9,7 @@
  */
 
 import { z } from "zod/mini";
-import { type AccountRuntimeKind, ipcBackendKey } from "./account-channels";
+import { ipcBackendDisplayName, ipcBackendKey } from "./account-channels";
 import { type BackendId, BackendIdSchema } from "./agent-backends";
 import { type AccountModelRef, accountModelRefKey, SpeedModeSchema } from "./orchestration";
 
@@ -244,27 +244,16 @@ export function roleModelKey(accounts: readonly RegisteredAccount[], ref: Accoun
 	return accountModelRefKey(model ? { ...ref, modelId: model.id } : ref);
 }
 
-/** True when multiple accounts share the same backend (1:N disambiguation needed). */
-export function hasMultipleAccountsForBackend(accounts: readonly RegisteredAccount[], backend: BackendId): boolean {
-	const key = ipcBackendKey(backend);
-	let count = 0;
+/** Preserve registry order within each provider, including disabled accounts. */
+export function groupAccountsByProvider(accounts: readonly RegisteredAccount[]) {
+	const groups = new Map<string, RegisteredAccount[]>();
 	for (const account of accounts) {
-		if (ipcBackendKey(account.backend) === key) {
-			count += 1;
-			if (count > 1) return true;
-		}
+		const key = ipcBackendKey(account.backend);
+		const group = groups.get(key);
+		if (group) group.push(account);
+		else groups.set(key, [account]);
 	}
-	return false;
-}
-
-/** Group registered accounts into the 3 display sections in stable order. */
-export function groupAccountsByRuntimeKind(
-	accounts: readonly RegisteredAccount[],
-): ReadonlyArray<{ kind: AccountRuntimeKind; accounts: RegisteredAccount[] }> {
-	return ACCOUNT_RUNTIME_KINDS.map(kind => ({
-		kind,
-		accounts: accounts.filter(account => account.kind === kind),
-	}));
+	return groups;
 }
 
 /** Accounts eligible to serve models in Coordinator/Orchestration pickers. */
@@ -272,20 +261,45 @@ export function enabledAccounts(accounts: readonly RegisteredAccount[]): Registe
 	return accounts.filter(account => account.enabled);
 }
 
-/** Format a compact disambiguated identity subtitle for an account row. */
-export function accountIdentitySubtitle(account: RegisteredAccount): string | null {
-	const parts: string[] = [];
-	if (account.identity?.email) parts.push(account.identity.email);
-	if (account.identity?.orgName) parts.push(account.identity.orgName);
-	if (account.customBaseUrl) {
+type OmpProfileKey = "accounts.storage.isolatedOmp" | "accounts.storage.existingOmp";
+
+function primaryIdentity(account: RegisteredAccount, t?: (key: OmpProfileKey) => string): string {
+	const who = account.identity?.email?.trim() || account.identity?.orgName?.trim();
+	if (who) return who;
+	if (account.storage.kind === "omp_profile") {
+		const isolated = account.storage.isolated;
+		return (
+			t?.(isolated ? "accounts.storage.isolatedOmp" : "accounts.storage.existingOmp") ??
+			(isolated ? "Isolated OMP profile" : "Existing host OMP")
+		);
+	}
+	if (account.backend.kind === "direct_api" && account.customBaseUrl) {
 		try {
-			const url = new URL(account.customBaseUrl);
-			parts.push(url.host);
+			const host = new URL(account.customBaseUrl).host;
+			if (host) return host;
 		} catch {
-			parts.push(account.customBaseUrl);
+			// A malformed legacy endpoint has no displayable host.
 		}
 	}
-	return parts.length > 0 ? parts.join(" · ") : null;
+	return ipcBackendDisplayName(account.backend);
+}
+
+/** Only equal names within the same backend need an ID. Extend a short suffix if it too collides. */
+export function accountDisplayIdentity(
+	account: RegisteredAccount,
+	accounts: readonly RegisteredAccount[],
+	t?: (key: OmpProfileKey) => string,
+): string {
+	const name = primaryIdentity(account, t);
+	const key = ipcBackendKey(account.backend);
+	const peers = accounts.filter(
+		other => other.id !== account.id && ipcBackendKey(other.backend) === key && primaryIdentity(other, t) === name,
+	);
+	if (!peers.length) return name;
+	let length = 6;
+	while (length < account.id.length && peers.some(other => other.id.slice(-length) === account.id.slice(-length)))
+		length++;
+	return `${name} · #${account.id.slice(-length)}`;
 }
 
 /** Validate a wire `accounts:list` response against the exact Rust serde schema. */

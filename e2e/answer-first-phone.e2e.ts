@@ -16,7 +16,7 @@ const SENDS: Record<string, true> = { prompt: true, steer: true, follow_up: true
 
 test("a message the phone sends into a running turn is noted as a typed steer before the steer", async () => {
 	test.setTimeout(180_000);
-	const parent = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-answer-first-phone-")));
+	const parent = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "momo-answer-first-phone-")));
 	let app: RemoteInstance | undefined;
 	let proxy: ServeProxy | undefined;
 	let browser: Browser | undefined;

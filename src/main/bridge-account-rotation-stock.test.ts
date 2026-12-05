@@ -209,7 +209,7 @@ describe.skipIf(!existsSync(omp))("bridge quota re-rank on stock's selector", ()
 				OMP_PROFILE: "",
 				PI_PROFILE: "",
 				OPENAI_API_KEY: "probe-not-a-real-key",
-				OMP_GUI_ACCOUNT_ROTATION: "quota",
+				MOMO_ACCOUNT_ROTATION: "quota",
 			};
 			// An Anthropic key from the shell would add a third credential.
 			for (const key of ["ANTHROPIC_API_KEY", "ANTHROPIC_OAUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"]) {

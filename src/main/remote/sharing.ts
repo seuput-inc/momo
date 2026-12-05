@@ -38,9 +38,9 @@ export interface SharingOptions {
 	policy: (who: { nodeId: string; login: string }) => { allowedUsers: readonly string[]; blocked: boolean };
 	/** Whether a new device may be recorded (the person's approval when they asked to be asked). */
 	admit: (visitor: TailnetVisitor, name: string) => Promise<boolean>;
-	/** Tests only: loopback counts as a tailnet address (`OMP_GUI_TEST_REMOTE_LOOPBACK`). */
+	/** Tests only: loopback counts as a tailnet address (`MOMO_TEST_REMOTE_LOOPBACK`). */
 	loopback?: boolean;
-	/** First port tried; `OMP_GUI_REMOTE_PORT` or 47821 otherwise (address.rs). */
+	/** First port tried; `MOMO_REMOTE_PORT` or 47821 otherwise (address.rs). */
 	port?: number;
 	/** Tests: ports the system refuses, with its code (`EACCES`). */
 	refusePorts?: Record<number, string>;
@@ -297,7 +297,7 @@ export class SharingCore {
 			appVersion: options.appVersion,
 			name: this.#settings.name,
 			loopback: this.#settings.loopback,
-			portSetting: process.env.OMP_GUI_REMOTE_PORT,
+			portSetting: process.env.MOMO_REMOTE_PORT,
 			traffic: options.traffic === true,
 			keepAwakeEnabled: this.#settings.keepAwakeEnabled,
 			...(options.port !== undefined ? { port: options.port } : {}),

@@ -1,9 +1,9 @@
 /**
  * Frame strips of the app's UI motion, on the dev harness (the renderer in Chromium over the fixture transport,
- * `vite.harness.config.ts`). Registers no test unless `OMP_GUI_MOTION_SHOTS=<dir>` names where the strips go, so the
+ * `vite.harness.config.ts`). Registers no test unless `MOMO_MOTION_SHOTS=<dir>` names where the strips go, so the
  * before and after of a motion change are the same command run into two folders:
  *
- *   OMP_GUI_MOTION_SHOTS=/tmp/motion-shots/before bunx playwright test e2e/motion-captures.e2e.ts \
+ *   MOMO_MOTION_SHOTS=/tmp/motion-shots/before bunx playwright test e2e/motion-captures.e2e.ts \
  *     --output /tmp/motion-captures-results
  *
  * How a step is captured. The page runs at one tenth of real speed: CDP `Animation.setPlaybackRate(0.1)` slows every
@@ -19,9 +19,9 @@
  *   <dir>/<id>/<viewport>-<theme>/frame-1..9.png  the frames at full size (9 is the rest shot), plus before.png
  *   <dir>/<id>/<viewport>-<theme>.json          what index.md is built from
  *   <dir>/index.md                              every step x viewport x theme: strip path or skip reason
- * `OMP_GUI_MOTION_VIDEO=1` also records each flow at real speed to <dir>/_video/<flow>-<viewport>-<theme>.webm.
- * `OMP_GUI_MOTION_ROOT=<checkout>` serves that checkout's renderer (default: this one; a pristine checkout gives a
- * before set while the working tree changes). `OMP_GUI_MOTION_TOKENS=<file.css>` puts that stylesheet after the app's
+ * `MOMO_MOTION_VIDEO=1` also records each flow at real speed to <dir>/_video/<flow>-<viewport>-<theme>.webm.
+ * `MOMO_MOTION_ROOT=<checkout>` serves that checkout's renderer (default: this one; a pristine checkout gives a
+ * before set while the working tree changes). `MOMO_MOTION_TOKENS=<file.css>` puts that stylesheet after the app's
  * own, to try another set of motion tokens on the same flows.
  *
  * Surfaces are found by role, text and data attributes, never by an animation class, so the spec keeps working while
@@ -47,9 +47,9 @@ import {
 import { createServer, type ViteDevServer } from "vite";
 import type { SummaryFacts } from "../src/main/session-summaries";
 
-const SHOTS = process.env.OMP_GUI_MOTION_SHOTS;
-const VIDEO = process.env.OMP_GUI_MOTION_VIDEO === "1";
-const FFMPEG = process.env.OMP_GUI_FFMPEG ?? "/opt/homebrew/bin/ffmpeg";
+const SHOTS = process.env.MOMO_MOTION_SHOTS;
+const VIDEO = process.env.MOMO_MOTION_VIDEO === "1";
+const FFMPEG = process.env.MOMO_FFMPEG ?? "/opt/homebrew/bin/ffmpeg";
 
 /** One tenth of real speed. */
 const RATE = 0.1;
@@ -82,10 +82,10 @@ const CONTEXTS: Record<Viewport, Parameters<Browser["newContext"]>[0]> = {
 };
 
 /** The checkout whose renderer the harness serves (a pristine one for a before set); the spec itself runs from here. */
-const ROOT = realpathSync(path.resolve(process.env.OMP_GUI_MOTION_ROOT ?? "."));
-/** `OMP_GUI_MOTION_TOKENS=<css file>`: a stylesheet put after the app's own, to try other motion tokens on the same flows. */
-const TOKENS = process.env.OMP_GUI_MOTION_TOKENS
-	? readFileSync(path.resolve(process.env.OMP_GUI_MOTION_TOKENS), "utf8")
+const ROOT = realpathSync(path.resolve(process.env.MOMO_MOTION_ROOT ?? "."));
+/** `MOMO_MOTION_TOKENS=<css file>`: a stylesheet put after the app's own, to try other motion tokens on the same flows. */
+const TOKENS = process.env.MOMO_MOTION_TOKENS
+	? readFileSync(path.resolve(process.env.MOMO_MOTION_TOKENS), "utf8")
 	: undefined;
 
 interface Clip {

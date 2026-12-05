@@ -69,7 +69,7 @@ describe.skipIf(!stockRoot)("sessions.owned against stock's ownership lease (ins
 	});
 
 	it("says a session is owned while another process holds its lease, and free once that process is gone", async () => {
-		const dir = await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-owned-"));
+		const dir = await fs.mkdtemp(path.join(os.tmpdir(), "momo-owned-"));
 		dirs.push(dir);
 		const sessionsRoot = path.join(dir, "sessions");
 		await fs.mkdir(path.join(sessionsRoot, "-p"), { recursive: true });

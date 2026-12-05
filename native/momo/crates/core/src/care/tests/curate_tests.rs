@@ -784,7 +784,7 @@ mod production {
         let (bin, script) = if cfg!(windows) {
             let copy = if writes {
                 format!(
-                    "copy /Y \"{}\" \"%OMP_GUI_MEMORY_JUDGE_OUT%\" >nul\r\n",
+                    "copy /Y \"{}\" \"%MOMO_MEMORY_JUDGE_OUT%\" >nul\r\n",
                     path_text(&fixture)
                 )
             } else {
@@ -793,7 +793,7 @@ mod production {
             (
                 path_text(&dir.join("omp.cmd")),
                 format!(
-                    "@echo off\r\necho %* > \"{}\"\r\ncopy /Y \"%OMP_GUI_MEMORY_JUDGE_IN%\" \"{}\" >nul\r\necho %OMP_GUI_MEMORY_JUDGE_IN%> \"{}\"\r\n{copy}",
+                    "@echo off\r\necho %* > \"{}\"\r\ncopy /Y \"%MOMO_MEMORY_JUDGE_IN%\" \"{}\" >nul\r\necho %MOMO_MEMORY_JUDGE_IN%> \"{}\"\r\n{copy}",
                     q("argv"),
                     q("in.json"),
                     q("inpath"),
@@ -801,17 +801,14 @@ mod production {
             )
         } else {
             let copy = if writes {
-                format!(
-                    "cp '{}' \"$OMP_GUI_MEMORY_JUDGE_OUT\"\n",
-                    path_text(&fixture)
-                )
+                format!("cp '{}' \"$MOMO_MEMORY_JUDGE_OUT\"\n", path_text(&fixture))
             } else {
                 String::new()
             };
             (
                 path_text(&dir.join("omp")),
                 format!(
-                    "#!/bin/sh\necho \"$@\" > '{}'\ncp \"$OMP_GUI_MEMORY_JUDGE_IN\" '{}'\necho \"$OMP_GUI_MEMORY_JUDGE_IN\" > '{}'\n{copy}",
+                    "#!/bin/sh\necho \"$@\" > '{}'\ncp \"$MOMO_MEMORY_JUDGE_IN\" '{}'\necho \"$MOMO_MEMORY_JUDGE_IN\" > '{}'\n{copy}",
                     q("argv"),
                     q("in.json"),
                     q("inpath"),

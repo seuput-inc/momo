@@ -1,10 +1,10 @@
 /**
- * Background bash jobs that outlive their omp and Momo (rules: `.omp/rules/interrupted-work.md` › Background jobs
+ * Background bash jobs that outlive their omp and Momo (rules: `.momo/rules/interrupted-work.md` › Background jobs
  * survive a relaunch). Dependency-free: main imports `KEEP_CLI_ENV`.
  */
 
 /** The `momo` CLI a session's omp starts kept jobs with (`momo keep`); unset: jobs run in omp as stock's. */
-export const KEEP_CLI_ENV = "OMP_GUI_KEEP_CLI";
+export const KEEP_CLI_ENV = "MOMO_KEEP_CLI";
 
 /** The folder a kept job of call `toolCallId` lives in, under the session's artifacts folder (deleted with it). */
 export function keptJobDir(artifactsDir: string, toolCallId: string, join: (...parts: string[]) => string): string {

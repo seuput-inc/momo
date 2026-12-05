@@ -91,7 +91,7 @@ interface Dirs {
 
 /** First start on `project`; a relaunch passes no folder, so the saved tabs come back (what a person's relaunch does). */
 async function open(dirs: Dirs, restore: boolean): Promise<ElectronApplication> {
-	const env = { OMP_GUI_TEST_SESSION_FILES: "1" };
+	const env = { MOMO_TEST_SESSION_FILES: "1" };
 	if (!restore) return launchApp({ ...dirs, env });
 	const launchEnv: Record<string, string> = {};
 	for (const [key, value] of Object.entries({
@@ -100,13 +100,13 @@ async function open(dirs: Dirs, restore: boolean): Promise<ElectronApplication> 
 		PI_CONFIG_DIR: path.relative(os.homedir(), dirs.profile),
 		OMP_PROFILE: "",
 		PI_PROFILE: "",
-		OMP_GUI_OMP: await fixtureOmp(dirs.profile),
+		MOMO_OMP: await fixtureOmp(dirs.profile),
 		...env,
 	})) {
 		if (value !== undefined && key !== "ELECTRON_RUN_AS_NODE") launchEnv[key] = value;
 	}
 	return electron.launch({
-		args: [path.resolve(process.env.OMP_GUI_E2E_OUT ?? "out", "main/index.js"), `--user-data-dir=${dirs.desktop}`],
+		args: [path.resolve(process.env.MOMO_E2E_OUT ?? "out", "main/index.js"), `--user-data-dir=${dirs.desktop}`],
 		env: launchEnv,
 	});
 }
@@ -158,7 +158,7 @@ async function savedSidebar(desktop: string): Promise<{ visible: unknown; groups
 }
 
 test("a collapsed sidebar and two folded projects come back on the first frame after a relaunch", async () => {
-	profile = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-sidebar-memory-")));
+	profile = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "momo-sidebar-memory-")));
 	const project = path.join(profile, "project");
 	const second = path.join(profile, "second");
 	const desktop = path.join(profile, "desktop");

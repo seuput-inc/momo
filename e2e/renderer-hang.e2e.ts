@@ -16,7 +16,7 @@ let profile: string;
 let desktop: string;
 
 test.beforeEach(async () => {
-	profile = await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-renderer-hang-"));
+	profile = await fs.mkdtemp(path.join(os.tmpdir(), "momo-renderer-hang-"));
 	const project = path.join(profile, "project");
 	desktop = path.join(profile, "desktop");
 	const agent = path.join(profile, "agent");
@@ -27,7 +27,7 @@ test.beforeEach(async () => {
 		desktop,
 		agent,
 		profile,
-		env: { OMP_GUI_HEADLESS: "1" },
+		env: { MOMO_HEADLESS: "1" },
 	});
 	page = await app.firstWindow();
 	await page.waitForFunction(() => window.omp?.rpc != null);

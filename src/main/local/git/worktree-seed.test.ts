@@ -31,18 +31,18 @@ const SEED_MAX_BYTES = 50 * 1024 * 1024;
 
 let scratch: string;
 let repo: string;
-const savedMomoHome = process.env.OMP_GUI_TEST_MOMO_HOME;
+const savedMomoHome = process.env.MOMO_TEST_MOMO_HOME;
 
 beforeEach(async () => {
 	scratch = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "omp-wt-seed-")));
 	repo = path.join(scratch, "repo");
-	process.env.OMP_GUI_TEST_MOMO_HOME = scratch;
+	process.env.MOMO_TEST_MOMO_HOME = scratch;
 	await initRepo(repo);
 });
 
 afterEach(async () => {
-	if (savedMomoHome === undefined) delete process.env.OMP_GUI_TEST_MOMO_HOME;
-	else process.env.OMP_GUI_TEST_MOMO_HOME = savedMomoHome;
+	if (savedMomoHome === undefined) delete process.env.MOMO_TEST_MOMO_HOME;
+	else process.env.MOMO_TEST_MOMO_HOME = savedMomoHome;
 	await fs.rm(scratch, { recursive: true, force: true });
 });
 

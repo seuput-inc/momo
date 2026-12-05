@@ -53,8 +53,13 @@ export function StarterGuide({ promptSent, projectOpened }: { promptSent: boolea
 	}, []);
 
 	// Keyless custom endpoints (models.yml, auth none) serve without a sign-in; only that file lists them.
+	const hasModels = models.length > 0;
 	// biome-ignore lint/correctness/useExhaustiveDependencies: the providers read is the cue to ask again.
 	useEffect(() => {
+		if (!hasModels) {
+			setCustomConfigs([]);
+			return;
+		}
 		let cancelled = false;
 		void (async () => {
 			const result = await window.omp.models.listProviders(device);
@@ -63,7 +68,7 @@ export function StarterGuide({ promptSent, projectOpened }: { promptSent: boolea
 		return () => {
 			cancelled = true;
 		};
-	}, [device, providers]);
+	}, [device, providers, hasModels]);
 
 	useEffect(() => {
 		const reached: StarterStep[] = [];

@@ -187,7 +187,7 @@ jobs:
                 : "",
               ...sections,
               "",
-              "A sync rule that no longer matches is adapted in scripts/sync-<pack>.ts (never silenced); see .omp/rules/builtin-packs.md.",
+              "A sync rule that no longer matches is adapted in scripts/sync-<pack>.ts (never silenced); see .momo/rules/builtin-packs.md.",
             ].join("\n\n");
             const issues = await github.paginate(github.rest.issues.listForRepo, { owner, repo, state: "all", per_page: 100 });
             const existing = issues.find(issue => !issue.pull_request && issue.title === title);

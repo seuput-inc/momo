@@ -17,13 +17,13 @@ afterEach(() => {
 
 describe("assertAppBuilt", () => {
 	it("names the missing entry and how to build it", () => {
-		expect(() => assertAppBuilt({ OMP_GUI_E2E_OUT: dir })).toThrow(/No build:.*bun run build.*bun run check:changed/);
+		expect(() => assertAppBuilt({ MOMO_E2E_OUT: dir })).toThrow(/No build:.*bun run build.*bun run check:changed/);
 	});
 
 	it("returns the entry once main/index.js exists", () => {
 		fs.mkdirSync(path.join(dir, "main"));
 		fs.writeFileSync(path.join(dir, "main/index.js"), "");
-		expect(assertAppBuilt({ OMP_GUI_E2E_OUT: dir })).toBe(path.join(dir, "main/index.js"));
+		expect(assertAppBuilt({ MOMO_E2E_OUT: dir })).toBe(path.join(dir, "main/index.js"));
 	});
 
 	it("defaults to out/", () => {
@@ -41,7 +41,7 @@ describe("playwright without a build", () => {
 				cwd: ROOT,
 				encoding: "utf8",
 				timeout: 60_000,
-				env: { ...process.env, OMP_GUI_E2E_OUT: dir, OMP_GUI_WORKERS: "1" },
+				env: { ...process.env, MOMO_E2E_OUT: dir, MOMO_WORKERS: "1" },
 			},
 		);
 		const elapsed = Date.now() - started;

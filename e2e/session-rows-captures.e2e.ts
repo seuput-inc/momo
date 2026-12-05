@@ -6,7 +6,7 @@
  * the paired host's section (`host-1`) shows the same rows from the host, one of them with three subagents at work.
  * Checked on a desktop window, a narrow (220 px) sidebar and a phone: every session row is two lines and leads with
  * its picture, the long branch ends in an ellipsis with its whole name as its title, the ⋯ sits on the second line,
- * and the work board names the focused session's branch. `OMP_GUI_SESSION_ROWS_SHOTS=<dir>` also writes captures.
+ * and the work board names the focused session's branch. `MOMO_SESSION_ROWS_SHOTS=<dir>` also writes captures.
  */
 import * as fs from "node:fs/promises";
 import { createServer as createNetServer } from "node:net";
@@ -15,7 +15,7 @@ import { type Browser, chromium, expect, type Locator, type Page, test } from "@
 import { createServer, type ViteDevServer } from "vite";
 import { cssString } from "./harness";
 
-const SHOTS = process.env.OMP_GUI_SESSION_ROWS_SHOTS;
+const SHOTS = process.env.MOMO_SESSION_ROWS_SHOTS;
 const PROJECT = "/Users/dev/projects/momo";
 const WEBSITE = "/Users/dev/projects/website";
 const sessionFile = (cwd: string, id: string) => `${cwd.replace(/\//g, "-")}/${id}.jsonl`;

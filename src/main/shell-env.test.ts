@@ -369,7 +369,7 @@ else fs.writeFileSync(file, draft);
 
 describe("SidecarManager spawn env", () => {
 	it("injects the shellEnv overlay into the spawned process", async () => {
-		const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-sidecar-env-"));
+		const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "momo-sidecar-env-"));
 		const envPath = path.join(tempDir, "env.json");
 		const binaryPath = await writeFakeOmp(
 			tempDir,
@@ -406,12 +406,12 @@ describe("SidecarManager spawn env", () => {
 		}
 	});
 
-	it("passes the reply language as OMP_GUI_REPLY_LANGUAGE, resolved on every spawn", async () => {
-		const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-sidecar-env-"));
+	it("passes the reply language as MOMO_REPLY_LANGUAGE, resolved on every spawn", async () => {
+		const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "momo-sidecar-env-"));
 		const envPath = path.join(tempDir, "language.txt");
 		const binaryPath = await writeFakeOmp(
 			tempDir,
-			`import * as fs from "node:fs/promises";\nawait fs.writeFile(${JSON.stringify(envPath)}, process.env.OMP_GUI_REPLY_LANGUAGE ?? "");\nprocess.stdout.write(JSON.stringify({ type: "ready", protocolVersion: 1, supportedProtocolVersions: [1] }) + "\\n");\n${ANSWERS_COMMANDS}\n`,
+			`import * as fs from "node:fs/promises";\nawait fs.writeFile(${JSON.stringify(envPath)}, process.env.MOMO_REPLY_LANGUAGE ?? "");\nprocess.stdout.write(JSON.stringify({ type: "ready", protocolVersion: 1, supportedProtocolVersions: [1] }) + "\\n");\n${ANSWERS_COMMANDS}\n`,
 		);
 		let language = "Korean";
 		const sidecar = new SidecarManager({
@@ -443,12 +443,12 @@ describe("SidecarManager spawn env", () => {
 		}
 	});
 
-	it("passes the default browser as OMP_GUI_BROWSER, resolved on every start (an async source included)", async () => {
-		const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-sidecar-env-"));
+	it("passes the default browser as MOMO_BROWSER, resolved on every start (an async source included)", async () => {
+		const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "momo-sidecar-env-"));
 		const envPath = path.join(tempDir, "browser.txt");
 		const binaryPath = await writeFakeOmp(
 			tempDir,
-			`import * as fs from "node:fs/promises";\nawait fs.writeFile(${JSON.stringify(envPath)}, process.env.OMP_GUI_BROWSER ?? "");\nprocess.stdout.write(JSON.stringify({ type: "ready", protocolVersion: 1, supportedProtocolVersions: [1] }) + "\\n");\n${ANSWERS_COMMANDS}\n`,
+			`import * as fs from "node:fs/promises";\nawait fs.writeFile(${JSON.stringify(envPath)}, process.env.MOMO_BROWSER ?? "");\nprocess.stdout.write(JSON.stringify({ type: "ready", protocolVersion: 1, supportedProtocolVersions: [1] }) + "\\n");\n${ANSWERS_COMMANDS}\n`,
 		);
 		let browser: AgentBrowser = { kind: "ego" };
 		let probe: () => AgentBrowser | Promise<AgentBrowser> = () => browser;
@@ -500,7 +500,7 @@ describe("SidecarManager spawn env", () => {
 	// The browser section tells agents to run a bare `ego-browser`; it is found in `~/.local/bin` too, which a login
 	// shell's PATH may lack. The session's PATH must then hold its folder, or the command the section names fails.
 	it("puts ego-browser's folder on the session's PATH, also when the login shell's PATH lacks it", async () => {
-		const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-sidecar-ego-"));
+		const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "momo-sidecar-ego-"));
 		const envPath = path.join(tempDir, "path.txt");
 		const egoDir = path.join(tempDir, "ego-bin");
 		const binaryPath = await writeFakeOmp(
@@ -533,7 +533,7 @@ describe("SidecarManager spawn env", () => {
 	});
 
 	it("spawns omp with OTLP telemetry export off, over whatever the user's environment says", async () => {
-		const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-sidecar-otel-"));
+		const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "momo-sidecar-otel-"));
 		const envPath = path.join(tempDir, "otel.json");
 		const binaryPath = await writeFakeOmp(
 			tempDir,
@@ -566,7 +566,7 @@ describe("SidecarManager spawn env", () => {
 	});
 
 	it("spawns omp with the platform's bun defaults, under whatever the user's environment sets", async () => {
-		const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-sidecar-bun-"));
+		const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "momo-sidecar-bun-"));
 		const envPath = path.join(tempDir, "bun.json");
 		const binaryPath = await writeFakeOmp(
 			tempDir,
@@ -606,7 +606,7 @@ describe("SidecarManager spawn env", () => {
 	});
 
 	it("pushes the current reply language over the gui-bridge on connect and on syncReplyLanguage()", async () => {
-		const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-sidecar-bridge-"));
+		const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "momo-sidecar-bridge-"));
 		const logPath = path.join(tempDir, "bridge.jsonl");
 		const binaryPath = await writeFakeOmp(tempDir, loggingBridgeOmp(logPath));
 		let language: string | undefined = "Korean";
@@ -636,7 +636,7 @@ describe("SidecarManager spawn env", () => {
 	});
 
 	it("reloadExtensions() sends extension_update.reload, then extension_update.reconnect with the names", async () => {
-		const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-sidecar-extreload-"));
+		const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "momo-sidecar-extreload-"));
 		const logPath = path.join(tempDir, "bridge.jsonl");
 		const binaryPath = await writeFakeOmp(tempDir, loggingBridgeOmp(logPath));
 		const sidecar = new SidecarManager({
@@ -671,12 +671,12 @@ describe("SidecarManager spawn env", () => {
 	});
 
 	it("passes the account-rotation mode and ledger at spawn and pushes the mode on connect and on syncAccountRotation()", async () => {
-		const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-sidecar-rotation-"));
+		const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "momo-sidecar-rotation-"));
 		const logPath = path.join(tempDir, "bridge.jsonl");
 		const envPath = path.join(tempDir, "rotation.json");
 		const binaryPath = await writeFakeOmp(
 			tempDir,
-			`${loggingBridgeOmp(logPath)}\nfs.writeFileSync(${JSON.stringify(envPath)}, JSON.stringify({ mode: process.env.OMP_GUI_ACCOUNT_ROTATION ?? null, ledger: process.env.OMP_GUI_ACCOUNT_ROTATION_STATE ?? null }));`,
+			`${loggingBridgeOmp(logPath)}\nfs.writeFileSync(${JSON.stringify(envPath)}, JSON.stringify({ mode: process.env.MOMO_ACCOUNT_ROTATION ?? null, ledger: process.env.MOMO_ACCOUNT_ROTATION_STATE ?? null }));`,
 		);
 		let mode: AccountRotationMode = "even";
 		const ledger = path.join(tempDir, "account-rotation.json");
@@ -707,13 +707,13 @@ describe("SidecarManager spawn env", () => {
 		}
 	});
 
-	it("passes a set profile as OMP_GUI_USER_PROFILE and pushes it on connect and on syncUserProfile()", async () => {
-		const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-sidecar-profile-"));
+	it("passes a set profile as MOMO_USER_PROFILE and pushes it on connect and on syncUserProfile()", async () => {
+		const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "momo-sidecar-profile-"));
 		const logPath = path.join(tempDir, "bridge.jsonl");
 		const envPath = path.join(tempDir, "profile.txt");
 		const binaryPath = await writeFakeOmp(
 			tempDir,
-			`${loggingBridgeOmp(logPath)}\nfs.writeFileSync(${JSON.stringify(envPath)}, process.env.OMP_GUI_USER_PROFILE ?? "");`,
+			`${loggingBridgeOmp(logPath)}\nfs.writeFileSync(${JSON.stringify(envPath)}, process.env.MOMO_USER_PROFILE ?? "");`,
 		);
 		let profile: UserProfile = { name: "Sam", experience: "junior" };
 		const sidecar = new SidecarManager({
@@ -743,13 +743,13 @@ describe("SidecarManager spawn env", () => {
 		}
 	});
 
-	it("passes the prompt-suggestion switches as OMP_GUI_NEXT_PROMPT and pushes them on connect and on syncNextPrompt()", async () => {
-		const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-sidecar-next-prompt-"));
+	it("passes the prompt-suggestion switches as MOMO_NEXT_PROMPT and pushes them on connect and on syncNextPrompt()", async () => {
+		const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "momo-sidecar-next-prompt-"));
 		const logPath = path.join(tempDir, "bridge.jsonl");
 		const envPath = path.join(tempDir, "next-prompt.txt");
 		const binaryPath = await writeFakeOmp(
 			tempDir,
-			`${loggingBridgeOmp(logPath)}\nfs.writeFileSync(${JSON.stringify(envPath)}, process.env.OMP_GUI_NEXT_PROMPT ?? "unset");`,
+			`${loggingBridgeOmp(logPath)}\nfs.writeFileSync(${JSON.stringify(envPath)}, process.env.MOMO_NEXT_PROMPT ?? "unset");`,
 		);
 		let settings: NextPromptSettings = { suggestions: true, inline: true };
 		const sidecar = new SidecarManager({
@@ -779,13 +779,13 @@ describe("SidecarManager spawn env", () => {
 		}
 	});
 
-	it("passes the automatic-title switches as OMP_GUI_AUTO_TITLE, pushes them on connect and on syncAutoTitle(), and reports the user's own no-title environment as suppressed", async () => {
-		const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-sidecar-auto-title-"));
+	it("passes the automatic-title switches as MOMO_AUTO_TITLE, pushes them on connect and on syncAutoTitle(), and reports the user's own no-title environment as suppressed", async () => {
+		const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "momo-sidecar-auto-title-"));
 		const logPath = path.join(tempDir, "bridge.jsonl");
 		const envPath = path.join(tempDir, "auto-title.txt");
 		const binaryPath = await writeFakeOmp(
 			tempDir,
-			`${loggingBridgeOmp(logPath)}\nfs.writeFileSync(${JSON.stringify(envPath)}, process.env.OMP_GUI_AUTO_TITLE ?? "unset");`,
+			`${loggingBridgeOmp(logPath)}\nfs.writeFileSync(${JSON.stringify(envPath)}, process.env.MOMO_AUTO_TITLE ?? "unset");`,
 		);
 		// An omp session that runs the tests (or a user's rc file) may export it: only this test decides.
 		const previous = process.env.PI_NO_TITLE;
@@ -840,13 +840,13 @@ describe("SidecarManager spawn env", () => {
 		}
 	}, 20_000);
 
-	it('passes the judge-assist switch as OMP_GUI_JUDGE_ASSIST ("1"/"0"), pushes it on connect and on syncJudgeAssist(), and passes nothing without the option', async () => {
-		const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-sidecar-judge-assist-"));
+	it('passes the judge-assist switch as MOMO_JUDGE_ASSIST ("1"/"0"), pushes it on connect and on syncJudgeAssist(), and passes nothing without the option', async () => {
+		const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "momo-sidecar-judge-assist-"));
 		const logPath = path.join(tempDir, "bridge.jsonl");
 		const envPath = path.join(tempDir, "judge-assist.txt");
 		const binaryPath = await writeFakeOmp(
 			tempDir,
-			`${loggingBridgeOmp(logPath)}\nfs.writeFileSync(${JSON.stringify(envPath)}, process.env.OMP_GUI_JUDGE_ASSIST ?? "unset");`,
+			`${loggingBridgeOmp(logPath)}\nfs.writeFileSync(${JSON.stringify(envPath)}, process.env.MOMO_JUDGE_ASSIST ?? "unset");`,
 		);
 		let enabled = true;
 		const create = (withOption: boolean) =>
@@ -900,12 +900,12 @@ describe("SidecarManager spawn env", () => {
 		}
 	}, 20_000);
 
-	it("passes a chosen delegation strength as OMP_GUI_DELEGATION, read on every spawn, and nothing for default", async () => {
-		const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-sidecar-delegation-"));
+	it("passes a chosen delegation strength as MOMO_DELEGATION, read on every spawn, and nothing for default", async () => {
+		const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "momo-sidecar-delegation-"));
 		const envPath = path.join(tempDir, "delegation.txt");
 		const binaryPath = await writeFakeOmp(
 			tempDir,
-			`import * as fs from "node:fs/promises";\nawait fs.writeFile(${JSON.stringify(envPath)}, process.env.OMP_GUI_DELEGATION ?? "unset");\nprocess.stdout.write(JSON.stringify({ type: "ready", protocolVersion: 1, supportedProtocolVersions: [1] }) + "\\n");\n${ANSWERS_COMMANDS}\n`,
+			`import * as fs from "node:fs/promises";\nawait fs.writeFile(${JSON.stringify(envPath)}, process.env.MOMO_DELEGATION ?? "unset");\nprocess.stdout.write(JSON.stringify({ type: "ready", protocolVersion: 1, supportedProtocolVersions: [1] }) + "\\n");\n${ANSWERS_COMMANDS}\n`,
 		);
 		let mode: DelegationMode = "swarm";
 		const sidecar = new SidecarManager({
@@ -932,22 +932,25 @@ describe("SidecarManager spawn env", () => {
 	});
 
 	it("never passes on the session variables another Momo session left in the app's or the login shell's environment", async () => {
-		const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-sidecar-inherited-"));
+		const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "momo-sidecar-inherited-"));
 		const envPath = path.join(tempDir, "env.json");
+		// A dev launch inherits another session's settings, a host test switch and an ordinary shell variable.
+		const parent: Record<string, string> = {
+			MOMO_BRIDGE: path.join(tempDir, "parent-bridge.sock"),
+			MOMO_JUDGE_ASSIST: "1",
+			MOMO_DELEGATION: "solo",
+			MOMO_MEMORY: path.join(tempDir, "parent-recall.json"),
+			MOMO_REPLY_LANGUAGE: "Korean",
+			MOMO_BROWSER: "ego",
+			UNRELATED_KEEP_VAR: "kept",
+			MOMO_TEST_HOST_ONLY: "private",
+			MOMO_CLI_COMMAND: "parent-cli",
+		};
+		const loginEnv = { MOMO_PSTACK: "1", MOMO_ECC: "1", MOMO_ACCOUNT_ROTATION: "even" };
 		const binaryPath = await writeFakeOmp(
 			tempDir,
-			`import * as fs from "node:fs/promises";\nawait fs.writeFile(${JSON.stringify(envPath)}, JSON.stringify(Object.fromEntries(Object.entries(process.env).filter(([key]) => key.startsWith("OMP_GUI_")))));\nprocess.stdout.write(JSON.stringify({ type: "ready", protocolVersion: 1, supportedProtocolVersions: [1] }) + "\\n");\n${ANSWERS_COMMANDS}\n`,
+			`import * as fs from "node:fs/promises";\nawait fs.writeFile(${JSON.stringify(envPath)}, JSON.stringify(Object.fromEntries(Object.entries(process.env).filter(([key]) => ${JSON.stringify([...Object.keys(parent), ...Object.keys(loginEnv)])}.includes(key)))));\nprocess.stdout.write(JSON.stringify({ type: "ready", protocolVersion: 1, supportedProtocolVersions: [1] }) + "\\n");\n${ANSWERS_COMMANDS}\n`,
 		);
-		// What an Momo session's shell exports (a dev run started from one), plus a test hook that must still pass.
-		const parent: Record<string, string> = {
-			OMP_GUI_BRIDGE: path.join(tempDir, "parent-bridge.sock"),
-			OMP_GUI_JUDGE_ASSIST: "1",
-			OMP_GUI_DELEGATION: "solo",
-			OMP_GUI_MEMORY: path.join(tempDir, "parent-recall.json"),
-			OMP_GUI_REPLY_LANGUAGE: "Korean",
-			OMP_GUI_BROWSER: "ego",
-			OMP_GUI_TEST_KEEP: "kept",
-		};
 		const saved = Object.fromEntries(Object.keys(parent).map(key => [key, process.env[key]]));
 		Object.assign(process.env, parent);
 		const sidecar = new SidecarManager({
@@ -957,7 +960,8 @@ describe("SidecarManager spawn env", () => {
 				runtime: { bin: binaryPath, version: "18.8.0", run: async () => ({ code: 0, stdout: "", stderr: "" }) },
 			}),
 			cwd: tempDir,
-			shellEnv: async () => ({ OMP_GUI_PSTACK: "1", OMP_GUI_ECC: "1", OMP_GUI_ACCOUNT_ROTATION: "even" }),
+			shellEnv: async () => loginEnv,
+			controlEnv: () => ({ MOMO_CLI_COMMAND: "child-cli" }),
 		});
 		try {
 			sidecar.start();
@@ -965,10 +969,7 @@ describe("SidecarManager spawn env", () => {
 				.poll(() => fs.readFile(envPath, "utf8").catch(() => ""), { timeout: 5_000, interval: 25 })
 				.not.toBe("");
 			const seen = JSON.parse(await fs.readFile(envPath, "utf8")) as Record<string, string>;
-			expect(seen.OMP_GUI_TEST_KEEP).toBe("kept");
-			for (const key of [...Object.keys(parent), "OMP_GUI_PSTACK", "OMP_GUI_ECC", "OMP_GUI_ACCOUNT_ROTATION"]) {
-				if (key !== "OMP_GUI_TEST_KEEP") expect(seen[key], key).toBeUndefined();
-			}
+			expect(seen).toEqual({ UNRELATED_KEEP_VAR: "kept", MOMO_CLI_COMMAND: "child-cli" });
 		} finally {
 			sidecar.dispose();
 			for (const [key, value] of Object.entries(saved)) {
@@ -979,15 +980,15 @@ describe("SidecarManager spawn env", () => {
 		}
 	});
 	it("gives a tab's omp a scratch folder of its own, named by its tag and made before it starts", async () => {
-		const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-sidecar-scratch-"));
+		const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "momo-sidecar-scratch-"));
 		const envPath = path.join(tempDir, "env.json");
 		const binaryPath = await writeFakeOmp(
 			tempDir,
-			`import * as fs from "node:fs/promises";\nawait fs.writeFile(${JSON.stringify(envPath)}, JSON.stringify({ tag: process.env.OMP_GUI_SESSION_TAG, scratch: process.env.OMP_GUI_SCRATCH, made: (await fs.stat(process.env.OMP_GUI_SCRATCH ?? "")).isDirectory(), temp: [process.env.TMPDIR, process.env.TEMP, process.env.TMP] }));\nprocess.stdout.write(JSON.stringify({ type: "ready", protocolVersion: 1, supportedProtocolVersions: [1] }) + "\\n");\n${ANSWERS_COMMANDS}\n`,
+			`import * as fs from "node:fs/promises";\nawait fs.writeFile(${JSON.stringify(envPath)}, JSON.stringify({ tag: process.env.MOMO_SESSION_TAG, scratch: process.env.MOMO_SCRATCH, made: (await fs.stat(process.env.MOMO_SCRATCH ?? "")).isDirectory(), temp: [process.env.TMPDIR, process.env.TEMP, process.env.TMP] }));\nprocess.stdout.write(JSON.stringify({ type: "ready", protocolVersion: 1, supportedProtocolVersions: [1] }) + "\\n");\n${ANSWERS_COMMANDS}\n`,
 		);
 		// What a dev run started from another Momo session's shell would inherit: never this tab's.
-		const inherited = process.env.OMP_GUI_SCRATCH;
-		process.env.OMP_GUI_SCRATCH = path.join(tempDir, "another-session");
+		const inherited = process.env.MOMO_SCRATCH;
+		process.env.MOMO_SCRATCH = path.join(tempDir, "another-session");
 		const scratch = new SessionScratch(path.join(tempDir, "session-scratch.json"), path.join(tempDir, "scratch"), {
 			log: () => {},
 		});
@@ -1027,8 +1028,8 @@ describe("SidecarManager spawn env", () => {
 			expect(scratch.records().map(record => record.tag)).toEqual([seen.tag]);
 		} finally {
 			sidecar.dispose();
-			if (inherited === undefined) delete process.env.OMP_GUI_SCRATCH;
-			else process.env.OMP_GUI_SCRATCH = inherited;
+			if (inherited === undefined) delete process.env.MOMO_SCRATCH;
+			else process.env.MOMO_SCRATCH = inherited;
 			await fs.rm(tempDir, RM_TEMP);
 		}
 	});
@@ -1052,7 +1053,7 @@ function loggingBridgeOmp(logPath: string): string {
 		"\t\t}",
 		"\t});",
 		"});",
-		"server.listen(process.env.OMP_GUI_BRIDGE, () => {",
+		"server.listen(process.env.MOMO_BRIDGE, () => {",
 		'\tprocess.stdout.write(JSON.stringify({ type: "ready", protocolVersion: 1, supportedProtocolVersions: [1] }) + "\\n");',
 		"});",
 		ANSWERS_COMMANDS,

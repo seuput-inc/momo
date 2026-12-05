@@ -1,6 +1,6 @@
 /**
  * Momo's own notification popup (docs/design/custom-notifications.md). A test run never shows a real popup:
- * `OMP_GUI_TEST_NOTIFICATION_POPUP=1` makes Node send its notifications and the shell give them to the popup's page
+ * `MOMO_TEST_NOTIFICATION_POPUP=1` makes Node send its notifications and the shell give them to the popup's page
  * in a window that never goes on screen (route `hidden`), so this spec drives that page over CDP. It checks the card
  * names the session and its reply, the window carries the flags that keep it from taking focus, and clicking the card
  * opens that session's tab through Node's ordinary notification click. The route, stack, countdown and placement
@@ -19,13 +19,13 @@ let profile: string;
 let desktop: string;
 
 test.beforeEach(async () => {
-	profile = await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-popup-"));
+	profile = await fs.mkdtemp(path.join(os.tmpdir(), "momo-popup-"));
 	const project = path.join(profile, "project");
 	desktop = path.join(profile, "desktop");
 	const agent = path.join(profile, "agent");
 	await Promise.all([fs.mkdir(project), fs.mkdir(desktop), fs.mkdir(agent)]);
 	await fs.writeFile(path.join(desktop, "prefs.json"), JSON.stringify({ language: "en", firstRunComplete: true }));
-	app = await launchApp({ project, desktop, agent, profile, env: { OMP_GUI_TEST_NOTIFICATION_POPUP: "1" } });
+	app = await launchApp({ project, desktop, agent, profile, env: { MOMO_TEST_NOTIFICATION_POPUP: "1" } });
 	page = await app.firstWindow();
 	await page.waitForFunction(() => window.omp?.rpc != null);
 	await expect.poll(async () => (await page.evaluate(() => window.omp.sidecar.getStatus())).status).toBe("ready");

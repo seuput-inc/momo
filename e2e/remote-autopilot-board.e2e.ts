@@ -24,7 +24,7 @@ let host: RemoteInstance | undefined;
 let client: RemoteInstance | undefined;
 
 test.beforeEach(async () => {
-	parent = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-remote-ap-board-")));
+	parent = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "momo-remote-ap-board-")));
 });
 
 test.afterEach(async () => {
@@ -52,7 +52,7 @@ test("a paired device's view of a run's work board shows the run's follow-ups an
 		language: "en",
 		theme: "light",
 		env: {
-			OMP_GUI_TEST_AUTOPILOT: JSON.stringify({
+			MOMO_TEST_AUTOPILOT: JSON.stringify({
 				cycleMs: 400,
 				childMs: 600_000,
 				cycles: {

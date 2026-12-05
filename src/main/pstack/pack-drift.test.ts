@@ -1,5 +1,5 @@
 /**
- * The built-in pstack pack (`resources/omp-builtin/pstack/`, vendored and translated by `bun run sync:pstack`):
+ * The built-in pstack pack (`resources/momo-builtin/pstack/`, vendored and translated by `bun run sync:pstack`):
  * - every generated file is what the sync wrote (the manifest's checksums), the bridge's section text is what the
  *   pack yields, and the pack has no `plugin.json` (omp would treat the folder as an Agent Plugins root and drop
  *   54 of the skills for their frontmatter);
@@ -16,10 +16,10 @@ import { assemblePstackSections, playbookSection, renderTextModule } from "../..
 import { AGENT_CONTROL_DEFINITIONS } from "../agent-control/tools";
 
 const REPO = path.join(__dirname, "../../..");
-const PACK = path.join(REPO, "resources/omp-builtin/pstack");
+const PACK = path.join(REPO, "resources/momo-builtin/pstack");
 const SKILLS = path.join(PACK, "skills");
-/** The one skill the pack points at that lives in another built-in pack (`resources/omp-builtin/formal/`). */
-const FORMAL_SKILLS = path.join(REPO, "resources/omp-builtin/formal/skills");
+/** The one skill the pack points at that lives in another built-in pack (`resources/momo-builtin/formal/`). */
+const FORMAL_SKILLS = path.join(REPO, "resources/momo-builtin/formal/skills");
 const skillRoot = (name: string): string => (name === "momo-formal-verify" ? FORMAL_SKILLS : SKILLS);
 
 function walk(dir: string, base = dir): string[] {
@@ -128,7 +128,7 @@ const KNOWN_OTHER_SKILLS = [
 ];
 
 describe("skills", () => {
-	const ownedByMomo = readdirSync(path.join(REPO, "resources/omp-builtin/skills"));
+	const ownedByMomo = readdirSync(path.join(REPO, "resources/momo-builtin/skills"));
 
 	it.each(skillNames)("%s: folder, name and description agree", skill => {
 		const text = readFileSync(path.join(SKILLS, skill, "SKILL.md"), "utf8");

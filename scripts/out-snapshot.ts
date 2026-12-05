@@ -2,7 +2,7 @@
  * Immutable copies of `out/` for Playwright. A build rewrites `out/` in place, which would change the
  * app under a run that is half way through; so every build publishes `.cache/out-snapshots/out-<first 12 of the input hash>/`
  * (a copy-on-write clone on APFS, 17 MB) and a Playwright run launches the app from that directory
- * (`OMP_GUI_E2E_OUT`, pinned once by `playwright.config.ts`). A later build writes `out/` and its own
+ * (`MOMO_E2E_OUT`, pinned once by `playwright.config.ts`). A later build writes `out/` and its own
  * snapshot and never touches one a run is using.
  *
  * Runs keep their snapshot alive by touching `<snapshot>/.used` (the lock wrapper's heartbeat, or the
@@ -87,13 +87,13 @@ export function publishSnapshot(root: string, hash = stampHash(root)): string | 
 }
 
 /**
- * The directory a Playwright run launches the app from, fixed for the whole run: `OMP_GUI_E2E_OUT` when
+ * The directory a Playwright run launches the app from, fixed for the whole run: `MOMO_E2E_OUT` when
  * set, else the snapshot of the current `out/` (published first, under the build lock, when the build
  * was not by `bun run build`). Undefined when there is no finished build; specs then use `out/`.
  * Synchronous: a Playwright config cannot await.
  */
 export function pinSnapshot(root: string, env: NodeJS.ProcessEnv = process.env): string | undefined {
-	if (env.OMP_GUI_E2E_OUT) return env.OMP_GUI_E2E_OUT;
+	if (env.MOMO_E2E_OUT) return env.MOMO_E2E_OUT;
 	const hash = stampHash(root);
 	let dir: string | undefined = hash ? snapshotPath(root, hash) : undefined;
 	if (dir && fs.existsSync(dir)) touchSnapshot(dir);

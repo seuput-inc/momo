@@ -7,14 +7,14 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 const STATECHART = join(
 	process.cwd(),
 	"resources",
-	"omp-builtin",
+	"momo-builtin",
 	"formal",
 	"skills",
 	"momo-formal-verify",
 	"scripts",
 	"statechart",
 );
-const REAL = process.env.OMP_GUI_REAL_FORMAL === "1";
+const REAL = process.env.MOMO_REAL_FORMAL === "1";
 
 const CHART = `stateDiagram-v2
   state Screen {

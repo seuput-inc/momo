@@ -10,12 +10,12 @@ pub const REMOTE_PORT_SPAN: u32 = 5;
 /// reserves whole blocks (Hyper-V, WSL, Docker), so a span of neighbours can all be taken at once.
 pub const FALLBACK_REMOTE_PORTS: [u16; 5] = [41821, 38821, 35821, 32821, 29821];
 
-/// The first port: main's `OMP_GUI_REMOTE_PORT` as main read it (`setting`), else this process's, when it is a
+/// The first port: main's `MOMO_REMOTE_PORT` as main read it (`setting`), else this process's, when it is a
 /// port; else the default. Main sends its own, since the core started before a test changed it.
 pub fn remote_port(setting: Option<&str>) -> u32 {
     match setting {
         Some(raw) => port_setting(raw),
-        None => match std::env::var("OMP_GUI_REMOTE_PORT") {
+        None => match std::env::var("MOMO_REMOTE_PORT") {
             Ok(raw) => port_setting(&raw),
             Err(_) => u32::from(DEFAULT_REMOTE_PORT),
         },

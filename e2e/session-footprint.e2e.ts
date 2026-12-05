@@ -19,9 +19,9 @@ import { cssString, exitApp, launchApp } from "./harness";
 // Opt-in benchmark (`bun scripts/session-footprint.ts run`): what the app and each session cost in RSS and CPU, at
 // idle, while streaming, after visiting every tab and on a long transcript, with the fake omp for scale and a few
 // real omp (the system omp, no credentials: it boots on its catalog model and never calls one).
-const OUT = process.env.OMP_GUI_FOOTPRINT_OUT;
-const FAKE = Number(process.env.OMP_GUI_FOOTPRINT_FAKE ?? 20);
-const REAL = Math.min(3, Number(process.env.OMP_GUI_FOOTPRINT_REAL ?? 2));
+const OUT = process.env.MOMO_FOOTPRINT_OUT;
+const FAKE = Number(process.env.MOMO_FOOTPRINT_FAKE ?? 20);
+const REAL = Math.min(3, Number(process.env.MOMO_FOOTPRINT_REAL ?? 2));
 const SAMPLE_EVERY_MS = 1_000;
 const IDLE_MS = 12_000;
 
@@ -182,7 +182,7 @@ test("session footprint: app fixed cost and per-session cost", async () => {
 
 	// A long transcript in the visible tab, paged back to its start.
 	{
-		const run = await start("history", { OMP_GUI_TEST_HISTORY: "5000" });
+		const run = await start("history", { MOMO_TEST_HISTORY: "5000" });
 		try {
 			const row = run.page.locator("[data-transcript-kind]").last();
 			await expect(row).toBeVisible({ timeout: 30_000 });
@@ -204,10 +204,10 @@ test("session footprint: app fixed cost and per-session cost", async () => {
 			fs.writeFile(memory, JSON.stringify({ totalGb: 16, availableGb, pressure: "normal" }));
 		await setMemory(12);
 		const run = await start("real", {
-			OMP_GUI_OMP: undefined,
-			OMP_GUI_TEST_MEMORY: memory,
-			OMP_GUI_TEST_MEMORY_MS: "500",
-			OMP_GUI_TEST_IDLE_RELEASE_MS: "5000",
+			MOMO_OMP: undefined,
+			MOMO_TEST_MEMORY: memory,
+			MOMO_TEST_MEMORY_MS: "500",
+			MOMO_TEST_IDLE_RELEASE_MS: "5000",
 		});
 		const tabs = () => run.page.evaluate(() => window.omp.tabs.list());
 		try {
@@ -272,7 +272,7 @@ test("session footprint: app fixed cost and per-session cost", async () => {
 	}
 
 	const report: Report = {
-		commit: process.env.OMP_GUI_FOOTPRINT_COMMIT ?? "",
+		commit: process.env.MOMO_FOOTPRINT_COMMIT ?? "",
 		date: new Date().toISOString(),
 		machine: { totalBytes: os.totalmem(), platform: process.platform, arch: process.arch },
 		phases,

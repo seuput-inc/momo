@@ -24,7 +24,7 @@ const git = (...args: string[]) =>
 	execFileSync("git", ["-c", "user.email=t@t", "-c", "user.name=t", ...args], { cwd: project, encoding: "utf8" });
 
 test.beforeEach(async () => {
-	profile = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-shared-checkout-")));
+	profile = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "momo-shared-checkout-")));
 	record = path.join(profile, "rpc.jsonl");
 	project = path.join(profile, "project");
 	const desktop = path.join(profile, "desktop");
@@ -41,7 +41,7 @@ test.beforeEach(async () => {
 		desktop,
 		agent,
 		profile,
-		env: { OMP_GUI_HEADLESS: "1", OMP_GUI_TEST_CHECKOUT_PEERS_MS: "300", OMP_GUI_TEST_RECORD: record },
+		env: { MOMO_HEADLESS: "1", MOMO_TEST_CHECKOUT_PEERS_MS: "300", MOMO_TEST_RECORD: record },
 	});
 	page = await app.firstWindow();
 	errors = [];

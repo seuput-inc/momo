@@ -5,7 +5,7 @@
  * the second asleep; an agent's message wakes it in the background, so no window ever shows its new omp. It runs
  * subagents: its row's chip counts them up and down, the shown session's row never gets them, a reload of the page
  * (a runtime made after they started) reads what still runs, the row follows running, waiting and done, and a split's
- * unfocused pane follows too. Then the phone's page: a tab of its own it does not show. `OMP_GUI_SIDEBAR_LIVE=<dir>`
+ * unfocused pane follows too. Then the phone's page: a tab of its own it does not show. `MOMO_SIDEBAR_LIVE=<dir>`
  * writes captures.
  */
 import { execFileSync } from "node:child_process";
@@ -18,7 +18,7 @@ import { fixtureTailscale } from "./fixture/fake-tailscale-install";
 import { phonePaired, ServeProxy, serveSites } from "./fixture/phone-serve";
 import { captureTo, controlToolCaller, cssString, exitApp, fixtureOmp, fixtureSessionPid } from "./harness";
 
-const CAPTURES = process.env.OMP_GUI_SIDEBAR_LIVE;
+const CAPTURES = process.env.MOMO_SIDEBAR_LIVE;
 
 const tabsOf = (page: Page) => page.evaluate(() => window.omp.tabs.list());
 
@@ -101,16 +101,16 @@ test("a session no window shows keeps its sidebar row current: subagents, run st
 		PI_CONFIG_DIR: path.relative(os.homedir(), root),
 		OMP_PROFILE: "",
 		PI_PROFILE: "",
-		OMP_GUI_OMP: await fixtureOmp(root),
-		OMP_GUI_TEST_SESSION_FILES: "1",
-		OMP_GUI_TEST_RECORD: record,
+		MOMO_OMP: await fixtureOmp(root),
+		MOMO_TEST_SESSION_FILES: "1",
+		MOMO_TEST_RECORD: record,
 		...tailscale.env,
 	});
 	Reflect.deleteProperty(env, "ELECTRON_RUN_AS_NODE");
 	// No folder argument: a relaunch restores the saved layout.
 	const launch = async () => {
 		const app = await electron.launch({
-			args: [path.resolve(process.env.OMP_GUI_E2E_OUT ?? "out", "main/index.js"), `--user-data-dir=${desktop}`],
+			args: [path.resolve(process.env.MOMO_E2E_OUT ?? "out", "main/index.js"), `--user-data-dir=${desktop}`],
 			env,
 		});
 		const page = await app.firstWindow();
@@ -307,14 +307,14 @@ test("a hidden session's row counts the subagents its agent starts after its omp
 		PI_CONFIG_DIR: path.relative(os.homedir(), root),
 		OMP_PROFILE: "",
 		PI_PROFILE: "",
-		OMP_GUI_OMP: await fixtureOmp(root),
-		OMP_GUI_TEST_SESSION_FILES: "1",
+		MOMO_OMP: await fixtureOmp(root),
+		MOMO_TEST_SESSION_FILES: "1",
 	});
 	Reflect.deleteProperty(env, "ELECTRON_RUN_AS_NODE");
 	let app: ElectronApplication | null = null;
 	try {
 		app = await electron.launch({
-			args: [path.resolve(process.env.OMP_GUI_E2E_OUT ?? "out", "main/index.js"), `--user-data-dir=${desktop}`],
+			args: [path.resolve(process.env.MOMO_E2E_OUT ?? "out", "main/index.js"), `--user-data-dir=${desktop}`],
 			env,
 		});
 		const desk = await app.firstWindow();

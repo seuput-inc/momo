@@ -1,3 +1,4 @@
+import { accountDisplayIdentity } from "../../shared/accounts";
 import { translate } from "../lib/i18n";
 import { useAccountsStore } from "./accounts";
 
@@ -12,9 +13,9 @@ export async function refreshAccountModels(
 				try {
 					const result = await api.verify({ id: account.id, modelsOnly: true });
 					if (result.ok) return null;
-					return `${account.label} — ${result.error ?? translate("modelPicker.refreshFailed")}`;
+					return `${accountDisplayIdentity(account, store.accounts, translate)} — ${result.error ?? translate("modelPicker.refreshFailed")}`;
 				} catch (error) {
-					return `${account.label} — ${String(error)}`;
+					return `${accountDisplayIdentity(account, store.accounts, translate)} — ${String(error)}`;
 				}
 			}),
 	);

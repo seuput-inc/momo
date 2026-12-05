@@ -101,7 +101,7 @@ async function seedStoredBot(
 
 test("a bot made on one computer is listed, chatted with and answered on its paired computer, and reads offline", async () => {
 	test.setTimeout(240_000);
-	const parent = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-bots-remote-")));
+	const parent = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "momo-bots-remote-")));
 	const hostPort = await freePort();
 	const proxy = await linkProxy(hostPort);
 	let host: RemoteInstance | null = null;
@@ -166,7 +166,7 @@ test("a bot made on one computer is listed, chatted with and answered on its pai
 		await expect(pageRow.locator(`[data-bot-owner="${deviceId}"]`)).toHaveText("Studio");
 
 		// Its chat opens on A, as a tab of A on the bot's home chat.
-		await row.locator(`[data-bot-row="${courier.id}"]`).click();
+		await pageRow.click();
 		await until(
 			async () =>
 				(await b.evaluate(() => window.omp.tabs.list())).some(

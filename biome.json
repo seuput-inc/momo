@@ -7,8 +7,8 @@
 			"src/**/*.tsx",
 			"e2e/**/*.ts",
 			"resources/**/*.ts",
-			"resources/omp-builtin/**",
-			"!resources/omp-builtin/pstack",
+			"resources/momo-builtin/**",
+			"!resources/momo-builtin/pstack",
 			"!resources/gui-bridge/modes/pstack-text.ts",
 			"src/main/test-fixtures/*.mjs",
 			"scripts/**/*.ts",
@@ -63,7 +63,7 @@
 	},
 	"overrides": [
 		{
-			"includes": ["resources/omp-builtin/**/*.md"],
+			"includes": ["resources/momo-builtin/**/*.md"],
 			"formatter": { "enabled": false }
 		},
 		{
@@ -93,8 +93,8 @@
 		},
 		{
 			"includes": [
-				"resources/omp-builtin/ecc/skills/yoruba-localization-testing/examples/localization.mjs",
-				"resources/omp-builtin/ecc/skills/yoruba-localization-testing/examples/localization-check.mjs"
+				"resources/momo-builtin/ecc/skills/yoruba-localization-testing/examples/localization.mjs",
+				"resources/momo-builtin/ecc/skills/yoruba-localization-testing/examples/localization-check.mjs"
 			],
 			"formatter": { "enabled": false },
 			"assist": { "enabled": false }

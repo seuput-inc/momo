@@ -3,13 +3,13 @@ import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, wr
 import { tmpdir } from "node:os";
 import { dirname, join, relative, sep } from "node:path";
 import { expect, it } from "vitest";
-import pin from "../resources/omp-builtin/matt/matt-config.json";
-import manifest from "../resources/omp-builtin/matt/matt-manifest.json";
+import pin from "../resources/momo-builtin/matt/matt-config.json";
+import manifest from "../resources/momo-builtin/matt/matt-manifest.json";
 import { gitSync, initRepo } from "../src/main/local/git/test-repos";
 import { syncMatt } from "./sync-matt";
 
 const ROOT = join(__dirname, "..");
-const PACK = "resources/omp-builtin/matt";
+const PACK = "resources/momo-builtin/matt";
 const LICENSE = "LICENSES/MIT-matt.txt";
 
 function filesAt(pack: string): string[] {

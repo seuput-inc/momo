@@ -19,7 +19,7 @@ describe.skipIf(!existsSync(omp))("the execution host's clock in the model reque
 				env: {
 					TZ: "Asia/Tokyo",
 					...(bot && {
-						OMP_GUI_PROMPT_ORIGIN: JSON.stringify({ deviceId: "viewer", name: "Phone", hostName: "Studio" }),
+						MOMO_PROMPT_ORIGIN: JSON.stringify({ deviceId: "viewer", name: "Phone", hostName: "Studio" }),
 					}),
 				},
 			});

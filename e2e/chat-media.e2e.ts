@@ -23,7 +23,7 @@ async function launch(
 	language: Language,
 	theme: Theme,
 ): Promise<{ app: ElectronApplication; page: Page; profile: string; project: string }> {
-	const profile = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-chat-media-")));
+	const profile = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "momo-chat-media-")));
 	const project = path.join(profile, "project");
 	const desktop = path.join(profile, "desktop");
 	const agent = path.join(profile, "agent");

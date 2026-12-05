@@ -4,7 +4,6 @@
 pub const CONTROL_PROTOCOL_VERSION: u32 = 1;
 pub const CONTROL_SOCKET_ENV: &str = "MOMO_SOCKET";
 pub const CONTROL_DIR_ENV: &str = "MOMO_CONTROL_DIR";
-pub const CONTROL_OFF_ENV: &str = "MOMO_CONTROL_OFF";
 pub const CONTROL_CALLER_ENV: &str = "MOMO_CALLER";
 pub const ENDPOINT_FILE: &str = "endpoint.json";
 pub const TOKEN_FILE: &str = "token";

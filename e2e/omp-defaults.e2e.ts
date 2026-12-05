@@ -1,8 +1,8 @@
 /**
  * The idle recap on the fake omp (e2e/fixture/rpc-ui.ts): the fixture serves the bridge's `idle_maintenance_draft` and
- * sends the `recap` custom message the real bridge shows (`OMP_GUI_TEST_RECAP`; against stock, the recap, the draft
+ * sends the `recap` custom message the real bridge shows (`MOMO_TEST_RECAP`; against stock, the recap, the draft
  * holding it back and the context hook in bridge-idle-maintenance-stock.test.ts). Covers the quiet recap card after a
- * turn (en; ko with OMP_GUI_VARIANTS=1, captured); a held default shown as a runtime override until the user's own
+ * turn (en; ko with MOMO_VARIANTS=1, captured); a held default shown as a runtime override until the user's own
  * write makes it Global in SchemaSettingRow.test.tsx and, against stock, bridge-omp-defaults-stock.test.ts.
  */
 import * as fs from "node:fs/promises";
@@ -27,7 +27,7 @@ interface Launched {
 }
 
 async function launch(language: Language, delayMs: number): Promise<Launched> {
-	const profile = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-defaults-")));
+	const profile = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "momo-defaults-")));
 	const project = path.join(profile, "project");
 	const desktop = path.join(profile, "desktop");
 	const agent = path.join(profile, "agent");
@@ -42,7 +42,7 @@ async function launch(language: Language, delayMs: number): Promise<Launched> {
 		agent,
 		profile,
 		env: {
-			OMP_GUI_TEST_RECAP: JSON.stringify({ text: RECAP, delayMs }),
+			MOMO_TEST_RECAP: JSON.stringify({ text: RECAP, delayMs }),
 		},
 	});
 	const page = await app.firstWindow();

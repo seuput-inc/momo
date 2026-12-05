@@ -1,8 +1,8 @@
 /**
  * Opt-in captures of unit 12 on the dev harness (`vite.harness.config.ts`): Settings › Appearance › Terminal (its
  * sample screen, a Ghostty import's preview and result), Settings › Keyboard's file actions, and a terminal split
- * right and then down. `OMP_GUI_TERMINAL_SHOTS=<dir>` writes `<view>-<theme>-<lang>.png` at 1280×800;
- * `OMP_GUI_TERMINAL_BEFORE=1` takes the same views on a checkout without them. Behaviour is covered by the unit tests
+ * right and then down. `MOMO_TERMINAL_SHOTS=<dir>` writes `<view>-<theme>-<lang>.png` at 1280×800;
+ * `MOMO_TERMINAL_BEFORE=1` takes the same views on a checkout without them. Behaviour is covered by the unit tests
  * `settings-layout-look.md` and `panels-sidebar.md` name.
  */
 import * as fs from "node:fs/promises";
@@ -11,8 +11,8 @@ import * as path from "node:path";
 import { type Browser, chromium, expect, type Page, test } from "@playwright/test";
 import { createServer, type ViteDevServer } from "vite";
 
-const SHOTS = process.env.OMP_GUI_TERMINAL_SHOTS;
-const BEFORE = process.env.OMP_GUI_TERMINAL_BEFORE === "1";
+const SHOTS = process.env.MOMO_TERMINAL_SHOTS;
+const BEFORE = process.env.MOMO_TERMINAL_BEFORE === "1";
 
 let server: ViteDevServer | undefined;
 let origin = "";

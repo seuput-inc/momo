@@ -168,10 +168,10 @@ const toolEvents = new Set<() => void>();
 
 /**
  * How long `end` waits for the calls running beside it; a bash call goes to the background after a minute anyway.
- * `OMP_GUI_TEST_AUTOPILOT_SIBLING_WAIT_MS` shortens it for tests.
+ * `MOMO_TEST_AUTOPILOT_SIBLING_WAIT_MS` shortens it for tests.
  */
 function siblingWaitMs(): number {
-	return Number(process.env.OMP_GUI_TEST_AUTOPILOT_SIBLING_WAIT_MS) || 5 * 60_000;
+	return Number(process.env.MOMO_TEST_AUTOPILOT_SIBLING_WAIT_MS) || 5 * 60_000;
 }
 /** How long `end` waits for stock's event stream to report its own start (it lags the call by a millisecond or so). */
 const OWN_START_WAIT_MS = 2_000;

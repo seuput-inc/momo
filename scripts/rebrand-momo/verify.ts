@@ -94,8 +94,8 @@ const CONTENT_AUDIT_CHECKS: readonly ContentAuditCheck[] = [
 	},
 	{
 		category: "stray-env-var",
-		pattern: /\bOMP_GUI_OMPDESK_ROLES\b/g,
-		message: "Legacy OMP_GUI_OMPDESK_ROLES env var must be OMP_GUI_MOMO_ROLES.",
+		pattern: /\b(?:OMP_GUI|OMPDESK)_[A-Z0-9_]+\b/g,
+		message: "Legacy environment variable must use the MOMO prefix.",
 	},
 	{
 		category: "stray-scheme-or-protocol",
@@ -155,7 +155,7 @@ function checkKeepAnchors(absRoot: string, files: readonly string[], findings: A
 	}
 
 	// 2. Formal toolchain.json must keep pointing to external companion repo seuput-inc/ompdesk-formal-tools.
-	const toolchainPath = "resources/omp-builtin/formal/skills/momo-formal-verify/assets/toolchain.json";
+	const toolchainPath = "resources/momo-builtin/formal/skills/momo-formal-verify/assets/toolchain.json";
 	if (fileSet.has(toolchainPath)) {
 		const text = fs.readFileSync(path.join(absRoot, toolchainPath), "utf8");
 		if (!text.includes("seuput-inc/ompdesk-formal-tools")) {
@@ -181,10 +181,6 @@ function checkKeepAnchors(absRoot: string, files: readonly string[], findings: A
 		{
 			pattern: /\bwindow\.momo\b/g,
 			message: "External IPC surface window.omp was accidentally rewritten to window.momo.",
-		},
-		{
-			pattern: /\bMOMO_GUI_/g,
-			message: "Internal OMP_GUI_* env var was accidentally rewritten to MOMO_GUI_*.",
 		},
 		{
 			pattern: /\bmomo:\/\/[a-zA-Z0-9._/-]+\.md\b/g,

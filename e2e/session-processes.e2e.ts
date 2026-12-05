@@ -26,7 +26,7 @@ interface LogLine {
 
 test("a closed session's detached process ends with it, another session's stays, and a short spell names who holds memory", async () => {
 	test.setTimeout(120_000);
-	const profile = await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-session-processes-"));
+	const profile = await fs.mkdtemp(path.join(os.tmpdir(), "momo-session-processes-"));
 	const project = path.join(profile, "project");
 	const desktop = path.join(profile, "desktop");
 	const agent = path.join(profile, "agent");
@@ -41,7 +41,7 @@ test("a closed session's detached process ends with it, another session's stays,
 		desktop,
 		agent,
 		profile,
-		env: { OMP_GUI_TEST_SESSION_FILES: "1", OMP_GUI_TEST_MEMORY: memory, OMP_GUI_TEST_MEMORY_MS: "200" },
+		env: { MOMO_TEST_SESSION_FILES: "1", MOMO_TEST_MEMORY: memory, MOMO_TEST_MEMORY_MS: "200" },
 	});
 	const started: number[] = [];
 	try {

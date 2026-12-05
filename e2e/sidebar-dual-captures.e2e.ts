@@ -1,6 +1,6 @@
 /**
- * Opt-in captures of the left side as rail and list (`OMP_GUI_SIDEBAR_DUAL_SHOTS=<dir>`, optional
- * `OMP_GUI_SIDEBAR_DUAL_LABEL=<prefix>`), on the dev harness (`vite.harness.config.ts`) painted as a macOS window
+ * Opt-in captures of the left side as rail and list (`MOMO_SIDEBAR_DUAL_SHOTS=<dir>`, optional
+ * `MOMO_SIDEBAR_DUAL_LABEL=<prefix>`), on the dev harness (`vite.harness.config.ts`) painted as a macOS window
  * (`?platform=darwin`), headless: at 1440, 1000 and 800 px, the list open, the list collapsed (the rail alone) and the
  * list open beside the side panel. Writes `<label>-<open|collapsed|panel>-<width>.png` and the measured boxes as JSON.
  * Behaviour is covered by `SidebarRail.test.tsx` and `sidebar-rail.test.ts`.
@@ -11,8 +11,8 @@ import * as path from "node:path";
 import { type Browser, chromium, expect, test } from "@playwright/test";
 import { createServer, type ViteDevServer } from "vite";
 
-const SHOTS = process.env.OMP_GUI_SIDEBAR_DUAL_SHOTS;
-const LABEL = process.env.OMP_GUI_SIDEBAR_DUAL_LABEL ?? "after";
+const SHOTS = process.env.MOMO_SIDEBAR_DUAL_SHOTS;
+const LABEL = process.env.MOMO_SIDEBAR_DUAL_LABEL ?? "after";
 const WIDTHS = [1440, 1000, 800] as const;
 const STATES = ["open", "collapsed", "panel"] as const;
 

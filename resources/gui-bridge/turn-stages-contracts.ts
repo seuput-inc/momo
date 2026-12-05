@@ -13,7 +13,7 @@ export const TURN_STAGES_EVENT = "turn_stages";
 export const LATE_FIRST_OUTPUT_MS = 30_000;
 
 /** Test hook: shortens {@link LATE_FIRST_OUTPUT_MS} (milliseconds) so a stock run does not wait 30 s. */
-export const TURN_STAGES_LATE_ENV = "OMP_GUI_TURN_STAGES_LATE_MS";
+export const TURN_STAGES_LATE_ENV = "MOMO_TURN_STAGES_LATE_MS";
 
 /**
  * The points a prompt passes, in the order they normally come. Each is `at.<name>` in the line: ms since the prompt

@@ -9,7 +9,7 @@
  * tab's session store starts over (the host's omp restarted, or the person switched sessions and back) and the work
  * card replays the four agents again; then the device relaunches (an update) and does it once more. In every phase a
  * reply's markdown picture (`fs.readImage`) mounts twice, as rows mount again on scroll and re-render, and once the
- * picture's file changed. `OMP_GUI_LINK_TRAFFIC=1` prints each phase.
+ * picture's file changed. `MOMO_LINK_TRAFFIC=1` prints each phase.
  */
 import { createHash } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
@@ -21,7 +21,7 @@ import type { AgentMessage, RpcCommand, RpcResponse } from "../../shared/rpc-typ
 import { RemoteImageReads } from "./image-reads";
 import { closeSessions, onHostLinkTraffic, openSession, type Session } from "./link-traffic-test-rig";
 
-const PRINT = process.env.OMP_GUI_LINK_TRAFFIC === "1";
+const PRINT = process.env.MOMO_LINK_TRAFFIC === "1";
 const AGENTS = ["Look1", "Look2", "Look3", "Look4"];
 /** Turns each agent's journal holds once it settles; half of them while it runs. Every fourth reads a picture. */
 const TURNS = 40;

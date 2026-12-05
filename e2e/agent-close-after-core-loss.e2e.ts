@@ -17,7 +17,7 @@ let profile: string;
 let errors: string[];
 
 test.beforeEach(async () => {
-	profile = await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-agent-close-core-"));
+	profile = await fs.mkdtemp(path.join(os.tmpdir(), "momo-agent-close-core-"));
 	const project = path.join(profile, "project");
 	const desktop = path.join(profile, "desktop");
 	const agent = path.join(profile, "agent");
@@ -28,7 +28,7 @@ test.beforeEach(async () => {
 		desktop,
 		agent,
 		profile,
-		env: { OMP_GUI_HEADLESS: "1", OMP_GUI_TEST_RECORD: path.join(profile, "rpc.jsonl") },
+		env: { MOMO_HEADLESS: "1", MOMO_TEST_RECORD: path.join(profile, "rpc.jsonl") },
 	});
 	page = await app.firstWindow();
 	errors = [];

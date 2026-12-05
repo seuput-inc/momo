@@ -8,7 +8,9 @@ import { usageViewEn } from "./usage-view";
 export const en: Record<string, string> = {
 	"tabs.scrollPrevious": "Show previous tabs",
 	"tabs.scrollNext": "Show next tabs",
-	"accounts.rotation.onLimit": "Switch to the account with the most available quota when a limit is reached",
+	"accounts.rotation.onLimit": "Auto limit rotation",
+	"accounts.rotation.onLimitHint":
+		"When an account reaches its limit, switch to an eligible account on the same provider and endpoint with the most quota left.",
 	"accounts.rotation.active": "Active in this tab",
 	"accounts.rotation.next": "Next account: {label}",
 	"accounts.rotation.cooldown": "Limited until {time}",
@@ -8621,6 +8623,7 @@ export const en: Record<string, string> = {
 	"mobileWeb.perm.host-admin": "Updates, installs, quit",
 	"mobileWeb.perm.desktop-control": "Control this computer (open files and links here)",
 	"mobileWeb.perm.device-self": "Its own name and notifications",
+	"mobileWeb.perm.pairing-admin": "Pair and block devices, Mobile web settings",
 	"mobileWeb.perm.label": "{permission} for {name}",
 	"mobileWeb.grantsFailed": "Couldn't change the permissions",
 	"mobileWeb.users.title": "Allowed Tailscale users",
@@ -8936,7 +8939,7 @@ export const en: Record<string, string> = {
 	"bots.new.failed": "The bot was not made",
 	"bots.new.forHandOver": 'For "{title}": it takes the session over when you create it.',
 	"bots.launch.notStarted": "Its home chat did not open.",
-	"bots.launch.occupied": "This chat may be open elsewhere. Close it there and try again, or choose New chat.",
+	"bots.launch.occupied": "This chat may be open elsewhere. Close it there and try opening its Home again.",
 	"bots.first.title": "Setting up",
 	"bots.first.create": "Create bot",
 	"bots.first.start": "Start omp in its home chat",

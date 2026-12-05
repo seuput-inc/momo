@@ -6,7 +6,7 @@ import { _electron as electron, type Page } from "playwright";
 import { exitApp } from "./harness";
 import { field, realOmpProfile, spentIn } from "./real-omp";
 
-// Explicit opt-in (OMP_GUI_REAL_WORK=1): a few turns on the user's `smol` model in a private disposable profile, real
+// Explicit opt-in (MOMO_REAL_WORK=1): a few turns on the user's `smol` model in a private disposable profile, real
 // stock omp with the built-in pstack pack (on by default). What it measures, with the spend of each case recorded:
 //  1. A bug-fix prompt follows the bug-fix playbook: the agent reads `playbooks/bug-fix.md` and the visible list describes the requested
 //     fix rather than the playbook, and the repo's check passes.
@@ -15,7 +15,7 @@ import { field, realOmpProfile, spentIn } from "./real-omp";
 const RESULT_FILE = "/tmp/real-pstack.json";
 const PLAYBOOK = path.resolve(
 	import.meta.dirname,
-	"../resources/omp-builtin/pstack/skills/poteto-mode/playbooks/bug-fix.md",
+	"../resources/momo-builtin/pstack/skills/poteto-mode/playbooks/bug-fix.md",
 );
 const results: Record<string, unknown>[] = [];
 
@@ -79,11 +79,11 @@ async function launch(prompt: string, prefs: Record<string, unknown> = {}) {
 	execFileSync("git", ["commit", "-qm", "init"], { cwd: real.project });
 	const app = await electron.launch({
 		args: [
-			path.resolve(process.env.OMP_GUI_E2E_OUT ?? "out", "main/index.js"),
+			path.resolve(process.env.MOMO_E2E_OUT ?? "out", "main/index.js"),
 			real.project,
 			`--user-data-dir=${real.desktop}`,
 		],
-		env: { ...real.env, OMP_GUI_HEADLESS: "1" },
+		env: { ...real.env, MOMO_HEADLESS: "1" },
 	});
 	const page = await app.firstWindow();
 	await expect
@@ -167,7 +167,7 @@ async function bugCase(name: string, prefs: Record<string, unknown>) {
 }
 
 test("an ordinary bug report lists its outcome, not internal playbook steps", async () => {
-	test.skip(process.env.OMP_GUI_REAL_WORK !== "1", "Opt-in model audit");
+	test.skip(process.env.MOMO_REAL_WORK !== "1", "Opt-in model audit");
 	test.setTimeout(900_000);
 	let reads = 0;
 	let readsWithList = 0;
@@ -195,7 +195,7 @@ test("an ordinary bug report lists its outcome, not internal playbook steps", as
 });
 
 test("a greeting gets a plain answer: no todo, no skill read", async () => {
-	test.skip(process.env.OMP_GUI_REAL_WORK !== "1", "Opt-in model audit");
+	test.skip(process.env.MOMO_REAL_WORK !== "1", "Opt-in model audit");
 	test.setTimeout(300_000);
 	const { real, app, page, main } = await launch("안녕");
 	try {
@@ -213,7 +213,7 @@ test("a greeting gets a plain answer: no todo, no skill read", async () => {
 });
 
 test("control: the same bug prompt with the switch off never reads the playbook", async () => {
-	test.skip(process.env.OMP_GUI_REAL_WORK !== "1", "Opt-in model audit");
+	test.skip(process.env.MOMO_REAL_WORK !== "1", "Opt-in model audit");
 	test.setTimeout(600_000);
 	const outcome = await bugCase("bug fix, pstack off", { pstack: false });
 	expect(outcome.reads).toHaveLength(0);

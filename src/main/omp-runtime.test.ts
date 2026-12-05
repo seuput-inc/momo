@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { core } from "./core/process";
 import {
 	firstPackageCandidate,
+	installedOmpPresence,
 	MIN_OMP_VERSION,
 	ompBunDefaults,
 	ompBunMinimum,
@@ -21,15 +22,15 @@ import {
 import { RM_TEMP, writeFakeOmp } from "./test-fake-omp";
 import { itWithFileSymlinks } from "./test-symlinks";
 
-const originalOverride = process.env.OMP_GUI_OMP;
+const originalOverride = process.env.MOMO_OMP;
 
 afterEach(() => {
-	if (originalOverride === undefined) delete process.env.OMP_GUI_OMP;
-	else process.env.OMP_GUI_OMP = originalOverride;
+	if (originalOverride === undefined) delete process.env.MOMO_OMP;
+	else process.env.MOMO_OMP = originalOverride;
 });
 
 async function fakeOmp(versionLine: string): Promise<{ bin: string; dir: string }> {
-	const dir = await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-runtime-"));
+	const dir = await fs.mkdtemp(path.join(os.tmpdir(), "momo-runtime-"));
 	const bin = await writeFakeOmp(dir, `console.log(${JSON.stringify(versionLine)});\n`);
 	return { bin, dir };
 }
@@ -139,7 +140,7 @@ describe("omp lookup", () => {
 	});
 
 	it("points stock `omp update` at this omp: its folder first on PATH, and its own Bun root as BUN_INSTALL", async () => {
-		const root = await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-update-env-"));
+		const root = await fs.mkdtemp(path.join(os.tmpdir(), "momo-update-env-"));
 		try {
 			const bunRoot = path.join(root, "custom-bun");
 			const bin = path.join(bunRoot, "bin", "omp");
@@ -164,7 +165,7 @@ describe("omp lookup", () => {
 	it.skipIf(process.platform === "win32")(
 		"finds the omp package behind a symlinked bin and a bun shim dir",
 		async () => {
-			const home = await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-pkgroot-"));
+			const home = await fs.mkdtemp(path.join(os.tmpdir(), "momo-pkgroot-"));
 			try {
 				const pkg = path.join(home, ".bun", "install", "global", "node_modules", "@oh-my-pi", "pi-coding-agent");
 				await fs.mkdir(path.join(pkg, "dist"), { recursive: true });
@@ -188,7 +189,7 @@ describe("omp lookup", () => {
 	);
 
 	it("tells a compiled omp (Bun's standalone build) from the package's launcher", async () => {
-		const dir = await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-compiled-"));
+		const dir = await fs.mkdtemp(path.join(os.tmpdir(), "momo-compiled-"));
 		try {
 			const file = (name: string, bytes: Buffer | string) => {
 				const target = path.join(dir, name);
@@ -222,7 +223,7 @@ describe("omp lookup", () => {
 	});
 
 	it("runs the first omp that runs from its package, past a compiled one earlier in the lookup", async () => {
-		const dir = await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-pick-"));
+		const dir = await fs.mkdtemp(path.join(os.tmpdir(), "momo-pick-"));
 		const usable = await fakeOmp(`omp/${MIN_OMP_VERSION}`);
 		const calls = vi.spyOn(core(), "call");
 		try {
@@ -277,7 +278,7 @@ describe("omp lookup", () => {
 	});
 
 	it("reads the oldest Bun an omp package runs on from its `engines.bun`", async () => {
-		const dir = await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-engines-"));
+		const dir = await fs.mkdtemp(path.join(os.tmpdir(), "momo-engines-"));
 		try {
 			const manifest = (engines: unknown) =>
 				fs.writeFile(
@@ -303,7 +304,7 @@ describe("omp lookup", () => {
 describe("resolveOmp", () => {
 	it("accepts a supported omp and runs subcommands through it", async () => {
 		const { bin, dir } = await fakeOmp(`omp/${MIN_OMP_VERSION}`);
-		process.env.OMP_GUI_OMP = bin;
+		process.env.MOMO_OMP = bin;
 		try {
 			const resolution = await resolveOmp();
 			if (!resolution.ok) throw new Error(resolution.error);
@@ -320,7 +321,7 @@ describe("resolveOmp", () => {
 	// A subcommand that ends without reading its stdin (`omp --version`, a crash on launch) closes the read end
 	// while `run` is still writing: the write fails on the stream, not the call.
 	it.skipIf(process.platform === "win32")("survives a subcommand that exits without reading its stdin", async () => {
-		const dir = await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-runtime-epipe-"));
+		const dir = await fs.mkdtemp(path.join(os.tmpdir(), "momo-runtime-epipe-"));
 		const bin = await writeFakeOmp(
 			dir,
 			[
@@ -329,7 +330,7 @@ describe("resolveOmp", () => {
 				`else { fs.closeSync(0); console.log("ran"); }`,
 			].join("\n"),
 		);
-		process.env.OMP_GUI_OMP = bin;
+		process.env.MOMO_OMP = bin;
 		const uncaught: unknown[] = [];
 		const onUncaught = (error: unknown) => uncaught.push(error);
 		process.on("uncaughtException", onUncaught);
@@ -353,7 +354,7 @@ describe("resolveOmp", () => {
 	it("refuses an omp older than the minimum with an update hint", async () => {
 		// 18.6.3: the last omp without `AgentSession.disarmPrewalk`.
 		const { bin, dir } = await fakeOmp("omp/18.6.3");
-		process.env.OMP_GUI_OMP = bin;
+		process.env.MOMO_OMP = bin;
 		try {
 			const resolution = await resolveOmp();
 			expect(resolution).toMatchObject({
@@ -368,7 +369,7 @@ describe("resolveOmp", () => {
 
 	itWithFileSymlinks("reads a bun or npm install's version from its package, never starting omp for it", async () => {
 		// A global bun or npm install links `bin/omp` to `<package>/dist/cli.js`; `omp --version` cost 0.3 s per launch.
-		const dir = await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-runtime-"));
+		const dir = await fs.mkdtemp(path.join(os.tmpdir(), "momo-runtime-"));
 		try {
 			const pkg = path.join(dir, "node_modules", "@oh-my-pi", "pi-coding-agent");
 			await fs.mkdir(path.join(pkg, "dist"), { recursive: true });
@@ -380,7 +381,7 @@ describe("resolveOmp", () => {
 			await fs.writeFile(path.join(pkg, "dist", "cli.js"), "#!/bin/sh\necho omp/1.0.0; exit 1\n", { mode: 0o755 });
 			const bin = path.join(dir, "omp");
 			await fs.symlink(path.join(pkg, "dist", "cli.js"), bin);
-			process.env.OMP_GUI_OMP = bin;
+			process.env.MOMO_OMP = bin;
 			const resolution = await resolveOmp();
 			if (!resolution.ok) throw new Error(resolution.error);
 			expect(resolution.runtime).toMatchObject({ bin, version: MIN_OMP_VERSION });
@@ -390,7 +391,7 @@ describe("resolveOmp", () => {
 	});
 
 	it("probes with --version on the session's PATH and with telemetry off", async () => {
-		const dir = await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-probe-"));
+		const dir = await fs.mkdtemp(path.join(os.tmpdir(), "momo-probe-"));
 		try {
 			const record = path.join(dir, "probe.json");
 			const bin = await writeFakeOmp(
@@ -401,6 +402,9 @@ describe("resolveOmp", () => {
 					`console.log("omp/${MIN_OMP_VERSION}");`,
 				].join("\n"),
 			);
+			process.env.MOMO_OMP = bin;
+			expect(await installedOmpPresence()).toEqual({ ok: true, runtime: { bin } });
+			await expect(fs.stat(record)).rejects.toMatchObject({ code: "ENOENT" });
 			const base = [dir, LOOKUP_PATH].join(path.delimiter);
 			expect(await resolveOmpAmong([bin], base)).toMatchObject({ ok: true, runtime: { bin } });
 			expect(JSON.parse(await fs.readFile(record, "utf8"))).toEqual([["--version"], ompPathEnv(bin, base), "true"]);
@@ -429,11 +433,11 @@ describe("resolveOmp", () => {
 	});
 
 	it("refuses a compiled omp: the bridge loads only into omp run from its package", async () => {
-		const dir = await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-runtime-"));
+		const dir = await fs.mkdtemp(path.join(os.tmpdir(), "momo-runtime-"));
 		try {
 			const bin = path.join(dir, process.platform === "win32" ? "omp.exe" : "omp");
 			await fs.writeFile(bin, compiledOmpBytes(), { mode: 0o755 });
-			process.env.OMP_GUI_OMP = bin;
+			process.env.MOMO_OMP = bin;
 			const resolution = await resolveOmp();
 			expect(resolution).toMatchObject({
 				ok: false,
@@ -446,7 +450,7 @@ describe("resolveOmp", () => {
 	});
 
 	itWithFileSymlinks("refuses a package omp whose `engines.bun` the Bun that would run it does not meet", async () => {
-		const dir = await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-runtime-"));
+		const dir = await fs.mkdtemp(path.join(os.tmpdir(), "momo-runtime-"));
 		try {
 			const pkg = path.join(dir, "node_modules", "@oh-my-pi", "pi-coding-agent");
 			await fs.mkdir(path.join(pkg, "dist"), { recursive: true });
@@ -458,7 +462,7 @@ describe("resolveOmp", () => {
 			await fs.writeFile(path.join(pkg, "dist", "cli.js"), "#!/usr/bin/env bun\n", { mode: 0o755 });
 			const bin = path.join(dir, "omp");
 			await fs.symlink(path.join(pkg, "dist", "cli.js"), bin);
-			process.env.OMP_GUI_OMP = bin;
+			process.env.MOMO_OMP = bin;
 
 			await manifest(">=99.0.0");
 			const refused = await resolveOmp();
@@ -481,11 +485,11 @@ describe("resolveOmp", () => {
 
 	it("names a missing override instead of searching elsewhere", async () => {
 		const missing = path.join(os.tmpdir(), "definitely-not-omp");
-		process.env.OMP_GUI_OMP = missing;
+		process.env.MOMO_OMP = missing;
 		const resolution = await resolveOmp();
 		expect(resolution).toEqual({
 			ok: false,
-			error: expect.stringContaining("OMP_GUI_OMP"),
+			error: expect.stringContaining("MOMO_OMP"),
 			reason: { kind: "override-missing", path: missing },
 		});
 	});

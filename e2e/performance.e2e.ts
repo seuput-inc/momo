@@ -6,17 +6,17 @@ import { _electron as electron } from "playwright";
 import { exitApp, fixtureOmp } from "./harness";
 
 test("bounded history rendering and input responsiveness across 5k, 20k and 50k messages", async () => {
-	test.skip(process.env.OMP_GUI_PERFORMANCE !== "1", "Explicit local performance audit");
+	test.skip(process.env.MOMO_PERFORMANCE !== "1", "Explicit local performance audit");
 	test.setTimeout(900_000);
 	const results: object[] = [];
 	const roots = [
 		{ name: "candidate", root: process.cwd() },
-		...(process.env.OMP_GUI_BASELINE_DIR ? [{ name: "baseline", root: process.env.OMP_GUI_BASELINE_DIR }] : []),
+		...(process.env.MOMO_BASELINE_DIR ? [{ name: "baseline", root: process.env.MOMO_BASELINE_DIR }] : []),
 	];
 	for (const count of [5_000, 20_000, 50_000])
 		for (let run = 0; run < 3; run++)
 			for (const subject of run % 2 ? [...roots].reverse() : roots) {
-				const profile = await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-perf-"));
+				const profile = await fs.mkdtemp(path.join(os.tmpdir(), "momo-perf-"));
 				const project = path.join(profile, "project"),
 					desktop = path.join(profile, "desktop"),
 					agent = path.join(profile, "agent");
@@ -31,8 +31,8 @@ test("bounded history rendering and input responsiveness across 5k, 20k and 50k 
 					PI_CONFIG_DIR: path.relative(os.homedir(), profile),
 					OMP_PROFILE: "",
 					PI_PROFILE: "",
-					OMP_GUI_OMP: await fixtureOmp(profile),
-					OMP_GUI_TEST_HISTORY: String(count),
+					MOMO_OMP: await fixtureOmp(profile),
+					MOMO_TEST_HISTORY: String(count),
 				};
 				Reflect.deleteProperty(env, "ELECTRON_RUN_AS_NODE");
 				const started = performance.now();

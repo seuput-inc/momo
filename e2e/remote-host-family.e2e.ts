@@ -18,7 +18,7 @@ const reopenChild =
 	"a paired device reopens an ordinary host's saved child under its exact parent after reconnect, not its namesake";
 test(reopenChild, { tag: "@smoke" }, async () => {
 	test.setTimeout(240_000);
-	const parent = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-host-family-")));
+	const parent = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "momo-host-family-")));
 	let host: RemoteInstance | undefined;
 	let client: RemoteInstance | undefined;
 	try {

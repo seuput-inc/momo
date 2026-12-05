@@ -8,7 +8,9 @@ import { usageViewKo } from "./usage-view";
 export const ko: Record<string, string> = {
 	"tabs.scrollPrevious": "이전 탭 보기",
 	"tabs.scrollNext": "다음 탭 보기",
-	"accounts.rotation.onLimit": "사용 한도에 도달하면 잔여 한도가 가장 많은 계정으로 전환",
+	"accounts.rotation.onLimit": "자동 한도 순환",
+	"accounts.rotation.onLimitHint":
+		"계정 한도에 도달하면 같은 프로바이더와 엔드포인트에서 잔여 한도가 가장 많은 계정으로 전환해요.",
 	"accounts.rotation.active": "현재 탭에서 사용 중",
 	"accounts.rotation.next": "다음 계정: {label}",
 	"accounts.rotation.cooldown": "{time}까지 한도 제한",
@@ -8593,6 +8595,7 @@ export const ko: Record<string, string> = {
 	"mobileWeb.perm.host-admin": "업데이트, 설치, 종료",
 	"mobileWeb.perm.desktop-control": "이 컴퓨터 제어 (파일·링크 열기)",
 	"mobileWeb.perm.device-self": "자기 이름과 알림",
+	"mobileWeb.perm.pairing-admin": "기기 연결·차단, 모바일 웹 설정",
 	"mobileWeb.perm.label": "{name} 기기의 {permission}",
 	"mobileWeb.grantsFailed": "권한을 바꾸지 못했어요",
 	"mobileWeb.users.title": "허용된 Tailscale 사용자",
@@ -8903,7 +8906,7 @@ export const ko: Record<string, string> = {
 	"bots.new.failed": "봇을 만들지 못했어요",
 	"bots.new.forHandOver": '"{title}"용: 만들면 이 세션을 넘겨받아요.',
 	"bots.launch.notStarted": "홈 채팅이 열리지 않았어요.",
-	"bots.launch.occupied": "이 채팅이 다른 곳에 열려 있을 수 있어요. 거기서 닫고 다시 시도하거나 새 채팅을 선택하세요.",
+	"bots.launch.occupied": "이 채팅이 다른 곳에 열려 있을 수 있어요. 거기서 닫은 뒤 다시 열어 주세요.",
 	"bots.first.title": "준비 중",
 	"bots.first.create": "봇 만들기",
 	"bots.first.start": "홈 채팅에서 omp 시작",

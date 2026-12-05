@@ -21,7 +21,7 @@ for (const theme of variants(["light", "dark"] as const)) {
 		const bin = await fixtureOmp(profile);
 		// Fake agent, real installed stock PTY: never replace the shell with a fixture.
 		const natives =
-			process.env.OMP_GUI_TEST_NATIVES ||
+			process.env.MOMO_TEST_NATIVES ||
 			path.join(os.homedir(), ".bun/install/global/node_modules/@oh-my-pi/pi-natives");
 		await fs.symlink(natives, path.join(path.dirname(bin), "node_modules/@oh-my-pi/pi-natives"), "junction");
 		const app = await launchApp({
@@ -30,7 +30,7 @@ for (const theme of variants(["light", "dark"] as const)) {
 			agent,
 			profile,
 			env: {
-				OMP_GUI_OMP: bin,
+				MOMO_OMP: bin,
 			},
 		});
 		try {

@@ -120,11 +120,11 @@ impl DiscoveryEnv {
 
     /// The live host environment alone (`PATH`, `PATHEXT`, and well-known user bin locations).
     ///
-    /// `OMP_GUI_TEST_CLI_DIRS` (a PATH-style list, empty for none), which a test launch sets, replaces both, so the
-    /// developer's own `claude`/`codex`/`agy` never answer it (as `OMP_GUI_TEST_BREW_DIRS` does for Homebrew).
+    /// `MOMO_TEST_CLI_DIRS` (a PATH-style list, empty for none), which a test launch sets, replaces both, so the
+    /// developer's own `claude`/`codex`/`agy` never answer it (as `MOMO_TEST_BREW_DIRS` does for Homebrew).
     pub fn from_host_system() -> Self {
         let is_windows = cfg!(windows);
-        if let Some(test) = std::env::var_os("OMP_GUI_TEST_CLI_DIRS") {
+        if let Some(test) = std::env::var_os("MOMO_TEST_CLI_DIRS") {
             return Self {
                 path_dirs: std::env::split_paths(&test)
                     .filter(|dir| !dir.as_os_str().is_empty())
@@ -955,7 +955,9 @@ pub fn detect_direct_api(provider: DirectApiProvider) -> InstalledBackendInfo {
     detect_direct_api_in(provider, |key| std::env::var(key).ok())
 }
 
-/// Host control is selected per lane, never by the shell that started Momo.
+/// Host control is selected per lane, never by the shell that started Momo. `MOMO_CONTROL_OFF` is the marker Momo
+/// 0.7.8 and older set for a hosted session (item 216 removed it): an inherited one is dropped too, so an older `momo`
+/// binary on PATH never reads it as a refusal.
 pub(crate) fn clear_control_locators(cmd: &mut Command) {
     for key in [
         "MOMO_CONTROL_DIR",
@@ -1403,6 +1405,7 @@ fn spawn_tracked_child(
     cli_name: &str,
     active: Option<crate::agent::cli_manager::ActiveUse>,
 ) -> Result<(Child, ChildProcessTree), AgentError> {
+    crate::run::strip_test_env(cmd.as_std_mut());
     for key in ["MOMO_HUB_TOKEN", "MOMO_CLIENTS_TOKEN", "MOMO_SHELL_TOKEN"] {
         cmd.env_remove(key);
     }
@@ -1806,6 +1809,65 @@ mod tests {
     use std::fs;
 
     use super::*;
+
+    #[tokio::test]
+    async fn child_env_keeps_control_locators_and_removes_test_switches() {
+        let mut cmd = if cfg!(windows) {
+            let mut cmd = Command::new("cmd");
+            cmd.args(["/d", "/c", "set MOMO_"]);
+            cmd
+        } else {
+            Command::new("env")
+        };
+        cmd.env("MOMO_TEST_UNKNOWN", "internal")
+            .env("MOMO_SOCKET", "socket")
+            .env("MOMO_CONTROL_DIR", "dir")
+            .env("MOMO_CLI_COMMAND", "cli");
+        cmd.stdout(Stdio::piped());
+        let program = PathBuf::from(cmd.as_std().get_program());
+        use crate::agent::types::ProviderCliKind;
+        for kind in [
+            ProviderCliKind::ClaudeCode,
+            ProviderCliKind::Codex,
+            ProviderCliKind::Antigravity,
+        ] {
+            let (child, _tree) = spawn_cli_child(&mut cmd, "env", kind, &program).unwrap();
+            let output = child.wait_with_output().await.unwrap();
+            assert!(output.status.success());
+            let env = String::from_utf8_lossy(&output.stdout);
+            assert!(
+                !env.lines()
+                    .any(|s| s.to_ascii_uppercase().starts_with("MOMO_TEST_"))
+            );
+            for expected in [
+                "MOMO_SOCKET=socket",
+                "MOMO_CONTROL_DIR=dir",
+                "MOMO_CLI_COMMAND=cli",
+            ] {
+                assert!(env.lines().any(|s| s == expected));
+            }
+        }
+    }
+
+    #[test]
+    fn clear_control_locators_drops_inherited_locators_and_the_old_control_off_marker() {
+        let mut cmd = tokio::process::Command::new("true");
+        clear_control_locators(&mut cmd);
+        let removed: Vec<String> = cmd
+            .as_std()
+            .get_envs()
+            .filter(|(_, value)| value.is_none())
+            .map(|(key, _)| key.to_string_lossy().into_owned())
+            .collect();
+        for key in [
+            "MOMO_CONTROL_DIR",
+            "MOMO_SOCKET",
+            "MOMO_CONTROL_OFF",
+            "MOMO_CLI_COMMAND",
+        ] {
+            assert!(removed.iter().any(|k| k == key), "{key}: {removed:?}");
+        }
+    }
 
     /// A probe started from a process without a console (the core) used to open a console window the person saw. The
     /// child reports whether its console window shows and which processes share its console; with `CREATE_NO_WINDOW`

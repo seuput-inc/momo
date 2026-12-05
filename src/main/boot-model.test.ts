@@ -49,7 +49,7 @@ test("recognizes every stock no-model boot failure", () => {
 });
 
 test("picks the boot model from the installed omp's catalog defaults", async () => {
-	const dir = await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-boot-model-"));
+	const dir = await fs.mkdtemp(path.join(os.tmpdir(), "momo-boot-model-"));
 	try {
 		const bin = await fakeInstall(dir, { abliteration: "x-1", anthropic: "claude-next", openai: "gpt-next" });
 		expect(await bootModelSelector({ bin, version: "18.6.3", run }, bridgeDir)).toBe("anthropic/claude-next");
@@ -59,7 +59,7 @@ test("picks the boot model from the installed omp's catalog defaults", async () 
 }, 30_000);
 
 test("falls back to a known selector when the catalog cannot be read", async () => {
-	const dir = await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-boot-model-missing-"));
+	const dir = await fs.mkdtemp(path.join(os.tmpdir(), "momo-boot-model-missing-"));
 	try {
 		const bin = path.join(dir, "omp");
 		await fs.writeFile(bin, "");
@@ -70,7 +70,7 @@ test("falls back to a known selector when the catalog cannot be read", async () 
 });
 
 test("shares the first probe and its warning, and probes again for a new omp version", async () => {
-	const dir = await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-boot-model-cache-"));
+	const dir = await fs.mkdtemp(path.join(os.tmpdir(), "momo-boot-model-cache-"));
 	const warn = vi.spyOn(console, "warn");
 	try {
 		const bin = await fakeInstall(dir, {});
@@ -83,19 +83,19 @@ test("shares the first probe and its warning, and probes again for a new omp ver
 			if (process.cwd() !== ${JSON.stringify(process.cwd())}
 				|| process.env.OMP_PACKAGE_ROOT !== ${JSON.stringify(packageRoot)}
 				|| !process.env.PATH.split(delimiter).includes(${JSON.stringify(dir)})) throw Error("wrong launch");
-			appendFileSync(${JSON.stringify(count)}, process.env.OMP_GUI_TEST_BOOT_PROBE + "\\n");
-			if (process.env.OMP_GUI_TEST_BOOT_PROBE === "first") console.log("provider/model");
+			appendFileSync(${JSON.stringify(count)}, process.env.MOMO_TEST_BOOT_PROBE + "\\n");
+			if (process.env.MOMO_TEST_BOOT_PROBE === "first") console.log("provider/model");
 			else { process.stderr.write("bad catalog\\r\\nmore"); process.exitCode = 9; }
 			`,
 		);
 		const pick = (version: string, bridge = dir) => bootModelSelector({ bin, version, run }, bridge);
 		const missing = path.join(dir, "missing");
-		vi.stubEnv("OMP_GUI_TEST_BOOT_PROBE", "first");
+		vi.stubEnv("MOMO_TEST_BOOT_PROBE", "first");
 		expect(await Promise.all([pick("1"), pick("1", missing)])).toEqual(["provider/model", "provider/model"]);
-		vi.stubEnv("OMP_GUI_TEST_BOOT_PROBE", "second");
+		vi.stubEnv("MOMO_TEST_BOOT_PROBE", "second");
 		expect(await pick("1", missing)).toBe("provider/model");
 		expect(await Promise.all([pick("2"), pick("2", missing)])).toEqual([FALLBACK_BOOT_MODEL, FALLBACK_BOOT_MODEL]);
-		vi.stubEnv("OMP_GUI_TEST_BOOT_PROBE", "first");
+		vi.stubEnv("MOMO_TEST_BOOT_PROBE", "first");
 		expect(await pick("2")).toBe(FALLBACK_BOOT_MODEL);
 		expect(await fs.readFile(count, "utf8")).toBe("first\nsecond\n");
 		expect(warn.mock.calls.filter(([line]) => String(line).startsWith("[boot-model]"))).toEqual([

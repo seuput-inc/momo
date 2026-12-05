@@ -65,7 +65,7 @@ async function launch(
 	theme: Theme,
 	contextOver: boolean,
 ): Promise<{ app: ElectronApplication; page: Page; profile: string }> {
-	const profile = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-session-views-")));
+	const profile = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "momo-session-views-")));
 	const project = path.join(profile, "project");
 	const desktop = path.join(profile, "desktop");
 	const agent = path.join(profile, "agent");
@@ -87,7 +87,7 @@ async function launch(
 		agent,
 		profile,
 		env: {
-			...(contextOver ? { OMP_GUI_TEST_CONTEXT_OVER: "1" } : {}),
+			...(contextOver ? { MOMO_TEST_CONTEXT_OVER: "1" } : {}),
 		},
 	});
 	const page = await app.firstWindow();

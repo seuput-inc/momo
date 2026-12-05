@@ -1,7 +1,7 @@
 /**
  * A paired phone reads a long session back past the page its transcript opened with (H30: its page loaded no older
  * messages). The fake omp's long session is 250 turns of six messages, "Long session turn 000" to "Long session
- * answer 249" (`OMP_GUI_TEST_LONG_SESSION`). A transcript opens on the newest 200 of them from the start of the turn
+ * answer 249" (`MOMO_TEST_LONG_SESSION`). A transcript opens on the newest 200 of them from the start of the turn
  * the 200th falls in, turns 216 to 249, and asks its computer for the page before when the reader's view comes near
  * its top (ChatStream `handleScroll`).
  *
@@ -25,7 +25,7 @@ const FIRST_LOADED_TURN = 216;
 
 test("a phone's flicks up a long session bring the messages before its newest page", async () => {
 	test.setTimeout(240_000);
-	const parent = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-phone-older-history-")));
+	const parent = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "momo-phone-older-history-")));
 	let app: RemoteInstance | undefined;
 	let proxy: ServeProxy | undefined;
 	let browser: Browser | undefined;
@@ -40,7 +40,7 @@ test("a phone's flicks up a long session bring the messages before its newest pa
 		const profile = await makeRemoteProfile(parent, "app", {
 			language: "en",
 			theme: "light",
-			env: { ...tailscale.env, OMP_GUI_TEST_LONG_SESSION: "1" },
+			env: { ...tailscale.env, MOMO_TEST_LONG_SESSION: "1" },
 		});
 		app = await launchRemote(profile);
 		await app.page.evaluate(() => window.omp.mobileWeb.command({ action: "enable" }));

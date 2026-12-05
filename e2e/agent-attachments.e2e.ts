@@ -26,7 +26,7 @@ const PNG = Buffer.from(
 const NOTES = "the notes the other session reads\n";
 
 test.beforeEach(async () => {
-	profile = await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-agent-attach-"));
+	profile = await fs.mkdtemp(path.join(os.tmpdir(), "momo-agent-attach-"));
 	project = path.join(profile, "project");
 	const desktop = path.join(profile, "desktop");
 	const agent = path.join(profile, "agent");
@@ -39,7 +39,7 @@ test.beforeEach(async () => {
 		desktop,
 		agent,
 		profile,
-		env: { OMP_GUI_HEADLESS: "1", OMP_GUI_TEST_RECORD: record },
+		env: { MOMO_HEADLESS: "1", MOMO_TEST_RECORD: record },
 	});
 	page = await app.firstWindow();
 	errors = [];

@@ -5,7 +5,7 @@
  * focus indicator, Escape must close what opened, and axe finds no violation
  * at all (rules that cannot hold in this app are listed with the reason).
  *
- * `OMP_GUI_A11Y_REPORT=<dir>` writes every finding as JSON for a review
+ * `MOMO_A11Y_REPORT=<dir>` writes every finding as JSON for a review
  * instead of failing on the first one.
  */
 import * as fs from "node:fs/promises";
@@ -15,7 +15,7 @@ import * as path from "node:path";
 import { type ElectronApplication, expect, type Locator, type Page, test } from "@playwright/test";
 import { exitApp, launchApp, openDestination, variants } from "./harness";
 
-const REPORT = process.env.OMP_GUI_A11Y_REPORT ?? "";
+const REPORT = process.env.MOMO_A11Y_REPORT ?? "";
 const AXE_SOURCE = createRequire(import.meta.url).resolve("axe-core/axe.min.js");
 
 interface Finding {
@@ -28,7 +28,7 @@ async function launch(
 	language: "en" | "ko",
 	theme: "light" | "dark",
 ): Promise<{ app: ElectronApplication; page: Page }> {
-	const profile = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-a11y-")));
+	const profile = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "momo-a11y-")));
 	const [project, desktop, agent] = ["project", "desktop", "agent"].map(name => path.join(profile, name));
 	await Promise.all([fs.mkdir(project), fs.mkdir(desktop), fs.mkdir(agent)]);
 	await fs.writeFile(
@@ -193,7 +193,7 @@ for (const [language, theme] of variants([
 		const findings: Finding[] = [];
 		const { app, page } = await launch(language, theme);
 		try {
-			// The test window is never focused (OMP_GUI_HEADLESS), so :focus-visible only matches with focus emulation.
+			// The test window is never focused (MOMO_HEADLESS), so :focus-visible only matches with focus emulation.
 			const cdp = await page.context().newCDPSession(page);
 			await cdp.send("Emulation.setFocusEmulationEnabled", { enabled: true });
 			await page.emulateMedia({ reducedMotion: "reduce" });

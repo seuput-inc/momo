@@ -81,7 +81,7 @@
 ### Wave 4 — Settings, Dialogs & `#76` Top-Bar Handoff Alignment
 **Goal**: Final structural harmony across configuration surfaces, modals, and the post-`#76` desktop title bar.
 - **Exact files**:
-  - `src/renderer/components/settings/SettingsPage.tsx`, `SettingsLayout.tsx`, `src/renderer/styles/global.css` (deep-link target highlight fade matching Orca's `.settings-target-highlight`, nav item hover/active refinement, consistent section heading rhythm while preserving `.omp/rules/settings-layout-look.md` minimal-settings & density pins).
+  - `src/renderer/components/settings/SettingsPage.tsx`, `SettingsLayout.tsx`, `src/renderer/styles/global.css` (deep-link target highlight fade matching Orca's `.settings-target-highlight`, nav item hover/active refinement, consistent section heading rhythm while preserving `.momo/rules/settings-layout-look.md` minimal-settings & density pins).
   - `src/renderer/components/common/Modal.tsx`, `Sheet.tsx`, `ConfirmDialog.tsx` (align modal size presets and footer spacing with Orca's unified `confirm` / `form` / `list` / `review` rhythm; consistent dark-mode `--dialog-surface` translucency where GPU compositing is active).
   - **`#76` Top-Bar Handoff Section** *(completed in `orca/v0155-unified`)*:
     - Files owned by `#76`: `src/renderer/components/layout/DesktopTitleBar.tsx`, `src/renderer/components/layout/DesktopChrome.tsx`, `src/renderer/components/layout/desktop-title-bar.css`, `src/renderer/lib/chrome-layout.ts`, `native/momo/crates/tauri-shell/src/{chrome_hit,windows_chrome,window_activation,main}.rs`, `src/preload/tauri.ts`.

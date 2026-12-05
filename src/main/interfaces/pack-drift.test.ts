@@ -3,14 +3,14 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFil
 import { tmpdir } from "node:os";
 import { join, relative, sep } from "node:path";
 import { expect, it } from "vitest";
-import pin from "../../../resources/omp-builtin/interfaces/interfaces-config.json";
-import manifest from "../../../resources/omp-builtin/interfaces/interfaces-manifest.json";
+import pin from "../../../resources/momo-builtin/interfaces/interfaces-config.json";
+import manifest from "../../../resources/momo-builtin/interfaces/interfaces-manifest.json";
 import { syncInterfaces } from "../../../scripts/sync-interfaces";
 import { gitSync, initRepo } from "../local/git/test-repos";
 
 const ROOT = join(__dirname, "../../..");
-const BUILTIN = join(ROOT, "resources/omp-builtin");
-const PACK = "resources/omp-builtin/interfaces";
+const BUILTIN = join(ROOT, "resources/momo-builtin");
+const PACK = "resources/momo-builtin/interfaces";
 const LICENSE = "LICENSES/MIT-interfaces.txt";
 
 function packFiles(root: string): string[] {

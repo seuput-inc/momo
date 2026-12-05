@@ -639,13 +639,15 @@ async function focusTab(
 }
 
 /** The listed row fields a tab's name reads: its stored title and first prompt, and the automatic title. */
-type TabRow = Pick<SessionInfo, "title" | "autoTitle"> & Partial<Pick<SessionInfo, "firstMessage">>;
+type TabRow = Pick<SessionInfo, "title" | "autoTitle"> &
+	Partial<Pick<SessionInfo, "firstMessage">> & { homeName?: string };
 
 /** A tab's row in the list its computer keeps (`useTabListRows`), when it has one. */
 export type TabRowOf = (tab: SessionTab) => TabRow | undefined;
 
 /** The name a listed row gives an untitled tab, as the sidebar and the focused tab show it: "" when it gives none. */
 function listedName(row: TabRow | undefined): string {
+	if (row?.homeName) return translate("bots.banner.home", { name: row.homeName });
 	if (!row?.title?.trim() && !row?.firstMessage?.trim()) return "";
 	return sessionDisplayTitle({ title: row.title, firstMessage: row.firstMessage ?? "" }, "");
 }
@@ -676,8 +678,10 @@ export function tabChipLabel(tab: SessionTab, tabs: readonly SessionTab[], rowOf
 		return worktree?.name || basename(entry.cwd) || translate("sidebar.newSession");
 	};
 	const named = (entry: SessionTab) => Boolean(entry.title || entry.task) || listedName(rowOf?.(entry)) !== "";
-	if (tab.title || tab.task) return shownSessionName(tab.title || tab.task || "");
-	const listed = listedName(rowOf?.(tab));
+	if (tab.title) return shownSessionName(tab.title);
+	const row = rowOf?.(tab);
+	if (tab.task && !row?.homeName) return shownSessionName(tab.task);
+	const listed = listedName(row);
 	if (listed) return listed;
 	const base = untitledBase(tab);
 	let occurrence = 0;
@@ -733,6 +737,7 @@ export function tabDisplayParts(
 	untitled: string,
 	rowOf?: TabRowOf,
 ): TitleParts {
+	if (rowOf?.(tab)?.homeName) return tabChipParts(tab, tabs, rowOf);
 	return indexedSession
 		? sessionDisplayParts(
 				{
@@ -1292,6 +1297,7 @@ export const useTabsStore = create<TabsStore>()((set, get) => ({
 				if (isTabClosed(tabId)) return null;
 				ensureTabRuntime(tabId);
 				const resolvedCwd = result.cwd ?? cwd;
+				const sessionPath = result.sessionPath ?? args?.sessionPath;
 				// A new session in a folder makes that folder a project of the sidebar (a worktree: its project), so it
 				// stays listed after the session goes. A reopened session's folder is listed already, or was removed.
 				if (
@@ -1335,11 +1341,11 @@ export const useTabsStore = create<TabsStore>()((set, get) => ({
 						status: "starting",
 						kind,
 						placeholder: args?.placeholder === true,
-						unstarted: !args?.sessionPath,
+						unstarted: !sessionPath,
 						worktree: args?.worktree,
 						device,
 						unreadDone: false,
-						sessionPath: args?.sessionPath,
+						sessionPath,
 						pendingSessionPath: args?.localBot === undefined ? args?.sessionPath : undefined,
 					};
 					return { tabs: [...state.tabs, tab] };

@@ -2,7 +2,7 @@
  * The agent's reply language. By default it follows the device language (not
  * the UI language: the UI ships only en/ko, the device may be Japanese, German, …);
  * Settings › General can pin one or turn it off (prefs `replyLanguage`).
- * Main passes the result to omp as `OMP_GUI_REPLY_LANGUAGE` at spawn and through
+ * Main passes the result to omp as `MOMO_REPLY_LANGUAGE` at spawn and through
  * the bridge's `reply_language_set` on change; the gui-bridge
  * (resources/gui-bridge/modes/reply-language.ts) turns it into one system-prompt line.
  */

@@ -21,7 +21,7 @@ Audit of all **7,182** git-tracked files at `24cba6ff6`:
 | — `Ompdesk` (title case / Rust types / headers) | 65 | 28 files |
 | Git-tracked file paths containing `ompdesk` | **1,134** | 941 under `native/ompdesk/` + 193 outside |
 | Distinct `OMPDESK_*` env vars / constants | **142** | 207 files (all rename to `MOMO_*`) |
-| Distinct `OMP_GUI_*` env vars | **384** | **Keep 383**; rename only `OMP_GUI_OMPDESK_ROLES` |
+| Internal GUI environment | **384 at blueprint time** | Migrated to the Momo namespace in item 218. |
 | `seuput-inc/ompdesk` repository references | **68** | 46 files (+ 3 `ompdesk-formal-tools` kept) |
 | Legacy `SeuPut0705` references | **141** | 29 files (incl. `launcher.rs` `REPO`; keep author `@SeuPut0705`) |
 | Legacy `seucode` references | **18** | 5 files (delete migration module & test) |
@@ -36,8 +36,8 @@ Audit of all **7,182** git-tracked files at `24cba6ff6`:
 | `src/` | 3,421 | 732 | Locales (`en.ts`, `ko.ts`, `i18n-text.ts`), `main/` services/tests, `shared/`, `renderer/` |
 | `e2e/` | 1,396 | 154 | Fixtures, tool names (`ompdesk_*`), theme labels, shell-launch harness |
 | `scripts/` | 1,200 | 126 | Packaging, signing, `shell-move/*`, `lock-slots.ts`, license generators, `omp-boundary/` |
-| `.omp/` | 1,096 | 30 | Area rules (`.omp/rules/*.md`) and repo verification skills (`.omp/skills/*`) |
-| `resources/` | 975 | 293 | `gui-bridge` (464 / 111), `omp-builtin/pstack` (177 / 77), `omp-builtin/skills` (158 / 10), `omp-builtin/formal` (145 / 78), `brand` (11 / 11), `installer.nsh`, `ecc` (4 / 2), `interfaces` (1) |
+| `.momo/` | 1,096 | 30 | Area rules (`.momo/rules/*.md`) and repo verification skills (`.momo/skills/*`) |
+| `resources/` | 975 | 293 | `gui-bridge` (464 / 111), `momo-builtin/pstack` (177 / 77), `momo-builtin/skills` (158 / 10), `momo-builtin/formal` (145 / 78), `brand` (11 / 11), `installer.nsh`, `ecc` (4 / 2), `interfaces` (1) |
 | `<root>` | 590 | 16 | `CHANGELOG.md` (347), `AGENTS.md` (70), `THIRD_PARTY_NOTICES.txt` (67), `README*.md` (41), `electron-builder*.yml` (26), `SECURITY.md` (8), `.gitignore` (8), `CONTRIBUTING.md` (5), `NOTICE` (4), `AUTOPILOT.md` (3), `.ai-memory.toml` (3), `package.json` (3), `electron.vite.config.ts` (3), `vitest.setup.ts` (2) |
 | `.github/` | 346 | 22 | `release.yml` (122), `shell-batch-checks.yml` (78), composite actions (85), `mac-checks.yml` (16), `omp-latest.yml` (16), `ci.yml` (13), `formal.yml` (5), `ISSUE_TEMPLATE` (3), `setup-assets-health.yml` (2), `release-keep.json` (1), `e2e-shards.yml` (1) |
 | `docs/` | 341 | 24 | User guides (`en` + `ko`), `docs/design/*`, `docs/rust-inventory/*.tsv`, `docs/rust-*.md` |
@@ -145,8 +145,8 @@ High-volume golden test fixtures under `native/momo/crates/core/src/` contain th
 | Windows install root | `%LOCALAPPDATA%\Programs\ompdesk` | `%LOCALAPPDATA%\Programs\momo` | 6 / 4 | `electron-builder.win.yml`, `scripts/windows-installer-check.ps1`, `resources/installer.nsh` |
 | Windows managed tools | `%LOCALAPPDATA%\ompdesk\tools` | `%LOCALAPPDATA%\momo\tools` | 6 / 4 | `src/main/setup/paths.ts`, `core/src/setup/*` |
 | Windows updater cache | `%LOCALAPPDATA%\ompdesk-updater\pending` | `%LOCALAPPDATA%\momo-updater\pending` | 21 / 11 | `src/main/updater.ts:387`, `src/main/updater-install.test.ts`, `scripts/shell-move/*` |
-| POSIX caches (heavy, scratch, formal, gh-budget) | `~/.cache/ompdesk/{heavy,scratch,formal,gh-budget}` | `~/.cache/momo/{heavy,scratch,formal,gh-budget}` | 25 / 22 | `checks/src/heavy.rs`, `core/src/{disk/scratch.rs,gh/mod.rs}`, `src/main/session-scratch.ts`, `resources/gui-bridge/gh-guard.ts`, `resources/omp-builtin/formal/skills/momo-formal-verify/scripts/lib/cache.ts`, `.github/workflows/formal.yml` |
-| Local macOS signing dir | `~/.ompdesk-signing/ompdesk-signing.p12` *(note: runtime code never writes to `~/.ompdesk` — desktop `userData` is OS-standard `Application Support/momo` and `%APPDATA%\momo`; `~/.momo` remains cleanly reserved and distinct from stock `omp`'s `~/.omp`)* | `~/.momo-signing/momo-signing.p12` | 4 / 2 | `scripts/mac-sign.cjs:12,25`, `.omp/rules/e2e-ci-windows.md` |
+| POSIX caches (heavy, scratch, formal, gh-budget) | `~/.cache/ompdesk/{heavy,scratch,formal,gh-budget}` | `~/.cache/momo/{heavy,scratch,formal,gh-budget}` | 25 / 22 | `checks/src/heavy.rs`, `core/src/{disk/scratch.rs,gh/mod.rs}`, `src/main/session-scratch.ts`, `resources/gui-bridge/gh-guard.ts`, `resources/momo-builtin/formal/skills/momo-formal-verify/scripts/lib/cache.ts`, `.github/workflows/formal.yml` |
+| Local macOS signing dir | `~/.ompdesk-signing/ompdesk-signing.p12` *(note: runtime code never writes to `~/.ompdesk` — desktop `userData` is OS-standard `Application Support/momo` and `%APPDATA%\momo`; `~/.momo` remains cleanly reserved and distinct from stock `omp`'s `~/.omp`)* | `~/.momo-signing/momo-signing.p12` | 4 / 2 | `scripts/mac-sign.cjs:12,25`, `.momo/rules/e2e-ci-windows.md` |
 | Repo-local project hooks dir | `.ompdesk/` (`worktree-setup{,.cmd}`, `worktree-{pre,post}-merge`, `worktree-archive`, `sparse`, `checks.json`, `worktree.json`) | `.momo/` | 237 / 69+ | `.ompdesk/worktree-setup{,.cmd}` → `.momo/worktree-setup{,.cmd}`, `core/src/{git/worktree.rs,checks/*}`, `src/main/worktree*.ts`, `src/renderer/locales/{en,ko}.ts` (`newTask.sparseHint`) |
 | macOS Keychain item | Service `"ompdesk Safe Storage"` / Account `"ompdesk Key"` | Service `"momo Safe Storage"` / Account `"momo Key"` | 31 / 12 | `shell/src/sys_mac/keychain.rs`, `shell/src/migrate/safe_storage.rs`, `src/main/{index.ts,update-auth.ts}` |
 | Single-instance socket/pipe | `\\.\pipe\ompdesk-shell-<hash>` / `ompdesk-<hash>-{shell,host-<pid>}.sock` | `\\.\pipe\momo-shell-<hash>` / `momo-<hash>-{shell,host-<pid>}.sock` | 9 / 8 | `shell/src/{startup.rs,conn.rs,sys/pipe.rs}` |
@@ -165,18 +165,18 @@ Every `OMPDESK_*` variable and constant renames directly to `MOMO_*`:
 - **Packaging / signing / updater / launcher (11)**: `OMPDESK_SWAP_START_WAIT_S` (7), `OMPDESK_LAUNCHER_RELEASE_URL` (7), `OMPDESK_MAC_SIGNING_REQUIRED` (6), `OMPDESK_LAUNCHER_START_WAIT_S` (6), `OMPDESK_MAC_SIGNING_P12_BASE64` (4), `OMPDESK_MAC_SIGNING_PASSWORD` (3), `OMPDESK_LAST_ELECTRON_TAG` (3 — *delete with Electron move*), `OMPDESK_UPDATE_LOCK_CHECK_ROOT` (1), `OMPDESK_INSTALL_CHECK_ROOT` (1), `OMPDESK_INSTALL_CHECK_PROGRAM_FILES` (1), `OMPDESK_SETUP_SPEC` (8)
 - **Worktrees / hooks / checks / GitHub budget / memory (13)**: `OMPDESK_WORKTREE_FOLDER` (9), `OMPDESK_GH_BUDGET_DIR` (8), `OMPDESK_WORKTREE_PATH` (7), `OMPDESK_CHECK_RUN` (7), `OMPDESK_CHECK_RESULTS` (7), `OMPDESK_CHECKS_DIR` (7), `OMPDESK_HOOK` (5), `OMPDESK_ROOT_PATH` (4), `OMPDESK_HOOK_SCRIPT` (2), `OMPDESK_SCRIPT` (2), `OMPDESK_BACKUP_PATH` (2 — *also in `native/memory`!*), `OMPDESK_EDITOR_DRAFT` (2), `OMPDESK_CI_SIBLINGS` (2)
 - **Formal verification toolchain (7)**: `OMPDESK_FORMAL_CACHE` (43), `OMPDESK_FORMAL_OFFLINE` (33), `OMPDESK_FORMAL_JOBS` (10), `OMPDESK_FORMAL_NO_SYSTEM_JAVA` (9), `OMPDESK_FORMAL_TOOLCHAIN` (9), `OMPDESK_FORMAL_SYSTEM_LEAN` (6), `OMPDESK_FORMAL_JAVA` (5)
-- **Model roles constants & env (6)**: `OMPDESK_ROLES` (15), `OMPDESK_ROLES_ENV` (9), `OMPDESK_ROLES_FILE` (5), `OMPDESK_ROLE_IDS` (4), `OMPDESK_ROLES_PROBE` (4), `OMPDESK_ROLES_PROBE_FAILED` (1) — plus **`OMP_GUI_OMPDESK_ROLES`** (11 / 7 files) → **`OMP_GUI_MOMO_ROLES`** (the sole `OMP_GUI_*` env var containing `OMPDESK`; rename its contract file `resources/gui-bridge/ompdesk-role-contracts.ts` → `momo-role-contracts.ts`, `ompdesk-roles.ts` → `momo-roles.ts`, and `ompdesk-roles.json` → `momo-roles.json`).
+- **Model roles constants & env (6)**: `OMPDESK_ROLES` (15), `OMPDESK_ROLES_ENV` (9), `OMPDESK_ROLES_FILE` (5), `OMPDESK_ROLE_IDS` (4), `OMPDESK_ROLES_PROBE` (4), `OMPDESK_ROLES_PROBE_FAILED` (1) — the model-role file path now uses `MOMO_MOMO_ROLES` (rename its contract file `resources/gui-bridge/ompdesk-role-contracts.ts` → `momo-role-contracts.ts`, `ompdesk-roles.ts` → `momo-roles.ts`, and `ompdesk-roles.json` → `momo-roles.json`).
 - **Tests / fakes / screenshot harnesses (58)**: `OMPDESK_SETTINGS_SHOTS` (37), `OMPDESK_SETTINGS_SECTIONS` (29), `OMPDESK_TAURI_TEST_BINARY` (20), `OMPDESK_FAKE_INSTALLER_DIR` (14), `OMPDESK_FAKE_OMP` (12), `OMPDESK_SETTINGS_SIZES` (11), `OMPDESK_TAURI_TEST_OUTPUT` (10), `OMPDESK_PREVIEW_TEST_SCRATCH` (8), `OMPDESK_TAURI_TEST_NODE` (7), `OMPDESK_PREVIEW_TEST_BROWSER` (7), `OMPDESK_LINK_EVENTS_CAPTURE` (6), `OMPDESK_RESET_FAKE` (6), `OMPDESK_MODE_SHOTS` (5), `OMPDESK_THEME_SHOTS` (5), `OMPDESK_TEST_EDIT_MENU` (4), `OMPDESK_TEST_PAGES_SHADOW` (4), `OMPDESK_PROFILE_TEST_ROOT` (3), `OMPDESK_EVENTS_COST_ROUNDS` (3), `OMPDESK_THEMES` (3), `OMPDESK_FAKE_FEED` (3), `OMPDESK_FAKE_NEW_VERSION` (3), `OMPDESK_GATEWAY_TEST_{BUN,BROWSER,SCRATCH}` (9), `OMPDESK_CREDIT_FAKE` (3), `OMPDESK_TEST_SHELL_POLICY` (2), `OMPDESK_MCP_PROBE` (2), `OMPDESK_SHOTS_DIR` (2), `OMPDESK_FAKE_{CLAUDE_VERSION,PROVIDERS,MCP_PACKAGE,GH_TARGET,GH_SOURCE,FAIL_OUTPUT,VERSION_FILE,LOG}` (16), `OMPDESK_THEME_PREFIX` (2), `OMPDESK_TEST_{QUEUE_CLASS,QUEUE_WEIGHT,EOF_CHILD,GO,SAVED,QUEUE_WORKER_DIR,TAG_,OWN_ENV}` (13), `OMPDESK_STAND_IN_WORKER` (2), `OMPDESK_CREDIT_SCENARIO` (2), `OMPDESK_RESET_{CASES,PICKS,LOST,STORED}` (8), `OMPDESK_WEB_{P256,MATRIX}` (3), `OMPDESK_SETTINGS` / `OMPDESK_SETTINGS_SHO` (2), `OMPDESK_TOOLS_TEST_{INSTALLER,PID}` (2).
 
 #### Agent Control Tools, XML Wrappers, Dotted Session Keys, MCP IDs & Builtin Skills
 
 | Family | Current Identifiers | Target Identifiers | Occurrences / Files | Notes |
 |---|---|---|---:|---|
-| Agent control tools (20 tools) | `ompdesk_session_open` (824), `ompdesk_report` (221), `ompdesk_sessions` (209), `ompdesk_session_send` (130), `ompdesk_autopilot` (126), `ompdesk_app` (125), `ompdesk_schedule` (108), `ompdesk_session_stop` (108), `ompdesk_session_result` (104), `ompdesk_bot` (103), `ompdesk_session_answer` (92), `ompdesk_session_read` (81), `ompdesk_merge` (69), `ompdesk_app_list` (68), `ompdesk_compare` (67), `ompdesk_item` (55), `ompdesk_notify` (29), `ompdesk_tab_focus` (25), `ompdesk_room` (23), `ompdesk_checks` (13) | `momo_*` (same suffixes) | ~2,600 / 160+ | Registered in `core/src/agentctl/`, `resources/gui-bridge/`, `resources/omp-builtin/skills/momo/`, `src/main/agent-control/`, `e2e/` |
+| Agent control tools (20 tools) | `ompdesk_session_open` (824), `ompdesk_report` (221), `ompdesk_sessions` (209), `ompdesk_session_send` (130), `ompdesk_autopilot` (126), `ompdesk_app` (125), `ompdesk_schedule` (108), `ompdesk_session_stop` (108), `ompdesk_session_result` (104), `ompdesk_bot` (103), `ompdesk_session_answer` (92), `ompdesk_session_read` (81), `ompdesk_merge` (69), `ompdesk_app_list` (68), `ompdesk_compare` (67), `ompdesk_item` (55), `ompdesk_notify` (29), `ompdesk_tab_focus` (25), `ompdesk_room` (23), `ompdesk_checks` (13) | `momo_*` (same suffixes) | ~2,600 / 160+ | Registered in `core/src/agentctl/`, `resources/gui-bridge/`, `resources/momo-builtin/skills/momo/`, `src/main/agent-control/`, `e2e/` |
 | XML message wrappers | `<ompdesk-mail>`, `<ompdesk-agent-message>`, `<ompdesk-worker>`, `<ompdesk-bot>`, `<ompdesk-bot-note>` | `<momo-mail>`, `<momo-agent-message>`, `<momo-worker>`, `<momo-bot>`, `<momo-bot-note>` | 1,110 / 90+ | **Lockstep requirement**: update `native/memory/crates/ai-memory-hooks/src/{payload.rs,router.rs}` alongside `gui-bridge`, `core`, `src/main`, `src/renderer` |
 | Dotted session journal / metadata keys | `ompdesk.mail`, `ompdesk.auto-title`, `ompdesk.checkout-claims`, `ompdesk.worker`, `ompdesk.bot`, `ompdesk.prompt-origin`, `ompdesk.agent-answer`, `ompdesk.autopilot*`, `ompdesk.label`, `ompdesk.gui-bridge`, `ompdesk.todo-drift`, `ompdesk.baseRef` | `momo.*` | 320 / 60+ | Fresh Momo installs start with fresh sessions; rename cleanly in `gui-bridge`, `core`, `src/main`, `src/renderer` |
 | MCP server & bridge IDs | `ompdesk-memory`, `ompdesk-memory-recall`, `ompdesk-memory-curate`, `ompdesk-native-input`, `ompdesk-roles.ts`, `ompdesk-role-contracts.ts` | `momo-memory`, `momo-memory-recall`, `momo-memory-curate`, `momo-native-input`, `momo-roles.ts`, `momo-role-contracts.ts` | 87 / 40+ | Update `docs/rust-inventory/host-imports.tsv` line 25 for `momo-role-contracts.ts` |
-| Authored builtin skills *(inside kept `resources/omp-builtin/`)* | `skills/ompdesk/` (10 files), `skills/ompdesk-mobile-emulator/` (1 file), `formal/skills/ompdesk-formal-verify/` (171 files) | `skills/momo/`, `skills/momo-mobile-emulator/`, `formal/skills/momo-formal-verify/` | 182 paths / 303 text refs | Keep outer `resources/omp-builtin/` folder name (stock `omp` convention); update skill names, `SKILL.md` frontmatter, `.github/workflows/formal.yml`, `src/main/formal/*.test.ts`, `scripts/omp-boundary/touchpoints.ts` |
+| Authored builtin skills *(inside `resources/momo-builtin/`)* | `skills/ompdesk/` (10 files), `skills/ompdesk-mobile-emulator/` (1 file), `formal/skills/ompdesk-formal-verify/` (171 files) | `skills/momo/`, `skills/momo-mobile-emulator/`, `formal/skills/momo-formal-verify/` | 182 paths / 303 text refs | Keep outer `resources/momo-builtin/` folder name (stock `omp` convention); update skill names, `SKILL.md` frontmatter, `.github/workflows/formal.yml`, `src/main/formal/*.test.ts`, `scripts/omp-boundary/touchpoints.ts` |
 
 ---
 
@@ -198,7 +198,7 @@ Every `OMPDESK_*` variable and constant renames directly to `MOMO_*`:
 | `.github/actions/native-check/action.yml` | 8 | Rename `native/ompdesk` → `native/momo` cargo workspace paths. |
 | `.github/actions/shell-toolchain/action.yml` | 8 | Rename `native/ompdesk/crates/shell` → `native/momo/crates/shell` cache keys. |
 | `.github/actions/mac-update-candidate/action.yml` | 5 | Rename `Momo.app`, `com.seuput.momo`, `momo-mac-arm64.dmg`. Guard for empty release history on `v0.1.0`. |
-| `.github/workflows/formal.yml` | 5 | Update cache path `~/.cache/momo/formal`, skill path `resources/omp-builtin/formal/skills/momo-formal-verify/`, `MOMO_FORMAL_*` env vars. **KEEP** `seuput-inc/ompdesk-formal-tools` in `toolchain.json` unless mirrored. |
+| `.github/workflows/formal.yml` | 5 | Update cache path `~/.cache/momo/formal`, skill path `resources/momo-builtin/formal/skills/momo-formal-verify/`, `MOMO_FORMAL_*` env vars. **KEEP** `seuput-inc/ompdesk-formal-tools` in `toolchain.json` unless mirrored. |
 | `.github/actions/win-update-real/action.yml` | 4 | Rename `momo-windows-setup.exe`, `Momo.exe`; replace Electron `last-electron.json` baseline with latest published Momo Tauri release (skip on `v0.1.0`). |
 | `.github/actions/native-parity/action.yml` | 2 | Rename `native/ompdesk` → `native/momo`. |
 | `.github/actions/shell-check/action.yml` | 2 | Rename `native/ompdesk/crates/shell` → `native/momo/crates/shell`. |
@@ -282,14 +282,13 @@ Highest-impact scripts to update carefully (do not miss hidden hardcoded paths):
 
 | Pattern / Path | Count | Why It MUST Stay Unchanged |
 |---|---:|---|
-| Stock `omp` CLI, binary, packages & user dir (`omp`, `omp update`, `@oh-my-pi/*`, `~/.omp/`, `MIN_OMP_VERSION`, `src/shared/omp-tested.json`, `scripts/omp-boundary/`, `scripts/omp-bump/`, `.omp/rules/`, `.omp/skills/`, `omp-compat` branch) | repo-wide | Momo wraps upstream **stock `omp`** (`can1357/oh-my-pi`) without forking or vendoring it. Sessions, auth, extensions, and rules live under `~/.omp/` and `.omp/`. |
+| Stock `omp` CLI, binary, packages & user dir (`omp`, `omp update`, `@oh-my-pi/*`, `~/.omp/`, `MIN_OMP_VERSION`, `src/shared/omp-tested.json`, `scripts/omp-boundary/`, `scripts/omp-bump/`, `omp-compat` branch) | repo-wide | Momo wraps upstream **stock `omp`** (`can1357/oh-my-pi`) without forking or vendoring it. Sessions, auth, extensions, and rules live under `~/.omp/` and `.omp/`. |
 | `omp://rpc.md`, `omp://sdk.md`, `omp://extensions.md`, `omp://settings.md`, `omp://session.md` | 35 | Upstream stock `omp` internal doc URI scheme (distinct from the OS deep-link protocol). |
-| `resources/omp-builtin/` folder name | 327 / 78 | Stock `omp` extension-root packaging convention (`pstack/`, `ecc/`, `ponytail/`, `interfaces/`, `matt/`). Rename only Momo's own authored skills *inside* it (`skills/momo`, `skills/momo-mobile-emulator`, `formal/skills/momo-formal-verify`). |
 | `momobot` MIT attribution (`LICENSES/MIT-momobot.txt`, `Copyright (c) 2026 CopilotKit`, headers in `BotFace.tsx` & `bot-face*.ts`, `THIRD_PARTY_NOTICES.txt`, `scripts/generate-third-party-notices.ts`) | 21 / 8 | Legal MIT license requirement; coincidental name similarity with Momo makes it critical never to strip or alter these notices. |
 | Other third-party attributions & vendored engines (`ai-memory` crates/binary/config under `native/memory/`, `Mixdog`, `lobe-icons`, `A2UI` / `@a2ui/web_core`, `agent-desktop`, `Orca` palette credit, `pstack`, `ECC`, `Ponytail`, `proof-skills`, `Solarized`/`Gruvbox`/`Primer`) | 15,330+ | Upstream copyright, Apache-2.0 / MIT attribution, and vendored binary contracts. |
-| External companion repo `seuput-inc/ompdesk-formal-tools` | 3 (`toolchain.json`, `toolchain.test.ts`, `.omp/rules/builtin-packs.md`) | Hosts the pinned `tla2tools.jar` release artifact. Blindly replacing `seuput-inc/ompdesk` breaks `toolchain.json` download URLs unless that separate repo is also mirrored/renamed first. |
+| External companion repo `seuput-inc/ompdesk-formal-tools` | 3 (`toolchain.json`, `toolchain.test.ts`, `.momo/rules/builtin-packs.md`) | Hosts the pinned `tla2tools.jar` release artifact. Blindly replacing `seuput-inc/ompdesk` breaks `toolchain.json` download URLs unless that separate repo is also mirrored/renamed first. |
 | Author credit `@SeuPut0705` / `Copyright 2026 SeuPut` | 5 (`package.json`, `README.md`, `README.ko.md`, `scripts/readme-media/check-readme.ts`, `LICENSE`/`NOTICE`) | Personal GitHub handle and copyright holder (distinct from the old repo URL `SeuPut0705/ompdesk`, which *must* change to `seuput-inc/momo`). |
-| 383 of 384 internal `OMP_GUI_*` environment variables & `window.omp` / `src/shared/omp-api.ts` | 383 vars | Internal IPC/bridge/test plumbing tightly coupled to `SESSION_OWNED_ENV` (`omp-launch.ts`) and 154 e2e specs. Only rename `OMP_GUI_OMPDESK_ROLES` → `OMP_GUI_MOMO_ROLES` in Phase 1; defer any optional `OMP_GUI_*` cleanup to a separate post-cutover PR. |
+| `window.omp` / `src/shared/omp-api.ts` | IPC | Keep the public IPC API. |
 | CSS classes `.omp-*`, CSS variables `--omp-*` / `--sc-*`, `localStorage` keys `omp.*` | repo-wide | Internal styling/DOM selectors with zero user-visible branding (`ompdesk.*` keys & `ompdesk-device` IDB *do* rename). |
 | `e2e/fixtures/work-verdict-corpus.json` (historical transcript corpus) | 1 file | Real anonymized past transcripts used by `work-verdict-replay.test.tsx`; edit only if assertions depend on renamed tool/XML tags, otherwise leave historical corpus intact. |
 
@@ -338,7 +337,7 @@ Execute in this exact order on a clean worktree (preferably on a machine with bo
    - OS deep-link protocol: `omp://` → `momo://` (ONLY at OS registration & deep-link parser sites — verify all 35 `omp://*.md` doc links remain untouched!).
    - Internal origin: `app://ompdesk/` → `app://momo/`.
    - Media scheme: `omp-media:` → `momo-media:` in lockstep across `tauri.conf.json` CSP, `src/renderer/index.html` CSP, Rust handlers, and TS renderer/main.
-5. Rename all **142 `OMPDESK_*` → `MOMO_*`** env vars/consts (including `OMPDESK_BACKUP_PATH` in `native/memory/crates/ai-memory-store/src/v85_backup.rs` and `OMPDESK_HEAVY_HELD` in `cli_install.rs`) and rename **`OMP_GUI_OMPDESK_ROLES` → `OMP_GUI_MOMO_ROLES`**.
+5. Rename all **142 `OMPDESK_*` → `MOMO_*`** env vars/consts (including `OMPDESK_BACKUP_PATH` in `native/memory/crates/ai-memory-store/src/v85_backup.rs` and `OMPDESK_HEAVY_HELD` in `cli_install.rs`) and use the Momo namespace for internal GUI variables.
 6. Update `core/src/control/cli_install.rs` (`momo` / `momo.cmd`, marker string, and recompute pinned launcher SHA-256 test expectations).
 
 ### Step 4 — Agent Tools, XML Tags, Dotted Keys, MCP/Bridge IDs & Builtin Skills
@@ -348,14 +347,14 @@ Execute in this exact order on a clean worktree (preferably on a machine with bo
    - `resources/gui-bridge/ompdesk-roles.ts` → `momo-roles.ts`
    - `src/main/bridge-ompdesk-roles-stock.test.ts` → `src/main/bridge-momo-roles-stock.test.ts`
    - `src/main/ompdesk-check.test.ts` → `src/main/momo-check.test.ts`
-   - `resources/omp-builtin/skills/ompdesk` → `resources/omp-builtin/skills/momo`
-   - `resources/omp-builtin/skills/ompdesk-mobile-emulator` → `resources/omp-builtin/skills/momo-mobile-emulator`
-   - `resources/omp-builtin/formal/skills/ompdesk-formal-verify` → `resources/omp-builtin/formal/skills/momo-formal-verify`
-2. Rename all 20 `ompdesk_*` agent control tools → `momo_*` across `core/src/agentctl/`, `resources/gui-bridge/`, `resources/omp-builtin/skills/momo/`, `src/main/agent-control/`, `e2e/`, `formal/`.
+   - `resources/momo-builtin/skills/ompdesk` → `resources/momo-builtin/skills/momo`
+   - `resources/momo-builtin/skills/ompdesk-mobile-emulator` → `resources/momo-builtin/skills/momo-mobile-emulator`
+   - `resources/momo-builtin/formal/skills/ompdesk-formal-verify` → `resources/momo-builtin/formal/skills/momo-formal-verify`
+2. Rename all 20 `ompdesk_*` agent control tools → `momo_*` across `core/src/agentctl/`, `resources/gui-bridge/`, `resources/momo-builtin/skills/momo/`, `src/main/agent-control/`, `e2e/`, `formal/`.
 3. Rename XML wrappers (`<ompdesk-mail>`, `<ompdesk-agent-message>`, `<ompdesk-worker>`, `<ompdesk-bot>`, `<ompdesk-bot-note>` → `<momo-*>`) **in lockstep with** `native/memory/crates/ai-memory-hooks/src/{payload.rs,router.rs}` and `native/memory/crates/ai-memory-cli/src/commands/doctor.rs`.
 4. Rename dotted journal/metadata keys (`ompdesk.*` → `momo.*`), MCP hub IDs (`ompdesk-memory*` → `momo-memory*`), and `ompdesk-native-input` → `momo-native-input`.
 5. Update `scripts/omp-boundary/touchpoints.ts` for every renamed bridge/test/skill file path.
-6. Verify `resources/omp-builtin/formal/skills/momo-formal-verify/assets/toolchain.json` STILL points to `seuput-inc/ompdesk-formal-tools` (unless that external repo was also cloned).
+6. Verify `resources/momo-builtin/formal/skills/momo-formal-verify/assets/toolchain.json` STILL points to `seuput-inc/ompdesk-formal-tools` (unless that external repo was also cloned).
 
 ### Step 5 — Golden Fixtures & Formal Spec Sync
 
@@ -375,7 +374,7 @@ Execute in this exact order on a clean worktree (preferably on a machine with bo
 
 1. Update themes: `src/shared/theme-names.ts` (`id: "momo"`), `src/renderer/lib/theme*.ts`, `src/renderer/styles/theme-{light,dark}.css`, and locale keys `themePicker.set.momo.*` + `"Momo Light"` / `"Momo Dark"` (plus matching test strings in `e2e/*.e2e.ts`).
 2. Update all locale files: `src/renderer/locales/{en,ko}.ts`, `src/renderer/locales/memory/{overview,shell}.ts`, `src/renderer/locales/bot-autonomy.ts`, `src/renderer/components/settings/schema-ko.ts`, `src/main/i18n-text.ts`, `native/momo/crates/tauri-shell/src/native_labels.json`. Keep EN/KO keys 100% identical (verified by `locales.test.ts`).
-3. Update root and user docs: `README.md`, `README.ko.md`, `CONTRIBUTING.md`, `SECURITY.md`, `AUTOPILOT.md`, `AGENTS.md`, `.omp/rules/*.md`, `.omp/skills/*`, `docs/*.md`, `docs/design/*.md`.
+3. Update root and user docs: `README.md`, `README.ko.md`, `CONTRIBUTING.md`, `SECURITY.md`, `AUTOPILOT.md`, `AGENTS.md`, `.momo/rules/*.md`, `.momo/skills/*`, `docs/*.md`, `docs/design/*.md`.
 4. Replace `CHANGELOG.md` with a clean Momo `v0.1.0` initial release section (bilingual EN + KO per `AGENTS.md` release conventions).
 5. Update `NOTICE` §6 trademark sentence to `"Momo"` (preserve `Copyright 2026 SeuPut` and Apache-2.0 text). Keep `LICENSES/MIT-momobot.txt` and all `momobot` credits untouched.
 
@@ -422,7 +421,7 @@ git grep -in 'com\.seuput\.ompdesk'
 
 # 3. Verify deliberate KEEP anchors were NOT damaged
 git grep -n 'momobot' LICENSES/MIT-momobot.txt THIRD_PARTY_NOTICES.txt src/renderer/components/common/BotFace.tsx
-git grep -n 'ompdesk-formal-tools' resources/omp-builtin/formal/
+git grep -n 'ompdesk-formal-tools' resources/momo-builtin/formal/
 git grep -n 'omp://rpc\.md'
 ```
 
@@ -559,7 +558,7 @@ All three machines start fresh with Momo's own data paths while **preserving `~/
 | # | Risk | Root Cause Found in Audit | Mitigation Built Into This Blueprint |
 |---:|---|---|---|
 | 1 | **First release (`v0.1.0`) deadlocks in CI** | `release.yml` (`release-update-mac`, `win-update-real`) and `mac-checks.yml` (`webkit-store-mac.sh`) download prior releases (`v0.131.0`/`v0.132.0`) from `$GITHUB_REPOSITORY` and fail if none exist. | Step 1 deletes `webkit-store-mac.sh` & Electron baselines; Step 8 gates `release-update-mac` & `win-update-real` on a prior stable Momo release existing (skip on `v0.1.0`, active from `v0.2.0`+). |
-| 2 | **Broken formal verification downloads** | `resources/omp-builtin/formal/skills/.../assets/toolchain.json` points to separate companion repo `seuput-inc/ompdesk-formal-tools`. A global `seuput-inc/ompdesk` replace breaks TLC/Java downloads. | Explicitly listed in **Section 1.6 KEEP List** and checked in Step 4.6 & Step 10. |
+| 2 | **Broken formal verification downloads** | `resources/momo-builtin/formal/skills/.../assets/toolchain.json` points to separate companion repo `seuput-inc/ompdesk-formal-tools`. A global `seuput-inc/ompdesk` replace breaks TLC/Java downloads. | Explicitly listed in **Section 1.6 KEEP List** and checked in Step 4.6 & Step 10. |
 | 3 | **Stale `SeuPut0705/ompdesk` breaks launcher auto-updates** | `native/ompdesk/crates/shell/src/launcher.rs:14` still hardcodes `SeuPut0705/ompdesk` (missed during the prior org transfer). | Explicitly called out in Section 1.4 & Step 3.1 to update directly to `seuput-inc/momo`. |
 | 4 | **`skills-bump.yml` fails against protected `main`** | `.github/workflows/skills-bump.yml` pushes directly to `HEAD:main` using `GITHUB_TOKEN`, which GitHub branch rulesets block. | Section 3.2 & Step 8.2 retarget `skills-bump.yml` to `HEAD:dev` (matching `AGENTS.md`). |
 | 5 | **Silent `ai-memory` hook break on agent messages** | Vendored `native/memory/crates/ai-memory-hooks/src/{payload.rs,router.rs}` parses `<ompdesk-agent-message>`, and `v85_backup.rs` reads `OMPDESK_BACKUP_PATH`. | Step 3.5 & Step 4.3 update both in lockstep with `gui-bridge`/`core`, verified by Gate 9b. |
@@ -575,7 +574,7 @@ All three machines start fresh with Momo's own data paths while **preserving `~/
 
 Stage 2 execution is automated and verified by an isolated, idempotent TypeScript/Bun toolkit under `scripts/rebrand-momo/` (note: finalized Stage 2 policy also **retires `omp-compat`** — removing `.github/workflows/omp-latest.yml`, `scripts/omp-bump/compat*.ts`, `src/shared/omp-compat*`, and Rust `compat.rs` modules — while keeping stock `omp` CLI adapters untouched):
 
-- **`scripts/rebrand-momo/manifest.ts`**: Declarative table of Blueprint Steps 1–12 deletions (`legacy-migration`, `omp-compat`, old crate notices), directory/file renames, structured resets (`package.json` → `0.1.0`, `.github/release-keep.json`, `.ai-memory.toml`, `CHANGELOG.md`), prioritized content replacement rules, and explicit protection masks for external stock `omp` adapters (`@oh-my-pi/*`, `omp://*.md`, `OMP_GUI_*` except `OMP_GUI_OMPDESK_ROLES`, `resources/omp-builtin/`), `seuput-inc/ompdesk-formal-tools`, `momobot` MIT notices, and `@SeuPut0705`.
+- **`scripts/rebrand-momo/manifest.ts`**: Declarative table of Blueprint Steps 1–12 deletions (`legacy-migration`, `omp-compat`, old crate notices), directory/file renames, structured resets (`package.json` → `0.1.0`, `.github/release-keep.json`, `.ai-memory.toml`, `CHANGELOG.md`), prioritized content replacement rules, and explicit protection masks for external stock `omp` adapters (`@oh-my-pi/*`, `omp://*.md`), `seuput-inc/ompdesk-formal-tools`, `momobot` MIT notices, and `@SeuPut0705`.
 - **`scripts/rebrand-momo/apply.ts`**:
   - `bun scripts/rebrand-momo/apply.ts --dry-run` *(default)*: Computes exact deletions, moves, structured resets, and content diffs with a human report + JSON summary without modifying any file. Pass `--json` for full machine-readable output.
   - `bun scripts/rebrand-momo/apply.ts --apply`: Executes the deterministic, idempotent cutover cleanly on disk.

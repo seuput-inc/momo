@@ -139,7 +139,7 @@ impl Service {
     /// What is on disk now: Momo's own root, and the terminal omp's wiring when the person connected it.
     async fn wiring(&self) -> Result<Wiring, Failure> {
         let agent_dir = self.agent_dir().await?;
-        let app = root::root_complete(Path::new(&self.deps.root_dir));
+        let app = root::root_complete(Path::new(&self.deps.root_dir), &self.deps.hub_entry);
         let terminal = terminal::read_wiring(&agent_dir);
         let pref = self.terminal_pref().await?;
         Ok(Wiring {
@@ -170,7 +170,7 @@ impl Service {
                 self.patch(|state| {
                     state.phase = "unsupported";
                     state.unsupported = Some("paused");
-                    state.detail = Some("This launch does not set ai-memory up (safe mode, or an unpackaged build: set OMP_GUI_AI_MEMORY_BIN).".to_owned());
+                    state.detail = Some("This launch does not set ai-memory up (safe mode, or an unpackaged build: set MOMO_AI_MEMORY_BIN).".to_owned());
                 });
                 return Ok(());
             }
@@ -314,7 +314,7 @@ impl Service {
     ///   untouched. The root's own MCP server is named `momo-memory`, so the entry's name cannot take it over.
     pub async fn extension_args(&self, cwd: Option<&str>) -> Result<Vec<String>, Failure> {
         let root_dir = &self.deps.root_dir;
-        if !self.managed() || !root::root_complete(Path::new(root_dir)) {
+        if !self.managed() || !root::root_complete(Path::new(root_dir), &self.deps.hub_entry) {
             return Ok(Vec::new());
         }
         let agent_dir = self.agent_dir().await?;

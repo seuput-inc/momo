@@ -1,6 +1,6 @@
 /**
  * The TLC-path audit findings (numbers follow the audit): each case fails on the code it was written against.
- * Pure cases run always; cases that start the real TLC run with `OMP_GUI_REAL_FORMAL=1` and
+ * Pure cases run always; cases that start the real TLC run with `MOMO_REAL_FORMAL=1` and
  * `MOMO_FORMAL_CACHE=<cache with TLC installed>`.
  */
 import { type ChildProcess, execFile, spawn } from "node:child_process";
@@ -12,29 +12,29 @@ import {
 	isolateProperties,
 	overrideConstants,
 	parseCfg,
-} from "../../../resources/omp-builtin/formal/skills/momo-formal-verify/scripts/lib/cfg";
+} from "../../../resources/momo-builtin/formal/skills/momo-formal-verify/scripts/lib/cfg";
 import {
 	extractTags,
 	formatTag,
 	indexDefinitions,
 	tagsFor,
-} from "../../../resources/omp-builtin/formal/skills/momo-formal-verify/scripts/lib/code-tags";
-import { judge } from "../../../resources/omp-builtin/formal/skills/momo-formal-verify/scripts/lib/matrix";
+} from "../../../resources/momo-builtin/formal/skills/momo-formal-verify/scripts/lib/code-tags";
+import { judge } from "../../../resources/momo-builtin/formal/skills/momo-formal-verify/scripts/lib/matrix";
 import {
 	applyMutation,
 	type Checker,
 	parseMutations,
 	runMutations,
-} from "../../../resources/omp-builtin/formal/skills/momo-formal-verify/scripts/lib/mutate-core";
+} from "../../../resources/momo-builtin/formal/skills/momo-formal-verify/scripts/lib/mutate-core";
 import {
 	defaultJobs,
 	poolPromises,
-} from "../../../resources/omp-builtin/formal/skills/momo-formal-verify/scripts/lib/pool";
-import { removeTree } from "../../../resources/omp-builtin/formal/skills/momo-formal-verify/scripts/lib/scratch";
-import { parseTlcOutput } from "../../../resources/omp-builtin/formal/skills/momo-formal-verify/scripts/lib/tlc-parse";
+} from "../../../resources/momo-builtin/formal/skills/momo-formal-verify/scripts/lib/pool";
+import { removeTree } from "../../../resources/momo-builtin/formal/skills/momo-formal-verify/scripts/lib/scratch";
+import { parseTlcOutput } from "../../../resources/momo-builtin/formal/skills/momo-formal-verify/scripts/lib/tlc-parse";
 
-const SKILL = path.join(__dirname, "../../../resources/omp-builtin/formal/skills/momo-formal-verify");
-const REAL = process.env.OMP_GUI_REAL_FORMAL === "1";
+const SKILL = path.join(__dirname, "../../../resources/momo-builtin/formal/skills/momo-formal-verify");
+const REAL = process.env.MOMO_REAL_FORMAL === "1";
 const CACHE = process.env.MOMO_FORMAL_CACHE ?? path.join(os.tmpdir(), "formal-cache");
 const temp = fs.mkdtempSync(path.join(os.tmpdir(), "formal-audit-tlc-"));
 afterAll(() => fs.rmSync(temp, { recursive: true, force: true }));

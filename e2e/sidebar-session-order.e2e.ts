@@ -1,7 +1,7 @@
 /**
  * A session row is dragged to a new place in its project's list and the place is remembered (AGENTS.md › Sidebar
  * projects, `sessionOrder`); the same row, open in a tab, still splits when it is dropped on a pane's edge.
- * Real mouse drags on the built app with the fake omp; `OMP_GUI_SESSION_ORDER=<dir>` writes before/after captures.
+ * Real mouse drags on the built app with the fake omp; `MOMO_SESSION_ORDER=<dir>` writes before/after captures.
  * The ordering rules are unit-tested in `Sidebar.test.tsx`.
  */
 import * as fs from "node:fs/promises";
@@ -11,7 +11,7 @@ import { expect, test } from "@playwright/test";
 import type { ElectronApplication, Locator, Page } from "playwright";
 import { captureTo, dragRowToRightEdge, exitApp, launchApp } from "./harness";
 
-const SHOTS = process.env.OMP_GUI_SESSION_ORDER;
+const SHOTS = process.env.MOMO_SESSION_ORDER;
 
 let app: ElectronApplication | undefined;
 let root = "";
@@ -70,7 +70,7 @@ test("a dragged session row keeps its new place across a relaunch, and still spl
 	await seed(agent, "s-1", project, "Alpha plan", 1);
 	await seed(agent, "s-2", project, "Bravo plan", 2);
 	await seed(agent, "s-3", project, "Charlie plan", 3);
-	const launch = () => launchApp({ project, desktop, agent, profile: root, env: { OMP_GUI_TEST_SESSION_FILES: "1" } });
+	const launch = () => launchApp({ project, desktop, agent, profile: root, env: { MOMO_TEST_SESSION_FILES: "1" } });
 
 	app = await launch();
 	let page = await app.firstWindow();

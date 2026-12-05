@@ -25,7 +25,7 @@ let launches = 0;
 async function launch(
 	options: { prefs?: Record<string, unknown>; script?: Record<string, unknown> } = {},
 ): Promise<Launched> {
-	const profile = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-auto-title-")));
+	const profile = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "momo-auto-title-")));
 	const project = path.join(profile, "project");
 	const desktop = path.join(profile, "desktop");
 	const agent = path.join(profile, "agent");
@@ -41,8 +41,8 @@ async function launch(
 		agent,
 		profile,
 		env: {
-			OMP_GUI_TEST_RECORD: record,
-			OMP_GUI_TEST_AUTO_TITLE: JSON.stringify(options.script ?? {}),
+			MOMO_TEST_RECORD: record,
+			MOMO_TEST_AUTO_TITLE: JSON.stringify(options.script ?? {}),
 			// An omp session running the suite exports it; the app under test reads the user's own environment.
 			PI_NO_TITLE: undefined,
 		},

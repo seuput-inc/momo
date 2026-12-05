@@ -5,7 +5,7 @@
  * does not; when that pane's turn ends while a subagent it started still works, its row and header keep the sweep in
  * its fainter form, at the same pace, until the subagents finish, and so does a tab stock reports unsettled after its
  * turn (`prompt_result.sessionSettled: false`, main's `settling`); under reduced motion nothing moves and the title
- * holds a still accent cast. No border light anywhere. `OMP_GUI_ROW_GLOW=<dir>` writes captures.
+ * holds a still accent cast. No border light anywhere. `MOMO_ROW_GLOW=<dir>` writes captures.
  */
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
@@ -15,7 +15,7 @@ import type { ElectronApplication, Page } from "playwright";
 import sharp from "sharp";
 import { captureTo, exitApp, launchApp } from "./harness";
 
-const CAPTURES = process.env.OMP_GUI_ROW_GLOW;
+const CAPTURES = process.env.MOMO_ROW_GLOW;
 
 /** The running loops inside `scope` (pseudo-elements included), with what each animates. */
 async function lightAnimations(page: Page, scope: string) {
@@ -111,7 +111,7 @@ async function expectTitlesReadable(page: Page, titles: Locator): Promise<void> 
 const WORKING_TITLES = '.omp-live-text:is([data-working="turn"], [data-working="background"])';
 
 async function launch(): Promise<{ app: ElectronApplication; page: Page; profile: string }> {
-	const profile = await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-row-glow-"));
+	const profile = await fs.mkdtemp(path.join(os.tmpdir(), "momo-row-glow-"));
 	const [project, desktop, agent] = ["project", "desktop", "agent"].map(name => path.join(profile, name));
 	await Promise.all([project, desktop, agent].map(dir => fs.mkdir(dir as string)));
 	await fs.writeFile(

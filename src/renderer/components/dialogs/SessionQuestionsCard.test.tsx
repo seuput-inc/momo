@@ -405,7 +405,7 @@ describe("SessionQuestionsCard: connector access requests above the composer, bo
 		expect(document.querySelector(".omp-ask-dock [data-session-question]")).toBeNull();
 	});
 
-	it("scopes access requests strictly to botChatHome without duplicating across two homes, and no item reaches either dock", async () => {
+	it("shows the access request once in the bot's authoritative home and keeps item questions out of both docks", async () => {
 		const dualHomeBot: Bot = {
 			...bot,
 			home: "/work/momo/old-home.jsonl",
@@ -418,7 +418,7 @@ describe("SessionQuestionsCard: connector access requests above the composer, bo
 		});
 		setupHost({ bots: [dualHomeBot], items: [explicitItem] }, asking(["Ada", "u-ada"]));
 		useTabsStore.setState({
-			activeTabId: "tab-home",
+			activeTabId: "tab-chat-home",
 			tabs: [
 				chatTab("tab-home", "/work/momo/old-home.jsonl"),
 				chatTab("tab-chat-home", "/work/momo/chat-home.jsonl"),
@@ -443,8 +443,8 @@ describe("SessionQuestionsCard: connector access requests above the composer, bo
 		);
 
 		expect(document.querySelector('[data-session-question="q-explicit"]')).toBeNull();
-		expect(document.querySelector('[data-pane="old-home"] [data-inline-access-allow]')).toBeNull();
-		expect(document.querySelector('[data-pane="chat-home"] [data-inline-access-allow]')).not.toBeNull();
+		expect(document.querySelectorAll('[data-pane="old-home"] [data-inline-access-allow]')).toHaveLength(1);
+		expect(document.querySelector('[data-pane="chat-home"] [data-inline-access-allow]')).toBeNull();
 	});
 
 	it("blocking ChildAsks takes priority over the access card, which returns once the child is answered", async () => {

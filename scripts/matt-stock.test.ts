@@ -3,7 +3,7 @@ import { copyFileSync, mkdirSync, mkdtempSync, realpathSync, writeFileSync } fro
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import config from "../resources/omp-builtin/matt/matt-config.json";
+import config from "../resources/momo-builtin/matt/matt-config.json";
 import { stockFixtureEnv, stockSource, stopOmpDaemon } from "../src/main/test-bridge-probe";
 import { removeWhenFree } from "../src/main/test-folders";
 
@@ -13,7 +13,7 @@ interface Probe {
 	read: Record<string, string>;
 }
 
-const builtin = path.join(__dirname, "../resources/omp-builtin");
+const builtin = path.join(__dirname, "../resources/momo-builtin");
 const matt = path.join(builtin, "matt");
 const roots = [
 	builtin,

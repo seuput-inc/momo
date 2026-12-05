@@ -41,6 +41,7 @@ import {
 import { USER_PROFILE_PREF } from "../../resources/gui-bridge/modes/user-profile-contracts";
 import { MOMO_ROLES_FILE } from "../../resources/gui-bridge/momo-role-contracts";
 import { ACCOUNT_ROTATION_LEDGER_FILE, ACCOUNT_ROTATION_PREF } from "../shared/account-rotation";
+import { accountDisplayIdentity } from "../shared/accounts";
 import { DEFAULT_AGENT_BACKEND_PREF, parseIpcAgentBackendId } from "../shared/agent-backend-channels";
 import {
 	AGENT_CLOSED_CHILDREN_PREF,
@@ -190,7 +191,14 @@ import { createOmpAccountSwitchHandler } from "./omp-account-switch";
 import { awaitInitialBackendDetection, detectedDefaultAgentBackend, followSetupState } from "./omp-availability";
 import { creditSpendRun } from "./omp-launch";
 import { OMP_PIDS_FILE, OmpProcesses } from "./omp-processes";
-import { ompPackageRoot, ompPathEnv, refreshSystemOmp, systemOmp, TESTED_OMP_VERSION } from "./omp-runtime";
+import {
+	installedOmpPresence,
+	ompPackageRoot,
+	ompPathEnv,
+	refreshSystemOmp,
+	systemOmp,
+	TESTED_OMP_VERSION,
+} from "./omp-runtime";
 import { openLocalPath } from "./open-path";
 import type { LidAwake } from "./power/lid-awake";
 import { createLidAwake } from "./power/lid-awake-runtime";
@@ -363,7 +371,7 @@ app.commandLine.appendSwitch(
 const mediaStreams = new MediaStreams();
 // Test seam (unpackaged only, the parity sheet's launch): the mail accounts read as if the macOS keychain would ask for
 // the login password, so an account saved through the page shows the re-entry notice (e2e/responsive-surfaces.ts).
-const keychainWouldAskForTests = !app.isPackaged && process.env.OMP_GUI_TEST_KEYCHAIN_WOULD_ASK === "1";
+const keychainWouldAskForTests = !app.isPackaged && process.env.MOMO_TEST_KEYCHAIN_WOULD_ASK === "1";
 
 // Each main subsystem that holds a port, server or watcher ends it on `will-quit`, once at startup (the core ports
 // ipc.ts binds share one listener): about a dozen do today, past EventEmitter's default of 10, which logged
@@ -388,13 +396,13 @@ void launch.then(
 	error => console.error("[launch-guard]", error),
 );
 
-// Test runs (OMP_GUI_HEADLESS=1, set by playwright.config.ts) must not cover
+// Test runs (MOMO_HEADLESS=1, set by playwright.config.ts) must not cover
 // or take focus from the desktop. Hidden windows would stop rendering
 // (Chromium pauses animation frames), so windows stay "shown" but transparent,
 // click-through, off the Dock/taskbar, and unable to grab focus. A transparent
 // window — or any window on a locked/headless CI display — also counts as
 // occluded, which throttles timers and frames just the same; opt out of that.
-if (process.env.OMP_GUI_HEADLESS === "1") {
+if (process.env.MOMO_HEADLESS === "1") {
 	app.commandLine.appendSwitch("disable-backgrounding-occluded-windows");
 	app.commandLine.appendSwitch("disable-renderer-backgrounding");
 	app.commandLine.appendSwitch("disable-background-timer-throttling");
@@ -882,17 +890,17 @@ const appStartup = app.whenReady().then(async () => {
 		const incident = launchIncidentOf(hangReports, safeMode, Date.now());
 		if (incident) prefsStore().set(LAUNCH_INCIDENT_PREF, incident);
 		// A test run starts with every first-visit tour and feature tip seen, so no spotlight takes a spec's click or a
-		// capture's frame (stores/starter-guide.ts `seenAll`); OMP_GUI_TEST_TOURS=1 keeps them for a spec about them.
+		// capture's frame (stores/starter-guide.ts `seenAll`); MOMO_TEST_TOURS=1 keeps them for a spec about them.
 		if (
-			process.env.OMP_GUI_HEADLESS === "1" &&
-			process.env.OMP_GUI_TEST_TOURS !== "1" &&
+			process.env.MOMO_HEADLESS === "1" &&
+			process.env.MOMO_TEST_TOURS !== "1" &&
 			prefsStore().get("starterGuide") === undefined
 		)
 			prefsStore().set("starterGuide", { seenAll: true });
 		// A test run's bot faces stay at rest, so every capture draws the same frame (common/BotFace.tsx);
-		// OMP_GUI_TEST_BOT_FACES=1 lets them move for a spec about them.
-		if (process.env.OMP_GUI_HEADLESS === "1")
-			prefsStore().set("botFaces", process.env.OMP_GUI_TEST_BOT_FACES === "1" ? "live" : "rest");
+		// MOMO_TEST_BOT_FACES=1 lets them move for a spec about them.
+		if (process.env.MOMO_HEADLESS === "1")
+			prefsStore().set("botFaces", process.env.MOMO_TEST_BOT_FACES === "1" ? "live" : "rest");
 		installHangWatchdog(postWatchdog);
 		// A slow step leaves a line (slow-steps.ts): main's blocked thread, a handler, a wait on the core, an omp's start.
 		installSlowSteps({
@@ -925,7 +933,7 @@ const appStartup = app.whenReady().then(async () => {
 			setInterval(checkLowDisk, 6 * 60 * 60_000).unref();
 		}, 2 * 60_000).unref();
 		// The measurement of main's blocked waits on the core's hub (native-rust ledger, H2): one line a minute.
-		if (process.env.OMP_GUI_HUB_STATS === "1")
+		if (process.env.MOMO_HUB_STATS === "1")
 			setInterval(() => {
 				const minute = takeHubMinute();
 				if (minute) writeRuntimeLog({ source: "hub", message: "blocked waits", details: { ...minute } });
@@ -1029,13 +1037,13 @@ const appStartup = app.whenReady().then(async () => {
 		setTimeout(() => requestQuit("command", { detail: "remove from this computer" }), 0);
 		return { removed, app: leaves, terminal };
 	};
-	const builtinDir = join(process.resourcesPath, "omp-builtin");
+	const builtinDir = join(process.resourcesPath, "momo-builtin");
 	// The agent-desktop the app ships (bun run build:agent-desktop); a dev run without it falls back to the managed copy.
-	// OMP_GUI_TEST_AGENT_DESKTOP_BUNDLE (unpacked runs only) points a spec at its own, so it never depends on whether
+	// MOMO_TEST_AGENT_DESKTOP_BUNDLE (unpacked runs only) points a spec at its own, so it never depends on whether
 	// the checkout ran the build.
 	const agentDesktopBundle = app.isPackaged
 		? join(process.resourcesPath, "agent-desktop-bin")
-		: process.env.OMP_GUI_TEST_AGENT_DESKTOP_BUNDLE ||
+		: process.env.MOMO_TEST_AGENT_DESKTOP_BUNDLE ||
 			join(process.resourcesPath, "agent-desktop-bin", `${process.platform}-${process.arch}`);
 	const sessionKinds = new SessionKindStore(join(app.getPath("userData"), "session-kinds.json"));
 	// gui-bridge compatibility warnings: once per omp version per launch, taken by whichever window asks first.
@@ -1187,12 +1195,16 @@ const appStartup = app.whenReady().then(async () => {
 	// served OMP catalog rows, merge all enabled host accounts into `get_providers`, and route remote
 	// cross-account `set_model` switches through the host's account switch path.
 	setOmpModelsCatalogAccountResolver(accountId => {
+		const accounts = accountsBridge.list().accounts;
 		const acct = accountId
-			? accountsBridge.getAccount(accountId)
-			: accountsBridge.list().accounts.find(a => a.enabled && a.backend.kind === "omp");
-		return acct ? { id: acct.id, label: acct.label } : undefined;
+			? accounts.find(a => a.id === accountId)
+			: accounts.find(a => a.enabled && a.backend.kind === "omp");
+		return acct ? { id: acct.id, label: accountDisplayIdentity(acct, accounts) } : undefined;
 	});
-	setOmpModelsCatalogAllAccountsProvider(() => accountsBridge.list().accounts);
+	setOmpModelsCatalogAllAccountsProvider(() => {
+		const accounts = accountsBridge.list().accounts;
+		return accounts.map(account => ({ ...account, label: accountDisplayIdentity(account, accounts) }));
+	});
 	setOmpAccountSwitchHandler(
 		createOmpAccountSwitchHandler({
 			resolveAccountSelection: ref => accountsBridge.resolveAccountSelection(ref),
@@ -1322,6 +1334,7 @@ const appStartup = app.whenReady().then(async () => {
 	]);
 	const initialCwd = startup.cwd;
 	const explicitStartupCwd = startup.explicit ? initialCwd : undefined;
+	const hasOmpAccount = () => accountsBridge.hasEnabledBackend({ kind: "omp" });
 	sessionIndex = new SessionIndex(
 		undefined,
 		initialCwd,
@@ -1330,6 +1343,7 @@ const appStartup = app.whenReady().then(async () => {
 		process.platform === "win32" ? app.getPath("userData") : undefined,
 		botStorage(app.getPath("userData")),
 		app.getPath("userData"),
+		hasOmpAccount,
 	);
 	const sidebarPrefsChanged = () => {
 		for (const win of [...BrowserWindow.getAllWindows(), ...(webHost?.windows.all() ?? [])])
@@ -1489,29 +1503,28 @@ const appStartup = app.whenReady().then(async () => {
 	// This computer's models.yml, stats server and `omp bench`, for its own
 	// windows and for the devices that use it as their host.
 	// FreeToken and colibri on loopback are listed as providers by themselves (src/main/local-engines.ts). A test
-	// launch never probes the developer's real ports unless its spec names a table (OMP_GUI_TEST_LOCAL_ENGINES).
+	// launch never probes the developer's real ports unless its spec names a table (MOMO_TEST_LOCAL_ENGINES).
 	const hostModelsChanged = { current: () => {} };
-	const detector = new LocalEngines({
-		...localEngineSettings(process.env, app.isPackaged),
-		start: app.isPackaged || process.env.OMP_GUI_TEST_LOCAL_ENGINES !== undefined,
-		prefs: prefsStore().path,
-		changed: () => {
-			for (const win of BrowserWindow.getAllWindows())
-				if (!win.isDestroyed()) win.webContents.send(IPC_EVENTS.MODELS_CONFIG_CHANGED);
-			for (const win of webHost?.windows.all() ?? [])
-				if (!win.isDestroyed()) win.webContents.send(IPC_EVENTS.MODELS_CONFIG_CHANGED);
-			// Devices showing this computer's providers read them again (the detector is built before `devices`).
-			hostModelsChanged.current();
-		},
-		failed: (error, engine) =>
-			writeRuntimeLog({
-				source: "background-task",
-				message: "local-engine-failed",
-				details: { engine, error },
-			}),
-	});
-	localEngines = detector;
-	detector.open();
+	const createDetector = () =>
+		new LocalEngines({
+			...localEngineSettings(process.env, app.isPackaged),
+			start: app.isPackaged || process.env.MOMO_TEST_LOCAL_ENGINES !== undefined,
+			prefs: prefsStore().path,
+			changed: () => {
+				for (const win of BrowserWindow.getAllWindows())
+					if (!win.isDestroyed()) win.webContents.send(IPC_EVENTS.MODELS_CONFIG_CHANGED);
+				for (const win of webHost?.windows.all() ?? [])
+					if (!win.isDestroyed()) win.webContents.send(IPC_EVENTS.MODELS_CONFIG_CHANGED);
+				// Devices showing this computer's providers read them again (the detector is built before `devices`).
+				hostModelsChanged.current();
+			},
+			failed: (error, engine) =>
+				writeRuntimeLog({
+					source: "background-task",
+					message: "local-engine-failed",
+					details: { engine, error },
+				}),
+		});
 	const machine = new LocalMachine({
 		stats: (path, params) =>
 			statsServer?.fetch(path, params) ?? Promise.resolve({ ready: false, exhausted: statsLaunchSettled }),
@@ -1523,7 +1536,7 @@ const appStartup = app.whenReady().then(async () => {
 			// Stored first (committed by the core, read back at once here), then the core's detector follows it.
 			set: enabled => {
 				prefsStore().set(LOCAL_ENGINE_DETECT_PREF, enabled);
-				return detector.setEnabled(enabled);
+				return localEngines?.setEnabled(enabled) ?? Promise.resolve();
 			},
 		},
 		modelSetupPick: {
@@ -1597,11 +1610,11 @@ const appStartup = app.whenReady().then(async () => {
 			sidecarPool.sessionFileOf(tab) ?? hostServices.resumeFacts().find(fact => fact.tabId === tab)?.sessionFile,
 	});
 	// While this computer is short of memory a quiet hidden session gives its omp back (idle-release.ts). Unpackaged test
-	// launches read memory from OMP_GUI_TEST_MEMORY (a JSON file: totalGb, availableGb, pressure) every
-	// OMP_GUI_TEST_MEMORY_MS; a Playwright launch without one reads ample memory, so the machine running the suite never
+	// launches read memory from MOMO_TEST_MEMORY (a JSON file: totalGb, availableGb, pressure) every
+	// MOMO_TEST_MEMORY_MS; a Playwright launch without one reads ample memory, so the machine running the suite never
 	// releases its sessions.
-	const testMemory = !app.isPackaged ? process.env.OMP_GUI_TEST_MEMORY : undefined;
-	const ampleTestMemory = !app.isPackaged && !testMemory && process.env.OMP_GUI_TEST_LAUNCHER_PID !== undefined;
+	const testMemory = !app.isPackaged ? process.env.MOMO_TEST_MEMORY : undefined;
+	const ampleTestMemory = !app.isPackaged && !testMemory && process.env.MOMO_TEST_LAUNCHER_PID !== undefined;
 	// Preview Memory Saver (preview/memory-saver.ts): the person's setting now and at each change (`onPrefChanged`), its
 	// hidden clock stops while the computer sleeps, and a critical memory sample frees one long-hidden page early.
 	const applyPreviewMemorySaver = () =>
@@ -1640,8 +1653,8 @@ const appStartup = app.whenReady().then(async () => {
 					}),
 				}
 			: {}),
-		...(process.env.OMP_GUI_TEST_MEMORY_MS && !app.isPackaged
-			? { sampleMs: Number(process.env.OMP_GUI_TEST_MEMORY_MS) }
+		...(process.env.MOMO_TEST_MEMORY_MS && !app.isPackaged
+			? { sampleMs: Number(process.env.MOMO_TEST_MEMORY_MS) }
 			: {}),
 		// A quiet tab gives its omp back while memory is short (idle-release.ts); the pool checks again first.
 		release: tabId =>
@@ -1657,8 +1670,8 @@ const appStartup = app.whenReady().then(async () => {
 						details: { tab: tabId, error: String(error) },
 					}),
 			),
-		...(process.env.OMP_GUI_TEST_IDLE_RELEASE_MS && !app.isPackaged
-			? { releaseQuietMs: Number(process.env.OMP_GUI_TEST_IDLE_RELEASE_MS) }
+		...(process.env.MOMO_TEST_IDLE_RELEASE_MS && !app.isPackaged
+			? { releaseQuietMs: Number(process.env.MOMO_TEST_IDLE_RELEASE_MS) }
 			: {}),
 	});
 	// A restarted core starts from its own idle-stop default: send the person's choice again.
@@ -1734,8 +1747,8 @@ const appStartup = app.whenReady().then(async () => {
 		},
 		mobileWebUrl: () => mobileWebService?.state().url ?? null,
 		trashItem: abs => shell.trashItem(abs),
-		...(Number(process.env.OMP_GUI_TEST_HOST_WAIT_MS) > 0 && !app.isPackaged
-			? { hostWaitNoticeMs: Number(process.env.OMP_GUI_TEST_HOST_WAIT_MS) }
+		...(Number(process.env.MOMO_TEST_HOST_WAIT_MS) > 0 && !app.isPackaged
+			? { hostWaitNoticeMs: Number(process.env.MOMO_TEST_HOST_WAIT_MS) }
 			: {}),
 		// One notification per wait: the turn of a paired device's session stands in a call only that device runs.
 		hostWaiting: ({ device, title }) =>
@@ -1768,11 +1781,9 @@ const appStartup = app.whenReady().then(async () => {
 					sidecarPool.bindWorktree(tab.tabId, { ...tab.worktree, branch });
 	});
 	let hostOmpVersion: string | null = null;
-	void systemOmp().then(resolution => {
-		if (resolution.ok) hostOmpVersion = resolution.runtime.version;
-	});
+
 	// Tailscale, read-only: computer sharing (src/main/remote/) works over the tailnet only and asks Tailscale who
-	// connects. `OMP_GUI_TAILSCALE` (tests) names a fake CLI; Mobile web below locates the same way.
+	// connects. `MOMO_TAILSCALE` (tests) names a fake CLI; Mobile web below locates the same way.
 	const tailscaleOs = platform === "other" ? null : platform;
 	const stringPref = (key: string): string | null => {
 		const value = prefs.get(key);
@@ -1791,7 +1802,7 @@ const appStartup = app.whenReady().then(async () => {
 	// A test launch never changes the machine's power settings (a killed test app would leave them changed), and a
 	// second instance must not undo the running one's hold as a leftover.
 	lidAwake =
-		process.env.OMP_GUI_HEADLESS === "1" || !gotLock
+		process.env.MOMO_HEADLESS === "1" || !gotLock
 			? null
 			: createLidAwake({
 					userData: app.getPath("userData"),
@@ -1841,8 +1852,8 @@ const appStartup = app.whenReady().then(async () => {
 				message: mainT("remote.signInRelay.failed", undefined, { device }),
 			}),
 			// Test seam: two apps on one computer share its loopback, so e2e/sign-in-relay.e2e.ts gives the device another port.
-			...(Number(process.env.OMP_GUI_TEST_SIGN_IN_RELAY_PORT) > 0
-				? { port: Number(process.env.OMP_GUI_TEST_SIGN_IN_RELAY_PORT) }
+			...(Number(process.env.MOMO_TEST_SIGN_IN_RELAY_PORT) > 0
+				? { port: Number(process.env.MOMO_TEST_SIGN_IN_RELAY_PORT) }
 				: {}),
 		},
 		// A quit (update restart included) leaves the turns a paired host runs for this computer running there, as it
@@ -1869,7 +1880,7 @@ const appStartup = app.whenReady().then(async () => {
 		tailscaleAction: async action => {
 			await mobileWebService?.request({ action });
 		},
-		loopback: !app.isPackaged && process.env.OMP_GUI_TEST_REMOTE_LOOPBACK === "1",
+		loopback: !app.isPackaged && process.env.MOMO_TEST_REMOTE_LOOPBACK === "1",
 		log: (message, details) => writeRuntimeLog({ source: "remote", message, details }),
 		logLink: (message, details) => writeRuntimeLog({ source: "remote-link", message, details }),
 		// A paired host's bots, listed here from the copy its link carries (the core keeps it).
@@ -1919,12 +1930,14 @@ const appStartup = app.whenReady().then(async () => {
 	// Stats dashboard: omp's own dashboard API from the user's omp install. A
 	// missing or too-old omp already surfaces on every tab; the dashboard just
 	// stays unavailable until setup installs omp (launchStats runs again then).
-	const launchStats = () =>
-		afterFirstTab()
+	const launchStats = async () => {
+		if (!hasOmpAccount()) return;
+		await afterFirstTab()
 			.then(() => Promise.all([systemOmp(), spawnPath()]))
 			.then(([resolution, basePath]) => {
 				// A quit tears the stats server down: a launch that resolves after it must not start a new one.
-				if (!resolution.ok || statsServer || quitApproved()) return;
+				if (!resolution.ok || statsServer || quitApproved() || !hasOmpAccount()) return;
+				hostOmpVersion = resolution.runtime.version;
 				const packageRoot = ompPackageRoot(resolution.runtime.bin);
 				if (!packageRoot) {
 					console.warn(`[stats-server] cannot locate the omp package behind ${resolution.runtime.bin}`);
@@ -1940,7 +1953,26 @@ const appStartup = app.whenReady().then(async () => {
 			.finally(() => {
 				statsLaunchSettled = true;
 			});
-	void launchStats().catch(error => console.warn("[stats-server] could not start", error));
+	};
+	// Both services open stock files. Start them only when this profile owns an enabled omp account.
+	const syncOmpServices = () => {
+		if (hasOmpAccount()) {
+			if (localEngines) return;
+			sessionIndex.relist();
+			localEngines = createDetector();
+			localEngines.open();
+			statsLaunchSettled = false;
+			void launchStats().catch(error => console.warn("[stats-server] could not start", error));
+		} else {
+			if (localEngines) sessionIndex.relist();
+			localEngines?.dispose();
+			localEngines = null;
+			void statsServer?.kill().catch(error => console.warn("[stats-server] could not stop", error));
+			statsServer = null;
+			statsLaunchSettled = true;
+			hostOmpVersion = null;
+		}
+	};
 	// Accessibility and Screen Recording cannot be granted by an app: macOS checks Momo's grant for both engines.
 	// After the first tab is up, a missing one Momo never asked for gets macOS's own prompt; Settings › Agent
 	// behavior › Computer use and a failed computer-use step keep the state and the button.
@@ -1958,7 +1990,7 @@ const appStartup = app.whenReady().then(async () => {
 	// Only a packaged, non-headless app asks on its own: a dev or test launch must never raise a system prompt. After
 	// the first tab, and again when a window gains focus: the person comes back from System Settings, and a permission
 	// that had to wait for the other one's prompt is asked then.
-	if (app.isPackaged && process.env.OMP_GUI_HEADLESS !== "1") {
+	if (app.isPackaged && process.env.MOMO_HEADLESS !== "1") {
 		const askMacPermissions = () =>
 			macPermissions
 				.askMissing()
@@ -2000,15 +2032,15 @@ const appStartup = app.whenReady().then(async () => {
 
 	// This machine's setup and the omp, tool CLI and extension updaters: one instance of the core's `tools` kind
 	// (src/main/tools/, crates/core/src/tools/) on one queue. Setup detects Bun/omp/Git/gh/Node and, in a packaged app,
-	// installs what is missing on its own; tests opt in with a fake installer (OMP_GUI_TEST_INSTALLER); headless test
+	// installs what is missing on its own; tests opt in with a fake installer (MOMO_TEST_INSTALLER); headless test
 	// runs never install. omp, the vendor CLIs of connected accounts and omp's extensions keep current under "Keep
 	// tools up to date": a packaged app checks on its own, a test launch only with the fake installer and its
-	// OMP_GUI_TEST_*_UPDATES=1. With the hidden pref `ompFollowVerified` omp follows the verified list; a test launch
-	// reads that list from the file OMP_GUI_TEST_OMP_COMPAT names, never from the network. Momo's own update stays
+	// MOMO_TEST_*_UPDATES=1. With the hidden pref `ompFollowVerified` omp follows the verified list; a test launch
+	// reads that list from the file MOMO_TEST_OMP_COMPAT names, never from the network. Momo's own update stays
 	// manual.
-	const testInstaller = process.env.OMP_GUI_TEST_INSTALLER || null;
+	const testInstaller = process.env.MOMO_TEST_INSTALLER || null;
 	const scheduledUpdates = (testFlag: string) =>
-		testInstaller ? process.env[testFlag] === "1" : app.isPackaged && process.env.OMP_GUI_HEADLESS !== "1";
+		testInstaller ? process.env[testFlag] === "1" : app.isPackaged && process.env.MOMO_HEADLESS !== "1";
 	const toolsClient = new ToolsClient({
 		opts: {
 			platform,
@@ -2018,18 +2050,18 @@ const appStartup = app.whenReady().then(async () => {
 			appVersion: appVersion(),
 			testedOmp: TESTED_OMP_VERSION,
 			// Safe mode pauses automatic installs; Retry still runs one.
-			automatic: !safeMode && (testInstaller !== null || (app.isPackaged && process.env.OMP_GUI_HEADLESS !== "1")),
+			automatic: !safeMode && (testInstaller !== null || (app.isPackaged && process.env.MOMO_HEADLESS !== "1")),
 			scheduled: {
-				omp: scheduledUpdates("OMP_GUI_TEST_OMP_UPDATES"),
-				cli: scheduledUpdates("OMP_GUI_TEST_CLI_UPDATES"),
-				ext: scheduledUpdates("OMP_GUI_TEST_EXT_UPDATES"),
+				omp: scheduledUpdates("MOMO_TEST_OMP_UPDATES"),
+				cli: scheduledUpdates("MOMO_TEST_CLI_UPDATES"),
+				ext: scheduledUpdates("MOMO_TEST_EXT_UPDATES"),
 			},
 			testInstaller,
 			testDownload:
-				testInstaller && process.env.OMP_GUI_TEST_DOWNLOAD
-					? { url: process.env.OMP_GUI_TEST_DOWNLOAD, sha256: process.env.OMP_GUI_TEST_DOWNLOAD_SHA256 ?? "" }
+				testInstaller && process.env.MOMO_TEST_DOWNLOAD
+					? { url: process.env.MOMO_TEST_DOWNLOAD, sha256: process.env.MOMO_TEST_DOWNLOAD_SHA256 ?? "" }
 					: null,
-			testOmpCompat: app.isPackaged ? null : (process.env.OMP_GUI_TEST_OMP_COMPAT ?? null),
+			testOmpCompat: app.isPackaged ? null : (process.env.MOMO_TEST_OMP_COMPAT ?? null),
 			systemRoot: process.env.SystemRoot || "C:\\Windows",
 			agentDesktopBundle,
 			builtinDir,
@@ -2051,7 +2083,7 @@ const appStartup = app.whenReady().then(async () => {
 			env: async detect =>
 				detect ? { ...process.env, PATH: await spawnPath() } : { ...process.env, ...(await shellSpawnEnv()) },
 			refreshPath: () => refreshPath(platform, toolsDir),
-			ompResolution: fresh => (fresh ? refreshSystemOmp() : systemOmp()),
+			ompResolution: fresh => (!hasOmpAccount() ? installedOmpPresence() : fresh ? refreshSystemOmp() : systemOmp()),
 			ompReady: () => {
 				markStartup("omp-ready");
 				void launchStats();
@@ -2105,7 +2137,14 @@ const appStartup = app.whenReady().then(async () => {
 					),
 				}).show();
 			},
-			stock: (method, params, timeoutMs) => stockHelperRequest(method, params, { timeoutMs }),
+			stock: async (method, params, timeoutMs) => {
+				if (!hasOmpAccount()) {
+					if (method === "accounts.providers") return { providers: [] };
+					// The updater already handles an unavailable stock inventory by checking only Momo's built-in packs.
+					if (method === "extensions.inventory") throw new Error("No enabled omp account");
+				}
+				return stockHelperRequest(method, params, { timeoutMs });
+			},
 			workspaceDirs: () => [...new Set([...sidecarPool.workspaceDirs(), ...hostServices.workspaceDirs()])],
 		},
 		onState: (part, state) => {
@@ -2163,10 +2202,10 @@ const appStartup = app.whenReady().then(async () => {
 	tools = toolsClient;
 	// The provider CLIs of CLI accounts (claude, codex, agy): installed when a sign-in or session needs one, checked in
 	// the background under "Keep tools up to date" in a launch that checks on its own (a test launch only with
-	// OMP_GUI_TEST_CLI_TOOLS=1).
+	// MOMO_TEST_CLI_TOOLS=1).
 	connectCliTools(core(), {
 		userData: app.getPath("userData"),
-		scheduled: scheduledUpdates("OMP_GUI_TEST_CLI_TOOLS"),
+		scheduled: scheduledUpdates("MOMO_TEST_CLI_TOOLS"),
 		push: state => {
 			// A paired page with host-admin installs from Settings › Accounts too: it follows the progress.
 			for (const win of [...BrowserWindow.getAllWindows(), ...(webHost?.windows.all() ?? [])]) {
@@ -2244,27 +2283,25 @@ const appStartup = app.whenReady().then(async () => {
 	});
 	// ai-memory is Momo's memory (src/main/ai-memory/, always on, no switch): the shipped binary is staged
 	// into the tools dir, its per-user service serves it, and the omp sessions Momo spawns load an app-owned
-	// extension root with `-e` (nothing is written to ~/.omp/agent). A dev build reports only; OMP_GUI_AI_MEMORY_BIN
-	// (tests, a developer's own build) runs exactly that binary; OMP_GUI_AI_MEMORY_UNIT_PIDFILE (the e2e fake's
+	// extension root with `-e` (nothing is written to ~/.omp/agent). A dev build reports only; MOMO_AI_MEMORY_BIN
+	// (tests, a developer's own build) runs exactly that binary; MOMO_AI_MEMORY_UNIT_PIDFILE (the e2e fake's
 	// "service" is a pid file) stands in for the OS service.
-	const aiMemoryBinary = process.env.OMP_GUI_AI_MEMORY_BIN || null;
-	const aiMemoryUnitPidFile = process.env.OMP_GUI_AI_MEMORY_UNIT_PIDFILE || null;
+	const aiMemoryBinary = process.env.MOMO_AI_MEMORY_BIN || null;
+	const aiMemoryUnitPidFile = process.env.MOMO_AI_MEMORY_UNIT_PIDFILE || null;
 	/** The phase memory last reported (`onState`): a sync catches up when it turns `ready`. */
 	let aiMemoryPhase: string | null = null;
 	const aiMemory = new AiMemoryService({
 		platform,
 		arch: process.arch,
-		automatic: !safeMode && (aiMemoryBinary !== null || (app.isPackaged && process.env.OMP_GUI_HEADLESS !== "1")),
+		automatic: !safeMode && (aiMemoryBinary !== null || (app.isPackaged && process.env.MOMO_HEADLESS !== "1")),
 		toolsDir,
 		bundledDir: app.isPackaged
 			? join(process.resourcesPath, "ai-memory-bin")
 			: join(process.resourcesPath, "ai-memory-bin", `${process.platform}-${process.arch}`),
 		binaryOverride: aiMemoryBinary,
-		noService: process.env.OMP_GUI_AI_MEMORY_NO_SERVICE === "1",
+		noService: process.env.MOMO_AI_MEMORY_NO_SERVICE === "1",
 		// e2e runs shorten the automatic re-runs of a failed wiring pass with the same seam as the scheduled turn retry.
-		...(process.env.OMP_GUI_RETRY_DELAYS_MS
-			? { retryDelaysMs: retryDelays(process.env.OMP_GUI_RETRY_DELAYS_MS) }
-			: {}),
+		...(process.env.MOMO_RETRY_DELAYS_MS ? { retryDelaysMs: retryDelays(process.env.MOMO_RETRY_DELAYS_MS) } : {}),
 		home: homedir(),
 		agentDir,
 		rootDir: join(app.getPath("userData"), "ai-memory", "omp-ext"),
@@ -2353,8 +2390,8 @@ const appStartup = app.whenReady().then(async () => {
 		stateFile: join(app.getPath("userData"), "ai-memory", "sync.json"),
 		log: (message, details) => writeRuntimeLog({ source: "memory-sync", message, details }),
 		// e2e: the memory-sync spec waits seconds, not minutes.
-		...(Number(process.env.OMP_GUI_TEST_MEMORY_SYNC_MS) > 0
-			? { intervalMs: Number(process.env.OMP_GUI_TEST_MEMORY_SYNC_MS) }
+		...(Number(process.env.MOMO_TEST_MEMORY_SYNC_MS) > 0
+			? { intervalMs: Number(process.env.MOMO_TEST_MEMORY_SYNC_MS) }
 			: {}),
 	});
 	devices.onHostOnline(host => aiMemorySync?.hostOnline(host));
@@ -2549,11 +2586,9 @@ const appStartup = app.whenReady().then(async () => {
 		slackSigningSecret: app => connectorAccounts?.slackTokens(app)?.signingSecret ?? null,
 		// A bot's Slack thread chat posts the owner's words with its app's bot token (schedules.ts `mirror`).
 		slackBotToken: app => connectorAccounts?.slackTokens(app)?.botToken ?? null,
-		...(process.env.OMP_GUI_TEST_SCHEDULE_TICK_MS
-			? { tickMs: Number(process.env.OMP_GUI_TEST_SCHEDULE_TICK_MS) }
-			: {}),
-		...(process.env.OMP_GUI_TEST_SCHEDULE_MINUTE_MS
-			? { minuteMs: Number(process.env.OMP_GUI_TEST_SCHEDULE_MINUTE_MS) }
+		...(process.env.MOMO_TEST_SCHEDULE_TICK_MS ? { tickMs: Number(process.env.MOMO_TEST_SCHEDULE_TICK_MS) } : {}),
+		...(process.env.MOMO_TEST_SCHEDULE_MINUTE_MS
+			? { minuteMs: Number(process.env.MOMO_TEST_SCHEDULE_MINUTE_MS) }
 			: {}),
 		// A schedule a paired device saved here spends that device's daily model requests at every start.
 		reserve: (device, reservationId) => {
@@ -2572,7 +2607,7 @@ const appStartup = app.whenReady().then(async () => {
 		dir: app.getPath("userData"),
 		...(keychainWouldAskForTests ? { rememberSaved: false } : {}),
 		// A test launch reaches its fake IMAP server over plain TCP on this computer; a real launch always uses TLS.
-		plainLoopback: Boolean(process.env.OMP_GUI_TEST_IMAP_PLAIN),
+		plainLoopback: Boolean(process.env.MOMO_TEST_IMAP_PLAIN),
 		box: secretBox,
 	});
 	// Where dictation is transcribed (Settings › Dictation): this computer by default; a service's key is kept encrypted
@@ -2630,8 +2665,8 @@ const appStartup = app.whenReady().then(async () => {
 			// A routine catching up after relaunch may open a session.
 			ready: firstWindowReady,
 			log: message => writeRuntimeLog({ source: "routines", message }),
-			...(process.env.OMP_GUI_TEST_EMAIL_POLL_MS
-				? { timing: { emailPollMs: Number(process.env.OMP_GUI_TEST_EMAIL_POLL_MS) } }
+			...(process.env.MOMO_TEST_EMAIL_POLL_MS
+				? { timing: { emailPollMs: Number(process.env.MOMO_TEST_EMAIL_POLL_MS) } }
 				: {}),
 		})
 		.catch(error => console.error("[schedules] couldn't start:", error));
@@ -2673,9 +2708,9 @@ const appStartup = app.whenReady().then(async () => {
 		// Right after a wake the OS can report a link before it carries traffic, and a dead DNS or route never shows in
 		// `net.isOnline()`: ask the resolver itself, never its cache, then open a connection (through the agent's proxy
 		// when it has one), and give up after `PROBE_TIMEOUT_MS`.
-		// OMP_GUI_TEST_UNREACHABLE=1 (unpackaged e2e runs) makes every probe fail without touching the real network.
+		// MOMO_TEST_UNREACHABLE=1 (unpackaged e2e runs) makes every probe fail without touching the real network.
 		probe: host =>
-			!app.isPackaged && process.env.OMP_GUI_TEST_UNREACHABLE === "1"
+			!app.isPackaged && process.env.MOMO_TEST_UNREACHABLE === "1"
 				? Promise.resolve(false)
 				: answersWithin(
 						spawnProxy().then(({ url: proxy }) =>
@@ -2774,10 +2809,10 @@ const appStartup = app.whenReady().then(async () => {
 		},
 		enabled: () => prefs.get(RESUME_INTERRUPTED_PREF) !== false,
 		scheduledRetry: {
-			// OMP_GUI_RETRY_DELAYS_MS (comma list of ms) shortens the waits for e2e runs, OMP_GUI_LIMIT_LOOK_MS the pace
+			// MOMO_RETRY_DELAYS_MS (comma list of ms) shortens the waits for e2e runs, MOMO_LIMIT_LOOK_MS the pace
 			// at which a limit wait looks whether the limit lifted early.
-			delays: retryDelays(process.env.OMP_GUI_RETRY_DELAYS_MS),
-			...limitLook(process.env.OMP_GUI_LIMIT_LOOK_MS),
+			delays: retryDelays(process.env.MOMO_RETRY_DELAYS_MS),
+			...limitLook(process.env.MOMO_LIMIT_LOOK_MS),
 			schedule: (run, ms) => {
 				const timer = setTimeout(run, ms);
 				return () => clearTimeout(timer);
@@ -2940,7 +2975,7 @@ const appStartup = app.whenReady().then(async () => {
 				return scratchCare.sweep();
 			},
 		},
-		checkInputs: app.isPackaged && process.env.OMP_GUI_HEADLESS !== "1" && !userDataDirectory,
+		checkInputs: app.isPackaged && process.env.MOMO_HEADLESS !== "1" && !userDataDirectory,
 		// Terminal history of sessions that no longer exist (deleted ones leave the index). Every session the index knows,
 		// and every session a tab of this app holds or may come back to (live, asleep or waiting to be restored), keeps
 		// its history; an index that cannot be read keeps everything.
@@ -2952,11 +2987,10 @@ const appStartup = app.whenReady().then(async () => {
 		},
 		// Like the workspace rules, Disk care's two new sweeps wait for the person to have seen the first preview.
 		sweepsAllowed: async () => (await runner.report().catch(() => null))?.previewSeen === true,
-		tempSweep: app.isPackaged && process.env.OMP_GUI_HEADLESS !== "1" && !userDataDirectory,
-		automatic: app.isPackaged && process.env.OMP_GUI_HEADLESS !== "1",
+		tempSweep: app.isPackaged && process.env.MOMO_HEADLESS !== "1" && !userDataDirectory,
+		automatic: app.isPackaged && process.env.MOMO_HEADLESS !== "1",
 		worktrees:
-			(app.isPackaged && process.env.OMP_GUI_HEADLESS !== "1") ||
-			process.env.OMP_GUI_TEST_DISK_CARE_WORKTREES === "1",
+			(app.isPackaged && process.env.MOMO_HEADLESS !== "1") || process.env.MOMO_TEST_DISK_CARE_WORKTREES === "1",
 		log: diskCareLog,
 		broadcast: state => {
 			for (const win of BrowserWindow.getAllWindows()) {
@@ -3063,7 +3097,7 @@ const appStartup = app.whenReady().then(async () => {
 				body: mainT("autoCleanup.preview.body", undefined, { count: String(run.counts["would-remove"] ?? 0) }),
 			}).show();
 		},
-		automatic: app.isPackaged && process.env.OMP_GUI_HEADLESS !== "1",
+		automatic: app.isPackaged && process.env.MOMO_HEADLESS !== "1",
 	});
 	cleanupRunner = runner;
 	void care.start().then(() => runner.start());
@@ -3079,6 +3113,7 @@ const appStartup = app.whenReady().then(async () => {
 	});
 	registerIpcHandlers({
 		accountsBridge,
+		onAccountsChanged: syncOmpServices,
 		workerBackend: () => freshWorkerBackend(backendSelection),
 		openPageExternal,
 		removeFromComputer,
@@ -3234,7 +3269,7 @@ const appStartup = app.whenReady().then(async () => {
 	});
 	const host = webHost;
 	// Mobile web's Tailscale side (src/main/tailscale/): the switch, Tailscale's own setup and the published
-	// address. The server it starts is the WebHost above. `OMP_GUI_TEST_TAILSCALE_OPEN` is a test's stand-in
+	// address. The server it starts is the WebHost above. `MOMO_TEST_TAILSCALE_OPEN` is a test's stand-in
 	// for "start the Tailscale app" (the fake CLI of e2e/fixture/fake-tailscale.ts), never set by users.
 	let lastMobileWebUrl: string | null = null;
 	const mobileWeb = new MobileWebService({
@@ -3265,7 +3300,7 @@ const appStartup = app.whenReady().then(async () => {
 		locate: locateTs,
 		startApp: located =>
 			tailscaleOs
-				? startTailscaleApp(located, tailscaleOs, process.env.OMP_GUI_TEST_TAILSCALE_OPEN || null)
+				? startTailscaleApp(located, tailscaleOs, process.env.MOMO_TEST_TAILSCALE_OPEN || null)
 				: Promise.reject(new Error("Mobile web needs macOS or Windows")),
 		openExternal: url => shell.openExternal(url),
 		openSystemSettings: () =>

@@ -4,7 +4,7 @@
  * another place). A row held a trailing slot for "a tab here holds the session" though the slot drew nothing there,
  * and that slot's flex gap took 10 px from the title of every row a tab held, so a pick, which opens a tab, moved
  * the picked row and every row picked before. Real clicks on the built app with the fake omp, on this computer's
- * own list and on a paired computer's section of a host's sessions. `OMP_GUI_ROW_WIDTH_SHOTS=<dir>` also writes the
+ * own list and on a paired computer's section of a host's sessions. `MOMO_ROW_WIDTH_SHOTS=<dir>` also writes the
  * sidebar after each pick (`<list>-<n>-<session>.png`).
  */
 import * as fs from "node:fs/promises";
@@ -17,7 +17,7 @@ import { connectHost, launchRemote, makeRemoteProfile, type RemoteInstance } fro
 
 let app: ElectronApplication | undefined;
 let root = "";
-const SHOTS = process.env.OMP_GUI_ROW_WIDTH_SHOTS;
+const SHOTS = process.env.MOMO_ROW_WIDTH_SHOTS;
 test.afterEach(async () => {
 	if (app) await exitApp(app);
 	app = undefined;
@@ -114,7 +114,7 @@ test("picking a session moves no row's title end or age on this computer's list"
 	await Promise.all([project, desktop, agent].map(dir => fs.mkdir(dir)));
 	await seedRows(agent, project, WORLD);
 	await fs.writeFile(path.join(desktop, "prefs.json"), JSON.stringify({ language: "en", firstRunComplete: true }));
-	app = await launchApp({ project, desktop, agent, profile: root, env: { OMP_GUI_TEST_SESSION_FILES: "1" } });
+	app = await launchApp({ project, desktop, agent, profile: root, env: { MOMO_TEST_SESSION_FILES: "1" } });
 	const page = await app.firstWindow();
 	await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.setContentSize(1440, 900));
 	await page.waitForFunction(() => window.omp?.rpc != null);
@@ -191,7 +191,7 @@ test("a pick that changes the list's height moves no row of another project", as
 	await seedRows(agent, alpha, rowsOf("alpha", 1));
 	await seedRows(agent, beta, rowsOf("beta", 20));
 	await fs.writeFile(path.join(desktop, "prefs.json"), JSON.stringify({ language: "en", firstRunComplete: true }));
-	app = await launchApp({ project: alpha, desktop, agent, profile: root, env: { OMP_GUI_TEST_SESSION_FILES: "1" } });
+	app = await launchApp({ project: alpha, desktop, agent, profile: root, env: { MOMO_TEST_SESSION_FILES: "1" } });
 	const page = await app.firstWindow();
 	// 960 tall: the nav rows and the status bar (the owner's decision, 25 Nov 2026) took ~150 px from the list, and
 	// beta's nine rows alone must fit once alpha folds, while both projects open must not.

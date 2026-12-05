@@ -18,9 +18,9 @@ describe("ompLaunchOf", () => {
 		configureModelRuns(() => creditSpendRun("/bridge", enabled));
 		const off = await ompLaunchOf("/bin/omp");
 		expect(off.args).toEqual(["-e", join("/bridge", "credit-spend-run.ts")]);
-		expect(off.env.OMP_GUI_CREDIT_SPEND).toBe("0");
+		expect(off.env.MOMO_CREDIT_SPEND).toBe("0");
 		expect(off.env.PATH).toBe(bare.env.PATH);
 		enabled = true;
-		expect((await ompLaunchOf("/bin/omp")).env.OMP_GUI_CREDIT_SPEND).toBe("1");
+		expect((await ompLaunchOf("/bin/omp")).env.MOMO_CREDIT_SPEND).toBe("1");
 	});
 });

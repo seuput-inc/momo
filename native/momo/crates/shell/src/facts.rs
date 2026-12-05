@@ -31,7 +31,7 @@ mod app_icon;
 
 impl Launch {
     fn app_icon(&self) -> Value {
-        let headless = std::env::var_os("OMP_GUI_HEADLESS").is_some_and(|value| value == "1");
+        let headless = std::env::var_os("MOMO_HEADLESS").is_some_and(|value| value == "1");
         app_icon::fact(
             &self.resources,
             &self.renderer_root,
@@ -42,11 +42,11 @@ impl Launch {
     }
 }
 
-/// A test run that watches Momo's own notification popup (`OMP_GUI_HEADLESS=1` and
-/// `OMP_GUI_TEST_NOTIFICATION_POPUP=1`): Node sends its notifications, and the popup takes them without ever showing.
+/// A test run that watches Momo's own notification popup (`MOMO_HEADLESS=1` and
+/// `MOMO_TEST_NOTIFICATION_POPUP=1`): Node sends its notifications, and the popup takes them without ever showing.
 pub fn test_notification_popup() -> bool {
     let on = |name: &str| std::env::var_os(name).is_some_and(|value| value == "1");
-    on("OMP_GUI_HEADLESS") && on("OMP_GUI_TEST_NOTIFICATION_POPUP")
+    on("MOMO_HEADLESS") && on("MOMO_TEST_NOTIFICATION_POPUP")
 }
 
 /// The locale Chromium reports as `app.getLocale()` for an OS locale tag (`ko-KR` → `ko`, `en-AU` → `en-GB`).

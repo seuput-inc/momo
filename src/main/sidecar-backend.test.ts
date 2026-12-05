@@ -2275,7 +2275,7 @@ describe("a provider CLI tab's host-level commands", () => {
 	it("creates a workspace from a Codex tab and removes a legacy worktree from Claude without omp", async () => {
 		const home = await realpath(await mkdtemp(join(tmpdir(), "momo-native-worktree-")));
 		const repo = join(home, "repo");
-		vi.stubEnv("OMP_GUI_TEST_MOMO_HOME", home);
+		vi.stubEnv("MOMO_TEST_MOMO_HOME", home);
 		const started = new RealCoreProcess({ binary: () => nativeBinPath("momo-core") });
 		started.userDataDir = home;
 		coreState.real.core = started;
@@ -2388,7 +2388,7 @@ describe("a provider CLI tab's host-level commands", () => {
 		expect(providers).toMatchObject({
 			success: true,
 			data: {
-				providers: [{ id: "anthropic", authenticated: true, account: "Work", modelCount: 2 }],
+				providers: [{ id: "anthropic", authenticated: true, account: "Claude Code", modelCount: 2 }],
 				models: [
 					{ provider: "anthropic", id: "claude-opus-5-5", name: "Claude Opus 5.5" },
 					{ provider: "anthropic", id: "claude-sonnet-5-5", name: "Claude Sonnet 5.5" },
@@ -2407,7 +2407,7 @@ describe("a provider CLI tab's host-level commands", () => {
 		expect(providers).toMatchObject({
 			success: true,
 			data: {
-				providers: [{ id: "anthropic", authenticated: true, account: "Work", modelCount: 2 }],
+				providers: [{ id: "anthropic", authenticated: true, account: "Claude Code · #claude", modelCount: 2 }],
 				models: [
 					{ provider: "anthropic", id: "claude-opus-5-5" },
 					{ provider: "anthropic", id: "claude-sonnet-5-5" },

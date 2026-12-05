@@ -7,7 +7,7 @@
  * The same minute twice: as a 0.82.1 device asks (every replay of a lane or work card and every open of the Subagent
  * view read the whole journal again, and an open view kept reading while the window was hidden), and as this build
  * asks (`createSubagentTranscripts`: one cursor per agent, a settled agent not asked again, nothing while hidden).
- * `OMP_GUI_LINK_TRAFFIC=1` prints the bytes a minute of each. Measured 29 Oct 2026: before the host left stock's
+ * `MOMO_LINK_TRAFFIC=1` prints the bytes a minute of each. Measured 29 Oct 2026: before the host left stock's
  * `entries`, the request bookkeeping and thinking signatures out of its answers, the 0.82.1 device's minute was
  * 2,630 KB in 57 reads (this build's reads 1,497 KB in 14); after it, 293 KB and 167 KB. The relaunch's four replays
  * were most of what was left: since the device keeps what it read on its disk (`TranscriptCache`, 30 Oct 2026) they
@@ -21,7 +21,7 @@ import { createSubagentTranscripts } from "../../renderer/stores/subagent-transc
 import type { AgentMessage, RpcCommand, RpcResponse } from "../../shared/rpc-types";
 import { closeSessions, onHostLinkTraffic, openSession } from "./link-traffic-test-rig";
 
-const PRINT = process.env.OMP_GUI_LINK_TRAFFIC === "1";
+const PRINT = process.env.MOMO_LINK_TRAFFIC === "1";
 const AGENTS = ["Scout1", "Scout2", "Scout3", "Scout4"];
 /** Turns each agent's journal holds once it settles; half of them while it runs. */
 const TURNS = 40;

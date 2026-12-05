@@ -2,7 +2,7 @@
  * The session row menu on this computer's rows and a paired host's, on two instances with the fake omp
  * (remote-harness.ts): one builder lists both (layout/sidebar/session-menu.ts), so a host's stored session has the
  * edits this computer's has and neither has Open, Open in new tab or Copy file path. Checked on the real surface: the
- * labels of a session a tab holds and of a stored one, on each device. Opt-in: `OMP_GUI_SESSION_MENU_SHOTS=<dir>`
+ * labels of a session a tab holds and of a stored one, on each device. Opt-in: `MOMO_SESSION_MENU_SHOTS=<dir>`
  * writes `<device>-<state>-<lang>.png` of the open menu beside its row. The rules themselves are pinned by
  * `session-menu.test.ts` and `Sidebar.test.tsx`.
  */
@@ -23,7 +23,7 @@ import {
 	type RemoteInstance,
 } from "./remote-harness";
 
-const CAPTURES = process.env.OMP_GUI_SESSION_MENU_SHOTS;
+const CAPTURES = process.env.MOMO_SESSION_MENU_SHOTS;
 
 async function send(page: Page, text: string): Promise<void> {
 	const input = page.locator("textarea").first();
@@ -78,7 +78,7 @@ for (const language of ["en", "ko"] as const)
 			text("sidebar.menu.emoji"),
 			text("sidebar.menu.setParent"),
 		];
-		const parent = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-session-menu-")));
+		const parent = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "momo-session-menu-")));
 		let host: RemoteInstance | null = null;
 		let client: RemoteInstance | null = null;
 		try {

@@ -51,7 +51,7 @@ describe("localSidecarFactory", () => {
 			builtinDir: "/builtin",
 			proxyEnv: async () => ({}),
 			bridgeHealth: new BridgeHealth(() => {}),
-			sessionKinds: new SessionKindStore(path.join(os.tmpdir(), "omp-gui-factory-kinds.json")),
+			sessionKinds: new SessionKindStore(path.join(os.tmpdir(), "momo-factory-kinds.json")),
 			replyLanguagePref: () => undefined,
 			userProfilePref: () => undefined,
 			delegationPref: () => undefined,
@@ -93,7 +93,7 @@ describe("localSidecarFactory", () => {
 			builtinDir: "/builtin",
 			proxyEnv: async () => ({}),
 			bridgeHealth: new BridgeHealth(() => {}),
-			sessionKinds: new SessionKindStore(path.join(os.tmpdir(), "omp-gui-factory-kinds.json")),
+			sessionKinds: new SessionKindStore(path.join(os.tmpdir(), "momo-factory-kinds.json")),
 			replyLanguagePref: () => undefined,
 			userProfilePref: () => undefined,
 			nextPromptPrefs: () => stored,
@@ -124,7 +124,7 @@ describe("localSidecarFactory", () => {
 			builtinDir: "/builtin",
 			proxyEnv: async () => ({}),
 			bridgeHealth: new BridgeHealth(() => {}),
-			sessionKinds: new SessionKindStore(path.join(os.tmpdir(), "omp-gui-factory-kinds.json")),
+			sessionKinds: new SessionKindStore(path.join(os.tmpdir(), "momo-factory-kinds.json")),
 			replyLanguagePref: () => undefined,
 			userProfilePref: () => undefined,
 			nextPromptPrefs: () => ({ suggestions: true, inline: true }),
@@ -155,7 +155,7 @@ describe("localSidecarFactory", () => {
 			builtinDir: "/builtin",
 			proxyEnv: async () => ({}),
 			bridgeHealth: new BridgeHealth(() => {}),
-			sessionKinds: new SessionKindStore(path.join(os.tmpdir(), "omp-gui-factory-kinds.json")),
+			sessionKinds: new SessionKindStore(path.join(os.tmpdir(), "momo-factory-kinds.json")),
 			replyLanguagePref: () => undefined,
 			userProfilePref: () => undefined,
 			nextPromptPrefs: () => ({ suggestions: true, inline: true }),
@@ -186,7 +186,7 @@ describe("localSidecarFactory", () => {
 			builtinDir: "/builtin",
 			proxyEnv: async () => ({}),
 			bridgeHealth: new BridgeHealth(() => {}),
-			sessionKinds: new SessionKindStore(path.join(os.tmpdir(), "omp-gui-factory-kinds.json")),
+			sessionKinds: new SessionKindStore(path.join(os.tmpdir(), "momo-factory-kinds.json")),
 			replyLanguagePref: () => undefined,
 			userProfilePref: () => undefined,
 			nextPromptPrefs: () => ({ suggestions: true, inline: true }),
@@ -208,8 +208,9 @@ describe("localSidecarFactory", () => {
 				MOMO_SOCKET: "/s/control.sock",
 				MOMO_CONTROL_DIR: "/s",
 			});
-			expect(device).toEqual({ MOMO_CLI_COMMAND: expect.stringMatching(/momo(?:\.exe)?$/), MOMO_CONTROL_OFF: "1" });
-			expect(phone).toEqual({ MOMO_CLI_COMMAND: expect.stringMatching(/momo(?:\.exe)?$/), MOMO_CONTROL_OFF: "1" });
+			// A paired device's tab and the phone page's drive this computer's `momo` CLI as its own do (item 216).
+			expect(device).toEqual(own);
+			expect(phone).toEqual(own);
 			const tag = created[0]?.wslProject?.tabTag;
 			expect(tag).toHaveLength(32);
 			expect(created[1]?.wslProject).toBeUndefined();
@@ -236,7 +237,7 @@ describe("localSidecarFactory", () => {
 			pstackPref: () => stored,
 			proxyEnv: async () => ({}),
 			bridgeHealth: new BridgeHealth(() => {}),
-			sessionKinds: new SessionKindStore(path.join(os.tmpdir(), "omp-gui-factory-kinds.json")),
+			sessionKinds: new SessionKindStore(path.join(os.tmpdir(), "momo-factory-kinds.json")),
 			replyLanguagePref: () => undefined,
 			userProfilePref: () => undefined,
 			nextPromptPrefs: () => ({ suggestions: true, inline: true }),
@@ -250,7 +251,7 @@ describe("localSidecarFactory", () => {
 		create("/w/alpha", kind, false);
 		const mcp = await created[0]?.builtinMcp?.();
 		expect(mcp?.args).toEqual([...(on ? ["-e", path.join("/builtin", "pstack")] : []), ...ALWAYS]);
-		expect(mcp?.env).toEqual({ OMP_GUI_PSTACK: flag, OMP_GUI_ECC: "0", PONYTAIL_DEFAULT_MODE: "full" });
+		expect(mcp?.env).toEqual({ MOMO_PSTACK: flag, MOMO_ECC: "0", PONYTAIL_DEFAULT_MODE: "full" });
 	});
 
 	it.each([
@@ -268,7 +269,7 @@ describe("localSidecarFactory", () => {
 				eccPref: () => stored,
 				proxyEnv: async () => ({}),
 				bridgeHealth: new BridgeHealth(() => {}),
-				sessionKinds: new SessionKindStore(path.join(os.tmpdir(), "omp-gui-factory-kinds.json")),
+				sessionKinds: new SessionKindStore(path.join(os.tmpdir(), "momo-factory-kinds.json")),
 				replyLanguagePref: () => undefined,
 				userProfilePref: () => undefined,
 				nextPromptPrefs: () => ({ suggestions: true, inline: true }),
@@ -282,7 +283,7 @@ describe("localSidecarFactory", () => {
 			create("/w/alpha", kind, false);
 			const mcp = await created[0]?.builtinMcp?.();
 			expect(mcp?.args).toEqual([...(on ? ["-e", path.join("/builtin", "ecc")] : []), ...ALWAYS]);
-			expect(mcp?.env).toEqual({ OMP_GUI_PSTACK: "0", OMP_GUI_ECC: flag, PONYTAIL_DEFAULT_MODE: "full" });
+			expect(mcp?.env).toEqual({ MOMO_PSTACK: "0", MOMO_ECC: flag, PONYTAIL_DEFAULT_MODE: "full" });
 		},
 	);
 
@@ -295,7 +296,7 @@ describe("localSidecarFactory", () => {
 			builtinDir: "/builtin",
 			proxyEnv: async () => ({}),
 			bridgeHealth: new BridgeHealth(() => {}),
-			sessionKinds: new SessionKindStore(path.join(os.tmpdir(), "omp-gui-factory-kinds.json")),
+			sessionKinds: new SessionKindStore(path.join(os.tmpdir(), "momo-factory-kinds.json")),
 			replyLanguagePref: () => undefined,
 			userProfilePref: () => undefined,
 			nextPromptPrefs: () => ({ suggestions: true, inline: true }),
@@ -326,7 +327,7 @@ describe("localSidecarFactory", () => {
 
 	it("hands the hub address and credentials only to spawns that mount memory", async () => {
 		let memory: string[] = [];
-		const hub = { OMP_GUI_MCP_HUB: "http://127.0.0.1:7", OMP_GUI_MCP_AUTH: "Bearer s" };
+		const hub = { MOMO_MCP_HUB: "http://127.0.0.1:7", MOMO_MCP_AUTH: "Bearer s" };
 		const mcpHubEnv = vi.fn(async () => hub);
 		created.length = 0;
 		const create = localSidecarFactory({
@@ -336,7 +337,7 @@ describe("localSidecarFactory", () => {
 			aiMemoryExtensionArgs: async () => memory,
 			proxyEnv: async () => ({}),
 			bridgeHealth: new BridgeHealth(() => {}),
-			sessionKinds: new SessionKindStore(path.join(os.tmpdir(), "omp-gui-factory-kinds.json")),
+			sessionKinds: new SessionKindStore(path.join(os.tmpdir(), "momo-factory-kinds.json")),
 			replyLanguagePref: () => undefined,
 			userProfilePref: () => undefined,
 			nextPromptPrefs: () => ({ suggestions: true, inline: true }),
@@ -352,8 +353,8 @@ describe("localSidecarFactory", () => {
 
 		const off = await options?.builtinMcp?.();
 		expect(off?.args).toEqual(ALWAYS);
-		expect(off?.env).not.toHaveProperty("OMP_GUI_MCP_HUB");
-		expect(off?.env).not.toHaveProperty("OMP_GUI_MCP_AUTH");
+		expect(off?.env).not.toHaveProperty("MOMO_MCP_HUB");
+		expect(off?.env).not.toHaveProperty("MOMO_MCP_AUTH");
 		expect(mcpHubEnv).not.toHaveBeenCalled();
 		memory = ["-e", "/ud/ai-memory/omp-ext"];
 		expect((await options?.builtinMcp?.())?.env).toMatchObject(hub);
@@ -361,7 +362,7 @@ describe("localSidecarFactory", () => {
 	});
 
 	it("hands a spawn in a bot's folder its owner's flags and host MCP scope, read at each spawn", async () => {
-		let launch: BotLaunch = { args: ["--approval-mode", "always-ask"], env: { OMP_GUI_BOT_HOST_MCP: "[]" } };
+		let launch: BotLaunch = { args: ["--approval-mode", "always-ask"], env: { MOMO_BOT_HOST_MCP: "[]" } };
 		const asked: string[] = [];
 		created.length = 0;
 		const create = localSidecarFactory({
@@ -369,7 +370,7 @@ describe("localSidecarFactory", () => {
 			builtinDir: "/builtin",
 			proxyEnv: async () => ({}),
 			bridgeHealth: new BridgeHealth(() => {}),
-			sessionKinds: new SessionKindStore(path.join(os.tmpdir(), "omp-gui-factory-kinds.json")),
+			sessionKinds: new SessionKindStore(path.join(os.tmpdir(), "momo-factory-kinds.json")),
 			replyLanguagePref: () => undefined,
 			userProfilePref: () => undefined,
 			nextPromptPrefs: () => ({ suggestions: true, inline: true }),
@@ -388,16 +389,16 @@ describe("localSidecarFactory", () => {
 		const [options] = created;
 		const first = await options?.builtinMcp?.();
 		expect(first?.args).toEqual([...ALWAYS, "--approval-mode", "always-ask"]);
-		expect(first?.env).toMatchObject({ OMP_GUI_BOT_HOST_MCP: "[]" });
-		launch = { args: [], env: { OMP_GUI_BOT_HOST_MCP: '["linear"]' } };
-		expect((await options?.builtinMcp?.())?.env).toMatchObject({ OMP_GUI_BOT_HOST_MCP: '["linear"]' });
+		expect(first?.env).toMatchObject({ MOMO_BOT_HOST_MCP: "[]" });
+		launch = { args: [], env: { MOMO_BOT_HOST_MCP: '["linear"]' } };
+		expect((await options?.builtinMcp?.())?.env).toMatchObject({ MOMO_BOT_HOST_MCP: '["linear"]' });
 		launch = { args: [], env: {} };
-		expect((await options?.builtinMcp?.())?.env).not.toHaveProperty("OMP_GUI_BOT_HOST_MCP");
+		expect((await options?.builtinMcp?.())?.env).not.toHaveProperty("MOMO_BOT_HOST_MCP");
 		expect(asked).toEqual(["/bots/scout", "/bots/scout", "/bots/scout"]);
 	});
 
 	it("mounts agent-desktop on every tab it spawns, hosted ones included, only while it is picked and present, read per spawn", async () => {
-		const tools = fs.mkdtempSync(path.join(os.tmpdir(), "omp-gui-factory-tools-"));
+		const tools = fs.mkdtempSync(path.join(os.tmpdir(), "momo-factory-tools-"));
 		const bundle = path.join(tools, "bundle");
 		try {
 			let pick: unknown;
@@ -406,7 +407,7 @@ describe("localSidecarFactory", () => {
 				builtinDir: "/builtin",
 				proxyEnv: async () => ({}),
 				bridgeHealth: new BridgeHealth(() => {}),
-				sessionKinds: new SessionKindStore(path.join(os.tmpdir(), "omp-gui-factory-kinds.json")),
+				sessionKinds: new SessionKindStore(path.join(os.tmpdir(), "momo-factory-kinds.json")),
 				replyLanguagePref: () => undefined,
 				userProfilePref: () => undefined,
 				nextPromptPrefs: () => ({ suggestions: true, inline: true }),
@@ -427,8 +428,8 @@ describe("localSidecarFactory", () => {
 			for (const options of created) {
 				const missing = await options.builtinMcp?.();
 				expect(missing?.args).toEqual(ALWAYS);
-				expect(missing?.env).toMatchObject({ OMP_GUI_COMPUTER_USE: "missing" });
-				expect(missing?.env).not.toHaveProperty("OMP_GUI_AGENT_DESKTOP");
+				expect(missing?.env).toMatchObject({ MOMO_COMPUTER_USE: "missing" });
+				expect(missing?.env).not.toHaveProperty("MOMO_AGENT_DESKTOP");
 			}
 
 			fs.mkdirSync(bundle, { recursive: true });
@@ -438,8 +439,8 @@ describe("localSidecarFactory", () => {
 				const mounted = await options.builtinMcp?.();
 				expect(mounted?.args).toEqual(["-e", path.join("/builtin", "agent-desktop"), ...ALWAYS]);
 				expect(mounted?.env).toMatchObject({
-					OMP_GUI_COMPUTER_USE: "agent-desktop",
-					OMP_GUI_AGENT_DESKTOP: executable,
+					MOMO_COMPUTER_USE: "agent-desktop",
+					MOMO_AGENT_DESKTOP: executable,
 				});
 			}
 
@@ -447,7 +448,7 @@ describe("localSidecarFactory", () => {
 			for (const options of created) {
 				const builtin = await options.builtinMcp?.();
 				expect(builtin?.args).toEqual(ALWAYS);
-				expect(builtin?.env).toMatchObject({ OMP_GUI_COMPUTER_USE: "builtin" });
+				expect(builtin?.env).toMatchObject({ MOMO_COMPUTER_USE: "builtin" });
 			}
 		} finally {
 			fs.rmSync(tools, { recursive: true, force: true });
@@ -461,7 +462,7 @@ describe("localSidecarFactory", () => {
 			builtinDir: "/builtin",
 			proxyEnv: async () => ({}),
 			bridgeHealth: new BridgeHealth(() => {}),
-			sessionKinds: new SessionKindStore(path.join(os.tmpdir(), "omp-gui-factory-kinds.json")),
+			sessionKinds: new SessionKindStore(path.join(os.tmpdir(), "momo-factory-kinds.json")),
 			replyLanguagePref: () => undefined,
 			userProfilePref: () => undefined,
 			nextPromptPrefs: () => ({ suggestions: true, inline: true }),
@@ -498,7 +499,7 @@ describe("localSidecarFactory", () => {
 			builtinDir: "/builtin",
 			proxyEnv: async () => ({}),
 			bridgeHealth: new BridgeHealth(() => {}),
-			sessionKinds: new SessionKindStore(path.join(os.tmpdir(), "omp-gui-factory-r15.json")),
+			sessionKinds: new SessionKindStore(path.join(os.tmpdir(), "momo-factory-r15.json")),
 			replyLanguagePref: () => undefined,
 			userProfilePref: () => undefined,
 			nextPromptPrefs: () => ({ suggestions: true, inline: true }),
@@ -541,7 +542,7 @@ describe("localSidecarFactory", () => {
 			builtinDir: "/builtin",
 			proxyEnv: async () => ({}),
 			bridgeHealth: new BridgeHealth(() => {}),
-			sessionKinds: new SessionKindStore(path.join(os.tmpdir(), "omp-gui-factory-bot-account.json")),
+			sessionKinds: new SessionKindStore(path.join(os.tmpdir(), "momo-factory-bot-account.json")),
 			replyLanguagePref: () => undefined,
 			userProfilePref: () => undefined,
 			nextPromptPrefs: () => ({ suggestions: true, inline: true }),
@@ -608,7 +609,7 @@ describe("localSidecarFactory", () => {
 			builtinDir: "/builtin",
 			proxyEnv: async () => ({}),
 			bridgeHealth: new BridgeHealth(() => {}),
-			sessionKinds: new SessionKindStore(path.join(os.tmpdir(), "omp-gui-factory-bot-no-omp.json")),
+			sessionKinds: new SessionKindStore(path.join(os.tmpdir(), "momo-factory-bot-no-omp.json")),
 			replyLanguagePref: () => undefined,
 			userProfilePref: () => undefined,
 			nextPromptPrefs: () => ({ suggestions: true, inline: true }),
@@ -685,7 +686,7 @@ describe("localSidecarFactory", () => {
 			builtinDir: "/builtin",
 			proxyEnv: async () => ({}),
 			bridgeHealth: new BridgeHealth(() => {}),
-			sessionKinds: new SessionKindStore(path.join(os.tmpdir(), "omp-gui-factory-r16.json")),
+			sessionKinds: new SessionKindStore(path.join(os.tmpdir(), "momo-factory-r16.json")),
 			replyLanguagePref: () => undefined,
 			userProfilePref: () => undefined,
 			nextPromptPrefs: () => ({ suggestions: true, inline: true }),
@@ -747,7 +748,7 @@ describe("localSidecarFactory", () => {
 			builtinDir: "/builtin",
 			proxyEnv: async () => ({}),
 			bridgeHealth: new BridgeHealth(() => {}),
-			sessionKinds: new SessionKindStore(path.join(os.tmpdir(), "omp-gui-factory-owner.json")),
+			sessionKinds: new SessionKindStore(path.join(os.tmpdir(), "momo-factory-owner.json")),
 			replyLanguagePref: () => undefined,
 			userProfilePref: () => undefined,
 			nextPromptPrefs: () => ({ suggestions: true, inline: true }),
@@ -802,7 +803,7 @@ describe("localSidecarFactory", () => {
 			builtinDir: "/builtin",
 			proxyEnv: async () => ({}),
 			bridgeHealth: new BridgeHealth(() => {}),
-			sessionKinds: new SessionKindStore(path.join(os.tmpdir(), "omp-gui-factory-direct-owner.json")),
+			sessionKinds: new SessionKindStore(path.join(os.tmpdir(), "momo-factory-direct-owner.json")),
 			replyLanguagePref: () => undefined,
 			userProfilePref: () => undefined,
 			nextPromptPrefs: () => ({ suggestions: true, inline: true }),
@@ -877,7 +878,7 @@ describe("localSidecarFactory", () => {
 			builtinDir: "/builtin",
 			proxyEnv: async () => ({}),
 			bridgeHealth: new BridgeHealth(() => {}),
-			sessionKinds: new SessionKindStore(path.join(os.tmpdir(), "omp-gui-factory-r8.json")),
+			sessionKinds: new SessionKindStore(path.join(os.tmpdir(), "momo-factory-r8.json")),
 			replyLanguagePref: () => undefined,
 			userProfilePref: () => undefined,
 			nextPromptPrefs: () => ({ suggestions: true, inline: true }),
@@ -965,7 +966,7 @@ describe("localSidecarFactory", () => {
 			builtinDir: "/builtin",
 			proxyEnv: async () => ({}),
 			bridgeHealth: new BridgeHealth(() => {}),
-			sessionKinds: new SessionKindStore(path.join(os.tmpdir(), "omp-gui-factory-kinds-r9-web.json")),
+			sessionKinds: new SessionKindStore(path.join(os.tmpdir(), "momo-factory-kinds-r9-web.json")),
 			replyLanguagePref: () => undefined,
 			userProfilePref: () => undefined,
 			nextPromptPrefs: () => ({ suggestions: true, inline: true }),
@@ -1009,7 +1010,7 @@ describe("localSidecarFactory", () => {
 			builtinDir: "/builtin",
 			proxyEnv: async () => ({}),
 			bridgeHealth: new BridgeHealth(() => {}),
-			sessionKinds: new SessionKindStore(path.join(os.tmpdir(), "omp-gui-factory-pinned-worker.json")),
+			sessionKinds: new SessionKindStore(path.join(os.tmpdir(), "momo-factory-pinned-worker.json")),
 			replyLanguagePref: () => undefined,
 			userProfilePref: () => undefined,
 			nextPromptPrefs: () => ({ suggestions: true, inline: true }),

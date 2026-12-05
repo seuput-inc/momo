@@ -210,7 +210,7 @@ export interface RemoteDevicesDeps {
 	/** Get Tailscale going: Mobile web's own install and start-the-app steps. */
 	tailscaleAction: (action: "install" | "start-app") => Promise<void>;
 	/**
-	 * Tests only (an unpackaged build with `OMP_GUI_TEST_REMOTE_LOOPBACK=1`): a loopback address counts as a tailnet
+	 * Tests only (an unpackaged build with `MOMO_TEST_REMOTE_LOOPBACK=1`): a loopback address counts as a tailnet
 	 * address, so two apps on one machine can share through the fake Tailscale CLI.
 	 */
 	loopback?: boolean;

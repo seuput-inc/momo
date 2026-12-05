@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { JournalEntry } from "./prompt-sections";
 
-export const ITEM_WORK = "OMP_GUI_ITEM_WORK";
+export const ITEM_WORK = "MOMO_ITEM_WORK";
 export const WORKER_ENTRY = "momo.worker";
 export const ITEM_WORK_REFUSAL =
 	"This managed worker has no current lease. Reconnect to its item owner before starting more work.";

@@ -7,7 +7,7 @@ import { isApprovalOnly } from "../../resources/gui-bridge/modes/next-prompt-cor
 import { configDirName, OMP_COMMAND, INSTALLED_OMP as omp } from "./test-bridge-probe";
 
 /**
- * Opt-in audit on the user's real omp and credentials (`OMP_GUI_REAL_WORK=1`; about `RUNS` × 2 requests on the
+ * Opt-in audit on the user's real omp and credentials (`MOMO_REAL_WORK=1`; about `RUNS` × 2 requests on the
  * `smol` role). Replays the reported moment: the assistant had just steered a session it opened onto the user's
  * correction and said so, and the suggestion offered "좋아 그 방향으로 가". Each run asks the small model twice, once
  * with the rules before this fix (`git show HEAD~:…next-prompt-core.ts`, set by `NEXT_PROMPT_BEFORE_REF`) and once with
@@ -25,7 +25,7 @@ const MOMENT = "2026-10-19T06:26:49.029Z";
 const RUNS = Number(process.env.NEXT_PROMPT_REAL_RUNS ?? 4);
 const beforeRef = process.env.NEXT_PROMPT_BEFORE_REF;
 const enabled =
-	process.env.OMP_GUI_REAL_WORK === "1" &&
+	process.env.MOMO_REAL_WORK === "1" &&
 	beforeRef !== undefined &&
 	existsSync(omp) &&
 	existsSync(journal) &&

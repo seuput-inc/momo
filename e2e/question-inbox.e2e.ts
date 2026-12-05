@@ -226,7 +226,7 @@ for (const lang of ["en", "ko"] as const) {
 				{ width: 390, height: 844, orientation: "portrait", theme: "light", dpr: 1, lang },
 			];
 			const surface = SURFACES.find(entry => entry.id === "question-inbox")!;
-			const shots = process.env.OMP_GUI_QUESTION_INBOX_SHOTS;
+			const shots = process.env.MOMO_QUESTION_INBOX_SHOTS;
 			const pages: Page[] = [];
 			let state: BotsState = { bots: [], items: [] };
 			const push = () =>
@@ -310,7 +310,7 @@ for (const lang of ["en", "ko"] as const) {
 				const [desktop, phone] = pages as [Page, Page];
 				await expect(questionsCount(desktop)).toContainText("7");
 				await desktop.locator("[data-sidebar-bots-open]:visible").click();
-				await desktop.locator('[data-bots-page-row="Maple"]').click();
+				await desktop.locator('[data-bots-page-detail="Maple"]').click();
 				const botNeeds = desktop.locator("[data-bot-needs-you]");
 				for (const item of state.items.filter(item => item.bot === "Maple")) {
 					await expect(botNeeds.getByText(item.title, { exact: true })).toBeVisible();

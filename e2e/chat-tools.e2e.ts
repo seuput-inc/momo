@@ -17,7 +17,7 @@ let record: string;
 let errors: string[];
 
 test.beforeEach(async () => {
-	profile = await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-chat-tools-"));
+	profile = await fs.mkdtemp(path.join(os.tmpdir(), "momo-chat-tools-"));
 	project = path.join(profile, "project");
 	const desktop = path.join(profile, "desktop");
 	const agent = path.join(profile, "agent");
@@ -31,7 +31,7 @@ test.beforeEach(async () => {
 			transcriptDetail: "full",
 		}),
 	);
-	app = await launchApp({ project, desktop, agent, profile, env: { OMP_GUI_TEST_RECORD: record } });
+	app = await launchApp({ project, desktop, agent, profile, env: { MOMO_TEST_RECORD: record } });
 	page = await app.firstWindow();
 	errors = [];
 	page.on("pageerror", error => errors.push(error.message));

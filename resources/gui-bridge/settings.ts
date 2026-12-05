@@ -283,7 +283,7 @@ async function catalogSnapshot(session: AgentSession, refreshPending: boolean) {
 	const generation = nextGeneration();
 	const rows = session.getAvailableModels();
 	const accounts = await pickerAccounts(session, rows);
-	const boundAccountId = process.env.OMP_GUI_ACCOUNT_ID?.trim() || undefined;
+	const boundAccountId = process.env.MOMO_ACCOUNT_ID?.trim() || undefined;
 	return {
 		models: rows.flatMap<ModelInfo>(model => {
 			const offered = keyOffer(session, model);

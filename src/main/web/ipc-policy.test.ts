@@ -137,16 +137,14 @@ describe("IPC channel policy", () => {
 		expect(subscribedChannels()).toEqual(policyChannels("push"));
 	});
 
-	it("refuses pairing administration, project host selection, dedicated local bot launches and the local build switch, and grants pairing-admin nowhere else", () => {
+	it("serves pairing administration to a device holding pairing-admin (item 216) and refuses only the window-bound channels", () => {
+		for (const channel of mobileWeb.MOBILE_WEB_ADMIN_CHANNELS)
+			expect(IPC_POLICY[channel], channel).toEqual({ dir: "invoke", permission: "pairing-admin", mode: "pass" });
 		const boundary = Object.entries(IPC_POLICY).filter(([, policy]) => policy.mode === "boundary");
-		const expected = [
-			...mobileWeb.MOBILE_WEB_ADMIN_CHANNELS,
-			IPC_COMMANDS.WSL_PROJECT_GET,
-			IPC_COMMANDS.WSL_PROJECT_SET,
-		].sort();
 		expect(boundary.map(([channel]) => channel).sort()).toEqual(
 			[
-				...expected,
+				IPC_COMMANDS.WSL_PROJECT_GET,
+				IPC_COMMANDS.WSL_PROJECT_SET,
 				accountChannels.REMOTE_ACCOUNTS,
 				IPC_COMMANDS.OPEN_BOT_CHAT,
 				preview.PREVIEW_PROFILES,
@@ -158,7 +156,9 @@ describe("IPC channel policy", () => {
 		const pairing = Object.entries(IPC_POLICY).filter(
 			([, policy]) => policy.dir !== "push" && policy.permission === "pairing-admin",
 		);
-		expect(pairing.map(([channel]) => channel).sort()).toEqual(expected);
+		expect(pairing.map(([channel]) => channel).sort()).toEqual(
+			[...mobileWeb.MOBILE_WEB_ADMIN_CHANNELS, IPC_COMMANDS.WSL_PROJECT_GET, IPC_COMMANDS.WSL_PROJECT_SET].sort(),
+		);
 		// CLI login status matches `add-cli-start` permission (`accounts-admin`, never `workspace`) so
 		// paired admins who start CLI login can poll their own `loginId` while workspace clients stay refused.
 		expect(IPC_POLICY[accountChannels.ACCOUNTS_CLI_LOGIN_STATUS]).toEqual({

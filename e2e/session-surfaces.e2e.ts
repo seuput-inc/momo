@@ -3,7 +3,7 @@
  * pill, the window title's mark, the split pane's header and the Work tree's root (the owner's report, 8 Nov 2026,
  * after the sidebar's state bugs came back eight times because each surface derived the run state on its own). All of
  * them read the session's one summary (`shared/session-summary.ts`) by the one rule (`lib/session-run.ts`). Two
- * tabs split side by side on the fake omp; tab A is the focused pane. `OMP_GUI_SURFACES=<dir>` writes a capture per
+ * tabs split side by side on the fake omp; tab A is the focused pane. `MOMO_SURFACES=<dir>` writes a capture per
  * state.
  */
 import * as fs from "node:fs/promises";
@@ -12,7 +12,7 @@ import * as path from "node:path";
 import { expect, type Page, test } from "@playwright/test";
 import { captureTo, cssString, exitApp, launchApp } from "./harness";
 
-const CAPTURES = process.env.OMP_GUI_SURFACES;
+const CAPTURES = process.env.MOMO_SURFACES;
 
 type Run = "running" | "waiting" | "failed" | "idle";
 
@@ -79,7 +79,7 @@ function readSurfaces(page: Page, sessionPath: string, tabId: string): Promise<S
 
 test("the title bar, the window title, the pane header and the Work tree say what the sidebar row says", async () => {
 	test.setTimeout(240_000);
-	const profile = await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-surfaces-"));
+	const profile = await fs.mkdtemp(path.join(os.tmpdir(), "momo-surfaces-"));
 	const [project, desktop, agent] = ["project", "desktop", "agent"].map(name => path.join(profile, name)) as [
 		string,
 		string,

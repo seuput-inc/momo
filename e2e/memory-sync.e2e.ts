@@ -44,8 +44,8 @@ async function computer(
 			HOME: home,
 			USERPROFILE: home,
 			PI_CONFIG_DIR: "omp-config",
-			OMP_GUI_AI_MEMORY_UNIT_PIDFILE: path.join(home, ".fake-ai-memory", "server.pid"),
-			OMP_GUI_TEST_MEMORY_SYNC_MS: "1000",
+			MOMO_AI_MEMORY_UNIT_PIDFILE: path.join(home, ".fake-ai-memory", "server.pid"),
+			MOMO_TEST_MEMORY_SYNC_MS: "1000",
 			FAKE_AI_MEMORY_CONCLUSIONS: JSON.stringify(seeded),
 		},
 	});

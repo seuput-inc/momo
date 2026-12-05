@@ -26,7 +26,7 @@ let host: RemoteInstance | undefined;
 let client: RemoteInstance | undefined;
 
 test.beforeEach(async () => {
-	parent = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-agent-remote-")));
+	parent = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "momo-agent-remote-")));
 });
 
 test.afterEach(async () => {
@@ -42,7 +42,7 @@ test("runs Autopilot in a paired device's repository and changes that device's s
 		language: "en",
 		theme: "light",
 		env: {
-			OMP_GUI_TEST_AUTOPILOT: JSON.stringify({ cycleMs: 500 }),
+			MOMO_TEST_AUTOPILOT: JSON.stringify({ cycleMs: 500 }),
 			OMP_WORKTREE_DIR: worktrees,
 			GIT_AUTHOR_NAME: "Seed",
 			GIT_AUTHOR_EMAIL: "seed@example.invalid",

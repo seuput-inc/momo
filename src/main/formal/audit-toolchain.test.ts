@@ -15,7 +15,7 @@ import { inBun } from "./in-bun";
 
 const SKILL =
 	process.env.FORMAL_SKILL_DIR ??
-	path.join(__dirname, "../../../resources/omp-builtin/formal/skills/momo-formal-verify");
+	path.join(__dirname, "../../../resources/momo-builtin/formal/skills/momo-formal-verify");
 const temp = fs.mkdtempSync(path.join(os.tmpdir(), "formal-audit-toolchain-"));
 afterAll(() => {
 	for (const entry of fs.readdirSync(temp)) {

@@ -263,11 +263,11 @@ export function readPreviousRunEnd(): Promise<RuntimeLogReport | null> {
 		});
 }
 
-// The e2e harness (OMP_GUI_TEST_NODE_INSPECT=1: main runs under `--inspect`) evaluates specs' functions against this
+// The e2e harness (MOMO_TEST_NODE_INSPECT=1: main runs under `--inspect`) evaluates specs' functions against this
 // object through the inspector, where Electron's `app.evaluate` handed them the module. `__momoMenus.click` chooses
 // an item of the shell's app menu or tray menu by its label, as a person does (`menu.testClick`, app_menu.rs):
 // scripts/mac-menu-quit.ts quits from both, e2e/desktop.e2e.ts checks for updates.
-if (process.env.OMP_GUI_TEST_NODE_INSPECT === "1") {
+if (process.env.MOMO_TEST_NODE_INSPECT === "1") {
 	Object.defineProperty(globalThis, "__momoElectron", { value: electron, configurable: true });
 	Object.defineProperty(globalThis, "__momoMenus", {
 		configurable: true,

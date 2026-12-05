@@ -2,8 +2,8 @@
  * Real wall-clock phases on purpose: the OS watch, the stock helper's scans and the debounces they feed run on the
  * platform clock, which is what this audit measures.
  *
- * Opt-in audit of what this computer spends keeping every session list current (`OMP_GUI_SESSION_LISTS=<dir>`, label
- * `OMP_GUI_SESSION_LISTS_LABEL`): two desktop windows and two paired computers (one window each) show this computer's
+ * Opt-in audit of what this computer spends keeping every session list current (`MOMO_SESSION_LISTS=<dir>`, label
+ * `MOMO_SESSION_LISTS_LABEL`): two desktop windows and two paired computers (one window each) show this computer's
  * sidebar, first idle, then while agents append to their journals. Real parts: the session index over a real sessions
  * tree with its OS watch and the stock helper's `sessions.list`, the host services that answer the paired computers,
  * the sidebar's project list, and the renderer's own session-list feed (`stores/session-list.ts`), one module instance
@@ -45,10 +45,10 @@ vi.mock("./stock-helper", async importOriginal => {
 	};
 });
 
-const OUT = process.env.OMP_GUI_SESSION_LISTS;
-const LABEL = process.env.OMP_GUI_SESSION_LISTS_LABEL ?? "run";
-const IDLE_S = Number(process.env.OMP_GUI_SESSION_LISTS_IDLE_S) || 30;
-const BUSY_S = Number(process.env.OMP_GUI_SESSION_LISTS_BUSY_S) || 60;
+const OUT = process.env.MOMO_SESSION_LISTS;
+const LABEL = process.env.MOMO_SESSION_LISTS_LABEL ?? "run";
+const IDLE_S = Number(process.env.MOMO_SESSION_LISTS_IDLE_S) || 30;
+const BUSY_S = Number(process.env.MOMO_SESSION_LISTS_BUSY_S) || 60;
 const stockRoot = ompPackageRoot(INSTALLED_OMP);
 const HOST = "host-studio";
 
@@ -217,7 +217,7 @@ describe.skipIf(!OUT || !stockRoot)("session lists across windows and paired com
 	it(
 		"measures asks, bytes and CPU idle and while agents append",
 		async () => {
-			const agent = await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-session-lists-"));
+			const agent = await fs.mkdtemp(path.join(os.tmpdir(), "momo-session-lists-"));
 			const previousAgent = process.env.PI_CODING_AGENT_DIR;
 			process.env.PI_CODING_AGENT_DIR = agent;
 			const realAgent = path.join(os.homedir(), ".omp", "agent");

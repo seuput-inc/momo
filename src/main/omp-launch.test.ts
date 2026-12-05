@@ -1,5 +1,6 @@
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
+import { copyReleaseGuiEnv, guiEnvNames } from "../../scripts/gui-env";
 import {
 	CreditSpendRefusal,
 	creditSpendRun,
@@ -14,20 +15,20 @@ import {
 /** A launch with every extension, setting and origin there is. */
 const FULL: OmpLaunch = {
 	open: "new",
-	bridge: { dir: "/bridge", address: "/tmp/omp-gui-1.sock" },
+	bridge: { dir: "/bridge", address: "/tmp/momo-bridge-1.sock" },
 	builtin: {
 		args: ["-e", "/builtin"],
 		// sidecar-factory.ts `builtinMcp` with every pack and memory on, agent-desktop mounted, and the MCP hub's address.
 		env: {
-			OMP_GUI_PSTACK: "1",
-			OMP_GUI_ECC: "1",
-			OMP_GUI_PONYTAIL_DIR: "/ud/builtin-skill-packs/ponytail/skills",
+			MOMO_PSTACK: "1",
+			MOMO_ECC: "1",
+			MOMO_PONYTAIL_DIR: "/ud/builtin-skill-packs/ponytail/skills",
 			PONYTAIL_DEFAULT_MODE: "full",
-			OMP_GUI_COMPUTER_USE: "agent-desktop",
-			OMP_GUI_AGENT_DESKTOP: "/tools/agent-desktop/agent-desktop",
-			OMP_GUI_MEMORY: "/ud/recall.json",
-			OMP_GUI_MCP_HUB: "http://127.0.0.1:4100",
-			OMP_GUI_MCP_AUTH: "Bearer s",
+			MOMO_COMPUTER_USE: "agent-desktop",
+			MOMO_AGENT_DESKTOP: "/tools/agent-desktop/agent-desktop",
+			MOMO_MEMORY: "/ud/recall.json",
+			MOMO_MCP_HUB: "http://127.0.0.1:4100",
+			MOMO_MCP_AUTH: "Bearer s",
 		},
 	},
 	userFlags: [],
@@ -60,8 +61,26 @@ describe("omp launch", () => {
 	// socket, delegation, memory file) into a tab started from that session's shell; a stale entry hides a removed one.
 	it("strips exactly the variables a spawn sets for its session from what it inherits", () => {
 		expect(Object.keys(sessionEnv(FULL)).sort()).toEqual([...SESSION_OWNED_ENV].sort());
-		const inherited = { ...sessionEnv(FULL), PATH: "/bin", HOME: "/home/seu" };
-		expect(withoutSessionEnv(inherited)).toEqual({ PATH: "/bin", HOME: "/home/seu" });
+		const control = { MOMO_CLI_COMMAND: "momo", MOMO_SOCKET: "sock", MOMO_CONTROL_DIR: "dir" };
+		const inherited = {
+			...sessionEnv(FULL),
+			...control,
+			MOMO_TEST_FUTURE: "host",
+			momo_test_mixed: "host",
+			PATH: "/bin",
+			HOME: "/home/seu",
+		};
+		expect(withoutSessionEnv(inherited)).toEqual({ ...control, PATH: "/bin", HOME: "/home/seu" });
+	});
+
+	it("isolates GUI settings for VM recipes and translates just those settings for a released app", () => {
+		expect(guiEnvNames).toEqual(expect.arrayContaining(SESSION_OWNED_ENV.filter(key => key.startsWith("MOMO_"))));
+		const env: NodeJS.ProcessEnv = { MOMO_BRIDGE: "child", MOMO_CLI_COMMAND: "cli" };
+		copyReleaseGuiEnv(env, "to-release");
+		expect(Object.values(env).sort()).toEqual(["child", "child", "cli"]);
+		delete env.MOMO_BRIDGE;
+		copyReleaseGuiEnv(env, "from-release");
+		expect(env.MOMO_BRIDGE).toBe("child");
 	});
 
 	it("leaves out each setting at its default", () => {
@@ -75,8 +94,8 @@ describe("omp launch", () => {
 
 	it("passes the credit-use switch both ways, so an omp never falls back to a default the person did not pick", () => {
 		const bare: OmpLaunch = { open: "default", builtin: { args: [] }, userFlags: [], settings: {} };
-		expect(sessionEnv({ ...bare, settings: { creditSpend: false } })).toEqual({ OMP_GUI_CREDIT_SPEND: "0" });
-		expect(sessionEnv({ ...bare, settings: { creditSpend: true } })).toEqual({ OMP_GUI_CREDIT_SPEND: "1" });
+		expect(sessionEnv({ ...bare, settings: { creditSpend: false } })).toEqual({ MOMO_CREDIT_SPEND: "0" });
+		expect(sessionEnv({ ...bare, settings: { creditSpend: true } })).toEqual({ MOMO_CREDIT_SPEND: "1" });
 	});
 
 	const recorded = () => {
@@ -105,12 +124,12 @@ describe("omp launch", () => {
 		await omp.run(["plugin", "list"]);
 		const entry = ["-e", join("/bridge", "credit-spend-run.ts")];
 		expect(calls).toEqual([
-			{ args: ["-p", "--no-session", ...entry], env: { PI_NOTIFICATIONS: "off", OMP_GUI_CREDIT_SPEND: "0" } },
-			{ args: ["-p", ...entry], env: { OMP_GUI_CREDIT_SPEND: "1" } },
+			{ args: ["-p", "--no-session", ...entry], env: { PI_NOTIFICATIONS: "off", MOMO_CREDIT_SPEND: "0" } },
+			{ args: ["-p", ...entry], env: { MOMO_CREDIT_SPEND: "1" } },
 			{ args: ["commit", "--dry-run"], env: { A: "1" } },
 			{ args: ["plugin", "list"] },
 		]);
-		expect(creditSpendRun("/bridge", false)).toEqual({ args: entry, env: { OMP_GUI_CREDIT_SPEND: "0" } });
+		expect(creditSpendRun("/bridge", false)).toEqual({ args: entry, env: { MOMO_CREDIT_SPEND: "0" } });
 		// On: `omp commit` runs as stock does, unasked.
 		expect(commitCheck).not.toHaveBeenCalled();
 	});

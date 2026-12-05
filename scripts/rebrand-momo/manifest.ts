@@ -6,7 +6,7 @@
  * Electron migration code so Momo starts clean on Tauri 2 at `v0.1.0`.
  *
  * External stock `omp` CLI adapter surfaces (`omp`, `@oh-my-pi/*`, `~/.omp/`,
- * `window.omp`, `resources/omp-builtin/`, 383 `OMP_GUI_*` env vars, `omp://*.md` docs),
+ * `window.omp`, `omp://*.md` docs),
  * third-party legal notices (`momobot` MIT), companion repo `seuput-inc/ompdesk-formal-tools`,
  * and personal handle `@SeuPut0705` are explicitly protected.
  */
@@ -122,7 +122,7 @@ export const BLUEPRINT_STEPS: readonly BlueprintStep[] = [
 		title: "App Identity, Fresh Data Paths, Keychain, Sockets, Schemes & Env Vars",
 		automated: true,
 		summary:
-			"Switch product IDs, repo slugs (seuput-inc/ompdesk & stale SeuPut0705/ompdesk -> seuput-inc/momo), OS data/cache/signing/.momo paths, keychain, sockets, URL schemes, and MOMO_* / OMP_GUI_MOMO_ROLES env vars.",
+			"Switch product IDs, repo slugs (seuput-inc/ompdesk & stale SeuPut0705/ompdesk -> seuput-inc/momo), OS data/cache/signing/.momo paths, keychain, sockets, URL schemes, and MOMO_* env vars.",
 	},
 	{
 		step: 4,
@@ -130,7 +130,7 @@ export const BLUEPRINT_STEPS: readonly BlueprintStep[] = [
 		title: "Agent Tools, XML Wrappers, Dotted Keys, MCP IDs & Builtin Skills",
 		automated: true,
 		summary:
-			"Move bridge role files and authored skills inside kept resources/omp-builtin/; rename all 20 momo_* tools, <momo-*> XML tags (including native/memory hooks), momo.* journal keys, and MCP IDs.",
+			"Move bridge role files and authored skills inside resources/momo-builtin/; rename all 20 momo_* tools, <momo-*> XML tags (including native/memory hooks), momo.* journal keys, and MCP IDs.",
 	},
 	{
 		step: 5,
@@ -207,8 +207,8 @@ export const SKIP_CONTENT_PATHS: readonly string[] = [
 
 /**
  * External stock `omp` CLI adapter paths whose `omp` identifiers MUST stay `omp`
- * (stock binary, `@oh-my-pi/*`, `~/.omp/`, `window.omp`, `resources/omp-builtin/`,
- * 383 `OMP_GUI_*` env vars, `omp://*.md` docs).
+ * (stock binary, `@oh-my-pi/*`, `~/.omp/`, `window.omp`,
+ * `omp://*.md` docs).
  *
  * Note: brand copy like `OMPdesk` inside comments/errors of these files is still
  * rebranded to `Momo`, while all external `omp` adapter symbols remain untouched.
@@ -218,7 +218,6 @@ export const EXTERNAL_OMP_ADAPTER_PATHS: readonly string[] = [
 	"resources/gui-bridge/omp-package.ts",
 	"resources/gui-bridge/health.ts",
 	"resources/gui-bridge/capabilities.ts",
-	"resources/omp-builtin/",
 	"native/momo/crates/core/src/agent/omp_adapter.rs",
 	"native/momo/crates/core/src/agent/omp_contract.rs",
 	"src/main/omp-runtime.ts",
@@ -228,8 +227,6 @@ export const EXTERNAL_OMP_ADAPTER_PATHS: readonly string[] = [
 	"src/shared/omp-tested.json",
 	"scripts/omp-boundary/",
 	"scripts/omp-bump/",
-	".omp/rules/",
-	".omp/skills/",
 ];
 
 /**
@@ -267,16 +264,6 @@ export const PROTECTED_LITERALS: readonly ProtectedLiteral[] = [
 		id: "author-handle-at",
 		pattern: /@SeuPut0705\b/g,
 		reason: "Personal author handle in README/credits.",
-	},
-	{
-		id: "omp-builtin-outer-dir",
-		pattern: /resources\/omp-builtin/g,
-		reason: "Stock omp extension-root packaging folder name stays resources/omp-builtin/.",
-	},
-	{
-		id: "kept-omp-gui-env-vars",
-		pattern: /\bOMP_GUI_(?!OMPDESK_ROLES\b)[A-Z0-9_]+\b/g,
-		reason: "383 internal OMP_GUI_* env vars stay unchanged; only OMP_GUI_OMPDESK_ROLES renames.",
 	},
 	{
 		id: "stock-omp-package-scope",
@@ -471,7 +458,7 @@ export const PATH_RENAMES: readonly PathRename[] = [
 		reason: "Rename repo-local worktree/checks hooks folder from .ompdesk/ to .momo/.",
 	},
 
-	// Step 4: Bridge role files, tests, and authored builtin skills inside kept resources/omp-builtin/
+	// Step 4: Bridge role files, tests, and authored builtin skills inside resources/momo-builtin/
 	{
 		from: "resources/gui-bridge/ompdesk-role-contracts.ts",
 		to: "resources/gui-bridge/momo-role-contracts.ts",
@@ -501,25 +488,25 @@ export const PATH_RENAMES: readonly PathRename[] = [
 		reason: "Rename repo checks integration test.",
 	},
 	{
-		from: "resources/omp-builtin/skills/ompdesk",
-		to: "resources/omp-builtin/skills/momo",
+		from: "resources/momo-builtin/skills/ompdesk",
+		to: "resources/momo-builtin/skills/momo",
 		step: 4,
 		category: "builtin-skills",
-		reason: "Rename authored Momo control skill directory inside kept resources/omp-builtin/.",
+		reason: "Rename authored Momo control skill directory inside resources/momo-builtin/.",
 	},
 	{
-		from: "resources/omp-builtin/skills/ompdesk-mobile-emulator",
-		to: "resources/omp-builtin/skills/momo-mobile-emulator",
+		from: "resources/momo-builtin/skills/ompdesk-mobile-emulator",
+		to: "resources/momo-builtin/skills/momo-mobile-emulator",
 		step: 4,
 		category: "builtin-skills",
-		reason: "Rename authored Momo mobile emulator skill directory inside kept resources/omp-builtin/.",
+		reason: "Rename authored Momo mobile emulator skill directory inside resources/momo-builtin/.",
 	},
 	{
-		from: "resources/omp-builtin/formal/skills/ompdesk-formal-verify",
-		to: "resources/omp-builtin/formal/skills/momo-formal-verify",
+		from: "resources/momo-builtin/formal/skills/ompdesk-formal-verify",
+		to: "resources/momo-builtin/formal/skills/momo-formal-verify",
 		step: 4,
 		category: "builtin-skills",
-		reason: "Rename authored Momo formal verification skill directory inside kept resources/omp-builtin/.",
+		reason: "Rename authored Momo formal verification skill directory inside resources/momo-builtin/.",
 	},
 ];
 
@@ -549,7 +536,7 @@ export const OS_DEEPLINK_FILES: readonly (string | RegExp)[] = [
 	"src/renderer/web/shim.test.ts",
 	"src/renderer/web/web-misc.test.ts",
 	"src/shared/ipc-types.ts",
-	".omp/rules/",
+	".momo/rules/",
 ];
 
 /** Files owning PWA Service Worker cache prefix names (`omp-shell-*`, `omp-assets-*`). */
@@ -557,7 +544,7 @@ export const SW_CACHE_FILES: readonly (string | RegExp)[] = [
 	"src/renderer/web/sw-core.ts",
 	"src/renderer/web/sw-core.test.ts",
 	"src/renderer/web/sw-update.test.ts",
-	".omp/rules/multi-viewer-web.md",
+	".momo/rules/multi-viewer-web.md",
 ];
 
 /** Deterministic structured file resets executed before generic content rules. */
@@ -1499,10 +1486,10 @@ export const POST_DELETION_TRANSFORMS: readonly PostDeletionTransform[] = [
 	},
 	{
 		id: "retire-native-rust-rule-legacy-and-compat",
-		path: ".omp/rules/native-rust.md",
+		path: ".momo/rules/native-rust.md",
 		step: 1,
 		category: "legacy-migration",
-		description: "Remove retired seucode migration and omp-compat cache entries from .omp/rules/native-rust.md.",
+		description: "Remove retired seucode migration and omp-compat cache entries from .momo/rules/native-rust.md.",
 		transform: content =>
 			content
 				.replace(/^- \*\*Default profile migration\.\*\* The primary Tauri shell moves `seucode`[^\r\n]*\r?\n/m, "")
@@ -1511,10 +1498,10 @@ export const POST_DELETION_TRANSFORMS: readonly PostDeletionTransform[] = [
 	},
 	{
 		id: "retire-e2e-ci-rule-omp-compat",
-		path: ".omp/rules/e2e-ci-windows.md",
+		path: ".momo/rules/e2e-ci-windows.md",
 		step: 1,
 		category: "omp-compat",
-		description: "Remove retired omp-compat hourly workflow bullet from .omp/rules/e2e-ci-windows.md.",
+		description: "Remove retired omp-compat hourly workflow bullet from .momo/rules/e2e-ci-windows.md.",
 		transform: content =>
 			content.replace(
 				/^[ \t]*- \*\*A new omp is verified against the newest release within the hour[^\r\n]*\r?\n/m,
@@ -1523,10 +1510,10 @@ export const POST_DELETION_TRANSFORMS: readonly PostDeletionTransform[] = [
 	},
 	{
 		id: "retire-machine-setup-rule-omp-compat",
-		path: ".omp/rules/machine-setup-updates.md",
+		path: ".momo/rules/machine-setup-updates.md",
 		step: 1,
 		category: "omp-compat",
-		description: "Clean retired omp-compat branch/file references in .omp/rules/machine-setup-updates.md.",
+		description: "Clean retired omp-compat branch/file references in .momo/rules/machine-setup-updates.md.",
 		transform: content =>
 			content
 				.replace(/^[ \t]*- \*\*The verified list\*\* \(`omp-compat\.json`[^\r\n]*\r?\n/m, "")
@@ -1904,21 +1891,21 @@ export const CONTENT_RULES: readonly ContentRule[] = [
 		includePaths: ["src/main/packaging-config.test.ts"],
 	},
 
-	// --- 4. Environment Variables (sole OMP_GUI_* rename + all 142 OMPDESK_*) ---
+	// --- 4. Environment Variables (GUI environment and all 142 OMPDESK_*) ---
 	{
-		id: "env-omp-gui-roles",
+		id: "env-stock-gui-roles",
 		step: 3,
 		category: "env-vars",
-		description: "Rename the sole OMP_GUI_* env var containing OMPDESK: OMP_GUI_OMPDESK_ROLES -> OMP_GUI_MOMO_ROLES.",
-		pattern: /\bOMP_GUI_OMPDESK_ROLES\b/g,
-		replacement: "OMP_GUI_MOMO_ROLES",
+		description: "Rename the historical model-role file variable.",
+		pattern: /\b(?:OMP_GUI|MOMO)_OMPDESK_ROLES\b/g,
+		replacement: "MOMO_MOMO_ROLES",
 	},
 	{
 		id: "env-ompdesk-prefix",
 		step: 3,
 		category: "env-vars",
-		description: "Rename all 142 OMPDESK_* environment variables and constants to MOMO_*.",
-		pattern: /\bOMPDESK_/g,
+		description: "Rename Momo-owned environment prefixes.",
+		pattern: /\b(?:OMPDESK|OMP_GUI)_/g,
 		replacement: "MOMO_",
 	},
 

@@ -1,5 +1,5 @@
 /**
- * Opt-in audit of a day on the phone (OMP_GUI_PHONE_DAY=<dir> writes `<dir>/report.json`, `<dir>/summary.md` and
+ * Opt-in audit of a day on the phone (MOMO_PHONE_DAY=<dir> writes `<dir>/report.json`, `<dir>/summary.md` and
  * `<dir>/shots/`; the default run skips it). The built app's real web server sits behind the fake `tailscale serve`
  * (e2e/fixture/phone-serve.ts) and the fake omp; a phone page in WebKit (iPhone 15), Chromium (Pixel 8) and an iPad
  * (portrait and landscape) runs one person's day through the page, tapping as a person does:
@@ -13,8 +13,8 @@
  * Every step records its taps, wall time, layout shift (Chromium's layout-shift entries; the composer box and the
  * transcript's top visible row on both engines), the responsive audit's issues on what the step left on screen
  * (e2e/responsive-audit.ts `measure`: hit areas, overflow, clipped text, safe areas) and what it checked. Nothing here
- * asserts: a friction found is fixed with its own unit or e2e test. OMP_GUI_PHONE_DAY_DEVICES narrows the devices
- * (`iphone,pixel,ipad-portrait,ipad-landscape`); OMP_GUI_PHONE_DAY_LOOKS=1 adds en/ko × light/dark captures of the
+ * asserts: a friction found is fixed with its own unit or e2e test. MOMO_PHONE_DAY_DEVICES narrows the devices
+ * (`iphone,pixel,ipad-portrait,ipad-landscape`); MOMO_PHONE_DAY_LOOKS=1 adds en/ko × light/dark captures of the
  * main screens on the phones.
  */
 import * as fs from "node:fs/promises";
@@ -37,8 +37,8 @@ import { ServeProxy, serveSites } from "./fixture/phone-serve";
 import { closeBrowser, exitApp, fixtureOmp, launchBrowser } from "./harness";
 import { type Issue, type Look, measure, safeInsets } from "./responsive-audit";
 
-const OUT = process.env.OMP_GUI_PHONE_DAY;
-const LOOKS = process.env.OMP_GUI_PHONE_DAY_LOOKS === "1";
+const OUT = process.env.MOMO_PHONE_DAY;
+const LOOKS = process.env.MOMO_PHONE_DAY_LOOKS === "1";
 
 interface DeviceSpec {
 	name: string;
@@ -54,7 +54,7 @@ const ALL_DEVICES: DeviceSpec[] = [
 	{ name: "ipad-landscape", engine: "webkit", preset: devices["iPad Pro 11 landscape"], phone: false },
 ];
 const DEVICES = ALL_DEVICES.filter(device =>
-	(process.env.OMP_GUI_PHONE_DAY_DEVICES ?? ALL_DEVICES.map(item => item.name).join(","))
+	(process.env.MOMO_PHONE_DAY_DEVICES ?? ALL_DEVICES.map(item => item.name).join(","))
 		.split(",")
 		.includes(device.name),
 );
@@ -127,13 +127,13 @@ async function startRig(): Promise<Rig> {
 		PI_CONFIG_DIR: path.relative(os.homedir(), root),
 		OMP_PROFILE: "",
 		PI_PROFILE: "",
-		OMP_GUI_OMP: await fixtureOmp(root),
-		OMP_GUI_TEST_SESSION_FILES: "1",
+		MOMO_OMP: await fixtureOmp(root),
+		MOMO_TEST_SESSION_FILES: "1",
 		...tailscale.env,
 	});
 	Reflect.deleteProperty(env, "ELECTRON_RUN_AS_NODE");
 	const app = await electron.launch({
-		args: [path.resolve(process.env.OMP_GUI_E2E_OUT ?? "out", "main/index.js"), `--user-data-dir=${desktop}`],
+		args: [path.resolve(process.env.MOMO_E2E_OUT ?? "out", "main/index.js"), `--user-data-dir=${desktop}`],
 		env,
 	});
 	const desk = await app.firstWindow();
@@ -886,7 +886,7 @@ function summary(steps: Step[]): string {
 }
 
 test.describe("a day on the phone", () => {
-	test.skip(!OUT, "opt-in: OMP_GUI_PHONE_DAY=<dir>");
+	test.skip(!OUT, "opt-in: MOMO_PHONE_DAY=<dir>");
 	test.describe.configure({ mode: "serial" });
 
 	test("runs the day on every device and writes the report", async () => {

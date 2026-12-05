@@ -23,7 +23,7 @@ const SECOND_DEVICE = "::1";
 
 test("an agent on one device messages and reopens a session another device's tab holds on the host", async () => {
 	test.setTimeout(300_000);
-	const parent = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-device-held-")));
+	const parent = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "momo-device-held-")));
 	const apps: RemoteInstance[] = [];
 	try {
 		const hostProfile = await makeRemoteProfile(parent, "host", {

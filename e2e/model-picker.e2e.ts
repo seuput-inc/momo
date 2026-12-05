@@ -3,7 +3,7 @@
  * one-line rows (provider mark + name + muted context size), one group per
  * enabled account (#58's Coordinator picker), a bounded height that scrolls,
  * arrow/Enter keys. Fake omp with two providers (fixture + the signed-in
- * Anthropic of `OMP_GUI_TEST_MODELS`), all under the test profile's OMP account.
+ * Anthropic of `MOMO_TEST_MODELS`), all under the test profile's OMP account.
  * Captures: en/ko × light/dark (test output directory; set MODEL_PICKER_SHOTS=<dir> to also copy them there).
  */
 import * as fs from "node:fs/promises";
@@ -36,7 +36,7 @@ test.afterEach(async () => {
 });
 
 async function launch(language: Language, theme: Theme, size: { width: number; height: number }): Promise<Page> {
-	profile = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-model-picker-")));
+	profile = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "momo-model-picker-")));
 	const project = path.join(profile, "project");
 	const desktop = path.join(profile, "desktop");
 	const agent = path.join(profile, "agent");
@@ -51,8 +51,8 @@ async function launch(language: Language, theme: Theme, size: { width: number; h
 		agent,
 		profile,
 		env: {
-			OMP_GUI_TEST_LOGIN: "1",
-			OMP_GUI_TEST_MODELS: "1",
+			MOMO_TEST_LOGIN: "1",
+			MOMO_TEST_MODELS: "1",
 		},
 	});
 	const page = await app.firstWindow();

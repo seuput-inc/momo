@@ -47,7 +47,7 @@ if (shots)
 			const profile = await makeRemoteProfile(root, "host", {
 				language: lang,
 				theme: "light",
-				env: { OMP_GUI_TEST_USAGE_ACCOUNTS: "credits" },
+				env: { MOMO_TEST_USAGE_ACCOUNTS: "credits" },
 			});
 			const { app, page } = await launchRemote(profile);
 			try {

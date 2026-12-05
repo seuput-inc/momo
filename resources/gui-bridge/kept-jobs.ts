@@ -1,5 +1,5 @@
 /**
- * Background bash jobs survive a relaunch (rules: `.omp/rules/interrupted-work.md` › Background jobs survive a
+ * Background bash jobs survive a relaunch (rules: `.momo/rules/interrupted-work.md` › Background jobs survive a
  * relaunch). Stock runs a background job (`bash` with `async: true`) in omp's own embedded shell, so an app relaunch,
  * which ends every omp, ended the job, and the agent was told to start it again. Here the job's command runs in stock's
  * shell process (`omp __omp_worker_shell_process`, seeded with the session shell's exports, functions and aliases as

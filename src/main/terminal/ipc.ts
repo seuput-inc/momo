@@ -10,7 +10,7 @@ import {
 	type TerminalSnapshot,
 	terminalOwnerKey,
 } from "../../shared/terminal-types";
-import { controlEnvFor } from "../control-socket/env";
+import { controlEnv } from "../control-socket/env";
 import type { CorePort, PortHandlers } from "../core/ports";
 import { core } from "../core/process";
 import type { RemoteDevices } from "../remote/devices";
@@ -196,14 +196,14 @@ export function registerTerminalIpc(
 				const { bin, args } = await sshTerminalCommand(ssh);
 				forwarded = { ...create, program: { path: bin, args } };
 			}
-			// A terminal of a tab the phone page owns is told control is off, as that tab's omp is. A tab that closes while
-			// this is on its way (the lazy Bun worker starting) gets nothing back and keeps no terminal (`terminalRequest`).
+			// Every terminal is told where the control socket is, a phone page's tab's too, as its omp is. A tab that closes
+			// while this is on its way (the lazy Bun worker starting) gets nothing back and keeps no terminal (`terminalRequest`).
 			const host = stockHelperHost();
 			const result = await terminalRequest(
 				owner,
 				target?.sidecar.cwd ?? os.homedir(),
 				forwarded,
-				controlEnvFor(isWebWindow(ownerWin)),
+				controlEnv(),
 				viewer,
 				target ? target.sessionFile : undefined,
 			);

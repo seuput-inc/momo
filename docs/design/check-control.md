@@ -198,7 +198,7 @@ Read 13 Nov 2026. Repos were cloned read-only with `git clone --depth 1` (github
 | # | Source | License | What was observed |
 | --- | --- | --- | --- |
 | O1 | This repo, commit `09175b6a66` (message), `git remote` of this checkout (`seuput-inc/momo`, a user account) | n/a | 71 queued, 5 at once; repo is user-owned |
-| O2 | This repo, `.omp/rules/control-tools.md` › Reusable checks (13 Nov 2026) | n/a | 142 min release check; digest reuse, rerun only failures |
+| O2 | This repo, `.momo/rules/control-tools.md` › Reusable checks (13 Nov 2026) | n/a | 142 min release check; digest reuse, rerun only failures |
 | O3 | Owner's session list (polled ×508, ×636) | n/a | **Reported, not re-measured.** Cited as `[R]` |
 | O4 | `github/docs` @ `6d56af0`, `content/actions/reference/limits.md` (macOS table; `queue: max` row) and the REST rate-limit page (docs.github.com, fetched) | CC-BY-4.0 (content), MIT (code) | 5 macOS jobs on Free, Pro, Team; 50 Enterprise; Pro total 40; 100 queued per concurrency group; 5 000 requests per hour authenticated, 1 000 for `GITHUB_TOKEN` |
 | O5 | `github/docs` @ `6d56af0`, `content/repositories/configuring-branches-and-merges-in-your-repository/configuring-pull-request-merges/managing-a-merge-queue.md` and `data/reusables/gated-features/merge-queue.md` | CC-BY-4.0 | `merge_group` event, temporary branch per PR on top of those ahead, build concurrency 1 to 100, merge limits do not combine builds, availability (organization public repos, or private repos on Enterprise Cloud) |
@@ -224,7 +224,7 @@ What exists in the repository on 20 Nov 2026, item by item. **Done** means built
 | Item | Status | Evidence, and what is left |
 | --- | --- | --- |
 | §3 `Pool` | Partial | `board.rs` `PoolRow` (`id`, `os`, `limit`, `running`, `queued`, `oldestWaitMs`, `lowDisk`) for this computer's heavy slots, from `heavy.rs` `Pool::status` and `Pool::oldest_wait_ms`. No GitHub pool, no other computer's pool, no `where` or `state` (one live pool needs neither) |
-| §3 `Origin` | Partial | `store.rs` `Run.session`: the tab's `OMP_GUI_SESSION_TAG` at `momo check` start, none from a plain terminal (the person). No device, goal, `outside` or `foreign` |
+| §3 `Origin` | Partial | `store.rs` `Run.session`: the tab's `MOMO_SESSION_TAG` at `momo check` start, none from a plain terminal (the person). No device, goal, `outside` or `foreign` |
 | §3 `Lane` | Partial | `board.rs` `RunRow.lane`: `release` for `momo check --release`, else `local`. `land` and `branch` are the hub's |
 | §3 `Run`, `Job` | Partial | `store.rs` `Run` is one local run (`plan.from` is `reusedFrom`, `inputs` is `digest`). No jobs per OS, `gate` or `supersededBy` |
 | §3 `Gate`, `Policy`, `Decision`, `QueueEntry` | Missing | They belong to the hub. A local run's decision is its `Plan` (`reason`, `evidence`), printed in its log |

@@ -126,11 +126,23 @@ afterEach(async () => {
 });
 
 describe("SidebarBots", () => {
-	it.each([false, true])("requests the same host-owned Home after switching and closing, mobile=%s", async mobile => {
+	it.each([
+		[false, false],
+		[true, false],
+		[false, true],
+		[true, true],
+	])("requests the same host-owned Home after switching and closing, mobile=%s paired=%s", async (mobile, paired) => {
 		const web = await import("../../../web/runtime");
 		const surface = vi.spyOn(web, "webRuntime");
 		if (mobile) surface.mockReturnValue({} as ReturnType<typeof web.webRuntime>);
-		const target = bot("ada", "Ada", { home: null });
+		const target = bot("ada", "Ada", { home: null, ...(paired ? { device: "studio" } : {}) });
+		if (paired)
+			useRemoteStore.setState({
+				state: {
+					...useRemoteStore.getState().state,
+					hosts: [{ deviceId: "studio", state: "online" }],
+				} as RemoteState,
+			});
 		useBotsStore.setState({ state: { bots: [target], items: [] } });
 		const open = vi.spyOn(useTabsStore.getState(), "openTab").mockResolvedValue("same");
 		try {
@@ -141,11 +153,13 @@ describe("SidebarBots", () => {
 			await click(row);
 			useTabsStore.setState({ tabs: [] });
 			await click(row);
+			await click(container.querySelector("[data-sidebar-bots-toggle]"));
+			await click(container.querySelector("[data-bot-faces] button"));
 			expect(open.mock.calls.map(([arg]) => arg)).toEqual(
-				Array(3).fill({
+				Array(4).fill({
 					cwd: target.folder,
 					botHome: { id: "ada", rotate: false },
-					...(mobile ? {} : { localBot: "ada" }),
+					...(paired ? { device: "studio" } : mobile ? {} : { localBot: "ada" }),
 				}),
 			);
 		} finally {

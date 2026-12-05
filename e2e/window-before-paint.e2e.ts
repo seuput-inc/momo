@@ -6,8 +6,8 @@
  * and draws the boot shell into it natively (`boot_paint.rs`) until WebView2's own window covers it. Elsewhere, and for
  * a page that is slow after that, the window shows 500 ms after making it, painted in the page's background
  * (`app_window.rs` `SHOW_BEFORE_PAINT`). Either way how late the paint came is logged. Test builds of the host hold
- * the build that long after the shell's first paint, pumping messages as wry does (`OMP_GUI_TEST_SHELL_HOLD_WEBVIEW_MS`),
- * and answer the first app document late (`OMP_GUI_TEST_SHELL_HOLD_PAGE_MS`). Unit cases: app_window.rs's and
+ * the build that long after the shell's first paint, pumping messages as wry does (`MOMO_TEST_SHELL_HOLD_WEBVIEW_MS`),
+ * and answer the first app document late (`MOMO_TEST_SHELL_HOLD_PAGE_MS`). Unit cases: app_window.rs's and
  * boot_paint.rs's tests.
  */
 import { execFileSync } from "node:child_process";
@@ -54,7 +54,7 @@ function captureWindow(hwnd: number, file: string): void {
 }
 
 test("a window whose page paints late shows before it, and the late paint is measured", async () => {
-	const profile = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-before-paint-")));
+	const profile = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "momo-before-paint-")));
 	const [project, desktop, agent] = ["project", "desktop", "agent"].map(name => path.join(profile, name));
 	await Promise.all([fs.mkdir(project), fs.mkdir(desktop), fs.mkdir(agent)]);
 	await fs.writeFile(
@@ -69,8 +69,8 @@ test("a window whose page paints late shows before it, and the late paint is mea
 		agent,
 		profile,
 		env: {
-			OMP_GUI_TEST_SHELL_HOLD_WEBVIEW_MS: String(HOLD_MS),
-			OMP_GUI_TEST_SHELL_HOLD_PAGE_MS: String(HOLD_MS),
+			MOMO_TEST_SHELL_HOLD_WEBVIEW_MS: String(HOLD_MS),
+			MOMO_TEST_SHELL_HOLD_PAGE_MS: String(HOLD_MS),
 		},
 	});
 	launching.catch(() => {});

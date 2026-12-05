@@ -2,7 +2,7 @@
  * Usage reports of the owner's 0.128.0 report (14 Nov 2026), under made-up addresses: three Claude accounts at a
  * narrow sidebar, the first without a 5H window, the session's own at its 7D and Fable limits with a blocked
  * rotation decision, the third with room. The dev harness serves it for `?usage=blocked` and the fake omp for
- * `OMP_GUI_TEST_USAGE_ACCOUNTS=blocked` (`e2e/fixture/rpc-ui.ts`), so the sidebar usage e2e and the parity sheet draw
+ * `MOMO_TEST_USAGE_ACCOUNTS=blocked` (`e2e/fixture/rpc-ui.ts`), so the sidebar usage e2e and the parity sheet draw
  * the same block.
  */
 import type { UsageReport } from "../../shared/rpc-types";

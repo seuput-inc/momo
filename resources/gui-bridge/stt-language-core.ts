@@ -91,7 +91,7 @@ function languageCodesByName(): Map<string, string> {
 }
 
 /**
- * The language code of the conversation language's English name, as Momo hands it to omp (`OMP_GUI_REPLY_LANGUAGE`,
+ * The language code of the conversation language's English name, as Momo hands it to omp (`MOMO_REPLY_LANGUAGE`,
  * src/shared/reply-language.ts): a Settings choice (`Korean`, `Chinese (Simplified)`) or a device language's
  * `Intl.DisplayNames` name (`Japanese`, `Traditional Chinese`). Unknown → undefined.
  */

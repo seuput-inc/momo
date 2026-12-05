@@ -1,6 +1,6 @@
 /**
  * Lean trust audit holes found by the audit: each case is a false PASS (or a wrong name) on the code it was written
- * against. The cases that need the real Lean toolchain run with `OMP_GUI_REAL_FORMAL=1` and
+ * against. The cases that need the real Lean toolchain run with `MOMO_REAL_FORMAL=1` and
  * `MOMO_FORMAL_CACHE` pointing at a cache that has the pinned Lean toolchain. One scaffold is built once and copied (with its
  * `.lake`) per case, so a case costs one `lake build` of what it changed.
  *
@@ -14,8 +14,8 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 const SKILL =
 	process.env.FORMAL_SKILL_DIR ??
-	path.join(__dirname, "../../../resources/omp-builtin/formal/skills/momo-formal-verify");
-const REAL = process.env.OMP_GUI_REAL_FORMAL === "1";
+	path.join(__dirname, "../../../resources/momo-builtin/formal/skills/momo-formal-verify");
+const REAL = process.env.MOMO_REAL_FORMAL === "1";
 const CACHE = process.env.MOMO_FORMAL_CACHE ?? path.join(os.tmpdir(), "formal-cache");
 const EXE = process.platform === "win32" ? ".exe" : "";
 const temp = fs.mkdtempSync(path.join(os.tmpdir(), "formal-audit-lean-"));

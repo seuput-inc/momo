@@ -10,9 +10,9 @@ import { exitApp, fixtureOmp, variants } from "./harness";
 // showing them must not move the transcript. Geometry only, so the checks hold
 // in every language and theme, for the last message above the composer, for a
 // long last line, in a narrow window and for user bubbles.
-// Capture before/after pictures with OMP_GUI_MESSAGE_ACTIONS=<dir>.
+// Capture before/after pictures with MOMO_MESSAGE_ACTIONS=<dir>.
 
-const captures = process.env.OMP_GUI_MESSAGE_ACTIONS;
+const captures = process.env.MOMO_MESSAGE_ACTIONS;
 
 type Language = "en" | "ko";
 type Theme = "light" | "dark";
@@ -69,7 +69,7 @@ async function seedTranscript(file: string, language: Language): Promise<void> {
 }
 
 async function launch(language: Language, theme: Theme): Promise<{ app: ElectronApplication; page: Page }> {
-	const profile = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-message-actions-")));
+	const profile = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "momo-message-actions-")));
 	const project = path.join(profile, "project");
 	const desktop = path.join(profile, "desktop");
 	const agent = path.join(profile, "agent");
@@ -86,17 +86,13 @@ async function launch(language: Language, theme: Theme): Promise<{ app: Electron
 		PI_CONFIG_DIR: path.relative(os.homedir(), profile),
 		OMP_PROFILE: "",
 		PI_PROFILE: "",
-		OMP_GUI_TEST_SESSION_FILES: "1",
-		OMP_GUI_TEST_SEED_SESSION: seed,
-		OMP_GUI_OMP: await fixtureOmp(profile),
+		MOMO_TEST_SESSION_FILES: "1",
+		MOMO_TEST_SEED_SESSION: seed,
+		MOMO_OMP: await fixtureOmp(profile),
 	};
 	Reflect.deleteProperty(env, "ELECTRON_RUN_AS_NODE");
 	const app = await electron.launch({
-		args: [
-			path.resolve(process.env.OMP_GUI_E2E_OUT ?? "out", "main/index.js"),
-			project,
-			`--user-data-dir=${desktop}`,
-		],
+		args: [path.resolve(process.env.MOMO_E2E_OUT ?? "out", "main/index.js"), project, `--user-data-dir=${desktop}`],
 		env: Object.fromEntries(Object.entries(env).filter((entry): entry is [string, string] => entry[1] !== undefined)),
 	});
 	const page = await app.firstWindow();

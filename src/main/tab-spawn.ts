@@ -121,7 +121,7 @@ export type SpawnTabDeps = {
 	defaultWorkspace: () => string | Promise<string>;
 	remote: SpawnTabRemote;
 	/**
-	 * Test hook (env `OMP_GUI_TEST_VIEWER_WINDOWS=1`): any window, not only a paired web device's, views a
+	 * Test hook (env `MOMO_TEST_VIEWER_WINDOWS=1`): any window, not only a paired web device's, views a
 	 * session another window holds. It lets the two-window e2e run on Electron windows.
 	 */
 	anyWindowViews?: boolean;

@@ -48,7 +48,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  SKILL: resources/omp-builtin/formal/skills/momo-formal-verify
+  SKILL: resources/momo-builtin/formal/skills/momo-formal-verify
 
 jobs:
   plan:
@@ -67,7 +67,7 @@ jobs:
         with:
           sparse-checkout: |
             formal
-            resources/omp-builtin/formal
+            resources/momo-builtin/formal
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: 1.4.4
@@ -76,7 +76,7 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/momo/formal
-          key: formal-tools-${{ runner.os }}-${{ hashFiles('resources/omp-builtin/formal/skills/momo-formal-verify/assets/toolchain.json') }}
+          key: formal-tools-${{ runner.os }}-${{ hashFiles('resources/momo-builtin/formal/skills/momo-formal-verify/assets/toolchain.json') }}
       - name: Plan the checks
         id: plan
         env:
@@ -103,7 +103,7 @@ jobs:
         with:
           sparse-checkout: |
             formal
-            resources/omp-builtin/formal
+            resources/momo-builtin/formal
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: 1.4.4
@@ -111,7 +111,7 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/momo/formal
-          key: formal-tools-${{ runner.os }}-${{ hashFiles('resources/omp-builtin/formal/skills/momo-formal-verify/assets/toolchain.json') }}
+          key: formal-tools-${{ runner.os }}-${{ hashFiles('resources/momo-builtin/formal/skills/momo-formal-verify/assets/toolchain.json') }}
       # The key is the digest of this job's checks; a hit holds their verdicts, a miss is saved when the job ends.
       - name: Verdict cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

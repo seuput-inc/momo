@@ -212,7 +212,7 @@ export function CoordinatorModelPicker() {
 			: undefined;
 
 	/** One tab per provider (per sub-provider for OMP), in the accounts' order. */
-	const providers = useMemo(() => providerTabsOf(activeAccounts), [activeAccounts]);
+	const providers = useMemo(() => providerTabsOf(activeAccounts, t), [activeAccounts, t]);
 	const showTabs = providers.length > 1;
 	const currentTab = selectedAccount && currentModel ? modelTabOf(selectedAccount, currentModel) : undefined;
 	// With the model in use gone from its catalog, the picker still opens on the account's own tab (its endpoint, its
@@ -296,8 +296,8 @@ export function CoordinatorModelPicker() {
 	);
 	// biome-ignore lint/correctness/useExhaustiveDependencies: `choices` stands for `choiceOf`'s answers.
 	const rows = useMemo(
-		() => pickerRows(orderedAccounts, searching ? providers : viewTab ? [viewTab] : [], choiceOf, query),
-		[orderedAccounts, providers, viewTab, searching, query, choices],
+		() => pickerRows(orderedAccounts, searching ? providers : viewTab ? [viewTab] : [], choiceOf, query, t),
+		[orderedAccounts, providers, viewTab, searching, query, choices, t],
 	);
 	/** A search's matches by provider (headed only when two or more providers match); else the one tab's. */
 	const sections = useMemo(() => {
@@ -475,7 +475,7 @@ export function CoordinatorModelPicker() {
 	};
 	/** The tab whose account choice shows: the one in view with two or more ready accounts, never in a search. */
 	const accountTab = !searching && viewTab && readyOf(viewTab).length > 1 ? viewTab : undefined;
-	const accountLabels = useMemo(() => (accountTab ? shortAccountLabels(accountTab) : null), [accountTab]);
+	const accountLabels = useMemo(() => (accountTab ? shortAccountLabels(accountTab, t) : null), [accountTab, t]);
 
 	const onKeyDown = (event: ReactKeyboardEvent<HTMLInputElement>) => {
 		if (isImeKeyEvent(event)) return;
@@ -587,7 +587,7 @@ export function CoordinatorModelPicker() {
 						{readyOf(accountTab).length <= SEGMENTED_ACCOUNTS ? (
 							<SegmentedChoice
 								aria-labelledby={`${listboxId}-account`}
-								className="min-w-0 [&>button]:h-6"
+								className="min-w-0 max-w-full overflow-x-auto [&>button]:h-6"
 								disabled={switchingKey !== null || isStreaming}
 								fit="content"
 								onChange={value => chooseAccount(accountTab, value)}
@@ -600,8 +600,8 @@ export function CoordinatorModelPicker() {
 									},
 									...readyOf(accountTab).map(account => ({
 										value: account.id,
-										label: accountLabels.get(account.id) ?? account.label,
-										name: account.label,
+										label: accountLabels.get(account.id) ?? account.id,
+										name: accountLabels.get(account.id) ?? account.id,
 									})),
 								]}
 								selectOnArrow={false}
@@ -619,7 +619,7 @@ export function CoordinatorModelPicker() {
 										{ value: AUTO_ACCOUNT, label: t("modelPicker.account.auto") },
 										...readyOf(accountTab).map(account => ({
 											value: account.id,
-											label: accountLabels.get(account.id) ?? account.label,
+											label: accountLabels.get(account.id) ?? account.id,
 										})),
 									]}
 									title={t("modelPicker.account.autoHint")}

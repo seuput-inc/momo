@@ -15,7 +15,7 @@ import { SURFACES } from "./responsive-surfaces";
 // of its project picker and cuts no Run popover choice. An Autopilot run's board (an iPad mini sideways, docked; a
 // phone's strip) never scrolls sideways, its controls are 36 px targets, and the goal bar's buttons keep their taps. An
 // 800 px and a 1280 px desktop window keep the transcript from scrolling sideways. The full matrix (every surface × width × orientation × theme ×
-// language × touch, web and Electron desktop) is e2e/responsive-audit.e2e.ts, behind OMP_GUI_RESPONSIVE=<dir>.
+// language × touch, web and Electron desktop) is e2e/responsive-audit.e2e.ts, behind MOMO_RESPONSIVE=<dir>.
 
 const LOOKS: readonly Look[] = [
 	{ width: 390, height: 844, dpr: 3, orientation: "portrait", theme: "light", lang: "en" },

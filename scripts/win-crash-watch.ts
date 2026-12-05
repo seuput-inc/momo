@@ -23,7 +23,7 @@ import type { WinProcess } from "../e2e/process-tree";
 const { values } = parseArgs({
 	options: {
 		match: { type: "string", default: "playwright\\lib\\worker" },
-		out: { type: "string", default: path.join(os.tmpdir(), "omp-crash-watch") },
+		out: { type: "string", default: path.join(os.tmpdir(), "momo-crash-watch") },
 		minutes: { type: "string", default: "60" },
 	},
 });

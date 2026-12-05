@@ -188,7 +188,7 @@ mod tests {
     #[test]
     fn embeds_every_skill_folder_of_the_repository() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../../../resources/omp-builtin/skills");
+            .join("../../../../resources/momo-builtin/skills");
         let mut on_disk: Vec<String> = std::fs::read_dir(&root)
             .unwrap()
             .map(|entry| entry.unwrap().path())

@@ -10,7 +10,7 @@ import { dirname, join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { type LocateInputs, locateTailscale } from "./locate";
 
-const dir = mkdtempSync(join(tmpdir(), "omp-gui-tailscale-locate-"));
+const dir = mkdtempSync(join(tmpdir(), "momo-tailscale-locate-"));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
 
 /** An executable file with `text` in it. */
@@ -27,12 +27,12 @@ const mac = (forced: string, patch: Partial<LocateInputs> = {}) =>
 		pref: null,
 		pathEnv: "",
 		bundle: true,
-		env: { OMP_GUI_TAILSCALE: forced },
+		env: { MOMO_TAILSCALE: forced },
 		...patch,
 	});
 
 describe("locateTailscale on macOS", () => {
-	it("uses OMP_GUI_TAILSCALE alone: a missing one never falls through to a real install", async () => {
+	it("uses MOMO_TAILSCALE alone: a missing one never falls through to a real install", async () => {
 		const cli = file(join(dir, "forced", "tailscale"), "#!/bin/sh\nexit 0\n");
 		const pref = file(join(dir, "forced", "preferred"));
 		expect(await mac(` ${cli} `, { pref })).toEqual({ path: cli, variant: "mac-cli", app: null, env: {} });
@@ -99,6 +99,6 @@ describe("locateTailscale on Windows", () => {
 		expect(await win({ pref })).toEqual(found(pref));
 		expect(await win({ pref: join(dir, "my", "gone.exe") })).toEqual(found(x64));
 		// The override alone, here too.
-		expect(await win({ pref, env: { ...env, OMP_GUI_TAILSCALE: join(dir, "my", "gone.exe") } })).toBeNull();
+		expect(await win({ pref, env: { ...env, MOMO_TAILSCALE: join(dir, "my", "gone.exe") } })).toBeNull();
 	});
 });

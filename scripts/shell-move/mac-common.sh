@@ -7,6 +7,15 @@ set -u
 W=${RUNNER_TEMP:-/tmp}/kc; rm -rf "$W"; mkdir -p "$W"; cd "$W"
 PW=move
 . "$HERE/check-lib.sh"
+# The update may cross the GUI environment rename in either direction (including rollback).
+app_launch_env() {
+  local action=$1 name=$2 released_namespace=OMP_GUI
+  shift 2
+  launchctl "$action" "$name" "$@"
+  case "$name" in
+    MOMO_OMP|MOMO_TEST_*) launchctl "$action" "${released_namespace}_${name#MOMO_}" "$@" ;;
+  esac
+}
 limit() { perl -e 'alarm shift; exec @ARGV' "$@"; }
 OS=$(sw_vers -productVersion)
 ORIG_DEFAULT=$(security default-keychain -d user | sed 's/^[ ]*"//; s/"$//'); ORIG_LIST=$(security list-keychains -d user | sed 's/^[ ]*"//; s/"$//' | tr '\n' ' ')

@@ -16,7 +16,7 @@ import { assertAppBuilt } from "../scripts/e2e-app-entry";
 import { writeFakeOmp } from "../src/main/test-fake-omp";
 import { withoutGitSelectors } from "../src/shared/git-env";
 import type { SetupItemId } from "../src/shared/setup";
-import { seedOmpAccount } from "./fixture/account-seed";
+import { seedOmpAccount, writeFixtureSettings } from "./fixture/account-seed";
 import { exitShellApp, launchShell, testMomoHome } from "./fixture/shell-launch";
 
 /** Whether this computer draws the Mica backdrop (Windows 11 22H2, build 22621): only there does a window get it. */
@@ -30,7 +30,7 @@ export function fixtureSessionPid(sessionId: string | undefined): number {
 }
 
 /**
- * Install the fake omp in `sidecar-fixture.ts` under `dir` for `OMP_GUI_OMP`,
+ * Install the fake omp in `sidecar-fixture.ts` under `dir` for `MOMO_OMP`,
  * shaped like a real install: an executable script on POSIX, an `omp.cmd` shim
  * (spawned through cmd.exe, in a path with a space) on Windows.
  */
@@ -112,7 +112,7 @@ export interface LaunchOptions {
 	/** The test's private root: `PI_CONFIG_DIR` (relative to the home dir) and where the fake omp is installed. */
 	profile: string;
 	/**
-	 * Added to the app's environment over the defaults; `undefined` removes a variable (`OMP_GUI_OMP: undefined`
+	 * Added to the app's environment over the defaults; `undefined` removes a variable (`MOMO_OMP: undefined`
 	 * runs the system omp instead of the fake one).
 	 */
 	env?: Record<string, string | undefined>;
@@ -134,7 +134,7 @@ export const E2E_GIT_IDENTITY = {
 
 /**
  * What `launchApp` hands the shell's launcher (`electron.launch`'s options; `fixture/shell-launch.ts`): the built app (`out/main/index.js`) on `project` with its own userData, omp
- * agent and config dirs, no omp profile, and the fake omp (`fixtureOmp`) unless `env` names `OMP_GUI_OMP`.
+ * agent and config dirs, no omp profile, and the fake omp (`fixtureOmp`) unless `env` names `MOMO_OMP`.
  * `ELECTRON_RUN_AS_NODE`, which an Electron-hosted runner exports, never reaches the app.
  */
 export async function appLaunchOptions(
@@ -151,16 +151,16 @@ export async function appLaunchOptions(
 		OMP_PROFILE: "",
 		PI_PROFILE: "",
 		// The app ends with this worker, even one that dies running no exit handler (src/main/test-launcher-exit.ts).
-		OMP_GUI_TEST_LAUNCHER_PID: String(process.pid),
+		MOMO_TEST_LAUNCHER_PID: String(process.pid),
 		// The person is at the computer (shell-calls.ts `desktopAway`), also for a launch that does not go through
 		// fixture/shell-launch.ts (scripts/tauri-native-smoke.ts drives the host over WebDriver): an idle runner reads
 		// away, and the completion banner a focused window keeps quiet opens the shell's popup as one more window.
-		OMP_GUI_TEST_DESKTOP_AWAY: "0",
-		...("OMP_GUI_OMP" in extra ? {} : { OMP_GUI_OMP: await fixtureOmp(options.profile) }),
+		MOMO_TEST_DESKTOP_AWAY: "0",
+		...("MOMO_OMP" in extra ? {} : { MOMO_OMP: await fixtureOmp(options.profile) }),
 		// Machine setup's managed tools dir is `%LOCALAPPDATA%\momo\tools` on Windows (`managedToolsDir`), one
 		// folder for every app on the PC. A launch that downloads through the test installer has its own, or a
 		// parallel app renames its `.downloads/test-download.part` away and the install fails before it runs.
-		...(process.platform === "win32" && "OMP_GUI_TEST_DOWNLOAD" in extra
+		...(process.platform === "win32" && "MOMO_TEST_DOWNLOAD" in extra
 			? { LOCALAPPDATA: path.join(options.profile, "localappdata") }
 			: {}),
 		...extra,
@@ -170,7 +170,8 @@ export async function appLaunchOptions(
 		if (value !== undefined && key !== "ELECTRON_RUN_AS_NODE") launchEnv[key] = value;
 	}
 	// Momo's own folders stay in the test's home, as `launchShell` keeps them; a launch that skips it gets the same.
-	launchEnv.OMP_GUI_TEST_MOMO_HOME = testMomoHome(launchEnv, options.desktop);
+	launchEnv.MOMO_TEST_MOMO_HOME = testMomoHome(launchEnv, options.desktop);
+	await writeFixtureSettings(options.desktop, launchEnv);
 	const entry = assertAppBuilt();
 	return {
 		args: [entry, options.project, `--user-data-dir=${options.desktop}`, ...(options.args ?? [])],
@@ -214,12 +215,12 @@ export async function seedSetupBackoff(desktop: string, items: readonly SetupIte
 
 /**
  * The theme, language, size or device variants a test is registered for. The default run keeps one
- * (the first, or those `keep` accepts) because the others only re-check rendering; `OMP_GUI_VARIANTS=1`
+ * (the first, or those `keep` accepts) because the others only re-check rendering; `MOMO_VARIANTS=1`
  * registers every variant, for captures and the occasional full sweep. Unregistered variants do not
  * show as skipped and do not weigh on `scripts/e2e-shard.ts`.
  */
 export function variants<T>(all: readonly T[], keep: (item: T) => boolean = item => item === all[0]): readonly T[] {
-	return process.env.OMP_GUI_VARIANTS === "1" ? all : all.filter(keep);
+	return process.env.MOMO_VARIANTS === "1" ? all : all.filter(keep);
 }
 
 /** The process behind each WebKit phone browser, so {@link closeBrowser} can let go of it. */
@@ -280,7 +281,7 @@ export async function captureTo(directory: string | undefined, page: Page, name:
 	await page.screenshot({ path: path.join(directory, `${name}.png`), scale: "css", animations: "disabled" });
 }
 
-/** Every record of a JSONL file the fake omp writes (`OMP_GUI_TEST_RECORD`), in order; none before it exists. */
+/** Every record of a JSONL file the fake omp writes (`MOMO_TEST_RECORD`), in order; none before it exists. */
 export async function readRecords(file: string): Promise<Record<string, unknown>[]> {
 	const text = await readFile(file, "utf8").catch(() => "");
 	return text

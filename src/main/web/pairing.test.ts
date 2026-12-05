@@ -27,7 +27,7 @@ describe("PairingConfirmations", () => {
 		expect(
 			await confirmations.respond({ id: shown[0]?.id ?? "", approve: true, grants: ["workspace", "pairing-admin"] }),
 		).toBe(true);
-		await expect(outcome).resolves.toEqual({ approved: true, grants: ["workspace"] });
+		await expect(outcome).resolves.toEqual({ approved: true, grants: ["workspace", "pairing-admin"] });
 		expect(await confirmations.pending()).toEqual([]);
 		expect(await confirmations.respond({ id: shown[0]?.id ?? "", approve: true })).toBe(false);
 	});

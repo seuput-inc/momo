@@ -4,13 +4,13 @@
  */
 
 /** Env main sets at every spawn: the engine this omp starts on; see {@link ComputerUseLaunch}. */
-export const COMPUTER_USE_ENV = "OMP_GUI_COMPUTER_USE";
+export const COMPUTER_USE_ENV = "MOMO_COMPUTER_USE";
 
 /**
- * Env main sets beside `agent-desktop`: the executable `resources/omp-builtin/agent-desktop/.mcp.json` runs (stock
+ * Env main sets beside `agent-desktop`: the executable `resources/momo-builtin/agent-desktop/.mcp.json` runs (stock
  * expands `${…}` in a plugin root's `.mcp.json`).
  */
-export const AGENT_DESKTOP_ENV = "OMP_GUI_AGENT_DESKTOP";
+export const AGENT_DESKTOP_ENV = "MOMO_AGENT_DESKTOP";
 
 /** The MCP server name of the mounted root; stock names its tools `mcp__agent_desktop_<tool>`. */
 export const AGENT_DESKTOP_SERVER = "agent-desktop";

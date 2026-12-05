@@ -4,7 +4,7 @@
  * device's with real mouse moves (the drop indicator shows while dragging), relaunches the client and reads the same
  * order, then moves the host back down with Alt+ArrowDown. Rules are unit-tested next to `SidebarDeviceSections`.
  *
- * `OMP_GUI_DEVICE_ORDER=<dir>` runs the spec in ko and en, light and dark, and writes captures of the reordered sidebar
+ * `MOMO_DEVICE_ORDER=<dir>` runs the spec in ko and en, light and dark, and writes captures of the reordered sidebar
  * and one mid-drag frame (indicator + chip) at desktop width (the app) and 390 px wide (the dev harness: an Electron
  * window cannot get that narrow).
  */
@@ -29,7 +29,7 @@ import {
 	type Theme,
 } from "./remote-harness";
 
-const SHOTS = process.env.OMP_GUI_DEVICE_ORDER;
+const SHOTS = process.env.MOMO_DEVICE_ORDER;
 const VARIANTS: { language: Language; theme: Theme }[] = SHOTS
 	? [
 			{ language: "en", theme: "light" },
@@ -60,7 +60,7 @@ async function dragTo(page: Page, from: string, to: string, release: boolean): P
 for (const { language, theme } of VARIANTS) {
 	test(`reorders the device sections by dragging and keeps the order (${language} ${theme})`, async () => {
 		test.setTimeout(300_000);
-		const parent = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-device-order-")));
+		const parent = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "momo-device-order-")));
 		let host: RemoteInstance | undefined;
 		let client: RemoteInstance | undefined;
 		const shoot = async (name: string) => {
@@ -182,7 +182,7 @@ declare global {
 /** `launchRemote` with the frame probe installed before the first document (a reload when the window beat it). */
 async function launchProbed(profile: RemoteProfile): Promise<RemoteInstance> {
 	const args = [
-		path.resolve(process.env.OMP_GUI_E2E_OUT ?? "out", "main/index.js"),
+		path.resolve(process.env.MOMO_E2E_OUT ?? "out", "main/index.js"),
 		profile.project,
 		`--user-data-dir=${profile.desktop}`,
 	];
@@ -198,7 +198,7 @@ async function launchProbed(profile: RemoteProfile): Promise<RemoteInstance> {
 
 test("the local rows do not move across the first remote read of a relaunch", async () => {
 	test.setTimeout(240_000);
-	const parent = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-device-order-")));
+	const parent = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "momo-device-order-")));
 	let host: RemoteInstance | undefined;
 	let client: RemoteInstance | undefined;
 	try {
@@ -286,7 +286,7 @@ test("the local rows do not move across the first remote read of a relaunch", as
 
 test("a cached host row survives a stale offline preference delivered before live host state", async () => {
 	test.setTimeout(180_000);
-	const parent = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-offline-pref-")));
+	const parent = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "momo-offline-pref-")));
 	let host: RemoteInstance | undefined;
 	let client: RemoteInstance | undefined;
 	try {
@@ -509,7 +509,7 @@ test("a cached host row survives a stale offline preference delivered before liv
 
 test("the drag chip stays under the pointer while the sidebar list scrolls", async () => {
 	test.setTimeout(240_000);
-	const parent = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-device-order-")));
+	const parent = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "momo-device-order-")));
 	let host: RemoteInstance | undefined;
 	let client: RemoteInstance | undefined;
 	try {

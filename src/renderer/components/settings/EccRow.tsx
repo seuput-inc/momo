@@ -1,5 +1,5 @@
 /**
- * Settings › Agent behavior › Smart automation: the built-in ECC skill pack (`resources/omp-builtin/ecc`,
+ * Settings › Agent behavior › Smart automation: the built-in ECC skill pack (`resources/momo-builtin/ecc`,
  * `shared/ecc.ts`; pref `ecc`, default on). Main reads it per spawn, so a change applies to tabs
  * opened or restarted afterwards.
  */

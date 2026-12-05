@@ -39,7 +39,7 @@ async function launch(
 	env: Record<string, string> = {},
 	start: StagedStart = {},
 ): Promise<Launched> {
-	const root = await fs.mkdtemp(path.join(os.tmpdir(), `omp-gui-app-update-${name}-`));
+	const root = await fs.mkdtemp(path.join(os.tmpdir(), `momo-app-update-${name}-`));
 	const project = path.join(root, "project");
 	const desktop = path.join(root, "desktop");
 	const agent = path.join(root, "agent");
@@ -173,7 +173,7 @@ test("with the pref stored off the staged update waits for a click", async () =>
 test("with a turn's background subagent still working, the automatic install counts down and installs without waiting for it", async () => {
 	test.setTimeout(120_000);
 	// The switch starts off so the turn can start before the staged update is offered to the scheduler.
-	const launched = await launch("background", { appAutoUpdate: false }, { OMP_GUI_TEST_BACKGROUND_JOB: "1" });
+	const launched = await launch("background", { appAutoUpdate: false }, { MOMO_TEST_BACKGROUND_JOB: "1" });
 	try {
 		const { page, app } = launched;
 		await expect.poll(async () => (await status(page)).state, { timeout: 15_000 }).toBe("downloaded");

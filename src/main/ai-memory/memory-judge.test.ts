@@ -79,7 +79,7 @@ describe.skipIf(process.platform === "win32")("jevJudge", () => {
 		const bin = join(dir, "omp");
 		writeFileSync(
 			bin,
-			`#!/bin/sh\necho "$@" > "${dir}/argv"\ncp "$OMP_GUI_MEMORY_JUDGE_IN" "${dir}/in.json"\nprintf '%s' '${JSON.stringify(output)}' > "$OMP_GUI_MEMORY_JUDGE_OUT"\n`,
+			`#!/bin/sh\necho "$@" > "${dir}/argv"\ncp "$MOMO_MEMORY_JUDGE_IN" "${dir}/in.json"\nprintf '%s' '${JSON.stringify(output)}' > "$MOMO_MEMORY_JUDGE_OUT"\n`,
 		);
 		chmodSync(bin, 0o755);
 		return { bin, dir };

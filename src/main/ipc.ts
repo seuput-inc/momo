@@ -24,7 +24,7 @@ import {
 	type PromptOrigin,
 	type PromptOriginLabel,
 } from "../../resources/gui-bridge/prompt-origin-contracts";
-import { ipcBackendsEqual } from "../shared/account-channels";
+import { ACCOUNTS_CHANGED, ipcBackendsEqual } from "../shared/account-channels";
 import { ACCOUNT_ROTATION_PREF, isAccountRotationMode } from "../shared/account-rotation";
 import { parseIpcAgentBackendId } from "../shared/agent-backend-channels";
 import {
@@ -433,6 +433,7 @@ export interface IpcDeps {
 	onPrefChanged?: (key: string) => void;
 	/** Read-through Rust Core accounts & orchestration bridge (zero page IPC handlers in main). */
 	accountsBridge: AccountsCoreBridge;
+	onAccountsChanged?: () => void;
 	/** The Schedules service, created later than the handlers: read per use. */
 	schedules?: () => Pick<ScheduleService, "command" | "create" | "prune" | "mirror" | "mirrorAction"> | null;
 	/** The owner's mail accounts for email routines, created with the Schedules service: read per use. */
@@ -702,7 +703,9 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 	// All 12 `accounts:*`, `orchestration:*`, and `tabs:set-selection` channels are owned directly
 	// by Rust `momo-core` (`crates/core/src/ipc/channels.json`, Route::Core). Main only fans out
 	// Core's `accounts.changed` / `orchestration.changed` push events and serves `tabs.ipcPort.setSelection`.
+	deps.onAccountsChanged?.();
 	deps.accountsBridge.setBroadcast((channel, data) => {
+		if (channel === ACCOUNTS_CHANGED) deps.onAccountsChanged?.();
 		broadcast(windowManager, channel, data);
 		// Only push to paired web pages when the channel carries an explicit push permission in IPC_POLICY
 		// (`ws-router` enforces that grant per device before any frame leaves the host).
@@ -1136,11 +1139,11 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 
 	/**
 	 * The device a window's prompts are typed on: a paired web device; in the viewer test hook
-	 * (`OMP_GUI_TEST_VIEWER_WINDOWS=1`, two Electron windows) every window is its own device. null = the host's own.
+	 * (`MOMO_TEST_VIEWER_WINDOWS=1`, two Electron windows) every window is its own device. null = the host's own.
 	 */
 	const promptOriginOf = (win: ClientWindow): PromptOrigin | null =>
 		deps.promptOrigins?.of(win) ??
-		(process.env.OMP_GUI_TEST_VIEWER_WINDOWS === "1"
+		(process.env.MOMO_TEST_VIEWER_WINDOWS === "1"
 			? { deviceId: `window-${win.webContents.id}`, name: `Window ${win.webContents.id}` }
 			: null);
 
@@ -1269,7 +1272,8 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 							},
 						));
 					if (!applied?.ok) error = applied?.error ?? stopAtLimit();
-					else quotaNotice(sidecar, mainT("accounts.quotaSwitched", undefined, { label: decision.label }));
+					else
+						quotaNotice(sidecar, mainT("accounts.quotaSwitched", undefined, { label: decision.displayIdentity }));
 				}
 				if (error)
 					return modelNotStarted({
@@ -2058,7 +2062,7 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 						}
 					}
 					if (decision?.action === "switch")
-						quotaNotice(sidecar, mainT("accounts.quotaSwitched", undefined, { label: decision.label }));
+						quotaNotice(sidecar, mainT("accounts.quotaSwitched", undefined, { label: decision.displayIdentity }));
 					handledFailoverKeys.add(dedupeKey);
 					failoverTriggeredForTurn = true;
 					bumpCommittedSelectionVersion(tabId);
@@ -2304,7 +2308,7 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 	deps.checkoutFilesRef.current = sidecar => checkoutPeers.filesChanged(sidecar);
 	setInterval(
 		refreshCheckoutPeers,
-		Number(process.env.OMP_GUI_TEST_CHECKOUT_PEERS_MS) || CHECKOUT_PEERS_SWEEP_MS,
+		Number(process.env.MOMO_TEST_CHECKOUT_PEERS_MS) || CHECKOUT_PEERS_SWEEP_MS,
 	).unref();
 	deps.summaries.onChange(refreshCheckoutPeers);
 
@@ -2374,7 +2378,7 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 				if (key === AGENT_CLOSED_CHILDREN_PREF) deps.hostedTabs.listingChanged();
 			},
 		},
-		sweepMs: process.env.OMP_GUI_TEST_AGENT_SWEEP_MS ? Number(process.env.OMP_GUI_TEST_AGENT_SWEEP_MS) : undefined,
+		sweepMs: process.env.MOMO_TEST_AGENT_SWEEP_MS ? Number(process.env.MOMO_TEST_AGENT_SWEEP_MS) : undefined,
 		// A paired device viewing the parent's session hears its list too (host-services `agentReviewChanged`).
 		reviewSent: (callerTabId, review) => {
 			const sessionPath = sidecarPool.sessionFileOf(callerTabId);
@@ -3013,7 +3017,7 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 			const owner = sidecarPool.sessionOwner(home.path);
 			if (!owner || sidecarPool.sidecarOf(owner.tabId)?.status === "asleep") {
 				const opened = await openBotChat(win, { botId: id, sessionPath: home.path });
-				if (opened?.refusal !== "bot-chat-occupied") return opened;
+				if (opened?.refusal !== "bot-chat-occupied") return opened && { ...opened, sessionPath: home.path };
 				const raced = sidecarPool.sessionOwner(home.path);
 				if (!raced || raced.tabId === owner?.tabId || sidecarPool.sidecarOf(raced.tabId)?.status === "asleep")
 					return opened;
@@ -3027,7 +3031,7 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 			backend: home.resumeHandle?.backend,
 			resumeHandle: home.resumeHandle ?? undefined,
 		});
-		return opened?.refusal === "folder-missing" ? { ...opened, sessionPath: home.path } : opened;
+		return opened && { ...opened, sessionPath: home.path };
 	}
 
 	bindCorePort("tabs.ipcPort", {
@@ -3060,7 +3064,7 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 					remote: spawnRemote,
 					hosted: deps.hostedTabs,
 					savedWorktrees: savedWorktreesForSpawn,
-					anyWindowViews: process.env.OMP_GUI_TEST_VIEWER_WINDOWS === "1",
+					anyWindowViews: process.env.MOMO_TEST_VIEWER_WINDOWS === "1",
 				},
 				win,
 				payload,
@@ -3729,6 +3733,7 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 		// credential store and env-key map in the stock helper, under the environment omp itself gets. Anything
 		// that cannot answer (no omp yet, an old omp, a broker that is down) is "cannot tell".
 		signedIn: async () => {
+			if (!deps.accountsBridge.hasEnabledBackend({ kind: "omp" })) return false;
 			try {
 				const env = await shellSpawnEnv();
 				const result = await stockHelperRequest<{ signedIn: boolean }>(

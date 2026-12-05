@@ -610,7 +610,7 @@ unsafe extern "system" fn container_proc(
     }
 }
 
-/// Test seam (`OMP_GUI_TEST_SHELL_HOLD_WEBVIEW_MS=<ms>`, test builds only): after the container's first paint the build
+/// Test seam (`MOMO_TEST_SHELL_HOLD_WEBVIEW_MS=<ms>`, test builds only): after the container's first paint the build
 /// keeps pumping this thread's messages that long, as wry does while a cold WebView2 environment starts.
 #[cfg(feature = "test-automation")]
 fn hold_as_a_cold_start() {
@@ -618,7 +618,7 @@ fn hold_as_a_cold_start() {
         DispatchMessageW, MSG, MsgWaitForMultipleObjects, PM_REMOVE, PeekMessageW, PostQuitMessage,
         QS_ALLINPUT, TranslateMessage, WM_QUIT,
     };
-    let Some(ms) = std::env::var("OMP_GUI_TEST_SHELL_HOLD_WEBVIEW_MS")
+    let Some(ms) = std::env::var("MOMO_TEST_SHELL_HOLD_WEBVIEW_MS")
         .ok()
         .and_then(|value| value.parse::<u64>().ok())
     else {

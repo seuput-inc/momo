@@ -135,7 +135,7 @@ for (const language of variants(["en", "ko"] as const))
 			test.setTimeout(300_000);
 			const t = (key: string, vars?: Record<string, string | number>) => translate(language, key, vars);
 			const hostLanguage: Language = language === "en" ? "ko" : "en";
-			const parent = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-remote-resume-")));
+			const parent = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "momo-remote-resume-")));
 			let host: RemoteInstance | null = null;
 			let client: RemoteInstance | null = null;
 			try {
@@ -215,7 +215,7 @@ for (const language of variants(["en", "ko"] as const))
 		test(`a network failure on the host waits for the host's connection, across a lost link (${language} ${theme})`, async () => {
 			test.setTimeout(300_000);
 			const t = (key: string, vars?: Record<string, string | number>) => translate(language, key, vars);
-			const parent = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-remote-wait-")));
+			const parent = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "momo-remote-wait-")));
 			let host: RemoteInstance | null = null;
 			let client: RemoteInstance | null = null;
 			try {
@@ -282,7 +282,7 @@ for (const [language, theme] of variants([
 		test.skip(process.platform === "win32", "finds the host tab's omp with ps");
 		test.setTimeout(300_000);
 		const t = (key: string, vars?: Record<string, string | number>) => translate(language, key, vars);
-		const parent = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-remote-asks-")));
+		const parent = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "momo-remote-asks-")));
 		const hostPort = await freePort();
 		const proxy = await linkProxy(hostPort);
 		let host: RemoteInstance | null = null;
@@ -390,7 +390,7 @@ for (const [language, theme] of variants([
 
 test("a host's tab back after a lost link keeps its page and catches up in place", async () => {
 	test.setTimeout(240_000);
-	const parent = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-remote-catchup-")));
+	const parent = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "momo-remote-catchup-")));
 	const hostPort = await freePort();
 	const proxy = await linkProxy(hostPort);
 	let host: RemoteInstance | null = null;
@@ -400,7 +400,7 @@ test("a host's tab back after a lost link keeps its page and catches up in place
 			language: "en",
 			theme: "light",
 			port: hostPort,
-			env: { OMP_GUI_TEST_HISTORY: "600", OMP_GUI_TEST_LATER_MS: "4000" },
+			env: { MOMO_TEST_HISTORY: "600", MOMO_TEST_LATER_MS: "4000" },
 		});
 		const clientProfile = await makeRemoteProfile(parent, "a", {
 			language: "en",
@@ -568,7 +568,7 @@ test("a host's tab back after a lost link keeps its page and catches up in place
 
 test("a sign-in open on a host's tab when the link drops and returns never becomes a chat card", async () => {
 	test.setTimeout(300_000);
-	const parent = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-remote-login-")));
+	const parent = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "momo-remote-login-")));
 	const hostPort = await freePort();
 	const proxy = await linkProxy(hostPort);
 	let host: RemoteInstance | null = null;
@@ -579,7 +579,7 @@ test("a sign-in open on a host's tab when the link drops and returns never becom
 			language: "en",
 			theme: "light",
 			port: hostPort,
-			env: { OMP_GUI_TEST_LOGIN: "1" },
+			env: { MOMO_TEST_LOGIN: "1" },
 		});
 		const clientProfile = await makeRemoteProfile(parent, "a", {
 			language: "en",
@@ -661,7 +661,7 @@ test("a sign-in open on a host's tab when the link drops and returns never becom
 
 test("a device deletes a host's session from its sidebar row: the host's omp lets go, the file goes, and neither relaunch brings it back", async () => {
 	test.setTimeout(300_000);
-	const parent = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-remote-delete-")));
+	const parent = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "momo-remote-delete-")));
 	let host: RemoteInstance | null = null;
 	let client: RemoteInstance | null = null;
 	try {
@@ -736,7 +736,7 @@ test("a device deletes a host's session from its sidebar row: the host's omp let
 test("a device deletes a host's session the host's own window has open: Stop and delete stops the turn there and deletes it, the window's tab closes", async () => {
 	// 21 Oct 2026: such a delete was refused for good ("Session is open on the host"), with nothing the device could close.
 	test.setTimeout(300_000);
-	const parent = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-remote-delete-window-")));
+	const parent = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "momo-remote-delete-window-")));
 	let host: RemoteInstance | null = null;
 	let client: RemoteInstance | null = null;
 	try {
@@ -823,7 +823,7 @@ async function quit(app: ElectronApplication): Promise<void> {
 
 test("a device quitting mid-turn leaves the turn running on the host, and its relaunch adopts it", async () => {
 	test.setTimeout(300_000);
-	const parent = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-remote-quit-")));
+	const parent = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "momo-remote-quit-")));
 	let host: RemoteInstance | null = null;
 	let client: RemoteInstance | null = null;
 	try {
@@ -881,7 +881,7 @@ test("a device quitting mid-turn leaves the turn running on the host, and its re
 // resume was a booking a person had to click.
 test("a host's tab whose turn ended at a provider's limit waits on the host, shows the wait on the device, and goes on once the limit lifts", async () => {
 	test.setTimeout(300_000);
-	const parent = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-remote-limit-")));
+	const parent = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "momo-remote-limit-")));
 	let host: RemoteInstance | null = null;
 	let client: RemoteInstance | null = null;
 	try {
@@ -892,9 +892,9 @@ test("a host's tab whose turn ended at a provider's limit waits on the host, sho
 			theme: "light",
 			port: await freePort(),
 			env: {
-				OMP_GUI_TEST_RETRY_AFTER_MS: "3600000",
-				OMP_GUI_TEST_USAGE_RESET_MS: "10000",
-				OMP_GUI_LIMIT_LOOK_MS: "1500",
+				MOMO_TEST_RETRY_AFTER_MS: "3600000",
+				MOMO_TEST_USAGE_RESET_MS: "10000",
+				MOMO_LIMIT_LOOK_MS: "1500",
 			},
 		});
 		const clientProfile = await makeRemoteProfile(parent, "a", {
@@ -934,7 +934,7 @@ test("a device quitting with the host's running tab in the background: its relau
 	// The 21 Oct 2026 update restart: an agent's children on two paired hosts sat in background tabs; the relaunch
 	// restored them deferred ("not started") and nothing attached them while their hosts kept their omps.
 	test.setTimeout(300_000);
-	const parent = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-remote-background-")));
+	const parent = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "momo-remote-background-")));
 	let host: RemoteInstance | null = null;
 	let client: RemoteInstance | null = null;
 	try {
@@ -996,7 +996,7 @@ test("a device quitting with the host's running tab in the background: its relau
 
 test("a host's running tab the saved layout lost comes back after the device relaunches, in the same omp and under its old id", async () => {
 	test.setTimeout(300_000);
-	const parent = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-remote-lost-tab-")));
+	const parent = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "momo-remote-lost-tab-")));
 	let host: RemoteInstance | null = null;
 	let client: RemoteInstance | null = null;
 	try {
@@ -1075,7 +1075,7 @@ test("a host's running tab the saved layout lost comes back after the device rel
 
 test("the host deletes a session a device has open: the device's tab and saved layout drop it", async () => {
 	test.setTimeout(300_000);
-	const parent = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-remote-host-delete-")));
+	const parent = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "momo-remote-host-delete-")));
 	let host: RemoteInstance | null = null;
 	let client: RemoteInstance | null = null;
 	try {
@@ -1134,7 +1134,7 @@ test("the host deletes a session a device has open: the device's tab and saved l
 
 test("a suggestion a host's tab made while the link was down shows once the link is back", async () => {
 	test.setTimeout(240_000);
-	const parent = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-remote-suggestion-")));
+	const parent = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "momo-remote-suggestion-")));
 	const hostPort = await freePort();
 	const proxy = await linkProxy(hostPort);
 	let host: RemoteInstance | null = null;
@@ -1144,7 +1144,7 @@ test("a suggestion a host's tab made while the link was down shows once the link
 			language: "en",
 			theme: "light",
 			port: hostPort,
-			env: { OMP_GUI_TEST_LATER_MS: "4000" },
+			env: { MOMO_TEST_LATER_MS: "4000" },
 		});
 		const clientProfile = await makeRemoteProfile(parent, "a", {
 			language: "en",
@@ -1197,7 +1197,7 @@ test("a host's session at work lights the device's row with no tap, after the de
 	// showed nothing on the device until it was tapped. The device's relaunch restores its tab on that session asleep,
 	// and the row read that tab, which knows nothing of the host's run, instead of the host's live list.
 	test.setTimeout(300_000);
-	const parent = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-remote-live-row-")));
+	const parent = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "momo-remote-live-row-")));
 	let host: RemoteInstance | null = null;
 	let client: RemoteInstance | null = null;
 	try {

@@ -40,7 +40,7 @@ const KNOWN_BEFORE_TOURS: readonly SurfaceTourId[] = ["schedules", "preview"];
 
 /**
  * Read the saved guide; anything malformed counts as a fresh guide. `seenAll` (test runs: main seeds it under
- * OMP_GUI_HEADLESS, the dev harness unless `?tours=1`) counts every tour and tip as seen, so no spotlight takes a
+ * MOMO_HEADLESS, the dev harness unless `?tours=1`) counts every tour and tip as seen, so no spotlight takes a
  * spec's click. A guide saved before the tours existed (no `toursSeen`) belongs to someone who knows the older
  * surfaces; the new shell, the board and the stats tours still greet them once.
  */

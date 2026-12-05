@@ -157,7 +157,7 @@ async function startOmp(url: string, config: string): Promise<Omp> {
 		PI_CONFIG_DIR: configDirName(isolated),
 		OMP_PROFILE: "",
 		PI_PROFILE: "",
-		OMP_GUI_BRIDGE: address,
+		MOMO_BRIDGE: address,
 	};
 	// XDG folders would move history.db out of the private agent dir.
 	for (const key of [

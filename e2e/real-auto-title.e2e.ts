@@ -83,7 +83,7 @@ function costOf(usage: unknown): number | null {
 
 for (const [index, { replyLanguage, prompt }] of CASES.entries()) {
 	test(`real omp names first message ${index + 1} with a short plain title in its language`, async () => {
-		test.skip(process.env.OMP_GUI_REAL_WORK !== "1", "Opt-in model audit");
+		test.skip(process.env.MOMO_REAL_WORK !== "1", "Opt-in model audit");
 		test.setTimeout(420_000);
 		const { profile, project, desktop, env, smol } = await realOmpProfile(
 			{ ...(replyLanguage ? { replyLanguage } : {}), autoTitle: true },
@@ -94,7 +94,7 @@ for (const [index, { replyLanguage, prompt }] of CASES.entries()) {
 		Reflect.deleteProperty(env, "PI_NO_TITLE");
 		const app = await electron.launch({
 			args: [
-				path.resolve(process.env.OMP_GUI_E2E_OUT ?? "out", "main/index.js"),
+				path.resolve(process.env.MOMO_E2E_OUT ?? "out", "main/index.js"),
 				project,
 				`--user-data-dir=${desktop}`,
 			],

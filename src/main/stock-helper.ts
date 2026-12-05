@@ -6,6 +6,7 @@
  * is its client: the request, and how a worker starts when the core asks (omp is resolved only then).
  */
 import { join, resolve } from "node:path";
+import { withoutTestEnv } from "../../resources/gui-bridge/session-child-env";
 import { withoutControlEnv } from "./control-socket/env";
 import { CoreError, core } from "./core/process";
 import { OmpUnavailableError, ompAvailability, refuseWithoutOmp } from "./omp-availability";
@@ -84,7 +85,7 @@ async function ompWorkerLaunch(bridgeDir: string, worker: HelperWorker): Promise
 		args: [join(bridgeDir, "stock-helper", "host.ts"), worker],
 		// The control socket's variables reach a terminal only per request (`terminalRequest`), never from here.
 		env: {
-			...withoutControlEnv(process.env),
+			...withoutControlEnv(worker === "terminals" ? withoutTestEnv(process.env) : process.env),
 			PATH: ompPathEnv(omp.runtime.bin, basePath),
 			OMP_PACKAGE_ROOT: root,
 			PI_NOTIFICATIONS: "off",

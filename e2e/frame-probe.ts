@@ -258,7 +258,7 @@ async function sample(app: ElectronApplication, page: Page) {
 
 /**
  * Measure one window of `seconds`, running `during` (if any) inside it. With
- * OMP_GUI_LIVE_SESSION_PROFILE (a directory) the window's renderer CPU profile
+ * MOMO_LIVE_SESSION_PROFILE (a directory) the window's renderer CPU profile
  * is written there as `<name>.cpuprofile`. `idle` leaves out the frame-interval
  * probe, whose callback every frame keeps the renderer and GPU drawing and so
  * inflates an idle window's CPU (Long Animation Frames are still recorded).
@@ -324,12 +324,12 @@ export async function measure(
 		if (idle && boot) boot.running = false;
 		Reflect.set(window, "__ompRaf", raf);
 	}, options.idle === true);
-	// OMP_GUI_LIVE_SESSION_STABILITY: after every painted frame, read the transcript as
+	// MOMO_LIVE_SESSION_STABILITY: after every painted frame, read the transcript as
 	// it was painted (row transforms and the scroll offset; layout is clean then) and
 	// record viewport pixels no row covered, and visible rows that moved up on screen
 	// while the reader scrolls up (an anchoring jump). Off for timing runs: it reads
 	// layout every frame.
-	if (process.env.OMP_GUI_LIVE_SESSION_STABILITY)
+	if (process.env.MOMO_LIVE_SESSION_STABILITY)
 		await page.evaluate(() => {
 			const stability = {
 				frames: 0,
@@ -425,18 +425,18 @@ export async function measure(
 			requestAnimationFrame(() => channel.port2.postMessage(0));
 			Reflect.set(window, "__ompStability", stability);
 		});
-	const profileDir = process.env.OMP_GUI_LIVE_SESSION_PROFILE;
+	const profileDir = process.env.MOMO_LIVE_SESSION_PROFILE;
 	const cdp = profileDir ? await page.context().newCDPSession(page) : undefined;
 	if (cdp) {
 		await cdp.send("Profiler.enable");
 		await cdp.send("Profiler.setSamplingInterval", { interval: 200 });
 		await cdp.send("Profiler.start");
 	}
-	// OMP_GUI_LIVE_SESSION_TRACE (a directory) writes the window's Chrome trace as
+	// MOMO_LIVE_SESSION_TRACE (a directory) writes the window's Chrome trace as
 	// `<name>.trace.json`: native work (IPC decode, GC, style, layout) by task.
-	// OMP_GUI_LIVE_SESSION_TRACE_CATEGORIES adds categories (comma list), e.g.
+	// MOMO_LIVE_SESSION_TRACE_CATEGORIES adds categories (comma list), e.g.
 	// `disabled-by-default-devtools.timeline.invalidationTracking` to see what restyled.
-	const traceDir = process.env.OMP_GUI_LIVE_SESSION_TRACE;
+	const traceDir = process.env.MOMO_LIVE_SESSION_TRACE;
 	const tracer = traceDir ? await page.context().newCDPSession(page) : undefined;
 	const traceEvents: unknown[] = [];
 	if (tracer) {
@@ -457,7 +457,7 @@ export async function measure(
 					"v8.execute",
 					"disabled-by-default-v8.gc",
 					"disabled-by-default-v8.cpu_profiler",
-					...(process.env.OMP_GUI_LIVE_SESSION_TRACE_CATEGORIES?.split(",") ?? []),
+					...(process.env.MOMO_LIVE_SESSION_TRACE_CATEGORIES?.split(",") ?? []),
 				],
 			},
 		});

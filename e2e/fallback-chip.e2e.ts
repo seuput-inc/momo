@@ -1,6 +1,6 @@
 /**
  * The composer's model chip while a retry fallback runs the session (composer.md › Toolbar, "A fallback never shows on
- * the chip as the person's pick"), on the built app and the fake omp in Korean, light: `OMP_GUI_TEST_STAND_IN=1` starts
+ * the chip as the person's pick"), on the built app and the fake omp in Korean, light: `MOMO_TEST_STAND_IN=1` starts
  * the fixture's session on GPT-6.1 SOL while the bridge's `model_choice` names the fixture's own model, as stock's
  * journal does after a fallback. The desktop window and the paired phone page (Pixel 8, 390 × 844, through the fake
  * `tailscale serve`, as fallback-models.e2e.ts pairs it) both name the person's model with the stand-in dot, and the
@@ -44,7 +44,7 @@ test("the model chip keeps the person's model while a fallback answers (ko, ligh
 		JSON.stringify({ language: "ko", themeName: "light", firstRunComplete: true, lastProject: project }),
 	);
 	const tailscale = await fixtureTailscale(profile, { backendState: "Running" });
-	app = await launchApp({ project, desktop, agent, profile, env: { OMP_GUI_TEST_STAND_IN: "1", ...tailscale.env } });
+	app = await launchApp({ project, desktop, agent, profile, env: { MOMO_TEST_STAND_IN: "1", ...tailscale.env } });
 	const desk = await app.firstWindow();
 	await desk.setViewportSize({ width: 1280, height: 860 });
 	const chip = desk.locator("button[data-model-chip]").first();

@@ -14,7 +14,7 @@
  * update check says omp is not installed. A change needs a live omp to make it and is refused with `omp_required`.
  * Runs on the computer the tab runs on, so a paired device's view of a host's tab is answered by the host.
  */
-import { parseAccountsListResponse } from "../../shared/accounts";
+import { accountDisplayIdentity, parseAccountsListResponse } from "../../shared/accounts";
 import type {
 	ModelInfo,
 	ProviderInfo,
@@ -131,7 +131,7 @@ export function registeredProviders(raw: unknown): ProvidersResult {
 					id: model.provider,
 					name: model.provider,
 					authenticated: ready,
-					account: account.label,
+					account: accountDisplayIdentity(account, accounts),
 					loginAvailable: false,
 					disabled: false,
 					modelCount: 1,

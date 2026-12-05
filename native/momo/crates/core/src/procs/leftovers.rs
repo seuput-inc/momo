@@ -205,6 +205,7 @@ mod tests {
                     "--ignored",
                     "--nocapture",
                 ])
+                .env_remove(SESSION_TAG_ENV)
                 .env(env, tag)
                 .env(STAND_IN, "1")
                 .stdin(Stdio::null())
@@ -416,6 +417,55 @@ mod tests {
 
     fn ended(report: &Report, pid: u32) -> bool {
         report.ended.iter().any(|ended| ended.pid == pid)
+    }
+
+    #[tokio::test]
+    async fn accounts_and_ends_only_owned_v078_survivors() {
+        use super::super::{LEGACY_SESSION_TAG_ENV, accounting, tests::new_tag};
+
+        let tag = new_tag();
+        let mut legacy = Session::start(LEGACY_SESSION_TAG_ENV, &tag);
+        let mut foreign = Session::start(LEGACY_SESSION_TAG_ENV, &new_tag());
+        let rows = scan(
+            SESSION_TAG_ENV,
+            10_000,
+            Scope::detached(),
+            HashSet::new(),
+            false,
+        )
+        .await
+        .unwrap();
+        let usage = accounting::aggregate(
+            &rows,
+            &[],
+            &[],
+            std::process::id(),
+            None,
+            cfg!(windows),
+            true,
+            None,
+            10,
+            0,
+        );
+        let group = usage.orphans.iter().find(|g| g.tag == tag).unwrap();
+        assert!(group.total_bytes > 0);
+        assert!(group.top_processes.iter().any(|p| p.pid == legacy.omp()));
+
+        let report = end_all(
+            AllParams {
+                env: None,
+                live: vec![],
+                owned: vec![tag],
+                grace_ms: Some(500),
+                timeout_ms: Some(10_000),
+            },
+            Scope::detached(),
+        )
+        .await
+        .unwrap();
+        assert!(ended(&report, legacy.omp()));
+        legacy.omp.wait().unwrap();
+        assert!(alive(&mut foreign.omp));
     }
 
     #[tokio::test]

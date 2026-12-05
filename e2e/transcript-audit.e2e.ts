@@ -6,7 +6,7 @@ import { type ElectronApplication, _electron as electron } from "playwright";
 import { cssString, exitApp, fixtureOmp } from "./harness";
 
 // Opt-in visual audit of the transcript outside the work card
-// (OMP_GUI_TRANSCRIPT_AUDIT=<dir>): a seeded session with every message kind
+// (MOMO_TRANSCRIPT_AUDIT=<dir>): a seeded session with every message kind
 // (markdown stress, math, wide tables, long lines, images, RTL/CJK, custom
 // cards, compaction and branch summaries, very long messages, a side branch),
 // read page by page per language and theme, then the real flows: hover and
@@ -15,8 +15,8 @@ import { cssString, exitApp, fixtureOmp } from "./harness";
 // 2×2 split. Each capture records overflow facts; clipboard results land next
 // to the PNGs so a review starts from facts.
 
-const directory = process.env.OMP_GUI_TRANSCRIPT_AUDIT;
-test.skip(!directory, "set OMP_GUI_TRANSCRIPT_AUDIT=<dir> to capture the transcript audit");
+const directory = process.env.MOMO_TRANSCRIPT_AUDIT;
+test.skip(!directory, "set MOMO_TRANSCRIPT_AUDIT=<dir> to capture the transcript audit");
 
 type Language = "en" | "ko";
 type Theme = "light" | "dark";
@@ -270,7 +270,7 @@ async function launch(
 	language: Language,
 	theme: Theme,
 ): Promise<{ app: ElectronApplication; page: Page; profile: string; project: string }> {
-	const profile = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-transcript-audit-")));
+	const profile = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "momo-transcript-audit-")));
 	const project = path.join(profile, "project");
 	const desktop = path.join(profile, "desktop");
 	const agent = path.join(profile, "agent");
@@ -287,17 +287,13 @@ async function launch(
 		PI_CONFIG_DIR: path.relative(os.homedir(), profile),
 		OMP_PROFILE: "",
 		PI_PROFILE: "",
-		OMP_GUI_TEST_SESSION_FILES: "1",
-		OMP_GUI_TEST_SEED_SESSION: seed,
-		OMP_GUI_OMP: await fixtureOmp(profile),
+		MOMO_TEST_SESSION_FILES: "1",
+		MOMO_TEST_SEED_SESSION: seed,
+		MOMO_OMP: await fixtureOmp(profile),
 	};
 	Reflect.deleteProperty(env, "ELECTRON_RUN_AS_NODE");
 	const app = await electron.launch({
-		args: [
-			path.resolve(process.env.OMP_GUI_E2E_OUT ?? "out", "main/index.js"),
-			project,
-			`--user-data-dir=${desktop}`,
-		],
+		args: [path.resolve(process.env.MOMO_E2E_OUT ?? "out", "main/index.js"), project, `--user-data-dir=${desktop}`],
 		env: Object.fromEntries(Object.entries(env).filter((entry): entry is [string, string] => entry[1] !== undefined)),
 	});
 	const page = await app.firstWindow();

@@ -106,15 +106,14 @@ pub(crate) fn run(call: &Invocation<'_>, cancel: &AtomicBool) -> Outcome {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     // A recipe never inherits a session's or the supervisor's plumbing.
-    for (name, _) in std::env::vars_os() {
-        let text = name.to_string_lossy();
-        if text.starts_with("OMP_GUI_") || text == "MOMO_SETUP_SPEC" {
-            command.env_remove(&name);
-        }
+    for name in include_str!("gui-env.txt").lines() {
+        command.env_remove(name);
     }
+    command.env_remove("MOMO_SETUP_SPEC");
     for (name, value) in call.env {
         command.env(name, value);
     }
+    crate::run::strip_test_env(&mut command);
     let held = match crate::supervise::spawn_held(
         command,
         program,

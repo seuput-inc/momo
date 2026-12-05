@@ -15,7 +15,7 @@
  * uploaded with an upload chip while they go and named by their path on the computer in the prompt. A file over
  * 25 MB is refused with a message.
  *
- * OMP_GUI_MOBILE_ATTACH=<dir> also writes the composer and the bubble per picture.
+ * MOMO_MOBILE_ATTACH=<dir> also writes the composer and the bubble per picture.
  *
  * On macOS Playwright cannot attach to the host's WKWebView, so the desktop page is driven through the host's native
  * WebDriver (`launchNative`, scripts/tauri-native-smoke.ts) for the three things the phone side needs of it (wait for
@@ -36,7 +36,7 @@ import { phonePaired, recordPhoneLoads, ServeProxy, serveSites } from "./fixture
 import { copyShellDiagnostics } from "./fixture/shell-launch";
 import { captureTo, closeBrowser, exitApp, fixtureOmp, launchBrowser } from "./harness";
 
-const CAPTURES = process.env.OMP_GUI_MOBILE_ATTACH;
+const CAPTURES = process.env.MOMO_MOBILE_ATTACH;
 
 const ENGINES: { name: string; type: BrowserType; device: (typeof devices)[string] }[] = [
 	{ name: "chromium", type: chromium, device: devices["Pixel 7"] },
@@ -79,8 +79,8 @@ async function makeProfile(): Promise<Profile> {
 		PI_CONFIG_DIR: path.relative(os.homedir(), root),
 		OMP_PROFILE: "",
 		PI_PROFILE: "",
-		OMP_GUI_OMP: await fixtureOmp(root),
-		OMP_GUI_TEST_RECORD: record,
+		MOMO_OMP: await fixtureOmp(root),
+		MOMO_TEST_RECORD: record,
 		...tailscale.env,
 	});
 	Reflect.deleteProperty(env, "ELECTRON_RUN_AS_NODE");
@@ -199,7 +199,7 @@ type Engine = (typeof ENGINES)[number];
 /** Windows: Playwright attaches to the host's WebView2 page. */
 async function launchWebView2Desktop(profile: Profile): Promise<Desktop> {
 	const app = await electron.launch({
-		args: [path.resolve(process.env.OMP_GUI_E2E_OUT ?? "out", "main/index.js"), `--user-data-dir=${profile.desktop}`],
+		args: [path.resolve(process.env.MOMO_E2E_OUT ?? "out", "main/index.js"), `--user-data-dir=${profile.desktop}`],
 		env: profile.env,
 	});
 	try {
@@ -216,9 +216,9 @@ async function launchWebView2Desktop(profile: Profile): Promise<Desktop> {
 async function launchNativeDesktop(profile: Profile): Promise<Desktop> {
 	const app = await launchNative("mobile-attach-", {
 		profile: { root: profile.root, desktop: profile.desktop, project: profile.project, agent: profile.agent },
-		// Without OMP_GUI_HEADLESS, the setup scripts/tauri-native-smoke.ts runs this host in on the runner: the transparent
+		// Without MOMO_HEADLESS, the setup scripts/tauri-native-smoke.ts runs this host in on the runner: the transparent
 		// windows it asks for have not been tried under a driven WKWebView.
-		env: { ...profile.env, OMP_GUI_HEADLESS: undefined },
+		env: { ...profile.env, MOMO_HEADLESS: undefined },
 		output: test.info().outputPath("native-host"),
 	});
 	const driver = new Driver(app.port);

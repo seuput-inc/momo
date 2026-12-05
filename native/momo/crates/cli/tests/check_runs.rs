@@ -298,7 +298,7 @@ fn a_session_cancels_only_a_run_it_started() {
     let mut check = case
         .command(
             &["check", "--", "sleep", "30"],
-            &[("OMP_GUI_SESSION_TAG", "tab-a")],
+            &[("MOMO_SESSION_TAG", "tab-a")],
         )
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -307,20 +307,14 @@ fn a_session_cancels_only_a_run_it_started() {
     case.wait_for("the check to run", |c| state(&c.latest()) == "running");
     let id = case.latest().unwrap()["id"].as_str().unwrap().to_string();
 
-    let (out, text) = case.run(
-        &["check", "cancel", &id],
-        &[("OMP_GUI_SESSION_TAG", "tab-b")],
-    );
+    let (out, text) = case.run(&["check", "cancel", &id], &[("MOMO_SESSION_TAG", "tab-b")]);
     assert_eq!(out.status.code(), Some(1), "{text}");
     assert!(text.contains("another session (tab-a)"), "{text}");
     assert_eq!(state(&case.latest()), "running");
 
     // `checks wait` ends with the run and answers that there is no judgment.
     let waiter = case.spawn(&["checks", "wait", &id]);
-    let (out, text) = case.run(
-        &["check", "cancel", &id],
-        &[("OMP_GUI_SESSION_TAG", "tab-a")],
-    );
+    let (out, text) = case.run(&["check", "cancel", &id], &[("MOMO_SESSION_TAG", "tab-a")]);
     assert!(out.status.success(), "{text}");
     let waited = waiter.wait_with_output().unwrap();
     assert_eq!(waited.status.code(), Some(4));

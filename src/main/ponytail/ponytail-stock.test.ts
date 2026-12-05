@@ -8,7 +8,7 @@ import { INSTALLED_OMP, OMP_COMMAND, stopOmpDaemon } from "../test-bridge-probe"
 
 const exec = promisify(execFile);
 const provider = resolve("resources/gui-bridge/ponytail.ts");
-const skills = resolve("resources/omp-builtin/ponytail/skills");
+const skills = resolve("resources/momo-builtin/ponytail/skills");
 const names = ["ponytail", "ponytail-audit", "ponytail-debt", "ponytail-gain", "ponytail-help", "ponytail-review"];
 const observer = `export default pi => pi.on("session_start", async () => {
  try {

@@ -1,9 +1,9 @@
 /**
  * pstack's always-on prompt section, pure half: which text (if any) a session gets. The wiring is in
  * ./pstack.ts, the static texts in ./pstack-text.ts (generated from the built-in pack), the pack itself is
- * `resources/omp-builtin/pstack/`.
+ * `resources/momo-builtin/pstack/`.
  *
- * Off (no text) for: the switch off or a project-less chat session (main sets `OMP_GUI_PSTACK=0`) and every subagent
+ * Off (no text) for: the switch off or a project-less chat session (main sets `MOMO_PSTACK=0`) and every subagent
  * (they get the `pstack-agent` wrapper). Autopilot sessions get the condensed section instead: its protocol and HARD
  * LIMITS outrank the playbooks. A session without the `task` tool (Solo delegation) gets the variant whose delegation
  * paragraph says to do the work itself.
@@ -14,11 +14,11 @@ import { type PromptSectionHost, registerPromptSection } from "../prompt-section
 import { autopilotRunning } from "./autopilot-core";
 import { PSTACK_AUTOPILOT_SECTION, PSTACK_SECTION, PSTACK_SECTION_SOLO } from "./pstack-text";
 
-/** Env `OMP_GUI_PSTACK` main sets at spawn: `1` on, anything else off. */
-export const PSTACK_ENV = "OMP_GUI_PSTACK";
+/** Env `MOMO_PSTACK` main sets at spawn: `1` on, anything else off. */
+export const PSTACK_ENV = "MOMO_PSTACK";
 
 export interface PstackGate {
-	/** `OMP_GUI_PSTACK === "1"`. */
+	/** `MOMO_PSTACK === "1"`. */
 	enabled: boolean;
 	/** `ctx.agent.kind`: `main` or a subagent. */
 	kind: string;

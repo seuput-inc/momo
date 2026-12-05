@@ -19,11 +19,6 @@ export const CONTROL_PROTOCOL_VERSION = 1;
 export const CONTROL_SOCKET_ENV = "MOMO_SOCKET";
 /** The folder holding `endpoint.json` and `token`, set for every process Momo spawns (a test or custom profile). */
 export const CONTROL_DIR_ENV = "MOMO_CONTROL_DIR";
-/**
- * Set to "1" for a session Momo runs for another device (a paired computer, the phone page): the CLI refuses
- * there, so such a session never acts with this computer's front window instead of its device's permissions.
- */
-export const CONTROL_OFF_ENV = "MOMO_CONTROL_OFF";
 /** Names the outside caller (its card title); `[a-z0-9_-]`, at most 32. Self-declared: never an identity. */
 export const CONTROL_CALLER_ENV = "MOMO_CALLER";
 

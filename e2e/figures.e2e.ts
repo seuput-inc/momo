@@ -11,7 +11,7 @@ import { capture, exitApp, launchApp, openPanelView, variants } from "./harness"
 // Code switch and click-to-zoom, under the app's unchanged CSP.
 test("mermaid files and svg replies render as figures", async () => {
 	test.setTimeout(120_000);
-	const profile = await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-figures-"));
+	const profile = await fs.mkdtemp(path.join(os.tmpdir(), "momo-figures-"));
 	const project = path.join(profile, "project");
 	const desktop = path.join(profile, "desktop");
 	const agent = path.join(profile, "agent");
@@ -86,7 +86,7 @@ test("mermaid files and svg replies render as figures", async () => {
 for (const theme of variants(["light", "dark"] as const)) {
 	test(`a viewBox-only svg reply fills the chip width in ${theme}`, async () => {
 		test.setTimeout(120_000);
-		const profile = await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-figures-viewbox-"));
+		const profile = await fs.mkdtemp(path.join(os.tmpdir(), "momo-figures-viewbox-"));
 		const project = path.join(profile, "project");
 		const desktop = path.join(profile, "desktop");
 		const agent = path.join(profile, "agent");

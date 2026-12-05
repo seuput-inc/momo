@@ -10,7 +10,7 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 
 const ROOT = path.join(__dirname, "../../..");
-const BUILTIN = path.join(ROOT, "resources/omp-builtin");
+const BUILTIN = path.join(ROOT, "resources/momo-builtin");
 const SKILL = "momo-formal-verify";
 const SKILL_FILE = path.join(BUILTIN, "formal/skills", SKILL, "SKILL.md");
 /** The packs a bump rewrites, and the always-on pstack text generated from them. */
@@ -89,6 +89,6 @@ describe("the built-in formal-verification skill across skill-pack bumps", () =>
 		const formal = path.join(BUILTIN, "formal");
 		expect(BUMPED_PACKS).not.toContain(formal);
 		const packs = readFileSync(path.join(ROOT, "scripts/skill-packs.ts"), "utf8");
-		expect(packs).not.toMatch(/config:\s*"resources\/omp-builtin\/formal/);
+		expect(packs).not.toMatch(/config:\s*"resources\/momo-builtin\/formal/);
 	});
 });

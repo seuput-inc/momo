@@ -41,7 +41,7 @@ use crate::watch::gb;
 /// Set for a check's command: a check started inside it runs as its child (no second runner, no second slot).
 pub const RUN_ENV: &str = "MOMO_CHECK_RUN";
 /// The tag Momo gives everything a session's omp starts (`src/main/session-processes.ts`): who started a run.
-const SESSION_ENV: &str = "OMP_GUI_SESSION_TAG";
+const SESSION_ENV: &str = "MOMO_SESSION_TAG";
 
 /// Defaults that keep a check's browsers and reports off the person's screen; a variable already set is kept.
 /// Playwright already starts Chromium and Electron headless with `--use-mock-keychain` unless a config asks for a

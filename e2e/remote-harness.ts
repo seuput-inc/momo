@@ -2,7 +2,7 @@
  * Two Momo instances on the fake omp for the remote-device suites: a host (B) that shares itself and a client
  * (A) that connects to it over the "tailnet" and runs tabs there. Each instance has its own profile, userData, port,
  * project and fake Tailscale (`fixtureTailscale`), on which 127.0.0.1 is the tailnet
- * (`OMP_GUI_TEST_REMOTE_LOOPBACK=1`): the host listens there, and every app sees one peer node at 127.0.0.1 (the
+ * (`MOMO_TEST_REMOTE_LOOPBACK=1`): the host listens there, and every app sees one peer node at 127.0.0.1 (the
  * host's `whois` says who connects; the client's `status` lists the host to probe). A client is made with the
  * host's port (`port: host.port`) or a `linkProxy`'s, since it probes that port and its successors. A connection
  * through `linkProxy` lets a test cut the link while both apps keep running. No pairing code anywhere.
@@ -28,7 +28,7 @@ export interface RemoteProfile {
 	root: string;
 	project: string;
 	desktop: string;
-	/** The fixture omp's command log (OMP_GUI_TEST_RECORD). */
+	/** The fixture omp's command log (MOMO_TEST_RECORD). */
 	record: string;
 	env: Record<string, string>;
 	/** The port this app listens on as a host, and probes as a client. */
@@ -193,8 +193,7 @@ export async function makeRemoteProfile(
 	const bin = await fixtureOmp(root);
 	// Terminals and content search run stock's natives through the stock helper (on the host for a remote tab).
 	const natives =
-		process.env.OMP_GUI_TEST_NATIVES ||
-		path.join(os.homedir(), ".bun/install/global/node_modules/@oh-my-pi/pi-natives");
+		process.env.MOMO_TEST_NATIVES || path.join(os.homedir(), ".bun/install/global/node_modules/@oh-my-pi/pi-natives");
 	await fs.symlink(natives, path.join(path.dirname(bin), "node_modules/@oh-my-pi/pi-natives"), "junction");
 	const tailscale = await remoteTailscale(root, name, options.devices, options.hostAddress);
 	const port = options.port ?? (await freePort());
@@ -205,11 +204,11 @@ export async function makeRemoteProfile(
 		PI_CONFIG_DIR: path.relative(os.homedir(), root),
 		OMP_PROFILE: "",
 		PI_PROFILE: "",
-		OMP_GUI_OMP: bin,
-		OMP_GUI_TEST_RECORD: record,
-		OMP_GUI_TEST_SESSION_FILES: "1",
-		OMP_GUI_REMOTE_PORT: String(port),
-		OMP_GUI_TEST_REMOTE_LOOPBACK: "1",
+		MOMO_OMP: bin,
+		MOMO_TEST_RECORD: record,
+		MOMO_TEST_SESSION_FILES: "1",
+		MOMO_REMOTE_PORT: String(port),
+		MOMO_TEST_REMOTE_LOOPBACK: "1",
 		...tailscale.env,
 		...options.env,
 	});

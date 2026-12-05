@@ -9,7 +9,7 @@ import { connectHost, launchRemote, makeRemoteProfile, openHostFolder, type Remo
  * The model "Find more evidence" researches with is one value per machine: a pick made in the host's own window is
  * what a paired computer viewing the host opens on, and the paired computer's pick is what the host's window then
  * opens on (`MODEL_SETUP_PICK_GET|SET` → `host.modelSetup.pick.*`, the host's pref). Two apps on the fake omp; the
- * host lists the fixture model and Anthropic's two Claude models (`OMP_GUI_TEST_LOGIN`/`OMP_GUI_TEST_MODELS`).
+ * host lists the fixture model and Anthropic's two Claude models (`MOMO_TEST_LOGIN`/`MOMO_TEST_MODELS`).
  */
 
 const TRIGGER = "[role=dialog] [data-model-setup-evidence] [aria-haspopup=listbox]";
@@ -37,14 +37,14 @@ async function pick(page: Page, name: string): Promise<void> {
 
 test("a research model picked on the host is what a paired computer opens on, and back", async () => {
 	test.setTimeout(240_000);
-	const parent = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-model-setup-pick-")));
+	const parent = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "momo-model-setup-pick-")));
 	let host: RemoteInstance | null = null;
 	let client: RemoteInstance | null = null;
 	try {
 		const hostProfile = await makeRemoteProfile(parent, "b", {
 			language: "en",
 			theme: "light",
-			env: { OMP_GUI_TEST_LOGIN: "1", OMP_GUI_TEST_MODELS: "1" },
+			env: { MOMO_TEST_LOGIN: "1", MOMO_TEST_MODELS: "1" },
 		});
 		const clientProfile = await makeRemoteProfile(parent, "a", {
 			language: "en",

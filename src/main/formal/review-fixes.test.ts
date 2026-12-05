@@ -3,7 +3,7 @@
  * honesty bugs (a pass or DETECTED that was not real): their cases fail on the code they were written against.
  *
  * `FORMAL_SKILL_DIR` points the cases at another copy of the skill (a `git archive` of an older commit), which is how
- * the failing-first output was produced. Cases that need the real Lean toolchain run with `OMP_GUI_REAL_FORMAL=1`.
+ * the failing-first output was produced. Cases that need the real Lean toolchain run with `MOMO_REAL_FORMAL=1`.
  */
 import { execFile, spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
@@ -16,8 +16,8 @@ import { inBun } from "./in-bun";
 
 const SKILL =
 	process.env.FORMAL_SKILL_DIR ??
-	path.join(__dirname, "../../../resources/omp-builtin/formal/skills/momo-formal-verify");
-const REAL = process.env.OMP_GUI_REAL_FORMAL === "1";
+	path.join(__dirname, "../../../resources/momo-builtin/formal/skills/momo-formal-verify");
+const REAL = process.env.MOMO_REAL_FORMAL === "1";
 const CACHE = process.env.MOMO_FORMAL_CACHE ?? path.join(os.tmpdir(), "formal-cache");
 const temp = fs.mkdtempSync(path.join(os.tmpdir(), "formal-review-"));
 afterAll(() => fs.rmSync(temp, { recursive: true, force: true }));
@@ -555,9 +555,9 @@ describe("M8: a Lean project in the app bundle or a read-only folder is checked 
 	it("recognises the app bundle and a read-only folder, and leaves a normal folder alone", async () => {
 		const { needsCopy } = await lib("lean-trust");
 		expect(
-			needsCopy("/Applications/Momo.app/Contents/Resources/omp-builtin/formal/skills/x/assets/lean-patterns"),
+			needsCopy("/Applications/Momo.app/Contents/Resources/momo-builtin/formal/skills/x/assets/lean-patterns"),
 		).toBe(true);
-		expect(needsCopy("C:\\Program Files\\Momo\\resources\\omp-builtin\\formal\\skills\\x")).toBe(true);
+		expect(needsCopy("C:\\Program Files\\Momo\\resources\\momo-builtin\\formal\\skills\\x")).toBe(true);
 		expect(needsCopy(fs.mkdtempSync(path.join(temp, "plain-")))).toBe(false);
 		if (process.platform !== "win32" && process.getuid?.() !== 0) {
 			const readonly = fs.mkdtempSync(path.join(temp, "ro-"));
@@ -568,12 +568,12 @@ describe("M8: a Lean project in the app bundle or a read-only folder is checked 
 	});
 
 	/**
-	 * A folder inside an install's resources, the way both platforms lay one out (`...\\resources\\omp-builtin\\...` on Windows,
-	 * `.app/Contents/Resources/omp-builtin/...` on macOS): it is judged by its path, not by permission bits, because
+	 * A folder inside an install's resources, the way both platforms lay one out (`...\\resources\\momo-builtin\\...` on Windows,
+	 * `.app/Contents/Resources/momo-builtin/...` on macOS): it is judged by its path, not by permission bits, because
 	 * chmod does not make a Windows folder unwritable.
 	 */
 	function bundleLikeProject(): string {
-		const original = path.join(fs.mkdtempSync(path.join(temp, "orig-")), "Momo", "resources", "omp-builtin", "lean");
+		const original = path.join(fs.mkdtempSync(path.join(temp, "orig-")), "Momo", "resources", "momo-builtin", "lean");
 		fs.mkdirSync(path.join(original, ".lake"), { recursive: true });
 		fs.writeFileSync(path.join(original, "lakefile.toml"), "name = 'p'\n");
 		fs.writeFileSync(path.join(original, ".lake", "big"), "x");

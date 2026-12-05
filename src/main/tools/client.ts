@@ -31,14 +31,14 @@ export interface ToolsOpts {
 	scheduled: { omp: boolean; cli: boolean; ext: boolean };
 	testInstaller?: string | null;
 	testDownload?: { url: string; sha256: string } | null;
-	/** The verified list's file a test launch reads instead of the network (`OMP_GUI_TEST_OMP_COMPAT`, unpacked only). */
+	/** The verified list's file a test launch reads instead of the network (`MOMO_TEST_OMP_COMPAT`, unpacked only). */
 	testOmpCompat?: string | null;
 	/** The core's timers are main's (a test's fake timers drive them). */
 	manual?: boolean;
 	/** Setup's: `%SystemRoot%`, the agent-desktop the app ships, Bun's root (`BUN_INSTALL` or `~/.bun`). */
 	systemRoot?: string;
 	agentDesktopBundle?: string | null;
-	/** Momo's bundled `omp-builtin` root (`resources/omp-builtin`): canonical built-in default skill packs. */
+	/** Momo's bundled `momo-builtin` root (`resources/momo-builtin`): canonical built-in default skill packs. */
 	builtinDir?: string | null;
 	bunInstall: string;
 	/** A test's server on 127.0.0.1 standing in for every host setup's lookups and downloads reach. */
@@ -86,7 +86,7 @@ export interface ToolsAsks {
 	 * Setup's detection of omp: main's resolution (`systemOmp()`), resolved again (`refreshSystemOmp()`) when `fresh`
 	 * (every detection after the launch's first, which follows an install or an update).
 	 */
-	ompResolution(fresh: boolean): Promise<OmpResolution>;
+	ompResolution(fresh: boolean): Promise<OmpResolution | { ok: true; runtime: { bin: string } }>;
 	/** omp became usable: restart the tabs that waited, the stats server. */
 	ompReady(): void | Promise<void>;
 	/** Settles once the first tab is ready or its grace passed (setup's optional installs wait for it). */

@@ -1,7 +1,7 @@
 /**
  * Opt-in captures of unit 13 on the dev harness (`vite.harness.config.ts`): Settings › General's notification rows
- * (the sound's own file) and Settings › Appearance with Reduce visual effects on. `OMP_GUI_NOTIFY_SHOTS=<dir>` writes
- * `<view>-<theme>-<lang>.png` at 1280×800; `OMP_GUI_NOTIFY_BEFORE=1` takes the same views on a checkout without them.
+ * (the sound's own file) and Settings › Appearance with Reduce visual effects on. `MOMO_NOTIFY_SHOTS=<dir>` writes
+ * `<view>-<theme>-<lang>.png` at 1280×800; `MOMO_NOTIFY_BEFORE=1` takes the same views on a checkout without them.
  * Behaviour is covered by the unit tests `settings-layout-look.md` names.
  */
 import * as fs from "node:fs/promises";
@@ -10,8 +10,8 @@ import * as path from "node:path";
 import { type Browser, chromium, expect, type Page, test } from "@playwright/test";
 import { createServer, type ViteDevServer } from "vite";
 
-const SHOTS = process.env.OMP_GUI_NOTIFY_SHOTS;
-const BEFORE = process.env.OMP_GUI_NOTIFY_BEFORE === "1";
+const SHOTS = process.env.MOMO_NOTIFY_SHOTS;
+const BEFORE = process.env.MOMO_NOTIFY_BEFORE === "1";
 
 let server: ViteDevServer | undefined;
 let origin = "";

@@ -24,8 +24,8 @@ import {
 import { ompPromptPath } from "./modes/shared";
 import type { BridgeEnv, BridgeMethods } from "./types";
 
-/** `OMP_GUI_BRIDGE_PROBE_HIDE`: labels to report missing, to rehearse a broken omp (capabilities.ts `parseHidden`). */
-const HIDDEN = parseHidden(process.env.OMP_GUI_BRIDGE_PROBE_HIDE);
+/** `MOMO_BRIDGE_PROBE_HIDE`: labels to report missing, to rehearse a broken omp (capabilities.ts `parseHidden`). */
+const HIDDEN = parseHidden(process.env.MOMO_BRIDGE_PROBE_HIDE);
 
 /**
  * Loaders for every module REQUIREMENTS names. Literal specifiers on purpose:

@@ -21,7 +21,7 @@ const alive = (pid: number) => {
 // PC after a day of agent runs. The app ends with the process that launched it (src/main/test-launcher-exit.ts).
 test("a test app ends when the process that launched it dies without cleaning up", async () => {
 	test.setTimeout(120_000);
-	const profile = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-app-lifetime-")));
+	const profile = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "momo-app-lifetime-")));
 	const [project, desktop, agent] = ["project", "desktop", "agent"].map(name => path.join(profile, name));
 	await Promise.all([project, desktop, agent].map(dir => fs.mkdir(dir as string)));
 	await fs.writeFile(
@@ -36,9 +36,7 @@ test("a test app ends when the process that launched it dies without cleaning up
 		agent: agent as string,
 		profile,
 	});
-	expect(options.env.OMP_GUI_TEST_LAUNCHER_PID, "a launch names the worker that launched it").toBe(
-		String(process.pid),
-	);
+	expect(options.env.MOMO_TEST_LAUNCHER_PID, "a launch names the worker that launched it").toBe(String(process.pid));
 	await fs.writeFile(launch, JSON.stringify(options));
 	let pid = 0;
 	try {

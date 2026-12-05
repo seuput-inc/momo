@@ -72,7 +72,7 @@ export const RESOURCE_COPIES: [string, string][] = [
 	["resources/gui-bridge", "gui-bridge"],
 	["resources/node/darwin-arm64", "node"],
 	[".cache/momo-bin/darwin-arm64", "momo-bin"],
-	["resources/omp-builtin", "omp-builtin"],
+	["resources/momo-builtin", "momo-builtin"],
 	["resources/ai-memory-bin/darwin-arm64", "ai-memory-bin"],
 	["resources/agent-desktop-bin/darwin-arm64", "agent-desktop-bin"],
 	["resources/brand/app-icon.png", "app-icon.png"],

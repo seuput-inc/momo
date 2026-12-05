@@ -191,7 +191,7 @@ async function stockFunctions(): Promise<AutoTitleStock> {
 	return stock;
 }
 
-let settings: AutoTitleSettings = parseAutoTitleEnv(process.env.OMP_GUI_AUTO_TITLE);
+let settings: AutoTitleSettings = parseAutoTitleEnv(process.env.MOMO_AUTO_TITLE);
 
 /** Per-session bookkeeping of the one live main session. */
 interface Tracking {

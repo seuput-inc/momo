@@ -29,10 +29,21 @@ describe("loadMobileWeb", () => {
 		expect(useMobileWebStore.getState()).toMatchObject({ devices: [], blocked: [] });
 	});
 
-	it("reads only the state on a paired web page that holds no pairing-admin grant", async () => {
+	it("reads the devices and blocks on a paired web page with the default grants (item 216)", async () => {
 		const api = install();
-		expect(DEFAULT_WEB_GRANTS).not.toContain("pairing-admin");
+		expect(DEFAULT_WEB_GRANTS).toContain("pairing-admin");
 		setWebRuntime({ grants: () => DEFAULT_WEB_GRANTS } as unknown as WebRuntime);
+		await loadMobileWeb();
+		expect(api.devices.list).toHaveBeenCalledTimes(1);
+		expect(api.devices.blocked).toHaveBeenCalledTimes(1);
+		expect(useMobileWebStore.getState()).toMatchObject({ devices: [], blocked: [] });
+	});
+
+	it("reads only the state on a paired web page a person narrowed to no pairing-admin grant", async () => {
+		const api = install();
+		setWebRuntime({
+			grants: () => DEFAULT_WEB_GRANTS.filter(permission => permission !== "pairing-admin"),
+		} as unknown as WebRuntime);
 		await loadMobileWeb();
 		expect(api.getState).toHaveBeenCalledTimes(1);
 		expect(api.devices.list).not.toHaveBeenCalled();

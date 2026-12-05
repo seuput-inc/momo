@@ -3,7 +3,7 @@
  * `tauri-local-storage-import.json` is missing) never gets its request answered still opens the app. Windows e2e saw
  * that request sent and never answered, the window left on it for good (nightly 44612826698 shard 3, rc 44581968887).
  * The host now logs each step of the page to tauri-shell.jsonl, loads it again when a step sees no next one in 10 s,
- * and after three tries shows the reason with a Retry (`migrate_watch.rs`). `OMP_GUI_TEST_SHELL_STALL_MIGRATE=<n>`
+ * and after three tries shows the reason with a Retry (`migrate_watch.rs`). `MOMO_TEST_SHELL_STALL_MIGRATE=<n>`
  * (test builds of the host) leaves the first n requests unanswered. Unit cases: migrate_watch.rs's tests.
  */
 import * as fs from "node:fs/promises";
@@ -13,7 +13,7 @@ import { type ElectronApplication, expect, type Page, test } from "@playwright/t
 import { exitApp, launchApp, readRecords } from "./harness";
 
 async function launchStalled(stalls: number): Promise<{ app: ElectronApplication; log: string }> {
-	const profile = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-migrate-stall-")));
+	const profile = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "momo-migrate-stall-")));
 	const [project, desktop, agent] = ["project", "desktop", "agent"].map(name => path.join(profile, name));
 	await Promise.all([fs.mkdir(project), fs.mkdir(desktop), fs.mkdir(agent)]);
 	await fs.writeFile(path.join(desktop, "prefs.json"), JSON.stringify({ language: "en", firstRunComplete: true }));
@@ -22,7 +22,7 @@ async function launchStalled(stalls: number): Promise<{ app: ElectronApplication
 		desktop,
 		agent,
 		profile,
-		env: { OMP_GUI_TEST_SHELL_STALL_MIGRATE: String(stalls) },
+		env: { MOMO_TEST_SHELL_STALL_MIGRATE: String(stalls) },
 	});
 	return { app, log: path.join(desktop, "tauri-shell.jsonl") };
 }

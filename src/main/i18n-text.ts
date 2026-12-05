@@ -360,8 +360,8 @@ export const MAIN_TEXT = {
 		ko: "이 세션의 WSL 실행 환경을 확인할 수 없어 Windows에서 실행해요.",
 	},
 	"omp.overrideMissing": {
-		en: "OMP_GUI_OMP points at a missing file ({path}). Fix or unset it, then press Restart.",
-		ko: "OMP_GUI_OMP가 가리키는 파일이 없어요 ({path}). 값을 고치거나 지운 뒤 다시 시작을 눌러 주세요.",
+		en: "MOMO_OMP points at a missing file ({path}). Fix or unset it, then press Restart.",
+		ko: "MOMO_OMP가 가리키는 파일이 없어요 ({path}). 값을 고치거나 지운 뒤 다시 시작을 눌러 주세요.",
 	},
 	"omp.tooOld": {
 		en: "omp {version} is too old; this app needs {minimum} or newer. Momo is updating it on its own; this tab starts once it is done.",

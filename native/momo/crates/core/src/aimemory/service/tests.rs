@@ -581,7 +581,7 @@ fn generators(
 }
 
 fn hub() -> Value {
-    json!({ "type": "http", "url": "${OMP_GUI_MCP_HUB}/memory", "headers": { "Authorization": "${OMP_GUI_MCP_AUTH}" } })
+    json!({ "type": "http", "url": "${MOMO_MCP_HUB}/memory", "headers": { "Authorization": "${MOMO_MCP_AUTH}" } })
 }
 
 async fn generate(root: &Path, run: &RunCommand<'static>) -> Result<bool, String> {
@@ -595,6 +595,50 @@ fn next_of(root: &Path) -> PathBuf {
 }
 
 #[tokio::test]
+async fn extension_args_rejects_the_v078_memory_hub_before_the_first_wiring_pass() {
+    use crate::server::{Call, Events, Scope};
+
+    let _guard = super::SERVICE_TEST_LOCK.lock().await;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("omp-ext");
+    let legacy = json!({ "type": "http", "url": "${OMP_GUI_MCP_HUB}/memory",
+        "headers": { "Authorization": "${OMP_GUI_MCP_AUTH}" } });
+    write(&root.join("index.ts"), "// v0.7.8");
+    write(&root.join("skills/memory/SKILL.md"), "memory");
+    write(
+        &root.join(".mcp.json"),
+        &json!({ "mcpServers": { "momo-memory": legacy } }).to_string(),
+    );
+
+    let name = "upgrade-hub-test";
+    let mut params = super::ipc_test_params(name, true, None);
+    params["deps"]["rootDir"] = json!(root);
+    params["deps"]["hubEntry"] = hub();
+    let (events, _sender, _frames) = Events::capture();
+    super::open(&Call {
+        params: serde_json::value::to_raw_value(&params).unwrap(),
+        scope: Scope::detached(),
+        bin: None,
+        events,
+    })
+    .unwrap();
+    let service = super::locked(&super::SERVICES).remove(name).unwrap();
+    // An obsolete root must be rejected before the host is asked for terminal wiring.
+    assert!(
+        tokio::time::timeout(Duration::from_secs(1), service.extension_args(None))
+            .await
+            .unwrap()
+            .unwrap()
+            .is_empty()
+    );
+    service.close();
+    generate(&root, &*generators(None, "2", false, json!({})))
+        .await
+        .unwrap();
+    assert!(root::root_complete(&root, &hub()));
+}
+
+#[tokio::test]
 async fn generates_the_root_beside_it_and_swaps_it_in_only_when_it_changed() {
     let base = temp();
     let root = base.join("ai-memory").join("omp-ext");
@@ -603,7 +647,7 @@ async fn generates_the_root_beside_it_and_swaps_it_in_only_when_it_changed() {
         Ok(true)
     );
     assert_eq!(listed(&root), [".mcp.json", "index.ts", "skills"]);
-    assert!(root::root_complete(&root));
+    assert!(root::root_complete(&root, &hub()));
     assert!(!next_of(&root).exists());
 
     // An unchanged result leaves the files where they are.
@@ -669,7 +713,7 @@ async fn a_cancelled_generator_writes_nothing() {
 }
 
 #[tokio::test]
-async fn serves_the_mcp_entry_from_the_hub_as_the_typescript_did() {
+async fn mounts_the_current_hub_entry_and_preserves_other_servers() {
     let base = temp();
     for (index, row) in captured("mountHub").into_iter().enumerate() {
         let root = base.join(format!("r{index}")).join("omp-ext");

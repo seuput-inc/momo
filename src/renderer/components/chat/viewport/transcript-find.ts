@@ -4,7 +4,7 @@
  * before the mounted text is marked. What is searched is the text each prompt and reply shows (find-text.ts): a row
  * the virtualizer has not mounted is drawn off screen with the same component, once per message, and read the same
  * way, so the count is exactly what the marks find once the row is on screen. Reasoning, tool rows, times and
- * buttons are not a prompt's or a reply's text and are never searched (`.omp/rules/composer.md` › Find).
+ * buttons are not a prompt's or a reply's text and are never searched (`.momo/rules/composer.md` › Find).
  *
  * This module is the index: a message is drawn and folded once (`indexRow`) and kept while the message object lives,
  * so a changed message is drawn again and an unchanged one never. The Find bar builds it in short slices

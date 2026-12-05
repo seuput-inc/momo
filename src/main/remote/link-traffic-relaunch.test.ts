@@ -9,7 +9,7 @@
  * keeps its link and tabs); one session working on (an agent adds two turns, the session a reply); and the app
  * relaunched (a new `RemoteDevices` on the same user data, each tab restored on its session file: what it kept in
  * memory is gone, what it keeps on disk stays). The window's: the same five sessions opened, 20 switches, a reload.
- * `OMP_GUI_LINK_TRAFFIC=1` prints each phase; `OMP_GUI_TRANSCRIPT_READS_OUT=<prefix>` writes `<prefix>-link.json` and
+ * `MOMO_LINK_TRAFFIC=1` prints each phase; `MOMO_TRANSCRIPT_READS_OUT=<prefix>` writes `<prefix>-link.json` and
  * `<prefix>-window.json`. The same file run on the build before (a worktree of it) is the baseline.
  */
 import { readFileSync, writeFileSync } from "node:fs";
@@ -31,8 +31,8 @@ import type { Computer } from "./test-devices";
 /** The core starts an omp tab only for a registered account. */
 const testOmpAccountId = await testOmpAccount();
 
-const PRINT = process.env.OMP_GUI_LINK_TRAFFIC === "1";
-const OUT = process.env.OMP_GUI_TRANSCRIPT_READS_OUT;
+const PRINT = process.env.MOMO_LINK_TRAFFIC === "1";
+const OUT = process.env.MOMO_TRANSCRIPT_READS_OUT;
 const SESSIONS = 5;
 const AGENTS = ["Scout1", "Scout2", "Scout3", "Scout4"];
 /** Turns each agent's journal holds. */
@@ -333,7 +333,7 @@ const kb = (bytes: number) => `${(bytes / 1000).toFixed(1)} KB`;
  * renderer's reads counted as the JSON each answer carries over the IPC.
  */
 async function windowHours() {
-	const dir = await mkdtemp(path.join(tmpdir(), "omp-gui-window-reads-"));
+	const dir = await mkdtemp(path.join(tmpdir(), "momo-window-reads-"));
 	const bin = await writeFakeOmp(
 		dir,
 		readFileSync(fileURLToPath(new URL("./test-traffic-omp.ts", import.meta.url)), "utf8"),

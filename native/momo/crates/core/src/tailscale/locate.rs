@@ -1,6 +1,6 @@
 //! Finding the Tailscale CLI and telling which Tailscale it belongs to (was `src/main/tailscale/locate.ts`).
 //!
-//! macOS, in order: the override (`OMP_GUI_TAILSCALE`, which never falls through to another install, then the pref
+//! macOS, in order: the override (`MOMO_TAILSCALE`, which never falls through to another install, then the pref
 //! `mobileWeb.tailscaleBin`), the app's own binary (a CLI only with `TAILSCALE_BE_CLI=1`), the Standalone app's "CLI
 //! integration" in `/usr/local/bin`, Homebrew's `/opt/homebrew/bin/tailscale` (on a Mac with the app it is a wrapper
 //! that execs the app), then the login shell's PATH. Windows: the override, `%ProgramFiles%` and
@@ -51,7 +51,7 @@ pub trait World {
 
 pub struct Inputs<'a> {
     pub platform: Platform,
-    /// `OMP_GUI_TAILSCALE`.
+    /// `MOMO_TAILSCALE`.
     pub forced: Option<&'a str>,
     /// Pref `mobileWeb.tailscaleBin`.
     pub pref: Option<&'a str>,
@@ -295,7 +295,7 @@ mod tests {
         let env = |name: &str| fake.env.get(name).map(String::as_str);
         let inputs = Inputs {
             platform: fake.platform,
-            forced: env("OMP_GUI_TAILSCALE"),
+            forced: env("MOMO_TAILSCALE"),
             pref: fake.pref.as_deref(),
             program_files: [env("ProgramFiles"), env("ProgramFiles(x86)")],
             path_env: &fake.path,

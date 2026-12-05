@@ -319,7 +319,7 @@ pub(crate) fn initial_state() -> State {
     }
 }
 
-/// The file a spawned omp reads memory's address from (the bridge's recall, env `OMP_GUI_MEMORY`): `{url, dataDir}`
+/// The file a spawned omp reads memory's address from (the bridge's recall, env `MOMO_MEMORY`): `{url, dataDir}`
 /// once the data folder is known, owner-only, written by a thread of its own (newest first) and only when it changed.
 /// While the data folder is not known yet this launch, what an earlier launch wrote stays.
 struct RecallFile {
@@ -816,18 +816,9 @@ fn open(call: &Call) -> Result<Reply, Fault> {
 }
 
 #[cfg(test)]
-pub(crate) fn open_for_ipc_test(
-    name: &str,
-    automatic: bool,
-    care_name: Option<&str>,
-    server: Option<Server>,
-) -> (
-    Arc<Service>,
-    tokio::sync::mpsc::UnboundedSender<crate::wire::Frame>,
-) {
-    let (events, sender, _frames) = Events::capture();
+fn ipc_test_params(name: &str, automatic: bool, care_name: Option<&str>) -> Value {
     let quality = care_name.map(|care| json!({ "care": care, "upkeep": care }));
-    let params = json!({
+    json!({
         "service": name,
         "quality": quality,
         "deps": {
@@ -857,7 +848,21 @@ pub(crate) fn open_for_ipc_test(
                 "requirement": ""
             }
         }
-    });
+    })
+}
+
+#[cfg(test)]
+pub(crate) fn open_for_ipc_test(
+    name: &str,
+    automatic: bool,
+    care_name: Option<&str>,
+    server: Option<Server>,
+) -> (
+    Arc<Service>,
+    tokio::sync::mpsc::UnboundedSender<crate::wire::Frame>,
+) {
+    let (events, sender, _frames) = Events::capture();
+    let params = ipc_test_params(name, automatic, care_name);
     open(&Call {
         params: serde_json::value::to_raw_value(&params).unwrap(),
         scope: crate::server::Scope::detached(),

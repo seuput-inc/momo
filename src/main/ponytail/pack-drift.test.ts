@@ -3,13 +3,13 @@ import { cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSyn
 import { tmpdir } from "node:os";
 import { join, relative, sep } from "node:path";
 import { expect, it } from "vitest";
-import pin from "../../../resources/omp-builtin/ponytail/ponytail-config.json";
-import manifest from "../../../resources/omp-builtin/ponytail/ponytail-manifest.json";
+import pin from "../../../resources/momo-builtin/ponytail/ponytail-config.json";
+import manifest from "../../../resources/momo-builtin/ponytail/ponytail-manifest.json";
 import { syncPonytail } from "../../../scripts/sync-ponytail";
 import { gitSync, initRepo } from "../local/git/test-repos";
 
 const ROOT = join(__dirname, "../../..");
-const PACK = "resources/omp-builtin/ponytail";
+const PACK = "resources/momo-builtin/ponytail";
 const LICENSE = "LICENSES/MIT-ponytail.txt";
 const documents = [
 	"ponytail",

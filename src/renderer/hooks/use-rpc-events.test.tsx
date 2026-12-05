@@ -1830,6 +1830,21 @@ describe("useRpcEvents non-transcript frames", () => {
 		expect(useSessionStore.getState()).toMatchObject({ sessionId: "B", sessionName: "B", autoTitle: null });
 	});
 
+	it("surfaces a deferred authentication refusal before the agent ran", async () => {
+		const { emitPromptResult } = installMockOmp();
+		await mount(<RpcEventsProbe />);
+		await act(async () =>
+			emitPromptResult({
+				type: "prompt_result",
+				id: "prompt",
+				agentInvoked: false,
+				status: "error",
+				error: { message: "No API key found for openai.", retryable: false },
+			}),
+		);
+		expect(useToastStore.getState().toasts).toContainEqual(expect.objectContaining({ title: "Sign-in needed" }));
+	});
+
 	it("rehydrates when a deferred prompt result reports a local-only extension command", async () => {
 		const { omp, emitPromptResult } = installMockOmp();
 		await mount(<RpcEventsProbe />);

@@ -15,7 +15,7 @@ const LIVE_EDGE_PX = 200;
 const SETTLED_EDGE_PX = 24;
 
 async function withFollowApp(body: (app: ElectronApplication, page: Page) => Promise<void>): Promise<void> {
-	const profile = await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-follow-"));
+	const profile = await fs.mkdtemp(path.join(os.tmpdir(), "momo-follow-"));
 	const desktop = path.join(profile, "desktop"),
 		agent = path.join(profile, "agent"),
 		project = path.join(profile, "project");
@@ -32,7 +32,7 @@ async function withFollowApp(body: (app: ElectronApplication, page: Page) => Pro
 		profile,
 		// Enough history that an abort leaves something to scroll up through, which is
 		// the state a reader is actually in when they send the next message.
-		env: { OMP_GUI_TEST_HISTORY: "300" },
+		env: { MOMO_TEST_HISTORY: "300" },
 	});
 	try {
 		const page = await app.firstWindow();

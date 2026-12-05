@@ -1,7 +1,7 @@
 /**
  * Built-in prompt suggestions on the fake omp (e2e/fixture/rpc-ui.ts serves the bridge's
  * `next_prompt_*` methods and pushes `next_prompt_update` / `next_prompt_config`; its answers are
- * scripted through `OMP_GUI_TEST_NEXT_PROMPT`). Covers the placeholder and chips after a turn,
+ * scripted through `MOMO_TEST_NEXT_PROMPT`). Covers the placeholder and chips after a turn,
  * inline ghost text and what it costs, the Settings switches (live, persisted), the legacy
  * `next-prompt` widget, and the footer hint when the small model is missing. A paired host's tab
  * following the host's pref is not covered here: it needs the two-app remote harness
@@ -49,7 +49,7 @@ interface LaunchOptions {
 	language?: Language;
 	theme?: Theme;
 	prefs?: Record<string, unknown>;
-	/** `OMP_GUI_TEST_NEXT_PROMPT`. */
+	/** `MOMO_TEST_NEXT_PROMPT`. */
 	script?: Record<string, unknown>;
 	/** Relaunch on an existing profile (its prefs.json is kept). */
 	profile?: string;
@@ -59,7 +59,7 @@ let launches = 0;
 
 async function launch(options: LaunchOptions = {}): Promise<Launched> {
 	const profile =
-		options.profile ?? (await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-next-prompt-"))));
+		options.profile ?? (await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "momo-next-prompt-"))));
 	const project = path.join(profile, "project");
 	const desktop = path.join(profile, "desktop");
 	const agent = path.join(profile, "agent");
@@ -82,8 +82,8 @@ async function launch(options: LaunchOptions = {}): Promise<Launched> {
 		agent,
 		profile,
 		env: {
-			OMP_GUI_TEST_RECORD: record,
-			OMP_GUI_TEST_NEXT_PROMPT: JSON.stringify(options.script ?? {}),
+			MOMO_TEST_RECORD: record,
+			MOMO_TEST_NEXT_PROMPT: JSON.stringify(options.script ?? {}),
 		},
 	});
 	const page = await app.firstWindow();
@@ -349,7 +349,7 @@ test("the Settings switches hide suggestions live, reach the tab, and persist ac
 	}
 });
 
-// Screenshots only (the flows they show are the tests above): every variant waits for OMP_GUI_VARIANTS=1.
+// Screenshots only (the flows they show are the tests above): every variant waits for MOMO_VARIANTS=1.
 for (const language of variants(["en", "ko"] as const, () => false))
 	for (const theme of ["light", "dark"] as const) {
 		test(`captures: placeholder, chips and ghost text (${language} ${theme})`, async () => {

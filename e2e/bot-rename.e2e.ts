@@ -20,7 +20,7 @@ let folder: string;
 let missing: string;
 
 test.beforeEach(async () => {
-	profile = await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-bot-rename-"));
+	profile = await fs.mkdtemp(path.join(os.tmpdir(), "momo-bot-rename-"));
 	const project = path.join(profile, "project");
 	const desktop = path.join(profile, "desktop");
 	const agent = path.join(profile, "agent");
@@ -43,9 +43,9 @@ test.beforeEach(async () => {
 			HOME: profile,
 			USERPROFILE: profile,
 			PI_CONFIG_DIR: ".",
-			OMP_GUI_HEADLESS: "1",
-			OMP_GUI_TEST_SESSION_FILES: "1",
-			OMP_GUI_TEST_AGENT_SWEEP_MS: "500",
+			MOMO_HEADLESS: "1",
+			MOMO_TEST_SESSION_FILES: "1",
+			MOMO_TEST_AGENT_SWEEP_MS: "500",
 		},
 	});
 	page = await app.firstWindow();
@@ -145,7 +145,7 @@ test("a renamed bot's folder, files, routine and open chat follow its new name w
 
 	await page.locator("[data-sidebar-bots-open]:visible").first().click();
 	if ((await page.locator("[data-bot-pane]:visible").count()) === 0)
-		await page.locator("[data-bots-page-row]:visible").first().click();
+		await page.locator("[data-bots-page-detail]:visible").first().click();
 	await page.getByRole("button", { name: "Rename Rex" }).click();
 	const input = page.getByRole("textbox", { name: "Rename Rex" });
 	await input.fill("Ruby");

@@ -80,7 +80,7 @@ describe("auto-fallback history read", () => {
 			desktopSlot: attach,
 			deps: {
 				accountsBridge: {
-					quotaDecision: async () => ({ action: scenario.decision, accountId: "acc_b", label: "Next" }),
+					quotaDecision: async () => ({ action: scenario.decision, accountId: "acc_b", displayIdentity: "Next" }),
 					resolveAccountSelection: () => target,
 					selectNextFallback: () => ({
 						accountId: "acc_b",

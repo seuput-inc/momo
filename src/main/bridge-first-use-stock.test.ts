@@ -6,6 +6,7 @@ import { join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { afterAll, describe, expect, it } from "vitest";
 import { replyLanguageInstruction } from "../../resources/gui-bridge/modes/reply-language";
+import { guiEnvNames } from "../../scripts/gui-env";
 import { newBridgeAddress, removeBridgeAddress } from "./bridge-client";
 import { configDirName, OMP_COMMAND, INSTALLED_OMP as omp } from "./test-bridge-probe";
 
@@ -78,9 +79,9 @@ describe.skipIf(!existsSync(omp))("the bridge's first use, on stock omp", () => 
 		};
 		for (const key of ["ELECTRON_RUN_AS_NODE", "ANTHROPIC_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_OAUTH_TOKEN"])
 			Reflect.deleteProperty(env, key);
-		for (const key of Object.keys(env)) if (key.startsWith("OMP_GUI_")) Reflect.deleteProperty(env, key);
-		env.OMP_GUI_BRIDGE = address;
-		env.OMP_GUI_REPLY_LANGUAGE = "Korean";
+		for (const key of guiEnvNames) Reflect.deleteProperty(env, key);
+		env.MOMO_BRIDGE = address;
+		env.MOMO_REPLY_LANGUAGE = "Korean";
 		const child = spawn(
 			OMP_COMMAND.file,
 			[

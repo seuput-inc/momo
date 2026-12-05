@@ -41,7 +41,7 @@ export interface MemoryWatchDeps {
 	/** Every session tag and whose it is (`SessionProcesses.owners`); absent: no record of who uses the memory. */
 	owners?(): TagOwner[];
 	log(message: string, details: Record<string, unknown>): void;
-	/** A fixed reading for tests (`OMP_GUI_TEST_MEMORY`, a JSON file read each sample); undefined reads the OS. */
+	/** A fixed reading for tests (`MOMO_TEST_MEMORY`, a JSON file read each sample); undefined reads the OS. */
 	testReading?: () => MemoryReading | null;
 	sampleMs?: number;
 	/** Give a quiet tab's omp back (`SidecarPool.releaseIdle`, which checks again first). */

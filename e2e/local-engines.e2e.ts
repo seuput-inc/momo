@@ -9,19 +9,19 @@ import { realOmpProfile } from "./real-omp";
 /**
  * Local inference engine detection on the real system omp, in a private copy of the user's config and credentials
  * (`e2e/real-omp.ts`); fake omp cannot show it, because the point is stock's live reload of models.yml. No model is
- * called. A stand-in engine answers `/v1/models` on a random loopback port; `OMP_GUI_TEST_LOCAL_ENGINES` names it as
+ * called. A stand-in engine answers `/v1/models` on a random loopback port; `MOMO_TEST_LOCAL_ENGINES` names it as
  * the engine table.
  *
  * Offline → nothing listed. Online → the provider is in Settings › Models & accounts › Custom endpoints and its model
  * in the composer's model picker, with nobody adding anything. Offline again → both gone. Online again → both back.
  * A provider the person deletes in the list stays deleted while the engine keeps answering.
  *
- * - `OMP_GUI_LOCAL_ENGINES_REAL=1`: run it.
- * - `OMP_GUI_LOCAL_ENGINES_SHOTS=<dir>`: run it and capture each step of the desktop window. The phone's 390 px is the
+ * - `MOMO_LOCAL_ENGINES_REAL=1`: run it.
+ * - `MOMO_LOCAL_ENGINES_SHOTS=<dir>`: run it and capture each step of the desktop window. The phone's 390 px is the
  *   phone page, not this window (the app's window has a minimum width): `bun run parity -- settings-models`.
  */
-const SHOTS = process.env.OMP_GUI_LOCAL_ENGINES_SHOTS;
-const REAL = process.env.OMP_GUI_LOCAL_ENGINES_REAL === "1" || SHOTS !== undefined;
+const SHOTS = process.env.MOMO_LOCAL_ENGINES_SHOTS;
+const REAL = process.env.MOMO_LOCAL_ENGINES_REAL === "1" || SHOTS !== undefined;
 const PROVIDER = "stand-in-engine";
 const MODEL = "test-model";
 const PAUSE_MS = 400;
@@ -52,17 +52,13 @@ async function standInEngine() {
 async function launchReal(port: number) {
 	const { profile, project, desktop, env } = await realOmpProfile({ language: "en" });
 	const app = await electron.launch({
-		args: [
-			path.resolve(process.env.OMP_GUI_E2E_OUT ?? "out", "main/index.js"),
-			project,
-			`--user-data-dir=${desktop}`,
-		],
+		args: [path.resolve(process.env.MOMO_E2E_OUT ?? "out", "main/index.js"), project, `--user-data-dir=${desktop}`],
 		env: {
 			...env,
-			OMP_GUI_TEST_LOCAL_ENGINES: JSON.stringify([
+			MOMO_TEST_LOCAL_ENGINES: JSON.stringify([
 				{ id: PROVIDER, name: "Stand-in engine", baseUrl: `http://127.0.0.1:${port}/v1` },
 			]),
-			OMP_GUI_TEST_LOCAL_ENGINE_INTERVAL_MS: String(PAUSE_MS),
+			MOMO_TEST_LOCAL_ENGINE_INTERVAL_MS: String(PAUSE_MS),
 		},
 	});
 	const page = await app.firstWindow();

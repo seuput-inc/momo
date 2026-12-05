@@ -9,7 +9,7 @@
  * on the skeleton; the tab says which computer did not answer, the step is in this computer's runtime log, and the
  * tab comes up once the host can start it.
  *
- * `OMP_GUI_REMOTE_HOST_OUT=<built out/>` runs the host on another build (e.g. a release the PC has not updated
+ * `MOMO_REMOTE_HOST_OUT=<built out/>` runs the host on another build (e.g. a release the PC has not updated
  * from), to check version skew between the two computers.
  */
 import * as fs from "node:fs/promises";
@@ -164,7 +164,7 @@ async function rig(
 	options: { hostEnv?: Record<string, string>; clientEnv?: Record<string, string>; hostReady?: boolean },
 	seed: (hostAgent: string, hostProfile: RemoteProfile, clientProfile: RemoteProfile) => Promise<void>,
 ): Promise<Rig> {
-	const parent = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-phone-remote-")));
+	const parent = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "momo-phone-remote-")));
 	const tailscaleDir = path.join(parent, "tailscale");
 	await fs.mkdir(tailscaleDir);
 	// This computer's Tailscale: the phone's node (Mobile web) and the host at 127.0.0.1 (computer sharing).
@@ -199,15 +199,15 @@ async function rig(
 	});
 	await seed(hostAgent, hostProfile, clientProfile);
 	const launchHost = async (launch: { project?: boolean; ready?: boolean } = {}) => {
-		const own = process.env.OMP_GUI_E2E_OUT;
-		if (process.env.OMP_GUI_REMOTE_HOST_OUT) process.env.OMP_GUI_E2E_OUT = process.env.OMP_GUI_REMOTE_HOST_OUT;
+		const own = process.env.MOMO_E2E_OUT;
+		if (process.env.MOMO_REMOTE_HOST_OUT) process.env.MOMO_E2E_OUT = process.env.MOMO_REMOTE_HOST_OUT;
 		try {
 			return await launchRemote(hostProfile, launch);
 		} finally {
 			// Assigning undefined would set the string "undefined" (process.env stringifies), so the client
 			// would launch from ./undefined: an unset value is deleted again.
-			if (own === undefined) Reflect.deleteProperty(process.env, "OMP_GUI_E2E_OUT");
-			else process.env.OMP_GUI_E2E_OUT = own;
+			if (own === undefined) Reflect.deleteProperty(process.env, "MOMO_E2E_OUT");
+			else process.env.MOMO_E2E_OUT = own;
 		}
 	};
 	const host = await launchHost({ ready: options.hostReady !== false });
@@ -464,7 +464,7 @@ test("a host slow to start the session shows the wait on the phone, never an err
 		setup = await rig(
 			{
 				// The host's omp answers nothing for a long time (a slow start on the PC); the host calls it slow after 2 s.
-				hostEnv: { OMP_GUI_TEST_BOOT_DELAY_MS: "600000", OMP_GUI_START_SLOW_MS: "2000" },
+				hostEnv: { MOMO_TEST_BOOT_DELAY_MS: "600000", MOMO_START_SLOW_MS: "2000" },
 				hostReady: false,
 			},
 			async (hostAgent, hostProfile) => {
@@ -502,7 +502,7 @@ test("a host slow to start the session shows the wait on the phone, never an err
 			await expect(restart).toBeVisible({ timeout: 30_000 });
 			const host = setup?.host;
 			if (host) await exitApp(host.app);
-			Reflect.deleteProperty(hostProfile.env, "OMP_GUI_TEST_BOOT_DELAY_MS");
+			Reflect.deleteProperty(hostProfile.env, "MOMO_TEST_BOOT_DELAY_MS");
 			setup = { ...(setup as Rig), host: await (setup as Rig).launchHost() };
 			await hostOnline((setup as Rig).client as RemoteInstance);
 			// The link coming back brings the tab up by itself: no Restart to race against.

@@ -41,7 +41,7 @@ interface Profile {
 }
 
 async function profile(name: string): Promise<Profile> {
-	const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), `omp-gui-composer-${name}-`)));
+	const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), `momo-composer-${name}-`)));
 	const dirs = {
 		root,
 		project: path.join(root, "project"),
@@ -63,7 +63,7 @@ async function launch(dirs: Profile, env: Record<string, string> = {}, args: str
 		desktop: dirs.desktop,
 		agent: dirs.agent,
 		profile: dirs.root,
-		env: { OMP_GUI_TEST_RECORD: dirs.record, OMP_GUI_TEST_SESSION_FILES: "1", ...env },
+		env: { MOMO_TEST_RECORD: dirs.record, MOMO_TEST_SESSION_FILES: "1", ...env },
 		args,
 	});
 	const page = await app.firstWindow();

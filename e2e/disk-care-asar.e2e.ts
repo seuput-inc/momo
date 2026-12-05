@@ -39,7 +39,7 @@ async function plantArchive(folder: string, relative: string): Promise<void> {
 
 test("disk care removes landed worktrees holding an .asar and leaves other folders' archives deletable", async () => {
 	test.setTimeout(120_000);
-	const profile = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-disk-asar-")));
+	const profile = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "momo-disk-asar-")));
 	const project = path.join(profile, "project");
 	const desktop = path.join(profile, "desktop");
 	const agent = path.join(profile, "agent");
@@ -75,7 +75,7 @@ test("disk care removes landed worktrees holding an .asar and leaves other folde
 		desktop,
 		agent,
 		profile,
-		env: { OMP_WORKTREE_DIR: worktreeRoot, OMP_GUI_TEST_DISK_CARE_WORKTREES: "1", BUN_INSTALL_CACHE_DIR: bunCache },
+		env: { OMP_WORKTREE_DIR: worktreeRoot, MOMO_TEST_DISK_CARE_WORKTREES: "1", BUN_INSTALL_CACHE_DIR: bunCache },
 	});
 	try {
 		const page = await app.firstWindow();

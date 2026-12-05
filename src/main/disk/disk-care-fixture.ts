@@ -168,7 +168,7 @@ export function diskCareWorld(): DiskCareWorld {
 	};
 
 	beforeEach(async () => {
-		const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "omp-disk-care-")));
+		const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "momo-disk-care-")));
 		// Every run ends by measuring the home's `.omp`, the agent dir and bun's install cache. Windows reads the home from
 		// USERPROFILE (not HOME), and CI names its real bun cache in BUN_INSTALL_CACHE_DIR: left alone, each case walked
 		// the runner's whole cache file by file, about 20 s of a Windows case.
@@ -176,7 +176,7 @@ export function diskCareWorld(): DiskCareWorld {
 		const keys = [
 			"HOME",
 			"USERPROFILE",
-			"OMP_GUI_TEST_MOMO_HOME",
+			"MOMO_TEST_MOMO_HOME",
 			"PI_CODING_AGENT_DIR",
 			"BUN_INSTALL",
 			"BUN_INSTALL_CACHE_DIR",
@@ -184,7 +184,7 @@ export function diskCareWorld(): DiskCareWorld {
 		for (const key of keys) env[key] = process.env[key];
 		process.env.HOME = home;
 		process.env.USERPROFILE = home;
-		process.env.OMP_GUI_TEST_MOMO_HOME = home;
+		process.env.MOMO_TEST_MOMO_HOME = home;
 		process.env.PI_CODING_AGENT_DIR = path.join(home, ".omp", "agent");
 		process.env.BUN_INSTALL = path.join(home, ".bun");
 		delete process.env.BUN_INSTALL_CACHE_DIR;

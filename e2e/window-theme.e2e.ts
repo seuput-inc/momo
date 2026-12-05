@@ -38,7 +38,7 @@ function surfaces(page: Page) {
 for (const scheme of ["light", "dark"] as const) {
 	test(`@smoke a new window opens in the saved ${scheme} theme, same as the first`, async () => {
 		test.setTimeout(120_000);
-		const profile = await fs.mkdtemp(path.join(os.tmpdir(), `omp-gui-window-theme-${scheme}-`));
+		const profile = await fs.mkdtemp(path.join(os.tmpdir(), `momo-window-theme-${scheme}-`));
 		const project = path.join(profile, "project");
 		const desktop = path.join(profile, "desktop");
 		const agent = path.join(profile, "agent");
@@ -54,12 +54,12 @@ for (const scheme of ["light", "dark"] as const) {
 			PI_CONFIG_DIR: path.relative(os.homedir(), profile),
 			OMP_PROFILE: "",
 			PI_PROFILE: "",
-			OMP_GUI_OMP: await fixtureOmp(profile),
+			MOMO_OMP: await fixtureOmp(profile),
 		});
 		Reflect.deleteProperty(env, "ELECTRON_RUN_AS_NODE");
 		const app = await electron.launch({
 			args: [
-				path.resolve(process.env.OMP_GUI_E2E_OUT ?? "out", "main/index.js"),
+				path.resolve(process.env.MOMO_E2E_OUT ?? "out", "main/index.js"),
 				project,
 				`--user-data-dir=${desktop}`,
 			],

@@ -1,12 +1,12 @@
 /**
  * Built-in pstack engineering mode on the fake omp. The fake emulates the one thing a real omp does with the pack: it
- * lists the skills of every `-e` root (`OMP_GUI_TEST_PSTACK=1`), and its context inspector shows the bridge's `pstack`
+ * lists the skills of every `-e` root (`MOMO_TEST_PSTACK=1`), and its context inspector shows the bridge's `pstack`
  * section decided by the packaged gating rules (`modes/pstack-core.ts`, imported by the fake, not copied):
  * - on by default: the spawn carries the pack root, the skill list shows the pstack skills (hidden from the model's
  *   list, readable by `skill://`), no stock-named `tdd`/`teach`, and a Code session's main agent has the section;
  * - an Autopilot run leaves the full section out; Solo delegation flips its delegation paragraph;
  * - the switch off (pref `pstack`): no pack root, no pstack skills, no section;
- * - the ECC pack (`resources/omp-builtin/ecc`) rides its own switch (pref `ecc`): its root and its listed index skill
+ * - the ECC pack (`resources/momo-builtin/ecc`) rides its own switch (pref `ecc`): its root and its listed index skill
  *   with every other ECC skill hidden, gone when off. What the real omp does with that root is
  *   `src/main/ecc/ecc-stock.test.ts`.
  * The same gating on the real bridge code is `src/main/bridge-pstack.test.ts` (subagents included).
@@ -25,7 +25,7 @@ const EntryText = z.object({ text: z.string() });
 const Skills = z.object({ skills: z.array(z.object({ name: z.string(), hidden: z.boolean() })) });
 
 async function launch(prefs: Record<string, unknown>) {
-	const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-pstack-")));
+	const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "momo-pstack-")));
 	const desktop = path.join(root, "desktop");
 	const project = path.join(root, "project");
 	const agent = path.join(root, "agent");
@@ -46,7 +46,7 @@ async function launch(prefs: Record<string, unknown>) {
 		desktop,
 		agent,
 		profile: root,
-		env: { OMP_GUI_TEST_RECORD: record, OMP_GUI_TEST_PSTACK: "1" },
+		env: { MOMO_TEST_RECORD: record, MOMO_TEST_PSTACK: "1" },
 	});
 	const page = await app.firstWindow();
 	await page.waitForFunction(() => window.omp?.rpc != null);
@@ -87,7 +87,7 @@ test("on by default: the pack loads, its skills are listed, a Code session's mai
 	const { app, page, tab, record } = await launch({});
 	try {
 		const argv = await spawnArgv(record);
-		expect(argv.some(arg => arg.endsWith(path.join("omp-builtin", "pstack")))).toBe(true);
+		expect(argv.some(arg => arg.endsWith(path.join("momo-builtin", "pstack")))).toBe(true);
 
 		const skills = await skillsOf(page, tab);
 		const names = skills.map(skill => skill.name);
@@ -138,7 +138,7 @@ test("the switch off: no pack root, no pstack skills, no section", async () => {
 	const { app, page, tab, record } = await launch({ pstack: false });
 	try {
 		const argv = await spawnArgv(record);
-		expect(argv.some(arg => arg.endsWith(path.join("omp-builtin", "pstack")))).toBe(false);
+		expect(argv.some(arg => arg.endsWith(path.join("momo-builtin", "pstack")))).toBe(false);
 		const names = (await skillsOf(page, tab)).map(skill => skill.name);
 		expect(
 			names.filter(name => name.startsWith("principle-") || name.startsWith("pstack-") || name === "poteto-mode"),
@@ -151,7 +151,7 @@ test("the switch off: no pack root, no pstack skills, no section", async () => {
 
 test("an Autopilot run gets the condensed section, never the full one", async () => {
 	test.setTimeout(180_000);
-	const profile = await makeApProfile({ script: { cycleMs: 60_000 }, env: { OMP_GUI_TEST_PSTACK: "1" } });
+	const profile = await makeApProfile({ script: { cycleMs: 60_000 }, env: { MOMO_TEST_PSTACK: "1" } });
 	const { app, page } = await launchAp(profile);
 	try {
 		const main = await mainTab(page);
@@ -171,7 +171,7 @@ test("an Autopilot run gets the condensed section, never the full one", async ()
 
 test("the ECC pack: loaded by default with only its index listed, off by its own switch whatever pstack says", async () => {
 	test.setTimeout(120_000);
-	const eccRoot = path.join("omp-builtin", "ecc");
+	const eccRoot = path.join("momo-builtin", "ecc");
 	const on = await launch({ pstack: false });
 	try {
 		expect((await spawnArgv(on.record)).some(arg => arg.endsWith(eccRoot))).toBe(true);

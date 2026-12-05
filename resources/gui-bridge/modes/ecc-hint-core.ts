@@ -1,11 +1,11 @@
 /**
- * The ECC pack's project hint (the pack itself is `resources/omp-builtin/ecc/`): every ECC skill is hidden from the
+ * The ECC pack's project hint (the pack itself is `resources/momo-builtin/ecc/`): every ECC skill is hidden from the
  * skill list and only the `ecc` index is listed, which models skip (measured 20 Oct 2026: 0 of 18 coding sessions in
  * ECC's languages read the index or any ECC skill). So a session whose folder shows a language or framework the pack
  * covers gets one short section naming the skills that fit, read from the folder's top-level names and its small
  * manifests' dependencies, once per folder: the same bytes every turn, so the prompt cache holds.
  *
- * On while main sets `OMP_GUI_ECC=1` (the pack's switch, Settings › Agent behavior); every agent kind gets it, since
+ * On while main sets `MOMO_ECC=1` (the pack's switch, Settings › Agent behavior); every agent kind gets it, since
  * subagents write the code. No omp imports (not even types): the GUI's vitest loads this file directly.
  */
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
@@ -13,7 +13,7 @@ import { join } from "node:path";
 import { type PromptSectionHost, registerPromptSection } from "../prompt-sections";
 
 /** Env main sets at spawn: `1` while the ECC pack is loaded. */
-export const ECC_ENV = "OMP_GUI_ECC";
+export const ECC_ENV = "MOMO_ECC";
 
 /** A folder as the rules read it: its top-level names, a reader for its small files and a check for a nested path. */
 export interface EccFolder {

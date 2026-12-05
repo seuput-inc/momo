@@ -1,7 +1,7 @@
 /**
  * Finding the Tailscale CLI and telling which Tailscale it belongs to. The lookup is the core process's
  * (`native/momo/crates/core/src/tailscale/locate.rs`); this file is its client. Main names the platform whose
- * rules apply and hands over what only it knows: the override (env `OMP_GUI_TAILSCALE`, which never falls through to
+ * rules apply and hands over what only it knows: the override (env `MOMO_TAILSCALE`, which never falls through to
  * another install), the pref `mobileWeb.tailscaleBin`, `%ProgramFiles%` and `%ProgramFiles(x86)%`, and the login
  * shell's PATH.
  *
@@ -44,7 +44,7 @@ export async function locateTailscale(inputs: LocateInputs): Promise<LocatedTail
 	const env = inputs.env ?? process.env;
 	const params = {
 		platform: inputs.platform,
-		forced: env.OMP_GUI_TAILSCALE ?? null,
+		forced: env.MOMO_TAILSCALE ?? null,
 		pref: inputs.pref,
 		programFiles: [env.ProgramFiles ?? null, env["ProgramFiles(x86)"] ?? null],
 		pathEnv: inputs.pathEnv,

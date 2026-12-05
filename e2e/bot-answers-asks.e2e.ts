@@ -21,7 +21,7 @@ let chat: string;
 
 test.beforeEach(async () => {
 	// A real path: a chat is the bot's only when its folder, read back resolved, is the bot's.
-	profile = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-bot-asks-")));
+	profile = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "momo-bot-asks-")));
 	const project = path.join(profile, "project");
 	const desktop = path.join(profile, "desktop");
 	const agent = path.join(profile, "agent");
@@ -33,7 +33,7 @@ test.beforeEach(async () => {
 		desktop,
 		agent,
 		profile,
-		env: { OMP_GUI_HEADLESS: "1", OMP_GUI_TEST_RECORD: record, OMP_GUI_TEST_SESSION_FILES: "1" },
+		env: { MOMO_HEADLESS: "1", MOMO_TEST_RECORD: record, MOMO_TEST_SESSION_FILES: "1" },
 	});
 	page = await app.firstWindow();
 	errors = [];

@@ -5,8 +5,8 @@
  * the host renames A, and A's own name changes. Rules are unit-tested in src/main/remote/devices-rename.test.ts
  * and RemoteSection.test.tsx.
  *
- * `OMP_GUI_DEVICE_RENAME=<dir>` writes Korean captures of A's Devices page (desktop and 390 wide) in the
- * profile's theme (`OMP_GUI_DEVICE_RENAME_THEME`, light by default).
+ * `MOMO_DEVICE_RENAME=<dir>` writes Korean captures of A's Devices page (desktop and 390 wide) in the
+ * profile's theme (`MOMO_DEVICE_RENAME_THEME`, light by default).
  */
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
@@ -15,8 +15,8 @@ import { expect, type Page, test } from "@playwright/test";
 import { exitApp } from "./harness";
 import { connectHost, launchRemote, makeRemoteProfile, type RemoteInstance } from "./remote-harness";
 
-const SHOTS = process.env.OMP_GUI_DEVICE_RENAME;
-const THEME = process.env.OMP_GUI_DEVICE_RENAME_THEME === "dark" ? "dark" : "light";
+const SHOTS = process.env.MOMO_DEVICE_RENAME;
+const THEME = process.env.MOMO_DEVICE_RENAME_THEME === "dark" ? "dark" : "light";
 const LANGUAGE = SHOTS ? "ko" : "en";
 
 async function openDevices(page: Page): Promise<void> {
@@ -45,7 +45,7 @@ async function shoot(instance: RemoteInstance, name: string): Promise<void> {
 
 test("renames the host from the device, the host itself and the device from the host", async () => {
 	test.setTimeout(240_000);
-	const parent = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-device-rename-")));
+	const parent = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "momo-device-rename-")));
 	let host: RemoteInstance | undefined;
 	let client: RemoteInstance | undefined;
 	try {

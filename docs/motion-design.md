@@ -2,7 +2,7 @@
 
 How Momo moves, why it moves that way, and the rules that keep it so. One motion scale (`src/renderer/styles/tokens.css`), one set of CSS utilities (`src/renderer/styles/global.css`, sheets in `mobile.css`), one script side (`src/renderer/lib/motion.ts` and the hooks built on it). The rules are tests, not prose: `src/renderer/styles/motion-system.test.ts`.
 
-The owner's decisions this system keeps (each pinned by its own tests; see `.omp/rules/composer.md` › Working cue, `.omp/rules/no-loading-screens.md`, `.omp/rules/work-board.md`):
+The owner's decisions this system keeps (each pinned by its own tests; see `.momo/rules/composer.md` › Working cue, `.momo/rules/no-loading-screens.md`, `.momo/rules/work-board.md`):
 
 - Working state is a light over content already on screen: no border light, no comet. Background work is the same light at lower contrast.
 - No loading shimmer and no skeleton sweep; a spinner turns only for work happening.
@@ -172,7 +172,7 @@ Inventory of `main` at 4d8e3398, from reading the styles and components (notes k
 
 ### Choosing the values: three directions
 
-The system is tokens all the way down, so a direction is a token set, not code. Three sets ran over the same capture flows (`e2e/motion-captures.e2e.ts` with `OMP_GUI_MOTION_TOKENS`):
+The system is tokens all the way down, so a direction is a token set, not code. Three sets ran over the same capture flows (`e2e/motion-captures.e2e.ts` with `MOMO_MOTION_TOKENS`):
 
 | Direction | Durations (instant/fast/med/slow) | Curves | Distances |
 | --- | --- | --- | --- |
@@ -181,7 +181,7 @@ The system is tokens all the way down, so a direction is a token set, not code. 
 | Expressive spring (Claude, M3 Expressive) | 90 / 150 / 240 / 400 | M3 emphasized, Apple `.bouncy` (4.5 % overshoot) | rise 8, pop .92, press .96 |
 | **Chosen** (the shipped tokens) | 90 / 150 / 220 / 320 | enter (.16,1,.3,1), exit (.4,0,1,1), emphasized (.32,.72,0,1), M3 Expressive default spring (1.5 %) | rise 6, pop .96, press .97 |
 
-**Why the shipped set.** The three sets ran the dialog, model picker, toast, work card, sheet and strip flows at one tenth of speed (`OMP_GUI_MOTION_TOKENS`). Counted in distinct frames per step (one frame per 44 ms of real time), snappy ran about one frame shorter and calm and spring about one frame longer than the shipped set on every flow; nothing else separated them. The choice is therefore a judgment against the research, made on these grounds:
+**Why the shipped set.** The three sets ran the dialog, model picker, toast, work card, sheet and strip flows at one tenth of speed (`MOMO_MOTION_TOKENS`). Counted in distinct frames per step (one frame per 44 ms of real time), snappy ran about one frame shorter and calm and spring about one frame longer than the shipped set on every flow; nothing else separated them. The choice is therefore a judgment against the research, made on these grounds:
 
 - Every shipped value sits inside the consensus range of its moment (menus 150 in the 120–180 band, dialogs 220 in 180–300, sheets 320 in 300–500, exits two thirds of their enters). Calm's 360 ms sheets and 240 ms dialogs sit at the slow edge for an app the owner keeps open all day; snappy's 100 ms menus and 60 ms exits read as cuts on a 60 Hz Windows display (two frames).
 - Spring's .92 pop and 4.5 % overshoot draw the eye on every menu and dialog; Apple's guide puts frequent interactions at no bounce, and the owner's working cue is the one thing meant to draw attention. The shipped spring (1.5 %) is used only where a move is followed (reflow, the release of a press, the done mark).

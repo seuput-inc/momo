@@ -4,9 +4,9 @@
  */
 
 /** `http://127.0.0.1:<port>` of this launch's hub. */
-export const MCP_HUB_ENV = "OMP_GUI_MCP_HUB";
+export const MCP_HUB_ENV = "MOMO_MCP_HUB";
 /** `Bearer <secret>`: the per-launch secret the hub requires on every request. */
-export const MCP_AUTH_ENV = "OMP_GUI_MCP_AUTH";
+export const MCP_AUTH_ENV = "MOMO_MCP_AUTH";
 
 /** The `momo-memory` entry of memory's extension root (the core's `aimemory/service/root.rs`). */
 export const MEMORY_HUB_ENTRY = {

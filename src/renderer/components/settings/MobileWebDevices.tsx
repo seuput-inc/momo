@@ -48,9 +48,6 @@ export function ConfirmNewDevicesRow({ state }: { state: MobileWebState }) {
 	);
 }
 
-/** Every permission a device can hold: `pairing-admin` is never granted to one. */
-const GRANTABLE = WEB_PERMISSIONS.filter(permission => permission !== "pairing-admin");
-
 const PRESET_NAMES = Object.keys(WEB_GRANT_PRESETS) as WebGrantPreset[];
 
 /** The device as the limits dialog and the usage line read a paired computer. */
@@ -176,7 +173,7 @@ function DeviceRow({
 						{t("mobileWeb.perms")}
 					</summary>
 					<ul className="mt-1 flex flex-col gap-1">
-						{GRANTABLE.map(permission => (
+						{WEB_PERMISSIONS.map(permission => (
 							<li className="flex items-center justify-between gap-3" key={permission}>
 								<span className="min-w-0 break-words text-(--sc-text-secondary)">
 									{t(`mobileWeb.perm.${permission}`)}

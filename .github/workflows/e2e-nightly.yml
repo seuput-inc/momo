@@ -17,7 +17,7 @@
 # WebView2's DevTools port and cannot attach to macOS's WKWebView (e2e/fixture/shell-launch.ts; macOS is checked by
 # the native smoke in mac-checks.yml and release.yml), so no job here takes a macOS runner.
 # A dispatch whose commit already has a green run with the same inputs cancels itself (queue-gate.yml) unless it passes
-# `-f force=true`. See .omp/rules/e2e-ci-windows.md › CI › The check queue.
+# `-f force=true`. See .momo/rules/e2e-ci-windows.md › CI › The check queue.
 name: e2e-nightly
 run-name: ${{ github.event_name == 'schedule' && 'e2e-nightly' || inputs.parity && format('parity [{0}] {1}', inputs.parity, inputs.fake-env) || inputs.specs && format('e2e [{0}]', inputs.specs) || 'e2e-nightly [full]' }}
 
@@ -35,7 +35,7 @@ on:
         type: string
         default: ""
       fake-env:
-        description: "Space-separated OMP_GUI_*=value variables the parity capture starts the fake omp with (e.g. OMP_GUI_TEST_USAGE_ACCOUNTS=many)"
+        description: "Space-separated MOMO_*=value variables the parity capture starts the fake omp with (e.g. MOMO_TEST_USAGE_ACCOUNTS=many)"
         type: string
         default: ""
       force:
@@ -205,7 +205,7 @@ jobs:
           if [ "$SURFACES" = "--both-orders" ]; then
             # The order check (scripts/parity.ts --both-orders): this runner's order of every surface, into
             # parity-out/forward or parity-out/reverse.
-            OMP_GUI_PARITY="$PARITY_OUT" OMP_GUI_PARITY_ORDERS=both \
+            MOMO_PARITY="$PARITY_OUT" MOMO_PARITY_ORDERS=both \
               bunx playwright test e2e/parity.e2e.ts --grep "parity sheet, $ORDER:" --trace off --reporter line \
               --output parity-out/results
             exit 0
@@ -217,10 +217,11 @@ jobs:
           done
           ONLY=$(IFS=,; echo "${IDS[*]}")
           for pair in $FAKE_ENV; do
-            [[ "$pair" =~ ^OMP_GUI_[A-Z0-9_]+=[A-Za-z0-9_.,-]*$ ]] || { echo "::error::not an OMP_GUI_ variable: $pair"; exit 1; }
+            [[ "$pair" =~ ^MOMO_[A-Z0-9_]+=[A-Za-z0-9_.,-]*$ ]] || { echo "::error::invalid GUI variable assignment"; exit 1; }
+            grep -Fxq "${pair%%=*}" native/momo/crates/core/src/vms/gui-env.txt || { echo "::error::unknown GUI variable"; exit 1; }
             export "$pair"
           done
-          OMP_GUI_PARITY="$PARITY_OUT" OMP_GUI_PARITY_ONLY="$ONLY" \
+          MOMO_PARITY="$PARITY_OUT" MOMO_PARITY_ONLY="$ONLY" \
             bunx playwright test e2e/parity.e2e.ts --trace off --reporter line --output parity-out/results
       # Also after the job's timeout: what a cut-off capture had written shows how far it got.
       - if: ${{ always() }}

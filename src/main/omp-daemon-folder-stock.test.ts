@@ -101,7 +101,7 @@ async function startOmp(isolated: string, cwd: string): Promise<Omp> {
 		PI_CONFIG_DIR: configDirName(isolated),
 		OMP_PROFILE: "",
 		PI_PROFILE: "",
-		OMP_GUI_BRIDGE: address,
+		MOMO_BRIDGE: address,
 	};
 	for (const key of ["ELECTRON_RUN_AS_NODE", "ANTHROPIC_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_OAUTH_TOKEN"])
 		Reflect.deleteProperty(env, key);
@@ -237,11 +237,11 @@ describe.skipIf(process.platform !== "win32" || !existsSync(omp))("a worktree a 
 		const repo = join(isolated, "repo");
 		// Momo's worktrees folder under a home of the test's own (`~/momo/workspaces/<repo>`).
 		const root = join(isolated, "momo", "workspaces", "repo");
-		const savedMomoHome = process.env.OMP_GUI_TEST_MOMO_HOME;
-		process.env.OMP_GUI_TEST_MOMO_HOME = isolated;
+		const savedMomoHome = process.env.MOMO_TEST_MOMO_HOME;
+		process.env.MOMO_TEST_MOMO_HOME = isolated;
 		cleanups.push(() => {
-			if (savedMomoHome === undefined) delete process.env.OMP_GUI_TEST_MOMO_HOME;
-			else process.env.OMP_GUI_TEST_MOMO_HOME = savedMomoHome;
+			if (savedMomoHome === undefined) delete process.env.MOMO_TEST_MOMO_HOME;
+			else process.env.MOMO_TEST_MOMO_HOME = savedMomoHome;
 		});
 		const elsewhere = join(isolated, "elsewhere");
 		mkdirSync(join(isolated, "agent"), { recursive: true });

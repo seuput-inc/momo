@@ -1,7 +1,7 @@
 /**
  * The formal-verification skill on the installed omp (skipped without one): a real session built in a private HOME
  * and agent dir through `stock-probe.ts`. Pins what the design promises:
- * - `-e resources/omp-builtin/formal` makes stock list `momo-formal-verify` (model-invocable, not hidden) and
+ * - `-e resources/momo-builtin/formal` makes stock list `momo-formal-verify` (model-invocable, not hidden) and
  *   `skill://` reads its SKILL.md and a reference file;
  * - a user's own skill named `formal-verify` (proof-skills, agent-formal-verify) coexists with it: neither is
  *   renamed, shadowed or dropped, which is why ours is not called `formal-verify`;
@@ -23,7 +23,7 @@ interface Probe {
 	read: Record<string, string>;
 }
 
-const FORMAL = path.join(__dirname, "../../../resources/omp-builtin/formal");
+const FORMAL = path.join(__dirname, "../../../resources/momo-builtin/formal");
 const stock = await systemOmp();
 const packageRoot = stock.ok ? ompPackageRoot(stock.runtime.bin) : null;
 const home = mkdtempSync(path.join(tmpdir(), "omp-formal-stock-"));

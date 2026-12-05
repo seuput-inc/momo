@@ -81,7 +81,7 @@ test("a steer sent mid-run is the person's message in the chat between the turn'
 			.toBe("ready");
 		const input = page.locator("textarea").first();
 		const capture = async (state: string) => {
-			const directory = process.env.OMP_GUI_WORK_SCREENSHOTS;
+			const directory = process.env.MOMO_WORK_SCREENSHOTS;
 			if (!directory) return;
 			await fs.mkdir(directory, { recursive: true });
 			for (const [theme, label] of [
@@ -183,7 +183,7 @@ test("a steer sent mid-run is the person's message in the chat between the turn'
 		expect(await summaries()).toEqual(finishedSummaries);
 		await expect(lanes).toHaveText(finishedLanes);
 		await capture("hydrated");
-		const directory = process.env.OMP_GUI_WORK_SCREENSHOTS;
+		const directory = process.env.MOMO_WORK_SCREENSHOTS;
 		if (directory) {
 			await page.evaluate(() => window.omp.prefs.set("language", "ko"));
 			await page.reload();

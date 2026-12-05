@@ -28,6 +28,27 @@ fn captured() -> Value {
     serde_json::from_str(include_str!("testdata/web-stores-typescript.json")).unwrap()
 }
 
+/// A version-1 document (the TypeScript's) as this store writes it back: version 2, and a device holding exactly the 7
+/// defaults of before item 216 holding every permission (`devices.rs` `upgraded_grants`); nothing else changes.
+fn upgraded(document: &str) -> String {
+    let legacy = "\t\t\t\t\"desktop-control\",\n\t\t\t\t\"device-self\"\n\t\t\t],";
+    assert_eq!(
+        document.matches(legacy).count(),
+        1,
+        "the fixture's one legacy device"
+    );
+    assert!(
+        document.starts_with("{\n\t\"v\": 1,\n"),
+        "a version-1 document"
+    );
+    document
+        .replacen("{\n\t\"v\": 1,\n", "{\n\t\"v\": 2,\n", 1)
+        .replace(
+            legacy,
+            "\t\t\t\t\"desktop-control\",\n\t\t\t\t\"device-self\",\n\t\t\t\t\"pairing-admin\"\n\t\t\t],",
+        )
+}
+
 fn text(value: &Value, key: &str) -> String {
     value[key].as_str().unwrap().to_owned()
 }
@@ -94,12 +115,15 @@ mod devices_file {
         assert_eq!(book.records().len(), 3);
         assert_eq!(
             document_text(&book.document()),
-            reloaded,
+            upgraded(&reloaded),
             "tab indent, the schema's member order, nulls, escapes, 410.5, the trailing newline"
         );
         // As the stores wrote it while they ran: the same list, its members in the order they were added.
         let written = Book::parse(&parse(&text(&fixture, "devicesWritten")));
-        assert_eq!(parse(&document_text(&written.document())), parse(&reloaded));
+        assert_eq!(
+            parse(&document_text(&written.document())),
+            parse(&upgraded(&reloaded))
+        );
     }
 
     #[test]
@@ -163,17 +187,10 @@ mod devices_file {
         assert_eq!(book.get(&c).unwrap().usage, None, "null removes a member");
         assert!(book.rename(&c, "  Studio Mac\u{a0}").0);
         assert!(
-            book.set_grants(
-                &c,
-                &[
-                    "device-self".into(),
-                    "workspace".into(),
-                    "pairing-admin".into()
-                ]
-            )
-            .0
+            book.set_grants(&c, &["device-self".into(), "workspace".into()])
+                .0
         );
-        assert_eq!(document_text(&book.document()), reloaded);
+        assert_eq!(document_text(&book.document()), upgraded(&reloaded));
     }
 
     #[test]
@@ -273,7 +290,7 @@ mod devices_file {
             json!(null),
             json!([]),
             json!({"devices": [good("a")]}),
-            json!({"v": 2, "devices": [good("a")]}),
+            json!({"v": 3, "devices": [good("a")]}),
             json!({"v": 1, "devices": {"a": good("a")}}),
         ] {
             assert!(Book::parse(&document).records().is_empty(), "{document}");
@@ -494,6 +511,85 @@ mod devices_store {
         Stores::load(dir)
     }
 
+    /// Item 216: a version-1 file's legacy default grants become every permission once, on the load that writes it
+    /// back as version 2; after that a person's choice is read as stored, `pairing-admin` turned off included.
+    #[tokio::test]
+    async fn the_legacy_grants_migrate_once_and_a_person_turning_pairing_admin_off_survives_a_reload()
+     {
+        let dir = scratch("migrate");
+        let legacy = [
+            "workspace",
+            "settings-write",
+            "accounts-admin",
+            "extensions-admin",
+            "host-admin",
+            "desktop-control",
+            "device-self",
+        ];
+        let every = crate::web::devices::DEFAULT_GRANTS;
+        let record = |id: &str, grants: &[&str]| {
+            json!({"deviceId": id, "name": id, "userAgent": "u", "tailscaleLogin": null, "nodeId": null,
+                   "secretSha256": "a".repeat(64), "publicKeyJwk": null, "grants": grants, "uiPrefs": {},
+                   "createdAt": 1_700_000_000_000_i64})
+        };
+        let no_desktop: Vec<&str> = legacy
+            .iter()
+            .copied()
+            .filter(|g| *g != "desktop-control")
+            .collect();
+        std::fs::write(
+            dir.join(DEVICES_FILE),
+            document_text(&json!({"v": 1, "devices": [
+                record("legacy", &legacy),
+                record("self", &["device-self"]),
+                record("no-desktop", &no_desktop),
+            ]})),
+        )
+        .unwrap();
+
+        // 1. The version-1 load: the legacy device holds all 8, a narrowed one keeps what a person picked, and the
+        //    file is version 2 at once.
+        let first = store(&dir);
+        first.devices.flush().await.unwrap();
+        let grants = |stores: &Stores, id: &str| stores.devices.get(id).unwrap().grants;
+        assert_eq!(grants(&first, "legacy"), every);
+        assert_eq!(grants(&first, "self"), ["device-self"]);
+        assert_eq!(grants(&first, "no-desktop"), no_desktop);
+        let disk = on_disk(&dir, DEVICES_FILE);
+        assert_eq!(disk["v"], json!(2));
+        assert_eq!(disk["devices"][0]["grants"], json!(every));
+        drop(first);
+
+        // 2. From 8/8, a person turns `pairing-admin` off: the exact old 7, saved, and still 7 after reloads.
+        let second = store(&dir);
+        assert_eq!(grants(&second, "legacy"), every);
+        let without: Vec<String> = legacy.iter().map(|g| (*g).to_owned()).collect();
+        assert!(
+            second
+                .devices
+                .apply(Some(1), |book| book.set_grants("legacy", &without))
+        );
+        second.devices.flush().await.unwrap();
+        assert_eq!(
+            on_disk(&dir, DEVICES_FILE)["devices"][0]["grants"],
+            json!(legacy)
+        );
+        drop(second);
+        for _ in 0..2 {
+            let again = store(&dir);
+            assert_eq!(grants(&again, "legacy"), legacy);
+            assert!(
+                !grants(&again, "legacy")
+                    .iter()
+                    .any(|g| g == "pairing-admin")
+            );
+            assert_eq!(grants(&again, "self"), ["device-self"]);
+            again.devices.flush().await.unwrap();
+            assert_eq!(on_disk(&dir, DEVICES_FILE)["v"], json!(2));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[tokio::test]
     async fn the_file_is_owner_only_holds_only_the_hash_and_loads_again() {
         let dir = scratch("file");
@@ -505,7 +601,7 @@ mod devices_store {
         let secret = cookie.split_once('.').unwrap().1;
         assert!(!written.contains(secret), "the secret is never on disk");
         assert!(written.contains(&device.secret_sha256));
-        assert!(written.starts_with("{\n\t\"v\": 1,\n\t\"devices\": [\n\t\t{\n\t\t\t\"deviceId\""));
+        assert!(written.starts_with("{\n\t\"v\": 2,\n\t\"devices\": [\n\t\t{\n\t\t\t\"deviceId\""));
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -792,12 +888,15 @@ mod devices_store {
         );
         assert!(update(&devices, json!({"limits": null})));
         assert!(devices.get(&b.device_id).unwrap().limits.is_none());
-        // Never `pairing-admin`, in what a device was made with and what a person grants later.
+        // `pairing-admin` is granted like any other permission (item 216), in `WEB_PERMISSIONS` order.
         assert!(devices.apply(Some(11), |book| book.set_grants(
             &a.device_id,
             &["pairing-admin".into(), "device-self".into()]
         )));
-        assert_eq!(devices.get(&a.device_id).unwrap().grants, ["device-self"]);
+        assert_eq!(
+            devices.get(&a.device_id).unwrap().grants,
+            ["device-self", "pairing-admin"]
+        );
     }
 
     #[test]

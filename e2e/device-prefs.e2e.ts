@@ -1,7 +1,7 @@
 /**
  * A paired phone's appearance is its own: it sets dark while the computer stays light, across a page reload and
  * a relaunch of the computer, and a theme change on the computer never moves the phone (src/shared/device-prefs.ts,
- * the page's shim). Captures go to /tmp/device-prefs/ (override: OMP_GUI_DEVICE_PREFS_DIR).
+ * the page's shim). Captures go to /tmp/device-prefs/ (override: MOMO_DEVICE_PREFS_DIR).
  */
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
@@ -13,7 +13,7 @@ import { type FixtureTailscale, fixtureTailscale } from "./fixture/fake-tailscal
 import { ServeProxy, serveSites } from "./fixture/phone-serve";
 import { exitApp, fixtureOmp } from "./harness";
 
-const CAPTURES = process.env.OMP_GUI_DEVICE_PREFS_DIR ?? "/tmp/device-prefs";
+const CAPTURES = process.env.MOMO_DEVICE_PREFS_DIR ?? "/tmp/device-prefs";
 
 interface Profile {
 	root: string;
@@ -41,7 +41,7 @@ async function makeProfile(): Promise<Profile> {
 		PI_CONFIG_DIR: path.relative(os.homedir(), root),
 		OMP_PROFILE: "",
 		PI_PROFILE: "",
-		OMP_GUI_OMP: await fixtureOmp(root),
+		MOMO_OMP: await fixtureOmp(root),
 		...tailscale.env,
 	});
 	Reflect.deleteProperty(env, "ELECTRON_RUN_AS_NODE");
@@ -50,7 +50,7 @@ async function makeProfile(): Promise<Profile> {
 
 async function launch(profile: Profile) {
 	const app = await electron.launch({
-		args: [path.resolve(process.env.OMP_GUI_E2E_OUT ?? "out", "main/index.js"), `--user-data-dir=${profile.desktop}`],
+		args: [path.resolve(process.env.MOMO_E2E_OUT ?? "out", "main/index.js"), `--user-data-dir=${profile.desktop}`],
 		env: profile.env,
 	});
 	const page = await app.firstWindow();

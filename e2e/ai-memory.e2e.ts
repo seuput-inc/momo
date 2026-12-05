@@ -1,6 +1,6 @@
 /**
  * ai-memory (Momo's memory) end to end with the fake binary (`e2e/fixture/fake-ai-memory.ts`, run as
- * `OMP_GUI_AI_MEMORY_BIN`) in a private HOME and agent dir: nothing of the developer's machine, service or ~/.omp is
+ * `MOMO_AI_MEMORY_BIN`) in a private HOME and agent dir: nothing of the developer's machine, service or ~/.omp is
  * touched. The rig plants another agent's ai-memory wiring (a Claude Code `settings.json` that mentions ai-memory) first.
  *
  * One launch sets ai-memory up with its OWN commands (`setup --plan --json --agent omp`, `setup --yes --agent omp`
@@ -362,7 +362,7 @@ test("an update-like relaunch whose service step is refused once comes back by i
 		await fs.writeFile(refuse, "");
 		const setupsBefore = (await commands(rig)).filter(command => command === SETUP).length;
 
-		current = await launch(rig, { FAKE_AI_MEMORY_REFUSE_SERVICE: refuse, OMP_GUI_RETRY_DELAYS_MS: "200" });
+		current = await launch(rig, { FAKE_AI_MEMORY_REFUSE_SERVICE: refuse, MOMO_RETRY_DELAYS_MS: "200" });
 		const { page } = current;
 		await phaseIs(page, "ready");
 		expect(existsSync(refuse)).toBe(false);

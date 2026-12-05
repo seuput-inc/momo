@@ -8,9 +8,9 @@ import { exitApp, launchApp } from "./harness";
 // read metadata, ast_grep, eval cells, search limits, lsp failures, wait details, prose devices)
 // fed stock's result `details` through the fake omp's `fixture flow`: each step must render in
 // the live work-card stage and again as its card once the run is over. The default run checks
-// English on a light window; OMP_GUI_TOOL_CAPTURES=<dir> adds dark and Korean windows and a narrow
+// English on a light window; MOMO_TOOL_CAPTURES=<dir> adds dark and Korean windows and a narrow
 // one, and saves every stage and card there.
-const OUT = process.env.OMP_GUI_TOOL_CAPTURES ?? "";
+const OUT = process.env.MOMO_TOOL_CAPTURES ?? "";
 
 interface Shown {
 	selector?: string;

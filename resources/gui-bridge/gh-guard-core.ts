@@ -1,6 +1,6 @@
 /**
  * Rules of the `gh` wrapper every Momo session finds first on its PATH (wiring: gh-guard.ts; the launchers in
- * `gh-bin/`; `.omp/rules/waste-guards.md` › Guard 6). The GitHub account's REST quota (5000 requests an hour, shared by
+ * `gh-bin/`; `.momo/rules/waste-guards.md` › Guard 6). The GitHub account's REST quota (5000 requests an hour, shared by
  * every token and project of the user) was emptied by one session reading past runs' logs (20 Nov 2026, core 0/5000
  * for 13 minutes while another project waited to merge). Three rules, all pure here:
  *
@@ -16,7 +16,7 @@
  */
 
 /** The variable main names the launchers' folder in (session-owned); the folder goes first on the session's PATH. */
-export const GH_GUARD_ENV = "OMP_GUI_GH_GUARD";
+export const GH_GUARD_ENV = "MOMO_GH_GUARD";
 /** The launchers' folder inside the bridge's. */
 export const GH_BIN_DIR = "gh-bin";
 /** In each launcher: a folder whose `gh` holds it is a wrapper, never the real gh. */

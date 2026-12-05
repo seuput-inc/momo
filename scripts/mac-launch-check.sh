@@ -66,10 +66,10 @@ FAKE_DIR=$W/fake-omp
 (cd "$REPO" && exec bun scripts/shell-move/fake-omp.ts "$FAKE_DIR") >"$W/fake-omp.out" 2>&1 &
 FAKE_HOLDER=$!
 wait_for "test -s '$FAKE_DIR/bin.txt'" 60; check $? "the fake omp is installed"
-launchctl setenv OMP_GUI_OMP "$(cat "$FAKE_DIR/bin.txt")"
+launchctl setenv MOMO_OMP "$(cat "$FAKE_DIR/bin.txt")"
 cleanup() {
-	launchctl unsetenv OMP_GUI_OMP
-	launchctl unsetenv OMP_GUI_TEST_NODE_INSPECT
+	launchctl unsetenv MOMO_OMP
+	launchctl unsetenv MOMO_TEST_NODE_INSPECT
 	kill "$FAKE_HOLDER" 2>/dev/null
 	pkill -f "$APP/Contents/" 2>/dev/null
 }
@@ -158,8 +158,8 @@ menu_quit() {
 	evidence "$where: left: $(leftovers | cut -c1-200 | tr '\n' '|')"
 	pkill -f "$APP/Contents/" 2>/dev/null
 }
-launchctl setenv OMP_GUI_TEST_NODE_INSPECT 1
+launchctl setenv MOMO_TEST_NODE_INSPECT 1
 menu_quit app
 menu_quit tray
-launchctl unsetenv OMP_GUI_TEST_NODE_INSPECT
+launchctl unsetenv MOMO_TEST_NODE_INSPECT
 exit $FAILED

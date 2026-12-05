@@ -99,8 +99,8 @@ test("a 390 px question card scrolls its body and keeps its choices, answer fiel
 		const next = card.getByRole("button", { name: /^(Next|Submit)$/ }).first();
 		await expect(next).toBeInViewport({ ratio: 1 });
 		expect(await takesItsTap(next), "Next").toBe(true);
-		// OMP_GUI_QUESTION_CARD_SHOT=<file.png> keeps a picture of the card as checked.
-		const shot = process.env.OMP_GUI_QUESTION_CARD_SHOT;
+		// MOMO_QUESTION_CARD_SHOT=<file.png> keeps a picture of the card as checked.
+		const shot = process.env.MOMO_QUESTION_CARD_SHOT;
 		if (shot) await page.screenshot({ path: shot });
 	} finally {
 		await context.close();

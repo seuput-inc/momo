@@ -22,9 +22,9 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import aiMemorySource from "../native/memory/momo.json" with { type: "json" };
 import cefPin from "../native/momo/crates/shell/cef-pin.json" with { type: "json" };
-import interfacesPin from "../resources/omp-builtin/interfaces/interfaces-config.json" with { type: "json" };
-import mattPin from "../resources/omp-builtin/matt/matt-config.json" with { type: "json" };
-import ponytailPin from "../resources/omp-builtin/ponytail/ponytail-config.json" with { type: "json" };
+import interfacesPin from "../resources/momo-builtin/interfaces/interfaces-config.json" with { type: "json" };
+import mattPin from "../resources/momo-builtin/matt/matt-config.json" with { type: "json" };
+import ponytailPin from "../resources/momo-builtin/ponytail/ponytail-config.json" with { type: "json" };
 import agentDesktopPin from "./agent-desktop-pin.json" with { type: "json" };
 import { committedCrateList } from "./gen-crate-notices";
 import nodePin from "./node-runtime-pin.json" with { type: "json" };
@@ -401,11 +401,11 @@ function vendoredSections(): string {
 	const pstackLicense = read("LICENSES/MIT-pstack.txt");
 	const eccLicense = read("LICENSES/MIT-ecc.txt");
 	const proofLicense = read("LICENSES/proof-skills-MIT.txt");
-	const eccPin = JSON.parse(read("resources/omp-builtin/ecc/ecc-config.json")) as {
+	const eccPin = JSON.parse(read("resources/momo-builtin/ecc/ecc-config.json")) as {
 		commit: string;
 		version: string;
 	};
-	const pstackPin = JSON.parse(read("resources/omp-builtin/pstack/pstack-config.json")) as {
+	const pstackPin = JSON.parse(read("resources/momo-builtin/pstack/pstack-config.json")) as {
 		commit: string;
 		version: string;
 	};
@@ -515,7 +515,7 @@ function vendoredSections(): string {
 		[
 			"pstack engineering skills (https://github.com/cursor/plugins/tree/main/pstack)",
 			`Copyright (c) 2026 Lauren Tan, licensed under the MIT License. Skills, playbooks and agent text copied from`,
-			`pstack ${pstackPin.version} (cursor/plugins commit ${pstackPin.commit}) into resources/omp-builtin/pstack/ by`,
+			`pstack ${pstackPin.version} (cursor/plugins commit ${pstackPin.commit}) into resources/momo-builtin/pstack/ by`,
 			"scripts/sync-pstack.ts. Changes: Cursor and Claude tool, agent and model names are replaced by omp and",
 			"Momo ones, tdd and teach are renamed pstack-tdd and pstack-teach, and the Cursor-only parts (setup-pstack,",
 			"poteto-help, make-bot-ui, Bugbot triage, the orchestrate playbook, the watch-pr and orch tools) are left out;",
@@ -523,7 +523,7 @@ function vendoredSections(): string {
 			"the momo-formal-verify skill.",
 			"Momo maintains the translated why and reflect skills and playbook descriptions from pstack 0.15.36",
 			"(cursor/plugins commit c742dd61706fbacc1b95f1a20b7b988cf096ce6c) under the same MIT license.",
-			"The license text is also in resources/omp-builtin/pstack/UPSTREAM-LICENSE.",
+			"The license text is also in resources/momo-builtin/pstack/UPSTREAM-LICENSE.",
 			"",
 			pstackLicense,
 		].join("\n"),
@@ -532,13 +532,13 @@ function vendoredSections(): string {
 			"Copyright (c) 2026 Opum AI, licensed under the MIT License. Its formal-verification skills (formal-verify,",
 			"tlaplus-model, lean-model, proof-simplify: workflows, references, TLA+ patterns, Lean patterns and template,",
 			"the findings schema, the correspondence template) are adapted into the built-in momo-formal-verify skill",
-			"under resources/omp-builtin/formal/. Changes: Claude Code paths, the Artifact tool and the bash and python",
+			"under resources/momo-builtin/formal/. Changes: Claude Code paths, the Artifact tool and the bash and python",
 			"scripts are replaced by Momo and omp equivalents and by Bun TypeScript scripts written for Momo (the",
 			"TLC runner and trace reducer, the Lean trust audit, the mutation runner, the report renderer and the",
 			"verify-all runner are new code); the `src:` tags became `@code` tags; the Lean patterns build without",
 			"plausible on the pinned Lean toolchain. The pstack create-/maintain-formal-verification-skill and statechart",
 			"skills (MIT, Lauren Tan, license text above) are folded into the same skill; the statechart scripts under",
-			"resources/omp-builtin/formal/skills/momo-formal-verify/scripts/statechart/ are copied from pstack with",
+			"resources/momo-builtin/formal/skills/momo-formal-verify/scripts/statechart/ are copied from pstack with",
 			"changes (bun, the shared TLC cache). The tools it downloads on first use (TLA+ tools, CommunityModules,",
 			"Temurin JRE, elan, Lean) are fetched from their own releases at pinned versions and are not redistributed.",
 			"",
@@ -546,27 +546,27 @@ function vendoredSections(): string {
 		].join("\n"),
 		[
 			"ECC skills (https://github.com/affaan-m/ECC)",
-			`Copyright (c) 2026 Affaan Mustafa, licensed under the MIT License. Skills and prompt commands copied from the ecc-pi-core ${eccPin.version} profile (pi/core, commit ${eccPin.commit}) into resources/omp-builtin/ecc/ by scripts/sync-ecc.ts. Changes: every skill is hidden from the model's skill list and reached through one generated index skill (ecc); the plan command is renamed ecc-plan; skills that duplicate the built-in pstack workflow are left out, references to them point at pstack's counterparts; Claude Code names and paths are replaced by omp ones. The license text is also in resources/omp-builtin/ecc/UPSTREAM-LICENSE.`,
+			`Copyright (c) 2026 Affaan Mustafa, licensed under the MIT License. Skills and prompt commands copied from the ecc-pi-core ${eccPin.version} profile (pi/core, commit ${eccPin.commit}) into resources/momo-builtin/ecc/ by scripts/sync-ecc.ts. Changes: every skill is hidden from the model's skill list and reached through one generated index skill (ecc); the plan command is renamed ecc-plan; skills that duplicate the built-in pstack workflow are left out, references to them point at pstack's counterparts; Claude Code names and paths are replaced by omp ones. The license text is also in resources/momo-builtin/ecc/UPSTREAM-LICENSE.`,
 			"",
 			eccLicense,
 		].join("\n"),
 		[
 			`Ponytail ${ponytailPin.version} (https://github.com/DietrichGebert/ponytail, commit ${ponytailPin.commit})`,
-			"Six unmodified skill documents in resources/omp-builtin/ponytail/skills/. No plugin or hooks are bundled.",
+			"Six unmodified skill documents in resources/momo-builtin/ponytail/skills/. No plugin or hooks are bundled.",
 			"Licensed under the MIT License (full text below and in LICENSES/MIT-ponytail.txt).",
 			"",
 			read("LICENSES/MIT-ponytail.txt"),
 		].join("\n"),
 		[
 			`Interface skills ${interfacesPin.version} by Jakub Krehel (https://github.com/${interfacesPin.repo}, commit ${interfacesPin.commit})`,
-			`${interfacesPin.curation.kept.length} unmodified skill folders (Markdown only) in resources/omp-builtin/interfaces/skills/, copied by scripts/sync-interfaces.ts. No plugin manifest or Codex metadata is bundled.`,
+			`${interfacesPin.curation.kept.length} unmodified skill folders (Markdown only) in resources/momo-builtin/interfaces/skills/, copied by scripts/sync-interfaces.ts. No plugin manifest or Codex metadata is bundled.`,
 			"Licensed under the MIT License (full text below and in LICENSES/MIT-interfaces.txt).",
 			"",
 			read("LICENSES/MIT-interfaces.txt"),
 		].join("\n"),
 		[
 			`Matt Pocock's skills ${mattPin.version} (https://github.com/${mattPin.repo}, commit ${mattPin.commit})`,
-			`${mattPin.curation.kept.length} engineering and productivity skills in resources/omp-builtin/matt/skills/. The Markdown and wizard template are copied unmodified. No plugin or installation scripts are loaded.`,
+			`${mattPin.curation.kept.length} engineering and productivity skills in resources/momo-builtin/matt/skills/. The Markdown and wizard template are copied unmodified. No plugin or installation scripts are loaded.`,
 			"Licensed under the MIT License (full text below and in LICENSES/MIT-matt.txt).",
 			"",
 			read("LICENSES/MIT-matt.txt"),
@@ -814,9 +814,9 @@ function vendoredSections(): string {
 			"(Momo's session tools, CLI and bot records in place of Orca's; license text: LICENSES/MIT-orca.txt).",
 			"Momo file, from the Orca file:",
 			"",
-			"- resources/omp-builtin/skills/momo/references/coordinator.md, from skill-guides/orchestration.md and",
+			"- resources/momo-builtin/skills/momo/references/coordinator.md, from skill-guides/orchestration.md and",
 			"  skills/orchestration/SKILL.md (the coordinator's and the dispatched worker's rules)",
-			"- resources/omp-builtin/skills/momo/references/cli.md (Start here, Hand off or supervise, retry rules),",
+			"- resources/momo-builtin/skills/momo/references/cli.md (Start here, Hand off or supervise, retry rules),",
 			"  from skill-guides/orca-cli.md",
 			"- a bot's reach to the host MCP list, narrowed per server: native/momo/crates/core/src/agentctl/journal/",
 			"  bots.rs and native/momo/crates/core/src/agentctl/service/work/bots.rs (`host_mcp`, `hostMcp`),",

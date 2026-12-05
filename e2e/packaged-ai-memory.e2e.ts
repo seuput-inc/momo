@@ -11,7 +11,7 @@ import { AI_MEMORY_VERSION } from "../src/shared/ai-memory";
 import { exitApp, fixtureOmp } from "./harness";
 
 // A new macOS user's first launch of the PACKAGED app (dist/mac-arm64, from `bun run package:mac -- --publish never`;
-// OMP_GUI_E2E_APP points at another Momo binary, e.g. /Applications/Momo.app/Contents/MacOS/Momo) sets its
+// MOMO_E2E_APP points at another Momo binary, e.g. /Applications/Momo.app/Contents/MacOS/Momo) sets its
 // memory up by itself with the memory binary built from native/memory (`bun run build:memory`), re-signed with Momo's pinned certificate: the staged copy in
 // `<userData>/tools`, ai-memory's own launchd service, the app-owned extension root, `ready`, and the `ai-memory` lines
 // of gui-runtime.jsonl. The 0.38.x macOS releases never got there: packaging re-signs the nested binary after
@@ -42,7 +42,7 @@ function portBusy(): Promise<boolean> {
 
 test("@smoke macOS: the packaged app's first launch stages the shipped ai-memory, gets ready and creates its extension root", async () => {
 	test.skip(process.platform !== "darwin", "the macOS package and its launchd service");
-	const executable = process.env.OMP_GUI_E2E_APP || path.resolve("dist/mac-arm64/Momo.app/Contents/MacOS/Momo");
+	const executable = process.env.MOMO_E2E_APP || path.resolve("dist/mac-arm64/Momo.app/Contents/MacOS/Momo");
 	test.skip(!existsSync(executable), "No packaged app: run `bun run package:mac -- --publish never` first");
 	test.skip(labelLoaded(), `launchd label ${LABEL} is already loaded (the user's own ai-memory): not touching it`);
 	test.skip(await portBusy(), `port ${PORT} is already in use (the user's own ai-memory server): not touching it`);
@@ -55,7 +55,7 @@ test("@smoke macOS: the packaged app's first launch stages the shipped ai-memory
 	);
 	test.setTimeout(330_000);
 	const info = test.info();
-	const profile = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-packaged-ai-memory-")));
+	const profile = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "momo-packaged-ai-memory-")));
 	const home = path.join(profile, "home");
 	const userData = path.join(profile, "desktop");
 	const agent = path.join(profile, "agent");
@@ -72,17 +72,17 @@ test("@smoke macOS: the packaged app's first launch stages the shipped ai-memory
 		PI_CONFIG_DIR: path.relative(home, profile),
 		OMP_PROFILE: "",
 		PI_PROFILE: "",
-		OMP_GUI_OMP: await fixtureOmp(profile),
-		OMP_GUI_TEST_INSTALLER: installer,
+		MOMO_OMP: await fixtureOmp(profile),
+		MOMO_TEST_INSTALLER: installer,
 	});
 	// A real launch: what makes the packaged app manage ai-memory (not headless), and nothing standing in for it.
 	for (const key of [
-		"OMP_GUI_HEADLESS",
+		"MOMO_HEADLESS",
 		"ELECTRON_RUN_AS_NODE",
 		"ELECTRON_RENDERER_URL",
-		"OMP_GUI_AI_MEMORY_BIN",
-		"OMP_GUI_AI_MEMORY_NO_SERVICE",
-		"OMP_GUI_AI_MEMORY_UNIT_PIDFILE",
+		"MOMO_AI_MEMORY_BIN",
+		"MOMO_AI_MEMORY_NO_SERVICE",
+		"MOMO_AI_MEMORY_UNIT_PIDFILE",
 		"AI_MEMORY_DATA_DIR",
 	]) {
 		Reflect.deleteProperty(env, key);

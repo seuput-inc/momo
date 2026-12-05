@@ -75,7 +75,7 @@ describe("while omp is missing", () => {
 	});
 
 	it("lists no sessions instead of failing", async () => {
-		const dir = await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-availability-"));
+		const dir = await fs.mkdtemp(path.join(os.tmpdir(), "momo-availability-"));
 		try {
 			followSetupState(setup(MISSING, "running"));
 			const index = new SessionIndex(dir, dir);
@@ -87,7 +87,7 @@ describe("while omp is missing", () => {
 	});
 
 	it("treats an omp that does not resolve before setup's detection the same way", async () => {
-		const dir = await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-availability-"));
+		const dir = await fs.mkdtemp(path.join(os.tmpdir(), "momo-availability-"));
 		vi.spyOn(ompRuntime, "systemOmp").mockResolvedValue({
 			ok: false,
 			error: "omp not found",

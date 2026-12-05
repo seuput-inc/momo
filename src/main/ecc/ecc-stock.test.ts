@@ -24,7 +24,7 @@ interface Probe {
 	read: Record<string, string>;
 }
 
-const BUILTIN = path.join(__dirname, "../../../resources/omp-builtin");
+const BUILTIN = path.join(__dirname, "../../../resources/momo-builtin");
 const PACK = path.join(BUILTIN, "ecc");
 const stock = await systemOmp();
 const packageRoot = stock.ok ? ompPackageRoot(stock.runtime.bin) : null;

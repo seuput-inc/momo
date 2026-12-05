@@ -167,7 +167,7 @@ struct Seed {
 #[derive(Clone, Debug)]
 enum Target {
     None,
-    /// One of Momo's canonical built-in default skill packs (`resources/omp-builtin/builtin-packs.json`).
+    /// One of Momo's canonical built-in default skill packs (`resources/momo-builtin/builtin-packs.json`).
     BuiltinPack(String),
     Marketplace(String),
     Plugin(Value),

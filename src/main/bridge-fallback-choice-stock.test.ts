@@ -206,6 +206,7 @@ function makeHome(fake: Fake, revertPolicy: "cooldown-expiry" | "never"): Home {
 
 interface Omp {
 	frames: Frame[];
+	messages(): Promise<unknown>;
 	/** `get_state` as main answers the renderer: stock's state with the bridge's extras. */
 	state(): Promise<RpcSessionState>;
 	/** Sends a prompt and resolves once its run, retries and fallbacks included, has ended. */
@@ -233,7 +234,7 @@ async function startOmp(at: Home, session?: string): Promise<Omp> {
 		PI_CONFIG_DIR: ".omp",
 		OMP_PROFILE: "",
 		PI_PROFILE: "",
-		OMP_GUI_BRIDGE: address,
+		MOMO_BRIDGE: address,
 	};
 	for (const key of CREDENTIAL_ENV) delete env[key];
 	const child: ChildProcessWithoutNullStreams = spawn(
@@ -268,6 +269,7 @@ async function startOmp(at: Home, session?: string): Promise<Omp> {
 	let stopped: Promise<void> | undefined;
 	const omp: Omp = {
 		frames,
+		messages: async () => (await rpc.stock({ type: "get_messages" })).data,
 		state: async () => (await handlers.get_state({ type: "get_state", brief: true }, context)) as RpcSessionState,
 		prompt: async message => {
 			const mark = frames.length;
@@ -432,9 +434,12 @@ describe.skipIf(!existsSync(INSTALLED_OMP))("a retry fallback on the installed o
 			await fallBack(tab, fake);
 			const onB = await tab.state();
 			expect([ref(onB.model), ref(onB.chosenModel)]).toEqual([B, A]);
+			const messages = await tab.messages();
+			expect(JSON.stringify(messages)).toContain("first message");
 			await tab.stop();
 
 			const relaunched = await startOmp(at, onB.sessionFile as string);
+			expect(await relaunched.messages()).toEqual(messages);
 			const restored = await relaunched.state();
 			expect([ref(restored.model), ref(restored.chosenModel)], "the relaunch's omp").toEqual([A, null]);
 			await relaunched.stop();

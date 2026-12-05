@@ -336,7 +336,7 @@ async fn load_identity(call: Call) -> Result<Reply, Fault> {
     Reply::json(&reply)
 }
 
-/// A computer's candidate addresses on its tailnet IP (`port_setting`: main's `OMP_GUI_REMOTE_PORT`), the one it last
+/// A computer's candidate addresses on its tailnet IP (`port_setting`: main's `MOMO_REMOTE_PORT`), the one it last
 /// answered on first.
 pub(crate) fn candidate_addresses(
     ip: &str,

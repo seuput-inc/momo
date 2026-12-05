@@ -102,7 +102,7 @@ test("a phone's preview streams paced JPEG frames and its gestures reach the off
 	test.setTimeout(150_000);
 	const work = mkdtempSync(path.join(os.tmpdir(), "omp-preview-stream-"));
 	// Inside the built `out/main/`, where the host finds the renderer and preload its main script sits beside.
-	const bundle = path.resolve(process.env.OMP_GUI_E2E_OUT ?? "out", "main", `preview-stream-main-${process.pid}.mjs`);
+	const bundle = path.resolve(process.env.MOMO_E2E_OUT ?? "out", "main", `preview-stream-main-${process.pid}.mjs`);
 	try {
 		execFileSync(
 			"bun",

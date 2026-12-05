@@ -102,6 +102,24 @@ fn deleted_path(state: &HostState, path: &str) -> bool {
         })
 }
 
+/// Main resolves a tab's cwd before spawn. Accept macOS's system directory spellings
+/// without following any user-controlled symlink or changing a journal path or stock ID.
+pub(crate) fn same_bot_cwd(left: &str, right: &str) -> bool {
+    fn system_spelling(path: &str) -> &str {
+        if cfg!(target_os = "macos")
+            && let Some(short) = path
+                .strip_prefix("/private")
+                .filter(|suffix| suffix.starts_with('/'))
+            && matches!(short.split('/').nth(1), Some("tmp" | "var" | "etc"))
+            && !short.split('/').any(|part| part == "..")
+        {
+            return short;
+        }
+        path
+    }
+    left == right || system_spelling(left) == system_spelling(right)
+}
+
 fn journal(path: &str) -> Option<File> {
     if !std::fs::symlink_metadata(path).ok()?.is_file() {
         return None;
@@ -121,7 +139,10 @@ fn saved_pair(file: File, id: &str, cwd: &str) -> bool {
         if let Ok(row) = serde_json::from_str::<Value>(&line)
             && row["type"] == "session"
         {
-            return row["id"] == id && row["cwd"] == cwd;
+            return row["id"] == id
+                && row["cwd"]
+                    .as_str()
+                    .is_some_and(|folder| same_bot_cwd(folder, cwd));
         }
     }
     false
@@ -256,7 +277,7 @@ pub(crate) fn bot_chat_matches(
         return false;
     };
     let bots = rt.control.bots();
-    let Some(bot) = eligible(&bots, bot_id).filter(|bot| bot.folder == cwd) else {
+    let Some(bot) = eligible(&bots, bot_id).filter(|bot| same_bot_cwd(&bot.folder, cwd)) else {
         return false;
     };
     saved.is_none_or(|(path, id)| {
@@ -283,7 +304,7 @@ pub(crate) fn observe_bot_chat(
     let state = rt.control.host.state();
     if stock_id.trim().is_empty()
         || !valid_path(path)
-        || eligible(&bots, bot_id).is_none_or(|bot| bot.folder != cwd)
+        || eligible(&bots, bot_id).is_none_or(|bot| !same_bot_cwd(&bot.folder, cwd))
         || state.deleted_local_id(stock_id).is_some()
         || deleted_path(&state, path)
         || bots.all().iter().any(|bot| {

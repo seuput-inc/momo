@@ -15,7 +15,7 @@ import { connectHost, launchRemote, makeRemoteProfile, type RemoteInstance } fro
 
 test("the host's own window lists, views and works in a session its paired device opened there", async () => {
 	test.setTimeout(240_000);
-	const parent = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-host-view-")));
+	const parent = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "momo-host-view-")));
 	let host: RemoteInstance | undefined;
 	let client: RemoteInstance | undefined;
 	try {
