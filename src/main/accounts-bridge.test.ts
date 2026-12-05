@@ -184,6 +184,64 @@ function sampleAccount(
 }
 
 describe("AccountsCoreBridge (Rust Core single source of truth)", () => {
+	it.each([
+		{ kind: "provider_cli", provider: "antigravity" },
+		{ kind: "provider_cli", provider: "claude_code" },
+		{ kind: "provider_cli", provider: "codex" },
+		{ kind: "direct_api", provider: "open_ai_compatible" },
+	] as const)("uses the only registered $provider account when no coordinator was set", async backend => {
+		const account = sampleAccount("only", backend, { modelId: "native-model" });
+		const bridge = new AccountsCoreBridge(makeTempDir());
+		try {
+			await bridge.connect(makeFakeCore({ accounts: [account] }).client);
+			expect(bridge.scheduleSelection(null)).toMatchObject({
+				accountId: "only",
+				backend,
+				modelSpec: "native-model",
+			});
+		} finally {
+			bridge.dispose();
+		}
+	});
+	it("binds a scheduled model to its account and keeps the coordinator for ambiguous and custom models", async () => {
+		const personal = sampleAccount("personal", { kind: "provider_cli", provider: "codex" }, { modelId: "shared" });
+		const work = sampleAccount("work", personal.backend, { modelId: "shared" });
+		const omp = sampleAccount(
+			"omp_profile",
+			{ kind: "omp" },
+			{ modelId: "anthropic/claude", subProvider: "openrouter" },
+		);
+		const bridge = new AccountsCoreBridge(makeTempDir());
+		try {
+			expect(() => bridge.scheduleSelection(null)).toThrow("Settings › Accounts");
+			await bridge.connect(
+				makeFakeCore({
+					accounts: [personal, omp, work],
+					orchestration: {
+						...emptyOrchestrationConfig(),
+						defaultCoordinator: { accountId: "work", modelId: "shared", effort: "low" },
+					},
+				}).client,
+			);
+			expect(bridge.scheduleSelection(null)).toMatchObject({
+				accountId: "work",
+				modelSpec: "shared",
+				effort: "low",
+			});
+			for (const model of ["shared", "backend:codex:shared", "custom"])
+				expect(bridge.scheduleSelection(model).accountId).toBe("work");
+			expect(bridge.scheduleSelection("backend:codex:")).toEqual(bridge.scheduleSelection(null));
+			expect(bridge.scheduleSelection("account:personal:shared").accountId).toBe("personal");
+			expect(bridge.scheduleSelection("openrouter/anthropic/claude")).toMatchObject({
+				accountId: "omp_profile",
+				modelSpec: "openrouter/anthropic/claude",
+			});
+			expect(() => bridge.scheduleSelection("account:removed:model")).toThrow("unavailable");
+			expect(() => bridge.scheduleSelection("backend:antigravity:model")).toThrow("unavailable");
+		} finally {
+			bridge.dispose();
+		}
+	});
 	it("stays at 0 accounts across fresh 1st launch, layout save, and 2nd launch with ZERO addOmp calls (P0-1 regression)", async () => {
 		const dir = makeTempDir();
 		const prefs: Record<string, unknown> = {};

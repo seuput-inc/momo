@@ -92,9 +92,10 @@ const RESULT_KEPT_CHARS: usize = 2000;
 /// What an `omp -p` run answered, as its log holds it: the log without the header the launch wrote first (`$ omp …`,
 /// `# <folder>`, a blank line), its last `RESULT_KEPT_CHARS` characters, trimmed.
 pub(super) fn run_answer(log: &str) -> String {
-    let body = match log.strip_prefix("$ omp") {
-        Some(_) => log.split_once("\n\n").map_or("", |(_, body)| body),
-        None => log,
+    let body = if log.starts_with("$ omp") || log.starts_with("$ momo schedule ") {
+        log.split_once("\n\n").map_or("", |(_, body)| body)
+    } else {
+        log
     };
     let body = body.trim();
     let skip = body.chars().count().saturating_sub(RESULT_KEPT_CHARS);

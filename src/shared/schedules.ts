@@ -1,9 +1,8 @@
 /**
- * Scheduled runs (Settings › Schedules): a prompt run as stock `omp -p` in a
+ * Scheduled runs (Settings › Schedules): a prompt run on a registered account in a
  * project folder on a timer, by Momo's core process, only while Momo is open. A start missed while the app was
  * closed runs once at launch when it is under an hour old, else it is recorded as missed. Stock omp has no
- * scheduler, so this one is GUI-owned; each run is one ordinary print-mode
- * session that stock saves like any other. A schedule with `wakeSession` is a session's own wake-up instead: its
+ * scheduler, so this one is GUI-owned; each fresh run starts one turn on its selected backend. A schedule with `wakeSession` is a session's own wake-up instead: its
  * start delivers the prompt into that existing session (a mail that starts a turn) and spawns no omp.
  */
 
@@ -238,14 +237,14 @@ export interface ScheduleDraft {
 	/** Absolute project folder the run starts in. */
 	cwd: string;
 	frequency: ScheduleFrequency;
-	/** `--model` selector; null = omp's default model. */
+	/** A model selector, optionally qualified with account:<id>: or backend:<name>:. Null uses the coordinator. */
 	model: string | null;
-	/** `--yolo`: run every tool without asking (print mode cannot ask). */
+	/** Use the backend's automatic approval mode (stock print mode uses `--yolo`). */
 	autoApprove: boolean;
 	enabled: boolean;
 	/**
 	 * A session file on this computer to deliver `prompt` into at every start (`momo_schedule` with `target: "self"`),
-	 * instead of running it as a fresh `omp -p`. `model` and `autoApprove` mean nothing then. Never set by a paired device.
+	 * instead of starting a fresh turn. `model` and `autoApprove` mean nothing then. Never set by a paired device.
 	 */
 	wakeSession?: string;
 	/**
@@ -260,7 +259,7 @@ export interface ScheduleDraft {
 	 * keeps the schedule's; null removes it.
 	 */
 	resultsTo?: ScheduleResultsTo | null;
-	/** `--thinking <level>` of a fresh run; absent or null = omp's default. */
+	/** A fresh run's thinking level. When omitted, use the role's effort or the backend default. */
 	thinking?: ScheduleThinking | null;
 	/**
 	 * A fresh run starts in a new git worktree of `cwd` made for it (seeded and set up as a worktree tab's), not in
@@ -318,9 +317,9 @@ export interface ScheduleRun {
 	notStarted?: boolean;
 	/** The run `resend` started for it: its one "Send again" is spent. */
 	resentAs?: string;
-	/** What a fresh run's model replies used (stock's session tally, subagents included). Absent for a wake-up run. */
+	/** Usage reported by a fresh run's adapter or stock session tally. */
 	usage?: ScheduleRunUsage;
-	/** The session file a fresh run's omp saved (Open session). Absent for a wake-up run or an omp too old to say. */
+	/** The saved stock session file or native journal reference for Open session. */
 	session?: string;
 	/** The worktree a `worktree` schedule's run ran in. */
 	worktree?: string;
@@ -437,7 +436,7 @@ export interface ScheduleCreated {
 /** `device`: a paired host by id (Settings follows the focused tab); absent = this computer. */
 export interface SchedulesApi {
 	command(request: SchedulesRequest, device?: string): Promise<SchedulesState>;
-	/** A run's captured output (stdout and stderr of `omp -p`), tail-capped. */
+	/** A run's captured output, tail-capped. */
 	readLog(runId: string, device?: string): Promise<string>;
 	/** This computer's schedules changed. */
 	onState(callback: (state: SchedulesState) => void): () => void;

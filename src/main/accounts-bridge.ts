@@ -27,6 +27,7 @@ import {
 	modelAnswersTo,
 	type RegisteredAccount,
 } from "../shared/accounts";
+import { backendKey } from "../shared/agent-backends";
 import type { IpcAgentBackendId } from "../shared/ipc-types";
 import {
 	type AccountModelRef,
@@ -650,6 +651,49 @@ export class AccountsCoreBridge {
 		}
 		const first = this.#accounts.find(account => account.enabled);
 		return first ? this.resolveAccountSelection({ accountId: first.id }) : undefined;
+	}
+
+	/** A fresh scheduled turn uses the same coordinator as a new tab. A saved account or backend is binding. */
+	scheduleSelection(selector: string | null): ResolvedAccountSelection {
+		const coordinator = this.defaultCoordinatorSelection();
+		if (!coordinator) throw new Error("Add or enable an account in Settings › Accounts to run this schedule.");
+		if (!selector) return coordinator;
+		const qualified = /^(account|backend):([^:]+):(.*)$/s.exec(selector);
+		if (!qualified && /^(account|backend):/.test(selector))
+			throw new Error("Use account:<id>:<model> or backend:<name>:<model> in Settings › Schedules.");
+		const accounts = this.#accounts.filter(account => account.enabled);
+		// Prefer the coordinator when the same model is available on several registered accounts.
+		accounts.sort((a, b) => Number(b.id === coordinator.accountId) - Number(a.id === coordinator.accountId));
+		const candidates = qualified
+			? accounts.filter(
+					account => (qualified[1] === "account" ? account.id : backendKey(account.backend)) === qualified[2],
+				)
+			: accounts;
+		const model = qualified?.[3] ?? selector;
+		if (!model && candidates[0]?.id === coordinator.accountId) return coordinator;
+		const slash = model.indexOf("/");
+		const provider = slash < 0 ? null : model.slice(0, slash);
+		const bare = model.slice(slash + 1);
+		for (const account of candidates) {
+			for (const row of account.cachedModels) {
+				const raw = modelAnswersTo(row, model);
+				if (
+					raw ||
+					(provider && (row.provider === provider || row.subProvider === provider) && modelAnswersTo(row, bare))
+				) {
+					return this.resolveAccountSelection({
+						accountId: account.id,
+						modelId: raw ? model : bare,
+						subProvider: row.subProvider,
+					})!;
+				}
+			}
+		}
+		const account = candidates[0];
+		if (!account)
+			throw new Error("The selected schedule account or backend is unavailable. Update it in Settings › Schedules.");
+		// Preserve custom model IDs and stock selectors (including @roles) on the selected runtime.
+		return this.resolveAccountSelection({ accountId: account.id, modelId: model })!;
 	}
 
 	/**

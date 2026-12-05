@@ -37,6 +37,7 @@ static RUNS: LazyLock<Mutex<HashMap<String, ChildStdin>>> = LazyLock::new(Defaul
 #[serde(rename_all = "camelCase")]
 struct LaunchParams {
     run: String,
+    account_id: String,
     /// This binary, as main finds it (`nativeBinPath`).
     supervisor: String,
     file: String,
@@ -71,6 +72,14 @@ struct Ended<'a> {
 
 fn launch(call: &Call) -> Result<Reply, Fault> {
     let params: LaunchParams = call.params()?;
+    let mut session = crate::agent::SessionSpec::new(&params.run, &params.cwd);
+    session.account_id = Some(params.account_id);
+    session.env = params.env;
+    let env = crate::agent::backends::detect::resolve_effective_cli_env(
+        crate::agent::BackendId::Omp,
+        &session,
+    )
+    .map_err(|error| Fault::new("schedule_not_dispatched", error.to_string()))?;
     let spec = serde_json::to_string(&Spec {
         file: &params.file,
         args: &params.args,
@@ -94,7 +103,7 @@ fn launch(call: &Call) -> Result<Reply, Fault> {
     let runner = Runner {
         bin: params.supervisor,
         args: Vec::new(),
-        env: params.env,
+        env,
         timeout_ms: 0,
         max_bytes: 0,
     };
@@ -260,11 +269,14 @@ pub fn register(registry: &mut Registry) {
     registry.add("schedules.launch", |call| {
         Box::pin(async move { launch(&call) })
     });
+    registry.add("schedules.launchAgent", |call| {
+        Box::pin(async move { super::agent_run::launch(&call).await })
+    });
     registry.add("schedules.launchStop", |call| {
         Box::pin(async move {
             let StopParams { run } = call.params()?;
             // The supervisor ends omp's tree as its stdin closes; a run that ended already has none.
-            Reply::json(&locked(&RUNS).remove(&run).is_some())
+            Reply::json(&(locked(&RUNS).remove(&run).is_some() || super::agent_run::stop(&run)))
         })
     });
 }

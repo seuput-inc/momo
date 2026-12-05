@@ -9,21 +9,23 @@ import {
 	type ScheduleDraft,
 	type SchedulesState,
 } from "../shared/schedules";
+import { AccountsCoreBridge } from "./accounts-bridge";
 import { core, stopCore } from "./core/process";
 import type { OmpResolution } from "./omp-runtime";
 import { fakeGh, fixture, gate } from "./routines/test-context";
 import { firedDetail } from "./routines/test-fired";
 import { ObservedSchedules } from "./routines/test-state";
 import {
-	ompRunLauncher,
 	type RunLauncher,
 	type RunProcess,
 	SCHEDULE_TICK_MS,
 	type ScheduleService,
 	type ScheduleServiceOptions,
+	scheduleRunLauncher,
 } from "./schedules";
 import { SUPERVISOR_STOPPED_CODE } from "./setup/supervisor";
 import { RM_TEMP, writeFakeOmp } from "./test-fake-omp";
+import { testOmpAccount, testOmpSelection } from "./test-omp-account";
 
 const dirs: string[] = [];
 async function tempDir(): Promise<string> {
@@ -265,7 +267,11 @@ describe("ScheduleService", () => {
 		fakeClock();
 		const dir = await tempDir();
 		const refund = vi.fn();
-		const launch = ompRunLauncher({ omp: async () => ({ ok: false, error: "omp missing" }), env: async () => ({}) });
+		const launch = scheduleRunLauncher({
+			select: () => testOmpSelection("unreached"),
+			omp: async () => ({ ok: false, error: "omp missing" }),
+			env: async () => ({}),
+		});
 		const { service, until } = harness(dir, launch, () => ({ ok: true, refund }));
 		await service.start();
 		const { id } = await service.create(draft(dir));
@@ -274,6 +280,35 @@ describe("ScheduleService", () => {
 		expect(state.runs[0]?.error).toBe("omp missing");
 		expect(refund).toHaveBeenCalledOnce();
 		await service.dispose();
+	});
+
+	it("records an actionable failure and refunds a zero-account run without looking up omp", async () => {
+		const dir = await tempDir();
+		const accounts = new AccountsCoreBridge(dir);
+		const unexpected = vi.fn((): never => {
+			throw new Error("unexpected omp lookup");
+		});
+		const launch = scheduleRunLauncher({
+			select: model => accounts.scheduleSelection(model),
+			omp: unexpected,
+			env: unexpected,
+		});
+		const refund = vi.fn();
+		const { service, until } = harness(dir, launch, () => ({ ok: true, refund }));
+		try {
+			await service.start();
+			const { id } = await service.create(draft(dir));
+			await service.command({ action: "runNow", id }, "peer", undefined, "no-account");
+			const state = await until(state => state.runs[0]?.status === "failed");
+			expect(state.runs[0]).toMatchObject({
+				notStarted: true,
+				error: expect.stringContaining("Settings › Accounts"),
+			});
+			expect(unexpected).not.toHaveBeenCalled();
+			expect(refund).toHaveBeenCalledOnce();
+		} finally {
+			await service.dispose();
+		}
 	});
 
 	it("a redelivered run now cannot launch again, even after a lost launcher answer", async () => {
@@ -897,13 +932,14 @@ describe("routines: event triggers, once, run history", () => {
 	});
 });
 
-describe("ompRunLauncher", () => {
+describe("scheduleRunLauncher", () => {
 	const FAKE = `
 const prompt = await Bun.stdin.text();
 console.log("args:" + JSON.stringify(process.argv.slice(2)));
 console.log("prompt:" + prompt);
 console.log("cwd:" + process.cwd());
 console.log("credit:" + process.env.MOMO_CREDIT_SPEND);
+console.log("registeredProfile:" + Boolean(process.env.OMP_AGENT_DIR && !process.env.OPENAI_API_KEY));
 if (prompt.includes("hang")) {
 	await Bun.write(process.env.FAKE_PID_FILE, String(process.pid));
 	setInterval(() => {}, 1000);
@@ -928,9 +964,11 @@ if (prompt.includes("hang")) {
 		};
 		const files = { log, prompt: join(dir, "run.prompt") };
 		await writeFile(files.prompt, prompt);
-		const run = await ompRunLauncher({
+		const accountId = await testOmpAccount();
+		const run = await scheduleRunLauncher({
+			select: model => ({ ...testOmpSelection(accountId), modelSpec: model ?? "" }),
 			omp: async () => omp,
-			env: async () => ({ ...process.env, FAKE_PID_FILE: join(dir, "pid") }),
+			env: async () => ({ ...process.env, OPENAI_API_KEY: "test-ambient", FAKE_PID_FILE: join(dir, "pid") }),
 			...(extensionArgs
 				? {
 						extensionArgs: async (cwd: string) => {
@@ -960,6 +998,7 @@ if (prompt.includes("hang")) {
 		expect(log).toContain("prompt:line one\nline two");
 		expect(log).toContain("warning on stderr");
 		expect(log).toContain("cwd:");
+		expect(log).toContain("registeredProfile:true");
 	});
 
 	it("a run loads ai-memory's extension root while memory is on (the extension flags come from the service)", async () => {

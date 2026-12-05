@@ -1290,6 +1290,10 @@ fn reads_a_runs_answer_and_tells_a_quiet_one() {
     use super::engine::{quiet_result, run_answer};
     let log = "$ omp -p --model x\n# /work\n\nChecked the feed.\nTwo new releases.";
     assert_eq!(run_answer(log), "Checked the feed.\nTwo new releases.");
+    assert_eq!(
+        run_answer("$ momo schedule codex\n# /work\n\nDone."),
+        "Done."
+    );
     assert_eq!(run_answer(&"x".repeat(2500)).len(), 2000);
     for quiet in [
         "NO_REPLY",

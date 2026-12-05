@@ -1,21 +1,21 @@
 /**
- * Scheduled runs: stock `omp -p` started in a project folder when a schedule comes due, only while Momo is open
+ * Scheduled runs: a fresh turn started in a project folder when a schedule comes due, only while Momo is open
  * (contract in src/shared/schedules.ts). This is the typed client of the core's schedules
  * (`native/momo/crates/core/src/schedules`), which keeps the clock, the journal (`<userData>/schedules.json`), the
  * run logs (`<userData>/schedule-runs/<runId>.log`), routine sources and their marks (`routine-marks.json`), the
- * loop guard and webhook validation, and starts each omp under the supervisor.
+ * loop guard and webhook validation, and runs each turn on its registered backend.
  *
  * What stays here is what only main has:
  * - a copy of the state, written from the core's `schedules.state` events alone, for synchronous UI readers;
  * - the first-window gate, stock pool observations and private, per-read machine/keystore lookups;
  * - what the core asks for: whether a paired device has a model request left (`reserve`, main's `PeerQuota`), a
- *   session's own wake-up (`wake`, the control tools), and a run's omp with its environment and extensions, which
- *   `ompRunLauncher` resolves and hands to the core's launcher.
+ *   session's own wake-up (`wake`, the control tools), and the registered account for a fresh run. Only the OMP
+ *   launcher also needs its executable, environment and extensions from main.
  *
  * Requests go to the core one after the other, in the order they were made here, because the core takes requests
  * side by side: two saves, or an event and the end of the run it came during, keep their order.
  *
- * A core that ended took its timers and every omp it ran with it (the journal reads them stopped); the service opens
+ * A core that ended took its timers and running turns with it (the journal reads them stopped); the service opens
  * again on the next core, from the journal.
  */
 
@@ -44,6 +44,7 @@ import { nativeBinPath } from "./native-bin";
 import { OMP_TELEMETRY_OFF, type OmpResolution, ompPathEnv } from "./omp-runtime";
 import type { RoutineHost } from "./routines/ports";
 import { needsShell, spawnArgs, spawnCommand } from "./spawn";
+import type { ResolvedAccountSelection } from "./tab-account-selection";
 
 /** How often due schedules are checked; a wall-clock check survives system sleep, a long timer would not. */
 export const SCHEDULE_TICK_MS = 30_000;
@@ -63,8 +64,7 @@ export interface RunProcess {
 	/** A Slack thread's run that opened its thread's chat: that chat's session file (`schedules.threadChat`). */
 	opened?: string;
 	/**
-	 * `usage`: what a fresh run's model replies used, as its omp counted it (stock's session tally); `session`: the
-	 * session file that omp saved; `worktree`: the worktree it ran in.
+	 * A fresh run can report its model usage, saved session reference, and worktree.
 	 */
 	done: Promise<{
 		code: number | null;
@@ -627,12 +627,13 @@ export class ScheduleService {
 }
 
 /**
- * The production launcher: `omp -p [--model m] [--thinking t] [--yolo]` under the supervisor, started by the core
- * (`schedules.launch`), the prompt file as its stdin, stdout and stderr appended to the run's log. This side resolves
- * what the run needs at its start: the omp, the environment, the extensions of its folder, and for a `worktree`
- * schedule the worktree it runs in.
+ * Resolve the account at firing time. The core runs a native adapter turn, or supervises stock print mode for OMP.
+ * Only an OMP run needs its binary, extensions, credit switch and usage tally.
  */
-export function ompRunLauncher(options: {
+export function scheduleRunLauncher(options: {
+	select: (
+		model: string | null,
+	) => Pick<ResolvedAccountSelection, "accountId" | "backend" | "modelSpec" | "subProvider" | "effort" | "speed">;
 	omp: () => Promise<OmpResolution>;
 	env: () => Promise<NodeJS.ProcessEnv>;
 	/** Extension flags every run gets in its folder (ai-memory's root while memory is on). */
@@ -644,13 +645,32 @@ export function ompRunLauncher(options: {
 	/** A new worktree of `schedule.cwd` for one run, seeded and set up as a worktree tab's; its folder. */
 	worktree?: (schedule: Schedule) => Promise<string>;
 }): RunLauncher {
-	const prepare = async (schedule: Schedule, files: { log: string }) => {
-		const resolution = await options.omp();
-		if (!resolution.ok) throw new Error(resolution.error);
-		const { bin } = resolution.runtime;
+	const prepare = async (schedule: Schedule, files: { log: string; prompt: string }) => {
+		const selection = options.select(schedule.model);
+		const resolution = selection.backend.kind === "omp" ? await options.omp() : undefined;
+		if (resolution && !resolution.ok) throw new Error(resolution.error);
 		// A worktree that cannot be made fails the run before it launches: it may be sent again.
 		const worktree = schedule.worktree && options.worktree ? await options.worktree(schedule) : undefined;
 		const cwd = worktree ?? schedule.cwd;
+		const effort = schedule.thinking ?? selection.effort;
+		if (!resolution) {
+			return {
+				worktree,
+				method: "schedules.launchAgent",
+				params: {
+					...files,
+					cwd,
+					accountId: selection.accountId,
+					backend: selection.backend,
+					model: selection.modelSpec || undefined,
+					subProvider: selection.subProvider,
+					effort,
+					speed: selection.speed,
+					autoApprove: schedule.autoApprove,
+				},
+			};
+		}
+		const { bin } = resolution.runtime;
 		const extensions = (await options.extensionArgs?.(cwd)) ?? [];
 		const creditSpend = options.creditSpend?.();
 		// The run extension that carries the Credit use switch also writes stock's usage tally here as the run ends.
@@ -665,8 +685,8 @@ export function ompRunLauncher(options: {
 			"-p",
 			...extensions,
 			...(creditSpend?.args ?? []),
-			...(schedule.model ? ["--model", schedule.model] : []),
-			...(schedule.thinking ? ["--thinking", schedule.thinking] : []),
+			...(selection.modelSpec ? ["--model", selection.modelSpec] : []),
+			...(effort ? ["--thinking", effort] : []),
 			...(schedule.autoApprove ? ["--yolo"] : []),
 		];
 		const ompEnv: Record<string, string> = {};
@@ -678,29 +698,44 @@ export function ompRunLauncher(options: {
 			...OMP_TELEMETRY_OFF,
 		}))
 			if (value !== undefined) ompEnv[name] = value;
-		return { bin, worktree, cwd, usageFile, ompEnv, args };
+		return {
+			worktree,
+			usageFile,
+			method: "schedules.launch",
+			params: {
+				...files,
+				cwd,
+				accountId: selection.accountId,
+				supervisor: nativeBinPath("momo-core"),
+				file: spawnCommand(bin),
+				args: spawnArgs(bin, args),
+				shell: needsShell(bin),
+				env: ompEnv,
+				header: `$ omp ${args.join(" ")}\n# ${cwd}\n\n`,
+			},
+		};
 	};
 	return async (schedule, files) => {
-		const { bin, worktree, cwd, usageFile, ompEnv, args } = await prepare(schedule, files).catch(error => {
+		const { worktree, usageFile, method, params } = await prepare(schedule, files).catch(error => {
 			throw new RunNotDispatched(error instanceof Error ? error.message : String(error));
 		});
 		const run = `${process.pid}.${++sequence}`;
 		const host = core();
-		const ended = Promise.withResolvers<{ code: number | null; error?: string }>();
+		const ended = Promise.withResolvers<Awaited<RunProcess["done"]>>();
 		// Heard from the tick the request is sent in: the end of a supervisor that could not start comes before the answer.
 		const unsubscribe = [
 			host.on("schedules.launchEnded", data => {
-				const told = data as { run: string; code: number | null; error?: string };
-				if (told.run === run) ended.resolve(told.error === undefined ? { code: told.code } : told);
+				const told = data as Awaited<RunProcess["done"]> & { run: string };
+				if (told.run === run) ended.resolve(told);
 			}),
 			// A core that started after the one the omp was started on holds nothing of it: it ended with its core.
 			host.on("ready", () => {
 				if (host.generation !== home) ended.resolve({ code: null, error: "momo-core exited during the run" });
 			}),
 		];
-		const done = ended.promise.then(async ({ code, error }) => {
+		const done = ended.promise.then(async ({ code, error, ...adapterFacts }) => {
 			for (const off of unsubscribe) off();
-			const { usage, session } = usageFile ? await readRunTally(usageFile) : {};
+			const { usage, session } = usageFile ? await readRunTally(usageFile) : adapterFacts;
 			return {
 				code,
 				...(error === undefined ? {} : { error }),
@@ -709,28 +744,19 @@ export function ompRunLauncher(options: {
 				...(worktree ? { worktree } : {}),
 			};
 		});
-		const started = host.call("schedules.launch", {
-			run,
-			supervisor: nativeBinPath("momo-core"),
-			file: spawnCommand(bin),
-			args: spawnArgs(bin, args),
-			shell: needsShell(bin),
-			env: ompEnv,
-			cwd,
-			log: files.log,
-			prompt: files.prompt,
-			header: `$ omp ${args.join(" ")}\n# ${cwd}\n\n`,
-		});
+		const started = host.call(method, { run, ...params });
 		const home = host.generation;
 		try {
 			await started;
 		} catch (error) {
 			for (const off of unsubscribe) off();
+			if (error instanceof CoreError && error.code === "schedule_not_dispatched")
+				throw new RunNotDispatched(error.message);
 			throw error;
 		}
 		return {
 			stop: () => {
-				host.call("schedules.launchStop", { run }).catch(() => undefined);
+				host.call("schedules.launchStop", { run }, { generation: home }).catch(() => undefined);
 			},
 			done,
 		};

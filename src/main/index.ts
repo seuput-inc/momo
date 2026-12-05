@@ -215,7 +215,7 @@ import { ResourceUsageService } from "./resource-usage";
 import { routinePorts } from "./routines/ports";
 import { writeRuntimeLog } from "./runtime-log";
 import { layoutsToSave } from "./saved-layouts";
-import { ompRunLauncher, ScheduleService } from "./schedules";
+import { ScheduleService, scheduleRunLauncher } from "./schedules";
 import type { SecretBox } from "./secret-files";
 import { whenSessionFree } from "./session-free";
 import { SessionIndex } from "./session-index";
@@ -2506,8 +2506,8 @@ const appStartup = app.whenReady().then(async () => {
 		},
 	);
 	registerGithubAuthIpc(githubAuthService);
-	// A scheduled run starts new agent work: it waits like any while this computer's memory is in danger.
-	const launchScheduledRun = ompRunLauncher({
+	const launchScheduledRun = scheduleRunLauncher({
+		select: model => accountsBridge.scheduleSelection(model),
 		omp: systemOmp,
 		env: async () => ({ ...process.env, ...(await shellSpawnEnv()), ...(await resolveProxyEnvForSpawn()) }),
 		extensionArgs: cwd => aiMemoryService?.extensionArgs(cwd) ?? Promise.resolve([]),

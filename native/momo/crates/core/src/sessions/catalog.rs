@@ -17,6 +17,10 @@ use std::sync::{LazyLock, Mutex};
 
 const JOURNAL: &str = "momo-journal:";
 
+pub(crate) fn journal_ref(backend: BackendId, id: &str) -> String {
+    format!("{JOURNAL}{backend}:{id}")
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Scope {
@@ -234,7 +238,7 @@ fn list(input: List) -> Result<Reply, Fault> {
                 if !audience.native_visible(&header) {
                     continue;
                 }
-                let path = format!("{JOURNAL}{}:{id}", header.backend);
+                let path = journal_ref(header.backend, &id);
                 if let Some(previous) = header.metadata.get("previousPendingId")
                     && matches!(header.backend, BackendId::ProviderCli(_))
                     && crate::agent::journal::is_pending_native_id(previous)
