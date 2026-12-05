@@ -71,6 +71,8 @@ pub(super) struct Entry {
     pub opened_by_device: Option<String>,
     pub former: Option<(String, Vec<String>)>,
     pub session_file: Option<String>,
+    /// A Home open can be travelling to the host while its CLI names this conversation.
+    pub provisional_file: Option<String>,
     /// Execution backend for this tab (`None` defaults to `BackendId::Omp` for backward compatibility).
     pub backend: Option<BackendId>,
     /// Registered account identifier bound to this tab.
@@ -159,6 +161,7 @@ impl Entry {
             opened_by_device: None,
             former: None,
             session_file: None,
+            provisional_file: None,
             backend: None,
             account_id: None,
             model_id: None,
@@ -457,6 +460,22 @@ impl Pool {
         let exact = owner_key(device, session_path);
         if let Some(owner) = self.session_owners.get(&exact) {
             return Some((exact, owner));
+        }
+        if crate::agent::journal::is_pending_native_id(session_path)
+            && let Some(entry) = self.entries.iter().find(|entry| {
+                entry.device.as_deref() == device
+                    && entry.provisional_file.as_deref() == Some(session_path)
+            })
+            && let Some(current) = &entry.session_file
+        {
+            let key = owner_key(device, current);
+            if let Some(owner) = self
+                .session_owners
+                .get(&key)
+                .filter(|owner| owner.tab_id == entry.tab_id)
+            {
+                return Some((key, owner));
+            }
         }
         if device.is_some_and(|d| !d.is_empty()) {
             return None;

@@ -596,6 +596,18 @@ export class WsRouter {
 		if (!device) throw codedError("web_forbidden", "This device is no longer paired");
 		const request = args[0];
 		if (
+			channel === IPC_COMMANDS.SPAWN_TAB &&
+			request &&
+			typeof request === "object" &&
+			"botHome" in request &&
+			request.botHome &&
+			typeof request.botHome === "object" &&
+			"rotate" in request.botHome &&
+			request.botHome.rotate &&
+			!device.grants.includes("extensions-admin")
+		)
+			throw codedError("web_forbidden", "Changing a bot's home requires bot management access.");
+		if (
 			channel === SIDEBAR_PROJECTS_COMMAND &&
 			request &&
 			typeof request === "object" &&
@@ -659,6 +671,7 @@ export class WsRouter {
 		const { registry, windows } = this.#deps;
 		const { device: deviceId, ch: channel, dir } = event;
 		const request = args[0];
+
 		let scheduleReservationId: string | undefined;
 		if (
 			channel === SCHEDULES_COMMAND &&

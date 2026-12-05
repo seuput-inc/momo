@@ -848,6 +848,7 @@ export interface TabsStore {
 		sessionPath?: string;
 		/** Bots UI only. Calls a separate host IPC with just this registry key and the requested path. */
 		localBot?: string;
+		botHome?: { id: string; rotate: boolean };
 		kind?: SessionKind;
 		/** Full agent in the GUI-owned default Work workspace. */
 		work?: boolean;
@@ -1224,11 +1225,14 @@ export const useTabsStore = create<TabsStore>()((set, get) => ({
 				try {
 					result =
 						args?.localBot !== undefined
-							? await window.omp.tabs.openBotChat(args.localBot, args.sessionPath ?? null)
+							? args.botHome
+								? await window.omp.tabs.openBotChat(args.localBot, null, args.botHome.rotate ? "new" : "home")
+								: await window.omp.tabs.openBotChat(args.localBot, args.sessionPath ?? null)
 							: await window.omp.tabs.spawn({
 									// Work and chat tabs run in the default workspace main picks.
 									cwd: args?.work || kind === "chat" ? undefined : cwd || undefined,
 									sessionPath: args?.sessionPath,
+									...(args?.botHome ? { botHome: args.botHome } : {}),
 									kind,
 									...(args?.work ? { defaultWorkspace: true } : {}),
 									...(args?.placeholder ? { placeholder: true } : {}),
@@ -1247,32 +1251,9 @@ export const useTabsStore = create<TabsStore>()((set, get) => ({
 					toast({ variant: "error", message: translate("tabs.newFailed") });
 					return null;
 				}
-				if (result.refusal === "bot-chat-occupied") {
-					toast({ variant: "warning", message: translate("bots.launch.occupied") });
-					return null;
-				}
-				// Cross-kind refusal: the target session file carries a different kind —
-				// no conversion path exists (I2), so surface it and stay put.
-				if (result.tabId === null && result.refusal === "kind-mismatch") {
-					toast({ variant: "error", title: translate("tabs.newFailed"), message: translate("tabs.kindMismatch") });
-					return null;
-				}
-				// A stored session whose folder is gone never resumes there: its transcript opens read-only with Restore (disk
-				// care saved the worktree) or Archive.
-				if (result.tabId === null && result.refusal === "folder-missing" && args?.sessionPath) {
-					const folder = result.folder ?? "";
-					if (args.restoreSaved)
-						toast({
-							variant: "error",
-							title: translate("tabs.newFailed"),
-							message: translate("missingFolder.restoreFailed", { folder }),
-						});
-					useUiStore.getState().openMissingFolder({
-						sessionPath: args.sessionPath,
-						...(device === undefined ? {} : { device }),
-						folder,
-						...(result.saved ? { saved: result.saved } : {}),
-					});
+				if (result.refusal && result.refusal !== "owned") {
+					const { showTabOpenRefusal } = await import("./tab-open-refusal");
+					showTabOpenRefusal(result, args?.sessionPath, device, args?.restoreSaved);
 					return null;
 				}
 				// F-OWN belt guard: the session file is already attached to a tab, so
@@ -1317,6 +1298,7 @@ export const useTabsStore = create<TabsStore>()((set, get) => ({
 					resolvedCwd &&
 					kind === "agent" &&
 					!args?.localBot &&
+					!args?.botHome &&
 					!args?.sessionPath &&
 					!args?.work &&
 					!args?.placeholder

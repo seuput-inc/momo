@@ -538,7 +538,7 @@ impl AgentControl {
             }
         }
         let assignment = if let Some(id) = &owner {
-            let guard = self.bot_moves.lock().await;
+            let guard = self.bot_moves.write().await;
             if self
                 .bots()
                 .of_folder(&caller.cwd)
@@ -812,7 +812,7 @@ impl AgentControl {
             );
         }
         let assignment = if paired_item {
-            let guard = self.bot_moves.lock().await;
+            let guard = self.bot_moves.write().await;
             if !owner
                 .as_deref()
                 .is_some_and(|bot| self.item_assigner(caller, bot))

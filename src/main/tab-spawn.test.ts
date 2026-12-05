@@ -322,6 +322,35 @@ describe("spawnTabForWindow refusal contracts", () => {
 		);
 	});
 
+	it.each([
+		{ backend: { kind: "provider_cli", provider: "codex" } as const, path: "momo-pending-abc" },
+		{
+			backend: { kind: "direct_api", provider: "open_ai" } as const,
+			path: "direct:3f1c2a9e-8b7d-4c6e-9a51-0d2e4f6b8c13",
+		},
+	])("concurrent Home opens share one holder, then reopen the same $path after close", async ({ backend, path }) => {
+		const { deps, acquire, sessionOwner } = harness();
+		const cwd = await realpath(tmpdir());
+		const payload = { cwd, sessionPath: path, backend, resumeHandle: { backend, nativeId: path, cwd } };
+		let held: { tabId: string; winId: number } | null = null;
+		sessionOwner.mockImplementation(session => (session === path ? held : null));
+		acquire.mockImplementation((_cwd, win, tabId, session) => {
+			expect(session).toBe(path);
+			held = { tabId: String(tabId), winId: (win as ClientWindow).webContents.id };
+			return {} as SidecarLike;
+		});
+		const open = (id: number) => spawnTabForWindow({ ...deps, anyWindowViews: true }, fakeWindow(id), payload);
+		const [desktop, mobile] = await Promise.all([open(1), open(-1)]);
+		expect(desktop?.tabId).toBeTruthy();
+		expect(mobile?.tabId).toBe(desktop?.tabId);
+		expect(acquire).toHaveBeenCalledTimes(1);
+		const focused = await open(1);
+		expect(focused?.tabId ?? focused?.ownerTabId).toBe(desktop?.tabId);
+		held = null;
+		expect((await open(1))?.tabId).toBeTruthy();
+		expect(acquire).toHaveBeenCalledTimes(2);
+	});
+
 	it("passes an explicit backend through to acquire", async () => {
 		const { deps, acquire } = harness();
 		const backend = { kind: "provider_cli", provider: "codex" } as const;

@@ -335,6 +335,40 @@ export const methods: Record<string, (params: unknown) => Promise<unknown>> = {
 			throw new Error("The destination session path is unavailable.");
 		return file;
 	},
+	/** Materialize the host's stock Home before its first window or first message. */
+	"sessions.botHome": async params => {
+		if (
+			typeof params !== "object" ||
+			!params ||
+			!("cwd" in params) ||
+			typeof params.cwd !== "string" ||
+			!isAbsolute(params.cwd)
+		)
+			throw new Error("Invalid bot folder");
+		const { SessionManager } = await loadOmpModule<{
+			SessionManager: {
+				getDefaultSessionDir(cwd: string): string;
+				create(cwd: string): {
+					ensureOnDisk(): Promise<void>;
+					getSessionFile(): string;
+					getSessionId(): string;
+					close(): Promise<void>;
+				};
+			};
+		}>("pi-coding-agent/session/session-manager");
+		if ("list" in params && params.list === true) {
+			const { listing, storage } = await stockSessions();
+			const rows = await listing.listSessionsReadOnly(SessionManager.getDefaultSessionDir(params.cwd), storage);
+			return rows.map(({ path, id, modified }) => ({ path, id, modified, cwd: params.cwd }));
+		}
+		const manager = SessionManager.create(params.cwd);
+		try {
+			await manager.ensureOnDisk();
+			return { path: manager.getSessionFile(), id: manager.getSessionId() };
+		} finally {
+			await manager.close();
+		}
+	},
 	/**
 	 * Move a stored session (no live tab holds it) to another project folder:
 	 * stock `SessionManager.moveTo`, the same relocation `/move` runs, artifacts

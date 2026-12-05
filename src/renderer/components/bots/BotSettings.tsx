@@ -70,8 +70,7 @@ import { ModelValueSelect } from "../settings/ModelValueSelect";
 import { exportBot } from "./BotActionsMenu";
 import { BotAvatar } from "./BotAvatar";
 import { BotConnectorsSection } from "./BotConnectors";
-import { openBotChat, openBotDialog } from "./bot-launch";
-import { botChatHome } from "./bot-view";
+import { openBotDialog, openBotHome } from "./bot-launch";
 
 type Page = "root" | "soul" | "memory" | "access";
 
@@ -402,7 +401,7 @@ function BotSettingsRoot({
 					description={t("bots.settings.skillsHint")}
 					leading={<BookOpen aria-hidden className="size-4 text-(--sc-text-muted)" />}
 					onClick={() =>
-						void openBotChat(bot, botChatHome(bot))
+						void openBotHome(bot)
 							.then(tab => {
 								if (tab) useUiStore.getState().openSettings("tools:skills");
 							})

@@ -13,6 +13,7 @@ import { resetSnapshotsForTest, snapshots } from "../../../lib/snapshot-cache";
 import { listedBots, useBotsStore } from "../../../stores/bots";
 import { useBotsView } from "../../../stores/bots-view";
 import { useRemoteStore } from "../../../stores/remote";
+import { useTabsStore } from "../../../stores/tabs";
 import { useToastStore } from "../../../stores/toast";
 import { BotDialogs } from "../../bots/BotDialogs";
 import { openBotDialog, useBotDialogs } from "../../bots/bot-launch";
@@ -125,6 +126,35 @@ afterEach(async () => {
 });
 
 describe("SidebarBots", () => {
+	it.each([false, true])("requests the same host-owned Home after switching and closing, mobile=%s", async mobile => {
+		const web = await import("../../../web/runtime");
+		const surface = vi.spyOn(web, "webRuntime");
+		if (mobile) surface.mockReturnValue({} as ReturnType<typeof web.webRuntime>);
+		const target = bot("ada", "Ada", { home: null });
+		useBotsStore.setState({ state: { bots: [target], items: [] } });
+		const open = vi.spyOn(useTabsStore.getState(), "openTab").mockResolvedValue("same");
+		try {
+			await render([entry(target, botFacts(target, [], 0))]);
+			const row = container.querySelector('[data-bot-row="ada"]');
+			await click(row);
+			useTabsStore.setState({ activeTabId: "elsewhere" });
+			await click(row);
+			useTabsStore.setState({ tabs: [] });
+			await click(row);
+			expect(open.mock.calls.map(([arg]) => arg)).toEqual(
+				Array(3).fill({
+					cwd: target.folder,
+					botHome: { id: "ada", rotate: false },
+					...(mobile ? {} : { localBot: "ada" }),
+				}),
+			);
+		} finally {
+			open.mockRestore();
+			surface.mockRestore();
+			useTabsStore.setState({ activeTabId: null });
+		}
+	});
+
 	it("says each bot's second line, unfolds its chats and sorts by name on request", async () => {
 		const zed = bot("z", "Zed", { specialty: "Reviews pull requests." });
 		const ada = bot("a", "Ada", { paused: true });

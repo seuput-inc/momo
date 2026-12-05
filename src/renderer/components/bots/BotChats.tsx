@@ -19,7 +19,7 @@ import { sessionRuntimeStore } from "../../stores/session-runtime-context";
 import { useTabsStore } from "../../stores/tabs";
 import { toast, toastError } from "../../stores/toast";
 import { Badge, Button, ConfirmDialog, EmptyState, Input, ListRow, MenuButton, SearchField, TimeAgo } from "../common";
-import { openBotChat } from "./bot-launch";
+import { openBotChat, openBotHome } from "./bot-launch";
 import { botChatHome } from "./bot-view";
 
 function isChatBusy(sessionPath: string, device: string | undefined): boolean {
@@ -70,7 +70,7 @@ export function BotChats({ bot }: { bot: Bot }) {
 				<Button
 					data-bot-new-chat
 					icon={<MessageSquarePlus />}
-					onClick={() => void openBotChat(bot, null).catch(() => {})}
+					onClick={() => void openBotHome(bot, undefined, true).catch(() => {})}
 					size="sm"
 					variant="secondary"
 				>

@@ -2987,6 +2987,49 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 			spawnTabForWindow({ ...agentSpawnDeps, anyWindowViews: true }, win, { cwd, sessionPath, kind: "agent" }),
 	});
 
+	async function openHome(
+		win: ClientWindow,
+		id: string,
+		newChat: boolean,
+		device?: string,
+		dedicated = false,
+		session?: string,
+	) {
+		const home = await agentControl.bots({
+			action: "homeChat",
+			id,
+			newChat,
+			...(device ? { device } : {}),
+			...(session ? { session } : {}),
+		});
+		if (!home?.path || !home.cwd || win.isDestroyed()) return null;
+		const options = { ...agentSpawnDeps, anyWindowViews: true };
+		if (
+			dedicated &&
+			!home.resumeHandle &&
+			!isNativeSessionId(home.path) &&
+			!deps.hostedTabs.holdsOrOpensSession(home.path)
+		) {
+			const owner = sidecarPool.sessionOwner(home.path);
+			if (!owner || sidecarPool.sidecarOf(owner.tabId)?.status === "asleep") {
+				const opened = await openBotChat(win, { botId: id, sessionPath: home.path });
+				if (opened?.refusal !== "bot-chat-occupied") return opened;
+				const raced = sidecarPool.sessionOwner(home.path);
+				if (!raced || raced.tabId === owner?.tabId || sidecarPool.sidecarOf(raced.tabId)?.status === "asleep")
+					return opened;
+			}
+		}
+		const opened = await spawnTabForWindow(options, win, {
+			cwd: home.cwd,
+			kind: "agent",
+			sessionPath: home.path,
+			device,
+			backend: home.resumeHandle?.backend,
+			resumeHandle: home.resumeHandle ?? undefined,
+		});
+		return opened?.refusal === "folder-missing" ? { ...opened, sessionPath: home.path } : opened;
+	}
+
 	bindCorePort("tabs.ipcPort", {
 		// Spawn a background tab. Null when its sidecar cannot be created; the renderer decides
 		// whether to activate it (SET_ACTIVE_TAB) — spawn itself never switches.
@@ -3002,6 +3045,11 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 			const payload = call.args?.[0] as IpcSpawnTabPayload;
 			const win = caller.win;
 			if (!win) return null;
+			if (payload?.botHome) {
+				const { id, rotate } = payload.botHome;
+				if (typeof id !== "string" || typeof rotate !== "boolean") return null;
+				return openHome(win, id, rotate, deviceOf(payload.device), false, payload.sessionPath);
+			}
 			return spawnTabForWindow(
 				{
 					sidecarPool: deps.sidecarPool,
@@ -3115,7 +3163,32 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 			const held = hostedSessions().some(session => session.sessionPath === payload.sessionPath);
 			return held ? ({ tabId: "", winId: 0, hosted: true } satisfies IpcSessionOwner) : null;
 		},
-		openBotChat: (call: CoreIpcPortCall) => openBotChat(callerFromPort(call).browserWindow, call.args?.[0]),
+		openBotChat: (call: CoreIpcPortCall) => {
+			const win = callerFromPort(call).browserWindow;
+			const payload = call.args?.[0];
+			if (
+				win &&
+				payload &&
+				typeof payload === "object" &&
+				"home" in payload &&
+				(payload.home === "home" || payload.home === "new") &&
+				"botId" in payload &&
+				typeof payload.botId === "string"
+			)
+				return openHome(win, payload.botId, payload.home === "new", undefined, true);
+			if (
+				win &&
+				payload &&
+				typeof payload === "object" &&
+				"botId" in payload &&
+				typeof payload.botId === "string" &&
+				"sessionPath" in payload &&
+				typeof payload.sessionPath === "string" &&
+				isNativeSessionId(payload.sessionPath)
+			)
+				return openHome(win, payload.botId, false, undefined, true, payload.sessionPath);
+			return openBotChat(win, payload);
+		},
 	});
 
 	// `sessions:summaries`, `sessions:remote-opened`, `sessions:held`, `sessions:search`, and `sessions:messages`

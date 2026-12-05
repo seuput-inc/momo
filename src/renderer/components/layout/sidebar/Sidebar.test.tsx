@@ -2637,10 +2637,12 @@ describe("Sidebar menus and pinned ordering", () => {
 
 		omp.tabs.spawn.mockResolvedValueOnce({ tabId: null, refusal: "folder-missing", folder: "/work/alpha" } as never);
 		await fire(rowButton("Session /work/alpha/one"), "onClick");
-		expect(useUiStore.getState().missingFolder).toEqual({
-			sessionPath: "/work/alpha/one.jsonl",
-			folder: "/work/alpha",
-		});
+		await vi.waitFor(() =>
+			expect(useUiStore.getState().missingFolder).toEqual({
+				sessionPath: "/work/alpha/one.jsonl",
+				folder: "/work/alpha",
+			}),
+		);
 		expect(useToastStore.getState().toasts).toEqual([]);
 	});
 
@@ -4847,9 +4849,8 @@ describe("Sidebar device sections", () => {
 			],
 			activeTabId: "t-bot",
 		});
-		// Even if main would refuse a fresh bot-chat open as occupied, clicking an already-open live
-		// tab in THIS window focuses it directly without invoking openBotChat or showing an error toast.
-		omp.tabs.openBotChat.mockResolvedValue({ tabId: null, refusal: "bot-chat-occupied" });
+		// The host resolves Home against its current record, even when this window already owns it.
+		omp.tabs.openBotChat.mockResolvedValue({ tabId: null, refusal: "owned", ownerTabId: "t-bot" });
 		await mount(<Sidebar />);
 
 		const botRow = container.querySelector('[data-bot-row="ada"]');
@@ -4863,7 +4864,8 @@ describe("Sidebar device sections", () => {
 		await fire(botRow, "onClick");
 		expect(useUiStore.getState().destination).toBe("session");
 		expect(useTabsStore.getState().activeTabId).toBe("t-bot");
-		expect(omp.tabs.openBotChat).not.toHaveBeenCalled();
+		expect(omp.tabs.openBotChat).toHaveBeenLastCalledWith("ada", null, "home");
+		expect(omp.tabs.spawn).not.toHaveBeenCalled();
 		expect(useToastStore.getState().toasts).toEqual([]);
 
 		// Background bot chat (active is t-other) -> Bots page -> click Ada bot row -> exits Bots, switches to t-bot.
@@ -4875,7 +4877,8 @@ describe("Sidebar device sections", () => {
 		await fire(botRow, "onClick");
 		expect(useUiStore.getState().destination).toBe("session");
 		expect(useTabsStore.getState().activeTabId).toBe("t-bot");
-		expect(omp.tabs.openBotChat).not.toHaveBeenCalled();
+		expect(omp.tabs.openBotChat).toHaveBeenLastCalledWith("ada", null, "home");
+		expect(omp.tabs.spawn).not.toHaveBeenCalled();
 		expect(useToastStore.getState().toasts).toEqual([]);
 	});
 

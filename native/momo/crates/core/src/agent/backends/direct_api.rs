@@ -1853,7 +1853,7 @@ fn new_journal_uuid_v4_with(
     ))
 }
 
-fn new_journal_uuid_v4() -> Result<String, AgentError> {
+pub(crate) fn new_journal_uuid_v4() -> Result<String, AgentError> {
     new_journal_uuid_v4_with(crate::sys::random)
 }
 

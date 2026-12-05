@@ -2606,6 +2606,10 @@ impl AgentAdapter for CodexCliAdapter {
                 spec.resume.as_ref().map(|h| h.native_id.as_str()),
             )
             .with_account(spec.account_id.clone());
+            // The pending id belongs to Momo's journal until Codex starts its first thread.
+            let pending = spec
+                .resume
+                .take_if(|h| crate::agent::journal::is_pending_native_id(&h.native_id));
             let runtime = Arc::new(CodexSessionRuntime::new(
                 spec,
                 binary,
@@ -2680,7 +2684,7 @@ impl AgentAdapter for CodexCliAdapter {
             if let Some(child_pid) = pid {
                 session = session.with_pid(child_pid);
             }
-            if let Some(handle) = handle {
+            if let Some(handle) = handle.or(pending) {
                 session.set_resume_handle(handle);
             }
             sessions

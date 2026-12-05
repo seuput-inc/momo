@@ -37,7 +37,7 @@ import {
 	WorkingArc,
 } from "../../common";
 import { BotAvatar } from "../BotAvatar";
-import { openBotChat, openBotDialog } from "../bot-launch";
+import { openBotDialog, openBotHome } from "../bot-launch";
 import { useBotPage } from "../bot-page";
 import { ItemsPane } from "../items/ItemsPane";
 import { GroupFaces, roomBots } from "./room-faces";
@@ -236,11 +236,7 @@ function RoomChat({ room, members }: { room: Room; members: readonly Bot[] }) {
 									? t("bots.groups.needsApproval", { name: bot.name })
 									: t("bots.groups.needsAnswer", { name: bot.name })}
 							</span>
-							<Button
-								onClick={() => void openBotChat(bot, bot.home).catch(() => {})}
-								size="sm"
-								variant="secondary"
-							>
+							<Button onClick={() => void openBotHome(bot).catch(() => {})} size="sm" variant="secondary">
 								{t("bots.needs.open")}
 							</Button>
 						</div>

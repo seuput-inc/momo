@@ -573,7 +573,7 @@ describe("tabs store switch", () => {
 		omp.tabs.openBotChat.mockResolvedValueOnce({ tabId: "bot-tab", cwd: "/bot" });
 		const bot = { id: "bot", folder: "/caller" };
 		expect(await openBotChat(bot, null)).toBe("bot-tab");
-		expect(omp.tabs.openBotChat).toHaveBeenCalledWith("bot", null);
+		expect(omp.tabs.openBotChat).toHaveBeenCalledWith("bot", null, "home");
 		expect(useTabsStore.getState().tabs.find(tab => tab.id === "bot-tab")?.cwd).toBe("/bot");
 		await useTabsStore.getState().switchTab("t1");
 		// A session NOT held in this window (e.g. held in another window or external omp) surfaces occupied

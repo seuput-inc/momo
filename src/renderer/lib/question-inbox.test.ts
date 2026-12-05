@@ -377,7 +377,7 @@ describe("openQuestionInChat", () => {
 
 		await openQuestionInChat({ ...botUnsavedRow, localTabId: "t-shared-bot-unsaved" });
 		expect(openBotChatIpc).toHaveBeenCalledTimes(1);
-		expect(openBotChatIpc).toHaveBeenCalledWith(tmpBot.id, null);
+		expect(openBotChatIpc).toHaveBeenCalledWith(tmpBot.id, null, "home");
 		expect(setActiveIpc).not.toHaveBeenCalled();
 		expect(useTabsStore.getState().activeTabId).toBe("t-other");
 		expect(useUiStore.getState().destination).toBe("questions");
@@ -428,7 +428,7 @@ describe("openQuestionInChat", () => {
 
 		await openQuestionInChat({ ...unloadedBotRow, localTabId: "t-shared-bot-unsaved" });
 		expect(openBotChatIpc).toHaveBeenCalledTimes(1);
-		expect(openBotChatIpc).toHaveBeenCalledWith(tmpBot.id, null);
+		expect(openBotChatIpc).toHaveBeenCalledWith(tmpBot.id, null, "home");
 		expect(setActiveIpc).not.toHaveBeenCalled();
 		expect(useTabsStore.getState().activeTabId).toBe("t-other");
 		expect(useUiStore.getState().destination).toBe("questions");

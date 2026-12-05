@@ -678,6 +678,8 @@ const BOT_ACTIONS: &[&str] = &[
     "resume",
     "set",
     "rename",
+    "chat",
+    "new-chat",
     "look-around",
     "hand",
 ];
@@ -688,6 +690,7 @@ fn build_bot(p: &Parsed) -> Result<Built, String> {
     let shape = match action {
         "create" => action_shape(p, "bot", &["NAME"], &["folder", "model"]),
         "list" => action_shape(p, "bot", &[], &[]),
+        "chat" => action_shape(p, "bot", &["BOT"], &["chat"]),
         "set" => action_shape(
             p,
             "bot",
@@ -715,7 +718,16 @@ fn build_bot(p: &Parsed) -> Result<Built, String> {
     };
     shape?;
     let mut a = Map::new();
-    a.insert("action".into(), action.replace('-', "_").into());
+    let name = if action == "chat" {
+        match p.str("chat").unwrap_or("home") {
+            "home" => "home_chat".into(),
+            "new" => "new_chat".into(),
+            _ => return Err("--chat must be home or new".into()),
+        }
+    } else {
+        action.replace('-', "_")
+    };
+    a.insert("action".into(), name.into());
     if let Some(first) = p.pos(1) {
         let key = if action == "create" { "name" } else { "bot" };
         a.insert(key.into(), first.into());
@@ -1387,9 +1399,10 @@ pub static SPECS: &[Spec] = &[
     },
     Spec {
         name: "bot",
-        usage: "bot ACTION [ARGS]; ACTION is create NAME [--folder F] [--model M] | list | pause BOT | resume BOT | set BOT [--model M] [--auto-approve | --no-auto-approve] [--stale-days N] [--reach DEVICE]... | rename BOT NAME | look-around BOT on|off [--every every-4h|every-2h|twice-daily|mornings] [--every-day] [--focus TEXT] | hand BOT SESSION TEXT|-|--text-file PATH|-",
+        usage: "bot ACTION [ARGS]; ACTION is chat BOT [--chat home|new] | new-chat BOT | create NAME [--folder F] [--model M] | list | pause BOT | resume BOT | set BOT [--model M] [--auto-approve | --no-auto-approve] [--stale-days N] [--reach DEVICE]... | rename BOT NAME | look-around BOT on|off [--every every-4h|every-2h|twice-daily|mornings] [--every-day] [--focus TEXT] | hand BOT SESSION TEXT|-|--text-file PATH|-",
         summary: "Bots: a folder whose sessions are its chats (momo_bot). --model \"\" clears it, --stale-days 0 is never.",
         flags: &[
+            ("chat", S),
             ("folder", S),
             ("model", S),
             ("auto-approve", B),
@@ -2050,6 +2063,18 @@ mod tests {
                 ),
             ),
             (
+                &["bot", "chat", "Ada"],
+                tool("momo_bot", json!({"action":"home_chat","bot":"Ada"})),
+            ),
+            (
+                &["bot", "chat", "Ada", "--chat", "new"],
+                tool("momo_bot", json!({"action":"new_chat","bot":"Ada"})),
+            ),
+            (
+                &["bot", "new-chat", "Ada"],
+                tool("momo_bot", json!({"action":"new_chat","bot":"Ada"})),
+            ),
+            (
                 &["bot", "list"],
                 tool("momo_bot", json!({ "action": "list" })),
             ),
@@ -2458,7 +2483,7 @@ mod tests {
             (
                 &["bot", "explode"],
                 Some(
-                    "--action is one of create, list, pause, resume, set, rename, look-around, hand",
+                    "--action is one of create, list, pause, resume, set, rename, chat, new-chat, look-around, hand",
                 ),
             ),
             (&["bot", "hand", "Ops", "s"], Some("bot hand needs TEXT")),

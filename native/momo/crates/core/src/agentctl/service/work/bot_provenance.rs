@@ -65,7 +65,7 @@ impl AgentControl {
         tab: &ControlTab,
         path: &str,
     ) -> bool {
-        let _assignment = self.bot_moves.lock().await;
+        let _assignment = self.bot_moves.write().await;
         let state = self.host.state();
         if !state.tabs.iter().any(|now| {
             now.tab_id == tab.tab_id

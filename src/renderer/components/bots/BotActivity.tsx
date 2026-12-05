@@ -79,9 +79,8 @@ import { BotAvatar } from "./BotAvatar";
 import { BotLineText } from "./BotLineText";
 import { useBotHostName } from "./BotOwner";
 import { type BotAutomation, botAutomations, turnedOffAfterFailures, useSchedulesOf } from "./bot-automations";
-import { type LaunchStep, openBotChat, retryKickoff, useBotLaunch } from "./bot-launch";
+import { type LaunchStep, openBotHome, retryKickoff, useBotLaunch } from "./bot-launch";
 import { botPageKey, openBotPage } from "./bot-page";
-import { botChatHome } from "./bot-view";
 import { ItemInspector } from "./items/ItemInspector";
 import { ItemStatusIcon, itemLive } from "./items/ItemStatusIcon";
 import { questionLine } from "./items/item-model";
@@ -439,7 +438,7 @@ function Suggestions({ bot }: { bot: Bot }) {
 	const on = bot.lookSetting?.on ?? bot.lookAround !== null;
 	const act = (item: BotSuggestion, how: "start" | "dismiss") =>
 		void command({ action: "suggestion", id: bot.id, suggestion: item.id, act: how })
-			.then(() => (how === "start" ? openBotChat(bot, botChatHome(bot), item.ask) : undefined))
+			.then(() => (how === "start" ? openBotHome(bot, item.ask) : undefined))
 			.catch((error: unknown) => toastError({ title: t("bots.suggestions.failed"), error }));
 	const lookNow = () => {
 		if (bot.lookAround)
@@ -612,10 +611,7 @@ function Automations({ bot, inspector = false }: { bot: Bot; inspector?: boolean
 	const startDraft = () => {
 		const text = t("bots.automations.draft");
 		if (inspector && tabId) handToTab(tabId, { text, mode: "append" });
-		else
-			void openBotChat(bot, botChatHome(bot), text).catch(error =>
-				toastError({ title: t("bots.automations.failed"), error }),
-			);
+		else void openBotHome(bot, text).catch(error => toastError({ title: t("bots.automations.failed"), error }));
 	};
 	const add = <IconButton icon={<Plus />} label={t("bots.automations.new")} onClick={startDraft} size="sm" />;
 	const Section = inspector ? "details" : "section";
