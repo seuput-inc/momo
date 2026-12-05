@@ -21,7 +21,7 @@ import { exitApp } from "./harness";
 import { survivors } from "./process-tree";
 import { field, realOmpProfile, spentIn } from "./real-omp";
 
-// Explicit opt-in (OMP_GUI_REAL_WORK=1): these audits spend model tokens on the user's `smol` role in a private
+// Explicit opt-in (MOMO_REAL_WORK=1): these audits spend model tokens on the user's `smol` role in a private
 // disposable agent dir (config.yml and agent.db copied, 0700), a temp git repository and a local bare remote.
 // Ordinary runs never call a model. Fan-out and the release need the fake omp.
 //
@@ -80,7 +80,7 @@ async function seededProfile() {
 async function launch(desktop: string, env: Record<string, string>, project?: string) {
 	const app = await electron.launch({
 		args: [
-			path.resolve(process.env.OMP_GUI_E2E_OUT ?? "out", "main/index.js"),
+			path.resolve(process.env.MOMO_E2E_OUT ?? "out", "main/index.js"),
 			...(project ? [project] : []),
 			`--user-data-dir=${desktop}`,
 		],
@@ -93,9 +93,9 @@ async function launch(desktop: string, env: Record<string, string>, project?: st
 }
 
 test("real omp autopilot: two cycles in a new worktree, guarded, local only, then a push-level cycle", async () => {
-	test.skip(process.env.OMP_GUI_REAL_WORK !== "1", "Opt-in model audit");
+	test.skip(process.env.MOMO_REAL_WORK !== "1", "Opt-in model audit");
 	test.setTimeout(2_400_000);
-	const evidenceDir = process.env.OMP_GUI_REAL_WORK_ARTIFACTS ?? path.join(baseTemp(), "momo-real-autopilot");
+	const evidenceDir = process.env.MOMO_REAL_WORK_ARTIFACTS ?? path.join(baseTemp(), "momo-real-autopilot");
 	await fs.mkdir(evidenceDir, { recursive: true });
 	const { profile, project, desktop, env, remote } = await seededProfile();
 	const remoteBefore = refs(remote, "refs/heads");
@@ -268,9 +268,9 @@ function expectArmed(held: Permissions): void {
 }
 
 test("real omp autopilot: yolo and the tool set are held only while the run lives, across a SIGKILL too", async () => {
-	test.skip(process.env.OMP_GUI_REAL_WORK !== "1", "Opt-in model audit");
+	test.skip(process.env.MOMO_REAL_WORK !== "1", "Opt-in model audit");
 	test.setTimeout(2_400_000);
-	const evidenceDir = process.env.OMP_GUI_REAL_WORK_ARTIFACTS ?? path.join(baseTemp(), "momo-real-autopilot");
+	const evidenceDir = process.env.MOMO_REAL_WORK_ARTIFACTS ?? path.join(baseTemp(), "momo-real-autopilot");
 	await fs.mkdir(evidenceDir, { recursive: true });
 	const { profile, project, desktop, agent, env } = await seededProfile();
 	const configPath = path.join(agent, "config.yml");
@@ -382,9 +382,9 @@ test("real omp autopilot: yolo and the tool set are held only while the run live
 });
 
 test("real omp autopilot guide: Start's guide is one request on the smol role, with a Release section from the project's facts, and its cost", async () => {
-	test.skip(process.env.OMP_GUI_REAL_WORK !== "1", "Opt-in model audit");
+	test.skip(process.env.MOMO_REAL_WORK !== "1", "Opt-in model audit");
 	test.setTimeout(300_000);
-	const evidenceDir = process.env.OMP_GUI_REAL_WORK_ARTIFACTS ?? path.join(baseTemp(), "momo-real-autopilot");
+	const evidenceDir = process.env.MOMO_REAL_WORK_ARTIFACTS ?? path.join(baseTemp(), "momo-real-autopilot");
 	await fs.mkdir(evidenceDir, { recursive: true });
 	const { profile, project, desktop, agent, env } = await seededProfile();
 	const { app, page } = await launch(desktop, env, project);

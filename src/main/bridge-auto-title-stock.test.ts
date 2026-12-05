@@ -145,7 +145,7 @@ function run(config: string, options: { replyLanguage?: string; titleSystem?: st
 			OMP_PROFILE: "",
 			PI_PROFILE: "",
 			OPENAI_API_KEY: "probe-not-a-real-key",
-			OMP_GUI_REPLY_LANGUAGE: options.replyLanguage,
+			MOMO_REPLY_LANGUAGE: options.replyLanguage,
 		};
 		for (const key of ["ANTHROPIC_API_KEY", "ANTHROPIC_OAUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"])
 			Reflect.deleteProperty(env, key);

@@ -18,8 +18,8 @@ import {
 import { screenshotBitmap } from "./screenshot-bitmap";
 
 // What a Windows user sees when Momo opens: the packaged app (dist/win-unpacked, which release.yml's win job
-// has just packaged; OMP_GUI_E2E_EXE points at another Momo.exe, e.g. an installed release), NOT headless
-// (OMP_GUI_HEADLESS=1 makes every window transparent and would hide a blank one), on a profile with the stock
+// has just packaged; MOMO_E2E_EXE points at another Momo.exe, e.g. an installed release), NOT headless
+// (MOMO_HEADLESS=1 makes every window transparent and would hide a blank one), on a profile with the stock
 // pref defaults and no startup folder. The window must be shown on screen, the renderer must have mounted the app
 // with no error, and the screen pixels inside the window must not be one flat color: a Mica window shown
 // maximized stayed blank (black with a GPU, white on the runner) while the renderer had drawn the app. Screen and
@@ -159,10 +159,10 @@ type QuitPath = "quit" | "update";
 
 /**
  * Every named pipe libuv made (`\Device\NamedPipe\uv\<ptr>-<creator pid>`) and who holds it, then every file and pipe
- * ai-memory's service processes hold (Sysinternals Handle; CI's win-e2e sets OMP_GUI_HANDLE_EXE).
+ * ai-memory's service processes hold (Sysinternals Handle; CI's win-e2e sets MOMO_HANDLE_EXE).
  */
 function handleReport(service: WinProcess[]): string | null {
-	const handle = process.env.OMP_GUI_HANDLE_EXE;
+	const handle = process.env.MOMO_HANDLE_EXE;
 	if (!handle) return null;
 	const run = (args: string[]) => {
 		try {
@@ -308,7 +308,7 @@ async function withPackagedApp(
 	body: (launched: Launched, info: TestInfo) => Promise<void>,
 ): Promise<void> {
 	const info = test.info();
-	const override = process.env.OMP_GUI_E2E_EXE;
+	const override = process.env.MOMO_E2E_EXE;
 	const unpacked = path.resolve("dist/win-unpacked/Momo.exe");
 	const executable = override || (existsSync(unpacked) ? unpacked : null);
 	const profile = await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-first-launch-"));
@@ -323,10 +323,10 @@ async function withPackagedApp(
 		PI_CONFIG_DIR: path.relative(os.homedir(), profile),
 		OMP_PROFILE: "",
 		PI_PROFILE: "",
-		OMP_GUI_OMP: await fixtureOmp(profile),
+		MOMO_OMP: await fixtureOmp(profile),
 	});
 	// A real launch: shown, opaque, focusable, with its tray.
-	for (const key of ["OMP_GUI_HEADLESS", "ELECTRON_RUN_AS_NODE", "ELECTRON_RENDERER_URL"]) {
+	for (const key of ["MOMO_HEADLESS", "ELECTRON_RUN_AS_NODE", "ELECTRON_RENDERER_URL"]) {
 		Reflect.deleteProperty(env, key);
 	}
 	// ai-memory's service is global to the user: one this test's app started is stopped again at the end, so the next
@@ -344,7 +344,7 @@ async function withPackagedApp(
 		const launchedApp = await electron.launch({
 			...(executable ? { executablePath: executable } : {}),
 			args: [
-				...(executable ? [] : [path.resolve(process.env.OMP_GUI_E2E_OUT ?? "out", "main/index.js")]),
+				...(executable ? [] : [path.resolve(process.env.MOMO_E2E_OUT ?? "out", "main/index.js")]),
 				`--user-data-dir=${userData}`,
 			],
 			env,

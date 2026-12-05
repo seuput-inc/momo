@@ -1,7 +1,7 @@
 /**
  * A turn that ends in a transient error once stock's own retries are spent is retried by main on a
  * backoff (30 s, 2 min, 10 min; src/main/turn-resume.ts), on the fake omp. The fake answers
- * `fixture network error` with a dropped connection stock gave up on; `OMP_GUI_RETRY_DELAYS_MS` shortens
+ * `fixture network error` with a dropped connection stock gave up on; `MOMO_RETRY_DELAYS_MS` shortens
  * the waits so the retry fires inside the test and the turn recovers. The countdown card, Cancel, Retry now
  * and the cases that schedule nothing are unit-tested (TurnErrorNotice.test.tsx, turn-resume.test.ts).
  */
@@ -37,9 +37,9 @@ async function makeProfile(language: Language, delays: string): Promise<Profile>
 		PI_CONFIG_DIR: path.relative(os.homedir(), root),
 		OMP_PROFILE: "",
 		PI_PROFILE: "",
-		OMP_GUI_OMP: await fixtureOmp(root),
-		OMP_GUI_TEST_SESSION_FILES: "1",
-		OMP_GUI_RETRY_DELAYS_MS: delays,
+		MOMO_OMP: await fixtureOmp(root),
+		MOMO_TEST_SESSION_FILES: "1",
+		MOMO_RETRY_DELAYS_MS: delays,
 	});
 	Reflect.deleteProperty(env, "ELECTRON_RUN_AS_NODE");
 	return { root, desktop, env };
@@ -47,7 +47,7 @@ async function makeProfile(language: Language, delays: string): Promise<Profile>
 
 async function launch(profile: Profile): Promise<{ app: ElectronApplication; page: Page }> {
 	const app = await electron.launch({
-		args: [path.resolve(process.env.OMP_GUI_E2E_OUT ?? "out", "main/index.js"), `--user-data-dir=${profile.desktop}`],
+		args: [path.resolve(process.env.MOMO_E2E_OUT ?? "out", "main/index.js"), `--user-data-dir=${profile.desktop}`],
 		env: profile.env,
 	});
 	const page = await app.firstWindow();
@@ -125,7 +125,7 @@ test("a socket closed mid-reply that stock's own retries could not clear continu
 test("a failed lookup while the computer reads online waits for the connection instead of failing", async () => {
 	test.setTimeout(120_000);
 	const profile = await makeProfile("en", "4000,4000,4000");
-	profile.env.OMP_GUI_TEST_UNREACHABLE = "1";
+	profile.env.MOMO_TEST_UNREACHABLE = "1";
 	let current: ElectronApplication | undefined;
 	try {
 		const { app, page } = await launch(profile);
@@ -151,7 +151,7 @@ test("a failed lookup while the computer reads online waits for the connection i
 test("a refused connection while the computer reads online waits for the connection instead of retrying", async () => {
 	test.setTimeout(120_000);
 	const profile = await makeProfile("en", "4000,4000,4000");
-	profile.env.OMP_GUI_TEST_UNREACHABLE = "1";
+	profile.env.MOMO_TEST_UNREACHABLE = "1";
 	let current: ElectronApplication | undefined;
 	try {
 		const { app, page } = await launch(profile);
@@ -173,7 +173,7 @@ test("a refused connection while the computer reads online waits for the connect
 test("a turn stock gave up on at a rate limit is tried again by itself once the limit is expected gone", async () => {
 	test.setTimeout(120_000);
 	const profile = await makeProfile("en", "4000,4000,4000");
-	Object.assign(profile.env, { OMP_GUI_TEST_RETRY_AFTER_MS: "6000", OMP_GUI_TEST_USAGE_RESET_MS: "4000" });
+	Object.assign(profile.env, { MOMO_TEST_RETRY_AFTER_MS: "6000", MOMO_TEST_USAGE_RESET_MS: "4000" });
 	let current: ElectronApplication | undefined;
 	try {
 		const { app, page } = await launch(profile);

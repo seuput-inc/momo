@@ -31,7 +31,7 @@ fn port(
     Ok(Some(port))
 }
 
-const DEBUG_PORT_ENV: &str = "OMP_GUI_TEST_WEBVIEW2_DEBUG_PORT";
+const DEBUG_PORT_ENV: &str = "MOMO_TEST_WEBVIEW2_DEBUG_PORT";
 
 fn debug_port(requested: Option<&str>) -> Result<Option<u16>, String> {
     let Some(requested) = requested else {
@@ -105,9 +105,9 @@ pub fn install(
     user_data: &Path,
 ) -> Result<tauri::Builder<tauri::Wry>, String> {
     debug_port(std::env::var(DEBUG_PORT_ENV).ok().as_deref())?;
-    let requested = std::env::var("OMP_GUI_TEST_WEBDRIVER_PORT").ok();
-    let inspect = std::env::var("OMP_GUI_TEST_NODE_INSPECT").ok();
-    let profile = std::env::var_os("OMP_GUI_TEST_USER_DATA_DIR");
+    let requested = std::env::var("MOMO_TEST_WEBDRIVER_PORT").ok();
+    let inspect = std::env::var("MOMO_TEST_NODE_INSPECT").ok();
+    let profile = std::env::var_os("MOMO_TEST_USER_DATA_DIR");
     match port(
         requested.as_deref(),
         inspect.as_deref(),
@@ -124,7 +124,7 @@ pub fn install(
 pub fn probe_edit_menu(app: tauri::AppHandle, profile: &Path) {
     if std::env::var("RUNNER_ENVIRONMENT").as_deref() != Ok("github-hosted")
         || std::env::var("MOMO_TEST_EDIT_MENU").as_deref() != Ok("1")
-        || std::env::var_os("OMP_GUI_TEST_USER_DATA_DIR").as_deref() != Some(profile.as_os_str())
+        || std::env::var_os("MOMO_TEST_USER_DATA_DIR").as_deref() != Some(profile.as_os_str())
     {
         return;
     }

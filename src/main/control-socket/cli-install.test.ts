@@ -108,11 +108,11 @@ describe("installCliLaunchers", () => {
 
 	it("does not touch Bun's bin folder in a headless launch or when it is absent", async () => {
 		const headless = setup(true);
-		headless.env.OMP_GUI_HEADLESS = "1";
+		headless.env.MOMO_HEADLESS = "1";
 		await installCliLaunchers(headless.options);
 		expect(existsSync(join(headless.bunBin, "momo"))).toBe(false);
 		rmSync(headless.bunBin, { recursive: true });
-		headless.env.OMP_GUI_HEADLESS = "0";
+		headless.env.MOMO_HEADLESS = "0";
 		expect(await installCliLaunchers(headless.options)).toEqual([headless.appBin]);
 		expect(existsSync(headless.bunBin)).toBe(false);
 	});

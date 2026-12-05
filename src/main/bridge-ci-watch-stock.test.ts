@@ -203,7 +203,7 @@ async function startOmp(url: string, folders: Folders, resume?: string): Promise
 		`providers:\n  fake:\n    baseUrl: ${url}\n    apiKey: x\n    api: openai-completions\n    models:\n      - id: m1\n        name: m1\n        reasoning: false\n        cost: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 }\n`,
 	);
 	const address = newBridgeAddress();
-	env.OMP_GUI_BRIDGE = address;
+	env.MOMO_BRIDGE = address;
 	const child: ChildProcessWithoutNullStreams = spawn(
 		OMP_COMMAND.file,
 		[

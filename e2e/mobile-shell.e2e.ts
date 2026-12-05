@@ -20,10 +20,10 @@ import { composerGeometry, seedPaused, seedQueue, tapProbe } from "./queue-harne
 // The mobile shell (design §6) in Chromium and WebKit device emulation, on the dev harness: the renderer in a
 // browser over a fixture transport (src/renderer/dev-harness), served by Vite from vite.harness.config.ts. Each
 // device checks the layout its mode promises (drawer / sheet / dock), the sheet and dialog behaviours, long
-// press, and the system back gesture; OMP_GUI_MOBILE_SHELL=<dir> also writes the light/dark × en/ko captures.
+// press, and the system back gesture; MOMO_MOBILE_SHELL=<dir> also writes the light/dark × en/ko captures.
 // The Electron desktop's own layout is covered by the existing desktop specs, which this file does not touch.
 
-const captures = process.env.OMP_GUI_MOBILE_SHELL;
+const captures = process.env.MOMO_MOBILE_SHELL;
 
 // A cold Vite dev server can reload once while it optimizes dependencies; a second try is that, not a flake of the shell.
 test.describe.configure({ retries: 1 });
@@ -258,7 +258,7 @@ test("a tablet usage deep link scrolls settings without displacing the shell", a
 });
 
 // The default run keeps each shell mode once in Chromium plus WebKit on a phone; the other engine × device
-// pairs repeat a mode and run with OMP_GUI_VARIANTS=1.
+// pairs repeat a mode and run with MOMO_VARIANTS=1.
 for (const { engine, device } of variants(
 	ENGINES.flatMap(engine => DEVICES.map(device => ({ engine, device }))),
 	({ engine, device }) => (engine.name === "chromium" ? device.name !== "Pixel 8" : device.name === "iPhone 15"),
@@ -705,7 +705,7 @@ for (const { engine, device } of variants(
 			}
 		}
 
-		// Registered only with OMP_GUI_MOBILE_SHELL=<dir>: a capture asserts nothing the tests above do not.
+		// Registered only with MOMO_MOBILE_SHELL=<dir>: a capture asserts nothing the tests above do not.
 		for (const theme of captures ? (["light", "dark"] as const) : []) {
 			for (const lang of ["en", "ko"] as const) {
 				test(`captures: ${theme} ${lang}`, async () => {

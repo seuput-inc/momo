@@ -43,9 +43,9 @@ test.beforeEach(async () => {
 			HOME: profile,
 			USERPROFILE: profile,
 			PI_CONFIG_DIR: ".",
-			OMP_GUI_HEADLESS: "1",
-			OMP_GUI_TEST_SESSION_FILES: "1",
-			OMP_GUI_TEST_AGENT_SWEEP_MS: "500",
+			MOMO_HEADLESS: "1",
+			MOMO_TEST_SESSION_FILES: "1",
+			MOMO_TEST_AGENT_SWEEP_MS: "500",
 		},
 	});
 	page = await app.firstWindow();

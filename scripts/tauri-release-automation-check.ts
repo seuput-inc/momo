@@ -8,7 +8,7 @@
  *   bun scripts/tauri-release-automation-check.ts --expect-automation <binary>
  *     the positive control: a test build's host must hold those strings, or (a) would pass for any binary.
  *
- * Takes the environment tauri-native-smoke.ts does (MOMO_TAURI_TEST_BINARY, _OUTPUT, _NODE, OMP_GUI_E2E_OUT).
+ * Takes the environment tauri-native-smoke.ts does (MOMO_TAURI_TEST_BINARY, _OUTPUT, _NODE, MOMO_E2E_OUT).
  */
 import assert from "node:assert/strict";
 import { once } from "node:events";
@@ -75,25 +75,25 @@ async function checkRelease(): Promise<void> {
 	console.log(`release host ${binary} (${bytes.byteLength} bytes) holds none of ${AUTOMATION_STRINGS.join(", ")}`);
 
 	// On Windows two routes would open a WebView2 DevTools port: the loader's own variable (read in any host) and the test
-	// host's OMP_GUI_TEST_WEBVIEW2_DEBUG_PORT. The released host must honour neither, so nothing may listen on either port.
+	// host's MOMO_TEST_WEBVIEW2_DEBUG_PORT. The released host must honour neither, so nothing may listen on either port.
 	const loaderPort = process.platform === "win32" ? await freePort() : undefined;
 	const hostPort = process.platform === "win32" ? await freePort() : undefined;
 	let app: NativeApp;
 	try {
 		if (loaderPort !== undefined)
 			process.env.WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = `--remote-debugging-port=${loaderPort}`;
-		if (hostPort !== undefined) process.env.OMP_GUI_TEST_WEBVIEW2_DEBUG_PORT = String(hostPort);
+		if (hostPort !== undefined) process.env.MOMO_TEST_WEBVIEW2_DEBUG_PORT = String(hostPort);
 		app = await launchNative("release-automation-");
 	} finally {
 		Reflect.deleteProperty(process.env, "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS");
-		Reflect.deleteProperty(process.env, "OMP_GUI_TEST_WEBVIEW2_DEBUG_PORT");
+		Reflect.deleteProperty(process.env, "MOMO_TEST_WEBVIEW2_DEBUG_PORT");
 	}
 	try {
 		await until("Released app start", async () => existsSync(path.join(app.desktop, "app-started.json")), app.exited);
 		const probed = [
 			{
 				port: app.port,
-				name: "OMP_GUI_TEST_WEBDRIVER_PORT",
+				name: "MOMO_TEST_WEBDRIVER_PORT",
 				what: "the test WebDriver environment (a WebDriver server is running, or another process took the port)",
 			},
 			...(loaderPort === undefined || hostPort === undefined
@@ -106,8 +106,8 @@ async function checkRelease(): Promise<void> {
 						},
 						{
 							port: hostPort,
-							name: "OMP_GUI_TEST_WEBVIEW2_DEBUG_PORT",
-							what: "OMP_GUI_TEST_WEBVIEW2_DEBUG_PORT (the host opened a DevTools port, or another process took the port)",
+							name: "MOMO_TEST_WEBVIEW2_DEBUG_PORT",
+							what: "MOMO_TEST_WEBVIEW2_DEBUG_PORT (the host opened a DevTools port, or another process took the port)",
 						},
 					]),
 		];

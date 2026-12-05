@@ -1075,7 +1075,7 @@ describe("peer bot homes", () => {
 					accountId,
 					omp: async () => omp,
 					bridgeDir,
-					shellEnv: async () => ({ OMP_GUI_TEST_SESSION_FILES: "1", PI_CODING_AGENT_DIR: workDir }),
+					shellEnv: async () => ({ MOMO_TEST_SESSION_FILES: "1", PI_CODING_AGENT_DIR: workDir }),
 				});
 				return lane;
 			},
@@ -6983,11 +6983,11 @@ describe("LocalHostServices host.git.*: a device's agent working on a session th
 	});
 
 	it("makes a worktree with no session running here, in Momo's own worktrees folder as worktree_create's is", async () => {
-		const savedMomoHome = process.env.OMP_GUI_TEST_MOMO_HOME;
-		process.env.OMP_GUI_TEST_MOMO_HOME = workDir;
+		const savedMomoHome = process.env.MOMO_TEST_MOMO_HOME;
+		process.env.MOMO_TEST_MOMO_HOME = workDir;
 		onTestFinished(() => {
-			if (savedMomoHome === undefined) delete process.env.OMP_GUI_TEST_MOMO_HOME;
-			else process.env.OMP_GUI_TEST_MOMO_HOME = savedMomoHome;
+			if (savedMomoHome === undefined) delete process.env.MOMO_TEST_MOMO_HOME;
+			else process.env.MOMO_TEST_MOMO_HOME = savedMomoHome;
 		});
 		const { services, local } = setup();
 		// No omp runs on this computer: nothing asks a session where the worktree goes.

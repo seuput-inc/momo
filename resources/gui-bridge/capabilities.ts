@@ -2391,7 +2391,7 @@ export interface ProbeSources {
 	/** Imported module namespaces by specifier; an absent key means the import failed. */
 	modules: ReadonlyMap<string, unknown>;
 	hasPrompt(relative: string): boolean;
-	/** Labels reported missing even when present (`OMP_GUI_BRIDGE_PROBE_HIDE`). */
+	/** Labels reported missing even when present (`MOMO_BRIDGE_PROBE_HIDE`). */
 	hidden?: ReadonlySet<string>;
 	/** Specifiers that loaded a separate copy of stock, not the running omp's module (`unsafeCopies`). */
 	copies?: ReadonlySet<string>;
@@ -2489,7 +2489,7 @@ export function mergeAreaFailures(
 	return [...merged].map(([feature, missing]) => unavailableEntry(feature, missing));
 }
 
-/** `OMP_GUI_BRIDGE_PROBE_HIDE`: comma-separated missing labels to simulate (diagnostics and tests). */
+/** `MOMO_BRIDGE_PROBE_HIDE`: comma-separated missing labels to simulate (diagnostics and tests). */
 export function parseHidden(raw: string | undefined): ReadonlySet<string> {
 	return new Set(
 		(raw ?? "")

@@ -14,7 +14,7 @@ export const AUTO_TITLE_PREF = "autoTitle";
 export const AUTO_TITLE_EVOLVE_PREF = "autoTitleEvolve";
 
 /** Spawn env: JSON of {@link AutoTitleSettings}. */
-export const AUTO_TITLE_ENV = "OMP_GUI_AUTO_TITLE";
+export const AUTO_TITLE_ENV = "MOMO_AUTO_TITLE";
 
 export interface AutoTitleSettings {
 	/** Name an unnamed session from its first message and keep the name current while it stays automatic. */
@@ -57,7 +57,7 @@ export function normalizeAutoTitle(raw: unknown): AutoTitleSettings {
 	return autoTitleFromPrefs(enabled, evolve, suppressed === true);
 }
 
-/** `OMP_GUI_AUTO_TITLE` → settings. */
+/** `MOMO_AUTO_TITLE` → settings. */
 export function parseAutoTitleEnv(raw: string | undefined): AutoTitleSettings {
 	if (!raw) return { ...DEFAULT_AUTO_TITLE };
 	try {

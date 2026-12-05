@@ -1,5 +1,5 @@
 /**
- * Opt-in (OMP_GUI_REAL_FORMAL=1): the real toolchain, downloaded into a temp cache (never the user's home): setup of
+ * Opt-in (MOMO_REAL_FORMAL=1): the real toolchain, downloaded into a temp cache (never the user's home): setup of
  * TLC (with and without a system Java), the bundled TLA+ example passing with every mutation DETECTED, and the same
  * for the bundled Lean example (about 0.9 GB download, a few minutes). Needs network access.
  */
@@ -10,7 +10,7 @@ import path from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 
 const SKILL = path.join(__dirname, "../../../resources/omp-builtin/formal/skills/momo-formal-verify");
-const REAL = process.env.OMP_GUI_REAL_FORMAL === "1";
+const REAL = process.env.MOMO_REAL_FORMAL === "1";
 const temp = fs.mkdtempSync(path.join(os.tmpdir(), "formal-real-"));
 afterAll(() => fs.rmSync(temp, { recursive: true, force: true }));
 

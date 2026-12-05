@@ -74,8 +74,8 @@ function rig(core: number): Rig {
 		fake,
 		env: {
 			PATH: [GUARD_DIR, fakeBin, process.env.PATH ?? ""].join(delimiter),
-			OMP_GUI_GH_GUARD: GUARD_DIR,
-			OMP_GUI_SCRATCH: scratch,
+			MOMO_GH_GUARD: GUARD_DIR,
+			MOMO_SCRATCH: scratch,
 			MOMO_GH_BUDGET_DIR: join(root, "budget"),
 			FAKE_GH_DIR: fake,
 			// What main gives a tab's omp: the person's own commands carry no tool call id.

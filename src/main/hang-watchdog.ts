@@ -20,7 +20,7 @@ export function markMainStep(phase: MainPhase, step: string): void {
 
 export function installHangWatchdog(post: (signal: WatchdogSignal) => void): void {
 	if (process.env.VITEST) return;
-	if (!app.isPackaged && process.env.OMP_GUI_HANG_WATCHDOG !== "1") return;
+	if (!app.isPackaged && process.env.MOMO_HANG_WATCHDOG !== "1") return;
 	post({ type: "start", pid: process.pid });
 	postStep = post;
 	const timer = setInterval(() => post({ type: "heartbeat" }), 1_000);

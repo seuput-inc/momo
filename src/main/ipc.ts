@@ -1136,11 +1136,11 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 
 	/**
 	 * The device a window's prompts are typed on: a paired web device; in the viewer test hook
-	 * (`OMP_GUI_TEST_VIEWER_WINDOWS=1`, two Electron windows) every window is its own device. null = the host's own.
+	 * (`MOMO_TEST_VIEWER_WINDOWS=1`, two Electron windows) every window is its own device. null = the host's own.
 	 */
 	const promptOriginOf = (win: ClientWindow): PromptOrigin | null =>
 		deps.promptOrigins?.of(win) ??
-		(process.env.OMP_GUI_TEST_VIEWER_WINDOWS === "1"
+		(process.env.MOMO_TEST_VIEWER_WINDOWS === "1"
 			? { deviceId: `window-${win.webContents.id}`, name: `Window ${win.webContents.id}` }
 			: null);
 
@@ -2304,7 +2304,7 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 	deps.checkoutFilesRef.current = sidecar => checkoutPeers.filesChanged(sidecar);
 	setInterval(
 		refreshCheckoutPeers,
-		Number(process.env.OMP_GUI_TEST_CHECKOUT_PEERS_MS) || CHECKOUT_PEERS_SWEEP_MS,
+		Number(process.env.MOMO_TEST_CHECKOUT_PEERS_MS) || CHECKOUT_PEERS_SWEEP_MS,
 	).unref();
 	deps.summaries.onChange(refreshCheckoutPeers);
 
@@ -2374,7 +2374,7 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 				if (key === AGENT_CLOSED_CHILDREN_PREF) deps.hostedTabs.listingChanged();
 			},
 		},
-		sweepMs: process.env.OMP_GUI_TEST_AGENT_SWEEP_MS ? Number(process.env.OMP_GUI_TEST_AGENT_SWEEP_MS) : undefined,
+		sweepMs: process.env.MOMO_TEST_AGENT_SWEEP_MS ? Number(process.env.MOMO_TEST_AGENT_SWEEP_MS) : undefined,
 		// A paired device viewing the parent's session hears its list too (host-services `agentReviewChanged`).
 		reviewSent: (callerTabId, review) => {
 			const sessionPath = sidecarPool.sessionFileOf(callerTabId);
@@ -3060,7 +3060,7 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 					remote: spawnRemote,
 					hosted: deps.hostedTabs,
 					savedWorktrees: savedWorktreesForSpawn,
-					anyWindowViews: process.env.OMP_GUI_TEST_VIEWER_WINDOWS === "1",
+					anyWindowViews: process.env.MOMO_TEST_VIEWER_WINDOWS === "1",
 				},
 				win,
 				payload,

@@ -13,7 +13,7 @@ import { realOmpProfile } from "./real-omp";
 import { deleteSessionsEndToEnd } from "./session-delete-flow";
 
 test("real omp: deleting sessions removes them from the sidebar and the disk, and a relaunch keeps them gone", async () => {
-	test.skip(process.env.OMP_GUI_REAL_WORK !== "1", "Opt-in real omp audit");
+	test.skip(process.env.MOMO_REAL_WORK !== "1", "Opt-in real omp audit");
 	test.setTimeout(300_000);
 	const { profile, desktop, agent, home, env, project } = await realOmpProfile();
 	// Stock's own header shape (the title in the header); the artifacts directory goes with the file.

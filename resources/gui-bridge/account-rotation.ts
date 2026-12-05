@@ -1,8 +1,8 @@
 /**
  * Account rotation, live half (the decision is account-rotation-core.ts). The
- * GUI passes the mode in `OMP_GUI_ACCOUNT_ROTATION` at spawn and
+ * GUI passes the mode in `MOMO_ACCOUNT_ROTATION` at spawn and
  * `account_rotation_set` whenever Settings changes it, and names the shared
- * ledger file in `OMP_GUI_ACCOUNT_ROTATION_STATE`.
+ * ledger file in `MOMO_ACCOUNT_ROTATION_STATE`.
  * Stock defaultRankingStrategy ranks by quota, but has no even-rotation switch;
  * keep only this GUI ledger/pinning policy around the stock credential selector.
  * In quota mode the hook re-ranks a main session's automatic pin at turn start
@@ -81,7 +81,7 @@ const STOCK: RotationStock = {
 	accountKey: (provider, account) => credentialPinHash(provider, account) ?? `${provider}#${account.credentialId}`,
 };
 
-const LEDGER_PATH = process.env.OMP_GUI_ACCOUNT_ROTATION_STATE || undefined;
+const LEDGER_PATH = process.env.MOMO_ACCOUNT_ROTATION_STATE || undefined;
 /** Without a ledger file (a bare `-e` load) turns are kept per process. */
 let memoryLedger: RotationLedger = {};
 

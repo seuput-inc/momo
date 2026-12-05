@@ -661,7 +661,7 @@ jobs:
           if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notlike '*O=Microsoft Corporation*') {
             throw "handle64.exe is not signed by Microsoft: $($signature.Status) $($signature.SignerCertificate.Subject)"
           }
-          "OMP_GUI_HANDLE_EXE=$exe" >> $env:GITHUB_ENV
+          "MOMO_HANDLE_EXE=$exe" >> $env:GITHUB_ENV
       - name: ai-memory, sidecar and packaging unit tests on Windows (staging, paths, the logon entry, the stop path)
         if: inputs.windows_candidate == ''
         run: bunx vitest run src/main/ai-memory src/main/sidecar.test.ts src/main/packaging-config.test.ts
@@ -679,20 +679,20 @@ jobs:
         if: inputs.windows_candidate == ''
         env:
           E2E_GREP: ${{ inputs.win_e2e_grep || '@smoke' }}
-          OMP_GUI_DESKTOP_CAPTURES: captures/desktop
-          OMP_GUI_SETUP_CAPTURES: captures/setup
-          OMP_GUI_SPLIT_SELECT_CAPTURES: captures/split-select
-          OMP_GUI_SCM_CAPTURES: captures/source-control
-          OMP_GUI_PREVIEW_SCREENSHOTS: captures/preview
-          OMP_GUI_REAL_AI_MEMORY_SERVICE: "1"
+          MOMO_DESKTOP_CAPTURES: captures/desktop
+          MOMO_SETUP_CAPTURES: captures/setup
+          MOMO_SPLIT_SELECT_CAPTURES: captures/split-select
+          MOMO_SCM_CAPTURES: captures/source-control
+          MOMO_PREVIEW_SCREENSHOTS: captures/preview
+          MOMO_REAL_AI_MEMORY_SERVICE: "1"
         run: bunx playwright test --grep "$env:E2E_GREP"
       - name: Required Windows app set
         if: inputs.windows_candidate != ''
         shell: bash
         env:
           # Fail rather than falling back to the staged development app in the packaged first-launch tests.
-          OMP_GUI_E2E_EXE: ${{ github.workspace }}/dist/win-unpacked/Momo.exe
-          OMP_GUI_REAL_AI_MEMORY_SERVICE: "1"
+          MOMO_E2E_EXE: ${{ github.workspace }}/dist/win-unpacked/Momo.exe
+          MOMO_REAL_AI_MEMORY_SERVICE: "1"
         run: bunx playwright test --grep @smoke --forbid-only --reporter=list,./scripts/windows-release-reporter.mjs
       - if: failure() || (always() && !inputs.windows_candidate)
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

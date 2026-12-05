@@ -3,7 +3,7 @@
  * is spent may go on serving from its ChatGPT credits or Claude extra usage. Off by default (the owner's rule, 12 Nov
  * 2026: no money leaves an account because Momo kept working past the plan unless he turned that on).
  *
- * Main passes it to omp as `OMP_GUI_CREDIT_SPEND` at spawn and through the bridge's `credit_spend_set` on change and on
+ * Main passes it to omp as `MOMO_CREDIT_SPEND` at spawn and through the bridge's `credit_spend_set` on change and on
  * connect; the gui-bridge (resources/gui-bridge/credit-spend.ts) applies it. A paired host's tabs follow the host's
  * own pref. Dependency-free: main and the renderer import it.
  */

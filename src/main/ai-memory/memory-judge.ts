@@ -4,7 +4,7 @@
  * rules when neither does. All of it is the core's (`native/momo/crates/core/src/care/judge.rs`):
  * - Jev (stock's native judge, cheap): a one-shot `omp --mode rpc -e resources/gui-bridge/memory-judge-host.ts` in an
  *   empty folder asks stock's own `judge` role chain, only while `hasNativeJudge` says it resolves to a native model.
- *   No native judge, a switched-off pref (`OMP_GUI_JUDGE_ASSIST=0`), an error or an unreadable answer → `null`.
+ *   No native judge, a switched-off pref (`MOMO_JUDGE_ASSIST=0`), an error or an unreadable answer → `null`.
  * - The cheap model (`distill-model.ts`): ONE batched call for all pairs, a JSON answer parsed strictly.
  * A verdict is only ever the model's word for a pair it was shown; anything it left unreadable is `null` for that pair.
  * Production runs both through the care's `curate` unit, Jev first (the first that answers judges the batch); this file

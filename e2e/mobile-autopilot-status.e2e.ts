@@ -26,12 +26,12 @@ test("a phone says a live run's state once: the strip, not the dock row or the R
 		PI_CONFIG_DIR: path.relative(os.homedir(), ap.root),
 		OMP_PROFILE: "",
 		PI_PROFILE: "",
-		OMP_GUI_OMP: await fixtureOmp(ap.root),
+		MOMO_OMP: await fixtureOmp(ap.root),
 		...tailscale.env,
 	});
 	Reflect.deleteProperty(env, "ELECTRON_RUN_AS_NODE");
 	const app = await electron.launch({
-		args: [path.resolve(process.env.OMP_GUI_E2E_OUT ?? "out", "main/index.js"), `--user-data-dir=${ap.desktop}`],
+		args: [path.resolve(process.env.MOMO_E2E_OUT ?? "out", "main/index.js"), `--user-data-dir=${ap.desktop}`],
 		env,
 	});
 	const browser = await chromium.launch();

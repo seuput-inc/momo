@@ -84,9 +84,9 @@ async function launch(): Promise<Page> {
 		profile: profile.root,
 		env: {
 			...profile.tailscale.env,
-			OMP_GUI_HEADLESS: "1",
-			OMP_GUI_TEST_RECORD: profile.record,
-			OMP_GUI_TEST_SESSION_FILES: "1",
+			MOMO_HEADLESS: "1",
+			MOMO_TEST_RECORD: profile.record,
+			MOMO_TEST_SESSION_FILES: "1",
 		},
 	});
 	app = await electron.launch(options);

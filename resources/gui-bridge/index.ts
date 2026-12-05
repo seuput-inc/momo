@@ -3,11 +3,11 @@
  * can reach live session state stock RPC does not expose.
  *
  * Transport: the GUI passes a unix socket path (macOS) or named pipe (Windows)
- * in `OMP_GUI_BRIDGE`; this extension listens there. Newline-delimited JSON:
+ * in `MOMO_BRIDGE`; this extension listens there. Newline-delimited JSON:
  *   GUI → bridge  `{ id, method, params }`
  *   bridge → GUI  `{ id, ok: true, result }` | `{ id, ok: false, error }`
  *   bridge → GUI  `{ event: { type, … } }` (pushed, see `BridgeEnv.emit`)
- * Without `OMP_GUI_BRIDGE` the extension is inert.
+ * Without `MOMO_BRIDGE` the extension is inert.
  *
  * Area modules load independently: a module whose static omp import vanished
  * (a link error) takes down only its own features, which `capabilities` and
@@ -329,7 +329,7 @@ function isRequest(value: unknown): value is BridgeRequest {
 /**
  * The first bind's area installs (undefined when its method table failed). Stock binds every
  * extension again for each in-process subagent (task executor `preloadedPreparedExtensions` →
- * `bindPreparedExtensions` → this factory), in this same module instance and with `OMP_GUI_BRIDGE`
+ * `bindPreparedExtensions` → this factory), in this same module instance and with `MOMO_BRIDGE`
  * still set. The socket server, its table and the spawn-time defaults belong to the process: a
  * rebind that set them up again would unlink main's socket for a server holding the subagent's
  * `pi`, and put the thinking default and the delegation strength back to their spawn-time values
@@ -352,7 +352,7 @@ holder[PROCESS_BIND] ??= {};
 const processBind = holder[PROCESS_BIND] as ProcessBind;
 
 export default async function guiBridge(pi: ExtensionAPI): Promise<void> {
-	const address = process.env.OMP_GUI_BRIDGE;
+	const address = process.env.MOMO_BRIDGE;
 	if (!address) return;
 	const descriptor = process.env[ITEM_WORK];
 	if (descriptor !== undefined) processBind.fence ??= new ItemToolFence(descriptor);
@@ -410,7 +410,7 @@ export default async function guiBridge(pi: ExtensionAPI): Promise<void> {
 		.catch(err => pi.logger.error("gui-bridge: Momo roles failed", { error: String(err) }));
 	// The main agent's `a2ui` tool, before stock builds the session (modes/a2ui.ts says why it is not an area hook).
 	// Gated: an agent offered surfaces no window draws would wait on a form nobody can answer.
-	if (A2UI_ENABLED || process.env.OMP_GUI_TEST_A2UI === "1")
+	if (A2UI_ENABLED || process.env.MOMO_TEST_A2UI === "1")
 		await import("./modes/a2ui")
 			.then(module => module.registerA2ui(pi))
 			.catch(err => pi.logger.error("gui-bridge: a2ui tool failed", { error: String(err) }));

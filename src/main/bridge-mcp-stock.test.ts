@@ -871,7 +871,7 @@ describe.skipIf(!installed)("MCP servers on the installed omp", () => {
 		const seeded = path.join(profile.root, "boot-seed.json");
 		const fresh = (await runLive(profile, bootScopeProbe(seeded, false), seeded, undefined, {
 			before: ["-e", path.join(profile.bridge, "index.ts")],
-			env: { OMP_GUI_BRIDGE: address, OMP_GUI_BOT_HOST_MCP: "[]" },
+			env: { MOMO_BRIDGE: address, MOMO_BOT_HOST_MCP: "[]" },
 		})) as Boot;
 		// Stock's own hooks refuse it: the bridge's factory set the scope and its guard (each extension is its own module
 		// graph, so this probe's copy of the scope module stays unset).

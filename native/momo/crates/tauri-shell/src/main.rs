@@ -314,7 +314,7 @@ fn gpu_process_gone(mut details: Value) {
     if let Some(launch) = LAUNCH.get() {
         let mut crash = details.clone();
         crash["now"] = json!(wall_clock_ms());
-        crash["testLaunch"] = json!(std::env::var("OMP_GUI_HEADLESS").as_deref() == Ok("1"));
+        crash["testLaunch"] = json!(std::env::var("MOMO_HEADLESS").as_deref() == Ok("1"));
         details["launchDecision"] = launch
             .lock()
             .expect("launch protection")
@@ -443,12 +443,12 @@ fn bootstrap_url() -> &'static str {
         "app://momo/__profile/migrate"
     }
 }
-/// Test seam (`OMP_GUI_TEST_SHELL_STALL_MIGRATE=<n>`, test builds only): the first `n` requests for the migration page
+/// Test seam (`MOMO_TEST_SHELL_STALL_MIGRATE=<n>`, test builds only): the first `n` requests for the migration page
 /// are never answered.
 #[cfg(feature = "test-automation")]
 fn stall_bootstrap_request() -> bool {
     static STALLED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-    let wanted = std::env::var("OMP_GUI_TEST_SHELL_STALL_MIGRATE")
+    let wanted = std::env::var("MOMO_TEST_SHELL_STALL_MIGRATE")
         .ok()
         .and_then(|value| value.parse::<u32>().ok())
         .unwrap_or(0);
@@ -459,13 +459,13 @@ fn stall_bootstrap_request() -> bool {
         .is_ok()
 }
 
-/// Test seam (`OMP_GUI_TEST_SHELL_HOLD_PAGE_MS=<ms>`, test builds only): the first app document is answered that late,
+/// Test seam (`MOMO_TEST_SHELL_HOLD_PAGE_MS=<ms>`, test builds only): the first app document is answered that late,
 /// as a cold WebView2 start holds the first paint (nightly 45646449982).
 #[cfg(feature = "test-automation")]
 fn hold_first_page(uri: &tauri::http::Uri) {
     static HELD: AtomicBool = AtomicBool::new(false);
     let document = matches!(uri.path(), "/" | "/index.html");
-    let Some(ms) = std::env::var("OMP_GUI_TEST_SHELL_HOLD_PAGE_MS")
+    let Some(ms) = std::env::var("MOMO_TEST_SHELL_HOLD_PAGE_MS")
         .ok()
         .and_then(|value| value.parse::<u64>().ok())
     else {
@@ -1507,9 +1507,8 @@ fn dispatch(call: host::Call) {
             &runtime().user_data,
             wall_clock_ms(),
             call.params["primary"] == true
-                && ((runtime().packaged
-                    && std::env::var("OMP_GUI_HEADLESS").as_deref() != Ok("1"))
-                    || std::env::var("OMP_GUI_LAUNCH_GUARD").as_deref() == Ok("1")),
+                && ((runtime().packaged && std::env::var("MOMO_HEADLESS").as_deref() != Ok("1"))
+                    || std::env::var("MOMO_LAUNCH_GUARD").as_deref() == Ok("1")),
             call.params["enableGpu"] == true,
             call.params["disableGpu"] == true,
         );
@@ -2501,7 +2500,7 @@ fn run() -> Result<i32, Box<dyn std::error::Error>> {
             .map_err(std::io::Error::other)?;
             network::session::install_policy_source(sessions::network_policy)
                 .map_err(std::io::Error::other)?;
-            if std::env::var("OMP_GUI_TEST_SHELL_FAIL_START").as_deref() == Ok("1") {
+            if std::env::var("MOMO_TEST_SHELL_FAIL_START").as_deref() == Ok("1") {
                 let test_profile = std::env::var_os(startup::USER_DATA_ENV)
                     .filter(|value| !value.is_empty())
                     .ok_or("startup failure injection requires an explicit test profile")?;
@@ -2515,9 +2514,9 @@ fn run() -> Result<i32, Box<dyn std::error::Error>> {
                 }
                 log::log(
                     "start.failed_on_purpose",
-                    json!({"env":"OMP_GUI_TEST_SHELL_FAIL_START","phase":"native-initialized-before-node"}),
+                    json!({"env":"MOMO_TEST_SHELL_FAIL_START","phase":"native-initialized-before-node"}),
                 );
-                return Err("OMP_GUI_TEST_SHELL_FAIL_START: native-initialized-before-node".into());
+                return Err("MOMO_TEST_SHELL_FAIL_START: native-initialized-before-node".into());
             }
             let consumer=sessions::protocol::install_gateway_consumer().map_err(std::io::Error::other)?;
             tauri::async_runtime::block_on(runtime().gateway.activate(consumer)).map_err(std::io::Error::other)?;

@@ -20,10 +20,10 @@ import { animationsDone, closeBrowser, hitSizes, launchBrowser, variants } from 
 // Chromium and WebKit device emulation, on the dev harness (src/renderer/dev-harness): a phone pushes Settings'
 // section list and a center's list to a detail page under a back button (the system back gesture does the same),
 // a portrait tablet keeps both columns; the model picker is a full-height sheet with its search pinned; nothing
-// runs wider than the screen and every touch target is at least 44 px. OMP_GUI_MOBILE_PAGES=<dir> also writes the
+// runs wider than the screen and every touch target is at least 44 px. MOMO_MOBILE_PAGES=<dir> also writes the
 // light/dark × en/ko captures.
 
-const captures = process.env.OMP_GUI_MOBILE_PAGES;
+const captures = process.env.MOMO_MOBILE_PAGES;
 
 // A cold Vite dev server can reload once while it optimizes dependencies; a second try is that, not a flake.
 test.describe.configure({ retries: 1 });
@@ -235,7 +235,7 @@ async function smallTargets(page: Page, root: string): Promise<string[]> {
 }
 
 // The default run keeps Chromium on the phone and on the tablet (one per layout); the small phone and WebKit
-// repeat a layout and run with OMP_GUI_VARIANTS=1.
+// repeat a layout and run with MOMO_VARIANTS=1.
 for (const { engine, device } of variants(
 	ENGINES.flatMap(engine => DEVICES.map(device => ({ engine, device }))),
 	({ engine, device }) => engine.name === "chromium" && device.name !== "small phone",
@@ -586,7 +586,7 @@ for (const { engine, device } of variants(
 			await page.context().close();
 		});
 
-		// Registered only with OMP_GUI_MOBILE_PAGES=<dir>: a capture asserts nothing the tests above do not.
+		// Registered only with MOMO_MOBILE_PAGES=<dir>: a capture asserts nothing the tests above do not.
 		for (const theme of captures ? (["light", "dark"] as const) : []) {
 			for (const lang of ["en", "ko"] as const) {
 				test(`captures: ${theme} ${lang}`, async () => {

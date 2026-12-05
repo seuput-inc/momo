@@ -6,6 +6,13 @@ in $script:failures of the caller.
 $runLog = Join-Path $Out 'run.log'
 $script:failures = @()
 
+# Starting a pre-rename release or its rollback requires its compiled-in namespace.
+function Add-ReleasedGuiEnv([hashtable] $Values) {
+	foreach ($name in @($Values.Keys)) {
+		$Values[($name -replace '^MOMO(?=_)', 'OMP_GUI')] = $Values[$name]
+	}
+}
+
 function Say([string] $Line) { Write-Host $Line; Add-Content -LiteralPath $runLog -Value $Line }
 function Evidence([string] $Text) { Say "EVIDENCE $Text" }
 function Check([bool] $Ok, [string] $What) {

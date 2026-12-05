@@ -3,7 +3,7 @@
  * `gh`, the run url polled), "push now" in chat (a forged quote is refused), and the screen's Push / PR / merge /
  * revert queue run at the end of the turn, and the branch a run is on (an existing branch pushed to the local bare
  * remote with main untouched; the sheet offering main only once the folder is off it, with its warning; captures of
- * the sheet with OMP_GUI_AUTOPILOT_CAPTURES). The push and release rules themselves (local only, push after green,
+ * the sheet with MOMO_AUTOPILOT_CAPTURES). The push and release rules themselves (local only, push after green,
  * no release without a procedure, a failing gate or run) are unit-tested in src/main/autopilot*.test.ts and
  * src/main/bridge-autopilot-*.test.ts.
  */
@@ -250,7 +250,7 @@ for (const language of variants(["en", "ko"] as const))
 		git(profile.project, "push", "-q", "origin", "feature/x:remote-only");
 		git(profile.project, "fetch", "-q", "origin");
 		const mainBefore = git(profile.remote, "rev-parse", "refs/heads/main");
-		const captures = process.env.OMP_GUI_AUTOPILOT_CAPTURES;
+		const captures = process.env.MOMO_AUTOPILOT_CAPTURES;
 		const { app, page } = await launchAp(profile);
 		const text = SHEET[language];
 		try {

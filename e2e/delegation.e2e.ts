@@ -2,7 +2,7 @@
  * Composer delegation chip end to end on the fake omp: it lists every
  * strength, a pick reaches the tab's gui-bridge as `modes.set_delegation` and
  * prefs `delegationMode`, and a restarted omp starts on that strength
- * (`OMP_GUI_DELEGATION`, which the fake omp reports back). Captures in
+ * (`MOMO_DELEGATION`, which the fake omp reports back). Captures in
  * light/dark × en/ko, plus a narrow window.
  */
 import * as fs from "node:fs/promises";
@@ -30,7 +30,7 @@ for (const [language, theme] of variants([
 			path.join(desktop, "prefs.json"),
 			JSON.stringify({ language, themeName: theme, firstRunComplete: true }),
 		);
-		const app = await launchApp({ project, desktop, agent, profile: root, env: { OMP_GUI_TEST_RECORD: record } });
+		const app = await launchApp({ project, desktop, agent, profile: root, env: { MOMO_TEST_RECORD: record } });
 		const page = await app.firstWindow();
 		const sets = async () => (await recordsOfType(record, "modes.set_delegation")).map(frame => frame.mode);
 		const shot = (name: string) =>

@@ -6,7 +6,7 @@
  *
  * The update: macOS stages a stand-in bundle (relaunch mode, `e2e/fixture/stand-in-bundle.ts`); Windows pretends an
  * NSIS update whose install only quits (`OMP_DEV_UPDATE_STAGED`). The subagent is the fake omp's `Watcher`
- * (`OMP_GUI_TEST_BACKGROUND_JOB=1`), never finished here. The countdown is long enough to visit every surface; Later
+ * (`MOMO_TEST_BACKGROUND_JOB=1`), never finished here. The countdown is long enough to visit every surface; Later
  * from the paired computer ends it.
  */
 import * as fs from "node:fs/promises";
@@ -65,7 +65,7 @@ test("the restart countdown shows the same here, on a paired computer and on the
 			theme: "light",
 			// Off until the turn's subagent runs.
 			prefs: { appAutoUpdate: false },
-			env: { ...update, OMP_GUI_TEST_BACKGROUND_JOB: "1" },
+			env: { ...update, MOMO_TEST_BACKGROUND_JOB: "1" },
 		});
 		const clientProfile = await makeRemoteProfile(parent, "laptop", {
 			language: "en",

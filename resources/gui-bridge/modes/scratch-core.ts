@@ -9,7 +9,7 @@
  */
 
 /** The tab's scratch folder, an absolute path; set per spawn by main (`sessionEnv`). */
-export const SCRATCH_ENV = "OMP_GUI_SCRATCH";
+export const SCRATCH_ENV = "MOMO_SCRATCH";
 
 export const SCRATCH_SECTION_ID = "scratch";
 

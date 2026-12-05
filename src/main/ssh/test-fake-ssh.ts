@@ -1,6 +1,6 @@
 /**
  * A fake OpenSSH client for main/ssh tests and e2e: `ssh`, `ssh-add` and
- * `ssh-keygen` scripts in one folder (point `OMP_GUI_SSH` at what
+ * `ssh-keygen` scripts in one folder (point `MOMO_SSH` at what
  * `writeFakeSsh` returns: `<dir>/ssh`, on Windows `<dir>\ssh.cmd`, a shim that
  * runs the script beside it). Like real ssh it reads the known_hosts the `-F`
  * config names, asks an unknown host key, a key's passphrase and a password
@@ -140,7 +140,7 @@ const kept = (fs.existsSync(file) ? fs.readFileSync(file, "utf8") : "").split("\
 fs.writeFileSync(file, kept.map(line => line + "\n").join(""));
 `;
 
-/** Write the fake tools into `dir`; returns the `ssh` path for `OMP_GUI_SSH`. */
+/** Write the fake tools into `dir`; returns the `ssh` path for `MOMO_SSH`. */
 export async function writeFakeSsh(dir: string, node: string = process.execPath): Promise<string> {
 	await fs.mkdir(dir, { recursive: true });
 	const windows = process.platform === "win32";

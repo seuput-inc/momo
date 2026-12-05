@@ -89,8 +89,8 @@ async function deleteByMenu(page: Page, session: Seeded): Promise<void> {
 }
 
 function launch(args: string[], env: Record<string, string>): Promise<ElectronApplication> {
-	// `OMP_GUI_TEST_APP`: a packaged Momo instead of this checkout's build (as real-core.e2e.ts).
-	const executablePath = process.env.OMP_GUI_TEST_APP;
+	// `MOMO_TEST_APP`: a packaged Momo instead of this checkout's build (as real-core.e2e.ts).
+	const executablePath = process.env.MOMO_TEST_APP;
 	return electron.launch({
 		...(executablePath ? { executablePath } : {}),
 		args: executablePath ? args.slice(1) : args,
@@ -166,7 +166,7 @@ export async function deleteSessionsEndToEnd(profile: DeleteProfile, seedSession
 			],
 		}),
 	);
-	const args = [path.resolve(process.env.OMP_GUI_E2E_OUT ?? "out", "main/index.js"), `--user-data-dir=${desktop}`];
+	const args = [path.resolve(process.env.MOMO_E2E_OUT ?? "out", "main/index.js"), `--user-data-dir=${desktop}`];
 	let app: ElectronApplication | undefined;
 	try {
 		app = await launch(args, profile.env);

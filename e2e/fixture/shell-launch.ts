@@ -4,11 +4,11 @@
  * The app is `momo-shell` (packaged: `Momo.exe`), which starts Node on `out/main/index.js` (the shim
  * `src/main/shell-host/electron` speaks to the host). A test reaches it through two doors:
  *  - the pages: only where the WebView has a DevTools endpoint. On Windows the test-automation host
- *    (`OMP_GUI_TEST_WEBVIEW2_DEBUG_PORT=<free port>`, set for this child alone) passes `--remote-debugging-port` to its
+ *    (`MOMO_TEST_WEBVIEW2_DEBUG_PORT=<free port>`, set for this child alone) passes `--remote-debugging-port` to its
  *    app webviews, and `chromium.connectOverCDP` attaches to that port. macOS's WKWebView has no such endpoint and
  *    Playwright cannot drive it, so {@link launchShell} refuses there ({@link assertPageAutomation}); the macOS check
  *    is `scripts/tauri-native-smoke.ts`, through the host's own WebDriver;
- *  - main: Node's inspector (`OMP_GUI_TEST_NODE_INSPECT=1` makes the host start Node with `--inspect=127.0.0.1:0`
+ *  - main: Node's inspector (`MOMO_TEST_NODE_INSPECT=1` makes the host start Node with `--inspect=127.0.0.1:0`
  *    and pass its stderr `Debugger listening on ws://…` line through), where `evaluate(fn, arg)` runs
  *    `fn(globalThis.__momoElectron, arg)`: the shim's module, as Playwright runs `fn(require("electron"), arg)`
  *    in Electron's main.
@@ -95,9 +95,9 @@ export function stagedShell(platform = process.platform, arch = process.arch, ro
 	);
 }
 
-/** The host a test runs: `OMP_GUI_E2E_SHELL` (a packaged `Momo.exe`), else the staged build. */
+/** The host a test runs: `MOMO_E2E_SHELL` (a packaged `Momo.exe`), else the staged build. */
 export function shellExecutable(env: NodeJS.ProcessEnv = process.env): string {
-	return env.OMP_GUI_E2E_SHELL ? path.resolve(env.OMP_GUI_E2E_SHELL) : stagedShell();
+	return env.MOMO_E2E_SHELL ? path.resolve(env.MOMO_E2E_SHELL) : stagedShell();
 }
 
 /** Throws, naming the missing file and how to build it, when the host is not there. Returns its path. */
@@ -105,7 +105,7 @@ export function assertShellBuilt(env: NodeJS.ProcessEnv = process.env): string {
 	const exe = shellExecutable(env);
 	if (!fs.existsSync(exe)) {
 		throw new Error(
-			`No Tauri host: ${exe} does not exist. Run \`bun run build:tauri\` (or point OMP_GUI_E2E_SHELL at a built host).`,
+			`No Tauri host: ${exe} does not exist. Run \`bun run build:tauri\` (or point MOMO_E2E_SHELL at a built host).`,
 		);
 	}
 	return exe;
@@ -130,7 +130,7 @@ const BUILD_RECORD = "momo-tauri.build.json";
 
 /**
  * Throws unless the host's build record lists the `test-automation` feature. A released host has no code that reads
- * OMP_GUI_TEST_WEBVIEW2_DEBUG_PORT, so no DevTools port would ever open and a launch would wait out its timeout
+ * MOMO_TEST_WEBVIEW2_DEBUG_PORT, so no DevTools port would ever open and a launch would wait out its timeout
  * for it: the e2e jobs stage the host with `./.github/actions/tauri-shell` `test-automation: "true"`
  * (`bun run build:tauri -- --test-automation` locally).
  */
@@ -237,7 +237,7 @@ export function evaluateExpression(fn: ((...args: never[]) => unknown) | string,
 	return (
 		"(async () => {\n" +
 		"const electron = globalThis.__momoElectron;\n" +
-		'if (!electron) throw new Error("main exposes no globalThis.__momoElectron (OMP_GUI_TEST_NODE_INSPECT=1 not honoured)");\n' +
+		'if (!electron) throw new Error("main exposes no globalThis.__momoElectron (MOMO_TEST_NODE_INSPECT=1 not honoured)");\n' +
 		`return await (${source})(electron, ${arg === undefined ? "undefined" : JSON.stringify(arg)});\n` +
 		"})()"
 	);
@@ -604,7 +604,7 @@ export async function exitShellApp(app: Pick<ShellApplication, "process" | "eval
 	}
 }
 
-/** With `OMP_GUI_E2E_SHELL_LOG=1`: every page that opens, crashes or closes, so a "Target closed" has a cause on record. */
+/** With `MOMO_E2E_SHELL_LOG=1`: every page that opens, crashes or closes, so a "Target closed" has a cause on record. */
 function traceTargets(browser: Browser, pid: number | undefined): void {
 	const say = (what: string, page: Page) => console.error(`[shell ${pid}] page ${what}: ${page.url()}`);
 	const watch = (page: Page) => {
@@ -652,7 +652,7 @@ export function pinNodeRuntime(env: NodeJS.ProcessEnv): void {
 }
 
 /**
- * The home a test app keeps Momo's own folders under (`~/momo/chats`, `~/.momo/bots`; `OMP_GUI_TEST_MOMO_HOME`, main's
+ * The home a test app keeps Momo's own folders under (`~/momo/chats`, `~/.momo/bots`; `MOMO_TEST_MOMO_HOME`, main's
  * `momoHome`), never the person's: the one a spec names, else the home folder a spec gave the app (`HOME`, on Windows
  * `USERPROFILE`, where it seeds its bots), else `momo-home` in the launch's userData. The folder exists afterwards.
  */
@@ -663,7 +663,7 @@ export function testMomoHome(env: NodeJS.ProcessEnv, userData: string): string {
 	};
 	const given = process.platform === "win32" ? env.USERPROFILE : env.HOME;
 	const home =
-		env.OMP_GUI_TEST_MOMO_HOME ||
+		env.MOMO_TEST_MOMO_HOME ||
 		(given && key(given) !== key(os.userInfo().homedir) ? given : path.join(userData, "momo-home"));
 	fs.mkdirSync(home, { recursive: true });
 	return home;
@@ -672,7 +672,7 @@ export function testMomoHome(env: NodeJS.ProcessEnv, userData: string): string {
 /**
  * Start the shell and connect to it, as `electron.launch` did for Electron. `args[0]` is the built app's entry
  * (the pinned build’s `main/index.js`) unless `executablePath` names a packaged app. The userData folder
- * (`--user-data-dir`, else `OMP_GUI_TEST_USER_DATA_DIR`) is required: a launch without one would work in the
+ * (`--user-data-dir`, else `MOMO_TEST_USER_DATA_DIR`) is required: a launch without one would work in the
  * person's real profile.
  */
 export async function launchShell(options: ShellLaunchOptions = {}): Promise<ShellApplication> {
@@ -695,23 +695,27 @@ export async function launchShell(options: ShellLaunchOptions = {}): Promise<She
 	}
 	assertTestAutomationHost(executable);
 	pinNodeRuntime(env);
-	const userData = userDataFromArgs(args) ?? env.OMP_GUI_TEST_USER_DATA_DIR;
+	const userData = userDataFromArgs(args) ?? env.MOMO_TEST_USER_DATA_DIR;
 	if (!userData)
 		throw new Error("launchShell: pass --user-data-dir=<private dir>; the shell would use the real profile");
 	// Every test profile has an account its tabs start under (`seedOmpAccount`), whichever launcher made it.
 	await (await accountSeed()).seedOmpAccount(userData);
-	env.OMP_GUI_TEST_MOMO_HOME = testMomoHome(env, userData);
-	env.OMP_GUI_TEST_NODE_INSPECT = "1";
+	env.MOMO_TEST_MOMO_HOME = testMomoHome(env, userData);
+	env.MOMO_TEST_NODE_INSPECT = "1";
 	// The person is at the computer (shell-calls.ts `desktopAway`) unless a spec says otherwise: a runner has no input
 	// and reads away, which would show the banners a focused window keeps quiet.
-	env.OMP_GUI_TEST_DESKTOP_AWAY ??= "0";
+	env.MOMO_TEST_DESKTOP_AWAY ??= "0";
 	const debugPort = await freePort();
 	// The host opens WebView2's DevTools port for its app webviews from this variable, in this child's environment only.
 	// WebView2's own loader variables are not used: a host's explicit data directory and arguments override them.
 	Reflect.deleteProperty(env, "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS");
 	Reflect.deleteProperty(env, "WEBVIEW2_USER_DATA_FOLDER");
-	env.OMP_GUI_TEST_WEBVIEW2_DEBUG_PORT = String(debugPort);
+	env.MOMO_TEST_WEBVIEW2_DEBUG_PORT = String(debugPort);
 	ensureIsolatedLocalAppData(env);
+	if (env.MOMO_SHIPPED_TAG) {
+		const { copyReleaseGuiEnv } = await import("../../scripts/gui-env");
+		copyReleaseGuiEnv(env, "to-release");
+	}
 
 	const child = spawn(executable, args, { env, cwd: options.cwd, stdio: ["pipe", "pipe", "pipe"] });
 	let info: TestInfo | undefined;
@@ -733,7 +737,7 @@ export async function launchShell(options: ShellLaunchOptions = {}): Promise<She
 	const remember = (chunk: Buffer, isStderr: boolean) => {
 		const text = chunk.toString();
 		tail = (tail + text).slice(-TAIL_BYTES);
-		if (env.OMP_GUI_E2E_SHELL_LOG === "1") process.stderr.write(`[shell ${child.pid}] ${text}`);
+		if (env.MOMO_E2E_SHELL_LOG === "1") process.stderr.write(`[shell ${child.pid}] ${text}`);
 		if (!isStderr) return;
 		stderr = (stderr + text).slice(-TAIL_BYTES);
 		migrationFailed ||= stderr.includes('"event":"profile.migrate.gave_up"');
@@ -783,7 +787,7 @@ export async function launchShell(options: ShellLaunchOptions = {}): Promise<She
 			}
 		}
 		if (options.colorScheme === null) keepFocusEmulation(browser);
-		if (env.OMP_GUI_E2E_SHELL_LOG === "1") traceTargets(browser, child.pid);
+		if (env.MOMO_E2E_SHELL_LOG === "1") traceTargets(browser, child.pid);
 		return new ShellApplication(child, inspector, browser, debugPort);
 	} catch (error) {
 		inspector?.close();

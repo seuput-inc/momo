@@ -55,7 +55,7 @@ test("@smoke a message sent while a turn runs steers it from Enter, the Send but
 		agent,
 		profile,
 		env: {
-			OMP_GUI_TEST_RECORD: record,
+			MOMO_TEST_RECORD: record,
 		},
 	});
 	const page = await app.firstWindow();

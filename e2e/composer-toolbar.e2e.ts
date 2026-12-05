@@ -7,7 +7,7 @@
  * - an active mode paints the Run chip accent (`--sc-accent-on-soft`, computed, light and dark), a quiet chip does not;
  * - Tab leaves a popover: it closes and focus moves on (never to the top of the app);
  * - the context ring opens on click/Enter, never on keyboard focus.
- * With `OMP_GUI_TOOLBAR_CAPTURES=<dir>` (and OMP_GUI_VARIANTS=1 for en/ko × light/dark) it also writes
+ * With `MOMO_TOOLBAR_CAPTURES=<dir>` (and MOMO_VARIANTS=1 for en/ko × light/dark) it also writes
  * `toolbar-<viewport>-<theme>-<lang>-<state>.png` for 1280, 900 and 834.
  */
 import * as fs from "node:fs/promises";
@@ -82,7 +82,7 @@ for (const language of variants(["en", "ko"] as const))
 		test(`toolbar: same height and no shift on turn start, draft and end; accent; Tab out; context (${language} ${theme})`, async () => {
 			test.setTimeout(240_000);
 			const { app, page, root } = await launch(language, theme);
-			const captures = process.env.OMP_GUI_TOOLBAR_CAPTURES;
+			const captures = process.env.MOMO_TOOLBAR_CAPTURES;
 			const errors: string[] = [];
 			page.on("pageerror", error => errors.push(error.message));
 			try {

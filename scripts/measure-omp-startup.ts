@@ -11,12 +11,14 @@
  * `PI_DEBUG_STARTUP=1` makes stock print one `[startup]` line per phase on stderr; each is stamped with its arrival
  * time and reported as a median across the measured runs.
  */
+
 import { spawn } from "node:child_process";
 import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { newBridgeAddress, removeBridgeAddress } from "../src/main/bridge-client";
+import { guiEnvNames } from "./gui-env";
 
 interface Run {
 	readyMs: number;
@@ -31,7 +33,7 @@ function option(name: string): string | undefined {
 
 const omp =
 	option("omp") ??
-	process.env.OMP_GUI_OMP ??
+	process.env.MOMO_OMP ??
 	join(homedir(), ".bun", "bin", process.platform === "win32" ? "omp.exe" : "omp");
 const runs = Number(option("runs") ?? 10);
 const bridgeEntry = option("bridge") ?? resolve(import.meta.dir, "../resources/gui-bridge/index.ts");
@@ -59,8 +61,8 @@ async function measureOnce(isolated: string, cwd: string): Promise<Run> {
 	};
 	for (const key of ["ELECTRON_RUN_AS_NODE", "ANTHROPIC_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_OAUTH_TOKEN"])
 		Reflect.deleteProperty(env, key);
-	for (const key of Object.keys(env)) if (key.startsWith("OMP_GUI_")) Reflect.deleteProperty(env, key);
-	env.OMP_GUI_BRIDGE = address;
+	for (const key of guiEnvNames) Reflect.deleteProperty(env, key);
+	env.MOMO_BRIDGE = address;
 
 	const started = performance.now();
 	const child = spawn(

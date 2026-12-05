@@ -181,7 +181,7 @@ describe("resources/installer.nsh and the test seams", () => {
 	it("keeps the old folder until the new shell proved it started (app-started.json of this version), else puts it back", () => {
 		// The mark is written by the main once the first window's page loaded; it carries the setup's own version.
 		expect(shipping).toContain('StrCpy $ompMarker "$ompUserData\\app-started.json"');
-		expect(shipping).toContain("ReadEnvStr $ompUserData OMP_GUI_TEST_USER_DATA_DIR");
+		expect(shipping).toContain("ReadEnvStr $ompUserData MOMO_TEST_USER_DATA_DIR");
 		expect(shipping).toContain('StrCpy $ompUserData "$APPDATA\\momo"');
 		expect(shipping).toMatch(/Delete "\$ompMarker"\n[\s\S]*ExecShellAsUser\} \$0 "\$launchLink" "open" "\$ompArgs"/);
 		expect(shipping).toContain(`\${For} $ompWaited 1 120`);
@@ -217,8 +217,8 @@ describe("resources/installer.nsh and the test seams", () => {
 		expect(seams).toMatch(
 			/\$\{if\} \$R9 == ""\n\s+\$\{orIf\} \$R7 == ""\n\s+FileWrite \$R8 "@echo off\$\\r\$\\nexit \/b 1/,
 		);
-		expect(seams).toContain("OMP_GUI_TEST_USER_DATA_DIR");
-		expect(seams).toContain("OMP_GUI_HEADLESS");
+		expect(seams).toContain("MOMO_TEST_USER_DATA_DIR");
+		expect(seams).toContain("MOMO_HEADLESS");
 	});
 });
 

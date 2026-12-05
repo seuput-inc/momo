@@ -18,7 +18,7 @@ test("autopilot cycles", async () => {
 		language: "en",
 		theme: "light",
 		script: { cycleMs: 2_400 },
-		env: { OMP_GUI_README_SCENE: "model" },
+		env: { MOMO_README_SCENE: "model" },
 	});
 	// The example repository is named acme-web, like the other scenes'.
 	const renamed = path.join(profile.root, "acme-web");

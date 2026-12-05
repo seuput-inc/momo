@@ -7,12 +7,12 @@ import { createServer, type ViteDevServer } from "vite";
 // Settings › Tools & extensions › MCP on the dev harness (`dev-harness/fixture-mcp.ts`: a server off because only
 // Codex's config declares it, one turned off by the user, one signed out, one also found in another tool's config).
 // Behaviour is pinned by the component tests (McpServerCard.test.tsx); this only writes captures:
-// OMP_GUI_MCP_SETTINGS_SHOTS=<dir>, files `<prefix>-<lang>-<theme>.png` for desktop 1280×800 and
+// MOMO_MCP_SETTINGS_SHOTS=<dir>, files `<prefix>-<lang>-<theme>.png` for desktop 1280×800 and
 // `<prefix>-<lang>-<theme>-phone.png` for a 390×844 phone (ko/en × light/dark).
-// `OMP_GUI_MCP_SETTINGS_PREFIX` names the set (default `after`; use `before` on an old tree).
+// `MOMO_MCP_SETTINGS_PREFIX` names the set (default `after`; use `before` on an old tree).
 
-const captures = process.env.OMP_GUI_MCP_SETTINGS_SHOTS;
-const prefix = process.env.OMP_GUI_MCP_SETTINGS_PREFIX ?? "after";
+const captures = process.env.MOMO_MCP_SETTINGS_SHOTS;
+const prefix = process.env.MOMO_MCP_SETTINGS_PREFIX ?? "after";
 
 let server: ViteDevServer | undefined;
 let origin = "";
@@ -86,7 +86,7 @@ for (const lang of ["ko", "en"] as const) {
 	for (const theme of ["light", "dark"] as const) {
 		for (const size of ["desktop", "phone"] as const) {
 			test(`mcp settings captures ${lang} ${theme} ${size}`, async () => {
-				test.skip(!captures, "OMP_GUI_MCP_SETTINGS_SHOTS unset");
+				test.skip(!captures, "MOMO_MCP_SETTINGS_SHOTS unset");
 				const page = await openPage(lang, theme, size);
 				await page.getByText("codexDocs", { exact: true }).scrollIntoViewIfNeeded();
 				await shoot(page, size === "desktop" ? `${lang}-${theme}` : `${lang}-${theme}-${size}`);

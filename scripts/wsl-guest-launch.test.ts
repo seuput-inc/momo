@@ -46,7 +46,7 @@ function fixture(root = tmpdir()) {
 		WSL_PROOF_SENTINEL: "host-only",
 		INVOCATION_ID: id(), // Protocol fixture only. The host must match the ID against the real service.
 		PI_CODING_AGENT_DIR: "/must-not-be-forwarded",
-		OMP_GUI_BRIDGE: "host-pipe",
+		MOMO_BRIDGE: "host-pipe",
 	};
 	const request = { spawnId: id(), tabTag: id(), cwd, sessionKey, bridgeDir, minimumOmpVersion: "19.2.0" };
 	return { home, env, request, sessionDir, options: { cwd: home, env, timeout: 5000 } };
@@ -73,10 +73,10 @@ function install(f: Fixture, version = "19.2.0", engine = ">=1.0.0") {
 		const data = [];
 		for await (const chunk of process.stdin) data.push(chunk);
 		const mode = path => statSync(path).mode & 0o777;
-		const { HOME, PATH, TMPDIR, OMP_GUI_SCRATCH, OMP_GUI_SESSION_TAG, OMP_GUI_BRIDGE } = process.env;
+		const { HOME, PATH, TMPDIR, MOMO_SCRATCH, MOMO_SESSION_TAG, MOMO_BRIDGE } = process.env;
 		const leaked = ["WSLENV", "WSL_PROOF_SENTINEL", "PI_CODING_AGENT_DIR", "USERPROFILE", "HOST_DOTENV", "INVOCATION_ID"].some(k => k in process.env);
-		console.log(JSON.stringify({ cwd: process.cwd(), args: process.argv.slice(2), env: { HOME, PATH, TMPDIR, OMP_GUI_SCRATCH, OMP_GUI_SESSION_TAG, OMP_GUI_BRIDGE }, leaked,
-			umask: process.umask(), body: Buffer.concat(data).toString('hex'), socketMode: mode(dirname(process.env.OMP_GUI_BRIDGE)) }));
+		console.log(JSON.stringify({ cwd: process.cwd(), args: process.argv.slice(2), env: { HOME, PATH, TMPDIR, MOMO_SCRATCH, MOMO_SESSION_TAG, MOMO_BRIDGE }, leaked,
+			umask: process.umask(), body: Buffer.concat(data).toString('hex'), socketMode: mode(dirname(process.env.MOMO_BRIDGE)) }));
 		process.stderr.write('stock stderr\\n');
 		process.exitCode = 17;
 	`,
@@ -274,9 +274,9 @@ describe.skipIf(uid === undefined || uid === 0)("guest Linux launch", () => {
 				env: {
 					HOME: f.home,
 					TMPDIR: scratch,
-					OMP_GUI_SCRATCH: scratch,
-					OMP_GUI_SESSION_TAG: f.request.tabTag,
-					OMP_GUI_BRIDGE: socket,
+					MOMO_SCRATCH: scratch,
+					MOMO_SESSION_TAG: f.request.tabTag,
+					MOMO_BRIDGE: socket,
 				},
 			});
 			expect(reply.leaked).toBe(false);

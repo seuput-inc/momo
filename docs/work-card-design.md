@@ -14,7 +14,7 @@ row appears once, with the head's final facts.
 
 ## Directions compared
 
-Captured on the fake omp's "fixture work view" run with `OMP_GUI_TEST_WORK_RICH=1` (search steps share an intent, a
+Captured on the fake omp's "fixture work view" run with `MOMO_TEST_WORK_RICH=1` (search steps share an intent, a
 test run, a dev server), passing and with the type check failing, en light and ko dark, at a wide (1440) and a
 narrow (420) window. The prototypes were throwaway CSS and a flag on the card, removed once the choice was made.
 

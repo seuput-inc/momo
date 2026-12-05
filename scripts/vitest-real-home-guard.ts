@@ -11,7 +11,7 @@
  * The real home comes from `os.userInfo().homedir`, which a test that fakes `HOME` / `USERPROFILE`
  * cannot move. Child processes a test spawns are outside the guard. A write the code under test
  * swallows is still recorded, and the test fails in `afterEach` with the writer's stack.
- * `OMP_GUI_ALLOW_REAL_HOME=1` switches the guard off for a suite that points a real omp at its
+ * `MOMO_ALLOW_REAL_HOME=1` switches the guard off for a suite that points a real omp at its
  * real home on purpose.
  */
 import fs from "node:fs";
@@ -22,7 +22,7 @@ import { fileURLToPath } from "node:url";
 import { afterEach } from "vitest";
 import { baseTemp } from "./run-temp";
 
-export const ALLOW_REAL_HOME_ENV = "OMP_GUI_ALLOW_REAL_HOME";
+export const ALLOW_REAL_HOME_ENV = "MOMO_ALLOW_REAL_HOME";
 
 export interface RealHomeGuardState {
 	/** Protected folders, normalized and ending in a separator. */

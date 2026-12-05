@@ -417,7 +417,7 @@ mod tests {
     /// binary where a stop ends stdin (Windows), a shell with a SIGTERM trap elsewhere.
     fn refreshing(dir: &Path, hold_seconds: u64) -> Start {
         let mut env: std::collections::BTreeMap<String, String> = std::env::vars().collect();
-        env.remove("OMP_GUI_BRIDGE");
+        env.remove("MOMO_BRIDGE");
         env.insert("FAKE_HOLD".into(), hold_seconds.to_string());
         env.insert(
             "FAKE_GATE".into(),

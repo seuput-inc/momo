@@ -113,7 +113,7 @@ export interface LocalSidecarDeps {
 	botLaunch?: (cwd: string) => Promise<BotLaunch>;
 	itemsFile?: string;
 	/**
-	 * The file memory's address is kept in (written by the core's memory service), passed as `OMP_GUI_MEMORY` at every spawn
+	 * The file memory's address is kept in (written by the core's memory service), passed as `MOMO_MEMORY` at every spawn
 	 * for the bridge's memory recall; absent: no recall (tests).
 	 */
 	memoryStateFile?: string;
@@ -542,7 +542,7 @@ export function localSidecarFactory(deps: LocalSidecarDeps): LocalSidecarFactory
 				const ponytailDir = resolveBuiltinPackDir(deps.builtinDir, deps.userDataDir, "ponytail");
 				const ponytailManagedEnv: Record<string, string> =
 					ponytailDir !== join(deps.builtinDir, "ponytail")
-						? { OMP_GUI_PONYTAIL_DIR: join(ponytailDir, "skills") }
+						? { MOMO_PONYTAIL_DIR: join(ponytailDir, "skills") }
 						: {};
 				const ponytail = ["-e", join(bridgeDir, "ponytail.ts")];
 				const memory = (await deps.aiMemoryExtensionArgs?.(cwd)) ?? [];
@@ -571,8 +571,8 @@ export function localSidecarFactory(deps: LocalSidecarDeps): LocalSidecarFactory
 					],
 					// A chat (no project) keeps the packs' roots but not their section texts.
 					env: {
-						OMP_GUI_PSTACK: pstack.length && kind === "agent" ? "1" : "0",
-						OMP_GUI_ECC: ecc.length && kind === "agent" ? "1" : "0",
+						MOMO_PSTACK: pstack.length && kind === "agent" ? "1" : "0",
+						MOMO_ECC: ecc.length && kind === "agent" ? "1" : "0",
 						// The official extension resolves its session journal before this process-local default.
 						PONYTAIL_DEFAULT_MODE: "full",
 						...ponytailManagedEnv,
@@ -633,9 +633,7 @@ export function localSidecarFactory(deps: LocalSidecarDeps): LocalSidecarFactory
 			...(deps.tuning ? { tuning: deps.tuning } : {}),
 			...(deps.sessionProcesses ? { sessionProcesses: deps.sessionProcesses } : {}),
 			// Test seam: the slow-start parity surface (e2e/parity.e2e.ts) waits seconds, not START_SLOW_MS.
-			...(Number(process.env.OMP_GUI_START_SLOW_MS) > 0
-				? { startSlowMs: Number(process.env.OMP_GUI_START_SLOW_MS) }
-				: {}),
+			...(Number(process.env.MOMO_START_SLOW_MS) > 0 ? { startSlowMs: Number(process.env.MOMO_START_SLOW_MS) } : {}),
 			bootModel: runtime => bootModelSelector(runtime, bridgeDir),
 			// Finder-launched omp has no terminal, and a sidecar that dies before
 			// it can write its own log only speaks through stderr — land the tail

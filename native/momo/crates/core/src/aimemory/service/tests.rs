@@ -581,7 +581,7 @@ fn generators(
 }
 
 fn hub() -> Value {
-    json!({ "type": "http", "url": "${OMP_GUI_MCP_HUB}/memory", "headers": { "Authorization": "${OMP_GUI_MCP_AUTH}" } })
+    json!({ "type": "http", "url": "${MOMO_MCP_HUB}/memory", "headers": { "Authorization": "${MOMO_MCP_AUTH}" } })
 }
 
 async fn generate(root: &Path, run: &RunCommand<'static>) -> Result<bool, String> {

@@ -31,7 +31,7 @@ const OUTPUT_CAP: usize = 64 * 1024 * 1024;
 /// How omp starts, as main hands it over: the binary, the whole environment (main's, `PATH` with omp's own
 /// folders, telemetry off) and the arguments every omp the core starts for a model gets beside the call's own.
 /// Those are main's Credit use switch (`src/main/omp-launch.ts` `creditSpendRun`: `-e credit-spend-run.ts`, with
-/// `OMP_GUI_CREDIT_SPEND` in `env`): such an omp has no bridge to apply it. An older main sends none.
+/// `MOMO_CREDIT_SPEND` in `env`): such an omp has no bridge to apply it. An older main sends none.
 #[derive(Debug, Clone, Deserialize)]
 pub struct OmpLaunch {
     pub bin: String,

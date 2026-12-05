@@ -11,7 +11,7 @@ export const NEXT_PROMPT_PREF = "nextPromptSuggestions";
 export const NEXT_PROMPT_INLINE_PREF = "nextPromptInline";
 
 /** Spawn env: JSON of {@link NextPromptSettings}. */
-export const NEXT_PROMPT_ENV = "OMP_GUI_NEXT_PROMPT";
+export const NEXT_PROMPT_ENV = "MOMO_NEXT_PROMPT";
 
 export interface NextPromptSettings {
 	/** After each turn, suggest the next message (best one as placeholder, the rest as chips). */
@@ -42,7 +42,7 @@ export function normalizeNextPrompt(raw: unknown): NextPromptSettings {
 	return nextPromptFromPrefs(suggestions, inline);
 }
 
-/** `OMP_GUI_NEXT_PROMPT` → settings. */
+/** `MOMO_NEXT_PROMPT` → settings. */
 export function parseNextPromptEnv(raw: string | undefined): NextPromptSettings {
 	if (!raw) return { ...DEFAULT_NEXT_PROMPT };
 	try {

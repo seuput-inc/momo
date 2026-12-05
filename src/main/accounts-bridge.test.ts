@@ -1259,7 +1259,7 @@ describe("applyTabAccountSelection (Rust Core tabs.ipcPort.setSelection)", () =>
 		expect(order).toEqual(["manual:start", "manual:end:true", "failover:run:true"]);
 
 		// P1-4: Cross-account `review` / `smol` role invocations are explicitly refused instead of
-		// silently running under the parent session's `OMP_GUI_ACCOUNT_ID`!
+		// silently running under the parent session's `MOMO_ACCOUNT_ID`!
 		const { findCrossAccountRoleForInvocation, crossAccountRoleRefusal, parseRoleAccountIds } = await import(
 			"../../resources/gui-bridge/momo-role-contracts"
 		);
@@ -1386,10 +1386,10 @@ describe("applyTabAccountSelection (Rust Core tabs.ipcPort.setSelection)", () =>
 			JSON.stringify({ review: "anthropic/claude-opus-4-6", reviewAccountId: "acc_review_b" }),
 			"utf8",
 		);
-		const prevRolesEnv = process.env.OMP_GUI_MOMO_ROLES;
-		const prevAcctEnv = process.env.OMP_GUI_ACCOUNT_ID;
-		process.env.OMP_GUI_MOMO_ROLES = rolesFile;
-		process.env.OMP_GUI_ACCOUNT_ID = "acc_parent_a";
+		const prevRolesEnv = process.env.MOMO_MOMO_ROLES;
+		const prevAcctEnv = process.env.MOMO_ACCOUNT_ID;
+		process.env.MOMO_MOMO_ROLES = rolesFile;
+		process.env.MOMO_ACCOUNT_ID = "acc_parent_a";
 		try {
 			const rolesModulePath = "../../resources/gui-bridge/momo-roles";
 			const { install } = (await import(/* @vite-ignore */ rolesModulePath)) as {
@@ -1412,10 +1412,10 @@ describe("applyTabAccountSelection (Rust Core tabs.ipcPort.setSelection)", () =>
 			expect(spawnResult?.block).toBe(true);
 			expect(spawnResult?.reason).toContain("acc_review_b");
 		} finally {
-			if (prevRolesEnv === undefined) delete process.env.OMP_GUI_MOMO_ROLES;
-			else process.env.OMP_GUI_MOMO_ROLES = prevRolesEnv;
-			if (prevAcctEnv === undefined) delete process.env.OMP_GUI_ACCOUNT_ID;
-			else process.env.OMP_GUI_ACCOUNT_ID = prevAcctEnv;
+			if (prevRolesEnv === undefined) delete process.env.MOMO_MOMO_ROLES;
+			else process.env.MOMO_MOMO_ROLES = prevRolesEnv;
+			if (prevAcctEnv === undefined) delete process.env.MOMO_ACCOUNT_ID;
+			else process.env.MOMO_ACCOUNT_ID = prevAcctEnv;
 			fs.rmSync(rolesDir, { recursive: true, force: true });
 		}
 

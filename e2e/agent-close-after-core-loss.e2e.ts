@@ -28,7 +28,7 @@ test.beforeEach(async () => {
 		desktop,
 		agent,
 		profile,
-		env: { OMP_GUI_HEADLESS: "1", OMP_GUI_TEST_RECORD: path.join(profile, "rpc.jsonl") },
+		env: { MOMO_HEADLESS: "1", MOMO_TEST_RECORD: path.join(profile, "rpc.jsonl") },
 	});
 	page = await app.firstWindow();
 	errors = [];

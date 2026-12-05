@@ -11,7 +11,7 @@
  * `@<id>` resolution, subagent inheritance and the agent `model:` lists then
  * treat it like any role.
  *
- * Picks live in one JSON file per computer (`OMP_GUI_MOMO_ROLES`, a path in
+ * Picks live in one JSON file per computer (`MOMO_MOMO_ROLES`, a path in
  * Momo's userData) that every omp this computer runs reads at each turn, so
  * a pick on any tab, or a paired device's tab on this host, reaches them all.
  */
@@ -48,7 +48,7 @@ export const AGENT_TIERS: Readonly<Record<string, readonly string[]>> = {
 };
 
 /** Env var naming the picks file (absolute path) for every omp Momo spawns. */
-export const MOMO_ROLES_ENV = "OMP_GUI_MOMO_ROLES";
+export const MOMO_ROLES_ENV = "MOMO_MOMO_ROLES";
 
 /** File name of the picks file in Momo's userData. */
 export const MOMO_ROLES_FILE = "momo-roles.json";
@@ -89,7 +89,7 @@ export interface CrossAccountRoleConflict {
 
 /**
  * R8 P1-4: Detects when an orchestration role (`review` or `smol`) is bound to a DIFFERENT account
- * than a live OMP session's active `OMP_GUI_ACCOUNT_ID`.
+ * than a live OMP session's active `MOMO_ACCOUNT_ID`.
  */
 export function crossAccountRoleConflict(
 	roleId: string,

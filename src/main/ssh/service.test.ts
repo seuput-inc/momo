@@ -50,7 +50,7 @@ describe("SshTools", () => {
 	beforeEach(async () => {
 		root = await fs.mkdtemp(path.join(os.tmpdir(), "omp-ssh-tools-"));
 		fake = path.join(root, "bin");
-		vi.stubEnv("OMP_GUI_SSH", await writeFakeSsh(fake));
+		vi.stubEnv("MOMO_SSH", await writeFakeSsh(fake));
 		http = createServer((_request, response) => response.end("from the server"));
 		const listening = Promise.withResolvers<void>();
 		http.listen(0, "127.0.0.1", () => listening.resolve());
@@ -464,7 +464,7 @@ describe("SshTools key actions", () => {
 		// A temp home (HOME on POSIX, USERPROFILE on Windows): never the real ~/.ssh.
 		vi.stubEnv("HOME", root);
 		vi.stubEnv("USERPROFILE", root);
-		vi.stubEnv("OMP_GUI_SSH", await writeFakeSsh(path.join(root, "bin")));
+		vi.stubEnv("MOMO_SSH", await writeFakeSsh(path.join(root, "bin")));
 		tools = new SshTools({ userData: path.join(root, "user"), broadcast: () => {} });
 	});
 	afterEach(async () => {

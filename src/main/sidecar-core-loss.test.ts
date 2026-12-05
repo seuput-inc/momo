@@ -59,7 +59,7 @@ const out = frame => console.log(JSON.stringify(frame));
 createServer(socket => createInterface({ input: socket }).on("line", line => {
 	const { id, method } = JSON.parse(line);
 	socket.write(JSON.stringify({ id, ok: true, result: method === "bot_session_unchanged" }) + "\\n");
-})).listen(process.env.OMP_GUI_BRIDGE, () => out({ type: "ready" }));
+})).listen(process.env.MOMO_BRIDGE, () => out({ type: "ready" }));
 createInterface({ input: process.stdin }).on("line", line => {
 	const { id, type } = JSON.parse(line);
 	if (type === "abort") out({ type: "host_tool_call", id: "c", name: "test", botId: "spoof", botCallSpawn: 1 });

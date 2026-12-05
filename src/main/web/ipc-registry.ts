@@ -248,7 +248,7 @@ export class IpcRegistry {
 
 	/**
 	 * Dispatches to a runtime test/e2e override installed directly via `ipcMain.handle(channel, ...)` when
-	 * `OMP_GUI_TEST_NODE_INSPECT=1` is set and an override is present (never in production, where the inspect flag is
+	 * `MOMO_TEST_NODE_INSPECT=1` is set and an override is present (never in production, where the inspect flag is
 	 * absent and all page channels route through the shell or `momo-core`), otherwise runs `fallback`.
 	 */
 	async runOrOverride<T>(
@@ -258,7 +258,7 @@ export class IpcRegistry {
 		fallback: () => T | Promise<T>,
 	): Promise<T> {
 		if (
-			process.env.OMP_GUI_TEST_NODE_INSPECT === "1" &&
+			process.env.MOMO_TEST_NODE_INSPECT === "1" &&
 			this.#ipcMain.hasHandler?.(channel) &&
 			this.#ipcMain.dispatchInvoke
 		) {

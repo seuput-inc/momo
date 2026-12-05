@@ -7,7 +7,7 @@ import { exitApp, fixtureOmp, variants } from "./harness";
 
 // Terminal panel: a second shell from the + menu (C103), the default shell
 // setting (C104) and the expand toggle (C106), on stock's PTY through the
-// fake omp borrowing the installed pi-natives. OMP_GUI_TERMINAL_CAPTURES=<dir>.
+// fake omp borrowing the installed pi-natives. MOMO_TERMINAL_CAPTURES=<dir>.
 
 test.skip(process.platform === "win32", "the shells this spec picks are macOS paths");
 
@@ -18,7 +18,7 @@ for (const [language, theme] of variants([
 	test(`terminal shells, default shell setting and expand (${language}-${theme})`, async () => {
 		test.setTimeout(120_000);
 		const ko = language === "ko";
-		const captures = process.env.OMP_GUI_TERMINAL_CAPTURES;
+		const captures = process.env.MOMO_TERMINAL_CAPTURES;
 		const profile = await fs.mkdtemp(path.join(os.tmpdir(), "omp-terminal-shells-"));
 		const desktop = path.join(profile, "desktop");
 		const project = path.join(profile, "project");
@@ -30,21 +30,21 @@ for (const [language, theme] of variants([
 		);
 		const bin = await fixtureOmp(profile);
 		const natives =
-			process.env.OMP_GUI_TEST_NATIVES ||
+			process.env.MOMO_TEST_NATIVES ||
 			path.join(os.homedir(), ".bun/install/global/node_modules/@oh-my-pi/pi-natives");
 		await fs.symlink(natives, path.join(path.dirname(bin), "node_modules/@oh-my-pi/pi-natives"), "junction");
 		const record = path.join(profile, "record.jsonl");
 		const env = {
 			...process.env,
-			OMP_GUI_HEADLESS: "1",
+			MOMO_HEADLESS: "1",
 			PI_CODING_AGENT_DIR: agent,
-			OMP_GUI_OMP: bin,
-			OMP_GUI_TEST_RECORD: record,
+			MOMO_OMP: bin,
+			MOMO_TEST_RECORD: record,
 		};
 		Reflect.deleteProperty(env, "ELECTRON_RUN_AS_NODE");
 		const app = await electron.launch({
 			args: [
-				path.resolve(process.env.OMP_GUI_E2E_OUT ?? "out", "main/index.js"),
+				path.resolve(process.env.MOMO_E2E_OUT ?? "out", "main/index.js"),
 				project,
 				`--user-data-dir=${desktop}`,
 			],

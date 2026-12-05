@@ -28,7 +28,7 @@ process.stdout.write('{"nameWithOwner":"o/r","defaultBranchRef":{"name":"main"}}
 		);
 		const basePath = `${bin}${path.delimiter}${process.env.PATH ?? ""}`;
 		vi.stubEnv("PATH", basePath);
-		vi.stubEnv("OMP_GUI_TEST_BREW_DIRS", "");
+		vi.stubEnv("MOMO_TEST_BREW_DIRS", "");
 		expect(await resolveBin("gh")).toBe(gh);
 		const run = vi.fn<OmpRuntime["run"]>().mockResolvedValue({
 			code: 0,
@@ -67,7 +67,7 @@ process.stdout.write('{"nameWithOwner":"o/r","defaultBranchRef":{"name":"main"}}
 				cwd: repo,
 				input: `${system.trim()}\n\n---\n\n${user}`,
 				timeoutMs: 170_000,
-				env: { OMP_GUI_CREDIT_SPEND: "0" },
+				env: { MOMO_CREDIT_SPEND: "0" },
 			},
 		);
 		run.mockResolvedValueOnce({ code: 9, stderr: "failure: fake-draft-error-token", stdout: "" });

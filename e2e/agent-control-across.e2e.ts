@@ -78,7 +78,7 @@ test.describe("on this computer", () => {
 			desktop,
 			agent,
 			profile,
-			env: { OMP_GUI_HEADLESS: "1", OMP_GUI_TEST_RECORD: record, OMP_GUI_TEST_SESSION_FILES: "1" },
+			env: { MOMO_HEADLESS: "1", MOMO_TEST_RECORD: record, MOMO_TEST_SESSION_FILES: "1" },
 		});
 		page = await app.firstWindow();
 		errors = [];
@@ -679,7 +679,7 @@ test.describe("on a paired device", () => {
 		};
 		await expect.poll(seconds, { timeout: 15_000 }).toBeGreaterThanOrEqual(3);
 		const before = (await seconds()) ?? 0;
-		const shots = process.env.OMP_GUI_REALTIME_BOARD;
+		const shots = process.env.MOMO_REALTIME_BOARD;
 		if (shots) await app.page.screenshot({ path: path.join(shots, "remote-child-before-blip.png") });
 
 		// The link drops and comes back while the host's omp keeps the turn going.
@@ -847,7 +847,7 @@ test.describe("on a paired device", () => {
 
 	test("reads and writes the paired device's omp settings and model roles there, and leaves no session behind", async () => {
 		test.setTimeout(300_000);
-		// The fake omp keeps settings and roles in its agent dir's config.yml, as stock does (OMP_GUI_TEST_CONFIG_YML).
+		// The fake omp keeps settings and roles in its agent dir's config.yml, as stock does (MOMO_TEST_CONFIG_YML).
 		// The two computers start with different values; only the host has signed-in accounts and their models.
 		const secret = `sk-fixture-secret-${randomUUID()}`;
 		const configOf = (profile: RemoteProfile) => path.join(profile.root, "agent", "config.yml");
@@ -860,8 +860,8 @@ test.describe("on a paired device", () => {
 			client: app,
 		} = await pairApps({
 			env: {
-				host: { OMP_GUI_TEST_CONFIG_YML: "1", OMP_GUI_TEST_LOGIN: "1", OMP_GUI_TEST_MODELS: "1" },
-				client: { OMP_GUI_TEST_CONFIG_YML: "1" },
+				host: { MOMO_TEST_CONFIG_YML: "1", MOMO_TEST_LOGIN: "1", MOMO_TEST_MODELS: "1" },
+				client: { MOMO_TEST_CONFIG_YML: "1" },
 			},
 			seed: async (hostSide, clientSide) => {
 				await fs.writeFile(

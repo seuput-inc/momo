@@ -23,11 +23,11 @@ import { closeBrowser, hitSizes, launchBrowser, variants } from "./harness";
  * Korean that wraps only at the box's inner width, and a field that keeps focus through every control.
  *
  * The keyboard is emulated by shrinking the viewport to 508 px (what an iPhone leaves above a 336 px keyboard).
- * OMP_GUI_PHONE_COMPOSER=<dir> writes `phone-<state>-<engine>-<theme>-<lang>.png` captures; OMP_GUI_VARIANTS=1 runs
+ * MOMO_PHONE_COMPOSER=<dir> writes `phone-<state>-<engine>-<theme>-<lang>.png` captures; MOMO_VARIANTS=1 runs
  * every theme and language.
  */
 
-const captures = process.env.OMP_GUI_PHONE_COMPOSER;
+const captures = process.env.MOMO_PHONE_COMPOSER;
 /**
  * The idle chrome (header 36 px, the work strip's two lines, the composer) at 390x844 without suggestions: measured
  * (20.9 % since the phone strip says a line per running thing), plus one point.

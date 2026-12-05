@@ -35,7 +35,7 @@ export async function startStockBrowserSession() {
 		OMP_DAEMON_DIR: join(profile, "run", "daemon"),
 		OMP_DAEMON_TCP: "",
 		PI_BROWSER_RELAY_KEEP_FRONT: "0",
-		OMP_GUI_BRIDGE: address,
+		MOMO_BRIDGE: address,
 	};
 	const child = spawn(
 		OMP_COMMAND.file,

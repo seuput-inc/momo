@@ -289,7 +289,7 @@ Var pid
 ; The app's userData folder: the test profile when the setup's environment names one, else Electron's default.
 !macro ompUserDataDir
   !ifndef BUILD_UNINSTALLER
-    ReadEnvStr $ompUserData OMP_GUI_TEST_USER_DATA_DIR
+    ReadEnvStr $ompUserData MOMO_TEST_USER_DATA_DIR
     ${if} $ompUserData == ""
       StrCpy $ompUserData "$APPDATA\momo"
     ${endIf}

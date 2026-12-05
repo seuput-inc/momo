@@ -19,8 +19,8 @@
 !macro ompMoveTestBeforeCheck
   ReadEnvStr $R9 OMP_MOVE_LOG
   ${if} $R9 != ""
-    ReadEnvStr $R7 OMP_GUI_TEST_USER_DATA_DIR
-    ReadEnvStr $R6 OMP_GUI_HEADLESS
+    ReadEnvStr $R7 MOMO_TEST_USER_DATA_DIR
+    ReadEnvStr $R6 MOMO_HEADLESS
     ReadEnvStr $R5 OMP_MOVE_FAIL
     FileOpen $R8 "$R9" a
     FileSeek $R8 0 END
@@ -38,12 +38,13 @@
 ; the isolated home first. Without both in the setup's environment the launcher starts nothing: the new app must never
 ; read the person's profile. It sits in %TEMP%, not in the install folder, because the same launcher starts the old app
 ; again when the move is undone (the released Electron takes its profile from --user-data-dir only, so the launcher names it),
-; and the folder it lives in is then the old one. With OMP_MOVE_FAIL=start it sets OMP_GUI_TEST_SHELL_FAIL_START=1, the
+; and the folder it lives in is then the old one. With OMP_MOVE_FAIL=start it sets MOMO_TEST_SHELL_FAIL_START=1, the
 ; shell's seam that exits 1 after its native start and before Node (the new app never comes up). Every app it starts
 ; also gets api.github.com mapped to a closed port: the old Electron it brings back would otherwise ask the real GitHub, find the
 ; real latest release and start its own setup (a window of the real installer, 21:17 in run 43500402418).
+!define RELEASED_GUI_NAMESPACE "OMP_GUI"
 !macro ompMoveTestAfterInstall
-  ReadEnvStr $R9 OMP_GUI_TEST_USER_DATA_DIR
+  ReadEnvStr $R9 MOMO_TEST_USER_DATA_DIR
   ReadEnvStr $R7 OMP_MOVE_HOME
   ReadEnvStr $R5 OMP_MOVE_FAIL
   FileOpen $R8 "$TEMP\momo-move-test.cmd" w
@@ -51,9 +52,11 @@
   ${orIf} $R7 == ""
     FileWrite $R8 "@echo off$\r$\nexit /b 1$\r$\n"
   ${else}
-    FileWrite $R8 "@echo off$\r$\nset $\"OMP_GUI_HEADLESS=1$\"$\r$\nset $\"OMP_GUI_TEST_USER_DATA_DIR=$R9$\"$\r$\nset $\"USERPROFILE=$R7$\"$\r$\nset $\"HOME=$R7$\"$\r$\nset $\"APPDATA=$R7\AppData\Roaming$\"$\r$\nset $\"LOCALAPPDATA=$R7\AppData\Local$\"$\r$\n"
+    FileWrite $R8 "@echo off$\r$\nset $\"MOMO_HEADLESS=1$\"$\r$\nset $\"MOMO_TEST_USER_DATA_DIR=$R9$\"$\r$\nset $\"USERPROFILE=$R7$\"$\r$\nset $\"HOME=$R7$\"$\r$\nset $\"APPDATA=$R7\AppData\Roaming$\"$\r$\nset $\"LOCALAPPDATA=$R7\AppData\Local$\"$\r$\n"
+    ; A rolled-back binary uses its shipped environment names after Explorer dropped the inherited ones.
+    FileWrite $R8 "set $\"${RELEASED_GUI_NAMESPACE}_HEADLESS=1$\"$\r$\nset $\"${RELEASED_GUI_NAMESPACE}_TEST_USER_DATA_DIR=$R9$\"$\r$\n"
     ${if} $R5 == "start"
-      FileWrite $R8 "set $\"OMP_GUI_TEST_SHELL_FAIL_START=1$\"$\r$\n"
+      FileWrite $R8 "set $\"MOMO_TEST_SHELL_FAIL_START=1$\"$\r$\n"
     ${endif}
     FileWrite $R8 "start $\"$\" $\"$INSTDIR\${APP_EXECUTABLE_FILENAME}$\" --user-data-dir=$\"$R9$\" --host-resolver-rules=$\"MAP api.github.com 127.0.0.1:1$\" %*$\r$\n"
   ${endif}

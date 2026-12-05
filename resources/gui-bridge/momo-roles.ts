@@ -15,7 +15,7 @@
  *   outrank an agent file's own `model:`, so a user's own agent file of that
  *   name with a model line gets it back at spawn (`before_subagent_spawn`).
  * - The user's picks are a JSON file every omp of this computer shares
- *   (`OMP_GUI_MOMO_ROLES`); `settleMomoRoles` re-reads it before every
+ *   (`MOMO_MOMO_ROLES`); `settleMomoRoles` re-reads it before every
  *   turn and around the Settings reads and writes.
  * - Stock's `/modelpreset save` snapshots `getModelRoles()` (runtime layer
  *   included) and writes it with the `modelPresets` handle's `setEntry`, so
@@ -100,7 +100,7 @@ export function readRoleAccountIds(): Record<string, string> {
 /** Store (or clear) the pick for an Momo role; every omp of this computer takes it up at its next settle. */
 export function writeRolePick(id: string, pick: string | undefined): void {
 	const file = process.env[MOMO_ROLES_ENV];
-	if (!file) throw new Error("Momo roles need OMP_GUI_MOMO_ROLES");
+	if (!file) throw new Error("Momo roles need MOMO_MOMO_ROLES");
 	let raw: unknown;
 	try {
 		raw = JSON.parse(fs.readFileSync(file, "utf8"));
@@ -153,7 +153,7 @@ export function withoutHeldRoles(scope: object, entry: unknown): unknown {
 function settleRoles(lookup: Lookup, settings: RoleSettings, mine: Map<string, string>): void {
 	const picks = readRolePicks();
 	const roleAccountIds = readRoleAccountIds();
-	const sessionAccountId = process.env.OMP_GUI_ACCOUNT_ID?.trim() || undefined;
+	const sessionAccountId = process.env.MOMO_ACCOUNT_ID?.trim() || undefined;
 	const runtime = record(record(settings.overlayLayers().overrides).modelRoles);
 	for (const role of MOMO_ROLES) {
 		const key = `role:${role.id}`;
@@ -295,14 +295,14 @@ export function install(pi: ExtensionAPI): void {
 		return undefined;
 	});
 	// R8 P1-4 & R9 P1-5: Block in-process `task` / role tool calls bound to a DIFFERENT account than
-	// this session's active `OMP_GUI_ACCOUNT_ID` so they NEVER silently execute under the wrong account!
+	// this session's active `MOMO_ACCOUNT_ID` so they NEVER silently execute under the wrong account!
 	pi.on("tool_call", event => {
 		const input = record(event.input);
 		const conflict = findCrossAccountRoleForInvocation(
 			input.agent ?? input.role,
 			input.model,
 			readRoleAccountIds(),
-			process.env.OMP_GUI_ACCOUNT_ID,
+			process.env.MOMO_ACCOUNT_ID,
 			{ modelRole: input.modelRole, patterns: input.patterns },
 		);
 		if (conflict) {
@@ -325,7 +325,7 @@ export function install(pi: ExtensionAPI): void {
 			spawnEvent.agent,
 			spawnEvent.model,
 			readRoleAccountIds(),
-			process.env.OMP_GUI_ACCOUNT_ID,
+			process.env.MOMO_ACCOUNT_ID,
 			{ modelRole: spawnEvent.modelRole, patterns: spawnEvent.patterns },
 		);
 		if (conflict) {

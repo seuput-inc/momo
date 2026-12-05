@@ -121,7 +121,7 @@ pub(crate) struct Listener {
 }
 
 /// The variable a session's tag is in (`SESSION_TAG_ENV`, `src/main/omp-launch.ts`).
-pub(crate) const SESSION_TAG_ENV: &str = "OMP_GUI_SESSION_TAG";
+pub(crate) const SESSION_TAG_ENV: &str = "MOMO_SESSION_TAG";
 
 /// The core started a tab's omp `pid` with `tag`, leading a process group of its own: what it starts in that group
 /// stays the session's on macOS, which hides the environment of Apple's own programs (`hidden.rs`).

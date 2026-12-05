@@ -3,7 +3,7 @@
  * honesty bugs (a pass or DETECTED that was not real): their cases fail on the code they were written against.
  *
  * `FORMAL_SKILL_DIR` points the cases at another copy of the skill (a `git archive` of an older commit), which is how
- * the failing-first output was produced. Cases that need the real Lean toolchain run with `OMP_GUI_REAL_FORMAL=1`.
+ * the failing-first output was produced. Cases that need the real Lean toolchain run with `MOMO_REAL_FORMAL=1`.
  */
 import { execFile, spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
@@ -17,7 +17,7 @@ import { inBun } from "./in-bun";
 const SKILL =
 	process.env.FORMAL_SKILL_DIR ??
 	path.join(__dirname, "../../../resources/omp-builtin/formal/skills/momo-formal-verify");
-const REAL = process.env.OMP_GUI_REAL_FORMAL === "1";
+const REAL = process.env.MOMO_REAL_FORMAL === "1";
 const CACHE = process.env.MOMO_FORMAL_CACHE ?? path.join(os.tmpdir(), "formal-cache");
 const temp = fs.mkdtempSync(path.join(os.tmpdir(), "formal-review-"));
 afterAll(() => fs.rmSync(temp, { recursive: true, force: true }));

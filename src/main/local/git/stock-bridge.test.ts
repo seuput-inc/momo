@@ -21,11 +21,11 @@ describe.skipIf(!existsSync(omp))("installed stock worktree bridge", () => {
 	it("makes worktrees without stock, recognises old and stock checkouts, moves stock sessions, and writes PR push metadata", async () => {
 		const scratch = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "momo-stock-git-")));
 		onTestFinished(() => fs.rm(scratch, { recursive: true, force: true }));
-		const savedMomoHome = process.env.OMP_GUI_TEST_MOMO_HOME;
-		process.env.OMP_GUI_TEST_MOMO_HOME = scratch;
+		const savedMomoHome = process.env.MOMO_TEST_MOMO_HOME;
+		process.env.MOMO_TEST_MOMO_HOME = scratch;
 		onTestFinished(() => {
-			if (savedMomoHome === undefined) delete process.env.OMP_GUI_TEST_MOMO_HOME;
-			else process.env.OMP_GUI_TEST_MOMO_HOME = savedMomoHome;
+			if (savedMomoHome === undefined) delete process.env.MOMO_TEST_MOMO_HOME;
+			else process.env.MOMO_TEST_MOMO_HOME = savedMomoHome;
 		});
 		const agent = path.join(scratch, "agent");
 		// Stock's default worktree folder under this home (`~/.omp/wt`): Momo removes what stock makes there.
@@ -90,7 +90,7 @@ describe.skipIf(!existsSync(omp))("installed stock worktree bridge", () => {
 				cwd: repo,
 				env: {
 					...stockFixtureEnv(scratch),
-					OMP_GUI_BRIDGE: address,
+					MOMO_BRIDGE: address,
 					OMP_WORKTREE_DIR: "",
 					OMP_TEST_PR: payload,
 					PATH: [bin, path.join(os.homedir(), ".bun", "bin"), process.env.PATH].join(path.delimiter),

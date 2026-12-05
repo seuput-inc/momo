@@ -22,7 +22,7 @@ import { INSTALLED_OMP as omp } from "./test-bridge-probe";
  *
  * 1. Installed omp, scripted provider, no spend: a finished list meets a new request (the reminder reaches the model in
  *    that turn's request), then a question (nothing new), then another request after a reminder (nothing new).
- * 2. Opt-in (`OMP_GUI_REAL_WORK=1`, `TODO_STALE_BEFORE_REF=<commit before the feature>`): the user's real `smol`
+ * 2. Opt-in (`MOMO_REAL_WORK=1`, `TODO_STALE_BEFORE_REF=<commit before the feature>`): the user's real `smol`
  *    model finishes a listed task, then gets two new requests and a question, on the bridge of that commit and on
  *    this one; prints `TODO_STALE_REAL` lines with the todo ops of each turn and whether a reminder came.
  */
@@ -65,8 +65,7 @@ describe.skipIf(!existsSync(omp))("a todo list left from earlier work, on stock 
 	}, 180_000);
 });
 
-const real =
-	process.env.OMP_GUI_REAL_WORK === "1" && process.env.TODO_STALE_BEFORE_REF !== undefined && existsSync(omp);
+const real = process.env.MOMO_REAL_WORK === "1" && process.env.TODO_STALE_BEFORE_REF !== undefined && existsSync(omp);
 const RUNS = Number(process.env.TODO_STALE_REAL_RUNS ?? 2);
 
 const SCRIPT = [

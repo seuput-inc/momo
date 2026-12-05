@@ -321,7 +321,7 @@ fn find_on_path_from(
         .find(|file| is_executable_file(Path::new(file), windows))
 }
 
-/// `brewBinDirs` over `OMP_GUI_TEST_BREW_DIRS` (a PATH-style list, empty for none), which a test launch sets so the
+/// `brewBinDirs` over `MOMO_TEST_BREW_DIRS` (a PATH-style list, empty for none), which a test launch sets so the
 /// developer's own Homebrew never answers it.
 fn brew_dirs_from(test: Option<String>) -> Vec<String> {
     match test {
@@ -335,7 +335,7 @@ fn brew_dirs_from(test: Option<String>) -> Vec<String> {
 
 /// Where a brew-installed tool is looked for even when the shell's PATH omits Homebrew's bin dir.
 pub(crate) fn brew_bin_dirs() -> Vec<String> {
-    brew_dirs_from(std::env::var("OMP_GUI_TEST_BREW_DIRS").ok())
+    brew_dirs_from(std::env::var("MOMO_TEST_BREW_DIRS").ok())
 }
 
 fn find_brew_in(path_env: &str, platform: &str, brew_dirs: &[String]) -> Option<String> {

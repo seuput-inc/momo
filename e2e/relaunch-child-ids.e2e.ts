@@ -39,10 +39,10 @@ async function makeProfile(prefs: Record<string, unknown> = {}): Promise<Profile
 		PI_CONFIG_DIR: path.relative(os.homedir(), root),
 		OMP_PROFILE: "",
 		PI_PROFILE: "",
-		OMP_GUI_OMP: await fixtureOmp(root),
-		OMP_GUI_HEADLESS: "1",
-		OMP_GUI_TEST_SESSION_FILES: "1",
-		OMP_GUI_TEST_RECORD: record,
+		MOMO_OMP: await fixtureOmp(root),
+		MOMO_HEADLESS: "1",
+		MOMO_TEST_SESSION_FILES: "1",
+		MOMO_TEST_RECORD: record,
 	});
 	Reflect.deleteProperty(env, "ELECTRON_RUN_AS_NODE");
 	return { root, desktop, record, env };
@@ -51,7 +51,7 @@ async function makeProfile(prefs: Record<string, unknown> = {}): Promise<Profile
 /** No argv folder, so a relaunch restores the saved layout. */
 async function launch(profile: Profile): Promise<{ app: ElectronApplication; page: Page }> {
 	const app = await electron.launch({
-		args: [path.resolve(process.env.OMP_GUI_E2E_OUT ?? "out", "main/index.js"), `--user-data-dir=${profile.desktop}`],
+		args: [path.resolve(process.env.MOMO_E2E_OUT ?? "out", "main/index.js"), `--user-data-dir=${profile.desktop}`],
 		env: profile.env,
 	});
 	const page = await app.firstWindow();
@@ -188,7 +188,7 @@ test("a message a busy child had not read survives a relaunch, its done report r
 	test.setTimeout(240_000);
 	// Interrupted turns stay stopped, so the child's restored tab is idle and takes the message it lost at once.
 	const profile = await makeProfile({ resumeInterrupted: false });
-	profile.env.OMP_GUI_TEST_AGENT_SWEEP_MS = "500";
+	profile.env.MOMO_TEST_AGENT_SWEEP_MS = "500";
 	let current: ElectronApplication | undefined;
 	// `agent_control.aside` frames count the hand-overs: an idle omp answers one `{idle: true}`, then gets the prompt.
 	const marked = async (mark: string, type = "prompt") =>

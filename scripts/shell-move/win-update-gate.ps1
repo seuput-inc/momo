@@ -46,8 +46,9 @@ Check (-not (Test-Path -LiteralPath $installDir) -and -not (Get-Entry)) 'the run
 # "installs" with whoami. manual: the runner's stock omp (install-omp), which the app finds on PATH as a person's.
 $noOmp = Join-Path $env:TEMP 'no-omp.cmd'
 $noInstall = Join-Path $env:SystemRoot 'System32\whoami.exe'
-$appEnv = @{ OMP_GUI_HEADLESS = '1' }
-if ($Mode -ne 'manual') { $appEnv.OMP_GUI_OMP = $noOmp; $appEnv.OMP_GUI_TEST_INSTALLER = $noInstall }
+$appEnv = @{ MOMO_HEADLESS = '1' }
+if ($Mode -ne 'manual') { $appEnv.MOMO_OMP = $noOmp; $appEnv.MOMO_TEST_INSTALLER = $noInstall }
+Add-ReleasedGuiEnv $appEnv
 function Set-AppEnv { foreach ($name in $appEnv.Keys) { Set-Item -LiteralPath "Env:$name" -Value $appEnv[$name] } }
 function Clear-AppEnv { foreach ($name in $appEnv.Keys) { Remove-Item -LiteralPath "Env:$name" -ErrorAction SilentlyContinue } }
 function Start-App {

@@ -1,6 +1,6 @@
 /**
  * The vendor CLIs of connected accounts keep current, end to end, with the fake installer
- * (`OMP_GUI_TEST_INSTALLER`; `OMP_GUI_TEST_CLI_UPDATES=1` lets a test launch check on its own, like the
+ * (`MOMO_TEST_INSTALLER`; `MOMO_TEST_CLI_UPDATES=1` lets a test launch check on its own, like the
  * packaged app). Two accounts are connected through a stand-in `discoverAuthStorage` in the fixture omp's
  * package (the stock helper reads it): Anthropic, whose Claude Code 2.0.1 is installed with its own updater,
  * and OpenAI, whose Codex is the copy inside ChatGPT.app. Claude goes check → update → re-detect with nobody
@@ -156,13 +156,13 @@ async function launch(
 			...(WIN ? {} : { SHELL: shell }),
 			HOME: home,
 			PI_CONFIG_DIR: "omp-config",
-			OMP_GUI_OMP: omp,
-			OMP_GUI_TEST_INSTALLER: installer,
-			OMP_GUI_TEST_CLI_UPDATES: "1",
-			OMP_GUI_TEST_BREW_DIRS: "",
+			MOMO_OMP: omp,
+			MOMO_TEST_INSTALLER: installer,
+			MOMO_TEST_CLI_UPDATES: "1",
+			MOMO_TEST_BREW_DIRS: "",
 			// No bundled agent-desktop, whether or not this checkout ran `bun run build:agent-desktop`: machine setup's
 			// tools are not installed here.
-			OMP_GUI_TEST_AGENT_DESKTOP_BUNDLE: path.join(root, "no-agent-desktop"),
+			MOMO_TEST_AGENT_DESKTOP_BUNDLE: path.join(root, "no-agent-desktop"),
 			MOMO_FAKE_INSTALLER_DIR: installerDir,
 			MOMO_FAKE_CLAUDE_VERSION: versionFile,
 			MOMO_FAKE_PROVIDERS: "anthropic,openai-codex",
@@ -312,7 +312,7 @@ test("a tool check goes through the system proxy a PAC script names (Windows)", 
 	);
 	test.setTimeout(120_000);
 	const FEED = "http://momo-update.invalid/claude";
-	// The file machine setup downloads before the update runs (OMP_GUI_TEST_DOWNLOAD): the core's own client fetches it.
+	// The file machine setup downloads before the update runs (MOMO_TEST_DOWNLOAD): the core's own client fetches it.
 	const PAYLOAD_URL = "http://momo-setup.invalid/payload";
 	const PAYLOAD = "verified through the proxy";
 	const proxied: string[] = [];
@@ -355,8 +355,8 @@ test("a tool check goes through the system proxy a PAC script names (Windows)", 
 			{
 				...noInherited,
 				MOMO_FAKE_FEED: FEED,
-				OMP_GUI_TEST_DOWNLOAD: PAYLOAD_URL,
-				OMP_GUI_TEST_DOWNLOAD_SHA256: createHash("sha256").update(PAYLOAD).digest("hex"),
+				MOMO_TEST_DOWNLOAD: PAYLOAD_URL,
+				MOMO_TEST_DOWNLOAD_SHA256: createHash("sha256").update(PAYLOAD).digest("hex"),
 			},
 		);
 		launched = current;

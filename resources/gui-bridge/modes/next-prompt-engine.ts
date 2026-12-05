@@ -11,7 +11,7 @@
  * resolves to nothing, or to a model without credentials, makes the feature unavailable with that reason; it
  * never falls back to the main model. Rules live in next-prompt-core.ts; contracts in next-prompt-contracts.ts.
  *
- * - Enabled by `OMP_GUI_NEXT_PROMPT` at spawn and `next_prompt_set` afterwards (Settings › Agent behavior,
+ * - Enabled by `MOMO_NEXT_PROMPT` at spawn and `next_prompt_set` afterwards (Settings › Agent behavior,
  *   prefs `nextPromptSuggestions` / `nextPromptInline`).
  * - The renderer reports whether its composer draft is empty (`next_prompt_draft`); typing aborts the pending
  *   or running suggestion, emptying the draft asks again only when the state moved (the person's own deleted draft
@@ -323,7 +323,7 @@ interface HookContext {
 	agent: { kind: string };
 }
 
-let settings: NextPromptSettings = parseNextPromptEnv(process.env.OMP_GUI_NEXT_PROMPT);
+let settings: NextPromptSettings = parseNextPromptEnv(process.env.MOMO_NEXT_PROMPT);
 let draftEmpty = true;
 /** A window, phone or paired device shows the tab (main's `next_prompt_shown`); true for an omp no main tells. */
 let shown = true;
@@ -942,7 +942,7 @@ export function resetNextPromptState(): void {
 	scheduler.cancel();
 	inlineAbort?.abort();
 	inlineAbort = undefined;
-	settings = parseNextPromptEnv(process.env.OMP_GUI_NEXT_PROMPT);
+	settings = parseNextPromptEnv(process.env.MOMO_NEXT_PROMPT);
 	draftEmpty = true;
 	shown = true;
 	latestEnv = undefined;

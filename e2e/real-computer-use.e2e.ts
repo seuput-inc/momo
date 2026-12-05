@@ -14,15 +14,11 @@ const APPROVE = /^(Approve|승인)$/;
 const DENY = /^(Deny|거부)$/;
 
 test("real omp: computer prelude reads without a card, and input asks (always-ask) and is denied", async () => {
-	test.skip(process.env.OMP_GUI_REAL_WORK !== "1", "Opt-in model audit");
+	test.skip(process.env.MOMO_REAL_WORK !== "1", "Opt-in model audit");
 	test.setTimeout(420_000);
 	const { project, desktop, env, smol } = await realOmpProfile();
 	const app = await electron.launch({
-		args: [
-			path.resolve(process.env.OMP_GUI_E2E_OUT ?? "out", "main/index.js"),
-			project,
-			`--user-data-dir=${desktop}`,
-		],
+		args: [path.resolve(process.env.MOMO_E2E_OUT ?? "out", "main/index.js"), project, `--user-data-dir=${desktop}`],
 		env,
 	});
 	try {

@@ -155,7 +155,7 @@ interface Paired {
 async function queuedOnHost(resume = true): Promise<Paired> {
 	const memory = path.join(parent, "memory.json");
 	await fs.writeFile(memory, JSON.stringify({ totalGb: 16, availableGb: 12, pressure: "normal" }));
-	const env = { OMP_GUI_TEST_AGENT_SWEEP_MS: "500", OMP_GUI_TEST_MEMORY: memory };
+	const env = { MOMO_TEST_AGENT_SWEEP_MS: "500", MOMO_TEST_MEMORY: memory };
 	const hostProfile = await makeRemoteProfile(parent, "b", {
 		language: "en",
 		theme: "light",

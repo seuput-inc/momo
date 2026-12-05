@@ -6,7 +6,7 @@ use std::path::{Component, Path, PathBuf};
 use sha2::{Digest, Sha256};
 
 /// Test seam: a dry run keeps a relaunched app off the person's real profile with this.
-pub const USER_DATA_ENV: &str = "OMP_GUI_TEST_USER_DATA_DIR";
+pub const USER_DATA_ENV: &str = "MOMO_TEST_USER_DATA_DIR";
 
 /// The running instance checks directories in its own cwd, as its Node child did. Keep the spelling:
 /// main refuses relative paths rather than opening them against either launch's cwd.

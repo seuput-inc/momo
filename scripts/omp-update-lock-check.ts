@@ -62,7 +62,7 @@ function orchestrate(): number {
 		BUN_INSTALL: join(home, ".bun"),
 		BUN_INSTALL_CACHE_DIR: join(root, "bun-cache"),
 	};
-	Reflect.deleteProperty(env, "OMP_GUI_OMP");
+	Reflect.deleteProperty(env, "MOMO_OMP");
 	if (windows) {
 		env.LOCALAPPDATA = join(home, "AppData", "Local");
 		env.APPDATA = join(home, "AppData", "Roaming");
@@ -312,7 +312,7 @@ async function check(root: string): Promise<void> {
 	process.env.NPM_CONFIG_REGISTRY = fake.url;
 	process.env.PATH = [bunBin, process.env.PATH].filter(Boolean).join(windows ? ";" : ":");
 	const launcher = join(bunBin, windows ? "omp.exe" : "omp");
-	process.env.OMP_GUI_OMP = launcher;
+	process.env.MOMO_OMP = launcher;
 	// Async: the registry above lives in this process, which a blocking spawn would starve.
 	const bun = async (...args: string[]) => {
 		const run = Bun.spawn([process.execPath, ...args], { stdout: "inherit", stderr: "inherit", env: process.env });

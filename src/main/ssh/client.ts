@@ -29,9 +29,9 @@ const LOAD_KEYS_TIMEOUT_MS = 5 * 60_000;
 /** `ssh -G`, then `ssh-keygen -R` for the host and each ProxyJump hop. */
 const FORGET_TIMEOUT_MS = 2 * 60_000;
 
-/** `ssh`, `ssh-add`, `ssh-keygen`: from PATH, or beside `OMP_GUI_SSH` (tests point it at a fake ssh). */
+/** `ssh`, `ssh-add`, `ssh-keygen`: from PATH, or beside `MOMO_SSH` (tests point it at a fake ssh). */
 export function sshTool(name: "ssh" | "ssh-add" | "ssh-keygen"): string {
-	const override = process.env.OMP_GUI_SSH;
+	const override = process.env.MOMO_SSH;
 	if (!override) return name;
 	return name === "ssh" ? override : path.join(path.dirname(override), `${name}${path.extname(override)}`);
 }

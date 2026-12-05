@@ -12,19 +12,15 @@ import type { RecordedWorkFrame } from "./work-recording";
 // Explicit opt-in: this audit spends model tokens and copies credentials only
 // into a private disposable directory. Ordinary test runs never make calls.
 test("real omp 18.8.7 streams inline subagent tools", async () => {
-	test.skip(process.env.OMP_GUI_REAL_WORK !== "1", "Opt-in model audit");
+	test.skip(process.env.MOMO_REAL_WORK !== "1", "Opt-in model audit");
 	test.setTimeout(300_000);
-	const evidenceDir = process.env.OMP_GUI_REAL_WORK_ARTIFACTS ?? path.join(baseTemp(), "momo-real-work-evidence");
+	const evidenceDir = process.env.MOMO_REAL_WORK_ARTIFACTS ?? path.join(baseTemp(), "momo-real-work-evidence");
 	await fs.mkdir(evidenceDir, { recursive: true });
 	const { profile, project, desktop, env } = await realOmpProfile();
 	await fs.writeFile(path.join(project, "alpha.txt"), "alpha\nbeta\ngamma\n");
 	await fs.writeFile(path.join(project, "beta.txt"), "one\ntwo\n");
 	const app = await electron.launch({
-		args: [
-			path.resolve(process.env.OMP_GUI_E2E_OUT ?? "out", "main/index.js"),
-			project,
-			`--user-data-dir=${desktop}`,
-		],
+		args: [path.resolve(process.env.MOMO_E2E_OUT ?? "out", "main/index.js"), project, `--user-data-dir=${desktop}`],
 		env,
 	});
 	try {

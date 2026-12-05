@@ -142,7 +142,7 @@ function runProbe(configYml: string | undefined, write: boolean, extraEnv: Recor
 			"ANTHROPIC_API_KEY",
 			"ANTHROPIC_OAUTH_TOKEN",
 			"CLAUDE_CODE_OAUTH_TOKEN",
-			"OMP_GUI_COMPUTER_USE",
+			"MOMO_COMPUTER_USE",
 		]) {
 			Reflect.deleteProperty(env, key);
 		}
@@ -247,7 +247,7 @@ describe.skipIf(!existsSync(omp))("Momo's held stock defaults on stock omp", () 
 
 	it("holds the prelude off for an omp started on agent-desktop, and a failed engine puts it back live", () => {
 		const { probe, config } = runProbe(undefined, false, {
-			OMP_GUI_COMPUTER_USE: "agent-desktop",
+			MOMO_COMPUTER_USE: "agent-desktop",
 			DEFAULTS_PROBE_FALLBACK: "1",
 		});
 		// Held off as a runtime override: stock's eval prelude is not mounted beside the engine's MCP tools.

@@ -2,8 +2,8 @@
  * What crosses the remote link, by frame kind, RPC method, tab event name and omp event type, measured on the rig in
  * `link-traffic-test-rig.ts`.
  *
- * `OMP_GUI_LINK_TRAFFIC=1 bunx vitest run src/main/remote/link-traffic-report.test.ts` prints the tables (idle seconds from
- * `OMP_GUI_LINK_TRAFFIC_IDLE_S`, default 120); without it the file only pins the regressions below. A subagent's
+ * `MOMO_LINK_TRAFFIC=1 bunx vitest run src/main/remote/link-traffic-report.test.ts` prints the tables (idle seconds from
+ * `MOMO_LINK_TRAFFIC_IDLE_S`, default 120); without it the file only pins the regressions below. A subagent's
  * progress snapshots are pinned in `link-traffic-progress.test.ts` and `link-traffic-progress-events.test.ts`.
  */
 import assert from "node:assert/strict";
@@ -26,12 +26,12 @@ vi.mock("./link-events", async importOriginal =>
 );
 afterAll(() => writeCaptured("link-traffic-report"));
 
-const MEASURE = process.env.OMP_GUI_LINK_TRAFFIC === "1";
+const MEASURE = process.env.MOMO_LINK_TRAFFIC === "1";
 
 afterEach(closeSessions);
 
 describe.skipIf(!MEASURE)("link traffic report", () => {
-	const idleSeconds = Number(process.env.OMP_GUI_LINK_TRAFFIC_IDLE_S) || 120;
+	const idleSeconds = Number(process.env.MOMO_LINK_TRAFFIC_IDLE_S) || 120;
 	const report = (title: string, recorder: LinkRecorder, ms: number): void => {
 		console.log(`\n${recorder.table(title, ms / 1000)}\n`);
 	};

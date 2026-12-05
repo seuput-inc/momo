@@ -1,8 +1,8 @@
 /**
- * Capture of the Background tasks sheet (opened from the work board's job row) with stock's jobs tree (the fake omp's `OMP_GUI_TEST_JOB_TREE=1` rows plus the
+ * Capture of the Background tasks sheet (opened from the work board's job row) with stock's jobs tree (the fake omp's `MOMO_TEST_JOB_TREE=1` rows plus the
  * `fixture:subagents` roster) in Korean on a desktop window: a subagent's shells and its nested subagent's shell
  * under it, the roster's titles on the task rows, a header for a subagent whose task job is gone, and Cancel only on
- * the session's own jobs. Registered only with `OMP_GUI_JOBS_TREE_SHOTS=<dir>`.
+ * the session's own jobs. Registered only with `MOMO_JOBS_TREE_SHOTS=<dir>`.
  */
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
@@ -10,7 +10,7 @@ import * as path from "node:path";
 import { expect, test } from "@playwright/test";
 import { captureTo, exitApp, launchApp } from "./harness";
 
-const shots = process.env.OMP_GUI_JOBS_TREE_SHOTS;
+const shots = process.env.MOMO_JOBS_TREE_SHOTS;
 
 if (shots) {
 	test("background tasks tree capture (ko, desktop)", async () => {
@@ -24,7 +24,7 @@ if (shots) {
 			path.join(desktop, "prefs.json"),
 			JSON.stringify({ language: "ko", themeName: "light", firstRunComplete: true }),
 		);
-		const app = await launchApp({ project, desktop, agent, profile, env: { OMP_GUI_TEST_JOB_TREE: "1" } });
+		const app = await launchApp({ project, desktop, agent, profile, env: { MOMO_TEST_JOB_TREE: "1" } });
 		try {
 			const page = await app.firstWindow();
 			await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.setContentSize(1440, 900));

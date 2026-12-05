@@ -28,8 +28,8 @@ test.beforeEach(async () => {
 		agent,
 		profile,
 		env: {
-			OMP_GUI_TEST_RECORD: record,
-			OMP_GUI_TEST_LONG_SESSION: "1",
+			MOMO_TEST_RECORD: record,
+			MOMO_TEST_LONG_SESSION: "1",
 		},
 	});
 	page = await app.firstWindow();
@@ -63,7 +63,7 @@ async function anchor(): Promise<{ key: string; offset: number }> {
 }
 
 async function capture(name: string): Promise<void> {
-	const directory = process.env.OMP_GUI_TRANSCRIPT_SCREENSHOTS;
+	const directory = process.env.MOMO_TRANSCRIPT_SCREENSHOTS;
 	if (!directory) return;
 	await fs.mkdir(directory, { recursive: true });
 	for (const [theme, label] of [

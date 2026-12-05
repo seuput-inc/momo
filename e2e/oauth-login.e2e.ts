@@ -60,10 +60,10 @@ async function launch(language: Language, theme: "light" | "dark", firstRun = fa
 		agent,
 		profile: root,
 		env: {
-			OMP_GUI_REMOTE_PORT: "0",
-			OMP_GUI_TEST_LOGIN: "1",
-			OMP_GUI_TEST_RECORD: record,
-			...(firstRun ? { OMP_GUI_TEST_SIGNED_OUT: "1", OMP_GUI_TEST_MODELS: "0" } : {}),
+			MOMO_REMOTE_PORT: "0",
+			MOMO_TEST_LOGIN: "1",
+			MOMO_TEST_RECORD: record,
+			...(firstRun ? { MOMO_TEST_SIGNED_OUT: "1", MOMO_TEST_MODELS: "0" } : {}),
 		},
 	});
 	for (const key of Object.keys(options.env)) {

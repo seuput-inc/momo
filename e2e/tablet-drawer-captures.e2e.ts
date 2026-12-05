@@ -1,6 +1,6 @@
 /**
- * Opt-in captures of a touch tablet's left side (`OMP_GUI_TABLET_DRAWER_SHOTS=<dir>`, optional
- * `OMP_GUI_TABLET_DRAWER_LABEL=<prefix>`), on the dev harness (`vite.harness.config.ts`) as the web client, headless:
+ * Opt-in captures of a touch tablet's left side (`MOMO_TABLET_DRAWER_SHOTS=<dir>`, optional
+ * `MOMO_TABLET_DRAWER_LABEL=<prefix>`), on the dev harness (`vite.harness.config.ts`) as the web client, headless:
  * an iPad Pro 11 held upright (834 px, touch) and a 1024 px window under a mouse, each with the side panel open on
  * Changes. Writes `<label>-<ipad|mouse-1024>.png` with the measured columns as JSON. Behaviour is covered by
  * `shell-queries.test.ts` and `e2e/mobile-shell.e2e.ts`.
@@ -12,8 +12,8 @@ import { type Browser, chromium, devices, expect, test } from "@playwright/test"
 import { createServer, type ViteDevServer } from "vite";
 import { reassertTouch } from "./fixture/touch-emulation";
 
-const SHOTS = process.env.OMP_GUI_TABLET_DRAWER_SHOTS;
-const LABEL = process.env.OMP_GUI_TABLET_DRAWER_LABEL ?? "after";
+const SHOTS = process.env.MOMO_TABLET_DRAWER_SHOTS;
+const LABEL = process.env.MOMO_TABLET_DRAWER_LABEL ?? "after";
 
 let server: ViteDevServer | undefined;
 let origin = "";

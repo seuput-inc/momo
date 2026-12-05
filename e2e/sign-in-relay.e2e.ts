@@ -6,7 +6,7 @@
  * server answers comes back to A's browser: the sign-in completes with nothing copied by hand.
  *
  * Both apps share one computer here, so B's callback port is already taken on the loopback A would listen on:
- * A listens on `OMP_GUI_TEST_SIGN_IN_RELAY_PORT` instead (the port itself is covered by
+ * A listens on `MOMO_TEST_SIGN_IN_RELAY_PORT` instead (the port itself is covered by
  * `src/main/remote/sign-in-relay.test.ts`). The "browser" is this test, as in oauth-login.e2e.ts.
  */
 import * as fs from "node:fs/promises";
@@ -34,13 +34,13 @@ test("a host's browser sign-in comes back through this computer's loopback and c
 		const hostProfile = await makeRemoteProfile(parent, "b", {
 			language: "en",
 			theme: "light",
-			env: { OMP_GUI_TEST_LOGIN: "1" },
+			env: { MOMO_TEST_LOGIN: "1" },
 		});
 		const clientProfile = await makeRemoteProfile(parent, "a", {
 			language: "en",
 			theme: "light",
 			port: hostProfile.port,
-			env: { OMP_GUI_TEST_SIGN_IN_RELAY_PORT: String(relayPort) },
+			env: { MOMO_TEST_SIGN_IN_RELAY_PORT: String(relayPort) },
 		});
 		host = await launchRemote(hostProfile);
 		client = await launchRemote(clientProfile);

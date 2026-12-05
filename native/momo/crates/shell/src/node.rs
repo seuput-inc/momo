@@ -46,7 +46,7 @@ pub fn spawn(
     token: &str,
 ) -> io::Result<()> {
     let mut command = Command::new(program);
-    if std::env::var("OMP_GUI_TEST_NODE_INSPECT").as_deref() == Ok("1") {
+    if std::env::var("MOMO_TEST_NODE_INSPECT").as_deref() == Ok("1") {
         command.arg("--inspect=127.0.0.1:0");
     }
     command

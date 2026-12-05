@@ -29,7 +29,7 @@
  * 5. `--fail-at swap`: the same, but the unpack comes out incomplete on purpose (the test seam of move-test.nsh deletes Node): the
  *    old app must come back (folder, uninstall entry) and start, and log `swap result … rolled back`.
  * 6. `--fail-at start`: the unpack is complete but the new shell exits right after its native start
- *    (`OMP_GUI_TEST_SHELL_FAIL_START=1`, in the launcher's environment): the setup, which waits for the main's
+ *    (`MOMO_TEST_SHELL_FAIL_START=1`, in the launcher's environment): the setup, which waits for the main's
  *    `app-started.json` of the new version, ends what the new app started, puts the old folder and uninstall entry
  *    back, starts the old app (logging `start-failed`, exit 2, no dialog) and that app logs `swap result … rolled back`.
  *    The success run checks the other side: the marker names the new version and the backup of the old folder is gone.
@@ -39,8 +39,8 @@
  *    any setup. Both stay on Electron with no window. Both failures leave the same record: an incomplete unpack is written
  *    down like a start that failed.
  *
- * What protects the person's data: the old Electron runs with `OMP_GUI_TEST_USER_DATA_DIR=<temp profile>`,
- * `OMP_GUI_HEADLESS=1` (no `momo://` registration, no focus) and a temp HOME, APPDATA and LOCALAPPDATA (its updater's
+ * What protects the person's data: the old Electron runs with `MOMO_TEST_USER_DATA_DIR=<temp profile>`,
+ * `MOMO_HEADLESS=1` (no `momo://` registration, no focus) and a temp HOME, APPDATA and LOCALAPPDATA (its updater's
  * cache). electron-updater's installer start (installer-spawn.ts `spawnDetachedOffThread`: a worker thread's
  * `child_process.spawn` with no `env`, so the worker's copy of the process environment) hands them to the setup;
  * the setup starts the app through Explorer (`StdUtils.ExecShellAsUser`), which has none of them, so the test setup
@@ -53,11 +53,13 @@
  * Needs the Tauri host staged (`bun run build:tauri`), Node (`bun run build:node`), the Preview browser, `out/` (`bun run
  * build`) and the other staged binaries, exactly as a package does (.github/actions/shell-mac-inputs, runtime `tauri`).
  */
+
 import { createHash } from "node:crypto";
 import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
+import { copyReleaseGuiEnv } from "../gui-env";
 import { buildSetups } from "./build-setups";
 import {
 	assertTestEnv,
@@ -190,16 +192,17 @@ function testEnv(): Record<string, string> {
 		HOME: home,
 		APPDATA: join(home, "AppData", "Roaming"),
 		LOCALAPPDATA: join(home, "AppData", "Local"),
-		OMP_GUI_HEADLESS: "1",
-		OMP_GUI_TEST_USER_DATA_DIR: profile,
-		OMP_GUI_OMP: join(home, "no-omp.cmd"),
-		OMP_GUI_TEST_INSTALLER: join(process.env.SystemRoot ?? "C:\\Windows", "System32", "whoami.exe"),
+		MOMO_HEADLESS: "1",
+		MOMO_TEST_USER_DATA_DIR: profile,
+		MOMO_OMP: join(home, "no-omp.cmd"),
+		MOMO_TEST_INSTALLER: join(process.env.SystemRoot ?? "C:\\Windows", "System32", "whoami.exe"),
 		OMP_MOVE_LOG: setupLog,
 		OMP_MOVE_SILENT: "1",
 		OMP_MOVE_HOME: home,
 		...(failAt ? { OMP_MOVE_FAIL: failAt.replace(/-twice$/, "") } : {}),
 	};
 	assertTestEnv(env);
+	copyReleaseGuiEnv(env, "to-release");
 	return env;
 }
 

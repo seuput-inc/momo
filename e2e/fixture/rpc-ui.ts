@@ -101,13 +101,13 @@ function titleSlot(title: string, source?: "auto" | "user") {
 }
 
 /**
- * `OMP_GUI_README_SCENE=1` (`scripts/readme-media`): every prompt starts a `fixture flow` turn, which the scene script
+ * `MOMO_README_SCENE=1` (`scripts/readme-media`): every prompt starts a `fixture flow` turn, which the scene script
  * plays op by op with its own text, so the README clips show a natural prompt and answer instead of a fixture phrase.
  */
-const README_SCENE = process.env.OMP_GUI_README_SCENE === "1";
+const README_SCENE = process.env.MOMO_README_SCENE === "1";
 
 /**
- * `OMP_GUI_TEST_PREVIEW_START=1` (the `preview-start` parity surface): this omp starts a dev server, as an agent's
+ * `MOMO_TEST_PREVIEW_START=1` (the `preview-start` parity surface): this omp starts a dev server, as an agent's
  * `bun run dev` would, so the Preview's start page lists the session's port. It is a child of this omp (it carries the
  * tab's tag, `procs.ports`) and ends when this omp is gone.
  */
@@ -122,7 +122,7 @@ setInterval(() => { try { process.kill(parent, 0); } catch { process.exit(0); } 
 
 /**
  * The fake omp's `--mode rpc-ui`: stock RPC on stdin/stdout, plus the gui-bridge extension's socket (loaded
- * with `-e`, address in `OMP_GUI_BRIDGE`) answering the bridge methods the e2e suites reach.
+ * with `-e`, address in `MOMO_BRIDGE`) answering the bridge methods the e2e suites reach.
  */
 export function runRpcUi(): void {
 	// Stock omp exits on flags it does not know (cli/args.ts `reportUnrecognizedFlags`);
@@ -174,8 +174,8 @@ export function runRpcUi(): void {
 	// Unique per process, not only its pid: Windows reuses pids, and a record file spans every launch of a spec, so two
 	// omps of one spec could otherwise share an id (`fixtureSessionPid` reads the pid back).
 	const sessionId = `fixture-${process.pid}-${randomUUID().slice(0, 8)}`;
-	/** `OMP_GUI_PROMPT_ORIGIN`: the paired device a host runs this omp for (A85). */
-	const promptOrigin = parsePromptOriginEnv(process.env.OMP_GUI_PROMPT_ORIGIN);
+	/** `MOMO_PROMPT_ORIGIN`: the paired device a host runs this omp for (A85). */
+	const promptOrigin = parsePromptOriginEnv(process.env.MOMO_PROMPT_ORIGIN);
 	const entries: Entry[] = [];
 	let activeLeafId: string | null = null;
 	let holdHistory = false;
@@ -207,14 +207,14 @@ export function runRpcUi(): void {
 					.map(block => block.text)
 					.join(separator);
 	/**
-	 * `OMP_GUI_TEST_SESSION_FILES=1`: the journal is also a stock session file
+	 * `MOMO_TEST_SESSION_FILES=1`: the journal is also a stock session file
 	 * (title slot, header, entries) under `$PI_CODING_AGENT_DIR/sessions/`,
 	 * created with the first entry and reported by get_state, so the GUI's
 	 * session index lists it the way it lists real omp sessions.
 	 */
 	const journalName = (id: string) => `${Date.now()}_${id}.jsonl`;
 	const sessionFile =
-		process.env.OMP_GUI_TEST_SESSION_FILES === "1" && process.env.PI_CODING_AGENT_DIR
+		process.env.MOMO_TEST_SESSION_FILES === "1" && process.env.PI_CODING_AGENT_DIR
 			? nodePath.join(process.env.PI_CODING_AGENT_DIR, "sessions", "fixture", journalName(sessionId))
 			: undefined;
 	const sessionCreated = new Date().toISOString();
@@ -254,9 +254,9 @@ export function runRpcUi(): void {
 	};
 	/** Which process loaded or wrote which journal, with how many entries: a spec names a second writer with it. */
 	const journalTrace = (op: "load" | "exit", file: string) => {
-		if (process.env.OMP_GUI_TEST_RECORD)
+		if (process.env.MOMO_TEST_RECORD)
 			fs.appendFileSync(
-				process.env.OMP_GUI_TEST_RECORD,
+				process.env.MOMO_TEST_RECORD,
 				`${JSON.stringify({ type: "fixture.journal", op, file: nodePath.basename(file), entries: entries.length, at: Date.now(), recordedBy: sessionId })}\n`,
 			);
 	};
@@ -372,11 +372,11 @@ export function runRpcUi(): void {
 		}
 		persistSession();
 	};
-	if (process.env.OMP_GUI_TEST_LONG_SESSION === "1") seedLongSession();
+	if (process.env.MOMO_TEST_LONG_SESSION === "1") seedLongSession();
 	/**
 	 * A stock session file becomes the journal (its last entry the leaf). Custom
 	 * messages join the branch as stock's session context lists them.
-	 * `OMP_GUI_TEST_SEED_SESSION=<file>` starts from a private copy of one (opt-in
+	 * `MOMO_TEST_SEED_SESSION=<file>` starts from a private copy of one (opt-in
 	 * audits), so the transcript the GUI pages through is real; `switch_session`
 	 * loads the file it is given.
 	 */
@@ -414,12 +414,12 @@ export function runRpcUi(): void {
 	};
 	// A seeded session is a stock file from the start, as a real session with a transcript is: the index lists it.
 	// A process booting on `--session` (a fork's tab) opens that file instead and writes no copy of the seed.
-	if (process.env.OMP_GUI_TEST_SEED_SESSION) {
-		sessionTitle = loadJournal(process.env.OMP_GUI_TEST_SEED_SESSION).title ?? "";
+	if (process.env.MOMO_TEST_SEED_SESSION) {
+		sessionTitle = loadJournal(process.env.MOMO_TEST_SEED_SESSION).title ?? "";
 		if (!(flags["--session"] && fs.existsSync(flags["--session"]))) persistSession();
 	}
 
-	const count = Math.min(50_000, Number(process.env.OMP_GUI_TEST_HISTORY ?? 0));
+	const count = Math.min(50_000, Number(process.env.MOMO_TEST_HISTORY ?? 0));
 	for (let index = 0; index < count; index++) {
 		const timestamp = 1700000000000 + index * 1000;
 		if (index > 0 && index % 1000 === 0)
@@ -478,7 +478,7 @@ export function runRpcUi(): void {
 
 	const model = {
 		id: "local-fixture",
-		name: process.env.OMP_GUI_README_SCENE ? "Example model" : "Local fixture",
+		name: process.env.MOMO_README_SCENE ? "Example model" : "Local fixture",
 		provider: "fixture",
 		reasoning: true,
 		contextWindow: 128000,
@@ -486,11 +486,11 @@ export function runRpcUi(): void {
 		input: ["text"],
 		cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
 	};
-	// `OMP_GUI_TEST_STAND_IN=1`: a retry fallback runs the session (stock's live model is GPT-6.1 SOL) while the
+	// `MOMO_TEST_STAND_IN=1`: a retry fallback runs the session (stock's live model is GPT-6.1 SOL) while the
 	// person's model stays the fixture's; the bridge's `model_choice` names it until a pick ends the stand-in, as
 	// stock's `setModel` does (e2e/fallback-chip.e2e.ts).
 	let standIn: { provider: string; id: string; name: string } | null =
-		process.env.OMP_GUI_TEST_STAND_IN === "1" ? { provider: model.provider, id: model.id, name: model.name } : null;
+		process.env.MOMO_TEST_STAND_IN === "1" ? { provider: model.provider, id: model.id, name: model.name } : null;
 	if (standIn) Object.assign(model, { provider: "openai-codex", id: "gpt-6.1-sol", name: "GPT-6.1 SOL" });
 	const lanes: Record<"steering" | "followUp", string[]> = { steering: [], followUp: [] };
 	let isStreaming = false;
@@ -507,8 +507,8 @@ export function runRpcUi(): void {
 	/** `fixture socket drop`: stock's auto-retry saga in flight (its timer and attempt), until it gives up or `abort_retry`. */
 	let socketRetry: { timer: NodeJS.Timeout; attempt: number; failed: AgentMessage } | undefined;
 	const SOCKET_CLOSED = "The socket connection was closed unexpectedly before the response completed";
-	/** The wait the provider names for `fixture rate limit` (`OMP_GUI_TEST_RETRY_AFTER_MS`; default a model's weekly limit). */
-	const RETRY_AFTER_MS = Number(process.env.OMP_GUI_TEST_RETRY_AFTER_MS ?? 319_918_000);
+	/** The wait the provider names for `fixture rate limit` (`MOMO_TEST_RETRY_AFTER_MS`; default a model's weekly limit). */
+	const RETRY_AFTER_MS = Number(process.env.MOMO_TEST_RETRY_AFTER_MS ?? 319_918_000);
 	/** A reply refused at an account limit as stock journals it: the provider's body, then the wait its header named. */
 	const RATE_LIMIT_ERROR = `429 {"type":"error","error":{"type":"rate_limit_error","message":"This request would exceed your account's rate limit. Please try again later."},"request_id":"req_fixture"} retry-after-ms=${RETRY_AFTER_MS}`;
 	// Stock `--session <file>`: the process boots on that stored session (a tab
@@ -574,8 +574,8 @@ export function runRpcUi(): void {
 			sessionPath: live.sessionFile,
 		};
 	};
-	/** Stock `/slow` applies to the model only with `OMP_GUI_TEST_SLOW_MODE=1` (other suites keep their Run settings). */
-	const slowModeSupported = process.env.OMP_GUI_TEST_SLOW_MODE === "1";
+	/** Stock `/slow` applies to the model only with `MOMO_TEST_SLOW_MODE=1` (other suites keep their Run settings). */
+	const slowModeSupported = process.env.MOMO_TEST_SLOW_MODE === "1";
 	let slowModeEnabled = false;
 	/** The subagent of `fixture background subagent` still works (until `fixture:finish-background`). */
 	let backgroundSubagent = false;
@@ -599,19 +599,19 @@ export function runRpcUi(): void {
 	/** `fixture:usage-accounts:N` (1..5): that many subscription accounts, the second of the fixture's own provider. */
 	let usageAccounts: Array<Record<string, unknown>> | undefined;
 	/**
-	 * `OMP_GUI_TEST_USAGE_ACCOUNTS=many`: the owner's shape, four Claude accounts and four ChatGPT accounts (made-up
+	 * `MOMO_TEST_USAGE_ACCOUNTS=many`: the owner's shape, four Claude accounts and four ChatGPT accounts (made-up
 	 * addresses), the session on one Claude account: a Fable window beside 5H and 7D on Claude, one account without a
 	 * 5H window, one at its limit, one near it, one with an address too long for a line. `fixture:usage-accounts:N`
 	 * replaces it.
 	 */
 	const ownerUsage = (): Array<Record<string, unknown>> | undefined => {
-		if (process.env.OMP_GUI_TEST_USAGE_ACCOUNTS === "credits")
+		if (process.env.MOMO_TEST_USAGE_ACCOUNTS === "credits")
 			return creditAccountUsage()
 				.filter(report => report.provider === "anthropic")
 				.map(report => ({ ...report }));
-		if (process.env.OMP_GUI_TEST_USAGE_ACCOUNTS === "blocked")
+		if (process.env.MOMO_TEST_USAGE_ACCOUNTS === "blocked")
 			return blockedAccountUsage().map(report => ({ ...report }));
-		if (process.env.OMP_GUI_TEST_USAGE_ACCOUNTS !== "many") return undefined;
+		if (process.env.MOMO_TEST_USAGE_ACCOUNTS !== "many") return undefined;
 		const now = Date.now();
 		const HOUR = 3_600_000;
 		interface Row {
@@ -723,15 +723,15 @@ export function runRpcUi(): void {
 	/** Stock's `RpcSubagentsTracker`: the stream starts off and writes no `subagent_*` frame until the GUI asks. */
 	let subagentSubscription = "off";
 	/**
-	 * `OMP_GUI_TEST_LOGIN=1`: Anthropic is a signed-out OAuth provider the
+	 * `MOMO_TEST_LOGIN=1`: Anthropic is a signed-out OAuth provider the
 	 * providers screen can sign in to; other suites keep the one fixture provider.
-	 * `OMP_GUI_TEST_MODELS=1` (with it) gives Settings › Models data to show:
+	 * `MOMO_TEST_MODELS=1` (with it) gives Settings › Models data to show:
 	 * Anthropic starts signed in with two accounts and their quota, and the
 	 * model roles and usage reads answer.
 	 */
-	const loginProvider = process.env.OMP_GUI_TEST_LOGIN === "1";
-	const modelsData = loginProvider && process.env.OMP_GUI_TEST_MODELS === "1";
-	const firstRunSignIn = process.env.OMP_GUI_TEST_SIGNED_OUT === "1";
+	const loginProvider = process.env.MOMO_TEST_LOGIN === "1";
+	const modelsData = loginProvider && process.env.MOMO_TEST_MODELS === "1";
+	const firstRunSignIn = process.env.MOMO_TEST_SIGNED_OUT === "1";
 	const firstRunDir = firstRunSignIn ? process.env.PI_CODING_AGENT_DIR : undefined;
 	// Only the fact of a successful fixture login survives a relaunch, never its paste or callback.
 	const loginMarker = firstRunDir && nodePath.join(firstRunDir, "fixture-claude-signed-in");
@@ -742,18 +742,18 @@ export function runRpcUi(): void {
 				{ credentialId: 2, label: "home@example.com", detail: "Claude Pro", type: "oauth", active: false },
 			]
 		: [];
-	// `OMP_GUI_TEST_MANY_PROVIDERS=1` (with OMP_GUI_TEST_MODELS) starts with several long-tail providers
+	// `MOMO_TEST_MANY_PROVIDERS=1` (with MOMO_TEST_MODELS) starts with several long-tail providers
 	// connected and one the brand marks do not know, for the provider list's captures and tests.
-	// `OMP_GUI_TEST_OPENROUTER=1` (with OMP_GUI_TEST_MODELS) starts with OpenRouter connected by API key and
+	// `MOMO_TEST_OPENROUTER=1` (with MOMO_TEST_MODELS) starts with OpenRouter connected by API key and
 	// offering models that read like the Anthropic subscription's (the model lists' provider groups).
-	const openRouterModels = modelsData && process.env.OMP_GUI_TEST_OPENROUTER === "1";
-	// `OMP_GUI_TEST_FALLBACK=1` (with OMP_GUI_TEST_MODELS): the owner's fallback setup of 12 Nov 2026. Default on Claude
+	const openRouterModels = modelsData && process.env.MOMO_TEST_OPENROUTER === "1";
+	// `MOMO_TEST_FALLBACK=1` (with MOMO_TEST_MODELS): the owner's fallback setup of 12 Nov 2026. Default on Claude
 	// Fable 5.2, Task on Opus 5.5, ChatGPT connected with GPT-6.1 SOL, and stock's retry settings as his config.yml has
 	// them (`retry.fallbackOn: usage-limit`, one wildcard row per provider), each from the global layer.
-	const fallbackData = modelsData && process.env.OMP_GUI_TEST_FALLBACK === "1";
+	const fallbackData = modelsData && process.env.MOMO_TEST_FALLBACK === "1";
 	/** Long-tail providers connected through the API-key sign-in below (`login` with an `input` for the key). */
 	const apiKeyProviders = new Set<string>([
-		...(process.env.OMP_GUI_TEST_MANY_PROVIDERS === "1" ? ["deepseek", "groq", "openrouter", "acme-gateway"] : []),
+		...(process.env.MOMO_TEST_MANY_PROVIDERS === "1" ? ["deepseek", "groq", "openrouter", "acme-gateway"] : []),
 		...(openRouterModels ? ["openrouter"] : []),
 		...(fallbackData ? ["openai-codex"] : []),
 	]);
@@ -784,11 +784,11 @@ export function runRpcUi(): void {
 		"security.enabled": false,
 		"compaction.reserveTokens": 8192,
 	};
-	// OMP_GUI_TEST_WORKTREE_LIFECYCLE=<onStart>:<onExit> sets stock's per-session
+	// MOMO_TEST_WORKTREE_LIFECYCLE=<onStart>:<onExit> sets stock's per-session
 	// worktree settings (worktree-lifecycle.e2e.ts); unset leaves them out, so no
 	// tab starts in a worktree.
 	const worktreeLifecycle = /^(off|ask|create):(keep|ask|remove)$/.exec(
-		process.env.OMP_GUI_TEST_WORKTREE_LIFECYCLE ?? "",
+		process.env.MOMO_TEST_WORKTREE_LIFECYCLE ?? "",
 	);
 	if (worktreeLifecycle) {
 		values["worktree.onStart"] = worktreeLifecycle[1];
@@ -820,8 +820,8 @@ export function runRpcUi(): void {
 	 * first line of each process is its `launch`: argv and working directory.
 	 */
 	const record = (frame: object) => {
-		if (process.env.OMP_GUI_TEST_RECORD)
-			fs.appendFileSync(process.env.OMP_GUI_TEST_RECORD, `${JSON.stringify({ ...frame, recordedBy: sessionId })}\n`);
+		if (process.env.MOMO_TEST_RECORD)
+			fs.appendFileSync(process.env.MOMO_TEST_RECORD, `${JSON.stringify({ ...frame, recordedBy: sessionId })}\n`);
 	};
 	record({
 		type: "launch",
@@ -830,12 +830,12 @@ export function runRpcUi(): void {
 	});
 
 	/**
-	 * `OMP_GUI_TEST_RECAP={"text": "...", "delayMs": 300}` stands in for stock's idle recap as the bridge shows it
+	 * `MOMO_TEST_RECAP={"text": "...", "delayMs": 300}` stands in for stock's idle recap as the bridge shows it
 	 * (resources/gui-bridge/idle-maintenance.ts): after a turn ends, a `recap` custom message arrives once the window has
 	 * passed, unless the composer holds a draft; `idle_maintenance_draft` reports the draft like the real bridge.
 	 * Unset: no recap.
 	 */
-	const recapScript = JSON.parse(process.env.OMP_GUI_TEST_RECAP ?? "null") as {
+	const recapScript = JSON.parse(process.env.MOMO_TEST_RECAP ?? "null") as {
 		text: string;
 		delayMs?: number;
 	} | null;
@@ -872,10 +872,10 @@ export function runRpcUi(): void {
 	let protocolVersion = 1;
 	let chunkSequence = 0;
 	/**
-	 * `OMP_GUI_TEST_REPLAY_FRAMES` (e2e/event-replay.e2e.ts): every message and tool frame goes
+	 * `MOMO_TEST_REPLAY_FRAMES` (e2e/event-replay.e2e.ts): every message and tool frame goes
 	 * out a second time behind the next frame, so the GUI sees each one late and twice.
 	 */
-	const replayFrames = process.env.OMP_GUI_TEST_REPLAY_FRAMES === "1";
+	const replayFrames = process.env.MOMO_TEST_REPLAY_FRAMES === "1";
 	let pendingReplay = "";
 	const write = (frame: object) => {
 		if ("type" in frame && frame.type === "agent_start") {
@@ -931,13 +931,13 @@ export function runRpcUi(): void {
 	};
 	/**
 	 * Stock's goal continuation (rpc-goal.ts `#scheduleContinuation`): `goal create` on an idle session starts the goal's
-	 * own turn at once, ahead of a prompt the host sends right after it. Only with `OMP_GUI_TEST_GOAL_TURN` (JSON
+	 * own turn at once, ahead of a prompt the host sends right after it. Only with `MOMO_TEST_GOAL_TURN` (JSON
 	 * `{holdMs?, complete?}`): the turn runs `holdMs` (default 300), takes the queued steers as stock's loop does, and
 	 * with `complete` ends the goal as stock's `goal` tool does (`goal_updated` complete, state exiting, then no goal).
 	 */
 	const goalTurnScript: { holdMs?: number; complete?: boolean } | undefined = (() => {
 		try {
-			return process.env.OMP_GUI_TEST_GOAL_TURN ? JSON.parse(process.env.OMP_GUI_TEST_GOAL_TURN) : undefined;
+			return process.env.MOMO_TEST_GOAL_TURN ? JSON.parse(process.env.MOMO_TEST_GOAL_TURN) : undefined;
 		} catch {
 			return undefined;
 		}
@@ -1003,7 +1003,7 @@ export function runRpcUi(): void {
 			},
 		});
 
-	// The gui-bridge extension's end of `OMP_GUI_BRIDGE`: `{id, method, params}` in,
+	// The gui-bridge extension's end of `MOMO_BRIDGE`: `{id, method, params}` in,
 	// `{id, ok, result|error}` and pushed `{event}` out (resources/gui-bridge/index.ts).
 	type Params = Record<string, unknown>;
 	type Reply = (result: unknown) => void;
@@ -1015,7 +1015,7 @@ export function runRpcUi(): void {
 	};
 	/**
 	 * The built-in prompt suggestions (gui-bridge modes/next-prompt.ts). Switches come from
-	 * `OMP_GUI_NEXT_PROMPT` and `next_prompt_set`; `OMP_GUI_TEST_NEXT_PROMPT` scripts the model's answers:
+	 * `MOMO_NEXT_PROMPT` and `next_prompt_set`; `MOMO_TEST_NEXT_PROMPT` scripts the model's answers:
 	 * `candidates` (best first), `inline` (the ghost continuation, null for none), `fail` (every suggestion
 	 * request is refused with that reason), `legacy` (state.legacyExtension), `latencyMs`, `model`.
 	 */
@@ -1028,12 +1028,12 @@ export function runRpcUi(): void {
 		model?: string;
 	} = (() => {
 		try {
-			return JSON.parse(process.env.OMP_GUI_TEST_NEXT_PROMPT ?? "{}");
+			return JSON.parse(process.env.MOMO_TEST_NEXT_PROMPT ?? "{}");
 		} catch {
 			return {};
 		}
 	})();
-	let nextPromptSettings: NextPromptSettings = parseNextPromptEnv(process.env.OMP_GUI_NEXT_PROMPT);
+	let nextPromptSettings: NextPromptSettings = parseNextPromptEnv(process.env.MOMO_NEXT_PROMPT);
 	/** The user's composer draft is empty (`next_prompt_draft`); a suggestion is only made over an empty one. */
 	let nextPromptDraftEmpty = true;
 	/**
@@ -1059,7 +1059,7 @@ export function runRpcUi(): void {
 	});
 	/**
 	 * The session's last suggestion (the bridge's `kept`): set by every ready frame, emptied by a new run, and read
-	 * once from the journal (`NEXT_PROMPT_ENTRY`, written only with `OMP_GUI_TEST_SESSION_FILES`) by an omp started
+	 * once from the journal (`NEXT_PROMPT_ENTRY`, written only with `MOMO_TEST_SESSION_FILES`) by an omp started
 	 * on the session, valid while no message followed it. `undefined`: the journal was not read yet.
 	 */
 	let nextPromptKept: Omit<NextPromptLast, "sessionFile" | "sessionId"> | null | undefined;
@@ -1098,7 +1098,7 @@ export function runRpcUi(): void {
 	};
 	/** Sessions sharing a checkout (./checkout-peers.ts): main's pushes, and agent turns played through the bridge's guard. */
 	const checkout = createCheckoutFake({ write, appendMessage, endTurn, model });
-	/** Autopilot's bridge methods, frames and Goal continuation (./autopilot.ts; `OMP_GUI_TEST_AUTOPILOT` scripts the cycles). */
+	/** Autopilot's bridge methods, frames and Goal continuation (./autopilot.ts; `MOMO_TEST_AUTOPILOT` scripts the cycles). */
 	const autopilot = createAutopilotFake({
 		write,
 		pushBridgeEvent,
@@ -1137,23 +1137,23 @@ export function runRpcUi(): void {
 	autopilot.load();
 	const emitNextPromptConfig = () => pushBridgeEvent({ type: "next_prompt_config", ...nextPromptState() });
 	/**
-	 * Automatic session titles (gui-bridge modes/auto-title.ts). Only with `OMP_GUI_TEST_AUTO_TITLE` (JSON `{latencyMs?,
+	 * Automatic session titles (gui-bridge modes/auto-title.ts). Only with `MOMO_TEST_AUTO_TITLE` (JSON `{latencyMs?,
 	 * fail?}`): every other spec keeps its untitled session. The fixture names the session "Auto N: <prompt>" as the
 	 * bridge does: after the first prompt, and again after two more finished turns while the sub-switch is on. A typed
 	 * name (`set_session_name`) stays: later titles are journaled beside it (`momo.auto-title`) and reported as
 	 * `session_info_update.autoTitle`, as is the automatic title a typed name went over; `regenerate_title` names the
 	 * session again and makes it automatic. Titles are journaled as stock does (`title_change`) so the session list reads
-	 * them. `OMP_GUI_AUTO_TITLE` and `auto_title_set` carry the switches.
+	 * them. `MOMO_AUTO_TITLE` and `auto_title_set` carry the switches.
 	 */
 	const autoTitleScript: { latencyMs?: number; fail?: boolean } | undefined = (() => {
 		try {
-			return process.env.OMP_GUI_TEST_AUTO_TITLE ? JSON.parse(process.env.OMP_GUI_TEST_AUTO_TITLE) : undefined;
+			return process.env.MOMO_TEST_AUTO_TITLE ? JSON.parse(process.env.MOMO_TEST_AUTO_TITLE) : undefined;
 		} catch {
 			return undefined;
 		}
 	})();
 	const autoTitleLatency = Math.max(1, autoTitleScript?.latencyMs ?? 1);
-	let autoTitleSettings: AutoTitleSettings = parseAutoTitleEnv(process.env.OMP_GUI_AUTO_TITLE);
+	let autoTitleSettings: AutoTitleSettings = parseAutoTitleEnv(process.env.MOMO_AUTO_TITLE);
 	let titleIsAuto = false;
 	/** The newest automatic title beside a typed name (or the one the typed name went over). */
 	let autoBeside = "";
@@ -1201,22 +1201,22 @@ export function runRpcUi(): void {
 		}, autoTitleLatency);
 	};
 	/**
-	 * Judge-model assists (gui-bridge modes/judge-assist.ts). `OMP_GUI_TEST_JUDGE_ASSIST` is JSON that makes the fake
+	 * Judge-model assists (gui-bridge modes/judge-assist.ts). `MOMO_TEST_JUDGE_ASSIST` is JSON that makes the fake
 	 * judge decide: `{"needsUser": true|false}` answers `judge_assist.needs_user`, `{"preview": "error"|"blank"}`
 	 * answers `judge_assist.preview_check` with that problem (`judged: true`). `{"available": true}`, or any `preview`
 	 * value, makes `judge_assist.available` answer true (a native judge that takes images); otherwise it is false, as
 	 * with no native judge, and the callers skip their extra work. Unset: nothing is decided. The switch
-	 * (`OMP_GUI_JUDGE_ASSIST`, `judge_assist_set`) turns the fake judge off like the real one, and
+	 * (`MOMO_JUDGE_ASSIST`, `judge_assist_set`) turns the fake judge off like the real one, and
 	 * `judge_assist_set` refuses a non-boolean `enabled` like the real bridge.
 	 */
 	const judgeAssistScript: { needsUser?: boolean; preview?: "error" | "blank"; available?: boolean } = (() => {
 		try {
-			return process.env.OMP_GUI_TEST_JUDGE_ASSIST ? JSON.parse(process.env.OMP_GUI_TEST_JUDGE_ASSIST) : {};
+			return process.env.MOMO_TEST_JUDGE_ASSIST ? JSON.parse(process.env.MOMO_TEST_JUDGE_ASSIST) : {};
 		} catch {
 			return {};
 		}
 	})();
-	let judgeAssistEnabled = parseJudgeAssistEnv(process.env.OMP_GUI_JUDGE_ASSIST);
+	let judgeAssistEnabled = parseJudgeAssistEnv(process.env.MOMO_JUDGE_ASSIST);
 	/** The session identity as get_state reports it: what the renderer keys the memory by. */
 	const nextPromptSession = () => {
 		const current = state();
@@ -1286,7 +1286,7 @@ export function runRpcUi(): void {
 		operations: [],
 	});
 	const SCHEMA_TABS = ["context", "model", "providers", "tasks", "files", "shell", "tools", "memory", "interaction"];
-	/** `OMP_GUI_TEST_MODELS`: the catalog's long tail, signed out, as a real omp lists it. */
+	/** `MOMO_TEST_MODELS`: the catalog's long tail, signed out, as a real omp lists it. */
 	const MODELS_PAGE_PROVIDERS = [
 		["openai-codex", "OpenAI Codex"],
 		["github-copilot", "GitHub Copilot"],
@@ -1299,13 +1299,13 @@ export function runRpcUi(): void {
 		["fireworks", "Fireworks"],
 		["together", "Together AI"],
 		["perplexity", "Perplexity"],
-		...(process.env.OMP_GUI_TEST_MANY_PROVIDERS === "1" ? [["acme-gateway", "Acme Gateway"]] : []),
+		...(process.env.MOMO_TEST_MANY_PROVIDERS === "1" ? [["acme-gateway", "Acme Gateway"]] : []),
 	].map(([id, name]) => ({ id, name, authenticated: false, loginAvailable: true, disabled: false, modelCount: 0 }));
 	const claudeModels = [
 		{ ...model, id: "claude-opus-4-1", name: "Claude Opus 4.1", provider: "anthropic", contextWindow: 200000 },
 		{ ...model, id: "claude-sonnet-4-5", name: "Claude Sonnet 4.5", provider: "anthropic", contextWindow: 1000000 },
 	];
-	/** `OMP_GUI_TEST_FEATURED=1` (with OMP_GUI_TEST_LOGIN): the catalog's sign-in rows beside Anthropic, signed out, as stock lists them (Grok has both its SuperGrok `xai-oauth` and API-key `xai` logins). */
+	/** `MOMO_TEST_FEATURED=1` (with MOMO_TEST_LOGIN): the catalog's sign-in rows beside Anthropic, signed out, as stock lists them (Grok has both its SuperGrok `xai-oauth` and API-key `xai` logins). */
 	const FEATURED_PAGE_PROVIDERS = [
 		...MODELS_PAGE_PROVIDERS,
 		{
@@ -1419,9 +1419,9 @@ export function runRpcUi(): void {
 			],
 		},
 	};
-	// `OMP_GUI_TEST_RESET_TICKETS=1` (with OMP_GUI_TEST_MODELS): home@ holds two kinds of reset pass, as a real account
+	// `MOMO_TEST_RESET_TICKETS=1` (with MOMO_TEST_MODELS): home@ holds two kinds of reset pass, as a real account
 	// did (11 Nov 2026): a full reset Claude names next and a Fable launch reset, and a Fable window.
-	if (modelsData && process.env.OMP_GUI_TEST_RESET_TICKETS === "1") {
+	if (modelsData && process.env.MOMO_TEST_RESET_TICKETS === "1") {
 		const day = 86_400_000;
 		const full = {
 			clears: ["anthropic:5h", "anthropic:7d", "anthropic:7d:fable"],
@@ -1456,12 +1456,12 @@ export function runRpcUi(): void {
 		};
 	}
 	/**
-	 * `OMP_GUI_TEST_USAGE_DRIFT=1` (with OMP_GUI_TEST_MODELS): the quota moves
+	 * `MOMO_TEST_USAGE_DRIFT=1` (with MOMO_TEST_MODELS): the quota moves
 	 * between reads the way a live account does. Each window names its reset,
 	 * and every usage read after the first spends 5% more of work@'s 5h window,
 	 * so a surface that polls shows new numbers without being reopened.
 	 */
-	const usageDrift = modelsData && process.env.OMP_GUI_TEST_USAGE_DRIFT === "1";
+	const usageDrift = modelsData && process.env.MOMO_TEST_USAGE_DRIFT === "1";
 	let usageReads = 0;
 	if (usageDrift) {
 		for (const quota of Object.values(accountQuota)) {
@@ -1487,14 +1487,14 @@ export function runRpcUi(): void {
 		modelRoles.task = "anthropic/claude-opus-5-5";
 	}
 	/**
-	 * `OMP_GUI_TEST_CONFIG_YML=1`: settings and model roles persist in `$PI_CODING_AGENT_DIR/config.yml`, as stock keeps
+	 * `MOMO_TEST_CONFIG_YML=1`: settings and model roles persist in `$PI_CODING_AGENT_DIR/config.yml`, as stock keeps
 	 * them: read when this omp starts (nested keys become setting paths, `modelRoles` the roles) and written on every
 	 * `settings_set` and `model_role_set`, so the next omp of that agent dir starts with them. The schema then also
 	 * lists a credential (`CREDENTIAL_SETTING`, stock `isCredential`: `secret`) and every entry carries its value, as
 	 * stock's does; `settings_get` leaves the credential out, as stock's write-only secrets are.
 	 */
 	const configFile =
-		process.env.OMP_GUI_TEST_CONFIG_YML === "1" && process.env.PI_CODING_AGENT_DIR
+		process.env.MOMO_TEST_CONFIG_YML === "1" && process.env.PI_CODING_AGENT_DIR
 			? nodePath.join(process.env.PI_CODING_AGENT_DIR, "config.yml")
 			: undefined;
 	const CREDENTIAL_SETTING = "search.apiKey";
@@ -1681,10 +1681,10 @@ export function runRpcUi(): void {
 	/** Stock's blob store: base64 bytes by sha256 hex, behind the `blob:sha256:` refs a journal persists. */
 	const imageBlobs = new Map<string, string>();
 	/** The delegation strength the GUI holds on this tab (gui-bridge modes/delegation.ts); spawn env first. */
-	let delegationMode = process.env.OMP_GUI_DELEGATION ?? "default";
+	let delegationMode = process.env.MOMO_DELEGATION ?? "default";
 	/**
 	 * The bridge's `pstack` prompt section for this fake session (modes/pstack-core.ts, the packaged rules): the main
-	 * agent of a Code session gets it, an Autopilot run does not get the full one. `OMP_GUI_TEST_PSTACK=1`
+	 * agent of a Code session gets it, an Autopilot run does not get the full one. `MOMO_TEST_PSTACK=1`
 	 * shows it in the context inspector; without it the fixture's inspector stays as the other suites expect.
 	 */
 	const pstackSectionText = (): string | undefined =>
@@ -1751,7 +1751,7 @@ export function runRpcUi(): void {
 	/** `fixture a2ui form`'s marker forms (stock's blocking form channel) waiting for the person's answer, by request id. */
 	const a2uiForms = new Map<string, (answer: Record<string, unknown>) => void>();
 	/**
-	 * `OMP_GUI_TEST_START_FILE`: a JSON file read on every `get_state` and every 100 ms while a hold waits. While it holds
+	 * `MOMO_TEST_START_FILE`: a JSON file read on every `get_state` and every 100 ms while a hold waits. While it holds
 	 * `{"holdGetState": true}` the omp starts as a real one loading its models does: it prints one stderr line when it
 	 * boots and leaves every `get_state` unanswered; the held ones are answered as usual once the file no longer says
 	 * so (a spec that writes another script, or removes the file, ends the wait). `{"holdExit": true}` makes an omp that is
@@ -1760,7 +1760,7 @@ export function runRpcUi(): void {
 	 * the turn `composer.restore_interrupted` continues from starting (the tab's "continuing" row stays up) until the
 	 * file no longer says so, so a spec sees the row however late its window mounts.
 	 */
-	const startFile = process.env.OMP_GUI_TEST_START_FILE;
+	const startFile = process.env.MOMO_TEST_START_FILE;
 	const startHeld = (hold: "holdGetState" | "holdExit" | "holdResume" = "holdGetState"): boolean => {
 		try {
 			return startFile ? JSON.parse(fs.readFileSync(startFile, "utf8"))[hold] === true : false;
@@ -1804,7 +1804,7 @@ export function runRpcUi(): void {
 	};
 	/**
 	 * gui-bridge voice.ts. `stt_prepare` always answers (the dictation model is ready, as on a machine with it cached);
-	 * with `OMP_GUI_TEST_VOICE_FILE` composer dictation's `transcribe_audio` answers too, scripted by that JSON file, read
+	 * with `MOMO_TEST_VOICE_FILE` composer dictation's `transcribe_audio` answers too, scripted by that JSON file, read
 	 * on every call so a spec can change it between calls: `{prepare?: {language, percent}}` keeps the language's model
 	 * downloading at that percent (and `transcribe_audio`, which waits for that download as the real bridge does,
 	 * unanswered while it is set), `language` names the take's language, `transcript` is what the take was;
@@ -1812,7 +1812,7 @@ export function runRpcUi(): void {
 	 * transcribed). A held reply is answered with no text once the script no longer holds it (a spec that writes another
 	 * script ends the wait), so nothing leaks past a surface.
 	 */
-	const voiceFile = process.env.OMP_GUI_TEST_VOICE_FILE;
+	const voiceFile = process.env.MOMO_TEST_VOICE_FILE;
 	interface VoiceScript {
 		prepare?: { language: string; percent: number };
 		language?: string;
@@ -2072,8 +2072,8 @@ export function runRpcUi(): void {
 		capabilities: () => ({
 			ompVersion: FIXTURE_OMP_VERSION,
 			unavailable:
-				FIXTURE_OMP_VERSION !== FIXTURE_MIN_OMP_VERSION && process.env.OMP_GUI_TEST_UNAVAILABLE_AFTER_UPDATE
-					? [{ feature: process.env.OMP_GUI_TEST_UNAVAILABLE_AFTER_UPDATE, missing: ["fixture"] }]
+				FIXTURE_OMP_VERSION !== FIXTURE_MIN_OMP_VERSION && process.env.MOMO_TEST_UNAVAILABLE_AFTER_UPDATE
+					? [{ feature: process.env.MOMO_TEST_UNAVAILABLE_AFTER_UPDATE, missing: ["fixture"] }]
 					: [],
 		}),
 		// gui-bridge desktop-slot.ts: main grants an acting run's `desktop_slot_acquire`, and takes the screen back
@@ -2093,7 +2093,7 @@ export function runRpcUi(): void {
 			}, 400);
 			return undefined;
 		},
-		// gui-bridge extensions/update.ts: the requests land in OMP_GUI_TEST_RECORD like every bridge request.
+		// gui-bridge extensions/update.ts: the requests land in MOMO_TEST_RECORD like every bridge request.
 		"extension_update.reload": () => ({ ok: true }),
 		"extension_update.reconnect": params => ({
 			reconnected: Array.isArray(params.names) ? params.names : [],
@@ -2143,9 +2143,9 @@ export function runRpcUi(): void {
 		}),
 		// Context inspector (gui-bridge context-inspect.ts): stock's anchored totals split by
 		// source, one entry per tool, context file, prompt block and message, an xd:// tool
-		// deferred. `OMP_GUI_TEST_CONTEXT_OVER` makes the context outgrow the window.
+		// deferred. `MOMO_TEST_CONTEXT_OVER` makes the context outgrow the window.
 		"context.inspect": params => {
-			const over = Boolean(process.env.OMP_GUI_TEST_CONTEXT_OVER);
+			const over = Boolean(process.env.MOMO_TEST_CONTEXT_OVER);
 			const entries = [
 				{ id: "prompt:0", category: "systemPrompt", label: "You are omp, a coding agent…", tokens: 4_100 },
 				{ id: "file:AGENTS.md", category: "memoryFiles", label: "AGENTS.md", tokens: 1_020 },
@@ -2179,7 +2179,7 @@ export function runRpcUi(): void {
 					tokens: 1_800,
 				},
 			];
-			const pstack = process.env.OMP_GUI_TEST_PSTACK === "1" ? pstackSectionText() : undefined;
+			const pstack = process.env.MOMO_TEST_PSTACK === "1" ? pstackSectionText() : undefined;
 			if (pstack) {
 				entries.push({
 					id: "prompt:2",
@@ -2240,7 +2240,7 @@ export function runRpcUi(): void {
 			const row = (job: FixtureJob, depth = 0) => ({ kind: "job" as const, job, depth, cancellable: depth === 0 });
 			const now = Date.now();
 			return [
-				...(process.env.OMP_GUI_TEST_PANEL_JOBS
+				...(process.env.MOMO_TEST_PANEL_JOBS
 					? [
 							row({
 								id: "watch",
@@ -2252,8 +2252,8 @@ export function runRpcUi(): void {
 							}),
 						]
 					: []),
-				// `fixture background subagent` with `OMP_GUI_TEST_BACKGROUND_JOB=1`: its subagent keeps working.
-				...(process.env.OMP_GUI_TEST_BACKGROUND_JOB === "1" && backgroundSubagent
+				// `fixture background subagent` with `MOMO_TEST_BACKGROUND_JOB=1`: its subagent keeps working.
+				...(process.env.MOMO_TEST_BACKGROUND_JOB === "1" && backgroundSubagent
 					? [
 							row({
 								id: "Watcher",
@@ -2265,9 +2265,9 @@ export function runRpcUi(): void {
 							}),
 						]
 					: []),
-				// `OMP_GUI_TEST_JOB_TREE=1`: stock's jobs tree with subagents (`fixture:subagents` roster: sa-explore,
+				// `MOMO_TEST_JOB_TREE=1`: stock's jobs tree with subagents (`fixture:subagents` roster: sa-explore,
 				// its nested sa-nested, sa-review) owning jobs of their own, which the session may not cancel.
-				...(process.env.OMP_GUI_TEST_JOB_TREE === "1"
+				...(process.env.MOMO_TEST_JOB_TREE === "1"
 					? [
 							row({ id: "dev", type: "bash", label: "bun run dev", status: "running", startTime: now - 94_000 }),
 							row({
@@ -2357,7 +2357,7 @@ export function runRpcUi(): void {
 					status: "completed",
 					startTime: 1000,
 					endTime: 3000,
-					resultPreview: process.env.OMP_GUI_TEST_PANEL_JOBS ? "Build completed successfully." : undefined,
+					resultPreview: process.env.MOMO_TEST_PANEL_JOBS ? "Build completed successfully." : undefined,
 				}),
 			].map(entry =>
 				entry.kind === "job" && cancelledJobs.has(entry.job.id)
@@ -2618,7 +2618,7 @@ export function runRpcUi(): void {
 												? { ...row, authenticated: true, authKind: "apikey" }
 												: row,
 										)
-									: process.env.OMP_GUI_TEST_FEATURED === "1"
+									: process.env.MOMO_TEST_FEATURED === "1"
 										? FEATURED_PAGE_PROVIDERS
 										: []),
 							]
@@ -2787,8 +2787,8 @@ export function runRpcUi(): void {
 			orchestrationOutput: 0,
 			orchestrationCacheRead: 0,
 			premiumRequests: 0,
-			// `OMP_GUI_TEST_SESSION_COST`: what the session's journal has cost (family cost, work tree).
-			cost: Number(process.env.OMP_GUI_TEST_SESSION_COST ?? 0),
+			// `MOMO_TEST_SESSION_COST`: what the session's journal has cost (family cost, work tree).
+			cost: Number(process.env.MOMO_TEST_SESSION_COST ?? 0),
 			sampledAt: Date.now(),
 		}),
 		"workspace.directories": () => ({ directories: [] }),
@@ -2814,7 +2814,7 @@ export function runRpcUi(): void {
 			return { ...autoTitleSettings, requests: { ...autoTitleRequests } };
 		},
 		// gui-bridge modes/judge-assist.ts (contracts in resources/gui-bridge/modes/judge-assist-contracts.ts).
-		// Without `OMP_GUI_TEST_JUDGE_ASSIST` the judge never decides (`needsUser: null`, `judged: false`,
+		// Without `MOMO_TEST_JUDGE_ASSIST` the judge never decides (`needsUser: null`, `judged: false`,
 		// `available: false`), as with no native judge model.
 		judge_assist_set: params => {
 			if (typeof params.enabled !== "boolean") throw new Error("judge_assist_set needs a boolean `enabled`");
@@ -2940,12 +2940,12 @@ export function runRpcUi(): void {
 		get_prompt_templates: () => ({ templates: [] }),
 		get_hooks: () => ({ hooks: [] }),
 		get_mcp_servers: () => ({ servers: [] }),
-		get_skills: () => ({ skills: process.env.OMP_GUI_TEST_PSTACK === "1" ? rootSkills() : [] }),
+		get_skills: () => ({ skills: process.env.MOMO_TEST_PSTACK === "1" ? rootSkills() : [] }),
 		get_agent_definitions: () => ({ agents: [] }),
 		model_roles: () => ({
 			roles: ROLE_META.map(meta => ({
 				...meta,
-				// A fallback stands in for the model the person saved as their default (`OMP_GUI_TEST_STAND_IN`).
+				// A fallback stands in for the model the person saved as their default (`MOMO_TEST_STAND_IN`).
 				...(standIn && meta.id === "default"
 					? { model: `${standIn.provider}/${standIn.id}`, source: "global" }
 					: { source: "default" }),
@@ -2990,18 +2990,18 @@ export function runRpcUi(): void {
 			judgePins: [],
 		}),
 		// gui-bridge model-setup-facts.ts `session_spend`: the journal's spend per provider and the billing classes
-		// above. `OMP_GUI_TEST_SESSION_SPEND` (JSON of `providers`) sets what the journal spent; without it the journal's
-		// `OMP_GUI_TEST_SESSION_COST` (sessions.usage_history) was spent on an Anthropic subscription.
+		// above. `MOMO_TEST_SESSION_SPEND` (JSON of `providers`) sets what the journal spent; without it the journal's
+		// `MOMO_TEST_SESSION_COST` (sessions.usage_history) was spent on an Anthropic subscription.
 		session_spend: () => ({
-			providers: process.env.OMP_GUI_TEST_SESSION_SPEND
-				? JSON.parse(process.env.OMP_GUI_TEST_SESSION_SPEND)
-				: Number(process.env.OMP_GUI_TEST_SESSION_COST ?? 0) > 0
+			providers: process.env.MOMO_TEST_SESSION_SPEND
+				? JSON.parse(process.env.MOMO_TEST_SESSION_SPEND)
+				: Number(process.env.MOMO_TEST_SESSION_COST ?? 0) > 0
 					? {
 							anthropic: {
 								billing: "subscription",
 								name: "Anthropic (Claude Pro/Max)",
-								cost: Number(process.env.OMP_GUI_TEST_SESSION_COST),
-								today: Number(process.env.OMP_GUI_TEST_SESSION_COST),
+								cost: Number(process.env.MOMO_TEST_SESSION_COST),
+								today: Number(process.env.MOMO_TEST_SESSION_COST),
 							},
 						}
 					: {},
@@ -3320,11 +3320,11 @@ T_{\\text{请求}} = T_{\\text{排队等待}} + T_{\\text{网络传输}} + T_{\\
 			args: Record<string, unknown>;
 			result: { content: AgentMessage["content"]; details?: Record<string, unknown> };
 		};
-		// OMP_GUI_TEST_WORK_TYPES_FAIL=1: the run's type check fails, as stock records a non-zero exit.
-		const typesFail = process.env.OMP_GUI_TEST_WORK_TYPES_FAIL === "1";
-		// OMP_GUI_TEST_WORK_RICH=1: the card's captures show its chips and grouped steps — the search
+		// MOMO_TEST_WORK_TYPES_FAIL=1: the run's type check fails, as stock records a non-zero exit.
+		const typesFail = process.env.MOMO_TEST_WORK_TYPES_FAIL === "1";
+		// MOMO_TEST_WORK_RICH=1: the card's captures show its chips and grouped steps — the search
 		// steps share one intent, the eval step becomes a test run (a Tests chip) and the last step starts a dev server (a Preview chip).
-		const workRich = process.env.OMP_GUI_TEST_WORK_RICH === "1";
+		const workRich = process.env.MOMO_TEST_WORK_RICH === "1";
 		const typesFailure: WorkFixtureStep["result"] = {
 			content: [
 				{
@@ -3677,8 +3677,8 @@ T_{\\text{请求}} = T_{\\text{排队等待}} + T_{\\text{网络传输}} + T_{\\
 				partialResult: step.name === "bash" ? { content: step.result.content } : step.result,
 			});
 			if (step.name === "task") {
-				// OMP_GUI_TEST_WORK_AGENTS=<n>: n agents instead of two (e2e/load-performance.e2e.ts).
-				const agentCount = Number(process.env.OMP_GUI_TEST_WORK_AGENTS ?? 2);
+				// MOMO_TEST_WORK_AGENTS=<n>: n agents instead of two (e2e/load-performance.e2e.ts).
+				const agentCount = Number(process.env.MOMO_TEST_WORK_AGENTS ?? 2);
 				const agentNames =
 					agentCount === 2
 						? ["WorkspaceScout", "WorkspaceReview"]
@@ -6007,7 +6007,7 @@ T_{\\text{请求}} = T_{\\text{排队等待}} + T_{\\text{网络传输}} + T_{\\
 		) {
 			// The connection dropped mid-turn: stock auto-retry has given up. `dns error` is stock's wording for a failed
 			// lookup (pi-ai network-cause.ts) and `refused` a sign-in refresh whose connection was refused; main probes
-			// both before it decides (OMP_GUI_TEST_UNREACHABLE).
+			// both before it decides (MOMO_TEST_UNREACHABLE).
 			networkFailed = true;
 			const answer: AgentMessage = {
 				role: "assistant",
@@ -6034,15 +6034,15 @@ T_{\\text{请求}} = T_{\\text{排队等待}} + T_{\\text{网络传输}} + T_{\\
 			// `auto_retry_end` failed and the terminal `agent_end`. The prompt stays in flight (`isStreaming`) all along.
 			// Every attempt fails the same way while the network is gone; `/retry` afterwards answers like
 			// `fixture network error`.
-			// `recovered`: the first retry gets through, but its answer starts only after `OMP_GUI_TEST_SOCKET_ANSWER_MS`
+			// `recovered`: the first retry gets through, but its answer starts only after `MOMO_TEST_SOCKET_ANSWER_MS`
 			// (25 Oct 2026: 55 s to the first byte). Stock closes the saga once that answer settled with output
 			// (turn-recovery.ts `onAssistantSettledSuccessfully`): its `message_end`, `auto_retry_end` success, then the
 			// terminal `agent_end`.
 			const recovers = message === "fixture socket drop recovered";
 			if (!recovers) networkFailed = true;
 			const maxAttempts = 3;
-			const delayMs = Number(process.env.OMP_GUI_TEST_SOCKET_RETRY_MS ?? 1500);
-			const answerMs = Number(process.env.OMP_GUI_TEST_SOCKET_ANSWER_MS ?? 8000);
+			const delayMs = Number(process.env.MOMO_TEST_SOCKET_RETRY_MS ?? 1500);
+			const answerMs = Number(process.env.MOMO_TEST_SOCKET_ANSWER_MS ?? 8000);
 			const answer = (attempt: number, failed: AgentMessage) => {
 				socketRetry = {
 					attempt,
@@ -6100,10 +6100,10 @@ T_{\\text{请求}} = T_{\\text{排队等待}} + T_{\\text{网络传输}} + T_{\\
 			// The provider's quota stops the turn; the limit resets a few seconds later. `rate limit` is the failed reply
 			// stock leaves when the provider names a wait past `retry.maxDelayMs` and no fallback model fits (it ends the turn
 			// at once, turn-recovery.ts `exceedsDelayCap`): the provider's body, then the wait its header named, which its
-			// usage report holds for as long unless `OMP_GUI_TEST_USAGE_RESET_MS` lifts it sooner.
+			// usage report holds for as long unless `MOMO_TEST_USAGE_RESET_MS` lifts it sooner.
 			rateLimited = message === "fixture rate limit";
 			usageLimitResetAt =
-				Date.now() + Number(process.env.OMP_GUI_TEST_USAGE_RESET_MS ?? (rateLimited ? RETRY_AFTER_MS : 90_000));
+				Date.now() + Number(process.env.MOMO_TEST_USAGE_RESET_MS ?? (rateLimited ? RETRY_AFTER_MS : 90_000));
 			const answer: AgentMessage = {
 				role: "assistant",
 				content: [],
@@ -6189,7 +6189,7 @@ T_{\\text{请求}} = T_{\\text{排队等待}} + T_{\\text{网络传输}} + T_{\\
 			write({ type: "prompt_result", sessionSettled: false });
 		} else if (message === "fixture later") {
 			// A reply still streaming when a paired device loses its host, finished while the device is away
-			// (`OMP_GUI_TEST_LATER_MS`, default 3000).
+			// (`MOMO_TEST_LATER_MS`, default 3000).
 			const answer: AgentMessage = {
 				role: "assistant",
 				content: [{ type: "text", text: "Working on it" }],
@@ -6214,7 +6214,7 @@ T_{\\text{请求}} = T_{\\text{排队等待}} + T_{\\text{网络传输}} + T_{\\
 					write({ type: "message_end", message: done });
 					endTurn([user, done]);
 				},
-				Number(process.env.OMP_GUI_TEST_LATER_MS ?? 3000),
+				Number(process.env.MOMO_TEST_LATER_MS ?? 3000),
 			);
 		} else if (message !== "fixture running") {
 			if (message === "fixture todo behind") {
@@ -7245,7 +7245,7 @@ T_{\\text{请求}} = T_{\\text{排队等待}} + T_{\\text{网络传输}} + T_{\\
 					ok();
 					break;
 				}
-				// `OMP_GUI_TEST_BACKGROUND_JOB=1`: the subagent `fixture background subagent` spawned (a running `task` job in
+				// `MOMO_TEST_BACKGROUND_JOB=1`: the subagent `fixture background subagent` spawned (a running `task` job in
 				// `composer.jobs`) reports back: the job completes and stock's `session_settled` ends the run.
 				if (line === "fixture:finish-background") {
 					backgroundSubagent = false;
@@ -7869,10 +7869,10 @@ T_{\\text{请求}} = T_{\\text{排队等待}} + T_{\\text{网络传输}} + T_{\\
 		}
 	};
 
-	/** `OMP_GUI_TEST_BOOT_DELAY_MS`: the real omp takes seconds to boot; the audits of what a window shows meanwhile set it. */
+	/** `MOMO_TEST_BOOT_DELAY_MS`: the real omp takes seconds to boot; the audits of what a window shows meanwhile set it. */
 	const begin = () => {
 		if (startHeld()) process.stderr.write("fixture: loading models (held by the test)\n");
-		const delayMs = Number(process.env.OMP_GUI_TEST_BOOT_DELAY_MS) || 0;
+		const delayMs = Number(process.env.MOMO_TEST_BOOT_DELAY_MS) || 0;
 		if (delayMs > 0) setTimeout(startRpc, delayMs);
 		else startRpc();
 	};
@@ -7884,7 +7884,7 @@ T_{\\text{请求}} = T_{\\text{排队等待}} + T_{\\text{网络传输}} + T_{\\
 			maxFrameBytes: MAX_FRAME_BYTES,
 			maxReassembledFrameBytes: MAX_REASSEMBLED_BYTES,
 		});
-		if (process.env.OMP_GUI_TEST_PREVIEW_START === "1") startDevServer();
+		if (process.env.MOMO_TEST_PREVIEW_START === "1") startDevServer();
 		createInterface({ input: process.stdin })
 			.on("line", line => handleCommand(JSON.parse(line)))
 			// Like stock rpc mode: the host closing stdin ends the process (a running stream timer would not), and a
@@ -7899,7 +7899,7 @@ T_{\\text{请求}} = T_{\\text{排队等待}} + T_{\\text{网络传输}} + T_{\\
 	};
 
 	// Like the real extension: inert unless loaded and handed an address, and listening before `ready`.
-	const bridgeAddress = process.env.OMP_GUI_BRIDGE;
+	const bridgeAddress = process.env.MOMO_BRIDGE;
 	if (extension && bridgeAddress) {
 		fs.rmSync(bridgeAddress, { force: true });
 		const server = net.createServer(socket => {

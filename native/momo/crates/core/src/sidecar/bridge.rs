@@ -1,5 +1,5 @@
 //! The client of the gui-bridge extension (`resources/gui-bridge`) that each omp loads with `-e` (was the socket client
-//! of `src/main/bridge-client.ts`). The extension listens on the Unix socket / named pipe passed in `OMP_GUI_BRIDGE`;
+//! of `src/main/bridge-client.ts`). The extension listens on the Unix socket / named pipe passed in `MOMO_BRIDGE`;
 //! this side connects once the omp printed `ready`. Wire: newline-delimited JSON, `{id, method, params}` out,
 //! `{id, ok, result | error, code?}` and pushed `{event}` frames in.
 //!

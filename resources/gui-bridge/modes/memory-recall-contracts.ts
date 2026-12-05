@@ -11,7 +11,7 @@
  * starts before memory's setup pass has learned the data dir (it runs after the first tab), and the switch may change
  * while the omp runs; the bridge reads the file at each prompt.
  */
-export const MEMORY_ENV = "OMP_GUI_MEMORY";
+export const MEMORY_ENV = "MOMO_MEMORY";
 
 export interface MemoryEnv {
 	/** The local server's base URL (`http://127.0.0.1:<port>`). */

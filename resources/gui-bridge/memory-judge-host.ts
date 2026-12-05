@@ -1,7 +1,7 @@
 // Loaded by main's memory curation with `omp --mode rpc --no-session --no-extensions --no-skills --no-rules -e <this>`
 // in an empty folder (`src/main/ai-memory/memory-judge.ts`). It asks stock's own judge chain (the `judge` role: the
 // native Jev only while `hasNativeJudge` says so, through judge-assist-engine's gate, cache and usage ledger) the
-// requests in $OMP_GUI_MEMORY_JUDGE_IN, writes the answers to $OMP_GUI_MEMORY_JUDGE_OUT and exits. It never falls
+// requests in $MOMO_MEMORY_JUDGE_IN, writes the answers to $MOMO_MEMORY_JUDGE_OUT and exits. It never falls
 // back to a chat model: without a native judge `available` is false and nothing was asked.
 import * as fs from "node:fs";
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
@@ -45,7 +45,7 @@ async function run(pi: ExtensionAPI & { pi: Registry }): Promise<void> {
 	const out: Record<string, unknown> = { available: false };
 	try {
 		const session = pi.pi.AgentRegistry.global().get(pi.pi.MAIN_AGENT_ID).session;
-		const input = JSON.parse(fs.readFileSync(process.env.OMP_GUI_MEMORY_JUDGE_IN ?? "", "utf8")) as HostInput;
+		const input = JSON.parse(fs.readFileSync(process.env.MOMO_MEMORY_JUDGE_IN ?? "", "utf8")) as HostInput;
 		out.available = await judgeAvailable(session);
 		if (out.available) {
 			const results: { id: string; answers: unknown; ms: number }[] = [];
@@ -72,7 +72,7 @@ async function run(pi: ExtensionAPI & { pi: Registry }): Promise<void> {
 	} catch (error) {
 		out.error = String(error instanceof Error ? error.stack : error);
 	}
-	const target = process.env.OMP_GUI_MEMORY_JUDGE_OUT ?? "";
+	const target = process.env.MOMO_MEMORY_JUDGE_OUT ?? "";
 	fs.writeFileSync(`${target}.part`, JSON.stringify(out));
 	fs.renameSync(`${target}.part`, target);
 	process.exit(0);

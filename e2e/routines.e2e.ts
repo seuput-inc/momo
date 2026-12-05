@@ -17,9 +17,9 @@ import {
 // A session's own routines on the fake omp: its agent calls `momo_schedule {target: "self"}`, and main
 // (ScheduleService's `wake` → AgentControlHost.wakeSession) delivers the prompt into that same session as a mail that
 // starts a turn; the fake omp's `agent_control.mail` runs that turn and answers "Read the note report from momo.".
-// The launch shortens the schedule clock (`OMP_GUI_TEST_SCHEDULE_TICK_MS`, `OMP_GUI_TEST_SCHEDULE_MINUTE_MS`: five
-// minutes pass in a second), reaches the spec's fake IMAP server over plain TCP (`OMP_GUI_TEST_IMAP_PLAIN`) and polls
-// it every 300 ms (`OMP_GUI_TEST_EMAIL_POLL_MS`). The rest is unit-tested: the wake's delivery and its run's end in
+// The launch shortens the schedule clock (`MOMO_TEST_SCHEDULE_TICK_MS`, `MOMO_TEST_SCHEDULE_MINUTE_MS`: five
+// minutes pass in a second), reaches the spec's fake IMAP server over plain TCP (`MOMO_TEST_IMAP_PLAIN`) and polls
+// it every 300 ms (`MOMO_TEST_EMAIL_POLL_MS`). The rest is unit-tested: the wake's delivery and its run's end in
 // host.test.ts ("a session's own wake-up"), the service in schedules.test.ts, the sources in src/main/routines/*.test.ts
 // (marks, git, email, imap, sessions, triggers), and the Settings rows in SchedulesSection.test.tsx and
 // MailAccounts.test.tsx.
@@ -36,13 +36,13 @@ async function start(): Promise<void> {
 		...dirs,
 		profile,
 		env: {
-			OMP_GUI_HEADLESS: "1",
-			OMP_GUI_TEST_RECORD: record,
-			OMP_GUI_TEST_SESSION_FILES: "1",
-			OMP_GUI_TEST_SCHEDULE_TICK_MS: "100",
-			OMP_GUI_TEST_SCHEDULE_MINUTE_MS: "200",
-			OMP_GUI_TEST_IMAP_PLAIN: "1",
-			OMP_GUI_TEST_EMAIL_POLL_MS: "300",
+			MOMO_HEADLESS: "1",
+			MOMO_TEST_RECORD: record,
+			MOMO_TEST_SESSION_FILES: "1",
+			MOMO_TEST_SCHEDULE_TICK_MS: "100",
+			MOMO_TEST_SCHEDULE_MINUTE_MS: "200",
+			MOMO_TEST_IMAP_PLAIN: "1",
+			MOMO_TEST_EMAIL_POLL_MS: "300",
 		},
 	});
 	page = await app.firstWindow();

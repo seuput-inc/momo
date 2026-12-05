@@ -5,9 +5,9 @@ import { phonePaired, ServeProxy, serveSites } from "./fixture/phone-serve";
 import { closeBrowser, launchBrowser } from "./harness";
 import { REMOTE_LOGIN } from "./remote-harness";
 
-const directory = process.env.OMP_GUI_SHIPPED_CAPTURES;
+const directory = process.env.MOMO_SHIPPED_CAPTURES;
 export const shots = directory && path.resolve(directory);
-export const before = process.env.OMP_GUI_SHIPPED_TAG === "v0.152.0";
+export const before = process.env.MOMO_SHIPPED_TAG === "v0.152.0";
 
 export async function shot(page: Page, name: string): Promise<void> {
 	if (!shots) throw new Error("Shipped capture directory not set");

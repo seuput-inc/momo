@@ -4,6 +4,7 @@
  * runs the user's config copied into a private agent dir. Every process and folder it makes is released by the
  * importing file's `afterAll`.
  */
+
 import { type ChildProcessWithoutNullStreams, execFileSync, spawn } from "node:child_process";
 import {
 	chmodSync,
@@ -21,6 +22,7 @@ import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { DatabaseSync } from "node:sqlite";
 import { afterAll, expect } from "vitest";
+import { guiEnvNames } from "../../scripts/gui-env";
 import { CLEANUP_MS } from "./bridge-agent-mail-stock-harness";
 import { GuiBridgeClient, newBridgeAddress, removeBridgeAddress } from "./bridge-client";
 import { configDirName, OMP_COMMAND, stopOmpDaemon } from "./test-bridge-probe";
@@ -194,12 +196,11 @@ export async function startOmp(options: {
 		PI_CONFIG_DIR: configDirName(options.isolated),
 		OMP_PROFILE: "",
 		PI_PROFILE: "",
-		OMP_GUI_BRIDGE: address,
+		MOMO_BRIDGE: address,
 	};
 	for (const key of ["ELECTRON_RUN_AS_NODE", "ANTHROPIC_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_OAUTH_TOKEN"])
 		Reflect.deleteProperty(env, key);
-	for (const key of Object.keys(env))
-		if (key.startsWith("OMP_GUI_") && key !== "OMP_GUI_BRIDGE") Reflect.deleteProperty(env, key);
+	for (const key of guiEnvNames) if (key !== "MOMO_BRIDGE") Reflect.deleteProperty(env, key);
 	Object.assign(env, options.env);
 	// Windows: a process whose working folder this is keeps it from removal (EBUSY) while it runs: omp 18's service
 	// broker, which ended with omp here (vitest.setup.ts `OMP_DAEMON_IDLE_GRACE_MS`), and omp 19's daemon, which does not.

@@ -16,7 +16,7 @@
  *   and the GUI's jobs poll (stock `inspectAsyncJob`, which always views) does, for
  *   widgets the GUI never draws (bridge-job-widgets-stock.test.ts).
  * - `computer.enabled` on (stock: off): the built-in `computer` eval prelude, except in an omp started on the
- *   agent-desktop engine (`OMP_GUI_COMPUTER_USE`, src/shared/computer-use.ts), where it is held off; that omp's
+ *   agent-desktop engine (`MOMO_COMPUTER_USE`, src/shared/computer-use.ts), where it is held off; that omp's
  *   fallback to the built-in prelude turns it on (`noteComputerUseFallback`, modes/computer-use.ts).
  * - `codexResets.*` / `claudeResets.*` auto-redeem = `no` (stock: `unset`, which asks before spending whenever a
  *   limit blocks every account or a saved reset nears its expiry): Momo never suggests spending a reset (the
@@ -102,7 +102,7 @@ export function noteComputerUseFallback(): void {
 
 /**
  * The value Momo holds for `id`: {@link GUI_THINKING_DEFAULTS}, except `computer.enabled` while this omp runs on
- * the agent-desktop engine (`OMP_GUI_COMPUTER_USE`, set at spawn) and it has not fallen back: stock's prelude is off
+ * the agent-desktop engine (`MOMO_COMPUTER_USE`, set at spawn) and it has not fallen back: stock's prelude is off
  * then, so two engines never drive the desktop side by side.
  */
 export function defaultValueOf(id: string): unknown {

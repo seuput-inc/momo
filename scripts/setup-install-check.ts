@@ -53,7 +53,7 @@ function orchestrate(): number {
 		USERPROFILE: home,
 		BUN_INSTALL: join(home, ".bun"),
 	};
-	Reflect.deleteProperty(env, "OMP_GUI_OMP");
+	Reflect.deleteProperty(env, "MOMO_OMP");
 	if (windows) {
 		env.LOCALAPPDATA = join(home, "AppData", "Local");
 		env.APPDATA = join(home, "AppData", "Roaming");

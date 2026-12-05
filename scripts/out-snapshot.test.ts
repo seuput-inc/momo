@@ -66,10 +66,10 @@ describe("out snapshots", () => {
 		expect(fs.existsSync(current)).toBe(true);
 	});
 
-	it("pins the snapshot of the current build, or what OMP_GUI_E2E_OUT already names", () => {
+	it("pins the snapshot of the current build, or what MOMO_E2E_OUT already names", () => {
 		built();
 		publishSnapshot(root);
 		expect(pinSnapshot(root, {})).toBe(path.join(root, ".cache/out-snapshots/out-0123456789ab"));
-		expect(pinSnapshot(root, { OMP_GUI_E2E_OUT: "/elsewhere/out" })).toBe("/elsewhere/out");
+		expect(pinSnapshot(root, { MOMO_E2E_OUT: "/elsewhere/out" })).toBe("/elsewhere/out");
 	});
 });

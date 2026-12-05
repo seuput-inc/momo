@@ -4,7 +4,7 @@
  */
 
 /** Env main sets at every spawn; see {@link agentBrowserEnv}. */
-export const DEFAULT_BROWSER_ENV = "OMP_GUI_BROWSER";
+export const DEFAULT_BROWSER_ENV = "MOMO_BROWSER";
 
 /**
  * `ego`: ego-browser's CLI. `builtin`: omp's own browser, stock. `unavailable`: the person picked their own `name`

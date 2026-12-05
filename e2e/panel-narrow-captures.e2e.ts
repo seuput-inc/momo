@@ -1,6 +1,6 @@
 /**
- * Opt-in captures of the side panel as the window narrows (`OMP_GUI_PANEL_NARROW_SHOTS=<dir>`, optional
- * `OMP_GUI_PANEL_NARROW_LABEL=<prefix>`), on the dev harness (`vite.harness.config.ts`) painted as a macOS window
+ * Opt-in captures of the side panel as the window narrows (`MOMO_PANEL_NARROW_SHOTS=<dir>`, optional
+ * `MOMO_PANEL_NARROW_LABEL=<prefix>`), on the dev harness (`vite.harness.config.ts`) painted as a macOS window
  * (`?platform=darwin`), headless: one session and a two-pane split, each at 1440, 1000, 999 and 800 px (the window's
  * floor), with the panel open on Changes. Writes `<label>-<single|split>-<width>.png`. Behaviour is covered by the
  * `PanelContainer` and `side-widths` cases.
@@ -11,8 +11,8 @@ import * as path from "node:path";
 import { type Browser, chromium, expect, test } from "@playwright/test";
 import { createServer, type ViteDevServer } from "vite";
 
-const SHOTS = process.env.OMP_GUI_PANEL_NARROW_SHOTS;
-const LABEL = process.env.OMP_GUI_PANEL_NARROW_LABEL ?? "after";
+const SHOTS = process.env.MOMO_PANEL_NARROW_SHOTS;
+const LABEL = process.env.MOMO_PANEL_NARROW_LABEL ?? "after";
 const WIDTHS = [1440, 1000, 999, 800] as const;
 
 let server: ViteDevServer | undefined;

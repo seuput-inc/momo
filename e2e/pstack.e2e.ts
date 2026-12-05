@@ -1,6 +1,6 @@
 /**
  * Built-in pstack engineering mode on the fake omp. The fake emulates the one thing a real omp does with the pack: it
- * lists the skills of every `-e` root (`OMP_GUI_TEST_PSTACK=1`), and its context inspector shows the bridge's `pstack`
+ * lists the skills of every `-e` root (`MOMO_TEST_PSTACK=1`), and its context inspector shows the bridge's `pstack`
  * section decided by the packaged gating rules (`modes/pstack-core.ts`, imported by the fake, not copied):
  * - on by default: the spawn carries the pack root, the skill list shows the pstack skills (hidden from the model's
  *   list, readable by `skill://`), no stock-named `tdd`/`teach`, and a Code session's main agent has the section;
@@ -46,7 +46,7 @@ async function launch(prefs: Record<string, unknown>) {
 		desktop,
 		agent,
 		profile: root,
-		env: { OMP_GUI_TEST_RECORD: record, OMP_GUI_TEST_PSTACK: "1" },
+		env: { MOMO_TEST_RECORD: record, MOMO_TEST_PSTACK: "1" },
 	});
 	const page = await app.firstWindow();
 	await page.waitForFunction(() => window.omp?.rpc != null);
@@ -151,7 +151,7 @@ test("the switch off: no pack root, no pstack skills, no section", async () => {
 
 test("an Autopilot run gets the condensed section, never the full one", async () => {
 	test.setTimeout(180_000);
-	const profile = await makeApProfile({ script: { cycleMs: 60_000 }, env: { OMP_GUI_TEST_PSTACK: "1" } });
+	const profile = await makeApProfile({ script: { cycleMs: 60_000 }, env: { MOMO_TEST_PSTACK: "1" } });
 	const { app, page } = await launchAp(profile);
 	try {
 		const main = await mainTab(page);

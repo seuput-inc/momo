@@ -17,6 +17,8 @@ import { formatVerifyReport, verifyRebrand } from "./verify";
 
 const tempRoots: string[] = [];
 
+const legacyGuiNamespace = "OMP_GUI";
+
 function makeTempDir(prefix: string): string {
 	const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 	tempRoots.push(dir);
@@ -144,12 +146,10 @@ function buildRealisticFixture(): string {
 		".ompdesk/worktree-setup": "#!/usr/bin/env bash\n# .ompdesk/worktree-setup\n",
 
 		// Step 4: Agent tools, bridge role files, builtin skills
-		"resources/gui-bridge/ompdesk-role-contracts.ts":
-			'export const ENV = "OMP_GUI_OMPDESK_ROLES";\nexport const OTHER = "OMPDESK_ROLES_FILE";\n',
+		"resources/gui-bridge/ompdesk-role-contracts.ts": `export const ENV = "${legacyGuiNamespace}_OMPDESK_ROLES";\nexport const OTHER = "OMPDESK_ROLES_FILE";\n`,
 		"resources/gui-bridge/ompdesk-roles.ts":
 			'import { ENV } from "./ompdesk-role-contracts";\nexport const TOOL = "ompdesk_session_open";\nexport const KEY = "ompdesk.auto-title";\n',
-		"src/main/bridge-ompdesk-roles-stock.test.ts":
-			'import { ENV } from "../../resources/gui-bridge/ompdesk-role-contracts";\nexpect(ENV).toBe("OMP_GUI_OMPDESK_ROLES");\n',
+		"src/main/bridge-ompdesk-roles-stock.test.ts": `import { ENV } from "../../resources/gui-bridge/ompdesk-role-contracts";\nexpect(ENV).toBe("${legacyGuiNamespace}_OMPDESK_ROLES");\n`,
 		"src/main/ompdesk-check.test.ts": 'const dir = ".ompdesk";\nconst mcp = "ompdesk-memory-recall";\n',
 		"resources/omp-builtin/skills/ompdesk/SKILL.md":
 			"---\nname: ompdesk\n---\nUse `ompdesk_session_open` and `<ompdesk-mail>` inside OMPdesk.\n",
@@ -177,7 +177,7 @@ function buildRealisticFixture(): string {
 			'export const PKG = "@oh-my-pi/pi-coding-agent";',
 			'export const CLI = "omp --mode rpc-ui";',
 			'export const USER_DIR = "~/.omp/";',
-			"export const HEADLESS = process.env.OMP_GUI_HEADLESS;",
+			`export const HEADLESS = process.env.${legacyGuiNamespace}_HEADLESS;`,
 			"// See omp://rpc.md and omp://sdk.md#idle-maintenance",
 		].join("\n"),
 		"src/shared/omp-api.ts": "export const GLOBAL_KEY = 'window.omp';\n",
@@ -346,7 +346,7 @@ describe("rebrand-momo apply & verify", () => {
 		expect(roles).toContain('"momo.auto-title"');
 
 		const contracts = fs.readFileSync(path.join(root, "resources/gui-bridge/momo-role-contracts.ts"), "utf8");
-		expect(contracts).toContain('"OMP_GUI_MOMO_ROLES"');
+		expect(contracts).toContain('"MOMO_MOMO_ROLES"');
 		expect(contracts).toContain('"MOMO_ROLES_FILE"');
 
 		// External stock `omp` adapters & KEEP anchors preserved verbatim!
@@ -355,7 +355,7 @@ describe("rebrand-momo apply & verify", () => {
 		expect(ompRuntime).toContain('"@oh-my-pi/pi-coding-agent"');
 		expect(ompRuntime).toContain('"omp --mode rpc-ui"');
 		expect(ompRuntime).toContain('"~/.omp/"');
-		expect(ompRuntime).toContain("OMP_GUI_HEADLESS");
+		expect(ompRuntime).toContain("MOMO_HEADLESS");
 		expect(ompRuntime).toContain("omp://rpc.md");
 		expect(ompRuntime).toContain("omp://sdk.md#idle-maintenance");
 
@@ -421,7 +421,7 @@ describe("rebrand-momo apply & verify", () => {
 			"src/main/leak-seucode.ts": 'export const legacy = "seucode";\n',
 			"src/main/leak-compat.ts":
 				'export const compat = "https://raw.githubusercontent.com/seuput-inc/momo/omp-compat/omp-compat.json";\n',
-			"src/main/leak-env.ts": 'export const env = "OMP_GUI_OMPDESK_ROLES";\n',
+			"src/main/leak-env.ts": `export const env = "${legacyGuiNamespace}_OMPDESK_ROLES";\n`,
 			"src/main/leak-scheme.ts":
 				'export const a = "omp-media://x";\nexport const b = "omp://new";\nexport const c = "app://ompdesk/";\n',
 			"src/main/ompdesk-stray-file.ts": "export const ok = true;\n",
@@ -762,7 +762,7 @@ describe("rebrand-momo apply & verify", () => {
 		expect(ompRuntime).toContain('"@oh-my-pi/pi-coding-agent"');
 		expect(ompRuntime).toContain('"omp --mode rpc-ui"');
 		expect(ompRuntime).toContain("omp://rpc.md");
-		expect(ompRuntime).toContain("OMP_GUI_HEADLESS");
+		expect(ompRuntime).toContain("MOMO_HEADLESS");
 
 		// Verify passes cleanly
 		const clean = verifyRebrand({ root });

@@ -211,7 +211,7 @@ async function startOmp(provider: Provider, previous?: Harness): Promise<Harness
 		PI_CONFIG_DIR: configDirName(isolated),
 		OMP_PROFILE: "",
 		PI_PROFILE: "",
-		OMP_GUI_BRIDGE: address,
+		MOMO_BRIDGE: address,
 	};
 	Reflect.deleteProperty(env, "ELECTRON_RUN_AS_NODE");
 	for (const key of ["ANTHROPIC_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_OAUTH_TOKEN"]) Reflect.deleteProperty(env, key);
@@ -648,11 +648,11 @@ describe.skipIf(!existsSync(omp))("autopilot on stock omp", () => {
 			return { text: "cycle done" };
 		});
 		cleanups.push(() => provider.close());
-		const previous = process.env.OMP_GUI_TEST_AUTOPILOT_SIBLING_WAIT_MS;
-		process.env.OMP_GUI_TEST_AUTOPILOT_SIBLING_WAIT_MS = "500";
+		const previous = process.env.MOMO_TEST_AUTOPILOT_SIBLING_WAIT_MS;
+		process.env.MOMO_TEST_AUTOPILOT_SIBLING_WAIT_MS = "500";
 		const h = await startOmp(provider).finally(() => {
-			if (previous === undefined) delete process.env.OMP_GUI_TEST_AUTOPILOT_SIBLING_WAIT_MS;
-			else process.env.OMP_GUI_TEST_AUTOPILOT_SIBLING_WAIT_MS = previous;
+			if (previous === undefined) delete process.env.MOMO_TEST_AUTOPILOT_SIBLING_WAIT_MS;
+			else process.env.MOMO_TEST_AUTOPILOT_SIBLING_WAIT_MS = previous;
 		});
 		await h.bridge.request<AutopilotStatus>(M.arm, {
 			role: "parent",

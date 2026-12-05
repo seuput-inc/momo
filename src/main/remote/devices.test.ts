@@ -445,7 +445,7 @@ describe("a host link after the computer wakes or the network returns", () => {
 		await b.devices.setHostEnabled(true);
 		await until(b, state => state.host.port !== null);
 		const relay = await silenceableRelay(hostPort);
-		process.env.OMP_GUI_REMOTE_PORT = String(relay.port);
+		process.env.MOMO_REMOTE_PORT = String(relay.port);
 		const a = await rig.computer("Laptop", fakeTailnet({ peers: [studioNode()] }));
 		a.devices.start();
 		await a.devices.connect("nSTUDIO");

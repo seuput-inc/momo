@@ -64,10 +64,9 @@ async function profile(): Promise<{ agent: string; cwd: string; stored: string }
 async function start(agent: string, cwd: string, args: string[], bridge?: string): Promise<Fake> {
 	const env: Record<string, string> = {};
 	for (const [key, value] of Object.entries(process.env)) if (value !== undefined) env[key] = value;
-	Object.assign(env, { PI_CODING_AGENT_DIR: agent, OMP_GUI_TEST_SESSION_FILES: "1" });
-	for (const key of ["OMP_GUI_BRIDGE", "OMP_GUI_TEST_RECORD", "OMP_GUI_README_SCENE"])
-		Reflect.deleteProperty(env, key);
-	if (bridge) env.OMP_GUI_BRIDGE = bridge;
+	Object.assign(env, { PI_CODING_AGENT_DIR: agent, MOMO_TEST_SESSION_FILES: "1" });
+	for (const key of ["MOMO_BRIDGE", "MOMO_TEST_RECORD", "MOMO_README_SCENE"]) Reflect.deleteProperty(env, key);
+	if (bridge) env.MOMO_BRIDGE = bridge;
 	const child = spawn("bun", [FIXTURE, "--mode", "rpc-ui", ...args], { cwd, env, stdio: ["pipe", "pipe", "inherit"] });
 	children.push(child);
 	const frames: Frame[] = [];

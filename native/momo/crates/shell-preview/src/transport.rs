@@ -199,10 +199,10 @@ impl Drop for PendingGuard {
     }
 }
 
-/// Names the net-log file of a test-automation build (`OMP_GUI_TEST_PREVIEW_NET_LOG=<file>`): Chromium writes every
+/// Names the net-log file of a test-automation build (`MOMO_TEST_PREVIEW_NET_LOG=<file>`): Chromium writes every
 /// network event of the Preview's browser process there. A build without the feature never reads the variable.
 #[cfg(feature = "test-automation")]
-const NET_LOG_ENV: &str = "OMP_GUI_TEST_PREVIEW_NET_LOG";
+const NET_LOG_ENV: &str = "MOMO_TEST_PREVIEW_NET_LOG";
 
 #[cfg(feature = "test-automation")]
 fn net_log_argument(file: Option<std::ffi::OsString>) -> Option<std::ffi::OsString> {

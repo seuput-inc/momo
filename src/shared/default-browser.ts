@@ -2,7 +2,7 @@
  * The browser agents use (Settings › Agent behavior › Default browser, prefs `defaultBrowser`). Automatic picks
  * ego-browser, then omp's built-in browser. A named Chromium browser is never driven: stock's native-host relay
  * cannot tell which of its profiles answers, so agents get no browser and the row says so. Main resolves the pref
- * against the machine and passes the result to omp as `OMP_GUI_BROWSER` at spawn and through the bridge's
+ * against the machine and passes the result to omp as `MOMO_BROWSER` at spawn and through the bridge's
  * `default_browser_set` on change; the gui-bridge (resources/gui-bridge/modes/default-browser.ts) turns it into a
  * prompt section and, for an unverified browser, a per-session `browser.enabled` override.
  */

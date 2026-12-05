@@ -233,7 +233,7 @@ async function startOmp(at: Home, session?: string): Promise<Omp> {
 		PI_CONFIG_DIR: ".omp",
 		OMP_PROFILE: "",
 		PI_PROFILE: "",
-		OMP_GUI_BRIDGE: address,
+		MOMO_BRIDGE: address,
 	};
 	for (const key of CREDENTIAL_ENV) delete env[key];
 	const child: ChildProcessWithoutNullStreams = spawn(

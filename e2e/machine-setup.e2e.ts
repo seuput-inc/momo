@@ -1,9 +1,9 @@
 /**
  * Automatic machine setup end to end with a fake installer
- * (`OMP_GUI_TEST_INSTALLER`: every plan runs `<installer> <item> <method>`).
- * omp is missing (`OMP_GUI_OMP` names a file that does not exist yet), so the
+ * (`MOMO_TEST_INSTALLER`: every plan runs `<installer> <item> <method>`).
+ * omp is missing (`MOMO_OMP` names a file that does not exist yet), so the
  * app starts installing it on its own: main first downloads a file from a
- * local server (`OMP_GUI_TEST_DOWNLOAD`), which holds the first request at
+ * local server (`MOMO_TEST_DOWNLOAD`), which holds the first request at
  * half its bytes so the screen shows 50 % with the step and its clock; then
  * the step runs with its command and output, the first attempt fails with a
  * reason, manual steps and Retry, and the retry puts the fake omp in place;
@@ -12,7 +12,7 @@
  * sidebar and Settings clicks, global shortcuts and the palette do nothing, and
  * Tab never leaves the dialog.
  *
- * `OMP_GUI_SETUP_CAPTURES=<dir>` also captures the setup screens (download,
+ * `MOMO_SETUP_CAPTURES=<dir>` also captures the setup screens (download,
  * running, failed, Settings › Updates & about) in light/dark × en/ko plus a narrow window.
  */
 import { createHash } from "node:crypto";
@@ -25,7 +25,7 @@ import { type ElectronApplication, _electron as electron } from "playwright";
 import { writeFakeOmp } from "../src/main/test-fake-omp";
 import { exitApp, fixtureOmp, pressShortcutUntilVisible } from "./harness";
 
-const CAPTURES = process.env.OMP_GUI_SETUP_CAPTURES ?? "";
+const CAPTURES = process.env.MOMO_SETUP_CAPTURES ?? "";
 
 /** The fake installer: logs each call; omp waits for the test's `go-<attempt>` file, fails attempt 1, installs on attempt 2. */
 const INSTALLER = `
@@ -123,21 +123,17 @@ async function launch(name: string, prefs: Record<string, unknown>, options: Lau
 		PI_CONFIG_DIR: path.relative(os.homedir(), root),
 		OMP_PROFILE: "",
 		PI_PROFILE: "",
-		OMP_GUI_OMP: omp,
-		OMP_GUI_TEST_INSTALLER: installer,
-		OMP_GUI_TEST_DOWNLOAD: download.url,
-		OMP_GUI_TEST_DOWNLOAD_SHA256: createHash("sha256").update(DOWNLOAD).digest("hex"),
+		MOMO_OMP: omp,
+		MOMO_TEST_INSTALLER: installer,
+		MOMO_TEST_DOWNLOAD: download.url,
+		MOMO_TEST_DOWNLOAD_SHA256: createHash("sha256").update(DOWNLOAD).digest("hex"),
 		MOMO_FAKE_INSTALLER_DIR: installerDir,
 		MOMO_FAKE_OMP: omp,
 		...(options.failOutput ? { MOMO_FAKE_FAIL_OUTPUT: options.failOutput } : {}),
 	};
 	Reflect.deleteProperty(env, "ELECTRON_RUN_AS_NODE");
 	const app = await electron.launch({
-		args: [
-			path.resolve(process.env.OMP_GUI_E2E_OUT ?? "out", "main/index.js"),
-			project,
-			`--user-data-dir=${desktop}`,
-		],
+		args: [path.resolve(process.env.MOMO_E2E_OUT ?? "out", "main/index.js"), project, `--user-data-dir=${desktop}`],
 		env,
 	});
 	const page = await app.firstWindow();
@@ -321,7 +317,7 @@ for (const [language, theme] of [
 	["ko", "dark"],
 ] as const) {
 	test(`setup captures (${language} ${theme})`, async () => {
-		test.skip(!CAPTURES, "OMP_GUI_SETUP_CAPTURES=<dir> captures the setup screens");
+		test.skip(!CAPTURES, "MOMO_SETUP_CAPTURES=<dir> captures the setup screens");
 		test.setTimeout(120_000);
 		const launched = await launch(`${language}-${theme}`, { language, themeName: theme });
 		try {
@@ -340,7 +336,7 @@ for (const [language, theme] of [
 }
 
 test("setup capture (narrow window)", async () => {
-	test.skip(!CAPTURES, "OMP_GUI_SETUP_CAPTURES=<dir> captures the setup screens");
+	test.skip(!CAPTURES, "MOMO_SETUP_CAPTURES=<dir> captures the setup screens");
 	test.setTimeout(120_000);
 	const launched = await launch("narrow", { language: "ko" });
 	try {

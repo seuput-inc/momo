@@ -15,17 +15,13 @@ import type { RecordedWorkFrame } from "./work-recording";
 // message. Whatever the notes say, a note the session persisted is on screen while the
 // turn runs, not only after the transcript is reloaded.
 test("real omp advisor note appears live and is recorded", async () => {
-	test.skip(process.env.OMP_GUI_REAL_WORK !== "1", "Opt-in model audit");
+	test.skip(process.env.MOMO_REAL_WORK !== "1", "Opt-in model audit");
 	test.setTimeout(600_000);
-	const evidenceDir = process.env.OMP_GUI_REAL_WORK_ARTIFACTS ?? path.join(baseTemp(), "momo-real-advisor");
+	const evidenceDir = process.env.MOMO_REAL_WORK_ARTIFACTS ?? path.join(baseTemp(), "momo-real-advisor");
 	await fs.mkdir(evidenceDir, { recursive: true });
 	const { profile, project, desktop, env } = await realOmpProfile();
 	const app = await electron.launch({
-		args: [
-			path.resolve(process.env.OMP_GUI_E2E_OUT ?? "out", "main/index.js"),
-			project,
-			`--user-data-dir=${desktop}`,
-		],
+		args: [path.resolve(process.env.MOMO_E2E_OUT ?? "out", "main/index.js"), project, `--user-data-dir=${desktop}`],
 		env,
 	});
 	try {

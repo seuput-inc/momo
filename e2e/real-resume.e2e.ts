@@ -141,7 +141,7 @@ async function killWhileAsking(options: {
 }): Promise<void> {
 	const { profile, desktop, agent, env, project } = await realOmpProfile();
 	await writePrefs(desktop, project);
-	const args = [path.resolve(process.env.OMP_GUI_E2E_OUT ?? "out", "main/index.js"), `--user-data-dir=${desktop}`];
+	const args = [path.resolve(process.env.MOMO_E2E_OUT ?? "out", "main/index.js"), `--user-data-dir=${desktop}`];
 	let current: ElectronApplication | undefined;
 	let shown: Page | undefined;
 	try {
@@ -185,7 +185,7 @@ async function killWhileAsking(options: {
 }
 
 test("real omp: an ask open when Momo is killed reopens on the next launch and its answer finishes the turn", async () => {
-	test.skip(process.env.OMP_GUI_REAL_WORK !== "1", "Opt-in model audit");
+	test.skip(process.env.MOMO_REAL_WORK !== "1", "Opt-in model audit");
 	test.setTimeout(900_000);
 	await killWhileAsking({
 		prompt:
@@ -205,7 +205,7 @@ test("real omp: an ask open when Momo is killed reopens on the next launch and i
 });
 
 test("real omp: an approval open when Momo is killed reopens on the next launch and approving finishes the turn", async () => {
-	test.skip(process.env.OMP_GUI_REAL_WORK !== "1", "Opt-in model audit");
+	test.skip(process.env.MOMO_REAL_WORK !== "1", "Opt-in model audit");
 	test.setTimeout(900_000);
 	await killWhileAsking({
 		prompt: "Run the bash command `echo approved-$((40+2))` and then reply with exactly its output and nothing else.",
@@ -266,12 +266,12 @@ async function connectProxy(port: number): Promise<net.Server> {
 }
 
 test("real omp: a provider request that cannot connect while offline waits and continues once the connection returns", async () => {
-	test.skip(process.env.OMP_GUI_REAL_WORK !== "1", "Opt-in model audit");
+	test.skip(process.env.MOMO_REAL_WORK !== "1", "Opt-in model audit");
 	test.setTimeout(600_000);
 	const { profile, desktop, agent, env, project } = await realOmpProfile();
 	const port = await closedPort();
 	await writePrefs(desktop, project, { proxyUrl: `http://127.0.0.1:${port}` });
-	const args = [path.resolve(process.env.OMP_GUI_E2E_OUT ?? "out", "main/index.js"), `--user-data-dir=${desktop}`];
+	const args = [path.resolve(process.env.MOMO_E2E_OUT ?? "out", "main/index.js"), `--user-data-dir=${desktop}`];
 	let app: ElectronApplication | undefined;
 	let proxy: net.Server | undefined;
 	let shown: Page | undefined;
@@ -316,7 +316,7 @@ test("real omp: a provider request that cannot connect while offline waits and c
 });
 
 test("real omp: a turn killed mid-run continues on the next launch through stock restoreSession", async () => {
-	test.skip(process.env.OMP_GUI_REAL_WORK !== "1", "Opt-in model audit");
+	test.skip(process.env.MOMO_REAL_WORK !== "1", "Opt-in model audit");
 	test.setTimeout(900_000);
 	const { profile, desktop, agent, env, project } = await realOmpProfile();
 	await fs.writeFile(
@@ -328,7 +328,7 @@ test("real omp: a turn killed mid-run continues on the next launch through stock
 			launchProfiles: { [project]: { noExtensions: true, noSkills: true, noRules: true } },
 		}),
 	);
-	const args = [path.resolve(process.env.OMP_GUI_E2E_OUT ?? "out", "main/index.js"), `--user-data-dir=${desktop}`];
+	const args = [path.resolve(process.env.MOMO_E2E_OUT ?? "out", "main/index.js"), `--user-data-dir=${desktop}`];
 	let current: Awaited<ReturnType<typeof electron.launch>> | undefined;
 	try {
 		const first = await electron.launch({ args, env });

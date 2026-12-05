@@ -489,9 +489,9 @@ function Assert-Launches([string] $Version) {
 	$log = Join-Path $env:APPDATA 'momo\logs\gui-runtime.jsonl'
 	Remove-Item -LiteralPath $mark -Force -ErrorAction SilentlyContinue
 	$launchedAt = Get-Date
-	$env:OMP_GUI_HEADLESS = '1'
+	$env:MOMO_HEADLESS = '1'
 	Start-Process -FilePath $exe | Out-Null
-	Remove-Item Env:OMP_GUI_HEADLESS
+	Remove-Item Env:MOMO_HEADLESS
 	$script:started = $null
 	$script:stage = 'started Momo.exe'
 	try {

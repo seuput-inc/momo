@@ -3470,7 +3470,7 @@ impl Lane {
         }
         match (start, error) {
             (Some(mut start), None) => {
-                start.env.remove("OMP_GUI_ITEM_WORK");
+                start.env.remove("MOMO_ITEM_WORK");
                 let mut proof = None;
                 let assignment = self.items_file.as_deref().and_then(|file| {
                     let tab = self.item_worker_tab.as_deref();
@@ -3493,14 +3493,12 @@ impl Lane {
                         let secret = crate::hex(&random);
                         let core = crate::hex(&Sha256::digest(secret.as_bytes()));
                         start.env.insert(
-                            "OMP_GUI_ITEM_WORK".into(),
+                            "MOMO_ITEM_WORK".into(),
                             json!({"item":item,"generation":generation,"core":core}).to_string(),
                         );
                         proof = Some(secret);
                     } else {
-                        start
-                            .env
-                            .insert("OMP_GUI_ITEM_WORK".into(), "invalid".into());
+                        start.env.insert("MOMO_ITEM_WORK".into(), "invalid".into());
                     }
                 }
                 // Apply isolated OMP account environment (PI_CODING_AGENT_DIR / OMP_AGENT_DIR)

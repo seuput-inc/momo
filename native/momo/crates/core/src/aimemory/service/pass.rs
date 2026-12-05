@@ -170,7 +170,7 @@ impl Service {
                 self.patch(|state| {
                     state.phase = "unsupported";
                     state.unsupported = Some("paused");
-                    state.detail = Some("This launch does not set ai-memory up (safe mode, or an unpackaged build: set OMP_GUI_AI_MEMORY_BIN).".to_owned());
+                    state.detail = Some("This launch does not set ai-memory up (safe mode, or an unpackaged build: set MOMO_AI_MEMORY_BIN).".to_owned());
                 });
                 return Ok(());
             }

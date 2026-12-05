@@ -245,8 +245,8 @@ async function startOmp(provider: Provider, isolated: string, root: string, resu
 		PI_CONFIG_DIR: configDirName(isolated),
 		OMP_PROFILE: "",
 		PI_PROFILE: "",
-		OMP_GUI_BRIDGE: address,
-		OMP_GUI_TEST_A2UI: "1",
+		MOMO_BRIDGE: address,
+		MOMO_TEST_A2UI: "1",
 	};
 	Reflect.deleteProperty(env, "ELECTRON_RUN_AS_NODE");
 	for (const key of ["ANTHROPIC_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_OAUTH_TOKEN"]) Reflect.deleteProperty(env, key);

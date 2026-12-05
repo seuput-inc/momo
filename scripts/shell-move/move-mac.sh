@@ -5,7 +5,7 @@
 #  - the released app is copied out of its DMG into a temp "Applications" folder and re-signed with a throwaway certificate and
 #    the release's form of designated requirement (resign-mac.sh), so its keychain item is a release-signed one;
 #  - its profile is a temp --user-data-dir; HOME stays the runner's (the keychain is the job's own default keychain, never a
-#    test HOME, whose keychain would add a partition entry); the app is NOT headless: OMP_GUI_HEADLESS makes the released app use a
+#    test HOME, whose keychain would add a partition entry); the app is NOT headless: MOMO_HEADLESS makes the released app use a
 #    mock keychain, which would skip the very keychain path under test (windows show on the throwaway runner);
 #  - its updater, unchanged, reaches feed.ts (--platform mac, GitHub's 302 to the storage host for `signedAssetUrl`) through
 #    Chromium's own switches, and is offered momo-mac-arm64.dmg built by scripts/package-mac.ts, signed with the same
@@ -13,7 +13,7 @@
 #  S1 the move: check found, download verified (stageBundleFromDmg: codesign --verify --deep --strict, bundle id, version),
 #     scheduler safe, countdown, install auto, swap helper, swap.log installed, the shell started with Electron's argv, Local
 #     Storage imported, the page loaded, the seeded token decrypted, no SecurityAgent/coreauthd line.
-#  S3 a new shell that does not start (OMP_GUI_TEST_SHELL_FAIL_START=1 in the relaunch's launchd environment): v0.127.0's swap
+#  S3 a new shell that does not start (MOMO_TEST_SHELL_FAIL_START=1 in the relaunch's launchd environment): v0.127.0's swap
 #     script installs it and deletes `.previous`, so the shell bundle's launcher, which sees no page within the window
 #     (MOMO_LAUNCHER_START_WAIT_S), downloads the last Electron release from the stand-in (MOMO_LAUNCHER_RELEASE_URL: the
 #     pinned final Electron app re-signed stands in for it), swaps it back and opens it; swap.log reports it and Electron says
@@ -56,8 +56,8 @@ fi
 native_environment() {
   # A published app honours neither (no WebDriver server, no inspector: scripts/tauri-release-automation-check.ts).
   { [ "$MOVE_ENGINE" = tauri ] && [ -z "$REAL_TAG" ]; } || return 0
-  launchctl setenv OMP_GUI_TEST_NODE_INSPECT 1
-  launchctl setenv OMP_GUI_TEST_WEBDRIVER_PORT "$NATIVEPORT"
+  app_launch_env setenv MOMO_TEST_NODE_INSPECT 1
+  app_launch_env setenv MOMO_TEST_WEBDRIVER_PORT "$NATIVEPORT"
 }
 new_profile() {
   if [ "$MOVE_ENGINE" = tauri ]; then
@@ -81,7 +81,7 @@ shot_old() { (cd "$REPO" && limit 90 bun scripts/shell-move/cdp-seed-mac.ts "$PO
 LAST_ELECTRON_TAG="v0.1.0"
 SOURCE_TAG=${OMP_MOVE_RELEASED_TAG:-$LAST_ELECTRON_TAG}
 case "$SOURCE_TAG" in v[0-9]*.[0-9]*.[0-9]*) ;; *) echo "unsupported released tag: $SOURCE_TAG"; exit 1 ;; esac
-cleanup() { for v in OMP_GUI_OMP OMP_GUI_TEST_USER_DATA_DIR OMP_GUI_TEST_NODE_INSPECT OMP_GUI_TEST_WEBDRIVER_PORT OMP_GUI_TEST_SHELL_FAIL_START MOMO_LAUNCHER_RELEASE_URL MOMO_LAUNCHER_START_WAIT_S; do launchctl unsetenv $v; done; chmod -R u+w "$W" 2>/dev/null; kill "${WATCH:-}" "${FEED:-}" "${FAKE_OMP_HOLDER:-}" 2>/dev/null; }
+cleanup() { for v in MOMO_OMP MOMO_TEST_USER_DATA_DIR MOMO_TEST_NODE_INSPECT MOMO_TEST_WEBDRIVER_PORT MOMO_TEST_SHELL_FAIL_START MOMO_LAUNCHER_RELEASE_URL MOMO_LAUNCHER_START_WAIT_S; do app_launch_env unsetenv "$v"; done; chmod -R u+w "$W" 2>/dev/null; kill "${WATCH:-}" "${FEED:-}" "${FAKE_OMP_HOLDER:-}" 2>/dev/null; }
 trap cleanup EXIT
 stop_or_exit() { stop_app "$@" || { check 1 "app processes did not exit"; restore; exit 1; }; }
 
@@ -126,14 +126,14 @@ open_probe() {
   evidence "probe $label: quarantine on the bundle: $(xattr -l "$app" 2>&1 | tr '\n' '|') ; on nested executables: $(find "$app" -type f -perm +111 -exec xattr -l {} + 2>/dev/null | grep -c quarantine) with the attribute"
   evidence "probe $label: spctl --assess: $(spctl --assess -vv --type execute "$app" 2>&1 | tr '\n' ' ')"
   local t0; t0=$(date '+%Y-%m-%d %H:%M:%S')
-  launchctl setenv OMP_GUI_TEST_USER_DATA_DIR "$ud"
+  app_launch_env setenv MOMO_TEST_USER_DATA_DIR "$ud"
   native_environment
   open -n "$app" --args --user-data-dir="$ud" --remote-debugging-port=$PORT --host-resolver-rules="MAP api.github.com 127.0.0.1:1" >"$W/probe-$label.out" 2>&1; local rc=$?
   sleep 25
   local running; running=$(ps -axo command | grep "$app/Contents/MacOS/" | grep -v grep | head -1 | cut -c1-140)
   evidence "probe $label: open -n exit $rc, output: $(head -c 300 "$W/probe-$label.out" | tr '\n' '|'); running afterwards: ${running:-nothing}"
   log show --start "$t0" --predicate 'process == "syspolicyd" OR subsystem == "com.apple.launchservices"' --style compact 2>/dev/null | grep -i 'momo\|reject\|denied\|not allowed\|assess' | tail -12 | cut -c1-260 | sed "s/^/EVIDENCE: probe $label log: /"
-  stop_or_exit "$app"; launchctl unsetenv OMP_GUI_TEST_USER_DATA_DIR
+  stop_or_exit "$app"; app_launch_env unsetenv MOMO_TEST_USER_DATA_DIR
   [ -n "$running" ]
 }
 mkdir -p "$W/probe-apps"
@@ -318,10 +318,10 @@ has_line() { update_lines "$1" | grep -q "^$2"; }
 wait_for() { local n=0; while [ $n -lt $2 ]; do eval "$1" && return 0; sleep 3; n=$((n+3)); done; return 1; }
 
 # A working omp for every app of the move. The runner has no omp a stored session's transcript can be read through: the
-# apps resolved some Bun omp that exited 1 ("omp unavailable"), so no conversation opened. OMP_GUI_OMP names the e2e suite's fake
+# apps resolved some Bun omp that exited 1 ("omp unavailable"), so no conversation opened. MOMO_OMP names the e2e suite's fake
 # omp (e2e/sidecar-fixture.ts), which serves stored transcripts from the session file as the e2e suite's session tests do. The
 # fake lives only while the process that installed it does (fake-omp.ts), so it runs until cleanup. Exported for the apps
-# started from this script and set in launchd's environment for the swap script's `open -n` relaunches, as OMP_GUI_TEST_*.
+# started from this script and set in launchd's environment for the swap script's `open -n` relaunches, as MOMO_TEST_*.
 evidence "omp candidates before the fake: $(ls -l "$HOME/.bun/bin/omp" /opt/homebrew/bin/omp /usr/local/bin/omp 2>&1 | cut -c1-160 | tr '\n' '|')"
 FAKE_OMP_DIR=$W/fake-omp-home
 (cd "$REPO" && exec bun scripts/shell-move/fake-omp.ts "$FAKE_OMP_DIR") >"$W/fake-omp.out" 2>&1 &
@@ -330,7 +330,8 @@ wait_for "test -s $FAKE_OMP_DIR/bin.txt" 60; check $? "the fake omp is installed
 FAKE_OMP=$(cat "$FAKE_OMP_DIR/bin.txt" 2>/dev/null)
 if [ ! -x "$FAKE_OMP" ]; then evidence "fake omp output: $(tail -n 8 "$W/fake-omp.out" | cut -c1-200 | tr '\n' '|')"; check 1 "the fake omp is an executable file ($FAKE_OMP)"; exit 1; fi
 FAKE_OMP_VERSION=$("$FAKE_OMP" --version 2>&1); check $? "the fake omp answers --version ($FAKE_OMP_VERSION)"
-export OMP_GUI_OMP="$FAKE_OMP"
+released_namespace=OMP_GUI
+export MOMO_OMP="$FAKE_OMP" "${released_namespace}_OMP=$FAKE_OMP"
 
 # What the relaunch left when the new shell did not come up: what runs, what the shell wrote, the system's word on the
 # process and crash reports; then the same bundle started directly (not through `open`), to tell a broken bundle from a
@@ -352,7 +353,7 @@ relaunch_diag() {
   evidence "diag: open -n exit $rc: $(head -c 400 "$W/$name-open.out" | tr '\n' '|'); running afterwards: $(ps -axo command | grep "$APPS/Momo.app/Contents/MacOS/Momo" | grep -v grep | head -1 | cut -c1-120)"
   log show --last 2m --predicate 'process == "syspolicyd" OR process == "amfid" OR process == "launchservicesd" OR process == "runningboardd"' --style compact 2>/dev/null | grep -i 'momo\|reject\|deny\|kill' | tail -12 | cut -c1-260 | sed 's/^/EVIDENCE: diag system: /'
   stop_or_exit "$APPS/Momo.app"
-  OMP_GUI_TEST_USER_DATA_DIR=$UD "$APPS/Momo.app/Contents/MacOS/Momo" --user-data-dir="$UD" --remote-debugging-port=$PORT "${SWITCHES[@]}" >"$W/$name-direct.out" 2>&1 &
+  env MOMO_TEST_USER_DATA_DIR="$UD" "${released_namespace}_TEST_USER_DATA_DIR=$UD" "$APPS/Momo.app/Contents/MacOS/Momo" --user-data-dir="$UD" --remote-debugging-port=$PORT "${SWITCHES[@]}" >"$W/$name-direct.out" 2>&1 &
   sleep 25
   evidence "diag: started directly: $(ps -axo command | grep "$APPS/Momo.app/Contents/MacOS/Momo" | grep -v grep | head -1 | cut -c1-160); output: $(head -c 600 "$W/$name-direct.out" | tr '\n' '|')"
   crash_diag "$APPS/Momo.app" "$W/$name-direct.out" "$UD"
@@ -365,19 +366,19 @@ scenario() {
   use_keychain "$name"
   local APPS=$W/$name/Applications UD=$W/$name/ud
   mkdir -p "$APPS" "$UD"; ditto rel.app "$APPS/Momo.app"
-  launchctl setenv OMP_GUI_TEST_USER_DATA_DIR "$UD"
-  launchctl setenv OMP_GUI_OMP "$FAKE_OMP"
+  app_launch_env setenv MOMO_TEST_USER_DATA_DIR "$UD"
+  app_launch_env setenv MOMO_OMP "$FAKE_OMP"
   native_environment
   local OLDENV=(); [ "$fail" = 3 ] && OLDENV=(MOMO_SWAP_START_WAIT_S=20)
   if [ "$fail" = 2 ] || [ "$fail" = 3 ]; then
     # The swap script relaunches with `open -n`, which hands the new shell launchd's environment, not the old app's.
-    launchctl setenv OMP_GUI_TEST_SHELL_FAIL_START 1
-    launchctl setenv MOMO_LAUNCHER_RELEASE_URL "http://127.0.0.1:$HTTPPORT"
-    launchctl setenv MOMO_LAUNCHER_START_WAIT_S 20
+    app_launch_env setenv MOMO_TEST_SHELL_FAIL_START 1
+    app_launch_env setenv MOMO_LAUNCHER_RELEASE_URL "http://127.0.0.1:$HTTPPORT"
+    app_launch_env setenv MOMO_LAUNCHER_START_WAIT_S 20
   fi
   step "$name: the released app seeds a token and Local Storage (its own IPC)"
   # This feed validates the token but offers no release: seeding must not start a concurrent download.
-  OMP_GUI_TEST_USER_DATA_DIR=$UD "$APPS/Momo.app/Contents/MacOS/Momo" --user-data-dir="$UD" --remote-debugging-port=$PORT --host-resolver-rules="MAP api.github.com 127.0.0.1:$SEEDPORT" --ignore-certificate-errors >"$W/$name-seed.out" 2>&1 &
+  env MOMO_TEST_USER_DATA_DIR="$UD" "${released_namespace}_TEST_USER_DATA_DIR=$UD" "$APPS/Momo.app/Contents/MacOS/Momo" --user-data-dir="$UD" --remote-debugging-port=$PORT --host-resolver-rules="MAP api.github.com 127.0.0.1:$SEEDPORT" --ignore-certificate-errors >"$W/$name-seed.out" 2>&1 &
   local seed_pid=$! seed_rc
   (cd "$REPO" && limit 120 bun scripts/shell-move/cdp-seed-mac.ts $PORT) | tee "$W/$name-seed.json"; seed_rc=${PIPESTATUS[0]}
   if [ "$seed_rc" != 0 ] || [ ! -f "$UD/update-token.bin" ]; then
@@ -408,7 +409,7 @@ scenario() {
   rm -rf "$UD/logs" "$UD/updates"
   [ -z "$REAL_TAG" ] || stop_seed_feed
   step "$name: the released app, left alone with its updater"
-  env -u GH_TOKEN -u GITHUB_TOKEN ${OLDENV[@]+"${OLDENV[@]}"} OMP_GUI_TEST_USER_DATA_DIR=$UD "$APPS/Momo.app/Contents/MacOS/Momo" --user-data-dir="$UD" --remote-debugging-port=$PORT ${SWITCHES[@]+"${SWITCHES[@]}"} >"$W/$name-old.out" 2>&1 &
+  env -u GH_TOKEN -u GITHUB_TOKEN ${OLDENV[@]+"${OLDENV[@]}"} MOMO_TEST_USER_DATA_DIR="$UD" "${released_namespace}_TEST_USER_DATA_DIR=$UD" "$APPS/Momo.app/Contents/MacOS/Momo" --user-data-dir="$UD" --remote-debugging-port=$PORT ${SWITCHES[@]+"${SWITCHES[@]}"} >"$W/$name-old.out" 2>&1 &
   local old_pid=$! old_state=running
   (cd "$REPO" && limit 120 bun scripts/shell-move/cdp-seed-mac.ts $PORT read) | tee "$W/$name-persisted.json"
   local persisted_rc=${PIPESTATUS[0]}
@@ -559,13 +560,13 @@ scenario() {
     stop_or_exit "$APPS/Momo.app"
     chmod -R u+w "$APPS"
     # The next launch, as a person's: the released app reports the failed move.
-    OMP_GUI_TEST_USER_DATA_DIR=$UD "$APPS/Momo.app/Contents/MacOS/Momo" --user-data-dir="$UD" --remote-debugging-port=$PORT --host-resolver-rules="MAP api.github.com 127.0.0.1:1" --ignore-certificate-errors >"$W/$name-again.out" 2>&1 &
+    env MOMO_TEST_USER_DATA_DIR="$UD" "${released_namespace}_TEST_USER_DATA_DIR=$UD" "$APPS/Momo.app/Contents/MacOS/Momo" --user-data-dir="$UD" --remote-debugging-port=$PORT --host-resolver-rules="MAP api.github.com 127.0.0.1:1" --ignore-certificate-errors >"$W/$name-again.out" 2>&1 &
     wait_for "has_line $UD 'swap result'" 120; update_lines "$UD" | grep -q '^swap result rolled back'; check $? "S2: swap result outcome rolled back"
   fi
   evidence "$name feed log: $(tail -n 6 "$W/feed.log" | cut -c1-120 | tr '\n' '|')"
   dialogs; check $? "$name: no dialog (SecurityAgent) line"
   stop_or_exit "$APPS/Momo.app"
-  for v in OMP_GUI_TEST_SHELL_FAIL_START MOMO_LAUNCHER_RELEASE_URL MOMO_LAUNCHER_START_WAIT_S; do launchctl unsetenv $v; done
+  for v in MOMO_TEST_SHELL_FAIL_START MOMO_LAUNCHER_RELEASE_URL MOMO_LAUNCHER_START_WAIT_S; do app_launch_env unsetenv "$v"; done
   restore
 }
 scenario s1 0

@@ -1,7 +1,7 @@
 /**
  * The event pipeline under late and duplicated frames: the fake omp sends every message and
- * tool frame a second time behind the next one (`OMP_GUI_TEST_REPLAY_FRAMES`), and main holds
- * each batch for 400 ms (`OMP_GUI_TEST_BATCH_INTERVAL_MS`), so transcript snapshots taken on a
+ * tool frame a second time behind the next one (`MOMO_TEST_REPLAY_FRAMES`), and main holds
+ * each batch for 400 ms (`MOMO_TEST_BATCH_INTERVAL_MS`), so transcript snapshots taken on a
  * tab switch overtake the frames they already hold. The run must still end as it ran: every
  * step settled, each command counted once, the facts shown, and every finished head shows its
  * whole summary row (the inline work card's walk itself is component-tested: ExecutionGroup,
@@ -27,8 +27,8 @@ test("a work run whose frames arrive late and twice ends without phantom or dupl
 		agent,
 		profile,
 		env: {
-			OMP_GUI_TEST_REPLAY_FRAMES: "1",
-			OMP_GUI_TEST_BATCH_INTERVAL_MS: "400",
+			MOMO_TEST_REPLAY_FRAMES: "1",
+			MOMO_TEST_BATCH_INTERVAL_MS: "400",
 		},
 	});
 	try {
@@ -69,11 +69,11 @@ test("a work run whose frames arrive late and twice ends without phantom or dupl
 		);
 		await expect(page.locator('[data-work-finding="check-typecheck"]').last()).toHaveAttribute("data-tone", "ok");
 		await expect(page.locator('[data-work-finding="changes"]').last()).toBeVisible();
-		if (process.env.OMP_GUI_WORK_CARD_SHOTS)
+		if (process.env.MOMO_WORK_CARD_SHOTS)
 			await page
 				.locator(".omp-execution-group")
 				.last()
-				.screenshot({ path: `${process.env.OMP_GUI_WORK_CARD_SHOTS}/desktop-en-light.png` });
+				.screenshot({ path: `${process.env.MOMO_WORK_CARD_SHOTS}/desktop-en-light.png` });
 		// The steps behind the head's toggle list the run's commands; the card itself carries no outcome list.
 		await page.locator(".omp-execution-group-header").last().click();
 		await expect(page.locator(".omp-execution-group-body").last()).toContainText("bun run check:types");

@@ -86,12 +86,12 @@ export const EXPECTED_STOCK_SKIPS: readonly ExpectedSkip[] = [
 	{
 		file: "src/main/bridge-todo-compact-stock.test.ts",
 		test: "a todo list grown long by appends, on the user's real smol model",
-		reason: "runs the person's real model (OMP_GUI_REAL_WORK)",
+		reason: "runs the person's real model (MOMO_REAL_WORK)",
 	},
 	{
 		file: "src/main/bridge-todo-stale-stock.test.ts",
 		test: "a todo list left from earlier work, on the user's real smol model",
-		reason: "runs the person's real model (OMP_GUI_REAL_WORK)",
+		reason: "runs the person's real model (MOMO_REAL_WORK)",
 	},
 	{
 		file: "src/main/omp-daemon-folder-stock.test.ts",

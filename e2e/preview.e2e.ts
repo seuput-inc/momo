@@ -11,7 +11,7 @@ import { selectInspectorView } from "./select-inspector-view";
 
 test("@smoke isolated Preview loads a local HTTP page without shell privileges", async () => {
 	test.setTimeout(120_000);
-	const screenshotDir = process.env.OMP_GUI_PREVIEW_SCREENSHOTS ?? path.join(os.tmpdir(), "momo-preview-captures");
+	const screenshotDir = process.env.MOMO_PREVIEW_SCREENSHOTS ?? path.join(os.tmpdir(), "momo-preview-captures");
 	const acceptLanguage: (string | undefined)[] = [];
 	const server = createServer((request, response) => {
 		if (request.url === "/") acceptLanguage.push(request.headers["accept-language"]);
@@ -46,16 +46,16 @@ test("@smoke isolated Preview loads a local HTTP page without shell privileges",
 	await fs.writeFile(path.join(desktop, "prefs.json"), JSON.stringify({ language: "en", firstRunComplete: true }));
 	const env = {
 		...process.env,
-		OMP_GUI_HEADLESS: "1",
+		MOMO_HEADLESS: "1",
 		PI_CODING_AGENT_DIR: agent,
-		OMP_GUI_OMP: await fixtureOmp(profile),
+		MOMO_OMP: await fixtureOmp(profile),
 	};
 	Reflect.deleteProperty(env, "ELECTRON_RUN_AS_NODE");
 	const app = await electron.launch({
 		// `--lang=de` stands for a system language whose locale file the package trims: Chromium alone would send
 		// German first; the Preview sends the system's own languages (src/main/system-languages.ts).
 		args: [
-			path.resolve(process.env.OMP_GUI_E2E_OUT ?? "out", "main/index.js"),
+			path.resolve(process.env.MOMO_E2E_OUT ?? "out", "main/index.js"),
 			project,
 			`--user-data-dir=${desktop}`,
 			"--lang=de",
@@ -91,7 +91,7 @@ test("@smoke isolated Preview loads a local HTTP page without shell privileges",
 		});
 		expect(security).toEqual({ title: "Local preview fixture", node: "undefined", ipc: "undefined" });
 		// Electron's isFocused is the window's own activation, not its focused webContents (`Widget::IsActive`,
-		// `-[NSWindow isKeyWindow]`): a test window (OMP_GUI_HEADLESS) is setFocusable(false) and shown inactive.
+		// `-[NSWindow isKeyWindow]`): a test window (MOMO_HEADLESS) is setFocusable(false) and shown inactive.
 		expect(
 			await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].isFocused()),
 			"the window was activated: the shell log's window.activation, window.inactive and window.webview_focus lines say by what",

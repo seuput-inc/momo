@@ -8,7 +8,7 @@ import type { ElectronApplication } from "playwright";
 import { exitApp, launchApp } from "./harness";
 import { field, realOmpProfile, spentIn } from "./real-omp";
 
-// Explicit opt-in (OMP_GUI_REAL_WORK=1): the REAL ai-memory release binary and a REAL omp on the user's `smol` model
+// Explicit opt-in (MOMO_REAL_WORK=1): the REAL ai-memory release binary and a REAL omp on the user's `smol` model
 // (two short prompts), in a private HOME (the user's own ~/.omp, ~/.agents and ai-memory data are never read or
 // written; credentials are copied into the private agent dir by `realOmpProfile`).
 //
@@ -102,7 +102,7 @@ async function dataFiles(dir: string): Promise<{ file: string; text: string }[]>
 }
 
 test("real ai-memory: a session's capture becomes the next session's handoff in the same folder, secrets scrubbed", async () => {
-	test.skip(process.env.OMP_GUI_REAL_WORK !== "1", "Opt-in model audit: set OMP_GUI_REAL_WORK=1");
+	test.skip(process.env.MOMO_REAL_WORK !== "1", "Opt-in model audit: set MOMO_REAL_WORK=1");
 	test.skip(process.platform !== "darwin", "The real-binary run drives macOS's launchd service");
 	const bin = realBinary();
 	test.skip(!bin, "No real ai-memory binary: run `bun run build:memory`");
@@ -118,9 +118,9 @@ test("real ai-memory: a session's capture becomes the next session's handoff in 
 	const env: Record<string, string | undefined> = {
 		HOME: home,
 		PI_CONFIG_DIR: path.relative(home, real.profile),
-		OMP_GUI_OMP: omp,
-		OMP_GUI_AI_MEMORY_BIN: bin,
-		OMP_GUI_AI_MEMORY_NO_SERVICE: undefined,
+		MOMO_OMP: omp,
+		MOMO_AI_MEMORY_BIN: bin,
+		MOMO_AI_MEMORY_NO_SERVICE: undefined,
 		AI_MEMORY_DATA_DIR: undefined,
 		PI_NO_TITLE: undefined,
 	};

@@ -203,7 +203,7 @@ impl OmpAdapter {
             return Ok((path.clone(), is_windows));
         }
 
-        if let Ok(override_path) = std::env::var("OMP_GUI_OMP") {
+        if let Ok(override_path) = std::env::var("MOMO_OMP") {
             let trimmed = override_path.trim();
             if !trimmed.is_empty() {
                 let candidate = PathBuf::from(trimmed);
@@ -392,7 +392,7 @@ impl AgentAdapter for OmpAdapter {
                     format!("configured OMP binary does not exist: {}", path.display()),
                 );
             }
-            if let Ok(override_path) = std::env::var("OMP_GUI_OMP") {
+            if let Ok(override_path) = std::env::var("MOMO_OMP") {
                 let trimmed = override_path.trim();
                 if !trimmed.is_empty() {
                     let path = PathBuf::from(trimmed);

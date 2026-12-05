@@ -3,13 +3,14 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { expect, type Page, test } from "@playwright/test";
 import { type ElectronApplication, _electron as electron } from "playwright";
+import { copyReleaseGuiEnv } from "../scripts/gui-env";
 import { appLaunchOptions, exitApp, fixtureOmp, readRecords, walkRemotePicker } from "./harness";
 import { freePort, remoteTailscale } from "./remote-harness";
 
 // A computer on an older release and one on this build share over the tailnet, each way round: the older one's
-// link is the TypeScript one, this build's runs in the core. `OMP_GUI_E2E_OLD_APP` names the older release's
+// link is the TypeScript one, this build's runs in the core. `MOMO_E2E_OLD_APP` names the older release's
 // checkout, built (`bun run build`, `bun run build:native` in it); without it the spec is skipped.
-const OLD = process.env.OMP_GUI_E2E_OLD_APP;
+const OLD = process.env.MOMO_E2E_OLD_APP;
 
 interface Instance {
 	app: ElectronApplication;
@@ -34,14 +35,15 @@ async function launch(profile: string, name: string, port: number, old: boolean)
 		agent,
 		profile: root,
 		env: {
-			OMP_GUI_OMP: await fixtureOmp(root),
-			OMP_GUI_TEST_RECORD: record,
-			OMP_GUI_REMOTE_PORT: String(port),
-			OMP_GUI_TEST_REMOTE_LOOPBACK: "1",
-			OMP_GUI_TEST_LOGIN: "1",
+			MOMO_OMP: await fixtureOmp(root),
+			MOMO_TEST_RECORD: record,
+			MOMO_REMOTE_PORT: String(port),
+			MOMO_TEST_REMOTE_LOOPBACK: "1",
+			MOMO_TEST_LOGIN: "1",
 			...tailscale.env,
 		},
 	});
+	if (old) copyReleaseGuiEnv(options.env, "to-release");
 	const app = await electron.launch(
 		old && OLD
 			? // The older release's main on this checkout's Electron (the same major across these releases).
@@ -61,7 +63,7 @@ for (const [hostOld, label] of [
 	[false, "this build as the host and an older device"],
 ] as const) {
 	test(`pairs and runs a prompt over the link: ${label}`, async () => {
-		test.skip(!OLD, "OMP_GUI_E2E_OLD_APP names no older build");
+		test.skip(!OLD, "MOMO_E2E_OLD_APP names no older build");
 		test.setTimeout(180_000);
 		const profile = await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-remote-mixed-"));
 		const port = await freePort();

@@ -120,7 +120,7 @@ function beat(): void {
 		const minutes = Math.round((performance.now() - hold.acquiredAt) / 60_000);
 		console.error(`[lock] WARNING: ${kind} slot ${slot} held ${minutes} min by ${ownerId()}`);
 	}
-	const pinned = process.env.OMP_GUI_E2E_OUT;
+	const pinned = process.env.MOMO_E2E_OUT;
 	if (pinned) touchSnapshot(pinned);
 }
 
@@ -386,10 +386,10 @@ if (import.meta.main) {
 		if (slotKind !== "playwright" && slotKind !== "vitest")
 			usage("--chunk splits a playwright or vitest command into shards");
 		if (/--shard\b/.test(text)) usage("--chunk adds --shard=i/n itself; drop the command's own --shard");
-		if (slotKind === "playwright" && !process.env.OMP_GUI_E2E_OUT) {
+		if (slotKind === "playwright" && !process.env.MOMO_E2E_OUT) {
 			// Every chunk runs the same build, even when another agent builds between them.
 			const pinned = pinSnapshot(process.cwd());
-			if (pinned) process.env.OMP_GUI_E2E_OUT = pinned;
+			if (pinned) process.env.MOMO_E2E_OUT = pinned;
 		}
 		let code = 0;
 		for (let chunk = 1; chunk <= chunks; chunk++) {

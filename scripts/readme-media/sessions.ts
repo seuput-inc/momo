@@ -1,7 +1,7 @@
 /**
  * Sessions on the fake omp for the scenes that need several: a titled session with a saved file, a sidebar row to
  * click, and a drag of a row onto the workspace (split view). Prompts start `fixture flow` turns here (the scene
- * profile sets OMP_GUI_README_SCENE), so a session is "finished" by its flow's `reply` op.
+ * profile sets MOMO_README_SCENE), so a session is "finished" by its flow's `reply` op.
  */
 import { expect, type Locator, type Page } from "@playwright/test";
 import { fixture, flow, tabs } from "./lib";

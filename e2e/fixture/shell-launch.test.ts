@@ -53,7 +53,7 @@ describe("the shell launcher's pure parts", () => {
 		const homeKey = process.platform === "win32" ? "USERPROFILE" : "HOME";
 		const real = os.userInfo().homedir;
 		const named = path.join(dir, "named");
-		expect(testMomoHome({ OMP_GUI_TEST_MOMO_HOME: named, [homeKey]: dir }, userData)).toBe(named);
+		expect(testMomoHome({ MOMO_TEST_MOMO_HOME: named, [homeKey]: dir }, userData)).toBe(named);
 		// bot-rename.e2e.ts seeds its bot under the home it gives the app.
 		expect(testMomoHome({ [homeKey]: dir }, userData)).toBe(dir);
 		// sidebar-delete-live.e2e.ts and any launch that keeps the runner's home.
@@ -72,8 +72,8 @@ describe("the shell launcher's pure parts", () => {
 		);
 	});
 
-	it("runs a packaged host when OMP_GUI_E2E_SHELL names one, else the staged build", () => {
-		expect(shellExecutable({ OMP_GUI_E2E_SHELL: "/x/Momo.exe" })).toBe(path.resolve("/x/Momo.exe"));
+	it("runs a packaged host when MOMO_E2E_SHELL names one, else the staged build", () => {
+		expect(shellExecutable({ MOMO_E2E_SHELL: "/x/Momo.exe" })).toBe(path.resolve("/x/Momo.exe"));
 		expect(shellExecutable({})).toBe(stagedShell());
 	});
 

@@ -8,7 +8,7 @@ import { resolveBin } from "./exec";
 const made: string[] = [];
 const savedEnv = { PATH: process.env.PATH, SHELL: process.env.SHELL };
 afterEach(async () => {
-	delete process.env.OMP_GUI_TEST_BREW_DIRS;
+	delete process.env.MOMO_TEST_BREW_DIRS;
 	process.env.PATH = savedEnv.PATH;
 	process.env.SHELL = savedEnv.SHELL;
 	resetLoginShellEnvCache();
@@ -34,7 +34,7 @@ describe.skipIf(process.platform !== "darwin")("a Homebrew gh outside the login 
 		process.env.PATH = `${shellDir}:/usr/bin:/bin`;
 		resetLoginShellEnvCache();
 
-		process.env.OMP_GUI_TEST_BREW_DIRS = brewBin;
+		process.env.MOMO_TEST_BREW_DIRS = brewBin;
 		expect(await resolveBin("gh")).toBeNull();
 
 		await fs.writeFile(path.join(brewBin, "gh"), "#!/bin/sh\necho gh\n", { mode: 0o755 });

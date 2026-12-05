@@ -14,7 +14,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import type {} from "./vitest-real-home-guard";
 
 // Only the setup file (vitest.setup.ts) installs the guard: importing the module here would hide a setup that lost it.
-const ALLOW_REAL_HOME_ENV = "OMP_GUI_ALLOW_REAL_HOME";
+const ALLOW_REAL_HOME_ENV = "MOMO_ALLOW_REAL_HOME";
 const takeRealHomeViolations = (): string[] => globalThis.momoRealHomeWriteGuard?.violations.splice(0) ?? [];
 const THIS_FILE = fileURLToPath(import.meta.url);
 const realHome = userInfo().homedir;

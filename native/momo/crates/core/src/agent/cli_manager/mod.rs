@@ -1258,14 +1258,14 @@ pub fn system_update_lock(tool: &str) -> Arc<tokio::sync::Mutex<()>> {
 static SHARED: LazyLock<RwLock<Option<Arc<CliManager>>>> = LazyLock::new(|| RwLock::new(None));
 
 /// Whether this launch may install and check on its own: not a unit test, and in a test launch of the app
-/// (`OMP_GUI_TEST_INSTALLER`, `OMP_GUI_HEADLESS`) only when it opts in with `OMP_GUI_TEST_CLI_TOOLS=1`.
+/// (`MOMO_TEST_INSTALLER`, `MOMO_HEADLESS`) only when it opts in with `MOMO_TEST_CLI_TOOLS=1`.
 fn network_allowed() -> bool {
     if cfg!(test) {
         return false;
     }
-    let test_launch = std::env::var_os("OMP_GUI_TEST_INSTALLER").is_some()
-        || std::env::var_os("OMP_GUI_HEADLESS").is_some();
-    !test_launch || std::env::var("OMP_GUI_TEST_CLI_TOOLS").as_deref() == Ok("1")
+    let test_launch = std::env::var_os("MOMO_TEST_INSTALLER").is_some()
+        || std::env::var_os("MOMO_HEADLESS").is_some();
+    !test_launch || std::env::var("MOMO_TEST_CLI_TOOLS").as_deref() == Ok("1")
 }
 
 /// Roots the process's manager at `<userData>/cli-tools` (`ipc.start`, `MOMO_USER_DATA`). Same folder: kept.

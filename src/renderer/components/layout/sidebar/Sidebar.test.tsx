@@ -7152,11 +7152,11 @@ describe("Sidebar device sections", () => {
 		}
 
 		// The fixture holds the rows today, one row a line, so a commit that changes what the sidebar lists shows each row
-		// it moves. `OMP_GUI_UPDATE_SIDEBAR_WORLD=1` rewrites it; only for a change the commit names.
+		// it moves. `MOMO_UPDATE_SIDEBAR_WORLD=1` rewrites it; only for a change the commit names.
 		const pinned = (drawn: { groups: unknown; chats: unknown }) => {
 			const file = new URL("./__fixtures__/sidebar-world.json", import.meta.url);
 			const text = `${JSON.stringify(drawn, null, "\t")}\n`;
-			if (process.env.OMP_GUI_UPDATE_SIDEBAR_WORLD === "1") writeFileSync(file, text);
+			if (process.env.MOMO_UPDATE_SIDEBAR_WORLD === "1") writeFileSync(file, text);
 			expect(text).toBe(readFileSync(file, "utf8"));
 		};
 

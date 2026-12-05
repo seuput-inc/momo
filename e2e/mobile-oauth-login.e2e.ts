@@ -14,7 +14,7 @@ test("a phone signs in on its host through the provider URL and paste, including
 	const profile = await makeRemoteProfile(parent, "host", {
 		language: "en",
 		theme: "light",
-		env: { OMP_GUI_TEST_LOGIN: "1" },
+		env: { MOMO_TEST_LOGIN: "1" },
 		prefs: { lastProject: path.join(parent, "host", "project") },
 	});
 	const host = await launchRemote(profile);

@@ -16,7 +16,7 @@
 export const JUDGE_ASSIST_PREF = "judgeAssist";
 
 /** Spawn env: `"0"` off, anything else (or unset) on. */
-export const JUDGE_ASSIST_ENV = "OMP_GUI_JUDGE_ASSIST";
+export const JUDGE_ASSIST_ENV = "MOMO_JUDGE_ASSIST";
 
 export function judgeAssistEnabled(pref: unknown): boolean {
 	return pref !== false;

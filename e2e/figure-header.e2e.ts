@@ -7,10 +7,10 @@ import { exitApp, launchApp, variants } from "./harness";
 // Every figure box (mermaid, svg, code block, a write's figure in its tool card)
 // has ONE compact header row: the kind on the left, icon actions on the right,
 // no separate Preview/Code row above the box. Geometry and names are asserted in
-// en light (every theme and language with OMP_GUI_VARIANTS=1); pictures go to
-// OMP_GUI_FIGURE_HEADER=<dir> (also into the test's output dir).
+// en light (every theme and language with MOMO_VARIANTS=1); pictures go to
+// MOMO_FIGURE_HEADER=<dir> (also into the test's output dir).
 
-const captures = process.env.OMP_GUI_FIGURE_HEADER;
+const captures = process.env.MOMO_FIGURE_HEADER;
 
 type Language = "en" | "ko";
 type Theme = "light" | "dark";

@@ -1,7 +1,7 @@
 /**
- * omp updates, end to end, with the fixture omp's `update --check` and a fake installer (`OMP_GUI_TEST_OMP_UPDATES=1`,
- * `OMP_GUI_TEST_INSTALLER`; both are needed for a test launch to check at all). The check runs on the fixture omp with
- * that omp's folder first on PATH and reports a newer release (`OMP_GUI_TEST_LATEST_OMP`) than the fixture (`FLOOR`,
+ * omp updates, end to end, with the fixture omp's `update --check` and a fake installer (`MOMO_TEST_OMP_UPDATES=1`,
+ * `MOMO_TEST_INSTALLER`; both are needed for a test launch to check at all). The check runs on the fixture omp with
+ * that omp's folder first on PATH and reports a newer release (`MOMO_TEST_LATEST_OMP`) than the fixture (`FLOOR`,
  * also the omp this release was tested with). A pass nobody asked for moves omp only to the exact tested omp
  * (`tools/omp/mod.rs` `pinned_target`, R2-P1-15), so a newer release is held whatever the hidden pref `ompFollowVerified`
  * says (`untested` within the tested major, `untested-major` above it): nothing installs on its own, Settings says why,
@@ -9,7 +9,7 @@
  * nothing does. Once the installer reports the new
  * version, main re-detects omp, restarts the idle tab on it (the boot log shows the floor then the newer one) with its
  * draft, shows one "omp updated to …" toast, and the restarted bridge's capabilities probe names a feature the new omp
- * lacks; gui-runtime.jsonl says who did what. Stock's own `update.auto` (`OMP_GUI_TEST_STOCK_CONFIG`) is turned off
+ * lacks; gui-runtime.jsonl says who did what. Stock's own `update.auto` (`MOMO_TEST_STOCK_CONFIG`) is turned off
  * while the pref and the switch are on and given back when the switch goes off; without the pref stock's config file
  * stays byte for byte as it was.
  */
@@ -132,16 +132,16 @@ async function launch(name: string, prefs: Record<string, unknown>, options: Lau
 		agent,
 		profile: root,
 		env: {
-			OMP_GUI_OMP: omp,
-			OMP_GUI_TEST_INSTALLER: installer,
-			OMP_GUI_TEST_OMP_UPDATES: "1",
-			OMP_GUI_TEST_STOCK_CONFIG: stockConfig,
-			OMP_GUI_TEST_LATEST_OMP: latest,
+			MOMO_OMP: omp,
+			MOMO_TEST_INSTALLER: installer,
+			MOMO_TEST_OMP_UPDATES: "1",
+			MOMO_TEST_STOCK_CONFIG: stockConfig,
+			MOMO_TEST_LATEST_OMP: latest,
 			MOMO_FAKE_NEW_VERSION: latest,
-			OMP_GUI_TEST_UPDATE_CHECK_LOG: path.join(root, "update-checks.log"),
-			OMP_GUI_TEST_VERSION_FILE: path.join(root, "omp-version"),
-			OMP_GUI_TEST_BOOT_LOG: path.join(root, "boots.log"),
-			OMP_GUI_TEST_UNAVAILABLE_AFTER_UPDATE: "goalBudget",
+			MOMO_TEST_UPDATE_CHECK_LOG: path.join(root, "update-checks.log"),
+			MOMO_TEST_VERSION_FILE: path.join(root, "omp-version"),
+			MOMO_TEST_BOOT_LOG: path.join(root, "boots.log"),
+			MOMO_TEST_UNAVAILABLE_AFTER_UPDATE: "goalBudget",
 			MOMO_FAKE_INSTALLER_DIR: installerDir,
 			MOMO_FAKE_VERSION_FILE: path.join(root, "omp-version"),
 		},
@@ -388,14 +388,14 @@ test("without the hidden pref (an upgrade from 0.135.0) a newer untested omp is 
 	}
 });
 
-/** Opt-in captures (`OMP_GUI_OMP_UPDATE_CAPTURES=<dir>`): the updating row, the updated toast and Settings' omp rows. */
-const CAPTURES = process.env.OMP_GUI_OMP_UPDATE_CAPTURES ?? "";
+/** Opt-in captures (`MOMO_OMP_UPDATE_CAPTURES=<dir>`): the updating row, the updated toast and Settings' omp rows. */
+const CAPTURES = process.env.MOMO_OMP_UPDATE_CAPTURES ?? "";
 for (const [language, themeName] of [
 	["en", "light"],
 	["ko", "dark"],
 ] as const)
 	test(`omp update captures (${language} ${themeName})`, async () => {
-		test.skip(!CAPTURES, "OMP_GUI_OMP_UPDATE_CAPTURES=<dir> captures the update surfaces");
+		test.skip(!CAPTURES, "MOMO_OMP_UPDATE_CAPTURES=<dir> captures the update surfaces");
 		test.setTimeout(120_000);
 		await fs.mkdir(CAPTURES, { recursive: true });
 		const launched = await launch(`capture-${language}`, { language, themeName });

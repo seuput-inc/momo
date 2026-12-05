@@ -55,7 +55,7 @@ impl Route {
 /// What kind of run this is, for `route`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Host {
-    /// `OMP_GUI_HEADLESS=1` with `OMP_GUI_TEST_NOTIFICATION_POPUP=1`.
+    /// `MOMO_HEADLESS=1` with `MOMO_TEST_NOTIFICATION_POPUP=1`.
     Test,
     Windows,
     MacOs,

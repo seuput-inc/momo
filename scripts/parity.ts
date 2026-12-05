@@ -122,7 +122,7 @@ if ((await run(["bun", "run", "build"])) !== 0) {
 }
 if (!bothOrders) {
 	await prepare(out);
-	const code = await playwright(out, { OMP_GUI_PARITY: out, OMP_GUI_PARITY_ONLY: ids.join(",") });
+	const code = await playwright(out, { MOMO_PARITY: out, MOMO_PARITY_ONLY: ids.join(",") });
 	const captured = await report(ids, out);
 	if (captured && code !== 0) console.error(`[parity] FAILED: Playwright exited ${code} (its output is above)`);
 	process.exit(captured && code === 0 ? 0 : 1);
@@ -130,7 +130,7 @@ if (!bothOrders) {
 
 const orders = ["forward", "reverse"] as const;
 for (const order of orders) await prepare(path.join(out, order));
-const code = await playwright(out, { OMP_GUI_PARITY: out, OMP_GUI_PARITY_ORDERS: "both" });
+const code = await playwright(out, { MOMO_PARITY: out, MOMO_PARITY_ORDERS: "both" });
 const failed: string[] = [];
 for (const order of orders) {
 	console.log(`[parity] ${order}:`);

@@ -319,7 +319,7 @@ pub(crate) fn initial_state() -> State {
     }
 }
 
-/// The file a spawned omp reads memory's address from (the bridge's recall, env `OMP_GUI_MEMORY`): `{url, dataDir}`
+/// The file a spawned omp reads memory's address from (the bridge's recall, env `MOMO_MEMORY`): `{url, dataDir}`
 /// once the data folder is known, owner-only, written by a thread of its own (newest first) and only when it changed.
 /// While the data folder is not known yet this launch, what an earlier launch wrote stays.
 struct RecallFile {

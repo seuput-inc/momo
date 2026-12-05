@@ -3,7 +3,7 @@
  * `preloadedPreparedExtensions` → `bindPreparedExtensions` → the factory), in the same process and
  * module instance. The gui-bridge factory must set up its socket server and the spawn-time defaults
  * once per process: a rebind that replaced the socket would hand main's next reconnect to the
- * subagent's server, and one that re-applied `OMP_GUI_DELEGATION` would silently undo the strength
+ * subagent's server, and one that re-applied `MOMO_DELEGATION` would silently undo the strength
  * the user picked since. Here a second extension's slash command runs that same stock bind on the
  * session's prepared extensions, the way a subagent's session does.
  */
@@ -49,10 +49,10 @@ describe.skipIf(!existsSync(omp) || !existsSync(stockRoot))("gui-bridge bound ag
 			PI_CONFIG_DIR: configDirName(profile),
 			OMP_PROFILE: "",
 			PI_PROFILE: "",
-			OMP_GUI_BRIDGE: address,
+			MOMO_BRIDGE: address,
 			// omp refuses to start without a usable model; nothing here ever calls one.
 			ANTHROPIC_API_KEY: "sk-ant-momo-test",
-			OMP_GUI_DELEGATION: "solo",
+			MOMO_DELEGATION: "solo",
 		};
 		const child = spawn(
 			OMP_COMMAND.file,
@@ -159,7 +159,7 @@ describe.skipIf(!existsSync(omp) || !existsSync(stockRoot))("gui-bridge bound ag
 				],
 				{
 					cwd: profile,
-					env: { PATH: process.env.PATH, HOME: profile, USERPROFILE: profile, OMP_GUI_BRIDGE: address },
+					env: { PATH: process.env.PATH, HOME: profile, USERPROFILE: profile, MOMO_BRIDGE: address },
 					encoding: "utf8",
 					timeout: 20_000,
 				},

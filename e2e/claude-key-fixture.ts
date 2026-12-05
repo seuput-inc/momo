@@ -37,9 +37,7 @@ export async function profile(real: boolean) {
 		desktop,
 		agent,
 		profile: root,
-		env: real
-			? { OMP_GUI_OMP: undefined }
-			: { OMP_GUI_TEST_LOGIN: "1", OMP_GUI_TEST_MODELS: "1", OMP_GUI_TEST_SIGNED_OUT: "1" },
+		env: real ? { MOMO_OMP: undefined } : { MOMO_TEST_LOGIN: "1", MOMO_TEST_MODELS: "1", MOMO_TEST_SIGNED_OUT: "1" },
 	});
 	for (const name of Object.keys(options.env)) {
 		if (/KEY|TOKEN|SECRET|PASSWORD|^ANTHROPIC_|^CLAUDE_/i.test(name)) delete options.env[name];

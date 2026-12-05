@@ -24,7 +24,7 @@ test("a replaced CEF event reader catches up without losing a draft, queue, or a
 	try {
 		await Promise.all([fs.mkdir(project), fs.mkdir(desktop), fs.mkdir(agent)]);
 		await fs.writeFile(path.join(desktop, "prefs.json"), JSON.stringify({ language: "en", firstRunComplete: true }));
-		app = await launchApp({ project, desktop, agent, profile: root, env: { OMP_GUI_TEST_RECORD: record } });
+		app = await launchApp({ project, desktop, agent, profile: root, env: { MOMO_TEST_RECORD: record } });
 		const page = await app.firstWindow();
 		cleanupPage = page;
 		await page.waitForFunction(() => window.omp?.rpc != null);

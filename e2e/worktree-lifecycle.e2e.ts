@@ -8,7 +8,7 @@ import { exitApp, launchApp } from "./harness";
 
 // omp 18.8.6's per-session worktrees (`worktree.onStart` / `worktree.onExit`)
 // in GUI tabs, on the fake omp with the settings switched on
-// (OMP_GUI_TEST_WORKTREE_LIFECYCLE) over a real temp git repository. Worktrees
+// (MOMO_TEST_WORKTREE_LIFECYCLE) over a real temp git repository. Worktrees
 // land under a temp OMP_WORKTREE_DIR, never ~/.omp/wt.
 
 let app: ElectronApplication;
@@ -51,8 +51,8 @@ async function launch(policy: string, language: "en" | "ko" = "en"): Promise<voi
 		profile,
 		env: {
 			OMP_WORKTREE_DIR: worktreeRoot,
-			OMP_GUI_TEST_MOMO_HOME: profile,
-			OMP_GUI_TEST_WORKTREE_LIFECYCLE: policy,
+			MOMO_TEST_MOMO_HOME: profile,
+			MOMO_TEST_WORKTREE_LIFECYCLE: policy,
 		},
 	});
 	page = await app.firstWindow();

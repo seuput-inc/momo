@@ -1,5 +1,5 @@
 /**
- * Opt-in audit of a stranger's first run (`OMP_GUI_FIRST_RUN_WALK=<dir>`): a fresh profile, no omp, no
+ * Opt-in audit of a stranger's first run (`MOMO_FIRST_RUN_WALK=<dir>`): a fresh profile, no omp, no
  * credential. The fake installer puts omp in place (held once so the install screen is captured), the
  * fake omp is signed out, the person signs in to Claude through the featured card (the browser half is
  * the launch page followed back to the fake's callback), takes the steps the app asks for and sends a
@@ -19,8 +19,8 @@ import { en } from "../src/renderer/locales/en";
 import { ko } from "../src/renderer/locales/ko";
 import { exitApp, fixtureOmp, launchApp } from "./harness";
 
-const directory = process.env.OMP_GUI_FIRST_RUN_WALK;
-test.skip(!directory, "set OMP_GUI_FIRST_RUN_WALK=<dir> to walk the first run");
+const directory = process.env.MOMO_FIRST_RUN_WALK;
+test.skip(!directory, "set MOMO_FIRST_RUN_WALK=<dir> to walk the first run");
 test.describe.configure({ mode: "parallel" });
 
 const INSTALLER = `
@@ -86,11 +86,11 @@ for (const language of ["en", "ko"] as const) {
 			agent,
 			profile: root,
 			env: {
-				OMP_GUI_OMP: omp,
-				OMP_GUI_TEST_LOGIN: "1",
-				OMP_GUI_TEST_FEATURED: "1",
-				OMP_GUI_TEST_SIGNED_OUT: "1",
-				OMP_GUI_TEST_INSTALLER: await writeFakeOmp(installer, INSTALLER),
+				MOMO_OMP: omp,
+				MOMO_TEST_LOGIN: "1",
+				MOMO_TEST_FEATURED: "1",
+				MOMO_TEST_SIGNED_OUT: "1",
+				MOMO_TEST_INSTALLER: await writeFakeOmp(installer, INSTALLER),
 				MOMO_FAKE_INSTALLER_DIR: installer,
 				MOMO_FAKE_OMP: omp,
 				// A stranger's gh holds no account.
@@ -206,7 +206,7 @@ for (const language of ["en", "ko"] as const) {
 			agent,
 			profile: root,
 			env: Object.fromEntries([
-				["OMP_GUI_OMP", undefined],
+				["MOMO_OMP", undefined],
 				["GH_CONFIG_DIR", path.join(root, "gh")],
 				// A provider key in this shell would make a provider serve: a stranger has none.
 				...Object.keys(process.env)

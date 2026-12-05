@@ -5,11 +5,11 @@
  * sidebar (A, the remote host view), and B's phone page at 390×844 (Chromium as a phone behind the fake
  * `tailscale serve`, e2e/fixture/phone-serve.ts). Two apps on the fake omp (e2e/remote-harness.ts), en light.
  *
- * Registered only with OMP_GUI_PARITY=<dir>; OMP_GUI_PARITY_ONLY=<id,…> picks the surfaces (default: every one with a
+ * Registered only with MOMO_PARITY=<dir>; MOMO_PARITY_ONLY=<id,…> picks the surfaces (default: every one with a
  * `parity` session). Writes `<dir>/<surface>/{local,remote,phone}.png`, `<dir>/<surface>/sheet.png` (the three side by
  * side, labelled) and `<dir>/parity.json`. A view that cannot reach a surface (its `ready` never shows, the renderer
  * or a panel crashed) fails the test naming the surface and the view, and that surface gets no sheet.
- * OMP_GUI_PARITY_ORDERS=both is the order check instead (`bun run parity -- --both-orders`): two tests side by side,
+ * MOMO_PARITY_ORDERS=both is the order check instead (`bun run parity -- --both-orders`): two tests side by side,
  * every surface into `<dir>/forward` and every surface in reverse order into `<dir>/reverse`.
  */
 import { execFileSync } from "node:child_process";
@@ -183,7 +183,7 @@ async function seedProject(project: string): Promise<void> {
 }
 
 /**
- * The Preview start page's device (`OMP_GUI_TEST_PREVIEW_START=1`, the `preview-start` and `preview-device` surfaces):
+ * The Preview start page's device (`MOMO_TEST_PREVIEW_START=1`, the `preview-start` and `preview-device` surfaces):
  * an Android emulator `adb` reports, with a phone app's screen, behind an adb server answering on 5037 (core
  * `emulator.rs` runs adb only then). Returns the folder to put first on both apps' PATH and what ends the adb server's
  * stand-in.
@@ -270,9 +270,9 @@ async function seedAwayHostBots(userData: string): Promise<void> {
 	await fs.writeFile(path.join(userData, "bots-remote.json"), JSON.stringify([copy]), { mode: 0o600 });
 }
 
-const dir = process.env.OMP_GUI_PARITY;
-const BLOCKED_USAGE = process.env.OMP_GUI_TEST_USAGE_ACCOUNTS === "blocked";
-const language = process.env.OMP_GUI_PARITY_LANGUAGE === "ko" ? "ko" : "en";
+const dir = process.env.MOMO_PARITY;
+const BLOCKED_USAGE = process.env.MOMO_TEST_USAGE_ACCOUNTS === "blocked";
+const language = process.env.MOMO_PARITY_LANGUAGE === "ko" ? "ko" : "en";
 
 const VIEWS = ["local", "remote", "phone"] as const;
 type View = (typeof VIEWS)[number];
@@ -326,7 +326,7 @@ function paritySurfaces(): ParitySurface[] {
 	const capable = SURFACES.filter(
 		(surface): surface is ParitySurface => surface.parity !== undefined && surface.parity.available?.() !== false,
 	);
-	const only = process.env.OMP_GUI_PARITY_ONLY?.split(",").filter(Boolean);
+	const only = process.env.MOMO_PARITY_ONLY?.split(",").filter(Boolean);
 	if (!only) return capable;
 	return only.map(id => {
 		const surface = capable.find(entry => entry.id === id);
@@ -385,9 +385,9 @@ if (dir) {
 		await fs.mkdir(out, { recursive: true });
 		const parent = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-parity-")));
 		// The composer dictation surfaces script the fake omp's speech through this file (e2e/fixture/rpc-ui.ts `voiceScript`).
-		if (!fresh) process.env.OMP_GUI_TEST_VOICE_FILE = path.join(parent, "voice.json");
+		if (!fresh) process.env.MOMO_TEST_VOICE_FILE = path.join(parent, "voice.json");
 		// `session-slow-start` holds the fake omp's `get_state` through this file (e2e/fixture/rpc-ui.ts `startFile`).
-		if (!fresh) process.env.OMP_GUI_TEST_START_FILE = path.join(parent, "start.json");
+		if (!fresh) process.env.MOMO_TEST_START_FILE = path.join(parent, "start.json");
 		let host: RemoteInstance | undefined;
 		let client: RemoteInstance | undefined;
 		let proxy: ServeProxy | undefined;
@@ -402,7 +402,7 @@ if (dir) {
 				feed
 					? {
 							OMP_DEV_UPDATE_CHECK: "1",
-							OMP_GUI_TEST_UPDATE_MIRROR: feed.url,
+							MOMO_TEST_UPDATE_MIRROR: feed.url,
 							LOCALAPPDATA: path.join(parent, device, "local-app-data"),
 						}
 					: {};
@@ -413,11 +413,11 @@ if (dir) {
 				await fs.writeFile(hostOmpVersion, `${FIXTURE_NEWER_OMP_VERSION}\n`);
 			}
 			// `preview-start`, `preview-device`: both computers see the same emulator (each lists its own devices).
-			const previewStart = !fresh && process.env.OMP_GUI_TEST_PREVIEW_START === "1";
+			const previewStart = !fresh && process.env.MOMO_TEST_PREVIEW_START === "1";
 			if (previewStart) android = await fakeAndroidDevice(parent, browser);
 			const devicePath = android ? `${android.bin}${path.delimiter}` : "";
 			const firstRunEnv = fresh
-				? { OMP_GUI_TEST_SIGNED_OUT: "1", OMP_GUI_TEST_LOGIN: "1", OMP_GUI_TEST_FEATURED: "1" }
+				? { MOMO_TEST_SIGNED_OUT: "1", MOMO_TEST_LOGIN: "1", MOMO_TEST_FEATURED: "1" }
 				: undefined;
 			const prefs = fresh
 				? { firstRunComplete: false }
@@ -432,10 +432,10 @@ if (dir) {
 				env: {
 					...updateEnv("host"),
 					...firstRunEnv,
-					OMP_GUI_START_SLOW_MS: "1500",
-					OMP_GUI_TEST_KEYCHAIN_WOULD_ASK: "1",
+					MOMO_START_SLOW_MS: "1500",
+					MOMO_TEST_KEYCHAIN_WOULD_ASK: "1",
 					PATH: `${devicePath}${ghBin}${path.delimiter}${process.env.PATH}`,
-					OMP_GUI_TEST_VERSION_FILE: hostOmpVersion,
+					MOMO_TEST_VERSION_FILE: hostOmpVersion,
 				},
 			});
 			await seedProject(hostProfile.project);
@@ -447,7 +447,7 @@ if (dir) {
 				env: {
 					...updateEnv("client"),
 					...firstRunEnv,
-					OMP_GUI_TEST_KEYCHAIN_WOULD_ASK: "1",
+					MOMO_TEST_KEYCHAIN_WOULD_ASK: "1",
 					...(devicePath ? { PATH: `${devicePath}${process.env.PATH}` } : {}),
 				},
 			});
@@ -1463,7 +1463,7 @@ if (dir) {
 	};
 
 	const sheet = "local window, paired computer's view and phone of the same session";
-	if (process.env.OMP_GUI_PARITY_ORDERS === "both") {
+	if (process.env.MOMO_PARITY_ORDERS === "both") {
 		const all = paritySurfaces();
 		test(`parity sheet, forward: ${sheet}`, () => capture(all, path.resolve(dir, "forward")));
 		test(`parity sheet, reverse: ${sheet}`, () => capture([...all].reverse(), path.resolve(dir, "reverse")));

@@ -10,8 +10,8 @@ import { exitApp } from "./harness";
 // Opt-in: snapshots read the source profile but the app only receives private
 // copies. This audit never prompts a model and records no transcript content.
 test("isolated real-session switch timing, transcript bytes and renderer heap", async () => {
-	const source = process.env.OMP_GUI_TRANSCRIPT_SOURCE;
-	const baseline = process.env.OMP_GUI_BASELINE_APP;
+	const source = process.env.MOMO_TRANSCRIPT_SOURCE;
+	const baseline = process.env.MOMO_BASELINE_APP;
 	test.skip(!source || !baseline, "Explicit isolated real-session benchmark");
 	if (!source || !baseline) return;
 	test.setTimeout(600_000);
@@ -67,9 +67,7 @@ test("isolated real-session switch timing, transcript bytes and renderer heap", 
 			const app = await electron.launch({
 				executablePath: subject.executablePath,
 				args: [
-					...(subject.name === "after"
-						? [path.resolve(process.env.OMP_GUI_E2E_OUT ?? "out", "main/index.js")]
-						: []),
+					...(subject.name === "after" ? [path.resolve(process.env.MOMO_E2E_OUT ?? "out", "main/index.js")] : []),
 					header.cwd,
 					`--user-data-dir=${desktop}`,
 				],

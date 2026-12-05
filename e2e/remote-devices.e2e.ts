@@ -30,12 +30,12 @@ async function readRemoteRecords(userData: string, kind: "peers" | "hosts"): Pro
 // Two Momo instances on the fake omp and a fake Tailscale each: B shares itself, A finds it among the
 // computers of its tailnet in Settings › Devices & connections and connects with no code, opens a session on B
 // from its sidebar, and the prompt runs on B's omp. 127.0.0.1 stands in for the tailnet
-// (OMP_GUI_TEST_REMOTE_LOOPBACK); both apps share one free port (B listens on it, A probes it).
+// (MOMO_TEST_REMOTE_LOOPBACK); both apps share one free port (B listens on it, A probes it).
 
 interface Instance {
 	app: ElectronApplication;
 	page: Page;
-	/** The fixture omp's command log (OMP_GUI_TEST_RECORD). */
+	/** The fixture omp's command log (MOMO_TEST_RECORD). */
 	record: string;
 	project: string;
 	errors: string[];
@@ -64,8 +64,7 @@ async function launch(
 	const bin = await fixtureOmp(root);
 	// The Terminal panel runs stock's PtySession from the installed pi-natives (C114 runs B's for A's tab).
 	const natives =
-		process.env.OMP_GUI_TEST_NATIVES ||
-		path.join(os.homedir(), ".bun/install/global/node_modules/@oh-my-pi/pi-natives");
+		process.env.MOMO_TEST_NATIVES || path.join(os.homedir(), ".bun/install/global/node_modules/@oh-my-pi/pi-natives");
 	await fs.symlink(natives, path.join(path.dirname(bin), "node_modules/@oh-my-pi/pi-natives"), "junction");
 	const tailscale = await remoteTailscale(root, name);
 	const app = await launchApp({
@@ -74,11 +73,11 @@ async function launch(
 		agent,
 		profile: root,
 		env: {
-			OMP_GUI_OMP: bin,
-			OMP_GUI_TEST_RECORD: record,
-			OMP_GUI_REMOTE_PORT: String(port),
-			OMP_GUI_TEST_REMOTE_LOOPBACK: "1",
-			OMP_GUI_TEST_LOGIN: "1",
+			MOMO_OMP: bin,
+			MOMO_TEST_RECORD: record,
+			MOMO_REMOTE_PORT: String(port),
+			MOMO_TEST_REMOTE_LOOPBACK: "1",
+			MOMO_TEST_LOGIN: "1",
 			...tailscale.env,
 			...env,
 		},
@@ -113,9 +112,9 @@ test("@smoke connects two computers over the tailnet with no code, runs a prompt
 	let client: Instance | null = null;
 	try {
 		// B writes the prompted OMP session to disk so its owner row can refocus A's open view.
-		host = await launch(profile, "b", port, "host-b-provider", { OMP_GUI_TEST_SESSION_FILES: "1" });
+		host = await launch(profile, "b", port, "host-b-provider", { MOMO_TEST_SESSION_FILES: "1" });
 		client = await launch(profile, "a", port, "host-a-provider", {
-			OMP_GUI_TEST_SIGN_IN_RELAY_PORT: String(takenPort),
+			MOMO_TEST_SIGN_IN_RELAY_PORT: String(takenPort),
 		});
 		const b = host.page;
 		const a = client.page;

@@ -1,16 +1,16 @@
 /**
  * Four subagents of one task call streaming over the link, in wire bytes (frame header, encryption and deflate
- * included: what the host's `traffic` line counts). `OMP_GUI_LINK_TRAFFIC=1 bunx vitest run
+ * included: what the host's `traffic` line counts). `MOMO_LINK_TRAFFIC=1 bunx vitest run
  * src/main/remote/link-traffic-subagents.test.ts` prints bytes a minute for each device build in
- * `OMP_GUI_LINK_TRAFFIC_DEVICES` (comma separated, default `current`), `OMP_GUI_LINK_TRAFFIC_RUNS` runs each (default
- * 5), interleaved, `OMP_GUI_LINK_TRAFFIC_SECONDS` of work a run (default 20) and subscription
- * `OMP_GUI_LINK_TRAFFIC_LEVEL` (default `progress`, what every tab asks; `events` is the work map open).
+ * `MOMO_LINK_TRAFFIC_DEVICES` (comma separated, default `current`), `MOMO_LINK_TRAFFIC_RUNS` runs each (default
+ * 5), interleaved, `MOMO_LINK_TRAFFIC_SECONDS` of work a run (default 20) and subscription
+ * `MOMO_LINK_TRAFFIC_LEVEL` (default `progress`, what every tab asks; `events` is the work map open).
  */
 import { setTimeout as delay } from "node:timers/promises";
 import { afterEach, describe, it, vi } from "vitest";
 import { closeSessions, type DeviceKind, onHostLinkTraffic, openSession } from "./link-traffic-test-rig";
 
-const MEASURE = process.env.OMP_GUI_LINK_TRAFFIC === "1";
+const MEASURE = process.env.MOMO_LINK_TRAFFIC === "1";
 
 afterEach(async () => {
 	vi.restoreAllMocks();
@@ -48,10 +48,10 @@ const median = (values: number[]): number => {
 };
 
 describe.skipIf(!MEASURE)("four subagents over the link", () => {
-	const devices = (process.env.OMP_GUI_LINK_TRAFFIC_DEVICES ?? "current").split(",") as DeviceKind[];
-	const runs = Number(process.env.OMP_GUI_LINK_TRAFFIC_RUNS) || 5;
-	const seconds = Number(process.env.OMP_GUI_LINK_TRAFFIC_SECONDS) || 20;
-	const level = (process.env.OMP_GUI_LINK_TRAFFIC_LEVEL ?? "progress") as "off" | "progress" | "events";
+	const devices = (process.env.MOMO_LINK_TRAFFIC_DEVICES ?? "current").split(",") as DeviceKind[];
+	const runs = Number(process.env.MOMO_LINK_TRAFFIC_RUNS) || 5;
+	const seconds = Number(process.env.MOMO_LINK_TRAFFIC_SECONDS) || 20;
+	const level = (process.env.MOMO_LINK_TRAFFIC_LEVEL ?? "progress") as "off" | "progress" | "events";
 
 	it("bytes a minute by device build", async () => {
 		const perMinute = new Map<DeviceKind, number[]>(devices.map(device => [device, []]));

@@ -2,7 +2,7 @@
 	"mcpServers": {
 		"agent-desktop": {
 			"type": "stdio",
-			"command": "${OMP_GUI_AGENT_DESKTOP}",
+			"command": "${MOMO_AGENT_DESKTOP}",
 			"args": ["mcp"],
 			"timeout": 120000
 		}

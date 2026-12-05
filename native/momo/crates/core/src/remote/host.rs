@@ -46,7 +46,7 @@ pub struct ListenParams {
     pub host: u64,
     pub addresses: Vec<String>,
     pub port: Option<u32>,
-    /// Main's `OMP_GUI_REMOTE_PORT`, read when `port` is absent.
+    /// Main's `MOMO_REMOTE_PORT`, read when `port` is absent.
     pub port_setting: Option<String>,
     pub app_version: String,
     pub liveness: Option<Liveness>,

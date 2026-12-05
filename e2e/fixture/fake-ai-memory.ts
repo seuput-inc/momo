@@ -4,7 +4,7 @@
  * A stand-in for the `ai-memory` release binary Momo wires into omp (`src/main/ai-memory/`). It never touches the
  * user's machine: everything it writes lives under the test's own `HOME`, `PI_CODING_AGENT_DIR` and (optionally)
  * `AI_MEMORY_DATA_DIR`. Install it with `fixtureAiMemory(dir)` (`fake-ai-memory-install.ts`), which returns the
- * environment to launch the app with (`OMP_GUI_AI_MEMORY_BIN` makes a non-packaged app wire it).
+ * environment to launch the app with (`MOMO_AI_MEMORY_BIN` makes a non-packaged app wire it).
  *
  * Every call is logged, one JSON line `{argv}` per call, to `FAKE_AI_MEMORY_LOG`; the server's requests go to
  * `FAKE_AI_MEMORY_LOG + ".requests"` (`{path, authorized}`). `FAKE_AI_MEMORY_BIN` is the command its MCP entries record
@@ -17,7 +17,7 @@
  *   `<agent dir>/extensions/ai-memory-omp.ts` (the agent dir is `PI_CODING_AGENT_DIR`, as the real one honours it), the
  *   shared skills under `<HOME>/.agents/skills/ai-memory-*`, the data dir with `config.toml` (`bind` on a free port) and
  *   `auth-tokens/default`, and, unless `--no-service`, a DETACHED server (`__serve`) recorded in
- *   `<HOME>/.fake-ai-memory/server.pid` (the app's `OMP_GUI_AI_MEMORY_UNIT_PIDFILE` seam points at that file: it is the
+ *   `<HOME>/.fake-ai-memory/server.pid` (the app's `MOMO_AI_MEMORY_UNIT_PIDFILE` seam points at that file: it is the
  *   fake's "service unit"). Waits until `/healthz` answers, like ai-memory's own self-check. With
  *   `FAKE_AI_MEMORY_REFUSE_SERVICE=<file>` present, the service step fails once instead (launchd's error 5). The
  *   server ends itself within a second once its data dir is gone or the test worker that installed the fake

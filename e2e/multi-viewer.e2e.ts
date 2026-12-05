@@ -6,12 +6,12 @@ import type { ElectronApplication } from "playwright";
 import { captureTo, cssString, exitApp, launchApp, recordsOfType } from "./harness";
 
 // Two windows view one tab (the multi-viewer model the paired web devices use, here on two Electron windows through
-// the test hook OMP_GUI_TEST_VIEWER_WINDOWS=1): the first answer to a card wins and the other window's card closes
+// the test hook MOMO_TEST_VIEWER_WINDOWS=1): the first answer to a card wins and the other window's card closes
 // with a notice, a prompt sent from the other window is delivered once and is never taken for this window's own echo,
 // each window keeps its own draft, and a finished run raises one desktop notification, not one per window.
-// OMP_GUI_MOBILE_CAPTURES=<dir> also writes the captures.
+// MOMO_MOBILE_CAPTURES=<dir> also writes the captures.
 
-const captures = process.env.OMP_GUI_MOBILE_CAPTURES;
+const captures = process.env.MOMO_MOBILE_CAPTURES;
 
 let app: ElectronApplication;
 let profile: string;
@@ -59,10 +59,10 @@ test.beforeAll(async () => {
 		agent,
 		profile,
 		env: {
-			OMP_GUI_TEST_RECORD: record,
+			MOMO_TEST_RECORD: record,
 			// The shared session needs a file to be found by.
-			OMP_GUI_TEST_SESSION_FILES: "1",
-			OMP_GUI_TEST_VIEWER_WINDOWS: "1",
+			MOMO_TEST_SESSION_FILES: "1",
+			MOMO_TEST_VIEWER_WINDOWS: "1",
 		},
 	});
 	a = await app.firstWindow();

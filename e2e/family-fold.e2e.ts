@@ -4,7 +4,7 @@
  * read the ORIGINAL assignment's `Title:` line, never a follow-up message or stock's "Complete assignment
  * thoroughly:" wrapper. Runs on the dev harness (the renderer in a browser over a fixture transport,
  * `vite.harness.config.ts`) with the frames stock emits for a first run, a follow-up to an idle subagent and a
- * restart's revival, on the desktop and on a phone. `OMP_GUI_FAMILY_FOLD=<dir>` also writes the folded/open
+ * restart's revival, on the desktop and on a phone. `MOMO_FAMILY_FOLD=<dir>` also writes the folded/open
  * captures (light/dark × ko).
  */
 import * as fs from "node:fs/promises";
@@ -13,7 +13,7 @@ import * as path from "node:path";
 import { type Browser, chromium, devices, expect, type Page, test } from "@playwright/test";
 import { createServer, type ViteDevServer } from "vite";
 
-const CAPTURES = process.env.OMP_GUI_FAMILY_FOLD;
+const CAPTURES = process.env.MOMO_FAMILY_FOLD;
 
 let server: ViteDevServer | undefined;
 let origin = "";

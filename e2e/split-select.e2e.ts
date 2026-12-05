@@ -9,7 +9,7 @@
  *  4. the remembered split survives a relaunch.
  * Also ⌘-number jumps, the tab overview, ⌃⇥ and the session picker follow the
  * same pick rules. Captures in light/dark × en/ko go to
- * `OMP_GUI_SPLIT_SELECT_CAPTURES` (default: the test output directory).
+ * `MOMO_SPLIT_SELECT_CAPTURES` (default: the test output directory).
  */
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
@@ -58,15 +58,15 @@ async function launch(root: string, language: string, theme: string, restore = f
 		PI_CONFIG_DIR: path.relative(os.homedir(), root),
 		OMP_PROFILE: "",
 		PI_PROFILE: "",
-		OMP_GUI_OMP: await fixtureOmp(root),
+		MOMO_OMP: await fixtureOmp(root),
 		// Stock-shaped session files: the layout only restores saved sessions.
-		OMP_GUI_TEST_SESSION_FILES: "1",
+		MOMO_TEST_SESSION_FILES: "1",
 	};
 	Reflect.deleteProperty(env, "ELECTRON_RUN_AS_NODE");
 	const app = await electron.launch({
 		// A launch with a folder opens just that folder; a bare launch restores the saved session.
 		args: [
-			path.resolve(process.env.OMP_GUI_E2E_OUT ?? "out", "main/index.js"),
+			path.resolve(process.env.MOMO_E2E_OUT ?? "out", "main/index.js"),
 			...(restore ? [] : [project]),
 			`--user-data-dir=${desktop}`,
 		],
@@ -201,7 +201,7 @@ for (const [language, theme] of variants(RUNS)) {
 	test(`${language === "en" && theme === "light" ? "@smoke " : ""}a split's sessions are all selected; outside picks are solo; members restore it, across a relaunch (${language}-${theme})`, async () => {
 		test.setTimeout(240_000);
 		const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "omp-split-select-")));
-		const captures = process.env.OMP_GUI_SPLIT_SELECT_CAPTURES;
+		const captures = process.env.MOMO_SPLIT_SELECT_CAPTURES;
 		if (captures) await fs.mkdir(captures, { recursive: true });
 		let launched = await launch(root, language, theme);
 		const capture = async (stage: string) => {

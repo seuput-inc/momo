@@ -1,5 +1,5 @@
 /**
- * Credit use, live half (the rules are credit-spend-core.ts). The GUI passes the switch in `OMP_GUI_CREDIT_SPEND` at
+ * Credit use, live half (the rules are credit-spend-core.ts). The GUI passes the switch in `MOMO_CREDIT_SPEND` at
  * spawn and `credit_spend_set` whenever Settings changes it; it acts on the omp's next request.
  *
  * While off, these stock seams carry it, all on the process's one `AuthStorage` (subagents in this process and in

@@ -1,6 +1,6 @@
 /**
  * The statechart tools' audit findings (S1 to S8), each pinned by a case named after it. The cases that need the real
- * TLC (the model of the output folder, a full from-spec run) run with `OMP_GUI_REAL_FORMAL=1` and
+ * TLC (the model of the output folder, a full from-spec run) run with `MOMO_REAL_FORMAL=1` and
  * `MOMO_FORMAL_CACHE` pointing at a cache that already holds TLC; the others need nothing installed.
  */
 import { spawnSync } from "node:child_process";
@@ -12,7 +12,7 @@ import { inBun } from "./in-bun";
 
 const SKILL = path.join(__dirname, "../../../resources/omp-builtin/formal/skills/momo-formal-verify");
 const STATECHART = path.join(SKILL, "scripts/statechart");
-const REAL = process.env.OMP_GUI_REAL_FORMAL === "1";
+const REAL = process.env.MOMO_REAL_FORMAL === "1";
 const CACHE = process.env.MOMO_FORMAL_CACHE ?? path.join(os.tmpdir(), "formal-cache");
 const POSIX = process.platform !== "win32";
 const temp = fs.mkdtempSync(path.join(os.tmpdir(), "formal-audit-statechart-"));

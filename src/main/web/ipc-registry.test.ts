@@ -120,7 +120,7 @@ describe("IpcRegistry", () => {
 		]);
 	});
 
-	it("ignores ipcMain overrides unless OMP_GUI_TEST_NODE_INSPECT=1 and dispatches to them only under inspect", async () => {
+	it("ignores ipcMain overrides unless MOMO_TEST_NODE_INSPECT=1 and dispatches to them only under inspect", async () => {
 		const overrides = new Map<string, Listener>();
 		const ipc = new IpcRegistry({
 			handle: (channel, listener) => {
@@ -136,23 +136,23 @@ describe("IpcRegistry", () => {
 			},
 		});
 		const fallback = vi.fn(() => "real-answer");
-		const previous = process.env.OMP_GUI_TEST_NODE_INSPECT;
+		const previous = process.env.MOMO_TEST_NODE_INSPECT;
 		try {
-			delete process.env.OMP_GUI_TEST_NODE_INSPECT;
+			delete process.env.MOMO_TEST_NODE_INSPECT;
 			overrides.set("prefs:get", (_event, payload) => ({ intercepted: payload }));
-			// Without OMP_GUI_TEST_NODE_INSPECT=1, even a registered handler is never used.
+			// Without MOMO_TEST_NODE_INSPECT=1, even a registered handler is never used.
 			await expect(ipc.runOrOverride("prefs:get", webCaller, [{ key: "fontSize" }], fallback)).resolves.toBe(
 				"real-answer",
 			);
 			expect(fallback).toHaveBeenCalledTimes(1);
 
-			process.env.OMP_GUI_TEST_NODE_INSPECT = "0";
+			process.env.MOMO_TEST_NODE_INSPECT = "0";
 			await expect(ipc.runOrOverride("prefs:get", webCaller, [{ key: "fontSize" }], fallback)).resolves.toBe(
 				"real-answer",
 			);
 			expect(fallback).toHaveBeenCalledTimes(2);
 
-			process.env.OMP_GUI_TEST_NODE_INSPECT = "1";
+			process.env.MOMO_TEST_NODE_INSPECT = "1";
 			await expect(ipc.runOrOverride("prefs:get", webCaller, [{ key: "fontSize" }], fallback)).resolves.toEqual({
 				intercepted: { key: "fontSize" },
 			});
@@ -164,8 +164,8 @@ describe("IpcRegistry", () => {
 			);
 			expect(fallback).toHaveBeenCalledTimes(3);
 		} finally {
-			if (previous === undefined) delete process.env.OMP_GUI_TEST_NODE_INSPECT;
-			else process.env.OMP_GUI_TEST_NODE_INSPECT = previous;
+			if (previous === undefined) delete process.env.MOMO_TEST_NODE_INSPECT;
+			else process.env.MOMO_TEST_NODE_INSPECT = previous;
 		}
 	});
 });

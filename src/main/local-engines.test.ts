@@ -12,19 +12,16 @@ describe("localEngineSettings", () => {
 
 	it("takes a test table and pause from the environment on an unpackaged launch", () => {
 		expect(
-			localEngineSettings(
-				{ OMP_GUI_TEST_LOCAL_ENGINES: table, OMP_GUI_TEST_LOCAL_ENGINE_INTERVAL_MS: "250" },
-				false,
-			),
+			localEngineSettings({ MOMO_TEST_LOCAL_ENGINES: table, MOMO_TEST_LOCAL_ENGINE_INTERVAL_MS: "250" }, false),
 		).toEqual({ engines: JSON.parse(table), intervalMs: 250 });
 	});
 
 	it("keeps the real table and pause for a packaged app, a bad table and a bad pause", () => {
 		const real = { engines: LOCAL_ENGINES, intervalMs: 60_000 };
-		expect(localEngineSettings({ OMP_GUI_TEST_LOCAL_ENGINES: table }, true)).toEqual(real);
-		expect(localEngineSettings({ OMP_GUI_TEST_LOCAL_ENGINES: '[{"id":1}]' }, false)).toEqual(real);
-		expect(localEngineSettings({ OMP_GUI_TEST_LOCAL_ENGINES: "nope" }, false)).toEqual(real);
-		expect(localEngineSettings({ OMP_GUI_TEST_LOCAL_ENGINE_INTERVAL_MS: "0" }, false)).toEqual(real);
+		expect(localEngineSettings({ MOMO_TEST_LOCAL_ENGINES: table }, true)).toEqual(real);
+		expect(localEngineSettings({ MOMO_TEST_LOCAL_ENGINES: '[{"id":1}]' }, false)).toEqual(real);
+		expect(localEngineSettings({ MOMO_TEST_LOCAL_ENGINES: "nope" }, false)).toEqual(real);
+		expect(localEngineSettings({ MOMO_TEST_LOCAL_ENGINE_INTERVAL_MS: "0" }, false)).toEqual(real);
 		expect(localEngineSettings({}, false)).toEqual(real);
 	});
 });

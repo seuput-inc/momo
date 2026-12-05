@@ -1,6 +1,6 @@
 /**
- * Opt-in captures of an Autopilot run's home on the work board (`OMP_GUI_AUTOPILOT_BOARD_SHOTS=<dir>`, optional
- * `OMP_GUI_AUTOPILOT_BOARD_LABEL=<prefix>`), on the dev harness (`vite.harness.config.ts`) with a run's status put into
+ * Opt-in captures of an Autopilot run's home on the work board (`MOMO_AUTOPILOT_BOARD_SHOTS=<dir>`, optional
+ * `MOMO_AUTOPILOT_BOARD_LABEL=<prefix>`), on the dev harness (`vite.harness.config.ts`) with a run's status put into
  * the focused tab's Autopilot store. Every layout a run must be reachable in: the board docked in a wide window, a
  * narrow window, a split pane too narrow for the board, the side panel open on Terminal and a phone; each × light/dark × en/ko. Where the board cannot dock, the composer chip's "open" button expands the
  * strip into the board. Writes `<label>-<layout>-<theme>-<lang>.png`.
@@ -12,8 +12,8 @@ import * as path from "node:path";
 import { type Browser, chromium, expect, type Page, test } from "@playwright/test";
 import { createServer, type ViteDevServer } from "vite";
 
-const SHOTS = process.env.OMP_GUI_AUTOPILOT_BOARD_SHOTS;
-const LABEL = process.env.OMP_GUI_AUTOPILOT_BOARD_LABEL ?? "after";
+const SHOTS = process.env.MOMO_AUTOPILOT_BOARD_SHOTS;
+const LABEL = process.env.MOMO_AUTOPILOT_BOARD_LABEL ?? "after";
 
 let server: ViteDevServer | undefined;
 let origin = "";

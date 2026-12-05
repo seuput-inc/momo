@@ -41,7 +41,7 @@ test.beforeEach(async () => {
 		desktop,
 		agent,
 		profile,
-		env: { OMP_GUI_HEADLESS: "1", OMP_GUI_TEST_CHECKOUT_PEERS_MS: "300", OMP_GUI_TEST_RECORD: record },
+		env: { MOMO_HEADLESS: "1", MOMO_TEST_CHECKOUT_PEERS_MS: "300", MOMO_TEST_RECORD: record },
 	});
 	page = await app.firstWindow();
 	errors = [];

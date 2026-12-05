@@ -87,7 +87,7 @@ async function launch(
 		agent,
 		profile,
 		env: {
-			...(contextOver ? { OMP_GUI_TEST_CONTEXT_OVER: "1" } : {}),
+			...(contextOver ? { MOMO_TEST_CONTEXT_OVER: "1" } : {}),
 		},
 	});
 	const page = await app.firstWindow();

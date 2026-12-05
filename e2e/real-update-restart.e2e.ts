@@ -131,7 +131,7 @@ function summary(agent: string): string {
 /** Launches the app on `desktop`; its main-process output goes to `main.log` beside the test's other outputs. */
 async function launch(desktop: string, env: Record<string, string>): Promise<{ app: ElectronApplication; page: Page }> {
 	const app = await electron.launch({
-		args: [path.resolve(process.env.OMP_GUI_E2E_OUT ?? "out", "main/index.js"), `--user-data-dir=${desktop}`],
+		args: [path.resolve(process.env.MOMO_E2E_OUT ?? "out", "main/index.js"), `--user-data-dir=${desktop}`],
 		env,
 	});
 	const log = createWriteStream(test.info().outputPath("main.log"), { flags: "a" });
@@ -318,7 +318,7 @@ async function run(scenario: Scenario): Promise<void> {
 	}
 }
 
-const optIn = () => test.skip(process.env.OMP_GUI_REAL_WORK !== "1", "Opt-in model audit");
+const optIn = () => test.skip(process.env.MOMO_REAL_WORK !== "1", "Opt-in model audit");
 
 /** The sidebar's session rows: one conversation is one row (the relaunch made no second session for it). */
 async function sidebarRows(page: Page): Promise<string[]> {

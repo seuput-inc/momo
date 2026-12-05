@@ -465,7 +465,7 @@ describe("mac bundle configs", () => {
 			mcpServers: {
 				[AGENT_DESKTOP_SERVER]: {
 					type: "stdio",
-					command: "$" + "{OMP_GUI_AGENT_DESKTOP}",
+					command: "$" + "{MOMO_AGENT_DESKTOP}",
 					args: ["mcp"],
 				},
 			},

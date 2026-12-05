@@ -21,7 +21,7 @@ pub const DEFAULT_WAIT_SECS: u64 = 120;
 /// The watcher stops waiting early once the shell's pid has been gone this long.
 pub const SHELL_GONE_SECS: u64 = 10;
 
-/// Test seams that point the launcher elsewhere: honoured only beside `OMP_GUI_TEST_USER_DATA_DIR`, so no person's
+/// Test seams that point the launcher elsewhere: honoured only beside `MOMO_TEST_USER_DATA_DIR`, so no person's
 /// environment can redirect a real rollback.
 pub const RELEASE_URL_ENV: &str = "MOMO_LAUNCHER_RELEASE_URL";
 pub const START_WAIT_ENV: &str = "MOMO_LAUNCHER_START_WAIT_S";

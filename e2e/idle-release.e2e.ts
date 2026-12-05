@@ -8,7 +8,7 @@ import { cssString, exitApp, launchApp, untilAnswered } from "./harness";
 // While memory is short, a quiet session gives its omp back and starts again on its session when it is shown
 // (src/main/idle-release.ts, SidecarPool.releaseIdle). The decision is unit-tested in idle-release.test.ts and the
 // pool's checks in sidecar-pool.test.ts; this spec runs the real wiring on the fake omp: memory from
-// OMP_GUI_TEST_MEMORY, quiet time OMP_GUI_TEST_IDLE_RELEASE_MS, the tab status every view reads, the transcript.
+// MOMO_TEST_MEMORY, quiet time MOMO_TEST_IDLE_RELEASE_MS, the tab status every view reads, the transcript.
 
 test("a quiet hidden session is released only while memory is short, and comes back with its conversation", async () => {
 	test.setTimeout(120_000);
@@ -28,11 +28,11 @@ test("a quiet hidden session is released only while memory is short, and comes b
 		agent,
 		profile,
 		env: {
-			OMP_GUI_TEST_SESSION_FILES: "1",
-			OMP_GUI_TEST_BACKGROUND_JOB: "1",
-			OMP_GUI_TEST_MEMORY: memory,
-			OMP_GUI_TEST_MEMORY_MS: "200",
-			OMP_GUI_TEST_IDLE_RELEASE_MS: "1000",
+			MOMO_TEST_SESSION_FILES: "1",
+			MOMO_TEST_BACKGROUND_JOB: "1",
+			MOMO_TEST_MEMORY: memory,
+			MOMO_TEST_MEMORY_MS: "200",
+			MOMO_TEST_IDLE_RELEASE_MS: "1000",
 		},
 	});
 	const errors: string[] = [];

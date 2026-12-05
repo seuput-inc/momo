@@ -49,10 +49,10 @@ test.beforeEach(async () => {
 		agent,
 		profile: root,
 		env: {
-			OMP_GUI_HEADLESS: "1",
-			OMP_GUI_TEST_RECORD: record,
-			OMP_GUI_TEST_AGENT_SWEEP_MS: "500",
-			OMP_GUI_TEST_SESSION_FILES: "1",
+			MOMO_HEADLESS: "1",
+			MOMO_TEST_RECORD: record,
+			MOMO_TEST_AGENT_SWEEP_MS: "500",
+			MOMO_TEST_SESSION_FILES: "1",
 		},
 	});
 	page = await app.firstWindow();
@@ -169,7 +169,7 @@ test("finished opened sessions are not listed and their tabs close; unmerged wor
 	expect(git(project, "status", "--porcelain")).toBe("");
 });
 
-/** The children's saved session files (`OMP_GUI_TEST_SESSION_FILES`) whose text holds `marker`; never the opener's. */
+/** The children's saved session files (`MOMO_TEST_SESSION_FILES`) whose text holds `marker`; never the opener's. */
 async function savedWith(marker: string): Promise<string[]> {
 	const dir = path.join(root, "agent", "sessions", "fixture");
 	const opener = (await tabs()).find(tab => tab.tabId === main)?.sessionPath;

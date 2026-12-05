@@ -7,9 +7,9 @@ import { createServer, type ViteDevServer } from "vite";
 // Model setup ("자동으로 구성") on the dev harness: full auto opens onto its proposal, picked mode, the evidence
 // confirm line and the research model's list beside it, the entry's applied + Undo line and its "set up again?" offer.
 // Behaviour is pinned by the component tests in src/renderer/components/settings/model-setup/; this only writes captures:
-// OMP_GUI_MODEL_SETUP_SHOTS=<dir> (ko/en × light/dark × desktop 1280×800 / phone 390×844).
+// MOMO_MODEL_SETUP_SHOTS=<dir> (ko/en × light/dark × desktop 1280×800 / phone 390×844).
 
-const captures = process.env.OMP_GUI_MODEL_SETUP_SHOTS;
+const captures = process.env.MOMO_MODEL_SETUP_SHOTS;
 
 let server: ViteDevServer | undefined;
 let origin = "";
@@ -81,7 +81,7 @@ for (const lang of ["ko", "en"] as const) {
 	for (const theme of ["light", "dark"] as const) {
 		for (const size of ["desktop", "phone"] as const) {
 			test(`model setup captures ${lang} ${theme} ${size}`, async () => {
-				test.skip(!captures, "OMP_GUI_MODEL_SETUP_SHOTS unset");
+				test.skip(!captures, "MOMO_MODEL_SETUP_SHOTS unset");
 				const tag = `${lang}-${theme}-${size}`;
 				const page = await openPage(lang, theme, size);
 				const dialog = page.getByRole("dialog");

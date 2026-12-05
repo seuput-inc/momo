@@ -18,7 +18,7 @@ process.env.MOMO_HEAVY_DIR = join(tmpdir(), `worktree-test-pool-${process.pid}-$
 
 // Nor the real home's Momo folders: a worktree a test makes goes to `<this>/momo/workspaces`, a bot to `<this>/.momo/bots`
 // (src/main/momo-paths.ts), never the person's. A test that names its own home sets it again.
-process.env.OMP_GUI_TEST_MOMO_HOME ||= join(
+process.env.MOMO_TEST_MOMO_HOME ||= join(
 	tmpdir(),
 	`momo-test-home-${process.pid}-${process.env.VITEST_WORKER_ID ?? 0}`,
 );

@@ -89,9 +89,9 @@ export function installOrphansRig(): void {
 	beforeEach(async () => {
 		root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "omp-orphans-")));
 		home = process.env.HOME;
-		momoHome = process.env.OMP_GUI_TEST_MOMO_HOME;
+		momoHome = process.env.MOMO_TEST_MOMO_HOME;
 		process.env.HOME = path.join(root, "home");
-		process.env.OMP_GUI_TEST_MOMO_HOME = path.join(root, "home");
+		process.env.MOMO_TEST_MOMO_HOME = path.join(root, "home");
 		repo = path.join(root, "repo");
 		wtRoot = path.join(root, "home", ".omp", "wt");
 		workspacesRoot = path.join(root, "home", "momo", "workspaces");
@@ -103,8 +103,8 @@ export function installOrphansRig(): void {
 	afterEach(async () => {
 		if (home === undefined) delete process.env.HOME;
 		else process.env.HOME = home;
-		if (momoHome === undefined) delete process.env.OMP_GUI_TEST_MOMO_HOME;
-		else process.env.OMP_GUI_TEST_MOMO_HOME = momoHome;
+		if (momoHome === undefined) delete process.env.MOMO_TEST_MOMO_HOME;
+		else process.env.MOMO_TEST_MOMO_HOME = momoHome;
 		await fs.rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
 	});
 }

@@ -400,7 +400,7 @@ test("a host's tab back after a lost link keeps its page and catches up in place
 			language: "en",
 			theme: "light",
 			port: hostPort,
-			env: { OMP_GUI_TEST_HISTORY: "600", OMP_GUI_TEST_LATER_MS: "4000" },
+			env: { MOMO_TEST_HISTORY: "600", MOMO_TEST_LATER_MS: "4000" },
 		});
 		const clientProfile = await makeRemoteProfile(parent, "a", {
 			language: "en",
@@ -579,7 +579,7 @@ test("a sign-in open on a host's tab when the link drops and returns never becom
 			language: "en",
 			theme: "light",
 			port: hostPort,
-			env: { OMP_GUI_TEST_LOGIN: "1" },
+			env: { MOMO_TEST_LOGIN: "1" },
 		});
 		const clientProfile = await makeRemoteProfile(parent, "a", {
 			language: "en",
@@ -892,9 +892,9 @@ test("a host's tab whose turn ended at a provider's limit waits on the host, sho
 			theme: "light",
 			port: await freePort(),
 			env: {
-				OMP_GUI_TEST_RETRY_AFTER_MS: "3600000",
-				OMP_GUI_TEST_USAGE_RESET_MS: "10000",
-				OMP_GUI_LIMIT_LOOK_MS: "1500",
+				MOMO_TEST_RETRY_AFTER_MS: "3600000",
+				MOMO_TEST_USAGE_RESET_MS: "10000",
+				MOMO_LIMIT_LOOK_MS: "1500",
 			},
 		});
 		const clientProfile = await makeRemoteProfile(parent, "a", {
@@ -1144,7 +1144,7 @@ test("a suggestion a host's tab made while the link was down shows once the link
 			language: "en",
 			theme: "light",
 			port: hostPort,
-			env: { OMP_GUI_TEST_LATER_MS: "4000" },
+			env: { MOMO_TEST_LATER_MS: "4000" },
 		});
 		const clientProfile = await makeRemoteProfile(parent, "a", {
 			language: "en",

@@ -50,7 +50,7 @@
 
 export type AccountRotationMode = "quota" | "even";
 
-let mode: AccountRotationMode = process.env.OMP_GUI_ACCOUNT_ROTATION === "even" ? "even" : "quota";
+let mode: AccountRotationMode = process.env.MOMO_ACCOUNT_ROTATION === "even" ? "even" : "quota";
 
 /** `{mode: "quota" | "even"}`; anything else is refused rather than read as quota. */
 export function setAccountRotation(params: unknown): { mode: AccountRotationMode } {

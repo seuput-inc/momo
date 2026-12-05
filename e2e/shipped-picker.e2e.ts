@@ -52,7 +52,7 @@ if (shots) {
 			const profile = await makeRemoteProfile(root, "desktop", {
 				language: "ko",
 				theme: "light",
-				env: { OMP_GUI_TEST_LOGIN: "1", OMP_GUI_TEST_MODELS: "1" },
+				env: { MOMO_TEST_LOGIN: "1", MOMO_TEST_MODELS: "1" },
 			});
 			const { app, page } = await launchRemote(profile);
 			try {

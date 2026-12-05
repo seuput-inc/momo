@@ -16,7 +16,7 @@
  */
 
 /** The variable main names the launchers' folder in (session-owned); the folder goes first on the session's PATH. */
-export const GH_GUARD_ENV = "OMP_GUI_GH_GUARD";
+export const GH_GUARD_ENV = "MOMO_GH_GUARD";
 /** The launchers' folder inside the bridge's. */
 export const GH_BIN_DIR = "gh-bin";
 /** In each launcher: a folder whose `gh` holds it is a wrapper, never the real gh. */

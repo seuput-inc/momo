@@ -1,7 +1,7 @@
 /**
  * The fake omp's end of Autopilot: the gui-bridge `modes.autopilot_*` methods, the four frames and the stock Goal
  * continuation they ride on (rpc-goal.ts), emulated over the fixture's journal so a SIGKILL relaunch restores the run
- * from the fake session file (`OMP_GUI_TEST_SESSION_FILES=1`). What stock does around a restart is emulated as stock
+ * from the fake session file (`MOMO_TEST_SESSION_FILES=1`). What stock does around a restart is emulated as stock
  * 18.11 does it (src/main/bridge-autopilot-stock.test.ts pins it): its RPC client closing stdin mid-turn journals the
  * turn aborted and nothing more (no `session_exit`); the next process pauses an active goal when it loads the session
  * (a `goal_paused` mode change) and remembers the tool set of that moment, which its `goal resume` puts back and its
@@ -12,7 +12,7 @@
  * with a cycle is what the packaged bridge does with it. What is emulated is only the agent: a cycle is a turn that
  * runs the scripted tool calls (through the real guard), commits for real in the worktree, and reports with `end`.
  *
- * `OMP_GUI_TEST_AUTOPILOT` (JSON, every key optional):
+ * `MOMO_TEST_AUTOPILOT` (JSON, every key optional):
  * - `cycleMs` (400): how long a cycle's turn runs; `gapMs` (0): idle time before stock's continuation starts the next one.
  * - `verify`: the `end` verify per cycle (index n-1, the last repeats): "green" | "red" | "skipped" | "none" (no `end`).
  * - `cycle`: defaults for every cycle; `cycles`: `{ "<n>": ... }` overrides. A cycle script: `commit` (default true:
@@ -27,7 +27,7 @@
  *   stands), `followups` / `resolved` (the report's lists). Every cycle names its item with `pick` after `begin`, as the bridge's `begin.pick` tells the agent.
  * - `childMs` (800) / `childTokens` / `childUsd`: a child session's turn (a session armed with role child).
  *
- * The agent's tool calls and their outcome are recorded in `OMP_GUI_TEST_RECORD` as `fixture_autopilot_tool`,
+ * The agent's tool calls and their outcome are recorded in `MOMO_TEST_RECORD` as `fixture_autopilot_tool`,
  * approval cards as `fixture_autopilot_card`, what arm and disarm did to the session as `fixture_autopilot_session`.
  */
 import { execFileSync } from "node:child_process";
@@ -191,7 +191,7 @@ interface Ctl {
 export function createAutopilotFake(host: AutopilotFakeHost) {
 	const script: Script = (() => {
 		try {
-			return process.env.OMP_GUI_TEST_AUTOPILOT ? (JSON.parse(process.env.OMP_GUI_TEST_AUTOPILOT) as Script) : {};
+			return process.env.MOMO_TEST_AUTOPILOT ? (JSON.parse(process.env.MOMO_TEST_AUTOPILOT) as Script) : {};
 		} catch {
 			return {};
 		}
@@ -807,7 +807,7 @@ export function createAutopilotFake(host: AutopilotFakeHost) {
 					live.verifyNote = cs.verifyNote;
 				}
 				reply = assistant(
-					process.env.OMP_GUI_README_SCENE
+					process.env.MOMO_README_SCENE
 						? `Cycle ${n} (${cs.title ?? "done"}): audited the area, fixed the top finding, tests green, committed.`
 						: `Autopilot cycle ${n}: ${cs.title ?? "done"}`,
 					// Stock's reply carries its usage: the cycle's tokens (a paired device's quota counts them).

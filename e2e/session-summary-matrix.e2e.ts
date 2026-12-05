@@ -6,8 +6,8 @@
  * (a paired computer's rows carry none, so the title's `data-working` stands in), the family chip's running count, the
  * done mark where the surface draws one, and the title. Cases 1-11 are the `test.step`s; a failed assertion is
  * recorded and the run goes on, so one run lists every failing cell and prints the case × surface table.
- * `OMP_GUI_SUMMARY_MATRIX=<dir>` writes a capture per surface at key steps and `matrix.txt`;
- * `OMP_GUI_SUMMARY_MATRIX_ONLY=1,4` runs those cases only.
+ * `MOMO_SUMMARY_MATRIX=<dir>` writes a capture per surface at key steps and `matrix.txt`;
+ * `MOMO_SUMMARY_MATRIX_ONLY=1,4` runs those cases only.
  */
 import { execFileSync } from "node:child_process";
 import * as fs from "node:fs/promises";
@@ -29,8 +29,8 @@ import {
 	type RemoteProfile,
 } from "./remote-harness";
 
-const CAPTURES = process.env.OMP_GUI_SUMMARY_MATRIX;
-const ONLY = process.env.OMP_GUI_SUMMARY_MATRIX_ONLY?.split(",").map(item => item.trim());
+const CAPTURES = process.env.MOMO_SUMMARY_MATRIX;
+const ONLY = process.env.MOMO_SUMMARY_MATRIX_ONLY?.split(",").map(item => item.trim());
 const SETTLE = 15_000;
 
 type Signal = "running" | "waiting" | "error" | "none";
@@ -892,9 +892,9 @@ test("a paired computer and its phone read the owner's closed native journal whi
 			language: "en",
 			theme: "light",
 			env: {
-				OMP_GUI_OMP: path.join(parent, "unavailable-omp"),
-				OMP_GUI_TEST_INSTALLER: path.join(parent, "unavailable-installer"),
-				OMP_GUI_TEST_DOWNLOAD: "http://127.0.0.1:1/unavailable",
+				MOMO_OMP: path.join(parent, "unavailable-omp"),
+				MOMO_TEST_INSTALLER: path.join(parent, "unavailable-installer"),
+				MOMO_TEST_DOWNLOAD: "http://127.0.0.1:1/unavailable",
 			},
 		});
 		const viewerProfile = await makeRemoteProfile(parent, "b", {

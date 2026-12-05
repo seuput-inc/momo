@@ -181,7 +181,7 @@ fn random_hex(bytes: usize) -> String {
 /// Where a relaunch waits for the instance it replaces to let go of the single-instance name.
 /// Test seam: the shell exits 1 right after CEF initialised (stands in for any start failure, for the installer's
 /// swap-back path).
-const FAIL_START_ENV: &str = "OMP_GUI_TEST_SHELL_FAIL_START";
+const FAIL_START_ENV: &str = "MOMO_TEST_SHELL_FAIL_START";
 const RELAUNCH_AFTER_ENV: &str = "MOMO_SHELL_RELAUNCH_AFTER_PID";
 
 fn browser(argv: Vec<String>) -> i32 {

@@ -3,7 +3,7 @@
  * rules in ./delegation-core.ts, values in ./delegation-contracts.ts.
  *
  * - Spawn: main passes the strength new tabs start with in
- *   `OMP_GUI_DELEGATION`; index.ts awaits `applyGuiDelegation` inside the
+ *   `MOMO_DELEGATION`; index.ts awaits `applyGuiDelegation` inside the
  *   extension factory, like the thinking default, so the first session's
  *   system prompt and tool set already follow it.
  * - Live: `modes.set_delegation` re-holds the overrides on the session's
@@ -34,7 +34,7 @@ async function handles(): Promise<DelegationHandles> {
 
 /** Before the first session: hold the strength main asked for at spawn, if any. */
 export async function applyGuiDelegation(pi: ExtensionAPI): Promise<void> {
-	const mode = process.env.OMP_GUI_DELEGATION;
+	const mode = process.env.MOMO_DELEGATION;
 	if (!mode || mode === "default") return;
 	if (!isDelegationMode(mode)) {
 		pi.logger.warn("gui-bridge: unknown delegation strength", { mode });
