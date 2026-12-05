@@ -152,6 +152,7 @@ async fn a_wait_leaves_other_tools_responsive_and_cancel_closes_only_its_connect
     };
     let mut cli = tokio::process::Command::new(env!("CARGO_BIN_EXE_momo"))
         .arg("mcp")
+        .env("SSH_TTY", "/dev/fixture")
         .env("MOMO_SOCKET", path)
         .env("MOMO_CONTROL_DIR", &root)
         .env("MOMO_SESSION_LEASE", "fixture")

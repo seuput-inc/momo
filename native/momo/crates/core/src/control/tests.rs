@@ -517,6 +517,18 @@ fn place_value(value: &Value, dir: &str, home: &str) -> Value {
 
 #[tokio::test]
 async fn a_revoked_session_cannot_reuse_its_authenticated_mcp_connection() {
+    authenticated_connection_ends(|epoch| {
+        epoch.send_replace(2);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn revoking_a_lane_closes_an_already_authenticated_connection() {
+    authenticated_connection_ends(drop).await;
+}
+
+async fn authenticated_connection_ends(revoke: impl FnOnce(Arc<super::session::Epoch>)) {
     use tokio::io::AsyncBufReadExt as _;
     let mut spec = crate::agent::SessionSpec::new("worker-lease-socket", ".");
     spec.hosted = true;
@@ -572,7 +584,7 @@ async fn a_revoked_session_cannot_reuse_its_authenticated_mcp_connection() {
             assert_eq!(answer["result"]["caller"], "worker-lease-socket");
         }
     }
-    epoch.send_replace(2);
+    revoke(epoch);
     assert!(
         tokio::time::timeout(Duration::from_secs(3), lines.next_line())
             .await
