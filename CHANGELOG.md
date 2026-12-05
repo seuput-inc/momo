@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.7.7] - 2026-12-05
+
+Antigravity CLI에서 봇과 대화할 수 있고, 휴대폰에서도 키보드에 가리지 않고 모델의 사고 수준을 고를 수 있습니다.
+
+- Gemini 4 Neon 등 Antigravity CLI 모델로 봇과 대화할 때 ACP 세션을 만들거나 재개하거나 불러오면 봇의 상시 지시(`SOUL.md`, `MEMORY.md`, 도구와 규칙)가 전달됩니다. 지시를 수정하면 같은 대화에 바로 반영됩니다.
+- 휴대폰과 터치 기기에서 모델 선택기를 열어도 가상 키보드가 자동으로 뜨지 않습니다. 화면 너비가 499px 이하에서도 키보드를 올린 채 ‘사고 수준’의 ‘자동’과 모든 고정 단계를 볼 수 있습니다. 모든 화면에서 모델 선택기 하단의 ‘+ 계정 관리’와 ‘오케스트레이션’ 버튼을 제거했습니다.
+- 빌드 스냅샷(`out-<hash>`)과 네이티브 바이너리를 `.cache/`에 모았습니다. 이제 이 파일들이 작업공간 자동 정리를 막지 않으며, 로컬 사용자 파일은 계속 보호됩니다.
+
+<!-- en -->
+
+You can now chat with bots through Antigravity CLI and choose a model’s reasoning effort on a phone while the keyboard is open.
+
+- When you chat with a bot using an Antigravity CLI model such as Gemini 4 Neon, ACP delivers its standing instructions (`SOUL.md`, `MEMORY.md`, tools and rules) when it creates, resumes or loads the session. Edits to those instructions take effect in the same conversation.
+- Opening the model picker on phones and touch devices no longer brings up the virtual keyboard automatically. At widths of 499px or less, Auto and all fixed reasoning levels stay visible even with the keyboard open. The redundant Manage accounts and Orchestration buttons are gone from the picker footer on all screens.
+- Build snapshots (`out-<hash>`) and staged native binaries now live under `.cache/`, so automatic workspace cleanup can proceed while preserving local user files.
+
 ## [0.7.6] - 2026-12-05
 
 모든 백엔드에서 턴마다 추론 강도를 자동으로 고르고, 이미지로 질문하고, Git 워크트리를 만들고 정리할 수 있습니다.
