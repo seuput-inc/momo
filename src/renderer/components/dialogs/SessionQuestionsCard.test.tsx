@@ -418,7 +418,7 @@ describe("SessionQuestionsCard: connector access requests above the composer, bo
 		});
 		setupHost({ bots: [dualHomeBot], items: [explicitItem] }, asking(["Ada", "u-ada"]));
 		useTabsStore.setState({
-			activeTabId: "tab-home",
+			activeTabId: "tab-chat-home",
 			tabs: [
 				chatTab("tab-home", "/work/momo/old-home.jsonl"),
 				chatTab("tab-chat-home", "/work/momo/chat-home.jsonl"),
