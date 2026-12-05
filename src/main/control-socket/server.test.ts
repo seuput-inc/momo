@@ -26,7 +26,7 @@ import {
 import { core, stopCore } from "../core/process";
 import { ControlRig, LineClient, TestBackend } from "./control-test-rig";
 import { ControlDirRefused, controlEndpoint, prepareControlDir, readOrCreateToken } from "./endpoint";
-import { controlEnv } from "./env";
+import { controlEnv, withoutControlEnv } from "./env";
 import { startControlSocket } from "./index";
 import { ControlServer } from "./server";
 
@@ -391,6 +391,18 @@ describe("control socket", () => {
 			expect(handle.dir).toBe(own[CONTROL_DIR_ENV]);
 			await handle.close();
 			expect(controlEnv()).toEqual({ MOMO_CLI_COMMAND: expect.stringMatching(/momo(?:\.exe)?$/) });
+		});
+
+		it("drops the control variables a login shell or an older Momo passed on, its MOMO_CONTROL_OFF marker too", () => {
+			const inherited = {
+				PATH: "/bin",
+				MOMO_SOCKET: "/old/control.sock",
+				MOMO_CONTROL_DIR: "/old",
+				MOMO_CLI_COMMAND: "/old/momo",
+				MOMO_CONTROL_OFF: "1",
+				momo_control_off: "1",
+			};
+			expect(withoutControlEnv(inherited)).toEqual({ PATH: "/bin" });
 		});
 
 		it("publishes endpoint.json and removes it, and the socket, on close", async () => {

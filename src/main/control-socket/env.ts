@@ -4,6 +4,9 @@ import { nativeBinPath } from "../native-bin";
 const CONTROL_ENV = [
 	CONTROL_SOCKET_ENV,
 	CONTROL_DIR_ENV,
+	// The marker Momo 0.7.8 and older set for a paired device's or the phone page's session (item 216 removed it):
+	// one inherited from such a terminal is dropped, so an older `momo` binary on PATH never reads it as "refuse".
+	"MOMO_CONTROL_OFF",
 	"MOMO_CLI_COMMAND",
 	"MOMO_HUB_TOKEN",
 	"MOMO_CLIENTS_TOKEN",

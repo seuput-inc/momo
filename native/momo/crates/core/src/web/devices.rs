@@ -37,8 +37,10 @@ const PERMISSIONS: [&str; 8] = [
     "device-self",
     "pairing-admin",
 ];
-/// What every device was paired with before item 216: the defaults without `pairing-admin`. A record holding exactly
-/// these never chose them, so it reads as today's defaults; a narrower set a person picked stays as it is.
+/// What every device was paired with before item 216: the defaults without `pairing-admin`. In a version-1 file (written
+/// before item 216) a record holding exactly these never chose them, so it reads as today's defaults; a narrower set a
+/// person picked stays as it is. A version-2 file is read as stored: there the same 7 are a person's choice (the
+/// `pairing-admin` switch turned off), never upgraded again.
 const LEGACY_DEFAULT_GRANTS: [&str; 7] = [
     "workspace",
     "settings-write",
@@ -49,8 +51,12 @@ const LEGACY_DEFAULT_GRANTS: [&str; 7] = [
     "device-self",
 ];
 
-/// A stored device's grants as they apply now: the legacy default set becomes every permission, anything else is kept
-/// as stored.
+/// `web-devices.json`'s version this core writes. 1: before item 216 (no device held `pairing-admin`); 2: grants are
+/// read as stored.
+pub const DEVICES_VERSION: u64 = 2;
+
+/// A version-1 record's grants as they apply now: the legacy default set becomes every permission, anything else is
+/// kept as stored. Run once, by `Book::parse` on a version-1 document.
 fn upgraded_grants(grants: Vec<String>) -> Vec<String> {
     let legacy = grants.len() == LEGACY_DEFAULT_GRANTS.len()
         && LEGACY_DEFAULT_GRANTS
@@ -323,7 +329,7 @@ impl Device {
                 .as_ref()
                 .map(|jwk| parse_public_key_jwk(jwk).unwrap_or_else(unusable_key)),
             public_key_jwk,
-            grants: upgraded_grants(grants),
+            grants,
             ui_prefs: object.get("uiPrefs").filter(|p| p.is_object())?.clone(),
             created_at: object.get("createdAt")?.as_f64()? as i64,
             last_seen_at: match object.get("lastSeenAt") {
@@ -415,30 +421,42 @@ pub struct Book {
 }
 
 impl Book {
-    /// From the document `web-devices.json` holds (`{ v: 1, devices: [...] }`); a document of another shape reads
-    /// as no devices, an entry that does not read is dropped alone.
+    /// From the document `web-devices.json` holds (`{ v: 1 | 2, devices: [...] }`); a document of another shape
+    /// reads as no devices, an entry that does not read is dropped alone. A version-1 document is migrated once: its
+    /// legacy default grants become every permission (`upgraded_grants`); `document()` then writes version 2.
     pub fn parse(document: &Value) -> Book {
         let mut book = Book::default();
-        if document.get("v").and_then(Value::as_f64) != Some(1.0) {
+        let Some(version) = Book::version(document) else {
             return book;
-        }
+        };
         for raw in document
             .get("devices")
             .and_then(Value::as_array)
             .into_iter()
             .flatten()
         {
-            if let Some(device) = Device::from_record(raw) {
+            if let Some(mut device) = Device::from_record(raw) {
+                if version == 1 {
+                    device.grants = upgraded_grants(device.grants);
+                }
                 book.put(device);
             }
         }
         book
     }
 
-    /// The file's content: `{ v: 1, devices: [...] }`.
+    /// The version of a document this core reads (1 or `DEVICES_VERSION`), `None` for any other.
+    pub fn version(document: &Value) -> Option<u64> {
+        let v = document.get("v").and_then(Value::as_f64)?;
+        [1, DEVICES_VERSION]
+            .into_iter()
+            .find(|version| *version as f64 == v)
+    }
+
+    /// The file's content: `{ v: 2, devices: [...] }`.
     pub fn document(&self) -> Value {
         let mut document = Map::new();
-        document.insert("v".into(), 1.into());
+        document.insert("v".into(), DEVICES_VERSION.into());
         document.insert("devices".into(), Value::Array(self.records()));
         document.into()
     }
@@ -931,6 +949,12 @@ mod tests {
         );
         assert_eq!(devices.get("no-desktop").unwrap().grants.len(), 6);
         assert_eq!(devices.get("self").unwrap().grants, ["device-self"]);
+        // Version 2 is read as stored: the same 7 are a person's `pairing-admin` switch turned off, kept off.
+        let current = MemoryDevices::from_json(&json!({"v": 2, "devices": [
+            record("chosen", json!(LEGACY_DEFAULT_GRANTS)),
+        ]}));
+        assert_eq!(current.get("chosen").unwrap().grants, LEGACY_DEFAULT_GRANTS);
+        assert_eq!(Book::default().document()["v"], json!(DEVICES_VERSION));
     }
 
     #[test]

@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import { copyFileSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -74,6 +74,32 @@ describe("WebDevices", () => {
 		const devices = await store();
 		expect(devices.get(legacy.record.deviceId)?.grants).toEqual([...WEB_PERMISSIONS]);
 		expect(devices.get(narrow.record.deviceId)?.grants).toEqual(["workspace", "device-self"]);
+	});
+
+	it("migrates the old 7 once: pairing-admin a person turns off stays off when the file is read again (item 216, B1)", async () => {
+		const seven = WEB_PERMISSIONS.filter(permission => permission !== "pairing-admin");
+		const legacy = seededDevice({ grants: seven });
+		writeWebDevices(dir, [legacy.record]);
+		const devices = await store();
+		expect(devices.get(legacy.record.deviceId)?.grants).toEqual([...WEB_PERMISSIONS]);
+		expect(devices.setGrants(legacy.record.deviceId, seven)).toBe(true);
+		await devices.flush();
+		expect(fileOf()).toMatchObject({ v: 2, devices: [{ grants: seven }] });
+		// A fresh load of that file (the core keeps one store per folder, so a copy plays the next launch).
+		const next = mkdtempSync(join(tmpdir(), "web-devices-next-"));
+		try {
+			copyFileSync(join(dir, "web-devices.json"), join(next, "web-devices.json"));
+			const reloaded = await store(next);
+			expect(reloaded.get(legacy.record.deviceId)?.grants).toEqual(seven);
+			await reloaded.flush();
+			expect(fileOf(next)).toMatchObject({ v: 2, devices: [{ grants: seven }] });
+		} finally {
+			for (const last of opened.splice(opened.length - 1)) {
+				await last.flush();
+				last.close();
+			}
+			rmSync(next, { recursive: true, force: true });
+		}
 	});
 
 	it("revoking deletes the record and tells the listeners once, however often the core answers", async () => {

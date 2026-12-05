@@ -955,9 +955,16 @@ pub fn detect_direct_api(provider: DirectApiProvider) -> InstalledBackendInfo {
     detect_direct_api_in(provider, |key| std::env::var(key).ok())
 }
 
-/// Host control is selected per lane, never by the shell that started Momo.
+/// Host control is selected per lane, never by the shell that started Momo. `MOMO_CONTROL_OFF` is the marker Momo
+/// 0.7.8 and older set for a hosted session (item 216 removed it): an inherited one is dropped too, so an older `momo`
+/// binary on PATH never reads it as a refusal.
 pub(crate) fn clear_control_locators(cmd: &mut Command) {
-    for key in ["MOMO_CONTROL_DIR", "MOMO_SOCKET", "MOMO_CLI_COMMAND"] {
+    for key in [
+        "MOMO_CONTROL_DIR",
+        "MOMO_SOCKET",
+        "MOMO_CONTROL_OFF",
+        "MOMO_CLI_COMMAND",
+    ] {
         cmd.env_remove(key);
     }
 }
@@ -1801,6 +1808,26 @@ mod tests {
     use std::fs;
 
     use super::*;
+
+    #[test]
+    fn clear_control_locators_drops_inherited_locators_and_the_old_control_off_marker() {
+        let mut cmd = tokio::process::Command::new("true");
+        clear_control_locators(&mut cmd);
+        let removed: Vec<String> = cmd
+            .as_std()
+            .get_envs()
+            .filter(|(_, value)| value.is_none())
+            .map(|(key, _)| key.to_string_lossy().into_owned())
+            .collect();
+        for key in [
+            "MOMO_CONTROL_DIR",
+            "MOMO_SOCKET",
+            "MOMO_CONTROL_OFF",
+            "MOMO_CLI_COMMAND",
+        ] {
+            assert!(removed.iter().any(|k| k == key), "{key}: {removed:?}");
+        }
+    }
 
     /// A probe started from a process without a console (the core) used to open a console window the person saw. The
     /// child reports whether its console window shows and which processes share its console; with `CREATE_NO_WINDOW`
