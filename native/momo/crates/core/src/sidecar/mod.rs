@@ -49,7 +49,7 @@ mod stream;
 mod suggest;
 mod suggest_kept;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 mod thinking;
 mod wsl_boundary;
 mod wsl_lane;

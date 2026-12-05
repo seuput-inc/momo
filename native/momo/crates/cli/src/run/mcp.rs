@@ -1,0 +1,235 @@
+//! The stdio reader stays responsive while independent, cancellable control connections wait for tools.
+use super::*;
+use std::io::{self, BufRead};
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
+use tokio::sync::mpsc;
+use tokio::task::JoinSet;
+
+// Match the host control server's default per-client in-flight limit.
+const MAX_PENDING: usize = 16;
+
+pub(super) fn serve(io: &mut Io) -> Result<(), String> {
+    if !io.env.contains_key("MOMO_SESSION_LEASE") {
+        return Err("Momo MCP requires a running Momo session.".into());
+    }
+    let (endpoint, hello) = session_hello(None, None, io).map_err(|why| why.message)?;
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|e| e.to_string())?;
+    // Authenticate before advertising any MCP capabilities. Each tool connection authenticates again.
+    drop(runtime.block_on(session(&endpoint.path, &hello))?);
+    let (send, input) = mpsc::channel(MAX_PENDING);
+    std::thread::scope(|scope| {
+        let stdin = &mut *io.stdin;
+        let reader = scope.spawn(move || -> Result<(), String> {
+            let mut input = io::BufReader::new(stdin);
+            loop {
+                let mut line = Vec::new();
+                let n = (&mut input)
+                    .take((MAX_FRAME_BYTES + 1) as u64)
+                    .read_until(b'\n', &mut line)
+                    .map_err(|e| e.to_string())?;
+                if n == 0 {
+                    return Ok(());
+                }
+                if n > MAX_FRAME_BYTES {
+                    return Err("MCP request exceeds the frame limit.".into());
+                }
+                if send.blocking_send(line).is_err() {
+                    return Ok(());
+                }
+            }
+        });
+        runtime.block_on(dispatch(input, io.stdout, &endpoint.path, &hello))?;
+        reader.join().map_err(|_| "MCP input reader stopped.")?
+    })
+}
+
+type RpcResult = Result<Value, (i32, String)>;
+
+fn respond(output: &mut dyn Write, id: &Value, result: RpcResult) -> Result<(), String> {
+    let frame = match result {
+        Ok(value) => json!({"jsonrpc":"2.0","id":id,"result":value}),
+        Err((code, message)) => {
+            json!({"jsonrpc":"2.0","id":id,"error":{"code":code,"message":message}})
+        }
+    };
+    writeln!(output, "{frame}")
+        .and_then(|()| output.flush())
+        .map_err(|e| e.to_string())
+}
+
+async fn dispatch(
+    mut input: mpsc::Receiver<Vec<u8>>,
+    output: &mut dyn Write,
+    path: &str,
+    hello: &Frame,
+) -> Result<(), String> {
+    let mut calls: JoinSet<(Value, RpcResult)> = JoinSet::new();
+    let mut pending = HashMap::<String, tokio::task::AbortHandle>::new();
+    let mut closing = false;
+    let grace = tokio::time::sleep(std::time::Duration::ZERO);
+    tokio::pin!(grace);
+    loop {
+        let line = tokio::select! {
+            completed = calls.join_next_with_id(), if !calls.is_empty() => {
+                if let Some(Ok((task, (id, result)))) = completed {
+                    let key = id.to_string();
+                    if pending.get(&key).is_some_and(|handle| handle.id() == task) {
+                        pending.remove(&key);
+                        respond(output, &id, result)?;
+                    }
+                }
+                if closing && calls.is_empty() { return Ok(()); }
+                continue;
+            }
+            line = input.recv(), if !closing => match line {
+                Some(line) => line,
+                None if calls.is_empty() => return Ok(()),
+                None => {
+                    // A piped batch can close stdin before reading its replies. Flush ready work, then
+                    // drop remaining control connections so a disconnected client cannot strand a wait.
+                    closing = true;
+                    grace.as_mut().reset(tokio::time::Instant::now() + std::time::Duration::from_secs(1));
+                    continue;
+                }
+            },
+            () = &mut grace, if closing => return Ok(()),
+        };
+        let Ok(req) = serde_json::from_slice::<Value>(&line) else {
+            respond(output, &Value::Null, Err((-32700, "Parse error".into())))?;
+            continue;
+        };
+        let method = req["method"].as_str().unwrap_or("");
+        let Some(id) = req.get("id") else {
+            if method == "notifications/cancelled"
+                && let Some(key) = req["params"].get("requestId")
+                && let Some(handle) = pending.remove(&key.to_string())
+            {
+                handle.abort();
+            }
+            continue;
+        };
+        let result = match method {
+            "initialize" => {
+                let version = req["params"]["protocolVersion"]
+                    .as_str()
+                    .filter(|v| {
+                        matches!(
+                            *v,
+                            "2024-11-05" | "2025-03-26" | "2025-06-18" | "2025-11-25"
+                        )
+                    })
+                    .unwrap_or("2025-11-25");
+                Ok(
+                    json!({"protocolVersion":version,"capabilities":{"tools":{}},"serverInfo":{"name":"momo","version":env!("CARGO_PKG_VERSION")}}),
+                )
+            }
+            "ping" => Ok(json!({})),
+            "tools/list" | "tools/call" => {
+                let key = id.to_string();
+                if pending.contains_key(&key) {
+                    Err((-32600, "Request ID already in use.".into()))
+                } else if pending.len() >= MAX_PENDING {
+                    Err((-32000, "Too many concurrent Momo tool requests.".into()))
+                } else {
+                    let (path, hello, id) = (path.to_owned(), hello.clone(), id.clone());
+                    let task = calls.spawn(async move {
+                        let result = tool(&path, hello, &req).await.map_err(|why| (-32000, why));
+                        (id, result)
+                    });
+                    pending.insert(key, task);
+                    continue;
+                }
+            }
+            _ => Err((-32601, format!("Unknown MCP method {method}"))),
+        };
+        respond(output, id, result)?;
+    }
+}
+
+#[cfg(unix)]
+async fn connect(path: &str) -> io::Result<impl AsyncRead + AsyncWrite + Unpin> {
+    tokio::net::UnixStream::connect(path).await
+}
+
+#[cfg(windows)]
+async fn connect(path: &str) -> io::Result<impl AsyncRead + AsyncWrite + Unpin> {
+    use std::time::{Duration, Instant};
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        match tokio::net::windows::named_pipe::ClientOptions::new().open(path) {
+            Err(e) if e.raw_os_error() == Some(231) && Instant::now() < deadline => {
+                tokio::time::sleep(Duration::from_millis(20)).await
+            }
+            result => return result,
+        }
+    }
+}
+
+async fn session(
+    path: &str,
+    hello: &Frame,
+) -> Result<BufReader<impl AsyncRead + AsyncWrite + Unpin>, String> {
+    let mut stream = BufReader::new(connect(path).await.map_err(|e| e.to_string())?);
+    exchange(&mut stream, 1, Value::Object(hello.clone())).await?;
+    Ok(stream)
+}
+
+async fn tool(path: &str, hello: Frame, req: &Value) -> Result<Value, String> {
+    let mut stream = session(path, &hello).await?;
+    if req["method"] == "tools/list" {
+        let tools = exchange(&mut stream, 2, json!({"method":"hostTools"})).await?;
+        return Ok(json!({"tools":tools}));
+    }
+    let params = &req["params"];
+    let query = json!({
+        "method": "tool",
+        "tool": params["name"],
+        "args": params.get("arguments").cloned().unwrap_or_else(|| json!({})),
+    });
+    let result = exchange(&mut stream, 2, query).await?;
+    Ok(
+        json!({"content":[{"type":"text","text":result["text"].as_str().unwrap_or_default()}],"isError":result["isError"].as_bool().unwrap_or(false)}),
+    )
+}
+
+async fn exchange<S: AsyncRead + AsyncWrite + Unpin>(
+    stream: &mut BufReader<S>,
+    id: u64,
+    mut frame: Value,
+) -> Result<Value, String> {
+    frame["id"] = json!(id);
+    let mut bytes = serde_json::to_vec(&frame).map_err(|e| e.to_string())?;
+    bytes.push(b'\n');
+    stream
+        .get_mut()
+        .write_all(&bytes)
+        .await
+        .map_err(|e| e.to_string())?;
+    let mut line = Vec::new();
+    let n = stream
+        .take((3 * MAX_FRAME_BYTES + 1) as u64)
+        .read_until(b'\n', &mut line)
+        .await
+        .map_err(|e| e.to_string())?;
+    // The control protocol caps UTF-16 units. One BMP scalar can occupy three wire bytes.
+    if n == 0
+        || !line.ends_with(b"\n")
+        || crate::json::utf16_units(&line[..n - 1]) > MAX_FRAME_BYTES
+    {
+        return Err("Momo connection ended or exceeded the frame limit.".into());
+    }
+    let mut result = crate::json::parse(&line).ok_or("Invalid Momo reply.")?;
+    if result["id"] != id {
+        return Err("Unexpected Momo reply ID.".into());
+    }
+    if result["ok"] != true {
+        return Err(result["error"]["message"]
+            .as_str()
+            .unwrap_or("Momo connection ended.")
+            .into());
+    }
+    Ok(result["result"].take())
+}

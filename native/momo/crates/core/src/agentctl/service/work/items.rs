@@ -25,11 +25,12 @@ use super::super::AgentControl;
 use super::super::fail::{Fail, R, fail};
 use super::super::host::HostState;
 use super::super::types::{ControlTab, ItemArgs, TabStatus};
+use super::super::util::Flight;
 use super::bots::new_id;
 use crate::agentctl::journal::bots::BotRecord;
 use crate::agentctl::journal::items::{
-    DECISIONS_MAX, ItemDecision, ItemLink, ItemQuestion, ItemRecord, ItemWait, STATUSES, is_open,
-    parse_iso,
+    DECISIONS_MAX, ItemDecision, ItemLink, ItemQuestion, ItemRecord, ItemWait, ItemWork, STATUSES,
+    is_open, parse_iso,
 };
 use crate::agentctl::rules::mail::{Mail, MailKind, mail_text};
 use crate::aimemory::value::iso;
@@ -939,78 +940,149 @@ impl AgentControl {
         ))
     }
 
-    pub(in crate::agentctl::service) fn stop_revoked_worker(&self, item: &ItemRecord) {
-        let Some(work) = item
-            .work
-            .as_ref()
-            .filter(|w| w.revoked && !w.released && w.device.is_none())
-        else {
-            return;
-        };
-        let state = self.host.state();
-        if let Some(tab) = state.tabs.iter().find(|tab| {
+    pub(in crate::agentctl::service) fn release_revoked_worker(&self, id: &str, generation: u64) {
+        let mut store = self.items();
+        if let Some(mut work) = store.get(id).and_then(|item| item.work.clone())
+            && work.generation == generation
+            && work.revoked
+            && !work.released
+        {
+            work.released = true;
+            if let Err(error) = store.commit_work(id, work) {
+                eprintln!("[items] worker release not saved: {error}");
+            }
+        }
+    }
+
+    fn local_worker_tab<'a>(state: &'a HostState, work: &ItemWork) -> Option<&'a ControlTab> {
+        state.tabs.iter().find(|tab| {
             tab.device.is_none()
                 && !tab.viewing
-                && (work.accepted_tab.as_ref() == Some(&tab.tab_id)
+                && (work
+                    .accepted_tab
+                    .as_ref()
+                    .is_some_and(|id| id == &tab.tab_id || tab.former_ids.contains(id))
                     || work
                         .session
                         .as_ref()
                         .is_some_and(|path| tab.session_path.as_ref() == Some(path)))
-        }) {
-            let Some(lane) = tab.lane_tab.clone() else {
-                return;
-            };
-            let generation = work.generation;
-            let session = work.session.clone();
-            let tag = tab.process_tag.clone().filter(|tag| {
-                work.process_tag
-                    .as_ref()
-                    .is_none_or(|expected| tag == expected)
-            });
-            let id = item.id.clone();
-            if !self.mem().item_stops.insert((id.clone(), generation)) {
-                return;
+        })
+    }
+
+    pub(in crate::agentctl::service) fn stop_revoked_worker(
+        &self,
+        item: &ItemRecord,
+    ) -> Option<Flight<()>> {
+        let work = item
+            .work
+            .as_ref()
+            .filter(|w| w.revoked && !w.released && w.device.is_none())?;
+        let key = (item.id.clone(), work.generation);
+        let flight = {
+            let mut mem = self.mem();
+            if let Some(started) = mem.item_stops.get(&key) {
+                return Some(started.clone());
             }
-            let ctl = self.clone();
-            let tab_id = tab.tab_id.clone();
-            tokio::spawn(async move {
-                let receipt =
-                    crate::sidecar::revoke_item_worker(&lane, &id, generation, session.clone())
-                        .await;
-                let stopped = if let (Some(receipt), Some(tag)) = (receipt, tag) {
-                    tokio::time::timeout(std::time::Duration::from_secs(35), async {
-                        let ended = ctl.host.ask::<bool>(
-                            "endWorkerProcesses",
-                            json!({"tab":tab_id,"lane":lane,"tag":tag,"session":session}),
-                        );
-                        let (exited, groups, ended) =
-                            tokio::join!(receipt, crate::procs::stop_worker_groups(&tag), ended);
-                        // Check after the adapter has exited: it could have started its last tool during cleanup.
-                        exited == Ok(true)
-                            && groups
-                            && ended.unwrap_or(false)
-                            && crate::procs::finish_closed_worker(&tag).await
-                    })
+            if mem.item_opens.contains_key(&item.id) && work.accepted_tab.is_none() {
+                return None;
+            }
+            let flight = Flight::new();
+            mem.item_stops.insert(key.clone(), flight.clone());
+            flight
+        };
+        let ctl = self.clone();
+        let work = work.clone();
+        let stopped = flight.clone();
+        tokio::spawn(async move {
+            let _guard = stopped.guard();
+            let confirmed = tokio::time::timeout(
+                std::time::Duration::from_secs(35),
+                ctl.confirm_worker_exit(&key.0, &work),
+            )
+            .await
+                == Ok(true);
+            if confirmed {
+                ctl.release_revoked_worker(&key.0, key.1);
+            }
+            ctl.mem().item_stops.remove(&key);
+            stopped.settle(());
+        });
+        Some(flight)
+    }
+
+    async fn confirm_worker_exit(&self, id: &str, work: &ItemWork) -> bool {
+        let state = self.host.state();
+        let observed = Self::local_worker_tab(&state, work);
+        let tab_tag = observed.and_then(|tab| tab.process_tag.as_ref());
+        if let (Some(current), Some(saved)) = (tab_tag, &work.process_tag)
+            && current != saved
+        {
+            return false;
+        }
+        let tag = tab_tag.or(work.process_tag.as_ref());
+        let dormant = |tab: &ControlTab| {
+            matches!(tab.status, TabStatus::Asleep | TabStatus::Exited)
+                && !tab
+                    .lane_tab
+                    .as_deref()
+                    .is_some_and(crate::sidecar::has_live_lane)
+        };
+        let Some(tab) = observed.filter(|tab| !dormant(tab)) else {
+            // A close may still be reaping its root, or a restored tab may never have opened a lane.
+            if self.mem().item_opens.contains_key(id) {
+                return false;
+            }
+            let tab_id = observed.map(|t| &t.tab_id).or(work.accepted_tab.as_ref());
+            if let Some(tab_id) = tab_id
+                && self
+                    .host
+                    .ask::<()>("exited", json!({"tabId":tab_id,"session":work.session}))
                     .await
-                    .unwrap_or(false)
-                } else {
-                    false
-                };
-                if stopped {
-                    let mut items = ctl.items();
-                    if let Some(mut work) = items.get(&id).and_then(|item| item.work.clone())
-                        && work.generation == generation
-                        && work.revoked
-                        && !work.released
-                    {
-                        work.released = true;
-                        if let Err(error) = items.commit_work(&id, work) {
-                            eprintln!("[items] worker termination not saved: {error}");
-                        }
-                    }
-                }
-                ctl.mem().item_stops.remove(&(id, generation));
+                    .is_err()
+            {
+                return false;
+            }
+            if !Self::finish_worker_tag(tag.map(String::as_str)).await {
+                return false;
+            }
+            return Self::local_worker_tab(&self.host.state(), work).is_none_or(|now| {
+                observed.is_some_and(|old| {
+                    old.tab_id == now.tab_id
+                        && old.session_path == now.session_path
+                        && old.process_tag == now.process_tag
+                        && dormant(now)
+                })
             });
+        };
+        let Some(lane) = &tab.lane_tab else {
+            return false;
+        };
+        let Some(receipt) =
+            crate::sidecar::revoke_item_worker(lane, id, work.generation, work.session.clone())
+                .await
+        else {
+            return false;
+        };
+        let Some(tag) = tag else {
+            return receipt.await == Ok(true);
+        };
+        let ended = self.host.ask::<bool>(
+            "endWorkerProcesses",
+            json!({"tab":tab.tab_id,"lane":lane,"tag":tag,"session":work.session}),
+        );
+        let (exited, groups, ended) =
+            tokio::join!(receipt, crate::procs::stop_worker_groups(tag), ended);
+        exited == Ok(true)
+            && groups
+            && ended.unwrap_or(false)
+            && crate::procs::finish_closed_worker(tag).await
+    }
+
+    // Older assignments have no tag. Their root exit is confirmed by the caller.
+    pub(in crate::agentctl::service) async fn finish_worker_tag(tag: Option<&str>) -> bool {
+        match tag {
+            Some(tag) => crate::procs::finish_closed_worker(tag).await,
+            None => true,
         }
     }
 

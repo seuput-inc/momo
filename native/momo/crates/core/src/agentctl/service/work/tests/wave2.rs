@@ -357,6 +357,143 @@ async fn a_late_result_after_the_owner_stopped_the_item_leaves_it_stopped() {
     );
 }
 
+async fn prior_worker(root: &Scratch, tag: Option<&str>) -> (AgentControl, Asked, String) {
+    let receiver = Receiver::default();
+    let opener = opener(receiver.clone(), Arc::default());
+    let (control, asked, _) = ada(root, Mails::default(), move |method, args| {
+        if method == "endWorkerProcesses" {
+            return Some(json!(true));
+        }
+        opener(method, args)
+    })
+    .await;
+    *receiver.lock().unwrap() = Some(control.clone());
+    let id = add(&control, "Replace this worker", None).await;
+    let work = serde_json::from_value(json!({
+        "generation":1,"requestedBy":"/s/bot.jsonl","acceptedTab":"old-worker","session":"/s/old.jsonl",
+        "effectKey":"old-effect","processTag":tag
+    })).unwrap();
+    control.items().commit_work(&id, work).unwrap();
+    (control, asked, id)
+}
+
+async fn assert_reassigned(control: &AgentControl, asked: &Asked, id: &str) {
+    let (args, call) = open("#1", "replacement");
+    let result = control.run("bot1", "momo_session_open", args, call).await;
+    assert!(!result.is_error, "{}", result.text);
+    assert_eq!(
+        control
+            .items()
+            .get(id)
+            .unwrap()
+            .work
+            .as_ref()
+            .unwrap()
+            .generation,
+        2
+    );
+    assert_eq!(count(asked, "spawn", None), 1);
+}
+
+#[tokio::test]
+async fn cancelling_a_sleeping_worker_reassigns_on_the_first_request_using_its_saved_tag() {
+    let root = Scratch::new();
+    let tag = crate::hex(&[115; 16]);
+    let (control, asked, id) = prior_worker(&root, Some(&tag)).await;
+    // Normal host setup registers the journal owner before opening a lane. Do the same for this test port.
+    use crate::agentctl::service::{INSTANCES, lock};
+    let port = control.host.port().id();
+    lock(&INSTANCES).insert(port, control.clone());
+    crate::sidecar::tests::with_sleeping_item_worker(&root.0.join("items.json"), async |lane| {
+        let mut world = bot_world(&control.bot_named("Ada").unwrap().folder);
+        world["tabs"].as_array_mut().unwrap().push(tab(
+            "old-worker",
+            json!({
+                "sessionPath":"/s/old.jsonl","laneTab":lane,"status":"asleep"
+            }),
+        ));
+        crate::ports::apply_state(control.host.port(), 2, &world.to_string()).unwrap();
+        for status in ["canceled", "planned"] {
+            control
+                .bots_command(json!({"action":"item","id":id,"status":status}))
+                .await
+                .unwrap();
+        }
+        assert_reassigned(&control, &asked, &id).await;
+        assert!(
+            asked
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|(method, args)| method == "endWorkerProcesses" && args["tag"] == tag)
+        );
+    })
+    .await;
+    lock(&INSTANCES).remove(&port);
+    control.host.port().close();
+}
+
+#[tokio::test]
+async fn a_restored_sleeping_tab_that_has_never_opened_its_lane_can_be_reassigned() {
+    let root = Scratch::new();
+    let (control, asked, id) = prior_worker(&root, None).await;
+    let mut world = bot_world(&control.bot_named("Ada").unwrap().folder);
+    world["tabs"].as_array_mut().unwrap().push(tab(
+        "old-worker",
+        json!({
+            "sessionPath":"/s/old.jsonl","laneTab":"not-started","status":"asleep"
+        }),
+    ));
+    crate::ports::apply_state(control.host.port(), 2, &world.to_string()).unwrap();
+    for status in ["canceled", "planned"] {
+        control
+            .bots_command(json!({"action":"item","id":id,"status":status}))
+            .await
+            .unwrap();
+    }
+    assert_reassigned(&control, &asked, &id).await;
+    control.host.port().close();
+}
+
+#[tokio::test]
+async fn a_legacy_worker_close_without_a_tag_releases_after_the_host_confirms_exit() {
+    let root = Scratch::new();
+    let (control, asked, id) = prior_worker(&root, None).await;
+    let release = serde_json::from_value(json!({"path":"/s/old.jsonl"})).unwrap();
+    control
+        .released("old-worker", Some(&release))
+        .unwrap()
+        .await
+        .unwrap();
+    assert!(
+        control
+            .items()
+            .get(&id)
+            .unwrap()
+            .work
+            .as_ref()
+            .unwrap()
+            .released
+    );
+    assert_eq!(count(&asked, "exited", None), 1);
+    assert_reassigned(&control, &asked, &id).await;
+    control.host.port().close();
+}
+
+#[tokio::test]
+async fn a_deleted_worker_without_a_live_tab_reassigns_with_and_without_a_saved_tag() {
+    let tag = crate::hex(&[116; 16]);
+    for saved in [Some(tag.as_str()), None] {
+        let root = Scratch::new();
+        let (control, asked, id) = prior_worker(&root, saved).await;
+        let mut world = bot_world(&control.bot_named("Ada").unwrap().folder);
+        world["deleted"] = json!({"byPath":[{"path":"/s/old.jsonl","at":10.0}]});
+        crate::ports::apply_state(control.host.port(), 2, &world.to_string()).unwrap();
+        assert_reassigned(&control, &asked, &id).await;
+        control.host.port().close();
+    }
+}
+
 #[tokio::test]
 async fn a_usage_limit_wait_survives_a_restart_without_a_second_start() {
     let root = Scratch::new();

@@ -299,6 +299,7 @@ export interface AgentControlHostDeps {
 		| "windowsShowingTab"
 		| "sessionOwner"
 		| "whenTabExited"
+		| "whenSessionExited"
 		| "routeAsk"
 		| "delegatedPrompt"
 	>;
@@ -1746,7 +1747,11 @@ export class AgentControlRuntime {
 				const win = deps.pool.windowOfTab(event.tabId) ?? this.#win(callerTabId);
 				if (win && !win.isDestroyed()) win.webContents.send(AGENT_CONTROL_VIEW, event);
 			},
-			exited: tabId => deps.pool.whenTabExited(tabId),
+			exited: async (tabId, session) => {
+				await deps.pool.whenTabExited(tabId);
+				// The core bounds this operation. A reopen timeout is not proof the old worker exited.
+				if (session) await deps.pool.whenSessionExited(session, undefined, 0);
+			},
 			notify: (callerTabId, title, body) => {
 				const win = this.#win(callerTabId);
 				if (win && !win.isDestroyed()) deps.notify(win, callerTabId, title, body);

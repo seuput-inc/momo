@@ -942,6 +942,23 @@ fn no_queue() -> Value {
 
 // ---- tests --------------------------------------------------------------------------------------------------------
 
+/// Register a restored worker's real lane without starting a provider process.
+pub(crate) async fn with_sleeping_item_worker(
+    file: &std::path::Path,
+    exercise: impl AsyncFnOnce(&str),
+) {
+    let mut rig = Rig::new("sleeping-item", "ok").await;
+    let seq = rig.seq();
+    let mut params = rig.open_params(seq, no_queue());
+    params["itemWorkerTab"] = json!("old-worker");
+    params["itemsFile"] = json!(file);
+    params["sessionPath"] = json!("/s/old.jsonl");
+    let _opened = rig.post("sidecar.open", params);
+    rig.tab_call("sidecar.sleep", json!({})).await.unwrap();
+    exercise(&rig.tab).await;
+    finish(rig).await;
+}
+
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
 #[tokio::test]
 async fn revoked_item_lane_ends_its_worker_and_child_only_for_the_matching_generation() {

@@ -561,20 +561,12 @@ impl AgentControl {
             let request = crate::agentctl::service::ITEM_OPEN_REQUEST
                 .try_with(Clone::clone)
                 .ok();
-            let reserved = {
+            let retiring = {
                 let mut store = self.items();
-                let item = store
+                if let Some(item) = store
                     .get(id)
                     .filter(|item| item.bot == bot && item.is_open())
-                    .ok_or_else(|| {
-                        Fail::Tool("No open item with that address on this board.".into())
-                    })?;
-                // A predecessor not done holds the start (Orca's task-store `pending` until every dep completed).
-                if let Some(why) = crate::agentctl::service::work::waits_for(&store, item) {
-                    return fail(why);
-                }
-                let current = item.work.as_ref();
-                if let Some(work) = current.filter(|w| !w.released)
+                    && let Some(work) = item.work.as_ref().filter(|w| !w.released)
                     && (work.revoked
                         || work.session.as_deref().is_some_and(|path| {
                             self.host
@@ -588,10 +580,32 @@ impl AgentControl {
                     if !work.revoked {
                         work.revoked = true;
                         store.commit_work(id, work.clone()).map_err(Fail::Tool)?;
-                        item.work = Some(work.clone());
+                        item.work = Some(work);
                     }
-                    drop(store);
-                    self.stop_revoked_worker(&item);
+                    Some(item)
+                } else {
+                    None
+                }
+            };
+            if let Some(item) = retiring
+                && let Some(stop) = self.stop_revoked_worker(&item)
+            {
+                stop.wait().await;
+            }
+            let reserved = {
+                let mut store = self.items();
+                let item = store
+                    .get(id)
+                    .filter(|item| item.bot == bot && item.is_open())
+                    .ok_or_else(|| {
+                        Fail::Tool("No open item with that address on this board.".into())
+                    })?;
+                // A predecessor not done holds the start (Orca's task-store `pending` until every dep completed).
+                if let Some(why) = crate::agentctl::service::work::waits_for(&store, item) {
+                    return fail(why);
+                }
+                let current = item.work.as_ref();
+                if let Some(work) = current.filter(|w| w.revoked && !w.released) {
                     return fail(work.receipt(id));
                 }
                 if let Some((incoming, _)) = &request

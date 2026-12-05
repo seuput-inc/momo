@@ -474,7 +474,7 @@ export interface AgentControlHost {
 	 */
 	release(callerTabId: string, tabId: string, expectedTurn?: AutoCloseTurn): Promise<boolean>;
 	/** Resolves once the omp of a tab the window closed has exited (at once when none is exiting, and for a paired device's tab). */
-	exited(tabId: string): Promise<void>;
+	exited(tabId: string, session?: string): Promise<void>;
 	notify(callerTabId: string, title: string, body: string): void;
 	/** A confirmation card on the calling tab; resolves false on refusal, dismissal or failure. */
 	confirm(callerTabId: string, title: string, message: string): Promise<boolean>;
@@ -1435,7 +1435,8 @@ export class AgentControl {
 				tabId: string;
 				expectedTurn?: AutoCloseTurn;
 			}) => coded(() => host.release(callerTabId, tabId, expectedTurn)),
-			exited: ({ tabId }: { tabId: string }) => coded(async () => (await host.exited(tabId)) ?? null),
+			exited: ({ tabId, session }: { tabId: string; session?: string }) =>
+				coded(async () => (await host.exited(tabId, session)) ?? null),
 			markAnswered: ({ tabId, byTitle }: { tabId: string; byTitle: string }) =>
 				coded(async () => (await host.markAnswered(tabId, byTitle)) ?? null),
 			deleteSession: ({ callerTabId, tabId }: { callerTabId: string; tabId: string }) =>

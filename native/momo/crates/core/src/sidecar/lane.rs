@@ -1790,43 +1790,43 @@ impl Lane {
                         ) == Some((item.clone(), generation))
                     })
                 {
-                    let proof = self.running.as_ref().map(|r| r.confirmed_exit.clone());
-                    let native = self
-                        .agent
-                        .active
-                        .as_ref()
-                        .filter(|_| !self.agent.start_in_flight)
-                        .map(|active| Arc::clone(&active.session));
+                    let mut exits: Vec<_> = self.exiting.iter().map(|p| p.exited.clone()).collect();
+                    if let Some(running) = &self.running {
+                        exits.push(running.confirmed_exit.clone());
+                    }
+                    exits.extend(self.wsl_exit.clone());
+                    let starting = self.agent.start_in_flight;
+                    let native = self.agent.active.as_ref().map(|a| Arc::clone(&a.session));
                     self.command(Command::Kill);
-                    let (receipt, exited) = oneshot::channel();
+                    let (mut receipt, exited) = oneshot::channel();
                     let _ = reply.send(Some(exited));
-                    if let Some(mut proof) = proof {
-                        tokio::spawn(async move {
-                            let mut reply = receipt;
-                            tokio::select! {
-                                _ = reply.closed() => {}
-                                result = proof.wait_for(|gone| *gone) => {
-                                    let _ = reply.send(result.is_ok());
+                    tokio::spawn(async move {
+                        let confirmed = async {
+                            if starting {
+                                return false;
+                            }
+                            for mut exit in exits {
+                                if exit.wait_for(|gone| *gone).await.is_err() {
+                                    return false;
                                 }
                             }
-                        });
-                    } else if let Some(native) = native {
-                        tokio::spawn(async move {
-                            let mut reply = receipt;
-                            tokio::select! {
-                                _ = reply.closed() => {}
-                                gone = async {
-                                    let lifetime = native.lock().await.runtime_lifetime.clone()?;
-                                    while lifetime.strong_count() != 0 {
-                                        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-                                    }
-                                    Some(())
-                                } => { let _ = reply.send(gone.is_some()); }
+                            if let Some(native) = native {
+                                let Some(lifetime) = native.lock().await.runtime_lifetime.clone()
+                                else {
+                                    return false;
+                                };
+                                while lifetime.strong_count() != 0 {
+                                    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                                }
                             }
-                        });
-                    } else {
-                        let _ = receipt.send(false);
-                    }
+                            // A sleeping lane has no roots left to wait for. The caller still checks the tag.
+                            true
+                        };
+                        tokio::select! {
+                            _ = receipt.closed() => {}
+                            gone = confirmed => { let _ = receipt.send(gone); }
+                        }
+                    });
                 } else {
                     let _ = reply.send(None);
                 }

@@ -2041,7 +2041,8 @@ export class SidecarManager extends EventEmitter {
 
 	/** Detach this exact handle before cleanup so a new conversation cannot inherit its tag. */
 	async endWorkerProcesses(tag: string): Promise<boolean> {
-		if (this.#processes?.tag !== tag) return false;
+		if (!this.#processes) return true;
+		if (this.#processes.tag !== tag) return false;
 		await this.#closeProcesses();
 		return true;
 	}

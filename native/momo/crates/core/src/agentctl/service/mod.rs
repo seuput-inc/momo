@@ -158,7 +158,7 @@ pub struct Mem {
     pub calling: HashMap<String, Flight<ToolOutcome>>,
     pub item_opens: HashMap<String, Flight<()>>,
     /// One local termination attempt per worker generation.
-    pub item_stops: HashSet<(String, u64)>,
+    pub item_stops: HashMap<(String, u64), Flight<()>>,
     /// Sessions (`device\npath`) whose saved name `name_untitled` already looked up (`#namesSought`).
     pub names_sought: HashSet<String>,
     /// The turn in which each session (`sender\nreceiver`) sent its last mail: its `busySince` as main saw it then
@@ -645,7 +645,7 @@ impl AgentControl {
                     Some((id, generation, work.process_tag))
                 })
         };
-        let Some((id, generation, Some(tag))) = bound else {
+        let Some((id, generation, tag)) = bound else {
             return told;
         };
         let ctl = self.clone();
@@ -663,19 +663,9 @@ impl AgentControl {
                 .tabs
                 .iter()
                 .any(|t| t.device.is_none() && t.session_path.as_deref() == Some(&path))
-                && crate::procs::finish_closed_worker(&tag).await
+                && Self::finish_worker_tag(tag.as_deref()).await
             {
-                let mut store = ctl.items();
-                if let Some(mut work) = store.get(&id).and_then(|item| item.work.clone())
-                    && work.generation == generation
-                    && !work.released
-                    && work.revoked
-                {
-                    work.released = true;
-                    if let Err(error) = store.commit_work(&id, work) {
-                        eprintln!("[items] worker release not saved: {error}");
-                    }
-                }
+                ctl.release_revoked_worker(&id, generation);
             }
             if let Some(told) = told {
                 let _ = told.await;

@@ -484,7 +484,7 @@ fn add_momo_mcp(args: &mut Vec<String>, spec: &SessionSpec) {
     if let Some(cli) = crate::control::session::mcp_cli(spec) {
         let command = toml_basic_string(cli);
         let config = format!(
-            r#"mcp_servers.momo={{command={command},args=["mcp"],env_vars=["MOMO_SESSION_LEASE","MOMO_CONTROL_DIR","MOMO_SOCKET"]}}"#
+            r#"mcp_servers.momo={{command={command},args=["mcp"],tool_timeout_sec=3600,startup_timeout_sec=30,env_vars=["MOMO_SESSION_LEASE","MOMO_CONTROL_DIR","MOMO_SOCKET"]}}"#
         );
         args.extend(["-c".into(), config]);
     }

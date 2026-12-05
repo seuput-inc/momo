@@ -233,6 +233,7 @@ function setup(
 				return tabId ? { tabId, winId: win.webContents.id } : null;
 			},
 			whenTabExited: async () => {},
+			whenSessionExited: async () => {},
 			routeAsk: vi.fn(() => true),
 			delegatedPrompt: vi.fn(),
 		},

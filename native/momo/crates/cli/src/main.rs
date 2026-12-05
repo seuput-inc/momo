@@ -55,8 +55,7 @@ fn main() {
     let cwd = std::env::current_dir()
         .map(|dir| dir.display().to_string())
         .unwrap_or_default();
-    let (mut stdout, mut stderr, mut stdin) =
-        (io::stdout().lock(), io::stderr(), io::stdin().lock());
+    let (mut stdout, mut stderr, mut stdin) = (io::stdout().lock(), io::stderr(), io::stdin());
     let home = sys::home(&env);
     let code = run::run(
         &argv,

@@ -4189,6 +4189,8 @@ mod tests {
                 setting[1].contains("/momo tools/momo")
                     && setting[1].contains("MOMO_SESSION_LEASE")
             );
+            assert!(setting[1].contains("tool_timeout_sec=3600"));
+            assert!(setting[1].contains("startup_timeout_sec=30"));
             assert!(!setting[1].contains("fixture-lease"));
         }
     }
