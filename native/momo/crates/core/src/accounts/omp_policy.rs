@@ -8,35 +8,35 @@ use serde::Deserialize;
 use tempfile::NamedTempFile;
 use tokio::{io::AsyncReadExt, process::Command};
 
-pub(crate) const BEDROCK: &str = "amazon-bedrock";
+pub(super) const BEDROCK_PROVIDERS: [&str; 2] = ["amazon-bedrock", "bedrock-mantle"];
 
-// Only account-owned files count. For SQLite we ask for row presence, never credential data.
-pub(super) fn registered(dir: &Path) -> bool {
+// Each AWS-backed provider needs its own registration. Only account-owned files count;
+// SQLite returns row presence, never credential data.
+pub(super) fn unregistered(dir: &Path) -> Vec<&'static str> {
+    let mut missing = BEDROCK_PROVIDERS.to_vec();
     let regular = |path: &Path| fs::symlink_metadata(path).is_ok_and(|m| m.is_file());
     let models = ["models.yml", "models.yaml"].map(|name| dir.join(name));
     if let Some(file) = models
         .iter()
         .find(|file| fs::symlink_metadata(file).is_ok())
         && regular(file)
-        && fs::read_to_string(file)
+        && let Some(providers) = fs::read_to_string(file)
             .ok()
             .and_then(|s| crate::yaml::parse(&s).ok())
             .and_then(|doc| doc.as_mapping()?.get_mapping("providers"))
-            .is_some_and(|providers| providers.get_mapping(BEDROCK).is_some())
     {
-        return true;
+        missing.retain(|id| providers.get_mapping(*id).is_none());
     }
     let db = dir.join("agent.db");
-    if !regular(&db)
-        || ["agent.db-wal", "agent.db-shm", "agent.db-journal"]
-            .iter()
+    if !missing.is_empty() && regular(&db)
+        && !["agent.db-wal", "agent.db-shm", "agent.db-journal"].iter()
             .any(|name| fs::symlink_metadata(dir.join(name)).is_ok_and(|m| !m.is_file()))
+        && let Ok(db) = Connection::open_with_flags(db, OpenFlags::SQLITE_OPEN_READ_ONLY)
+        && let Ok(mut active) = db.prepare("SELECT EXISTS(SELECT 1 FROM auth_credentials WHERE provider = ?1 AND disabled_cause IS NULL)")
     {
-        return false;
+        missing.retain(|id| !active.query_row([id], |row| row.get::<_,bool>(0)).unwrap_or(false));
     }
-    Connection::open_with_flags(db, OpenFlags::SQLITE_OPEN_READ_ONLY)
-        .and_then(|db| db.query_row("SELECT EXISTS(SELECT 1 FROM auth_credentials WHERE provider = ?1 AND disabled_cause IS NULL)", [BEDROCK], |row| row.get(0)))
-        .unwrap_or(false)
+    missing
 }
 
 pub(crate) const GET: [&str; 4] = ["config", "get", "disabledProviders", "--json"];
@@ -100,7 +100,8 @@ pub(crate) async fn overlay(
     dir: &Path,
     mut probe: Command,
 ) -> Result<Option<NamedTempFile>, String> {
-    if registered(dir) {
+    let missing = unregistered(dir);
+    if missing.is_empty() {
         return Ok(None);
     }
     probe
@@ -143,8 +144,10 @@ pub(crate) async fn overlay(
         return Err(failure());
     };
     tree.mark_reaped();
-    if !providers.iter().any(|id| id == BEDROCK) {
-        providers.push(BEDROCK.into());
+    for provider in missing {
+        if !providers.iter().any(|id| id == provider) {
+            providers.push(provider.into());
+        }
     }
     let mut file = tempfile::Builder::new()
         .prefix("momo-omp-policy-")
@@ -170,19 +173,23 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let models = dir.path().join("models.yaml");
         fs::write(&models, "providers:\n  openai: {}\n").unwrap();
-        assert!(!registered(dir.path()));
-        fs::write(&models, "providers:\n  amazon-bedrock: {}\n").unwrap();
-        assert!(registered(dir.path()));
-        fs::remove_file(models).unwrap();
+        assert_eq!(
+            unregistered(dir.path()),
+            ["amazon-bedrock", "bedrock-mantle"]
+        );
+        fs::write(&models, "providers:\n  bedrock-mantle: {}\n").unwrap();
+        assert_eq!(unregistered(dir.path()), ["amazon-bedrock"]);
         let db = Connection::open(dir.path().join("agent.db")).unwrap();
         db.execute_batch("CREATE TABLE auth_credentials(provider TEXT, disabled_cause TEXT); INSERT INTO auth_credentials VALUES ('amazon-bedrock','signed out'), ('openai',NULL);").unwrap();
-        assert!(!registered(dir.path()));
+        assert_eq!(unregistered(dir.path()), ["amazon-bedrock"]);
         db.execute(
-            "UPDATE auth_credentials SET disabled_cause=NULL WHERE provider=?1",
-            [BEDROCK],
+            "UPDATE auth_credentials SET disabled_cause=NULL WHERE provider='amazon-bedrock'",
+            [],
         )
         .unwrap();
-        assert!(registered(dir.path()));
+        assert!(unregistered(dir.path()).is_empty());
+        fs::remove_file(models).unwrap();
+        assert_eq!(unregistered(dir.path()), ["bedrock-mantle"]);
     }
 
     #[test]
@@ -298,7 +305,9 @@ mod tests {
             let has = |provider: &str| rows.iter().any(|row| row["provider"] == provider);
             assert!(has("openai"));
             assert!(!has("openrouter"));
-            assert_eq!(has(BEDROCK), available);
+            for provider in ["amazon-bedrock", "bedrock-mantle"] {
+                assert_eq!(has(provider), available, "{provider}");
+            }
         }
         let mut child = command(&[
             "--mode",

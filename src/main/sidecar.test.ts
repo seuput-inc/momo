@@ -258,7 +258,7 @@ describe("SidecarManager", () => {
 			const argv: string[] = JSON.parse(await fs.readFile(logPath, "utf8"));
 			const launch = isolatedOmpArgs(argv);
 			expect(JSON.parse(await fs.readFile(argv.at(-1)!, "utf8"))).toEqual({
-				disabledProviders: ["openrouter", "amazon-bedrock"],
+				disabledProviders: ["openrouter", "amazon-bedrock", "bedrock-mantle"],
 			});
 			expect(launch).toEqual(["--mode", "rpc-ui", "--session", sessionPath]);
 		} finally {

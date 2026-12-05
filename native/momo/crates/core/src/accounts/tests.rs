@@ -5148,7 +5148,7 @@ fn a_stale_omp_session_cannot_publish_host_bedrock_to_an_unregistered_account() 
     let dir =
         PathBuf::from(&reg.resolve_session(&explicit.id).unwrap().isolated_env["OMP_AGENT_DIR"]);
     fs::write(dir.join("models.yml"), "providers:\n  amazon-bedrock: {}\n").unwrap();
-    let rows = ["openai", "amazon-bedrock"]
+    let rows = ["openai", "amazon-bedrock", "bedrock-mantle"]
         .map(|provider| {
             serde_json::from_value(json!({"provider":provider,"id":"fixture","name":"Fixture"}))
                 .unwrap()
@@ -5164,19 +5164,19 @@ fn a_stale_omp_session_cannot_publish_host_bedrock_to_an_unregistered_account() 
                 .unwrap()
         );
     }
-    let count = |reg: &AccountRegistry, id: &str| {
+    let providers = |reg: &AccountRegistry, id: &str| {
         reg.get_account(id)
             .unwrap()
             .cached_models
-            .iter()
-            .filter(|model| model.provider == "amazon-bedrock")
-            .count()
+            .into_iter()
+            .map(|model| model.provider)
+            .collect::<Vec<_>>()
     };
-    assert_eq!(count(&reg, &openai.id), 0);
-    assert_eq!(count(&reg, &explicit.id), 1);
+    assert_eq!(providers(&reg, &openai.id), ["openai"]);
+    assert_eq!(providers(&reg, &explicit.id), ["openai", "amazon-bedrock"]);
     fs::remove_file(dir.join("models.yml")).unwrap();
     let reopened = isolated_registry(temp.path());
-    assert_eq!(count(&reopened, &explicit.id), 0);
+    assert_eq!(providers(&reopened, &explicit.id), ["openai"]);
 }
 
 #[cfg(unix)]
@@ -5209,7 +5209,7 @@ esac"#,
         serde_json::from_slice(&fs::read(temp.path().join("policy.json")).unwrap()).unwrap();
     assert_eq!(
         policy,
-        json!({"disabledProviders":["openrouter","amazon-bedrock"]})
+        json!({"disabledProviders":["openrouter","amazon-bedrock","bedrock-mantle"]})
     );
     let path = fs::read_to_string(temp.path().join("policy-path")).unwrap();
     assert!(!std::path::Path::new(path.trim()).exists());

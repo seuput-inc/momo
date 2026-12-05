@@ -1257,7 +1257,7 @@ impl AccountRegistry {
         spec: &AccountStorageSpec,
         models: &mut Vec<AccountModelDescriptor>,
     ) -> bool {
-        use super::omp_policy::{BEDROCK, registered};
+        use super::omp_policy::{BEDROCK_PROVIDERS, unregistered};
         let AccountStorageSpec::OmpProfile {
             isolated: true,
             relative_dir: Some(rel),
@@ -1265,16 +1265,20 @@ impl AccountRegistry {
         else {
             return false;
         };
-        let bedrock = |model: &AccountModelDescriptor| {
-            model.provider == BEDROCK || model.sub_provider.as_deref() == Some(BEDROCK)
+        let matches = |model: &AccountModelDescriptor, provider: &str| {
+            model.provider == provider || model.sub_provider.as_deref() == Some(provider)
         };
-        if !models.iter().any(bedrock)
-            || resolve_isolated_dir_verified(&self.user_data, rel).is_ok_and(|dir| registered(&dir))
+        if !models
+            .iter()
+            .any(|model| BEDROCK_PROVIDERS.iter().any(|id| matches(model, id)))
         {
             return false;
         }
-        models.retain(|model| !bedrock(model));
-        true
+        let blocked = resolve_isolated_dir_verified(&self.user_data, rel)
+            .map_or_else(|_| BEDROCK_PROVIDERS.to_vec(), |dir| unregistered(&dir));
+        let before = models.len();
+        models.retain(|model| !blocked.iter().any(|id| matches(model, id)));
+        before != models.len()
     }
 
     fn codex_models(&self, account: &StoredAccount) -> Option<Vec<AccountModelDescriptor>> {
