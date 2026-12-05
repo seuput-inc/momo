@@ -732,7 +732,7 @@ describe("managed item receiver", () => {
 		// One that cannot be read is refused with no tab.
 		await expect(
 			call("host.item.open", { rtab: `item-${"b".repeat(32)}`, cwd: workDir, backend: { kind: "nonsense" } }),
-		).rejects.toThrow("unsupported_capability");
+		).rejects.toThrow("could not read the selected worker runtime");
 		expect(sidecars).toHaveLength(1);
 		// A re-open of the tab it already has is not refused when the account moves on later.
 		backend = claude;

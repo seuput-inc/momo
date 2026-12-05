@@ -571,7 +571,7 @@ async fn a_managed_item_worker_whose_backend_cannot_be_confirmed_is_refused_befo
     let refused = control.run("bot1", "momo_session_open", args, call).await;
     assert!(refused.is_error, "{}", refused.text);
     assert!(
-        refused.text.contains("unsupported_capability")
+        !refused.text.contains("unsupported_capability")
             && refused.text.contains("could not be confirmed"),
         "{}",
         refused.text
@@ -595,7 +595,7 @@ async fn a_managed_item_worker_whose_backend_moved_on_after_its_check_leaves_no_
     let (control, asked, _) = ada(&root, Mails::default(), move |method: &str, args: &Value| {
         if method == "spawn" && moving.load(Ordering::SeqCst) {
             return Some(json!({
-                "backendChanged": "unsupported_capability: the backend this worker would start on changed after its check, so nothing was opened. Ask again."
+                "backendChanged": "The selected worker runtime changed during startup. Retry the request."
             }));
         }
         inner(method, args)
@@ -608,7 +608,7 @@ async fn a_managed_item_worker_whose_backend_moved_on_after_its_check_leaves_no_
     let refused = control.run("bot1", "momo_session_open", args, call).await;
     assert!(refused.is_error, "{}", refused.text);
     assert!(
-        refused.text.contains("unsupported_capability") && refused.text.contains("changed"),
+        !refused.text.contains("unsupported_capability") && refused.text.contains("changed"),
         "{}",
         refused.text
     );

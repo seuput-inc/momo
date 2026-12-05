@@ -482,19 +482,13 @@ impl AgentControl {
                 Ok(None) | Err(_) => {
                     return Err(Fail::Other {
                         message: format!(
-                            "unsupported_capability: this request needs {} and the backend its worker would start on could not be confirmed{}, so nothing was opened.",
-                            required
-                                .0
-                                .iter()
-                                .map(|need| need.name())
-                                .collect::<Vec<_>>()
-                                .join(", "),
+                            "The worker runtime could not be confirmed{}. Check that the target computer has an enabled account.",
                             runs_on
                                 .as_deref()
                                 .map(|device| format!(" on the paired computer {device}"))
                                 .unwrap_or_default()
                         ),
-                        code: Some(CapabilityGap::CODE.to_owned()),
+                        code: Some("backend_unavailable".to_owned()),
                     });
                 }
             };
@@ -808,7 +802,7 @@ impl AgentControl {
                 }
                 return Err(Fail::Other {
                     message,
-                    code: Some(CapabilityGap::CODE.to_owned()),
+                    code: Some(code),
                 });
             }
             Err(error) => return Err(error),

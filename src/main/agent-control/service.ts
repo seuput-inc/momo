@@ -646,9 +646,7 @@ export class SessionFolderMissing extends Error {
  */
 export class BackendChanged extends Error {
 	constructor() {
-		super(
-			"unsupported_capability: the backend this worker would start on changed after its check, so nothing was opened. Ask again.",
-		);
+		super("The selected worker runtime changed during startup. Retry the request.");
 	}
 }
 
