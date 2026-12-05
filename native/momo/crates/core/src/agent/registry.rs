@@ -905,14 +905,16 @@ mod tests {
     }
 
     #[test]
-    fn live_instruction_updates_reach_omp_and_direct_apis_only() {
+    fn live_instruction_updates_reach_omp_antigravity_and_direct_apis() {
         use crate::agent::types::HarnessCapability::LiveInstructionUpdate;
         assert!(BackendId::Omp.supports(LiveInstructionUpdate));
         assert!(BackendId::DirectApi(DirectApiProvider::Anthropic).supports(LiveInstructionUpdate));
+        assert!(
+            BackendId::ProviderCli(ProviderCliKind::Antigravity).supports(LiveInstructionUpdate)
+        );
         for cli in [
             ProviderCliKind::ClaudeCode,
             ProviderCliKind::Codex,
-            ProviderCliKind::Antigravity,
             ProviderCliKind::GenericPty,
         ] {
             assert!(
