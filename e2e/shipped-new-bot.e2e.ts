@@ -281,7 +281,7 @@ if (shots) {
 				const bot = made.bots.find(bot => bot.name === "Archive");
 				if (!bot) throw new Error("The legacy host did not create Archive");
 				await page.locator("[data-sidebar-bots-open]").click();
-				await page.locator(`[data-bots-page-row=${cssString(bot.id)}]`).click();
+				await page.locator(`[data-bots-page-detail=${cssString(bot.id)}]`).click();
 				const newBot = { name: ko["bots.add.new"], exact: true };
 				await page.locator(".omp-page-header").getByRole("button", newBot).click();
 				await page.getByRole("menuitem", newBot).click();

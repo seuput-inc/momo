@@ -1,6 +1,7 @@
 import { useT } from "../lib/i18n";
 import { sessionDisplayParts, sessionTitleParts, type TitleParts } from "../lib/session-title";
 import { useSessionStore } from "../stores/session";
+import { useBotHomeName } from "./use-bot-home-name";
 import { useSessionList } from "./use-session-list";
 
 /**
@@ -12,6 +13,7 @@ import { useSessionList } from "./use-session-list";
 export function useCurrentSessionTitle(): TitleParts {
 	const t = useT();
 	const sessionId = useSessionStore(s => s.sessionId);
+	const homeName = useBotHomeName();
 	const sessionName = useSessionStore(s => s.sessionName);
 	const autoTitle = useSessionStore(s => s.autoTitle);
 	// Global, like the sidebar: the row is found by id whichever project the tab is in.
@@ -19,5 +21,8 @@ export function useCurrentSessionTitle(): TitleParts {
 	const current = sessions.find(session => session.id === sessionId);
 	const name = sessionName?.trim();
 	if (name) return sessionTitleParts(name, autoTitle ?? current?.autoTitle);
-	return current ? sessionDisplayParts(current, t("sidebar.untitled")) : { title: t("sidebar.newSession") };
+	const fallback = homeName
+		? t("bots.banner.home", { name: homeName })
+		: t(current ? "sidebar.untitled" : "sidebar.newSession");
+	return current ? sessionDisplayParts(current, fallback) : { title: fallback };
 }

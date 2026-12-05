@@ -8,7 +8,9 @@ import { act } from "react";
 import type { Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AgentMessage, RpcCommand, RpcResponse } from "../../../shared/rpc-types";
+import * as botHome from "../../hooks/use-bot-home-name";
 import { I18nProvider } from "../../lib/i18n";
+import { useFirstRunStore } from "../../stores/first-run";
 import { useMessagesStore } from "../../stores/messages";
 import { useSessionStore } from "../../stores/session";
 
@@ -106,4 +108,18 @@ describe("a prompt and the reply it started", () => {
 
 		expect(await drawnTexts()).toEqual([PROMPT, REPLY]);
 	});
+});
+
+it("keeps the bot Home visible when the window has an open account setup step", async () => {
+	const name = vi.spyOn(botHome, "useBotHomeName").mockReturnValue("Maple");
+	useFirstRunStore.setState({ phase: "connect" });
+	useSessionStore.setState({ status: "ready" });
+	try {
+		await drawnTexts();
+		expect(document.querySelector(".omp-empty-head")?.textContent).toBe("Maple · Home");
+		expect(document.querySelector(".omp-starter-card")).toBeNull();
+	} finally {
+		name.mockRestore();
+		useFirstRunStore.getState().reset();
+	}
 });

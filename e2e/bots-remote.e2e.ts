@@ -166,7 +166,7 @@ test("a bot made on one computer is listed, chatted with and answered on its pai
 		await expect(pageRow.locator(`[data-bot-owner="${deviceId}"]`)).toHaveText("Studio");
 
 		// Its chat opens on A, as a tab of A on the bot's home chat.
-		await row.locator(`[data-bot-row="${courier.id}"]`).click();
+		await pageRow.click();
 		await until(
 			async () =>
 				(await b.evaluate(() => window.omp.tabs.list())).some(

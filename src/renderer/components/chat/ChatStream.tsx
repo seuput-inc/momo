@@ -28,6 +28,7 @@ import {
 } from "react";
 import type { AgentMessage, MessagesPage } from "../../../shared/rpc-types";
 import { hydrateTabSession, loadOlderTranscript } from "../../hooks/session-hydration";
+import { useBotHomeName } from "../../hooks/use-bot-home-name";
 import { currentShellMode } from "../../hooks/use-shell-mode";
 import { compactionRunningKey } from "../../lib/compaction-action";
 import { useDisplayPreference } from "../../lib/display-preferences";
@@ -181,6 +182,7 @@ function SessionTranscript() {
 	const t = useT();
 	const tabId = useRuntimeTabId();
 	const botChat = useBotChat(tabId);
+	const homeName = useBotHomeName();
 	const messages = useMessagesStore(s => s.messages);
 	const liveMessages = useMessagesStore(s => s.liveMessages);
 	const prevCursor = useMessagesStore(s => s.prevCursor);
@@ -483,9 +485,10 @@ function SessionTranscript() {
 	/** Chat tabs get a conversation-oriented empty state (agent starters assume a project). */
 	const isChat = useActiveTabKind() === "chat";
 	const starters = isChat ? CHAT_STARTERS : STARTERS;
-	/** No provider yet: the inline first-run setup takes the empty state's place. */
-	const firstRunActive = useFirstRunActive();
-	const firstRunOpen = useFirstRunStore(state => state.phase) !== "idle";
+	// Provider setup is window-wide. It belongs to ordinary empty sessions, including when the
+	// person switches to a bot on a different host with its own accounts.
+	const firstRunActive = useFirstRunActive() && !homeName;
+	const firstRunOpen = useFirstRunStore(state => state.phase) !== "idle" && !homeName;
 
 	// A history page about to be prepended (see `capturePrependAnchor`): until the
 	// effect below has positioned it, the row the reader is on stays where it is.
@@ -1266,37 +1269,41 @@ function SessionTranscript() {
 							<div className="omp-empty-canvas flex min-h-full flex-col justify-center-safe py-6">
 								<div className="omp-empty-head flex flex-col items-center gap-3 text-center">
 									<h1 className="text-sc-md font-medium text-(--sc-text)">
-										{isChat ? t("chat.empty.title.chat") : t("chat.empty.title")}
+										{homeName
+											? t("bots.banner.home", { name: homeName })
+											: t(isChat ? "chat.empty.title.chat" : "chat.empty.title")}
 									</h1>
 								</div>
 								{/* Cards in a row stretch to one height, and their content centres in it: pinned to the top, a
 							    one-line card beside a two-line one (English) kept ~25 px of empty bottom. */}
-								<div className="omp-starter-grid mt-6 grid grid-cols-2 gap-2.5 max-sm:grid-cols-1">
-									{starters.map(({ icon: Icon, title, prompt }) => (
-										<Card
-											as="button"
-											key={title}
-											onClick={() =>
-												window.dispatchEvent(
-													new CustomEvent("omp:fill-composer", { detail: { text: prompt, tabId } }),
-												)
-											}
-											className="omp-starter-card group"
-											padding="md"
-											radius="lg"
-										>
-											<span className="omp-starter-icon">
-												<Icon aria-hidden className="size-(--sc-icon-sm)" />
-											</span>
-											<span className="min-w-0">
-												<span className="block text-sc-md font-medium text-(--sc-text)">{title}</span>
-												<span className="omp-starter-description mt-0.5 line-clamp-2 text-sc-sm text-(--sc-text-muted)">
-													{prompt}
+								{!homeName && (
+									<div className="omp-starter-grid mt-6 grid grid-cols-2 gap-2.5 max-sm:grid-cols-1">
+										{starters.map(({ icon: Icon, title, prompt }) => (
+											<Card
+												as="button"
+												key={title}
+												onClick={() =>
+													window.dispatchEvent(
+														new CustomEvent("omp:fill-composer", { detail: { text: prompt, tabId } }),
+													)
+												}
+												className="omp-starter-card group"
+												padding="md"
+												radius="lg"
+											>
+												<span className="omp-starter-icon">
+													<Icon aria-hidden className="size-(--sc-icon-sm)" />
 												</span>
-											</span>
-										</Card>
-									))}
-								</div>
+												<span className="min-w-0">
+													<span className="block text-sc-md font-medium text-(--sc-text)">{title}</span>
+													<span className="omp-starter-description mt-0.5 line-clamp-2 text-sc-sm text-(--sc-text-muted)">
+														{prompt}
+													</span>
+												</span>
+											</Card>
+										))}
+									</div>
+								)}
 							</div>
 						)}
 					<div

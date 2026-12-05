@@ -3014,7 +3014,7 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 			const owner = sidecarPool.sessionOwner(home.path);
 			if (!owner || sidecarPool.sidecarOf(owner.tabId)?.status === "asleep") {
 				const opened = await openBotChat(win, { botId: id, sessionPath: home.path });
-				if (opened?.refusal !== "bot-chat-occupied") return opened;
+				if (opened?.refusal !== "bot-chat-occupied") return opened && { ...opened, sessionPath: home.path };
 				const raced = sidecarPool.sessionOwner(home.path);
 				if (!raced || raced.tabId === owner?.tabId || sidecarPool.sidecarOf(raced.tabId)?.status === "asleep")
 					return opened;
@@ -3028,7 +3028,7 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 			backend: home.resumeHandle?.backend,
 			resumeHandle: home.resumeHandle ?? undefined,
 		});
-		return opened?.refusal === "folder-missing" ? { ...opened, sessionPath: home.path } : opened;
+		return opened && { ...opened, sessionPath: home.path };
 	}
 
 	bindCorePort("tabs.ipcPort", {

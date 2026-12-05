@@ -7,7 +7,7 @@ use std::path::Path;
 use serde_json::{json, value::RawValue};
 
 use crate::agentctl::runtime::{
-    bot_chat_authority, bot_chat_matches, bot_chat_prior_paths, observe_bot_chat,
+    bot_chat_authority, bot_chat_matches, bot_chat_prior_paths, observe_bot_chat, same_bot_cwd,
 };
 use crate::server::Fault;
 
@@ -41,7 +41,7 @@ fn refused() -> Fault {
 impl BotChat {
     pub fn open(port: u64, id: String, cwd: &str, path: Option<&str>) -> Result<Self, Fault> {
         let (folder, stock_id) = bot_chat_authority(port, &id, path)?;
-        if folder != cwd {
+        if !same_bot_cwd(&folder, cwd) {
             return Err(refused());
         }
         let state = match (path, stock_id) {

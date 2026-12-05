@@ -606,7 +606,7 @@ async function openParityItems(page: Page, look: Look): Promise<void> {
 	await page.locator("[data-sidebar-bots-open]:visible").first().click();
 	// A phone shows the list first, and a group's room may be the page: the bot's row opens its page.
 	if ((await page.locator("[data-bot-pane]:visible").count()) === 0)
-		await page.locator("[data-bots-page-row]:visible").first().click();
+		await page.locator("[data-bots-page-detail]:visible").first().click();
 	await page.locator('[data-bot-pane-tabs] [data-tab-id="items"]:visible').first().click();
 	await closeParityItem(page);
 }
@@ -2721,7 +2721,7 @@ export const SURFACES: readonly Surface[] = [
 			await openDrawer(page, look);
 			await page.locator("[data-sidebar-bots-open]:visible").first().click();
 			// A phone shows the list first: the bot's row opens its page.
-			const row = page.locator("[data-bots-page-row]:visible").first();
+			const row = page.locator("[data-bots-page-detail]:visible").first();
 			if ((await page.locator("[data-bot-pane]:visible").count()) === 0) await row.click();
 			// The page keeps the tab it was last on (bot-items leaves it on Items).
 			await page.locator('[data-bot-pane-tabs] [data-tab-id="activity"]:visible').first().click();
@@ -2776,7 +2776,7 @@ export const SURFACES: readonly Surface[] = [
 				await openDrawer(page, look);
 				await page.locator('[data-sidebar-nav-row="bots"]:visible').first().click();
 				if ((await page.locator("[data-bot-pane]:visible").count()) === 0)
-					await page.locator("[data-bots-page-row]:visible").first().click();
+					await page.locator("[data-bots-page-detail]:visible").first().click();
 				await page.locator('[data-bot-pane-tabs] [data-tab-id="settings"]:visible').first().click();
 				const section = page.locator("[data-bot-connectors]:visible").first();
 				await section.scrollIntoViewIfNeeded();
@@ -2829,7 +2829,7 @@ export const SURFACES: readonly Surface[] = [
 		open: async (page, look) => {
 			await openDrawer(page, look);
 			await page.locator("[data-sidebar-bots-open]:visible").first().click();
-			await page.locator(`[data-bots-page-row="${AWAY_HOST_BOT}"]:visible`).first().click();
+			await page.locator(`[data-bots-page-detail="${AWAY_HOST_BOT}"]:visible`).first().click();
 			await page.locator('[data-bot-pane-tabs] [data-tab-id="items"]:visible').first().click();
 		},
 		ready: `[data-bot-pane="${AWAY_HOST_BOT}"] [data-bot-offline-banner]`,
@@ -2856,7 +2856,7 @@ export const SURFACES: readonly Surface[] = [
 			await openDrawer(page, look);
 			await page.locator("[data-sidebar-bots-open]:visible").first().click();
 			if ((await page.locator("[data-bot-pane]:visible").count()) === 0)
-				await page.locator("[data-bots-page-row]:visible").first().click();
+				await page.locator("[data-bots-page-detail]:visible").first().click();
 			await page.locator('[data-bot-pane-tabs] [data-tab-id="activity"]:visible').first().click();
 		},
 		ready: "[data-bot-pane] [data-bot-suggestions] [data-bot-suggestion]",

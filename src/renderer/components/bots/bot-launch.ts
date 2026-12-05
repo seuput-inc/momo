@@ -10,6 +10,7 @@ import type { Bot, BotImportSource } from "../../../shared/bots";
 import { isNativeSessionId } from "../../../shared/native-session";
 import type { ScheduleDraft } from "../../../shared/schedules";
 import { findSessionTab, sameSessionPath } from "../../../shared/session-path-match";
+import { drawerModeNow } from "../../hooks/use-shell-mode";
 import { loadChunk } from "../../lib/chunk-load";
 import { handToTab } from "../../lib/composer-handoff";
 import { translate } from "../../lib/i18n";
@@ -278,7 +279,6 @@ export async function openBotChat(
 	if (tabId) {
 		await focusSessionTab(tabId);
 	} else {
-		if (!localBot) useUiStore.getState().closeDestination();
 		const registered = localBot && session ? registeredBotSession(bot, session) : session;
 		const where = bot.device ? { device: bot.device } : localBot ? { localBot: bot.id } : {};
 		tabId = await tabs.openTab(
@@ -292,8 +292,11 @@ export async function openBotChat(
 					}
 				: { cwd, botHome: { id: bot.id, rotate }, ...where },
 		);
-		if (tabId && localBot) useUiStore.getState().closeDestination();
 	}
-	if (tabId && draft) handToTab(tabId, { text: draft, mode: "append" });
+	if (tabId) {
+		useUiStore.getState().closeDestination();
+		if (drawerModeNow()) useUiStore.setState({ sidebarVisible: false });
+		if (draft) handToTab(tabId, { text: draft, mode: "append" });
+	}
 	return tabId;
 }

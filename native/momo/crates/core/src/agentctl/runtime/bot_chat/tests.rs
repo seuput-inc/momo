@@ -716,6 +716,44 @@ async fn a_registry_without_session_pointers_recovers_the_newest_real_stock_chat
 }
 
 #[tokio::test]
+async fn closed_cli_home_recovers_the_catalog_identity_without_a_saved_tab() {
+    use crate::agent::journal::{JournalHeader, JournalStore, cli_journal_id};
+    use crate::agent::{BackendId, ProviderCliKind};
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path();
+    let backend = BackendId::ProviderCli(ProviderCliKind::Antigravity);
+    let mut header = JournalHeader::new(cli_journal_id(backend, "saved-thread"), backend);
+    header.cwd = Some(cwd.to_owned());
+    header
+        .metadata
+        .insert("catalogNativeId".into(), "saved-thread".into());
+    header.metadata.insert("accountId".into(), "owner".into());
+    JournalStore::new(cwd.join("agent-journals"))
+        .create_new(&header)
+        .unwrap();
+    let (control, _, _) = rig(
+        98402,
+        json!({}),
+        Files {
+            bots: Some(cwd.join("bots.json")),
+            ..Files::default()
+        },
+        |_, _| Err("unexpected new chat".into()),
+    );
+    control.bots().add(BotRecord {
+        id: ADA.into(),
+        name: "Ada".into(),
+        folder: cwd.to_str().unwrap().into(),
+        ..Default::default()
+    });
+    let home = control.open_home_chat(ADA, false).await.unwrap();
+    assert_eq!(home["path"], "saved-thread");
+    assert_eq!(home["resumeHandle"]["metadata"]["accountId"], "owner");
+    assert_eq!(control.open_home_chat(ADA, false).await.unwrap(), home);
+    control.host.port().close();
+}
+
+#[tokio::test]
 async fn recovers_a_hashed_cli_journal_from_a_saved_window_without_guessing_a_thread() {
     use crate::agent::journal::{JournalHeader, JournalStore, cli_journal_id};
     use crate::agent::{BackendId, ProviderCliKind, ResumeHandle};
@@ -755,4 +793,15 @@ async fn recovers_a_hashed_cli_journal_from_a_saved_window_without_guessing_a_th
         "test-account"
     );
     control.host.port().close();
+}
+
+#[test]
+fn bot_launch_accepts_only_the_system_cwd_alias_on_its_own_host() {
+    assert_eq!(
+        same_bot_cwd("/private/tmp/bot", "/tmp/bot"),
+        cfg!(target_os = "macos")
+    );
+    assert!(!same_bot_cwd("/private/tmp/bot", "/tmp/other"));
+    assert!(!same_bot_cwd("/private/tmp/../other", "/tmp/../other"));
+    assert!(!same_bot_cwd("/private/custom/bot", "/custom/bot"));
 }

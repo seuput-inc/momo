@@ -45,12 +45,12 @@ export function BotChats({ bot }: { bot: Bot }) {
 	const [renaming, setRenaming] = useState<{ path: string; name: string } | null>(null);
 	const [deleting, setDeleting] = useState<{ path: string; title: string } | null>(null);
 	const homePath = botChatHome(bot);
+	const pathOptions = sessionPathOptionsForDevice(bot.device);
+	const isHome = (path: string) => sameSessionPath(path, homePath, pathOptions);
 	const chats = sessions
-		.filter(session => session.cwd === bot.folder && sessionHasContent(session))
+		.filter(session => sameSessionPath(session.cwd, bot.folder, pathOptions) && sessionHasContent(session))
 		.toSorted(
-			(a, b) =>
-				Number(b.path === homePath) - Number(a.path === homePath) ||
-				Date.parse(b.modified) - Date.parse(a.modified),
+			(a, b) => Number(isHome(b.path)) - Number(isHome(a.path)) || Date.parse(b.modified) - Date.parse(a.modified),
 		)
 		.filter(
 			session =>
@@ -77,15 +77,20 @@ export function BotChats({ bot }: { bot: Bot }) {
 					{t("bots.chats.new")}
 				</Button>
 			</div>
-			{chats.length === 0 ? (
-				<EmptyState
+			{!query.trim() && !chats.some(row => isHome(row.path)) && (
+				<ListRow
+					rowProps={{ "data-bot-chat": "home" }}
+					title={t("bots.chats.home")}
+					leading={<House aria-hidden />}
 					size="sm"
-					title={query.trim() ? t("bots.chats.noMatch") : t("bots.row.hello", { name: bot.name })}
+					onClick={() => openBotHome(bot)}
 				/>
+			)}
+			{chats.length === 0 && query.trim() ? (
+				<EmptyState size="sm" title={t("bots.chats.noMatch")} />
 			) : (
 				chats.map(session => {
-					const pathOptions = sessionPathOptionsForDevice(bot.device);
-					const home = sameSessionPath(session.path, homePath, pathOptions);
+					const home = isHome(session.path);
 					const title = home ? t("bots.chats.home") : sessionDisplayTitle(session, "") || t("bots.chats.untitled");
 					const tab = findSessionTab(tabs, session.path, bot.device, pathOptions);
 					if (renaming?.path === session.path)
@@ -147,13 +152,13 @@ export function BotChats({ bot }: { bot: Bot }) {
 								/>
 							}
 							actionsOnHover
-							data-bot-chat={home ? "home" : "side"}
+							rowProps={{ "data-bot-chat": home ? "home" : "side" }}
 							key={session.path}
 							leading={
 								home ? <House aria-hidden className="size-(--sc-icon-md) text-(--sc-accent)" /> : undefined
 							}
 							meta={<TimeAgo className="text-(--sc-text-subtle)" iso={session.modified} />}
-							onClick={() => void openBotChat(bot, session.path).catch(() => {})}
+							onClick={() => (home ? openBotHome(bot) : openBotChat(bot, session.path))}
 							secondary={
 								tab ? (
 									<Badge size="xs" variant={tab.status === "running" ? "accent" : "default"}>
@@ -175,7 +180,7 @@ export function BotChats({ bot }: { bot: Bot }) {
 					const target = deleting;
 					setDeleting(null);
 					if (!target) return;
-					if (target.path === botChatHome(bot) || target.path === bot.home) {
+					if (isHome(target.path)) {
 						toast({ variant: "warning", message: t("bots.chats.homeStays") });
 						return;
 					}

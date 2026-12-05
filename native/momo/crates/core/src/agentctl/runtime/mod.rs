@@ -44,8 +44,8 @@ use crate::server::{Call, Fault, Registry, Reply, at_once};
 
 pub use activity::Activity;
 pub(crate) use bot_chat::{
-    bot_chat_authority, bot_chat_matches, bot_chat_prior_paths, observe_bot_chat, saved_bot_chat,
-    saved_stock_identity,
+    bot_chat_authority, bot_chat_matches, bot_chat_prior_paths, observe_bot_chat, same_bot_cwd,
+    saved_bot_chat, saved_stock_identity,
 };
 
 /// A CLI replaced its provisional id. Only the host record that still holds that exact
@@ -54,9 +54,16 @@ pub(crate) fn promote_bot_home(cwd: &str, old: &str, handle: &crate::agent::Resu
     let runtimes: Vec<_> = lock(&RUNTIMES).values().cloned().collect();
     for rt in runtimes {
         let mut bots = rt.control.bots();
-        let Some(bot) = bots.of_folder(cwd).filter(|b| b.has_session(old)) else {
+        let mut owners = bots
+            .all()
+            .iter()
+            .filter(|b| b.has_session(old) && same_bot_cwd(&b.folder, cwd));
+        let Some(bot) = owners.next() else {
             continue;
         };
+        if owners.next().is_some() {
+            continue;
+        }
         let id = bot.id.clone();
         let answer = bots.change_peer(&id, |b| {
             if b.home.as_deref() == Some(old) {
