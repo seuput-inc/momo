@@ -26,7 +26,7 @@ export interface OptionRowProps extends Omit<ComponentProps<"button">, "role"> {
 const SIZE: Record<NonNullable<OptionRowProps["size"]>, string> = {
 	xs: "min-h-(--sc-control-sm) gap-2 px-2 py-0.5",
 	sm: "min-h-9 gap-2.5 px-2.5 py-1.5",
-	md: "min-h-9 gap-2.5 px-2.5 py-1.5 [html[data-input=touch]_&]:min-h-10 [html[data-input=touch]_&]:py-2",
+	md: "min-h-9 gap-2.5 px-2.5 py-1.5 option-row-md",
 };
 
 export function OptionRow({ active, selected, size = "md", pointerMoves, className, type, ...rest }: OptionRowProps) {

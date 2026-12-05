@@ -247,7 +247,6 @@ export function MemoryOverview({
 					/>
 					<SettingsRow
 						tipOnly
-						compactControl
 						control={
 							<span className="flex min-w-0 items-center gap-3">
 								<span

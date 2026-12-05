@@ -52,7 +52,7 @@ export function MemoryProfile() {
 			)}
 			{groups.map(([category, entries]) => (
 				<section data-memory-profile-group={category} key={category}>
-					<h3 className="px-1 pt-3 pb-1 text-sc-xs font-semibold text-(--sc-text-muted)">
+					<h3 className="px-1 pt-3 pb-1 text-sc-sm font-semibold text-(--sc-text-muted)">
 						{!category
 							? t("memory.profile.general")
 							: Object.hasOwn(CATEGORIES, category)

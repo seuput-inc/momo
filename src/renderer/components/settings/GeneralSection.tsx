@@ -127,6 +127,7 @@ export function GeneralSection() {
 			<SettingsSection title={t("settings.general.notifications")}>
 				<SettingsSwitchRow
 					checked={notifications}
+					compactControl
 					// A paired page tests its own push in Settings › Mobile web; this banner is the computer's.
 					extra={
 						webRuntime() ? undefined : (

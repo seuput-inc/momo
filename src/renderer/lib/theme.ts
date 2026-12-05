@@ -36,7 +36,7 @@ export function resolveTheme(mode: ThemeMode): ResolvedTheme {
 }
 
 /**
- * Removes any inline `--omp-*` / `--sc-*` token overrides from <html> so the
+ * Removes any inline `--sc-*` token overrides from <html> so the
  * stylesheet themes (theme-dark.css / theme-light.css) take over again.
  */
 export function clearInlineThemeTokens(): void {
@@ -44,7 +44,7 @@ export function clearInlineThemeTokens(): void {
 	const toRemove: string[] = [];
 	for (let i = 0; i < style.length; i++) {
 		const prop = style[i];
-		if (prop?.startsWith("--omp-") || prop?.startsWith("--sc-")) toRemove.push(prop);
+		if (prop?.startsWith("--sc-")) toRemove.push(prop);
 	}
 	for (const prop of toRemove) style.removeProperty(prop);
 }
@@ -94,7 +94,7 @@ export function applyTheme(mode: ThemeMode): void {
 /** A saved size scales the whole UI. Without one, only the conversation uses the denser reading sizes. */
 export function applyFontSize(size: number | undefined): void {
 	document.documentElement.toggleAttribute("data-custom-font-size", size !== undefined);
-	const scaled = `calc(${size ?? 15}px * var(--phone-type-scale, 1))`;
+	const scaled = `${size ?? 15}px`;
 	document.body.style.fontSize = scaled;
 	document.documentElement.style.setProperty("--gui-font-size", scaled);
 }

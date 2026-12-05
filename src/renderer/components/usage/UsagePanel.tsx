@@ -116,8 +116,8 @@ function EntryRow({
 	const attention = !off && usageNeedsAttention(entry);
 	const reset = resetText(entry.nextResetMs, now, t);
 	const title = (
-		<span className="flex min-w-0 items-baseline gap-1">
-			<span className="truncate font-medium text-(--sc-text)">{identity.name}</span>
+		<span className="flex min-w-0 flex-wrap items-baseline gap-x-1">
+			<span className="max-w-full truncate font-medium text-(--sc-text)">{identity.name}</span>
 			{entry.plan && (
 				<span className="shrink-0 text-(--sc-text-muted)" data-usage-plan={entry.plan.tier}>
 					· {entry.plan.label}

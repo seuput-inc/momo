@@ -1,10 +1,11 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
+import { readStyles } from "./stylesheet-test-source";
 
 // The phone's bottom edge (gesture bar, 3-button nav, home indicator) is reached only if the page asks for the
 // whole screen, sizes the app to the dynamic viewport and pads every bottom-anchored surface by the inset.
 const read = (relative: string): string => readFileSync(new URL(relative, import.meta.url), "utf8");
-const css = read("./mobile.css");
+const css = readStyles("mobile", "work-board", "sidebar", "composer", "work-card");
 const rule = (selector: string): string => {
 	const start = css.indexOf(`\n${selector} {`);
 	if (start < 0) return "";
@@ -31,7 +32,7 @@ describe("safe areas", () => {
 	});
 
 	it("pads the composer, the panel tab bar, sheets and the drawer by the bottom inset", () => {
-		expect(rule("html[data-shell] .omp-composer-region.pb-3")).toContain("var(--safe-b)");
+		expect(rule("html[data-shell] [data-composer-region]")).toContain("var(--safe-b)");
 		expect(rule(".omp-panel-tabbar")).toContain("var(--safe-b)");
 		expect(rule(".omp-action-sheet")).toContain("var(--safe-b)");
 		expect(rule("html[data-shell] .omp-sheet-surface")).toContain("var(--safe-b)");

@@ -91,7 +91,7 @@ export function StoragePane({ initial, scanOnOpen = false }: { initial?: SpaceSt
 	return (
 		<div className="flex min-h-0 flex-col gap-2" data-resources-storage>
 			<div className="flex items-center gap-2 px-1">
-				<span className="min-w-0 flex-1 truncate text-sc-xs text-(--sc-text-secondary)">
+				<span className="min-w-0 flex-1 truncate text-sc-sm text-(--sc-text-secondary)">
 					{state.scanning
 						? t("resources.storage.scanning")
 						: analysis

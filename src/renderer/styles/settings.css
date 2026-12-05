@@ -1,0 +1,178 @@
+html[data-input="touch"] .settings-field-row {
+	min-height: var(--sc-row-touch);
+}
+
+html[data-shell="phone"] .settings-page[data-stacked] .settings-nav {
+	width: 100%;
+	max-height: none;
+	min-height: 0;
+	flex: 1 1 auto;
+	flex-direction: column;
+	flex-wrap: nowrap;
+	align-items: stretch;
+	gap: var(--sc-space-2);
+	border-bottom-width: 0;
+	padding-bottom: calc(var(--sc-space-4) + var(--safe-b));
+}
+
+html[data-shell="phone"] .settings-page[data-stacked] .settings-nav [data-settings-nav-search] {
+	flex: none;
+}
+
+html[data-shell="phone"] .settings-page[data-stacked] .settings-nav > [role="group"] {
+	display: block;
+}
+
+html[data-shell="phone"] .settings-page[data-stacked] .settings-nav [data-settings-nav-heading] {
+	display: block;
+}
+
+html[data-shell="phone"] .settings-page[data-stacked] .settings-nav [data-settings-nav] {
+	width: 100%;
+}
+
+@container settings-root (max-width: 700px) {
+	html[data-shell^="tablet"] .settings-page:not([data-stacked]) .settings-nav {
+		flex-wrap: nowrap;
+		max-height: none;
+		overflow: auto hidden;
+		scrollbar-width: none;
+	}
+
+	html[data-shell^="tablet"] .settings-page:not([data-stacked]) .settings-nav::-webkit-scrollbar {
+		display: none;
+	}
+
+	html[data-shell^="tablet"] .settings-page:not([data-stacked]) .settings-nav > * {
+		flex: none;
+	}
+
+	html[data-shell^="tablet"] .settings-page:not([data-stacked]) .settings-nav [data-settings-nav-search] {
+		flex: 0 0 12rem;
+	}
+
+	html[data-shell^="tablet"] .settings-page:not([data-stacked]) .settings-nav [data-settings-nav] {
+		flex: none;
+		white-space: nowrap;
+	}
+
+	/* The search field and a chip are one height. */
+	html[data-shell^="tablet"] .settings-page:not([data-stacked]) .settings-nav :is([data-settings-nav], input) {
+		height: var(--sc-row-touch);
+		min-height: 0;
+	}
+}
+
+html[data-shell="phone"] .settings-field-row:not(.settings-field-row-compact) {
+	grid-template-columns: minmax(0, 1fr);
+	gap: var(--sc-space-2);
+}
+
+html[data-shell="phone"] .settings-field-row:not(.settings-field-row-compact) > .settings-field-control {
+	text-align: start;
+}
+
+html[data-shell="phone"] [data-settings-row-detail] {
+	padding-inline-start: 0;
+}
+
+html[data-shell="phone"] [data-setting-desc] {
+	flex-basis: 100%;
+	white-space: normal;
+}
+
+html[data-input="touch"] [data-fallback-chain] {
+	row-gap: 18px;
+	margin-top: 18px;
+}
+
+html[data-input="touch"] [data-fallback-actions] {
+	column-gap: 18px;
+	--hit-gap-x: 18px;
+	--hit-gap-y: 18px;
+}
+
+html[data-input="touch"] [data-fallback-add-entry] {
+	margin-top: 18px;
+	--hit-gap-y: 18px;
+}
+
+html[data-shell="phone"][data-input="touch"] [data-fallback-chain] {
+	row-gap: 22px;
+	margin-top: 22px;
+}
+
+html[data-shell="phone"][data-input="touch"] [data-fallback-actions] {
+	column-gap: 22px;
+	--hit-gap-x: 22px;
+	--hit-gap-y: 22px;
+}
+
+html[data-shell="phone"][data-input="touch"] [data-fallback-add-entry] {
+	margin-top: 22px;
+	--hit-gap-y: 22px;
+}
+
+html[data-shell] .settings-column {
+	padding-bottom: calc(var(--sc-space-8) + var(--safe-b));
+}
+
+html[data-shell="phone"] .settings-column {
+	padding: var(--sc-space-2) var(--sc-space-3) calc(var(--sc-space-8) + var(--safe-b));
+}
+
+html[data-shell="phone"] .settings-column > header {
+	margin-bottom: var(--sc-space-2);
+}
+
+html[data-shell="phone"] .settings-sections > * + .settings-advanced {
+	margin-top: var(--sc-space-4);
+}
+
+html[data-shell="phone"] .settings-nav {
+	padding: var(--sc-space-2) var(--sc-space-3) var(--sc-space-4);
+	gap: var(--sc-space-1-5);
+}
+
+html[data-shell="phone"] .settings-content :is([data-setting-row], .settings-field-row) {
+	--hit-gap-y: 8px;
+}
+
+html[data-shell="phone"] .settings-content .settings-field-row:not(.settings-field-row-compact) > .settings-field-control {
+	--hit-gap-y: 14px;
+}
+
+html[data-shell="phone"] .settings-content .settings-field-row-compact {
+	--hit-gap-y: initial;
+}
+
+html[data-input="touch"] .settings-content [data-setting-info] {
+	--hit-gap-x: 20px;
+	--hit-gap-y: 20px;
+}
+
+html[data-input="touch"] [data-settings-section-head] {
+	row-gap: 20px;
+	margin-bottom: var(--sc-space-3);
+	--hit-gap-y: 14px;
+}
+
+html[data-input="touch"] [data-schedule-days] {
+	column-gap: 10px;
+	row-gap: 14px;
+	--hit-gap-x: 10px;
+	--hit-gap-y: 14px;
+}
+
+html[data-shell="phone"] .settings-section-body > :is([data-remote-hosts], [data-mobile-web-blocked], [data-ssh-body]) {
+	padding-block: 0;
+}
+
+html[data-shell="phone"] .settings-section:not([data-settings-actions]) > [data-settings-section-head]:has([data-setting-info]) {
+	margin-bottom: var(--sc-space-1);
+}
+
+html[data-input="touch"] [data-security-scan-row] {
+	row-gap: 14px;
+	--hit-gap-y: 14px;
+}

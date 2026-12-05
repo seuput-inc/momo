@@ -300,7 +300,7 @@ export default function PreviewProfilesDialog({ open, onClose, onOpenTab }: Prev
 							<div className="text-(--sc-warning)">
 								{t("panel.preview.profiles.dangerous", { list: review.dangerous.join(", ") })}
 							</div>
-							<label className="flex items-center gap-2" htmlFor={consentId}>
+							<label data-check-label className="flex items-center gap-2" htmlFor={consentId}>
 								<Checkbox
 									checked={consent}
 									id={consentId}

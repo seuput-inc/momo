@@ -37,7 +37,8 @@ const OLD_THEMES: { id: string; scheme: "light" | "dark"; bg: string; accent: st
 
 const names = Object.keys(THEMES) as ThemeName[];
 const distance = (old: (typeof OLD_THEMES)[number], name: ThemeName): number =>
-	(deltaE(old.bg, THEMES[name].tokens["--omp-bg-primary"]) + deltaE(old.accent, THEMES[name].tokens["--omp-accent"])) /
+	(deltaE(old.bg, THEMES[name].tokens["--sc-surface-canvas"]) +
+		deltaE(old.accent, THEMES[name].tokens["--sc-accent"])) /
 	2;
 
 describe("migrateThemeName", () => {

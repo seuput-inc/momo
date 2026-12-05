@@ -103,8 +103,9 @@ export interface Plan {
 
 /** A change to a lint itself or to the duplicate rules' allow list: the per-file rules run on the whole tree. */
 const LINT_SOURCE = /^scripts\/lint-[^/]+\.(?:mjs|json)$/;
-/** What the surface policy reads: the app's TypeScript and the gui-bridge. */
-const SURFACE_INPUT = /^(?:src\/.*\.tsx?|resources\/gui-bridge\/.*\.ts)$/;
+/** What the surface policy reads: renderer styles, app and bridge TypeScript, and browser fixtures. */
+const SURFACE_INPUT =
+	/^(?:src\/.*\.tsx?|src\/renderer\/.*\.css|e2e\/.*\.(?:[cm]?[jt]sx?|css|html|json)|resources\/gui-bridge\/.*\.ts)$/;
 /** What the typechecker reads: TypeScript, the JSON it imports and the configuration that decides how. */
 const TYPE_INPUT = /\.[cm]?tsx?$|^tsconfig[^/]*\.json$|^package\.json$|^bun\.lock$|^(?:src|e2e|scripts)\/.*\.json$/;
 

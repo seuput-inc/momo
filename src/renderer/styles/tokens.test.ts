@@ -1,9 +1,10 @@
+import { readStyles } from "./stylesheet-test-source";
 /**
  * momo token contract.
  *
  * 1. The stylesheet palettes (theme-*.css + the aliases and derived colors in
  *    tokens.css) and the named-theme maps THEMES.light / THEMES.dark resolve
- *    to the same color for every prepaint transcript key, and scTokensFor() mirrors the
+ *    to the same color for every prepaint transcript key, and consistently paint the
  *    same --sc-* primitives — so picking "Momo Light"/"Momo Dark" by name looks
  *    exactly like following the OS.
  * 2. Contrast floors (lib/theme-contrast.ts): text ≥ 4.5:1 on every surface;
@@ -17,7 +18,7 @@ import { DARK, LIGHT } from "../../../scripts/brand-svgs";
 import windowBackground from "../../shared/window-background.json" with { type: "json" };
 import { flatten } from "../lib/theme-color";
 import { CHAT_TEXT_MIX, STATUS_ON_SOFT_MIX, USAGE_ALERT_FILL, USAGE_PLAIN_FILL } from "../lib/theme-contrast";
-import { SC_TOKEN_SOURCES, type ScTokenKey, scTokensFor, THEME_TOKEN_KEYS, THEMES } from "../lib/themes";
+import { THEME_TOKEN_KEYS, THEMES } from "../lib/themes";
 
 type Scheme = "light" | "dark";
 
@@ -93,13 +94,6 @@ describe.each(["light", "dark"] as const)("momo %s palette", scheme => {
 		expect(drift).toEqual([]);
 	});
 
-	it("scTokensFor mirrors the stylesheet --sc-* primitives", () => {
-		const mirrored = scTokensFor(THEMES[scheme]);
-		for (const key of Object.keys(SC_TOKEN_SOURCES) as ScTokenKey[]) {
-			expect(mirrored[key].toLowerCase(), key).toBe(cssValue(scheme, key));
-		}
-	});
-
 	it("keeps the three chrome tones distinct and quiet text readable on a selected sidebar row", () => {
 		const surfaces = ["surface-canvas", "surface-rail", "surface-sidebar"].map(sc);
 		expect(new Set(surfaces).size).toBe(3);
@@ -155,20 +149,6 @@ describe.each(["light", "dark"] as const)("momo %s palette", scheme => {
 			expect(contrast(sc("accent"), sc(surface)), `focus ring on ${surface}`).toBeGreaterThanOrEqual(3);
 		}
 		expect(contrast(sc("text-muted"), sc("surface-input")), "switch knob (off) on field").toBeGreaterThanOrEqual(3);
-	});
-});
-
-describe("named themes on the --sc-* layer", () => {
-	it("picks the more legible primary-button ink as the accent foreground", () => {
-		for (const [name, theme] of Object.entries(THEMES)) {
-			const { "--sc-accent": accent, "--sc-accent-fg": fg } = scTokensFor(theme);
-			const other =
-				fg === theme.tokens["--omp-btn-primary-text"]
-					? theme.tokens["--omp-btn-primary-bg"]
-					: theme.tokens["--omp-btn-primary-text"];
-			if (!/^#[0-9a-f]{6}$/i.test(other)) continue;
-			expect(contrast(fg, accent), name).toBeGreaterThanOrEqual(contrast(other, accent));
-		}
 	});
 });
 
@@ -268,7 +248,7 @@ describe("quiet text on an attention-washed row", () => {
 
 describe("the work board's name under the phone's strip", () => {
 	it("is hidden only from sight, so the sections' h3 stay under an h2 for a screen reader", () => {
-		const css = readFileSync(join(dir, "mobile.css"), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+		const css = readStyles("mobile", "work-board").replace(/\/\*[\s\S]*?\*\//g, "");
 		const rules = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].filter(rule =>
 			(rule[1] ?? "").includes(".omp-work-strip-panel .omp-work-board-name"),
 		);
@@ -380,7 +360,7 @@ describe("focus ring utilities", () => {
 	});
 
 	it("draws a phone tab's ring inside it, where the sideways tab scroller clips anything outside", () => {
-		const css = readFileSync(join(dir, "mobile.css"), "utf8");
+		const css = readStyles("mobile", "work-board");
 		expect(css).toMatch(
 			/html\[data-shell="phone"\] \[role="tablist"\] > \[role="tab"\]:focus-visible \{\s*outline-offset: calc\(-1 \* var\(--sc-focus-width\)\);/,
 		);

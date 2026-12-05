@@ -460,7 +460,7 @@ export function ScheduleDialog({
 										<legend className="mb-1.5 text-sc-sm font-medium text-(--sc-text-secondary)">
 											{t("schedules.field.days")}
 										</legend>
-										<div className="flex flex-wrap gap-1">
+										<div data-schedule-days className="flex flex-wrap gap-1">
 											{days.map((label, day) => {
 												const on = form.days.includes(day);
 												return (
@@ -513,7 +513,7 @@ export function ScheduleDialog({
 							]}
 							value={form.thinking}
 						/>
-						<label className="flex items-center gap-2 text-sc-md text-(--sc-text)">
+						<label data-check-label className="flex items-center gap-2 text-sc-md text-(--sc-text)">
 							<Checkbox
 								checked={form.worktree}
 								data-schedule-worktree

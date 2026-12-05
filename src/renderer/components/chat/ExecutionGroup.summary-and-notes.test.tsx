@@ -1,4 +1,3 @@
-import { readFileSync } from "node:fs";
 import { parseHTML } from "linkedom";
 import { act } from "react";
 import type { Root } from "react-dom/client";
@@ -9,6 +8,7 @@ import { ko } from "../../locales/ko";
 import { useMessagesStore } from "../../stores/messages";
 import { useSubagentsStore } from "../../stores/subagents";
 import { type ToolEntry, toolEntriesState, useToolsStore } from "../../stores/tools";
+import { readStyles } from "../../styles/stylesheet-test-source";
 import { getToolSummary } from "../tools/index";
 import { workNarrative, workOutcomes } from "./work/work-view";
 
@@ -29,7 +29,7 @@ const { createRoot } = await import("react-dom/client");
 const { ExecutionGroup } = await import("./ExecutionGroup");
 const { WorkNotes } = await import("./work/WorkNotes");
 
-const stylesheet = readFileSync(new URL("../../styles/components.css", import.meta.url), "utf8");
+const stylesheet = readStyles("components");
 let container: HTMLElement;
 let root: Root | undefined;
 

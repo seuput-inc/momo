@@ -678,7 +678,11 @@ export function PluginDetailBody({
 						<>
 							<div className="divide-y divide-(--sc-line) border-y border-(--sc-line)">
 								{detail.features.map(feature => (
-									<label className="flex cursor-pointer items-start gap-2.5 py-2.5" key={feature.id}>
+									<label
+										data-check-label
+										className="flex cursor-pointer items-start gap-2.5 py-2.5"
+										key={feature.id}
+									>
 										<Checkbox
 											checked={currentFeatures.includes(feature.id)}
 											className="mt-1"

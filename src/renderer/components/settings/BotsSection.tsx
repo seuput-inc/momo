@@ -139,7 +139,7 @@ function LegacyPeerAccess({ bots }: { bots: readonly Bot[] }) {
 		>
 			<div className="mb-2 text-sc-sm text-(--sc-text-muted)">{t("bots.access.legacyHint")}</div>
 			{eligible.map(bot => (
-				<label key={bot.id} className="flex items-center gap-2 py-1 text-sc-sm">
+				<label data-check-label key={bot.id} className="flex items-center gap-2 py-1 text-sc-sm">
 					<Checkbox
 						checked={picked.includes(bot.id)}
 						onChange={event =>

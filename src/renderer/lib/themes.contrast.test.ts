@@ -7,13 +7,13 @@
 import { describe, expect, it } from "vitest";
 import { deltaE, luminance } from "./theme-color";
 import { contrastPairs, textFloorFor } from "./theme-contrast";
-import { scTokensFor, THEMES, type ThemeName } from "./themes";
+import { THEMES, type ThemeName } from "./themes";
 
 const NAMES = Object.keys(THEMES) as ThemeName[];
 
 describe("theme contrast (WCAG 2)", () => {
 	it.each(NAMES.filter(name => THEMES[name].scheme === "dark"))("%s lifts popovers above canvas and cards", name => {
-		const roles = scTokensFor(THEMES[name]);
+		const roles = THEMES[name].tokens;
 		const overlay = luminance(roles["--sc-surface-popover"]);
 		expect(overlay).toBeGreaterThan(luminance(roles["--sc-surface-canvas"]));
 		expect(overlay).toBeGreaterThan(luminance(roles["--sc-surface-elevated"]));
@@ -32,8 +32,8 @@ describe("themes are distinct", () => {
 	const identity = (name: ThemeName): string[] => {
 		const { tokens } = THEMES[name];
 		return [
-			tokens["--omp-bg-primary"],
-			tokens["--omp-accent"],
+			tokens["--sc-surface-canvas"],
+			tokens["--sc-accent"],
 			tokens["--sc-syntax-keyword"],
 			tokens["--sc-syntax-string"],
 			tokens["--sc-syntax-function"],
@@ -51,6 +51,6 @@ describe("themes are distinct", () => {
 	});
 
 	it.each(sameScheme)("%s and %s have visibly different accents (ΔE ≥ 15)", (a, b) => {
-		expect(deltaE(THEMES[a].tokens["--omp-accent"], THEMES[b].tokens["--omp-accent"])).toBeGreaterThanOrEqual(15);
+		expect(deltaE(THEMES[a].tokens["--sc-accent"], THEMES[b].tokens["--sc-accent"])).toBeGreaterThanOrEqual(15);
 	});
 });

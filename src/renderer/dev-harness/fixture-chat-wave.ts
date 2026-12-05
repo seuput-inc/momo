@@ -279,7 +279,7 @@ export function chatWaveBSubagentMessages(base: number): Record<string, unknown>
 						resolvedModel: "claude-sonnet-5-5",
 						usage: { cost: { total: 0.14 } },
 						output:
-							"Audited 9 renderer components across dialogs/, chat/work/, and layout/composer/.\n- Migrated TaskRenderer from legacy --omp-* tokens to --sc-* tokens\n- Unified PromptCard & BotCards framing via ChatCardFrame\n- ContextUsagePopover preserves 16px ring geometry and zero textContent",
+							"Audited 9 renderer components across dialogs/, chat/work/, and layout/composer/.\n- Migrated TaskRenderer to the shared surface tokens\n- Unified PromptCard & BotCards framing via ChatCardFrame\n- ContextUsagePopover preserves 16px ring geometry and zero textContent",
 					},
 					{
 						id: "Audit-A11y",

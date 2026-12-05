@@ -797,7 +797,7 @@ export default function StyleGuide() {
 							<div className="flex items-center gap-4" key={step}>
 								<span className="w-28 font-mono text-sc-xs text-(--sc-text-muted)">--sc-space-{step}</span>
 								<span
-									className="h-3 rounded-[2px] bg-(--sc-accent)"
+									className="h-3 rounded-(--sc-radius-xs) bg-(--sc-accent)"
 									style={{ width: `var(--sc-space-${step})` }}
 								/>
 							</div>
@@ -1025,23 +1025,23 @@ export default function StyleGuide() {
 						</div>
 					</Block>
 					<Block className="flex flex-wrap items-center gap-6" label="Checkbox · Radio (applied on submit)">
-						<label className="flex items-center gap-2 text-sc-sm">
+						<label data-check-label className="flex items-center gap-2 text-sc-sm">
 							<Checkbox defaultChecked />
 							Include environment
 						</label>
-						<label className="flex items-center gap-2 text-sc-sm">
+						<label data-check-label className="flex items-center gap-2 text-sc-sm">
 							<Checkbox indeterminate />
 							Select all (some)
 						</label>
-						<label className="flex items-center gap-2 text-sc-sm">
+						<label data-check-label className="flex items-center gap-2 text-sc-sm">
 							<Checkbox disabled />
 							Disabled
 						</label>
-						<label className="flex items-center gap-2 text-sc-sm">
+						<label data-check-label className="flex items-center gap-2 text-sc-sm">
 							<Radio defaultChecked name="styleguide-radio" />
 							HEAD
 						</label>
-						<label className="flex items-center gap-2 text-sc-sm">
+						<label data-check-label className="flex items-center gap-2 text-sc-sm">
 							<Radio name="styleguide-radio" />
 							Default branch
 						</label>

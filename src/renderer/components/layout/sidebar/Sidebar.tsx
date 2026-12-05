@@ -164,7 +164,7 @@ import { StarterGuide } from "../../onboarding/StarterGuide";
 import { ForkParent } from "../ForkParent";
 import { workingAgentCount } from "../live-work";
 import { SessionLiveTitle, sessionLive } from "../SessionLiveTitle";
-import { useChosenWidths, useSideFit } from "../side-widths";
+import { useChosenWidths, useSideFit } from "../use-side-widths";
 
 // The docked panel's column and a split's divider travel with the list (sidebar-chunk.ts): never on a phone's first screen.
 export { DockedPanel } from "../DockedPanel";

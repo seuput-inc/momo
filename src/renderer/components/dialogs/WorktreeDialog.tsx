@@ -421,7 +421,10 @@ export function WorktreeDialog() {
 						</Chip>
 					))}
 				</div>
-				<label className="flex min-h-8 cursor-pointer items-center gap-2 text-sc-md text-(--sc-text)">
+				<label
+					data-check-label
+					className="flex min-h-8 cursor-pointer items-center gap-2 text-sc-md text-(--sc-text)"
+				>
 					<Checkbox
 						checked={worktree}
 						data-new-task-worktree
@@ -466,6 +469,7 @@ export function WorktreeDialog() {
 							<FieldLabel as="legend">{t("worktree.baseLabel")}</FieldLabel>
 							{(["HEAD", "default", "ref"] as const).map(value => (
 								<label
+									data-check-label
 									key={value}
 									className="flex min-h-8 cursor-pointer items-center gap-2 text-sc-md text-(--sc-text)"
 								>

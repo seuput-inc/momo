@@ -51,6 +51,7 @@ export function ChoiceRow<V extends string>({
 		<div
 			className={cx("flex min-h-(--sc-control-md) min-w-0 items-center gap-2 py-0.5", className)}
 			data-choice-row
+			data-wide-choice={options.length >= 5 || undefined}
 			{...rowAttrs}
 		>
 			<span

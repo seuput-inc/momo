@@ -75,9 +75,9 @@ describe("planGate", () => {
 		expect(
 			planGate(["src/main/a.ts", "resources/gui-bridge/b.ts", "e2e/c.ts", "src/renderer/x.css"]).surfaces,
 		).toEqual({
-			only: ["resources/gui-bridge/b.ts", "src/main/a.ts"],
+			only: ["e2e/c.ts", "resources/gui-bridge/b.ts", "src/main/a.ts", "src/renderer/x.css"],
 		});
-		expect(planGate(["e2e/c.ts"]).surfaces).toBeNull();
+		expect(planGate(["e2e/c.ts"]).surfaces).toEqual({ only: ["e2e/c.ts"] });
 		expect(planGate(["scripts/lint-ime.mjs", "src/main/a.ts"]).surfaces).toEqual({ only: null });
 		expect(planGate(["scripts/lint-duplicate-rules-allow.json"]).surfaces).toEqual({ only: null });
 	});
@@ -97,7 +97,7 @@ describe("planGate", () => {
 		expect(planGate(["src/shared/a.ts"]).budget).toBe(true);
 		expect(planGate(["src/renderer/styles/global.css"])).toMatchObject({
 			types: false,
-			surfaces: null,
+			surfaces: { only: ["src/renderer/styles/global.css"] },
 			budget: true,
 		});
 	});

@@ -1,4 +1,3 @@
-import { readFileSync } from "node:fs";
 import { parseHTML } from "linkedom";
 import { act, type ReactElement } from "react";
 import type { Root } from "react-dom/client";
@@ -10,6 +9,7 @@ import { ko } from "../../locales/ko";
 import { useMessagesStore } from "../../stores/messages";
 import { useSubagentsStore } from "../../stores/subagents";
 import { type ToolEntry, toolEntriesState, useToolsStore } from "../../stores/tools";
+import { readStyles } from "../../styles/stylesheet-test-source";
 
 const { document, window, Event, HTMLElement, Element, Node } = parseHTML("<html><body></body></html>");
 Object.assign(globalThis as Record<string, unknown>, {
@@ -29,7 +29,7 @@ const { ExecutionGroup } = await import("./ExecutionGroup");
 const { WorkNotes } = await import("./work/WorkNotes");
 const { OutputMeter } = await import("./TurnOutputMeter");
 
-const stylesheet = readFileSync(new URL("../../styles/components.css", import.meta.url), "utf8");
+const stylesheet = readStyles("components");
 const realLocalStorage = (globalThis as Record<string, unknown>).localStorage;
 let container: HTMLElement;
 let root: Root | undefined;

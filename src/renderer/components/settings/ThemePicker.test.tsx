@@ -118,7 +118,7 @@ describe("ThemePicker", () => {
 			]);
 			for (const [index, name] of [light, dark].entries()) {
 				expect(previews[index]?.getAttribute("style") ?? "", name).toContain(
-					THEMES[name].tokens["--omp-bg-primary"],
+					THEMES[name].tokens["--sc-surface-canvas"],
 				);
 				expect(previews[index]?.innerHTML ?? "", name).toContain(THEMES[name].tokens["--sc-syntax-keyword"]);
 			}
@@ -133,7 +133,9 @@ describe("ThemePicker", () => {
 			if (id === "momo") await press(card("hc"));
 			await press(card(id));
 			expect(shown()).toEqual({ name: light, scheme: "light" });
-			expect(root_().style.getPropertyValue("--omp-bg-primary")).toBe(THEMES[light].tokens["--omp-bg-primary"]);
+			expect(root_().style.getPropertyValue("--sc-surface-canvas")).toBe(
+				THEMES[light].tokens["--sc-surface-canvas"],
+			);
 			expect(root_().style.getPropertyValue("--sc-ansi-red")).toBe(THEMES[light].ansi[1]);
 			expect(prefs).toMatchObject({
 				themeName: "system",
@@ -146,7 +148,7 @@ describe("ThemePicker", () => {
 			expect(held("data-theme-mode")).toEqual(["system"]);
 			flipOs(true);
 			expect(shown()).toEqual({ name: dark, scheme: "dark" });
-			expect(root_().style.getPropertyValue("--omp-accent")).toBe(THEMES[dark].tokens["--omp-accent"]);
+			expect(root_().style.getPropertyValue("--sc-accent")).toBe(THEMES[dark].tokens["--sc-accent"]);
 		},
 	);
 

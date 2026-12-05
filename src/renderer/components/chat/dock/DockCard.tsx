@@ -91,7 +91,10 @@ export function DockCard({ id, icon: Icon, title, badge, actions, peek, children
 			data-dock-focused={focused || undefined}
 			data-dock-expanded={expanded || undefined}
 		>
-			<div className="sticky top-0 z-10 flex min-h-10 items-center gap-2 bg-(--sc-surface-elevated) px-3 py-1">
+			<div
+				className="sticky top-0 z-10 flex min-h-10 items-center gap-2 bg-(--sc-surface-elevated) px-3 py-1"
+				data-dock-card-head
+			>
 				<DisclosureButton
 					aria-describedby={showPeek ? peekId : undefined}
 					aria-label={expanded ? t("dock.collapse") : t("dock.expand")}

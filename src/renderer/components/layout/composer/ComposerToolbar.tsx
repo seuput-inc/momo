@@ -302,9 +302,7 @@ export const ComposerToolbar = memo(function ComposerToolbar({
 		? chipModelName(apiKeyRoute ? { id: "anthropic", name: "Claude" } : chipProvider, modelLabel)
 		: modelLabel;
 	// Show the model name FIRST so long account labels never truncate the active model in the closed pill.
-	const chipLabel = activeCoordinator?.disambiguate
-		? `${rawChipLabel} · ${activeCoordinator.account.label}`
-		: rawChipLabel;
+	const chipAccount = activeCoordinator?.disambiguate ? activeCoordinator.account.label : null;
 	const routeLabel = activeCoordinator
 		? `${modelLabel} · ${activeCoordinator.account.label}`
 		: apiKeyRoute
@@ -642,8 +640,9 @@ export const ComposerToolbar = memo(function ComposerToolbar({
 							{noRegisteredAccounts
 								? t("input.connectAccount")
 								: apiKeyRoute
-									? t("modelPicker.apiModel", { model: chipLabel })
-									: chipLabel}
+									? t("modelPicker.apiModel", { model: rawChipLabel })
+									: rawChipLabel}
+							{chipAccount && <span className="omp-composer-model-account"> · {chipAccount}</span>}
 						</span>
 						{!noRegisteredAccounts && hasActiveModel && supportsThinking && (
 							<span aria-hidden className="omp-composer-effort shrink-0 font-normal text-(--sc-text-subtle)">

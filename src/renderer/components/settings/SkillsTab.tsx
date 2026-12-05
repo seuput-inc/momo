@@ -431,7 +431,7 @@ export function SkillsTab({ query }: { query: string }) {
 				</dl>
 
 				<div className="flex min-h-48 flex-1 flex-col">
-					<h4 className="mb-2 text-sc-xs font-semibold tracking-wide text-(--sc-text-muted) uppercase">
+					<h4 className="mb-2 text-sc-sm font-semibold tracking-wide text-(--sc-text-muted) uppercase">
 						{t("settings.skills.preview")}
 					</h4>
 					{detailLoading ? (

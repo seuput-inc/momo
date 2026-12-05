@@ -105,6 +105,7 @@ export function MetricCard({
 					"truncate text-sc-2xl font-semibold tracking-(--sc-tracking-tight) tabular-nums",
 					empty ? "text-(--sc-text-subtle)" : TONE_CLASS[tone],
 				)}
+				data-metric-value
 				title={value}
 			>
 				{value}
@@ -202,7 +203,7 @@ export function StatTable<T>({
 							{columns.map(column => (
 								<td
 									className={cx(
-										"px-3 py-2 align-top [html[data-input=touch]_&]:py-3",
+										"px-3 py-2 align-top stats-table-cell",
 										column.align === "right" && "text-right whitespace-nowrap tabular-nums",
 									)}
 									key={column.key}

@@ -19,6 +19,8 @@ Your other computers come along: the computers this one is connected to (Setting
 
 A device that opens the link while signed in to a *different* Tailscale account sees a page that says so and names the accounts that may open it.
 
+In a narrow chat, the composer shows the model name ahead of its account label. Swipe sideways inside terminal output to read long lines. In Settings, paired computers wrap onto another row.
+
 ## Notifications
 
 In the phone's **Settings › Devices & connections › Mobile web**, **Notifications on this device** is opt-in per device. Turn it on to hear when an agent finishes, fails or asks something while the page is closed. **Hide content** shows only what happened, without session names or text.

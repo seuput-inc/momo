@@ -70,9 +70,9 @@ describe("pre-paint", () => {
 		for (const os of ["dark", "light"] as const) {
 			const painted = prePaint(os);
 			expect(painted.scheme, `${name} on ${os} OS`).toBe(theme.scheme);
-			expect(painted.background).toBe(theme.tokens["--omp-bg-primary"]);
+			expect(painted.background).toBe(theme.tokens["--sc-surface-canvas"]);
 			expect(painted.colorScheme).toBe(theme.scheme);
-			expect(painted.metas).toEqual([theme.tokens["--omp-bg-primary"], theme.tokens["--omp-bg-primary"]]);
+			expect(painted.metas).toEqual([theme.tokens["--sc-surface-canvas"], theme.tokens["--sc-surface-canvas"]]);
 		}
 	});
 
@@ -81,11 +81,11 @@ describe("pre-paint", () => {
 		save("system");
 		expect(prePaint("light")).toMatchObject({
 			scheme: "light",
-			background: THEMES["gruvbox-light"].tokens["--omp-bg-primary"],
+			background: THEMES["gruvbox-light"].tokens["--sc-surface-canvas"],
 		});
 		expect(prePaint("dark")).toMatchObject({
 			scheme: "dark",
-			background: THEMES["solarized-dark"].tokens["--omp-bg-primary"],
+			background: THEMES["solarized-dark"].tokens["--sc-surface-canvas"],
 		});
 	});
 
@@ -95,11 +95,11 @@ describe("pre-paint", () => {
 			applyThemeSet({ set: id, mode: "system" });
 			expect(prePaint("light")).toMatchObject({
 				scheme: "light",
-				background: THEMES[light].tokens["--omp-bg-primary"],
+				background: THEMES[light].tokens["--sc-surface-canvas"],
 			});
 			expect(prePaint("dark")).toMatchObject({
 				scheme: "dark",
-				background: THEMES[dark].tokens["--omp-bg-primary"],
+				background: THEMES[dark].tokens["--sc-surface-canvas"],
 			});
 		},
 	);
@@ -108,7 +108,7 @@ describe("pre-paint", () => {
 		applyThemeSet({ set: "github", mode: "dark" });
 		expect(prePaint("light")).toMatchObject({
 			scheme: "dark",
-			background: THEMES["github-dark"].tokens["--omp-bg-primary"],
+			background: THEMES["github-dark"].tokens["--sc-surface-canvas"],
 		});
 	});
 
@@ -127,9 +127,9 @@ describe("window and page chrome follow the theme", () => {
 		for (const [name, theme] of Object.entries(THEMES)) {
 			applyThemeByName(name as keyof typeof THEMES, { persist: false });
 			const style = document.documentElement.style;
-			expect(style.getPropertyValue("--sc-surface-canvas"), name).toBe(theme.tokens["--omp-bg-primary"]);
-			expect(style.getPropertyValue("--sc-surface-sidebar"), name).toBe(theme.tokens["--omp-sidebar-bg"]);
-			expect(style.getPropertyValue("--sc-text"), name).toBe(theme.tokens["--omp-text"]);
+			expect(style.getPropertyValue("--sc-surface-canvas"), name).toBe(theme.tokens["--sc-surface-canvas"]);
+			expect(style.getPropertyValue("--sc-surface-sidebar"), name).toBe(theme.tokens["--sc-surface-sidebar"]);
+			expect(style.getPropertyValue("--sc-text"), name).toBe(theme.tokens["--sc-text"]);
 		}
 	});
 });

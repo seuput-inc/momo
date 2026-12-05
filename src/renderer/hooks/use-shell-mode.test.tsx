@@ -1,10 +1,10 @@
-import { readFileSync } from "node:fs";
 import { parseHTML } from "linkedom";
 import { act, type ReactElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it } from "vitest";
 import { bootShell } from "../../../scripts/boot-shell";
 import { keyboardInset } from "../lib/keyboard-inset";
+import { readStyles } from "../styles/stylesheet-test-source";
 import {
 	isDrawerMode,
 	LIST_DRAWER_QUERY,
@@ -283,7 +283,7 @@ describe("keyboard inset", () => {
 	it("keeps an action sheet inside the overlay the keyboard shortens", () => {
 		// The overlay ends at the keyboard (`inset: … var(--kb-inset)`); a sheet sized to the whole
 		// viewport ran under it.
-		const css = readFileSync(new URL("../styles/mobile.css", import.meta.url), "utf8");
+		const css = readStyles("mobile", "work-board", "sidebar", "composer", "work-card");
 		const sheet = /\n\.omp-action-sheet \{([^}]*)\}/.exec(css)?.[1] ?? "";
 		expect(sheet).toMatch(/max-height:[^;]*var\(--kb-inset\)/);
 	});

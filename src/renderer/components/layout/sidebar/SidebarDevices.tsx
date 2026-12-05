@@ -1725,6 +1725,7 @@ function DeviceSessions({
 										<div data-device-group={group.cwd} data-project-missing={group.missing ? "" : undefined}>
 											<div
 												className="omp-sidebar-head group/head flex items-center rounded-(--sc-radius-md) hover:bg-(--sc-hover)"
+												data-sidebar-group-head
 												data-flip-key={`group:${group.cwd}`}
 												onContextMenu={event =>
 													setRowMenu({ ...anchorFromEvent(event), items: groupItems, label: name })

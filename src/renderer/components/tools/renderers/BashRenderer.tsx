@@ -338,7 +338,7 @@ export function BashRenderer({
 				{(hasOutput || livePreview) && !silent && (
 					<div
 						className={cx(
-							"px-2.5 py-1.5 leading-normal text-(--sc-tool-output)",
+							"omp-bash-output px-2.5 py-1.5 leading-normal text-(--sc-tool-output)",
 							prompt && "border-t border-(--sc-line)",
 							PREVIEW_SCROLL_MD,
 						)}

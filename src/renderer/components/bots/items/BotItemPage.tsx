@@ -377,7 +377,7 @@ export function BotItemPage({
 					</Suspense>
 				)}
 				<section aria-label={t("bots.items.view.activity")} className="mt-4 px-4 pb-4" data-bot-item-activity>
-					<h3 className="mb-2 text-sc-xs font-medium text-(--sc-text-muted)">{t("bots.items.view.activity")}</h3>
+					<h3 className="mb-2 text-sc-sm font-medium text-(--sc-text-muted)">{t("bots.items.view.activity")}</h3>
 					{failure}
 					{earlier && (
 						<Button

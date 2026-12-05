@@ -198,7 +198,7 @@ export function ModelRolesSection() {
 				<div aria-labelledby={`model-roles-${group.id}`} key={group.id} role="group">
 					<div className={cx("flex items-center justify-between gap-3 pb-0.5", index > 0 && "pt-2")}>
 						<div className="flex min-w-0 items-center gap-1.5">
-							<h4 className="text-sc-xs font-medium text-(--sc-text-muted)" id={`model-roles-${group.id}`}>
+							<h4 className="text-sc-sm font-medium text-(--sc-text-muted)" id={`model-roles-${group.id}`}>
 								{t(`modelRoles.group.${group.id}`)}
 							</h4>
 						</div>

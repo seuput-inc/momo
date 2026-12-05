@@ -21,8 +21,8 @@ import { migrateDefaultPanelTab, PANEL_TABS, useUiStore } from "../../stores/ui"
 import { usePanelClosedEnteringSheet } from "./AppShell";
 import { resetPanelDockForTests } from "./DockedPanel";
 import { PanelContainer, preloadPanelViews } from "./PanelContainer";
-import { useChosenWidths } from "./side-widths";
 import { loadSidebar } from "./sidebar-chunk";
+import { useChosenWidths } from "./use-side-widths";
 
 /** The docked column's code held back, as on a drawer page whose list chunk has not come yet. */
 const dock = vi.hoisted(() => ({ held: false }));

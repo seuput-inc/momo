@@ -154,7 +154,7 @@ export function ReasoningRow({ text, live = false, disclosureKey, startTime, end
 						"size-(--sc-icon-sm) shrink-0 transition-[opacity,rotate] duration-(--sc-duration-fast) motion-reduce:transition-none",
 						open
 							? "rotate-90 opacity-100"
-							: "opacity-0 group-hover/reasoning:opacity-100 group-focus-visible/reasoning:opacity-100 [html[data-input=touch]_&]:opacity-100",
+							: "opacity-0 group-hover/reasoning:opacity-100 group-focus-visible/reasoning:opacity-100 reasoning-toggle",
 					)}
 				/>
 			</button>

@@ -62,10 +62,9 @@ export function SettingRow({
 							{tip !== undefined && <SettingInfo text={tip} />}
 							{inline !== undefined && (
 								<span
-									className="min-w-0 truncate text-sc-xs break-keep text-(--sc-text-muted)"
+									className="min-w-0 text-sc-xs break-keep text-(--sc-text-muted)"
 									data-setting-desc
 									id={descriptionId}
-									title={inline}
 								>
 									{inline}
 								</span>

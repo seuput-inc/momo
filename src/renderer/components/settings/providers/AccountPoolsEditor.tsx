@@ -128,7 +128,12 @@ function AgentPool({
 				? t("accountPools.restrictedOne")
 				: t("accountPools.restricted", { count: keyCount });
 	const checkbox = (provider: string, key: string, label: string, title?: string) => (
-		<label className="flex min-h-7 min-w-0 items-center gap-2 text-sc-sm text-(--sc-text)" key={key} title={title}>
+		<label
+			data-check-label
+			className="flex min-h-7 min-w-0 items-center gap-2 text-sc-sm text-(--sc-text)"
+			key={key}
+			title={title}
+		>
 			<Checkbox
 				checked={poolIncludes(pools, agent, provider, key)}
 				disabled={disabled}
@@ -164,10 +169,11 @@ function AgentPool({
 				<div className="flex flex-col gap-2 pr-2.5 pb-2 pl-9" id={regionId}>
 					{providerBlocks(providers, pools, agent).map(block => (
 						<fieldset className="min-w-0" key={block.id}>
-							<legend className="pb-0.5 text-sc-xs font-medium text-(--sc-text-muted)">{block.name}</legend>
+							<legend className="pb-0.5 text-sc-sm font-medium text-(--sc-text-muted)">{block.name}</legend>
 							{block.accounts.map(account =>
 								account.key === null ? (
 									<label
+										data-check-label
 										className="flex min-h-7 min-w-0 items-center gap-2 text-sc-sm text-(--sc-text-muted)"
 										key={`none-${account.credentialId}`}
 									>

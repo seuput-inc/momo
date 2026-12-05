@@ -182,6 +182,7 @@ export function ListRow({
 	// reserve the width the title needs at rest.
 	const actionsOverlay = actions && !actionsAtRest && (
 		<span
+			data-list-row-actions
 			className={cx(
 				"absolute inset-y-0 z-(--sc-z-raised) flex items-center gap-0.5 opacity-0 transition-opacity duration-(--sc-duration-fast) group-has-[:focus-visible]/row:opacity-100 group-hover/row:opacity-100 [@media(hover:none)]:opacity-100",
 				actionsOnHover &&
@@ -198,6 +199,8 @@ export function ListRow({
 		onClick || tooltip ? (
 			<button
 				{...buttonProps}
+				data-row-hit
+				data-list-row-title
 				aria-current={selected ? "true" : undefined}
 				aria-describedby={describedBy || undefined}
 				aria-labelledby={labelledBy}
@@ -234,11 +237,15 @@ export function ListRow({
 			)}
 		>
 			{leading && (
-				<span className="flex shrink-0 items-center text-(--sc-text-muted) [&>svg]:size-(--sc-icon-sm)">
+				<span
+					data-list-row-leading
+					className="flex shrink-0 items-center text-(--sc-text-muted) [&>svg]:size-(--sc-icon-sm)"
+				>
 					{leading}
 				</span>
 			)}
 			<span
+				data-list-row-body
 				className={cx(
 					// The title is what tells rows apart: sized by its own text, it gives way only once the row's end (a
 					// waiting badge's word) has given what it can (meta below shrinks 99× faster). With a zero basis it got
@@ -259,7 +266,7 @@ export function ListRow({
 						rowButton
 					)
 				) : (
-					<span className={cx("block", titleClass)} id={titleId} title={titleText}>
+					<span data-list-row-title className={cx("block", titleClass)} id={titleId} title={titleText}>
 						{title}
 					</span>
 				)}
@@ -270,6 +277,7 @@ export function ListRow({
 							small ? "text-sc-xs" : "text-sc-sm",
 							descriptionLines === 2 ? "line-clamp-2 break-words" : "block truncate",
 						)}
+						data-list-row-description
 						id={descriptionId}
 					>
 						{description}
@@ -279,6 +287,7 @@ export function ListRow({
 					<span className="flex min-w-0 items-center gap-2">
 						<span
 							className="flex min-w-0 flex-1 items-center gap-2 overflow-hidden text-sc-xs whitespace-nowrap text-(--sc-text-muted)"
+							data-list-row-secondary
 							id={secondaryId}
 						>
 							{secondary}
@@ -289,6 +298,7 @@ export function ListRow({
 			</span>
 			{meta && (
 				<span
+					data-list-row-end
 					id={metaId}
 					className={cx(
 						// Whole (min-content) before the title loses a character.
@@ -307,10 +317,12 @@ export function ListRow({
 				</span>
 			)}
 			{actionsAtRest && actions != null && (
-				<span className="relative z-(--sc-z-raised) -mr-1.5 flex shrink-0 items-center gap-0.5">{actions}</span>
+				<span data-list-row-end className="relative z-(--sc-z-raised) -mr-1.5 flex shrink-0 items-center gap-0.5">
+					{actions}
+				</span>
 			)}
 			{trailing ? (
-				<span className="relative z-(--sc-z-raised) flex shrink-0 items-center">
+				<span data-list-row-end className="relative z-(--sc-z-raised) flex shrink-0 items-center">
 					{actionsOverlay}
 					{trailing}
 				</span>

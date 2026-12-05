@@ -13,6 +13,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { I18nProvider } from "../../../lib/i18n";
 import { useSessionStore } from "../../../stores/session";
 import { useUiStore } from "../../../stores/ui";
+import { readStyles } from "../../../styles/stylesheet-test-source";
 import { CommandPalette } from "../../dialogs/CommandPalette";
 import { ThemePickerDialog } from "../../dialogs/ThemePickerDialog";
 
@@ -33,7 +34,7 @@ if (typeof elementPrototype.scrollIntoView !== "function") elementPrototype.scro
 if (typeof elementPrototype.attachEvent !== "function") elementPrototype.attachEvent = () => {};
 if (typeof elementPrototype.detachEvent !== "function") elementPrototype.detachEvent = () => {};
 
-const stylesheet = readFileSync(new URL("../../../styles/components.css", import.meta.url), "utf8");
+const stylesheet = readStyles("components");
 const inputArea = ["./InputArea.tsx", "./ComposerToolbar.tsx", "./ComposerField.tsx"]
 	.map(path => readFileSync(new URL(path, import.meta.url), "utf8"))
 	.join("\n");

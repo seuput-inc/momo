@@ -625,7 +625,7 @@ export function AddAccountModal({
 					{category === "provider_cli" && !renew && (
 						<>
 							<div className="flex flex-col gap-1.5">
-								<span className="text-sc-xs font-medium text-(--sc-text-secondary)">
+								<span className="text-sc-md font-medium text-(--sc-text-secondary)">
 									{t("accounts.wizard.selectCli")}
 								</span>
 								<Card className="divide-y divide-(--sc-line)" padding="none" radius="md">
@@ -675,7 +675,7 @@ export function AddAccountModal({
 							</div>
 
 							<Card className="flex flex-col gap-2" padding="sm" radius="md">
-								<div className="flex items-center gap-1.5 text-sc-xs font-medium text-(--sc-text)">
+								<div className="flex items-center gap-1.5 text-sc-md font-medium text-(--sc-text)">
 									<ShieldCheck className="size-(--sc-icon-sm) text-(--sc-accent)" />
 									<span>{t("accounts.wizard.isolatedNoteTitle")}</span>
 								</div>
@@ -688,7 +688,7 @@ export function AddAccountModal({
 									)}
 								{activeCliProbe?.hasExistingHostLogin && (
 									<div className="mt-1 flex items-center justify-between gap-2 border-t border-(--sc-line) pt-2">
-										<span className="text-sc-xs text-(--sc-text-secondary)">
+										<span className="text-sc-sm text-(--sc-text-secondary)">
 											{t("accounts.wizard.existingHostDetected")}
 										</span>
 										<Button
@@ -712,7 +712,7 @@ export function AddAccountModal({
 							{!renew && (
 								<>
 									<div className="flex flex-col gap-1.5">
-										<span className="text-sc-xs font-medium text-(--sc-text-secondary)">
+										<span className="text-sc-md font-medium text-(--sc-text-secondary)">
 											{t("accounts.wizard.selectProvider")}
 										</span>
 										<Card className="divide-y divide-(--sc-line)" padding="none" radius="md">

@@ -404,7 +404,10 @@ function OverrideEditor({
 							const checked = draft.efforts.includes(effort);
 							return (
 								<div className="flex items-center gap-3" key={effort}>
-									<label className="inline-flex w-28 items-center gap-2 text-sc-sm text-(--sc-text)">
+									<label
+										data-check-label
+										className="inline-flex w-28 items-center gap-2 text-sc-sm text-(--sc-text)"
+									>
 										<Checkbox
 											checked={checked}
 											data-model-override-effort={effort}

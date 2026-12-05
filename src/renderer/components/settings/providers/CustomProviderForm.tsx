@@ -444,7 +444,7 @@ export function CustomProviderForm({ editing, existing, options, onSaved, onCanc
 							value={auth ?? ""}
 						/>
 
-						<label className="flex items-start gap-2.5">
+						<label data-check-label className="flex items-start gap-2.5">
 							<Checkbox
 								checked={authHeader}
 								className="mt-0.5"
@@ -490,7 +490,7 @@ export function CustomProviderForm({ editing, existing, options, onSaved, onCanc
 							/>
 						</div>
 
-						<label className="flex items-start gap-2.5">
+						<label data-check-label className="flex items-start gap-2.5">
 							<Checkbox
 								checked={disableStrictTools}
 								className="mt-0.5"

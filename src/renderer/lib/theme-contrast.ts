@@ -28,12 +28,12 @@ export const OPTION_ACTIVE_WASH = 0.11;
 
 /** The surfaces body text sits on. */
 const TEXT_SURFACES: ThemeTokenKey[] = [
-	"--omp-bg-primary",
-	"--omp-bg-secondary",
-	"--omp-bg-tertiary",
-	"--omp-bg-elevated",
-	"--omp-sidebar-bg",
-	"--omp-code-bg",
+	"--sc-surface-canvas",
+	"--sc-surface-elevated",
+	"--sc-surface-rail",
+	"--sc-surface-popover",
+	"--sc-surface-sidebar",
+	"--sc-surface-sidebar",
 ];
 
 /** A token as the page paints it over `base` (an rgba wash is composited, a var() resolved). */
@@ -42,7 +42,7 @@ function paint(theme: ThemeDefinition, key: ThemeTokenKey, base: string): string
 }
 
 function surface(theme: ThemeDefinition, key: ThemeTokenKey): string {
-	return paint(theme, key, theme.tokens["--omp-bg-primary"]);
+	return paint(theme, key, theme.tokens["--sc-surface-canvas"]);
 }
 
 export interface ContrastPair {
@@ -65,23 +65,23 @@ export function contrastPairs(theme: ThemeDefinition, text: number): ContrastPai
 	for (const surfaceKey of TEXT_SURFACES) {
 		const bg = surface(theme, surfaceKey);
 		for (const key of [
-			"--omp-text",
-			"--omp-text-secondary",
-			"--omp-muted",
-			"--omp-dim",
-			"--omp-accent",
+			"--sc-text",
+			"--sc-text-secondary",
+			"--sc-text-muted",
+			"--sc-text-subtle",
+			"--sc-accent",
 			"--sc-md-link",
-			"--omp-success",
-			"--omp-warning",
-			"--omp-error",
-			"--omp-info",
-			"--omp-attention",
+			"--sc-success",
+			"--sc-warning",
+			"--sc-danger",
+			"--sc-info",
+			"--sc-attention",
 		] as const) {
 			add(`${key} (${surfaceKey})`, paint(theme, key, bg), bg, text);
 		}
 	}
 
-	const code = surface(theme, "--omp-code-bg");
+	const code = surface(theme, "--sc-surface-sidebar");
 	for (const key of [
 		"--sc-syntax-comment",
 		"--sc-syntax-keyword",
@@ -98,7 +98,7 @@ export function contrastPairs(theme: ThemeDefinition, text: number): ContrastPai
 	}
 
 	// Diff lines sit on their own wash over the page and over a code block.
-	for (const base of ["--omp-bg-primary", "--omp-code-bg"] as const) {
+	for (const base of ["--sc-surface-canvas", "--sc-surface-sidebar"] as const) {
 		for (const [fg, wash] of [
 			["--sc-diff-added", "--sc-diff-added-bg"],
 			["--sc-diff-removed", "--sc-diff-removed-bg"],
@@ -109,65 +109,61 @@ export function contrastPairs(theme: ThemeDefinition, text: number): ContrastPai
 	}
 
 	// Status colors on their washes (toasts, tool errors, badges).
-	for (const [fg, wash] of [
-		["--omp-success", "--omp-success-dim"],
-		["--omp-warning", "--omp-warning-dim"],
-		["--omp-error", "--omp-error-dim"],
-		["--omp-info", "--omp-info-dim"],
-		["--omp-attention", "--omp-attention-dim"],
-		["--omp-accent", "--omp-accent-dim"],
+	for (const fg of [
+		"--sc-success",
+		"--sc-warning",
+		"--sc-danger",
+		"--sc-info",
+		"--sc-attention",
+		"--sc-accent",
 	] as const) {
-		const bg = flatten(resolveTokenColor(theme, wash), surface(theme, "--omp-bg-primary"));
-		add(`${fg} on ${wash}`, paint(theme, fg, bg), bg, text);
+		const color = surface(theme, fg);
+		const bg = flatten(withAlpha(color, 0.12), surface(theme, "--sc-surface-canvas"));
+		add(`${fg} on its soft surface`, color, bg, text);
 	}
 
 	// Filled buttons, badges and a selected line.
-	add("btn-primary", surface(theme, "--omp-btn-primary-text"), surface(theme, "--omp-btn-primary-bg"), text);
-	add("btn-danger", surface(theme, "--omp-btn-danger-text"), surface(theme, "--omp-btn-danger-bg"), text);
-	add("badge", surface(theme, "--omp-badge-text"), surface(theme, "--omp-badge-bg"), text);
-	const selected = flatten(resolveTokenColor(theme, "--omp-selection-bg"), surface(theme, "--omp-bg-primary"));
-	add("text over selection", surface(theme, "--omp-text"), selected, text);
-	const page = surface(theme, "--omp-bg-primary");
-	add("chat body", mix(page, surface(theme, "--omp-text"), CHAT_TEXT_MIX), page, text);
+	add("btn-primary", surface(theme, "--sc-accent-fg"), surface(theme, "--sc-accent"), text);
+	add("btn-danger", surface(theme, "--sc-danger-fg"), surface(theme, "--sc-danger"), text);
+	add("badge", surface(theme, "--sc-text-secondary"), surface(theme, "--sc-surface-rail"), text);
+	const selected = flatten(resolveTokenColor(theme, "--sc-selection"), surface(theme, "--sc-surface-canvas"));
+	add("text over selection", surface(theme, "--sc-text"), selected, text);
+	const page = surface(theme, "--sc-surface-canvas");
+	add("chat body", mix(page, surface(theme, "--sc-text"), CHAT_TEXT_MIX), page, text);
 	// A popover's or menu's glass (`ThemeDefinition.floating`) shows whatever is behind it: its quiet text holds over
 	// the page and over the text color itself (a line of a reply under a menu).
-	for (const behind of [page, surface(theme, "--omp-text")]) {
-		const glass = flatten(withAlpha(surface(theme, "--omp-bg-elevated"), theme.floating), behind);
-		add(`muted over a floating surface over ${behind}`, paint(theme, "--omp-muted", glass), glass, text);
+	for (const behind of [page, surface(theme, "--sc-text")]) {
+		const glass = flatten(withAlpha(surface(theme, "--sc-surface-popover"), theme.floating), behind);
+		add(`muted over a floating surface over ${behind}`, paint(theme, "--sc-text-muted", glass), glass, text);
 	}
 	// A list option under the keyboard or pointer (common/OptionRow `active`, the palette's row): Orca's cmdk row, a text
 	// wash on the menu with a hairline ring; its quiet text reads at secondary there.
 	const optionActive = flatten(
-		withAlpha(surface(theme, "--omp-text"), OPTION_ACTIVE_WASH),
-		surface(theme, "--omp-bg-elevated"),
+		withAlpha(surface(theme, "--sc-text"), OPTION_ACTIVE_WASH),
+		surface(theme, "--sc-surface-popover"),
 	);
-	add("secondary over an active option", paint(theme, "--omp-text-secondary", optionActive), optionActive, text);
+	add("secondary over an active option", paint(theme, "--sc-text-secondary", optionActive), optionActive, text);
 
 	// The sidebar's current session sits on a 9 % text wash (global.css `--sc-selected`); there its quiet
 	// text reads at secondary (`--sc-text-subtle` and `--sc-text-muted` are lifted to it; muted alone fell under 4.5:1 on solarized-light) and a waiting title's attention color is mixed a fifth toward
 	// the text color (`SELECTED_ATTENTION_MIX`).
-	const sidebarSelected = paint(theme, "--omp-selected-bg", surface(theme, "--omp-sidebar-bg"));
-	add(
-		"secondary over sidebar selection",
-		paint(theme, "--omp-text-secondary", sidebarSelected),
-		sidebarSelected,
-		text,
-	);
+	const sidebarSelected = paint(theme, "--sc-selected", surface(theme, "--sc-surface-sidebar"));
+	add("secondary over sidebar selection", paint(theme, "--sc-text-secondary", sidebarSelected), sidebarSelected, text);
 	add(
 		"waiting title over sidebar selection",
-		mix(paint(theme, "--omp-attention", sidebarSelected), surface(theme, "--omp-text"), SELECTED_ATTENTION_MIX),
+		mix(paint(theme, "--sc-attention", sidebarSelected), surface(theme, "--sc-text"), SELECTED_ATTENTION_MIX),
 		sidebarSelected,
 		text,
 	);
 
 	// Badges and chips: a status color as text on its own 12 % wash (`--sc-*-on-soft`), over every surface it is laid on
 	// and the sidebar's selected row (a waiting session's badge sits there).
-	for (const status of ["success", "warning", "error", "info", "accent", "attention"] as const) {
+	for (const status of ["success", "warning", "danger", "info", "accent", "attention"] as const) {
 		for (const base of [...TEXT_SURFACES.map(key => surface(theme, key)), sidebarSelected]) {
-			const bg = flatten(resolveTokenColor(theme, `--omp-${status}-dim`), base);
+			const bg = flatten(withAlpha(theme.tokens[`--sc-${status}`], 0.12), base);
 			add(
 				`${status} badge on its wash over ${base}`,
-				mix(paint(theme, `--omp-${status}`, bg), surface(theme, "--omp-text"), STATUS_ON_SOFT_MIX),
+				mix(paint(theme, `--sc-${status}`, bg), surface(theme, "--sc-text"), STATUS_ON_SOFT_MIX),
 				bg,
 				text,
 			);
@@ -176,51 +172,51 @@ export function contrastPairs(theme: ThemeDefinition, text: number): ContrastPai
 
 	// A row that waits on the person wears the attention wash (the work board); its quiet text reads at secondary there.
 	for (const key of TEXT_SURFACES) {
-		const bg = flatten(resolveTokenColor(theme, "--omp-attention-dim"), surface(theme, key));
-		add(`secondary over an attention wash on ${key}`, paint(theme, "--omp-text-secondary", bg), bg, text);
+		const bg = flatten(withAlpha(theme.tokens["--sc-attention"], 0.12), surface(theme, key));
+		add(`secondary over an attention wash on ${key}`, paint(theme, "--sc-text-secondary", bg), bg, text);
 	}
 
 	// A usage gauge's text over its fill (usage-gauges.css): the window's name at secondary over the plain fill, and
 	// everything at the text colour over a near or limit fill.
 	for (const key of TEXT_SURFACES) {
 		const base = surface(theme, key);
-		const bg = flatten(withAlpha(surface(theme, "--omp-text"), USAGE_PLAIN_FILL), base);
-		add(`secondary over a usage gauge's fill on ${key}`, paint(theme, "--omp-text-secondary", bg), bg, text);
+		const bg = flatten(withAlpha(surface(theme, "--sc-text"), USAGE_PLAIN_FILL), base);
+		add(`secondary over a usage gauge's fill on ${key}`, paint(theme, "--sc-text-secondary", bg), bg, text);
 	}
-	for (const status of ["--omp-warning", "--omp-error"] as const) {
+	for (const status of ["--sc-warning", "--sc-danger"] as const) {
 		for (const key of TEXT_SURFACES) {
 			const base = surface(theme, key);
 			const bg = flatten(withAlpha(paint(theme, status, base), USAGE_ALERT_FILL), base);
-			add(`text over a usage gauge's ${status} fill on ${key}`, surface(theme, "--omp-text"), bg, text);
+			add(`text over a usage gauge's ${status} fill on ${key}`, surface(theme, "--sc-text"), bg, text);
 		}
 	}
 
 	// The terminal's 16 colors on its surface (--sc-surface-sidebar = the sidebar).
-	const terminal = surface(theme, "--omp-sidebar-bg");
+	const terminal = surface(theme, "--sc-surface-sidebar");
 	for (const [index, color] of theme.ansi.entries()) add(`ansi ${index}`, color, terminal, text);
 
 	// Interface boundaries and graphics: 3:1.
 	for (const surfaceKey of [
-		"--omp-bg-primary",
-		"--omp-bg-secondary",
-		"--omp-sidebar-bg",
-		"--omp-bg-elevated",
+		"--sc-surface-canvas",
+		"--sc-surface-elevated",
+		"--sc-surface-sidebar",
+		"--sc-surface-popover",
 	] as const) {
 		const bg = surface(theme, surfaceKey);
-		add(`border-strong (${surfaceKey})`, surface(theme, "--omp-border-strong"), bg, UI_BOUNDARY);
+		add(`border-strong (${surfaceKey})`, surface(theme, "--sc-line-control"), bg, UI_BOUNDARY);
 		add(`focus ring (${surfaceKey})`, theme.focusRing, bg, UI_BOUNDARY);
-		add(`accent as graphic (${surfaceKey})`, surface(theme, "--omp-accent"), bg, UI_BOUNDARY);
+		add(`accent as graphic (${surfaceKey})`, surface(theme, "--sc-accent"), bg, UI_BOUNDARY);
 		// The sidebar's ✓ and the transcript's "New" word: text, so the text floor.
-		add(`unread (${surfaceKey})`, surface(theme, "--omp-unread"), bg, text);
+		add(`unread (${surfaceKey})`, surface(theme, "--sc-unread"), bg, text);
 		// The working spinner and the composer's glow: a graphic, so the 3:1 floor.
-		add(`working (${surfaceKey})`, surface(theme, "--omp-working"), bg, UI_BOUNDARY);
+		add(`working (${surfaceKey})`, surface(theme, "--sc-working"), bg, UI_BOUNDARY);
 		for (const [index, color] of theme.chart.entries())
 			add(`chart ${index + 1} (${surfaceKey})`, color, bg, UI_BOUNDARY);
 	}
 	add(
 		"unfilled control boundary",
-		surface(theme, "--omp-border-strong"),
-		surface(theme, "--omp-input-bg"),
+		surface(theme, "--sc-line-control"),
+		surface(theme, "--sc-surface-input"),
 		UI_BOUNDARY,
 	);
 	return out;

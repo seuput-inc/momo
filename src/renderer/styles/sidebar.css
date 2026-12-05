@@ -239,11 +239,11 @@ html:not([data-shell]) .omp-session-sidebar {
 /* A project header, this computer's and a paired computer's alike: `--sc-sidebar-head-h` for a mouse (24 px at the
    slim density). Under a finger mobile.css makes this computer's a `--sc-row-touch` row; a paired computer's keeps
    `--sc-control-lg`, as before. */
-.omp-session-sidebar :is([data-workspace-group], [data-device-group] > div:first-child) {
+.omp-session-sidebar :is([data-workspace-group], [data-sidebar-group-head]) {
 	min-height: var(--sc-sidebar-head-h);
 }
 
-html[data-input="touch"] .omp-session-sidebar [data-device-group] > div:first-child {
+html[data-input="touch"] .omp-session-sidebar [data-sidebar-group-head] {
 	min-height: var(--sc-control-lg);
 }
 
@@ -296,7 +296,7 @@ html[data-input="touch"] .omp-session-sidebar [data-device-group] > div:first-ch
 
 .omp-session-sidebar .omp-sidebar-session-row:active,
 .omp-session-sidebar [data-workspace-group]:active,
-.omp-session-sidebar [data-device-group] > div:first-child:active {
+.omp-session-sidebar [data-sidebar-group-head]:active {
 	background-color: var(--sc-pressed);
 }
 
@@ -628,4 +628,145 @@ html[data-input="touch"] .omp-session-sidebar [data-device-group] > div:first-ch
 	justify-content: center;
 	pointer-events: none;
 	box-shadow: 0 0 0 2px var(--sc-surface-sidebar);
+}
+
+.omp-drawer {
+	position: fixed;
+	inset: 0;
+	z-index: var(--sc-z-drawer);
+	display: flex;
+	justify-content: flex-start;
+	background: var(--sc-overlay);
+}
+
+.omp-drawer > .omp-drawer-panel {
+	display: flex;
+	width: min(86vw, 360px);
+	height: 100%;
+	padding-top: var(--safe-t);
+	padding-bottom: var(--safe-b);
+	padding-left: var(--safe-l);
+	background: var(--sc-surface-sidebar);
+	box-shadow: var(--sc-shadow-lg);
+}
+
+.omp-drawer .omp-session-sidebar {
+	width: 100% !important;
+	border-right: 0;
+}
+
+.omp-drawer .omp-session-sidebar > [role="separator"] {
+	display: none;
+}
+
+.omp-drawer .omp-session-sidebar {
+	overflow-x: hidden;
+	overflow-y: auto;
+}
+
+.omp-drawer .omp-session-sidebar > [data-tour="sessions"] {
+	min-height: min(40dvh, 280px);
+}
+
+html[data-shell] .omp-session-sidebar {
+	--hit-gap-x: 0px;
+	--hit-gap-y: 0px;
+}
+
+html[data-shell="phone"] :is(.omp-titlebar, [data-titlebar-actions], .omp-titlebar-status, .omp-topbar:not(.omp-titlebar), .omp-sidebar-header) {
+	--hit-gap-y: 2px;
+}
+
+html[data-shell] .omp-session-sidebar :is([data-sidebar-family], .omp-family-chip) {
+	--hit-gap-x: 4px;
+	--hit-gap-y: 0px;
+}
+
+html[data-shell] :is(.omp-session-sidebar:not(.omp-drawer .omp-session-sidebar), .omp-inspector[data-docked]) {
+	padding-top: var(--safe-t);
+	padding-bottom: var(--safe-b);
+}
+
+html[data-shell]
+	.omp-session-sidebar
+	:is(
+		[data-sidebar-row-menu],
+		[data-sidebar-group-new],
+		[data-device-group-new],
+		[data-sidebar-device-add],
+		[data-sidebar-device-color] > button,
+		[data-sidebar-device-new-chat],
+		[data-sidebar-chats] .omp-sidebar-head > button,
+		[data-sidebar-bots] .omp-sidebar-head > button,
+		.omp-sidebar-header button,
+		.omp-sidebar-controls button,
+		[data-sidebar-destinations] button,
+		.omp-device-header > button,
+		[data-sidebar-group-head] > button,
+		[data-sidebar-device-header] > button,
+		[data-starter-guide] > button
+	) {
+	min-width: 36px;
+	min-height: 36px;
+}
+
+html[data-shell]
+	.omp-session-sidebar
+	:is(
+		.omp-device-header,
+		[data-sidebar-group-head],
+		[data-sidebar-device-header],
+		[data-sidebar-chats] .omp-sidebar-head,
+		[data-sidebar-bots] .omp-sidebar-head
+	) {
+	height: auto;
+	min-height: 36px;
+}
+
+html[data-shell="phone"]
+	.omp-session-sidebar
+	:is(
+		.omp-device-header,
+		[data-sidebar-group-head],
+		[data-sidebar-device-header],
+		[data-sidebar-chats] .omp-sidebar-head,
+		[data-sidebar-bots] .omp-sidebar-head
+	) {
+	min-height: 44px;
+}
+
+html[data-shell="phone"] .omp-sidebar-nav-row {
+	height: var(--sc-row-action);
+}
+
+html[data-shell="phone"][data-input] :is(.omp-session-sidebar, .omp-sidebar-session-rename) {
+	--sc-sidebar-head-h: 44px;
+}
+
+html[data-input="touch"] .omp-session-sidebar .omp-sidebar-session-row [data-sidebar-row-menu] {
+	min-width: var(--sc-touch-target);
+	min-height: 32px;
+}
+
+html[data-shell] .omp-session-sidebar .omp-sidebar-session-row .omp-family-chip {
+	--hit-gap-y: 200vmax;
+}
+
+html[data-shell] .omp-session-sidebar [data-sidebar-group-new] {
+	min-width: 0;
+}
+
+html[data-input="touch"] .omp-session-sidebar .omp-sidebar-project-menu {
+	position: relative;
+	right: auto;
+	min-width: 36px;
+	min-height: 36px;
+}
+
+html[data-input="touch"] .omp-session-sidebar [data-sidebar-group-new] {
+	min-width: 36px;
+}
+
+html[data-input="touch"] .omp-session-sidebar :is([data-workspace-group], [data-destination], [data-sidebar-nav-row], .omp-family-row) {
+	min-height: var(--sc-row-touch);
 }

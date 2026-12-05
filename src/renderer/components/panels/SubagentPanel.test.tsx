@@ -629,7 +629,6 @@ describe("narrow-column styles", () => {
 	});
 
 	it("keeps long code and wide tables inside their own scrolling block", () => {
-		expect(stylesheet).toMatch(/\.markdown-body pre \{[^}]*overflow-x: auto/);
-		expect(stylesheet).toMatch(/\.markdown-body table \{[^}]*overflow-x: auto/);
+		expect(stylesheet).toMatch(/\.markdown-body :is\(pre, table\) \{[^}]*overflow-x: auto/);
 	});
 });

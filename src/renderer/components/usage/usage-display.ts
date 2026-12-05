@@ -58,7 +58,9 @@ export function entryDistinction(entry: UsageEntry, name: string, counts: Map<st
 		const local = shortCredential(entry.credential);
 		return (counts.get(localKey(name, local)) ?? 0) > 1 ? entry.credential : local;
 	}
-	return entry.accountLabel !== name ? entry.accountLabel : null;
+	const label = entry.accountLabel;
+	if (label?.startsWith(`${name} (`) && label.endsWith(")")) return label.slice(name.length + 2, -1);
+	return label !== name ? label : null;
 }
 
 function localKey(name: string, local: string): string {

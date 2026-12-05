@@ -60,14 +60,14 @@ describe("theme registry", () => {
 
 	it("keeps the TUI overlay off chrome tokens", () => {
 		const overlay = new Set(Object.values(TRANSCRIPT_OVERLAY_VARS));
-		for (const chrome of ["--omp-accent", "--omp-sidebar-bg", "--omp-titlebar-bg", "--omp-btn-primary-bg"] as const) {
+		for (const chrome of ["--sc-accent", "--sc-surface-sidebar", "--sc-surface-sidebar", "--sc-accent"] as const) {
 			expect(overlay.has(chrome), chrome).toBe(false);
 		}
 	});
 
 	it("keeps the Momo dark and light accents in the same hue family", () => {
-		const a = hue(THEMES.dark.tokens["--omp-accent"]);
-		const b = hue(THEMES.light.tokens["--omp-accent"]);
+		const a = hue(THEMES.dark.tokens["--sc-accent"]);
+		const b = hue(THEMES.light.tokens["--sc-accent"]);
 		expect(Math.min(Math.abs(a - b), 360 - Math.abs(a - b))).toBeLessThan(30);
 	});
 

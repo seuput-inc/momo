@@ -27,11 +27,11 @@ const PALETTES = {
 } as const;
 
 const SURFACES = [
-	"--omp-bg-primary",
-	"--omp-bg-secondary",
-	"--omp-bg-elevated",
-	"--omp-sidebar-bg",
-	"--omp-code-bg",
+	"--sc-surface-canvas",
+	"--sc-surface-elevated",
+	"--sc-surface-popover",
+	"--sc-surface-sidebar",
+	"--sc-surface-sidebar",
 ] as const;
 
 const names = Object.keys(THEMES) as ThemeName[];

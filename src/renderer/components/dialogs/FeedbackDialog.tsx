@@ -266,7 +266,7 @@ export function FeedbackDialog() {
 				</div>
 
 				<Card data-feedback-include className="space-y-2">
-					<label className="flex items-start gap-2.5 text-sc-sm text-(--sc-text)">
+					<label data-check-label className="flex items-start gap-2.5 text-sc-sm text-(--sc-text)">
 						<Checkbox
 							checked={includeEnv}
 							onChange={event => setIncludeEnv(event.target.checked)}
@@ -280,8 +280,8 @@ export function FeedbackDialog() {
 						</span>
 					</label>
 					<div>
-						<div className="flex items-center gap-1.5">
-							<label className="flex items-start gap-2.5 text-sc-sm text-(--sc-text)">
+						<div data-feedback-options className="flex items-center gap-1.5">
+							<label data-check-label className="flex items-start gap-2.5 text-sc-sm text-(--sc-text)">
 								<Checkbox
 									checked={includeErrors}
 									onChange={event => setIncludeErrors(event.target.checked)}

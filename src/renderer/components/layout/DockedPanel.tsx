@@ -8,7 +8,8 @@ import { lazyChunk } from "../../lib/chunk-load";
 import { useUiStore } from "../../stores/ui";
 import type { PanelDockControls as LoadedPanelDockControls } from "./PanelViews";
 import { initialPanelWidth } from "./panel-dock-width";
-import { expandedPanelWidth, useChosenWidths, usePanelChoice, useSideFit, useWindowWidth } from "./side-widths";
+import { expandedPanelWidth } from "./side-widths";
+import { useChosenWidths, usePanelChoice, useSideFit, useWindowWidth } from "./use-side-widths";
 
 /** The views' chunk, which carries the divider (the same module PanelContainer loads its views from). */
 const loadPanelViews = () => import("./PanelViews");

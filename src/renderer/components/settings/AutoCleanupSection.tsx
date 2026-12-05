@@ -127,7 +127,7 @@ function PreviewNotice({ run }: { run: AutoCleanupRun }) {
 	return (
 		<div className="flex flex-col gap-1">
 			<p className="text-sc-sm font-medium">{t("autoCleanup.preview.title")}</p>
-			<div className="flex flex-col gap-1 text-sc-xs text-(--sc-text-secondary)" data-auto-cleanup-preview>
+			<div className="flex flex-col gap-1 text-sc-sm text-(--sc-text-secondary)" data-auto-cleanup-preview>
 				<p>{t(rows.length > 0 ? "autoCleanup.preview.detail" : "autoCleanup.preview.none")}</p>
 				{rows.length > 0 && (
 					<ul className="flex flex-col">
@@ -257,7 +257,7 @@ export function AutoCleanupSection() {
 			<SettingsRow
 				label={t("autoCleanup.title")}
 				compactControl
-				status={
+				badge={
 					<StatusDot label={on ? t("autoCleanup.on") : t("autoCleanup.off")} tone={on ? "success" : "neutral"} />
 				}
 				control={
@@ -282,6 +282,9 @@ export function AutoCleanupSection() {
 			/>
 			<RuleRows disabled={busy} onChange={setRules} prefix="auto-cleanup" rules={report.rules} />
 			<div className="py-1.5">
+				<p className="mt-1 text-sc-md text-(--sc-text-muted)" data-auto-cleanup-branch-note>
+					{t("autoCleanup.branchNote")}
+				</p>
 				<SettingsAdvanced label={t("autoCleanup.advanced")}>
 					<p className="text-sc-md text-(--sc-text-muted)">{t("autoCleanup.advancedDesc")}</p>
 					<SettingsSwitchRow
@@ -331,9 +334,6 @@ export function AutoCleanupSection() {
 						</div>
 					)}
 				</SettingsAdvanced>
-				<p className="mt-1 text-sc-md text-(--sc-text-muted)" data-auto-cleanup-branch-note>
-					{t("autoCleanup.branchNote")}
-				</p>
 			</div>
 		</div>
 	);

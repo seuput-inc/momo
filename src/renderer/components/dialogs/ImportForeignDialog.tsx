@@ -346,7 +346,10 @@ export function ImportForeignDialog() {
 			{/* On touch the select-all line sits 16 px under the search field and reaches halfway: it took the field's
 			    bottom edge at 320 px (22 Oct 2026 responsive audit). */}
 			<div className={cx("mb-2 flex flex-wrap items-center gap-2", touch && "[--hit-gap-y:16px]")}>
-				<label className="mr-auto inline-flex items-center gap-2 text-sc-sm text-(--sc-text-secondary)">
+				<label
+					data-check-label
+					className="mr-auto inline-flex items-center gap-2 text-sc-sm text-(--sc-text-secondary)"
+				>
 					<Checkbox
 						checked={allSelected}
 						data-import-select-all
@@ -418,6 +421,7 @@ export function ImportForeignDialog() {
 					!state?.error &&
 					filtered.map(session => (
 						<label
+							data-check-label
 							key={session.id}
 							className="flex cursor-pointer flex-wrap items-start gap-3 border-b border-(--sc-line) px-3 py-2.5 last:border-0 hover:bg-(--sc-hover)"
 						>

@@ -269,7 +269,7 @@ function HistoryChart({ series, since, now, t }: { series: Series[]; since: numb
 						);
 					})}
 			</svg>
-			<figcaption className="flex flex-wrap gap-x-4 gap-y-1 text-sc-xs text-(--sc-text-secondary)">
+			<figcaption className="flex flex-wrap gap-x-4 gap-y-1 text-sc-sm text-(--sc-text-secondary)">
 				{series.map(line => (
 					<span className="inline-flex items-center gap-1.5" key={line.id}>
 						<span

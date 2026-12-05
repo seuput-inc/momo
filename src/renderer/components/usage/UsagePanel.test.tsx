@@ -402,6 +402,18 @@ describe("the usage popover", () => {
 		expect(openAccounts).toHaveBeenCalledTimes(1);
 	});
 
+	it("shows the account qualifier once beside its provider", async () => {
+		overview = overviewOf([
+			cliEntry("first", "Claude Code (개인)", [usageWindow("5h", 0.4)]),
+			cliEntry("second", "Claude Code (회사)", [usageWindow("5h", 0.2)]),
+		]);
+		await openPopover();
+		const [personal, work] = rows();
+		expect(personal?.textContent?.match(/Claude Code/g)).toHaveLength(1);
+		expect(personal?.textContent).toContain("개인");
+		expect(work?.textContent).toContain("회사");
+	});
+
 	it("tells two sign-ins of one provider apart, marks the one in use and shows a balance", async () => {
 		overview = overviewOf([
 			ompEntry("anthropic", "work@example.com", [usageWindow("5h", 0.4)], { active: true }),

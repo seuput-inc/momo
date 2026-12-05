@@ -85,7 +85,12 @@ export function GroupDialog({ room, onClose }: { room?: Room; onClose: () => voi
 				<fieldset className="flex flex-col gap-1.5">
 					<legend className="mb-1 text-sc-sm font-medium">{t("bots.groups.members")}</legend>
 					{bots.map(bot => (
-						<label className="flex items-center gap-2" data-bot-group-member={bot.id} key={bot.id}>
+						<label
+							data-check-label
+							className="flex items-center gap-2"
+							data-bot-group-member={bot.id}
+							key={bot.id}
+						>
 							<Checkbox
 								checked={members.includes(bot.id)}
 								onChange={event =>

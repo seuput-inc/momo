@@ -117,7 +117,7 @@ export function ComposerRestoredQueue({ onSettled }: { onSettled: () => void }) 
 			>
 				<li className="inline-flex shrink-0 items-center gap-1.5 text-sc-xs text-(--sc-warning)" data-restored-note>
 					<Pause aria-hidden className="size-(--sc-icon-sm) shrink-0" />
-					<span className="whitespace-nowrap text-(--sc-text-secondary)">
+					<span data-restored-label className="whitespace-nowrap text-(--sc-text-secondary)">
 						{t(kept ? "composerQueue.pausedKept" : "composerQueue.paused")}
 					</span>
 				</li>
