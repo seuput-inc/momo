@@ -2792,7 +2792,7 @@ impl AgentBackend {
                     .unwrap_or_else(|poisoned| poisoned.into_inner());
                 spec.approval_mode = start_mode;
                 spec.allow_session_grants = start_allow;
-                crate::agent::backends::detect::with_login_shell_path(&mut spec.env).await;
+                crate::agent::backends::detect::with_host_tool_env(&mut spec.env).await;
                 let mut session = match resume_handle {
                     Some(handle) if handle.backend == backend => adapter.resume(handle, spec).await,
                     _ => adapter.start(spec).await,
@@ -3187,7 +3187,7 @@ impl AgentBackend {
                                 .unwrap_or_else(|poisoned| poisoned.into_inner());
                             spec.approval_mode = start_mode;
                             spec.allow_session_grants = start_allow;
-                            crate::agent::backends::detect::with_login_shell_path(&mut spec.env)
+                            crate::agent::backends::detect::with_host_tool_env(&mut spec.env)
                                 .await;
                             let mut session = adapter
                                 .start(spec)
@@ -3518,8 +3518,7 @@ impl AgentBackend {
                                 .unwrap_or_else(|poisoned| poisoned.into_inner());
                             spec.approval_mode = start_mode;
                             spec.allow_session_grants = start_allow;
-                            crate::agent::backends::detect::with_login_shell_path(&mut spec.env)
-                                .await;
+                            crate::agent::backends::detect::with_host_tool_env(&mut spec.env).await;
                             match adapter.start(spec).await {
                                 Ok(mut session) => {
                                     if latest_epoch.load(Ordering::SeqCst) != my_epoch {
@@ -5233,7 +5232,7 @@ mod tests {
     }
 
     #[test]
-    fn isolated_project_discovery_reaches_each_provider_session() {
+    fn isolated_project_discovery_reaches_each_provider_and_worker_session() {
         for provider in [
             crate::agent::ProviderCliKind::ClaudeCode,
             crate::agent::ProviderCliKind::Codex,
@@ -5244,11 +5243,20 @@ mod tests {
                 ("MOMO_CLI_COMMAND".into(), "/bin/momo".into()),
                 ("MOMO_CONTROL_DIR".into(), "/app/control".into()),
             ]);
+            let key = crate::accounts::store::cli_isolation_env_var(provider).unwrap();
             lane.isolated_env
-                .insert("HOME".into(), "/app/accounts/antigravity/acc-1".into());
-            let spec = lane.build_spec("t", "/repo");
-            assert_eq!(spec.env["MOMO_CONTROL_DIR"], "/app/control");
-            assert_eq!(spec.isolated_env["HOME"], "/app/accounts/antigravity/acc-1");
+                .insert(key.into(), "/app/accounts/profile".into());
+            for worker in [false, true] {
+                if worker {
+                    lane.mark_worker();
+                }
+                let spec = lane.build_spec("t", "/repo");
+                assert_eq!(spec.env, lane.control_env);
+                assert_eq!(
+                    spec.isolated_env,
+                    BTreeMap::from([(key.into(), "/app/accounts/profile".into())])
+                );
+            }
             let text = lane.standing_instructions().unwrap();
             assert!(
                 text.contains("skills get")
@@ -5283,6 +5291,10 @@ mod tests {
         };
         assert_eq!(told["data"]["changed"], true);
         assert_eq!(told["data"]["ownerTurns"], 0);
+        let spec = backend.build_spec("tab-bot", folder.to_str().unwrap());
+        assert_eq!(spec.cwd, folder);
+        assert!(!spec.env.contains_key("HOME") && !spec.env.contains_key("USERPROFILE"));
+        assert!(spec.isolated_env.is_empty());
 
         // The owner's words go as typed (a slash command keeps its slash); the rules ride the instruction channel.
         let (said, system) =

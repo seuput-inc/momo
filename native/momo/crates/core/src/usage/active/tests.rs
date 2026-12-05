@@ -679,12 +679,14 @@ async fn isolated_antigravity_with_no_open_session_reads_all_four_pools_and_leav
     // agy answers `/usage` only with the account's token file in place, as the real one does.
     let script = format!(
         r#"#!/bin/sh
+if [ "$*" = "usage --json" ]; then
+    test "$AGY_CLI_FORCE_FILE_TOKEN_STORAGE" = true && test "$USERPROFILE" = "$HOME" || exit 1
+    test "$HOME/.gemini" = "$ANTIGRAVITY_GEMINI_DIR" && test -s "$HOME/.gemini/antigravity-cli/antigravity-oauth-token" || exit 1
+    cat '{}'; exit 0
+fi
+test "$HOME/.gemini" != "$ANTIGRAVITY_GEMINI_DIR" || exit 1
 if [ "$1" = "--version" ]; then echo 1.5.23; exit 0; fi
-test "$AGY_CLI_FORCE_FILE_TOKEN_STORAGE" = true || exit 1
-file="$ANTIGRAVITY_GEMINI_DIR/antigravity-cli/antigravity-oauth-token"
-test -s "$file" || {{ echo "Not logged in" >&2; exit 1; }}
-if [ "$1" = "-p" ] && [ "$2" = "/usage" ]; then cat '{}'; exit 0; fi
-if [ "$*" != acp ]; then exit 1; fi
+test "$1" = acp && test "$2" = --gemini-dir && test "$3" = "$ANTIGRAVITY_GEMINI_DIR" || exit 1
 read -r line && echo '{{"id":1,"result":{{"protocolVersion":1}}}}'
 read -r line && echo '{{"id":2,"result":{{"sessions":[]}}}}'
 "#,

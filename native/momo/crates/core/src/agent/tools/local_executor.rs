@@ -554,7 +554,9 @@ async fn exec_run_command(
     };
 
     crate::agent::backends::detect::clear_control_locators(&mut cmd);
-    cmd.envs(control_env);
+    let mut env = control_env.clone();
+    crate::agent::backends::detect::with_host_tool_env(&mut env).await;
+    cmd.envs(env);
     cmd.current_dir(&effective_cwd)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -813,16 +815,17 @@ mod tests {
     async fn project_discovery_env_reaches_the_direct_api_shell() {
         let ws = tempfile::tempdir().unwrap();
         let command = if cfg!(windows) {
-            "echo %MOMO_CLI_COMMAND%"
+            "echo %MOMO_CLI_COMMAND%[%USERPROFILE%]"
         } else {
-            "echo \"$MOMO_CLI_COMMAND\""
+            "echo \"$MOMO_CLI_COMMAND[$HOME]\""
         };
         let mut call = invoke(ws.path(), "run_command", json!({"command":command}));
         call.control_env
             .insert("MOMO_CLI_COMMAND".into(), "fixture momo".into());
         let result = LocalToolExecutor::default().execute(call).await.unwrap();
+        let home = std::env::var(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).unwrap();
         assert!(
-            !result.is_error && result.output.contains("fixture momo"),
+            !result.is_error && result.output.contains(&format!("fixture momo[{home}]")),
             "{}",
             result.output
         );

@@ -3516,16 +3516,6 @@ impl Lane {
                                 crate::agent::backends::detect::scrub_ambient_auth_map(
                                     &mut start.env,
                                 );
-                                // R10 P1-8: Strip host home env vars case-insensitively before
-                                // applying `iso_env` (`OMP_AGENT_DIR`, `PI_CODING_AGENT_DIR`,
-                                // `HOME`, `USERPROFILE`, `AWS_*`) so `omp`'s `os.homedir()` and
-                                // `~/.aws/sso/cache` stay isolated for the entire process lifetime!
-                                start.env.retain(|k, _| {
-                                    !matches!(
-                                        k.to_ascii_uppercase().as_str(),
-                                        "HOME" | "USERPROFILE" | "HOMEDRIVE" | "HOMEPATH"
-                                    )
-                                });
                                 for (k, v) in iso_env {
                                     start.env.insert(k, v);
                                 }

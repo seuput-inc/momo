@@ -545,27 +545,7 @@ pub const AMBIENT_AUTH_ENV_VARS: &[&str] = &[
     "GCLOUD_PROJECT",
     "GCP_PROJECT",
     "CLOUDSDK_AUTH_ACCESS_TOKEN",
-    "AWS_ACCESS_KEY_ID",
-    "AWS_SECRET_ACCESS_KEY",
-    "AWS_SESSION_TOKEN",
-    "AWS_SECURITY_TOKEN",
-    "AWS_PROFILE",
-    "AWS_DEFAULT_PROFILE",
-    "AWS_SHARED_CREDENTIALS_FILE",
-    "AWS_CONFIG_FILE",
-    "AWS_ROLE_ARN",
-    "AWS_ROLE_SESSION_NAME",
-    "AWS_SDK_LOAD_CONFIG",
-    "AWS_WEB_IDENTITY_TOKEN_FILE",
-    "AWS_CONTAINER_AUTHORIZATION_TOKEN",
-    "AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE",
-    "AWS_CONTAINER_CREDENTIALS_FULL_URI",
-    "AWS_CONTAINER_CREDENTIALS_RELATIVE_URI",
-    "AWS_EC2_METADATA_SERVICE_ENDPOINT",
-    "AWS_EC2_METADATA_DISABLED",
     "AWS_BEARER_TOKEN_BEDROCK",
-    "AWS_CREDENTIAL_EXPIRATION",
-    "AWS_CA_BUNDLE",
     "OPENROUTER_API_KEY",
     "ABLITERATION_API_KEY",
     "ABLIT_KEY",
@@ -725,11 +705,6 @@ const AMBIENT_AUTH_ENV_PREFIXES: &[&str] = &[
     "GOOGLE_GENAI_",
     "GOOGLE_VERTEX_",
     "OPENROUTER_",
-    "AWS_ACCESS_KEY_",
-    "AWS_SECRET_ACCESS_",
-    "AWS_BEARER_TOKEN_",
-    "AWS_CONTAINER_CREDENTIALS_",
-    "AWS_SSO_",
     "CLOUDFLARE_AI_GATEWAY_",
     "OMP_AUTH_BROKER_",
 ];
@@ -849,7 +824,11 @@ pub(crate) fn resolve_effective_cli_env_with_policy(
             // Pre-file-store lane snapshots named the managed root ANTIGRAVITY_HOME.
             if backend == BackendId::ProviderCli(ProviderCliKind::Antigravity)
                 && key == "ANTIGRAVITY_HOME"
-                && resolved.isolated_env.get("HOME") == Some(supplied)
+                && resolved
+                    .isolated_env
+                    .get("ANTIGRAVITY_GEMINI_DIR")
+                    .and_then(|dir| Path::new(dir).parent())
+                    == Some(Path::new(supplied))
             {
                 continue;
             }
@@ -1088,25 +1067,57 @@ pub(crate) fn path_with_program_dir(
     std::env::join_paths(dirs).unwrap_or(base)
 }
 
-/// Main's login-shell `PATH` (`tools::ipc::spawn_path`) for a provider CLI the core starts: the core inherits
-/// launchd's bare `PATH` when Momo is opened from Finder, which leaves the CLI's interpreter and every tool the agent
-/// runs (`git`, `bun`, `cargo`, `gh`) unfound. Bounded, so a main that never answers cannot hold a start; then the
-/// core's own `PATH` is used.
-pub(crate) async fn login_shell_path() -> Option<String> {
-    let path = tokio::time::timeout(Duration::from_secs(6), crate::tools::ipc::spawn_path())
+/// Finder does not inherit exports from shell startup. Main already caches that shell's environment.
+pub(crate) async fn with_host_tool_env(env: &mut BTreeMap<String, String>) {
+    let host = tokio::time::timeout(Duration::from_secs(6), crate::tools::ipc::spawn_env_map())
         .await
-        .ok()
-        .or_else(|| std::env::var("PATH").ok())?;
-    (!path.is_empty()).then_some(path)
-}
-
-/// Puts [`login_shell_path`] on `env` unless it already names a `PATH`.
-pub(crate) async fn with_login_shell_path(env: &mut BTreeMap<String, String>) {
-    if env.keys().any(|key| is_path_key(key)) {
-        return;
-    }
-    if let Some(path) = login_shell_path().await {
-        env.insert("PATH".to_owned(), path);
+        .unwrap_or_else(|_| std::env::vars().collect());
+    for (name, value) in host {
+        let key = if cfg!(windows) {
+            name.to_ascii_uppercase()
+        } else {
+            name
+        };
+        if matches!(
+            key.as_str(),
+            "PATH"
+                | "SSH_AUTH_SOCK"
+                | "GH_CONFIG_DIR"
+                | "GH_TOKEN"
+                | "GITHUB_TOKEN"
+                | "GH_HOST"
+                | "GH_ENTERPRISE_TOKEN"
+                | "GITHUB_ENTERPRISE_TOKEN"
+                | "GIT_CONFIG_GLOBAL"
+                | "GIT_CONFIG_NOSYSTEM"
+                | "GNUPGHOME"
+                | "XDG_CONFIG_HOME"
+                | "XDG_DATA_HOME"
+                | "XDG_CACHE_HOME"
+                | "CARGO_HOME"
+                | "RUSTUP_HOME"
+                | "BUN_INSTALL"
+                | "DOCKER_CONFIG"
+                | "DOCKER_HOST"
+                | "AWS_PROFILE"
+                | "AWS_DEFAULT_PROFILE"
+                | "AWS_CONFIG_FILE"
+                | "AWS_SHARED_CREDENTIALS_FILE"
+                | "AWS_ACCESS_KEY_ID"
+                | "AWS_SECRET_ACCESS_KEY"
+                | "AWS_SESSION_TOKEN"
+                | "SSH_ASKPASS"
+                | "GIT_SSH_COMMAND"
+                | "GIT_ASKPASS"
+        ) && !env.keys().any(|existing| {
+            if cfg!(windows) {
+                existing.eq_ignore_ascii_case(&key)
+            } else {
+                existing == &key
+            }
+        }) {
+            env.insert(key, value);
+        }
     }
 }
 
@@ -2013,11 +2024,11 @@ mod tests {
     #[tokio::test]
     async fn login_shell_path_fills_an_unset_path_and_keeps_a_given_one() {
         let mut given = BTreeMap::from([("PATH".to_owned(), "/given".to_owned())]);
-        with_login_shell_path(&mut given).await;
+        with_host_tool_env(&mut given).await;
         assert_eq!(given.get("PATH").map(String::as_str), Some("/given"));
 
         let mut unset = BTreeMap::from([("CODEX_HOME".to_owned(), "/iso".to_owned())]);
-        with_login_shell_path(&mut unset).await;
+        with_host_tool_env(&mut unset).await;
         assert_eq!(unset.get("PATH"), std::env::var("PATH").ok().as_ref());
     }
 

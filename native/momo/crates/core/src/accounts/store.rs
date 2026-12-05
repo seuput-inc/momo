@@ -291,114 +291,11 @@ pub fn is_path_isolation_env_key(key: &str) -> bool {
             | "ANTIGRAVITY_GEMINI_DIR"
             | "OMP_AGENT_DIR"
             | "PI_CODING_AGENT_DIR"
-            | "HOME"
-            | "USERPROFILE"
-            | "XDG_CONFIG_HOME"
-            | "XDG_DATA_HOME"
-            | "GOOGLE_APPLICATION_CREDENTIALS"
-            | "AWS_SHARED_CREDENTIALS_FILE"
-            | "AWS_CONFIG_FILE"
-            | "AWS_SSO_CACHE_DIR"
     )
 }
 
-/// Maximum byte size accepted when inspecting an isolated AWS config/credentials file synchronously.
-const MAX_ISOLATED_AWS_CONFIG_BYTES: u64 = 64 * 1024;
-
-/// Scans an isolated AWS config/credentials file (if present) using a non-blocking regular-file
-/// bounded read (at most 64 KiB, refusing FIFOs/sockets/devices/oversized files) and rejects
-/// unisolatable AWS SSO directives (`sso_session`, `sso_start_url`, `sso_account_id`,
-/// `sso_role_name`, `[sso-session]`).
-fn validate_isolated_aws_config_file(path: &Path) -> Result<(), String> {
-    use std::io::Read;
-
-    let mut opts = fs::OpenOptions::new();
-    opts.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW);
-    }
-    let file = match opts.open(path) {
-        Ok(file) => file,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(err) => {
-            return Err(format!(
-                "failed to inspect isolated AWS config `{}`: {err}",
-                path.display()
-            ));
-        }
-    };
-    let meta = file.metadata().map_err(|err| {
-        format!(
-            "failed to stat isolated AWS config `{}`: {err}",
-            path.display()
-        )
-    })?;
-    if !meta.is_file() {
-        return Err(format!(
-            "refusing to read non-regular isolated AWS config `{}`",
-            path.display()
-        ));
-    }
-    if meta.len() > MAX_ISOLATED_AWS_CONFIG_BYTES {
-        return Err(format!(
-            "isolated AWS config `{}` exceeds {} byte safety cap",
-            path.display(),
-            MAX_ISOLATED_AWS_CONFIG_BYTES
-        ));
-    }
-    let mut bytes =
-        Vec::with_capacity((meta.len() as usize).min(MAX_ISOLATED_AWS_CONFIG_BYTES as usize));
-    file.take(MAX_ISOLATED_AWS_CONFIG_BYTES + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|err| {
-            format!(
-                "failed to read isolated AWS config `{}`: {err}",
-                path.display()
-            )
-        })?;
-    if bytes.len() as u64 > MAX_ISOLATED_AWS_CONFIG_BYTES {
-        return Err(format!(
-            "isolated AWS config `{}` exceeds {} byte safety cap",
-            path.display(),
-            MAX_ISOLATED_AWS_CONFIG_BYTES
-        ));
-    }
-    let text = String::from_utf8_lossy(&bytes);
-    for raw_line in text.lines() {
-        let line = raw_line.trim();
-        if line.is_empty() || line.starts_with('#') || line.starts_with(';') {
-            continue;
-        }
-        let lower = line.to_ascii_lowercase();
-        if lower.starts_with("[sso-session") {
-            return Err(
-                "isolated AWS config contains unisolatable `[sso-session]` directive".to_owned(),
-            );
-        }
-        if let Some((key, _)) = lower.split_once('=') {
-            let key = key.trim();
-            if matches!(
-                key,
-                "sso_session"
-                    | "sso_start_url"
-                    | "sso_account_id"
-                    | "sso_role_name"
-                    | "sso_region"
-                    | "sso_registration_scopes"
-            ) {
-                return Err(format!(
-                    "isolated AWS config contains unisolatable AWS SSO directive `{key}`"
-                ));
-            }
-        }
-    }
-    Ok(())
-}
-
 /// Validates a single isolated environment variable entry fail-closed.
-/// Only approved isolation path variables (and `AWS_EC2_METADATA_DISABLED=true`) are accepted;
+/// Only provider-specific isolation paths and the Antigravity file-storage switch are accepted;
 /// arbitrary extra env vars are rejected.
 pub fn validate_isolated_env_entry(key: &str, value: &str) -> Result<(), String> {
     if key.is_empty()
@@ -408,10 +305,7 @@ pub fn validate_isolated_env_entry(key: &str, value: &str) -> Result<(), String>
     {
         return Err(format!("invalid isolated env var key `{key}`"));
     }
-    if matches!(
-        key,
-        "AWS_EC2_METADATA_DISABLED" | "AGY_CLI_FORCE_FILE_TOKEN_STORAGE"
-    ) {
+    if key == "AGY_CLI_FORCE_FILE_TOKEN_STORAGE" {
         if value == "true" {
             return Ok(());
         }
@@ -1128,31 +1022,35 @@ impl AccountRegistry {
         }
     }
 
-    /// The environment and discovery a CLI account's catalog probe runs with: its isolated home (Claude keeps the
-    /// inherited `HOME` for its macOS Keychain lookup and isolates with `CLAUDE_CONFIG_DIR`) and the login shell's
-    /// `PATH`. Answers the env, the home and the discovery.
+    /// The provider directory is the probe's working directory. Every CLI inherits the OS home.
     async fn catalog_cli_env(
         &self,
         backend: BackendId,
         mut env: BTreeMap<String, String>,
-    ) -> Result<(BTreeMap<String, String>, String, DiscoveryEnv), String> {
-        let home = ["HOME", "CODEX_HOME", "CLAUDE_CONFIG_DIR"]
-            .iter()
-            .find_map(|k| env.get(*k))
-            .cloned()
-            .ok_or("Model discovery needs an isolated account home.")?;
-        if backend != BackendId::ProviderCli(ProviderCliKind::ClaudeCode) {
-            env.insert("HOME".into(), home.clone());
-            env.insert("USERPROFILE".into(), home.clone());
+    ) -> Result<(BTreeMap<String, String>, PathBuf, DiscoveryEnv), String> {
+        let cwd = match backend {
+            BackendId::ProviderCli(ProviderCliKind::Antigravity) => env
+                .get("ANTIGRAVITY_GEMINI_DIR")
+                .and_then(|path| Path::new(path).parent())
+                .map(Path::to_owned),
+            BackendId::ProviderCli(kind) => cli_isolation_env_var(kind)
+                .and_then(|key| env.get(key))
+                .map(PathBuf::from),
+            BackendId::Omp => env
+                .get("OMP_AGENT_DIR")
+                .map(PathBuf::from)
+                .or_else(|| self.effective_host_home()),
+            _ => None,
         }
+        .ok_or("Model discovery needs an account directory.")?;
         let mut discovery = self.effective_discovery_env();
-        crate::agent::backends::detect::with_login_shell_path(&mut env).await;
+        crate::agent::backends::detect::with_host_tool_env(&mut env).await;
         if self.discovery_env_override.is_none()
             && let Some(path) = env.get("PATH")
         {
             discovery.path_dirs = std::env::split_paths(path).collect();
         }
-        Ok((env, home, discovery))
+        Ok((env, cwd, discovery))
     }
 
     /// Before a CLI account's catalog probe: its CLI, looked for where the probe looks (the login shell's `PATH`
@@ -1187,25 +1085,13 @@ impl AccountRegistry {
     async fn discover_catalog(self: &Arc<Self>, id: &str, force: bool) -> Result<bool, String> {
         use super::types::{CatalogStamp, ModelsSource};
         let account = self.get_account(id).ok_or("Account not found.")?;
-        let mut session = self.resolve_session(id)?;
+        let session = self.resolve_session(id)?;
         let host_omp = matches!(
             account.storage,
             AccountStorageSummary::OmpProfile { isolated: false }
         );
-        if host_omp {
-            // A running host session supplies this catalog once it has read one (its extensions' models included),
-            // and no probe replaces that. Until then (the account just added, or added again while every tab waits on
-            // the account it had) the host's own omp is asked, as for an isolated profile, in the host's home: its
-            // answer is kept fresh as any CLI catalog is, and a Refresh asks again.
-            if account.catalog.models_from_session {
-                return Ok(false);
-            }
-            let home = self
-                .effective_host_home()
-                .ok_or("Model discovery needs the host home.")?;
-            session
-                .isolated_env
-                .insert("HOME".into(), home.to_string_lossy().into_owned());
+        if host_omp && account.catalog.models_from_session {
+            return Ok(false);
         }
         let fresh = !force
             && account.catalog.models_source == ModelsSource::Live
@@ -1903,34 +1789,6 @@ impl AccountRegistry {
         }
 
         let mut isolated_env = BTreeMap::new();
-        let pin_isolated_aws =
-            |env: &mut BTreeMap<String, String>, dir: &Path| -> Result<(), String> {
-                // R8 P1-7 & R9 P1-9/P1-10: Verify no symlink escape on every pinned AWS leaf file
-                // inside the isolated account directory, reject unisolatable AWS SSO directives
-                // that would fall back to host `~/.aws/sso/cache`, pin `AWS_SSO_CACHE_DIR`, and
-                // disable EC2 IMDS so isolated OMP/CLI sessions NEVER read host `~/.aws/*` profiles.
-                let aws_creds_path = dir.join("aws-credentials");
-                let aws_cfg_path = dir.join("aws-config");
-                let aws_sso_cache_path = dir.join("aws-sso-cache");
-                let dot_aws_sso_cache = dir.join(".aws").join("sso").join("cache");
-                verify_no_symlink_escape(&self.user_data, &aws_creds_path)?;
-                verify_no_symlink_escape(&self.user_data, &aws_cfg_path)?;
-                verify_no_symlink_escape(&self.user_data, &aws_sso_cache_path)?;
-                verify_no_symlink_escape(&self.user_data, &dot_aws_sso_cache)?;
-                validate_isolated_aws_config_file(&aws_cfg_path)?;
-                validate_isolated_aws_config_file(&aws_creds_path)?;
-                let aws_creds = aws_creds_path.to_string_lossy().into_owned();
-                let aws_cfg = aws_cfg_path.to_string_lossy().into_owned();
-                let aws_sso_cache = aws_sso_cache_path.to_string_lossy().into_owned();
-                validate_isolated_env_entry("AWS_SHARED_CREDENTIALS_FILE", &aws_creds)?;
-                validate_isolated_env_entry("AWS_CONFIG_FILE", &aws_cfg)?;
-                validate_isolated_env_entry("AWS_SSO_CACHE_DIR", &aws_sso_cache)?;
-                env.insert("AWS_SHARED_CREDENTIALS_FILE".to_owned(), aws_creds);
-                env.insert("AWS_CONFIG_FILE".to_owned(), aws_cfg);
-                env.insert("AWS_SSO_CACHE_DIR".to_owned(), aws_sso_cache);
-                env.insert("AWS_EC2_METADATA_DISABLED".to_owned(), "true".to_owned());
-                Ok(())
-            };
         match &stored.storage_spec {
             AccountStorageSpec::ManagedCliHome {
                 relative_dir,
@@ -1952,7 +1810,6 @@ impl AccountRegistry {
                         validate_isolated_env_entry(env_var, &dir_str)?;
                         isolated_env.insert(env_var.clone(), dir_str);
                     }
-                    pin_isolated_aws(&mut isolated_env, &dir)?;
                 }
             }
             AccountStorageSpec::OmpProfile {
@@ -1969,16 +1826,8 @@ impl AccountRegistry {
                     let dir_str = dir.to_string_lossy().into_owned();
                     validate_isolated_env_entry("OMP_AGENT_DIR", &dir_str)?;
                     validate_isolated_env_entry("PI_CODING_AGENT_DIR", &dir_str)?;
-                    validate_isolated_env_entry("HOME", &dir_str)?;
-                    validate_isolated_env_entry("USERPROFILE", &dir_str)?;
                     isolated_env.insert("OMP_AGENT_DIR".to_owned(), dir_str.clone());
-                    isolated_env.insert("PI_CODING_AGENT_DIR".to_owned(), dir_str.clone());
-                    // R10 P1-8: Pin `HOME` + `USERPROFILE` inside the isolated OMP profile so
-                    // stock `omp`'s `os.homedir()/.aws/sso/cache` resolution is isolated for the
-                    // entire process lifetime (even if `aws-config` changes after launch!).
-                    isolated_env.insert("HOME".to_owned(), dir_str.clone());
-                    isolated_env.insert("USERPROFILE".to_owned(), dir_str);
-                    pin_isolated_aws(&mut isolated_env, &dir)?;
+                    isolated_env.insert("PI_CODING_AGENT_DIR".to_owned(), dir_str);
                 }
             }
             AccountStorageSpec::EncryptedSecret { .. } => {}
@@ -2490,7 +2339,7 @@ impl AccountRegistry {
                 if cli_kind == ProviderCliKind::Antigravity {
                     child_env.extend(agy_env(login_home));
                 }
-                crate::agent::backends::detect::with_login_shell_path(&mut child_env).await;
+                crate::agent::backends::detect::with_host_tool_env(&mut child_env).await;
 
                 // Only a sign-in started at this computer's own windows may open a browser here.
                 let remote = owner_key != "local";
@@ -2516,7 +2365,11 @@ impl AccountRegistry {
                 let mut env_remove = Vec::with_capacity(AMBIENT_AUTH_ENV_VARS.len() + 1);
                 env_remove.push("CLAUDECODE");
                 env_remove.extend_from_slice(AMBIENT_AUTH_ENV_VARS);
-                let cmd_spec = CliCommandSpec::new(binary_path.clone(), login_args, env.is_windows);
+                let mut cmd_spec =
+                    CliCommandSpec::new(binary_path.clone(), login_args, env.is_windows);
+                if cli_kind == ProviderCliKind::Antigravity {
+                    crate::agent::backends::antigravity::pin_acp_profile(&mut cmd_spec, &child_env);
+                }
                 let mut cmd =
                     build_tokio_command(&cmd_spec, Some(login_home), &child_env, &env_remove);
 
@@ -4237,10 +4090,7 @@ fn claude_file_current(path: &Path) -> bool {
 pub(crate) const AGY_TOKEN: &str = "antigravity-cli/antigravity-oauth-token";
 
 pub(crate) fn agy_env(dir: &Path) -> BTreeMap<String, String> {
-    let path = dir.to_string_lossy().into_owned();
     BTreeMap::from([
-        ("HOME".into(), path.clone()),
-        ("USERPROFILE".into(), path.clone()),
         (
             "ANTIGRAVITY_GEMINI_DIR".into(),
             dir.join(".gemini").to_string_lossy().into_owned(),
@@ -4357,12 +4207,15 @@ async fn cli_profile_identity(
         ProviderCliKind::Antigravity => (vec!["acp"], agy_env(dir)),
         _ => return None,
     };
-    crate::agent::backends::detect::with_login_shell_path(&mut env).await;
-    let spec = CliCommandSpec::new(
+    crate::agent::backends::detect::with_host_tool_env(&mut env).await;
+    let mut spec = CliCommandSpec::new(
         binary.into(),
         args.into_iter().map(String::from).collect(),
         windows,
     );
+    if kind == ProviderCliKind::Antigravity {
+        crate::agent::backends::antigravity::pin_acp_profile(&mut spec, &env);
+    }
     let mut cmd = build_tokio_command(&spec, Some(dir), &env, &["CLAUDECODE"]);
     cmd.kill_on_drop(true);
     cmd.stderr(std::process::Stdio::null());

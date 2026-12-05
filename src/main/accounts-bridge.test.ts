@@ -1516,9 +1516,8 @@ describe("applyTabAccountSelection (Rust Core tabs.ipcPort.setSelection)", () =>
 		expect(appliedSelections.at(-1)?.initialHistory).toEqual([{ role: "user", content: "remember alpha" }]);
 	});
 
-	it("codex R10: aborts switch on transcript snapshot failure, rejects false applyAccountSelection, rolls back empty initial launch, preserves committedSelectionVersion on busy rejection, and caps AWS config reads", async () => {
+	it("codex R10: aborts switch on transcript snapshot failure, rejects false applyAccountSelection, rolls back empty initial launch, preserves committedSelectionVersion on busy rejection", async () => {
 		const { currentCommittedSelectionVersion } = await import("./tab-account-selection");
-		const { MAX_ISOLATED_AWS_CONFIG_BYTES, readIsolatedAwsConfigBounded } = await import("./sidecar");
 		const fakeWin = { id: 1 } as never;
 
 		// 1. P1-3: Transcript snapshot timeout/failure MUST abort the switch WITHOUT touching pool or sidecar!
@@ -1702,24 +1701,6 @@ describe("applyTabAccountSelection (Rust Core tabs.ipcPort.setSelection)", () =>
 		);
 		expect(committedRes.ok).toBe(true);
 		expect(currentCommittedSelectionVersion(tabBusy)).toBe(versionBeforeBusy + 1);
-
-		// 5. P2-10 TS: `readIsolatedAwsConfigBounded` rejects non-regular files (directories) and >64 KiB files!
-		const awsTmp = fs.mkdtempSync(path.join(os.tmpdir(), "momo-r10-aws-"));
-		try {
-			const missing = readIsolatedAwsConfigBounded(path.join(awsTmp, "missing"));
-			expect(missing).toBeNull();
-			const okPath = path.join(awsTmp, "aws-config");
-			fs.writeFileSync(okPath, "[default]\nregion = us-east-1\n", "utf8");
-			expect(readIsolatedAwsConfigBounded(okPath)).toContain("us-east-1");
-			const hugePath = path.join(awsTmp, "huge-aws-config");
-			fs.writeFileSync(hugePath, "a".repeat(MAX_ISOLATED_AWS_CONFIG_BYTES + 1024), "utf8");
-			expect(() => readIsolatedAwsConfigBounded(hugePath)).toThrow(/cap/i);
-			const dirPath = path.join(awsTmp, "dir-aws-config");
-			fs.mkdirSync(dirPath);
-			expect(() => readIsolatedAwsConfigBounded(dirPath)).toThrow();
-		} finally {
-			fs.rmSync(awsTmp, { recursive: true, force: true });
-		}
 	});
 });
 

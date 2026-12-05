@@ -4,7 +4,7 @@ import * as path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { resetLoginShellEnvCache } from "../../shell-env";
 import { repoRoot } from "./changes";
-import { developerGit, ghText, gitRunner, resolveBin } from "./exec";
+import { developerGit, ghText, gitRunner, resolveBin, runnerEnv } from "./exec";
 
 const made: string[] = [];
 const savedEnv = { PATH: process.env.PATH, SHELL: process.env.SHELL };
@@ -55,6 +55,13 @@ describe.skipIf(process.platform === "win32")("resolveBin", () => {
 		resetLoginShellEnvCache();
 		expect(await resolveBin("gh")).toBe(path.join(managed, "gh"));
 	});
+});
+
+it("keeps host GitHub settings and control discovery and strips private test switches", async () => {
+	const env = await runnerEnv({ GH_CONFIG_DIR: "/host/gh", MOMO_CLI_COMMAND: "momo", MOMO_TEST_GIT: "private" });
+	expect(env.GH_CONFIG_DIR).toBe("/host/gh");
+	expect(env.MOMO_CLI_COMMAND).toBe("momo");
+	expect(env).not.toHaveProperty("MOMO_TEST_GIT");
 });
 
 describe("core spawn failures", () => {

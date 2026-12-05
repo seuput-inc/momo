@@ -1,4 +1,4 @@
-//! Antigravity's usage read: `agy -p /usage --output-format json` in the account's environment, its quota pools as
+//! Antigravity usage: `agy usage --json` for a registered profile or `-p /usage` for a host sign-in. Its pools become
 //! windows (Orca's `antigravity-usage-fetcher.ts`, `antigravity-usage-command.ts`, `antigravity-usage-response.ts`,
 //! `antigravity-usage-error.ts` and `grouped-usage-pool.ts`, MIT; see `mod.rs`).
 //!
@@ -384,11 +384,10 @@ pub(crate) async fn read_with(
     {
         return Outcome::failed("agy_update");
     }
-    // The environment the account's sessions run with: an isolated account's home with agy's file token store
-    // forced (no Keychain), nothing changed for this computer's own sign-in. agy's updater stays off meanwhile.
+    // Version and credential checks use the ordinary session environment. Disable agy's updater for this probe.
     let mut env = target.env.clone();
     env.insert("AGY_CLI_DISABLE_AUTO_UPDATE".to_owned(), "true".to_owned());
-    crate::agent::backends::detect::with_login_shell_path(&mut env).await;
+    crate::agent::backends::detect::with_host_tool_env(&mut env).await;
     let isolated = isolated(&env);
     if !isolated && !host_signed_in().await {
         return Outcome::signed_out("signed_out");
@@ -398,8 +397,8 @@ pub(crate) async fn read_with(
     if version.is_none_or(|found| found < MIN_VERSION) {
         return Outcome::failed("agy_update:1.1.11");
     }
-    if isolated && crate::agent::backends::antigravity::require_file_storage(version).is_err() {
-        return Outcome::failed("agy_update:1.5.21");
+    if isolated && version.is_none_or(|v| v < (1, 5, 22)) {
+        return Outcome::failed("agy_update:1.5.22");
     }
     // Held until agy has exited: the token file stays for the read, and is gone after it unless a session holds it.
     let _lease = if isolated {
@@ -417,11 +416,20 @@ pub(crate) async fn read_with(
     } else {
         None
     };
-    let spec = CliCommandSpec::new(
-        binary.to_path_buf(),
-        USAGE_ARGS.iter().map(|arg| (*arg).to_owned()).collect(),
-        cfg!(windows),
-    );
+    // Only this read-only subcommand lacks ACP's --gemini-dir (agy 1.5.25).
+    // It never opens a session. Keep its private home out of the shared account environment.
+    let args = if isolated {
+        let Some(home) = Path::new(&env["ANTIGRAVITY_GEMINI_DIR"]).parent() else {
+            return Outcome::failed("credential");
+        };
+        let home = home.to_string_lossy().into_owned();
+        env.insert("HOME".into(), home.clone());
+        env.insert("USERPROFILE".into(), home);
+        vec!["usage".into(), "--json".into()]
+    } else {
+        USAGE_ARGS.iter().map(|arg| (*arg).to_owned()).collect()
+    };
+    let spec = CliCommandSpec::new(binary.to_path_buf(), args, cfg!(windows));
     let Some((stdout, stderr)) = run_bounded(&spec, &env, RUN_BOUND).await else {
         return Outcome::failed("timeout");
     };

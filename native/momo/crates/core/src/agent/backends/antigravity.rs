@@ -127,6 +127,18 @@ fn check_agy_version(
     })
 }
 
+/// agy reads ACP settings, conversations and the file token from this directory.
+pub(crate) fn pin_acp_profile(command: &mut CliCommandSpec, env: &BTreeMap<String, String>) {
+    if let Some(directory) = env.get("ANTIGRAVITY_GEMINI_DIR") {
+        command.args.extend([
+            "--gemini-dir".into(),
+            directory.clone(),
+            "--app-data-dir".into(),
+            "antigravity-cli".into(),
+        ]);
+    }
+}
+
 // 1.5.21 exposes AGY_CLI_FORCE_FILE_TOKEN_STORAGE. An unknown or older binary may use the system keyring.
 pub(crate) fn require_file_storage(version: Option<(u32, u32, u32)>) -> Result<(), AgentError> {
     if version.is_some_and(|v| v >= (1, 5, 21)) {
@@ -2759,12 +2771,13 @@ async fn ensure_acp_session(
             )?),
             None => None,
         };
-        let cmd_spec = build_antigravity_acp_command(
+        let mut cmd_spec = build_antigravity_acp_command(
             runtime.binary.clone(),
             &runtime.spec,
             desired_mode,
             runtime.is_windows,
         );
+        pin_acp_profile(&mut cmd_spec, &effective_env);
         let mut cmd = build_tokio_command(&cmd_spec, Some(&runtime.spec.cwd), &effective_env, &[]);
         let (mut child, mut process_tree) = spawn_cli_child(
             &mut cmd,

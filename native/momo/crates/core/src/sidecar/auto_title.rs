@@ -656,7 +656,7 @@ async fn ask(
         .get(target.backend)
         .ok_or_else(|| format!("backend `{}` is not registered", target.backend))?;
     let mut spec = target.spec(cwd);
-    crate::agent::backends::detect::with_login_shell_path(&mut spec.env).await;
+    crate::agent::backends::detect::with_host_tool_env(&mut spec.env).await;
     let mut session = tokio::select! {
         started = tokio::time::timeout_at(until, adapter.start(spec)) => started
             .map_err(|_| "the title model did not start in time".to_owned())?

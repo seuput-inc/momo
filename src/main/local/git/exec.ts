@@ -2,11 +2,12 @@
  * step tracks their final reply even if its caller has already timed out or stopped. */
 import { existsSync } from "node:fs";
 import { join } from "node:path";
+import { withoutTestEnv } from "../../../../resources/gui-bridge/session-child-env";
 import { withoutGitSelectors } from "../../../shared/git-env";
 import { type CoreAnswer, core } from "../../core/process";
 import { ChainBusyError, currentStepSignal, SerialChain, trackEffect } from "../../serial-chain";
 import { appleDeveloperDir } from "../../setup/apple-git";
-import { brewBinDirs, spawnPath } from "../../shell-env";
+import { brewBinDirs, shellSpawnEnv, spawnPath } from "../../shell-env";
 import { findOnPath } from "../../spawn";
 import { LocalCommandError } from "../types";
 
@@ -75,7 +76,7 @@ async function spawnEnv(env: Record<string, string> | undefined): Promise<NodeJS
 	// A read-only `git status` must not take `.git/index.lock` to refresh the index: the agent's own git would fail on it.
 	// Ambient repository selectors (an Momo started from a hook or `git bisect run`) are dropped, so git works on the
 	// repository `cwd` is in; a selector the caller means (disk care's scratch GIT_INDEX_FILE) comes in `env`.
-	return { ...withoutGitSelectors(process.env), PATH: await spawnPath(), GIT_OPTIONAL_LOCKS: "0", ...env };
+	return { ...withoutGitSelectors({ ...process.env, ...(await shellSpawnEnv()) }), GIT_OPTIONAL_LOCKS: "0", ...env };
 }
 
 /**
@@ -99,7 +100,7 @@ export interface CoreRunner {
 export async function runnerEnv(extra: Record<string, string>): Promise<Record<string, string>> {
 	const env: Record<string, string> = {};
 	for (const [name, value] of Object.entries(await spawnEnv(extra))) if (value !== undefined) env[name] = value;
-	return env;
+	return withoutTestEnv(env);
 }
 
 async function availableGitRunner(): Promise<CoreRunner | null> {

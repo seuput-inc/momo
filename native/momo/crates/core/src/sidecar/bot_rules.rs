@@ -393,7 +393,6 @@ mod tests {
         for required in [
             r#""${MOMO_CLI_COMMAND:-momo}" repo list"#,
             "skills list",
-            "isolated $HOME",
             "~/Documents",
             "items.sqlite3",
         ] {
