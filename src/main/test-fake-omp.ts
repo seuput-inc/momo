@@ -32,7 +32,11 @@ export async function writeFakeOmp(dir: string, source: string): Promise<string>
 	const binDir = join(dir, "fake omp");
 	await mkdir(binDir, { recursive: true });
 	await writeFile(join(binDir, "body.ts"), source);
-	const entry = `await ${DIES_WITH_TEST}\nawait import("./body.ts");\n`;
+	const entry = `if (process.argv.slice(2, 6).join(" ") === "config get disabledProviders --json") {
+  console.log(JSON.stringify({key: "disabledProviders", value: ["openrouter"]}));
+  process.exit(0);
+}
+await ${DIES_WITH_TEST}\nawait import("./body.ts");\n`;
 	const script = join(binDir, "omp.ts");
 	if (process.platform !== "win32") {
 		await writeFile(script, `#!/usr/bin/env bun\n${entry}`);
@@ -43,6 +47,15 @@ export async function writeFakeOmp(dir: string, source: string): Promise<string>
 	const shim = join(binDir, "omp.cmd");
 	await writeFile(shim, `@bun "${script}" %*\r\n`);
 	return shim;
+}
+
+/** A managed session's final config is unique per launch; the arguments before it are comparable. */
+export function isolatedOmpArgs(args: string[]): string[] {
+	const [flag, file] = args.slice(-2);
+	if (flag !== "--config" || !/momo-omp-policy-[^/\\]+\.yml$/.test(file ?? "")) {
+		throw new Error("Expected the isolated account provider policy as the final OMP config");
+	}
+	return args.slice(0, -2);
 }
 
 /**

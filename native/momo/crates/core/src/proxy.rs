@@ -17,6 +17,8 @@
 
 use std::time::Duration;
 
+use tokio::{sync::Mutex, time::Instant};
+
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
@@ -64,22 +66,59 @@ struct Params {
 
 async fn resolve(call: Call) -> Result<Reply, Fault> {
     let p: Params = call.params()?;
-    let system = async {
-        tokio::task::spawn_blocking(|| momo_sysproxy::resolve(PROBE_URL))
-            .await
-            .ok()
-    };
-    let pick = pick(&p.pref, |name| std::env::var(name).ok(), system).await;
+    let pick = for_pref(&p.pref).await;
     let late_ms = pick.late.then(|| LOOKUP_BOUND.as_millis());
     Reply::json(&json!({ "url": pick.url, "env": pick.env, "lateMs": late_ms }))
 }
 
-/// The order above. `inherited` reads this process's environment (main's, which spawned it); `system` is the OS
-/// lookup's PAC result, `None` when it failed. The lookup runs only when it decides.
+const SYSTEM_TTL: Duration = Duration::from_secs(30);
+type Pac = Result<Option<String>, ()>;
+type PacCache = Mutex<Option<(Instant, Pac)>>;
+
+async fn cached_pac(cache: &PacCache, system: impl Future<Output = Option<String>>) -> Pac {
+    let mut cached = cache.lock().await;
+    if let Some((_, result)) = cached.as_ref().filter(|(at, _)| at.elapsed() < SYSTEM_TTL) {
+        return result.clone();
+    }
+    let result = tokio::time::timeout(LOOKUP_BOUND, system)
+        .await
+        .map_err(|_| ());
+    *cached = Some((Instant::now(), result.clone()));
+    result
+}
+
+pub(crate) async fn for_pref(pref: &Value) -> Pick {
+    static CACHE: PacCache = Mutex::const_new(None);
+    pick_result(
+        pref,
+        |name| std::env::var(name).ok(),
+        cached_pac(&CACHE, async {
+            tokio::task::spawn_blocking(|| momo_sysproxy::resolve(PROBE_URL))
+                .await
+                .ok()
+        }),
+    )
+    .await
+}
+
+/// A caller supplying its own (possibly URL-specific) lookup keeps its own PAC decision.
 pub async fn pick(
     pref: &Value,
     inherited: impl Fn(&str) -> Option<String>,
     system: impl Future<Output = Option<String>>,
+) -> Pick {
+    pick_result(pref, inherited, async {
+        tokio::time::timeout(LOOKUP_BOUND, system)
+            .await
+            .map_err(|_| ())
+    })
+    .await
+}
+
+async fn pick_result(
+    pref: &Value,
+    inherited: impl Fn(&str) -> Option<String>,
+    system: impl Future<Output = Pac>,
 ) -> Pick {
     let set = |url: String| Pick {
         env: SPAWN_VARS
@@ -102,7 +141,7 @@ pub async fn pick(
             late: false,
         };
     }
-    match tokio::time::timeout(LOOKUP_BOUND, system).await {
+    match system.await {
         Ok(pac) => match pac.as_deref().and_then(parse_pac_result) {
             Some(url) => set(url),
             None => Pick {
@@ -265,6 +304,24 @@ mod tests {
             assert_eq!(pick(&json!(null), none, system(pac)).await, want, "{pac}");
         }
         assert_eq!(pick(&json!(null), none, async { None }).await, nothing());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn concurrent_spawns_share_system_results_until_expiry() {
+        let cache = Mutex::default();
+        let calls = Cell::new(0);
+        let lookup = || async {
+            calls.set(calls.get() + 1);
+            tokio::task::yield_now().await;
+            Some("DIRECT".to_owned())
+        };
+        let (a, b) = tokio::join!(cached_pac(&cache, lookup()), cached_pac(&cache, lookup()));
+        assert_eq!(a.as_ref().unwrap().as_deref(), Some("DIRECT"));
+        assert_eq!(a, b);
+        assert_eq!(calls.get(), 1);
+        tokio::time::advance(SYSTEM_TTL).await;
+        assert!(cached_pac(&cache, lookup()).await.is_ok());
+        assert_eq!(calls.get(), 2);
     }
 
     #[tokio::test(start_paused = true)]

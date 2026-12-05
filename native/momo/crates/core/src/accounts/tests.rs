@@ -5130,3 +5130,87 @@ async fn every_cli_sign_in_suppresses_this_computers_browser_only_for_a_remote_i
         }
     }
 }
+
+#[test]
+fn a_stale_omp_session_cannot_publish_host_bedrock_to_an_unregistered_account() {
+    let temp = tempfile::tempdir().unwrap();
+    let reg = isolated_registry(temp.path());
+    let add = |label: &str| {
+        reg.add_omp(AddOmpRequest {
+            label: label.into(),
+            mode: OmpAddMode::Isolated,
+        })
+        .account
+        .unwrap()
+    };
+    let openai = add("OpenAI only");
+    let explicit = add("Bedrock enabled");
+    let dir =
+        PathBuf::from(&reg.resolve_session(&explicit.id).unwrap().isolated_env["OMP_AGENT_DIR"]);
+    fs::write(dir.join("models.yml"), "providers:\n  amazon-bedrock: {}\n").unwrap();
+    let rows = ["openai", "amazon-bedrock"]
+        .map(|provider| {
+            serde_json::from_value(json!({"provider":provider,"id":"fixture","name":"Fixture"}))
+                .unwrap()
+        })
+        .to_vec();
+    for account in [&openai, &explicit] {
+        assert!(
+            reg.sync_omp_models_for_account(Some(&account.id), rows.clone())
+                .unwrap()
+        );
+        assert!(
+            !reg.sync_omp_models_for_account(Some(&account.id), rows.clone())
+                .unwrap()
+        );
+    }
+    let count = |reg: &AccountRegistry, id: &str| {
+        reg.get_account(id)
+            .unwrap()
+            .cached_models
+            .iter()
+            .filter(|model| model.provider == "amazon-bedrock")
+            .count()
+    };
+    assert_eq!(count(&reg, &openai.id), 0);
+    assert_eq!(count(&reg, &explicit.id), 1);
+    fs::remove_file(dir.join("models.yml")).unwrap();
+    let reopened = isolated_registry(temp.path());
+    assert_eq!(count(&reopened, &explicit.id), 0);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn isolated_omp_catalog_refresh_receives_its_union_and_releases_the_overlay() {
+    let temp = tempfile::tempdir().unwrap();
+    let bin = create_fake_cli_bin(
+        temp.path(),
+        "omp",
+        r#"#!/bin/sh
+case "$1 $2" in
+  "config get") echo '{"key":"disabledProviders","value":["openrouter"]}';;
+  "models refresh")
+    test "$5" = --config || exit 2
+    cat "$6" > policy.json || exit 3
+    echo "$6" > policy-path
+    echo '{"models":[{"provider":"openai","id":"fixture","name":"Fixture"}]}';;
+  *) exit 4;;
+esac"#,
+    );
+    let env = BTreeMap::from([(
+        "OMP_AGENT_DIR".into(),
+        temp.path().to_string_lossy().into_owned(),
+    )]);
+    let (models, _) = super::live::cli(&bin, BackendId::Omp, temp.path(), &env, false)
+        .await
+        .unwrap();
+    assert_eq!(models.len(), 1);
+    let policy: serde_json::Value =
+        serde_json::from_slice(&fs::read(temp.path().join("policy.json")).unwrap()).unwrap();
+    assert_eq!(
+        policy,
+        json!({"disabledProviders":["openrouter","amazon-bedrock"]})
+    );
+    let path = fs::read_to_string(temp.path().join("policy-path")).unwrap();
+    assert!(!std::path::Path::new(path.trim()).exists());
+}

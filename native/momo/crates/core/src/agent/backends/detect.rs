@@ -1112,6 +1112,20 @@ fn merge_host_tool_env(env: &mut BTreeMap<String, String>, host: BTreeMap<String
                     | "GOPATH"
                     | "GOROOT"
                     | "NVM_DIR"
+                    | "AWS_REGION"
+                    | "AWS_DEFAULT_REGION"
+                    | "KUBECONFIG"
+                    | "PYENV_ROOT"
+                    | "ANDROID_HOME"
+                    | "ANDROID_SDK_ROOT"
+                    | "DEVELOPER_DIR"
+                    | "NODE_OPTIONS"
+                    | "GIT_SSH"
+                    | "EDITOR"
+                    | "NPM_CONFIG_PREFIX"
+                    | "npm_config_prefix"
+                    | "NPM_CONFIG_CACHE"
+                    | "npm_config_cache"
                     | "PNPM_HOME"
                     | "VOLTA_HOME"
                     | "PATH"
@@ -2079,6 +2093,20 @@ mod tests {
             "GOPATH",
             "NVM_DIR",
             "PNPM_HOME",
+            "AWS_REGION",
+            "AWS_DEFAULT_REGION",
+            "KUBECONFIG",
+            "PYENV_ROOT",
+            "ANDROID_HOME",
+            "ANDROID_SDK_ROOT",
+            "DEVELOPER_DIR",
+            "NODE_OPTIONS",
+            "GIT_SSH",
+            "EDITOR",
+            "NPM_CONFIG_PREFIX",
+            "npm_config_prefix",
+            "NPM_CONFIG_CACHE",
+            "npm_config_cache",
             "VOLTA_HOME",
         ];
         let host: BTreeMap<_, _> = names
@@ -2092,6 +2120,7 @@ mod tests {
                     "OPENAI_API_KEY",
                     "GITLAB_TOKEN",
                     "BRAVE_API_KEY",
+                    "npm_config_//registry.example/:_authToken",
                 ]
                 .iter(),
             )
@@ -2123,6 +2152,7 @@ mod tests {
                 "OPENAI_API_KEY",
                 "GITLAB_TOKEN",
                 "BRAVE_API_KEY",
+                "npm_config_//registry.example/:_authToken",
             ] {
                 assert!(!env.contains_key(blocked), "{blocked}");
             }

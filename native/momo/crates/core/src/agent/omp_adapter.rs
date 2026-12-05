@@ -249,7 +249,7 @@ impl OmpAdapter {
         })
     }
 
-    fn launch_session(
+    async fn launch_session(
         &self,
         spec: SessionSpec,
         resume_handle: Option<ResumeHandle>,
@@ -259,7 +259,7 @@ impl OmpAdapter {
             .as_ref()
             .map(|h| h.native_id.as_str())
             .or_else(|| spec.resume.as_ref().map(|h| h.native_id.as_str()));
-        let cmd_spec = build_omp_command(
+        let mut cmd_spec = build_omp_command(
             binary,
             &spec,
             resume_path,
@@ -267,7 +267,32 @@ impl OmpAdapter {
             is_windows,
         );
 
-        let effective_env = resolve_effective_cli_env(BackendId::Omp, &spec)?;
+        let mut effective_env = resolve_effective_cli_env(BackendId::Omp, &spec)?;
+        // A host account may have a custom ambient OMP_AGENT_DIR. Only a registered,
+        // isolated profile can authorize reading these files.
+        let policy = if let Some(id) = &spec.account_id
+            && effective_env.contains_key("OMP_AGENT_DIR")
+        {
+            let registered = crate::accounts::resolve_session_isolation(id)
+                .map_err(|message| AgentError::InvalidSpec { message })?;
+            if let Some(dir) = registered.isolated_env.get("OMP_AGENT_DIR") {
+                let policy = crate::accounts::omp_policy::apply(
+                    &mut cmd_spec,
+                    &spec.cwd,
+                    &effective_env,
+                    std::path::Path::new(dir),
+                )
+                .await
+                .map_err(|message| AgentError::InvalidSpec { message })?;
+                // The account may have been removed or disabled while stock read its settings.
+                effective_env = resolve_effective_cli_env(BackendId::Omp, &spec)?;
+                policy
+            } else {
+                None
+            }
+        } else {
+            None
+        };
         let mut command = build_tokio_command(&cmd_spec, Some(&spec.cwd), &effective_env, &[]);
         let (mut child, mut tree) = spawn_managed_child(&mut command, "omp")?;
         let pid = child.id();
@@ -320,6 +345,7 @@ impl OmpAdapter {
         let session_id_for_wait = spec.session_id.clone();
         let (exited_tx, exited) = watch::channel(false);
         tokio::spawn(async move {
+            let _policy = policy;
             tokio::select! {
                 _ = child.wait() => tree.mark_reaped(),
                 _ = &mut kill_rx => {
@@ -415,7 +441,7 @@ impl AgentAdapter for OmpAdapter {
     }
 
     fn start(&self, spec: SessionSpec) -> BoxFuture<'_, Result<AgentSession, AgentError>> {
-        Box::pin(async move { self.launch_session(spec, None) })
+        Box::pin(async move { self.launch_session(spec, None).await })
     }
 
     fn send_turn<'a>(
@@ -502,7 +528,7 @@ impl AgentAdapter for OmpAdapter {
                     found: handle.backend,
                 });
             }
-            self.launch_session(spec, Some(handle))
+            self.launch_session(spec, Some(handle)).await
         })
     }
 

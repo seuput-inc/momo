@@ -383,17 +383,7 @@ impl Tools {
     /// The proxy the core picks (`proxy.resolve`): for a spawn's environment, and as `http::Request.proxy` for the
     /// core's own requests. A late system lookup is logged as main logged it.
     pub async fn proxy(&self) -> crate::proxy::Pick {
-        let system = async {
-            tokio::task::spawn_blocking(|| momo_sysproxy::resolve(crate::proxy::PROBE_URL))
-                .await
-                .ok()
-        };
-        let pick = crate::proxy::pick(
-            &self.pref("proxyUrl").unwrap_or(Value::Null),
-            |name| std::env::var(name).ok(),
-            system,
-        )
-        .await;
+        let pick = crate::proxy::for_pref(&self.pref("proxyUrl").unwrap_or(Value::Null)).await;
         if pick.late {
             self.log(
                 "omp-start-input",

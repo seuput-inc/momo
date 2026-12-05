@@ -362,6 +362,13 @@ pub enum Msg {
         outcome: String,
         message: Option<String>,
     },
+    OmpPolicyReady {
+        generation: u64,
+        start: Start,
+        bridge_address: Option<String>,
+        proof: Option<String>,
+        result: Result<Option<tempfile::NamedTempFile>, String>,
+    },
     Launched {
         ask: u64,
         start: Option<Start>,
@@ -1497,6 +1504,36 @@ impl Lane {
                 outcome,
                 message,
             } => self.on_resolved(ask, &outcome, message),
+            Msg::OmpPolicyReady {
+                generation,
+                mut start,
+                bridge_address,
+                proof,
+                result,
+            } => {
+                if !self.is_live(generation) {
+                    return false;
+                }
+                let ready = result
+                    .map_err(Detail::message)
+                    .and_then(|policy| self.resolve_omp_account_isolation().map(|_| policy));
+                match ready {
+                    Ok(policy) => {
+                        if let Some(file) = &policy {
+                            crate::accounts::omp_policy::append(
+                                &mut start.args,
+                                file.path(),
+                                start.shell,
+                            );
+                        }
+                        self.start_process(generation, &start, bridge_address, proof, policy);
+                    }
+                    Err(detail) => {
+                        self.release_slot = None;
+                        self.set_status("error", detail);
+                    }
+                }
+            }
             Msg::Launched {
                 ask,
                 start,
@@ -3512,13 +3549,38 @@ impl Lane {
                                 .get("PI_CODING_AGENT_DIR")
                                 .or_else(|| iso_env.get("OMP_AGENT_DIR"))
                                 .cloned();
-                            if isolated_dir.is_some() {
+                            if let Some(dir) = isolated_dir {
                                 crate::agent::backends::detect::scrub_ambient_auth_map(
                                     &mut start.env,
                                 );
                                 for (k, v) in iso_env {
                                     start.env.insert(k, v);
                                 }
+                                self.host_tools = host_tools;
+                                let inbox = self.inbox.clone();
+                                tokio::spawn(async move {
+                                    use crate::accounts::omp_policy;
+                                    let mut args = omp_policy::GET.map(String::from).to_vec();
+                                    args.extend(omp_policy::config_args(&start.args, start.shell));
+                                    let probe = process::omp_command(
+                                        &start.bin,
+                                        &args,
+                                        start.shell,
+                                        &start.cwd,
+                                        &start.env,
+                                    );
+                                    let result =
+                                        omp_policy::overlay(std::path::Path::new(&dir), probe)
+                                            .await;
+                                    let _ = inbox.send(Msg::OmpPolicyReady {
+                                        generation,
+                                        start,
+                                        bridge_address,
+                                        proof,
+                                        result,
+                                    });
+                                });
+                                return;
                             }
                         }
                         Ok(None) => {}
@@ -3530,7 +3592,7 @@ impl Lane {
                     }
                 }
                 self.host_tools = host_tools;
-                self.start_process(generation, &start, bridge_address, proof)
+                self.start_process(generation, &start, bridge_address, proof, None)
             }
             (_, error) => {
                 // spawn() throws synchronously (EBADF/ENOENT) — surface it as a sidecar failure + retry, never an
@@ -3612,6 +3674,7 @@ impl Lane {
         start: &Start,
         bridge_address: Option<String>,
         item_bridge_proof: Option<String>,
+        policy: Option<tempfile::NamedTempFile>,
     ) {
         let bot = self.bot_launch.take().filter(|_| start.cwd == self.cwd);
         // Main assembles argv. Keep an opaque reference out even if its launch flags name a second session.
@@ -3637,6 +3700,7 @@ impl Lane {
         let started = process::start(start, self.timing, {
             let inbox = inbox.clone();
             move |exit| {
+                drop(policy);
                 tokio::spawn(async move {
                     let _ = tokio::time::timeout(wait, stdout_done.wait_for(|done| *done)).await;
                     let _ = inbox.send(Msg::ChildExit { spawn_id, exit });

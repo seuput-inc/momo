@@ -591,14 +591,16 @@ impl AccountRegistry {
                 };
                 if matches_target {
                     matched = true;
-                    if acct.cached_models != normalized
+                    let mut scoped = normalized.clone();
+                    self.filter_omp_catalog(&acct.storage_spec, &mut scoped);
+                    if acct.cached_models != scoped
                         || acct.catalog.models_source != super::types::ModelsSource::Live
                         || !acct.catalog.models_from_session
                     {
                         acct.catalog.models_source = super::types::ModelsSource::Live;
                         acct.catalog.models_from_session = true;
                         acct.catalog.models_refreshed_at = Some(now_unix_ms());
-                        acct.cached_models = normalized.clone();
+                        acct.cached_models = scoped;
                         acct.updated_at_ms = now_unix_ms();
                         updated = true;
                     }
@@ -1200,6 +1202,7 @@ impl AccountRegistry {
         {
             models = super::models::complete_claude_catalog(models, &cache);
         }
+        self.filter_omp_catalog(&acct.storage_spec, &mut models);
         acct.cached_models = models;
         acct.catalog = CatalogStamp {
             models_source: ModelsSource::Live,
@@ -1248,6 +1251,32 @@ impl AccountRegistry {
             .max_by_key(|copy| copy.fetched_at)
     }
 
+    /// Catalogs from older cores (and already-running sessions) may contain host-discovered Bedrock.
+    fn filter_omp_catalog(
+        &self,
+        spec: &AccountStorageSpec,
+        models: &mut Vec<AccountModelDescriptor>,
+    ) -> bool {
+        use super::omp_policy::{BEDROCK, registered};
+        let AccountStorageSpec::OmpProfile {
+            isolated: true,
+            relative_dir: Some(rel),
+        } = spec
+        else {
+            return false;
+        };
+        let bedrock = |model: &AccountModelDescriptor| {
+            model.provider == BEDROCK || model.sub_provider.as_deref() == Some(BEDROCK)
+        };
+        if !models.iter().any(bedrock)
+            || resolve_isolated_dir_verified(&self.user_data, rel).is_ok_and(|dir| registered(&dir))
+        {
+            return false;
+        }
+        models.retain(|model| !bedrock(model));
+        true
+    }
+
     fn codex_models(&self, account: &StoredAccount) -> Option<Vec<AccountModelDescriptor>> {
         if account.backend != BackendId::ProviderCli(ProviderCliKind::Codex) {
             return None;
@@ -1285,6 +1314,10 @@ impl AccountRegistry {
         // Backfill curated OMP models for any existing OMP account persisted with an empty list.
         let mut backfilled = false;
         for acct in &mut doc.accounts {
+            if self.filter_omp_catalog(&acct.storage_spec, &mut acct.cached_models) {
+                acct.catalog.models_refreshed_at = None;
+                backfilled = true;
+            }
             if acct.status == AccountStatus::Ready
                 && (acct.identity.email.is_none() || acct.identity.plan_tier.is_none())
                 && let Some(found) = self.stored_identity(acct)
@@ -1469,6 +1502,10 @@ impl AccountRegistry {
         if already_loaded {
             let mut changed = false;
             for account in &mut guard.accounts_doc.accounts {
+                if self.filter_omp_catalog(&account.storage_spec, &mut account.cached_models) {
+                    account.catalog.models_refreshed_at = None;
+                    changed = true;
+                }
                 if account.enabled
                     && account.catalog.models_source == super::types::ModelsSource::Fallback
                     && let Some(models) = self.codex_models(account)

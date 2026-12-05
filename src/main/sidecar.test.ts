@@ -15,7 +15,7 @@ import { core } from "./core/process";
 import type { OmpResolution } from "./omp-runtime";
 import { PrefsStore } from "./prefs-store";
 import { type SidecarFailureReport, SidecarManager, type SidecarOptions, type SlowStartReport } from "./sidecar";
-import { ANSWERS_COMMANDS, ompRuns, RM_TEMP, writeFakeOmp } from "./test-fake-omp";
+import { ANSWERS_COMMANDS, isolatedOmpArgs, ompRuns, RM_TEMP, writeFakeOmp } from "./test-fake-omp";
 import type { TurnFixture, TurnPageRequest } from "./test-turn-edits-omp";
 
 /** Temporary isolated OMP account registered in Rust Core for live sidecar lifecycle tests. */
@@ -255,7 +255,11 @@ describe("SidecarManager", () => {
 			sidecar.restart(undefined, sessionPath);
 			await restarted;
 
-			const launch: unknown = JSON.parse(await fs.readFile(logPath, "utf8"));
+			const argv: string[] = JSON.parse(await fs.readFile(logPath, "utf8"));
+			const launch = isolatedOmpArgs(argv);
+			expect(JSON.parse(await fs.readFile(argv.at(-1)!, "utf8"))).toEqual({
+				disabledProviders: ["openrouter", "amazon-bedrock"],
+			});
 			expect(launch).toEqual(["--mode", "rpc-ui", "--session", sessionPath]);
 		} finally {
 			sidecar.dispose();
@@ -369,7 +373,7 @@ describe("SidecarManager", () => {
 			sidecar.start();
 			await ready;
 
-			const launch: unknown = JSON.parse(await fs.readFile(logPath, "utf8"));
+			const launch = isolatedOmpArgs(JSON.parse(await fs.readFile(logPath, "utf8")));
 			expect(launch).toEqual(["--mode", "rpc-ui"]);
 			expect(launch).not.toContain("--no-tools");
 		} finally {
@@ -395,7 +399,7 @@ describe("SidecarManager", () => {
 			await ready;
 
 			const bridgeEntry = path.join(tempDir, "index.ts");
-			const launch: unknown = JSON.parse(await fs.readFile(logPath, "utf8"));
+			const launch = isolatedOmpArgs(JSON.parse(await fs.readFile(logPath, "utf8")));
 			expect(launch).toEqual([
 				"--mode",
 				"rpc-ui",
@@ -409,7 +413,7 @@ describe("SidecarManager", () => {
 			const restarted = waitForReady(sidecar);
 			sidecar.restart();
 			await restarted;
-			const restartLaunch: unknown = JSON.parse(await fs.readFile(logPath, "utf8"));
+			const restartLaunch = isolatedOmpArgs(JSON.parse(await fs.readFile(logPath, "utf8")));
 			expect(restartLaunch).toEqual(launch);
 		} finally {
 			sidecar.dispose();
@@ -433,7 +437,7 @@ describe("SidecarManager", () => {
 			await ready;
 
 			// No `--session` on a missing file (stock exits "Session not found"), and no autoResume of another session.
-			const launch: unknown = JSON.parse(await fs.readFile(logPath, "utf8"));
+			const launch = isolatedOmpArgs(JSON.parse(await fs.readFile(logPath, "utf8")));
 			expect(launch).toEqual([
 				"--mode",
 				"rpc-ui",
@@ -1034,7 +1038,7 @@ describe("SidecarManager", () => {
 			sidecar.start();
 			await ready;
 
-			const launch: unknown = JSON.parse(await fs.readFile(logPath, "utf8"));
+			const launch = isolatedOmpArgs(JSON.parse(await fs.readFile(logPath, "utf8")));
 			expect(launch).toEqual([
 				"--mode",
 				"rpc-ui",
@@ -1206,7 +1210,7 @@ describe("SidecarManager", () => {
 			sidecar.restart(undefined, sessionPath);
 			await restarted;
 
-			const launch: unknown = JSON.parse(await fs.readFile(logPath, "utf8"));
+			const launch = isolatedOmpArgs(JSON.parse(await fs.readFile(logPath, "utf8")));
 			expect(launch).toEqual(["--mode", "rpc-ui", "--session", sessionPath, "--model", "@default"]);
 			const ready = statuses.filter(payload => payload.status === "ready");
 			expect(ready.at(-1)?.modelFallback).toBe("gone/model-x");
@@ -1282,7 +1286,7 @@ describe("SidecarManager", () => {
 				(await fs.readFile(logPath, "utf8"))
 					.split("\n")
 					.filter(Boolean)
-					.map(line => JSON.parse(line) as string[]);
+					.map(line => isolatedOmpArgs(JSON.parse(line)));
 			try {
 				const ready = waitForReady(sidecar);
 				sidecar.start();
