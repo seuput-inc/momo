@@ -234,59 +234,22 @@ pub fn acp_initialize_frame(id: u64) -> Value {
     })
 }
 
-/// Builds the ACP `session/new` request, passing optional standing instructions via
-/// `_meta.antigravity.systemPrompt.append` (advertised by `agy acp` `initialize`).
-pub fn acp_session_new_frame(id: u64, cwd: &Path, system_prompt: Option<&str>) -> Value {
-    let mut params = Map::new();
-    params.insert(
-        "cwd".to_owned(),
-        Value::from(cwd.to_string_lossy().into_owned()),
-    );
-    params.insert("mcpServers".to_owned(), Value::Array(Vec::new()));
-    if let Some(prompt) = system_prompt.filter(|s| !s.trim().is_empty()) {
-        params.insert(
-            "_meta".to_owned(),
-            json!({
-                "antigravity": {
-                    "systemPrompt": { "append": prompt },
-                },
-            }),
-        );
+/// Standing instructions are session-open metadata in agy, separate from prompt content.
+fn acp_open_frame(
+    id: u64,
+    method: &str,
+    cwd: &Path,
+    session_id: Option<&str>,
+    system_prompt: Option<&str>,
+) -> Value {
+    let mut params = json!({ "cwd": cwd, "mcpServers": [] });
+    if let Some(session_id) = session_id {
+        params["sessionId"] = json!(session_id);
     }
-    json!({
-        "jsonrpc": "2.0",
-        "id": id,
-        "method": "session/new",
-        "params": Value::Object(params),
-    })
-}
-
-/// Builds the ACP `session/resume` request (restores a conversation without replaying history).
-pub fn acp_session_resume_frame(id: u64, session_id: &str, cwd: &Path) -> Value {
-    json!({
-        "jsonrpc": "2.0",
-        "id": id,
-        "method": "session/resume",
-        "params": {
-            "sessionId": session_id,
-            "cwd": cwd.to_string_lossy(),
-            "mcpServers": [],
-        },
-    })
-}
-
-/// Builds the ACP `session/load` fallback request.
-pub fn acp_session_load_frame(id: u64, session_id: &str, cwd: &Path) -> Value {
-    json!({
-        "jsonrpc": "2.0",
-        "id": id,
-        "method": "session/load",
-        "params": {
-            "sessionId": session_id,
-            "cwd": cwd.to_string_lossy(),
-            "mcpServers": [],
-        },
-    })
+    if let Some(prompt) = system_prompt {
+        params["_meta"] = json!({ "antigravity": { "systemPrompt": { "append": prompt } } });
+    }
+    json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params })
 }
 
 /// Builds the ACP `session/set_mode` request (`default`, `accept-edits`, `auto`, `plan`).
@@ -1932,6 +1895,7 @@ struct AcpSessionHandle {
     stdin_tx: mpsc::UnboundedSender<String>,
     full_access: bool,
     image_prompts: bool,
+    system_prompt: Option<String>,
     session_id: String,
     available_modes: Vec<String>,
     config_options: Vec<AcpConfigOptionInfo>,
@@ -2761,6 +2725,12 @@ async fn ensure_acp_session(
         .filter(|e| !e.is_empty())
         .map(str::to_owned);
 
+    // ACP exposes standing instructions on open. Reopen the same conversation only when they change.
+    let system_prompt = turn
+        .system_prompt
+        .as_deref()
+        .or(runtime.spec.system_prompt.as_deref());
+
     // Acquire ACP lock BEFORE reading `desired_mode` so a concurrent `set_approval_policy`
     // cannot race between reading the mode and checking/spawning the child (#9).
     let mut guard = runtime.acp.lock().await;
@@ -2768,7 +2738,9 @@ async fn ensure_acp_session(
     let want_full_access = desired_mode == ApprovalMode::FullAccess;
     let desired_mode_id = antigravity_acp_mode(desired_mode);
     if let Some(existing) = guard.as_ref()
-        && (existing.stdin_tx.is_closed() || existing.full_access != want_full_access)
+        && (existing.stdin_tx.is_closed()
+            || existing.full_access != want_full_access
+            || existing.system_prompt.as_deref() != system_prompt)
         && let Some(old) = guard.take()
     {
         runtime.cancel_pending_permissions();
@@ -3143,6 +3115,7 @@ async fn ensure_acp_session(
             stdin_tx: stdin_tx.clone(),
             full_access: want_full_access,
             image_prompts: false,
+            system_prompt: system_prompt.map(str::to_owned),
             session_id: String::new(),
             available_modes: Vec::new(),
             config_options: Vec::new(),
@@ -3173,17 +3146,20 @@ async fn ensure_acp_session(
                 .current_resume_handle()
                 .map(|h| h.native_id)
                 .filter(|id| !id.is_empty() && !is_pending_conversation(id));
-            let system_prompt = turn
-                .system_prompt
-                .as_deref()
-                .or(runtime.spec.system_prompt.as_deref());
-
+            if system_prompt.is_some()
+                && init.pointer("/agentCapabilities/_meta/antigravity/systemPrompt/append") != Some(&Value::Bool(true))
+            {
+                return Err(AgentError::UnsupportedCapability {
+                    backend,
+                    capability: "ACP standing instructions (systemPrompt.append)".into(),
+                });
+            }
             let session_result = if let Some(resume_id) = existing_resume.as_deref() {
                 match runtime
                     .rpc_call_timed(
                         child_gen,
                         &stdin_tx,
-                        acp_session_resume_frame(runtime.next_id(), resume_id, &runtime.spec.cwd),
+                        acp_open_frame(runtime.next_id(), "session/resume", &runtime.spec.cwd, Some(resume_id), system_prompt),
                         AGY_ACP_HANDSHAKE_TIMEOUT,
                     )
                     .await
@@ -3196,10 +3172,12 @@ async fn ensure_acp_session(
                             .rpc_call_timed(
                                 child_gen,
                                 &stdin_tx,
-                                acp_session_load_frame(
+                                acp_open_frame(
                                     runtime.next_id(),
-                                    resume_id,
+                                    "session/load",
                                     &runtime.spec.cwd,
+                                    Some(resume_id),
+                                    system_prompt,
                                 ),
                                 AGY_ACP_HANDSHAKE_TIMEOUT,
                             )
@@ -3234,7 +3212,7 @@ async fn ensure_acp_session(
                     .rpc_call_timed(
                         child_gen,
                         &stdin_tx,
-                        acp_session_new_frame(runtime.next_id(), &runtime.spec.cwd, system_prompt),
+                        acp_open_frame(runtime.next_id(), "session/new", &runtime.spec.cwd, None, system_prompt),
                         AGY_ACP_HANDSHAKE_TIMEOUT,
                     )
                     .await
@@ -4151,6 +4129,24 @@ mod tests {
                 !args.iter().any(|a| a == undefined),
                 "agy defines no `{undefined}`: {args:?}"
             );
+        }
+    }
+
+    #[test]
+    fn session_open_carries_current_rules_separately_from_prompt_content() {
+        for (method, session, rules) in [
+            ("session/new", None, "initial rules"),
+            ("session/resume", Some("s"), "updated rules"),
+            ("session/load", Some("s"), "updated rules"),
+        ] {
+            let frame = acp_open_frame(1, method, Path::new("/repo"), session, Some(rules));
+            let params = &frame["params"];
+            assert_eq!(
+                params["_meta"]["antigravity"]["systemPrompt"]["append"],
+                rules
+            );
+            assert_eq!(params["sessionId"].as_str(), session);
+            assert!(params.get("prompt").is_none());
         }
     }
 

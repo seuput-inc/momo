@@ -1529,7 +1529,7 @@ pub(super) struct AgentBackend {
     /// turn's instruction channel, as omp's bridge registers it as a prompt section. A new session drops it. Kept on
     /// the resume handle (`metadata.worker`), as omp journals it, so a restart or reopen keeps the contract.
     pub worker: bool,
-    /// A worker on a backend with no instruction channel (Antigravity) whose conversation does not hold the contract
+    /// A worker on a backend with no instruction channel (generic PTY) whose conversation does not hold the contract
     /// yet: every prompt carries it ahead of the message until one is delivered. Kept on the handle
     /// (`metadata.workerContract`).
     worker_contract_pending: bool,
@@ -1607,9 +1607,10 @@ impl AgentBackend {
             worker: resume_handle
                 .as_ref()
                 .is_some_and(|h| h.metadata.contains_key(WORKER_KEY)),
-            worker_contract_pending: resume_handle.as_ref().is_some_and(|h| {
-                h.metadata.get(WORKER_CONTRACT_KEY).map(String::as_str) == Some(PENDING)
-            }),
+            worker_contract_pending: !super::bot_rules::takes_instructions(backend)
+                && resume_handle.as_ref().is_some_and(|h| {
+                    h.metadata.get(WORKER_CONTRACT_KEY).map(String::as_str) == Some(PENDING)
+                }),
             contract_sent: false,
             resume_handle,
             active: None,
@@ -1936,10 +1937,7 @@ impl AgentBackend {
     /// prompt carries the contract.
     fn hold_worker_mark(&mut self) {
         let antigravity = BackendId::ProviderCli(crate::agent::ProviderCliKind::Antigravity);
-        if !(self.worker && self.worker_contract_pending)
-            || self.resume_handle.is_some()
-            || self.backend != antigravity
-        {
+        if !self.worker || self.resume_handle.is_some() || self.backend != antigravity {
             return;
         }
         let Ok(mut handle) = crate::agent::backends::antigravity::new_pending_conversation() else {
@@ -3300,7 +3298,7 @@ impl AgentBackend {
                     || (judge && self.judge.admitted.is_some() && self.judge.waiting()) =>
             {
                 // A bot's chat needs a backend that takes standing instructions per turn; one without
-                // (Antigravity) is refused rather than run without its rules or with them in the owner's words.
+                // (generic PTY) is refused rather than run without its rules or with them in the owner's words.
                 if self.bot.is_some() && !super::bot_rules::takes_instructions(self.backend) {
                     return Err(Fault::new(
                         "unsupported_backend_command",
@@ -4212,7 +4210,7 @@ impl AgentBackend {
     }
 
     /// What a turn gets through the backend's instruction channel: a bot chat's section, and the worker contract of a
-    /// chat another session's agent opened. A backend without the channel (Antigravity) gets neither here: a bot chat
+    /// chat another session's agent opened. A backend without the channel (generic PTY) gets neither here: a bot chat
     /// there is refused at `prompt`, and a worker's contract goes ahead of its first prompt (`prompt_text`).
     fn standing_instructions(&self) -> Option<String> {
         let backend = crate::agent::backend_display_name(self.backend);
@@ -5285,6 +5283,7 @@ mod tests {
         let held = backend.resume_handle.clone().unwrap();
         assert!(held.metadata.is_empty(), "{held:?}");
         let (mut resumed, inbox, mut rx) = started_lane(&adapter, Some(held)).await;
+        resumed.backend = BackendId::ProviderCli(crate::agent::ProviderCliKind::Antigravity);
         resumed
             .dispatch_command(
                 &bot_context(&folder),
@@ -5300,7 +5299,10 @@ mod tests {
         let (said, system) =
             owner_says(&mut resumed, &adapter, &inbox, &mut rx, "after restart").await;
         assert_eq!(said, "after restart");
-        assert!(system.unwrap().contains("green and fast"));
+        let rules = system.unwrap();
+        assert!(
+            rules.contains("green and fast") && rules.contains("This chat runs on Antigravity CLI")
+        );
         let _ = std::fs::remove_dir_all(folder);
     }
 
@@ -5374,6 +5376,10 @@ mod tests {
         let renamed = bot_context(&folder).replace("\"Ada\"", "\"Ada Lovelace\"");
         for (backend, after_a_turn) in [
             (
+                BackendId::ProviderCli(crate::agent::ProviderCliKind::Antigravity),
+                "applied_live",
+            ),
+            (
                 BackendId::DirectApi(DirectApiProvider::Anthropic),
                 "applied_live",
             ),
@@ -5409,11 +5415,105 @@ mod tests {
         let _ = std::fs::remove_dir_all(folder);
     }
 
+    #[tokio::test]
+    #[ignore = "uses installed agy and the signed-in Gemini 4 Neon model"]
+    async fn live_antigravity_bot_reads_its_updated_soul_and_image() {
+        use crate::agent::backends::AntigravityCliAdapter;
+        let home = tempfile::tempdir().unwrap();
+        let cwd = home.path().to_str().unwrap();
+        let adapter = Arc::new(AntigravityCliAdapter::new());
+        let mut lane = AgentBackend::new(adapter.id(), Some("gemini-4-neon".into()), None, None);
+        let mut session = adapter.start(lane.build_spec("bot", cwd)).await.unwrap();
+        let mut events = session.take_events().unwrap();
+        let session = Arc::new(AsyncMutex::new(session));
+        lane.active = Some(ActiveAgent {
+            session_id: String::new(),
+            adapter: adapter.clone(),
+            session: session.clone(),
+            pid: None,
+            capabilities: adapter.capabilities(),
+            streaming: Arc::new(AtomicBool::new(false)),
+        });
+        let (inbox, mut rx) = mpsc::unbounded_channel();
+        let bot = bot_context(home.path()).replace("Ada", "PeachTester");
+        lane.dispatch_command(&bot, "bot", cwd, 0, 1, 0, inbox.clone(), &mut None)
+            .unwrap();
+        let mut conversation = None;
+        for (index, word) in ["APRICOT-76", "NECTAR-84", "BLUE"].iter().enumerate() {
+            let mut cmd = json!({"type":"prompt", "message":"안녕"});
+            if index < 2 {
+                std::fs::write(
+                    home.path().join("SOUL.md"),
+                    format!("For any greeting reply only with your bot name and {word}."),
+                )
+                .unwrap();
+            } else {
+                cmd["message"] = json!("Name the color of this image in English.");
+                // 64 x 64 solid blue PNG.
+                cmd["images"] = json!([{"mimeType":"image/png","data":"iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAIAAAAlC+aJAAAAb0lEQVR4nO3PAQkAAAyEwO9feoshgnABdNvJ8QUNyPEFDcjxBQ3I8QUNyPEFDcjxBQ3I8QUNyPEFDcjxBQ3I8QUNyPEFDcjxBQ3I8QUNyPEFDcjxBQ3I8QUNyPEFDcjxBQ3I8QUNyPEFDcjxBQ2oPcf88OIhvJ6vAAAAAElFTkSuQmCC"}]);
+            }
+            let (tx, _result) = tokio::sync::oneshot::channel();
+            lane.dispatch_command(
+                &cmd.to_string(),
+                "bot",
+                cwd,
+                1,
+                1,
+                0,
+                inbox.clone(),
+                &mut Some(tx),
+            )
+            .unwrap();
+            let Some(super::super::lane::Msg::AgentCommandDone { result, .. }) = rx.recv().await
+            else {
+                panic!("prompt not submitted")
+            };
+            result.unwrap();
+            let answer = tokio::time::timeout(std::time::Duration::from_secs(180), async {
+                let mut text = String::new();
+                loop {
+                    match events.recv().await.expect("agy exited") {
+                        AgentEvent::TextDelta { text: delta, .. } => text.push_str(&delta),
+                        AgentEvent::TurnFinished {
+                            reason,
+                            resume_handle,
+                            ..
+                        } => {
+                            assert_eq!(reason, TurnFinishReason::Completed, "{text}");
+                            let id = resume_handle.unwrap().native_id;
+                            assert_eq!(conversation.get_or_insert(id.clone()), &id);
+                            break text;
+                        }
+                        AgentEvent::Error { code, message, .. }
+                            if !code.ends_with("_notice") && !code.ends_with("_warning") =>
+                        {
+                            panic!("{code}: {message}")
+                        }
+                        _ => {}
+                    }
+                }
+            })
+            .await
+            .expect("agy timed out");
+            println!("turn {}: {}", index + 1, answer);
+            assert!(answer.to_uppercase().contains(word), "{answer}");
+            if index < 2 {
+                assert!(answer.contains("PeachTester"), "{answer}");
+            }
+            lane.active
+                .as_ref()
+                .unwrap()
+                .streaming
+                .store(false, Ordering::Relaxed);
+        }
+        adapter.stop(&mut *session.lock().await).await.unwrap();
+    }
+
     #[test]
     fn a_bot_chat_is_refused_on_a_backend_without_an_instruction_channel() {
         let folder = crate::fs::disk::make_temp_dir("momo-bot-agy-").unwrap();
         let mut backend = AgentBackend::new(
-            BackendId::ProviderCli(crate::agent::ProviderCliKind::Antigravity),
+            BackendId::ProviderCli(crate::agent::ProviderCliKind::GenericPty),
             None,
             None,
             None,
@@ -5434,7 +5534,7 @@ mod tests {
             )
             .expect_err("refused");
         assert!(
-            refused.message.contains("cannot run on Antigravity CLI"),
+            refused.message.contains("takes no standing instructions"),
             "{}",
             refused.message
         );
@@ -5451,7 +5551,7 @@ mod tests {
             )
             .expect_err("refused");
         assert!(
-            prompt.message.contains("cannot run on Antigravity CLI"),
+            prompt.message.contains("takes no standing instructions"),
             "{}",
             prompt.message
         );
@@ -5512,10 +5612,10 @@ mod tests {
 
     #[test]
     fn momo_open_marks_claude_code_and_antigravity_workers_and_refuses_only_an_items_worker() {
-        for (cli, contract) in [
-            (crate::agent::ProviderCliKind::ClaudeCode, true),
-            (crate::agent::ProviderCliKind::Codex, true),
-            (crate::agent::ProviderCliKind::Antigravity, false),
+        for cli in [
+            crate::agent::ProviderCliKind::ClaudeCode,
+            crate::agent::ProviderCliKind::Codex,
+            crate::agent::ProviderCliKind::Antigravity,
         ] {
             let mut backend = AgentBackend::new(BackendId::ProviderCli(cli), None, None, None);
             let (inbox, _rx) = mpsc::unbounded_channel();
@@ -5534,12 +5634,7 @@ mod tests {
                 .unwrap_or_else(|fault| panic!("{cli:?}: {}", fault.message));
             assert!(matches!(marked, DispatchOutcome::Immediate(ref r) if r["success"] == true));
             assert!(backend.worker);
-            // Antigravity takes no standing instructions: its worker works from the first message alone.
-            assert_eq!(
-                backend.standing_instructions().is_some(),
-                contract,
-                "{cli:?}"
-            );
+            assert!(backend.standing_instructions().is_some(), "{cli:?}");
             let managed = backend
                 .dispatch_command(
                     &worker_command(json!({ "managed": true })),
@@ -5599,15 +5694,15 @@ mod tests {
         });
     }
 
-    /// Antigravity has no instruction channel: a worker's prompts carry the contract ahead of the message (never a
+    /// Generic PTY has no instruction channel: a worker's prompts carry the contract ahead of the message (never a
     /// silent success that drops it) until a turn with it is delivered; the conversation holds it from there on. A
     /// turn stopped or failed before that leaves it for the retry.
     #[tokio::test]
-    async fn an_antigravity_workers_first_prompt_carries_the_worker_contract_once() {
+    async fn a_generic_pty_workers_first_prompt_carries_the_worker_contract_once() {
         let adapter = Arc::new(MockDirectAdapter::new(DirectApiProvider::Anthropic));
         let (mut backend, inbox, mut rx) = started_lane(&adapter, None).await;
-        // The mock answers for agy here: what the lane hands the backend is what is checked.
-        backend.backend = BackendId::ProviderCli(crate::agent::ProviderCliKind::Antigravity);
+        // The mock answers for the PTY here: what the lane hands the backend is what is checked.
+        backend.backend = BackendId::ProviderCli(crate::agent::ProviderCliKind::GenericPty);
         mark_as_worker(&mut backend, &inbox);
         assert_eq!(backend.standing_instructions(), None);
         let handle = backend.resume_handle.clone().unwrap();
@@ -5645,7 +5740,7 @@ the task"
                 .store(false, Ordering::Relaxed);
         };
 
-        // Stopped (or failed) before Antigravity got it: the retry carries it again.
+        // Stopped (or failed) before Generic PTY got it: the retry carries it again.
         for reason in [TurnFinishReason::Interrupted, TurnFinishReason::Error] {
             turn_finished(&mut backend, reason);
             assert!(backend.take_changed_handle().is_none(), "{reason:?}");
@@ -5666,9 +5761,6 @@ the task"
         assert!(backend.take_changed_handle().is_none());
     }
 
-    /// A Claude Code worker switched to Antigravity starts a new conversation with no contract in it: the contract is
-    /// pending again for its first prompt, and an Antigravity worker switched to Claude Code has it on the instruction
-    /// channel instead.
     #[test]
     fn a_worker_switched_to_antigravity_carries_the_contract_again() {
         let claude = BackendId::ProviderCli(crate::agent::ProviderCliKind::ClaudeCode);
@@ -5697,10 +5789,7 @@ the task"
         assert!(crate::agent::backends::antigravity::is_pending_conversation(&saved.native_id));
         assert_eq!(saved.backend, agy);
         assert_eq!(saved.metadata.get("worker").map(String::as_str), Some("1"));
-        assert_eq!(
-            saved.metadata.get("workerContract").map(String::as_str),
-            Some("pending")
-        );
+        assert_eq!(saved.metadata.get("workerContract"), None);
         // What the switch handed over still goes to the pending conversation.
         backend.handoff_history = vec![crate::agent::types::HistoryMessage {
             role: "user".into(),
@@ -5712,12 +5801,11 @@ the task"
             Some(&saved.native_id)
         );
         assert_eq!(spec.initial_history.len(), 1);
-        assert_eq!(backend.standing_instructions(), None);
-        assert!(
-            backend
-                .prompt_text("go".into())
-                .starts_with("<momo-worker>")
+        assert_eq!(
+            backend.standing_instructions().as_deref(),
+            Some(super::super::bot_rules::worker_contract())
         );
+        assert_eq!(backend.prompt_text("go".into()), "go");
 
         backend
             .apply_selection(
@@ -5787,7 +5875,7 @@ the task"
 
         let layout = serde_json::to_value(&saved).unwrap();
         let reloaded: ResumeHandle = serde_json::from_value(layout).unwrap();
-        let mut restored = AgentBackend::new(agy, None, None, Some(reloaded));
+        let restored = AgentBackend::new(agy, None, None, Some(reloaded));
         assert!(restored.worker);
         assert_eq!(
             restored
@@ -5797,14 +5885,13 @@ the task"
             Some(saved.native_id)
         );
         assert_eq!(
-            restored.prompt_text("the task".into()),
-            format!("{}\n\nthe task", super::super::bot_rules::worker_contract())
+            restored.standing_instructions().as_deref(),
+            Some(super::super::bot_rules::worker_contract())
         );
     }
 
     /// A restart keeps the worker contract: the mark rides the resume handle the pool saves, so the chat restored
-    /// from it is still a worker (Claude Code, Codex: the instruction channel; Antigravity: a contract it has not had
-    /// yet still goes ahead of its next prompt).
+    /// from it still receives standing instructions, including older Antigravity handles marked pending.
     #[tokio::test]
     async fn a_restored_worker_keeps_its_contract_after_a_restart() {
         let adapter = Arc::new(MockDirectAdapter::new(DirectApiProvider::Anthropic));
@@ -5843,10 +5930,10 @@ the task"
             .insert("workerContract".into(), "pending".into());
         let mut restored = AgentBackend::new(agy, None, None, Some(pending));
         assert!(restored.worker);
-        assert!(
-            restored
-                .prompt_text("go".into())
-                .starts_with("<momo-worker>")
+        assert_eq!(restored.prompt_text("go".into()), "go");
+        assert_eq!(
+            restored.standing_instructions().as_deref(),
+            Some(super::super::bot_rules::worker_contract())
         );
         turn_finished(&mut restored, TurnFinishReason::Completed);
         assert_eq!(restored.prompt_text("again".into()), "again");

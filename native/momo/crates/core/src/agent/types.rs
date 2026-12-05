@@ -103,9 +103,14 @@ impl BackendId {
             HarnessCapability::InteractiveApproval => caps.tool_approvals,
             // omp's bridge builds the bot section into every turn's prompt and a direct API sends `system` with
             // every request; Claude Code and Codex CLI keep a conversation's first instructions
-            // (`sidecar/bot_rules.rs`), Antigravity and a PTY take none.
+            // (`sidecar/bot_rules.rs`). Antigravity resumes with changed ACP metadata.
             HarnessCapability::LiveInstructionUpdate => {
-                matches!(self, Self::Omp | Self::DirectApi(_))
+                matches!(
+                    self,
+                    Self::Omp
+                        | Self::DirectApi(_)
+                        | Self::ProviderCli(ProviderCliKind::Antigravity)
+                )
             }
             // A whole Look around: the scope and its wake-up taken in one step by omp's bridge (`turn-scope.ts` guard,
             // `agent-control.ts` delivery) and the bot's `momo_bot suggest`. A direct API's tool loop holds the scope
@@ -717,8 +722,8 @@ pub struct TurnInput {
     /// from an unspecified field (`None`, which inherits `SessionSpec.sub_provider`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sub_provider_override: Option<Option<String>>,
-    /// Standing instructions for this turn through the backend's own instruction channel (Claude Code's and
-    /// Antigravity's `--append-system-prompt`, a direct API's `system`), never part of the user's message or the
+    /// Standing instructions for this turn through the backend's own instruction channel (Claude Code's prompt file,
+    /// Antigravity's ACP session metadata, a direct API's `system`), never part of the user's message or the
     /// conversation the provider stores; in place of `SessionSpec.system_prompt` for this turn. A bot chat's
     /// `<momo-bot>` section (`sidecar/bot_rules.rs`).
     #[serde(default, skip_serializing_if = "Option::is_none")]

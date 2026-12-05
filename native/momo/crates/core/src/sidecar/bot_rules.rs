@@ -13,8 +13,8 @@
 //!   keeps in the thread as a developer message, never a user one; like Claude Code, an `exec resume`d thread
 //!   answered from its first instructions when a later call gave others. Its `app-server` transport (Ask), whose
 //!   thread opens with the session before any turn, refuses a turn that brings instructions;
-//! - Antigravity (`agy --help` lists no system-prompt flag) and a generic PTY: no channel apart from the message, so a
-//!   bot chat there is refused.
+//! - Antigravity: ACP session metadata on open and resume; changing the section reopens the same conversation.
+//! - A generic PTY has no standing instruction channel.
 //!
 //! The words are `resources/gui-bridge/modes/bot-section.json`, which the bridge renders too (byte-equal). After
 //! Orca's bot session instructions (stablyai/orca `d75eb51c`, MIT: `src/main/bots/bot-session-instructions.ts`), which
@@ -232,8 +232,10 @@ pub(super) fn takes_instructions(backend: BackendId) -> bool {
     match backend {
         BackendId::Omp
         | BackendId::DirectApi(_)
-        | BackendId::ProviderCli(ProviderCliKind::ClaudeCode | ProviderCliKind::Codex) => true,
-        BackendId::ProviderCli(ProviderCliKind::Antigravity | ProviderCliKind::GenericPty) => false,
+        | BackendId::ProviderCli(
+            ProviderCliKind::ClaudeCode | ProviderCliKind::Codex | ProviderCliKind::Antigravity,
+        ) => true,
+        BackendId::ProviderCli(ProviderCliKind::GenericPty) => false,
     }
 }
 
@@ -254,7 +256,7 @@ pub(super) fn adoption(backend: BackendId, fresh_conversation: bool) -> &'static
 /// Why a bot chat does not run on `backend`.
 pub(super) fn refusal(backend: &str) -> String {
     format!(
-        "A bot's chat cannot run on {backend}: it takes no standing instructions apart from your message. Switch this chat to omp, Claude Code, Codex CLI or a direct API."
+        "A bot's chat cannot run on {backend}: it takes no standing instructions apart from your message. Switch this chat to omp, Claude Code, Codex CLI, Antigravity CLI or a direct API."
     )
 }
 
@@ -390,7 +392,7 @@ mod tests {
         assert!(takes_instructions(BackendId::ProviderCli(
             ProviderCliKind::Codex
         )));
-        assert!(!takes_instructions(BackendId::ProviderCli(
+        assert!(takes_instructions(BackendId::ProviderCli(
             ProviderCliKind::Antigravity
         )));
         let long: String = (0..205).map(|n| format!("- fact {n}\n")).collect();
