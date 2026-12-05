@@ -543,7 +543,8 @@ async fn exec_run_command(
         let comspec =
             std::env::var_os("ComSpec").unwrap_or_else(|| std::ffi::OsString::from("cmd.exe"));
         let mut c = Command::new(comspec);
-        c.args(["/d", "/s", "/c", command]);
+        use std::os::windows::process::CommandExt as _;
+        c.as_std_mut().raw_arg(format!("/d /s /c \"{command}\""));
         c
     };
     #[cfg(not(windows))]
@@ -825,6 +826,29 @@ mod tests {
             !result.is_error && result.output.contains("fixture momo"),
             "{}",
             result.output
+        );
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn windows_run_command_preserves_quoted_arguments() {
+        let ws = tempfile::tempdir().unwrap();
+        let res = LocalToolExecutor::default()
+            .execute(invoke(
+                ws.path(),
+                "run_command",
+                json!({
+                    "command": r#"echo "hello world">"quoted output.txt""#
+                }),
+            ))
+            .await
+            .unwrap();
+        assert!(!res.is_error, "{}", res.output);
+        assert_eq!(
+            fs::read_to_string(ws.path().join("quoted output.txt"))
+                .unwrap()
+                .trim_end(),
+            r#""hello world""#
         );
     }
 

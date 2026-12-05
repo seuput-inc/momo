@@ -287,11 +287,12 @@ pub fn build_codex_exec_command(
     }
     args.push("--json".to_owned());
     if spec.ephemeral {
-        // A one-off session (`SessionSpec::ephemeral`): no rollout in Codex's own history and no trust check of the
-        // scratch folder (not a Git repository: Codex 0.173 exits 1 without it). Never `--ignore-user-config`: it
-        // would drop the account's own `model_provider` and `base_url` and send the turn to the default endpoint.
-        args.extend(["--ephemeral", "--skip-git-repo-check"].map(str::to_owned));
+        // Keep one-off sessions out of Codex history.
+        args.push("--ephemeral".to_owned());
     }
+
+    // Bot homes and other user-picked working directories need not be Git repositories.
+    args.push("--skip-git-repo-check".to_owned());
 
     let effective_model = turn
         .model_override
@@ -3274,10 +3275,18 @@ mod tests {
             build_codex_exec_command("codex".into(), &spec, &turn, None, false, None).unwrap();
         let _dir = exec_images(&mut cmd, &turn.prompt, &turn.attachments).unwrap();
         let args: Vec<_> = cmd.args.iter().map(String::as_str).collect();
-        let (options, images_and_prompt) = args.split_at(6);
+        let (options, images_and_prompt) = args.split_at(7);
         assert_eq!(
             options,
-            ["exec", "--sandbox", "read-only", "--json", "-C", "/repo"]
+            [
+                "exec",
+                "--sandbox",
+                "read-only",
+                "--json",
+                "--skip-git-repo-check",
+                "-C",
+                "/repo"
+            ]
         );
         assert!(
             matches!(images_and_prompt, ["--image", _, "--image", _, "--", "-"]),
@@ -3618,7 +3627,6 @@ url = "http://127.0.0.1:9/mcp"
             let plain = exec_argv(mode, None).unwrap();
             for flag in [
                 "--ephemeral",
-                "--skip-git-repo-check",
                 "--ignore-user-config",
                 "features.shell_tool=false",
             ] {
@@ -3769,6 +3777,7 @@ url = "http://127.0.0.1:9/mcp"
                     "-c",
                     "sandbox_workspace_write.network_access=false",
                     "--json",
+                    "--skip-git-repo-check",
                     "--model",
                     "gpt-5.4",
                     "-C",
@@ -3791,6 +3800,7 @@ url = "http://127.0.0.1:9/mcp"
                     "sandbox_workspace_write.network_access=false",
                     "resume",
                     "--json",
+                    "--skip-git-repo-check",
                     "--model",
                     "gpt-5.4",
                     "thr-1",
@@ -3805,6 +3815,7 @@ url = "http://127.0.0.1:9/mcp"
                     "--sandbox",
                     "read-only",
                     "--json",
+                    "--skip-git-repo-check",
                     "--model",
                     "gpt-5.4",
                     "-C",
@@ -3821,6 +3832,7 @@ url = "http://127.0.0.1:9/mcp"
                     "read-only",
                     "resume",
                     "--json",
+                    "--skip-git-repo-check",
                     "--model",
                     "gpt-5.4",
                     "thr-1",
@@ -3833,6 +3845,7 @@ url = "http://127.0.0.1:9/mcp"
                 &[
                     "exec",
                     "--json",
+                    "--skip-git-repo-check",
                     "--model",
                     "gpt-5.4",
                     "--dangerously-bypass-approvals-and-sandbox",
@@ -3848,6 +3861,7 @@ url = "http://127.0.0.1:9/mcp"
                     "exec",
                     "resume",
                     "--json",
+                    "--skip-git-repo-check",
                     "--model",
                     "gpt-5.4",
                     "--dangerously-bypass-approvals-and-sandbox",
@@ -4002,7 +4016,7 @@ url = "http://127.0.0.1:9/mcp"
 
     /// The prompt suggestion's one-off `codex exec` (`SessionSpec::ephemeral`, `disable_tools`): no rollout, allowed in
     /// a folder that is no Git repository (Codex refuses one without `--skip-git-repo-check`), and no tool; an ordinary
-    /// session's turn carries none of these flags.
+    /// session keeps its rollout and usual tools.
     #[test]
     fn an_ephemeral_exec_keeps_no_rollout_runs_outside_git_and_has_no_tools() {
         let home = tempfile::tempdir().unwrap();
@@ -4027,7 +4041,6 @@ url = "http://127.0.0.1:9/mcp"
         let normal = args(&spec);
         for flag in [
             "--ephemeral",
-            "--skip-git-repo-check",
             "features.shell_tool=false",
             "web_search=\"disabled\"",
         ] {
