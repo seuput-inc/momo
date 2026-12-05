@@ -474,7 +474,7 @@ async fn all_supported_worker_backends_reserve_and_dispatch_one_managed_item() {
         json!({"kind":"provider_cli","provider":"antigravity"}),
         json!({"kind":"provider_cli","provider":"claude_code"}),
         json!({"kind":"provider_cli","provider":"codex"}),
-        json!({"kind":"direct_api","provider":"openai"}),
+        json!({"kind":"direct_api","provider":"open_ai"}),
         json!({"kind":"omp"}),
     ] {
         let root = Scratch::new();
