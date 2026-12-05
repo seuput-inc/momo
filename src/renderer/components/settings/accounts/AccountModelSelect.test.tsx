@@ -70,7 +70,11 @@ describe("AccountModelSelect", () => {
 			root?.render(
 				<I18nProvider>
 					<AccountModelSelect
-						accounts={[agy]}
+						accounts={[
+							{ ...agy, identity: { email: "first@example.test" } },
+							{ ...agy, id: "second", identity: { email: "second@example.test" } },
+							{ ...agy, id: "single", backend: { kind: "provider_cli", provider: "codex" } },
+						]}
 						ariaLabel="Worker"
 						onChange={onChange}
 						placeholder="Choose"
@@ -81,7 +85,9 @@ describe("AccountModelSelect", () => {
 		);
 		const select = host.querySelector("select") as unknown as { value: string };
 		const options = Array.from(host.querySelectorAll("option")).map(option => option.textContent);
-		expect(options).toEqual(["Antigravity CLI · Gemini 4 Neon", "Antigravity CLI · Gemini 4 Carbon"]);
+		const labels = ["first@example.test", "second@example.test", "Codex CLI"];
+		expect([...host.querySelectorAll("optgroup")].map(group => group.getAttribute("label"))).toEqual(labels);
+		expect(options).toEqual(labels.flatMap(label => [`${label} · Gemini 4 Neon`, `${label} · Gemini 4 Carbon`]));
 		expect(select.value).toBe("acct_agy:gemini-4-neon");
 		expect(onChange).not.toHaveBeenCalled();
 	});

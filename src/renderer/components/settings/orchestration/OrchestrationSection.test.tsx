@@ -147,7 +147,11 @@ describe("OrchestrationSection", () => {
 			fallback: {
 				enabled: true,
 				triggers: ["rate_limit", "quota_exhausted"],
-				defaultChain: [{ accountId: "acct_codex", modelId: "gpt-5.4", subProvider: null }],
+				defaultChain: ["acct_codex", "codex_work", "acct_claude"].map(accountId => ({
+					accountId,
+					modelId: accountId === "acct_claude" ? "claude-sonnet-4-6" : "gpt-5.4",
+					subProvider: null,
+				})),
 				roleChains: {},
 			},
 		};
@@ -157,7 +161,16 @@ describe("OrchestrationSection", () => {
 		});
 
 		Reflect.set(window, "omp", {
-			accounts: { list: vi.fn(async () => ({ accounts: SAMPLE_ACCOUNTS, revision: 1 })) },
+			accounts: {
+				list: vi.fn(async () => ({
+					accounts: [
+						SAMPLE_ACCOUNTS[0],
+						{ ...SAMPLE_ACCOUNTS[1], identity: { email: "home@example.test" } },
+						{ ...SAMPLE_ACCOUNTS[1], id: "codex_work", identity: { orgName: "Work Studio" } },
+					],
+					revision: 1,
+				})),
+			},
 			orchestration: {
 				get: vi.fn(async () => ({ config: savedConfig, revision: 1 })),
 				update,
@@ -170,7 +183,10 @@ describe("OrchestrationSection", () => {
 		expect(container?.querySelector('[data-orchestration-role="defaultCoordinator"]')).toBeNull();
 		expect(container?.querySelector('[data-orchestration-role="worker"]')).not.toBeNull();
 		expect(container?.querySelector('[data-orchestration-role="review"]')).not.toBeNull();
-		expect(container?.querySelectorAll("[data-fallback-step]").length).toBe(1);
+		const steps = [...(container?.querySelectorAll("[data-fallback-step]") ?? [])].map(step => step.textContent);
+		expect(steps).toHaveLength(3);
+		for (const [i, identity] of ["home@example.test", "Work Studio", "Claude Code"].entries())
+			expect(steps[i]).toContain(identity);
 
 		const coordinator = savedConfig.defaultCoordinator;
 		expect(container?.querySelector("[data-orchestration-optional-roles-toggle]")).toBeNull();

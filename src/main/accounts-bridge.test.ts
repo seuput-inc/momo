@@ -1723,6 +1723,22 @@ describe("applyTabAccountSelection (Rust Core tabs.ipcPort.setSelection)", () =>
 	});
 });
 
+it("resolves an older core's switch label from the registry and preserves it before the registry loads", async () => {
+	const bridge = new AccountsCoreBridge(makeTempDir());
+	const target = {
+		...sampleAccount("second", { kind: "provider_cli", provider: "claude_code" }),
+		label: "Claude Code",
+		identity: { email: "second@example.test" },
+	};
+	const { client } = makeFakeCore();
+	vi.spyOn(client, "call").mockResolvedValue({
+		result: { action: "switch", accountId: target.id, label: target.label },
+	});
+	expect(await bridge.quotaDecision(client, "first")).toMatchObject({ displayIdentity: "Claude Code" });
+	bridge.applySnapshotForTest({ accounts: [{ ...target, id: "first", identity: null }, target], revision: 1 });
+	expect(await bridge.quotaDecision(client, "first")).toMatchObject({ displayIdentity: "second@example.test" });
+});
+
 it("selects a fresh lane's registered account before launch and publishes the label from Rust", async () => {
 	const dir = makeTempDir();
 	const fakeBin = path.join(dir, process.platform === "win32" ? "omp.cmd" : "omp");
@@ -1757,7 +1773,23 @@ it("selects a fresh lane's registered account before launch and publishes the la
 			});
 		}
 		expect(await bridge.quotaDecision(core, current, "anthropic")).toEqual({ action: "stay" });
-		await core.call("orchestration.update", { config: { rotateOnUsageLimit: true } });
+		const desktop = { caller: { key: "w1", window: 1, connId: null, deviceId: null }, dir: "invoke" };
+		const readPolicy = () =>
+			core.call<{ value: { config: OrchestrationConfig; revision: number } }>("ipc.call", {
+				...desktop,
+				channel: "orchestration:get",
+				args: [],
+			});
+		const before = (await readPolicy()).result.value;
+		const saved = await core.call("ipc.call", {
+			...desktop,
+			channel: "orchestration:update",
+			args: [{ config: { ...before.config, rotateOnUsageLimit: true }, expectedRevision: before.revision }],
+		});
+		expect(saved.result).toMatchObject({ value: { ok: true } });
+		await core.stop();
+		await core.call("ipc.start", { policy: IPC_POLICY, userData: dir });
+		expect((await readPolicy()).result.value.config.rotateOnUsageLimit).toBe(true);
 		expect(await bridge.quotaDecision(core, current, "anthropic")).toMatchObject({
 			action: "switch",
 			accountId: next,
@@ -1775,7 +1807,10 @@ it("selects a fresh lane's registered account before launch and publishes the la
 		});
 		void opened.catch(() => {});
 		await core.call("sidecar.start", { tab, seq: 2 });
-		expect(await changed).toMatchObject({ accountId: next, quotaSwitchLabel: "Second" });
+		expect(await changed).toMatchObject({
+			accountId: next,
+			quotaSwitchLabel: `Isolated OMP profile · #${next.slice(-6)}`,
+		});
 		await core.call("sidecar.dispose", { tab, seq: 3 });
 		await opened;
 	} finally {

@@ -41,6 +41,7 @@ import {
 import { USER_PROFILE_PREF } from "../../resources/gui-bridge/modes/user-profile-contracts";
 import { MOMO_ROLES_FILE } from "../../resources/gui-bridge/momo-role-contracts";
 import { ACCOUNT_ROTATION_LEDGER_FILE, ACCOUNT_ROTATION_PREF } from "../shared/account-rotation";
+import { accountDisplayIdentity } from "../shared/accounts";
 import { DEFAULT_AGENT_BACKEND_PREF, parseIpcAgentBackendId } from "../shared/agent-backend-channels";
 import {
 	AGENT_CLOSED_CHILDREN_PREF,
@@ -1187,12 +1188,16 @@ const appStartup = app.whenReady().then(async () => {
 	// served OMP catalog rows, merge all enabled host accounts into `get_providers`, and route remote
 	// cross-account `set_model` switches through the host's account switch path.
 	setOmpModelsCatalogAccountResolver(accountId => {
+		const accounts = accountsBridge.list().accounts;
 		const acct = accountId
-			? accountsBridge.getAccount(accountId)
-			: accountsBridge.list().accounts.find(a => a.enabled && a.backend.kind === "omp");
-		return acct ? { id: acct.id, label: acct.label } : undefined;
+			? accounts.find(a => a.id === accountId)
+			: accounts.find(a => a.enabled && a.backend.kind === "omp");
+		return acct ? { id: acct.id, label: accountDisplayIdentity(acct, accounts) } : undefined;
 	});
-	setOmpModelsCatalogAllAccountsProvider(() => accountsBridge.list().accounts);
+	setOmpModelsCatalogAllAccountsProvider(() => {
+		const accounts = accountsBridge.list().accounts;
+		return accounts.map(account => ({ ...account, label: accountDisplayIdentity(account, accounts) }));
+	});
 	setOmpAccountSwitchHandler(
 		createOmpAccountSwitchHandler({
 			resolveAccountSelection: ref => accountsBridge.resolveAccountSelection(ref),

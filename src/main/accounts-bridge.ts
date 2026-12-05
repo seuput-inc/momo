@@ -23,6 +23,7 @@ import { ACCOUNTS_CHANGED, ipcBackendsEqual, ORCHESTRATION_CHANGED } from "../sh
 import {
 	type AccountModelDescriptor,
 	type AccountsListResponse,
+	accountDisplayIdentity,
 	modelAnswersTo,
 	type RegisteredAccount,
 } from "../shared/accounts";
@@ -579,8 +580,20 @@ export class AccountsCoreBridge {
 		accountId: string,
 		provider?: string | null,
 		error?: Record<string, unknown>,
-	): Promise<UsageRotationDecision> {
-		return (await core.call<UsageRotationDecision>("usage.rotation", { accountId, provider, error })).result;
+	) {
+		const decision = (await core.call<UsageRotationDecision>("usage.rotation", { accountId, provider, error }))
+			.result;
+		if (decision.action !== "switch") return decision;
+		const account = this.getAccount(decision.accountId);
+		// A previous core's wire label can still be its stored name. Resolve it from the current
+		// registry when available and keep the core's answer if this mirror has not caught up.
+		return {
+			...decision,
+			displayIdentity:
+				account && account.label === decision.label
+					? accountDisplayIdentity(account, this.#accounts)
+					: decision.label,
+		};
 	}
 
 	getAccount(id: string): RegisteredAccount | undefined {

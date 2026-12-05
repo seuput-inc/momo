@@ -188,6 +188,7 @@ describe("AccountsSection", () => {
 		await mount(<AccountsSection device={device} />);
 		await act(async () => {});
 		expect(target.accounts.list).toHaveBeenCalled();
+		expect(container?.querySelector("#settings-auto-limit-rotation [role=switch]")).not.toBeNull();
 		expect(localList).not.toHaveBeenCalled();
 		expect(container?.querySelector("[data-omp-providers-section] [data-providers-stub]")).not.toBeNull();
 		expect(container?.querySelectorAll('[id="settings-models-accounts"]').length).toBe(1);
@@ -256,6 +257,17 @@ describe("AccountsSection", () => {
 		await act(async () => {});
 		expect(probeHost).toHaveBeenCalledTimes(1);
 		expect(document.body.querySelector('[data-add-account-step="category"]')).not.toBeNull();
+		expect(container?.querySelector("#settings-auto-limit-rotation [role=switch]")).not.toBeNull();
+		for (const kind of ["provider_cli", "direct_api", "omp"]) {
+			await act(async () => document.querySelector<HTMLButtonElement>(`[data-wizard-category="${kind}"]`)!.click());
+			const form = document.querySelector('[data-add-account-step="configure"]');
+			expect(form).not.toBeNull();
+			expect(Array.from(form!.querySelectorAll("input"), input => input.id)).toEqual(
+				kind === "direct_api" ? ["wizard-api-key", "wizard-api-url"] : [],
+			);
+			const back = Array.from(document.querySelectorAll("button")).find(button => button.textContent === "Back");
+			await act(async () => back!.click());
+		}
 	});
 
 	it.each(["en", "ko"] as const)("shows connected account identities in %s", async lang => {
@@ -308,6 +320,18 @@ describe("AccountsSection", () => {
 				lastVerifiedAtMs: 3,
 			},
 		];
+		sample.splice(1, 0, { ...sample[2], id: "api_second", customBaseUrl: "https://api.example.com/v1" });
+		for (const provider of ["codex", "antigravity"] as const) {
+			for (const slot of [1, 2]) {
+				sample.push({
+					...sample[0],
+					id: `${provider}_${slot}`,
+					backend: { kind: "provider_cli", provider },
+					enabled: slot === 1,
+				});
+			}
+		}
+
 		useTabsStore.setState({
 			activeTabId: "tab",
 			tabs: [{ id: "tab", cwd: "/", status: "ready", kind: "agent", unreadDone: false, accountId: "acct_1" }],
@@ -347,32 +371,41 @@ describe("AccountsSection", () => {
 		await mount(<AccountsSection />);
 		await act(async () => {});
 
-		expect(container?.querySelectorAll("[data-account-card]").length).toBe(3);
-		expect(container?.querySelector('[data-account-group="provider_cli"]')).not.toBeNull();
-		expect(container?.querySelector('[data-account-group="direct_api"]')).not.toBeNull();
+		expect(container?.querySelectorAll("[data-account-card]")).toHaveLength(8);
+		for (const key of [
+			"provider_cli:claude_code",
+			"provider_cli:antigravity",
+			"provider_cli:codex",
+			"direct_api:google",
+		]) {
+			const groups = container?.querySelectorAll(`[data-settings-group="${key}"]`);
+			expect(groups).toHaveLength(1);
+			expect(groups?.[0].querySelectorAll("[data-account-card]")).toHaveLength(2);
+		}
+		expect(container?.querySelector('[aria-label="Rename account"], [aria-label="계정 이름 바꾸기"]')).toBeNull();
 		expect(container?.querySelector('[data-account-card="acct_1"] [data-account-plan]')?.textContent).toBe("Max");
 		expect(container?.querySelector('[data-account-card="acct_1"]')?.textContent).toContain("personal@example.com");
 		expect(container?.querySelector('[data-account-card="acct_3"] [data-account-plan]')).toBeNull();
 		expect(container?.textContent).toContain(lang === "ko" ? "연결된 계정" : "Connected accounts");
-		expect(container?.textContent).toContain("Claude Work");
-		expect(container?.textContent).toContain("Gemini API");
+		expect(container?.textContent).not.toContain("Claude Work");
+		expect(container?.textContent).not.toContain("generativelanguage.googleapis.com");
+		expect(container?.querySelector('[data-account-card="acct_3"] [data-account-identity]')?.textContent).toContain(
+			"Google Gemini API",
+		);
+		expect(container?.textContent).toContain("api.example.com");
 		const limits = container?.querySelectorAll("[data-account-usage-limit]");
 		expect(limits?.length).toBe(1);
 		expect(container?.textContent).toContain(lang === "ko" ? "현재 탭에서 사용 중" : "Active in this tab");
 		expect(container?.textContent).toContain(lang === "ko" ? "한도 제한" : "Limited until");
-		const toggle = container?.querySelector<HTMLButtonElement>(
-			lang === "ko" ? '[aria-label^="사용 한도에"]' : '[aria-label^="Switch to the account"]',
-		);
+		const toggle = container?.querySelector<HTMLButtonElement>("#settings-auto-limit-rotation [role=switch]");
 		await act(async () => toggle?.click());
 		expect(updateRotation).toHaveBeenCalledWith(
 			expect.objectContaining({ config: expect.objectContaining({ rotateOnUsageLimit: true }) }),
 		);
-		expect(container?.textContent).toContain(lang === "ko" ? "다음 계정: Claude Work" : "Next account: Claude Work");
 		expect(container?.textContent).toContain(
-			lang === "ko"
-				? "사용 한도에 도달하면 잔여 한도가 가장 많은 계정으로 전환"
-				: "Switch to the account with the most available quota",
+			lang === "ko" ? "다음 계정: work@example.com" : "Next account: work@example.com",
 		);
+		expect(container?.textContent).toContain(lang === "ko" ? "자동 한도 순환" : "Auto limit rotation");
 		expect(limits?.[0]?.closest("[data-account-card]")?.getAttribute("data-account-card")).toBe("acct_1");
 		expect(limits?.[0]?.textContent).toContain(lang === "ko" ? "한도 도달" : "Fable limit reached");
 		expect(limits?.[0]?.textContent).toContain(lang === "ko" ? "후 초기화" : "resets in");
@@ -514,7 +547,7 @@ describe("AccountsSection", () => {
 		expect(useAccountsStore.getState().selectionByTab["tab-1"]).toBeUndefined();
 	});
 
-	it("keeps AddAccountModal open on pending+needs_auth until the account actually reaches ready", async () => {
+	it.each(["list", "poll"])("finishes pending CLI login once when %s reports readiness first", async source => {
 		const pendingAcct: RegisteredAccount = {
 			id: "acct_cli_pending_1",
 			kind: "provider_cli",
@@ -560,6 +593,7 @@ describe("AccountsSection", () => {
 					ompVersion: null,
 				})),
 				addCliStart,
+				cliLoginStatus: vi.fn(async () => ({ status: "completed", accountId: pendingAcct.id })),
 				addCliCancel,
 			},
 			orchestration: { get: vi.fn(async () => ({ config: useOrchestrationStore.getState().config, revision: 1 })) },
@@ -587,6 +621,12 @@ describe("AccountsSection", () => {
 		);
 		expect(document.body.querySelector("[data-wizard-cancel-pending]")).not.toBeNull();
 
+		const { useToastStore } = await import("../../../stores/toast");
+		useToastStore.setState({ toasts: [] });
+		if (source === "poll")
+			await act(async () => {
+				await new Promise(resolve => setTimeout(resolve, 1350));
+			});
 		// Once the account actually transitions to `ready`, the modal closes cleanly (`role="dialog"` disappears).
 		await act(async () => {
 			useAccountsStore.getState().applySnapshot({
@@ -596,6 +636,7 @@ describe("AccountsSection", () => {
 		});
 		await act(async () => {});
 		expect(document.body.querySelector('[role="dialog"]')).toBeNull();
+		expect(useToastStore.getState().toasts.filter(item => item.variant === "success")).toMatchObject([{ count: 1 }]);
 	});
 
 	it("enforces monotonic revision guard (rev 2 -> rev 1) so stale responses never resurrect deleted accounts", async () => {

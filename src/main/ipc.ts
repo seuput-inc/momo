@@ -1269,7 +1269,8 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 							},
 						));
 					if (!applied?.ok) error = applied?.error ?? stopAtLimit();
-					else quotaNotice(sidecar, mainT("accounts.quotaSwitched", undefined, { label: decision.label }));
+					else
+						quotaNotice(sidecar, mainT("accounts.quotaSwitched", undefined, { label: decision.displayIdentity }));
 				}
 				if (error)
 					return modelNotStarted({
@@ -2058,7 +2059,7 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 						}
 					}
 					if (decision?.action === "switch")
-						quotaNotice(sidecar, mainT("accounts.quotaSwitched", undefined, { label: decision.label }));
+						quotaNotice(sidecar, mainT("accounts.quotaSwitched", undefined, { label: decision.displayIdentity }));
 					handledFailoverKeys.add(dedupeKey);
 					failoverTriggeredForTurn = true;
 					bumpCommittedSelectionVersion(tabId);

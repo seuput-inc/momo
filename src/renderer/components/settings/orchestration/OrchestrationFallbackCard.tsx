@@ -9,7 +9,13 @@
 
 import { ArrowDown, ArrowUp, Plus, Trash2 } from "lucide-react";
 import { useMemo, useState } from "react";
-import { enabledAccounts, type RegisteredAccount, roleModelEffort, roleModelKey } from "../../../../shared/accounts";
+import {
+	accountDisplayIdentity,
+	enabledAccounts,
+	type RegisteredAccount,
+	roleModelEffort,
+	roleModelKey,
+} from "../../../../shared/accounts";
 import {
 	type AccountModelRef,
 	accountModelRefKey,
@@ -105,7 +111,7 @@ function ChainEditor({
 								{account && <BackendMark backend={account.backend} className="size-4 shrink-0" />}
 								<div className="min-w-0 flex-1">
 									<div className="break-words text-sc-sm font-medium text-(--sc-text)">
-										{account ? account.label : ref.accountId}
+										{account ? accountDisplayIdentity(account, accounts, t) : ref.accountId}
 										<span className="block font-normal text-(--sc-text-muted)">
 											{model?.name ?? ref.modelId}
 										</span>

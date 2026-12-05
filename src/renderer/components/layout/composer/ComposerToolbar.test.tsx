@@ -185,6 +185,7 @@ describe("orchestration shortcut", () => {
 			id: "work",
 			enabled: true,
 			label: "Work",
+			storage: { kind: "omp_profile", isolated: true },
 			backend: { kind: "omp" },
 			cachedModels: [{ id: "model", name: "Work model" }],
 		};
@@ -497,9 +498,9 @@ describe("model chip", () => {
 				id: "acct_personal",
 				kind: "provider_cli" as const,
 				backend: { kind: "provider_cli" as const, provider: "claude_code" as const },
-				label: "Claude Personal",
+				label: "Claude Code",
 				enabled: true,
-				identity: null,
+				identity: { email: "home@example.test" },
 				storage: { kind: "managed_cli_home" as const, isolated: true },
 				customBaseUrl: null,
 				cachedModels: [{ id: "claude-sonnet-4-6", name: "Claude Sonnet 4.6", provider: "anthropic" }],
@@ -512,9 +513,9 @@ describe("model chip", () => {
 				id: "acct_work",
 				kind: "provider_cli" as const,
 				backend: { kind: "provider_cli" as const, provider: "claude_code" as const },
-				label: "Claude Work",
+				label: "Claude Code",
 				enabled: true,
-				identity: null,
+				identity: { email: "work@example.test" },
 				storage: { kind: "managed_cli_home" as const, isolated: true },
 				customBaseUrl: null,
 				cachedModels: [{ id: "claude-opus-4-6", name: "Claude Opus 4.6", provider: "anthropic" }],
@@ -541,12 +542,23 @@ describe("model chip", () => {
 			const chip = () => container.querySelector("button[data-model-chip]") as unknown as HTMLElement;
 			expect(chip().querySelector(".omp-composer-model-label")?.textContent).toBe(translate("input.chooseModel"));
 
-			// Resolve accounts: pill renders model name FIRST before account label (`Sonnet 4.6 · Claude Personal`).
+			// Resolve accounts: pill renders model name FIRST before account label (`Sonnet 4.6 · home@example.test`).
 			await act(async () => {
-				resolveList?.({ accounts: twoClaudeAccounts, revision: 1 });
+				resolveList?.({
+					accounts: [
+						...twoClaudeAccounts,
+						{
+							...twoClaudeAccounts[0],
+							id: "codex",
+							backend: { kind: "provider_cli", provider: "codex" },
+							identity: null,
+						},
+					],
+					revision: 1,
+				});
 				await listPromise;
 			});
-			expect(chip().querySelector(".omp-composer-model-label")?.textContent).toBe("Sonnet 4.6 · Claude Personal");
+			expect(chip().querySelector(".omp-composer-model-label")?.textContent).toBe("Sonnet 4.6 · home@example.test");
 		} finally {
 			Reflect.set(window, "omp", prevOmp);
 			useAccountsStore.getState().reset();

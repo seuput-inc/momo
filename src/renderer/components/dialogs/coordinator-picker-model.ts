@@ -19,7 +19,7 @@
  */
 
 import { ipcBackendDisplayName, ipcBackendKey } from "../../../shared/account-channels";
-import type { AccountModelDescriptor, RegisteredAccount } from "../../../shared/accounts";
+import { type AccountModelDescriptor, accountDisplayIdentity, type RegisteredAccount } from "../../../shared/accounts";
 import type { AccountModelRef } from "../../../shared/orchestration";
 import type { UsageEntry, UsageWindowInfo } from "../../../shared/usage-overview";
 
@@ -102,7 +102,10 @@ function ompTabName(subProvider: string): string {
 }
 
 /** The provider tabs, in the order accounts and their models are listed. */
-export function providerTabsOf(accounts: readonly RegisteredAccount[]): PickerTab[] {
+export function providerTabsOf(
+	accounts: readonly RegisteredAccount[],
+	t?: Parameters<typeof accountDisplayIdentity>[2],
+): PickerTab[] {
 	const tabs: PickerTab[] = [];
 	for (const account of accounts) {
 		for (const model of account.cachedModels) {
@@ -129,7 +132,8 @@ export function providerTabsOf(accounts: readonly RegisteredAccount[]): PickerTa
 	const ways = [
 		(endpoint: string) => placeOf(endpoint, false),
 		(endpoint: string) => placeOf(endpoint, true),
-		(endpoint: string, tab: PickerTab) => `${placeOf(endpoint, true)} · ${tab.account.label}`,
+		(endpoint: string, tab: PickerTab) =>
+			`${placeOf(endpoint, true)} · ${accountDisplayIdentity(tab.account, accounts, t)}`,
 	];
 	const names = new Map(tabs.map(tab => [tab, tab.label]));
 	for (const way of ways) {
@@ -188,6 +192,7 @@ export function pickerRows(
 	tabs: readonly PickerTab[],
 	choice: (tab: string) => string,
 	query: string,
+	t?: Parameters<typeof accountDisplayIdentity>[2],
 ): PickerRow[] {
 	const q = query.trim().toLowerCase();
 	const rows: PickerRow[] = [];
@@ -197,7 +202,7 @@ export function pickerRows(
 		for (const account of accounts) {
 			if (!tab.accounts.includes(account)) continue;
 			if (chosen !== AUTO_ACCOUNT && account.id !== chosen) continue;
-			const haystack = `${tab.label} ${account.label} ${account.identity?.email ?? ""}`.toLowerCase();
+			const haystack = `${tab.label} ${accountDisplayIdentity(account, accounts, t)}`.toLowerCase();
 			for (const model of account.cachedModels) {
 				if (modelTabOf(account, model) !== tab.id) continue;
 				if (
@@ -224,33 +229,11 @@ export function pickerRows(
 	return rows;
 }
 
-const BRAND_LABEL = /^(.+?)\s*\((.+)\)\s*$/;
-
-/**
- * An account's name beside its siblings in the account choice, short: the parenthetical of a "Claude Code (개인)"
- * label, else the label without the tab's brand, else its email's name. Two that would read alike keep their labels.
- */
-export function shortAccountLabels(tab: PickerTab): Map<string, string> {
-	const brand = tab.label.toLowerCase();
-	const short = (account: RegisteredAccount): string => {
-		const label = account.label.trim();
-		const inner = label.match(BRAND_LABEL)?.[2]?.trim();
-		if (inner) return inner;
-		const lower = label.toLowerCase();
-		const backend = ipcBackendDisplayName(account.backend).toLowerCase();
-		const prefix = [backend, brand].find(name => lower.startsWith(name));
-		const rest = prefix ? label.slice(prefix.length).replace(/^[\s·:–—-]+/, "") : label;
-		if (rest) return rest;
-		return account.identity?.email?.split("@")[0] || label;
-	};
-	const names = new Map(tab.accounts.map(account => [account.id, short(account)]));
-	const counts = new Map<string, number>();
-	for (const name of names.values()) counts.set(name, (counts.get(name) ?? 0) + 1);
-	for (const account of tab.accounts) {
-		if ((counts.get(names.get(account.id) ?? "") ?? 0) > 1)
-			names.set(account.id, account.identity?.email ?? account.label);
-	}
-	return names;
+export function shortAccountLabels(
+	tab: PickerTab,
+	t?: Parameters<typeof accountDisplayIdentity>[2],
+): Map<string, string> {
+	return new Map(tab.accounts.map(account => [account.id, accountDisplayIdentity(account, tab.accounts, t)]));
 }
 
 /** A window that applies to the whole account: not one model's own cap. */

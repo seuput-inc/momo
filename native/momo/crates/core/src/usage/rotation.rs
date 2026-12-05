@@ -174,6 +174,7 @@ pub(super) fn decide(
     }
     let current = &entries[index];
     if let Some(next) = next_account(current, &entries, accounts) {
+        // The usage overview resolves the target's identity against the complete registry.
         return json!({"action":"switch", "accountId":next.account_id,"label":next.account_label});
     }
     let reset = entries
