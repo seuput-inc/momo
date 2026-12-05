@@ -12,6 +12,7 @@
 
 mod activity;
 mod catalog;
+pub(crate) use catalog::journal_ref;
 pub(crate) mod deleted;
 mod enrich;
 pub(crate) mod ipc;

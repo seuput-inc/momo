@@ -8,7 +8,9 @@
  * Validation is the shared `scheduleDraftProblem`, the same check main applies before saving.
  */
 import { FolderOpen } from "lucide-react";
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useMemo, useState } from "react";
+import { accountDisplayIdentity } from "../../../shared/accounts";
+import { accountModelRefKey } from "../../../shared/orchestration";
 import {
 	SCHEDULE_MAX_INTERVAL,
 	SCHEDULE_THINKING_LEVELS,
@@ -25,6 +27,7 @@ import { frequencySummary, weekdayNames } from "../../lib/schedule-text";
 import { pickWorkspaceDirectory } from "../../lib/workspace-dirs";
 import { ensureBots, useBotsStore } from "../../stores/bots";
 import { Button, Checkbox, FieldLabel, Input, Modal, PathText, Select, SwitchField, TextArea } from "../common";
+import { useAccountTarget } from "./accounts/account-target";
 import { ModelValueSelect } from "./ModelValueSelect";
 import { GithubRunFields, type GithubRunForm } from "./schedules/GithubRunFields";
 import { opTakesValues, WebhookFilterFields, type WebhookFilters } from "./schedules/WebhookFilterFields";
@@ -238,6 +241,27 @@ export function ScheduleDialog({
 	onSave: (draft: ScheduleDraft) => Promise<void>;
 }) {
 	const t = useT();
+	const { accountsStore: useScheduleAccounts, api } = useAccountTarget(device);
+	const accounts = useScheduleAccounts(state => state.accounts);
+	const loadAccounts = useScheduleAccounts(state => state.load);
+	useEffect(() => {
+		if (open && api) void loadAccounts();
+	}, [open, api, loadAccounts]);
+	const modelGroups = useMemo(
+		() =>
+			open
+				? accounts
+						.filter(account => account.enabled)
+						.map(account => ({
+							label: accountDisplayIdentity(account, accounts, t),
+							options: account.cachedModels.map(model => ({
+								value: `account:${accountModelRefKey({ accountId: account.id, modelId: model.id, subProvider: model.subProvider })}`,
+								label: model.name || model.id,
+							})),
+						}))
+				: [],
+		[open, accounts, t],
+	);
 	const formId = useId();
 	const seed = schedule ?? template;
 	const [form, setForm] = useState<Form>(() => formFor(seed, defaultCwd));
@@ -492,6 +516,8 @@ export function ScheduleDialog({
 				<div>
 					<FieldLabel htmlFor={`${formId}-model`}>{t("schedules.field.model")}</FieldLabel>
 					<ModelValueSelect
+						allowCustom
+						groups={modelGroups}
 						id={`${formId}-model`}
 						kind="model"
 						onCommit={value => set("model", value)}
