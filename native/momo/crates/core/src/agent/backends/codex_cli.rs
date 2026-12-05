@@ -292,7 +292,8 @@ pub fn build_codex_exec_command(
     }
 
     // Bot homes and other user-picked working directories need not be Git repositories.
-    args.push("--skip-git-repo-check".to_owned());
+    const SKIP_GIT_CHECK: &str = "--skip-git-repo-check";
+    args.push(SKIP_GIT_CHECK.to_owned());
 
     let effective_model = turn
         .model_override
@@ -311,7 +312,13 @@ pub fn build_codex_exec_command(
         args.push(spec.cwd.to_string_lossy().into_owned());
     }
 
-    args.extend(spec.extra_args.iter().cloned());
+    // Existing callers may already supply this switch; clap rejects it twice.
+    args.extend(
+        spec.extra_args
+            .iter()
+            .filter(|arg| arg.as_str() != SKIP_GIT_CHECK)
+            .cloned(),
+    );
 
     if let Some(id) = effective_resume {
         args.push(id.to_owned());
@@ -3496,7 +3503,7 @@ mod tests {
 
     /// An automatic title's throwaway session runs in a scratch folder that is no Git repository: Codex skips its
     /// repository check, writes no rollout, keeps the user's config (its provider and endpoint) but turns off every
-    /// MCP server that config declares, and offers no shell, web or image tool. An ordinary session gets none of that.
+    /// MCP server that config declares, and offers no shell, web or image tool.
     #[test]
     fn a_throwaway_exec_skips_the_git_check_keeps_no_rollout_and_gets_no_tools() {
         let home = tempfile::tempdir().unwrap();
@@ -3514,6 +3521,7 @@ url = "http://127.0.0.1:9/mcp"
         )
         .unwrap();
         let mut spec = SessionSpec::new("momo-title-1", "/tmp/momo-title-x");
+        spec.extra_args.push("--skip-git-repo-check".to_owned());
         spec.model = Some("gpt-5.4-mini".to_owned());
         spec.approval_mode = ApprovalMode::ReadOnly;
         spec.ephemeral = true;
@@ -5579,8 +5587,11 @@ url = "http://127.0.0.1:9/mcp"
         let codex = installed_codex();
         let (port, calls) = loopback_model(false).await;
         let home = loopback_home(port);
+        // Use a fresh bot home outside both the fixture Git repo and its trusted project entry.
+        let bot_home = home.project.with_file_name("bot-home");
+        std::fs::create_dir(&bot_home).unwrap();
         let run = |mode: ApprovalMode, resume: Option<&str>| {
-            let mut spec = SessionSpec::new("tab-real", home.project.clone());
+            let mut spec = SessionSpec::new("tab-real", &bot_home);
             spec.model = Some("gpt-5.4".to_owned());
             spec.approval_mode = mode;
             let built = build_codex_exec_command(
@@ -5594,7 +5605,7 @@ url = "http://127.0.0.1:9/mcp"
             .unwrap();
             let mut child = std::process::Command::new(&built.program)
                 .args(&built.args)
-                .current_dir(&home.project)
+                .current_dir(&bot_home)
                 .envs(&home.env)
                 .stdin(std::process::Stdio::piped())
                 .stdout(std::process::Stdio::piped())
