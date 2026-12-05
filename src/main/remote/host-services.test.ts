@@ -19,8 +19,14 @@ import { WebSocket, WebSocketServer } from "ws";
 import { fixtureProviderOptions } from "../../../e2e/models-config-fixture";
 import { BOT_HOME_OBSERVATION, BOT_HOME_PERSIST, BOT_METHOD } from "../../../resources/gui-bridge/modes/bots-contracts";
 import type { PromptOriginEnv } from "../../../resources/gui-bridge/prompt-origin-contracts";
+import { sessionDisplayTitle, sessionHasContent } from "../../renderer/lib/session-title";
 import type { AccountRotationMode, AccountRotationState } from "../../shared/account-rotation";
-import { type AgentReviewItem, type AgentReviewResult, wrapAgentMessage } from "../../shared/agent-control";
+import {
+	type AgentReviewItem,
+	type AgentReviewResult,
+	parseAgentMessage,
+	wrapAgentMessage,
+} from "../../shared/agent-control";
 import { ipcErrorCode } from "../../shared/ipc-error-codes";
 import type {
 	CustomProviderInput,
@@ -585,6 +591,35 @@ it("shares a started native host lane with a second peer and keeps its journal w
 		await expect(
 			viewer.devices.request(deviceId, "sessions.messages", { sessionPath: visible.path }),
 		).resolves.toMatchObject([{ role: "user" }]);
+
+		// Stock's first-message preview also names an untitled child and records its opener.
+		const firstMessage = wrapAgentMessage("Synthetic stock headline", "Fixture", "parent");
+		const stock: SessionInfo = {
+			path: join(workDir, "stock.jsonl"),
+			id: "stock",
+			cwd: workDir,
+			title: null,
+			firstMessage,
+			messageCount: 0,
+			size: 1,
+			created: "",
+			modified: "",
+			status: "complete",
+		};
+		vi.mocked(index.listKnown).mockResolvedValue([stock]);
+		services.sessionsChanged();
+		await vi.waitFor(
+			async () => {
+				for (const copy of [await services.ownerSessions(), await viewer.devices.hostSessions(deviceId)]) {
+					const row = copy.sessions.find(entry => entry.id === stock.id);
+					expect(row?.firstMessage).toBe(firstMessage);
+					expect(sessionHasContent(row!)).toBe(true);
+					expect(sessionDisplayTitle(row!, "Untitled")).toBe("Synthetic stock headline");
+					expect(parseAgentMessage(row!.firstMessage)?.session).toBe("parent");
+				}
+			},
+			{ timeout: 5000 },
+		);
 	} finally {
 		await wire.dispose();
 	}

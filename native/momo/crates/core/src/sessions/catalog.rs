@@ -193,6 +193,7 @@ fn list(input: List) -> Result<Reply, Fault> {
                 "path"
                     | "id"
                     | "cwd"
+                    | "firstMessage"
                     | "title"
                     | "autoTitle"
                     | "created"
@@ -212,7 +213,6 @@ fn list(input: List) -> Result<Reply, Fault> {
             ) && !v.is_object()
                 && !v.is_array()
         });
-        item["firstMessage"] = json!("");
         item["sessionRef"] = json!(path);
         rows.insert(path, item);
     }

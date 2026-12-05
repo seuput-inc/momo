@@ -67,8 +67,13 @@ it("lists a paired computer's task in that computer's project group, not in this
 	await mount(<NewTaskRows device="pc-b" except={["/work/project"]} />);
 	expect(shown()).toEqual([]);
 	// A section whose host is offline lists every task of its host.
-	await mount(<NewTaskRows device="pc-b" />);
+	await mount(<NewTaskRows device="pc-b" offline />);
 	expect(shown()).toEqual(["there"]);
+	expect(document.querySelector("[data-new-task-retry]")?.hasAttribute("disabled")).toBe(true);
+	const close = document.querySelector<HTMLButtonElement>("[data-new-task-close]");
+	expect(close?.hasAttribute("disabled")).toBe(false);
+	await act(async () => close?.click());
+	expect(shown()).toEqual([]);
 });
 
 it("keeps a task of a computer the sidebar has no section for in this computer's list, so it can be closed", async () => {

@@ -116,15 +116,19 @@ export class SessionIndex {
 		const stock = await this.listKnown().catch(() => null);
 		let saved = stock ?? this.#share.held()?.sessions ?? [];
 		if (!stock && this.#wslProfile) {
-			const answer = await core().call("sessions.wslRows", { profile: this.#wslProfile });
-			saved = [...saved.filter(row => !isWslSessionRef(row.path)), ...wslListedAnswer.parse(answer.result).rows];
+			try {
+				const answer = await core().call("sessions.wslRows", { profile: this.#wslProfile });
+				saved = [...saved.filter(row => !isWslSessionRef(row.path)), ...wslListedAnswer.parse(answer.result).rows];
+			} catch {
+				// Stock is already unready. Keep its last known rows while native journals and live lanes still list.
+			}
 		}
 		const { result } = await core().call<CatalogRead>("sessions.ownerCatalog", {
 			profile: this.#profileRoot,
 			bots: this.bots,
 			device,
 			stockReady: stock !== null,
-			stock: saved.map(row => ({ ...row, firstMessage: "" })),
+			stock: saved,
 			lanes,
 		});
 		return { ...result, sessions: this.visibleInScope(result.sessions, "global").sort(compareSessionRows) };

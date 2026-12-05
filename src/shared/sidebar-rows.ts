@@ -486,8 +486,15 @@ export function sidebarRows(facts: SidebarFacts): SidebarRows {
 	const listed: RowSession[] = withContent.filter(session => !facts.archived.has(session.id));
 	const made = new Set(withContent.flatMap(session => [session.path, session.id]));
 	const live: RowSession[] = [];
-	for (const tab of facts.ownerCatalog ? [] : facts.tabs) {
-		if (orphanBotRow(facts.botRows, { cwd: tab.cwd, path: tab.sessionPath ?? "" }, facts.botsRoot)) continue;
+	for (const tab of facts.tabs) {
+		const row = { cwd: tab.cwd, path: tab.sessionPath ?? "" };
+		// The owner catalog leaves bot lanes to the Bots section, including before the first journal write.
+		if (
+			facts.ownerCatalog
+				? !botFolderOf(facts.botRows, row, facts.botsRoot)
+				: orphanBotRow(facts.botRows, row, facts.botsRoot)
+		)
+			continue;
 		if (tab.placeholder === true || tab.unstarted === true || facts.nested.has(tab.id)) continue;
 		if ((tab.sessionId && made.has(tab.sessionId)) || (tab.sessionPath && made.has(tab.sessionPath))) continue;
 		const path = tab.sessionPath || `tab:${tab.id}`;

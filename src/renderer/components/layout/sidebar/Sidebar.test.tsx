@@ -4639,6 +4639,52 @@ describe("Sidebar device sections", () => {
 			expect(list.text).toContain("Regular tab");
 		}
 
+		it("keeps a live Direct API bot chat and its working and approval badges in Bots with an owner catalog", async () => {
+			const omp = installMockOmp([]);
+			omp.sessions.listShared = async () => ({
+				version: "owner.1",
+				sources: { stock: true, native: true, live: true },
+				sessions: [],
+			});
+			seedStores();
+			const cwd = "/managed/ada";
+			const path = "direct:0854b389-6c6a-461a-ba3c-0bd8dd7f58bc";
+			useTabsStore.setState(({ tabs }) => ({
+				tabs: [
+					...tabs,
+					{
+						id: "native",
+						cwd,
+						title: "Ada chat",
+						sessionPath: path,
+						botChatId: "ada",
+						backend: { kind: "direct_api", provider: "open_ai" },
+						status: "running",
+						kind: "chat",
+						unreadDone: false,
+					},
+				],
+			}));
+			const { available } = useBotsFeature.getState();
+			onTestFinished(() => useBotsFeature.setState({ available }));
+			useBotsFeature.setState({ available: true });
+			useBotsStore.setState({ state: { bots: [botOf({ id: "ada", name: "Ada", folder: cwd })], items: [] } });
+			useBotsView.getState().setOpen("ada", true);
+			setSummaries([summary(path, { cwd, tabId: "native", status: "running" })]);
+			await mount(<Sidebar />);
+			expect(sessionListFeed("global").store.getState().ownerCatalog).toBe(true);
+			const entry = () => container.querySelector('[data-bot-entry="ada"]');
+			expect(entry()?.querySelector('[data-bot-line="working"]')).not.toBeNull();
+			expect(container.querySelector(`[data-bot-chats="ada"] [data-session-path="${path}"]`)).not.toBeNull();
+			await act(async () =>
+				setSummaries([summary(path, { cwd, tabId: "native", status: "running", ask: "approval" })]),
+			);
+			expect(entry()?.querySelector('[data-bot-line="waiting"]')?.textContent).toContain(
+				translate("attention.approval"),
+			);
+			expect(ownList(false).paths).not.toContain(path);
+		});
+
 		it.each([
 			["darwin", true],
 			["win32", true],

@@ -505,18 +505,13 @@ export function SidebarDeviceSection({
 							selectionOf={selectionOf}
 						/>
 					</fieldset>
-				) : (
-					<>
-						{host.state === "connecting" && (
-							<p className="flex items-center gap-2 px-2.5 py-1.5 text-sc-xs text-(--sc-text-muted)">
-								<Spinner size="sm" />
-								{stateLabel}
-							</p>
-						)}
-						{/* No rows while the link is down: the host's tasks still show, so a failed one can be closed. */}
-						<NewTaskRows device={host.deviceId} />
-					</>
-				)}
+				) : host.state === "connecting" ? (
+					<p className="flex items-center gap-2 px-2.5 py-1.5 text-sc-xs text-(--sc-text-muted)">
+						<Spinner size="sm" />
+						{stateLabel}
+					</p>
+				) : null}
+				{!online && <NewTaskRows device={host.deviceId} offline />}
 			</Collapse>
 		</section>
 	);
@@ -1647,7 +1642,7 @@ function DeviceSessions({
 		<div className="space-y-px" ref={motionRef}>
 			{reorder.status}
 			{dialog}
-			<NewTaskRows device={host.deviceId} except={projectPaths} />
+			{host.state === "online" && <NewTaskRows device={host.deviceId} except={projectPaths} />}
 			<DndContext collisionDetection={closestCenter} onDragEnd={onGroupDragEnd} sensors={groupSensors}>
 				<SortableContext items={projectPaths} strategy={verticalListSortingStrategy}>
 					{groups.map((group, index) => {
@@ -1806,7 +1801,9 @@ function DeviceSessions({
 											</div>
 											<Collapse open={!groupCollapsed}>
 												<div className="space-y-px">
-													<NewTaskRows cwd={group.cwd} device={host.deviceId} />
+													{host.state === "online" && (
+														<NewTaskRows cwd={group.cwd} device={host.deviceId} />
+													)}
 													{group.sessions
 														.filter(session => !group.sleeping.includes(session.path))
 														.map(session => renderRow(session))}

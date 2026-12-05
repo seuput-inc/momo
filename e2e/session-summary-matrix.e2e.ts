@@ -200,7 +200,7 @@ test("a session's row says the same on this computer, a paired computer and the 
 			},
 		];
 		await test.step("a direct API owner is visible before the first peer attaches and reopens its saved journal", async () => {
-			const replies: string[] = [];
+			let nextReply = 0;
 			const server = createServer((req, res) => {
 				req.resume();
 				if (req.method === "GET" && req.url === "/v1/models") {
@@ -209,8 +209,7 @@ test("a session's row says the same on this computer, a paired computer and the 
 						JSON.stringify({ object: "list", data: [{ id: "fixture", object: "model", owned_by: "fixture" }] }),
 					);
 				} else if (req.method === "POST" && req.url === "/v1/chat/completions") {
-					const id = `fixture-${replies.length + 1}`;
-					replies.push(id);
+					const id = `fixture-${++nextReply}`;
 					res.writeHead(200, { "content-type": "text/event-stream" });
 					for (const [delta, finish_reason] of [
 						[{ role: "assistant", content: "Fixture response" }, null],
@@ -300,7 +299,7 @@ test("a session's row says the same on this computer, a paired computer and the 
 				const view = await focused();
 				if (!view) throw new Error("Missing paired view");
 				await runCommand(b, view, { type: "prompt", message: "Second fixture input" });
-				await expect.poll(() => replies.length, { timeout: 30_000 }).toBe(2);
+				// The automatic title uses the same endpoint in a separate session. Count only replies in this owner's journal.
 				await expect
 					.poll(
 						() =>

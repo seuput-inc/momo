@@ -67,6 +67,61 @@ afterEach(async () => {
 	await Promise.all(tempDirs.splice(0).map(dir => fs.rm(dir, { recursive: true, force: true })));
 });
 
+it("keeps native history and an owned live lane when both stock and its WSL fallback are unavailable", async () => {
+	const profile = await fs.mkdtemp(path.join(os.tmpdir(), "momo-wsl-catalog-"));
+	tempDirs.push(profile);
+	const index = new SessionIndex(
+		path.join(profile, "stock"),
+		profile,
+		null,
+		undefined,
+		profile,
+		{
+			root: path.join(profile, "bots"),
+			file: path.join(profile, "bots.json"),
+		},
+		profile,
+	);
+	indexes.push(index);
+	const journals = path.join(profile, "agent-journals");
+	const id = "0854b389-6c6a-461a-ba3c-0bd8dd7f58bc";
+	await fs.mkdir(journals);
+	const header = {
+		type: "header",
+		version: 1,
+		journalId: id,
+		backend: { kind: "direct_api", provider: "anthropic" },
+		cwd: profile,
+		createdAtMs: 1,
+	};
+	const entry = { type: "message", seq: 1, timestamp_ms: 1, message: { role: "user", content: "Synthetic fixture" } };
+	await fs.writeFile(
+		path.join(journals, id + ".jsonl"),
+		[header, entry].map(record => JSON.stringify(record)).join("\n") + "\n",
+	);
+	vi.spyOn(index, "listKnown").mockResolvedValue(null);
+	const rpc = vi.spyOn(core(), "call").mockRejectedValueOnce(new Error("WSL unavailable"));
+	try {
+		const lane = {
+			ownerRef: "momo-live:fixture",
+			tabId: "fixture",
+			cwd: profile,
+			kind: "agent",
+			status: "running",
+			stamp: 1,
+		};
+		const copy = await index.ownerCatalog("owner", [lane]);
+		expect(rpc).toHaveBeenCalledWith("sessions.wslRows", { profile });
+		expect(copy.sources).toEqual({ stock: false, native: true, live: true });
+		expect(copy.sessions.map(row => [row.ownerDeviceId, row.sessionRef]).sort()).toEqual([
+			["owner", `momo-journal:anthropic:${id}`],
+			["owner", lane.ownerRef],
+		]);
+	} finally {
+		rpc.mockRestore();
+	}
+});
+
 it("refuses to move a session into a file or missing folder and leaves its journal intact", async () => {
 	const root = await fs.mkdtemp(path.join(os.tmpdir(), "session-move-"));
 	tempDirs.push(root);

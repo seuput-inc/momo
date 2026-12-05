@@ -66,11 +66,6 @@ const INITIAL_STATE: SessionListState = { sessions: [], isLoading: true, live: f
 const SNAPSHOT_ROWS = 150;
 const SNAPSHOT_DELAY_MS = 1500;
 
-/** The last list this device showed for the feed (the last known state: painted at once, replaced by the live read). */
-function snapshotKey(scope: SessionListScope): string {
-	return scope;
-}
-
 /**
  * The same row as before: its journal (modified, size, title, kind) and what a paired host says of it beside the
  * journal (who opened it, whether a tab there holds it, its children's verdict), which change with no journal write.
@@ -96,7 +91,7 @@ const heldRefreshes = new Set<() => Promise<boolean>>();
 
 function createSessionListFeed(scope: SessionListScope, device: string | undefined): ManagedSessionListFeed {
 	const ns = snapshotNs(device);
-	const seeded = snapshots().read<SessionInfo[]>("sessions", ns, snapshotKey(scope))?.value;
+	const seeded = snapshots().read<SessionInfo[]>("sessions", ns, scope)?.value;
 	const store = createStore<SessionListState>()(() =>
 		Array.isArray(seeded) && seeded.length > 0
 			? { sessions: seeded, isLoading: false, live: false, error: null }
@@ -106,7 +101,7 @@ function createSessionListFeed(scope: SessionListScope, device: string | undefin
 	const remember = () => {
 		window.clearTimeout(saveTimer);
 		saveTimer = window.setTimeout(
-			() => snapshots().write("sessions", ns, snapshotKey(scope), store.getState().sessions.slice(0, SNAPSHOT_ROWS)),
+			() => snapshots().write("sessions", ns, scope, store.getState().sessions.slice(0, SNAPSHOT_ROWS)),
 			SNAPSHOT_DELAY_MS,
 		);
 	};
@@ -133,22 +128,24 @@ function createSessionListFeed(scope: SessionListScope, device: string | undefin
 		nextWaiters = [];
 	};
 
-	const accept = (list: SessionInfo[], verified = true): void => {
+	const accept = (list: SessionInfo[]): void => {
 		loaded = true;
 		failures = 0;
 		const state = store.getState();
 		const sessions = reconcile(state.sessions, list);
-		const ownerCatalog = !!copy?.sources;
+		const sources = copy?.sources;
+		const ownerCatalog = sources && true;
+		const verified = copy?.version !== "" && (!sources || Object.values(sources).every(Boolean));
 		if (
 			sessions !== state.sessions ||
 			state.isLoading ||
 			state.live !== verified ||
-			!!state.ownerCatalog !== ownerCatalog ||
+			state.ownerCatalog !== ownerCatalog ||
 			state.error !== null
 		)
 			store.setState({
 				sessions,
-				...(ownerCatalog || state.ownerCatalog ? { ownerCatalog } : {}),
+				ownerCatalog,
 				isLoading: false,
 				live: verified,
 				error: null,
@@ -158,23 +155,20 @@ function createSessionListFeed(scope: SessionListScope, device: string | undefin
 		// possibly on another device: dropped now, before that list next paints it (a phone reload, a mount).
 		if (verified && scope === "global") {
 			const live = new Set(list.map(session => session.path));
-			const cached = snapshots().read<SessionInfo[]>("sessions", ns, snapshotKey("local"))?.value;
+			const cached = snapshots().read<SessionInfo[]>("sessions", ns, "local")?.value;
 			if (Array.isArray(cached) && cached.some(session => !live.has(session.path)))
 				snapshots().write(
 					"sessions",
 					ns,
-					snapshotKey("local"),
+					"local",
 					cached.filter(session => live.has(session.path)),
 				);
 		}
 	};
 
 	/** The global feed reads the numbered list; a folder's list is read as it is. */
-	const read = (): Promise<SessionInfo[] | VersionedSessionList> => {
-		if (scope === "global")
-			return device === undefined ? window.omp.sessions.listShared() : window.omp.sessions.listShared(device);
-		return device === undefined ? window.omp.sessions.list(scope) : window.omp.sessions.list(scope, device);
-	};
+	const read = (): Promise<SessionInfo[] | VersionedSessionList> =>
+		scope === "global" ? window.omp.sessions.listShared(device) : window.omp.sessions.list(scope, device);
 
 	const refresh = (showSpinner = false): void => {
 		if (showSpinner && !loaded && !store.getState().isLoading && store.getState().sessions.length === 0)
@@ -199,10 +193,7 @@ function createSessionListFeed(scope: SessionListScope, device: string | undefin
 						return;
 					}
 					copy = answer;
-					accept(
-						answer.sessions,
-						answer.version !== "" && (!answer.sources || Object.values(answer.sources).every(Boolean)),
-					);
+					accept(answer.sessions);
 					if (
 						announced !== null &&
 						(olderSessionListVersion(answer.version, announced) ||
@@ -267,7 +258,7 @@ function createSessionListFeed(scope: SessionListScope, device: string | undefin
 						version: delta.version,
 						sessions: applySessionListDelta(copy.sessions, delta),
 					};
-					accept(copy.sessions, !copy.sources || Object.values(copy.sources).every(Boolean));
+					accept(copy.sessions);
 					return;
 				}
 				if (delta && copy?.version === delta.version) return;
@@ -325,12 +316,12 @@ function createSessionListFeed(scope: SessionListScope, device: string | undefin
 			// shows would otherwise paint the deleted row again on its next mount (or the next launch) until its read.
 			for (const each of ["local", "global"] as const) {
 				feeds.get(device === undefined ? each : `${each}:${device}`)?.forgetSession(path);
-				const cached = snapshots().read<SessionInfo[]>("sessions", ns, snapshotKey(each))?.value;
+				const cached = snapshots().read<SessionInfo[]>("sessions", ns, each)?.value;
 				if (Array.isArray(cached) && cached.some(session => session.path === path))
 					snapshots().write(
 						"sessions",
 						ns,
-						snapshotKey(each),
+						each,
 						cached.filter(session => session.path !== path),
 					);
 			}

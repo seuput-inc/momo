@@ -23,7 +23,7 @@ function useNow(running: boolean): number {
 	return now;
 }
 
-function NewTaskRow({ task }: { task: NewTask }) {
+function NewTaskRow({ task, offline }: { task: NewTask; offline?: boolean }) {
 	const t = useT();
 	const failed = task.status === "failed";
 	const now = useNow(!failed);
@@ -49,6 +49,7 @@ function NewTaskRow({ task }: { task: NewTask }) {
 					{failed && (
 						<IconButton
 							data-new-task-retry
+							disabled={offline}
 							icon={<RotateCcw />}
 							label={t("common.retry")}
 							onClick={() => retryNewTask(task.id)}
@@ -91,7 +92,9 @@ export function NewTaskRows({
 	cwd,
 	except,
 	sections,
+	offline,
 }: {
+	offline?: boolean;
 	device?: string;
 	cwd?: string;
 	except?: readonly string[];
@@ -109,7 +112,7 @@ export function NewTaskRows({
 	return (
 		<div className="space-y-px" data-new-tasks={cwd ?? "other"}>
 			{shown.map(task => (
-				<NewTaskRow key={task.id} task={task} />
+				<NewTaskRow key={task.id} task={task} offline={offline} />
 			))}
 		</div>
 	);
