@@ -107,7 +107,6 @@ function ChainEditor({
 									<div className="break-words text-sc-sm font-medium text-(--sc-text)">
 										{account ? account.label : ref.accountId}
 										<span className="block font-normal text-(--sc-text-muted)">
-											{" · "}
 											{model?.name ?? ref.modelId}
 										</span>
 									</div>

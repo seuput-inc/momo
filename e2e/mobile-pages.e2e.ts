@@ -316,6 +316,35 @@ for (const { engine, device } of variants(
 			await page.context().close();
 		});
 
+		if (device.name === "iPhone 15")
+			test("long settings identities keep their icon and end actions at 390px", async () => {
+				const page = await openHarness(browser, device, LIGHT_EN);
+				try {
+					await openDestination(page, "settings");
+					for (const [section, identity] of [
+						["connections", "family-member-with-a-long-address@example.org"],
+						["workspace", "/Users/dev/projects/shared-design-tokens-with-a-long-folder-name"],
+					] as const) {
+						await page.locator(`[data-settings-section="${section}"]`).click();
+						const row = page.locator(".settings-content .omp-list-row").filter({ hasText: identity });
+						const title = row.locator("[data-list-row-title]");
+						await expect(title).toHaveText(identity);
+						const icon = await row.locator("[data-list-row-leading]").boundingBox();
+						const body = await title.boundingBox();
+						const action = await row.getByRole("button").last().boundingBox();
+						if (!icon || !body || !action) throw new Error(`Missing row content for ${identity}`);
+						expect(icon.x + icon.width).toBeLessThanOrEqual(body.x);
+						expect(Math.abs(icon.y - body.y)).toBeLessThan(body.height / 2);
+						expect(action.y).toBeGreaterThanOrEqual(body.y + body.height - 1);
+						expect(Math.abs(action.x + action.width - body.x - body.width)).toBeLessThan(2);
+						expect(await title.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+						await page.locator("[data-master-detail-back]").click();
+					}
+				} finally {
+					await page.context().close();
+				}
+			});
+
 		test("settings rows: label above a full-width control, switches and info glyphs a finger wide, push opt-in on one line", async () => {
 			const page = await openHarness(browser, device, LIGHT_EN, "&pwa=push");
 			await openDestination(page, "settings");

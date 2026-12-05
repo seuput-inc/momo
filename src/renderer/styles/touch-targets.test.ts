@@ -6,7 +6,7 @@ import { readStyles } from "./stylesheet-test-source";
 // steps, and `html[data-input="touch"]` in mobile.css only adds an invisible ::after that reaches
 // `--sc-touch-target`. The web build never reaches the desktop rules (they stay byte for byte).
 const read = (relative: string): string => readFileSync(new URL(relative, import.meta.url), "utf8");
-const css = readStyles("mobile", "work-board", "sidebar", "composer", "work-card");
+const css = readStyles("mobile", "components", "work-board", "sidebar", "composer", "work-card");
 const rule = (selector: string): string => {
 	const start = css.indexOf(`\n${selector} {`);
 	if (start < 0) return "";
@@ -49,7 +49,7 @@ describe("touch targets and type", () => {
 		const hit = css.slice(css.indexOf("@layer base {"));
 		expect(hit).toMatch(/\[role="switch"\]/);
 		expect(hit).toMatch(/\[data-setting-info\]/);
-		expect(hit).toMatch(/label:has\(> input:is\(\[type="checkbox"\], \[type="radio"\]\)\)/);
+		expect(hit).toMatch(/\[data-check-label\]/);
 		expect(hit).toMatch(/::after\s*\{\s*content: "";\s*position: absolute;/);
 		expect(hit).toMatch(
 			/inset-block:\s*max\(\s*min\(0px, calc\(\(100% - var\(--sc-touch-target\)\) \/ 2\)\),\s*calc\(var\(--hit-gap-y, 200vmax\) \/ -2\)\s*\)/,
@@ -65,7 +65,7 @@ describe("touch targets and type", () => {
 		expect(css).not.toMatch(/\[role="switch"\]\s*\{[^}]*min-width/);
 		expect(css).not.toMatch(/html\[data-input="touch"\] \.omp-live-work-chip\s*\{[^}]*(height|width)/);
 		expect(css).not.toMatch(/\[data-setting-info\]\s*\{[^}]*min-(width|height)/);
-		expect(css).not.toMatch(/label:has\([^{]*\{[^}]*min-height/);
+		expect(css).not.toMatch(/html\[data-input="touch"\]\s+\[data-check-label\]\s*\{[^}]*min-height/);
 		expect(css).not.toMatch(/:is\(\.omp-topbar[^{]*button\s*\{/);
 		expect(css).not.toMatch(/min-height:\s*(48|52|56)px/);
 	});
@@ -77,7 +77,9 @@ describe("touch targets and type", () => {
 
 	it("gives each changed file a checkbox in a label that the hit area reaches", () => {
 		const source = read("../components/panels/RepositoryChanges.tsx");
-		expect(source).toMatch(/<label className="[^"]*h-\(--sc-hit-min\)[^"]*">\s*<Checkbox\s+aria-checked/);
+		expect(source).toMatch(
+			/<label\b(?=[^>]*data-check-label)[^>]*h-\(--sc-hit-min\)[^>]*>\s*<Checkbox\s+aria-checked/,
+		);
 	});
 });
 
@@ -99,8 +101,8 @@ describe("rows and bars on touch", () => {
 		expect(read("./tokens.css")).toMatch(/--sc-topbar-h:\s*36px/);
 		for (const row of [
 			'\\[role="menuitem"\\]',
-			"\\.omp-session-sidebar \\[data-workspace-group\\]",
-			"\\.omp-session-sidebar \\[data-destination\\]",
+			"\\.omp-session-sidebar :is\\(\\[data-workspace-group\\]",
+			"\\[data-destination\\]",
 			"\\.omp-list-row",
 			"\\.settings-field-row",
 		]) {
@@ -116,7 +118,9 @@ describe("rows and bars on touch", () => {
 describe("a session's family rows (sidebar subagents and opened sessions)", () => {
 	it("is one 28 px line on a desktop, --sc-row-touch (36 px on a phone) under a finger, and bounds its hit areas", () => {
 		expect(read("./sidebar.css")).toMatch(/\.omp-session-sidebar \.omp-family-row \{\s*min-height:\s*28px/);
-		expect(css).toMatch(/\.omp-session-sidebar \.omp-family-row[^{]*\{\s*min-height:\s*var\(--sc-row-touch\)/);
+		expect(css).toMatch(
+			/\.omp-session-sidebar :is\([^{]*\.omp-family-row[^{]*\{\s*min-height:\s*var\(--sc-row-touch\)/,
+		);
 		expect(rule('html[data-shell="phone"]')).toMatch(/--sc-row-touch:\s*36px/);
 		const bound = rule("html[data-shell] .omp-session-sidebar :is([data-sidebar-family], .omp-family-chip)");
 		expect(bound).toMatch(/--hit-gap-x:\s*4px/);
@@ -145,7 +149,7 @@ describe("hit areas that fill the room they have", () => {
 	it("lets a terminal key reach through the bar's padding, which its scroller holds so the reach is not clipped", () => {
 		// A key's ::after starts inside its 1 px border: 10 px apart and bounded at 10, it fills the bar's height and
 		// reaches 36 across an arrow (4 px apart and bounded at 8 left the keys 34 high and the arrows 30 wide).
-		const bound = rule("html[data-shell] [data-terminal-keybar],\nhtml[data-shell] [data-terminal-keybar] > div");
+		const bound = rule("html[data-shell] [data-terminal-keybar],\nhtml[data-shell] [data-terminal-keys]");
 		expect(bound).toMatch(/column-gap:\s*10px/);
 		expect(bound).toMatch(/--hit-gap-x:\s*10px/);
 		expect(bound).toMatch(/--hit-gap-y:\s*10px/);
@@ -221,7 +225,7 @@ describe("controls close enough to take each other's taps", () => {
 	});
 
 	it("gives a schedule's day buttons room for a 36 px reach up and down", () => {
-		expect(rule('html[data-input="touch"] div:has(> [data-schedule-day])')).toMatch(
+		expect(rule('html[data-input="touch"] [data-schedule-days]')).toMatch(
 			/row-gap:\s*14px;[^}]*--hit-gap-x:\s*10px;[^}]*--hit-gap-y:\s*14px/,
 		);
 	});
@@ -327,14 +331,14 @@ describe("controls close enough to take each other's taps", () => {
 		// The Changes view: its 24 px controls behind a 1 px border reach 36 from 14 px apart; a file row's parts are
 		// as tall as the row (they drew 26 px with no reach between the flush rows).
 		expect(rule('html[data-input="touch"] .omp-changes [data-scm-bar]')).toMatch(/gap:\s*14px/);
+		expect(rule('html[data-input="touch"] .omp-changes [data-scm-actions]')).toMatch(
+			/column-gap:\s*14px;[^}]*--hit-gap-x:\s*14px;[^}]*--hit-gap-y:\s*14px/,
+		);
 		expect(
-			rule('html[data-input="touch"] .omp-changes [data-scm-bar][data-scm-bar][data-scm-bar] > div.flex'),
-		).toMatch(/column-gap:\s*14px;[^}]*--hit-gap-x:\s*14px;[^}]*--hit-gap-y:\s*14px/);
-		expect(
-			rule('html[data-input="touch"] .omp-changes [data-staged][data-staged] > :is(label, button:not(:last-child))'),
+			rule('html[data-input="touch"] .omp-changes [data-staged] > :is([data-scm-stage], .omp-list-row)'),
 		).toMatch(/align-self:\s*stretch/);
 		// The discard icon keeps its size (a tablet keeps the desktop's controls): only its reach grows.
-		const discard = rule('html[data-input="touch"] .omp-changes [data-staged][data-staged] > button:last-child');
+		const discard = rule('html[data-input="touch"] .omp-changes [data-scm-undo]');
 		expect(discard).toMatch(/--hit-gap-y:\s*14px/);
 		expect(discard).not.toMatch(/\b(width|height):/);
 		const topbar = css.lastIndexOf('\nhtml[data-shell="phone"] .omp-panel-topbar {');
@@ -386,7 +390,7 @@ describe("controls close enough to take each other's taps", () => {
 		expect(rule('html[data-shell="phone"][data-input="touch"] .omp-work-facts')).toMatch(/margin-top:\s*7px/);
 		declares("../components/dialogs/WorktreeDialog.tsx", "data-worktree-base");
 		expect(rule('html[data-input="touch"] [data-worktree-base]')).toMatch(/--hit-gap-y:\s*6px/);
-		expect(rule('html[data-input="touch"] [data-worktree-base] > label')).toMatch(
+		expect(rule('html[data-input="touch"] [data-worktree-base] [data-check-label]')).toMatch(
 			/min-height:\s*var\(--sc-row-touch\)/,
 		);
 	});

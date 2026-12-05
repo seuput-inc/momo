@@ -3210,3 +3210,62 @@ html[data-input="touch"] [data-update-notice] {
 .omp-swipe-track.omp-swipe-dragging {
 	transition: none;
 }
+
+html[data-input="touch"] :is([role="menuitem"], [role="menuitemcheckbox"], [role="option"], [role="treeitem"], .omp-list-row) {
+	min-height: var(--sc-row-touch);
+}
+
+html[data-shell="phone"] .settings-content .omp-list-row {
+	display: grid;
+	grid-template-columns: auto minmax(0, 1fr);
+	align-items: start;
+	row-gap: var(--sc-space-1);
+}
+html[data-shell="phone"] .settings-content [data-list-row-leading] {
+	grid-column: 1;
+	grid-row: 1;
+	align-self: baseline;
+}
+html[data-shell="phone"] .settings-content [data-list-row-body] {
+	grid-column: 2;
+	grid-row: 1;
+	padding-inline-end: 0;
+	mask-image: none;
+}
+html[data-shell="phone"] .settings-content :is([data-list-row-title], [data-list-row-description], [data-list-row-secondary]) {
+	white-space: normal;
+	overflow-wrap: anywhere;
+}
+html[data-shell="phone"] .settings-content :is([data-list-row-end], [data-list-row-actions]) {
+	grid-column: 2;
+	justify-self: end;
+}
+html[data-shell="phone"] .settings-content [data-list-row-actions] {
+	position: relative;
+	inset: auto;
+	opacity: 1;
+	pointer-events: auto;
+}
+
+html[data-input="touch"] [data-switch-tile] > [data-setting-info] {
+	margin-inline-end: 10px;
+	--hit-gap-x: 20px;
+	--hit-gap-y: 20px;
+}
+html[data-input="touch"] [data-switch-tile][data-info-end] > [data-setting-info] {
+	margin-inline: 10px 0;
+}
+
+html[data-shell] .omp-page-body {
+	padding-bottom: calc(var(--sc-space-8) + var(--safe-b));
+}
+
+html[data-input="touch"] [data-stats-sync] > [data-setting-info] {
+	--hit-gap-x: 20px;
+	--hit-gap-y: 20px;
+}
+
+html[data-input="touch"] [data-compaction-status] [data-setting-info] {
+	--hit-gap-x: 20px;
+	--hit-gap-y: 12px;
+}

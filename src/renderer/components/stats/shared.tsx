@@ -105,6 +105,7 @@ export function MetricCard({
 					"truncate text-sc-2xl font-semibold tracking-(--sc-tracking-tight) tabular-nums",
 					empty ? "text-(--sc-text-subtle)" : TONE_CLASS[tone],
 				)}
+				data-metric-value
 				title={value}
 			>
 				{value}

@@ -792,6 +792,7 @@ function ModelCheckbox({
 	const t = useT();
 	return (
 		<label
+			data-check-label
 			className={cx(
 				"flex min-h-7 items-center gap-2 rounded-(--sc-radius-sm) px-1 hover:bg-(--sc-hover) model-setup-option",
 				disabled && "opacity-60",

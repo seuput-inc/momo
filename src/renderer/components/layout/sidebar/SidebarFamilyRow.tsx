@@ -106,6 +106,7 @@ export function FamilyRow({
 				{/* controls-ok: the omp-family-row class draws the sidebar row whole; this button is its click target */}
 				<button
 					{...buttonProps}
+					data-row-hit
 					aria-current={selected ? "true" : undefined}
 					className="min-w-0 flex-1 truncate text-left text-sc-sm text-(--sc-text-muted) after:absolute after:inset-0 after:rounded-(--sc-radius-md) focus-visible:after:outline-2 focus-visible:after:-outline-offset-2 focus-visible:after:outline-(--sc-focus-ring)"
 					onClick={onOpen}

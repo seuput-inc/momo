@@ -239,11 +239,11 @@ html:not([data-shell]) .omp-session-sidebar {
 /* A project header, this computer's and a paired computer's alike: `--sc-sidebar-head-h` for a mouse (24 px at the
    slim density). Under a finger mobile.css makes this computer's a `--sc-row-touch` row; a paired computer's keeps
    `--sc-control-lg`, as before. */
-.omp-session-sidebar :is([data-workspace-group], [data-device-group] > div:first-child) {
+.omp-session-sidebar :is([data-workspace-group], [data-sidebar-group-head]) {
 	min-height: var(--sc-sidebar-head-h);
 }
 
-html[data-input="touch"] .omp-session-sidebar [data-device-group] > div:first-child {
+html[data-input="touch"] .omp-session-sidebar [data-sidebar-group-head] {
 	min-height: var(--sc-control-lg);
 }
 
@@ -296,7 +296,7 @@ html[data-input="touch"] .omp-session-sidebar [data-device-group] > div:first-ch
 
 .omp-session-sidebar .omp-sidebar-session-row:active,
 .omp-session-sidebar [data-workspace-group]:active,
-.omp-session-sidebar [data-device-group] > div:first-child:active {
+.omp-session-sidebar [data-sidebar-group-head]:active {
 	background-color: var(--sc-pressed);
 }
 
@@ -673,7 +673,7 @@ html[data-shell] .omp-session-sidebar {
 	--hit-gap-y: 0px;
 }
 
-html[data-shell="phone"] :is(.omp-titlebar, .omp-titlebar > div, .omp-topbar:not(.omp-titlebar), .omp-sidebar-header) {
+html[data-shell="phone"] :is(.omp-titlebar, [data-titlebar-actions], .omp-titlebar-status, .omp-topbar:not(.omp-titlebar), .omp-sidebar-header) {
 	--hit-gap-y: 2px;
 }
 
@@ -696,13 +696,13 @@ html[data-shell]
 		[data-sidebar-device-add],
 		[data-sidebar-device-color] > button,
 		[data-sidebar-device-new-chat],
-		[data-sidebar-chats] > div:first-child > button,
-		[data-sidebar-bots] > div:first-child > button,
+		[data-sidebar-chats] .omp-sidebar-head > button,
+		[data-sidebar-bots] .omp-sidebar-head > button,
 		.omp-sidebar-header button,
 		.omp-sidebar-controls button,
 		[data-sidebar-destinations] button,
-		[data-device-state] > div > button,
-		[data-device-group] > div:first-child > button,
+		.omp-device-header > button,
+		[data-sidebar-group-head] > button,
 		[data-sidebar-device-header] > button,
 		[data-starter-guide] > button
 	) {
@@ -713,11 +713,11 @@ html[data-shell]
 html[data-shell]
 	.omp-session-sidebar
 	:is(
-		[data-device-state] > div:first-child,
-		[data-device-group] > div:first-child,
+		.omp-device-header,
+		[data-sidebar-group-head],
 		[data-sidebar-device-header],
-		[data-sidebar-chats] > div:first-child,
-		[data-sidebar-bots] > div:first-child
+		[data-sidebar-chats] .omp-sidebar-head,
+		[data-sidebar-bots] .omp-sidebar-head
 	) {
 	height: auto;
 	min-height: 36px;
@@ -726,11 +726,11 @@ html[data-shell]
 html[data-shell="phone"]
 	.omp-session-sidebar
 	:is(
-		[data-device-state] > div:first-child,
-		[data-device-group] > div:first-child,
+		.omp-device-header,
+		[data-sidebar-group-head],
 		[data-sidebar-device-header],
-		[data-sidebar-chats] > div:first-child,
-		[data-sidebar-bots] > div:first-child
+		[data-sidebar-chats] .omp-sidebar-head,
+		[data-sidebar-bots] .omp-sidebar-head
 	) {
 	min-height: 44px;
 }
@@ -752,7 +752,7 @@ html[data-shell] .omp-session-sidebar .omp-sidebar-session-row .omp-family-chip 
 	--hit-gap-y: 200vmax;
 }
 
-html[data-shell] .omp-session-sidebar [data-sidebar-group-new][data-sidebar-group-new] {
+html[data-shell] .omp-session-sidebar [data-sidebar-group-new] {
 	min-width: 0;
 }
 
@@ -763,6 +763,10 @@ html[data-input="touch"] .omp-session-sidebar .omp-sidebar-project-menu {
 	min-height: 36px;
 }
 
-html[data-input="touch"] .omp-session-sidebar [data-sidebar-group-new][data-sidebar-group-new] {
+html[data-input="touch"] .omp-session-sidebar [data-sidebar-group-new] {
 	min-width: 36px;
+}
+
+html[data-input="touch"] .omp-session-sidebar :is([data-workspace-group], [data-destination], [data-sidebar-nav-row], .omp-family-row) {
+	min-height: var(--sc-row-touch);
 }

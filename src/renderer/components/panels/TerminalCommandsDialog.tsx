@@ -139,7 +139,7 @@ export function TerminalCommandsDialog({
 						rows={2}
 						value={draft.command}
 					/>
-					<label className="flex items-center gap-2 text-sc-sm text-(--sc-text-secondary)">
+					<label data-check-label className="flex items-center gap-2 text-sc-sm text-(--sc-text-secondary)">
 						<Checkbox
 							checked={draft.everywhere || !folder}
 							disabled={!folder}

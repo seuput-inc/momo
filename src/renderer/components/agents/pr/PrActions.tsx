@@ -106,7 +106,11 @@ export function PrMergeButton({ detail }: { detail: RpcPrDetail }) {
 						options={MERGE_METHODS.map(value => ({ value, label: t(`prCenter.merge.method.${value}`) }))}
 						value={method}
 					/>
-					<label className="flex items-center gap-2 text-sc-sm text-(--sc-text-secondary)" htmlFor={deleteId}>
+					<label
+						data-check-label
+						className="flex items-center gap-2 text-sc-sm text-(--sc-text-secondary)"
+						htmlFor={deleteId}
+					>
 						<Checkbox
 							checked={deleteBranch}
 							id={deleteId}

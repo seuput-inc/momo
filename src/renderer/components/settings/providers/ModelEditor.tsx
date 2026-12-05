@@ -206,7 +206,7 @@ function ModelEditor({ model, readonly, disabled, onUpdate, onRemove, canRemove,
 					</div>
 
 					<div className="flex flex-wrap items-center gap-4">
-						<label className="flex items-center gap-2">
+						<label data-check-label className="flex items-center gap-2">
 							<Checkbox
 								checked={model.reasoning === true}
 								onChange={e => onUpdate(model.key, { reasoning: e.target.checked || undefined })}
@@ -214,7 +214,7 @@ function ModelEditor({ model, readonly, disabled, onUpdate, onRemove, canRemove,
 							/>
 							<span className="text-sc-sm text-(--sc-text)">{t("providerCfg.form.reasoning")}</span>
 						</label>
-						<label className="flex items-center gap-2">
+						<label data-check-label className="flex items-center gap-2">
 							<Checkbox
 								checked={model.supportsTools === true}
 								onChange={e => onUpdate(model.key, { supportsTools: e.target.checked || undefined })}
@@ -222,7 +222,7 @@ function ModelEditor({ model, readonly, disabled, onUpdate, onRemove, canRemove,
 							/>
 							<span className="text-sc-sm text-(--sc-text)">{t("providerCfg.form.supportsTools")}</span>
 						</label>
-						<label className="flex items-center gap-2">
+						<label data-check-label className="flex items-center gap-2">
 							<Checkbox
 								checked={model.omitMaxOutputTokens === true}
 								onChange={e => onUpdate(model.key, { omitMaxOutputTokens: e.target.checked || undefined })}
@@ -237,7 +237,7 @@ function ModelEditor({ model, readonly, disabled, onUpdate, onRemove, canRemove,
 							{t("providerCfg.form.inputModalities")}
 						</span>
 						<div className="flex gap-3">
-							<label className="flex items-center gap-2">
+							<label data-check-label className="flex items-center gap-2">
 								<Checkbox
 									checked={model.input?.includes("text") ?? false}
 									onChange={() => toggleInput("text")}
@@ -245,7 +245,7 @@ function ModelEditor({ model, readonly, disabled, onUpdate, onRemove, canRemove,
 								/>
 								<span className="text-sc-sm text-(--sc-text)">{t("providerCfg.form.inputText")}</span>
 							</label>
-							<label className="flex items-center gap-2">
+							<label data-check-label className="flex items-center gap-2">
 								<Checkbox
 									checked={model.input?.includes("image") ?? false}
 									onChange={() => toggleInput("image")}
@@ -260,7 +260,7 @@ function ModelEditor({ model, readonly, disabled, onUpdate, onRemove, canRemove,
 						<span className="block text-sc-md font-medium uppercase tracking-wide text-(--sc-text-muted)">
 							{t("providerCfg.form.thinkingConfig")}
 						</span>
-						<label className="flex items-center gap-2">
+						<label data-check-label className="flex items-center gap-2">
 							<Checkbox
 								checked={!!model.thinking}
 								onChange={e => {
@@ -303,7 +303,7 @@ function ModelEditor({ model, readonly, disabled, onUpdate, onRemove, canRemove,
 									</span>
 									<div className="flex flex-wrap gap-3">
 										{options.efforts.map(effort => (
-											<label key={effort} className="flex items-center gap-2">
+											<label data-check-label key={effort} className="flex items-center gap-2">
 												<Checkbox
 													checked={model.thinking!.efforts.some(value => value === effort)}
 													onChange={e => updateThinkingEfforts(effort, e.target.checked)}
@@ -315,7 +315,7 @@ function ModelEditor({ model, readonly, disabled, onUpdate, onRemove, canRemove,
 									</div>
 								</div>
 
-								<label className="flex items-center gap-2">
+								<label data-check-label className="flex items-center gap-2">
 									<Checkbox
 										checked={model.thinking.supportsDisplay === true}
 										onChange={e =>

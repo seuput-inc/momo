@@ -4,8 +4,8 @@
  * unified scale (see the SURFACE POLICY block in src/renderer/styles/global.css).
  *
  * Errors:
- *  - static content fill: `bg-(--sc-surface-canvas|secondary|tertiary)` or the
- *    `bg-[var(--omp-bg-*)]` form WITHOUT an interaction variant prefix
+ *  - static content fill: `bg-(--sc-surface-canvas|elevated)` or the
+ *    `bg-[var(--sc-surface-…)]` form WITHOUT an interaction variant prefix
  *    (hover:/focus:/group-hover:/…). Content surfaces are transparent; only
  *    the canvas, chrome tokens, floating overlays, states, and semantic
  *    fills may paint.
@@ -54,6 +54,8 @@ import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { extname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import ts from "@typescript/typescript6";
+import postcss from "postcss";
+import { __unstable__loadDesignSystem } from "tailwindcss";
 import { rawControlViolations } from "./lint-controls.mjs";
 import { compareToAllowList, findDuplicateRules, readAllowList, readSides } from "./lint-duplicate-rules.mjs";
 import { findImeViolations } from "./lint-ime.mjs";
@@ -74,16 +76,16 @@ const only =
 		? undefined
 		: argv.slice(onlyAt + 1).map(file => resolve(fileURLToPath(new URL("..", import.meta.url)), file));
 
-const FILL_PAREN = /(?:[a-z-]+:)*bg-\(--omp-bg-(?:primary|secondary|tertiary)\)/g;
-const FILL_BRACKET = /(?:[a-z-]+:)*bg-\[var\(--omp-bg-(?:primary|secondary|tertiary)\)\]/g;
+const FILL_PAREN = /(?:[a-z-]+:)*bg-\(--sc-surface-(?:canvas|elevated)\)/g;
+const FILL_BRACKET = /(?:[a-z-]+:)*bg-\[var\(--sc-surface-(?:canvas|elevated)\)\]/g;
 const RAW_PX = /\btext-\[(\d+(?:\.\d+)?)px\]/g;
 
 /**
  * The `.ts`/`.tsx` files under `dir` outside `styles/`: all of them, or with `--only` the named ones.
  * @returns {string[]}
  */
-function collect(dir, includeStyles = false) {
-	const accepted = file => EXTENSIONS.has(extname(file)) || (includeStyles && extname(file) === ".css");
+function collect(dir, includeStyles = false, extensions = EXTENSIONS) {
+	const accepted = file => extensions.has(extname(file)) || (includeStyles && extname(file) === ".css");
 	if (only)
 		return only.filter(
 			file =>
@@ -96,13 +98,55 @@ function collect(dir, includeStyles = false) {
 	for (const entry of readdirSync(dir)) {
 		if ((!includeStyles && entry === "styles") || entry === "node_modules") continue;
 		const full = join(dir, entry);
-		if (statSync(full).isDirectory()) out.push(...collect(full, includeStyles));
+		if (statSync(full).isDirectory()) out.push(...collect(full, includeStyles, extensions));
 		else if (accepted(full)) out.push(full);
 	}
 	return out;
 }
 
 const violations = [];
+// Existing named surfaces from the approved design. Budgets are per file and role and can only shrink.
+const fillBudgets = JSON.parse(readFileSync(new URL("./lint-surface-fills.json", import.meta.url), "utf8"));
+// Ask the installed Tailwind compiler which class names are utilities, including escaped arbitrary values.
+const theme = readFileSync(fileURLToPath(import.meta.resolve("tailwindcss/theme.css")), "utf8");
+const design = await __unstable__loadDesignSystem(theme);
+function hasUtilityClass(selector) {
+	const classes = Array.from(selector.matchAll(/\.((?:\\.|[\w-])+)/g), match => match[1].replace(/\\(.)/g, "$1"));
+	return classes.some(name => name.startsWith("text-sc-") || design.candidatesToCss([name])[0]);
+}
+const structuralSelector =
+	/(?:^|[^\w-])(?:div|span|li|p|button|label)(?:\.|:has\(|:first-|:last-|:nth-)|(?:\[([\w-]+)\])\[\1\]|\[class\s*[*~^|$]?=/;
+function checkResponsiveSelectors(source, file) {
+	postcss.parse(source, { from: file }).walkRules(rule => {
+		let responsiveParent = false;
+		for (let parent = rule.parent; parent; parent = parent.parent) {
+			if (
+				(parent.type === "rule" && /\[data-(?:shell|input)\b/.test(parent.selector)) ||
+				(parent.type === "atrule" &&
+					parent.name === "media" &&
+					/(?:pointer:\s*coarse|hover:\s*none)/.test(parent.params))
+			)
+				responsiveParent = true;
+		}
+		for (const selector of rule.selectors) {
+			if (!(responsiveParent || /\[data-(?:shell|input)\b/.test(selector))) continue;
+			if (structuralSelector.test(selector) || hasUtilityClass(selector))
+				violations.push(
+					`${file}:${rule.source.start.line}  use a component hook for responsive layout  ${selector}`,
+				);
+		}
+	});
+}
+const E2E = fileURLToPath(new URL("../e2e", import.meta.url));
+for (const file of collect(
+	E2E,
+	true,
+	new Set([".js", ".ts", ".tsx", ".jsx", ".mjs", ".cjs", ".mts", ".cts", ".json", ".html"]),
+)) {
+	const rel = relative(E2E, file);
+	for (const [index, line] of readFileSync(file, "utf8").split("\n").entries())
+		if (line.includes("--omp-")) violations.push(`e2e/${rel}:${index + 1}  retired legacy CSS token`);
+}
 const retiredRole =
 	/--sc-(?:bg|surface-[123]|elevated|field|divider|border(?:-subtle|-strong)?|(?:code|dialog|composer|inline-code)-border(?:-focus)?|sidebar-section-divider|sidebar-row-selected|composer-bg|code-bg)(?![\w-])/;
 const rawRadius = /\brounded-(?:sm|md|lg|xl|2xl|\[)/;
@@ -111,6 +155,7 @@ for (const file of collect(ROOT, true)) {
 	const rel = relative(ROOT, file).split(sep).join("/");
 	if (/\.test\.[cm]?[jt]sx?$/.test(rel)) continue;
 	const source = readFileSync(file, "utf8");
+	if (file.endsWith(".css")) checkResponsiveSelectors(source, rel);
 	for (const [index, line] of source.split("\n").entries()) {
 		if (retiredRole.test(line)) violations.push(`${rel}:${index + 1}  retired surface token`);
 		if (line.includes("--omp-")) violations.push(`${rel}:${index + 1}  retired legacy CSS token`);
@@ -154,6 +199,7 @@ for (const file of collect(ROOT, true)) {
 }
 for (const file of collect(ROOT)) {
 	const rel = relative(ROOT, file);
+	const budget = { ...fillBudgets[rel.split(sep).join("/")] };
 	const lines = readFileSync(file, "utf8").split("\n");
 	lines.forEach((line, index) => {
 		if (line.includes("surface-ok")) return;
@@ -163,13 +209,18 @@ for (const file of collect(ROOT)) {
 				const token = match[0];
 				// Variant-prefixed (hover:bg-…, group-hover:bg-…) = interaction state.
 				if (token.includes(":")) continue;
+				const role = token.includes("canvas") ? "canvas" : "elevated";
+				if (budget[role] > 0) {
+					budget[role]--;
+					continue;
+				}
 				violations.push(`${rel}:${index + 1}  static content fill  ${token}`);
 			}
 		}
 		RAW_PX.lastIndex = 0;
 		for (const match of line.matchAll(RAW_PX)) {
 			if (Number.parseFloat(match[1]) >= 16) continue;
-			violations.push(`${rel}:${index + 1}  raw pixel font class  ${match[0]}  (use text-omp-*)`);
+			violations.push(`${rel}:${index + 1}  raw pixel font class  ${match[0]}  (use text-sc-*)`);
 		}
 	});
 	if (!/\.test\.tsx?$/.test(rel)) {

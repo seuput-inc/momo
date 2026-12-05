@@ -62,7 +62,11 @@ export function PrListFilter() {
 							value={draft[field] ?? ""}
 						/>
 					))}
-					<label className="flex items-center gap-2 text-sc-sm text-(--sc-text-secondary)" htmlFor={draftId}>
+					<label
+						data-check-label
+						className="flex items-center gap-2 text-sc-sm text-(--sc-text-secondary)"
+						htmlFor={draftId}
+					>
 						<Checkbox
 							checked={Boolean(draft.draft)}
 							id={draftId}

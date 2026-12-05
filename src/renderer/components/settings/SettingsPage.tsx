@@ -514,7 +514,7 @@ export function SettingsPage() {
 								>
 									{t("settings.title")}
 								</h1>
-								{searchField}
+								<div data-settings-nav-search>{searchField}</div>
 								{/* A phone types its search here, so its results replace the section list. */}
 								{stacked && resultsList ? (
 									<div data-settings-nav-results="true">
@@ -528,6 +528,7 @@ export function SettingsPage() {
 										<div key={group.id} role="group" aria-labelledby={`settings-nav-${group.id}`}>
 											<div
 												className="px-2 pt-2 pb-0.5 text-sc-xs font-medium text-(--sc-text-subtle)"
+												data-settings-nav-heading
 												id={`settings-nav-${group.id}`}
 											>
 												{t(`settings.navHeading.${group.id}`)}

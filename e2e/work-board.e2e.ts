@@ -326,7 +326,7 @@ async function expectPromptRoom(page: Page, hasStrip: boolean) {
 				strip: pane.querySelector(".omp-work-strip")?.getBoundingClientRect().height ?? 0,
 				card: Number.parseFloat(getComputedStyle(card).height), // Before the entrance transform.
 				dockCards: dock?.querySelector('[data-testid="workspace-dock"]')?.getBoundingClientRect().height ?? 0,
-				room: Number.parseFloat(ask.style.getPropertyValue("--omp-prompt-room")),
+				room: Number.parseFloat(ask.style.getPropertyValue("--sc-prompt-room")),
 			};
 		});
 		const numbers = JSON.stringify(bounds);

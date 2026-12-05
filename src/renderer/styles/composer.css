@@ -1047,20 +1047,20 @@ html[data-input="touch"] :is([data-outbox-item], [data-restored-item], .omp-atta
 	--hit-gap-y: 20px;
 }
 
-html[data-shell] .omp-composer-region.pb-3 {
+html[data-shell] [data-composer-region] {
 	padding-bottom: calc(var(--spacing, 0.25rem) * 3 + var(--safe-b));
 }
 
-html[data-shell="phone"] .omp-composer-region.pt-2 {
+html[data-shell="phone"] [data-composer-placeholder] {
 	padding-top: var(--sc-space-0-5);
 }
 
-html[data-shell="phone"] .omp-composer-shell > div.pb-2:has([data-testid="workspace-dock"]) {
+html[data-shell="phone"] [data-workspace-dock] {
 	gap: var(--sc-space-1);
 	padding-bottom: var(--sc-space-1);
 }
 
-html[data-shell="phone"] .omp-composer-region.pb-3 {
+html[data-shell="phone"] [data-composer-region] {
 	padding-bottom: calc(var(--sc-space-1) + var(--safe-b));
 }
 
@@ -1084,12 +1084,8 @@ html[data-shell="phone"] :is(.omp-composer-add, .omp-composer-mic, .omp-composer
 	height: var(--sc-icon-lg);
 }
 
-html[data-shell="phone"] .omp-composer-box > div:has(> [data-composer-input]) {
+html[data-shell="phone"] [data-composer-field-row] {
 	padding: 6px var(--sc-space-3) 0;
-}
-
-html[data-shell="phone"] .omp-composer-scroll > :is(button, [role="button"], span):first-child {
-	margin-left: 2px;
 }
 
 html[data-shell="phone"] .omp-composer-scroll {
@@ -1140,7 +1136,7 @@ html[data-shell="phone"] .omp-composer-actions {
 	gap: var(--sc-space-2);
 }
 
-html[data-shell="phone"] .omp-composer-region--expanded .omp-composer-box > div:has(> [data-composer-input]) {
+html[data-shell="phone"] .omp-composer-region--expanded [data-composer-field-row] {
 	flex: 1 1 auto;
 	min-height: 0;
 	padding: 8px 12px;
@@ -1227,7 +1223,7 @@ html[data-shell] .omp-composer-send-cluster {
 	gap: 10px;
 }
 
-html[data-shell="phone"] .omp-restored-queue [data-restored-note] > span {
+html[data-shell="phone"] [data-restored-label] {
 	position: absolute;
 	width: 1px;
 	height: 1px;
@@ -1240,4 +1236,27 @@ html[data-shell="phone"] .omp-restored-queue [data-restored-note] > span {
 	.omp-composer-model-account {
 		display: none;
 	}
+}
+
+html[data-shell="phone"] [data-run-settings-trigger][data-approval="yolo"]::before {
+	content: "";
+	position: absolute;
+	top: 3px;
+	right: 3px;
+	width: 6px;
+	height: 6px;
+	border-radius: var(--sc-radius-full);
+	background: var(--sc-warning);
+}
+
+html[data-input="touch"] [data-choice-row] > [data-setting-info] {
+	margin-inline-start: 12px;
+	--hit-gap-x: 20px;
+	--hit-gap-y: 20px;
+}
+
+html[data-input="touch"] [data-context-size] > [data-setting-info] {
+	margin-inline-start: 12px;
+	--hit-gap-x: 20px;
+	--hit-gap-y: 20px;
 }

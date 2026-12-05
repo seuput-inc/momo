@@ -131,7 +131,7 @@ html[data-shell="phone"] .omp-dialog-panel--sheet.omp-scale-out {
 	animation: omp-sheet-out-bottom var(--sc-duration-med) var(--sc-ease-exit) both;
 }
 
-html[data-shell="phone"] .omp-dialog-panel--sheet:not([data-chromeless]) > div:last-child:not(:first-child):has(button) {
+html[data-shell="phone"] .omp-dialog-panel--sheet:not([data-chromeless]) .omp-dialog-foot {
 	padding-bottom: calc(var(--sc-space-3) + var(--safe-b));
 }
 
@@ -211,4 +211,18 @@ html[data-shell] [data-sheet-placement="full"] .omp-sheet-foot {
 html[data-input="touch"] :is(.omp-dialog-foot, .omp-sheet-foot) {
 	row-gap: 14px;
 	--hit-gap-y: 14px;
+}
+
+html[data-input="touch"] [data-feedback-options] {
+	gap: 20px;
+}
+
+html[data-input="touch"] [data-feedback-include] [data-setting-info] {
+	--hit-gap-x: 20px;
+	--hit-gap-y: 20px;
+}
+
+html[data-input="touch"] [data-view-sheet] h3 > [data-setting-info] {
+	--hit-gap-x: 20px;
+	--hit-gap-y: 20px;
 }

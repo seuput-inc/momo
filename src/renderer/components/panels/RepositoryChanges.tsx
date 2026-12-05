@@ -329,7 +329,10 @@ export function RepositoryChanges({ sourceSelector, repo }: { sourceSelector?: R
 					    count sit in the toolbar, never a second line under the search. */}
 					{changes?.isRepo &&
 						(editable && changes.files.length > 0 ? (
-							<label className="ml-auto flex min-w-0 items-center gap-2 text-sc-xs text-(--sc-text-muted)">
+							<label
+								data-check-label
+								className="ml-auto flex min-w-0 items-center gap-2 text-sc-xs text-(--sc-text-muted)"
+							>
 								<Checkbox
 									aria-checked={allChecked ? "true" : staged > 0 ? "mixed" : "false"}
 									checked={allChecked}
@@ -538,7 +541,11 @@ export function RepositoryChanges({ sourceSelector, repo }: { sourceSelector?: R
 												}}
 											>
 												{editable && (
-													<label className="ml-1 flex h-(--sc-hit-min) w-7 shrink-0 cursor-pointer items-center justify-center">
+													<label
+														data-check-label
+														data-scm-stage
+														className="ml-1 flex h-(--sc-hit-min) w-7 shrink-0 cursor-pointer items-center justify-center"
+													>
 														<Checkbox
 															aria-checked={
 																state === "all" ? "true" : state === "partial" ? "mixed" : "false"
@@ -602,6 +609,7 @@ export function RepositoryChanges({ sourceSelector, repo }: { sourceSelector?: R
 													<IconButton
 														className="opacity-0 group-focus-within:opacity-100 group-hover:opacity-100 [@media(hover:none)]:opacity-100"
 														disabled={scmBusy || conflicted}
+														data-scm-undo
 														icon={<Undo2 />}
 														label={t("scm.discardFile", { path: file.path })}
 														onClick={() => setDiscarding([file.path])}

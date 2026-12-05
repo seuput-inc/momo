@@ -239,11 +239,11 @@ function RotateKeyDialog({
 		>
 			<fieldset className="flex flex-col gap-2">
 				<legend className="sr-only">{t("schedules.webhook.rotateTitle")}</legend>
-				<label className="flex items-start gap-2 text-sc-md text-(--sc-text)">
+				<label data-check-label className="flex items-start gap-2 text-sc-md text-(--sc-text)">
 					<Radio checked={keepOld} name={name} onChange={() => setKeepOld(true)} value="keep" />
 					{t("schedules.webhook.rotateKeep")}
 				</label>
-				<label className="flex items-start gap-2 text-sc-md text-(--sc-text)">
+				<label data-check-label className="flex items-start gap-2 text-sc-md text-(--sc-text)">
 					<Radio checked={!keepOld} name={name} onChange={() => setKeepOld(false)} value="drop" />
 					{t("schedules.webhook.rotateDrop")}
 				</label>

@@ -379,7 +379,7 @@ export function NewBotDialog({ draft, onClose }: { draft?: Partial<NewBotDraft>;
 					<fieldset className="flex flex-col gap-1.5">
 						<FieldLabel as="legend">{t("bots.new.skills")}</FieldLabel>
 						{template.template.skills.map(id => (
-							<label className="flex items-center gap-2 text-sc-sm" key={id}>
+							<label data-check-label className="flex items-center gap-2 text-sc-sm" key={id}>
 								<Checkbox
 									checked={skills.includes(id)}
 									onChange={event =>

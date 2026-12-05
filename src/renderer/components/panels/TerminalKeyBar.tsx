@@ -69,7 +69,7 @@ export function TerminalKeyBar({
 			aria-label={t("panel.terminal.keys")}
 			data-terminal-keybar
 		>
-			<div className="flex shrink-0 items-center gap-1">
+			<div data-terminal-keys className="flex shrink-0 items-center gap-1">
 				<Button
 					aria-label={t("panel.terminal.fontSmaller")}
 					className={KEY}
@@ -101,7 +101,10 @@ export function TerminalKeyBar({
 				</Button>
 			</div>
 			{/* The scroller clips its keys' hit areas to its own box: it takes the bar's padding, so a key's reach fills the bar. */}
-			<div className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto py-1 [scrollbar-width:none]">
+			<div
+				data-terminal-keys
+				className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto py-1 [scrollbar-width:none]"
+			>
 				{keys.map(key => (
 					<Button
 						aria-label={key.aria ? t(key.aria) : undefined}

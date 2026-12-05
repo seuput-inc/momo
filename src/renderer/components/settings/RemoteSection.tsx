@@ -182,7 +182,7 @@ function TailnetComputers({ ready }: { ready: boolean }) {
 					return (
 						<ListRow
 							secondary={
-								<span className="min-w-0 truncate" title={computer.login ?? undefined}>
+								<span title={computer.login ?? undefined}>
 									{computer.login ? `${computer.login} · ${status}` : status}
 								</span>
 							}

@@ -323,7 +323,7 @@ export function AutopilotShipSection() {
 					>
 						<div className="flex flex-col gap-2">
 							<p>{t("autopilot.ship.mergeConfirm.body", { count: ahead ?? 0, base: base ?? "main" })}</p>
-							<label className="flex items-center gap-2 text-sc-sm">
+							<label data-check-label className="flex items-center gap-2 text-sc-sm">
 								<Checkbox
 									checked={mergeCommit}
 									data-ship-merge-commit

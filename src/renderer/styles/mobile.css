@@ -259,8 +259,8 @@ html[data-shell] .omp-widget-float {
 			[role="checkbox"],
 			summary,
 			[data-setting-info],
-			label:has(> input:is([type="checkbox"], [type="radio"]))
-		):not([class*="after:"], [class*="before:"]) {
+			[data-check-label]
+		):not([data-row-hit]) {
 		position: relative;
 	}
 
@@ -273,8 +273,8 @@ html[data-shell] .omp-widget-float {
 			[role="checkbox"],
 			summary,
 			[data-setting-info],
-			label:has(> input:is([type="checkbox"], [type="radio"]))
-		):not([class*="after:"], [class*="before:"])::after {
+			[data-check-label]
+		):not([data-row-hit])::after {
 		content: "";
 		position: absolute;
 		/* A container of close neighbours sets --hit-gap-x / --hit-gap-y to the gap between them: the reach then
@@ -301,7 +301,7 @@ html[data-input="touch"] [data-worktree-base] {
 	--hit-gap-y: 6px;
 }
 
-html[data-input="touch"] [data-worktree-base] > label {
+html[data-input="touch"] [data-worktree-base] [data-check-label] {
 	min-height: var(--sc-row-touch);
 }
 
@@ -342,13 +342,13 @@ html[data-shell="phone"] .omp-workspace-main {
 	--sc-column-pad: var(--sc-space-3);
 }
 
-html[data-shell="phone"] [data-dock-card] > div:first-child {
+html[data-shell="phone"] [data-dock-card-head] {
 	min-height: var(--sc-row-touch);
 	padding-block: 0;
 	padding-inline: var(--sc-space-2) var(--sc-space-1);
 }
 
-html[data-shell="phone"] [data-dock-card] > div:first-child > button {
+html[data-shell="phone"] [data-dock-card-head] > button {
 	min-height: var(--sc-row-touch);
 }
 
@@ -388,7 +388,7 @@ html[data-input="touch"] .omp-panel-topbar {
 	z-index: 1;
 }
 
-html[data-input="touch"] .omp-panel-topbar > div:has(> button) {
+html[data-input="touch"] [data-panel-views] {
 	gap: 10px;
 }
 
@@ -455,7 +455,7 @@ html[data-input="touch"] .omp-attach-strip[data-touch]::-webkit-scrollbar {
 	display: none;
 }
 
-html[data-shell] [data-dock-card] > div:first-child {
+html[data-shell] [data-dock-card-head] {
 	--hit-gap-x: 4px;
 	--hit-gap-y: 4px;
 }
@@ -466,7 +466,7 @@ html[data-shell] .omp-topbar:not(.omp-titlebar) {
 	--hit-gap-x: 10px;
 	--hit-gap-y: 10px;
 }
-html[data-shell]:not([data-shell="phone"]) .omp-titlebar [class*="sc-button-md"] {
+html[data-shell]:not([data-shell="phone"]) .omp-titlebar [data-titlebar-session-name] {
 	--hit-gap-y: 6px;
 }
 
@@ -524,7 +524,7 @@ html[data-input="touch"] [data-choice-row] [role="radiogroup"] {
 	--hit-gap-x: 2px;
 }
 @media (max-width: 329px) {
-	html[data-input="touch"] [data-choice-row]:has([role="radiogroup"] > [role="radio"]:nth-child(5)) {
+	html[data-input="touch"] [data-wide-choice] {
 		gap: 2px;
 	}
 }
@@ -603,7 +603,7 @@ html[data-input="touch"] [role="tablist"][data-segmented] {
 }
 
 /* The title bar's right group and the composer's send cluster: icons spaced so the bounded hit areas stay ≈ 40 px. */
-html[data-shell] .omp-titlebar > div {
+html[data-shell] :is([data-titlebar-actions], .omp-titlebar-status) {
 	gap: 14px;
 }
 
@@ -630,25 +630,25 @@ html[data-input="touch"] [data-empty-actions] {
 html[data-input="touch"] [data-tree-id] > .omp-disclosure-chevron {
 	pointer-events: none;
 }
-html[data-input="touch"] .omp-changes [data-staged][data-staged] {
+html[data-input="touch"] .omp-changes [data-staged] {
 	min-height: var(--sc-row-touch);
 	column-gap: 14px;
 	--hit-gap-y: 0px;
 }
-html[data-input="touch"] .omp-changes [data-staged][data-staged] > :is(label, button:not(:last-child)) {
+html[data-input="touch"] .omp-changes [data-staged] > :is([data-scm-stage], .omp-list-row) {
 	align-self: stretch;
 	height: auto;
 }
 
-html[data-input="touch"] .omp-changes [data-staged][data-staged] > label:first-child {
+html[data-input="touch"] .omp-changes [data-scm-stage] {
 	width: var(--sc-row-touch);
 }
 
-html[data-input="touch"] .omp-changes [data-staged][data-staged] > button:last-child {
+html[data-input="touch"] .omp-changes [data-scm-undo] {
 	--hit-gap-x: 14px;
 	--hit-gap-y: 14px;
 }
-html[data-input="touch"] .omp-changes > :first-child,
+html[data-input="touch"] .omp-changes-top,
 html[data-input="touch"] .omp-changes :is([data-scm-bar], [data-commit-box], .omp-changes-list) {
 	--hit-gap-x: 14px;
 	--hit-gap-y: 14px;
@@ -659,26 +659,26 @@ html[data-input="touch"] .omp-changes [data-scm-bar] {
 	gap: 14px;
 }
 
-html[data-input="touch"] .omp-changes [data-scm-bar][data-scm-bar][data-scm-bar] > div.flex {
+html[data-input="touch"] .omp-changes [data-scm-actions] {
 	column-gap: 14px;
 	--hit-gap-x: 14px;
 	--hit-gap-y: 14px;
 }
 
-html[data-input="touch"] .omp-changes :is([data-commit-box], .omp-changes-list) div.flex:has(> label > input[type="checkbox"]) {
+html[data-input="touch"] .omp-changes [data-scm-checkbox-row] {
 	min-height: var(--sc-row-touch);
 }
 
-html[data-input="touch"] .omp-changes :is([data-commit-box], .omp-changes-list) div.flex > label:has(> input[type="checkbox"]) {
+html[data-input="touch"] .omp-changes [data-scm-amend] {
 	align-self: stretch;
 }
 html[data-shell] [data-terminal-keybar],
-html[data-shell] [data-terminal-keybar] > div {
+html[data-shell] [data-terminal-keys] {
 	column-gap: 10px;
 	--hit-gap-x: 10px;
 	--hit-gap-y: 10px;
 }
-html[data-shell="phone"] [data-terminal-keybar] > div {
+html[data-shell="phone"] [data-terminal-keys] {
 	padding-block: 0;
 }
 
@@ -721,7 +721,7 @@ html[data-input="touch"] .omp-update-card {
 	--hit-gap-x: 10px;
 	--hit-gap-y: 10px;
 }
-html[data-input="touch"] [data-context-actions]:not(.flex-col) {
+html[data-input="touch"] [data-context-actions="popover"] {
 	gap: 10px;
 	--hit-gap-x: 10px;
 	--hit-gap-y: 10px;
@@ -802,17 +802,10 @@ html[data-shell="phone"] .omp-metric-card {
 	padding: var(--sc-space-2) var(--sc-space-3);
 }
 
-html[data-shell="phone"] .omp-metric-card > :nth-child(2) {
+html[data-shell="phone"] [data-metric-value] {
 	font-size: var(--sc-font-xl);
 }
-html[data-shell="phone"] [data-mobile-web-blocked] .omp-list-row > span.min-w-0 {
-	flex-basis: 9rem;
-}
 
-html[data-shell="phone"] [data-mobile-web-blocked] .omp-list-row > span.min-w-0 > .truncate {
-	white-space: normal;
-	overflow-wrap: anywhere;
-}
 /* Every other sidebar control is a flush 36 px box (a list row counts its whole row height). */
 
 /* `[data-input]` outranks sidebar.css's touch rule, which may load after this sheet. */
@@ -915,11 +908,11 @@ html[data-shell="phone"] [data-mobile-web-blocked] .omp-list-row > span.min-w-0 
 		gap: var(--sc-space-3);
 	}
 
-	html[data-shell="phone"] [data-model-picker-thinking] [data-thinking-level] > :first-child {
+	html[data-shell="phone"] [data-model-picker-thinking] [data-thinking-label] {
 		flex: none;
 	}
 
-	html[data-shell="phone"] [data-model-picker-thinking] [data-thinking-level] > :nth-child(2) {
+	html[data-shell="phone"] [data-model-picker-thinking] [data-thinking-level] [role="radiogroup"] {
 		flex: 1 1 0;
 		min-width: 0;
 	}

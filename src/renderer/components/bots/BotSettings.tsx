@@ -717,7 +717,7 @@ function BotAccessPage({ bot, onBack }: { bot: Bot; onBack: () => void }) {
 				<p className="text-sc-sm text-(--sc-text-muted)">{t("bots.access.noDevices")}</p>
 			) : (
 				peers.map(peer => (
-					<label className="flex items-center gap-2 text-sc-sm" key={peer.deviceId}>
+					<label data-check-label className="flex items-center gap-2 text-sc-sm" key={peer.deviceId}>
 						<Checkbox
 							checked={allowed.includes(peer.deviceId)}
 							onChange={event => toggle(peer.deviceId, event.target.checked)}

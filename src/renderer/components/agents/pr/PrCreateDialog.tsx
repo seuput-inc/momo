@@ -202,7 +202,10 @@ export function PrCreateDialog({ open, onClose }: { open: boolean; onClose: () =
 					rows={10}
 					value={body}
 				/>
-				<label className="flex w-fit cursor-pointer items-center gap-2 text-sc-md text-(--sc-text)">
+				<label
+					data-check-label
+					className="flex w-fit cursor-pointer items-center gap-2 text-sc-md text-(--sc-text)"
+				>
 					<Checkbox checked={draft} onChange={event => setDraft(event.target.checked)} />
 					{t("prCenter.asDraft")}
 				</label>

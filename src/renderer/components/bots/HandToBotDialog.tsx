@@ -73,7 +73,7 @@ export function HandToBotDialog({ tabId, title, onClose }: { tabId: string; titl
 				<p className="text-sc-sm text-(--sc-text-muted)">{t("bots.hand.description")}</p>
 				<fieldset className="flex flex-col gap-1.5">
 					<legend className="sr-only">{t("destination.bots")}</legend>
-					<label className="flex items-center gap-2">
+					<label data-check-label className="flex items-center gap-2">
 						<Radio checked={picked === NEW} name={`${formId}-bot`} onChange={() => setPicked(NEW)} />
 						<span className="inline-flex size-8 items-center justify-center rounded-(--sc-radius-md) border border-dashed border-(--sc-line-strong)">
 							<Plus aria-hidden className="size-(--sc-icon-md)" />
@@ -87,6 +87,7 @@ export function HandToBotDialog({ tabId, title, onClose }: { tabId: string; titl
 						const reason = bot.paused ? t("bots.row.paused") : !bot.home ? t("bots.hand.noHome") : null;
 						return (
 							<label
+								data-check-label
 								className={reason ? "flex items-center gap-2 opacity-60" : "flex items-center gap-2"}
 								key={bot.id}
 							>

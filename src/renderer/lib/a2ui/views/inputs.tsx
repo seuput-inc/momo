@@ -92,7 +92,7 @@ export function CheckBoxView({ props }: ViewProps) {
 	const { inert } = useContext(A2uiViewContext);
 	const set = writer<boolean>(props.value);
 	return (
-		<label className="flex items-center gap-2 text-sc-md">
+		<label data-check-label className="flex items-center gap-2 text-sc-md">
 			<Checkbox
 				checked={read(props.value) === true}
 				disabled={inert || !set}

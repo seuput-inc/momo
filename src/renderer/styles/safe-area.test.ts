@@ -32,7 +32,7 @@ describe("safe areas", () => {
 	});
 
 	it("pads the composer, the panel tab bar, sheets and the drawer by the bottom inset", () => {
-		expect(rule("html[data-shell] .omp-composer-region.pb-3")).toContain("var(--safe-b)");
+		expect(rule("html[data-shell] [data-composer-region]")).toContain("var(--safe-b)");
 		expect(rule(".omp-panel-tabbar")).toContain("var(--safe-b)");
 		expect(rule(".omp-action-sheet")).toContain("var(--safe-b)");
 		expect(rule("html[data-shell] .omp-sheet-surface")).toContain("var(--safe-b)");

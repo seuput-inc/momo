@@ -998,13 +998,13 @@ html[data-gpu="software"] .omp-updating-hint {
 	.settings-nav > h1 {
 		flex: none;
 	}
-	.settings-nav > div:has(input) {
+	.settings-nav [data-settings-nav-search] {
 		flex: 1 1 12rem;
 	}
 	.settings-nav > [role="group"] {
 		display: contents;
 	}
-	.settings-nav > [role="group"] > div:first-child {
+	.settings-nav [data-settings-nav-heading] {
 		display: none;
 	}
 	.settings-nav [data-settings-nav] {
@@ -1026,7 +1026,7 @@ html[data-gpu="software"] .omp-updating-hint {
 	.settings-page:not([data-stacked]) .settings-nav > * {
 		flex: none;
 	}
-	.settings-page:not([data-stacked]) .settings-nav > div:has(input) {
+	.settings-page:not([data-stacked]) .settings-nav [data-settings-nav-search] {
 		flex: 0 0 12rem;
 	}
 	.settings-page:not([data-stacked]) .settings-nav [data-settings-nav] {

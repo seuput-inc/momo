@@ -115,7 +115,7 @@ export function ThinkingLevelField() {
 	const held = selected && options.includes(selected) ? selected : null;
 	return (
 		<div className="flex flex-col gap-1.5" data-thinking-level>
-			<span className="text-sc-sm font-medium text-(--sc-text)" id={labelId}>
+			<span data-thinking-label className="text-sc-sm font-medium text-(--sc-text)" id={labelId}>
 				{t("input.runSettings.thinking")}
 			</span>
 			<SegmentedChoice
@@ -162,7 +162,7 @@ export function SpeedModeField() {
 	const idle = current !== "standard" && !fastModeActive;
 	return (
 		<div className="flex flex-col gap-1.5" data-speed-mode={current}>
-			<span className="text-sc-sm font-medium text-(--sc-text)" id={labelId}>
+			<span data-thinking-label className="text-sc-sm font-medium text-(--sc-text)" id={labelId}>
 				{t("input.speed.label")}
 			</span>
 			<SegmentedChoice

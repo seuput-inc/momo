@@ -386,6 +386,7 @@ export function InputArea() {
 
 	return (
 		<div
+			data-composer-region
 			ref={regionRef}
 			className={cx(
 				"omp-composer-region relative shrink-0 bg-transparent pb-3",

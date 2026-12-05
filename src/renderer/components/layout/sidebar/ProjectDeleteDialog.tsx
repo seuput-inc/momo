@@ -34,7 +34,7 @@ export function ProjectDeleteDialog({ project, busy, onConfirm, onCancel }: Proj
 			<div className="space-y-3">
 				<p>{t("sidebar.deleteProjectMessage", { name: project?.name ?? "" })}</p>
 				{saved > 0 && (
-					<label className="flex items-start gap-2" data-project-delete-sessions>
+					<label data-check-label className="flex items-start gap-2" data-project-delete-sessions>
 						<Checkbox
 							checked={alsoSessions}
 							className="mt-0.5"

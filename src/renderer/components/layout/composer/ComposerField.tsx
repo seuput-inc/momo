@@ -74,7 +74,10 @@ export function ComposerField({
 		if (el && el.value !== text) el.value = text;
 	}, [text, textareaRef]);
 	return (
-		<div className={cx("relative px-3 pt-2.5 pb-1", expanded && "flex min-h-0 flex-1 flex-col")}>
+		<div
+			data-composer-field-row
+			className={cx("relative px-3 pt-2.5 pb-1", expanded && "flex min-h-0 flex-1 flex-col")}
+		>
 			<textarea
 				ref={textareaRef}
 				data-composer-input

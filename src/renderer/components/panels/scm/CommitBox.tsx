@@ -110,8 +110,13 @@ export function CommitBox({
 					{t("scm.commit.generateWarning", { detail: warning })}
 				</p>
 			)}
-			<div className="flex items-center gap-2">
-				<label className="flex items-center gap-1.5 text-sc-xs text-(--sc-text-secondary)" htmlFor={amendId}>
+			<div data-scm-checkbox-row className="flex items-center gap-2">
+				<label
+					data-check-label
+					data-scm-amend
+					className="flex items-center gap-1.5 text-sc-xs text-(--sc-text-secondary)"
+					htmlFor={amendId}
+				>
 					<Checkbox
 						checked={amend}
 						disabled={busy !== null}

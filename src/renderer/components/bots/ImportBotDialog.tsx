@@ -141,7 +141,7 @@ export function ImportBotDialog({ onClose }: { onClose: () => void }) {
 						)}
 					</legend>
 					{(sources ?? []).map(found => (
-						<label className="flex items-center gap-2" key={found.folder}>
+						<label data-check-label className="flex items-center gap-2" key={found.folder}>
 							<Radio
 								checked={picked === found.folder}
 								name={`${formId}-source`}
@@ -160,7 +160,7 @@ export function ImportBotDialog({ onClose }: { onClose: () => void }) {
 							</span>
 						</label>
 					))}
-					<label className="flex items-center gap-2">
+					<label data-check-label className="flex items-center gap-2">
 						<Radio checked={picked === OTHER} name={`${formId}-source`} onChange={() => setPicked(OTHER)} />
 						<span className="flex min-w-0 flex-1 flex-col">
 							<span className="text-sc-sm text-(--sc-text)">{t("bots.import.other")}</span>

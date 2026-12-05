@@ -1,13 +1,4 @@
-html[data-input="touch"] :is([role="menuitem"], [role="menuitemcheckbox"], [role="option"], [role="treeitem"]),
-html[data-input="touch"]
-	:is(
-		.omp-session-sidebar [data-workspace-group],
-		.omp-session-sidebar [data-destination],
-		.omp-session-sidebar [data-sidebar-nav-row],
-		.omp-session-sidebar .omp-family-row,
-		.omp-list-row,
-		.settings-field-row
-	) {
+html[data-input="touch"] .settings-field-row {
 	min-height: var(--sc-row-touch);
 }
 
@@ -24,7 +15,7 @@ html[data-shell="phone"] .settings-page[data-stacked] .settings-nav {
 	padding-bottom: calc(var(--sc-space-4) + var(--safe-b));
 }
 
-html[data-shell="phone"] .settings-page[data-stacked] .settings-nav > div:has(input) {
+html[data-shell="phone"] .settings-page[data-stacked] .settings-nav [data-settings-nav-search] {
 	flex: none;
 }
 
@@ -32,7 +23,7 @@ html[data-shell="phone"] .settings-page[data-stacked] .settings-nav > [role="gro
 	display: block;
 }
 
-html[data-shell="phone"] .settings-page[data-stacked] .settings-nav > [role="group"] > div:first-child {
+html[data-shell="phone"] .settings-page[data-stacked] .settings-nav [data-settings-nav-heading] {
 	display: block;
 }
 
@@ -56,7 +47,7 @@ html[data-shell="phone"] .settings-page[data-stacked] .settings-nav [data-settin
 		flex: none;
 	}
 
-	html[data-shell^="tablet"] .settings-page:not([data-stacked]) .settings-nav > div:has(input) {
+	html[data-shell^="tablet"] .settings-page:not([data-stacked]) .settings-nav [data-settings-nav-search] {
 		flex: 0 0 12rem;
 	}
 
@@ -122,64 +113,7 @@ html[data-shell="phone"][data-input="touch"] [data-fallback-add-entry] {
 	--hit-gap-y: 22px;
 }
 
-html[data-input="touch"] [data-feedback-include] div:has(> [data-setting-info]) {
-	gap: 20px;
-}
-
-html[data-input="touch"] [data-feedback-include] [data-setting-info] {
-	--hit-gap-x: 20px;
-	--hit-gap-y: 20px;
-}
-
-html[data-shell="phone"] [data-run-settings-trigger][data-approval="yolo"]::before {
-	content: "";
-	position: absolute;
-	top: 3px;
-	right: 3px;
-	width: 6px;
-	height: 6px;
-	border-radius: var(--sc-radius-full);
-	background: var(--sc-warning);
-}
-
-html[data-input="touch"] [data-choice-row] > [data-setting-info] {
-	margin-inline-start: 12px;
-	--hit-gap-x: 20px;
-	--hit-gap-y: 20px;
-}
-
-html[data-input="touch"] [data-context-size] > [data-setting-info] {
-	margin-inline-start: 12px;
-	--hit-gap-x: 20px;
-	--hit-gap-y: 20px;
-}
-
-html[data-input="touch"] [data-switch-tile] > [data-setting-info] {
-	margin-inline-end: 10px;
-	--hit-gap-x: 20px;
-	--hit-gap-y: 20px;
-}
-
-html[data-input="touch"] [data-switch-tile][data-info-end] > [data-setting-info] {
-	margin-inline: 10px 0;
-}
-
-html[data-input="touch"] [data-stats-sync] > [data-setting-info] {
-	--hit-gap-x: 20px;
-	--hit-gap-y: 20px;
-}
-
-html[data-input="touch"] [data-compaction-status] [data-setting-info] {
-	--hit-gap-x: 20px;
-	--hit-gap-y: 12px;
-}
-
-html[data-input="touch"] [data-view-sheet] h3 > [data-setting-info] {
-	--hit-gap-x: 20px;
-	--hit-gap-y: 20px;
-}
-
-html[data-shell] :is(.omp-page-body, .settings-column) {
+html[data-shell] .settings-column {
 	padding-bottom: calc(var(--sc-space-8) + var(--safe-b));
 }
 
@@ -223,26 +157,11 @@ html[data-input="touch"] [data-settings-section-head] {
 	--hit-gap-y: 14px;
 }
 
-html[data-input="touch"] div:has(> [data-schedule-day]) {
+html[data-input="touch"] [data-schedule-days] {
 	column-gap: 10px;
 	row-gap: 14px;
 	--hit-gap-x: 10px;
 	--hit-gap-y: 14px;
-}
-
-html[data-shell="phone"] .settings-content .omp-list-row {
-	flex-wrap: wrap;
-	row-gap: var(--sc-space-0-5);
-}
-
-html[data-shell="phone"] .settings-content .omp-list-row > span.min-w-0.flex-1 {
-	flex-basis: 9rem;
-}
-
-html[data-shell="phone"] .settings-content .omp-list-row > span.min-w-0.flex-1 > :is(span, button).truncate,
-html[data-shell="phone"] .settings-content .omp-list-row > span.min-w-0.flex-1 > span.block {
-	white-space: normal;
-	overflow-wrap: anywhere;
 }
 
 html[data-shell="phone"] .settings-section-body > :is([data-remote-hosts], [data-mobile-web-blocked], [data-ssh-body]) {

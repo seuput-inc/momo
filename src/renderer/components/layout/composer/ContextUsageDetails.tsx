@@ -236,7 +236,7 @@ export default function ContextUsageDetails({
 						? "-mx-1 mt-2 flex flex-col gap-0.5 border-t border-(--sc-line) pt-2"
 						: "flex flex-wrap gap-1 border-t border-(--sc-line) bg-(--sc-surface-sidebar) px-2 py-2"
 				}
-				data-context-actions
+				data-context-actions={sheet ? "sheet" : "popover"}
 			>
 				<Button
 					className={sheet ? "min-h-(--sc-row-action) w-full justify-start" : undefined}
