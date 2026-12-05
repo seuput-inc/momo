@@ -19,8 +19,14 @@ import { WebSocket, WebSocketServer } from "ws";
 import { fixtureProviderOptions } from "../../../e2e/models-config-fixture";
 import { BOT_HOME_OBSERVATION, BOT_HOME_PERSIST, BOT_METHOD } from "../../../resources/gui-bridge/modes/bots-contracts";
 import type { PromptOriginEnv } from "../../../resources/gui-bridge/prompt-origin-contracts";
+import { sessionDisplayTitle, sessionHasContent } from "../../renderer/lib/session-title";
 import type { AccountRotationMode, AccountRotationState } from "../../shared/account-rotation";
-import { type AgentReviewItem, type AgentReviewResult, wrapAgentMessage } from "../../shared/agent-control";
+import {
+	type AgentReviewItem,
+	type AgentReviewResult,
+	parseAgentMessage,
+	wrapAgentMessage,
+} from "../../shared/agent-control";
 import { ipcErrorCode } from "../../shared/ipc-error-codes";
 import type {
 	CustomProviderInput,
@@ -489,6 +495,135 @@ function setup(graceMs = 60_000, extra: Partial<HostServicesDeps> = {}) {
 		recordedCwd,
 	};
 }
+
+it("shares a started native host lane with a second peer and keeps its journal when stock is unavailable", async () => {
+	const { SessionIndex } = await import("../session-index");
+	const profile = join(workDir, "profile");
+	mkdirSync(profile);
+	const index = new SessionIndex(
+		join(workDir, "stock"),
+		workDir,
+		null,
+		undefined,
+		undefined,
+		{ root: join(profile, "bots"), file: join(profile, "bots.json") },
+		profile,
+	);
+	vi.spyOn(index, "listKnown").mockResolvedValue(null);
+	let deviceId = "B";
+	const { services, sidecars } = setup(60_000, { ownerDevice: () => deviceId, sessionIndex: index });
+	onTestFinished(() => services.disposeAll());
+	const a = new FakeConnection(peer("A"));
+	const c = new FakeConnection(peer("C"));
+	const list = async () =>
+		(await services.call(c.peer, "sessions.list", { scope: "global", versioned: true }, c)) as Awaited<
+			ReturnType<typeof services.ownerSessions>
+		>;
+	const create = () => services.call(a.peer, "tab.open", { rtab: "stable-request", cwd: workDir, fresh: true }, a);
+	await Promise.all([create(), create()]);
+	expect(sidecars).toHaveLength(1);
+	expect((await list()).sessions).toEqual([]);
+	const backend = { kind: "direct_api", provider: "anthropic" } as const;
+	const running = sidecars[0]!;
+	Object.assign(running, { backend });
+	running.emit("events", [{ type: "agent_start" }]);
+	await vi.waitFor(async () => expect((await list()).sessions).toHaveLength(1), { timeout: 5000 });
+	const live = (await list()).sessions[0]!;
+	expect(live).toMatchObject({ ownerDeviceId: "B", heldOnHost: true, ownerStatus: "running" });
+	expect((await list()).sources?.stock).toBe(false);
+	services.disconnected(a.peer, a);
+	expect((await services.ownerSessions()).sessions[0]?.sessionRef).toBe(live.sessionRef);
+	const select = { rtab: "second", ownerDeviceId: "B", sessionRef: live.sessionRef };
+	await expect(services.call(c.peer, "tab.open", select, c)).resolves.toMatchObject({ attached: true, viewing: true });
+	expect(sidecars).toHaveLength(1);
+	await expect(
+		services.call(c.peer, "tab.open", { ...select, rtab: "wrong", ownerDeviceId: "C" }, c),
+	).rejects.toThrow();
+	const id = "0854b389-6c6a-461a-ba3c-0bd8dd7f58bc";
+	const dir = join(profile, "agent-journals");
+	mkdirSync(dir);
+	const file = join(dir, `${id}.jsonl`);
+	writeFileSync(
+		file,
+		`${[
+			{ type: "header", version: 1, journalId: id, backend, cwd: workDir, createdAtMs: 1 },
+			{ type: "message", seq: 1, timestamp_ms: 1, message: { role: "user", content: "Synthetic fixture" } },
+		]
+			.map(v => JSON.stringify(v))
+			.join("\n")}\n`,
+	);
+	running.emit("session", { sessionFile: `direct:${id}` });
+	await vi.waitFor(
+		async () => expect((await list()).sessions.map(row => row.path)).toEqual([`momo-journal:anthropic:${id}`]),
+		{ timeout: 5000 },
+	);
+	expect((await list()).sessions[0]?.sessionRef).toBe(live.sessionRef);
+	const transcript = await services.call(
+		c.peer,
+		"sessions.messages",
+		{ sessionPath: `momo-journal:anthropic:${id}` },
+		c,
+	);
+	expect(transcript).toMatchObject([{ role: "user" }]);
+	expect(JSON.stringify(await list())).not.toContain("Synthetic fixture");
+
+	const { DevicesRig, until } = await import("./test-devices");
+	const wire = new DevicesRig();
+	try {
+		const { a: viewer, b: owner } = await wire.pair({ services });
+		deviceId = owner.devices.deviceId;
+		services.sessionsChanged();
+		await viewer.devices.connect("nSTUDIO");
+		await until(viewer, s => s.hosts[0]?.state === "online");
+		await vi.waitFor(async () => expect((await viewer.devices.hostSessions(deviceId)).sessions).toHaveLength(1), {
+			timeout: 5000,
+		});
+		const visible = (await viewer.devices.hostSessions(deviceId)).sessions[0]!;
+		expect(visible).toMatchObject({ ownerDeviceId: deviceId, heldOnHost: true });
+		await expect(
+			viewer.devices.request(deviceId, "tab.open", {
+				rtab: "wire-view",
+				ownerDeviceId: deviceId,
+				sessionRef: visible.sessionRef,
+			}),
+		).resolves.toMatchObject({ attached: true, viewing: true });
+		expect(sidecars).toHaveLength(1);
+		await expect(
+			viewer.devices.request(deviceId, "sessions.messages", { sessionPath: visible.path }),
+		).resolves.toMatchObject([{ role: "user" }]);
+
+		// Stock's first-message preview also names an untitled child and records its opener.
+		const firstMessage = wrapAgentMessage("Synthetic stock headline", "Fixture", "parent");
+		const stock: SessionInfo = {
+			path: join(workDir, "stock.jsonl"),
+			id: "stock",
+			cwd: workDir,
+			title: null,
+			firstMessage,
+			messageCount: 0,
+			size: 1,
+			created: "",
+			modified: "",
+			status: "complete",
+		};
+		vi.mocked(index.listKnown).mockResolvedValue([stock]);
+		services.sessionsChanged();
+		await vi.waitFor(
+			async () => {
+				for (const copy of [await services.ownerSessions(), await viewer.devices.hostSessions(deviceId)]) {
+					const row = copy.sessions.find(entry => entry.id === stock.id);
+					expect(row?.firstMessage).toBe(firstMessage);
+					expect(sessionHasContent(row!)).toBe(true);
+					expect(sessionDisplayTitle(row!, "Untitled")).toBe("Synthetic stock headline");
+					expect(parseAgentMessage(row!.firstMessage)?.session).toBe("parent");
+				}
+			},
+			{ timeout: 5000 },
+		);
+	} finally {
+		await wire.dispose();
+	}
+}, 30_000);
 
 function fakeBots() {
 	return {

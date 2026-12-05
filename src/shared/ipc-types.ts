@@ -2429,6 +2429,15 @@ export interface IpcSidecarRestartPayload {
 }
 
 export interface SessionInfo {
+	ownerDeviceId?: string;
+	sessionRef?: string;
+	ownerStatus?: string;
+	liveRef?: string;
+	ownerTabId?: string;
+	viewPath?: string;
+	backendKind?: string;
+	catalogHistory?: boolean;
+	historyOnly?: boolean;
 	botChatId?: string;
 	botId?: string;
 	isBot?: boolean;

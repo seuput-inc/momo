@@ -106,6 +106,7 @@ import {
 import type { SidebarProjectsState } from "../../shared/sidebar-projects";
 import type { TerminalOperation } from "../../shared/terminal-types";
 import { isApprovalSelect } from "../../shared/tool-approval";
+import { isIssuedWslSessionRef, isWslSessionRef } from "../../shared/wsl-session-ref";
 import { branchEvidence, branchFacts, landingFacts, mergeBranch, removeSafeWorktree } from "../agent-control/branches";
 import { type AnswerStep, hostedAnswerActor, recordWorkAnswer, TargetAnswer } from "../agent-control/target-answer";
 import { AtomicSaver } from "../atomic-file";
@@ -436,6 +437,7 @@ export interface HostServicesDeps {
 	peerTabBackend?: () => IpcAgentBackendId | undefined;
 	/** This computer's device name (Settings › Devices), for prompts typed on it. */
 	hostName: () => string;
+	ownerDevice?: () => string;
 	sessionIndex: Pick<
 		SessionIndex,
 		| "list"
@@ -448,7 +450,19 @@ export interface HostServicesDeps {
 		| "sessionsDir"
 		| "readMessages"
 	> &
-		Partial<Pick<SessionIndex, "pace" | "heldSessionsChanged" | "orphanedBotFolders" | "listKnown">>;
+		Partial<
+			Pick<
+				SessionIndex,
+				| "pace"
+				| "heldSessionsChanged"
+				| "orphanedBotFolders"
+				| "listKnown"
+				| "ownerCatalog"
+				| "nativeResume"
+				| "visibleInScope"
+				| "editNativeJournal"
+			>
+		>;
 	/** Session files this computer's user hid from agents (Sidebar › Hide from other agents); a device's agent never reads them. */
 	agentHidden?: () => ReadonlySet<string>;
 	sessionMoved?: (from: string, to: string) => void;
@@ -483,7 +497,7 @@ export interface HostServicesDeps {
 		| "notePrompted"
 		| "beginMove"
 	> &
-		Partial<Pick<SidecarPool, "targetAnswer" | "beginPendingStart" | "sidecarOf">> & {
+		Partial<Pick<SidecarPool, "targetAnswer" | "beginPendingStart" | "sidecarOf" | "ownerLanes">> & {
 			/** Counts the tabs a device runs here among those waiting on one provider (model-wait-count.ts). */
 			modelWait?: Pick<ModelWaitTracker, "observe" | "forget" | "snapshot">;
 		};
@@ -543,6 +557,7 @@ interface HostTab extends RunTracking {
 	/** The tab's id for this computer's resume coordinator; kept when a relaunched device re-keys the tab. */
 	resumeId: string;
 	sidecar: SidecarLike;
+	catalogStarted?: true;
 	turnSerial: number;
 	finishedTurn: boolean;
 	/** Prompts submitted while idle that have not reached `agent_start` yet; tracks preparing vs dispatched and optional RPC id. */
@@ -689,7 +704,12 @@ const SessionPath = z.string().endsWith(".jsonl");
  * session id of a tab on another backend (`direct:…`, a Claude Code or Codex id; `isNativeSessionId`), which `#open`
  * takes only for a tab of this computer that holds it, never to start one.
  */
-const OpenSessionRef = z.string().refine(isSessionRef, "valid session path or native session id required");
+const OpenSessionRef = z
+	.string()
+	.refine(
+		value => (isWslSessionRef(value) ? isIssuedWslSessionRef(value) : isSessionRef(value)),
+		"valid owner session reference required",
+	);
 const DeletableSessionPath = z
 	.string()
 	.refine(isDeletableSessionPath, "valid session path or native session id required");
@@ -734,6 +754,8 @@ const OpenParams = z
 		kind: z.enum(["agent", "chat"]).optional(),
 		fresh: z.boolean().optional(),
 		sessionPath: OpenSessionRef.optional(),
+		ownerDeviceId: z.string().optional(),
+		sessionRef: OpenSessionRef.optional(),
 		backend: PinnedBackend,
 		resumeHandle: z.unknown().optional(),
 		// A tab of another backend's name typed before its first message (the device's saved layout keeps it).
@@ -792,11 +814,11 @@ const SessionsListParams = z.object({
 	scope: Scope,
 	cwd: AbsolutePath.optional(),
 	versioned: z.literal(true).optional(),
+	page: z.object({ offset: z.number().int().nonnegative(), version: z.string().optional() }).optional(),
 	/** An agent's listing (`agent-session-list.ts`): the rows the user hid from agents here come emptied and marked. */
 	forAgents: z.literal(true).optional(),
 });
 const SessionsSearchParams = z.object({ query: z.string(), scope: Scope, cwd: AbsolutePath.optional() });
-const SessionPathParams = z.object({ sessionPath: SessionPath });
 const DeletableSessionPathParams = z.object({ sessionPath: DeletableSessionPath });
 const DeleteSessionParams = DeletableSessionPathParams.extend({
 	backend: z.unknown().optional(),
@@ -1030,9 +1052,85 @@ export class LocalHostServices implements HostServices {
 	 * verdict), numbered: a change goes to every device as what changed (`slimSessionLists`), or as a bare
 	 * `sessions.changed` to a device that reads the whole list again.
 	 */
-	readonly #deviceList = new SessionListShare(async () =>
-		this.#decorated(await this.#deps.sessionIndex.list("global")),
-	);
+	readonly #refs = new WeakMap<SidecarLike, { ownerRef: string; stamp: number; file?: string }>();
+	onOwnerListChange: SessionListShare["onChange"] = null;
+	readonly #deviceList = new SessionListShare(async () => {
+		const { sessionIndex, ownerDevice } = this.#deps;
+		if (!ownerDevice || !sessionIndex.ownerCatalog) return this.#decorated(await sessionIndex.list("global"));
+		const catalog = await sessionIndex.ownerCatalog(
+			ownerDevice(),
+			this.#lanes().map(({ lane }) => lane),
+		);
+		return { ...catalog, sessions: this.#decorated(catalog.sessions) };
+	});
+
+	ownerSessions() {
+		return this.#deviceList.current();
+	}
+
+	// Serialize owner lookups and claims across desktop, phone and paired RPC, including aliases
+	// of the same journal. This protects the gap while resolving its local resume proof.
+	#catalogClaim: Promise<void> = Promise.resolve();
+	claimCatalog<T>(claim: () => Promise<T>): Promise<T> {
+		const result = this.#catalogClaim.then(claim);
+		this.#catalogClaim = result.then(
+			() => {},
+			() => {},
+		);
+		return result;
+	}
+
+	#identity(sidecar: SidecarLike, file?: string) {
+		let identity = this.#refs.get(sidecar);
+		if (!identity || (identity.file && identity.file !== file && !identity.file.startsWith("momo-pending-"))) {
+			identity = { ownerRef: `momo-live:${randomUUID()}`, stamp: Date.now() };
+			this.#refs.set(sidecar, identity);
+		}
+		identity.file = file;
+		return { ownerRef: identity.ownerRef, stamp: identity.stamp };
+	}
+
+	#lanes() {
+		const local = (this.#deps.localTabs.ownerLanes?.() ?? []).flatMap(fact => {
+			const sidecar = this.#deps.localTabs.sidecarOf?.(fact.tabId);
+			return sidecar
+				? [
+						{
+							local: fact.tabId,
+							hosted: undefined as HostTab | undefined,
+							lane: { ...fact, ...this.#identity(sidecar, fact.sessionPath) },
+						},
+					]
+				: [];
+		});
+		const hosted = [...this.#tabs.values()]
+			.filter(tab => !tab.viewing && !tab.itemTab && tab.catalogStarted)
+			.map(tab => ({
+				local: undefined,
+				hosted: tab,
+				lane: {
+					...this.#identity(tab.sidecar, tab.sessionFile),
+					tabId: tab.resumeId,
+					sessionPath: tab.sessionFile,
+					cwd: tab.sidecar.cwd,
+					kind: tab.sidecar.kind,
+					backend: tab.sidecar.backend,
+					title: tab.title ?? undefined,
+					status: tab.run.running ? "running" : tab.sidecar.status,
+				},
+			}));
+		return [...local, ...hosted];
+	}
+
+	async catalogLane(ref: string) {
+		this.#deviceList.stale();
+		const catalog = await this.ownerSessions();
+		const row = catalog.sessions.find(row => row.sessionRef === ref || row.path === ref);
+		if (!row) throw codedError("session_not_open", "This session has ended.");
+		const owner = this.#lanes().find(item => item.lane.ownerRef === row.liveRef);
+		if (!owner && row.path.startsWith("momo-live:")) throw codedError("session_not_open", "This session has ended.");
+		return { owner, path: row.path, cwd: row.cwd, kind: row.kind ?? ("agent" as const) };
+	}
 	#remoteOpenedTimer: NodeJS.Timeout | undefined;
 	#quota: PeerQuota | null = null;
 	#memory: HostMemory | null = null;
@@ -1060,8 +1158,10 @@ export class LocalHostServices implements HostServices {
 		this.#graceMs = deps.graceMs ?? HOST_TAB_GRACE_MS;
 		this.#kept = deps.keptCallsFile ? new KeptCalls(deps.keptCallsFile) : null;
 		this.#deviceList.onChange = delta => {
+			this.onOwnerListChange?.(delta);
+			const slim = delta && Buffer.byteLength(JSON.stringify(delta)) <= 1024 * 1024 ? delta : null;
 			for (const conn of this.#conns)
-				emitSafely(conn, SESSIONS_CHANGED_EVENT, delta && conn.slim?.sessionLists === true ? delta : null);
+				emitSafely(conn, SESSIONS_CHANGED_EVENT, slim && conn.slim?.sessionLists === true ? slim : null);
 		};
 	}
 
@@ -1375,6 +1475,7 @@ export class LocalHostServices implements HostServices {
 
 	/** This computer's summaries changed: every connected device hears what changed (`host.summaries`). */
 	summariesChanged(delta: SummaryDelta): void {
+		if (this.#deps.ownerDevice) this.sessionsChanged();
 		for (const conn of this.#conns) emitSafely(conn, SUMMARIES_EVENT, delta);
 	}
 
@@ -1465,7 +1566,9 @@ export class LocalHostServices implements HostServices {
 	 * window's sidecar (hosted-view.ts), so one omp serves both. Null when no tab here holds the session.
 	 */
 	viewSession(sessionPath: string): HostedTabView | null {
-		const tab = this.#runner(sessionPath);
+		const tab = sessionPath.startsWith("momo-live:")
+			? this.#lanes().find(item => item.lane.ownerRef === sessionPath)?.hosted
+			: this.#runner(sessionPath);
 		if (!tab) return null;
 		const view: HostedTabView = new HostedTabView({
 			sidecar: tab.sidecar,
@@ -1728,7 +1831,11 @@ export class LocalHostServices implements HostServices {
 			case "tab.open": {
 				const open = parse(OpenParams, method, params);
 				if (ItemTab.safeParse(open.rtab).success) throw codedError("unsupported", "Use the managed open protocol.");
-				return this.#open(peer, open, conn);
+				return open.sessionRef ||
+					open.sessionPath?.startsWith("momo-journal:") ||
+					open.sessionPath?.startsWith("momo-live:")
+					? this.claimCatalog(() => this.#open(peer, open, conn))
+					: this.#open(peer, open, conn);
 			}
 			case "tab.start": {
 				const tab = this.#tab(peer, parse(RtabParams, method, params).rtab);
@@ -1875,7 +1982,7 @@ export class LocalHostServices implements HostServices {
 				return null;
 			}
 			case "sessions.list": {
-				const { scope, cwd, versioned, forAgents } = parse(SessionsListParams, method, params);
+				const { scope, cwd, versioned, forAgents, page } = parse(SessionsListParams, method, params);
 				if (forAgents) {
 					// Never the shared list's snapshot: an agent's read must not stand for what the devices last heard. While the
 					// index has read nothing it says so (`ready: false`) instead of an empty list that would vouch for nothing.
@@ -1892,11 +1999,29 @@ export class LocalHostServices implements HostServices {
 				}
 				// One folder's rows: decorated, but the shared list's snapshot stays what that list last said, or a change
 				// read here first would never reach the devices holding the shared list.
-				if (scope === "local") return this.#decorated(await this.#deps.sessionIndex.list(scope, cwd), false);
+				if (scope === "local") {
+					if (this.#deps.ownerDevice && this.#deps.sessionIndex.visibleInScope)
+						return this.#deps.sessionIndex.visibleInScope((await this.ownerSessions()).sessions, scope, cwd);
+					return this.#decorated(await this.#deps.sessionIndex.list(scope, cwd), false);
+				}
 				// Each read decorates the index's copy again (a tab here taking a session moves no journal) and keeps the
 				// version while nothing changed.
-				this.#deviceList.stale();
+				if (!this.#deps.ownerDevice) this.#deviceList.stale();
 				const list = await this.#deviceList.current();
+				if (versioned && page) {
+					const offset = page.version === list.version ? page.offset : 0;
+					const sessions: SessionInfo[] = [];
+					let bytes = 0;
+					for (let i = offset; i < list.sessions.length; i++) {
+						const size = Buffer.byteLength(JSON.stringify(list.sessions[i]));
+						if (size > 1024 * 1024) throw codedError("remote_blocked", "Session metadata exceeds the page size.");
+						if (sessions.length && size + bytes > 1024 * 1024) break;
+						sessions.push(list.sessions[i]!);
+						bytes += size;
+					}
+					const next = offset + sessions.length;
+					return { ...list, sessions, offset, ...(next < list.sessions.length && { next }) };
+				}
 				return versioned ? list : list.sessions;
 			}
 			case "sessions.search": {
@@ -1911,12 +2036,17 @@ export class LocalHostServices implements HostServices {
 			}
 			case "sessions.messages": {
 				// The stock worker sends picture references so a stored transcript fits the link's frame cap.
-				const { sessionPath } = parse(SessionRefParams, method, params);
-				if (isNativeSessionId(sessionPath))
+				const request = parse(SessionRefParams, method, params);
+				const sessionPath = request.sessionPath.startsWith("momo-live:")
+					? (await this.catalogLane(request.sessionPath)).path
+					: request.sessionPath;
+				if (isNativeSessionId(sessionPath) && !sessionPath.startsWith("momo-journal:"))
 					throw codedError("native_session_unsupported", "Another agent's session has no stored transcript here");
 				if (this.#deps.agentHidden?.().has(sessionPath))
 					throw codedError("session_hidden", "The user hid that session from agents.");
-				return this.#deps.sessionIndex.readMessages(sessionPath, true);
+				return sessionPath.startsWith("momo-journal:")
+					? this.#deps.sessionIndex.readMessages(sessionPath, true, [...(this.#deps.agentHidden?.() ?? [])])
+					: this.#deps.sessionIndex.readMessages(sessionPath, true);
 			}
 			case "sessions.pace": {
 				const { sessionPath } = parse(SessionRefParams, method, params);
@@ -1977,6 +2107,10 @@ export class LocalHostServices implements HostServices {
 					backend !== undefined || resumeHandle !== undefined
 						? ({ backend, resumeHandle } as NativeSessionDeleteTarget)
 						: undefined;
+				if (sessionPath.startsWith("momo-journal:")) {
+					await this.deleteCatalog(sessionPath, (id, target) => this.#deleteSession(peer, id, target));
+					return null;
+				}
 				return this.#deleteSession(peer, sessionPath, nativeTarget);
 			}
 			case "sessions.stop":
@@ -2446,6 +2580,7 @@ export class LocalHostServices implements HostServices {
 		this.#windowHeldChanged(windows);
 		const held = this.#heldSessions(windows);
 		this.#deps.sessionIndex.heldSessionsChanged?.(held);
+		if (this.#deps.ownerDevice) this.sessionsChanged();
 		if (this.#listingSnapshot === undefined) return;
 		const snapshot = listingSignature(this.#deps.sessionOpeners?.() ?? new Map(), held);
 		if (snapshot === this.#listingSnapshot) return;
@@ -3067,11 +3202,27 @@ export class LocalHostServices implements HostServices {
 		conn: HostConnection,
 		attempt = 0,
 	): Promise<TabOpenResult> {
+		if (params.sessionRef !== undefined) {
+			if (
+				!params.ownerDeviceId ||
+				params.ownerDeviceId !== this.#deps.ownerDevice?.() ||
+				(params.sessionPath !== undefined && params.sessionRef !== params.sessionPath)
+			)
+				throw codedError("remote_blocked", "The session belongs to another computer.");
+			params = { ...params, sessionPath: params.sessionRef };
+		}
 		this.#checkOpenSession(params.sessionPath);
 		const key = this.#key(peer.deviceId, params.rtab);
 		const managed = ItemTab.safeParse(params.rtab).success;
 		const pinned = this.#pinnedBackend(key, params.backend);
 		if (managed) {
+			if (
+				params.sessionRef ||
+				(params.sessionPath && isWslSessionRef(params.sessionPath)) ||
+				params.sessionPath?.startsWith("momo-live:") ||
+				params.sessionPath?.startsWith("momo-journal:")
+			)
+				throw codedError("remote_blocked", "Managed workers use their bound session.");
 			const opens = this.#opening.get(key) ?? new Set<{ sessionPath?: string }>();
 			opens.add(params);
 			this.#opening.set(key, opens);
@@ -3145,7 +3296,39 @@ export class LocalHostServices implements HostServices {
 			this.#syncHostWait(existing);
 			return { cwd: existing.sidecar.cwd, kind: existing.sidecar.kind, attached };
 		}
-		const holder = params.sessionPath ? this.#holderView(peer, params.sessionPath) : null;
+		const selection =
+			params.sessionPath &&
+			(params.sessionRef !== undefined ||
+				params.sessionPath.startsWith("momo-live:") ||
+				params.sessionPath.startsWith("momo-journal:") ||
+				isWslSessionRef(params.sessionPath))
+				? await this.catalogLane(params.sessionPath)
+				: undefined;
+		const catalogLane = selection?.owner;
+		if (selection && !catalogLane)
+			params = {
+				...params,
+				sessionPath: selection.path,
+				sessionRef: undefined,
+				cwd: selection.cwd,
+				kind: selection.kind,
+			};
+		const holder = catalogLane?.hosted
+			? { sidecar: this.#viewTab(catalogLane.hosted, peer), of: catalogLane.hosted }
+			: catalogLane?.local
+				? {
+						sidecar: this.#deps.localTabs.viewForDevice(
+							params.sessionPath!,
+							peer,
+							this.#deps.hostName(),
+							catalogLane.local,
+						)!,
+						of: "window" as const,
+					}
+				: params.sessionPath
+					? this.#holderView(peer, params.sessionPath)
+					: null;
+		if (catalogLane && !holder?.sidecar) throw codedError("session_not_open", "This session has ended.");
 		if (holder && params.sessionPath) {
 			const view = holder.sidecar;
 			if (managed) {
@@ -3174,8 +3357,26 @@ export class LocalHostServices implements HostServices {
 		// one it closed for this device continues on the backend, account and model it ran on, and one the device names
 		// with its backend's own resume handle continues on that backend. Any other has no file to read its folder or
 		// kind from, and a fresh session in its place would lose the conversation the device shows.
-		const restore =
-			params.sessionPath && !params.sessionPath.endsWith(".jsonl")
+		const journal =
+			!managed && params.sessionPath?.startsWith("momo-journal:")
+				? await this.#deps.sessionIndex.nativeResume?.(params.sessionPath)
+				: undefined;
+		if (journal)
+			params = {
+				...params,
+				sessionRef: undefined,
+				sessionPath: journal.resumeHandle.nativeId,
+				backend: journal.backend,
+				resumeHandle: journal.resumeHandle,
+			};
+		const restore = journal
+			? {
+					...journal,
+					cwd: journal.resumeHandle.cwd,
+					accountId: journal.resumeHandle.metadata.accountId,
+					kind: params.kind ?? "agent",
+				}
+			: params.sessionPath && !params.sessionPath.endsWith(".jsonl") && !isWslSessionRef(params.sessionPath)
 				? this.#nativeRestore(peer, params.sessionPath, params, managed)
 				: undefined;
 		if (!restore?.cwd && !params.cwd) throw codedError("no_workspace", "No workspace");
@@ -3228,7 +3429,7 @@ export class LocalHostServices implements HostServices {
 		// A concurrent open for the same rtab, or for the same session under another rtab, may have
 		// finished while this one awaited: take that tab (or its refusal) instead of a second omp.
 		const raced = this.#tabs.get(key);
-		if (raced || (params.sessionPath && this.#holder(params.sessionPath))) {
+		if (raced || (!journal && params.sessionPath && this.#holder(params.sessionPath))) {
 			if (attempt >= 3) {
 				const existing = raced ?? (params.sessionPath ? this.#holder(params.sessionPath) : undefined);
 				if (existing) throw heldBy(existing);
@@ -3481,7 +3682,13 @@ export class LocalHostServices implements HostServices {
 		if (file === undefined) return;
 		const ompOf = (entry: HostTab) => (typeof entry.viewing === "object" ? entry.viewing : entry);
 		for (const [key, other] of this.#tabs) {
-			if (other === tab || other.sessionFile !== file || ompOf(other) === ompOf(tab)) continue;
+			if (
+				other === tab ||
+				other.sessionFile !== file ||
+				!ipcBackendsEqual(other.sidecar.backend ?? { kind: "omp" }, tab.sidecar.backend ?? { kind: "omp" }) ||
+				ompOf(other) === ompOf(tab)
+			)
+				continue;
 			const loser = runBusy(other.run) && !runBusy(tab.run) ? tab : other;
 			this.#emit(loser, "status", this.#goneStatus(loser, "This session is open in another tab on the host"));
 			this.#closeTab(loser === tab ? this.#key(tab.peerId, tab.rtab) : key);
@@ -3519,6 +3726,7 @@ export class LocalHostServices implements HostServices {
 			finishedTurn: true,
 			conn,
 			resumeSessionPath: sessionPath,
+			...(sessionPath && !view ? { catalogStarted: true as const } : {}),
 			sessionFile: sessionPath,
 			formerRtabs: [],
 			graceTimer: undefined,
@@ -3716,6 +3924,10 @@ export class LocalHostServices implements HostServices {
 				let news = false;
 				for (const [index, event] of events.entries()) {
 					if (event.type === "agent_start") {
+						if (!tab.catalogStarted) {
+							tab.catalogStarted = true;
+							this.sessionsChanged();
+						}
 						tab.finishedTurn = false;
 						// Several prompts already dispatched while idle may coalesce into this one start;
 						// sibling prompts still in async preparation stay protected.
@@ -4481,7 +4693,48 @@ export class LocalHostServices implements HostServices {
 	 * Rename a session of this computer, asked by a device or by this computer's own windows: a device tab holding it
 	 * here is its first live owner, then this computer's tabs, else the file.
 	 */
+	async deleteCatalog(
+		ref: string,
+		remove: (id: string, target: NativeSessionDeleteTarget) => Promise<unknown>,
+	): Promise<void> {
+		await this.claimCatalog(async () => {
+			const { owner, path } = await this.catalogLane(ref);
+			if (owner) {
+				const sidecar =
+					owner.hosted?.sidecar ?? (owner.local ? this.#deps.localTabs.sidecarOf?.(owner.local) : undefined);
+				const id = owner.lane.sessionPath;
+				if (!id || !sidecar?.backend || !sidecar.resumeHandle)
+					throw codedError("session_running", "Close the active session before deleting its journal.");
+				await remove(id, { backend: sidecar.backend, resumeHandle: sidecar.resumeHandle });
+			} else {
+				if (!path.startsWith("momo-journal:") || !this.#deps.sessionIndex.editNativeJournal)
+					throw codedError("session_not_open", "The journal is unavailable.");
+				await this.#deps.sessionIndex.editNativeJournal(path, { op: "delete" });
+			}
+			this.sessionsChanged();
+		});
+	}
+
 	async renameSession(sessionPath: string, name: string): Promise<null> {
+		if (sessionPath.startsWith("momo-journal:") || sessionPath.startsWith("momo-live:")) {
+			await this.claimCatalog(async () => {
+				const { owner, path } = await this.catalogLane(sessionPath);
+				if (owner) {
+					const sidecar =
+						owner.hosted?.sidecar ?? (owner.local ? this.#deps.localTabs.sidecarOf?.(owner.local) : undefined);
+					await renameSession(this.#deps.localTabs, owner.lane.sessionPath ?? sessionPath, name, {
+						otherOwner: () => sidecar?.rpcClient ?? null,
+						renameStored: async () => {
+							throw codedError("session_not_open", "The owner has closed.");
+						},
+					});
+				} else if (path.startsWith("momo-journal:") && this.#deps.sessionIndex.editNativeJournal) {
+					await this.#deps.sessionIndex.editNativeJournal(path, { op: "rename", title: name });
+				} else await this.#deps.renameStoredSession(path, name);
+				this.sessionsChanged();
+			});
+			return null;
+		}
 		await renameSession(this.#deps.localTabs, sessionPath, name, {
 			renameStored: name => this.#deps.renameStoredSession(sessionPath, name),
 			otherOwner: () => {

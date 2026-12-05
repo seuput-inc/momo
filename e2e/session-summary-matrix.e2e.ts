@@ -11,9 +11,10 @@
  */
 import { execFileSync } from "node:child_process";
 import * as fs from "node:fs/promises";
+import { createServer } from "node:http";
 import * as os from "node:os";
 import * as path from "node:path";
-import { chromium, devices, expect, type Page, test } from "@playwright/test";
+import { type Browser, chromium, devices, expect, type Page, test } from "@playwright/test";
 import { phonePaired, ServeProxy, serveSites } from "./fixture/phone-serve";
 import { captureTo, controlToolCaller, cssString, exitApp, fixtureSessionPid } from "./harness";
 import {
@@ -25,6 +26,7 @@ import {
 	openHostFolder,
 	REMOTE_LOGIN,
 	type RemoteInstance,
+	type RemoteProfile,
 } from "./remote-harness";
 
 const CAPTURES = process.env.OMP_GUI_SUMMARY_MATRIX;
@@ -101,6 +103,28 @@ function toolCount(text: string, needle: string): number {
 	return Number(/(\d+) subagent\(s\) running/.exec(block)?.[1] ?? 0);
 }
 
+async function pairPhone(a: Page, profile: RemoteProfile, browser: Browser) {
+	await a.evaluate(() => window.omp.mobileWeb.command({ action: "enable" }));
+	await expect
+		.poll(() => a.evaluate(async () => (await window.omp.mobileWeb.getState()).phase), { timeout: 60_000 })
+		.toBe("ready");
+	await expect.poll(() => serveSites(profile.tailscale).length, { timeout: 30_000 }).toBeGreaterThan(0);
+	const site = serveSites(profile.tailscale).at(-1);
+	if (!site) throw new Error("A's Mobile web published no serve handler");
+	const proxy = await ServeProxy.start(site, REMOTE_LOGIN);
+	try {
+		const phoneContext = await browser.newContext({ ...devices["Pixel 8"] });
+		const phone = await phoneContext.newPage();
+		await phone.goto(`${proxy.url}/`, { timeout: 60_000 });
+		await phonePaired(phone);
+
+		return { proxy, phone };
+	} catch (error) {
+		await proxy.close();
+		throw error;
+	}
+}
+
 test("a session's row says the same on this computer, a paired computer and the phone", async () => {
 	test.setTimeout(2_400_000);
 	const parent = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-summary-matrix-")));
@@ -127,18 +151,9 @@ test("a session's row says the same on this computer, a paired computer and the 
 		const linkState = async () => (await b.evaluate(() => window.omp.remote.getState())).hosts[0]?.state;
 		await expect.poll(linkState, { timeout: 30_000 }).toBe("online");
 
-		await a.evaluate(() => window.omp.mobileWeb.command({ action: "enable" }));
-		await expect
-			.poll(() => a.evaluate(async () => (await window.omp.mobileWeb.getState()).phase), { timeout: 60_000 })
-			.toBe("ready");
-		await expect.poll(() => serveSites(hostProfile.tailscale).length, { timeout: 30_000 }).toBeGreaterThan(0);
-		const site = serveSites(hostProfile.tailscale).at(-1);
-		if (!site) throw new Error("A's Mobile web published no serve handler");
-		proxy = await ServeProxy.start(site, REMOTE_LOGIN);
-		const phoneContext = await browser.newContext({ ...devices["Pixel 8"] });
-		const phone = await phoneContext.newPage();
-		await phone.goto(`${proxy.url}/`, { timeout: 60_000 });
-		await phonePaired(phone);
+		const paired = await pairPhone(a, hostProfile, browser);
+		proxy = paired.proxy;
+		const { phone } = paired;
 
 		const drawerOf = (page: Page) => page.locator("[data-drawer] .omp-session-sidebar");
 		/** Every folded project of `scope` opens: a folded group's rows are not in the page. */
@@ -184,6 +199,157 @@ test("a session's row says the same on this computer, a paired computer and the 
 				},
 			},
 		];
+		await test.step("a direct API owner is visible before the first peer attaches and reopens its saved journal", async () => {
+			let nextReply = 0;
+			const server = createServer((req, res) => {
+				req.resume();
+				if (req.method === "GET" && req.url === "/v1/models") {
+					res.setHeader("content-type", "application/json");
+					res.end(
+						JSON.stringify({ object: "list", data: [{ id: "fixture", object: "model", owned_by: "fixture" }] }),
+					);
+				} else if (req.method === "POST" && req.url === "/v1/chat/completions") {
+					const id = `fixture-${++nextReply}`;
+					res.writeHead(200, { "content-type": "text/event-stream" });
+					for (const [delta, finish_reason] of [
+						[{ role: "assistant", content: "Fixture response" }, null],
+						[{}, "stop"],
+					]) {
+						res.write(
+							`data: ${JSON.stringify({ id, object: "chat.completion.chunk", model: "fixture", choices: [{ index: 0, delta, finish_reason }] })}\n\n`,
+						);
+					}
+					res.end("data: [DONE]\n\n");
+				} else {
+					res.writeHead(404);
+					res.end();
+				}
+			});
+			await new Promise<void>((resolve, reject) => server.once("error", reject).listen(0, "127.0.0.1", resolve));
+			try {
+				const address = server.address();
+				if (!address || typeof address === "string") throw new Error("Fixture has no TCP address");
+				const tab = await a.evaluate(
+					async ({ port, cwd }) => {
+						const accounts = window.omp.accounts;
+						const added = await accounts.addApi({
+							backend: { kind: "direct_api", provider: "open_ai_compatible" },
+							label: "Catalog fixture",
+							apiKey: "",
+							customBaseUrl: `http://127.0.0.1:${port}/v1`,
+						});
+						if (!added.ok || !added.account) throw new Error("Fixture account unavailable");
+						await accounts.verify({ id: added.account.id, modelsOnly: true });
+						const created = await window.omp.tabs.spawn({ kind: "agent", cwd });
+						if (!created?.tabId) throw new Error("Missing owner tab");
+						const selection = await window.omp.tabs.setSelection({
+							tabId: created.tabId,
+							accountId: added.account.id,
+							modelId: "fixture",
+						});
+						if (!selection.ok) throw new Error("Fixture model unavailable");
+						return created.tabId;
+					},
+					{ port: address.port, cwd: hostProfile.project },
+				);
+				await runCommand(a, tab, { type: "prompt", message: "Fixture input" });
+				const live = () =>
+					a.evaluate(
+						async tab =>
+							(await window.omp.sessions.listShared()).sessions.find(
+								r => r.ownerTabId === tab && r.catalogHistory && r.heldOnHost,
+							),
+						tab,
+					);
+				await expect.poll(async () => !!(await live()), { timeout: 30_000 }).toBe(true);
+				const row = await live();
+				if (!row?.sessionRef) throw new Error("Missing owner reference");
+				for (const [page, device] of [
+					[b, deviceId],
+					[phone, undefined],
+				] as const) {
+					await expect
+						.poll(
+							() =>
+								page.evaluate(
+									async ({ ref, device }) =>
+										(await window.omp.sessions.listShared(device)).sessions.filter(
+											r => r.sessionRef === ref && r.heldOnHost,
+										).length,
+									{ ref: row.sessionRef, device },
+								),
+							{ timeout: 30_000 },
+						)
+						.toBe(1);
+				}
+				const paired = surfaces.find(surface => surface.name === "B")!;
+				await expect(async () => {
+					await paired.prepare();
+					await expect(b.locator(`${paired.scope} [data-device-session=${cssString(row.path)}]`)).toBeVisible({
+						timeout: 1000,
+					});
+				}).toPass({ timeout: 30_000 });
+				await b.locator(`${paired.scope} [data-device-session=${cssString(row.path)}]`).click();
+				const focused = () =>
+					b.evaluate(
+						async device => (await window.omp.tabs.list()).find(t => t.device === device && t.active)?.tabId,
+						deviceId,
+					);
+				await expect.poll(focused, { timeout: 30_000 }).toBeTruthy();
+				const view = await focused();
+				if (!view) throw new Error("Missing paired view");
+				await runCommand(b, view, { type: "prompt", message: "Second fixture input" });
+				// The automatic title uses the same endpoint in a separate session. Count only replies in this owner's journal.
+				await expect
+					.poll(
+						() =>
+							a.evaluate(
+								async path =>
+									(await window.omp.sessions.messages(path)).filter(m => m.role === "assistant").length,
+								row.path,
+							),
+						{ timeout: 30_000 },
+					)
+					.toBe(2);
+				await b.evaluate(id => window.omp.tabs.close(id), view);
+				await a.evaluate(id => window.omp.tabs.close(id), tab);
+				await expect
+					.poll(
+						() =>
+							b.evaluate(
+								async ({ device, ref }) =>
+									(await window.omp.sessions.listShared(device)).sessions.find(r => r.sessionRef === ref)
+										?.heldOnHost === true,
+								{ device: deviceId, ref: row.sessionRef },
+							),
+						{ timeout: 30_000 },
+					)
+					.toBe(false);
+				const reopened = await b.evaluate(
+					async ({ device, ref, cwd }) =>
+						(await window.omp.tabs.spawn({ device, sessionPath: ref, cwd, kind: "agent" }))?.tabId,
+					{ device: deviceId, ref: row.sessionRef, cwd: hostProfile.project },
+				);
+				if (!reopened) throw new Error("Saved native journal did not reopen");
+				await runCommand(b, reopened, { type: "prompt", message: "Third fixture input" });
+				await expect
+					.poll(
+						() =>
+							phone.evaluate(
+								async path =>
+									(await window.omp.sessions.messages(path)).filter(m => m.role === "assistant").length,
+								row.path,
+							),
+						{ timeout: 30_000 },
+					)
+					.toBe(3);
+				await b.evaluate(id => window.omp.tabs.close(id), reopened);
+			} finally {
+				server.closeAllConnections();
+				await new Promise<void>(resolve => server.close(() => resolve()));
+			}
+		});
+
 		const surfaceB = surfaces[1] as Surface;
 		const surfacePhone = surfaces[2] as Surface;
 
@@ -705,12 +871,115 @@ test("a session's row says the same on this computer, a paired computer and the 
 				.map(outcome => `case ${outcome.id} ${outcome.surface}: ${outcome.what}: ${outcome.detail}`),
 			"failing cells",
 		).toEqual([]);
-		await phoneContext.close();
 	} finally {
 		await proxy?.close();
 		await link?.close();
 		await browser.close();
 		for (const instance of [client, host]) if (instance) await exitApp(instance.app);
 		await fs.rm(parent, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+	}
+});
+
+test("a paired computer and its phone read the owner's closed native journal while omp is unavailable", async () => {
+	test.setTimeout(240_000);
+	const parent = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "momo-native-history-")));
+	let host: RemoteInstance | undefined;
+	let viewer: RemoteInstance | undefined;
+	let proxy: ServeProxy | undefined;
+	const browser = await chromium.launch();
+	try {
+		const hostProfile = await makeRemoteProfile(parent, "a", {
+			language: "en",
+			theme: "light",
+			env: {
+				OMP_GUI_OMP: path.join(parent, "unavailable-omp"),
+				OMP_GUI_TEST_INSTALLER: path.join(parent, "unavailable-installer"),
+				OMP_GUI_TEST_DOWNLOAD: "http://127.0.0.1:1/unavailable",
+			},
+		});
+		const viewerProfile = await makeRemoteProfile(parent, "b", {
+			language: "en",
+			theme: "light",
+			port: hostProfile.port,
+		});
+		host = await launchRemote(hostProfile, { ready: false });
+		viewer = await launchRemote(viewerProfile);
+		const a = host.page;
+		const b = viewer.page;
+		const deviceId = await connectHost(a, b, "PC-A");
+		const paired = await pairPhone(b, viewerProfile, browser);
+		proxy = paired.proxy;
+		const { phone } = paired;
+		await test.step("an account-unverified native journal appears on the owner, paired computer and phone", async () => {
+			const id = "d7d655de-637d-479f-8bb3-0ed1ca7d53ed";
+			const ref = `momo-journal:anthropic:${id}`;
+			const dir = path.join(hostProfile.desktop, "agent-journals");
+			await fs.mkdir(dir, { recursive: true });
+			const file = path.join(dir, `${id}.jsonl`);
+			const header = {
+				type: "header",
+				version: 1,
+				journalId: id,
+				backend: { kind: "direct_api", provider: "anthropic" },
+				cwd: hostProfile.project,
+				createdAtMs: 1,
+				metadata: { sessionTitle: "Catalog fixture" },
+			};
+			await fs.writeFile(file, `${JSON.stringify(header)}\n`);
+			await fs.appendFile(
+				file,
+				`${JSON.stringify({
+					type: "message",
+					seq: 1,
+					timestamp_ms: 2,
+					message: { role: "user", content: "Synthetic fixture" },
+				})}\n`,
+			);
+			try {
+				for (const [page, device] of [
+					[a, undefined],
+					[b, deviceId],
+					[phone, deviceId],
+				] as const) {
+					await expect
+						.poll(
+							() =>
+								page.evaluate(
+									async ({ device, ref }) => {
+										const list = await window.omp.sessions.listShared(device);
+										const matches = list.sessions.filter(row => row.path === ref);
+										return {
+											total: matches.length,
+											readOnly: matches[0]?.historyOnly,
+											sources: list.sources,
+											body: JSON.stringify(matches).includes("Synthetic fixture"),
+										};
+									},
+									{ device, ref },
+								),
+							{ timeout: 30_000 },
+						)
+						.toEqual({
+							total: 1,
+							readOnly: true,
+							sources: { native: true, live: true, stock: false },
+							body: false,
+						});
+					expect(
+						await page.evaluate(
+							async ({ device, ref }) => (await window.omp.sessions.messages(ref, device)).map(msg => msg.role),
+							{ device, ref },
+						),
+					).toEqual(["user"]);
+				}
+			} finally {
+				await fs.unlink(file);
+			}
+		});
+	} finally {
+		await proxy?.close();
+		await browser.close();
+		for (const app of [viewer, host]) if (app) await exitApp(app.app);
+		await fs.rm(parent, { recursive: true, force: true });
 	}
 });

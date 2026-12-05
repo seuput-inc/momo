@@ -22,6 +22,7 @@ export const VIEW_SHEETS = ["jobs", "logs", "tree", "work"] as const;
 export type ViewSheetId = (typeof VIEW_SHEETS)[number];
 /** A stored session whose folder is gone, as main's `folder-missing` refusal names it: what the missing-folder sheet shows. */
 export interface MissingFolderRequest {
+	historyOnly?: boolean;
 	sessionPath: string;
 	/** Paired host deviceId the session lives on; absent = this computer. */
 	device?: string;

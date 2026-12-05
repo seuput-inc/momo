@@ -11,10 +11,15 @@ import { join, resolve } from "node:path";
 import { z } from "zod";
 import { isWithinSessionsRoot } from "../../resources/gui-bridge/stock-helper/session-path";
 import { codedError } from "../shared/ipc-error-codes";
-import type { SessionContentMatch, SessionInfo, SessionKind } from "../shared/ipc-types";
+import type { IpcAgentBackendId, SessionContentMatch, SessionInfo, SessionKind } from "../shared/ipc-types";
 import { isNativeSessionId, type NativeSessionDeleteTarget } from "../shared/native-session";
 import type { AgentMessage } from "../shared/rpc-types";
-import { compareSessionRows, type SessionListDelta, type VersionedSessionList } from "../shared/session-list-delta";
+import {
+	type CatalogRead,
+	compareSessionRows,
+	type SessionListDelta,
+	type VersionedSessionList,
+} from "../shared/session-list-delta";
 import { isWslSessionRef, requireFileSession } from "../shared/wsl-session-ref";
 import { agentDir } from "./agent-paths";
 import { directoryExists } from "./canonical-cwd";
@@ -86,6 +91,7 @@ export class SessionIndex {
 	 * The global list changed: `delta` turns the last version into the new one; null when there was no list to compare
 	 * with, and whoever shows it asks (`SessionListShare.onChange`).
 	 */
+	onNativeChanged?: () => void;
 	onListChange: ((delta: SessionListDelta | null) => void) | null = null;
 
 	constructor(
@@ -104,6 +110,48 @@ export class SessionIndex {
 		this.#profileRoot = profileRoot ? resolve(profileRoot) : null;
 		this.#store = new StockSessionStore(this.#sessionsDir, bridgeDir, this.#id);
 		this.#share.onChange = delta => this.onListChange?.(delta);
+	}
+
+	async ownerCatalog(device: string, lanes: unknown[]): Promise<CatalogRead> {
+		const stock = await this.listKnown().catch(() => null);
+		let saved = stock ?? this.#share.held()?.sessions ?? [];
+		if (!stock && this.#wslProfile) {
+			try {
+				const answer = await core().call("sessions.wslRows", { profile: this.#wslProfile });
+				saved = [...saved.filter(row => !isWslSessionRef(row.path)), ...wslListedAnswer.parse(answer.result).rows];
+			} catch {
+				// Stock is already unready. Keep its last known rows while native journals and live lanes still list.
+			}
+		}
+		const { result } = await core().call<CatalogRead>("sessions.ownerCatalog", {
+			profile: this.#profileRoot,
+			bots: this.bots,
+			device,
+			stockReady: stock !== null,
+			stock: saved,
+			lanes,
+		});
+		return { ...result, sessions: this.visibleInScope(result.sessions, "global").sort(compareSessionRows) };
+	}
+
+	async editNativeJournal(sessionRef: string, action: { op: "delete" } | { op: "rename"; title: string }) {
+		await core().call("sessions.editNativeJournal", {
+			profile: this.#profileRoot,
+			bots: this.bots,
+			sessionRef,
+			...action,
+		});
+		this.onNativeChanged?.();
+	}
+
+	async nativeResume(sessionRef: string) {
+		const { result } = await core().call<{
+			backend: IpcAgentBackendId;
+			resumeHandle: { nativeId: string; cwd: string; metadata: { accountId: string } };
+			model?: string;
+		} | null>("sessions.nativeResume", { profile: this.#profileRoot, bots: this.bots, sessionRef });
+		if (!result) throw codedError("session_not_open", "This conversation is available as read-only history.");
+		return result;
 	}
 
 	async orphanedBotFolders(folders: string[]): Promise<string[]> {
@@ -128,6 +176,10 @@ export class SessionIndex {
 		this.#started = true;
 		const events = core();
 		this.#subscriptions = [
+			events.on("accounts.changed", () => this.onNativeChanged?.()),
+			events.on("sessions.nativeChanged", data => {
+				if ((data as { index?: string })?.index === this.#id) this.onNativeChanged?.();
+			}),
 			events.on("sessions.watching", data => this.#onWatching(data)),
 			events.on("sessions.changed", data => this.#onChanged(data)),
 			// A core that started after the one the watch was asked of holds no watch.
@@ -147,6 +199,7 @@ export class SessionIndex {
 			index: this.#id,
 			root: resolve(this.#sessionsDir),
 			wslProfile: this.#wslProfile,
+			...(this.#profileRoot && { profile: this.#profileRoot }),
 		});
 		const generation = core().generation;
 		this.#watchCore = generation;
@@ -238,16 +291,16 @@ export class SessionIndex {
 	 *   own so each window sees only its project's sessions.
 	 */
 	async list(scope: "local" | "global", cwd?: string): Promise<SessionInfo[]> {
-		return this.#shown((await this.listShared()).sessions, scope, cwd);
+		return this.visibleInScope((await this.listShared()).sessions, scope, cwd);
 	}
 
 	/** Every session, or null while none can be read (no usable omp yet): for a reader that drops what is absent. */
 	async listKnown(): Promise<SessionInfo[] | null> {
 		const { version, sessions } = await this.listShared();
-		return version ? this.#shown(sessions, "global") : null;
+		return version ? this.visibleInScope(sessions, "global") : null;
 	}
 
-	#shown(sessions: readonly SessionInfo[], scope: "local" | "global", cwd?: string): SessionInfo[] {
+	visibleInScope(sessions: readonly SessionInfo[], scope: "local" | "global", cwd?: string): SessionInfo[] {
 		const localCwd = cwd !== undefined ? resolve(cwd) : this.#cwd;
 		const inScope = sessions.filter(
 			info => scope === "global" || (info.cwd != null && resolve(info.cwd) === localCwd),
@@ -436,7 +489,16 @@ export class SessionIndex {
 	}
 
 	/** A stored session's transcript, read-only (the control tools' `momo_session_read` of a session no tab holds). */
-	async readMessages(sessionPath: string, imageRefs?: boolean): Promise<AgentMessage[]> {
+	async readMessages(sessionPath: string, imageRefs?: boolean, hidden?: readonly string[]): Promise<AgentMessage[]> {
+		if (sessionPath.startsWith("momo-journal:"))
+			return (
+				await core().call<AgentMessage[]>("sessions.nativeHistory", {
+					profile: this.#profileRoot,
+					bots: this.bots,
+					sessionRef: sessionPath,
+					hidden,
+				})
+			).result;
 		return this.#store.messages(this.#stockFile(sessionPath), imageRefs);
 	}
 

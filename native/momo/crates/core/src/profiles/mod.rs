@@ -228,7 +228,7 @@ pub fn key_for(path: &str, windows: bool) -> String {
 /// folder since v0.7.5 (`canonicalCwd`): v0.7.4 stored `/tmp/x` as the person reached it, and the `/private/tmp/x`
 /// the app sends now must still be that profile's, never a second folder another profile could claim. A missing or
 /// unreadable folder keeps its path; Windows keeps the spelling (`canonicalCwd` does not resolve there).
-fn key(path: &str) -> String {
+pub(crate) fn key(path: &str) -> String {
     #[cfg(unix)]
     if Path::new(path).is_absolute()
         && let Ok(real) = std::fs::canonicalize(path)
@@ -561,6 +561,29 @@ impl<'w> Profiles<'w> {
         let registry = self.registry()?;
         self.recover(&registry)?;
         Ok(registry)
+    }
+
+    /// Folders outside the active profile, including its siblings' registered worktrees.
+    /// A catalog read must never claim an unregistered project.
+    pub(crate) fn foreign_folders(&self) -> Result<Vec<PathBuf>, Fault> {
+        let _guard = lock();
+        let registry = self.open()?;
+        let mut folders = Vec::new();
+        for profile in &registry.profiles {
+            if profile.id == registry.active {
+                continue;
+            }
+            for project in self.projects(&profile.id)? {
+                folders.push(PathBuf::from(key(&project.path)));
+                folders.extend(
+                    project
+                        .worktrees
+                        .iter()
+                        .map(|path| PathBuf::from(key(path))),
+                );
+            }
+        }
+        Ok(folders)
     }
 
     pub fn state(&self) -> Result<State, Fault> {

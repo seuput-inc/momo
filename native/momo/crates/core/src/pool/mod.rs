@@ -657,6 +657,7 @@ fn dispatch(ctx: Ctx, method: &str, p: P) -> Outcome {
         }),
         // ---- what other parts of main read ----
         "resumeFacts" => later(async move { ctx.resume_facts().await }),
+        "ownerLanes" => later(async move { ctx.owner_lanes().await }),
         "summarySources" => now(ctx.summary_sources()),
         "summaryFactsAll" => later(async move {
             let sources: Vec<(String, Option<String>)> =

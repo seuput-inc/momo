@@ -8,6 +8,7 @@
  */
 import { describe, expect, it } from "vitest";
 import { wrapAgentMessage } from "./agent-control";
+import { botRowOwners } from "./bot-row-owners";
 import type { SessionInfo } from "./ipc-types";
 import {
 	CHATS_ORDER_KEY,
@@ -53,6 +54,37 @@ interface Cell {
 	origin: Origin;
 	path: string;
 }
+
+it("takes owner catalog rows from the host and uses viewer tabs only to focus an existing view", () => {
+	const path = "/s/started";
+	const facts = world([{ folder: "app", holder: "used", origin: "person", path }]);
+	const live = {
+		...facts.sessions[0]!,
+		path: "momo-live:started",
+		ownerDeviceId: "owner",
+		sessionRef: "momo-live:started",
+		ownerStatus: "running",
+		messageCount: 0,
+		firstMessage: "",
+	};
+	const rows = sidebarRows({ ...facts, ownerCatalog: true, sessions: [live], hasContent: () => false });
+	expect([...placements(rows).keys()]).toEqual([live.path]);
+	expect(tabOfRow([{ id: "view", sessionPath: live.sessionRef }], live)?.id).toBe("view");
+});
+
+it("synthesizes a native bot view only in its registered bot folder with the owner catalog", () => {
+	const path = "direct:bot-fixture";
+	const cwd = "/managed/ada";
+	const facts = world([{ folder: "app", holder: "used", origin: "person", path }]);
+	const tabs = facts.tabs.map(tab => ({ ...tab, cwd, kind: "chat" as const, status: "running", botChatId: "ada" }));
+	const botRows = botRowOwners([{ folder: cwd, home: null, sessions: [] }]);
+	const rows = sidebarRows({ ...facts, tabs, sessions: [], ownerCatalog: true, botsRoot: "/managed", botRows });
+	expect(rows.allGroups.filter(group => group.sessions.length).map(group => group.cwd)).toEqual([cwd]);
+	const row = rows.allGroups.find(group => group.cwd === cwd)?.sessions[0];
+	expect(row).toMatchObject({ path, botChatId: "ada" });
+	expect(tabOfRow(tabs, row!)?.status).toBe("running");
+	expect(rows.chats).toEqual([]);
+});
 
 it("keeps an open conversation moved out of a deleted bot in its project", () => {
 	const old = world([{ folder: "app", holder: "used", origin: "person", path: "/s/moved" }]);

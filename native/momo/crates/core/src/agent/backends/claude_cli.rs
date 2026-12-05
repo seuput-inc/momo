@@ -581,7 +581,8 @@ impl AgentAdapter for ClaudeCliAdapter {
                 spec.model.clone(),
                 journal_store,
                 initial_resume.as_ref().map(|h| h.native_id.as_str()),
-            );
+            )
+            .with_account(spec.account_id.clone());
 
             let initial_mode = spec.approval_mode;
             let runtime = Arc::new(ClaudeSessionRuntime {

@@ -108,6 +108,8 @@ export const en: Record<string, string> = {
 	"sessionFolder.goneTip":
 		"The folder this session worked in is gone. Opening it shows the transcript, with Restore when disk care saved the folder, else Archive.",
 	"sidebar.folderMissingTip": "Folder missing: {folder}",
+	"sessions.readOnlyHistory":
+		"Read-only history. Momo couldn't verify the original account or conversation to resume this session.",
 	"missingFolder.banner":
 		"The folder this session worked in ({folder}) is gone, so it can't continue there. Its transcript is read-only.",
 	"missingFolder.bannerSaved":
@@ -1239,6 +1241,7 @@ export const en: Record<string, string> = {
 	"sidebar.sessions": "Sessions",
 	"sidebar.newSession": "New session",
 	"sidebar.newChat": "New chat",
+	"sidebar.catalogPartial": "Still checking some sessions.",
 	"sidebar.emptyCode": "No code sessions yet",
 	"sidebar.deleteConfirm": "Delete this session?",
 	"modelRestore.title": "Session model unavailable",

@@ -2604,7 +2604,8 @@ impl AgentAdapter for CodexCliAdapter {
                 spec.model.clone(),
                 journal_store,
                 spec.resume.as_ref().map(|h| h.native_id.as_str()),
-            );
+            )
+            .with_account(spec.account_id.clone());
             let runtime = Arc::new(CodexSessionRuntime::new(
                 spec,
                 binary,

@@ -363,6 +363,11 @@ export interface IpcDeps {
 	 */
 	hostedTabs: Pick<
 		LocalHostServices,
+		| "ownerSessions"
+		| "catalogLane"
+		| "claimCatalog"
+		| "deleteCatalog"
+		| "onOwnerListChange"
 		| "viewSession"
 		| "holdsOrOpensSession"
 		| "showAway"
@@ -1015,8 +1020,11 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 	};
 	// The session list changed: every window and page here gets what changed (one holding the last version applies it
 	// and asks nothing), and so does every device using this computer as its host.
-	sessionIndex.onListChange = delta => {
+	deps.hostedTabs.onOwnerListChange = delta => {
 		everywhere(IPC_EVENTS.SESSIONS_CHANGED, (delta ? { list: delta } : {}) satisfies IpcSessionsChanged);
+	};
+	sessionIndex.onNativeChanged = () => remoteDevices.hostSessionsChanged();
+	sessionIndex.onListChange = () => {
 		remoteDevices.hostSessionsChanged();
 		deps.sidebarProjects?.schedule();
 	};
@@ -2699,10 +2707,11 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 			const caller = callerFromPort(call);
 			const payload = call.args?.[0] as IpcSessionsListPayload;
 			const device = deviceOf(payload.device);
-			if (payload.versioned === true) return device ? remoteDevices.hostSessions(device) : sessionIndex.listShared();
+			if (payload.versioned === true)
+				return device ? remoteDevices.hostSessions(device) : deps.hostedTabs.ownerSessions();
 			const scope = payload.scope === "local" ? "local" : "global";
 			const cwd = cwdOnDevice(deps, caller, device) ?? undefined;
-			if (!device) return sessionIndex.list(scope, cwd);
+			if (!device) return sessionIndex.visibleInScope((await deps.hostedTabs.ownerSessions()).sessions, scope, cwd);
 			return remoteDevices.listHostSessions(device, scope, cwd);
 		},
 		// "Stop and delete" (a delete refused while a turn runs on the session): stop every turn on the file, in any window
@@ -2724,7 +2733,14 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 				payload.backend !== undefined || payload.resumeHandle !== undefined
 					? { backend: payload.backend, resumeHandle: payload.resumeHandle }
 					: undefined;
-			await deleteStoredSession(payload.sessionPath, deviceOf(payload.device), false, nativeTarget);
+			const device = deviceOf(payload.device);
+			if (!device && payload.sessionPath.startsWith("momo-journal:")) {
+				await deps.hostedTabs.deleteCatalog(payload.sessionPath, (id, target) =>
+					deleteStoredSession(id, undefined, false, target),
+				);
+				return;
+			}
+			await deleteStoredSession(payload.sessionPath, device, false, nativeTarget);
 		},
 		// A stored file, or the conversation id of a tab on another backend (named in the tab that runs it).
 		rename: async (call: CoreIpcPortCall) => {
@@ -2885,7 +2901,11 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 				return remoteDevices.request<AgentMessage[]>(device, "sessions.messages", {
 					sessionPath: payload.sessionPath,
 				});
-			return sessionIndex.readMessages(payload.sessionPath);
+			return sessionIndex.readMessages(
+				payload.sessionPath.startsWith("momo-live:")
+					? (await deps.hostedTabs.catalogLane(payload.sessionPath)).path
+					: payload.sessionPath,
+			);
 		},
 	});
 
@@ -3892,6 +3912,7 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 		// every window hears it, so no window keeps acting on what it read before.
 		profilesChanged: async (call: CoreIpcPortCall) => {
 			await deps.sidebarProjects?.profilesChanged();
+			remoteDevices.hostSessionsChanged();
 			broadcast(windowManager, PROFILES_CHANGED, call.args?.[0] ?? null);
 		},
 	});

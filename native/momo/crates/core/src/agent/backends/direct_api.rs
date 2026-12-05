@@ -2105,6 +2105,9 @@ impl AgentAdapter for DirectApiAdapter {
                     header.model = spec.model.clone();
                     header.system_prompt = spec.system_prompt.clone();
                     header.metadata = handle.metadata.clone();
+                    if let Some(account) = &spec.account_id {
+                        header.metadata.insert("accountId".into(), account.clone());
+                    }
                     store.create_new(&header)?;
                 }
             }

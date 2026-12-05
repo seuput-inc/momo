@@ -3551,7 +3551,8 @@ impl AgentAdapter for AntigravityCliAdapter {
                 spec.model.clone(),
                 journal_store,
                 initial_resume.as_ref().map(|h| h.native_id.as_str()),
-            );
+            )
+            .with_account(spec.account_id.clone());
 
             // A pending conversation has reached no agy yet: what a switch handed over still goes with its first turn.
             let handoff_history = if initial_resume

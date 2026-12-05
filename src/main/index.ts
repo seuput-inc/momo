@@ -1703,6 +1703,7 @@ const appStartup = app.whenReady().then(async () => {
 		handoffDir: app.getPath("userData"),
 		// `devices` is created below; a host tab only opens once it serves connections.
 		hostName: (): string => devices.deviceName(),
+		ownerDevice: (): string => devices.deviceId,
 		sessionIndex,
 		agentHidden: () => agentHiddenPaths(prefs.get(AGENT_HIDDEN_PREFS_KEY)),
 		// Paired devices list and change this computer's bots: the control tools answer once they exist.

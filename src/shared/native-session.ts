@@ -65,9 +65,12 @@ export function canDeleteSessionRow(
 	sessionPath: string,
 	tab?: { backend?: IpcAgentBackendId; resumeHandle?: unknown },
 ): boolean {
-	return isNativeSessionId(sessionPath)
-		? nativeDeleteTargetOf(sessionPath, tab) !== undefined
-		: isDeletableSessionPath(sessionPath);
+	return (
+		sessionPath.startsWith("momo-journal:") ||
+		(isNativeSessionId(sessionPath)
+			? nativeDeleteTargetOf(sessionPath, tab) !== undefined
+			: isDeletableSessionPath(sessionPath))
+	);
 }
 
 /** A Direct API conversation id as the core writes it (`format_direct_resume_id`): `direct:` and a UUID. */

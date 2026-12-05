@@ -404,6 +404,18 @@ impl AgentControl {
     }
 }
 
+/// An ordinary workspace viewer cannot acquire a managed worker through the owner catalog.
+pub(crate) fn bound_sessions(profile: &Path) -> Option<std::collections::HashSet<String>> {
+    let receipts = Receipts::new(Some(&profile.join("items.json")));
+    Some(
+        receipts
+            .rows?
+            .into_iter()
+            .filter_map(|r| r.session)
+            .collect(),
+    )
+}
+
 pub(crate) fn assignment(
     file: &Path,
     peer: &str,

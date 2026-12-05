@@ -118,7 +118,14 @@ import {
 import { workingAgentCount } from "../live-work";
 import { SessionLiveTitle, sessionLive } from "../SessionLiveTitle";
 import { childFoldSignal, type FoldSignal, type FoldSummary, foldSummary } from "./fold-summary";
-import { hostSectionSummary, looseChildHeld, remoteOpenedTab, rowActivity, summaryRowState } from "./host-row-state";
+import {
+	hostSectionSummary,
+	looseChildHeld,
+	ownerSummary,
+	remoteOpenedTab,
+	rowActivity,
+	summaryRowState,
+} from "./host-row-state";
 import { useHostWorkspace } from "./host-workspace";
 import { NewTaskRows } from "./NewTaskRows";
 import { ProjectDeleteDialog } from "./ProjectDeleteDialog";
@@ -396,7 +403,7 @@ export function SidebarDeviceSection({
 	// While the link comes up the host's last known rows stand in (never read: an unlinked host is not asked), so the
 	// rows are already in place when it connects and nothing below them moves.
 	const hasLastKnownRows = useStore(sessionListFeed("global", host.deviceId).store, s => s.sessions.length > 0);
-	const showRows = online || (host.state === "connecting" && hasLastKnownRows);
+	const showRows = online || hasLastKnownRows;
 	// The host's projects are its folder groups here (DeviceSessions draws one per project of its list).
 	const hostList = useSidebarProjects(s => s.lists[host.deviceId]);
 	const deviceGroupFolds = useSidebarFolds(s => s.deviceGroups);
@@ -410,6 +417,7 @@ export function SidebarDeviceSection({
 		projectPaths.every(path => deviceGroupFolds[deviceGroupKey(host.deviceId, path)] === true);
 
 	const openRemote = async (args: RemoteOpenArgs) => {
+		if (!online) return null;
 		useUiStore.getState().closeDestination();
 		return useTabsStore.getState().openTab({ ...args, device: host.deviceId });
 	};
@@ -486,27 +494,24 @@ export function SidebarDeviceSection({
 			</DeviceHeader>
 			<Collapse open={!collapsed}>
 				{showRows ? (
-					<DeviceSessions
-						childForTab={childForTab}
-						host={host}
-						onNewChat={() => onNewChat(host.deviceId)}
-						onOpen={openRemote}
-						query={query}
-						read={online && !pending}
-						selectionOf={selectionOf}
-					/>
-				) : (
-					<>
-						{host.state === "connecting" && (
-							<p className="flex items-center gap-2 px-2.5 py-1.5 text-sc-xs text-(--sc-text-muted)">
-								<Spinner size="sm" />
-								{stateLabel}
-							</p>
-						)}
-						{/* No rows while the link is down: the host's tasks still show, so a failed one can be closed. */}
-						<NewTaskRows device={host.deviceId} />
-					</>
-				)}
+					<fieldset className="min-w-0" disabled={!online}>
+						<DeviceSessions
+							childForTab={childForTab}
+							host={host}
+							onNewChat={() => onNewChat(host.deviceId)}
+							onOpen={openRemote}
+							query={query}
+							read={online && !pending}
+							selectionOf={selectionOf}
+						/>
+					</fieldset>
+				) : host.state === "connecting" ? (
+					<p className="flex items-center gap-2 px-2.5 py-1.5 text-sc-xs text-(--sc-text-muted)">
+						<Spinner size="sm" />
+						{stateLabel}
+					</p>
+				) : null}
+				{!online && <NewTaskRows device={host.deviceId} offline />}
 			</Collapse>
 		</section>
 	);
@@ -547,7 +552,9 @@ function DeviceSessions({
 	const hostSummaries = useSummaryMap(host.deviceId);
 	const {
 		sessions: hostSessions,
+		live: catalogReady,
 		isLoading,
+		ownerCatalog,
 		error,
 		refresh,
 		deleteSession,
@@ -655,6 +662,7 @@ function DeviceSessions({
 		return familyRows(
 			{
 				sessions,
+				ownerCatalog,
 				tabs: rowTabs,
 				usedThere: new Set(hostSummaries.keys()),
 				// The host names an opener beside a row its windows' tabs hold (then `heldOnHost`) or that its records say
@@ -703,7 +711,7 @@ function DeviceSessions({
 				// The host's summary of each row, as the row reads it.
 				activity: session =>
 					rowActivity(
-						hostSummaries.get(session.path) ??
+						ownerSummary(hostSummaries, session) ??
 							(session.liveTabId === undefined
 								? undefined
 								: hostSummaries.get(unsavedSessionKey(session.liveTabId))),
@@ -722,6 +730,7 @@ function DeviceSessions({
 		botRows,
 		deviceTabs,
 		remoteTabs,
+		ownerCatalog,
 		hostSummaries,
 		projectList,
 		hostWorkspace,
@@ -852,6 +861,16 @@ function DeviceSessions({
 		tabOfRow(deviceTabs, session, sessionPathOptionsForPlatform(host.platform));
 
 	const openSession = (session: DeviceSession) => {
+		if (!read) return;
+		if (session.historyOnly) {
+			useUiStore.getState().openMissingFolder({
+				sessionPath: session.path,
+				folder: session.cwd,
+				historyOnly: true,
+				device: host.deviceId,
+			});
+			return;
+		}
 		const owner = tabFor(session);
 		logSelection(
 			{ list: "device", how: owner ? "focus" : "open", held: rows.held.has(session.path) },
@@ -864,7 +883,7 @@ function DeviceSessions({
 			return;
 		}
 		// openTab reports its own failures (toast) and resolves null.
-		void onOpen({ cwd: session.cwd, sessionPath: session.path, kind: session.kind ?? "agent" });
+		void onOpen({ cwd: session.cwd, sessionPath: session.sessionRef ?? session.path, kind: session.kind ?? "agent" });
 	};
 
 	/**
@@ -875,7 +894,7 @@ function DeviceSessions({
 	 */
 	const familyChildFor = (child: DeviceSession): FamilyOpened => {
 		const tab = tabFor(child);
-		const run = summaryRowState(hostSummaries.get(child.path));
+		const run = summaryRowState(ownerSummary(hostSummaries, child));
 		const review = reviewOfPath.get(reviewKey(host.deviceId, child.path));
 		// The host's live summary (its omp failed) and the last run a tab here saw end in an error count with its review
 		// and indexed verdicts: held or not, a failed child never reads "done".
@@ -1232,7 +1251,7 @@ function DeviceSessions({
 
 	/** What a folded header of this host's list counts of a row: its own token, then its family's (`fold-summary.ts`). */
 	const hostFoldSignals = (session: DeviceSession): (FoldSignal | null)[] => [
-		summaryRowState(hostSummaries.get(session.path)).fold,
+		summaryRowState(ownerSummary(hostSummaries, session)).fold,
 		...openedOf(session).map(childFoldSignal),
 	];
 
@@ -1245,13 +1264,13 @@ function DeviceSessions({
 					className="py-1"
 					data-flip-key={`session:${session.path}`}
 					data-sidebar-gap="session"
-					key={session.path}
+					key={session.sessionRef ?? session.path}
 				/>
 			);
 		const tab = tabFor(session);
 		// The host's summary of it, by its file; a tab here the host's omp has named no file for yet, by that tab.
 		const summary =
-			hostSummaries.get(session.path) ??
+			ownerSummary(hostSummaries, session) ??
 			(tab && !tab.sessionPath ? hostSummaries.get(unsavedSessionKey(tab.id)) : undefined);
 		const rowRun = summaryRowState(summary);
 		const { signal, waiting, running, settling, reason } = rowRun;
@@ -1283,7 +1302,7 @@ function DeviceSessions({
 				<div
 					className="omp-sidebar-session-rename grid content-center py-0.5 pr-1 pl-1"
 					data-flip-key={`session:${session.path}`}
-					key={session.path}
+					key={session.sessionRef ?? session.path}
 				>
 					<SidebarRenameField
 						onCancel={stopRenaming}
@@ -1366,7 +1385,7 @@ function DeviceSessions({
 			.filter(Boolean)
 			.join("\n");
 		return (
-			<Fragment key={session.path}>
+			<Fragment key={session.sessionRef ?? session.path}>
 				<ListRow
 					leading={
 						<span className="omp-session-leading">
@@ -1413,7 +1432,7 @@ function DeviceSessions({
 						},
 					}}
 					className="omp-sidebar-session-row"
-					key={session.path}
+					key={session.sessionRef ?? session.path}
 					secondary={
 						<SessionRowLine
 							age={folderMissing ? null : age}
@@ -1525,6 +1544,13 @@ function DeviceSessions({
 		);
 	}
 	if (chats.length === 0 && groups.length === 0 && archivedRows.length === 0) {
+		if (!read) return null;
+		if (!catalogReady || !ownerCatalog)
+			return (
+				<p className="px-2.5 py-1.5 text-sc-xs text-(--sc-text-muted)" role="status">
+					{t("sidebar.catalogPartial")}
+				</p>
+			);
 		return (
 			<p className="px-2.5 py-1.5 text-sc-xs text-(--sc-text-muted)" data-device-empty>
 				{query ? t("sidebar.noMatch") : t("remote.sidebar.empty")}
@@ -1616,7 +1642,7 @@ function DeviceSessions({
 		<div className="space-y-px" ref={motionRef}>
 			{reorder.status}
 			{dialog}
-			<NewTaskRows device={host.deviceId} except={projectPaths} />
+			{host.state === "online" && <NewTaskRows device={host.deviceId} except={projectPaths} />}
 			<DndContext collisionDetection={closestCenter} onDragEnd={onGroupDragEnd} sensors={groupSensors}>
 				<SortableContext items={projectPaths} strategy={verticalListSortingStrategy}>
 					{groups.map((group, index) => {
@@ -1775,7 +1801,9 @@ function DeviceSessions({
 											</div>
 											<Collapse open={!groupCollapsed}>
 												<div className="space-y-px">
-													<NewTaskRows cwd={group.cwd} device={host.deviceId} />
+													{host.state === "online" && (
+														<NewTaskRows cwd={group.cwd} device={host.deviceId} />
+													)}
 													{group.sessions
 														.filter(session => !group.sleeping.includes(session.path))
 														.map(session => renderRow(session))}
