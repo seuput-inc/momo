@@ -12,7 +12,7 @@ import type { SidecarStatus } from "../shared/rpc-types";
 import { core } from "./core/process";
 import type { OmpResolution } from "./omp-runtime";
 import { type BotCallSource, SidecarManager } from "./sidecar";
-import { ANSWERS_COMMANDS, RM_TEMP, writeFakeOmp } from "./test-fake-omp";
+import { ANSWERS_COMMANDS, isolatedOmpArgs, RM_TEMP, writeFakeOmp } from "./test-fake-omp";
 import { testOmpAccount } from "./test-omp-account";
 
 /** The core starts an omp tab only for a registered account, also the core that replaces one here. */
@@ -155,7 +155,7 @@ createInterface({ input: process.stdin }).on("line", line => {
 			await Promise.all(back);
 
 			const after = (await fs.readFile(spawns, "utf8")).trim().split("\n").slice(TABS);
-			expect(after.map(line => JSON.parse(line) as string[]).sort()).toEqual(
+			expect(after.map(line => isolatedOmpArgs(JSON.parse(line) as string[])).sort()).toEqual(
 				sessions.map(session => ["--mode", "rpc-ui", "--session", session]).sort(),
 			);
 			for (const sidecar of sidecars) {

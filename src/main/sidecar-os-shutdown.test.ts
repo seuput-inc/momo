@@ -13,7 +13,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { SidecarStatusPayload } from "../shared/rpc-types";
 import type { OmpResolution } from "./omp-runtime";
 import { type SidecarFailureReport, SidecarManager } from "./sidecar";
-import { RM_TEMP } from "./test-fake-omp";
+import { OMP_CONFIG_PROBE, RM_TEMP } from "./test-fake-omp";
 import { testOmpAccount } from "./test-omp-account";
 
 /** The core starts an omp tab only for a registered account. */
@@ -39,6 +39,7 @@ async function endingOmp(
 	await fs.writeFile(
 		script,
 		[
+			OMP_CONFIG_PROBE,
 			`require("node:fs").appendFileSync(${JSON.stringify(log)}, "spawn\\n");`,
 			`const write = frame => process.stdout.write(JSON.stringify(frame) + "\\n");`,
 			`write({ type: "ready", protocolVersion: 1, supportedProtocolVersions: [1] });`,

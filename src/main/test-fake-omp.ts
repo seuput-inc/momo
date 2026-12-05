@@ -27,15 +27,18 @@ const run = promisify(execFile);
  */
 export const DIES_WITH_TEST = `import(${JSON.stringify(new URL("../../scripts/vitest-orphan-guard.ts", import.meta.url).href)}).then(guard => guard.exitWhenGone(${process.pid}));`;
 
+/** The policy query happens before a managed OMP session starts. */
+export const OMP_CONFIG_PROBE = `if (process.argv.slice(2, 6).join(" ") === "config get disabledProviders --json") {
+  console.log(JSON.stringify({key: "disabledProviders", value: ["openrouter"]}));
+  process.exit(0);
+}`;
+
 /** Write `source` (TypeScript run by bun) as a fake omp under `dir`; returns the bin path. */
 export async function writeFakeOmp(dir: string, source: string): Promise<string> {
 	const binDir = join(dir, "fake omp");
 	await mkdir(binDir, { recursive: true });
 	await writeFile(join(binDir, "body.ts"), source);
-	const entry = `if (process.argv.slice(2, 6).join(" ") === "config get disabledProviders --json") {
-  console.log(JSON.stringify({key: "disabledProviders", value: ["openrouter"]}));
-  process.exit(0);
-}
+	const entry = `${OMP_CONFIG_PROBE}
 await ${DIES_WITH_TEST}\nawait import("./body.ts");\n`;
 	const script = join(binDir, "omp.ts");
 	if (process.platform !== "win32") {
