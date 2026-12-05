@@ -882,19 +882,17 @@ mod tests {
         let reg = AdapterRegistry::with_default_backends();
         let claude = BackendId::ProviderCli(ProviderCliKind::ClaudeCode);
         let managed = RequiredCapabilities::none().with(HarnessCapability::ManagedItems);
-        let gap = reg.preflight(claude, &managed).unwrap_err();
+        for backend in DEFAULT_PREFERENCE_ORDER.iter().copied() {
+            if backend != BackendId::ProviderCli(ProviderCliKind::GenericPty) {
+                assert!(reg.preflight(backend, &managed).is_ok(), "{backend:?}");
+            }
+        }
+        let pty = BackendId::ProviderCli(ProviderCliKind::GenericPty);
+        let gap = reg.preflight(pty, &managed).unwrap_err();
         assert_eq!(gap.missing, vec![HarnessCapability::ManagedItems]);
-        assert_eq!(gap.supported_by, vec![BackendId::Omp]);
-        let message = gap.message();
-        assert!(message.starts_with("unsupported_capability: "), "{message}");
-        assert!(message.contains("managed_items"), "{message}");
-        assert!(message.contains("claude_code"), "{message}");
-        assert_eq!(gap.to_json()["supportedBy"], serde_json::json!(["omp"]));
-        assert!(reg.preflight(BackendId::Omp, &managed).is_ok());
-        assert!(reg.preflight(claude, &RequiredCapabilities::none()).is_ok());
-        // The free check agrees with the registry's.
+        assert!(gap.message().contains("managed_items"));
         assert_eq!(
-            preflight(claude, &managed, DEFAULT_PREFERENCE_ORDER.iter().copied()).unwrap_err(),
+            preflight(pty, &managed, DEFAULT_PREFERENCE_ORDER.iter().copied()).unwrap_err(),
             gap
         );
 

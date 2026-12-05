@@ -19,9 +19,10 @@ momo-checks = { path = "../checks" }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order", "arbitrary_precision"] }
 
+tokio = { version = "1", features = ["rt", "net", "io-util", "sync", "macros", "time"] }
+
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
-# A fake control server on a named pipe for the end-to-end tests (`src/e2e_tests.rs`).
-[target.'cfg(windows)'.dev-dependencies]
-tokio = { version = "1", features = ["rt", "net", "io-util"] }
+[dev-dependencies]
+tokio = { version = "1", features = ["process"] }

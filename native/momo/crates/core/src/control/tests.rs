@@ -403,6 +403,7 @@ async fn scenario(row: &Value) -> String {
     let frame = Frame::parse(&request.to_string()).unwrap();
     let connection = Connection {
         caller: Arc::new(Caller {
+            local_session: None,
             id: "outside:cli#1".into(),
             name: "cli".into(),
             title: "outside process \"cli\" (self-declared)".into(),
@@ -514,6 +515,76 @@ fn place_value(value: &Value, dir: &str, home: &str) -> Value {
     serde_json::from_str(&placed(&value.to_string(), dir, home, 1)).unwrap()
 }
 
+#[tokio::test]
+async fn a_revoked_session_cannot_reuse_its_authenticated_mcp_connection() {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use tokio::io::AsyncBufReadExt as _;
+    let mut spec = crate::agent::SessionSpec::new("worker-lease-socket", ".");
+    spec.hosted = true;
+    spec.backend = Some(crate::agent::BackendId::ProviderCli(
+        crate::agent::ProviderCliKind::Codex,
+    ));
+    spec.env.insert("MOMO_CLI_COMMAND".into(), "momo".into());
+    let epoch = Arc::new(AtomicU64::new(1));
+    super::session::issue(&mut spec, 1, &epoch).unwrap();
+    let token = "7".repeat(64);
+    let main = Main::new(Tuning::default());
+    let serving = Serving {
+        link: main.link.clone(),
+        token: token.as_str().into(),
+        home: "/".into(),
+        caller_prefix: "".into(),
+        hello_timeout: Duration::from_secs(3),
+        max_in_flight: 4,
+        half_close: true,
+    };
+    let (client, server) = tokio::io::duplex(65536);
+    let (r, w) = tokio::io::split(server);
+    let (shutdown, closed) = watch::channel(false);
+    let task = tokio::spawn(conn::serve(
+        serving,
+        1,
+        r,
+        w,
+        closed,
+        Some(std::process::id()),
+    ));
+    let (read, mut write) = tokio::io::split(client);
+    let mut lines = tokio::io::BufReader::new(read).lines();
+    for (request, accepted) in [
+        (
+            json!({"id":1,"method":"hello","protocol":1,"token":token,"sessionLease":spec.env[super::session::ENV]}),
+            true,
+        ),
+        (json!({"id":2,"method":"hostTools"}), true),
+        (
+            json!({"id":3,"method":"tool","tool":"momo_sessions","args":{}}),
+            false,
+        ),
+        (json!({"id":4,"method":"hostTools"}), false),
+    ] {
+        if request["id"] == 3 {
+            epoch.fetch_add(1, Ordering::SeqCst);
+        }
+        write
+            .write_all(format!("{request}\n").as_bytes())
+            .await
+            .unwrap();
+        let line = tokio::time::timeout(Duration::from_secs(3), lines.next_line())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        let answer: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(answer["ok"], accepted, "{answer}");
+        if !accepted {
+            assert_eq!(answer["error"]["code"], "unauthorized");
+        }
+    }
+    shutdown.send(true).unwrap();
+    task.await.unwrap();
+}
+
 /// What a connection gets back, line for line, and what main was asked: 120 scripts through the TypeScript server
 /// (the hello and every refusal of it, both frame limits, every shape of a bad request, each method's checks in the
 /// order they were made, ids and numbers as JavaScript spelled them).
@@ -549,7 +620,14 @@ async fn a_connection_gets_what_the_typescript_server_wrote() {
         let (client, server) = tokio::io::duplex(1 << 16);
         let (server_read, server_write) = tokio::io::split(server);
         let (shutdown, closed) = watch::channel(false);
-        let serving_task = tokio::spawn(conn::serve(serving, 1, server_read, server_write, closed));
+        let serving_task = tokio::spawn(conn::serve(
+            serving,
+            1,
+            server_read,
+            server_write,
+            closed,
+            None,
+        ));
         let (mut client_read, mut client_write) = tokio::io::split(client);
         // Everything the server writes, as it comes.
         let got = Arc::new(Mutex::new((Vec::<u8>::new(), false)));
@@ -817,6 +895,7 @@ async fn a_closed_pipe_takes_no_client() {
 
 fn caller_named(name: &str, connection: u64) -> Arc<Caller> {
     Arc::new(Caller {
+        local_session: None,
         id: format!("outside:{name}#{connection}"),
         name: name.into(),
         title: format!("outside process \"{name}\" (self-declared)"),

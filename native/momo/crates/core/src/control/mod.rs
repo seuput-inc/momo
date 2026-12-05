@@ -24,6 +24,7 @@ mod link;
 mod listen;
 pub(crate) mod requests;
 mod router;
+pub(crate) mod session;
 mod terminals;
 #[cfg(test)]
 mod tests;
@@ -131,6 +132,8 @@ pub struct Activity {
 /// A process outside Momo on one connection (main's `OutsideCaller`).
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Caller {
+    #[serde(rename = "localSession", skip_serializing_if = "Option::is_none")]
+    pub local_session: Option<String>,
     pub id: String,
     pub name: String,
     pub title: String,

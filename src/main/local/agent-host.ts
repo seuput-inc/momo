@@ -64,6 +64,10 @@ function fromDisk(method: string, ...keys: string[]): Answer {
 	};
 }
 
+async function accountCatalog(ctx: AgentHostContext): Promise<ProvidersResult> {
+	return registeredProviders(await ctx.core("accounts.list", {}));
+}
+
 const ROUTES: Record<string, Route> = {
 	autopilot_branch_status: { own: true, answer: autopilotBranchStatus },
 	get_settings_schema: { answer: fromDisk("folder.settingsSchema") },
@@ -88,9 +92,13 @@ const ROUTES: Record<string, Route> = {
 	get_security_dashboard: { answer: fromDisk("folder.securityDashboard") },
 	get_security_scan: { answer: fromDisk("folder.securityScan", "scanId") },
 	get_usage: { user: true, answer: (_command, ctx) => ctx.core("usage.reports", {}) },
-	get_providers: {
-		user: true,
-		answer: async (_command, ctx) => registeredProviders(await ctx.core("accounts.list", {})),
+	get_providers: { user: true, answer: (_command, ctx) => accountCatalog(ctx) },
+	get_available_models: {
+		own: true,
+		answer: async (_command, ctx) => {
+			const { models, discoveryStates, refreshPending, generation } = await accountCatalog(ctx);
+			return { models, discoveryStates, refreshPending, generation };
+		},
 	},
 };
 

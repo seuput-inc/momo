@@ -23,7 +23,8 @@ use std::sync::{LazyLock, Mutex, MutexGuard};
 use super::{Row, begot};
 
 /// (variable, group id) → (when its leader started, the tag): the groups session omps lead.
-type Groups = HashMap<(String, u32), (u64, String)>;
+/// The flag is true only for leaders started directly by this core.
+type Groups = HashMap<(String, u32), (u64, String, bool)>;
 /// (variable, pid) → (when it started, the tag): hidden processes found to be a session's.
 type Found = HashMap<(String, u32), (u64, String)>;
 
@@ -98,8 +99,28 @@ pub(crate) fn started_leader(env: &str, pid: u32, tag: &str) {
     if let Some((group, _, started)) = crate::sys::group_owner_start(pid)
         && group == pid
     {
-        locked(&GROUPS).insert((env.to_owned(), pid), (started, tag.to_owned()));
+        locked(&GROUPS).insert((env.to_owned(), pid), (started, tag.to_owned(), true));
         watch(env, pid, tag, started);
+    }
+}
+
+/// Only process groups learned under this session tag; a reused leader PID never identifies the old group.
+pub(super) fn worker_groups(tag: &str) -> Vec<(u32, u64)> {
+    locked(&GROUPS)
+        .iter()
+        .filter_map(|((name, group), (start, owner, spawned))| {
+            (*spawned && name == super::SESSION_TAG_ENV && owner == tag).then_some((*group, *start))
+        })
+        .collect()
+}
+
+pub(super) fn same_group(group: u32, start: u64) -> std::io::Result<bool> {
+    match crate::sys::group_owner_start(group) {
+        Some((pid, _, now)) => Ok(pid == group && now == start),
+        None if !crate::sys::alive(group) => Ok(true),
+        None => Err(std::io::Error::other(
+            "Cannot verify the process group leader.",
+        )),
     }
 }
 
@@ -197,10 +218,13 @@ fn learn(rows: &mut [Row], hidden: &[usize], env: &str) -> HashMap<u32, (u32, u3
         let key = (env.to_owned(), row.pid);
         match (&row.tag, group == row.pid) {
             (Some(tag), true) if row.pinned_start.is_none() => {
-                groups.insert(key, (started, tag.clone()));
+                let spawned = groups
+                    .get(&key)
+                    .is_some_and(|(at, owner, spawned)| *at == started && owner == tag && *spawned);
+                groups.insert(key, (started, tag.clone(), spawned));
             }
             _ => {
-                if groups.get(&key).is_some_and(|(at, _)| *at != started) {
+                if groups.get(&key).is_some_and(|(at, _, _)| *at != started) {
                     groups.remove(&key);
                 }
             }
@@ -248,8 +272,8 @@ fn learn(rows: &mut [Row], hidden: &[usize], env: &str) -> HashMap<u32, (u32, u3
                 .or_else(|| {
                     groups
                         .get(&(env.to_owned(), group))
-                        .filter(|(leader_start, _)| started >= *leader_start)
-                        .map(|(_, tag)| tag.clone())
+                        .filter(|(leader_start, _, _)| started >= *leader_start)
+                        .map(|(_, tag, _)| tag.clone())
                 })
                 .or_else(|| {
                     // Started by a session's process that ended since (its parent is launchd's by now).

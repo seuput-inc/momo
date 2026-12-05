@@ -523,6 +523,12 @@ pub enum Msg {
         custom_base_url: Option<String>,
         reply: oneshot::Sender<Result<(), Fault>>,
     },
+    RevokeItem {
+        item: String,
+        generation: u64,
+        session: Option<String>,
+        reply: oneshot::Sender<Option<oneshot::Receiver<bool>>>,
+    },
     IsBusy(oneshot::Sender<bool>),
 }
 
@@ -554,6 +560,7 @@ pub struct OpenParams {
     pub bridge: bool,
     pub ledger_file: Option<String>,
     pub item_worker_tab: Option<String>,
+    pub process_tag: Option<String>,
     pub item_worker_peer: Option<String>,
     pub items_file: Option<String>,
     /// The journal of the person's queued messages (`held_queue.rs`); absent: kept in memory only (tests).
@@ -775,6 +782,8 @@ struct Pending {
 /// One omp that runs, and everything that dies with it.
 struct Running {
     spawn_id: u64,
+    /// Dropping the spawn expires its CLI session proof, including already authenticated sockets.
+    _cli_epoch: Arc<std::sync::atomic::AtomicU64>,
     bot: Option<BotChat>,
     proc: Arc<Proc>,
     confirmed_exit: watch::Receiver<bool>,
@@ -1110,6 +1119,11 @@ impl Lane {
                 )
                 .with_saved_title(params.session_title, params.session_title_source.as_deref());
                 agent.control_env = crate::agent::types::control_env(&params.control_env);
+                if let Some(tag) = params.process_tag {
+                    agent
+                        .control_env
+                        .insert(crate::procs::SESSION_TAG_ENV.to_owned(), tag);
+                }
                 agent.accounts_override = params
                     .accounts_dir
                     .as_deref()
@@ -1311,6 +1325,15 @@ impl Lane {
             && crate::agent::journal::is_pending_native_id(&old.native_id)
             && old.native_id != handle.native_id
         {
+            if self.item_worker_peer.is_none()
+                && let Some(file) = self.items_file.as_deref()
+            {
+                crate::agentctl::service::promote_item_session(
+                    file.as_ref(),
+                    &old.native_id,
+                    &handle.native_id,
+                );
+            }
             crate::agentctl::runtime::promote_bot_home(&self.cwd, &old.native_id, &handle);
         }
         self.agent.adopt_handle(handle)
@@ -1526,7 +1549,7 @@ impl Lane {
                                 start.shell,
                             );
                         }
-                        self.start_process(generation, &start, bridge_address, proof, policy);
+                        self.start_process(generation, &mut start, bridge_address, proof, policy);
                     }
                     Err(detail) => {
                         self.release_slot = None;
@@ -1782,6 +1805,68 @@ impl Lane {
                     custom_base_url,
                     reply,
                 );
+            }
+            Msg::RevokeItem {
+                item,
+                generation,
+                session,
+                reply,
+            } => {
+                let current = self
+                    .session
+                    .as_ref()
+                    .and_then(|s| s.session_file.as_deref())
+                    .or(self.session_path.as_deref());
+                if self.item_worker_peer.is_none()
+                    && session.as_deref().is_none_or(|s| current == Some(s))
+                    && self.items_file.as_deref().is_some_and(|file| {
+                        crate::agentctl::service::launch_assignment(
+                            file.as_ref(),
+                            self.item_worker_tab.as_deref(),
+                            current,
+                        ) == Some((item.clone(), generation))
+                    })
+                {
+                    let mut exits: Vec<_> = self.exiting.iter().map(|p| p.exited.clone()).collect();
+                    if let Some(running) = &self.running {
+                        exits.push(running.confirmed_exit.clone());
+                    }
+                    exits.extend(self.wsl_exit.clone());
+                    let starting = self.agent.start_in_flight;
+                    let native = self.agent.active.as_ref().map(|a| Arc::clone(&a.session));
+                    self.command(Command::Kill);
+                    let (mut receipt, exited) = oneshot::channel();
+                    let _ = reply.send(Some(exited));
+                    tokio::spawn(async move {
+                        let confirmed = async {
+                            if starting {
+                                return false;
+                            }
+                            for mut exit in exits {
+                                if exit.wait_for(|gone| *gone).await.is_err() {
+                                    return false;
+                                }
+                            }
+                            if let Some(native) = native {
+                                let Some(lifetime) = native.lock().await.runtime_lifetime.clone()
+                                else {
+                                    return false;
+                                };
+                                while lifetime.strong_count() != 0 {
+                                    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                                }
+                            }
+                            // A sleeping lane has no roots left to wait for. The caller still checks the tag.
+                            true
+                        };
+                        tokio::select! {
+                            _ = receipt.closed() => {}
+                            gone = confirmed => { let _ = receipt.send(gone); }
+                        }
+                    });
+                } else {
+                    let _ = reply.send(None);
+                }
             }
             Msg::IsBusy(reply) => {
                 let _ = reply.send(self.is_busy());
@@ -3592,7 +3677,7 @@ impl Lane {
                     }
                 }
                 self.host_tools = host_tools;
-                self.start_process(generation, &start, bridge_address, proof, None)
+                self.start_process(generation, &mut start, bridge_address, proof, None)
             }
             (_, error) => {
                 // spawn() throws synchronously (EBADF/ENOENT) — surface it as a sidecar failure + retry, never an
@@ -3671,7 +3756,7 @@ impl Lane {
     fn start_process(
         &mut self,
         generation: u64,
-        start: &Start,
+        start: &mut Start,
         bridge_address: Option<String>,
         item_bridge_proof: Option<String>,
         policy: Option<tempfile::NamedTempFile>,
@@ -3692,6 +3777,28 @@ impl Lane {
         }
         self.spawn_counter += 1;
         let spawn_id = self.spawn_counter;
+        let cli_epoch = Arc::new(std::sync::atomic::AtomicU64::new(spawn_id));
+        let lease_env = crate::control::session::ENV;
+        start
+            .env
+            .retain(|key, _| !key.eq_ignore_ascii_case(lease_env));
+        if self.agent.control_env.contains_key("MOMO_CLI_COMMAND") {
+            match crate::control::session::issue_for_lane(
+                &self.tab,
+                BackendId::Omp,
+                spawn_id,
+                &cli_epoch,
+            ) {
+                Ok(proof) => {
+                    start.env.insert(lease_env.into(), proof);
+                }
+                Err(error) => {
+                    self.release_slot = None;
+                    self.set_status("error", Detail::message(error.to_string()));
+                    return;
+                }
+            }
+        }
         let inbox = self.inbox.clone();
         // An exit is told after the frames omp wrote before it were read (its stdout closed), at most `stderr_drain`
         // later: a shim's grandchild may hold the pipe open. The frames come first, as `readline` delivers them.
@@ -3779,6 +3886,7 @@ impl Lane {
         let bridge = Bridge::new(bridge_address.clone(), sink);
         self.running = Some(Running {
             spawn_id,
+            _cli_epoch: cli_epoch,
             bot,
             proc: Arc::clone(&proc),
             confirmed_exit: started.confirmed_exit,

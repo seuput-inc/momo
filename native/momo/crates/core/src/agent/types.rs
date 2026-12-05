@@ -136,8 +136,10 @@ impl BackendId {
     pub const fn supports(self, capability: HarnessCapability) -> bool {
         let caps = self.capabilities();
         match capability {
-            // Only omp's bridge holds the item tools and the item fence (`agent_control_worker` `managed`).
-            HarnessCapability::ManagedItems => matches!(self, Self::Omp),
+            // Managed work belongs to the host. Raw generic PTYs have no session tool transport.
+            HarnessCapability::ManagedItems => {
+                !matches!(self, Self::ProviderCli(ProviderCliKind::GenericPty))
+            }
             HarnessCapability::Steer => caps.mid_turn_steer,
             HarnessCapability::InteractiveApproval => caps.tool_approvals,
             // omp's bridge builds the bot section into every turn's prompt and a direct API sends `system` with
@@ -651,6 +653,9 @@ fn is_true(v: &bool) -> bool {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionSpec {
+    /// Only a local sidecar creates this session. Wire requests cannot claim a tab.
+    #[serde(skip)]
+    pub(crate) hosted: bool,
     pub session_id: String,
     pub cwd: PathBuf,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -706,6 +711,7 @@ pub struct SessionSpec {
 impl SessionSpec {
     pub fn new(session_id: impl Into<String>, cwd: impl Into<PathBuf>) -> Self {
         Self {
+            hosted: false,
             session_id: session_id.into(),
             cwd: cwd.into(),
             backend: None,

@@ -8,6 +8,7 @@
  * What may differ, and why:
  * - how the spawn opens its session (`--session <file>`, `--config fresh-launch.yml` or neither): that is the path;
  * - `MOMO_BRIDGE`: each omp process gets its own bridge socket;
+ * - `MOMO_SESSION_LEASE`: each process gets a fresh proof for host CLI calls;
  * - `MOMO_PROMPT_ORIGIN`: a paired device's tab journals its prompts as that device's (prompt-origin.ts).
  *
  * The omp is a real process now: the core's lane spawns it (`native/momo/crates/core/src/sidecar`), so the case's stand-in
@@ -96,7 +97,7 @@ const testOmpAccountId = await testOmpAccount();
  * reads what the case wants from `$LAUNCH_PARITY_DIR/mode.json` (`writesNewSession`, `answersState`) at each use.
  */
 const FAKE_OMP = `
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { createInterface } from "node:readline";
@@ -111,7 +112,9 @@ let session = at >= 0 ? (args[at + 1] ?? created) : created;
 // A new session's file: stock writes it at the first answer, which a tab that worked has had.
 if (at < 0 && mode().writesNewSession) fs.writeFileSync(created, JSON.stringify({ type: "session", id: "new" }) + "\\n");
 fs.mkdirSync(path.join(dir, "omps"), { recursive: true });
-const record = () => fs.writeFileSync(path.join(dir, "omps", id + ".json"), JSON.stringify({ args, env: process.env, pid: process.pid, ppid: process.ppid, session, at: Date.now() }));
+const { MOMO_SESSION_LEASE: lease, ...env } = process.env;
+const leaseHash = lease && createHash("sha256").update(lease).digest("hex");
+const record = () => fs.writeFileSync(path.join(dir, "omps", id + ".json"), JSON.stringify({ args, env, leaseHash, pid: process.pid, ppid: process.ppid, session, at: Date.now() }));
 record();
 createInterface({ input: process.stdin }).on("line", line => {
 	const frame = JSON.parse(line);
@@ -136,6 +139,7 @@ interface FakeOmp {
 	id: string;
 	args: string[];
 	env: Record<string, string>;
+	leaseHash?: string;
 	pid: number;
 	/** The process that started it: on Windows the `.cmd` shell the lane ran, whose pid the manager reports. */
 	ppid: number;
@@ -328,6 +332,11 @@ function launchOf(omp: FakeOmp): {
 	return { open, args, env, ...(origin ? { origin } : {}) };
 }
 
+function expectFreshLeases(): void {
+	expect(omps.every(omp => Boolean(omp.leaseHash))).toBe(true);
+	expect(new Set(omps.map(omp => omp.leaseHash)).size).toBe(omps.length);
+}
+
 function peer(deviceId: string): PeerInfo {
 	return { deviceId, name: `Phone ${deviceId}`, staticPub: "pub", nodeId: `n-${deviceId}`, login: null, pairedAt: 0 };
 }
@@ -409,6 +418,7 @@ describe("a session's omp launches the same way on every start path", () => {
 		expected.push(...omps.slice(0, before).map(omp => ({ session: omp.session })));
 
 		const launches = omps.map(launchOf);
+		expectFreshLeases();
 		expectOpens(
 			launches.map(launch => launch.open),
 			expected,
@@ -500,6 +510,7 @@ describe("a session's omp launches the same way on every start path", () => {
 		expected.push(...omps.slice(1, before).map(omp => ({ session: omp.session })));
 
 		const [own, ...hosted] = omps.map(launchOf);
+		expectFreshLeases();
 		expectOpens(
 			[own, ...hosted].map(launch => launch?.open as Open),
 			expected,

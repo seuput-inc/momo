@@ -233,6 +233,7 @@ function setup(
 				return tabId ? { tabId, winId: win.webContents.id } : null;
 			},
 			whenTabExited: async () => {},
+			whenSessionExited: async () => {},
 			routeAsk: vi.fn(() => true),
 			delegatedPrompt: vi.fn(),
 		},
@@ -606,19 +607,20 @@ describe("AgentControlRuntime", () => {
 				);
 			const refused = await open("open-1");
 			expect(refused.isError).toBe(true);
-			expect(refused.text).toContain("unsupported_capability");
+			expect(refused.text).toContain("runtime changed");
+			expect(refused.text).not.toContain("unsupported_capability");
 			// 0 reservations, 0 worktrees, 0 tabs, 0 prompts.
 			expect(spawned).toEqual([]);
 			expect(commands.some(entry => entry.command.type === "worktree_create")).toBe(false);
 			expect(commands.some(entry => entry.command.type === "prompt")).toBe(false);
 			expect(await show("show-1")).toBe(unreserved);
-			// Asked again with the account settled on omp: the tab is opened on exactly that backend.
-			deps.workerBackend = () => omp;
+			// Asked again with the account settled on Claude Code: the tab is opened on exactly that backend.
+			deps.workerBackend = () => claude;
 			// (This fake bridge fences no item work, so the open stops after its tab was made: what reached `spawnTab` is
 			// what is checked.)
 			await open("open-2");
 			expect(spawned).toHaveLength(1);
-			expect(spawned[0]?.backend).toEqual(omp);
+			expect(spawned[0]?.backend).toEqual(claude);
 		});
 
 		it("carries the saved chat and the recipient's current dispatch through open, group send and busy aside", async () => {

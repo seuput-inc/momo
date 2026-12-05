@@ -1583,6 +1583,7 @@ export class SidecarManager extends EventEmitter {
 		// An OMP lane's bridge hears the suggestion switches; another backend's lane is told by `sidecar.open` below.
 		this.#laneTold = null;
 		this.#laneTelling = false;
+		if (options.backend && options.backend.kind !== "omp") this.#openProcesses();
 		const tuning = { ...(options.startQueue ?? { startsAtOnce: 0 }), ...options.tuning };
 		this.#postOpen(
 			bot ? "sidecar.openBot" : "sidecar.open",
@@ -1597,6 +1598,7 @@ export class SidecarManager extends EventEmitter {
 				sessionPath: this.#sessionPath,
 				eventFilter: Object.keys(AGENT_EVENT_TYPES),
 				controlEnv: options.controlEnv?.(),
+				processTag: this.#processes?.tag,
 				itemWorkerTab: options.itemWorkerTab,
 				itemWorkerPeer: options.itemWorkerPeer,
 				itemsFile: options.itemsFile,
@@ -1689,7 +1691,7 @@ export class SidecarManager extends EventEmitter {
 		this.#batcher = null;
 		const message = error instanceof Error ? error.message : String(error);
 		if (this.#disposed) {
-			this.#closeProcesses();
+			void this.#closeProcesses();
 			lanes.delete(openedTab);
 			return;
 		}
@@ -1959,7 +1961,7 @@ export class SidecarManager extends EventEmitter {
 			case "disposed":
 				if (data.tab !== this.#tab) return;
 				this.#guestExitUnknown = (data as LaneEvent & { wslStopConfirmed?: boolean }).wslStopConfirmed === false;
-				this.#closeProcesses();
+				void this.#closeProcesses();
 				lanes.delete(this.#tab);
 				return;
 		}
@@ -1999,11 +2001,29 @@ export class SidecarManager extends EventEmitter {
 		return typeof nativeId === "string" && nativeId ? nativeId : undefined;
 	}
 
+	#openProcesses(): void {
+		const facts = {
+			cwd: this.#options.cwd,
+			sessionPath: this.#sessionPath ?? undefined,
+			...(this.#options.promptOrigin ? { device: this.#options.promptOrigin.name } : {}),
+		};
+		if (this.#processes) this.#processes.update(facts);
+		else this.#processes = this.#options.sessionProcesses?.open(facts) ?? null;
+	}
+
 	/** What the tab's omps started ends once they have exited, so an omp's own cleanup of its tools comes first. */
-	#closeProcesses(): void {
+	#closeProcesses(): Promise<void> {
 		const processes = this.#processes;
 		this.#processes = null;
-		void processes?.close();
+		return processes?.close() ?? Promise.resolve();
+	}
+
+	/** Detach this exact handle before cleanup so a new conversation cannot inherit its tag. */
+	async endWorkerProcesses(tag: string): Promise<boolean> {
+		if (!this.#processes) return true;
+		if (this.#processes.tag !== tag) return false;
+		await this.#closeProcesses();
+		return true;
 	}
 
 	/** What the lane says of the omp it ran before a later `restart`/`kill`/`sleep`/`dispose` is of that omp, gone. */
@@ -2528,13 +2548,7 @@ export class SidecarManager extends EventEmitter {
 		try {
 			if (!runtime) throw new Error("omp is not resolved");
 			const { bridgeDir, cwd, extraFlags } = this.#options;
-			const whose = {
-				cwd,
-				sessionPath: this.#sessionPath ?? undefined,
-				...(this.#options.promptOrigin ? { device: this.#options.promptOrigin.name } : {}),
-			};
-			if (this.#processes) this.#processes.update(whose);
-			else this.#processes = this.#options.sessionProcesses?.open(whose) ?? null;
+			this.#openProcesses();
 			const launchModel = ask.model ?? this.#options.model;
 			const launch: OmpLaunch = {
 				open: ask.open,

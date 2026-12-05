@@ -25,11 +25,12 @@ use super::super::AgentControl;
 use super::super::fail::{Fail, R, fail};
 use super::super::host::HostState;
 use super::super::types::{ControlTab, ItemArgs, TabStatus};
+use super::super::util::Flight;
 use super::bots::new_id;
 use crate::agentctl::journal::bots::BotRecord;
 use crate::agentctl::journal::items::{
-    DECISIONS_MAX, ItemDecision, ItemLink, ItemQuestion, ItemRecord, ItemWait, STATUSES, is_open,
-    parse_iso,
+    DECISIONS_MAX, ItemDecision, ItemLink, ItemQuestion, ItemRecord, ItemWait, ItemWork, STATUSES,
+    is_open, parse_iso,
 };
 use crate::agentctl::rules::mail::{Mail, MailKind, mail_text};
 use crate::aimemory::value::iso;
@@ -394,7 +395,7 @@ impl AgentControl {
                 return false;
             };
             if !item.work.as_ref().is_some_and(|work| {
-                !work.released
+                work.authorized()
                     && work.generation == generation
                     && work.device == tab.device
                     && work.session.as_deref() == Some(path)
@@ -581,7 +582,7 @@ impl AgentControl {
                 && self.item_assigner(caller, &bot.id)
             {
                 lines.push(work.receipt(&found.id));
-                if !work.released
+                if work.authorized()
                     && let Some(id) = work.device.as_deref()
                 {
                     match state.device(id) {
@@ -924,6 +925,7 @@ impl AgentControl {
             };
             changed
         };
+        self.stop_revoked_worker(&changed);
         if !changed.is_open() && is_open(&found.status) {
             journal_line(Path::new(&bot.folder), &closing_line(&changed, &at), &at);
         }
@@ -936,6 +938,152 @@ impl AgentControl {
             "Item {}",
             item_line(&changed).trim_start_matches("- ")
         ))
+    }
+
+    pub(in crate::agentctl::service) fn release_revoked_worker(&self, id: &str, generation: u64) {
+        let mut store = self.items();
+        if let Some(mut work) = store.get(id).and_then(|item| item.work.clone())
+            && work.generation == generation
+            && work.revoked
+            && !work.released
+        {
+            work.released = true;
+            if let Err(error) = store.commit_work(id, work) {
+                eprintln!("[items] worker release not saved: {error}");
+            }
+        }
+    }
+
+    fn local_worker_tab<'a>(state: &'a HostState, work: &ItemWork) -> Option<&'a ControlTab> {
+        state.tabs.iter().find(|tab| {
+            tab.device.is_none()
+                && !tab.viewing
+                && (work
+                    .accepted_tab
+                    .as_ref()
+                    .is_some_and(|id| id == &tab.tab_id || tab.former_ids.contains(id))
+                    || work
+                        .session
+                        .as_ref()
+                        .is_some_and(|path| tab.session_path.as_ref() == Some(path)))
+        })
+    }
+
+    pub(in crate::agentctl::service) fn stop_revoked_worker(
+        &self,
+        item: &ItemRecord,
+    ) -> Option<Flight<()>> {
+        let work = item
+            .work
+            .as_ref()
+            .filter(|w| w.revoked && !w.released && w.device.is_none())?;
+        let key = (item.id.clone(), work.generation);
+        let flight = {
+            let mut mem = self.mem();
+            if let Some(started) = mem.item_stops.get(&key) {
+                return Some(started.clone());
+            }
+            if mem.item_opens.contains_key(&item.id) && work.accepted_tab.is_none() {
+                return None;
+            }
+            let flight = Flight::new();
+            mem.item_stops.insert(key.clone(), flight.clone());
+            flight
+        };
+        let ctl = self.clone();
+        let work = work.clone();
+        let stopped = flight.clone();
+        tokio::spawn(async move {
+            let _guard = stopped.guard();
+            let confirmed = tokio::time::timeout(
+                std::time::Duration::from_secs(35),
+                ctl.confirm_worker_exit(&key.0, &work),
+            )
+            .await
+                == Ok(true);
+            if confirmed {
+                ctl.release_revoked_worker(&key.0, key.1);
+            }
+            ctl.mem().item_stops.remove(&key);
+            stopped.settle(());
+        });
+        Some(flight)
+    }
+
+    async fn confirm_worker_exit(&self, id: &str, work: &ItemWork) -> bool {
+        let state = self.host.state();
+        let observed = Self::local_worker_tab(&state, work);
+        let tab_tag = observed.and_then(|tab| tab.process_tag.as_ref());
+        if let (Some(current), Some(saved)) = (tab_tag, &work.process_tag)
+            && current != saved
+        {
+            return false;
+        }
+        let tag = tab_tag.or(work.process_tag.as_ref());
+        let dormant = |tab: &ControlTab| {
+            matches!(tab.status, TabStatus::Asleep | TabStatus::Exited)
+                && !tab
+                    .lane_tab
+                    .as_deref()
+                    .is_some_and(crate::sidecar::has_live_lane)
+        };
+        let Some(tab) = observed.filter(|tab| !dormant(tab)) else {
+            // A close may still be reaping its root, or a restored tab may never have opened a lane.
+            if self.mem().item_opens.contains_key(id) {
+                return false;
+            }
+            let tab_id = observed.map(|t| &t.tab_id).or(work.accepted_tab.as_ref());
+            if let Some(tab_id) = tab_id
+                && self
+                    .host
+                    .ask::<()>("exited", json!({"tabId":tab_id,"session":work.session}))
+                    .await
+                    .is_err()
+            {
+                return false;
+            }
+            if !Self::finish_worker_tag(tag.map(String::as_str)).await {
+                return false;
+            }
+            return Self::local_worker_tab(&self.host.state(), work).is_none_or(|now| {
+                observed.is_some_and(|old| {
+                    old.tab_id == now.tab_id
+                        && old.session_path == now.session_path
+                        && old.process_tag == now.process_tag
+                        && dormant(now)
+                })
+            });
+        };
+        let Some(lane) = &tab.lane_tab else {
+            return false;
+        };
+        let Some(receipt) =
+            crate::sidecar::revoke_item_worker(lane, id, work.generation, work.session.clone())
+                .await
+        else {
+            return false;
+        };
+        let Some(tag) = tag else {
+            return receipt.await == Ok(true);
+        };
+        let ended = self.host.ask::<bool>(
+            "endWorkerProcesses",
+            json!({"tab":tab.tab_id,"lane":lane,"tag":tag,"session":work.session}),
+        );
+        let (exited, groups, ended) =
+            tokio::join!(receipt, crate::procs::stop_worker_groups(tag), ended);
+        exited == Ok(true)
+            && groups
+            && ended.unwrap_or(false)
+            && crate::procs::finish_closed_worker(tag).await
+    }
+
+    // Older assignments have no tag. Their root exit is confirmed by the caller.
+    pub(in crate::agentctl::service) async fn finish_worker_tag(tag: Option<&str>) -> bool {
+        match tag {
+            Some(tag) => crate::procs::finish_closed_worker(tag).await,
+            None => true,
+        }
     }
 
     /// Items `done` just finished: each open item that waits for one of them hears in its chat that it can start now
@@ -1033,7 +1181,7 @@ impl AgentControl {
                 store.get(id).is_some_and(|item| {
                     item.is_open()
                         && item.work.as_ref().is_none_or(|work| {
-                            !work.released
+                            work.authorized()
                                 && (work.accepted_tab.as_deref() == Some(caller.tab_id.as_str())
                                     || path.is_some() && work.session.as_deref() == path.as_deref())
                         })
@@ -1305,7 +1453,8 @@ impl AgentControl {
                 continue;
             }
             let item = {
-                let mut item = found.v1();
+                // Commit the authoritative row, including its worker generation and pending mail.
+                let mut item = found.clone();
                 let before = &found.status;
                 if let Some(answer) = &answer {
                     let question = item.question.as_ref().map(|question| question.id);
@@ -1436,6 +1585,11 @@ impl AgentControl {
         {
             return fail(MAIL_TOO_LONG);
         }
+        let revoked: Vec<_> = changed
+            .iter()
+            .filter(|item| item.work.as_ref().is_some_and(|w| w.revoked && !w.released))
+            .map(|item| item.id.clone())
+            .collect();
         let changed_any = !changed.is_empty();
         if changed_any || request_id.is_some() {
             store
@@ -1450,6 +1604,11 @@ impl AgentControl {
                 .map_err(item_store_error)?;
         }
         drop(store);
+        for id in &revoked {
+            if let Some(item) = self.items().get(id) {
+                self.stop_revoked_worker(item);
+            }
+        }
         for (id, line) in closed {
             let folder = self.bots().find(&id).map(|bot| bot.folder.clone());
             if let Some(folder) = folder {
@@ -1523,6 +1682,15 @@ fn settle_status(
     actor: &str,
     note: Option<&str>,
 ) {
+    if item.status == "canceled"
+        && let Some(work) = item.work.as_mut()
+    {
+        work.revoked = true;
+        // An unaccepted reservation has never run a process. accept_item_open rechecks this row.
+        if work.accepted_tab.is_none() {
+            work.released = true;
+        }
+    }
     if item.status != before {
         let to = item.status.clone();
         let event = item.event(at, actor, "status", Some(&to));

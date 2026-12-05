@@ -6,6 +6,8 @@
 //! run through this module via [`AdapterRegistry`], emitting normalized `sidecar.agentEvent`
 //! payloads and persisting [`ResumeHandle`] across `sidecar.sleep` / `sidecar.wake`.
 
+mod mail;
+
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -1530,6 +1532,8 @@ pub(super) struct AgentBackend {
     /// turn's instruction channel, as omp's bridge registers it as a prompt section. A new session drops it. Kept on
     /// the resume handle (`metadata.worker`), as omp journals it, so a restart or reopen keeps the contract.
     pub worker: bool,
+    /// No-turn notes join the next user input. The sender keeps them until it sees the journal receipt.
+    pending_mail: Vec<mail::Delivery>,
     /// A worker on a backend with no instruction channel (generic PTY) whose conversation does not hold the contract
     /// yet: every prompt carries it ahead of the message until one is delivered. Kept on the handle
     /// (`metadata.workerContract`).
@@ -1590,6 +1594,7 @@ impl AgentBackend {
             .unwrap_or_default();
         let title = resume_handle.as_ref().and_then(SessionTitle::of_handle);
         Self {
+            pending_mail: Vec::new(),
             accounts_override: None,
             backend,
             account_id: None,
@@ -2691,6 +2696,7 @@ impl AgentBackend {
 
     pub(super) fn build_spec(&self, tab: &str, cwd: &str) -> SessionSpec {
         let mut spec = SessionSpec::new(tab, PathBuf::from(cwd));
+        spec.hosted = true;
         spec.backend = Some(self.backend);
         spec.account_id = self.account_id.clone();
         spec.model = self.model.clone();
@@ -2769,7 +2775,7 @@ impl AgentBackend {
     ) {
         let registry = self.effective_registry();
         let backend = self.backend;
-        let spec = self.build_spec(&tab, &cwd);
+        let mut spec = self.build_spec(&tab, &cwd);
         let resume_handle = spec.resume.clone();
         let policy_shared = Arc::clone(&self.approval_policy_shared);
         let (my_epoch, latest_epoch, start_gate) = self.begin_start();
@@ -2786,7 +2792,8 @@ impl AgentBackend {
                         format!("Agent backend `{backend}` is not registered"),
                     ));
                 };
-                let mut spec = spec;
+                crate::control::session::issue(&mut spec, my_epoch, &latest_epoch)
+                    .map_err(|e| Fault::new("io", e.to_string()))?;
                 let (start_mode, start_allow) = *policy_shared
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -2889,6 +2896,18 @@ impl AgentBackend {
             .and_then(Value::as_str)
             .map_or_else(|| format!("gui-{seq}"), str::to_owned);
 
+        if matches!(
+            command,
+            "prompt" | "steer" | "follow_up" | "agent_control_item_mail" | "agent_control_mail"
+        ) && crate::agentctl::service::revoked_native_session(
+            tab,
+            self.resume_handle.as_ref().map(|h| h.native_id.as_str()),
+        ) {
+            return Err(Fault::new(
+                "assignment_revoked",
+                "This worker assignment has been revoked.",
+            ));
+        }
         match command {
             // Direct lane callers have the lane's checkout. The desktop command router resolves and validates
             // an optional nested repository before calling git.status with the host's configured Git runner.
@@ -3115,6 +3134,7 @@ impl AgentBackend {
                         }
                     };
                     let mut spec = SessionSpec::new(tab, PathBuf::from(cwd));
+                    spec.hosted = true;
                     spec.env.clone_from(&self.control_env);
                     spec.backend = Some(target_backend);
                     spec.account_id = Some(target_account_id.clone());
@@ -3134,6 +3154,8 @@ impl AgentBackend {
                     let policy_shared = Arc::clone(&self.approval_policy_shared);
                     self.judge.cancel();
                     let (my_epoch, latest_epoch, start_gate) = self.begin_start();
+                    crate::control::session::issue(&mut spec, my_epoch, &latest_epoch)
+                        .map_err(|e| Fault::new("io", e.to_string()))?;
                     let structured_model = self.structured_model_info_for(
                         Some(&target_account_id),
                         target_backend,
@@ -3318,12 +3340,12 @@ impl AgentBackend {
                         super::bot_rules::refusal(crate::agent::backend_display_name(self.backend)),
                     ));
                 }
-                let text = parsed
+                let mut text = parsed
                     .get("message")
                     .and_then(Value::as_str)
                     .unwrap_or_default()
                     .to_owned();
-                let attachments = parse_turn_attachments(parsed, self.backend)?;
+                let mut attachments = parse_turn_attachments(parsed, self.backend)?;
                 if text.trim().is_empty() && attachments.is_empty() {
                     return Err(Fault::new(
                         "invalid_params",
@@ -3413,9 +3435,11 @@ impl AgentBackend {
                             format!("Agent backend `{}` is not registered", self.backend),
                         ));
                     };
-                    let spec = self.build_spec(tab, cwd);
+                    let mut spec = self.build_spec(tab, cwd);
                     let policy_shared = Arc::clone(&self.approval_policy_shared);
                     let (my_epoch, latest_epoch, start_gate) = self.begin_start();
+                    crate::control::session::issue(&mut spec, my_epoch, &latest_epoch)
+                        .map_err(|e| Fault::new("io", e.to_string()))?;
                     Some((
                         adapter,
                         spec,
@@ -3458,6 +3482,18 @@ impl AgentBackend {
                     };
                 if let Some((_, _, streaming)) = &active_triple {
                     streaming.store(true, Ordering::Relaxed);
+                }
+                let session = self.resume_handle.as_ref().map(|h| h.native_id.as_str());
+                for note in std::mem::take(&mut self.pending_mail)
+                    .into_iter()
+                    .rev()
+                    .filter(|m| Some(m.session.as_str()) == session)
+                {
+                    let mut images =
+                        parse_turn_attachments(&json!({"images":note.images}), self.backend)?;
+                    images.append(&mut attachments);
+                    attachments = images;
+                    text = format!("{}\n\n{text}", note.text);
                 }
                 let mut input = TurnInput::text(self.prompt_text(text));
                 // A bot's chat: its section goes through the backend's instruction channel every turn, so the owner's
@@ -3963,6 +3999,63 @@ impl AgentBackend {
                 });
                 Ok(DispatchOutcome::Deferred)
             }
+            "agent_control_sent" | "agent_control_mail" | "agent_control_item_mail" => {
+                let handle = self.resume_handle.as_ref().ok_or_else(|| {
+                    Fault::new(
+                        "session_not_ready",
+                        "The receiving conversation has no address yet.",
+                    )
+                })?;
+                let history = self.effective_registry().persisted_messages(handle);
+                let answer = |data: Value| {
+                    Ok(DispatchOutcome::Immediate(json!({
+                        "id":req_id,"type":"response","command":command,"success":true,"data":data
+                    })))
+                };
+                if command == "agent_control_sent" {
+                    let marks = parsed["marks"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(Value::as_str)
+                        .filter(|mark| !mark.is_empty() && mail::has_marker(&history, mark))
+                        .collect::<Vec<_>>();
+                    let instance = self
+                        .active
+                        .as_ref()
+                        .and_then(|a| a.session.try_lock().ok().map(|s| s.instance_id()));
+                    return answer(
+                        json!({"instance":format!("native:{tab}:{}",instance.unwrap_or(0)),"journaled":marks}),
+                    );
+                }
+                let delivery = mail::Delivery::read(parsed, tab, self.backend, &handle.native_id)?;
+                let journaled = mail::has_marker(&history, &delivery.marker);
+                let receipt = json!({"key":parsed["key"],"itemSession":parsed["details"]["itemSession"],"duplicate":journaled,"journaled":journaled});
+                if journaled
+                    || self
+                        .pending_mail
+                        .iter()
+                        .any(|m| m.session == delivery.session && m.marker == delivery.marker)
+                {
+                    return answer(receipt);
+                }
+                if !delivery.wake {
+                    self.pending_mail.push(delivery);
+                    return answer(receipt);
+                }
+                // A busy provider keeps its current turn. The durable sender retries the same id at idle.
+                if !self.is_streaming() && !self.active_turn_in_flight() {
+                    let mut prompt =
+                        json!({"type":"prompt","message":delivery.text,"images":delivery.images});
+                    if let Some(context) = parsed["context"].as_str() {
+                        prompt["message"] = json!(format!("{context}{}", delivery.text));
+                    }
+                    self.dispatch_request(
+                        &prompt, tab, cwd, seq, generation, now_ms, inbox, &mut None, judge,
+                    )?;
+                }
+                answer(receipt)
+            }
             // The core's bot pass (`feed_bots`): this chat is a bot's. Its section goes with the next message.
             "agent_control_bot" => {
                 let Some(bot) = parsed
@@ -4048,14 +4141,18 @@ impl AgentBackend {
                 if from.is_empty() {
                     return Err(Fault::new("invalid_params", "agent_control needs a from"));
                 }
-                // An item's worker is fenced by the item tools only omp's bridge holds.
-                if parsed.get("managed") == Some(&Value::Bool(true)) {
+                let managed = parsed.get("managed") == Some(&Value::Bool(true));
+                if managed
+                    && !crate::agentctl::service::native_lane(
+                        tab,
+                        self.backend,
+                        self.resume_handle.as_ref().map(|h| h.native_id.as_str()),
+                    )
+                    .is_some_and(|(control, owner)| control.native_worker(&owner))
+                {
                     return Err(Fault::new(
-                        "unsupported_backend_command",
-                        format!(
-                            "An item's worker needs omp: {} has no item tools.",
-                            crate::agent::backend_display_name(self.backend)
-                        ),
+                        "assignment_revoked",
+                        "No current managed-item assignment for this worker.",
                     ));
                 }
                 self.mark_worker();
@@ -4064,7 +4161,7 @@ impl AgentBackend {
                     "type": "response",
                     "command": "agent_control_worker",
                     "success": true,
-                    "data": {},
+                    "data": if managed { json!({"itemFence":1}) } else { json!({}) },
                 })))
             }
             "get_settings" => {
@@ -4261,6 +4358,7 @@ impl AgentBackend {
         // new session, a backend would be handed it, the prompt suggestion would read it), not a prompt still queued.
         self.transcript.clear_conversation();
         self.worker = false;
+        self.pending_mail.clear();
         self.worker_contract_pending = false;
         self.contract_sent = false;
         // The new conversation is untitled; a request still on its way names the old one and is called off.
@@ -5666,7 +5764,7 @@ mod tests {
     }
 
     #[test]
-    fn momo_open_marks_claude_code_and_antigravity_workers_and_refuses_only_an_items_worker() {
+    fn momo_open_marks_native_cli_workers_and_requires_a_real_assignment_for_managed_work() {
         for cli in [
             crate::agent::ProviderCliKind::ClaudeCode,
             crate::agent::ProviderCliKind::Codex,
@@ -5701,9 +5799,8 @@ mod tests {
                     inbox.clone(),
                     &mut none,
                 )
-                .expect_err("an item's worker needs omp's item tools");
-            assert_eq!(managed.code, "unsupported_backend_command");
-            assert!(managed.message.contains("needs omp"), "{}", managed.message);
+                .expect_err("no registered host gave this lane an assignment");
+            assert_eq!(managed.code, "assignment_revoked");
             let nameless = backend
                 .dispatch_command(
                     &worker_command(json!({ "from": " " })),

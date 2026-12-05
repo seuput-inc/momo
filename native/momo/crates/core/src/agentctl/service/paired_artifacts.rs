@@ -581,7 +581,7 @@ impl AgentControl {
             .filter(|i| i.is_open())?
             .work
             .as_ref()
-            .filter(|w| !w.released)?;
+            .filter(|w| w.authorized())?;
         Some(Live {
             generation: work.generation,
             device: work.device.clone(),

@@ -57,6 +57,7 @@ pub const DEFAULT_MAX_TOOL_ROUNDS: u32 = 16;
 pub struct ToolSchema {
     pub name: String,
     pub description: String,
+    #[serde(alias = "parameters")]
     pub input_schema: Value,
 }
 
@@ -2166,8 +2167,9 @@ impl AgentAdapter for DirectApiAdapter {
                 journal_id,
                 next_seq: AtomicU64::new(next_seq),
             });
-            let session =
+            let mut session =
                 AgentSession::new_tagged(session_id, backend, caps, rx).with_resume_handle(handle);
+            session.track_runtime(&runtime);
             sessions
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -2199,7 +2201,7 @@ impl AgentAdapter for DirectApiAdapter {
         let approval_callback = self.approval_callback.clone();
         // A session whose model may use no tool (`SessionSpec::disable_tools`) sends no tool definition, and a tool call
         // the model writes anyway ends the turn unexecuted (`tools.is_empty()` below).
-        let tools = if runtime.as_ref().is_ok_and(|rt| rt.spec.disable_tools) {
+        let mut tools = if runtime.as_ref().is_ok_and(|rt| rt.spec.disable_tools) {
             Vec::new()
         } else {
             tool_executor.list_tools()
@@ -2210,6 +2212,20 @@ impl AgentAdapter for DirectApiAdapter {
             .map(|rt| self.resolve_api_key(&rt.spec));
         Box::pin(async move {
             let runtime = runtime?;
+            let native_session = runtime.snapshot_resume_handle().native_id;
+            let host =
+                (runtime.spec.hosted && !runtime.spec.disable_tools && !runtime.spec.ephemeral)
+                    .then(|| {
+                        crate::agentctl::service::native_host(
+                            &runtime.spec.session_id,
+                            BackendId::DirectApi(provider),
+                            &native_session,
+                        )
+                    })
+                    .flatten();
+            if let Some((control, _)) = &host {
+                tools.extend_from_slice(control.native_tools());
+            }
             let api_key = match api_key_res {
                 Some(res) => res?,
                 None => None,
@@ -2449,6 +2465,16 @@ impl AgentAdapter for DirectApiAdapter {
                     let mut journal_failed = false;
                     for call in outcome.tool_calls {
                         // A shell command a turn scope lets run still runs with its read-only environment.
+                        let mut control_env =
+                            crate::agent::types::control_env(&runtime_bg.spec.env);
+                        if runtime_bg.spec.hosted {
+                            for key in [crate::procs::SESSION_TAG_ENV, crate::control::session::ENV]
+                            {
+                                if let Some(value) = runtime_bg.spec.env.get(key) {
+                                    control_env.insert(key.to_owned(), value.clone());
+                                }
+                            }
+                        }
                         let approval_mode = runtime_bg.current_approval_mode();
                         let invocation = ToolInvocation {
                             approval_mode: if input.permission_scope.is_some() {
@@ -2456,7 +2482,7 @@ impl AgentAdapter for DirectApiAdapter {
                             } else {
                                 approval_mode
                             },
-                            control_env: crate::agent::types::control_env(&runtime_bg.spec.env),
+                            control_env,
                             call_id: call.call_id.clone(),
                             name: call.name.clone(),
                             arguments: crate::agent::permission_scope::scoped_arguments(
@@ -2620,8 +2646,31 @@ impl AgentAdapter for DirectApiAdapter {
                                     },
                                 ))
                                 .await;
+                            let execute = async {
+                                if let Some((control, tab)) = &host
+                                    && control
+                                        .native_tools()
+                                        .iter()
+                                        .any(|tool| tool.name == call.name)
+                                {
+                                    let result = control
+                                        .native_tool(
+                                            tab,
+                                            &runtime_bg.spec.session_id,
+                                            &native_session,
+                                            &invocation,
+                                        )
+                                        .await;
+                                    Ok(ToolExecutionResult {
+                                        output: result.text,
+                                        is_error: result.is_error,
+                                    })
+                                } else {
+                                    tool_executor.execute(invocation).await
+                                }
+                            };
                             let exec_result = tokio::select! {
-                                res = tool_executor.execute(invocation) => Some(res),
+                                res = execute => Some(res),
                                 _ = &mut cancel_rx => None,
                             };
                             let Some(exec_result) = exec_result else {
@@ -2880,7 +2929,7 @@ async fn emit_turn_error(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::collections::VecDeque;
     use std::fs;
 
@@ -2916,20 +2965,20 @@ mod tests {
         }
     }
 
-    struct ScriptedSseTransport {
+    pub(crate) struct ScriptedSseTransport {
         rounds: StdMutex<VecDeque<String>>,
         captured_requests: StdMutex<Vec<DirectApiHttpRequest>>,
     }
 
     impl ScriptedSseTransport {
-        fn new(rounds: Vec<String>) -> Self {
+        pub(crate) fn new(rounds: Vec<String>) -> Self {
             Self {
                 rounds: StdMutex::new(rounds.into()),
                 captured_requests: StdMutex::new(Vec::new()),
             }
         }
 
-        fn captured(&self) -> Vec<DirectApiHttpRequest> {
+        pub(crate) fn captured(&self) -> Vec<DirectApiHttpRequest> {
             self.captured_requests
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -3841,7 +3890,7 @@ mod tests {
     }
 
     /// One Anthropic round asking for `calls` (`(id, tool, input JSON)`), or answering in text when empty.
-    fn scripted_round(calls: &[(&str, &str, &str)]) -> String {
+    pub(crate) fn scripted_round(calls: &[(&str, &str, &str)]) -> String {
         let mut out = String::from(
             "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"m_s\",\"model\":\"claude-sonnet-4-6\",\"usage\":{\"input_tokens\":10}}}\n\n",
         );
@@ -3862,7 +3911,9 @@ mod tests {
         out
     }
 
-    async fn finished_turn(rx: &mut crate::agent::adapter::AgentEventStream) -> Vec<AgentEvent> {
+    pub(crate) async fn finished_turn(
+        rx: &mut crate::agent::adapter::AgentEventStream,
+    ) -> Vec<AgentEvent> {
         let mut events = Vec::new();
         while let Some(ev) = rx.recv().await {
             let done = matches!(ev, AgentEvent::TurnFinished { .. });

@@ -22,7 +22,7 @@ pub const EXIT_NOT_RUNNING: i32 = 3;
 pub struct Io<'a> {
     pub stdout: &'a mut dyn Write,
     pub stderr: &'a mut dyn Write,
-    pub stdin: &'a mut dyn Read,
+    pub stdin: &'a mut (dyn Read + Send),
     pub env: HashMap<String, String>,
     /// `process.platform`: `darwin`, `win32`, `linux`.
     pub platform: &'static str,
@@ -765,6 +765,15 @@ fn usage_error(io: &mut Io, argv: &[String], json: bool, message: &str) -> i32 {
 }
 
 pub fn run(argv: &[String], io: &mut Io) -> i32 {
+    if argv == ["mcp"] {
+        return match mcp::serve(io) {
+            Ok(()) => EXIT_OK,
+            Err(message) => {
+                put(io.stderr, &line(message));
+                EXIT_FAILED
+            }
+        };
+    }
     let wants_json = argv
         .iter()
         .take_while(|arg| *arg != "--")
@@ -1190,18 +1199,30 @@ fn caller_name<'a>(command: &'a RunCommand, io: &'a Io) -> Option<&'a str> {
 
 /// The endpoint to reach and the hello to say there; reading them needs `io`, the rest does not.
 fn hello_for(command: &RunCommand, io: &Io) -> Result<(crate::endpoint::Endpoint, Frame), Refused> {
-    let endpoint = read_endpoint(command.socket.as_deref(), io).map_err(Refused::of)?;
-    let caller = caller_name(command, io);
+    session_hello(command.socket.as_deref(), caller_name(command, io), io)
+}
+
+fn session_hello(
+    socket: Option<&str>,
+    caller: Option<&str>,
+    io: &Io,
+) -> Result<(crate::endpoint::Endpoint, Frame), Refused> {
+    let endpoint = read_endpoint(socket, io).map_err(Refused::of)?;
     let mut hello = Map::new();
     hello.insert("method".into(), "hello".into());
     hello.insert("token".into(), endpoint.token.clone().into());
     hello.insert("protocol".into(), CONTROL_PROTOCOL_VERSION.into());
+    if let Some(lease) = io.env.get("MOMO_SESSION_LEASE") {
+        hello.insert("sessionLease".into(), lease.clone().into());
+    }
     if let Some(caller) = caller {
         hello.insert("caller".into(), caller.into());
     }
     hello.insert("cwd".into(), io.cwd.clone().into());
     Ok((endpoint, hello))
 }
+
+mod mcp;
 
 fn open(path: &str, hello: Frame) -> Result<Conn, Opened> {
     let mut conn = Conn::open(path).map_err(|e| {

@@ -31,6 +31,8 @@ mod accounting;
 mod hidden;
 pub(crate) mod ipc;
 mod leftovers;
+#[cfg(target_os = "linux")]
+mod linux_groups;
 pub(crate) mod live_cli;
 mod pressure_record;
 pub(crate) mod workspaces;
@@ -130,6 +132,10 @@ const LEGACY_SESSION_TAG_ENV: &str = "OMP_GUI_SESSION_TAG";
 #[cfg(target_os = "macos")]
 pub(crate) fn started_session_omp(pid: u32, tag: &str) {
     hidden::started_leader(SESSION_TAG_ENV, pid, tag);
+}
+#[cfg(target_os = "linux")]
+pub(crate) fn started_session_omp(pid: u32, tag: &str) {
+    linux_groups::started(pid, tag);
 }
 /// Stock's shared workers (`STOCK_WORKER_ARG`, `src/main/session-processes.ts`): theirs, never a session's server.
 pub(crate) const STOCK_WORKER_ARG: &str = "__omp_worker_";
@@ -440,6 +446,144 @@ fn cpu_ns(row: &Row) -> Option<u64> {
 #[cfg(unix)]
 fn cpu_ns(row: &Row) -> Option<u64> {
     crate::sys::cpu_ns(row.pid)
+}
+
+/// Tags of the kernel-identified control socket peer and its ancestors. They can deny a call, never grant it.
+pub(crate) async fn peer_tags(pid: u32) -> Option<HashSet<String>> {
+    let rows = scan(
+        SESSION_TAG_ENV,
+        2000,
+        Scope::detached(),
+        HashSet::new(),
+        false,
+    )
+    .await
+    .ok()?;
+    let by_pid: HashMap<_, _> = rows.iter().map(|row| (row.pid, row)).collect();
+    let mut row = *by_pid.get(&pid)?;
+    let mut seen = HashSet::new();
+    let mut tags = HashSet::new();
+    while seen.insert(row.pid) {
+        if let Some(tag) = &row.tag {
+            tags.insert(tag.clone());
+        }
+        let Some(parent) = by_pid.get(&row.ppid) else {
+            break;
+        };
+        row = parent;
+    }
+    Some(tags)
+}
+
+#[cfg(windows)]
+type SessionJobs = Vec<(String, std::sync::Arc<crate::sys::ProcessTree>)>;
+#[cfg(windows)]
+static SESSION_JOBS: std::sync::Mutex<SessionJobs> = std::sync::Mutex::new(Vec::new());
+
+#[cfg(windows)]
+pub(crate) fn track_session_job(tag: &str, job: std::sync::Arc<crate::sys::ProcessTree>) {
+    let mut jobs = SESSION_JOBS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    jobs.retain(|(_, job)| job.is_empty().ok() != Some(true));
+    jobs.push((tag.to_owned(), job));
+}
+
+/// Stop the actual provider groups/jobs, including children that outlived their group leader.
+pub(crate) async fn stop_worker_groups(tag: &str) -> bool {
+    if check_tag(tag).is_err() {
+        return false;
+    }
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    {
+        #[cfg(target_os = "macos")]
+        use hidden as tracking;
+        #[cfg(target_os = "linux")]
+        use linux_groups as tracking;
+        let groups = tracking::worker_groups(tag);
+        let empty = || {
+            groups.iter().all(|&(pid, start)| {
+                tracking::same_group(pid, start)
+                    .is_ok_and(|same| !same || crate::sys::group_empty(pid).ok() == Some(true))
+            })
+        };
+        for force in [false, true] {
+            for &(pid, start) in &groups {
+                if tracking::same_group(pid, start).ok() == Some(true) {
+                    crate::sys::signal_group(pid, force);
+                }
+            }
+            let until =
+                tokio::time::Instant::now() + Duration::from_millis(if force { 2000 } else { 250 });
+            while !empty() && tokio::time::Instant::now() < until {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            if empty() {
+                return true;
+            }
+        }
+        false
+    }
+    #[cfg(windows)]
+    {
+        let jobs: Vec<_> = SESSION_JOBS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .filter(|(owner, _)| owner == tag)
+            .map(|(_, job)| job.clone())
+            .collect();
+        for job in &jobs {
+            job.end();
+        }
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while jobs.iter().any(|job| job.is_empty().ok() != Some(true)) {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .is_ok()
+    }
+    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+    {
+        let _ = tag;
+        false
+    }
+}
+
+/// A successful final census after the registry ended the worker's own process handle.
+pub(crate) async fn item_worker_gone(tag: &str) -> bool {
+    if check_tag(tag).is_err() {
+        return false;
+    }
+    scan(
+        SESSION_TAG_ENV,
+        2_000,
+        Scope::detached(),
+        HashSet::new(),
+        false,
+    )
+    .await
+    .is_ok_and(|rows| !rows.iter().any(|row| row.tag.as_deref() == Some(tag)))
+}
+
+/// A closed tab may leave a tool outside its provider's process group. Confirm its own tag, too.
+pub(crate) async fn finish_closed_worker(tag: &str) -> bool {
+    if !stop_worker_groups(tag).await {
+        return false;
+    }
+    if item_worker_gone(tag).await {
+        return true;
+    }
+    let params = EndParams {
+        env: SESSION_TAG_ENV.into(),
+        tags: vec![tag.into()],
+        only: None,
+        keep_arg: Some(STOCK_WORKER_ARG.into()),
+        grace_ms: 250,
+        timeout_ms: 3_000,
+    };
+    end(params, Scope::detached()).await.is_ok() && item_worker_gone(tag).await
 }
 
 async fn end(params: EndParams, scope: Scope) -> Result<Report, Fault> {
@@ -1766,6 +1910,38 @@ mod tests {
                 .iter()
                 .map(|ended| (ended.pid, ended.name.as_str())),
         )
+    }
+
+    #[tokio::test]
+    async fn revoked_worker_cleanup_confirms_its_tag_is_empty_and_leaves_other_sessions_running() {
+        let env = SESSION_TAG_ENV;
+        let (mine, other) = (new_tag(), new_tag());
+        let mut started = Started::new(env);
+        let child = started.spawn(long(env, Some(&mine)));
+        let other_child = started.spawn(long(env, Some(&other)));
+        let rows = listed_until(env, |rows| {
+            rows.iter()
+                .any(|r| r.pid == child && r.tag.as_deref() == Some(&mine))
+                && rows
+                    .iter()
+                    .any(|r| r.pid == other_child && r.tag.as_deref() == Some(&other))
+        })
+        .await;
+        assert!(rows.iter().any(|r| r.pid == child));
+        assert!(!item_worker_gone(&mine).await);
+        // A real adapter waits on its child concurrently. Reap here too: a POSIX zombie still holds its group.
+        let reap = async {
+            while started.running(child) {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        };
+        let (cleaned, reaped) = tokio::join!(
+            finish_closed_worker(&mine),
+            tokio::time::timeout(Duration::from_secs(8), reap)
+        );
+        assert!(cleaned && reaped.is_ok());
+        assert!(item_worker_gone(&mine).await);
+        assert!(!item_worker_gone(&other).await);
     }
 
     /// The incident's shape: a session's shell started a server and exited, so only the tag still ties the server to

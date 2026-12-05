@@ -49,7 +49,7 @@ mod stream;
 mod suggest;
 mod suggest_kept;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 mod thinking;
 mod wsl_boundary;
 mod wsl_lane;
@@ -307,6 +307,32 @@ fn inbox_of(tab: &str) -> Option<mpsc::UnboundedSender<Msg>> {
         .live
         .get(tab)
         .and_then(|entry| entry.inbox.clone())
+}
+
+/// Revocation is a board operation. The lane checks its own assignment before acting on a queued stop.
+pub(crate) async fn revoke_item_worker(
+    tab: &str,
+    item: &str,
+    generation: u64,
+    session: Option<String>,
+) -> Option<oneshot::Receiver<bool>> {
+    let inbox = inbox_of(tab)?;
+    let (reply, answer) = oneshot::channel();
+    if inbox
+        .send(Msg::RevokeItem {
+            item: item.to_owned(),
+            generation,
+            session,
+            reply,
+        })
+        .is_err()
+    {
+        return None;
+    }
+    tokio::time::timeout(std::time::Duration::from_secs(5), answer)
+        .await
+        .ok()?
+        .ok()?
 }
 
 /// Returns `true` when `tab` has a live sidecar lane registered in this core.

@@ -157,6 +157,8 @@ pub struct Mem {
     /// Recorded calls still running in this process, by key: the same call made again joins it (`#calling`).
     pub calling: HashMap<String, Flight<ToolOutcome>>,
     pub item_opens: HashMap<String, Flight<()>>,
+    /// One local termination attempt per worker generation.
+    pub item_stops: HashMap<(String, u64), Flight<()>>,
     /// Sessions (`device\npath`) whose saved name `name_untitled` already looked up (`#namesSought`).
     pub names_sought: HashSet<String>,
     /// The turn in which each session (`sender\nreceiver`) sent its last mail: its `busySince` as main saw it then
@@ -239,6 +241,7 @@ impl Drop for Blocked<'_> {
 
 /// The service's shared state; reach it through `AgentControl`, which derefs to it.
 pub struct Inner {
+    native_tools: std::sync::OnceLock<Vec<crate::agent::ToolSchema>>,
     pub host: Host,
     pub tuning: Tuning,
     pub clock: Clock,
@@ -424,6 +427,7 @@ impl AgentControl {
         let mailbox =
             Mailbox::with_coalesce(deliver, Duration::from_millis(tuning.mail_coalesce_ms));
         let control = AgentControl(Arc::new(Inner {
+            native_tools: Default::default(),
             host,
             tuning,
             fates: Mutex::new(SessionFates::with_clock(files.fates.clone(), clock.clone())),
@@ -600,17 +604,48 @@ impl AgentControl {
         let Some(session) = session.filter(|s| s.device.is_none()) else {
             return told;
         };
+        let state = self.host.state();
+        if state.tabs.iter().any(|t| {
+            t.tab_id != tab_id
+                && t.device.is_none()
+                && !t.viewing
+                && t.session_path.as_deref() == Some(&session.path)
+        }) {
+            return told;
+        }
+        let closing_tag = state
+            .tabs
+            .iter()
+            .find(|t| {
+                t.tab_id == tab_id
+                    && t.device.is_none()
+                    && !t.viewing
+                    && t.session_path.as_deref() == Some(&session.path)
+            })
+            .and_then(|t| t.process_tag.clone());
         let bound = {
-            let store = self.items();
+            let mut store = self.items();
             store
                 .bound_worker(None, Some(&session.path))
+                .map(|(id, generation)| (id.to_owned(), generation))
                 .and_then(|(id, generation)| {
-                    let accepted = store.get(id)?.work.as_ref()?.accepted_tab.as_ref()?;
-                    (accepted == tab_id || session.former_ids.contains(accepted))
-                        .then(|| (id.to_owned(), generation))
+                    let mut work = store.get(&id)?.work.clone()?;
+                    let accepted = work.accepted_tab.as_ref()?;
+                    if accepted != tab_id && !session.former_ids.contains(accepted) {
+                        return None;
+                    }
+                    if !work.revoked || work.process_tag.is_none() && closing_tag.is_some() {
+                        work.revoked = true;
+                        work.process_tag = work.process_tag.or(closing_tag);
+                        if let Err(error) = store.commit_work(&id, work.clone()) {
+                            eprintln!("[items] closed worker revocation not saved: {error}");
+                            return None;
+                        }
+                    }
+                    Some((id, generation, work.process_tag))
                 })
         };
-        let Some((id, generation)) = bound else {
+        let Some((id, generation, tag)) = bound else {
             return told;
         };
         let ctl = self.clone();
@@ -618,24 +653,19 @@ impl AgentControl {
         let path = session.path.clone();
         Some(tokio::spawn(async move {
             // A window releasing its view and a process actually exiting are separate facts.
-            if ctl.host.exited(&tab).await.is_ok()
-                && !ctl
-                    .host
-                    .state()
-                    .tabs
-                    .iter()
-                    .any(|t| t.device.is_none() && t.session_path.as_deref() == Some(&path))
+            if matches!(
+                tokio::time::timeout(std::time::Duration::from_secs(35), ctl.host.exited(&tab))
+                    .await,
+                Ok(Ok(()))
+            ) && !ctl
+                .host
+                .state()
+                .tabs
+                .iter()
+                .any(|t| t.device.is_none() && t.session_path.as_deref() == Some(&path))
+                && Self::finish_worker_tag(tag.as_deref()).await
             {
-                let mut store = ctl.items();
-                if let Some(mut work) = store.get(&id).and_then(|item| item.work.clone())
-                    && work.generation == generation
-                    && !work.released
-                {
-                    work.released = true;
-                    if let Err(error) = store.commit_work(&id, work) {
-                        eprintln!("[items] worker release not saved: {error}");
-                    }
-                }
+                ctl.release_revoked_worker(&id, generation);
             }
             if let Some(told) = told {
                 let _ = told.await;
@@ -746,6 +776,15 @@ impl AgentControl {
                 let Some(tabs) = state.tabs(caller_tab_id) else {
                     return fail(TAB_GONE);
                 };
+                if let Some(tab) = tabs.iter().find(|tab| tab.tab_id == caller_tab_id)
+                    && self.items().revoked_worker(
+                        tab.device.as_deref(),
+                        caller_tab_id,
+                        tab.session_path.as_deref(),
+                    )
+                {
+                    return fail("This worker assignment was revoked.");
+                }
                 Ok(tabs)
             };
             match step.await {
@@ -757,7 +796,6 @@ impl AgentControl {
         // synthetic send on a bot's behalf. A folder or display name alone does not identify a bot chat.
         if matches!(known_tool, Tool::Open | Tool::Send | Tool::Answer)
             && let Some(path) = call.as_ref().and_then(|call| call.local_session.as_deref())
-            && text::saved_id(path).is_some()
             && let Some(tab) = tabs.iter_mut().find(|tab| {
                 tab.tab_id == caller_tab_id
                     && tab.device.is_none()
@@ -770,7 +808,13 @@ impl AgentControl {
             let mut matches = bots
                 .all()
                 .iter()
-                .filter(|bot| bot.folder == tab.cwd && bot.has_session(path));
+                .filter(|bot| bot.folder == tab.cwd && bot.has_session(path))
+                .filter(|bot| match tab.backend {
+                    None | Some(crate::agent::BackendId::Omp) => text::saved_id(path).is_some(),
+                    Some(backend) => bot.home_handle.as_ref().is_some_and(|handle| {
+                        handle.backend == backend && handle.native_id == path
+                    }),
+                });
             if let (Some(bot), None) = (matches.next(), matches.next()) {
                 let id = bot.id.clone();
                 tab.host_bot_call = Some(if known_tool == Tool::Answer {
@@ -1197,6 +1241,13 @@ impl AgentControl {
         let Some(caller) = self.caller_of(&state, caller_tab_id, tabs) else {
             return fail(TAB_GONE);
         };
+        if self.items().revoked_worker(
+            caller.device.as_deref(),
+            &caller.tab_id,
+            caller.session_path.as_deref(),
+        ) {
+            return fail("This worker assignment was revoked.");
+        }
         fn typed<T: serde::de::DeserializeOwned>(value: Value, tool: Tool) -> R<T> {
             serde_json::from_value(value).map_err(|error| {
                 Fail::other(format!(
@@ -1404,6 +1455,109 @@ pub const TAB_GONE: &str = "This session's tab is gone.";
 
 static INSTANCES: LazyLock<Mutex<HashMap<u64, AgentControl>>> = LazyLock::new(Default::default);
 
+/// Resolves the actual running local conversation. The provider never supplies the lane or conversation.
+pub(crate) fn native_host(
+    lane: &str,
+    backend: crate::agent::BackendId,
+    session: &str,
+) -> Option<(AgentControl, String)> {
+    native_lane(lane, backend, Some(session)).map(|(control, tab)| (control, tab.tab_id))
+}
+
+/// MCP discovery can run while the provider is opening the session, before it has a conversation id.
+pub(crate) fn available_host_tools() -> Vec<crate::agent::ToolSchema> {
+    lock(&INSTANCES)
+        .values()
+        .find(|ctl| ctl.host.state().enabled && !ctl.native_tools().is_empty())
+        .map_or_else(Vec::new, |ctl| ctl.native_tools().to_vec())
+}
+
+pub(crate) fn native_lane(
+    lane: &str,
+    backend: crate::agent::BackendId,
+    session: Option<&str>,
+) -> Option<(AgentControl, ControlTab)> {
+    let instances = lock(&INSTANCES);
+    let mut owners = instances.values().flat_map(|control| {
+        let state = control.host.state();
+        state
+            .tabs
+            .iter()
+            .filter(|tab| {
+                state.enabled
+                    && !tab.viewing
+                    && tab.device.is_none()
+                    && tab.status.is_up()
+                    && tab.backend.unwrap_or(crate::agent::BackendId::Omp) == backend
+                    && tab.lane_tab.as_deref() == Some(lane)
+                    && tab
+                        .session_path
+                        .as_deref()
+                        .is_some_and(|path| session.is_none_or(|wanted| wanted == path))
+            })
+            .map(|tab| (control.clone(), tab.clone()))
+            .collect::<Vec<_>>()
+    });
+    let owner = owners.next()?;
+    owners.next().is_none().then_some(owner)
+}
+
+impl AgentControl {
+    pub(crate) fn native_worker(&self, tab: &ControlTab) -> bool {
+        let assignment = self
+            .items()
+            .bound_worker(Some(&tab.tab_id), tab.session_path.as_deref())
+            .map(|(id, generation)| (id.to_owned(), generation));
+        assignment.is_some_and(|(id, generation)| self.holds_item(tab, &id, generation))
+    }
+
+    pub(crate) fn worker_revoked(&self, tab: &ControlTab) -> bool {
+        self.items().revoked_worker(
+            tab.device.as_deref(),
+            &tab.tab_id,
+            tab.session_path.as_deref(),
+        )
+    }
+
+    pub(crate) fn native_tools(&self) -> &[crate::agent::ToolSchema] {
+        self.native_tools.get().map_or(&[], Vec::as_slice)
+    }
+
+    pub(crate) async fn native_tool(
+        &self,
+        tab: &str,
+        lane: &str,
+        session: &str,
+        call: &crate::agent::ToolInvocation,
+    ) -> ToolOutcome {
+        let state = match self.host.fresh().await {
+            Ok(state) => state,
+            Err(error) => return outcome_of(&call.name, &error),
+        };
+        if !state.tabs.iter().any(|t| {
+            t.tab_id == tab
+                && t.device.is_none()
+                && !t.viewing
+                && t.status.is_up()
+                && t.lane_tab.as_deref() == Some(lane)
+                && t.session_path.as_deref() == Some(session)
+        }) {
+            return outcome_of(&call.name, &Fail::Tool(TAB_GONE.to_owned()));
+        }
+        self.run(
+            tab,
+            &call.name,
+            call.arguments.clone(),
+            Some(CallId {
+                id: call.call_id.clone(),
+                resent: false,
+                local_session: Some(session.to_owned()),
+            }),
+        )
+        .await
+    }
+}
+
 pub(crate) fn instance(port: u64) -> Result<AgentControl, Fault> {
     lock(&INSTANCES).get(&port).cloned().ok_or_else(|| {
         Fault::new(
@@ -1415,6 +1569,8 @@ pub(crate) fn instance(port: u64) -> Result<AgentControl, Fault> {
 
 #[derive(Deserialize)]
 struct OpenParams {
+    #[serde(default, rename = "hostTools")]
+    host_tools: Vec<crate::agent::ToolSchema>,
     port: u64,
     state: Box<serde_json::value::RawValue>,
     #[serde(default)]
@@ -1445,6 +1601,7 @@ async fn open(call: Call) -> Result<Reply, Fault> {
             format!("Could not open the items store: {error}"),
         )
     })?;
+    let _ = control.native_tools.set(params.host_tools);
     control.tell_quiet_folders();
     if let Some(config) = params.runtime {
         let invalidate = || -> Box<dyn Fn() + Send + Sync> {
@@ -1881,6 +2038,66 @@ pub fn register(registry: &mut Registry) {
 pub type Transcript = Vec<AgentMessage>;
 /// The closed children list main keeps (`closedChildren`).
 pub type ClosedChildren = Vec<ClosedChild>;
+
+pub(crate) fn promote_item_session(file: &std::path::Path, old: &str, new: &str) {
+    let controls: Vec<_> = lock(&INSTANCES).values().cloned().collect();
+    for control in controls {
+        let mut store = control.items();
+        if !store.stored_at(file) {
+            continue;
+        }
+        if let Err(error) = store.promote_local_session(old, new) {
+            eprintln!("[items] could not update worker address: {error}");
+        }
+        drop(store);
+        let mut bots = control.bots();
+        let owners: Vec<_> = bots
+            .all()
+            .iter()
+            .filter(|b| {
+                b.workers
+                    .iter()
+                    .any(|w| w.device.is_none() && w.session == old)
+            })
+            .map(|b| b.id.clone())
+            .collect();
+        for id in owners {
+            if let Err(error) = bots.change_peer(&id, |b| {
+                for w in &mut b.workers {
+                    if w.device.is_none() && w.session == old {
+                        w.session = new.into();
+                    }
+                }
+            }) {
+                eprintln!("[bots] could not update worker address: {error}");
+            }
+        }
+    }
+}
+
+pub(crate) fn stopping_worker_tags() -> HashSet<String> {
+    let mut tags = HashSet::new();
+    for ctl in lock(&INSTANCES).values() {
+        tags.extend(ctl.items().stopping_tags().map(str::to_owned));
+    }
+    tags
+}
+
+pub(crate) fn revoked_native_session(lane: &str, session: Option<&str>) -> bool {
+    let controls: Vec<_> = lock(&INSTANCES).values().cloned().collect();
+    controls.iter().any(|ctl| {
+        ctl.host.state().tabs.iter().any(|t| {
+            !t.viewing
+                && t.device.is_none()
+                && t.lane_tab.as_deref() == Some(lane)
+                && ctl.items().revoked_worker(
+                    None,
+                    &t.tab_id,
+                    session.or(t.session_path.as_deref()),
+                )
+        })
+    })
+}
 
 pub(crate) fn launch_assignment(
     file: &std::path::Path,

@@ -151,8 +151,39 @@ pub fn start(
     crate::run::strip_test_env(cmd.as_std_mut());
     #[cfg(unix)]
     crate::sys::own_group(cmd.as_std_mut());
+    #[cfg(windows)]
+    let job_tag = start.env.get(crate::procs::SESSION_TAG_ENV);
+    #[cfg(windows)]
+    let flags = if job_tag.is_some() {
+        0x0000_0004 /* CREATE_SUSPENDED */
+    } else {
+        0
+    };
+    #[cfg(not(windows))]
+    let flags = 0;
     let (mut child, priority_error) =
-        crate::sys::spawn_low_priority(&mut cmd, 0).map_err(|e| refused(start, &e))?;
+        crate::sys::spawn_low_priority(&mut cmd, flags).map_err(|e| refused(start, &e))?;
+    #[cfg(windows)]
+    if let Some(tag) = job_tag {
+        let attached = (|| {
+            let handle = child
+                .raw_handle()
+                .ok_or_else(|| std::io::Error::other("missing child handle"))?;
+            let pid = child
+                .id()
+                .ok_or_else(|| std::io::Error::other("missing child pid"))?;
+            let tree = crate::sys::ProcessTree::outliving(handle)?;
+            crate::procs::track_session_job(tag, Arc::new(tree));
+            crate::sys::resume_process(pid)
+        })();
+        if let Err(error) = attached {
+            let _ = child.start_kill();
+            tokio::spawn(async move {
+                let _ = child.wait().await;
+            });
+            return Err(refused(start, &error));
+        }
+    }
     let (Some(stdin), Some(stdout), Some(stderr)) =
         (child.stdin.take(), child.stdout.take(), child.stderr.take())
     else {
@@ -160,7 +191,7 @@ pub fn start(
     };
     let pid = child.id();
     // What the omp starts in its group stays its session's where the system hides that program's environment.
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     if let (Some(pid), Some(tag)) = (pid, start.env.get(crate::procs::SESSION_TAG_ENV)) {
         crate::procs::started_session_omp(pid, tag);
     }

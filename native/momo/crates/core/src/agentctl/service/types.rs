@@ -271,6 +271,9 @@ pub struct ControlTab {
     /// The process tag of the tab's omp on this computer (`SessionProcesses`), absent for a paired host's tab.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub process_tag: Option<String>,
+    /// Core lane of the live local sidecar (separate from the window's tab id).
+    #[serde(default, skip_serializing)]
+    pub lane_tab: Option<String>,
     /// The tab's own omp, whose browser relay listens: never one of the session's servers.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub omp_pid: Option<u32>,

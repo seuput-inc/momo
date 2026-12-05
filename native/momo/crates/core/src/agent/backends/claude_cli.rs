@@ -124,6 +124,11 @@ pub fn build_claude_command(
         "--include-partial-messages".to_owned(),
     ];
 
+    if let Some(cli) = crate::control::session::mcp_cli(spec) {
+        let config = serde_json::json!({"mcpServers":{"momo":{"command":cli,"args":["mcp"]}}});
+        args.extend(["--mcp-config".to_owned(), config.to_string()]);
+    }
+
     if turn.is_none_or(|turn| !turn.attachments.is_empty()) {
         args.push("--input-format".to_owned());
         args.push("stream-json".to_owned());
@@ -602,6 +607,7 @@ impl AgentAdapter for ClaudeCliAdapter {
             if let Some(handle) = initial_resume {
                 session.set_resume_handle(handle);
             }
+            session.track_runtime(&runtime);
             sessions
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner())

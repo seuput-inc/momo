@@ -250,11 +250,27 @@ pub fn acp_initialize_frame(id: u64) -> Value {
 fn acp_open_frame(
     id: u64,
     method: &str,
-    cwd: &Path,
+    spec: &SessionSpec,
     session_id: Option<&str>,
     system_prompt: Option<&str>,
 ) -> Value {
-    let mut params = json!({ "cwd": cwd, "mcpServers": [] });
+    let mut params = json!({ "cwd": spec.cwd, "mcpServers": [] });
+    if let Some(cli) = crate::control::session::mcp_cli(spec) {
+        // ACP stdio servers get their own environment, independent of the provider's shell.
+        let env: Vec<_> = [
+            crate::control::session::ENV,
+            "MOMO_CONTROL_DIR",
+            "MOMO_SOCKET",
+        ]
+        .into_iter()
+        .filter_map(|name| {
+            spec.env
+                .get(name)
+                .map(|value| json!({"name":name,"value":value}))
+        })
+        .collect();
+        params["mcpServers"] = json!([{"name":"momo","command":cli,"args":["mcp"],"env":env}]);
+    }
     if let Some(session_id) = session_id {
         params["sessionId"] = json!(session_id);
     }
@@ -3178,7 +3194,7 @@ async fn ensure_acp_session(
                     .rpc_call_timed(
                         child_gen,
                         &stdin_tx,
-                        acp_open_frame(runtime.next_id(), "session/resume", &runtime.spec.cwd, Some(resume_id), system_prompt),
+                        acp_open_frame(runtime.next_id(), "session/resume", &runtime.spec, Some(resume_id), system_prompt),
                         AGY_ACP_HANDSHAKE_TIMEOUT,
                     )
                     .await
@@ -3194,7 +3210,7 @@ async fn ensure_acp_session(
                                 acp_open_frame(
                                     runtime.next_id(),
                                     "session/load",
-                                    &runtime.spec.cwd,
+                                    &runtime.spec,
                                     Some(resume_id),
                                     system_prompt,
                                 ),
@@ -3231,7 +3247,7 @@ async fn ensure_acp_session(
                     .rpc_call_timed(
                         child_gen,
                         &stdin_tx,
-                        acp_open_frame(runtime.next_id(), "session/new", &runtime.spec.cwd, None, system_prompt),
+                        acp_open_frame(runtime.next_id(), "session/new", &runtime.spec, None, system_prompt),
                         AGY_ACP_HANDSHAKE_TIMEOUT,
                     )
                     .await
@@ -3619,6 +3635,7 @@ impl AgentAdapter for AntigravityCliAdapter {
             });
             let mut session = AgentSession::new_tagged(session_id, backend, caps, rx);
             session.set_resume_handle(journal_handle);
+            session.track_runtime(&runtime);
             sessions
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -4138,6 +4155,65 @@ mod tests {
     use super::*;
     use crate::agent::types::InstallStatus;
 
+    #[test]
+    fn hosted_cli_sessions_advertise_the_same_momo_stdio_server_with_native_tools_intact() {
+        use crate::agent::backends::{
+            claude_cli::build_claude_command,
+            codex_cli::{build_codex_app_server_command, build_codex_exec_command},
+        };
+        let mut spec = SessionSpec::new("tab", ".");
+        spec.hosted = true;
+        spec.approval_mode = ApprovalMode::FullAccess;
+        spec.env
+            .insert(crate::control::session::ENV.into(), "fixture-lease".into());
+        spec.env
+            .insert("MOMO_CLI_COMMAND".into(), "/momo tools/momo".into());
+        let frame = acp_open_frame(1, "session/new", &spec, None, None);
+        let server = &frame["params"]["mcpServers"][0];
+        assert_eq!(server["command"], "/momo tools/momo");
+        assert_eq!(server["args"], json!(["mcp"]));
+        assert_eq!(server["env"][0]["value"], "fixture-lease");
+        let claude = build_claude_command("claude".into(), &spec, None, None, false, None);
+        let config = claude
+            .args
+            .windows(2)
+            .find(|a| a[0] == "--mcp-config")
+            .unwrap();
+        let config: Value = serde_json::from_str(&config[1]).unwrap();
+        assert_eq!(config["mcpServers"]["momo"]["command"], server["command"]);
+        assert!(
+            !claude
+                .args
+                .iter()
+                .any(|a| a == "--tools" || a.contains("fixture-lease"))
+        );
+        for codex in [
+            build_codex_app_server_command("codex".into(), &spec, false),
+            build_codex_exec_command(
+                "codex".into(),
+                &spec,
+                &TurnInput::text("task"),
+                None,
+                false,
+                None,
+            )
+            .unwrap(),
+        ] {
+            let setting = codex
+                .args
+                .windows(2)
+                .find(|a| a[0] == "-c" && a[1].starts_with("mcp_servers.momo="))
+                .unwrap();
+            assert!(
+                setting[1].contains("/momo tools/momo")
+                    && setting[1].contains("MOMO_SESSION_LEASE")
+            );
+            assert!(setting[1].contains("tool_timeout_sec=3600"));
+            assert!(setting[1].contains("startup_timeout_sec=30"));
+            assert!(!setting[1].contains("fixture-lease"));
+        }
+    }
+
     /// The argv agy (1.1.18 and later, verified with 1.5.20) accepts: a value-taking prompt flag never swallows
     /// the next flag, and no flag agy does not define.
     fn assert_agy_accepts(args: &[String]) {
@@ -4168,7 +4244,13 @@ mod tests {
             ("session/resume", Some("s"), "updated rules"),
             ("session/load", Some("s"), "updated rules"),
         ] {
-            let frame = acp_open_frame(1, method, Path::new("/repo"), session, Some(rules));
+            let frame = acp_open_frame(
+                1,
+                method,
+                &SessionSpec::new("test", "/repo"),
+                session,
+                Some(rules),
+            );
             let params = &frame["params"];
             assert_eq!(
                 params["_meta"]["antigravity"]["systemPrompt"]["append"],

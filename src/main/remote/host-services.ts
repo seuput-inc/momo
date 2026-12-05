@@ -3191,10 +3191,7 @@ export class LocalHostServices implements HostServices {
 		if (pinned === undefined || this.#tabs.has(key)) return undefined;
 		const wanted = parseIpcAgentBackendId(pinned);
 		if (wanted) return wanted;
-		throw codedError(
-			"remote_blocked",
-			"unsupported_capability: the backend this worker was checked on cannot be read here, so nothing was opened.",
-		);
+		throw codedError("remote_blocked", "This computer could not read the selected worker runtime.");
 	}
 
 	async #open(

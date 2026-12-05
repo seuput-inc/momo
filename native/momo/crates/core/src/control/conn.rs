@@ -162,6 +162,7 @@ pub fn outside_caller(hello: &Frame, connection: u64, home: &str) -> Caller {
         .filter(|cwd| js::is_absolute(cwd) && Path::new(cwd).is_dir())
         .unwrap_or_else(|| home.to_owned());
     Caller {
+        local_session: None,
         id: format!("outside:{name}#{connection}"),
         title: format!("outside process \"{name}\" (self-declared)"),
         name,
@@ -199,6 +200,9 @@ struct Conn {
     number: u64,
     output: Arc<Output>,
     caller: Option<Arc<Caller>>,
+    lease: Option<Arc<super::session::Lease>>,
+    peer_pid: Option<u32>,
+    peer_tags: Arc<tokio::sync::OnceCell<Option<std::collections::HashSet<String>>>>,
     /// Lines read but not started yet.
     queued: VecDeque<String>,
     in_flight: usize,
@@ -300,6 +304,18 @@ impl Conn {
                     ),
                 )));
             }
+            if hello.raw("sessionLease").is_some() {
+                self.lease = hello
+                    .text("sessionLease")
+                    .and_then(|p| super::session::Lease::lookup(&p));
+                if self.lease.is_none() {
+                    return Some(Some(error_line(
+                        id_or_zero,
+                        "unauthorized",
+                        "This session lease has expired.",
+                    )));
+                }
+            }
             let mut caller = outside_caller(&hello, self.number, &self.serving.home);
             if !self.serving.caller_prefix.is_empty() {
                 caller.id = format!(
@@ -339,15 +355,63 @@ impl Conn {
         }
         self.in_flight += 1;
         let link = Arc::clone(&self.serving.link);
-        let connection = Connection {
+        let mut connection = Connection {
             caller: Arc::clone(caller),
             number: self.number,
             sink: Arc::clone(&self.output) as Arc<dyn Sink>,
         };
         let done = self.done.clone();
         let id = id.clone();
+        let lease = self.lease.clone();
+        let pid = self.peer_pid;
+        let tags = self.peer_tags.clone();
         let mut request = Box::pin(async move {
-            let result = router::handle(link, connection, id.clone(), frame).await;
+            let result = async {
+                let stopping = crate::agentctl::service::stopping_worker_tags();
+                if !stopping.is_empty() {
+                    let tags = tags
+                        .get_or_init(|| async { crate::procs::peer_tags(pid?).await })
+                        .await;
+                    if tags
+                        .as_ref()
+                        .is_none_or(|peer| !peer.is_disjoint(&stopping))
+                    {
+                        return Err(router::Failure {
+                            code: "unauthorized",
+                            message:
+                                "The socket peer could not be cleared of a revoked worker lease."
+                                    .into(),
+                        });
+                    }
+                }
+                if method == "hostTools" && lease.as_ref().is_some_and(|scope| scope.may_discover())
+                {
+                    return Ok(serde_json::to_string(
+                        &crate::agentctl::service::available_host_tools(),
+                    )
+                    .expect("host tool definitions are JSON"));
+                }
+                if let Some(lease) = lease {
+                    let (_, tab) = lease.owner().await.ok_or_else(|| router::Failure {
+                        code: "unauthorized",
+                        message: "This session lease was revoked or its conversation ended.".into(),
+                    })?;
+                    connection.caller = Arc::new(Caller {
+                        name: format!(
+                            "session-{}",
+                            crate::sha256_hex(
+                                tab.session_path.as_deref().unwrap_or_default().as_bytes()
+                            )
+                        ),
+                        id: tab.tab_id,
+                        title: tab.title,
+                        cwd: tab.cwd,
+                        local_session: tab.session_path,
+                    });
+                }
+                router::handle(link, connection, id.clone(), frame).await
+            }
+            .await;
             let _ = done.send((id, result));
         });
         // What a request does before its first wait (its ask of main) happens in line order, as the TypeScript's
@@ -375,6 +439,7 @@ pub async fn serve<R, W>(
     mut reader: R,
     writer: W,
     mut shutdown: watch::Receiver<bool>,
+    peer_pid: Option<u32>,
 ) where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin + Send + 'static,
@@ -394,6 +459,9 @@ pub async fn serve<R, W>(
         number,
         output: Arc::clone(&output),
         caller: None,
+        lease: None,
+        peer_pid,
+        peer_tags: Arc::default(),
         queued: VecDeque::new(),
         in_flight: 0,
         pending: Vec::new(),
@@ -561,7 +629,7 @@ mod tests {
         };
         let (mut client, reader) = tokio::io::duplex(4096);
         let (_shutdown, closed) = watch::channel(false);
-        let served = tokio::spawn(serve(serving, 1, reader, BrokenWriter, closed));
+        let served = tokio::spawn(serve(serving, 1, reader, BrokenWriter, closed, None));
         client
             .write_all(b"{\"id\":1,\"method\":\"hello\",\"token\":\"token\",\"protocol\":1}\n")
             .await
@@ -594,7 +662,7 @@ mod tests {
         };
         let (mut client, reader) = tokio::io::duplex(64 * 1024);
         let (_shutdown, closed) = watch::channel(false);
-        let served = tokio::spawn(serve(serving, 1, reader, tokio::io::sink(), closed));
+        let served = tokio::spawn(serve(serving, 1, reader, tokio::io::sink(), closed, None));
         let mut lines =
             String::from("{\"id\":1,\"method\":\"hello\",\"token\":\"token\",\"protocol\":1}\n");
         let sent: Vec<String> = (2..18).map(|id| format!("\"tool{id}\"")).collect();
