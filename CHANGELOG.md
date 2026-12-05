@@ -1,5 +1,23 @@
 # Changelog
 
+## [0.7.8] - 2026-12-05
+
+페어링한 기기의 대화를 한곳에서 찾아 이어가고, 어느 기기에서 봇을 열어도 같은 홈 채팅으로 돌아갈 수 있습니다.
+
+- 페어링한 컴퓨터와 모바일 웹의 기기별 세션 목록에 제공자 CLI·직접 API·OMP의 저장된 대화와 실행 중인 대화가 함께 표시됩니다. 실행 중인 대화에는 바로 연결하고, 탭을 닫은 네이티브 대화는 기록을 읽거나 다시 열어 이어갈 수 있습니다.
+- 데스크톱, 모바일, 페어링한 컴퓨터에서 봇을 누르면 모든 백엔드에서 그 봇의 홈 채팅이 다시 열립니다. `+ 새 채팅`을 누르거나 `momo bot new-chat <봇>`을 실행할 때만 새 대화가 홈이 됩니다.
+- 계정별로 `$HOME`이 분리된 Antigravity·Claude Code·Codex 세션에서도 `momo`가 `control/endpoint.json`을 통해 앱에 연결됩니다. 제공자 CLI 세션에는 `momo` 명령과 내장 스킬 사용법이 자동으로 전달됩니다. `momo device list`로 페어링한 기기를, `momo repo list`로 이 컴퓨터의 등록 프로젝트를 확인하세요. 다른 기기는 `momo repo list --on <기기>`로 조회하고, 스킬은 `momo skills`에서 찾을 수 있습니다.
+- 화면을 역할별 배경 6단계, 경계선 3종, 14·16·18px 아이콘으로 통일했습니다. 설정·봇·질문함을 열면 280px 세션 사이드바가 접혀 본문이 넓어집니다. 설정 탭 15개의 관련 항목을 같은 카드 형식(`SettingsGroup`)으로 묶고 불필요한 안내 약 200개를 덜어냈습니다. 예전 `--omp-*` 스타일과 모바일 전용 구조 선택자를 정리하고, 폭 390px 화면에서도 계정 카드와 긴 모델명, 목록 행이 잘 보이고 터미널을 가로로 스크롤할 수 있게 했습니다.
+
+<!-- en -->
+
+You can find and resume conversations by device and return to the same bot Home Chat from any paired screen.
+
+- Each device’s session list on paired computers and the mobile web now includes both saved and running conversations across provider CLIs, the direct API and OMP. Attach to a running conversation, or read the history of a closed native chat and resume it.
+- Opening a bot on desktop, mobile or a paired computer returns to its persistent Home Chat on every backend. A new conversation becomes Home only when you choose `+ New chat` or run `momo bot new-chat <bot>`.
+- Antigravity, Claude Code and Codex sessions with an isolated account `$HOME` can now reach the app through `control/endpoint.json`. Provider CLI sessions automatically receive the `momo` command and built-in skill instructions. Use `momo device list` for paired computers, `momo repo list` for registered projects on this computer, `momo repo list --on <device>` for another computer’s projects, and `momo skills` to find skills.
+- Six background levels, three border styles and 14, 16 and 18px icons distinguish areas across the app. Opening Settings, Bots or the question inbox collapses the 280px session sidebar to give the page more room. All 15 Settings tabs now group related controls into consistent `SettingsGroup` cards, with about 200 redundant text entries removed. We retired the legacy `--omp-*` styles and mobile structural selectors. At 390px wide, account cards, long model names and list rows fit the screen, and the terminal scrolls horizontally.
+
 ## [0.7.7] - 2026-12-05
 
 Antigravity CLI에서 봇과 대화할 수 있고, 휴대폰에서도 키보드에 가리지 않고 모델의 사고 수준을 고를 수 있습니다.
