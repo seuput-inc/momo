@@ -133,7 +133,7 @@ export function DefaultBrowserRow() {
 		note = <span data-default-browser-missing="true">{t("settings.gui.defaultBrowserMissing")}</span>;
 	} else if (status && picked) {
 		note = (
-			<span className="inline-flex flex-wrap items-center justify-end gap-2" data-default-browser-unverified="true">
+			<span className="inline-flex flex-wrap items-center gap-2" data-default-browser-unverified="true">
 				{t("settings.gui.defaultBrowserRelayUnverified", { name: CHROMIUM_BROWSER_NAMES[picked] })}
 				{pickedBrowser && status.nativeHostBrowsers.includes(picked) && (
 					<Button loading={installing} onClick={() => install(picked)} size="sm" variant="secondary">
@@ -159,7 +159,7 @@ export function DefaultBrowserRow() {
 					value={pref ?? "auto"}
 				/>
 			}
-			status={note ?? undefined}
+			description={note ?? undefined}
 			htmlFor={id}
 			id="setting-gui-defaultBrowser"
 			label={t("settings.gui.defaultBrowser")}

@@ -67,7 +67,7 @@ export function ReplyLanguageRow() {
 			.then(info => {
 				if (live) setDeviceTag(info.deviceLanguage);
 			})
-			// The description just leaves the detected name out.
+			// The automatic option leaves the detected name out.
 			.catch(() => {});
 		return () => {
 			live = false;
@@ -75,12 +75,6 @@ export function ReplyLanguageRow() {
 	}, [t]);
 
 	const device = deviceTag ? deviceLanguageLabel(deviceTag, lang) : null;
-	const description =
-		pref === "off"
-			? t("settings.gui.replyLanguageDescOff")
-			: pref === "auto" && device
-				? t("settings.gui.replyLanguageDescAuto", { language: device })
-				: t("settings.gui.replyLanguageDesc");
 
 	return (
 		<SettingsRow
@@ -93,7 +87,7 @@ export function ReplyLanguageRow() {
 						if (isReplyLanguagePref(next)) void saveGuiPreference(REPLY_LANGUAGE_PREF, next, () => setPref(next));
 					}}
 					options={[
-						{ value: "auto", label: t("settings.gui.replyLanguage.auto") },
+						{ value: "auto", label: [t("settings.gui.replyLanguage.auto"), device].filter(Boolean).join(" · ") },
 						...REPLY_LANGUAGE_CHOICES.map(value => ({
 							value,
 							label: t(`settings.gui.replyLanguage.${CHOICE_KEYS[value]}`),
@@ -103,7 +97,7 @@ export function ReplyLanguageRow() {
 					value={pref ?? "auto"}
 				/>
 			}
-			status={description}
+			description={t("settings.gui.replyLanguageDesc")}
 			htmlFor={id}
 			id="setting-gui-replyLanguage"
 			label={t("settings.gui.replyLanguage")}

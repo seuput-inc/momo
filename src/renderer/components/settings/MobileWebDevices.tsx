@@ -109,8 +109,8 @@ function DeviceRow({
 						size="sm"
 					/>
 				}
-				description={
-					<span data-device-line title={line}>
+				secondary={
+					<span className="min-w-0 truncate" data-device-line title={line}>
 						{line}
 					</span>
 				}

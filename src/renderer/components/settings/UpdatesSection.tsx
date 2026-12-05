@@ -799,7 +799,7 @@ export function HostDesktopRow({ deviceId }: { deviceId: string }) {
 			badge={<DeviceChip deviceId={deviceId} />}
 			compactControl
 			control={control}
-			tipOnly
+			description={t("updates.host.description")}
 			footer={
 				<>
 					{/* Compact single-line version delta: release summaries are never repeated on host comparison rows. */}

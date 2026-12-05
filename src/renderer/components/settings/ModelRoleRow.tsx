@@ -317,7 +317,7 @@ export function ModelRoleRow({
 					value={entry.model ?? ""}
 				/>
 			}
-			status={[use, fallback].filter(Boolean).join(" ") || undefined}
+			description={[use, fallback].filter(Boolean).join(" ") || undefined}
 			id={`model-role-${entry.id}`}
 			label={
 				tag ? (

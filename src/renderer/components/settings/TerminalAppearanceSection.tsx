@@ -225,7 +225,7 @@ export function TerminalAppearanceSection() {
 						{t("settings.terminal.import")}
 					</MenuButton>
 				}
-				description={
+				status={
 					palette ? t("settings.terminal.colorsFrom", { name: palette.name }) : t("settings.terminal.colorsApp")
 				}
 				footer={<TerminalPreview palette={palette} scale={scale} />}

@@ -113,6 +113,7 @@ export function BenchmarkDialog({ open, onClose }: { open: boolean; onClose: () 
 			}
 		>
 			<div className="space-y-4">
+				<p className="text-sc-sm text-(--sc-text-muted)">{t("benchmark.description")}</p>
 				<div className="grid grid-cols-[minmax(0,1fr)_9rem_5.5rem_5.5rem] gap-3 max-md:grid-cols-2 max-sm:grid-cols-1">
 					<div>
 						<FieldLabel htmlFor={modelsId}>{t("benchmark.models")}</FieldLabel>

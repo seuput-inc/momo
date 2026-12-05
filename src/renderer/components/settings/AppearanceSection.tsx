@@ -18,7 +18,7 @@ import { setCodeLineNumbersPref } from "../../lib/markdown";
 import { toast } from "../../stores/toast";
 import { type TranscriptDetail, useUiStore } from "../../stores/ui";
 import { webRuntime } from "../../web/runtime";
-import { Badge, Button, Input, Select, SettingInfo } from "../common";
+import { Badge, Button, Input, Select } from "../common";
 import { DesktopPetRow } from "../pet/DesktopPetRow";
 import { SettingsAdvanced, SettingsRow, SettingsSection, SettingsSwitchRow } from "./SettingsLayout";
 import { TerminalAppearanceSection } from "./TerminalAppearanceSection";
@@ -82,7 +82,6 @@ function ThisDeviceNote() {
 		>
 			<Badge variant="accent">{t("settings.appearance.thisDevice")}</Badge>
 			<span className="min-w-0 truncate">{t("settings.appearance.thisDeviceShort")}</span>
-			<SettingInfo text={t("settings.appearance.thisDeviceNote")} />
 		</p>
 	);
 }

@@ -134,6 +134,7 @@ export function AgentWorktreesRows() {
 						)}
 					</div>
 				}
+				description={t("settings.agentWorktrees.desc")}
 				id="setting-agent-worktrees"
 				label={t("settings.agentWorktrees")}
 			/>

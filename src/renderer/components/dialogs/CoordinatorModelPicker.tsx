@@ -12,7 +12,7 @@
  * owner's call, 4 Dec 2026: "부가적인 군더더기 없애").
  */
 
-import { Check, KeyRound, Plus, RefreshCw } from "lucide-react";
+import { Check, Plus, RefreshCw } from "lucide-react";
 import {
 	type KeyboardEvent as ReactKeyboardEvent,
 	useCallback,
@@ -256,9 +256,6 @@ export function CoordinatorModelPicker() {
 							/>
 						) : (
 							<BackendMark backend={account.backend} className="size-4" />
-						)}
-						{account.kind === "direct_api" && (
-							<KeyRound className="absolute -right-1.5 -bottom-1 size-(--sc-icon-sm) rounded-(--sc-radius-sm) bg-(--sc-surface-popover)" />
 						)}
 						{subProvider && (
 							<span

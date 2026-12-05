@@ -380,7 +380,7 @@ export function SchedulesSection() {
 									onCheckedChange={checked => void send({ action: "setPaused", paused: !checked })}
 								/>
 							}
-							status={t("schedules.note")}
+							description={t("schedules.note")}
 							htmlFor={masterId}
 							label={t("schedules.master")}
 							tipOnly

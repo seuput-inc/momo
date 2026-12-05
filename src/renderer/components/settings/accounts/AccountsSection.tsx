@@ -190,7 +190,7 @@ export function AccountsSection({ sub, device, deviceName }: AccountTargetProps)
 		return <AccountTargetNotice name={deviceName ?? device} error={error} retry={() => void load(true)} />;
 
 	return (
-		<div className="flex flex-col gap-6" data-accounts-section="true" id="settings-accounts">
+		<div className="settings-group-stack flex flex-col gap-6" data-accounts-section="true" id="settings-accounts">
 			{accountsApiAvailable && (
 				<SettingsSection
 					actions={

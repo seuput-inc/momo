@@ -75,8 +75,8 @@ function QuestionField({
 			}}
 		>
 			<legend className="sr-only">{[row.project, row.asker, row.title].join(" · ")}</legend>
-			<div className="flex flex-wrap items-center justify-between gap-x-2.5 gap-y-1">
-				<div className="flex min-w-0 flex-1 items-center gap-2">
+			<div className="flex flex-wrap items-center justify-between gap-x-2.5 gap-y-1 max-sm:flex-col max-sm:items-start">
+				<div className="flex min-w-0 max-w-full flex-1 items-center gap-2">
 					<Badge size="xs" variant={kindBadge.variant}>
 						{kindBadge.label}
 					</Badge>

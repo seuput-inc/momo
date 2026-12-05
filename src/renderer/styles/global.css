@@ -1046,13 +1046,17 @@ html[data-gpu="software"] .omp-updating-hint {
 
 .settings-column {
 	max-width: 46rem;
-	margin-inline: auto;
+	margin-inline: 0;
 	padding: var(--sc-space-4) var(--sc-space-8) var(--sc-space-12);
 }
 
 .settings-section + .settings-section,
 .settings-sections > * + .settings-section {
 	margin-top: var(--sc-space-6);
+}
+
+.settings-group-stack > .settings-section {
+	margin-top: 0;
 }
 
 /* A group none of whose rows rendered (a stock setting this omp lacks, a mode switched off) would leave
@@ -1124,7 +1128,7 @@ html[data-gpu="software"] .omp-updating-hint {
 
 .settings-field-row {
 	display: grid;
-	grid-template-columns: minmax(0, 1fr) minmax(10rem, 15rem);
+	grid-template-columns: minmax(0, 1fr) min(20rem, 50%);
 	align-items: center;
 	gap: var(--sc-space-3);
 }

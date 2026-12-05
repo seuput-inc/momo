@@ -108,6 +108,7 @@ export function useProviderConnection(
 						autoComplete="off"
 						autoFocus
 						disabled={saving}
+						hint={t("providers.claude.keyHint")}
 						label={t("providerCfg.form.apiKey")}
 						ref={input}
 						required

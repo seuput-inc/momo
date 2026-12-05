@@ -181,8 +181,8 @@ function TailnetComputers({ ready }: { ready: boolean }) {
 							: t(computer.state === "available" ? "remote.tailnet.available" : "remote.tailnet.absent");
 					return (
 						<ListRow
-							description={
-								<span title={computer.login ?? undefined}>
+							secondary={
+								<span className="min-w-0 truncate" title={computer.login ?? undefined}>
 									{computer.login ? `${computer.login} · ${status}` : status}
 								</span>
 							}
@@ -385,7 +385,7 @@ export function RemoteSection() {
 				<TailscaleRow phase={state.tailnet} />
 				<SettingsSwitchRow
 					checked={host.enabled}
-					tipOnly
+					description={t("remote.host.toggleDesc")}
 					disabled={toggling}
 					id="settings-remote-host"
 					label={t("remote.host.toggle")}
@@ -455,8 +455,8 @@ export function RemoteSection() {
 											/>
 										}
 										// A narrow window truncates both lines; hover names them in full.
-										description={
-											<span data-peer-usage title={line}>
+										secondary={
+											<span className="min-w-0 truncate" data-peer-usage title={line}>
 												{line}
 											</span>
 										}
@@ -549,7 +549,7 @@ export function RemoteSection() {
 										onClick={() => setRenaming(`host:${entry.deviceId}`)}
 									/>
 								}
-								description={
+								secondary={
 									entry.home || entry.appVersion ? (
 										// The row truncates the host's folder; hover names it in full.
 										<span
