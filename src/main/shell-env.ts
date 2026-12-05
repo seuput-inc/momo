@@ -28,6 +28,18 @@ const PROBE_TIMEOUT_MS = 4_000;
 const BEGIN = "__OMP_ENV_BEGIN__";
 const END = "__OMP_ENV_END__";
 
+const PROXY_KEYS = new Set([
+	"PI_PROXY",
+	"ALL_PROXY",
+	"HTTP_PROXY",
+	"HTTPS_PROXY",
+	"NO_PROXY",
+	"all_proxy",
+	"http_proxy",
+	"https_proxy",
+	"no_proxy",
+]);
+
 /** Keys that must never be overlaid from the shell probe. */
 const OVERLAY_DENYLIST = new Set([
 	// Process identity / launch context owned by the app or launchd.
@@ -40,17 +52,6 @@ const OVERLAY_DENYLIST = new Set([
 	"TMPDIR",
 	"USER",
 	"_",
-	// Proxy resolution has its own precedence chain (GUI pref → inherited
-	// env → system PAC); rc-file proxy exports must not bypass it.
-	"ALL_PROXY",
-	"HTTP_PROXY",
-	"HTTPS_PROXY",
-	"NO_PROXY",
-	"PI_PROXY",
-	"all_proxy",
-	"http_proxy",
-	"https_proxy",
-	"no_proxy",
 ]);
 
 export interface LoginShellEnv {
@@ -173,11 +174,20 @@ export async function spawnPath(platform: NodeJS.Platform = process.platform): P
  * (API keys, locale, tool config) plus the merged PATH. Keys the launch env
  * already defines win — an exported terminal env always beats rc files.
  */
-export async function shellSpawnEnv(platform: NodeJS.Platform = process.platform): Promise<Record<string, string>> {
+export async function shellSpawnEnv(
+	platform: NodeJS.Platform = process.platform,
+	includeProxy = false,
+): Promise<Record<string, string>> {
 	const probed = await resolveLoginShellEnv(platform);
 	const overlay: Record<string, string> = {};
 	for (const [key, value] of Object.entries(probed.env)) {
 		if (OVERLAY_DENYLIST.has(key) || key === "PATH" || key in process.env) continue;
+		// Only a spawn applying Momo's proxy policy can take the login shell's fallback.
+		if (
+			PROXY_KEYS.has(key) &&
+			(!includeProxy || key.toLowerCase() in process.env || key.toUpperCase() in process.env)
+		)
+			continue;
 		overlay[key] = value;
 	}
 	overlay.PATH = await spawnPath(platform);

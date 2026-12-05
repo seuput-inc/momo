@@ -214,7 +214,8 @@ describe("shellSpawnEnv", () => {
 						PATH: "/probed/bin",
 						SHELL_ONLY_API_KEY: "from-rc",
 						LAUNCH_WINS_KEY: "from-rc",
-						HTTPS_PROXY: "rc-proxy-must-not-leak",
+						HTTPS_PROXY: "http://rc.invalid:8080",
+						http_proxy: "http://rc.invalid:8081",
 						PWD: "/rc/pwd/must/not/leak",
 					},
 					false,
@@ -222,11 +223,16 @@ describe("shellSpawnEnv", () => {
 			);
 			setEnv("SHELL", fakeShell);
 			deleteEnv("SHELL_ONLY_API_KEY");
+			deleteEnv("HTTPS_PROXY");
+			deleteEnv("https_proxy");
+			setEnv("HTTP_PROXY", "http://launch.invalid:8082");
 			setEnv("LAUNCH_WINS_KEY", "from-launch");
-			const overlay = await shellSpawnEnv();
+			expect((await shellSpawnEnv()).HTTPS_PROXY).toBeUndefined();
+			const overlay = await shellSpawnEnv(process.platform, true);
 			expect(overlay.SHELL_ONLY_API_KEY).toBe("from-rc");
 			expect(overlay.LAUNCH_WINS_KEY).toBeUndefined();
-			expect(overlay.HTTPS_PROXY).toBeUndefined();
+			expect(overlay.HTTPS_PROXY).toBe("http://rc.invalid:8080");
+			expect(overlay.http_proxy).toBeUndefined();
 			expect(overlay.PWD).toBeUndefined();
 			expect(overlay.PATH.split(path.delimiter)).toContain("/probed/bin");
 		} finally {
@@ -373,7 +379,7 @@ describe("SidecarManager spawn env", () => {
 		const envPath = path.join(tempDir, "env.json");
 		const binaryPath = await writeFakeOmp(
 			tempDir,
-			`import * as fs from "node:fs/promises";\nawait fs.writeFile(${JSON.stringify(envPath)}, JSON.stringify({ PATH: process.env.PATH, KEY: process.env.PROBED_SHELL_KEY ?? null }));\nprocess.stdout.write(JSON.stringify({ type: "ready", protocolVersion: 1, supportedProtocolVersions: [1] }) + "\\n");\n${ANSWERS_COMMANDS}\n`,
+			`import * as fs from "node:fs/promises";\nawait fs.writeFile(${JSON.stringify(envPath)}, JSON.stringify({ PATH: process.env.PATH, KEY: process.env.PROBED_SHELL_KEY ?? null, configuredProxy: process.env.HTTPS_PROXY === "http://managed.invalid:9000", shellBypass: process.env.NO_PROXY === ".internal.invalid" }));\nprocess.stdout.write(JSON.stringify({ type: "ready", protocolVersion: 1, supportedProtocolVersions: [1] }) + "\\n");\n${ANSWERS_COMMANDS}\n`,
 		);
 		const shellProbed = path.join(tempDir, "shell-probed");
 
@@ -388,7 +394,10 @@ describe("SidecarManager spawn env", () => {
 				Promise.resolve({
 					PATH: [shellProbed, process.env.PATH].join(path.delimiter),
 					PROBED_SHELL_KEY: "present",
+					HTTPS_PROXY: "http://rc.invalid:8000",
+					NO_PROXY: ".internal.invalid",
 				}),
+			proxyEnv: async () => ({ HTTPS_PROXY: "http://managed.invalid:9000" }),
 		});
 		const ready = Promise.withResolvers<void>();
 		sidecar.on("status", ({ status }) => {
@@ -397,9 +406,14 @@ describe("SidecarManager spawn env", () => {
 		try {
 			sidecar.start();
 			await ready.promise;
-			const env = JSON.parse(await fs.readFile(envPath, "utf8")) as { PATH: string; KEY: string | null };
+			const env = JSON.parse(await fs.readFile(envPath, "utf8")) as {
+				PATH: string;
+				KEY: string | null;
+				configuredProxy: boolean;
+				shellBypass: boolean;
+			};
 			expect(env.PATH.split(path.delimiter)[0]).toBe(shellProbed);
-			expect(env.KEY).toBe("present");
+			expect(env).toMatchObject({ KEY: "present", configuredProxy: true, shellBypass: true });
 		} finally {
 			sidecar.dispose();
 			await fs.rm(tempDir, RM_TEMP);

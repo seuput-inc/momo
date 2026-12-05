@@ -1,14 +1,28 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it, vi } from "vitest";
-import { stopCore } from "../core/process";
-import { ToolsClient } from "./client";
+import { core, stopCore } from "../core/process";
+import { writeFakeBin } from "../test-fake-omp";
+import { ToolsClient, type ToolsOpts } from "./client";
 
 /** Between scheduled checks while all is well (`CHECK_INTERVAL_MS` of `tools/mod.rs`). */
 const CHECK_INTERVAL_MS = 4 * 60 * 60 * 1000;
 
 const userData = mkdtempSync(join(tmpdir(), "momo-tools-client-"));
+
+const opts: ToolsOpts = {
+	platform: "darwin",
+	arch: "arm64",
+	toolsDir: join(userData, "tools"),
+	userData,
+	appVersion: "0.0.0",
+	testedOmp: "18.22.2",
+	automatic: false,
+	scheduled: { omp: true, cli: false, ext: false },
+	manual: true,
+	bunInstall: join(userData, "bun"),
+};
 
 afterAll(() => {
 	stopCore();
@@ -51,18 +65,7 @@ describe("ToolsClient against the real core", () => {
 		// The 4 h check timers (setup's first detection also arms its step's bound while it runs).
 		const checks = () => armed().filter(ms => ms === CHECK_INTERVAL_MS);
 		const client = new ToolsClient({
-			opts: {
-				platform: "darwin",
-				arch: "arm64",
-				toolsDir: join(userData, "tools"),
-				userData,
-				appVersion: "0.0.0",
-				testedOmp: "18.22.2",
-				automatic: false,
-				scheduled: { omp: true, cli: false, ext: false },
-				manual: true,
-				bunInstall: join(userData, "bun"),
-			},
+			opts,
 			asks,
 			onState: () => {},
 		});
@@ -95,6 +98,71 @@ describe("ToolsClient against the real core", () => {
 			client.close();
 			timers.mockRestore();
 			vi.useRealTimers();
+		}
+	}, 120_000);
+	it("passes shell settings and the configured proxy through the core to a registered CLI login", async () => {
+		await stopCore();
+		const profile = mkdtempSync(join(tmpdir(), "momo-login-env-"));
+		const seen = join(profile, "verified");
+		await writeFakeBin(
+			profile,
+			"codex",
+			`
+			if (!process.argv.includes("login")) process.exit(0);
+			await Bun.write(${JSON.stringify(seen)}, JSON.stringify({
+				toolchain: process.env.JAVA_HOME === "/fixture/jdk",
+				proxy: process.env.HTTPS_PROXY === "http://configured.invalid:8100",
+				bypass: process.env.NO_PROXY === ".internal.invalid",
+				account: !!process.env.CODEX_HOME && process.env.CODEX_HOME !== ${JSON.stringify(join(profile, "host-codex"))},
+				home: process.env.HOME === ${JSON.stringify(profile)},
+				hygiene: !process.env.OPENAI_API_KEY && !process.env.MOMO_TEST_CLI_DIRS,
+			}));
+			process.exit(1);
+		`,
+		);
+		writeFileSync(join(profile, "prefs.json"), JSON.stringify({ proxyUrl: "http://configured.invalid:8100" }));
+		vi.stubEnv("MOMO_TEST_CLI_DIRS", profile);
+		vi.stubEnv("HOME", profile);
+		vi.stubEnv("USERPROFILE", profile);
+		vi.stubEnv("CODEX_HOME", join(profile, "host-codex"));
+		const rpc = core();
+		const previous = rpc.userDataDir;
+		rpc.userDataDir = profile;
+		const client = new ToolsClient({
+			opts: { ...opts, userData: profile },
+			asks: {
+				...asks,
+				env: (_detect, includeProxy) =>
+					includeProxy
+						? {
+								JAVA_HOME: "/fixture/jdk",
+								HTTPS_PROXY: "http://rc.invalid:8000",
+								NO_PROXY: ".internal.invalid",
+								OPENAI_API_KEY: "fixture",
+							}
+						: {},
+			},
+			onState: () => {},
+		});
+		try {
+			client.state();
+			await rpc.call("accounts.subscribe", { userData: profile });
+			await rpc.call("accounts.addCliStart", {
+				backend: { kind: "provider_cli", provider: "codex" },
+				label: "Fixture",
+				mode: "fresh_login",
+			});
+			await expect
+				.poll(() => (existsSync(seen) ? readFileSync(seen, "utf8") : ""), { timeout: 10_000 })
+				.toBe(
+					JSON.stringify({ toolchain: true, proxy: true, bypass: true, account: true, home: true, hygiene: true }),
+				);
+		} finally {
+			client.close();
+			await stopCore();
+			rpc.userDataDir = previous;
+			vi.unstubAllEnvs();
+			rmSync(profile, { recursive: true, force: true });
 		}
 	}, 120_000);
 });

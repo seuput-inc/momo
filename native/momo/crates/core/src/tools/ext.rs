@@ -449,7 +449,7 @@ async fn helper(
 }
 
 async fn environment(tools: &Tools) -> Result<Environment, Fault> {
-    let env = tools.spawn_env().await?;
+    let env = tools.spawn_env(false).await?;
     let path_env = env
         .iter()
         .find(|(name, _)| name.eq_ignore_ascii_case("PATH"))

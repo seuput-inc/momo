@@ -1069,53 +1069,90 @@ pub(crate) fn path_with_program_dir(
 
 /// Finder does not inherit exports from shell startup. Main already caches that shell's environment.
 pub(crate) async fn with_host_tool_env(env: &mut BTreeMap<String, String>) {
-    let host = tokio::time::timeout(Duration::from_secs(6), crate::tools::ipc::spawn_env_map())
-        .await
-        .unwrap_or_else(|_| std::env::vars().collect());
+    // The shell probe (4s) and the system proxy lookup (5s) run concurrently.
+    let host = tokio::time::timeout(
+        Duration::from_secs(6),
+        crate::tools::ipc::spawn_env_map(true),
+    )
+    .await
+    .unwrap_or_else(|_| std::env::vars().collect());
+    merge_host_tool_env(env, host);
+}
+
+// SessionSpec.env also participates in account/endpoint resolution. Bring across runtime settings
+// and the existing host-tool bindings without importing provider credentials or account selectors.
+fn merge_host_tool_env(env: &mut BTreeMap<String, String>, host: BTreeMap<String, String>) {
     for (name, value) in host {
         let key = if cfg!(windows) {
             name.to_ascii_uppercase()
         } else {
             name
         };
-        if matches!(
-            key.as_str(),
-            "PATH"
-                | "SSH_AUTH_SOCK"
-                | "GH_CONFIG_DIR"
-                | "GH_TOKEN"
-                | "GITHUB_TOKEN"
-                | "GH_HOST"
-                | "GH_ENTERPRISE_TOKEN"
-                | "GITHUB_ENTERPRISE_TOKEN"
-                | "GIT_CONFIG_GLOBAL"
-                | "GIT_CONFIG_NOSYSTEM"
-                | "GNUPGHOME"
-                | "XDG_CONFIG_HOME"
-                | "XDG_DATA_HOME"
-                | "XDG_CACHE_HOME"
-                | "CARGO_HOME"
-                | "RUSTUP_HOME"
-                | "BUN_INSTALL"
-                | "DOCKER_CONFIG"
-                | "DOCKER_HOST"
-                | "AWS_PROFILE"
-                | "AWS_DEFAULT_PROFILE"
-                | "AWS_CONFIG_FILE"
-                | "AWS_SHARED_CREDENTIALS_FILE"
-                | "AWS_ACCESS_KEY_ID"
-                | "AWS_SECRET_ACCESS_KEY"
-                | "AWS_SESSION_TOKEN"
-                | "SSH_ASKPASS"
-                | "GIT_SSH_COMMAND"
-                | "GIT_ASKPASS"
-        ) && !env.keys().any(|existing| {
-            if cfg!(windows) {
-                existing.eq_ignore_ascii_case(&key)
-            } else {
-                existing == &key
-            }
-        }) {
+        let runtime_setting = key.starts_with("LC_")
+            || matches!(
+                key.as_str(),
+                "LANG"
+                    | "LANGUAGE"
+                    | "TZ"
+                    | "HTTP_PROXY"
+                    | "HTTPS_PROXY"
+                    | "ALL_PROXY"
+                    | "NO_PROXY"
+                    | "PI_PROXY"
+                    | "http_proxy"
+                    | "https_proxy"
+                    | "all_proxy"
+                    | "no_proxy"
+                    | "NODE_EXTRA_CA_CERTS"
+                    | "SSL_CERT_FILE"
+                    | "SSL_CERT_DIR"
+                    | "REQUESTS_CA_BUNDLE"
+                    | "CURL_CA_BUNDLE"
+                    | "JAVA_HOME"
+                    | "GOPATH"
+                    | "GOROOT"
+                    | "NVM_DIR"
+                    | "PNPM_HOME"
+                    | "VOLTA_HOME"
+                    | "PATH"
+                    | "SSH_AUTH_SOCK"
+                    | "GH_CONFIG_DIR"
+                    | "GH_TOKEN"
+                    | "GITHUB_TOKEN"
+                    | "GH_HOST"
+                    | "GH_ENTERPRISE_TOKEN"
+                    | "GITHUB_ENTERPRISE_TOKEN"
+                    | "GIT_CONFIG_GLOBAL"
+                    | "GIT_CONFIG_NOSYSTEM"
+                    | "GNUPGHOME"
+                    | "XDG_CONFIG_HOME"
+                    | "XDG_DATA_HOME"
+                    | "XDG_CACHE_HOME"
+                    | "CARGO_HOME"
+                    | "RUSTUP_HOME"
+                    | "BUN_INSTALL"
+                    | "DOCKER_CONFIG"
+                    | "DOCKER_HOST"
+                    | "AWS_PROFILE"
+                    | "AWS_DEFAULT_PROFILE"
+                    | "AWS_CONFIG_FILE"
+                    | "AWS_SHARED_CREDENTIALS_FILE"
+                    | "AWS_ACCESS_KEY_ID"
+                    | "AWS_SECRET_ACCESS_KEY"
+                    | "AWS_SESSION_TOKEN"
+                    | "SSH_ASKPASS"
+                    | "GIT_SSH_COMMAND"
+                    | "GIT_ASKPASS"
+            );
+        if runtime_setting
+            && !env.keys().any(|existing| {
+                if cfg!(windows) {
+                    existing.eq_ignore_ascii_case(&key)
+                } else {
+                    existing == &key
+                }
+            })
+        {
             env.insert(key, value);
         }
     }
@@ -2019,6 +2056,80 @@ mod tests {
             joined(&[other])
         );
         assert_eq!(path_with_program_dir(&program, None), joined(&[bin]));
+    }
+
+    #[test]
+    fn login_shell_runtime_exports_reach_managed_cli_and_tool_environments() {
+        let names = [
+            "LANG",
+            "LC_MESSAGES",
+            "HTTP_PROXY",
+            "HTTPS_PROXY",
+            "ALL_PROXY",
+            "NO_PROXY",
+            "http_proxy",
+            "https_proxy",
+            "all_proxy",
+            "no_proxy",
+            "PI_PROXY",
+            "NODE_EXTRA_CA_CERTS",
+            "SSL_CERT_FILE",
+            "REQUESTS_CA_BUNDLE",
+            "JAVA_HOME",
+            "GOPATH",
+            "NVM_DIR",
+            "PNPM_HOME",
+            "VOLTA_HOME",
+        ];
+        let host: BTreeMap<_, _> = names
+            .iter()
+            .chain(
+                [
+                    "HOME",
+                    "USERPROFILE",
+                    "MOMO_TEST_PROBE",
+                    "MOMO_CONTROL_DIR",
+                    "OPENAI_API_KEY",
+                    "GITLAB_TOKEN",
+                    "BRAVE_API_KEY",
+                ]
+                .iter(),
+            )
+            .map(|&name| (name.to_owned(), "shell-fixture".to_owned()))
+            .collect();
+        for selector in [
+            None,
+            Some("CLAUDE_CONFIG_DIR"),
+            Some("CODEX_HOME"),
+            Some("ANTIGRAVITY_GEMINI_DIR"),
+        ] {
+            let mut env = BTreeMap::from([("MOMO_CONTROL_DIR".into(), "lane-fixture".into())]);
+            if let Some(key) = selector {
+                env.insert(key.into(), "account-fixture".into());
+            }
+            merge_host_tool_env(&mut env, host.clone());
+            for name in names {
+                let key = if cfg!(windows) {
+                    name.to_ascii_uppercase()
+                } else {
+                    name.to_owned()
+                };
+                assert_eq!(env[&key], "shell-fixture", "{name}");
+            }
+            assert_eq!(env["MOMO_CONTROL_DIR"], "lane-fixture");
+            assert!(!env.contains_key("HOME") && !env.contains_key("USERPROFILE"));
+            for blocked in [
+                "MOMO_TEST_PROBE",
+                "OPENAI_API_KEY",
+                "GITLAB_TOKEN",
+                "BRAVE_API_KEY",
+            ] {
+                assert!(!env.contains_key(blocked), "{blocked}");
+            }
+            if let Some(key) = selector {
+                assert_eq!(env[key], "account-fixture");
+            }
+        }
     }
 
     #[tokio::test]

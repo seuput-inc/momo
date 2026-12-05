@@ -79,7 +79,7 @@ export interface ToolsAsks {
 	 * detection reads (Git for Windows' roots, `LOCALAPPDATA`), main's own `process.env` with the spawn PATH, as
 	 * `detectMachine` read it.
 	 */
-	env(detect: boolean): NodeJS.ProcessEnv | Promise<NodeJS.ProcessEnv>;
+	env(detect: boolean, includeProxy: boolean): NodeJS.ProcessEnv | Promise<NodeJS.ProcessEnv>;
 	/** After an install: main's PATH and its login-shell cache again. */
 	refreshPath(): Promise<void>;
 	/**
@@ -117,7 +117,7 @@ export interface ToolsClientDeps {
 function answer(asks: ToolsAsks, q: string, item: HubItem): unknown {
 	switch (q) {
 		case "env":
-			return asks.env(item.detect === true);
+			return asks.env(item.detect === true, item.includeProxy === true);
 		case "refreshPath":
 			return asks.refreshPath();
 		case "ompResolution":
