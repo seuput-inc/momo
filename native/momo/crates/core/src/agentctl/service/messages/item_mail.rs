@@ -6,7 +6,7 @@ use crate::agentctl::journal::send_outbox::SEND_OUTBOX_TTL_MS;
 fn still_held(item: &ItemRecord, mail: &ItemMail) -> bool {
     item.is_open()
         && item.work.as_ref().is_some_and(|work| {
-            !work.released
+            work.authorized()
                 && work.generation == mail.generation
                 && work.device == mail.device
                 && work.session.as_ref() == Some(&mail.session)
@@ -84,7 +84,10 @@ impl AgentControl {
                         "No accepted receipt for that replay. Use a fresh request for the current holder.",
                     );
                 }
-                let work = item.work.as_ref().filter(|w| item.is_open() && !w.released);
+                let work = item
+                    .work
+                    .as_ref()
+                    .filter(|w| item.is_open() && w.authorized());
                 let Some((work, session)) = work.and_then(|w| Some((w, w.session.as_ref()?)))
                 else {
                     return fail("no_holder");

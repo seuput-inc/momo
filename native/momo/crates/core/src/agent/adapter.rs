@@ -85,6 +85,8 @@ pub struct AgentSession {
     /// runs that share the same logical `session_id` (tab ID), so stopping an older instance A
     /// NEVER removes a newly attached instance B from the adapter's session map!
     instance_id: u64,
+    /// The adapter and its running tasks own this allocation. The lane can wait for their teardown without keeping them alive.
+    pub(crate) runtime_lifetime: Option<std::sync::Weak<dyn Send + Sync>>,
     session_id: String,
     backend: BackendId,
     capabilities: AgentCapabilities,
@@ -104,6 +106,7 @@ impl AgentSession {
     ) -> Self {
         Self {
             instance_id: next_session_instance_id(),
+            runtime_lifetime: None,
             session_id: session_id.into(),
             backend,
             capabilities,
@@ -123,6 +126,7 @@ impl AgentSession {
     ) -> Self {
         Self {
             instance_id: next_session_instance_id(),
+            runtime_lifetime: None,
             session_id: session_id.into(),
             backend,
             capabilities,
@@ -131,6 +135,11 @@ impl AgentSession {
             resume_handle: None,
             events: Some(AgentEventStream::tagged(events)),
         }
+    }
+
+    pub(crate) fn track_runtime<T: Send + Sync + 'static>(&mut self, runtime: &std::sync::Arc<T>) {
+        self.runtime_lifetime =
+            Some(std::sync::Arc::downgrade(runtime) as std::sync::Weak<dyn Send + Sync>);
     }
 
     pub fn instance_id(&self) -> u64 {

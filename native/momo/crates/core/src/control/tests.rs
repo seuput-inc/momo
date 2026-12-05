@@ -403,6 +403,7 @@ async fn scenario(row: &Value) -> String {
     let frame = Frame::parse(&request.to_string()).unwrap();
     let connection = Connection {
         caller: Arc::new(Caller {
+            local_session: None,
             id: "outside:cli#1".into(),
             name: "cli".into(),
             title: "outside process \"cli\" (self-declared)".into(),
@@ -549,7 +550,14 @@ async fn a_connection_gets_what_the_typescript_server_wrote() {
         let (client, server) = tokio::io::duplex(1 << 16);
         let (server_read, server_write) = tokio::io::split(server);
         let (shutdown, closed) = watch::channel(false);
-        let serving_task = tokio::spawn(conn::serve(serving, 1, server_read, server_write, closed));
+        let serving_task = tokio::spawn(conn::serve(
+            serving,
+            1,
+            server_read,
+            server_write,
+            closed,
+            None,
+        ));
         let (mut client_read, mut client_write) = tokio::io::split(client);
         // Everything the server writes, as it comes.
         let got = Arc::new(Mutex::new((Vec::<u8>::new(), false)));
@@ -817,6 +825,7 @@ async fn a_closed_pipe_takes_no_client() {
 
 fn caller_named(name: &str, connection: u64) -> Arc<Caller> {
     Arc::new(Caller {
+        local_session: None,
         id: format!("outside:{name}#{connection}"),
         name: name.into(),
         title: format!("outside process \"{name}\" (self-declared)"),

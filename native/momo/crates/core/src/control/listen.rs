@@ -56,7 +56,7 @@ struct Serve {
 }
 
 impl Serve {
-    fn accept<R, W>(&mut self, reader: R, writer: W)
+    fn accept<R, W>(&mut self, reader: R, writer: W, peer_pid: Option<u32>)
     where
         R: tokio::io::AsyncRead + Unpin + Send + 'static,
         W: tokio::io::AsyncWrite + Unpin + Send + 'static,
@@ -79,7 +79,7 @@ impl Serve {
         let shutdown = self.shutdown.clone();
         let live = Arc::clone(&self.live);
         self.tasks.spawn(async move {
-            conn::serve(serving, number, reader, writer, shutdown).await;
+            conn::serve(serving, number, reader, writer, shutdown, peer_pid).await;
             live.fetch_sub(1, Ordering::SeqCst);
         });
     }
@@ -230,8 +230,9 @@ mod unix {
                 () = until_closed(&mut closed) => break,
                 accepted = listener.accept() => match accepted {
                     Ok((stream, _)) => {
+                        let pid = stream.peer_cred().ok().and_then(|c|c.pid()).and_then(|pid|u32::try_from(pid).ok());
                         let (reader, writer) = stream.into_split();
-                        serve.accept(reader, writer);
+                        serve.accept(reader, writer, pid);
                     }
                     Err(error) => {
                         // Out of descriptors, or the connection was gone before it was taken: the next may work.
@@ -295,8 +296,9 @@ mod windows {
             let pipe = std::mem::replace(&mut listening, next);
             match connected {
                 Ok(()) => {
+                    let pid = crate::sys::pipe_client_pid(&pipe);
                     let (reader, writer) = tokio::io::split(pipe);
-                    serve.accept(reader, writer);
+                    serve.accept(reader, writer, pid);
                 }
                 Err(error) => eprintln!("momo-core: control socket accept failed: {error}"),
             }

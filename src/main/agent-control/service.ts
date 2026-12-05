@@ -93,7 +93,7 @@ import type { FileEdits } from "../web/file-edit-reports";
 import type { BranchEvidence, BranchFacts, LandingFacts, MergeOutcome, WorktreeRef, WorktreeRemoval } from "./branches";
 import type { MailDelivery } from "./mail";
 import { answeringBot } from "./target-answer";
-import { ARGS, looseArgs, type OpenOne } from "./tools";
+import { AGENT_CONTROL_DEFINITIONS, ARGS, looseArgs, type OpenOne } from "./tools";
 
 export interface ControlAsk {
 	id: string;
@@ -188,6 +188,7 @@ export interface ControlTab {
 	awaitingConnection?: true;
 	/** The tab's process tag on this computer (`SessionProcesses`): the core lists what its processes listen on. */
 	processTag?: string;
+	laneTab?: string;
 	/** The tab's own omp, left out of that list (its browser relay listens). */
 	ompPid?: number;
 }
@@ -445,6 +446,7 @@ export interface AgentControlHost {
 	sessionPace?(session: { path: string; device?: string }): Promise<Pace | undefined>;
 	/** A command through the GUI's RPC dispatcher for `tabId` (local handlers, host link, quota). */
 	command(tabId: string, command: RpcCommand, timeoutMs?: number): Promise<RpcResponse>;
+	endWorkerProcesses?(tab: string, lane: string, tag: string, session?: string): Promise<boolean>;
 	itemHostReady?(device: string): Promise<boolean>;
 	/** The backend a fresh child of the caller would start on; null when main cannot say. Asked before a child is made. */
 	spawnBackend?(callerTabId: string): import("../../shared/ipc-types").IpcAgentBackendId | null;
@@ -1211,6 +1213,7 @@ export class AgentControl {
 		const file = (path: string | null | undefined) => (path === undefined ? undefined : { file: path });
 		const sweepMs = host.runtime?.sweepMs;
 		await core().call("agentControl.open", {
+			hostTools: AGENT_CONTROL_DEFINITIONS,
 			port: this.#port.id,
 			...this.#port.first(),
 			files: {
@@ -1394,6 +1397,17 @@ export class AgentControl {
 					if (answerBot && command.type === "agent_control_answer") answeringBot.set(command.response, answerBot);
 					return host.command(tabId, command, noDeadline ? NO_DEADLINE : timeoutMs);
 				}),
+			endWorkerProcesses: ({
+				tab,
+				lane,
+				tag,
+				session,
+			}: {
+				tab: string;
+				lane: string;
+				tag: string;
+				session?: string;
+			}) => host.endWorkerProcesses?.(tab, lane, tag, session) ?? false,
 			itemHostReady: ({ device }: { device: string }) => host.itemHostReady?.(device) ?? false,
 			spawnBackend: ({ callerTabId }: { callerTabId: string }) => host.spawnBackend?.(callerTabId) ?? null,
 			itemHostBackend: ({ device }: { device: string }) => host.itemHostBackend?.(device) ?? null,

@@ -83,6 +83,25 @@ fn fake_omp(mode: &str) {
     ));
     // The harness prints its own text on this line first.
     say("");
+    if mode == "item-tree" {
+        #[cfg(unix)]
+        let mut child = std::process::Command::new("/bin/sleep");
+        #[cfg(unix)]
+        child.arg("30");
+        #[cfg(windows)]
+        let mut child = std::process::Command::new("ping");
+        #[cfg(windows)]
+        child.args(["-n", "30", "127.0.0.1"]);
+        let child = child
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        note(&format!("child {}", child.id()));
+        // The test ends this real child through the session's process group/job after its parent stops.
+        std::mem::drop(child);
+    }
     match mode {
         "crash" => {
             eprintln!("fatal: boom");
@@ -831,6 +850,9 @@ fn answer(behaviour: &Behaviour, event: &Event) -> Option<(&'static str, Value)>
                 "MOMO_FAKE_LOG".into(),
                 json!(behaviour.log.to_string_lossy()),
             );
+            if behaviour.mode == "item-tree" {
+                env.insert(crate::procs::SESSION_TAG_ENV.into(), json!(tab));
+            }
             if let Some(file) = &behaviour.session_file {
                 env.insert("FAKE_SESSION_FILE".into(), json!(file));
             }
@@ -912,6 +934,59 @@ fn no_queue() -> Value {
 }
 
 // ---- tests --------------------------------------------------------------------------------------------------------
+
+#[cfg(any(target_os = "macos", windows))]
+#[tokio::test]
+async fn revoked_item_lane_ends_its_worker_and_child_only_for_the_matching_generation() {
+    use crate::agentctl::journal::items::{ItemRecord, Items};
+    let mut rig = Rig::new("item-tree", "item-tree").await;
+    let file = rig.dir.join("items.json");
+    let tag = rig.tab.clone();
+    {
+        let mut board = Items::new(Some(file.clone())).unwrap();
+        board
+            .add(ItemRecord {
+                id: "item-1".into(),
+                bot: "bot".into(),
+                title: "worker".into(),
+                status: "canceled".into(),
+                work: Some(
+                    serde_json::from_value(
+                        json!({"generation":1,"revoked":true,"requestedBy":"parent",
+                "acceptedTab":tag,"effectKey":"open-1","processTag":tag}),
+                    )
+                    .unwrap(),
+                ),
+                ..Default::default()
+            })
+            .unwrap();
+    }
+    let seq = rig.seq();
+    let mut params = rig.open_params(seq, no_queue());
+    params["itemWorkerTab"] = json!(tag);
+    params["itemsFile"] = json!(file);
+    let _opened = rig.post("sidecar.open", params);
+    rig.tab_call("sidecar.start", json!({})).await.unwrap();
+    rig.status("ready").await;
+    assert!(log(&rig).lines().any(|s| s.starts_with("child ")));
+    assert!(
+        super::revoke_item_worker(&tag, "item-1", 2, None)
+            .await
+            .is_none()
+    );
+    assert!(!crate::procs::item_worker_gone(&tag).await);
+    let receipt = super::revoke_item_worker(&tag, "item-1", 1, None)
+        .await
+        .unwrap();
+    let (exited, gone) = tokio::time::timeout(Duration::from_secs(10), async {
+        tokio::join!(receipt, crate::procs::stop_worker_groups(&tag))
+    })
+    .await
+    .unwrap();
+    assert_eq!(exited, Ok(true));
+    assert!(gone && crate::procs::item_worker_gone(&tag).await);
+    finish(rig).await;
+}
 
 const BOT: &str = "bot-aaaaaaaaaaaa";
 static BOT_PORT: AtomicU64 = AtomicU64::new(6_900_000);

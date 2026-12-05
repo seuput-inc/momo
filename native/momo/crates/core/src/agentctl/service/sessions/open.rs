@@ -90,7 +90,7 @@ impl AgentControl {
             .and_then(|item| Some((item.bot.clone(), item.work.clone()?)))
             .ok_or_else(|| Fail::Tool("No such managed open.".into()))?;
         if !self.item_assigner(caller, &bot)
-            || work.released
+            || !work.authorized()
             || Some(&work.requested_by) != caller.session_path.as_ref()
             || work.generation != effect.generation
             || work.effect_key != effect.effect_key
@@ -580,6 +580,26 @@ impl AgentControl {
                     return fail(why);
                 }
                 let current = item.work.as_ref();
+                if let Some(work) = current.filter(|w| !w.released)
+                    && (work.revoked
+                        || work.session.as_deref().is_some_and(|path| {
+                            self.host
+                                .state()
+                                .deleted_at_path(path, work.device.as_deref())
+                                .is_some()
+                        }))
+                {
+                    let mut item = item.clone();
+                    let mut work = work.clone();
+                    if !work.revoked {
+                        work.revoked = true;
+                        store.commit_work(id, work.clone()).map_err(Fail::Tool)?;
+                        item.work = Some(work.clone());
+                    }
+                    drop(store);
+                    self.stop_revoked_worker(&item);
+                    return fail(work.receipt(id));
+                }
                 if let Some((incoming, _)) = &request
                     && current.is_some_and(|w| {
                         w.retired
@@ -589,15 +609,7 @@ impl AgentControl {
                 {
                     return fail("This open request belongs to a released generation.");
                 }
-                if let Some(work) = current.filter(|w| {
-                    !w.released
-                        && !w.session.as_deref().is_some_and(|path| {
-                            self.host
-                                .state()
-                                .deleted_at_path(path, w.device.as_deref())
-                                .is_some()
-                        })
-                }) {
+                if let Some(work) = current.filter(|w| !w.released) {
                     if work.requested_by != sender {
                         return fail(work.receipt(id));
                     }
@@ -648,6 +660,9 @@ impl AgentControl {
                     if let Some((w, r)) = current.and_then(|w| Some((w, w.request.as_ref()?))) {
                         retired.push((w.requested_by.clone(), r.id.clone()));
                     }
+                    let revoked_workers = current
+                        .map(ItemWork::revoked_workers_for_successor)
+                        .unwrap_or_default();
                     let replaced = current.cloned();
                     let mut random = [0; 16];
                     crate::sys::random(&mut random).map_err(|e| Fail::other(e.to_string()))?;
@@ -662,7 +677,10 @@ impl AgentControl {
                             ItemWork {
                                 device: device.clone().flatten(),
                                 released: false,
+                                revoked: false,
+                                process_tag: None,
                                 retired,
+                                revoked_workers,
                                 generation: effect.generation,
                                 effect_key: effect.effect_key.clone(),
                                 accepted_tab: None,
@@ -802,11 +820,15 @@ impl AgentControl {
                 .get(open.id)
                 .and_then(|item| item.work.as_ref())
                 .is_some_and(|work| {
-                    !work.released
+                    work.authorized()
                         && work.effect_key == open.effect.effect_key
                         && work.accepted_tab.as_ref() == Some(&tab_id)
                 })
         {
+            let item = self.items().get(open.id).cloned();
+            if let Some(item) = item {
+                self.stop_revoked_worker(&item);
+            }
             return fail(
                 "The worker host did not confirm the reserved open; no first message was sent.",
             );
@@ -1105,7 +1127,7 @@ impl AgentControl {
                 .filter(|item| item.is_open())
                 .and_then(|item| item.work.clone())
                 .filter(|work| {
-                    !work.released
+                    work.authorized()
                         && work.accepted_tab.as_deref() == Some(tab_id)
                         && child.as_ref().is_some_and(|tab| work.device == tab.device)
                         && work.session.is_none()
@@ -1118,6 +1140,9 @@ impl AgentControl {
                 command["itemFirst"] = tab_id.into();
             }
             work.session = Some(path);
+            if work.device.is_none() {
+                work.process_tag = child.as_ref().and_then(|tab| tab.process_tag.clone());
+            }
             receipt = Some(work.receipt(id));
             store.commit_work(id, work).map_err(Fail::Tool)?;
         }

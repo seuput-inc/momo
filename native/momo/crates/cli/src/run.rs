@@ -765,6 +765,15 @@ fn usage_error(io: &mut Io, argv: &[String], json: bool, message: &str) -> i32 {
 }
 
 pub fn run(argv: &[String], io: &mut Io) -> i32 {
+    if argv == ["mcp"] {
+        return match mcp(io) {
+            Ok(()) => EXIT_OK,
+            Err(message) => {
+                put(io.stderr, &line(message));
+                EXIT_FAILED
+            }
+        };
+    }
     let wants_json = argv
         .iter()
         .take_while(|arg| *arg != "--")
@@ -1190,17 +1199,111 @@ fn caller_name<'a>(command: &'a RunCommand, io: &'a Io) -> Option<&'a str> {
 
 /// The endpoint to reach and the hello to say there; reading them needs `io`, the rest does not.
 fn hello_for(command: &RunCommand, io: &Io) -> Result<(crate::endpoint::Endpoint, Frame), Refused> {
-    let endpoint = read_endpoint(command.socket.as_deref(), io).map_err(Refused::of)?;
-    let caller = caller_name(command, io);
+    session_hello(command.socket.as_deref(), caller_name(command, io), io)
+}
+
+fn session_hello(
+    socket: Option<&str>,
+    caller: Option<&str>,
+    io: &Io,
+) -> Result<(crate::endpoint::Endpoint, Frame), Refused> {
+    let endpoint = read_endpoint(socket, io).map_err(Refused::of)?;
     let mut hello = Map::new();
     hello.insert("method".into(), "hello".into());
     hello.insert("token".into(), endpoint.token.clone().into());
     hello.insert("protocol".into(), CONTROL_PROTOCOL_VERSION.into());
+    if let Some(lease) = io.env.get("MOMO_SESSION_LEASE") {
+        hello.insert("sessionLease".into(), lease.clone().into());
+    }
     if let Some(caller) = caller {
         hello.insert("caller".into(), caller.into());
     }
     hello.insert("cwd".into(), io.cwd.clone().into());
     Ok((endpoint, hello))
+}
+
+/// MCP stdio transport for a hosted provider CLI. Every action uses its authenticated control connection.
+fn mcp(io: &mut Io) -> Result<(), String> {
+    use std::io::{BufRead, BufReader};
+    if !io.env.contains_key("MOMO_SESSION_LEASE") {
+        return Err("Momo MCP requires a running Momo session.".into());
+    }
+    let (endpoint, hello) = session_hello(None, None, io).map_err(|why| why.message)?;
+    let mut conn =
+        open(&endpoint.path, hello).map_err(|_| "Momo refused the session lease.".to_owned())?;
+    let mut input = BufReader::new(&mut *io.stdin);
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        let n = (&mut input)
+            .take((MAX_FRAME_BYTES + 1) as u64)
+            .read_until(b'\n', &mut line)
+            .map_err(|e| e.to_string())?;
+        if n == 0 {
+            return Ok(());
+        }
+        if n > MAX_FRAME_BYTES {
+            return Err("MCP request exceeds the frame limit.".into());
+        }
+        let request: Value = serde_json::from_slice(&line).map_err(|e| e.to_string())?;
+        let Some(id) = request.get("id") else {
+            continue;
+        };
+        let method = request["method"].as_str().unwrap_or("");
+        let response = match method {
+            "initialize" => {
+                let version = request["params"]["protocolVersion"]
+                    .as_str()
+                    .filter(|v| {
+                        matches!(
+                            *v,
+                            "2024-11-05" | "2025-03-26" | "2025-06-18" | "2025-11-25"
+                        )
+                    })
+                    .unwrap_or("2025-11-25");
+                Ok(
+                    json!({"protocolVersion":version,"capabilities":{"tools":{}},"serverInfo":{"name":"momo","version":env!("CARGO_PKG_VERSION")}}),
+                )
+            }
+            "ping" => Ok(json!({})),
+            "tools/list" | "tools/call" => {
+                let params = &request["params"];
+                let query = if method == "tools/list" {
+                    json!({"method":"hostTools"})
+                } else {
+                    json!({"method":"tool","tool":params["name"],"args":params.get("arguments").cloned().unwrap_or_else(||json!({}))})
+                };
+                let answer = conn.request(query.as_object().unwrap().clone());
+                if answer.get("ok") != Some(&Value::Bool(true)) {
+                    Err((
+                        -32000,
+                        answer
+                            .get("error")
+                            .and_then(|e| e["message"].as_str())
+                            .unwrap_or("Momo connection ended.")
+                            .to_owned(),
+                    ))
+                } else if method == "tools/list" {
+                    Ok(json!({"tools":answer.get("result")}))
+                } else {
+                    let result = answer.get("result").unwrap_or(&Value::Null);
+                    Ok(
+                        json!({"content":[{"type":"text","text":result["text"].as_str().unwrap_or_default()}],"isError":result["isError"].as_bool().unwrap_or(false)}),
+                    )
+                }
+            }
+            _ => Err((-32601, format!("Unknown MCP method {method}"))),
+        };
+        let frame = match response {
+            Ok(value) => json!({"jsonrpc":"2.0","id":id,"result":value}),
+            Err((code, message)) => {
+                json!({"jsonrpc":"2.0","id":id,"error":{"code":code,"message":message}})
+            }
+        };
+        writeln!(io.stdout, "{frame}")
+            .and_then(|()| io.stdout.flush())
+            .map_err(|e| e.to_string())?;
+    }
 }
 
 fn open(path: &str, hello: Frame) -> Result<Conn, Opened> {

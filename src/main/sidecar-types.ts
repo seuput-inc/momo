@@ -84,6 +84,7 @@ export interface SidecarLike extends Pick<EventEmitter, "on" | "off" | "once" | 
 	readonly laneTab?: string;
 	/** Local sidecars: the tab's process tag (`SessionProcesses`), once its first omp started. */
 	readonly processTag?: string;
+	endWorkerProcesses?(tag: string): Promise<boolean>;
 	currentBotChatId?(): Promise<string | null>;
 	/** Paired host deviceId the omp runs on; absent for a local sidecar. */
 	readonly device?: string;

@@ -1344,3 +1344,47 @@ fn isolated_home_uses_app_locator_and_embedded_skills() {
     assert_eq!(saved.json()[0]["id"], "/sample");
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn hosted_mcp_lists_tools_and_opens_item_one_over_its_leased_socket() {
+    let fake = serve(Box::new(|request| match request["method"].as_str() {
+        Some("hostTools") => answered(
+            request,
+            json!([{"name":"momo_session_open","description":"Open a worker","inputSchema":{"type":"object"}}]),
+        ),
+        Some("tool") => answered(request, tool_text("Item #1 generation 1 held.")),
+        method => panic!("unexpected {method:?}"),
+    }));
+    let input = [
+        json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}),
+        json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
+        json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}),
+        json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"momo_session_open","arguments":{"item":"#1","message":"work"}}}),
+    ].map(|f| f.to_string()).join("\n");
+    let ran = invoke_with(
+        &["mcp"],
+        &fake.dir,
+        &fake.dir,
+        &[("MOMO_SESSION_LEASE", "test-proof")],
+        input.as_bytes(),
+    );
+    assert_eq!(ran.code, 0, "{}", ran.err);
+    let replies: Vec<Value> = ran
+        .out
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(replies.len(), 3);
+    assert_eq!(replies[0]["result"]["protocolVersion"], "2025-06-18");
+    assert_eq!(
+        replies[1]["result"]["tools"][0]["name"],
+        "momo_session_open"
+    );
+    assert_eq!(
+        replies[2]["result"]["content"][0]["text"],
+        "Item #1 generation 1 held."
+    );
+    let requests = fake.finish();
+    assert_eq!(requests[0]["sessionLease"], "test-proof");
+    assert_eq!(requests[2]["args"]["item"], "#1");
+}

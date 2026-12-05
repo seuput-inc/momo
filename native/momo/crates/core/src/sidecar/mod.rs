@@ -309,6 +309,32 @@ fn inbox_of(tab: &str) -> Option<mpsc::UnboundedSender<Msg>> {
         .and_then(|entry| entry.inbox.clone())
 }
 
+/// Revocation is a board operation. The lane checks its own assignment before acting on a queued stop.
+pub(crate) async fn revoke_item_worker(
+    tab: &str,
+    item: &str,
+    generation: u64,
+    session: Option<String>,
+) -> Option<oneshot::Receiver<bool>> {
+    let inbox = inbox_of(tab)?;
+    let (reply, answer) = oneshot::channel();
+    if inbox
+        .send(Msg::RevokeItem {
+            item: item.to_owned(),
+            generation,
+            session,
+            reply,
+        })
+        .is_err()
+    {
+        return None;
+    }
+    tokio::time::timeout(std::time::Duration::from_secs(5), answer)
+        .await
+        .ok()?
+        .ok()?
+}
+
 /// Returns `true` when `tab` has a live sidecar lane registered in this core.
 pub(crate) fn has_live_lane(tab: &str) -> bool {
     inbox_of(tab).is_some()

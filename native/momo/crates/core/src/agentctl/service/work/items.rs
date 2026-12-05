@@ -394,7 +394,7 @@ impl AgentControl {
                 return false;
             };
             if !item.work.as_ref().is_some_and(|work| {
-                !work.released
+                work.authorized()
                     && work.generation == generation
                     && work.device == tab.device
                     && work.session.as_deref() == Some(path)
@@ -581,7 +581,7 @@ impl AgentControl {
                 && self.item_assigner(caller, &bot.id)
             {
                 lines.push(work.receipt(&found.id));
-                if !work.released
+                if work.authorized()
                     && let Some(id) = work.device.as_deref()
                 {
                     match state.device(id) {
@@ -924,6 +924,7 @@ impl AgentControl {
             };
             changed
         };
+        self.stop_revoked_worker(&changed);
         if !changed.is_open() && is_open(&found.status) {
             journal_line(Path::new(&bot.folder), &closing_line(&changed, &at), &at);
         }
@@ -936,6 +937,82 @@ impl AgentControl {
             "Item {}",
             item_line(&changed).trim_start_matches("- ")
         ))
+    }
+
+    pub(in crate::agentctl::service) fn stop_revoked_worker(&self, item: &ItemRecord) {
+        let Some(work) = item
+            .work
+            .as_ref()
+            .filter(|w| w.revoked && !w.released && w.device.is_none())
+        else {
+            return;
+        };
+        let state = self.host.state();
+        if let Some(tab) = state.tabs.iter().find(|tab| {
+            tab.device.is_none()
+                && !tab.viewing
+                && (work.accepted_tab.as_ref() == Some(&tab.tab_id)
+                    || work
+                        .session
+                        .as_ref()
+                        .is_some_and(|path| tab.session_path.as_ref() == Some(path)))
+        }) {
+            let Some(lane) = tab.lane_tab.clone() else {
+                return;
+            };
+            let generation = work.generation;
+            let session = work.session.clone();
+            let tag = tab.process_tag.clone().filter(|tag| {
+                work.process_tag
+                    .as_ref()
+                    .is_none_or(|expected| tag == expected)
+            });
+            let id = item.id.clone();
+            if !self.mem().item_stops.insert((id.clone(), generation)) {
+                return;
+            }
+            let ctl = self.clone();
+            let tab_id = tab.tab_id.clone();
+            tokio::spawn(async move {
+                let receipt =
+                    crate::sidecar::revoke_item_worker(&lane, &id, generation, session.clone())
+                        .await;
+                let stopped = if let (Some(receipt), Some(tag)) = (receipt, tag) {
+                    tokio::time::timeout(std::time::Duration::from_secs(35), async {
+                        let ended = ctl.host.ask::<bool>(
+                            "endWorkerProcesses",
+                            json!({"tab":tab_id,"lane":lane,"tag":tag,"session":session}),
+                        );
+                        let (exited, groups, ended) =
+                            tokio::join!(receipt, crate::procs::stop_worker_groups(&tag), ended);
+                        // Check after the adapter has exited: it could have started its last tool during cleanup.
+                        exited == Ok(true)
+                            && groups
+                            && ended.unwrap_or(false)
+                            && crate::procs::stop_worker_groups(&tag).await
+                            && crate::procs::item_worker_gone(&tag).await
+                    })
+                    .await
+                    .unwrap_or(false)
+                } else {
+                    false
+                };
+                if stopped {
+                    let mut items = ctl.items();
+                    if let Some(mut work) = items.get(&id).and_then(|item| item.work.clone())
+                        && work.generation == generation
+                        && work.revoked
+                        && !work.released
+                    {
+                        work.released = true;
+                        if let Err(error) = items.commit_work(&id, work) {
+                            eprintln!("[items] worker termination not saved: {error}");
+                        }
+                    }
+                }
+                ctl.mem().item_stops.remove(&(id, generation));
+            });
+        }
     }
 
     /// Items `done` just finished: each open item that waits for one of them hears in its chat that it can start now
@@ -1033,7 +1110,7 @@ impl AgentControl {
                 store.get(id).is_some_and(|item| {
                     item.is_open()
                         && item.work.as_ref().is_none_or(|work| {
-                            !work.released
+                            work.authorized()
                                 && (work.accepted_tab.as_deref() == Some(caller.tab_id.as_str())
                                     || path.is_some() && work.session.as_deref() == path.as_deref())
                         })
@@ -1305,7 +1382,8 @@ impl AgentControl {
                 continue;
             }
             let item = {
-                let mut item = found.v1();
+                // Commit the authoritative row, including its worker generation and pending mail.
+                let mut item = found.clone();
                 let before = &found.status;
                 if let Some(answer) = &answer {
                     let question = item.question.as_ref().map(|question| question.id);
@@ -1436,6 +1514,11 @@ impl AgentControl {
         {
             return fail(MAIL_TOO_LONG);
         }
+        let revoked: Vec<_> = changed
+            .iter()
+            .filter(|item| item.work.as_ref().is_some_and(|w| w.revoked && !w.released))
+            .map(|item| item.id.clone())
+            .collect();
         let changed_any = !changed.is_empty();
         if changed_any || request_id.is_some() {
             store
@@ -1450,6 +1533,11 @@ impl AgentControl {
                 .map_err(item_store_error)?;
         }
         drop(store);
+        for id in &revoked {
+            if let Some(item) = self.items().get(id) {
+                self.stop_revoked_worker(item);
+            }
+        }
         for (id, line) in closed {
             let folder = self.bots().find(&id).map(|bot| bot.folder.clone());
             if let Some(folder) = folder {
@@ -1523,6 +1611,15 @@ fn settle_status(
     actor: &str,
     note: Option<&str>,
 ) {
+    if item.status == "canceled"
+        && let Some(work) = item.work.as_mut()
+    {
+        work.revoked = true;
+        // An unaccepted reservation has never run a process. accept_item_open rechecks this row.
+        if work.accepted_tab.is_none() {
+            work.released = true;
+        }
+    }
     if item.status != before {
         let to = item.status.clone();
         let event = item.event(at, actor, "status", Some(&to));

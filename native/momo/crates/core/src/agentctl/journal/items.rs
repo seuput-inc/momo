@@ -160,6 +160,24 @@ pub struct OpenRequest {
     pub fingerprint: String,
 }
 
+/// A revoked conversation remains revoked when a later generation takes the item.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RevokedWorker {
+    device: Option<String>,
+    tab: Option<String>,
+    session: Option<String>,
+}
+
+impl RevokedWorker {
+    fn matches(&self, device: Option<&str>, tab: &str, session: Option<&str>) -> bool {
+        self.device.as_deref() == device
+            && match (self.session.as_deref(), session) {
+                (Some(old), Some(current)) => old == current,
+                _ => self.tab.as_deref() == Some(tab),
+            }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ItemWork {
@@ -169,9 +187,17 @@ pub struct ItemWork {
     pub device: Option<String>,
     #[serde(default)]
     pub released: bool,
+    /// Revocation survives reopening the item. Only confirmed teardown releases the generation.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub revoked: bool,
+    /// The host-issued process tag observed on the bound local worker, never a tool argument.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub process_tag: Option<String>,
     /// A late request from an older generation cannot start a new one.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub retired: Vec<(String, String)>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub revoked_workers: Vec<RevokedWorker>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub request: Option<OpenRequest>,
     pub effect_key: String,
@@ -182,9 +208,31 @@ pub struct ItemWork {
 }
 
 impl ItemWork {
+    pub fn revoked_workers_for_successor(&self) -> Vec<RevokedWorker> {
+        let mut workers = self.revoked_workers.clone();
+        if self.revoked && (self.accepted_tab.is_some() || self.session.is_some()) {
+            workers.push(RevokedWorker {
+                device: self.device.clone(),
+                tab: self.accepted_tab.clone(),
+                session: self.session.clone(),
+            });
+        }
+        workers
+    }
+
+    pub fn authorized(&self) -> bool {
+        !self.released && !self.revoked
+    }
+
     pub fn receipt(&self, item: &str) -> String {
         if self.released {
             return format!("Item {item} generation {} has no holder.", self.generation);
+        }
+        if self.revoked {
+            return format!(
+                "Item {item} generation {} is revoked; waiting for worker termination.",
+                self.generation
+            );
         }
         let host = self.device.as_deref().unwrap_or("this computer");
         match &self.session {
@@ -357,6 +405,47 @@ impl Items {
         self.file.as_deref() == Some(file)
     }
 
+    /// A provider's first turn can replace its provisional address. Only rows bound to that exact
+    /// host-assigned identity move. Unrelated workers and devices keep their own routing.
+    pub(crate) fn promote_local_session(&mut self, old: &str, new: &str) -> Result<(), String> {
+        let ids: Vec<_> = self
+            .items
+            .iter()
+            .filter(|row| {
+                row.session == old
+                    || row.work.as_ref().is_some_and(|w| {
+                        w.requested_by == old
+                            || (w.device.is_none() && w.session.as_deref() == Some(old))
+                    })
+            })
+            .map(|row| row.id.clone())
+            .collect();
+        for id in ids {
+            self.persist_row(&id, |row| {
+                if row.session == old {
+                    row.session = new.into();
+                }
+                if let Some(w) = &mut row.work {
+                    if w.requested_by == old {
+                        w.requested_by = new.into();
+                    }
+                    if w.device.is_none() && w.session.as_deref() == Some(old) {
+                        w.session = Some(new.into());
+                    }
+                }
+                for mail in row.mail.values_mut() {
+                    if mail.sender == old {
+                        mail.sender = new.into();
+                    }
+                    if mail.device.is_none() && mail.session == old {
+                        mail.session = new.into();
+                    }
+                }
+            })?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn bound_worker(
         &self,
         tab: Option<&str>,
@@ -371,6 +460,36 @@ impl Items {
                 || tab.is_some_and(|t| work.accepted_tab.as_deref() == Some(t));
             bound.then_some((item.id.as_str(), work.generation))
         })
+    }
+
+    pub(crate) fn stopping_tags(&self) -> impl Iterator<Item = &str> {
+        self.items
+            .iter()
+            .filter_map(|row| row.work.as_ref())
+            .filter(|w| w.device.is_none() && w.revoked && !w.released)
+            .filter_map(|w| w.process_tag.as_deref())
+    }
+
+    pub(crate) fn revoked_worker(
+        &self,
+        device: Option<&str>,
+        tab: &str,
+        session: Option<&str>,
+    ) -> bool {
+        self.items
+            .iter()
+            .filter_map(|item| item.work.as_ref())
+            .any(|w| {
+                w.revoked_workers
+                    .iter()
+                    .any(|old| old.matches(device, tab, session))
+                    || (w.revoked
+                        && w.device.as_deref() == device
+                        && match (w.session.as_deref(), session) {
+                            (Some(old), Some(current)) => old == current,
+                            _ => w.accepted_tab.as_deref() == Some(tab),
+                        })
+            })
     }
 
     #[cfg(test)]

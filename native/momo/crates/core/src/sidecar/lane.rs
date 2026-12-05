@@ -516,6 +516,12 @@ pub enum Msg {
         custom_base_url: Option<String>,
         reply: oneshot::Sender<Result<(), Fault>>,
     },
+    RevokeItem {
+        item: String,
+        generation: u64,
+        session: Option<String>,
+        reply: oneshot::Sender<Option<oneshot::Receiver<bool>>>,
+    },
     IsBusy(oneshot::Sender<bool>),
 }
 
@@ -547,6 +553,7 @@ pub struct OpenParams {
     pub bridge: bool,
     pub ledger_file: Option<String>,
     pub item_worker_tab: Option<String>,
+    pub process_tag: Option<String>,
     pub item_worker_peer: Option<String>,
     pub items_file: Option<String>,
     /// The journal of the person's queued messages (`held_queue.rs`); absent: kept in memory only (tests).
@@ -1103,6 +1110,11 @@ impl Lane {
                 )
                 .with_saved_title(params.session_title, params.session_title_source.as_deref());
                 agent.control_env = crate::agent::types::control_env(&params.control_env);
+                if let Some(tag) = params.process_tag {
+                    agent
+                        .control_env
+                        .insert(crate::procs::SESSION_TAG_ENV.to_owned(), tag);
+                }
                 agent.accounts_override = params
                     .accounts_dir
                     .as_deref()
@@ -1304,6 +1316,15 @@ impl Lane {
             && crate::agent::journal::is_pending_native_id(&old.native_id)
             && old.native_id != handle.native_id
         {
+            if self.item_worker_peer.is_none()
+                && let Some(file) = self.items_file.as_deref()
+            {
+                crate::agentctl::service::promote_item_session(
+                    file.as_ref(),
+                    &old.native_id,
+                    &handle.native_id,
+                );
+            }
             crate::agentctl::runtime::promote_bot_home(&self.cwd, &old.native_id, &handle);
         }
         self.agent.adopt_handle(handle)
@@ -1745,6 +1766,68 @@ impl Lane {
                     custom_base_url,
                     reply,
                 );
+            }
+            Msg::RevokeItem {
+                item,
+                generation,
+                session,
+                reply,
+            } => {
+                let current = self
+                    .session
+                    .as_ref()
+                    .and_then(|s| s.session_file.as_deref())
+                    .or(self.session_path.as_deref());
+                if self.item_worker_peer.is_none()
+                    && session.as_deref().is_none_or(|s| current == Some(s))
+                    && self.items_file.as_deref().is_some_and(|file| {
+                        crate::agentctl::service::launch_assignment(
+                            file.as_ref(),
+                            self.item_worker_tab.as_deref(),
+                            current,
+                        ) == Some((item.clone(), generation))
+                    })
+                {
+                    let proof = self.running.as_ref().map(|r| r.confirmed_exit.clone());
+                    let native = self
+                        .agent
+                        .active
+                        .as_ref()
+                        .filter(|_| !self.agent.start_in_flight)
+                        .map(|active| Arc::clone(&active.session));
+                    self.command(Command::Kill);
+                    let (receipt, exited) = oneshot::channel();
+                    let _ = reply.send(Some(exited));
+                    if let Some(mut proof) = proof {
+                        tokio::spawn(async move {
+                            let mut reply = receipt;
+                            tokio::select! {
+                                _ = reply.closed() => {}
+                                result = proof.wait_for(|gone| *gone) => {
+                                    let _ = reply.send(result.is_ok());
+                                }
+                            }
+                        });
+                    } else if let Some(native) = native {
+                        tokio::spawn(async move {
+                            let mut reply = receipt;
+                            tokio::select! {
+                                _ = reply.closed() => {}
+                                gone = async {
+                                    let lifetime = native.lock().await.runtime_lifetime.clone()?;
+                                    while lifetime.strong_count() != 0 {
+                                        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                                    }
+                                    Some(())
+                                } => { let _ = reply.send(gone.is_some()); }
+                            }
+                        });
+                    } else {
+                        let _ = receipt.send(false);
+                    }
+                } else {
+                    let _ = reply.send(None);
+                }
             }
             Msg::IsBusy(reply) => {
                 let _ = reply.send(self.is_busy());

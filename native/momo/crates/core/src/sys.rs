@@ -132,6 +132,18 @@ fn wide_path(path: &str) -> std::io::Result<Vec<u16>> {
 
 /// `fs.copyFile` on Windows uses CopyFileW, including its alternate data streams and exclusive-create behavior.
 #[cfg(windows)]
+pub(crate) fn pipe_client_pid(pipe: &impl std::os::windows::io::AsRawHandle) -> Option<u32> {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetNamedPipeClientProcessId(pipe: std::os::windows::io::RawHandle, pid: *mut u32)
+        -> i32;
+    }
+    let mut pid = 0;
+    // SAFETY: the connected server keeps its handle alive and pid points to writable storage.
+    (unsafe { GetNamedPipeClientProcessId(pipe.as_raw_handle(), &mut pid) } != 0).then_some(pid)
+}
+
+#[cfg(windows)]
 pub(crate) fn copy_file(source: &str, target: &str, exclusive: bool) -> std::io::Result<()> {
     #[link(name = "kernel32")]
     unsafe extern "system" {
@@ -311,15 +323,25 @@ pub fn signal_group(group: u32, force: bool) -> bool {
 /// Never queries group 0 or 1.
 #[cfg(unix)]
 pub fn group_alive(group: u32) -> bool {
-    let Ok(group) = libc::pid_t::try_from(group) else {
-        return false;
-    };
-    if group <= 1 {
-        return false;
+    group_empty(group).is_ok_and(|empty| !empty)
+}
+
+#[cfg(unix)]
+pub fn group_empty(group: u32) -> std::io::Result<bool> {
+    let group = libc::pid_t::try_from(group)
+        .ok()
+        .filter(|&pid| pid > 1)
+        .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::InvalidInput))?;
+    // SAFETY: a negative pid below -1 probes exactly one process group. Signal zero sends nothing.
+    if unsafe { libc::kill(-group, 0) } == 0 {
+        return Ok(false);
     }
-    // SAFETY: kill only reads its two integer arguments, and signal 0 sends nothing.
-    let found = unsafe { libc::kill(-group, 0) == 0 };
-    found || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+    let error = std::io::Error::last_os_error();
+    match error.raw_os_error() {
+        Some(libc::ESRCH) => Ok(true),
+        Some(libc::EPERM) => Ok(false),
+        _ => Err(error),
+    }
 }
 
 /// Whether `pid` names a process, as `kill(pid, 0)` tells: one this user may not signal counts, and so does a zombie
@@ -1264,6 +1286,11 @@ mod job {
 
         /// Whether a process of the tree still runs; false when the system cannot say.
         pub fn alive(&self) -> bool {
+            self.is_empty().is_ok_and(|empty| !empty)
+        }
+
+        /// A job query failure cannot confirm termination of a revoked worker.
+        pub fn is_empty(&self) -> io::Result<bool> {
             let mut accounting = Accounting::default();
             let length = u32::try_from(size_of::<Accounting>()).unwrap_or(u32::MAX);
             // SAFETY: the job is the live handle `self` owns; `accounting` is a
@@ -1278,7 +1305,11 @@ mod job {
                     std::ptr::null_mut(),
                 )
             };
-            read != 0 && accounting.active_processes > 0
+            if read == 0 {
+                Err(io::Error::last_os_error())
+            } else {
+                Ok(accounting.active_processes == 0)
+            }
         }
     }
 

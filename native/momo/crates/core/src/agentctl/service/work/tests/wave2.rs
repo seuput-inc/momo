@@ -290,6 +290,12 @@ async fn a_late_result_after_the_owner_stopped_the_item_leaves_it_stopped() {
     let mut world = bot_world(&control.bot_named("Ada").unwrap().folder);
     world["parents"] = json!({ "work1": { "callerTabId": "bot1" } });
     crate::ports::apply_state(control.host.port(), 1, &world.to_string()).unwrap();
+    control
+        .bots_command(json!({"action":"item","id":id,"comment":"Still working?"}))
+        .await
+        .unwrap();
+    let saved = control.items().get(&id).unwrap().work.clone().unwrap();
+    assert_eq!(saved.session.as_deref(), Some("/s/work.jsonl"));
     // The owner stops it.
     control
         .bots_command(
@@ -297,7 +303,7 @@ async fn a_late_result_after_the_owner_stopped_the_item_leaves_it_stopped() {
         )
         .await
         .unwrap();
-    // The worker's turn still ends with a result.
+    // A result already on the wire reaches the core after revocation.
     let late = control
         .run(
             "work1",
@@ -306,13 +312,48 @@ async fn a_late_result_after_the_owner_stopped_the_item_leaves_it_stopped() {
             None,
         )
         .await;
-    assert!(!late.is_error, "{}", late.text);
+    assert!(
+        late.is_error && late.text.contains("revoked"),
+        "{}",
+        late.text
+    );
+    let probe = control.run("work1", "momo_sessions", json!({}), None).await;
+    assert!(
+        probe.is_error && probe.text.contains("revoked"),
+        "{}",
+        probe.text
+    );
     let item = control.items().get(&id).cloned().unwrap();
     assert_eq!(item.status, "canceled");
     assert!(
         !item.events.iter().any(|event| event.kind == "worker"),
         "{:?}",
         item.events
+    );
+    // Reopening the board item cannot revive the worker or silently start another generation.
+    control
+        .bots_command(json!({"action":"item","id":id,"status":"planned"}))
+        .await
+        .unwrap();
+    let reopened = control.run("work1", "momo_sessions", json!({}), None).await;
+    assert!(reopened.is_error && reopened.text.contains("revoked"));
+    let (args, call) = open("#1", "next");
+    let blocked = control.run("bot1", "momo_session_open", args, call).await;
+    assert!(
+        blocked.is_error && blocked.text.contains("waiting for worker termination"),
+        "{}",
+        blocked.text
+    );
+    assert_eq!(
+        control
+            .items()
+            .get(&id)
+            .unwrap()
+            .work
+            .as_ref()
+            .unwrap()
+            .generation,
+        1
     );
 }
 
@@ -428,79 +469,87 @@ fn opener_on(
 }
 
 #[tokio::test]
-async fn a_managed_item_worker_on_a_backend_without_item_tools_is_refused_before_anything_is_made()
-{
-    let root = Scratch::new();
-    let receiver = Receiver::default();
-    let (control, asked, _) = ada(
-        &root,
-        Mails::default(),
-        opener_on(
-            receiver.clone(),
-            json!({ "kind": "provider_cli", "provider": "claude_code" }),
-        ),
-    )
-    .await;
-    *receiver.lock().unwrap() = Some(control.clone());
-    let item = add(&control, "Fix the flaky test", None).await;
-    let (mut args, call) = open(&item, "pre-1");
-    args["worktree"] = json!(true);
-    let refused = control.run("bot1", "momo_session_open", args, call).await;
-    assert!(refused.is_error, "{}", refused.text);
-    for word in [
-        "unsupported_capability",
-        "managed_items",
-        "claude_code",
-        "omp",
+async fn all_supported_worker_backends_reserve_and_dispatch_one_managed_item() {
+    for backend in [
+        json!({"kind":"provider_cli","provider":"antigravity"}),
+        json!({"kind":"provider_cli","provider":"claude_code"}),
+        json!({"kind":"provider_cli","provider":"codex"}),
+        json!({"kind":"direct_api","provider":"openai"}),
+        json!({"kind":"omp"}),
     ] {
-        assert!(refused.text.contains(word), "{word}: {}", refused.text);
+        let root = Scratch::new();
+        let receiver = Receiver::default();
+        let (control, asked, _) = ada(
+            &root,
+            Mails::default(),
+            opener_on(receiver.clone(), backend.clone()),
+        )
+        .await;
+        *receiver.lock().unwrap() = Some(control.clone());
+        let mut world = bot_world(&control.bot_named("Ada").unwrap().folder);
+        world["tabs"][1]["backend"] = backend.clone();
+        world["tabs"][3]["backend"] = backend.clone();
+        crate::ports::apply_state(control.host.port(), 1, &world.to_string()).unwrap();
+        let item = add(&control, "Fix the flaky test", None).await;
+        let (args, call) = open("#1", "pre-2");
+        let opened = control.run("bot1", "momo_session_open", args, call).await;
+        assert!(!opened.is_error, "{}", opened.text);
+        assert_eq!(count(&asked, "spawnBackend", None), 1);
+        assert_eq!(count(&asked, "spawn", None), 1);
+        // The backend it was checked on is the one main must start it on (main checks again before it makes anything).
+        let spawned = asked
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|(method, _)| method == "spawn")
+            .map(|(_, args)| args["request"]["backend"].clone());
+        assert_eq!(spawned, Some(backend.clone()));
+        assert_eq!(count(&asked, "command", Some("prompt")), 1);
+        assert_eq!(
+            control
+                .items()
+                .get(&item)
+                .unwrap()
+                .work
+                .as_ref()
+                .unwrap()
+                .generation,
+            1
+        );
+        world["parents"] = json!({"work1":{"callerTabId":"bot1"}});
+        crate::ports::apply_state(control.host.port(), 2, &world.to_string()).unwrap();
+        let report = control
+            .run(
+                "work1",
+                "momo_report",
+                json!({"kind":"done","text":"Completed item #1."}),
+                None,
+            )
+            .await;
+        assert!(!report.is_error, "{backend}: {}", report.text);
+        assert!(
+            control
+                .items()
+                .get(&item)
+                .unwrap()
+                .events
+                .iter()
+                .any(|e| e.kind == "worker"),
+            "{backend}"
+        );
+        let done = control
+            .run(
+                "bot1",
+                "momo_item",
+                json!({"action":"done","item":"#1","note":"Verified worker result"}),
+                None,
+            )
+            .await;
+        assert!(!done.is_error, "{backend}: {}", done.text);
+        assert_eq!(control.items().get(&item).unwrap().status, "done");
+        receiver.lock().unwrap().take();
+        control.host.port().close();
     }
-    // 0 worktrees (main makes them inside `spawn`), 0 tabs, 0 prompts, and the item was never reserved.
-    assert_eq!(count(&asked, "spawn", None), 0);
-    assert_eq!(count(&asked, "command", Some("prompt")), 0);
-    assert_eq!(count(&asked, "command", Some("agent_control_worker")), 0);
-    assert!(control.items().get(&item).unwrap().work.is_none());
-    control.host.port().close();
-}
-
-#[tokio::test]
-async fn a_managed_item_worker_on_omp_still_opens_exactly_one_worker() {
-    let root = Scratch::new();
-    let receiver = Receiver::default();
-    let (control, asked, _) = ada(
-        &root,
-        Mails::default(),
-        opener_on(receiver.clone(), json!({ "kind": "omp" })),
-    )
-    .await;
-    *receiver.lock().unwrap() = Some(control.clone());
-    let item = add(&control, "Fix the flaky test", None).await;
-    let (args, call) = open(&item, "pre-2");
-    let opened = control.run("bot1", "momo_session_open", args, call).await;
-    assert!(!opened.is_error, "{}", opened.text);
-    assert_eq!(count(&asked, "spawnBackend", None), 1);
-    assert_eq!(count(&asked, "spawn", None), 1);
-    // The backend it was checked on is the one main must start it on (main checks again before it makes anything).
-    let spawned = asked
-        .lock()
-        .unwrap()
-        .iter()
-        .find(|(method, _)| method == "spawn")
-        .map(|(_, args)| args["request"]["backend"].clone());
-    assert_eq!(spawned, Some(json!({ "kind": "omp" })));
-    assert_eq!(count(&asked, "command", Some("prompt")), 1);
-    assert_eq!(
-        control
-            .items()
-            .get(&item)
-            .unwrap()
-            .work
-            .as_ref()
-            .unwrap()
-            .generation,
-        1
-    );
-    control.host.port().close();
 }
 
 #[tokio::test]
@@ -595,4 +644,96 @@ async fn a_managed_item_worker_whose_backend_moved_on_after_its_check_leaves_no_
         1
     );
     control.host.port().close();
+}
+
+/// The native Direct API tool loop crosses the Rust service, including the durable reservation. The
+/// model stream and the host that accepts the worker are fixtures; no provider login is required.
+#[tokio::test]
+async fn direct_api_parent_dispatches_one_managed_item_open_from_its_own_conversation() {
+    use crate::agent::backends::direct_api::tests::{
+        ScriptedSseTransport, finished_turn, scripted_round,
+    };
+    use crate::agent::{
+        AgentAdapter, AgentEvent, ApprovalMode, DirectApiAdapter, DirectApiProvider,
+        NoopToolExecutor, SessionSpec, TurnInput,
+    };
+    use crate::agentctl::service::{INSTANCES, lock};
+    let root = Scratch::new();
+    let receiver = Receiver::default();
+    let (control, asked, bot) = ada(
+        &root,
+        Mails::default(),
+        opener(receiver.clone(), Arc::default()),
+    )
+    .await;
+    *receiver.lock().unwrap() = Some(control.clone());
+    let folder = control.bot_named("Ada").unwrap().folder;
+    let lane = "direct-item-test-lane";
+    let (args, _) = open("#1", "first");
+    let stream = Arc::new(ScriptedSseTransport::new(vec![
+        scripted_round(&[("open-1", "momo_session_open", &args.to_string())]),
+        scripted_round(&[]),
+    ]));
+    let provider = DirectApiProvider::Anthropic;
+    let adapter = DirectApiAdapter::new(provider, Arc::new(NoopToolExecutor))
+        .with_api_key("fixture")
+        .with_transport(stream.clone());
+    let mut spec = SessionSpec::new(lane, &folder);
+    spec.hosted = true;
+    spec.approval_mode = ApprovalMode::FullAccess;
+    let mut session = adapter.start(spec).await.unwrap();
+    let handle = session.resume_handle().unwrap().clone();
+    let mut state = bot_world(&folder);
+    let parent = &mut state["tabs"][1];
+    parent["sessionPath"] = json!(handle.native_id);
+    parent["laneTab"] = json!(lane);
+    parent["backend"] = json!(handle.backend);
+    crate::ports::apply_state(control.host.port(), 2, &state.to_string()).unwrap();
+    control.bots().change(&bot, |b| {
+        b.home = Some(handle.native_id.clone());
+        b.home_handle = Some(handle.clone());
+    });
+    control.observe_bots();
+    let item = add(&control, "Delegate through the API", None).await;
+    let port = control.host.port().id();
+    control
+        .native_tools
+        .set(vec![serde_json::from_value(json!({
+        "name":"momo_session_open","description":"Open a worker","parameters":{"type":"object"}
+    })).unwrap()])
+        .unwrap();
+    lock(&INSTANCES).insert(port, control.clone());
+    let mut events = session.take_events().unwrap();
+    adapter
+        .send_turn(&session, TurnInput::text("Open item #1"))
+        .await
+        .unwrap();
+    let result = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        finished_turn(&mut events),
+    )
+    .await;
+    lock(&INSTANCES).remove(&port);
+    receiver.lock().unwrap().take();
+    let events = result.unwrap();
+    assert!(
+        events.iter().any(|event| matches!(
+            event,
+            AgentEvent::ToolCallFinished {
+                is_error: false,
+                ..
+            }
+        )),
+        "{events:?}"
+    );
+    assert_eq!(
+        stream.captured()[0].body["tools"][0]["name"],
+        "momo_session_open"
+    );
+    assert_eq!(count(&asked, "spawn", None), 1);
+    let work = control.items().get(&item).unwrap().work.clone().unwrap();
+    assert_eq!(work.requested_by, handle.native_id);
+    assert_eq!(work.accepted_tab.as_deref(), Some("work1"));
+    assert_eq!(work.session.as_deref(), Some("/s/work.jsonl"));
+    assert_eq!(work.generation, 1);
 }

@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 /**
  * The Momo control tools' seam to the app (`AgentControlHost` of `service.ts`): the sidecar pool, the RPC
  * dispatcher `ipc.ts` already runs for every renderer command, the tab spawn path, the window's notifications and
@@ -480,6 +481,8 @@ function isOutside(id: string): boolean {
  * as an agent with no tab: the same tools, rules and cards as an agent in a session, never fewer checks.
  */
 export interface OutsideCaller {
+	/** Bound by the Rust control socket to a live native adapter. */
+	localSession?: string;
 	/**
 	 * `outside:<name>#<connection>`: one per socket connection, so another process that claims the same name never
 	 * shares the sessions it opened or the reports addressed to it.
@@ -938,6 +941,19 @@ export class AgentControlRuntime {
 	 */
 	async runOutside(caller: OutsideCaller, tool: string, args: unknown): Promise<ToolOutcome> {
 		if (!isAgentControlTool(tool)) return { text: `There is no Momo control tool "${tool}".`, isError: true };
+		if (caller.localSession) {
+			const sidecar = this.#deps.pool.sidecarOf(caller.id);
+			const win = this.#win(caller.id);
+			if (
+				!win ||
+				!sidecar ||
+				sidecar.shared ||
+				sidecar.device ||
+				this.#deps.pool.sessionFileOf(caller.id) !== caller.localSession
+			)
+				return { text: "This session lease has expired.", isError: true };
+			return this.run(win, caller.id, tool, args, { id: randomUUID(), sidecar });
+		}
 		const entered = this.#enterOutside(caller);
 		if (entered) return { text: entered, isError: true };
 		return this.control.run(caller.id, tool, args);
@@ -994,6 +1010,10 @@ export class AgentControlRuntime {
 
 	/** Bind an outside caller to the front window; the refusal's text when there is none. */
 	#enterOutside(caller: OutsideCaller): string | null {
+		if (caller.localSession)
+			return this.#deps.pool.sessionFileOf(caller.id) === caller.localSession
+				? null
+				: "This session lease has expired.";
 		const win = this.#deps.outsideWindow?.();
 		if (!win || win.isDestroyed())
 			return "Momo has no window open. Open one (click its Dock or tray icon) and try again.";
@@ -1091,6 +1111,7 @@ export class AgentControlRuntime {
 			status: info.status,
 			...(sidecar?.statusPayload?.sessionHeld ? { sessionHeld: true } : {}),
 			...(sidecar?.shared === true ? { viewing: true as const } : {}),
+			...(sidecar?.laneTab && !info.device && !sidecar.shared ? { laneTab: sidecar.laneTab } : {}),
 			...(sidecar?.processTag
 				? { processTag: sidecar.processTag, ...(sidecar.pid !== undefined ? { ompPid: sidecar.pid } : {}) }
 				: {}),
@@ -1680,6 +1701,18 @@ export class AgentControlRuntime {
 						() => this.#opening.delete(tabId),
 					);
 				return sent;
+			},
+			endWorkerProcesses: async (tab, lane, tag, session) => {
+				const source = deps.pool.sidecarOf(tab);
+				if (
+					!source ||
+					source.shared ||
+					source.device ||
+					source.laneTab !== lane ||
+					(session && deps.pool.sessionFileOf(tab) !== session)
+				)
+					return false;
+				return (await source.endWorkerProcesses?.(tag)) === true;
 			},
 			itemHostReady: async device => (await this.#remote().request(device, "host.item.fence", {})) === 1,
 			itemHostBackend: device => this.#hostBackend(device),

@@ -242,6 +242,7 @@ pub fn build_codex_exec_command(
     // The turn's standing instructions ride Codex's own channel, its `developer_instructions` setting (a developer
     // message in the thread, never the user's), from a profile file (`-p`, an option of `exec` that `exec resume`
     // takes only before `resume`): like Claude Code, a resumed thread keeps the ones it started with.
+    add_momo_mcp(&mut args, spec);
     if let Some(profile) = instructions {
         args.push("-p".to_owned());
         args.push(profile.name().to_owned());
@@ -479,6 +480,16 @@ pub fn codex_home(env: &std::collections::BTreeMap<String, String>) -> Option<Pa
         .or_else(|| std::env::home_dir().map(|home| home.join(".codex")))
 }
 
+fn add_momo_mcp(args: &mut Vec<String>, spec: &SessionSpec) {
+    if let Some(cli) = crate::control::session::mcp_cli(spec) {
+        let command = toml_basic_string(cli);
+        let config = format!(
+            r#"mcp_servers.momo={{command={command},args=["mcp"],env_vars=["MOMO_SESSION_LEASE","MOMO_CONTROL_DIR","MOMO_SOCKET"]}}"#
+        );
+        args.extend(["-c".into(), config]);
+    }
+}
+
 /// Builds the persistent `codex app-server` command spec.
 pub fn build_codex_app_server_command(
     binary: PathBuf,
@@ -486,6 +497,7 @@ pub fn build_codex_app_server_command(
     is_windows: bool,
 ) -> CliCommandSpec {
     let mut args = vec!["app-server".to_owned()];
+    add_momo_mcp(&mut args, spec);
     args.extend(spec.extra_args.iter().cloned());
     CliCommandSpec::new(binary, args, is_windows)
 }
@@ -2597,6 +2609,13 @@ impl AgentAdapter for CodexCliAdapter {
                 .resume
                 .take()
                 .filter(|h| h.compatible_with_account(spec.account_id.as_deref()));
+            if spec.hosted && spec.resume.is_none() && journal_store.is_some() {
+                let mut pending = crate::agent::journal::new_pending_handle(backend)?;
+                if let Some(account) = &spec.account_id {
+                    pending.set_account_id(account.clone());
+                }
+                spec.resume = Some(pending);
+            }
             let session_id = spec.session_id.clone();
             let transcript = CliTranscriptJournal::new(
                 backend,
@@ -2687,6 +2706,7 @@ impl AgentAdapter for CodexCliAdapter {
             if let Some(handle) = handle.or(pending) {
                 session.set_resume_handle(handle);
             }
+            session.track_runtime(&runtime);
             sessions
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner())

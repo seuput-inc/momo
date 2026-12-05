@@ -962,6 +962,7 @@ pub(crate) fn clear_control_locators(cmd: &mut Command) {
     for key in [
         "MOMO_CONTROL_DIR",
         "MOMO_SOCKET",
+        crate::control::session::ENV,
         "MOMO_CONTROL_OFF",
         "MOMO_CLI_COMMAND",
     ] {
@@ -1365,7 +1366,7 @@ pub(crate) struct ChildProcessTree {
     /// (`cli_manager::track_process`).
     _active: Option<crate::agent::cli_manager::ActiveUse>,
     #[cfg(windows)]
-    tree: crate::sys::ProcessTree,
+    tree: std::sync::Arc<crate::sys::ProcessTree>,
     #[cfg(unix)]
     pgid: Option<u32>,
     #[cfg(unix)]
@@ -1409,6 +1410,13 @@ fn spawn_tracked_child(
     for key in ["MOMO_HUB_TOKEN", "MOMO_CLIENTS_TOKEN", "MOMO_SHELL_TOKEN"] {
         cmd.env_remove(key);
     }
+    #[cfg(any(windows, target_os = "macos"))]
+    let tag = cmd
+        .as_std()
+        .get_envs()
+        .find(|(key, _)| *key == crate::procs::SESSION_TAG_ENV)
+        .and_then(|(_, value)| value?.to_str())
+        .map(str::to_owned);
     #[cfg(windows)]
     {
         const CREATE_SUSPENDED: u32 = 0x0000_0004;
@@ -1419,13 +1427,19 @@ fn spawn_tracked_child(
                 }
             })?;
         match attach_and_resume_windows(&child) {
-            Ok(tree) => Ok((
-                child,
-                ChildProcessTree {
-                    _active: active,
-                    tree,
-                },
-            )),
+            Ok(tree) => {
+                let tree = std::sync::Arc::new(tree);
+                if let Some(tag) = tag.as_deref() {
+                    crate::procs::track_session_job(tag, tree.clone());
+                }
+                Ok((
+                    child,
+                    ChildProcessTree {
+                        _active: active,
+                        tree,
+                    },
+                ))
+            }
             Err(error) => {
                 let _ = child.start_kill();
                 tokio::spawn(async move {
@@ -1444,6 +1458,10 @@ fn spawn_tracked_child(
                 message: format!("failed to spawn {cli_name}: {error}"),
             })?;
         let pgid = child.id();
+        #[cfg(target_os = "macos")]
+        if let (Some(pid), Some(tag)) = (pgid, tag.as_deref()) {
+            crate::procs::started_session_omp(pid, tag);
+        }
         let watchdog = pgid.and_then(|id| {
             register_active_pgid(id);
             UnixParentDeathWatchdog::spawn(id)
@@ -1498,52 +1516,50 @@ impl ChildProcessTree {
         }
     }
 
-    /// Terminates the entire process tree and waits cleanly for the root child to exit.
-    pub(crate) async fn terminate_and_wait(&mut self, child: &mut Child) {
+    /// Signal the owned group/job, then confirm that both the child and its group/job are gone.
+    /// A timeout is an unconfirmed stop; never wait indefinitely for an uninterruptible child.
+    pub(crate) async fn terminate_and_wait(&mut self, child: &mut Child) -> bool {
         #[cfg(windows)]
-        {
-            self.tree.end();
-            let _ = child.wait().await;
-            let _ = tokio::time::timeout(Duration::from_secs(2), async {
-                while self.tree.alive() {
-                    tokio::time::sleep(Duration::from_millis(5)).await;
-                }
-            })
-            .await;
-        }
+        self.tree.end();
         #[cfg(unix)]
         {
             if let Some(pgid) = self.pgid {
                 let _ = crate::sys::signal_group(pgid, false);
             }
-            let deadline = tokio::time::Instant::now() + Duration::from_millis(250);
-            let exited = tokio::time::timeout_at(deadline, child.wait()).await;
-            if exited.is_ok() {
-                // Even if the direct child exited immediately on SIGTERM, descendants in `-pgid`
-                // may still be alive; poll group liveness for the remainder of the grace interval
-                // and escalate to SIGKILL on `-pgid` if any process in the group survives.
-                if let Some(pgid) = self.pgid {
-                    while crate::sys::group_alive(pgid) && tokio::time::Instant::now() < deadline {
-                        tokio::time::sleep(Duration::from_millis(10)).await;
-                    }
-                    if crate::sys::group_alive(pgid) {
-                        let _ = crate::sys::signal_group(pgid, true);
-                    }
-                }
-            } else {
-                if let Some(pgid) = self.pgid {
-                    let _ = crate::sys::signal_group(pgid, true);
-                }
-                let _ = child.kill().await;
-                let _ = child.wait().await;
+            if self.wait_empty(child, Duration::from_millis(250)).await {
+                self.mark_reaped();
+                return true;
             }
+            if let Some(pgid) = self.pgid {
+                let _ = crate::sys::signal_group(pgid, true);
+            }
+        }
+        let _ = child.start_kill();
+        let empty = self.wait_empty(child, Duration::from_secs(2)).await;
+        if empty {
             self.mark_reaped();
         }
-        #[cfg(not(any(windows, unix)))]
-        {
-            let _ = child.kill().await;
-            let _ = child.wait().await;
-        }
+        empty
+    }
+
+    async fn wait_empty(&self, child: &mut Child, within: Duration) -> bool {
+        tokio::time::timeout(within, async {
+            child.wait().await.ok()?;
+            loop {
+                #[cfg(unix)]
+                let empty = crate::sys::group_empty(self.pgid?).ok()?;
+                #[cfg(windows)]
+                let empty = self.tree.is_empty().ok()?;
+                #[cfg(not(any(unix, windows)))]
+                let empty = true;
+                if empty {
+                    return Some(());
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .is_ok_and(|result| result.is_some())
     }
 
     #[cfg(all(test, windows))]
@@ -1566,8 +1582,8 @@ impl Drop for ChildProcessTree {
                 watchdog.disarm();
             }
         }
-        // On Windows, `crate::sys::ProcessTree`'s `Drop` closes the kill-on-close Job handle,
-        // automatically terminating any remaining descendant processes.
+        #[cfg(windows)]
+        self.tree.end();
     }
 }
 
@@ -2220,7 +2236,7 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(150)).await;
         assert!(tree.is_tree_alive());
 
-        tree.terminate_and_wait(&mut child).await;
+        assert!(tree.terminate_and_wait(&mut child).await);
         assert!(
             !tree.is_tree_alive(),
             "Job Object must terminate wrapper and grandchild processes"
@@ -2331,7 +2347,7 @@ mod tests {
         // via `kill(-pgid, 0)` and escalate to `SIGKILL` on `-pgid`.
         let mut cmd = Command::new("/bin/sh");
         cmd.arg("-c")
-            .arg("(/bin/sh -c 'trap \"\" TERM; sleep 30') & echo $!; wait")
+            .arg("/bin/sh -c 'trap \"\" TERM; echo $$; exec sleep 30' & wait")
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
         crate::sys::own_group(cmd.as_std_mut());
@@ -2345,14 +2361,7 @@ mod tests {
         let grandchild_pid: u32 = pid_line.trim().parse().expect("grandchild pid printed");
         assert!(crate::sys::alive(grandchild_pid));
 
-        tree.terminate_and_wait(&mut child).await;
-        // Brief poll for the kernel to reap the SIGKILLed grandchild.
-        for _ in 0..20 {
-            if !crate::sys::alive(grandchild_pid) {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(15)).await;
-        }
+        assert!(tree.terminate_and_wait(&mut child).await);
         assert!(
             !crate::sys::alive(grandchild_pid),
             "grandchild trapping SIGTERM must be killed via SIGKILL escalation on -pgid"
