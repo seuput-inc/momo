@@ -6,8 +6,14 @@
  */
 
 import { useMemo } from "react";
-import { enabledAccounts, findAccountModel, type RegisteredAccount } from "../../../../shared/accounts";
+import {
+	accountDisplayIdentity,
+	enabledAccounts,
+	findAccountModel,
+	type RegisteredAccount,
+} from "../../../../shared/accounts";
 import { type AccountModelRef, accountModelRefKey } from "../../../../shared/orchestration";
+import { useT } from "../../../lib/i18n";
 import { Select } from "../../common";
 
 export interface AccountModelSelectProps {
@@ -35,6 +41,7 @@ export function AccountModelSelect({
 	excludeKeys,
 	className,
 }: AccountModelSelectProps) {
+	const t = useT();
 	const activeAccounts = useMemo(() => enabledAccounts(accounts), [accounts]);
 
 	const { groups, lookup, totalOptions } = useMemo(() => {
@@ -42,6 +49,7 @@ export function AccountModelSelect({
 		const grouped: Array<{ accountId: string; label: string; items: Array<{ key: string; label: string }> }> = [];
 		let count = 0;
 		for (const account of activeAccounts) {
+			const label = accountDisplayIdentity(account, accounts, t);
 			const items: Array<{ key: string; label: string }> = [];
 			for (const model of account.cachedModels) {
 				const ref: AccountModelRef = {
@@ -52,15 +60,15 @@ export function AccountModelSelect({
 				const key = accountModelRefKey(ref);
 				if (excludeKeys?.has(key) && (!value || accountModelRefKey(value) !== key)) continue;
 				map.set(key, ref);
-				items.push({ key, label: `${account.label} · ${model.name || model.id}` });
+				items.push({ key, label: `${label} · ${model.name || model.id}` });
 				count += 1;
 			}
 			if (items.length > 0) {
-				grouped.push({ accountId: account.id, label: account.label, items });
+				grouped.push({ accountId: account.id, label, items });
 			}
 		}
 		return { groups: grouped, lookup: map, totalOptions: count };
-	}, [activeAccounts, excludeKeys, value]);
+	}, [accounts, activeAccounts, excludeKeys, value, t]);
 
 	// A role saved on an Antigravity effort row (`gemini-4-neon-high`) shows as its family's option.
 	const currentModel = value

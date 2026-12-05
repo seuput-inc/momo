@@ -135,12 +135,25 @@ export function AddAccountModal({
 	useEffect(() => {
 		if (!open || !pendingLogin) return;
 		const matched = accounts.find(account => account.id === pendingLogin.pendingAccountId);
-		if (!renew && matched?.status.state === "ready") {
-			if (activeFlow.current) activeFlow.current.loginId = undefined;
+		const finish = (id: string) => {
+			if (activeFlow.current?.loginId !== pendingLogin.loginId) return;
+			activeFlow.current.loginId = undefined;
 			setPendingLogin(null);
-			toast({ variant: "success", message: t("accounts.wizard.added", { label: accountDisplayIdentity(matched) }) });
-			onAdded?.(matched.id);
+			if (!renew) {
+				const latest = useAccountsStore.getState().accounts;
+				const added = latest.find(account => account.id === id);
+				toast({
+					variant: "success",
+					message: t("accounts.wizard.added", {
+						label: added ? accountDisplayIdentity(added, latest, t) : pendingLogin.label,
+					}),
+				});
+			}
+			onAdded?.(id);
 			onClose();
+		};
+		if (!renew && matched?.status.state === "ready") {
+			finish(matched.id);
 			return;
 		}
 		if (!renew && matched?.status.state === "error") {
@@ -181,12 +194,7 @@ export function AddAccountModal({
 				if (st.status === "completed") {
 					void loadAccounts(true);
 					const id = renew?.id ?? st.accountId ?? pendingLogin.pendingAccountId;
-					if (id) {
-						if (activeFlow.current) activeFlow.current.loginId = undefined;
-						setPendingLogin(null);
-						onAdded?.(id);
-						onClose();
-					}
+					if (id) finish(id);
 					return;
 				}
 			} catch {
@@ -201,7 +209,19 @@ export function AddAccountModal({
 			cancelled = true;
 			clearInterval(timer);
 		};
-	}, [accounts, cancellingLogin, cliLoginStatus, loadAccounts, onAdded, onClose, open, pendingLogin, renew, t]);
+	}, [
+		accounts,
+		cancellingLogin,
+		cliLoginStatus,
+		loadAccounts,
+		onAdded,
+		onClose,
+		open,
+		pendingLogin,
+		renew,
+		t,
+		useAccountsStore,
+	]);
 
 	const cancelPendingLogin = useCallback(
 		async (closeAfter: boolean) => {
@@ -312,10 +332,11 @@ export function AddAccountModal({
 			}
 			if (res.account.status.state !== "ready") {
 				if (res.account.status.state === "needs_auth" && res.loginId) {
+					flow.loginId = res.loginId;
 					setPendingLogin({
 						loginId: res.loginId,
 						authUrl: res.authUrl ?? null,
-						label: accountDisplayIdentity(res.account),
+						label: accountDisplayIdentity(res.account, accounts, t),
 						pendingAccountId: res.account.id,
 					});
 					setStep("pending");
@@ -330,7 +351,7 @@ export function AddAccountModal({
 			}
 			toast({
 				variant: "success",
-				message: t("accounts.wizard.added", { label: accountDisplayIdentity(res.account) }),
+				message: t("accounts.wizard.added", { label: accountDisplayIdentity(res.account, accounts, t) }),
 			});
 			onAdded?.(res.account.id);
 			onClose();
@@ -367,7 +388,7 @@ export function AddAccountModal({
 			}
 			toast({
 				variant: "success",
-				message: t("accounts.wizard.added", { label: accountDisplayIdentity(res.account) }),
+				message: t("accounts.wizard.added", { label: accountDisplayIdentity(res.account, accounts, t) }),
 			});
 			onAdded?.(res.account.id);
 			onClose();
@@ -392,7 +413,7 @@ export function AddAccountModal({
 			}
 			toast({
 				variant: "success",
-				message: t("accounts.wizard.added", { label: accountDisplayIdentity(res.account) }),
+				message: t("accounts.wizard.added", { label: accountDisplayIdentity(res.account, accounts, t) }),
 			});
 			onAdded?.(res.account.id);
 			onClose();
@@ -473,7 +494,9 @@ export function AddAccountModal({
 			size="md"
 			title={
 				renew
-					? [t("accounts.reauthenticate"), accountDisplayIdentity(renew), deviceName].filter(Boolean).join(" · ")
+					? [t("accounts.reauthenticate"), accountDisplayIdentity(renew, accounts, t), deviceName]
+							.filter(Boolean)
+							.join(" · ")
 					: deviceName
 						? t("accounts.remote.add", { name: deviceName })
 						: t("accounts.wizard.title")
@@ -751,20 +774,25 @@ export function AddAccountModal({
 					)}
 
 					{category === "omp" && (
-						<Card className="divide-y divide-(--sc-line)" padding="none" radius="md">
-							<ListRow
-								onClick={() => setOmpMode("isolated")}
-								selected={ompMode === "isolated"}
-								size="sm"
-								title={t("accounts.wizard.ompIsolatedTitle")}
-							/>
-							<ListRow
-								onClick={() => setOmpMode("existing_host")}
-								selected={ompMode === "existing_host"}
-								size="sm"
-								title={t("accounts.wizard.ompExistingTitle")}
-							/>
-						</Card>
+						<div className="flex flex-col gap-1.5">
+							<h3 className="text-sc-md font-medium text-(--sc-text-secondary)">
+								{t("accounts.wizard.selectOmpProfile")}
+							</h3>
+							<Card className="divide-y divide-(--sc-line)" padding="none" radius="md">
+								<ListRow
+									onClick={() => setOmpMode("isolated")}
+									selected={ompMode === "isolated"}
+									size="sm"
+									title={t("accounts.wizard.ompIsolatedTitle")}
+								/>
+								<ListRow
+									onClick={() => setOmpMode("existing_host")}
+									selected={ompMode === "existing_host"}
+									size="sm"
+									title={t("accounts.wizard.ompExistingTitle")}
+								/>
+							</Card>
+						</div>
 					)}
 				</div>
 			)}

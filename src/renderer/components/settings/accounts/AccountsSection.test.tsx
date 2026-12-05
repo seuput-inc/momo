@@ -388,7 +388,10 @@ describe("AccountsSection", () => {
 		expect(container?.querySelector('[data-account-card="acct_3"] [data-account-plan]')).toBeNull();
 		expect(container?.textContent).toContain(lang === "ko" ? "연결된 계정" : "Connected accounts");
 		expect(container?.textContent).not.toContain("Claude Work");
-		expect(container?.textContent).toContain("generativelanguage.googleapis.com");
+		expect(container?.textContent).not.toContain("generativelanguage.googleapis.com");
+		expect(container?.querySelector('[data-account-card="acct_3"] [data-account-identity]')?.textContent).toContain(
+			"Google Gemini API",
+		);
 		expect(container?.textContent).toContain("api.example.com");
 		const limits = container?.querySelectorAll("[data-account-usage-limit]");
 		expect(limits?.length).toBe(1);
@@ -544,7 +547,7 @@ describe("AccountsSection", () => {
 		expect(useAccountsStore.getState().selectionByTab["tab-1"]).toBeUndefined();
 	});
 
-	it("keeps AddAccountModal open on pending+needs_auth until the account actually reaches ready", async () => {
+	it.each(["list", "poll"])("finishes pending CLI login once when %s reports readiness first", async source => {
 		const pendingAcct: RegisteredAccount = {
 			id: "acct_cli_pending_1",
 			kind: "provider_cli",
@@ -590,6 +593,7 @@ describe("AccountsSection", () => {
 					ompVersion: null,
 				})),
 				addCliStart,
+				cliLoginStatus: vi.fn(async () => ({ status: "completed", accountId: pendingAcct.id })),
 				addCliCancel,
 			},
 			orchestration: { get: vi.fn(async () => ({ config: useOrchestrationStore.getState().config, revision: 1 })) },
@@ -617,6 +621,12 @@ describe("AccountsSection", () => {
 		);
 		expect(document.body.querySelector("[data-wizard-cancel-pending]")).not.toBeNull();
 
+		const { useToastStore } = await import("../../../stores/toast");
+		useToastStore.setState({ toasts: [] });
+		if (source === "poll")
+			await act(async () => {
+				await new Promise(resolve => setTimeout(resolve, 1350));
+			});
 		// Once the account actually transitions to `ready`, the modal closes cleanly (`role="dialog"` disappears).
 		await act(async () => {
 			useAccountsStore.getState().applySnapshot({
@@ -626,6 +636,7 @@ describe("AccountsSection", () => {
 		});
 		await act(async () => {});
 		expect(document.body.querySelector('[role="dialog"]')).toBeNull();
+		expect(useToastStore.getState().toasts.filter(item => item.variant === "success")).toMatchObject([{ count: 1 }]);
 	});
 
 	it("enforces monotonic revision guard (rev 2 -> rev 1) so stale responses never resurrect deleted accounts", async () => {

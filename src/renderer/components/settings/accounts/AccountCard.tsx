@@ -54,7 +54,7 @@ export function AccountCard({
 
 	const plan = account.identity?.planTier?.trim();
 	const status = statusBadgeMeta(account, t);
-	const identity = accountDisplayIdentity(account);
+	const identity = accountDisplayIdentity(account, usage?.accounts ?? [], t);
 	const storageText =
 		account.storage.kind === "managed_cli_home"
 			? account.storage.isolated
@@ -68,7 +68,9 @@ export function AccountCard({
 
 	const subtitleParts = [
 		account.identity?.email && account.identity.orgName,
-		storageText,
+		account.storage.kind === "omp_profile" && !account.identity?.email?.trim() && !account.identity?.orgName?.trim()
+			? null
+			: storageText,
 		account.cachedModels.length > 0 ? t("accounts.modelCount", { count: account.cachedModels.length }) : null,
 	].filter(Boolean);
 

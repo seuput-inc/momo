@@ -286,7 +286,7 @@ describe("CoordinatorModelPicker", () => {
 				accounts: { verify: async () => ({ ok: false }), list: async () => ({ accounts: [account], revision: 1 }) },
 			});
 			useAccountsStore.setState({ accounts: [account] });
-			await expect(refreshAccountModels()).rejects.toThrow(`${account.label} — ${message}`);
+			await expect(refreshAccountModels()).rejects.toThrow(`${account.identity?.email} — ${message}`);
 		} finally {
 			setLanguageOverride(null);
 		}
@@ -1247,7 +1247,7 @@ describe("CoordinatorModelPicker", () => {
 				expect(rowNames()).toEqual(["Opus 5.5", "Fable 5.2", "Sonnet 5.5", "Haiku 5.5"]);
 				expect(groupHeaders()).toEqual([]);
 				expect(document.body.querySelectorAll("[data-account-model-group]").length).toBe(0);
-				expect(choices()).toEqual(["Auto", "개인", "회사"]);
+				expect(choices()).toEqual(["Auto", "personal@example.com", "work@example.com"]);
 				expect(heldChoice()).toBe("auto");
 				expect(document.body.querySelector("[data-model-account-select]")).toBeNull();
 			});
@@ -1461,12 +1461,37 @@ describe("CoordinatorModelPicker", () => {
 				expect(groupHeaders()).toEqual(["Claude", "Codex"]);
 			});
 
+			it("distinguishes default API keys sharing a provider and leaves a single CLI account unqualified", async () => {
+				const api: RegisteredAccount = {
+					...personal,
+					id: "a_123456",
+					backend: { kind: "direct_api", provider: "google" },
+					kind: "direct_api",
+					label: "Google Gemini API",
+					identity: null,
+					storage: { kind: "encrypted_secret" },
+				};
+				const other = { ...api, id: "b_123456" };
+				const { providerTabsOf, shortAccountLabels } = await import("./coordinator-picker-model");
+				const [apiTab, cliTab] = providerTabsOf([api, other, codex]);
+				expect([...shortAccountLabels(apiTab).values()]).toEqual([
+					"Google Gemini API · #a_123456",
+					"Google Gemini API · #b_123456",
+				]);
+				expect([...shortAccountLabels(cliTab).values()]).toEqual([codex.identity?.email ?? "Codex CLI"]);
+			});
 			it("four or more accounts choose from a menu", async () => {
 				await openWith([personal, work, claude("lab", "Claude Code (연구)"), claude("team", "Claude Code (팀)")]);
 				expect(document.body.querySelector("[data-model-account-select]")).not.toBeNull();
 				expect(choices()).toEqual([]);
 				const options = [...document.body.querySelectorAll("[data-model-account-select] option")];
-				expect(options.map(option => option.textContent)).toEqual(["Auto", "개인", "회사", "연구", "팀"]);
+				expect(options.map(option => option.textContent)).toEqual([
+					"Auto",
+					"personal@example.com",
+					"work@example.com",
+					"lab@example.com",
+					"team@example.com",
+				]);
 			});
 
 			it("a chat saved on Claude Code's `default` finds the model it was folded into, not listed first", async () => {

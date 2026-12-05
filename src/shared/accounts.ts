@@ -261,30 +261,45 @@ export function enabledAccounts(accounts: readonly RegisteredAccount[]): Registe
 	return accounts.filter(account => account.enabled);
 }
 
-/** Registry IDs distinguish accounts on the same endpoint without reading a stored credential. */
-export function accountDisplayIdentity(account: RegisteredAccount): string {
+type OmpProfileKey = "accounts.storage.isolatedOmp" | "accounts.storage.existingOmp";
+
+function primaryIdentity(account: RegisteredAccount, t?: (key: OmpProfileKey) => string): string {
 	const who = account.identity?.email?.trim() || account.identity?.orgName?.trim();
 	if (who) return who;
-	let name = ipcBackendDisplayName(account.backend);
-	if (account.backend.kind === "direct_api") {
-		// Hosts of the built-in endpoints in direct_api.rs. Never expose the path or query of a custom URL.
-		const hosts = {
-			anthropic: "api.anthropic.com",
-			open_ai: "api.openai.com",
-			google: "generativelanguage.googleapis.com",
-			open_router: "openrouter.ai",
-			open_ai_compatible: "127.0.0.1:11434",
-		};
-		if (!account.customBaseUrl) name = hosts[account.backend.provider];
-		else {
-			try {
-				name = new URL(account.customBaseUrl).host || name;
-			} catch {
-				// An invalid legacy URL has no displayable host.
-			}
+	if (account.storage.kind === "omp_profile") {
+		const isolated = account.storage.isolated;
+		return (
+			t?.(isolated ? "accounts.storage.isolatedOmp" : "accounts.storage.existingOmp") ??
+			(isolated ? "Isolated OMP profile" : "Existing host OMP")
+		);
+	}
+	if (account.backend.kind === "direct_api" && account.customBaseUrl) {
+		try {
+			const host = new URL(account.customBaseUrl).host;
+			if (host) return host;
+		} catch {
+			// A malformed legacy endpoint has no displayable host.
 		}
 	}
-	return `${name} · #${account.id.slice(-6)}`;
+	return ipcBackendDisplayName(account.backend);
+}
+
+/** Only equal names within the same backend need an ID. Extend a short suffix if it too collides. */
+export function accountDisplayIdentity(
+	account: RegisteredAccount,
+	accounts: readonly RegisteredAccount[],
+	t?: (key: OmpProfileKey) => string,
+): string {
+	const name = primaryIdentity(account, t);
+	const key = ipcBackendKey(account.backend);
+	const peers = accounts.filter(
+		other => other.id !== account.id && ipcBackendKey(other.backend) === key && primaryIdentity(other, t) === name,
+	);
+	if (!peers.length) return name;
+	let length = 6;
+	while (length < account.id.length && peers.some(other => other.id.slice(-length) === account.id.slice(-length)))
+		length++;
+	return `${name} · #${account.id.slice(-length)}`;
 }
 
 /** Validate a wire `accounts:list` response against the exact Rust serde schema. */

@@ -11,7 +11,7 @@
  * - `?usageOverview=empty` (or `?accounts=empty`): no registered account.
  * - otherwise: the harness's registered accounts, none measured yet.
  */
-import type { RegisteredAccount } from "../../shared/accounts";
+import { accountDisplayIdentity, type RegisteredAccount } from "../../shared/accounts";
 import type { UsageReport } from "../../shared/rpc-types";
 import type {
 	UsageEntry,
@@ -215,12 +215,12 @@ function screenshotEntries(now: number): UsageEntry[] {
 }
 
 /** A registered account nothing has measured yet. */
-function unmeasured(account: RegisteredAccount): UsageEntry {
+function unmeasured(account: RegisteredAccount, accounts: readonly RegisteredAccount[]): UsageEntry {
 	const provider = account.backend.kind === "omp" ? "omp" : account.backend.provider;
 	return {
 		key: account.id,
 		accountId: account.id,
-		accountLabel: account.label,
+		accountLabel: accountDisplayIdentity(account, accounts),
 		backend: account.backend,
 		provider,
 		windows: [],
@@ -276,7 +276,7 @@ export function fixtureUsageOverview({
 		entries = reports.map(stockEntry);
 		accountCount = Math.max(1, accountCount);
 	} else {
-		entries = enabled.map(unmeasured);
+		entries = enabled.map(account => unmeasured(account, accounts));
 	}
 	return { entries: sortEntries(entries, order), accountCount, generatedAtMs: now, sort: order };
 }

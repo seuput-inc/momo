@@ -125,7 +125,10 @@ export function AccountsSection({ sub, device, deviceName }: AccountTargetProps)
 		try {
 			const res = await verifyAccount(account.id);
 			if (res.ok) {
-				toast({ variant: "success", message: t("accounts.verified", { label: accountDisplayIdentity(account) }) });
+				toast({
+					variant: "success",
+					message: t("accounts.verified", { label: accountDisplayIdentity(account, accounts, t) }),
+				});
 			} else {
 				toastError({ title: t("accounts.error.verifyFailed"), error: res.error ?? "" });
 			}
@@ -145,11 +148,11 @@ export function AccountsSection({ sub, device, deviceName }: AccountTargetProps)
 				const clearedCount = res.clearedRoles?.length ?? 0;
 				toast({
 					variant: "info",
-					title: t("accounts.removed", { label: accountDisplayIdentity(account) }),
+					title: t("accounts.removed", { label: accountDisplayIdentity(account, accounts, t) }),
 					message:
 						clearedCount > 0
 							? t("accounts.removedClearedRoles", { count: clearedCount })
-							: t("accounts.removed", { label: accountDisplayIdentity(account) }),
+							: t("accounts.removed", { label: accountDisplayIdentity(account, accounts, t) }),
 				});
 			} else {
 				toastError({ title: t("accounts.error.removeFailed"), error: res.error ?? "" });
@@ -216,22 +219,24 @@ export function AccountsSection({ sub, device, deviceName }: AccountTargetProps)
 						</Banner>
 					)}
 
-					<SettingsSwitchRow
-						id="settings-auto-limit-rotation"
-						label={t("accounts.rotation.onLimit")}
-						description={t("accounts.rotation.onLimitHint")}
-						tipOnly
-						checked={config.rotateOnUsageLimit === true}
-						disabled={!canSave}
-						onCheckedChange={async rotateOnUsageLimit => {
-							const result = await save({ ...config, rotateOnUsageLimit });
-							if (!result.ok)
-								toastError({
-									title: t("orchestration.error.saveFailed"),
-									error: result.error ?? "",
-								});
-						}}
-					/>
+					<SettingsSection>
+						<SettingsSwitchRow
+							id="settings-auto-limit-rotation"
+							label={t("accounts.rotation.onLimit")}
+							description={t("accounts.rotation.onLimitHint")}
+							tipOnly
+							checked={config.rotateOnUsageLimit === true}
+							disabled={!canSave}
+							onCheckedChange={async rotateOnUsageLimit => {
+								const result = await save({ ...config, rotateOnUsageLimit });
+								if (!result.ok)
+									toastError({
+										title: t("orchestration.error.saveFailed"),
+										error: result.error ?? "",
+									});
+							}}
+						/>
+					</SettingsSection>
 
 					{loading && !loaded ? (
 						<SkeletonRows className="py-2" label={t("accounts.loading")} widths={[60, 48, 56]} />
@@ -259,7 +264,7 @@ export function AccountsSection({ sub, device, deviceName }: AccountTargetProps)
 									list
 									groupId={key}
 									title={
-										<span className="flex items-center gap-2">
+										<span className="flex items-center gap-2 font-medium text-(--sc-text-secondary)">
 											<BackendMark backend={members[0].backend} className="size-4" />
 											{ipcBackendDisplayName(members[0].backend)}
 										</span>

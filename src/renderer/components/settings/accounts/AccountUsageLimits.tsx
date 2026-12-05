@@ -59,7 +59,7 @@ export function AccountUsageLimits({
 				<span className="inline-flex flex-wrap items-center gap-2" key={entry.key}>
 					{isActive && <Badge>{t("accounts.rotation.active")}</Badge>}
 					{isActive && rotate && next && (
-						<span>{t("accounts.rotation.next", { label: accountDisplayIdentity(next) })}</span>
+						<span>{t("accounts.rotation.next", { label: accountDisplayIdentity(next, accounts, t) })}</span>
 					)}
 					{entry.cooldownUntilMs && entry.cooldownUntilMs > now && (
 						<Badge variant="warning">

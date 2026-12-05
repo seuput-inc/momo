@@ -46,7 +46,7 @@ import {
 	useState,
 } from "react";
 import { ipcBackendDisplayName, ipcBackendKey, ipcBackendProviderMarkId } from "../../../../shared/account-channels";
-import { findAccountModel } from "../../../../shared/accounts";
+import { accountDisplayIdentity, findAccountModel } from "../../../../shared/accounts";
 import { useShellMode } from "../../../hooks/use-shell-mode";
 import { lazyChunk } from "../../../lib/chunk-load";
 import { useT } from "../../../lib/i18n";
@@ -263,10 +263,11 @@ export const ComposerToolbar = memo(function ComposerToolbar({
 	const supportsThinking = useModelStore(s => s.availableThinkingLevels.length > 0);
 	// While first-run setup runs or the accounts registry is still loading, never flash a stale
 	// host/OMP model; show the neutral prompt until the registry resolves.
+	const coordinatorIdentity = activeCoordinator ? accountDisplayIdentity(activeCoordinator.account, accounts, t) : "";
 	const modelLabel = accountsPending
 		? t("input.chooseModel")
 		: activeCoordinator
-			? activeCoordinator.model?.name || activeCoordinator.model?.id || activeCoordinator.account.label
+			? activeCoordinator.model?.name || activeCoordinator.model?.id || coordinatorIdentity
 			: model && !settingUp && !localAccountsActive
 				? model.name || model.id
 				: t("input.chooseModel");
@@ -302,9 +303,9 @@ export const ComposerToolbar = memo(function ComposerToolbar({
 		? chipModelName(apiKeyRoute ? { id: "anthropic", name: "Claude" } : chipProvider, modelLabel)
 		: modelLabel;
 	// Show the model name FIRST so long account labels never truncate the active model in the closed pill.
-	const chipAccount = activeCoordinator?.disambiguate ? activeCoordinator.account.label : null;
+	const chipAccount = activeCoordinator?.disambiguate ? coordinatorIdentity : null;
 	const routeLabel = activeCoordinator
-		? `${modelLabel} · ${activeCoordinator.account.label}`
+		? `${modelLabel} · ${coordinatorIdentity}`
 		: apiKeyRoute
 			? t("modelPicker.apiModel", { model: modelLabel })
 			: modelLabel;
