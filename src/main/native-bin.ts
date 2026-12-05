@@ -1,6 +1,6 @@
 /**
  * Where Momo's own native binaries are (`native/momo`, staged by `bun run build:native`): the packaged app's
- * `Resources/momo-bin/`, else this checkout's `resources/momo-bin/<platform>-<arch>/`. The checkout path is the
+ * `Resources/momo-bin/`, else this checkout's `.cache/momo-bin/<platform>-<arch>/`. The checkout path is the
  * default (from `src/main` under vitest and from `out/main` in a dev run both are two levels below the root), so a
  * test needs no configuration; `index.ts` configures the packaged app.
  */
@@ -19,5 +19,5 @@ export function nativeBinPath(name: NativeBinary): string {
 	const file = process.platform === "win32" ? `${name}.exe` : name;
 	return location.packaged
 		? join(location.resourcesPath, "momo-bin", file)
-		: join(location.resourcesPath, "momo-bin", `${process.platform}-${process.arch}`, file);
+		: join(location.resourcesPath, "..", ".cache", "momo-bin", `${process.platform}-${process.arch}`, file);
 }

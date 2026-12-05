@@ -5,7 +5,7 @@
  *   bun run build:native
  *
  * `cargo build --locked --release` over the workspace, then each of `BINARIES` as
- * `resources/momo-bin/<platform>-<arch>/<name>[.exe]` and next to them `momo.build.json`, the record of THIS
+ * `.cache/momo-bin/<platform>-<arch>/<name>[.exe]` and next to them `momo.build.json`, the record of THIS
  * build (each binary's SHA-256, the SHA-256 of the sources it was built from, rustc, when). Both are gitignored. The
  * packaging check (`scripts/after-pack.cjs`) holds the shipped bytes to the record.
  *
@@ -27,7 +27,7 @@ import { cargoEnv, cargoPath, rustcPath } from "./cargo";
 
 export const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 export const NATIVE_DIR = path.join(REPO_ROOT, "native", "momo");
-export const BIN_ROOT = path.join(REPO_ROOT, "resources", "momo-bin");
+export const BIN_ROOT = path.join(REPO_ROOT, ".cache", "momo-bin");
 export const BUILD_MANIFEST = "momo.build.json";
 /** The executables the workspace ships, by cargo binary name. */
 export const BINARIES = ["momo", "momo-core"] as const;

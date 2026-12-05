@@ -1110,13 +1110,11 @@ describe("mac bundle configs", () => {
 	describe("native binaries", () => {
 		it("ships each platform's own momo-bin directory as extraResources and keeps the binaries untracked", () => {
 			for (const [platform, { key }] of Object.entries(AI_MEMORY_PLATFORMS)) {
-				const entries = packagedResources(platform).filter(resource =>
-					resource.from.startsWith("resources/momo-bin"),
-				);
-				expect(entries, platform).toEqual([{ from: `resources/momo-bin/${key}`, to: "momo-bin" }]);
+				const entries = packagedResources(platform).filter(resource => resource.from.startsWith(".cache/momo-bin"));
+				expect(entries, platform).toEqual([{ from: `.cache/momo-bin/${key}`, to: "momo-bin" }]);
 			}
 			const ignored = fs.readFileSync(path.join(PACKAGE_ROOT, ".gitignore"), "utf8").split("\n");
-			expect(ignored).toContain("resources/momo-bin/");
+			expect(ignored).toContain("/.cache/");
 		});
 
 		it("fails the package when a binary is missing, not executable or not the bytes its build record names", async () => {

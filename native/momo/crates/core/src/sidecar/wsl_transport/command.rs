@@ -215,6 +215,35 @@ pub(super) fn translate(path: &str, distro: &str) -> io::Result<String> {
     Ok(translated)
 }
 
+// Derive the trusted bridge from the canonical executable, independently of the supplied path.
+#[cfg(any(windows, test))]
+fn bridge_for_binary(exe: &std::path::Path) -> Option<PathBuf> {
+    let bin = exe.parent()?;
+    let resources = if bin.ends_with(".cache/momo-bin/win32-x64") {
+        bin.ancestors().nth(3)?.join("resources")
+    } else if bin.ends_with("momo-bin") {
+        bin.parent()?.to_owned()
+    } else {
+        return None;
+    };
+    Some(resources.join("gui-bridge"))
+}
+
+#[test]
+fn bridge_location_follows_the_staged_and_packaged_layouts() {
+    use std::path::Path;
+    for bin in ["app/.cache/momo-bin/win32-x64", "app/resources/momo-bin"] {
+        assert_eq!(
+            bridge_for_binary(&Path::new(bin).join("momo-core.exe")),
+            Some(Path::new("app/resources").join("gui-bridge"))
+        );
+    }
+    assert_eq!(
+        bridge_for_binary(Path::new("tmp/win32-x64/momo-core.exe")),
+        None
+    );
+}
+
 #[cfg(windows)]
 pub(super) fn resolve(
     reg: &crate::wsl_copy::Registration,
@@ -250,16 +279,7 @@ pub(super) fn resolve(
     let project = clean(&canonical)?;
 
     let exe = std::env::current_exe()?.canonicalize()?;
-    let bin = exe.parent().ok_or_else(err)?;
-    let bin = if bin.ends_with("win32-x64") {
-        bin.parent().ok_or_else(err)?
-    } else {
-        bin
-    };
-    if !bin.ends_with("momo-bin") {
-        return Err(err());
-    }
-    let expected = bin.parent().ok_or_else(err)?.join("gui-bridge");
+    let expected = bridge_for_binary(&exe).ok_or_else(err)?;
     let bridge = clean(&expected)?;
     if bridge.starts_with('/')
         || !bridge.eq_ignore_ascii_case(&clean(supplied)?)

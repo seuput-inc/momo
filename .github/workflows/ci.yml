@@ -247,6 +247,9 @@ jobs:
         with:
           electron: "false"
       - run: bun run build
+      # CI normally skips the immutable snapshot that local builds publish.
+      - run: bun scripts/out-snapshot.ts publish
+      - run: bun scripts/check-build-paths.ts
       - if: failure()
         run: bash scripts/ci-failure.sh
         env:
@@ -303,6 +306,7 @@ jobs:
         with:
           electron: "false"
           native: "true"
+      - run: bun scripts/check-build-paths.ts
       - if: failure()
         shell: bash
         run: bash scripts/ci-failure.sh

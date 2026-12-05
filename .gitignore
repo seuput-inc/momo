@@ -2,6 +2,7 @@
 node_modules/
 
 # Build output
+/.cache/
 out/
 out-*/
 dist/
@@ -24,7 +25,7 @@ test-results/
 resources/ai-memory-bin/
 # agent-desktop's pinned release (scripts/agent-desktop-pin.json): bun run build:agent-desktop unpacks it here (never committed)
 resources/agent-desktop-bin/
-# Momo's own Rust built from native/momo: bun run build:native puts the binaries and their build record here (never committed)
+# Legacy native staging directory from before .cache/momo-bin
 resources/momo-bin/
 # The Node runtime the shell build starts main with (scripts/node-runtime-pin.json): bun run build:node puts node and its record here (never committed)
 resources/node/
@@ -34,7 +35,7 @@ resources/momo-shell/
 resources/shell-licenses/
 # The Tauri host and launcher built from native/momo/crates/tauri-shell: bun run build:tauri stages them here (never committed)
 resources/momo-tauri/
-# tauri-build's generated capability schemas (written into the crate while it compiles)
+# Generated capability schemas: tauri-build uses tauri-utils' fixed CAPABILITIES_SCHEMA_FOLDER_PATH (gen/schemas).
 native/momo/crates/tauri-shell/gen/
 # The pinned signed Preview browser (resources/preview-browser.json): scripts/stage-preview-browser.ts stages it here (never committed)
 resources/preview-browser/

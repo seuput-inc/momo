@@ -37,7 +37,7 @@ extraResources:
     to: node
   # Momo's own Rust built from native/momo (the `momo` CLI) and its build record. bun run build:native
   # fills the gitignored directory; scripts/after-pack.cjs checks the binaries against the record.
-  - from: resources/momo-bin/win32-x64
+  - from: .cache/momo-bin/win32-x64
     to: momo-bin
   - from: resources/omp-builtin
     to: omp-builtin

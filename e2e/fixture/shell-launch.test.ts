@@ -84,7 +84,9 @@ describe("the shell launcher's pure parts", () => {
 	});
 
 	it("takes the checkout of a snapshot or of out/", () => {
-		expect(appDirOfEntry(path.join("/repo", "out-0123456789ab", "main", "index.js"))).toBe(path.resolve("/repo"));
+		expect(appDirOfEntry(path.join("/repo", ".cache/out-snapshots/out-0123456789ab", "main", "index.js"))).toBe(
+			path.resolve("/repo"),
+		);
 		expect(appDirOfEntry(path.join("/repo", "out", "main", "index.js"))).toBe(path.resolve("/repo"));
 	});
 
