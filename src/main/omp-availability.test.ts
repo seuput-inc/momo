@@ -66,7 +66,7 @@ describe("followSetupState", () => {
 
 describe("while omp is missing", () => {
 	it("starts no stock-helper worker: the request is refused at once, and the refusal wakes its readers later", async () => {
-		const resolve = vi.spyOn(ompRuntime, "systemOmp");
+		const resolve = vi.spyOn(ompRuntime, "installedOmpForProfile");
 		followSetupState(setup(MISSING, "running"));
 		await expect(stockHelperRequest("sessions.list", {})).rejects.toBeInstanceOf(OmpUnavailableError);
 		expect(resolve).not.toHaveBeenCalled();
@@ -88,18 +88,15 @@ describe("while omp is missing", () => {
 
 	it("treats an omp that does not resolve before setup's detection the same way", async () => {
 		const dir = await fs.mkdtemp(path.join(os.tmpdir(), "momo-availability-"));
-		vi.spyOn(ompRuntime, "systemOmp").mockResolvedValue({
-			ok: false,
-			error: "omp not found",
-			reason: { kind: "not-found" },
-		});
+		vi.stubEnv("MOMO_OMP", path.join(dir, "missing-omp"));
+		const index = new SessionIndex(dir, dir);
 		try {
-			const index = new SessionIndex(dir, dir);
 			await expect(index.list("global")).resolves.toEqual([]);
-			index.stop();
 			// The refusal is remembered: once setup sees omp, the session list is read again.
 			expect(followSetupState(setup(PRESENT))).toEqual({ refused: true });
 		} finally {
+			index.stop();
+			vi.unstubAllEnvs();
 			await fs.rm(dir, { recursive: true, force: true });
 		}
 	});
