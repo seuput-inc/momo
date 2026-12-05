@@ -1,4 +1,5 @@
 import { execFileSync, spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import { once } from "node:events";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
@@ -6,7 +7,7 @@ import * as path from "node:path";
 import { createInterface } from "node:readline";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { SessionInfo } from "../shared/ipc-types";
-import { core } from "./core/process";
+import { core, stopCore } from "./core/process";
 import { deletedSessions, initDeletedSessions } from "./deleted-sessions";
 import { ompPackageRoot } from "./omp-runtime";
 import { SessionIndex } from "./session-index";
@@ -120,6 +121,72 @@ it("keeps native history and an owned live lane when both stock and its WSL fall
 	} finally {
 		rpc.mockRestore();
 	}
+});
+
+it("merges a pending Antigravity lane with its first journal and preserves its display title after restart", async () => {
+	const profile = await fs.mkdtemp(path.join(os.tmpdir(), "momo-pending-catalog-"));
+	tempDirs.push(profile);
+	const make = () => {
+		const index = new SessionIndex(
+			path.join(profile, "stock"),
+			profile,
+			null,
+			undefined,
+			undefined,
+			{ root: path.join(profile, "bots"), file: path.join(profile, "bots.json") },
+			profile,
+		);
+		indexes.push(index);
+		vi.spyOn(index, "listKnown").mockResolvedValue(null);
+		return index;
+	};
+	const pending = "momo-pending-fixture";
+	const id =
+		"cli-antigravity-" +
+		createHash("sha256")
+			.update("antigravity:" + pending)
+			.digest("hex")
+			.slice(0, 32);
+	const backend = { kind: "provider_cli", provider: "antigravity" };
+	const lane = { ownerRef: "momo-live:fixture", backend, cwd: profile, kind: "agent", status: "running", stamp: 1 };
+	const index = make();
+	const read = (lanes: unknown[]) => index.ownerCatalog("owner", lanes);
+	expect((await read([lane])).sessions).toMatchObject([{ sessionRef: lane.ownerRef }]);
+	const dir = path.join(profile, "agent-journals");
+	await fs.mkdir(dir);
+	// A journal written by the previous version has no display metadata in its header.
+	const header = { type: "header", version: 1, journalId: id, backend, cwd: profile, createdAtMs: 1 };
+	const message = {
+		type: "message",
+		seq: 1,
+		timestamp_ms: 1,
+		message: { role: "user", content: "QA catalog visibility\nPrivate fixture detail" },
+	};
+	await fs.writeFile(
+		path.join(dir, `${id}.jsonl`),
+		`${[header, message].map(record => JSON.stringify(record)).join("\n")}\n`,
+	);
+	const saved = {
+		path: `momo-journal:antigravity:${id}`,
+		sessionRef: lane.ownerRef,
+		title: "QA catalog visibility",
+		firstMessage: "",
+	};
+	for (const live of [
+		{ ...lane, journalId: id },
+		{ ...lane, sessionPath: pending },
+	]) {
+		const { sessions } = await read([live]);
+		expect(sessions).toMatchObject([{ ...saved, heldOnHost: true }]);
+		expect(JSON.stringify(sessions)).not.toContain("Private fixture detail");
+	}
+	await stopCore();
+	const restored = make();
+	expect((await restored.ownerCatalog("owner", [])).sessions).toMatchObject([{ ...saved, historyOnly: true }]);
+	await restored.editNativeJournal(saved.path, { op: "rename", title: "New display title" });
+	expect((await read([{ ...lane, journalId: id, title: saved.title }])).sessions).toMatchObject([
+		{ ...saved, title: "New display title" },
+	]);
 });
 
 it("refuses to move a session into a file or missing folder and leaves its journal intact", async () => {

@@ -418,6 +418,22 @@ pub(super) fn clean_title(answer: &str) -> Option<String> {
     Some(concise_title(&text))
 }
 
+/// Public display label only. It does not set a title source or suppress automatic naming.
+pub(crate) fn catalog_prompt_title(prompt: &str) -> Option<String> {
+    let input = crate::agent::service::redact_secrets(&title_input(prompt)?);
+    heuristic_title(&input).or_else(|| {
+        Some(
+            input
+                .lines()
+                .next()?
+                .trim()
+                .chars()
+                .take(TITLE_MAX_CHARS)
+                .collect(),
+        )
+    })
+}
+
 /// A title cut from the first message itself, for when no model answers: its first meaningful line, plain, from the
 /// start up to the words and characters a title may have (never an ellipsis; a first word past the cap is cut).
 pub(super) fn heuristic_title(input: &str) -> Option<String> {
@@ -1128,11 +1144,8 @@ mod lane_tests {
     async fn a_provider_cli_session_is_named_once_after_its_first_turn_and_keeps_the_name() {
         let profile = tempfile::tempdir().unwrap();
         let cli = TitleCli::new(Reply::Answer("\"로그인 오류 수정\"\n"));
-        let mut backend = tab(
-            &cli,
-            profile.path(),
-            "로그인 비밀번호 에러 메시지 버그 수정해줘",
-        );
+        let first = "로그인 비밀번호 에러 메시지 버그 수정해줘";
+        let mut backend = tab(&cli, profile.path(), first);
 
         let job = backend
             .title_job(false)
@@ -1143,9 +1156,34 @@ mod lane_tests {
         );
         let epoch = job.epoch;
         let title = job.run().await;
+        // Complete the title job against a real first-turn journal in this isolated profile.
+        let journal_dir = profile.path().join("agent-journals");
+        let store = Arc::new(crate::agent::journal::JournalStore::new(&journal_dir));
+        let handle = backend.resume_handle.as_ref().unwrap();
+        let id = handle.journal_id().unwrap();
+        let mut journal = crate::agent::journal::CliTranscriptJournal::new(
+            CLI,
+            profile.path().into(),
+            None,
+            Some(store.clone()),
+            Some(&handle.native_id),
+        );
+        journal.record_user(first, &[], None, Some(1)).unwrap();
+        assert_eq!(
+            store.header(&id).unwrap().unwrap().display_title().unwrap(),
+            &catalog_prompt_title(first).unwrap()
+        );
+        let mut registry = AdapterRegistry::with_local_tools_in(journal_dir);
+        registry.register(Arc::clone(&cli) as Arc<dyn AgentAdapter>);
+        backend.registry = Some(Arc::new(registry));
         assert_eq!(
             backend.finish_title(epoch, false, title),
             Ok("로그인 오류 수정".to_owned())
+        );
+
+        assert_eq!(
+            store.header(&id).unwrap().unwrap().display_title().unwrap(),
+            "로그인 오류 수정"
         );
 
         // The title model ran in a throwaway, read-only, tool-less session that keeps nothing, in a fresh empty folder

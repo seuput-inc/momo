@@ -16,7 +16,6 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
-use tempfile::NamedTempFile;
 
 use super::backends::direct_api::{ConversationMessage, ConversationRole, RecordedToolCall};
 use super::types::{
@@ -116,6 +115,21 @@ impl JournalHeader {
             metadata: BTreeMap::new(),
             created_at_ms: now_unix_ms(),
         }
+    }
+    pub(crate) fn assigned_title(&self) -> Option<&String> {
+        ["sessionTitle", "title"].into_iter().find_map(|key| {
+            self.metadata
+                .get(key)
+                .filter(|value| !value.trim().is_empty())
+        })
+    }
+
+    pub(crate) fn display_title(&self) -> Option<&String> {
+        self.assigned_title().or_else(|| {
+            self.metadata
+                .get("firstPromptTitle")
+                .filter(|value| !value.trim().is_empty())
+        })
     }
 }
 
@@ -742,13 +756,28 @@ impl JournalStore {
             .open(&path)?;
         let orig_len = file.metadata()?.len();
         let needs_leading_newline = if orig_len > 0 {
-            let tail_valid = match read_last_non_empty_line(&mut file, orig_len)? {
-                None => true,
-                Some(last_line) => std::str::from_utf8(&last_line)
-                    .ok()
-                    .and_then(|text| serde_json::from_str::<JournalEntry>(text).ok())
-                    .is_some(),
-            };
+            let last = read_last_non_empty_line(&mut file, orig_len)?;
+            let tail = last
+                .as_deref()
+                .and_then(|line| serde_json::from_slice::<JournalEntry>(line).ok());
+            // The first user entry and its bounded display label become visible in the same write.
+            // Only replace a file consisting of its own header and the final newline.
+            let tail_valid = tail.is_some();
+            if let Some(JournalEntry::Header(mut header)) = tail
+                && header.version == JOURNAL_FORMAT_VERSION
+                && header.journal_id == clean_id
+                && last.is_some_and(|bytes| bytes.len() as u64 + 1 == orig_len)
+                && let JournalEntry::Message { message, .. } = entry
+                && message.role == ConversationRole::User
+                && let Some(title) = crate::sidecar::catalog_prompt_title(&message.content)
+            {
+                header.metadata.insert("firstPromptTitle".into(), title);
+                let mut bytes = Vec::new();
+                encode_jsonl_line(&mut bytes, &JournalEntry::Header(header))?;
+                bytes.extend_from_slice(&line);
+                drop(file);
+                return write_bytes_atomic(&self.root, &path, &bytes);
+            }
             if !tail_valid {
                 file.seek(SeekFrom::Start(0))?;
                 let mut raw = Vec::with_capacity(usize::try_from(orig_len).unwrap_or(0));
@@ -977,8 +1006,8 @@ impl JournalStore {
         Ok(read_journal_header(&mut file, id)?)
     }
 
-    /// Header-only journals exist before the first Direct API turn. Inspect the length of the
-    /// verified file after the first line, without parsing any conversation for the listing.
+    /// Header-only journals have no row. Older headers lack a display label: project just the first
+    /// user text from the verified file and discard it after making the bounded label.
     pub(crate) fn catalog_header(
         &self,
         id: &str,
@@ -992,7 +1021,7 @@ impl JournalStore {
         (&mut reader)
             .take(MAX_HEADER_LINE_BYTES)
             .read_until(b'\n', &mut line)?;
-        let header = read_journal_header(line.as_slice(), id)?
+        let mut header = read_journal_header(line.as_slice(), id)?
             .filter(|h| h.version == JOURNAL_FORMAT_VERSION)
             .ok_or_else(|| {
                 untrusted_journal(
@@ -1000,15 +1029,45 @@ impl JournalStore {
                     "has an unrecognized header",
                 )
             })?;
-        // Our serializer writes the tag first. Read only that prefix and skip the payload.
+        #[derive(Deserialize)]
+        struct LegacyMessage {
+            message: LegacyText,
+        }
+        #[derive(Deserialize)]
+        struct LegacyText {
+            role: ConversationRole,
+            content: String,
+        }
+        let named = header.display_title().is_some();
+        let mut has_message = false;
         loop {
             line.clear();
             (&mut reader).take(32).read_until(b'\n', &mut line)?;
             if line.is_empty() {
+                if has_message {
+                    break;
+                }
                 return Ok(None);
             }
             if line.starts_with(br#"{"type":"message","#) {
-                break;
+                has_message = true;
+                if named {
+                    break;
+                }
+                let mut json =
+                    serde_json::Deserializer::from_reader(line.as_slice().chain(&mut reader));
+                match LegacyMessage::deserialize(&mut json) {
+                    Ok(entry) if entry.message.role == ConversationRole::User => {
+                        if let Some(title) =
+                            crate::sidecar::catalog_prompt_title(&entry.message.content)
+                        {
+                            header.metadata.insert("firstPromptTitle".into(), title);
+                        }
+                        break;
+                    }
+                    Ok(_) => {}
+                    Err(_) => break,
+                }
             }
             if line.last() != Some(&b'\n') {
                 reader.skip_until(b'\n')?;
@@ -1065,14 +1124,15 @@ impl JournalStore {
             return Ok(());
         }
         header.metadata.insert("sessionTitle".into(), title.into());
-        let mut tmp = NamedTempFile::new_in(&self.root)?;
-        serde_json::to_writer(&mut tmp, &JournalEntry::Header(header))
-            .map_err(std::io::Error::other)?;
-        tmp.write_all(b"\n")?;
-        std::io::copy(&mut reader, &mut tmp)?;
-        tmp.as_file().sync_all()?;
-        tmp.persist(&path).map_err(|e| e.error)?;
-        Ok(())
+        replace_journal(&path, move |writer| {
+            serde_json::to_writer(&mut *writer, &JournalEntry::Header(header))
+                .map_err(std::io::Error::other)?;
+            writer.write_all(b"\n")?;
+            std::io::copy(&mut reader, writer)?;
+            // Release the checked source handle before the Windows replace.
+            drop(reader);
+            Ok(())
+        })
     }
 
     fn open_catalog_file(&self, id: &str) -> Result<Option<fs::File>, AgentError> {
@@ -1341,14 +1401,16 @@ fn append_bytes_with_rollback(
 
 fn write_bytes_atomic(dir: &Path, target: &Path, bytes: &[u8]) -> Result<(), AgentError> {
     fs::create_dir_all(dir)?;
-    let mut tmp = NamedTempFile::new_in(dir)?;
-    tmp.write_all(bytes)?;
-    tmp.flush()?;
-    tmp.as_file().sync_all()?;
-    tmp.persist(target).map_err(|err| AgentError::Transport {
-        message: format!("atomic journal persist failed: {}", err.error),
-    })?;
-    Ok(())
+    replace_journal(target, |writer| writer.write_all(bytes))
+}
+
+fn replace_journal(
+    target: &Path,
+    write: impl FnOnce(&mut std::io::BufWriter<fs::File>) -> std::io::Result<()>,
+) -> Result<(), AgentError> {
+    crate::disk::tree::write_durable(target, write).map_err(|error| AgentError::Transport {
+        message: error.message,
+    })
 }
 
 fn parse_journal_bytes(
@@ -1632,7 +1694,7 @@ pub(crate) struct CliTranscriptJournal {
     native_id: Option<String>,
     /// The journal of a Momo-named conversation id ([`is_pending_native_id`]) the CLI's own id replaced: deleted once
     /// the turn that moved the conversation off it has ended (the tab's saved handle names the new id by then).
-    retired_journal: Option<String>,
+    retired_native_id: Option<String>,
     next_seq: u64,
     persisted_count: usize,
     history: Vec<ConversationMessage>,
@@ -1665,7 +1727,7 @@ impl CliTranscriptJournal {
             store,
             journal_id: None,
             native_id: None,
-            retired_journal: None,
+            retired_native_id: None,
             next_seq: 1,
             persisted_count: 0,
             history: Vec::new(),
@@ -1707,7 +1769,7 @@ impl CliTranscriptJournal {
             if self.native_id.as_deref().is_some_and(is_pending_native_id)
                 && !is_pending_native_id(trimmed)
             {
-                self.retired_journal = self.journal_id.take();
+                self.retired_native_id = self.native_id.take();
             }
             self.journal_id = Some(jid);
             self.native_id = Some(trimmed.to_owned());
@@ -2043,11 +2105,14 @@ impl CliTranscriptJournal {
         if self.turn_open {
             return;
         }
-        let (Some(store), Some(jid)) = (&self.store, &self.retired_journal) else {
+        let (Some(store), Some(native)) = (&self.store, &self.retired_native_id) else {
             return;
         };
-        if store.delete(jid, Some(self.backend)).is_ok() {
-            self.retired_journal = None;
+        if store
+            .delete(&cli_journal_id(self.backend, native), Some(self.backend))
+            .is_ok()
+        {
+            self.retired_native_id = None;
         }
     }
 
@@ -2067,6 +2132,22 @@ impl CliTranscriptJournal {
             header
                 .metadata
                 .insert("catalogNativeId".into(), native.clone());
+        }
+        if self.persisted_count == 0
+            && let Some(retired) = &self.retired_native_id
+        {
+            header
+                .metadata
+                .insert("previousPendingId".into(), retired.clone());
+            if let Some(old) = self.store.as_ref().and_then(|store| {
+                store
+                    .header(&cli_journal_id(self.backend, retired))
+                    .ok()
+                    .flatten()
+            }) && let Some(title) = old.metadata.get("sessionTitle")
+            {
+                header.metadata.insert("sessionTitle".into(), title.clone());
+            }
         }
         header
     }
@@ -2127,6 +2208,10 @@ impl CliTranscriptJournal {
         store.append_entry(jid, &entry)?;
         self.next_seq = self.next_seq.saturating_add(1);
         Ok(())
+    }
+
+    pub(crate) fn has_messages(&self) -> bool {
+        !self.history.is_empty()
     }
 
     pub(crate) fn omp_messages(&self) -> Vec<Value> {

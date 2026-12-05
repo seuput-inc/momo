@@ -118,6 +118,7 @@ struct Lane {
     kind: String,
     backend: Option<BackendId>,
     session_path: Option<String>,
+    journal_id: Option<String>,
     title: Option<String>,
     stamp: i64,
     status: String,
@@ -217,6 +218,8 @@ fn list(input: List) -> Result<Reply, Fault> {
         rows.insert(path, item);
     }
     let mut native_ready = true;
+    let mut promoted = BTreeMap::new();
+    let mut titled = HashSet::new();
     match store.list_ids() {
         Ok(ids) => {
             for id in ids {
@@ -232,6 +235,18 @@ fn list(input: List) -> Result<Reply, Fault> {
                     continue;
                 }
                 let path = format!("{JOURNAL}{}:{id}", header.backend);
+                if let Some(previous) = header.metadata.get("previousPendingId")
+                    && matches!(header.backend, BackendId::ProviderCli(_))
+                    && crate::agent::journal::is_pending_native_id(previous)
+                {
+                    let old = crate::agent::journal::cli_journal_id(header.backend, previous);
+                    if old != id {
+                        promoted.insert(format!("{JOURNAL}{}:{old}", header.backend), path.clone());
+                    }
+                }
+                if header.assigned_title().is_some() {
+                    titled.insert(path.clone());
+                }
                 let cwd = header
                     .cwd
                     .as_deref()
@@ -240,10 +255,7 @@ fn list(input: List) -> Result<Reply, Fault> {
                 let mut item = row(
                     &path,
                     cwd,
-                    header
-                        .metadata
-                        .get("sessionTitle")
-                        .or_else(|| header.metadata.get("title")),
+                    header.display_title(),
                     header.created_at_ms as i64,
                 );
                 item["modified"] = json!(crate::schedules::rules::iso(modified as i64));
@@ -268,6 +280,10 @@ fn list(input: List) -> Result<Reply, Fault> {
         }
         Err(_) => native_ready = false,
     }
+    // The CLI writes its confirmed journal before retiring the pending journal. Both hold the same turns.
+    for old in promoted.keys() {
+        rows.remove(old);
+    }
     for lane in input.lanes {
         if lane.session_path.as_ref().is_some_and(|id| {
             audience.managed.contains(id) || super::deleted::has_of(id, None, lane.backend)
@@ -279,21 +295,20 @@ fn list(input: List) -> Result<Reply, Fault> {
         {
             continue;
         }
-        let saved = lane
-            .session_path
-            .as_deref()
-            .filter(|p| !p.starts_with("momo-pending-"))
-            .map(|p| {
-                lane.backend
-                    .and_then(|backend| {
-                        AdapterRegistry::journal_id(backend, p)
-                            .map(|id| format!("{JOURNAL}{backend}:{id}"))
-                    })
-                    .unwrap_or_else(|| p.to_owned())
-            });
+        let saved = match lane.backend {
+            Some(backend) if backend != BackendId::Omp => lane
+                .journal_id
+                .or_else(|| {
+                    // Hosted lanes report their handle's session path, including its Momo-issued pending id.
+                    AdapterRegistry::journal_id(backend, lane.session_path.as_deref()?)
+                })
+                .map(|id| format!("{JOURNAL}{backend}:{id}")),
+            _ => lane.session_path.clone(),
+        };
         // A backend id is not proof of a saved session. Until its source reports the
         // row, only this running holder can resolve the ref.
         let path = saved
+            .map(|path| promoted.get(&path).cloned().unwrap_or(path))
             .filter(|path| rows.contains_key(path))
             .unwrap_or_else(|| lane.owner_ref.clone());
         let item = rows
@@ -309,7 +324,12 @@ fn list(input: List) -> Result<Reply, Fault> {
         item["heldOnHost"] = json!(true);
         item["ownerStatus"] = json!(lane.status);
         item["historyOnly"] = json!(false);
-        if lane.title.is_some() {
+        if !titled.contains(&path)
+            && lane
+                .title
+                .as_ref()
+                .is_some_and(|title| !title.trim().is_empty())
+        {
             item["title"] = json!(lane.title);
         }
         if lane.kind == "chat" {
@@ -337,6 +357,13 @@ fn list(input: List) -> Result<Reply, Fault> {
             .unwrap_or_default(),
     });
     let refs = &mut state.saved;
+    let mut changed = false;
+    for (old, new) in promoted {
+        if let Some(owner_ref) = refs.remove(&old) {
+            refs.insert(new, owner_ref);
+            changed = true;
+        }
+    }
     let before = refs.len();
     refs.retain(|path, _| {
         rows.contains_key(path)
@@ -346,7 +373,7 @@ fn list(input: List) -> Result<Reply, Fault> {
                 !stock_ready
             }
     });
-    let mut changed = refs.len() != before;
+    changed |= refs.len() != before;
     for (path, item) in &mut rows {
         if path.starts_with("momo-live:") {
             continue;
@@ -528,7 +555,9 @@ mod tests {
                 &JournalEntry::Message {
                     seq: 1,
                     timestamp_ms: 1,
-                    message: ConversationMessage::user("synthetic catalog test"),
+                    message: ConversationMessage::user(
+                        "Synthetic headline\nprivate fixture detail",
+                    ),
                 },
             )
             .unwrap();
@@ -550,7 +579,9 @@ mod tests {
         let row = &catalog["sessions"][0];
         assert_eq!(row["sessionRef"], "momo-journal:anthropic:first");
         assert_eq!(row["historyOnly"], true);
-        assert!(!catalog.to_string().contains("synthetic catalog test"));
+        assert_eq!(row["title"], "Synthetic headline");
+        assert_eq!(row["firstMessage"], "");
+        assert!(!catalog.to_string().contains("private fixture detail"));
         let mut query = scope(root);
         query["sessionRef"] = row["sessionRef"].clone();
         let answer = lookup(serde_json::from_value(query.clone()).unwrap(), true).unwrap();
@@ -558,6 +589,73 @@ mod tests {
         assert_eq!(messages[0]["role"], "user");
         query["sessionRef"] = json!("momo-journal:../other");
         assert!(lookup(serde_json::from_value(query).unwrap(), true).is_err());
+    }
+
+    #[test]
+    fn antigravity_first_prompt_without_provider_id_survives_error_restart_and_automatic_title() {
+        use crate::agent::journal::{
+            CliTranscriptJournal, TurnCheckpointOutcome, new_pending_handle,
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let backend = BackendId::ProviderCli(ProviderCliKind::Antigravity);
+        let store = std::sync::Arc::new(JournalStore::new(root.join("agent-journals")));
+        let handle = new_pending_handle(backend).unwrap();
+        let journal_id = handle.journal_id().unwrap();
+        let mut recorder = CliTranscriptJournal::new(
+            backend,
+            root.into(),
+            None,
+            Some(store.clone()),
+            Some(&handle.native_id),
+        );
+        let mut lane = json!({"ownerRef":"momo-live:qa","journalId":journal_id,"backend":backend,"cwd":root,"kind":"agent","status":"running","stamp":1});
+        let only = |lanes: Value| {
+            let catalog = read(root, Value::Null, lanes);
+            let rows = catalog["sessions"].as_array().unwrap();
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0]["firstMessage"], "");
+            assert_eq!(rows[0]["sessionRef"], "momo-live:qa");
+            rows[0].clone()
+        };
+        assert_eq!(only(json!([lane]))["path"], "momo-live:qa");
+        recorder
+            .record_user("QA catalog visibility", &[], None, Some(1))
+            .unwrap();
+        assert_eq!(only(json!([lane]))["title"], "QA catalog visibility");
+        recorder
+            .record_not_sent(
+                "Synthetic auth error",
+                TurnCheckpointOutcome::Error,
+                Some(1),
+            )
+            .unwrap();
+        lane["status"] = json!("ready");
+        let saved_path = format!("{JOURNAL}{backend}:{journal_id}");
+        assert_eq!(only(json!([lane]))["path"], saved_path);
+        let closed = only(json!([]));
+        assert_eq!(closed["title"], "QA catalog visibility");
+        assert_eq!(closed["historyOnly"], true);
+        store
+            .set_catalog_title(&journal_id, backend, "Generated title")
+            .unwrap();
+        lane["title"] = json!("QA catalog visibility");
+        assert_eq!(only(json!([lane]))["title"], "Generated title");
+        assert_eq!(only(json!([]))["title"], "Generated title");
+        // When the provider eventually names the same conversation, the copy and old journal can coexist.
+        recorder
+            .record_user("Second synthetic prompt", &[], None, Some(2))
+            .unwrap();
+        recorder.bind_native_id("confirmed-thread").unwrap();
+        assert_eq!(only(json!([lane]))["title"], "Generated title");
+        lane["journalId"] = json!(cli_journal_id(backend, "confirmed-thread"));
+        let confirmed = only(json!([lane]));
+        assert_ne!(confirmed["path"], saved_path);
+        assert_eq!(confirmed["title"], "Generated title");
+        recorder
+            .record_not_sent("Synthetic cancel", TurnCheckpointOutcome::Aborted, Some(2))
+            .unwrap();
+        assert_eq!(only(json!([]))["path"], confirmed["path"]);
     }
 
     #[test]
@@ -640,6 +738,32 @@ mod tests {
         assert_eq!(catalog["sources"]["native"], false);
         assert_eq!(catalog["sessions"][0]["title"], "Saved title");
         assert_eq!(store.catalog_history("valid").unwrap().messages.len(), 1);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn renaming_a_journal_retries_until_a_windows_reader_releases_it() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let d = tempfile::tempdir().unwrap();
+        let backend = BackendId::DirectApi(DirectApiProvider::OpenAi);
+        let store = journal(d.path(), backend, "held");
+        message(&store, "held");
+        let blocker = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(1) // FILE_SHARE_READ, without FILE_SHARE_DELETE.
+            .open(store.path_for("held").unwrap())
+            .unwrap();
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            drop(blocker);
+        });
+        store.set_catalog_title("held", backend, "Renamed").unwrap();
+        release.join().unwrap();
+        assert_eq!(
+            read(d.path(), Value::Null, json!([]))["sessions"][0]["title"],
+            "Renamed"
+        );
+        assert_eq!(store.catalog_history("held").unwrap().messages.len(), 1);
     }
 
     #[cfg(unix)]

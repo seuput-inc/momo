@@ -544,6 +544,11 @@ impl ResumeHandle {
         }
     }
 
+    /// The backing Momo journal, including a CLI conversation awaiting its provider id.
+    pub(crate) fn journal_id(&self) -> Option<String> {
+        super::registry::AdapterRegistry::journal_id(self.backend, &self.native_id)
+    }
+
     /// Account ID that owns this resume handle (stored in `metadata["accountId"]`), if recorded.
     pub fn account_id(&self) -> Option<&str> {
         self.metadata
