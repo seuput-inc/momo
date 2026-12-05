@@ -8,9 +8,8 @@ import { homedir } from "node:os";
 import type { GithubAuthState } from "../../shared/github-auth";
 import { CorePort } from "../core/ports";
 import { core } from "../core/process";
-import { ghRunner, resolveBin } from "../local/git/exec";
+import { ghRunner, resolveBin, runnerEnv } from "../local/git/exec";
 import { appleDeveloperDir } from "../setup/apple-git";
-import { spawnPath } from "../shell-env";
 import { stockPtyLauncher } from "./pty";
 import { type GithubAuthDeps, GithubAuthService } from "./service";
 
@@ -27,17 +26,13 @@ async function usableGit(): Promise<string | null> {
 	return (await appleDeveloperDir(process.env, 5000)) === null ? null : git;
 }
 
-async function loginEnv(): Promise<Record<string, string>> {
-	const env: Record<string, string> = {};
-	for (const [key, value] of Object.entries(process.env)) if (value !== undefined) env[key] = value;
-	Object.assign(env, {
-		PATH: await spawnPath(),
+function loginEnv(): Promise<Record<string, string>> {
+	return runnerEnv({
 		TERM: "xterm-256color",
 		GH_NO_UPDATE_NOTIFIER: "1",
 		GH_BROWSER: NO_OP_BROWSER,
 		BROWSER: NO_OP_BROWSER,
 	});
-	return env;
 }
 
 /** Machine setup's gh item, for a sign-in that finds gh missing (the core's `tools` instance, `tools/client.ts`). */

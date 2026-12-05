@@ -254,7 +254,7 @@ fn find_git_bin(path_env: &str) -> Option<String> {
 }
 
 pub(crate) async fn default_git_runner() -> Option<Runner> {
-    let mut env: BTreeMap<String, String> = crate::tools::ipc::spawn_env_map()
+    let mut env: BTreeMap<String, String> = crate::tools::ipc::spawn_env_map(false)
         .await
         .into_iter()
         .filter(|(k, _)| !GIT_SELECTOR_VARS.iter().any(|s| k.eq_ignore_ascii_case(s)))

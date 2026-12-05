@@ -702,7 +702,7 @@ fn spec_for(tools: &Tools, spawn: SpawnSpec, id: &str, method: &str) -> SpawnSpe
 
 /// `#installEnv`: main's spawn environment with the proxy, `BUN_INSTALL`, and on Windows no inherited `PSModulePath`.
 async fn install_env(tools: &Rc<Tools>) -> Result<Env, Fault> {
-    let mut env = tools.spawn_env().await?;
+    let mut env = tools.spawn_env(false).await?;
     env.insert("BUN_INSTALL".to_owned(), tools.opts.bun_install.clone());
     if tools.opts.platform == "win32" {
         env.retain(|key, _| !key.eq_ignore_ascii_case("PSModulePath"));
@@ -1716,7 +1716,7 @@ async fn git_aslr_step(tools: &Rc<Tools>, ctx: &Ctx, action: &'static str) -> Va
         }
     }
     let _ = std::fs::remove_file(&output_file);
-    let env = match tools.spawn_env().await {
+    let env = match tools.spawn_env(false).await {
         Ok(env) => env,
         Err(fault) => return json!({"ok": false, "detail": fault.message}),
     };

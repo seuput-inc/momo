@@ -81,10 +81,10 @@ test "$*" = "auth status --json" && echo '{"loggedIn":true}'
             r#"#!/bin/sh
 if [ "$*" = "--version" ]; then echo 1.5.21; exit 0; fi
 test "$AGY_CLI_FORCE_FILE_TOKEN_STORAGE" = true || exit 1
-test "$USERPROFILE" = "$HOME" || exit 1
-test "$ANTIGRAVITY_GEMINI_DIR" = "$HOME/.gemini" || exit 1
+test "$ANTIGRAVITY_GEMINI_DIR" != "$HOME/.gemini" || exit 1
+case " $* " in *" --gemini-dir $ANTIGRAVITY_GEMINI_DIR "*) ;; *) exit 1;; esac
 file="$ANTIGRAVITY_GEMINI_DIR/antigravity-cli/antigravity-oauth-token"
-if [ "$*" = "acp --login" ]; then
+if [ "$1 $2" = "acp --login" ]; then
     echo 'https://accounts.google.com/o/oauth2/v2/auth'
     read -r code && [ "$code" = fixture-code ] || exit 1
     mkdir -p "$(dirname "$file")"
@@ -272,6 +272,7 @@ async fn fresh_install_returns_zero_accounts_and_probe_host_never_auto_registers
     let after_probe = reg.list().unwrap();
     assert!(after_probe.accounts.is_empty());
     assert_eq!(after_probe.revision, 0);
+    assert!(!host_home.path().join(".omp").exists());
     assert!(!reg.accounts_file().exists());
 }
 
@@ -431,6 +432,99 @@ async fn multi_account_1_to_n_isolation_and_explicit_host_import() {
     );
 
     assert_eq!(reg.list().unwrap().accounts.len(), 6);
+
+    // The subprocess and its git resolve conventional host paths independently of the provider profile.
+    fs::create_dir_all(host_home.path().join(".ssh")).unwrap();
+    fs::create_dir_all(host_home.path().join(".config/gh")).unwrap();
+    fs::write(
+        host_home.path().join(".gitconfig"),
+        "[momo]\n  profile = host-fixture\n",
+    )
+    .unwrap();
+    #[cfg(windows)]
+    let script = r#"@echo off
+if not exist "%USERPROFILE%\.ssh" exit /b 1
+if not exist "%HOME%\.config\gh" exit /b 1
+if not "%SSH_AUTH_SOCK%"=="fixture-agent" exit /b 1
+git config --global --get momo.profile
+"#;
+    #[cfg(not(windows))]
+    let script = r#"#!/bin/sh
+set -e
+test -d ~/.ssh && test -d ~/.config/gh || exit 1
+test "$SSH_AUTH_SOCK" = fixture-agent
+exec git config --global --get momo.profile
+"#;
+    let cmd_spec = crate::agent::backends::detect::CliCommandSpec::new(
+        create_fake_cli_bin(bin_dir.path(), "host-tools", script),
+        vec![],
+        cfg!(windows),
+    );
+    for (kind, first_id, key) in [
+        (
+            ProviderCliKind::Antigravity,
+            agy_acct.id,
+            "ANTIGRAVITY_GEMINI_DIR",
+        ),
+        (ProviderCliKind::Codex, codex_acct.id, "CODEX_HOME"),
+        (ProviderCliKind::ClaudeCode, acct_a.id, "CLAUDE_CONFIG_DIR"),
+    ] {
+        let second = reg
+            .add_cli_start(AddCliStartRequest {
+                backend: BackendId::ProviderCli(kind),
+                label: "Separate account".into(),
+                mode: CliAddMode::ImportHost,
+            })
+            .await
+            .account
+            .unwrap();
+        let first = reg.resolve_session(&first_id).unwrap().isolated_env;
+        let second = reg.resolve_session(&second.id).unwrap().isolated_env;
+        assert_ne!(first[key], second[key]);
+        let expected_keys = if kind == ProviderCliKind::Antigravity {
+            vec!["AGY_CLI_FORCE_FILE_TOKEN_STORAGE", key]
+        } else {
+            vec![key]
+        };
+        for profile in [&first, &second] {
+            assert_eq!(
+                profile.keys().map(String::as_str).collect::<Vec<_>>(),
+                expected_keys
+            );
+            let host = host_home.path().to_string_lossy().into_owned();
+            let mut env = BTreeMap::from([
+                ("HOME".into(), host.clone()),
+                ("USERPROFILE".into(), host),
+                ("SSH_AUTH_SOCK".into(), "fixture-agent".into()),
+            ]);
+            env.extend(profile.clone());
+            let mut cmd = crate::agent::backends::detect::build_tokio_command(
+                &cmd_spec,
+                Some(host_home.path()),
+                &env,
+                &[],
+            );
+            let probe = cmd
+                .env_remove("GIT_CONFIG_GLOBAL")
+                .env_remove("XDG_CONFIG_HOME")
+                .output()
+                .await
+                .unwrap();
+            assert!(probe.status.success(), "{kind:?} host tool lookup failed");
+            assert_eq!(
+                String::from_utf8_lossy(&probe.stdout).trim(),
+                "host-fixture"
+            );
+        }
+    }
+    assert_eq!(
+        iso_omp
+            .isolated_env
+            .keys()
+            .map(String::as_str)
+            .collect::<Vec<_>>(),
+        ["OMP_AGENT_DIR", "PI_CODING_AGENT_DIR"]
+    );
 }
 
 #[tokio::test]
@@ -2865,7 +2959,7 @@ async fn codex_r2_concurrent_antigravity_turns_isolate_auth_and_openrouter_clear
     };
     let a = acquire();
     let b = acquire();
-    let path = PathBuf::from(&env["HOME"]).join(".gemini/antigravity-cli/antigravity-oauth-token");
+    let path = PathBuf::from(&env["ANTIGRAVITY_GEMINI_DIR"]).join(super::store::AGY_TOKEN);
     assert_eq!(a.auth_path, path);
     assert_eq!(b.auth_path, path);
     drop(a);
@@ -3136,8 +3230,6 @@ async fn codex_r5_scoped_omp_sync_expanded_scrub_pre_commit_tombstone_and_cancel
         ("ZAI_API_KEY", "z"),
         ("MINIMAX_API_KEY", "mm"),
         ("DASHSCOPE_API_KEY", "ds"),
-        ("AWS_ACCESS_KEY_ID", "ak"),
-        ("AWS_SECRET_ACCESS_KEY", "sk"),
         ("AWS_BEARER_TOKEN_BEDROCK", "br"),
         ("Vertex_Project_Id", "vp"),
         ("SAFE_USER_VAR", "keep"),
@@ -3444,7 +3536,6 @@ fn codex_r7_sweep_defers_on_read_error_unified_omp_env_scrub_and_cli_resume_acco
         ("OMP_AUTH_BROKER_TOKEN", "ob"),
         ("WANDB_API_KEY", "wb"),
         ("CLOUDFLARE_AI_GATEWAY_API_KEY", "cf"),
-        ("AWS_CONTAINER_CREDENTIALS_FULL_URI", "aws"),
         ("SAFE_CUSTOM_VAR", "keep"),
     ] {
         env.insert(k.to_owned(), v.to_owned());
@@ -3473,48 +3564,9 @@ fn codex_r7_sweep_defers_on_read_error_unified_omp_env_scrub_and_cli_resume_acco
 }
 
 #[tokio::test]
-async fn codex_r8_aws_bedrock_isolation_core_instance_id_and_cancel_cleanup_retry() {
+async fn core_instance_id_and_cancel_cleanup_retry() {
     let profile = tempfile::tempdir().unwrap();
     let reg = isolated_registry(profile.path());
-
-    // R8 P1-7: Isolated OMP accounts pin AWS_SHARED_CREDENTIALS_FILE, AWS_CONFIG_FILE, and
-    // AWS_EC2_METADATA_DISABLED=true inside the account's isolated directory so AWS Bedrock
-    // NEVER falls back to host `~/.aws/*` or IMDS!
-    let omp_acct = reg
-        .add_omp(AddOmpRequest {
-            label: "Isolated OMP AWS Guard".to_owned(),
-            mode: OmpAddMode::Isolated,
-        })
-        .account
-        .unwrap();
-    let resolved = reg.resolve_session(&omp_acct.id).unwrap();
-    let omp_dir = resolved.isolated_env.get("OMP_AGENT_DIR").unwrap();
-    let aws_creds = resolved
-        .isolated_env
-        .get("AWS_SHARED_CREDENTIALS_FILE")
-        .expect("AWS_SHARED_CREDENTIALS_FILE must be pinned");
-    let aws_cfg = resolved
-        .isolated_env
-        .get("AWS_CONFIG_FILE")
-        .expect("AWS_CONFIG_FILE must be pinned");
-    assert!(aws_creds.starts_with(omp_dir));
-    assert!(aws_cfg.starts_with(omp_dir));
-    assert_eq!(
-        resolved
-            .isolated_env
-            .get("AWS_EC2_METADATA_DISABLED")
-            .map(String::as_str),
-        Some("true")
-    );
-    assert!(crate::agent::backends::detect::is_ambient_auth_env_key(
-        "AWS_SHARED_CREDENTIALS_FILE"
-    ));
-    assert!(crate::agent::backends::detect::is_ambient_auth_env_key(
-        "AWS_CONFIG_FILE"
-    ));
-    assert!(crate::agent::backends::detect::is_ambient_auth_env_key(
-        "AWS_DEFAULT_PROFILE"
-    ));
 
     // R8 P2-13: Both `list()` and `orchestration_get()` expose `core_instance_id` so Renderer
     // stores can reset monotonic revision ceilings after a Core restart!
@@ -3597,7 +3649,7 @@ async fn codex_r8_aws_bedrock_isolation_core_instance_id_and_cancel_cleanup_retr
 }
 
 #[tokio::test]
-async fn codex_r9_aws_sso_isolation_sync_omp_ok_and_cancel_residual_cleanup() {
+async fn sync_omp_ok_and_cancel_residual_cleanup() {
     let dir = tempfile::tempdir().unwrap();
     let reg = isolated_registry(dir.path());
 
@@ -3608,66 +3660,6 @@ async fn codex_r9_aws_sso_isolation_sync_omp_ok_and_cancel_residual_cleanup() {
     });
     assert!(added.ok, "add_omp failed: {:?}", added.error);
     let omp_acct = added.account.unwrap();
-    let resolved = reg.resolve_session(&omp_acct.id).unwrap();
-    assert!(
-        resolved.isolated_env.contains_key("AWS_SSO_CACHE_DIR"),
-        "R9 P1-10: isolated OMP must pin AWS_SSO_CACHE_DIR"
-    );
-    assert_eq!(
-        resolved
-            .isolated_env
-            .get("AWS_EC2_METADATA_DISABLED")
-            .map(String::as_str),
-        Some("true")
-    );
-
-    // 2. R9 P1-10: Ambient AWS SSO / expiration / CA bundle vars are scrubbed case-insensitively.
-    assert!(crate::agent::backends::detect::is_ambient_auth_env_key(
-        "AWS_SSO_START_URL"
-    ));
-    assert!(crate::agent::backends::detect::is_ambient_auth_env_key(
-        "aws_credential_expiration"
-    ));
-    assert!(crate::agent::backends::detect::is_ambient_auth_env_key(
-        "AWS_CA_BUNDLE"
-    ));
-
-    // 3. R9 P1-10: Unisolatable AWS SSO directive inside isolated `aws-config` MUST fail closed!
-    let omp_dir = dir.path().join("accounts").join("omp").join(&omp_acct.id);
-    let aws_cfg = omp_dir.join("aws-config");
-    fs::write(
-        &aws_cfg,
-        "[profile default]\nsso_start_url = https://example.awsapps.com/start\n",
-    )
-    .unwrap();
-    let sso_err = reg
-        .resolve_session(&omp_acct.id)
-        .expect_err("aws-config with sso_start_url must fail closed");
-    assert!(
-        sso_err.to_lowercase().contains("sso"),
-        "expected SSO refusal error, got: {sso_err}"
-    );
-    fs::remove_file(&aws_cfg).unwrap();
-
-    // 4. R9 P1-9: Symlinked `aws-credentials` inside isolated dir MUST fail closed (when OS permits symlinks).
-    let outside_secret = dir.path().join("outside-aws-creds");
-    fs::write(&outside_secret, "[default]\naws_access_key_id = LEAK\n").unwrap();
-    let aws_creds = omp_dir.join("aws-credentials");
-    #[cfg(unix)]
-    let symlink_created = std::os::unix::fs::symlink(&outside_secret, &aws_creds).is_ok();
-    #[cfg(windows)]
-    let symlink_created = std::os::windows::fs::symlink_file(&outside_secret, &aws_creds).is_ok();
-    if symlink_created {
-        let sym_err = reg
-            .resolve_session(&omp_acct.id)
-            .expect_err("symlinked aws-credentials must fail closed");
-        assert!(
-            sym_err.to_lowercase().contains("symlink"),
-            "expected symlink refusal error, got: {sym_err}"
-        );
-        fs::remove_file(&aws_creds).unwrap();
-    }
-
     // 5. R9 P2-11: `sync_omp_models_for_account_detailed` distinguishes unmatched account (`matched=false`).
     let (matched_missing, updated_missing) = reg
         .sync_omp_models_for_account_detailed(
@@ -3732,42 +3724,6 @@ async fn codex_r9_aws_sso_isolation_sync_omp_ok_and_cancel_residual_cleanup() {
         !ghost_dir.exists(),
         "R9 P2-14: residual profile dir MUST be deleted even after metadata was already removed"
     );
-
-    // 7. R10 P1-8: Isolated OMP session pins `HOME` and `USERPROFILE` inside the isolated account
-    //    directory so stock `omp`'s `os.homedir()/.aws/sso/cache` stays isolated for the entire
-    //    lifetime of the process (even if `aws-config` changes after startup!).
-    let expected_home = omp_dir.to_string_lossy().into_owned();
-    assert_eq!(
-        resolved.isolated_env.get("HOME").map(String::as_str),
-        Some(expected_home.as_str())
-    );
-    assert_eq!(
-        resolved.isolated_env.get("USERPROFILE").map(String::as_str),
-        Some(expected_home.as_str())
-    );
-
-    // 8. R10 P2-10: Oversized (>64 KiB) or non-regular (directory) `aws-config` is rejected fail-closed!
-    let huge_cfg = vec![b'a'; 65 * 1024];
-    fs::write(&aws_cfg, &huge_cfg).unwrap();
-    let huge_err = reg
-        .resolve_session(&omp_acct.id)
-        .expect_err("oversized >64 KiB aws-config must fail closed");
-    assert!(
-        huge_err.to_lowercase().contains("cap"),
-        "expected size cap refusal, got: {huge_err}"
-    );
-    fs::remove_file(&aws_cfg).unwrap();
-
-    fs::create_dir(&aws_cfg).unwrap();
-    let dir_err = reg
-        .resolve_session(&omp_acct.id)
-        .expect_err("directory at aws-config must fail closed as non-regular file");
-    assert!(
-        dir_err.to_lowercase().contains("non-regular")
-            || dir_err.to_lowercase().contains("failed to"),
-        "expected non-regular refusal, got: {dir_err}"
-    );
-    fs::remove_dir(&aws_cfg).unwrap();
 }
 
 #[test]
@@ -4388,7 +4344,7 @@ async fn isolated_cli_catalogs_replace_seed_keep_tiers_and_survive_failure() {
             "agy",
             "antigravity",
             "ANTIGRAVITY_GEMINI_DIR",
-            r#"test "$AGY_CLI_FORCE_FILE_TOKEN_STORAGE" = true && test "$ANTIGRAVITY_GEMINI_DIR" = "$HOME/.gemini" && test -s "$ANTIGRAVITY_GEMINI_DIR/antigravity-cli/antigravity-oauth-token" && test "$1" = acp || exit 2
+            r#"test "$AGY_CLI_FORCE_FILE_TOKEN_STORAGE" = true && test "$ANTIGRAVITY_GEMINI_DIR" != "$HOME/.gemini" && test "$2" = --gemini-dir && test "$3" = "$ANTIGRAVITY_GEMINI_DIR" && test -s "$ANTIGRAVITY_GEMINI_DIR/antigravity-cli/antigravity-oauth-token" && test "$1" = acp || exit 2
 read -r req && echo '{"id":1,"result":{"protocolVersion":1}}'
 read -r req && echo '{"id":2,"result":{"models":{"availableModels":[{"modelId":"gemini-4-neon","name":"Gemini 4 Neon"}]}}}'"#,
             "gemini-4-neon",
@@ -4397,7 +4353,7 @@ read -r req && echo '{"id":2,"result":{"models":{"availableModels":[{"modelId":"
             "codex",
             "codex",
             "CODEX_HOME",
-            r#"test "$CODEX_HOME" = "$HOME" && test "$1" = app-server || exit 2
+            r#"test "$CODEX_HOME" != "$HOME" && test "$1" = app-server || exit 2
 read -r req && echo '{"id":1,"result":{}}'
 read -r notice && read -r req && echo '{"id":2,"result":{"data":[{"id":"future","model":"future","displayName":"Future","supportedReasoningEfforts":[{"reasoningEffort":"high"}],"serviceTiers":[{"id":"priority"},{"id":"ultrafast"}]}],"nextCursor":null}}'"#,
             "future",
@@ -4413,18 +4369,13 @@ read -r req && echo '{"type":"control_response","response":{"request_id":"catalo
     ];
     let mut records = Vec::new();
     for (binary, provider, var, script, _) in fixtures {
-        let home_check = if binary == "claude" {
-            r#"test "$HOME" != "$CLAUDE_CONFIG_DIR" && test "${USERPROFILE-}" != "$CLAUDE_CONFIG_DIR""#
-        } else {
-            r#"test "$USERPROFILE" = "$HOME""#
-        };
         let rel = format!("{provider}/fixture");
         fs::create_dir_all(profile.path().join("accounts").join(&rel)).unwrap();
         create_fake_cli_bin(
             bin.path(),
             binary,
             &format!(
-                "#!/bin/sh\n{home_check} || exit 1\nif [ \"$1\" = --version ]; then echo 1.5.21; exit 0; fi\nif [ \"$1\" = acp ]; then echo run >> ../counter; else echo run >> counter; fi\n{script}\n"
+                "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 1.5.21; exit 0; fi\nif [ \"$1\" = acp ]; then echo run >> ../counter; else echo run >> counter; fi\n{script}\n"
             ),
         );
         records.push(json!({"id":provider,"kind":"provider_cli","backend":{"kind":"provider_cli","provider":provider},"label":provider,"enabled":true,"storageSpec":{"kind":"managed_cli_home","isolated":true,"relative_dir":rel,"env_var":var,"secret_ref":provider},"status":{"state":"ready"},"createdAtMs":1,"updatedAtMs":1,"cachedModels":[{"id":"retired","name":"Retired","provider":provider}]}));
@@ -4629,7 +4580,7 @@ async fn catalog_shared_omp_without_a_session_asks_the_host_omp_in_the_host_home
         bin.path(),
         "omp",
         &format!(
-            "#!/bin/sh\ntest \"$HOME\" = \"{home}\" || exit 3\nif [ \"$1\" = --version ]; then echo 19.4.1; exit 0; fi\ntest \"$1 $2\" = \"models refresh\" || exit 4\necho run >> \"{calls}\"\ncat \"{answer}\"\n",
+            "#!/bin/sh\ntest \"$PWD\" -ef \"{home}\" || exit 3\nif [ \"$1\" = --version ]; then echo 19.4.1; exit 0; fi\ntest \"$1 $2\" = \"models refresh\" || exit 4\necho run >> \"{calls}\"\ncat \"{answer}\"\n",
             home = host_home.display(),
             calls = calls.display(),
             answer = answer.display(),
@@ -5149,7 +5100,18 @@ async fn every_cli_sign_in_suppresses_this_computers_browser_only_for_a_remote_i
                 (ProviderCliKind::Codex, false) => "login",
                 _ => "acp --login",
             };
-            assert_eq!(seen["args"], args, "{case}");
+            if kind == ProviderCliKind::Antigravity {
+                assert!(
+                    seen["args"].starts_with("acp --login --gemini-dir "),
+                    "{case}"
+                );
+                assert!(
+                    seen["args"].ends_with("--app-data-dir antigravity-cli"),
+                    "{case}"
+                );
+            } else {
+                assert_eq!(seen["args"], args, "{case}");
+            }
             if remote {
                 assert_eq!(seen["BROWSER"], inert, "{case}");
                 assert_eq!(seen["MARK"], if cfg!(windows) { "1" } else { "" }, "{case}");
@@ -5163,11 +5125,92 @@ async fn every_cli_sign_in_suppresses_this_computers_browser_only_for_a_remote_i
                 parent("SSH_CONNECTION")
             };
             assert_eq!(seen["SSH_CONNECTION"], ssh, "{case}");
-            // Claude Code finds its macOS Keychain item through the real home: never replaced.
-            if kind != ProviderCliKind::Antigravity {
-                assert_eq!(seen["HOME"], parent("HOME"), "{case}");
-                assert_eq!(seen["USERPROFILE"], parent("USERPROFILE"), "{case}");
-            }
+            assert_eq!(seen["HOME"], parent("HOME"), "{case}");
+            assert_eq!(seen["USERPROFILE"], parent("USERPROFILE"), "{case}");
         }
     }
+}
+
+#[test]
+fn a_stale_omp_session_cannot_publish_host_bedrock_to_an_unregistered_account() {
+    let temp = tempfile::tempdir().unwrap();
+    let reg = isolated_registry(temp.path());
+    let add = |label: &str| {
+        reg.add_omp(AddOmpRequest {
+            label: label.into(),
+            mode: OmpAddMode::Isolated,
+        })
+        .account
+        .unwrap()
+    };
+    let openai = add("OpenAI only");
+    let explicit = add("Bedrock enabled");
+    let dir =
+        PathBuf::from(&reg.resolve_session(&explicit.id).unwrap().isolated_env["OMP_AGENT_DIR"]);
+    fs::write(dir.join("models.yml"), "providers:\n  amazon-bedrock: {}\n").unwrap();
+    let rows = ["openai", "amazon-bedrock", "bedrock-mantle"]
+        .map(|provider| {
+            serde_json::from_value(json!({"provider":provider,"id":"fixture","name":"Fixture"}))
+                .unwrap()
+        })
+        .to_vec();
+    for account in [&openai, &explicit] {
+        assert!(
+            reg.sync_omp_models_for_account(Some(&account.id), rows.clone())
+                .unwrap()
+        );
+        assert!(
+            !reg.sync_omp_models_for_account(Some(&account.id), rows.clone())
+                .unwrap()
+        );
+    }
+    let providers = |reg: &AccountRegistry, id: &str| {
+        reg.get_account(id)
+            .unwrap()
+            .cached_models
+            .into_iter()
+            .map(|model| model.provider)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(providers(&reg, &openai.id), ["openai"]);
+    assert_eq!(providers(&reg, &explicit.id), ["openai", "amazon-bedrock"]);
+    fs::remove_file(dir.join("models.yml")).unwrap();
+    let reopened = isolated_registry(temp.path());
+    assert_eq!(providers(&reopened, &explicit.id), ["openai"]);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn isolated_omp_catalog_refresh_receives_its_union_and_releases_the_overlay() {
+    let temp = tempfile::tempdir().unwrap();
+    let bin = create_fake_cli_bin(
+        temp.path(),
+        "omp",
+        r#"#!/bin/sh
+case "$1 $2" in
+  "config get") echo '{"key":"disabledProviders","value":["openrouter"]}';;
+  "models refresh")
+    test "$5" = --config || exit 2
+    cat "$6" > policy.json || exit 3
+    echo "$6" > policy-path
+    echo '{"models":[{"provider":"openai","id":"fixture","name":"Fixture"}]}';;
+  *) exit 4;;
+esac"#,
+    );
+    let env = BTreeMap::from([(
+        "OMP_AGENT_DIR".into(),
+        temp.path().to_string_lossy().into_owned(),
+    )]);
+    let (models, _) = super::live::cli(&bin, BackendId::Omp, temp.path(), &env, false)
+        .await
+        .unwrap();
+    assert_eq!(models.len(), 1);
+    let policy: serde_json::Value =
+        serde_json::from_slice(&fs::read(temp.path().join("policy.json")).unwrap()).unwrap();
+    assert_eq!(
+        policy,
+        json!({"disabledProviders":["openrouter","amazon-bedrock","bedrock-mantle"]})
+    );
+    let path = fs::read_to_string(temp.path().join("policy-path")).unwrap();
+    assert!(!std::path::Path::new(path.trim()).exists());
 }

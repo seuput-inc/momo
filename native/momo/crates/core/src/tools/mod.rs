@@ -356,17 +356,23 @@ impl Tools {
         self.pref("toolsAutoUpdate") != Some(Value::Bool(false))
     }
 
-    /// Main's spawn environment (`env`), without the proxy.
-    pub async fn base_env(&self) -> Result<BTreeMap<String, String>, Fault> {
-        let base = self.ask("env", json!({})).await?;
+    /// Main's environment, with rc-file proxy exports only when the caller will apply Momo's proxy settings.
+    pub async fn base_env(&self, include_proxy: bool) -> Result<BTreeMap<String, String>, Fault> {
+        let base = self
+            .ask("env", json!({"includeProxy": include_proxy}))
+            .await?;
         serde_json::from_value(base).map_err(|error| Fault::new("tools_env", error.to_string()))
     }
 
     /// The environment an install or a check runs with: main's (`env`) plus the proxy the core picks
     /// (`resolveProxyEnvForSpawn`); a late system lookup is logged as main logged it.
-    pub async fn spawn_env(&self) -> Result<BTreeMap<String, String>, Fault> {
-        let mut env = self.base_env().await?;
-        for (name, value) in self.proxy().await.env {
+    pub async fn spawn_env(
+        &self,
+        include_shell_proxy: bool,
+    ) -> Result<BTreeMap<String, String>, Fault> {
+        let (base, proxy) = tokio::join!(self.base_env(include_shell_proxy), self.proxy());
+        let mut env = base?;
+        for (name, value) in proxy.env {
             if let Value::String(value) = value {
                 env.insert(name, value);
             }
@@ -377,17 +383,7 @@ impl Tools {
     /// The proxy the core picks (`proxy.resolve`): for a spawn's environment, and as `http::Request.proxy` for the
     /// core's own requests. A late system lookup is logged as main logged it.
     pub async fn proxy(&self) -> crate::proxy::Pick {
-        let system = async {
-            tokio::task::spawn_blocking(|| momo_sysproxy::resolve(crate::proxy::PROBE_URL))
-                .await
-                .ok()
-        };
-        let pick = crate::proxy::pick(
-            &self.pref("proxyUrl").unwrap_or(Value::Null),
-            |name| std::env::var(name).ok(),
-            system,
-        )
-        .await;
+        let pick = crate::proxy::for_pref(&self.pref("proxyUrl").unwrap_or(Value::Null)).await;
         if pick.late {
             self.log(
                 "omp-start-input",

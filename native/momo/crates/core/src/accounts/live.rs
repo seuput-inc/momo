@@ -332,11 +332,21 @@ pub(super) async fn cli(
         BackendId::Omp => &["models", "refresh", "--json", "--no-extensions"],
         _ => return Err("No model catalog for this CLI.".into()),
     };
-    let spec = CliCommandSpec::new(
+    let mut spec = CliCommandSpec::new(
         binary.into(),
         args.iter().map(|a| a.to_string()).collect(),
         windows,
     );
+    if backend == BackendId::ProviderCli(ProviderCliKind::Antigravity) {
+        crate::agent::backends::antigravity::pin_acp_profile(&mut spec, env);
+    }
+    let _policy = if backend == BackendId::Omp
+        && let Some(dir) = env.get("OMP_AGENT_DIR")
+    {
+        super::omp_policy::apply(&mut spec, home, env, Path::new(dir)).await?
+    } else {
+        None
+    };
     let mut cmd = build_tokio_command(&spec, Some(home), env, &["CLAUDECODE"]);
     cmd.stderr(Stdio::null());
     let spawned = match backend {

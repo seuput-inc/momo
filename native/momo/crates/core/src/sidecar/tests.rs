@@ -2375,6 +2375,12 @@ async fn isolated_omp_account_injects_agent_dirs_and_same_account_set_model_does
         .account
         .unwrap();
     let resolved = reg.resolve_session(&omp_acct.id).unwrap();
+    // The test executable only implements rpc-ui. Register both AWS providers to use stock's own settings.
+    std::fs::write(
+        std::path::Path::new(&resolved.isolated_env["OMP_AGENT_DIR"]).join("models.yml"),
+        "providers:\n  amazon-bedrock: {}\n  bedrock-mantle: {}\n",
+    )
+    .unwrap();
 
     let mut rig = Rig::new("iso-omp-lane", "ok").await;
     let seq = rig.seq();

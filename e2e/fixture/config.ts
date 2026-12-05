@@ -7,6 +7,10 @@ import { fixtureEnv } from "./fixture-env";
  * stock's default, off. `set` answers with the value it saved, as stock does.
  */
 export function runConfig(): void {
+	if (process.argv.slice(2, 6).join(" ") === "config get disabledProviders --json") {
+		console.log(JSON.stringify({ key: "disabledProviders", value: [] }));
+		return;
+	}
 	const [action, key, value] = process.argv.slice(3);
 	const file = fixtureEnv.MOMO_TEST_STOCK_CONFIG;
 	if (key !== "update.auto" || !file || (action !== "get" && action !== "set")) {

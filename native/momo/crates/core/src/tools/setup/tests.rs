@@ -705,6 +705,33 @@ fn exits(pairs: &[(&'static str, i32)]) -> HashMap<&'static str, i32> {
 
 // ---- SetupService ---------------------------------------------------------------------------------------------------
 
+#[test]
+fn configured_proxy_overrides_shell_routes_and_preserves_no_proxy() {
+    local(|dir| async move {
+        let h = harness(
+            &dir,
+            machine(&[]),
+            Options {
+                spawn_env: Some(
+                    [
+                        ("HTTPS_PROXY".into(), "http://shell.invalid".into()),
+                        ("https_proxy".into(), "http://shell.invalid".into()),
+                        ("NO_PROXY".into(), ".internal.invalid".into()),
+                        ("JAVA_HOME".into(), "/fixture/jdk".into()),
+                    ]
+                    .into(),
+                ),
+                ..Options::default()
+            },
+        );
+        let env = h.tools.spawn_env(true).await.unwrap();
+        assert_eq!(env["HTTPS_PROXY"], "http://127.0.0.1:9");
+        assert_eq!(env["https_proxy"], env["HTTPS_PROXY"]);
+        assert_eq!(env["NO_PROXY"], ".internal.invalid");
+        assert_eq!(env["JAVA_HOME"], "/fixture/jdk");
+    });
+}
+
 /// "installs Bun then omp on its own at launch, then reports omp ready once"
 #[test]
 fn installs_bun_then_omp_at_launch_and_reports_omp_ready_once() {

@@ -11,7 +11,7 @@ import { withoutControlEnv } from "./control-socket/env";
 import { CoreError, core } from "./core/process";
 import { OmpUnavailableError, ompAvailability, refuseWithoutOmp } from "./omp-availability";
 import { ompPackageRoot, ompPathEnv, systemOmp } from "./omp-runtime";
-import { spawnPath } from "./shell-env";
+import { shellSpawnEnv } from "./shell-env";
 import { tookStep } from "./slow-steps";
 
 /** How long one request may wait (queued behind others included) before only that request fails. */
@@ -76,7 +76,8 @@ function answerLaunches(): void {
 }
 
 async function ompWorkerLaunch(bridgeDir: string, worker: HelperWorker): Promise<WorkerLaunch> {
-	const [omp, basePath] = await Promise.all([systemOmp(), spawnPath()]);
+	const [omp, shell] = await Promise.all([systemOmp(), shellSpawnEnv()]);
+	const host = { ...process.env, ...shell };
 	if (!omp.ok) throw refuseWithoutOmp(omp.error);
 	const root = ompPackageRoot(omp.runtime.bin);
 	if (!root) throw new Error("Cannot locate omp package");
@@ -85,8 +86,8 @@ async function ompWorkerLaunch(bridgeDir: string, worker: HelperWorker): Promise
 		args: [join(bridgeDir, "stock-helper", "host.ts"), worker],
 		// The control socket's variables reach a terminal only per request (`terminalRequest`), never from here.
 		env: {
-			...withoutControlEnv(worker === "terminals" ? withoutTestEnv(process.env) : process.env),
-			PATH: ompPathEnv(omp.runtime.bin, basePath),
+			...withoutControlEnv(withoutTestEnv(host)),
+			PATH: ompPathEnv(omp.runtime.bin, host.PATH ?? ""),
 			OMP_PACKAGE_ROOT: root,
 			PI_NOTIFICATIONS: "off",
 		},

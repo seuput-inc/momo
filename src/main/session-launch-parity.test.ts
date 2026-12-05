@@ -26,6 +26,18 @@ import type * as ShellEnvModule from "./shell-env";
 import type { SidecarManager } from "./sidecar";
 
 const spawned = vi.hoisted(() => ({ bin: "", ompInstalled: true }));
+const hostTools = vi.hoisted(() => ({
+	HOME: "/fixture/host",
+	USERPROFILE: "/fixture/windows-host",
+	APPDATA: "/fixture/windows-host/roaming",
+	LOCALAPPDATA: "/fixture/windows-host/local",
+	SSH_AUTH_SOCK: "/fixture/agent.sock",
+	GH_CONFIG_DIR: "/fixture/gh",
+	GIT_CONFIG_GLOBAL: "/fixture/gitconfig",
+	GNUPGHOME: "/fixture/gpg",
+	AWS_PROFILE: "fixture",
+}));
+
 vi.mock("electron", () => ({
 	app: {
 		getPreferredSystemLanguages: () => ["ko-KR"],
@@ -38,7 +50,11 @@ vi.mock("./i18n", () => ({ ompFailureText: (reason: string) => reason, mainT: (k
 vi.mock("./runtime-log", () => ({ writeRuntimeLog: () => {} }));
 vi.mock("./shell-env", async importOriginal => ({
 	...(await importOriginal<typeof ShellEnvModule>()),
-	shellSpawnEnv: async () => ({ SHELL_ONLY: "from-login-shell" }),
+	shellSpawnEnv: async () => ({
+		SHELL_ONLY: "from-login-shell",
+		...hostTools,
+		MOMO_TEST_PRIVATE: "internal",
+	}),
 }));
 vi.mock("./omp-runtime", async importOriginal => ({
 	...(await importOriginal<typeof OmpRuntimeModule>()),
@@ -65,7 +81,7 @@ import { SessionKindStore } from "./session-kinds";
 import { type LocalSidecarFactory, localSidecarFactory } from "./sidecar-factory";
 import { SidecarPool } from "./sidecar-pool";
 import { TAB_LAYOUT_VERSION } from "./tab-layout";
-import { writeFakeOmp } from "./test-fake-omp";
+import { isolatedOmpArgs, writeFakeOmp } from "./test-fake-omp";
 import { testOmpAccount, testOmpSelection } from "./test-omp-account";
 import type { ClientWindow } from "./web/client-window";
 
@@ -299,7 +315,7 @@ function launchOf(omp: FakeOmp): {
 	env: Record<string, string>;
 	origin?: string;
 } {
-	const args = [...omp.args];
+	const args = isolatedOmpArgs(omp.args);
 	let open: Open = "default";
 	const session = args.indexOf("--session");
 	if (session >= 0) open = { session: args.splice(session, 2)[1] ?? "" };
@@ -427,6 +443,7 @@ describe("a session's omp launches the same way on every start path", () => {
 			"-e",
 			"/ud/ai-memory/omp-ext",
 		]);
+		expect(first?.env).not.toHaveProperty("MOMO_TEST_PRIVATE");
 		expect(first?.env).toMatchObject({
 			MOMO_REPLY_LANGUAGE: "Korean",
 			MOMO_USER_PROFILE: JSON.stringify({ name: "Seu", experience: "expert" }),
@@ -443,6 +460,7 @@ describe("a session's omp launches the same way on every start path", () => {
 			MOMO_ECC: "1",
 			MOMO_MEMORY: "/ud/memory-recall.json",
 			HTTPS_PROXY: "http://proxy.test:8080",
+			...hostTools,
 			SHELL_ONLY: "from-login-shell",
 		});
 	});

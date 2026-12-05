@@ -591,7 +591,7 @@ export function localSidecarFactory(deps: LocalSidecarDeps): LocalSidecarFactory
 			promptOrigin: origin,
 			controlEnv,
 			proxyEnv: deps.proxyEnv,
-			shellEnv: shellSpawnEnv,
+			shellEnv: () => shellSpawnEnv(process.platform, true),
 			...(sessionFree ? { sessionFree, sessionOwnedText: () => mainT("omp.sessionOwned") } : {}),
 			replyLanguage: () => resolveReplyLanguage(deps.replyLanguagePref(), replyLanguageName(deviceLanguage())),
 			...(deps.defaultBrowserPref

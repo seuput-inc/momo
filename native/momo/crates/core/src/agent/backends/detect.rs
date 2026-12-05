@@ -545,27 +545,7 @@ pub const AMBIENT_AUTH_ENV_VARS: &[&str] = &[
     "GCLOUD_PROJECT",
     "GCP_PROJECT",
     "CLOUDSDK_AUTH_ACCESS_TOKEN",
-    "AWS_ACCESS_KEY_ID",
-    "AWS_SECRET_ACCESS_KEY",
-    "AWS_SESSION_TOKEN",
-    "AWS_SECURITY_TOKEN",
-    "AWS_PROFILE",
-    "AWS_DEFAULT_PROFILE",
-    "AWS_SHARED_CREDENTIALS_FILE",
-    "AWS_CONFIG_FILE",
-    "AWS_ROLE_ARN",
-    "AWS_ROLE_SESSION_NAME",
-    "AWS_SDK_LOAD_CONFIG",
-    "AWS_WEB_IDENTITY_TOKEN_FILE",
-    "AWS_CONTAINER_AUTHORIZATION_TOKEN",
-    "AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE",
-    "AWS_CONTAINER_CREDENTIALS_FULL_URI",
-    "AWS_CONTAINER_CREDENTIALS_RELATIVE_URI",
-    "AWS_EC2_METADATA_SERVICE_ENDPOINT",
-    "AWS_EC2_METADATA_DISABLED",
     "AWS_BEARER_TOKEN_BEDROCK",
-    "AWS_CREDENTIAL_EXPIRATION",
-    "AWS_CA_BUNDLE",
     "OPENROUTER_API_KEY",
     "ABLITERATION_API_KEY",
     "ABLIT_KEY",
@@ -725,11 +705,6 @@ const AMBIENT_AUTH_ENV_PREFIXES: &[&str] = &[
     "GOOGLE_GENAI_",
     "GOOGLE_VERTEX_",
     "OPENROUTER_",
-    "AWS_ACCESS_KEY_",
-    "AWS_SECRET_ACCESS_",
-    "AWS_BEARER_TOKEN_",
-    "AWS_CONTAINER_CREDENTIALS_",
-    "AWS_SSO_",
     "CLOUDFLARE_AI_GATEWAY_",
     "OMP_AUTH_BROKER_",
 ];
@@ -849,7 +824,11 @@ pub(crate) fn resolve_effective_cli_env_with_policy(
             // Pre-file-store lane snapshots named the managed root ANTIGRAVITY_HOME.
             if backend == BackendId::ProviderCli(ProviderCliKind::Antigravity)
                 && key == "ANTIGRAVITY_HOME"
-                && resolved.isolated_env.get("HOME") == Some(supplied)
+                && resolved
+                    .isolated_env
+                    .get("ANTIGRAVITY_GEMINI_DIR")
+                    .and_then(|dir| Path::new(dir).parent())
+                    == Some(Path::new(supplied))
             {
                 continue;
             }
@@ -1088,25 +1067,108 @@ pub(crate) fn path_with_program_dir(
     std::env::join_paths(dirs).unwrap_or(base)
 }
 
-/// Main's login-shell `PATH` (`tools::ipc::spawn_path`) for a provider CLI the core starts: the core inherits
-/// launchd's bare `PATH` when Momo is opened from Finder, which leaves the CLI's interpreter and every tool the agent
-/// runs (`git`, `bun`, `cargo`, `gh`) unfound. Bounded, so a main that never answers cannot hold a start; then the
-/// core's own `PATH` is used.
-pub(crate) async fn login_shell_path() -> Option<String> {
-    let path = tokio::time::timeout(Duration::from_secs(6), crate::tools::ipc::spawn_path())
-        .await
-        .ok()
-        .or_else(|| std::env::var("PATH").ok())?;
-    (!path.is_empty()).then_some(path)
+/// Finder does not inherit exports from shell startup. Main already caches that shell's environment.
+pub(crate) async fn with_host_tool_env(env: &mut BTreeMap<String, String>) {
+    // The shell probe (4s) and the system proxy lookup (5s) run concurrently.
+    let host = tokio::time::timeout(
+        Duration::from_secs(6),
+        crate::tools::ipc::spawn_env_map(true),
+    )
+    .await
+    .unwrap_or_else(|_| std::env::vars().collect());
+    merge_host_tool_env(env, host);
 }
 
-/// Puts [`login_shell_path`] on `env` unless it already names a `PATH`.
-pub(crate) async fn with_login_shell_path(env: &mut BTreeMap<String, String>) {
-    if env.keys().any(|key| is_path_key(key)) {
-        return;
-    }
-    if let Some(path) = login_shell_path().await {
-        env.insert("PATH".to_owned(), path);
+// SessionSpec.env also participates in account/endpoint resolution. Bring across runtime settings
+// and the existing host-tool bindings without importing provider credentials or account selectors.
+fn merge_host_tool_env(env: &mut BTreeMap<String, String>, host: BTreeMap<String, String>) {
+    for (name, value) in host {
+        let key = if cfg!(windows) {
+            name.to_ascii_uppercase()
+        } else {
+            name
+        };
+        let runtime_setting = key.starts_with("LC_")
+            || matches!(
+                key.as_str(),
+                "LANG"
+                    | "LANGUAGE"
+                    | "TZ"
+                    | "HTTP_PROXY"
+                    | "HTTPS_PROXY"
+                    | "ALL_PROXY"
+                    | "NO_PROXY"
+                    | "PI_PROXY"
+                    | "http_proxy"
+                    | "https_proxy"
+                    | "all_proxy"
+                    | "no_proxy"
+                    | "NODE_EXTRA_CA_CERTS"
+                    | "SSL_CERT_FILE"
+                    | "SSL_CERT_DIR"
+                    | "REQUESTS_CA_BUNDLE"
+                    | "CURL_CA_BUNDLE"
+                    | "JAVA_HOME"
+                    | "GOPATH"
+                    | "GOROOT"
+                    | "NVM_DIR"
+                    | "AWS_REGION"
+                    | "AWS_DEFAULT_REGION"
+                    | "KUBECONFIG"
+                    | "PYENV_ROOT"
+                    | "ANDROID_HOME"
+                    | "ANDROID_SDK_ROOT"
+                    | "DEVELOPER_DIR"
+                    | "NODE_OPTIONS"
+                    | "GIT_SSH"
+                    | "EDITOR"
+                    | "NPM_CONFIG_PREFIX"
+                    | "npm_config_prefix"
+                    | "NPM_CONFIG_CACHE"
+                    | "npm_config_cache"
+                    | "PNPM_HOME"
+                    | "VOLTA_HOME"
+                    | "PATH"
+                    | "SSH_AUTH_SOCK"
+                    | "GH_CONFIG_DIR"
+                    | "GH_TOKEN"
+                    | "GITHUB_TOKEN"
+                    | "GH_HOST"
+                    | "GH_ENTERPRISE_TOKEN"
+                    | "GITHUB_ENTERPRISE_TOKEN"
+                    | "GIT_CONFIG_GLOBAL"
+                    | "GIT_CONFIG_NOSYSTEM"
+                    | "GNUPGHOME"
+                    | "XDG_CONFIG_HOME"
+                    | "XDG_DATA_HOME"
+                    | "XDG_CACHE_HOME"
+                    | "CARGO_HOME"
+                    | "RUSTUP_HOME"
+                    | "BUN_INSTALL"
+                    | "DOCKER_CONFIG"
+                    | "DOCKER_HOST"
+                    | "AWS_PROFILE"
+                    | "AWS_DEFAULT_PROFILE"
+                    | "AWS_CONFIG_FILE"
+                    | "AWS_SHARED_CREDENTIALS_FILE"
+                    | "AWS_ACCESS_KEY_ID"
+                    | "AWS_SECRET_ACCESS_KEY"
+                    | "AWS_SESSION_TOKEN"
+                    | "SSH_ASKPASS"
+                    | "GIT_SSH_COMMAND"
+                    | "GIT_ASKPASS"
+            );
+        if runtime_setting
+            && !env.keys().any(|existing| {
+                if cfg!(windows) {
+                    existing.eq_ignore_ascii_case(&key)
+                } else {
+                    existing == &key
+                }
+            })
+        {
+            env.insert(key, value);
+        }
     }
 }
 
@@ -2010,14 +2072,104 @@ mod tests {
         assert_eq!(path_with_program_dir(&program, None), joined(&[bin]));
     }
 
+    #[test]
+    fn login_shell_runtime_exports_reach_managed_cli_and_tool_environments() {
+        let names = [
+            "LANG",
+            "LC_MESSAGES",
+            "HTTP_PROXY",
+            "HTTPS_PROXY",
+            "ALL_PROXY",
+            "NO_PROXY",
+            "http_proxy",
+            "https_proxy",
+            "all_proxy",
+            "no_proxy",
+            "PI_PROXY",
+            "NODE_EXTRA_CA_CERTS",
+            "SSL_CERT_FILE",
+            "REQUESTS_CA_BUNDLE",
+            "JAVA_HOME",
+            "GOPATH",
+            "NVM_DIR",
+            "PNPM_HOME",
+            "AWS_REGION",
+            "AWS_DEFAULT_REGION",
+            "KUBECONFIG",
+            "PYENV_ROOT",
+            "ANDROID_HOME",
+            "ANDROID_SDK_ROOT",
+            "DEVELOPER_DIR",
+            "NODE_OPTIONS",
+            "GIT_SSH",
+            "EDITOR",
+            "NPM_CONFIG_PREFIX",
+            "npm_config_prefix",
+            "NPM_CONFIG_CACHE",
+            "npm_config_cache",
+            "VOLTA_HOME",
+        ];
+        let host: BTreeMap<_, _> = names
+            .iter()
+            .chain(
+                [
+                    "HOME",
+                    "USERPROFILE",
+                    "MOMO_TEST_PROBE",
+                    "MOMO_CONTROL_DIR",
+                    "OPENAI_API_KEY",
+                    "GITLAB_TOKEN",
+                    "BRAVE_API_KEY",
+                    "npm_config_//registry.example/:_authToken",
+                ]
+                .iter(),
+            )
+            .map(|&name| (name.to_owned(), "shell-fixture".to_owned()))
+            .collect();
+        for selector in [
+            None,
+            Some("CLAUDE_CONFIG_DIR"),
+            Some("CODEX_HOME"),
+            Some("ANTIGRAVITY_GEMINI_DIR"),
+        ] {
+            let mut env = BTreeMap::from([("MOMO_CONTROL_DIR".into(), "lane-fixture".into())]);
+            if let Some(key) = selector {
+                env.insert(key.into(), "account-fixture".into());
+            }
+            merge_host_tool_env(&mut env, host.clone());
+            for name in names {
+                let key = if cfg!(windows) {
+                    name.to_ascii_uppercase()
+                } else {
+                    name.to_owned()
+                };
+                assert_eq!(env[&key], "shell-fixture", "{name}");
+            }
+            assert_eq!(env["MOMO_CONTROL_DIR"], "lane-fixture");
+            assert!(!env.contains_key("HOME") && !env.contains_key("USERPROFILE"));
+            for blocked in [
+                "MOMO_TEST_PROBE",
+                "OPENAI_API_KEY",
+                "GITLAB_TOKEN",
+                "BRAVE_API_KEY",
+                "npm_config_//registry.example/:_authToken",
+            ] {
+                assert!(!env.contains_key(blocked), "{blocked}");
+            }
+            if let Some(key) = selector {
+                assert_eq!(env[key], "account-fixture");
+            }
+        }
+    }
+
     #[tokio::test]
     async fn login_shell_path_fills_an_unset_path_and_keeps_a_given_one() {
         let mut given = BTreeMap::from([("PATH".to_owned(), "/given".to_owned())]);
-        with_login_shell_path(&mut given).await;
+        with_host_tool_env(&mut given).await;
         assert_eq!(given.get("PATH").map(String::as_str), Some("/given"));
 
         let mut unset = BTreeMap::from([("CODEX_HOME".to_owned(), "/iso".to_owned())]);
-        with_login_shell_path(&mut unset).await;
+        with_host_tool_env(&mut unset).await;
         assert_eq!(unset.get("PATH"), std::env::var("PATH").ok().as_ref());
     }
 

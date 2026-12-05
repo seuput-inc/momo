@@ -325,9 +325,9 @@ impl Drop for IdleWhenDropped {
 /// listing reaches no network), its PATH and Homebrew.
 async fn detect_deps(tools: &Tools, checks: bool) -> Result<DetectDeps, Fault> {
     let env = if checks {
-        tools.spawn_env().await?
+        tools.spawn_env(false).await?
     } else {
-        tools.base_env().await?
+        tools.base_env(false).await?
     };
     let platform = platform(tools);
     let path_env = env
