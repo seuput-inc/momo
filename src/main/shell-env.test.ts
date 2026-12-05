@@ -934,7 +934,7 @@ describe("SidecarManager spawn env", () => {
 	it("never passes on the session variables another Momo session left in the app's or the login shell's environment", async () => {
 		const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "momo-sidecar-inherited-"));
 		const envPath = path.join(tempDir, "env.json");
-		// What an Momo session's shell exports (a dev run started from one), plus a test hook that must still pass.
+		// A dev launch inherits another session's settings, a host test switch and an ordinary shell variable.
 		const parent: Record<string, string> = {
 			MOMO_BRIDGE: path.join(tempDir, "parent-bridge.sock"),
 			MOMO_JUDGE_ASSIST: "1",
@@ -942,7 +942,8 @@ describe("SidecarManager spawn env", () => {
 			MOMO_MEMORY: path.join(tempDir, "parent-recall.json"),
 			MOMO_REPLY_LANGUAGE: "Korean",
 			MOMO_BROWSER: "ego",
-			MOMO_TEST_KEEP: "kept",
+			UNRELATED_KEEP_VAR: "kept",
+			MOMO_TEST_HOST_ONLY: "private",
 			MOMO_CLI_COMMAND: "parent-cli",
 		};
 		const loginEnv = { MOMO_PSTACK: "1", MOMO_ECC: "1", MOMO_ACCOUNT_ROTATION: "even" };
@@ -968,11 +969,7 @@ describe("SidecarManager spawn env", () => {
 				.poll(() => fs.readFile(envPath, "utf8").catch(() => ""), { timeout: 5_000, interval: 25 })
 				.not.toBe("");
 			const seen = JSON.parse(await fs.readFile(envPath, "utf8")) as Record<string, string>;
-			expect(seen.MOMO_TEST_KEEP).toBe("kept");
-			expect(seen.MOMO_CLI_COMMAND).toBe("child-cli");
-			for (const key of [...Object.keys(parent), ...Object.keys(loginEnv)]) {
-				if (key !== "MOMO_TEST_KEEP" && key !== "MOMO_CLI_COMMAND") expect(seen[key], key).toBeUndefined();
-			}
+			expect(seen).toEqual({ UNRELATED_KEEP_VAR: "kept", MOMO_CLI_COMMAND: "child-cli" });
 		} finally {
 			sidecar.dispose();
 			for (const [key, value] of Object.entries(saved)) {
