@@ -3187,7 +3187,9 @@ async fn only_the_owner_picks_the_approval_mode_and_skill_projects_a_bots_chats_
         json!({ "args": [], "env": {} })
     );
     let folder = control.bot_named(&id).unwrap().folder;
-    assert_eq!(control.bot_launch_for(&folder)["args"], flags);
+    let bot_launch = control.bot_launch_for(&folder);
+    assert_eq!(bot_launch["args"], flags);
+    assert_eq!(bot_launch["approvalMode"], "always-ask");
     let overlay = std::fs::read_to_string(flags[3].as_str().unwrap()).unwrap();
     let overlay: Value = serde_json::from_str(&overlay).unwrap();
     let dirs = overlay["skills"]["customDirectories"].as_array().unwrap();

@@ -509,6 +509,38 @@ fn find_acp_option_id<'a>(params: &'a Value, preferred_kinds: &[&str]) -> Option
     None
 }
 
+/// Answers a live ACP request when the host policy settles it without a card.
+fn automatic_permission_response(
+    id: &Value,
+    params: &Value,
+    mode: ApprovalMode,
+    disable_tools: bool,
+    replay: bool,
+) -> Option<Value> {
+    let decision = if replay {
+        ApprovalDecision::Cancelled
+    } else if disable_tools {
+        ApprovalDecision::Deny {
+            reason: Some("This session runs no tools".to_owned()),
+        }
+    } else {
+        match mode {
+            ApprovalMode::FullAccess if find_acp_option_id(params, &["allow_once"]).is_none() => {
+                ApprovalDecision::AllowSession
+            }
+            ApprovalMode::FullAccess => ApprovalDecision::AllowOnce,
+            ApprovalMode::ReadOnly if is_read_only_safe_permission(params) => {
+                ApprovalDecision::AllowOnce
+            }
+            ApprovalMode::ReadOnly => ApprovalDecision::Deny {
+                reason: Some("Read-only mode blocks mutating actions".to_owned()),
+            },
+            ApprovalMode::Ask | ApprovalMode::AutoApprove => return None,
+        }
+    };
+    Some(acp_permission_response_frame(id.clone(), params, &decision))
+}
+
 /// Builds the ACP `RequestPermissionResponse` JSON-RPC 2.0 frame answering `session/request_permission`.
 ///
 /// Strictly preserves offered `optionId`s and scopes:
@@ -2887,40 +2919,14 @@ async fn ensure_acp_session(
                 if let (Some(method), Some(id)) = (non_empty_str(obj, "method"), id_val) {
                     if method == "session/request_permission" {
                         let params = obj.get("params").cloned().unwrap_or(Value::Null);
-                        if runtime_sup.replaying_history.load(Ordering::SeqCst) {
-                            let _ = send_acp_frame(
-                                &stdin_tx_sup,
-                                &acp_permission_response_frame(
-                                    id.clone(),
-                                    &params,
-                                    &ApprovalDecision::Cancelled,
-                                ),
-                            );
-                            continue;
-                        }
-                        // A session whose model may use no tool (`SessionSpec::disable_tools`: automatic titles,
-                        // prompt suggestions) refuses every request, never shown or granted; read-only mode lets only
-                        // reads through.
-                        if runtime_sup.spec.disable_tools
-                            || runtime_sup.current_approval_mode() == ApprovalMode::ReadOnly
-                        {
-                            let decision = if runtime_sup.spec.disable_tools {
-                                ApprovalDecision::Deny {
-                                    reason: Some("This session runs no tools".to_owned()),
-                                }
-                            } else if is_read_only_safe_permission(&params) {
-                                ApprovalDecision::AllowOnce
-                            } else {
-                                ApprovalDecision::Deny {
-                                    reason: Some(
-                                        "Read-only mode blocks mutating actions".to_owned(),
-                                    ),
-                                }
-                            };
-                            let _ = send_acp_frame(
-                                &stdin_tx_sup,
-                                &acp_permission_response_frame(id.clone(), &params, &decision),
-                            );
+                        if let Some(response) = automatic_permission_response(
+                            id,
+                            &params,
+                            runtime_sup.current_approval_mode(),
+                            runtime_sup.spec.disable_tools,
+                            runtime_sup.replaying_history.load(Ordering::SeqCst),
+                        ) {
+                            let _ = send_acp_frame(&stdin_tx_sup, &response);
                             continue;
                         }
                         let Some(typed_id) = AcpRequestId::from_json(id) else {
@@ -4488,6 +4494,37 @@ mod tests {
     }
 
     #[test]
+    fn residual_acp_permission_follows_the_live_session_policy() {
+        let frame = json!({"jsonrpc":"2.0","id":"req-4","method":"session/request_permission","params":{
+            "toolCall":{"kind":"edit"},
+            "options":[{"kind":"allow_always","optionId":"session","scope":"session"}, {"kind":"allow_once","optionId":"once"}, {"kind":"reject_once","optionId":"deny"}]
+        }});
+        let reply = |mode, disabled, replay| {
+            automatic_permission_response(&frame["id"], &frame["params"], mode, disabled, replay)
+        };
+        assert_eq!(
+            reply(ApprovalMode::FullAccess, false, false).unwrap(),
+            json!({"jsonrpc":"2.0","id":"req-4","result":{"outcome":{"outcome":"selected","optionId":"once"}}})
+        );
+        for mode in [ApprovalMode::Ask, ApprovalMode::AutoApprove] {
+            assert!(reply(mode, false, false).is_none());
+        }
+        for (mode, disabled) in [
+            (ApprovalMode::ReadOnly, false),
+            (ApprovalMode::FullAccess, true),
+        ] {
+            assert_eq!(
+                reply(mode, disabled, false).unwrap()["result"]["outcome"]["optionId"],
+                "deny"
+            );
+        }
+        assert_eq!(
+            reply(ApprovalMode::FullAccess, false, true).unwrap()["result"]["outcome"]["outcome"],
+            "cancelled"
+        );
+    }
+
+    #[test]
     fn builds_acp_permission_responses_and_checks_session_offers() {
         let params_with_session = json!({
             "sessionId": "s1",
@@ -5285,7 +5322,7 @@ done"#,
     #[tokio::test]
     async fn acp_full_access_runs_tools_without_prompts_or_mode_notice() {
         let dir = tempfile::tempdir().unwrap();
-        let body = fake_acp_script(dir.path(), "edit");
+        let body = fake_acp_script(dir.path(), "edit").replace("NEED_ASK=0", "NEED_ASK=1");
         let adapter = AntigravityCliAdapter::with_binary(fake_agy(dir.path(), "1.5.23", &body));
         let mut spec = SessionSpec::new("tab-full", dir.path());
         spec.approval_mode = ApprovalMode::FullAccess;

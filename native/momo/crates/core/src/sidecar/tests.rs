@@ -2494,9 +2494,22 @@ async fn fresh_bot_chat_starts_on_its_registered_account_and_switches_models() {
     params["accountId"] = json!(account.id);
     params["backend"] = json!(account.backend);
     params["model"] = json!("gemini-2.5-flash");
+    params["approvalMode"] = json!("always-ask");
+    params["prefsFile"] = json!(profile.path().join("prefs.json"));
     let _open = rig.post("sidecar.openBot", params);
     rig.tab_call("sidecar.start", json!({})).await.unwrap();
     rig.status("ready").await;
+    let settings = rig
+        .tab_call(
+            "sidecar.command",
+            json!({"command":{"type":"get_settings","paths":["tools.approvalMode"]}}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        settings["response"]["data"]["values"]["tools.approvalMode"],
+        "always-ask"
+    );
     super::set_tab_selection(
         &rig.tab,
         account.id.clone(),

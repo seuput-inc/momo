@@ -9513,6 +9513,27 @@ the task"
         assert_eq!(notice_level("cli_exit_error"), "error");
     }
 
+    #[test]
+    fn bot_open_approval_reaches_each_non_omp_session_spec() {
+        use crate::agent::ProviderCliKind;
+        for backend in [
+            BackendId::ProviderCli(ProviderCliKind::Antigravity),
+            BackendId::ProviderCli(ProviderCliKind::ClaudeCode),
+            BackendId::ProviderCli(ProviderCliKind::Codex),
+            BackendId::DirectApi(DirectApiProvider::Anthropic),
+        ] {
+            for (setting, expected) in [
+                ("always-ask", ApprovalMode::Ask),
+                ("write", ApprovalMode::AutoApprove),
+                ("yolo", ApprovalMode::FullAccess),
+            ] {
+                let mut lane = AgentBackend::new(backend, None, None, None);
+                assert_eq!(lane.set_open_approval_mode(setting), Some(expected));
+                assert_eq!(lane.build_spec("bot", "/bot").approval_mode, expected);
+            }
+        }
+    }
+
     #[tokio::test]
     async fn non_omp_lane_get_and_set_approval_mode_and_tags_notice_backend() {
         let dir = tempfile::tempdir().unwrap();

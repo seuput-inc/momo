@@ -510,7 +510,7 @@ impl AgentControl {
             return json!({ "args": [], "env": {} });
         };
         let scope = serde_json::to_string(&bot.host_mcp).unwrap_or_else(|_| "[]".to_owned());
-        json!({ "args": self.bot_launch(bot, true), "env": { BOT_HOST_MCP_ENV: scope } })
+        json!({ "args": self.bot_launch(bot, true), "env": { BOT_HOST_MCP_ENV: scope }, "approvalMode": bot.chat_approval })
     }
 
     /// The bot `key` names (its name or id).
