@@ -22,7 +22,7 @@ export function Kbd({ shortcut, className }: KbdProps) {
 		<span className={cx("inline-flex shrink-0 items-center gap-1", className)}>
 			{alternatives.map(chord => (
 				<kbd
-					className="inline-flex h-5 min-w-5 items-center justify-center rounded-(--sc-radius-xs) border border-(--sc-border-subtle) bg-(--sc-surface-2) px-1.5 font-(family-name:--sc-font-sans) text-sc-xs leading-none font-medium whitespace-nowrap text-(--sc-text-muted)"
+					className="inline-flex h-5 min-w-5 items-center justify-center rounded-(--sc-radius-xs) border border-(--sc-line) bg-(--sc-surface-elevated) px-1.5 font-(family-name:--sc-font-sans) text-sc-xs leading-none font-medium whitespace-nowrap text-(--sc-text-muted)"
 					key={chord}
 				>
 					{chord}

@@ -34,8 +34,8 @@ export function AstGrepRenderer({ args, result, isError, isPartial, partialResul
 	return (
 		<div className="flex flex-col gap-1.5">
 			<div className="flex items-center gap-1.5 font-mono text-omp-sm">
-				<Braces size={12} className="shrink-0 text-[var(--omp-md-code)]" />
-				<span className="min-w-0 flex-1 truncate text-[var(--omp-text)]" title={pattern || undefined}>
+				<Braces className="size-(--sc-icon-sm) shrink-0 text-[var(--sc-md-code)]" />
+				<span className="min-w-0 flex-1 truncate text-[var(--sc-text)]" title={pattern || undefined}>
 					{pattern.replace(/\s+/g, " ").trim() || t("tools.astgrep.fallback")}
 				</span>
 			</div>
@@ -54,16 +54,18 @@ export function AstGrepRenderer({ args, result, isError, isPartial, partialResul
 			)}
 			{settled && matchCount > 0 && <GroupedMatchList groups={groups} matchCount={matchCount} />}
 			{settled && limitReached && (
-				<div className="text-omp-sm text-[var(--omp-warning)]">{t("tools.astgrep.limitReached")}</div>
+				<div className="text-omp-sm text-[var(--sc-warning)]">{t("tools.astgrep.limitReached")}</div>
 			)}
 			{settled && matchCount === 0 && (
-				<div className="text-omp-sm italic text-[var(--omp-dim)]">{t("tools.astgrep.noMatches")}</div>
+				<div className="text-omp-sm italic text-[var(--sc-text-subtle)]">{t("tools.astgrep.noMatches")}</div>
 			)}
 			{settled && matchCount === 0 && hasParseErrors && (
-				<div className="text-omp-sm text-[var(--omp-warning)]">{t("tools.astgrep.misScoped")}</div>
+				<div className="text-omp-sm text-[var(--sc-warning)]">{t("tools.astgrep.misScoped")}</div>
 			)}
 			{settled && <ParseIssues details={details} />}
-			{isPartial && <div className="text-omp-sm italic text-[var(--omp-dim)]">{t("tools.astgrep.matching")}</div>}
+			{isPartial && (
+				<div className="text-omp-sm italic text-[var(--sc-text-subtle)]">{t("tools.astgrep.matching")}</div>
+			)}
 			{!isPartial && (isError || details == null) && (
 				// Errors, and history without details: the result text as it came.
 				<ToolTextPreview

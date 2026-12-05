@@ -29,7 +29,6 @@ interface ThemeEntry {
 	choice: ThemeSetChoice;
 	preview: ReactNode;
 	label: string;
-	description: string;
 }
 
 export function ThemePickerDialog() {
@@ -53,14 +52,12 @@ export function ThemePickerDialog() {
 					choice: { set: set.id, mode: "system" },
 					preview: <ThemeSetPreview set={set} />,
 					label: t(`themePicker.set.${set.id}.label`),
-					description: t("themePicker.systemDesc"),
 				},
 				...(["light", "dark"] as const).map(mode => ({
 					id: set[mode],
 					choice: { set: set.id, mode },
 					preview: <ThemePreview theme={THEMES[set[mode]]} />,
 					label: t(`themePicker.theme.${set[mode]}.label`),
-					description: t(`themePicker.theme.${set[mode]}.description`),
 				})),
 			]),
 		[t],
@@ -69,7 +66,7 @@ export function ThemePickerDialog() {
 	const filtered = useMemo(() => {
 		const q = query.trim().toLowerCase();
 		if (!q) return entries;
-		return entries.filter(e => e.label.toLowerCase().includes(q) || e.description.toLowerCase().includes(q));
+		return entries.filter(e => e.label.toLowerCase().includes(q));
 	}, [entries, query]);
 
 	useEffect(() => {
@@ -127,7 +124,7 @@ export function ThemePickerDialog() {
 			bodyClassName="p-0"
 		>
 			<div onKeyDown={onKey}>
-				<div className="border-b border-(--sc-divider) p-4">
+				<div className="border-b border-(--sc-line) p-4">
 					<SearchField
 						controlSize="lg"
 						label={t("themePicker.search")}
@@ -167,7 +164,7 @@ export function ThemePickerDialog() {
 						>
 							<span
 								aria-hidden="true"
-								className="flex h-14 w-28 shrink-0 overflow-hidden rounded-(--sc-radius-md) border border-(--sc-border-subtle)"
+								className="flex h-14 w-28 shrink-0 overflow-hidden rounded-(--sc-radius-md) border border-(--sc-line)"
 							>
 								{entry.preview}
 							</span>
@@ -180,9 +177,6 @@ export function ThemePickerDialog() {
 											<span className="sr-only">{t("tabSwitcher.current")}</span>
 										</>
 									)}
-								</span>
-								<span className="block text-sc-sm leading-relaxed text-(--sc-text-muted)">
-									{entry.description}
 								</span>
 							</span>
 						</OptionRow>

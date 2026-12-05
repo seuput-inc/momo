@@ -103,7 +103,7 @@ export function SshAgentRow({ lead, trail }: { lead?: ReactNode; trail?: ReactNo
 				</Banner>
 			)}
 			{status.agent !== "available" && status.keyFiles.length > 0 && windows && (
-				<p className="text-sc-xs text-(--sc-text-muted)">{t("ssh.tools.agent.startWindows")}</p>
+				<p className="text-sc-md text-(--sc-text-muted)">{t("ssh.tools.agent.startWindows")}</p>
 			)}
 			{status.agent !== "none" && status.agentKeys.length === 0 && status.keyFiles.length > 0 && (
 				<Button
@@ -161,11 +161,7 @@ export function SshForwardsPanel({ target }: { target: SshTarget }) {
 		return t(`ssh.tools.status.${status.kind}`);
 	};
 	return (
-		<section
-			aria-label={t("ssh.tools.forwards")}
-			className="mt-4 border-t border-(--sc-divider) pt-3"
-			data-ssh-forwards
-		>
+		<section aria-label={t("ssh.tools.forwards")} className="mt-4 border-t border-(--sc-line) pt-3" data-ssh-forwards>
 			<div className="mb-2 flex items-center gap-2">
 				<h4 className="flex min-w-0 flex-1 items-center gap-1.5 text-sc-sm font-semibold text-(--sc-text)">
 					<ArrowRightLeft aria-hidden className="size-(--sc-icon-sm)" />
@@ -236,7 +232,7 @@ export function SshForwardsPanel({ target }: { target: SshTarget }) {
 										size="sm"
 									/>
 								</div>
-								{error && <p className="text-sc-xs break-words text-(--sc-text-muted)">{error}</p>}
+								{error && <p className="text-sc-md break-words text-(--sc-text-muted)">{error}</p>}
 								{status.kind === "hostKeyChanged" && (
 									<Banner
 										actions={
@@ -300,11 +296,11 @@ export function SshForwardsPanel({ target }: { target: SshTarget }) {
 			{watch && (
 				<div className="mt-2" data-ssh-ports>
 					{watch.error ? (
-						<p className="text-sc-xs text-(--sc-danger)">{watch.error}</p>
+						<p className="text-sc-md text-(--sc-danger)">{watch.error}</p>
 					) : watch.loading ? (
-						<p className="text-sc-xs text-(--sc-text-muted)">{t("ssh.tools.ports.loading")}</p>
+						<p className="text-sc-md text-(--sc-text-muted)">{t("ssh.tools.ports.loading")}</p>
 					) : watch.ports.length === 0 ? (
-						<p className="text-sc-xs text-(--sc-text-muted)">{t("ssh.tools.ports.none")}</p>
+						<p className="text-sc-md text-(--sc-text-muted)">{t("ssh.tools.ports.none")}</p>
 					) : (
 						<ul aria-label={t("ssh.tools.ports")} className="flex flex-wrap gap-1.5">
 							{watch.ports.map(open => {

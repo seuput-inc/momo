@@ -234,14 +234,8 @@ export function KeyboardSection({ query }: { query: string }) {
 				)}
 			</div>
 			{groups.length === 0 && <EmptyState icon={<Keyboard />} size="sm" title={t("hotkeys.empty")} />}
-			{groups.map((group, index) => (
-				<SettingsSection
-					// The how-to rides the first group's title (i) instead of standing alone above the page.
-					description={index === 0 ? t("hotkeys.description") : undefined}
-					id={`keyboard-${group.id}`}
-					key={group.id}
-					title={t(group.titleKey)}
-				>
+			{groups.map((group, _index) => (
+				<SettingsSection id={`keyboard-${group.id}`} key={group.id} title={t(group.titleKey)}>
 					{group.rows.map(row => {
 						const actionId = row.actionId;
 						const hasOverride = actionId ? overrides[actionId] !== undefined : false;
@@ -349,7 +343,7 @@ export function KeyboardSection({ query }: { query: string }) {
 			))}
 			<ConfirmDialog
 				confirmLabel={t("hotkeys.remap.resetAll")}
-				message={t("hotkeys.remap.resetAllConfirm")}
+				consequence={t("hotkeys.remap.resetAllConfirm")}
 				onCancel={() => setConfirmingResetAll(false)}
 				onConfirm={confirmResetAll}
 				open={confirmingResetAll}

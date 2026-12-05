@@ -337,7 +337,7 @@ export function FileChangePlaceholder(props: ToolRendererProps) {
 		<div aria-hidden className="flex flex-col gap-2" data-file-change-placeholder="">
 			<span className="h-5" />
 			{text ? (
-				<div className="omp-skeleton max-h-72 overflow-hidden rounded-(--sc-radius-lg) border border-(--sc-code-border)">
+				<div className="omp-skeleton max-h-72 overflow-hidden rounded-(--sc-radius-lg) border border-(--sc-line)">
 					<pre className="py-1 ps-[calc(5ch+0.75rem)] pe-2 font-mono text-sc-xs leading-(--sc-leading-normal) whitespace-pre-wrap break-words text-transparent [overflow-wrap:anywhere]">
 						{text}
 					</pre>

@@ -8,7 +8,6 @@
  * The first run after the update only previews: its list shows here, and only once this section showed it does the
  * runner start deleting (`cleanupPreviewSeen`). A deletion is real; nothing is saved (`disk/cleanup-runner.ts`).
  */
-import { Broom } from "lucide-react";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import {
 	AUTO_CLEANUP_MAX_DAYS,
@@ -25,7 +24,7 @@ import { useT } from "../../lib/i18n";
 import { isImeKeyEvent } from "../../lib/ime";
 import { useTimeAgo } from "../../lib/now-tick";
 import { toastError } from "../../stores/toast";
-import { Badge, Button, InlineNotice, Input, Select, StatusDot } from "../common";
+import { Badge, Button, Input, Select, StatusDot } from "../common";
 import { SettingsAdvanced, SettingsRow, SettingsSwitchRow } from "./SettingsLayout";
 
 type Translate = ReturnType<typeof useT>;
@@ -93,7 +92,7 @@ function RuleRows({
 			{row("unchanged", t("autoCleanup.rule.unchangedDesc"))}
 			{row("inactive", t("autoCleanup.rule.inactiveDesc", { count: rules.inactive.afterDays }))}
 			{rules.inactive.enabled && (
-				<div className="updates-card-inset px-3.5 py-1 pl-7" data-auto-cleanup-inactive-days>
+				<div className="py-1" data-auto-cleanup-inactive-days>
 					<SettingsRow
 						control={
 							<Input
@@ -127,8 +126,8 @@ function PreviewNotice({ run }: { run: AutoCleanupRun }) {
 	const rows = run.rows.filter(row => row.outcome === "would-remove");
 	return (
 		<div className="flex flex-col gap-1">
-			<InlineNotice title={t("autoCleanup.preview.title")} tone="info" />
-			<div className="flex flex-col gap-1 px-1 text-sc-xs text-(--sc-text-secondary)" data-auto-cleanup-preview>
+			<p className="text-sc-sm font-medium">{t("autoCleanup.preview.title")}</p>
+			<div className="flex flex-col gap-1 text-sc-xs text-(--sc-text-secondary)" data-auto-cleanup-preview>
 				<p>{t(rows.length > 0 ? "autoCleanup.preview.detail" : "autoCleanup.preview.none")}</p>
 				{rows.length > 0 && (
 					<ul className="flex flex-col">
@@ -254,28 +253,16 @@ export function AutoCleanupSection() {
 	}
 	const setRules = (rules: AutoCleanupRules) => void act({ kind: "cleanupRules", rules });
 	return (
-		<div className="divide-y divide-(--sc-divider) scroll-mt-4" id="setting-auto-cleanup">
-			{/* Compact status header bar: aligned broom icon + title + on/off dot + Run rules now on line 1, run details cleanly beneath. */}
-			<div className="bg-(--sc-surface-1) px-3.5 py-2">
-				<div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
-					<div className="flex min-w-0 flex-1 items-center gap-2">
-						<span
-							aria-hidden
-							className="flex size-(--sc-icon-lg) shrink-0 items-center justify-center text-(--sc-text-muted) [&>svg]:size-(--sc-icon-md)"
-						>
-							<Broom />
-						</span>
-						<h4 className="shrink-0 text-sc-md font-medium text-(--sc-text)">{t("autoCleanup.title")}</h4>
-						<span className="inline-flex shrink-0 items-center text-sc-xs text-(--sc-text-muted)">
-							<StatusDot
-								label={on ? t("autoCleanup.on") : t("autoCleanup.off")}
-								tone={on ? "success" : "neutral"}
-							/>
-						</span>
-					</div>
-					{on && (
+		<div className="divide-y divide-(--sc-line) scroll-mt-4" id="setting-auto-cleanup">
+			<SettingsRow
+				label={t("autoCleanup.title")}
+				compactControl
+				status={
+					<StatusDot label={on ? t("autoCleanup.on") : t("autoCleanup.off")} tone={on ? "success" : "neutral"} />
+				}
+				control={
+					on && (
 						<Button
-							className="shrink-0"
 							data-auto-cleanup-run-now
 							disabled={busy || report.running}
 							onClick={() => void act({ kind: "cleanupRunNow" })}
@@ -284,77 +271,67 @@ export function AutoCleanupSection() {
 						>
 							{report.running || busy ? t("autoCleanup.runningButton") : t("autoCleanup.runNow")}
 						</Button>
-					)}
-				</div>
-				{details.length > 0 && (
-					<p
-						className="mt-0.5 text-sc-xs tabular-nums break-keep text-(--sc-text-muted)"
-						data-auto-cleanup-status
-						data-settings-row-detail=""
-					>
-						{details.join(" · ")}
-					</p>
-				)}
-			</div>
-			{preview && (
-				<div className="px-3.5 py-2">
-					<PreviewNotice run={preview} />
-				</div>
-			)}
+					)
+				}
+				footer={
+					<div className="space-y-1 text-sc-xs text-(--sc-text-muted)">
+						{details.length > 0 && <p data-auto-cleanup-status>{details.join(" · ")}</p>}
+						{preview && <PreviewNotice run={preview} />}
+					</div>
+				}
+			/>
 			<RuleRows disabled={busy} onChange={setRules} prefix="auto-cleanup" rules={report.rules} />
-			<div className="px-3.5 py-1.5">
-				<div className="updates-card-inset">
-					<SettingsAdvanced label={t("autoCleanup.advanced")}>
-						<p className="text-sc-xs text-(--sc-text-muted)">{t("autoCleanup.advancedDesc")}</p>
-						<SettingsSwitchRow
-							checked={report.rules.automationRuns.enabled}
-							description={t("autoCleanup.rule.automationRunsDesc")}
-							disabled={busy}
-							id="auto-cleanup-automationRuns"
-							label={t("autoCleanup.rule.automationRuns")}
-							onCheckedChange={enabled => setRules({ ...report.rules, automationRuns: { enabled } })}
-							tipOnly
-						/>
-						<SettingsSwitchRow
-							checked={report.rules.orchestrationWorkers.enabled}
-							description={t("autoCleanup.rule.orchestrationWorkersDesc")}
-							disabled={busy}
-							id="auto-cleanup-orchestrationWorkers"
-							label={t("autoCleanup.rule.orchestrationWorkers")}
-							onCheckedChange={enabled => setRules({ ...report.rules, orchestrationWorkers: { enabled } })}
-							tipOnly
-						/>
-						<SettingsSwitchRow
-							checked={report.rules.keepWhen === "any-local-files"}
-							description={t("autoCleanup.keepIgnoredDesc")}
-							disabled={busy}
-							id="auto-cleanup-keepIgnored"
-							label={t("autoCleanup.keepIgnored")}
-							onCheckedChange={keep =>
-								setRules({ ...report.rules, keepWhen: keep ? "any-local-files" : "uncommitted" })
-							}
-							tipOnly
-						/>
-						{report.knownProjects.length > 0 && (
-							<div className="flex flex-col" data-auto-cleanup-projects>
-								<p className="pt-1 text-sc-xs font-medium text-(--sc-text-secondary)">
-									{t("autoCleanup.projects")}
-								</p>
-								{report.knownProjects.map(project => (
-									<ProjectRow
-										disabled={busy}
-										key={project.path}
-										onChange={policy => void act({ kind: "cleanupProject", repo: project.path, policy })}
-										policy={report.projects[project.path]}
-										project={project}
-										rules={report.rules}
-									/>
-								))}
-							</div>
-						)}
-					</SettingsAdvanced>
-				</div>
-				<p className="mt-1 text-sc-xs text-(--sc-text-muted)" data-auto-cleanup-branch-note>
+			<div className="py-1.5">
+				<SettingsAdvanced label={t("autoCleanup.advanced")}>
+					<p className="text-sc-md text-(--sc-text-muted)">{t("autoCleanup.advancedDesc")}</p>
+					<SettingsSwitchRow
+						checked={report.rules.automationRuns.enabled}
+						description={t("autoCleanup.rule.automationRunsDesc")}
+						disabled={busy}
+						id="auto-cleanup-automationRuns"
+						label={t("autoCleanup.rule.automationRuns")}
+						onCheckedChange={enabled => setRules({ ...report.rules, automationRuns: { enabled } })}
+						tipOnly
+					/>
+					<SettingsSwitchRow
+						checked={report.rules.orchestrationWorkers.enabled}
+						description={t("autoCleanup.rule.orchestrationWorkersDesc")}
+						disabled={busy}
+						id="auto-cleanup-orchestrationWorkers"
+						label={t("autoCleanup.rule.orchestrationWorkers")}
+						onCheckedChange={enabled => setRules({ ...report.rules, orchestrationWorkers: { enabled } })}
+						tipOnly
+					/>
+					<SettingsSwitchRow
+						checked={report.rules.keepWhen === "any-local-files"}
+						description={t("autoCleanup.keepIgnoredDesc")}
+						disabled={busy}
+						id="auto-cleanup-keepIgnored"
+						label={t("autoCleanup.keepIgnored")}
+						onCheckedChange={keep =>
+							setRules({ ...report.rules, keepWhen: keep ? "any-local-files" : "uncommitted" })
+						}
+						tipOnly
+					/>
+					{report.knownProjects.length > 0 && (
+						<div className="flex flex-col" data-auto-cleanup-projects>
+							<p className="pt-1 text-sc-md font-medium text-(--sc-text-secondary)">
+								{t("autoCleanup.projects")}
+							</p>
+							{report.knownProjects.map(project => (
+								<ProjectRow
+									disabled={busy}
+									key={project.path}
+									onChange={policy => void act({ kind: "cleanupProject", repo: project.path, policy })}
+									policy={report.projects[project.path]}
+									project={project}
+									rules={report.rules}
+								/>
+							))}
+						</div>
+					)}
+				</SettingsAdvanced>
+				<p className="mt-1 text-sc-md text-(--sc-text-muted)" data-auto-cleanup-branch-note>
 					{t("autoCleanup.branchNote")}
 				</p>
 			</div>

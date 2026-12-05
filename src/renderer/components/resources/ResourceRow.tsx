@@ -136,7 +136,7 @@ export function ResourceRow({
 			{share !== undefined && (
 				<div
 					aria-hidden
-					className="mb-0.5 h-0.5 rounded-full bg-(--sc-surface-2)"
+					className="mb-0.5 h-0.5 rounded-full bg-(--sc-surface-elevated)"
 					style={{ marginLeft: depth * INDENT_PX }}
 				>
 					<div

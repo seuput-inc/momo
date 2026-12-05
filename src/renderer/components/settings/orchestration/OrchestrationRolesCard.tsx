@@ -7,7 +7,8 @@ import {
 	type OrchestrationRoleKey,
 } from "../../../../shared/orchestration";
 import { useT } from "../../../lib/i18n";
-import { Banner, Button, Card } from "../../common";
+import { Banner, Button } from "../../common";
+import { SettingRow } from "../../common/SettingRow";
 import { AccountModelSelect } from "../accounts/AccountModelSelect";
 import { useSettingsNavigate } from "../settings-navigation";
 import { RoleEffortChoice } from "./RoleEffortChoice";
@@ -55,47 +56,42 @@ export function OrchestrationRolesCard({
 	}
 
 	return (
-		<Card data-orchestration-roles="true" className="divide-y divide-(--sc-divider)" padding="none" radius="lg">
+		<div data-orchestration-roles="true" className="divide-y divide-(--sc-line)">
 			{ASSIGNABLE_ROLES.map(role => (
-				<div
-					className="flex flex-wrap items-center justify-between gap-3 px-3.5 py-3"
-					data-orchestration-role={role}
+				<SettingRow
 					key={role}
-				>
-					<div className="min-w-0 flex-1 basis-56">
-						<div className="text-sc-md font-medium text-(--sc-text)">{t(`orchestration.role.${role}.title`)}</div>
-						<p className="mt-0.5 text-sc-xs break-keep text-(--sc-text-muted)">
-							{t(`orchestration.role.${role}.desc`)}
-						</p>
-					</div>
-					<div className="w-full shrink-0 sm:w-72">
-						<AccountModelSelect
-							accounts={activeAccounts}
-							allowEmpty
-							ariaLabel={t(`orchestration.role.${role}.title`)}
-							disabled={saving}
-							emptyLabel={t("orchestration.role.inheritCoordinator")}
-							onChange={ref => void onChangeRole(role, ref)}
-							placeholder={t("orchestration.role.chooseModel")}
-							value={config[role] ?? null}
-						/>
-						<RoleEffortChoice
-							accounts={activeAccounts}
-							disabled={saving}
-							label={t(`orchestration.role.${role}.title`)}
-							onChange={ref => void onChangeRole(role, ref)}
-							value={config[role] ?? null}
-						/>
-						<RoleSpeedChoice
-							accounts={activeAccounts}
-							disabled={saving}
-							label={t(`orchestration.role.${role}.title`)}
-							onChange={ref => void onChangeRole(role, ref)}
-							value={config[role] ?? null}
-						/>
-					</div>
-				</div>
+					className="py-1"
+					label={t(`orchestration.role.${role}.title`)}
+					control={
+						<div data-orchestration-role={role}>
+							<AccountModelSelect
+								accounts={activeAccounts}
+								allowEmpty
+								ariaLabel={t(`orchestration.role.${role}.title`)}
+								disabled={saving}
+								emptyLabel={t("orchestration.role.inheritCoordinator")}
+								onChange={ref => void onChangeRole(role, ref)}
+								placeholder={t("orchestration.role.chooseModel")}
+								value={config[role] ?? null}
+							/>
+							<RoleEffortChoice
+								accounts={activeAccounts}
+								disabled={saving}
+								label={t(`orchestration.role.${role}.title`)}
+								onChange={ref => void onChangeRole(role, ref)}
+								value={config[role] ?? null}
+							/>
+							<RoleSpeedChoice
+								accounts={activeAccounts}
+								disabled={saving}
+								label={t(`orchestration.role.${role}.title`)}
+								onChange={ref => void onChangeRole(role, ref)}
+								value={config[role] ?? null}
+							/>
+						</div>
+					}
+				/>
 			))}
-		</Card>
+		</div>
 	);
 }

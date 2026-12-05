@@ -22,7 +22,7 @@ export function RunLog({ run, device }: { run: ScheduleRun; device: string | und
 	}, [run.id, run.status, device]);
 	return (
 		<div
-			className="mb-2 max-h-80 overflow-auto rounded-(--sc-radius-md) bg-(--sc-surface-2) p-2 font-mono text-sc-xs whitespace-pre-wrap"
+			className="mb-2 max-h-80 overflow-auto rounded-(--sc-radius-md) bg-(--sc-surface-elevated) p-2 font-mono text-sc-xs whitespace-pre-wrap"
 			data-schedule-log
 		>
 			{log === null ? (

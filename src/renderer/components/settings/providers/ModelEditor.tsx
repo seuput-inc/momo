@@ -139,7 +139,7 @@ function ModelEditor({ model, readonly, disabled, onUpdate, onRemove, canRemove,
 			</div>
 
 			{expanded && (
-				<div className="space-y-4 border-t border-(--sc-border-subtle) px-3 py-3">
+				<div className="space-y-4 border-t border-(--sc-line) px-3 py-3">
 					<div className="grid grid-cols-2 gap-3">
 						<Select
 							controlSize="sm"

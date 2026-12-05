@@ -1,11 +1,3 @@
-/**
- * Settings › General › Window › the Preview's home page and search engine (Orca's browser home page and default
- * search engine settings, `settings/browser/BrowserHomePageSetting.tsx`, `BrowserSearchEngineSetting.tsx`, MIT;
- * no Kagi, the owner's decision of 1 Dec 2026). The home page opens in each new Preview tab and leads the start
- * page; the engine searches what the address field does not read as an address. A field saves on Enter or when it
- * loses focus, only a value main would keep (`shared/preview-search.ts`), so a bad one stays a red field, never a pref.
- */
-import { House, Search, UserRound } from "lucide-react";
 import { lazy, Suspense, useEffect, useId, useState } from "react";
 import { previewAddress } from "../../../shared/preview";
 import {
@@ -70,9 +62,7 @@ export function PreviewHomePageRow() {
 					value={draft}
 				/>
 			}
-			description={t("settings.gui.previewHomeDesc")}
 			htmlFor={id}
-			icon={<House />}
 			id="setting-gui-previewHomePage"
 			label={t("settings.gui.previewHome")}
 		/>
@@ -118,7 +108,6 @@ export function PreviewSearchRow() {
 					value={engine}
 				/>
 			}
-			description={t("settings.gui.previewSearchDesc")}
 			footer={
 				engine === "custom" && (
 					<div className="pt-1">
@@ -147,7 +136,6 @@ export function PreviewSearchRow() {
 				)
 			}
 			htmlFor={id}
-			icon={<Search />}
 			id="setting-gui-previewSearch"
 			label={t("settings.gui.previewSearch")}
 		/>
@@ -174,8 +162,6 @@ export function PreviewProfilesRow() {
 						{t("settings.gui.previewProfilesManage")}
 					</Button>
 				}
-				description={t("settings.gui.previewProfilesDesc")}
-				icon={<UserRound />}
 				id="setting-gui-previewProfiles"
 				label={t("settings.gui.previewProfiles")}
 			/>

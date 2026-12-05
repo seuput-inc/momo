@@ -527,7 +527,7 @@ export function ModelValueSelect({
 					"flex items-center gap-1.5 text-left transition-colors duration-(--sc-duration-instant) disabled:cursor-not-allowed disabled:opacity-50",
 					compact
 						? "h-(--sc-control-sm) max-w-56 rounded-(--sc-radius-sm) px-2 text-sc-sm hover:bg-(--sc-hover) [&>svg]:shrink-0"
-						: "h-(--sc-control-md) w-full rounded-(--sc-radius-md) border border-(--sc-border) bg-(--sc-field) px-2.5 text-sc-md hover:border-(--sc-border-strong)",
+						: "h-(--sc-control-md) w-full rounded-(--sc-radius-md) border border-(--sc-line-strong) bg-(--sc-surface-input) px-2.5 text-sc-md hover:border-(--sc-line-strong)",
 				)}
 				data-notice={notice !== undefined ? "" : undefined}
 				disabled={disabled}
@@ -555,12 +555,12 @@ export function ModelValueSelect({
 				placement !== null &&
 				portal(
 					<div
-						className="fixed z-(--sc-z-popover) flex flex-col overflow-hidden rounded-(--sc-radius-lg) border border-(--sc-border-subtle) bg-(--sc-elevated) shadow-(--sc-shadow-md)"
+						className="fixed z-(--sc-z-popover) flex flex-col overflow-hidden rounded-(--sc-radius-lg) border border-(--sc-line) bg-(--sc-surface-popover) shadow-(--sc-shadow-md)"
 						onKeyDown={onListKeyDown}
 						ref={panelRef}
 						style={{ top: placement.top, left: placement.left, width: PANEL_WIDTH, maxHeight: PANEL_MAX_HEIGHT }}
 					>
-						<div className="flex items-center gap-2 border-b border-(--sc-divider) px-2.5 py-2">
+						<div className="flex items-center gap-2 border-b border-(--sc-line) px-2.5 py-2">
 							<Search aria-hidden className="size-(--sc-icon-sm) shrink-0 text-(--sc-text-muted)" />
 							<input
 								aria-label={t("modelValue.searchAria", { noun })}
@@ -574,7 +574,7 @@ export function ModelValueSelect({
 						</div>
 						{notice !== undefined && (
 							<p
-								className="border-b border-(--sc-divider) px-2.5 py-1.5 text-sc-xs text-(--sc-warning)"
+								className="border-b border-(--sc-line) px-2.5 py-1.5 text-sc-md text-(--sc-warning)"
 								data-model-value-notice
 							>
 								{notice}
@@ -639,7 +639,7 @@ export function ModelValueSelect({
 									{value !== "" && clearable && (
 										<OptionRow
 											active={false}
-											className={cx(ROW_CLASS, "mt-0.5 rounded-t-none border-t border-(--sc-divider)")}
+											className={cx(ROW_CLASS, "mt-0.5 rounded-t-none border-t border-(--sc-line)")}
 											onClick={() => choose("")}
 											size="sm"
 										>

@@ -36,7 +36,7 @@ export function RemoteBotChats({ bot, selectionOf }: { bot: Bot; selectionOf: Ro
 				key={session.path}
 				buttonProps={{ "data-roving-item": `device-session:${bot.device}:${session.path}`, tabIndex: -1 }}
 				className="omp-sidebar-session-row"
-				leading={home ? <House aria-hidden className="size-4 text-(--sc-accent)" /> : undefined}
+				leading={home ? <House aria-hidden className="size-(--sc-icon-md) text-(--sc-accent)" /> : undefined}
 				meta={<TimeAgo className="text-(--sc-text-subtle)" iso={session.modified} />}
 				onClick={() => void openBotChat(bot, session.path, undefined, session.cwd).catch(() => {})}
 				rowProps={{ "data-active": active, "data-current": (active && current) || undefined }}

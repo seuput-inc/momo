@@ -4,7 +4,7 @@
  * unified scale (see the SURFACE POLICY block in src/renderer/styles/global.css).
  *
  * Errors:
- *  - static content fill: `bg-(--omp-bg-primary|secondary|tertiary)` or the
+ *  - static content fill: `bg-(--sc-surface-canvas|secondary|tertiary)` or the
  *    `bg-[var(--omp-bg-*)]` form WITHOUT an interaction variant prefix
  *    (hover:/focus:/group-hover:/…). Content surfaces are transparent; only
  *    the canvas, chrome tokens, floating overlays, states, and semantic
@@ -53,6 +53,7 @@
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { extname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+import ts from "@typescript/typescript6";
 import { rawControlViolations } from "./lint-controls.mjs";
 import { compareToAllowList, findDuplicateRules, readAllowList, readSides } from "./lint-duplicate-rules.mjs";
 import { findImeViolations } from "./lint-ime.mjs";
@@ -81,26 +82,98 @@ const RAW_PX = /\btext-\[(\d+(?:\.\d+)?)px\]/g;
  * The `.ts`/`.tsx` files under `dir` outside `styles/`: all of them, or with `--only` the named ones.
  * @returns {string[]}
  */
-function collect(dir) {
+function collect(dir, includeStyles = false) {
+	const accepted = file => EXTENSIONS.has(extname(file)) || (includeStyles && extname(file) === ".css");
 	if (only)
 		return only.filter(
 			file =>
 				file.startsWith(dir + sep) &&
-				EXTENSIONS.has(extname(file)) &&
-				!relative(dir, file).split(sep).includes("styles") &&
+				accepted(file) &&
+				(includeStyles || !relative(dir, file).split(sep).includes("styles")) &&
 				existsSync(file),
 		);
 	const out = [];
 	for (const entry of readdirSync(dir)) {
-		if (entry === "styles" || entry === "node_modules") continue;
+		if ((!includeStyles && entry === "styles") || entry === "node_modules") continue;
 		const full = join(dir, entry);
-		if (statSync(full).isDirectory()) out.push(...collect(full));
-		else if (EXTENSIONS.has(full.slice(full.lastIndexOf(".")))) out.push(full);
+		if (statSync(full).isDirectory()) out.push(...collect(full, includeStyles));
+		else if (accepted(full)) out.push(full);
 	}
 	return out;
 }
 
 const violations = [];
+const workspace =
+	/^(?:components\/(?:layout|chat|common|autopilot|panels|resources|stats|tools\/renderers)\/|lib\/markdown\.tsx$)/;
+const retiredRole =
+	/--sc-(?:bg|surface-[123]|elevated|field|divider|border(?:-subtle|-strong)?|(?:code|dialog|composer|inline-code)-border(?:-focus)?|sidebar-section-divider|sidebar-row-selected|composer-bg|code-bg)(?![\w-])/;
+const rawRadius = /\brounded-(?:sm|md|lg|xl|2xl|\[)/;
+// The remaining consumers outside the workspace. Removing one lowers the allowance in the same change.
+const legacyDeclaration = {
+	"styles/global.css": /^(?:(?:accent|success|error)(?:-dim)?|warning)$/,
+};
+
+for (const file of collect(ROOT, true)) {
+	const rel = relative(ROOT, file).split(sep).join("/");
+	if (/\.test\.[cm]?[jt]sx?$/.test(rel)) continue;
+	const source = readFileSync(file, "utf8");
+	const scoped = workspace.test(rel) || rel === "components/settings/accounts/AccountCard.tsx";
+	if (rel.endsWith(".css")) {
+		const seen = new Set();
+		for (const match of source.matchAll(/--omp-([a-z0-9-]+)\s*:/g)) {
+			const name = match[1];
+			if (!legacyDeclaration[rel]?.test(name) || seen.has(name)) {
+				const line = source.slice(0, match.index).split("\n").length;
+				violations.push(`${rel}:${line}  new legacy CSS declaration --omp-${name}`);
+			}
+			seen.add(name);
+		}
+	}
+	let legacy = 0;
+	for (const [index, line] of source.split("\n").entries()) {
+		if (retiredRole.test(line)) violations.push(`${rel}:${index + 1}  retired surface token`);
+		if (line.includes("(--omp-")) legacy++;
+		if (scoped && rawRadius.test(line)) violations.push(`${rel}:${index + 1}  use a radius token`);
+	}
+	if (legacy > 0) violations.push(`${rel}  legacy color or geometry reference (${legacy})`);
+	if (!file.endsWith(".tsx") || !((scoped && /\bsize\s*=/.test(source)) || source.includes("<PageLayout"))) continue;
+	const tree = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, false, ts.ScriptKind.TSX);
+	const icons = new Set(["Icon", "Glyph", "HeadIcon", "StatusIcon", "LeadingIcon"]);
+	for (const stmt of tree.statements) {
+		if (!ts.isImportDeclaration(stmt) || stmt.moduleSpecifier.text !== "lucide-react") continue;
+		const bindings = stmt.importClause?.namedBindings;
+		if (bindings && ts.isNamedImports(bindings)) for (const item of bindings.elements) icons.add(item.name.text);
+	}
+	function visit(node) {
+		if (
+			(ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) &&
+			node.tagName.getText(tree) === "PageLayout" &&
+			node.attributes.properties.some(prop => ts.isJsxAttribute(prop) && prop.name.getText(tree) === "description")
+		)
+			violations.push(
+				`${rel}:${tree.getLineAndCharacterOfPosition(node.getStart(tree)).line + 1}  page headers have no description slot`,
+			);
+		if (
+			scoped &&
+			(ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) &&
+			icons.has(node.tagName.getText(tree))
+		) {
+			for (const prop of node.attributes.properties) {
+				if (!ts.isJsxAttribute(prop) || prop.name.getText(tree) !== "size" || !prop.initializer) continue;
+				const value = prop.initializer;
+				if (
+					(ts.isJsxExpression(value) && value.expression && ts.isNumericLiteral(value.expression)) ||
+					(ts.isStringLiteral(value) && /^\d+(?:\.\d+)?$/.test(value.text))
+				) {
+					const { line } = tree.getLineAndCharacterOfPosition(prop.getStart(tree));
+					violations.push(`${rel}:${line + 1}  use an icon scale token`);
+				}
+			}
+		}
+		ts.forEachChild(node, visit);
+	}
+	visit(tree);
+}
 for (const file of collect(ROOT)) {
 	const rel = relative(ROOT, file);
 	const lines = readFileSync(file, "utf8").split("\n");

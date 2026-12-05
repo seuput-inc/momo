@@ -38,7 +38,7 @@ export function ModelUsage({ stats }: { stats: SessionStats }) {
 			<SectionLabel className="mb-3" size="title">
 				<span id="insights-model-usage">{t("modelUsage.title")}</span>
 			</SectionLabel>
-			<Card as="ul" className="divide-y divide-(--sc-divider)" data-model-usage padding="none" radius="lg">
+			<Card as="ul" className="divide-y divide-(--sc-line)" data-model-usage padding="none" radius="lg">
 				{rows.map(row => {
 					// The role leads: one model often serves the main agent and its subagents, and two rows
 					// that read alike differ only in who ran on it.

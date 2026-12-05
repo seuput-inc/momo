@@ -83,7 +83,7 @@ function FeatureTipBody({ id, onDone }: { id: FeatureTipId; onDone: () => void }
 
 	const title = t(`tip.${id}.title`);
 	return (
-		<div className="shrink-0 border-b border-(--sc-divider) px-(--omp-column-pad) py-2">
+		<div className="shrink-0 border-b border-(--sc-line) px-(--sc-column-pad) py-2">
 			<Banner
 				actions={
 					<Button
@@ -100,7 +100,7 @@ function FeatureTipBody({ id, onDone }: { id: FeatureTipId; onDone: () => void }
 					</Button>
 				}
 				aria-label={title}
-				className="mx-auto max-w-(--omp-column-reading)"
+				className="mx-auto max-w-(--sc-column-reading)"
 				compact
 				data-feature-tip={id}
 				onBlur={event => {

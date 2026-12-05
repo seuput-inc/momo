@@ -8,26 +8,7 @@
  * (Advanced only) reveals where a configured value comes from.
  */
 
-import {
-	Brain,
-	Check,
-	ChevronRight,
-	Eye,
-	EyeOff,
-	KeyRound,
-	Lightbulb,
-	ListPlus,
-	type LucideIcon,
-	MessageSquarePlus,
-	OctagonX,
-	RotateCw,
-	ScrollText,
-	ShieldCheck,
-	ShieldQuestion,
-	Shrink,
-	Target,
-	Workflow,
-} from "lucide-react";
+import { Check, ChevronRight, Eye, EyeOff } from "lucide-react";
 import { type ReactNode, useCallback, useEffect, useId, useRef, useState } from "react";
 import type { SettingEntry, SettingProvenance } from "../../../shared/rpc-types";
 import { useLang, useT } from "../../lib/i18n";
@@ -60,26 +41,6 @@ const COMMON_SHELLS: readonly ModelValueGroup[] = [
 		].map(path => ({ value: path })),
 	},
 ];
-
-/**
- * The glyph a curated row wears, so it lines up with the GUI rows of its group (icon + label + control). Raw stock
- * rows under Advanced have none: none of them do.
- */
-const CURATED_ICONS: Readonly<Record<string, LucideIcon>> = {
-	steeringMode: MessageSquarePlus,
-	followUpMode: ListPlus,
-	interruptMode: OctagonX,
-	"compaction.enabled": Shrink,
-	"tui.renderMermaid": Workflow,
-	defaultThinkingLevel: Brain,
-	"retry.maxRetries": RotateCw,
-	"tools.approvalMode": ShieldCheck,
-	"tools.approval": ShieldQuestion,
-	"secrets.enabled": KeyRound,
-	"goal.enabled": Target,
-	"ttsr.enabled": ScrollText,
-	"advisor.enabled": Lightbulb,
-};
 
 function SettingStatus({ dirty, saving, saved }: { dirty: boolean; saving: boolean; saved: boolean }) {
 	const t = useT();
@@ -311,7 +272,7 @@ function SchemaSettingRow({
 		<>
 			{action && <div className="mt-1.5">{action}</div>}
 			{entry.note === "native" && (
-				<p className="mt-1 text-sc-xs text-(--sc-text-muted)">{t("settings.note.native")}</p>
+				<p className="mt-1 text-sc-md text-(--sc-text-muted)">{t("settings.note.native")}</p>
 			)}
 			{entry.default === undefined && value !== undefined && (
 				<div className="mt-1">
@@ -321,7 +282,7 @@ function SchemaSettingRow({
 				</div>
 			)}
 			{error && (
-				<p className="mt-1 text-sc-xs text-(--sc-danger)" role="alert">
+				<p className="mt-1 text-sc-md text-(--sc-danger)" role="alert">
 					{error}
 				</p>
 			)}
@@ -330,7 +291,7 @@ function SchemaSettingRow({
 					<summary className="flex min-h-(--sc-control-sm) w-fit max-w-full cursor-pointer list-none items-center gap-1 rounded-(--sc-radius-sm) select-none hover:text-(--sc-text) focus-visible:outline-(length:--sc-focus-width) focus-visible:outline-(--sc-focus-ring) [&::-webkit-details-marker]:hidden">
 						<ChevronRight
 							aria-hidden
-							className="omp-disclosure-chevron size-3 shrink-0 group-open/source:rotate-90"
+							className="omp-disclosure-chevron size-(--sc-icon-sm) shrink-0 group-open/source:rotate-90"
 						/>
 						<span className="min-w-0">
 							{t("settings.source.label")}:{" "}
@@ -360,8 +321,6 @@ function SchemaSettingRow({
 			)}
 		</>
 	);
-	const CuratedIcon = CURATED_ICONS[entry.path];
-	const icon = CuratedIcon ? <CuratedIcon /> : undefined;
 
 	// Boolean settings write immediately; the switch position is the feedback.
 	if (entry.type === "boolean") {
@@ -373,7 +332,6 @@ function SchemaSettingRow({
 				description={description}
 				disabled={saving}
 				footer={footer}
-				icon={icon}
 				id={rowId}
 				label={rowLabel}
 				onCheckedChange={next => void commit(next)}
@@ -518,7 +476,7 @@ function SchemaSettingRow({
 			);
 		}
 		return (
-			<SettingsRow badge={badge} description={description} footer={footer} icon={icon} id={rowId} label={rowLabel}>
+			<SettingsRow badge={badge} description={description} footer={footer} id={rowId} label={rowLabel}>
 				{editor}
 			</SettingsRow>
 		);
@@ -636,7 +594,6 @@ function SchemaSettingRow({
 			badge={badge}
 			control={control}
 			description={description}
-			icon={icon}
 			footer={footer}
 			htmlFor={controlId}
 			id={rowId}

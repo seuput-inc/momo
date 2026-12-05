@@ -242,17 +242,17 @@ export function SessionHeadLabel({ head, worktree }: { head: SessionHead; worktr
 }
 
 /**
- * The picture a session row leads with, spanning its two lines, `--omp-session-pic` square (sidebar.css, from the
+ * The picture a session row leads with, spanning its two lines, `--sc-session-pic` square (sidebar.css, from the
  * row's density); a chat (no repository) shows its glyph.
  */
 export function SessionRowArtwork({ target }: { target: SessionRowTarget | null }) {
 	return target ? (
-		<ProjectArtwork name={target.name} size="var(--omp-session-pic)" src={target.artwork} />
+		<ProjectArtwork name={target.name} size="var(--sc-session-pic)" src={target.artwork} />
 	) : (
 		<ProjectArtwork
 			icon={<MessageCircle aria-hidden className="size-(--sc-icon-md)" data-sidebar-session-icon />}
 			name=""
-			size="var(--omp-session-pic)"
+			size="var(--sc-session-pic)"
 		/>
 	);
 }

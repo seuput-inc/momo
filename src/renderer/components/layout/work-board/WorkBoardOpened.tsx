@@ -78,7 +78,7 @@ function OpenedRow({ row, now, tag }: { row: OpenedChildRow; now: number; tag?: 
 			}
 			lead={
 				status === "done" ? (
-					<Check aria-hidden className="size-3 text-(--sc-success)" />
+					<Check aria-hidden className="size-(--sc-icon-sm) text-(--sc-success)" />
 				) : status === "unmerged" ? (
 					<KindMark icon={GitMerge} tone="info" />
 				) : (
@@ -164,7 +164,7 @@ export function NowChildren({ rows, now }: { rows: readonly OpenedChildRow[]; no
 					label={
 						<span className="text-(--sc-text-subtle)">{t("workBoard.doneFolded", { count: done.length })}</span>
 					}
-					lead={<Check aria-hidden className="size-3 text-(--sc-success)" />}
+					lead={<Check aria-hidden className="size-(--sc-icon-sm) text-(--sc-success)" />}
 					onClick={() => setDoneOpen(!doneOpen)}
 				/>
 			)}

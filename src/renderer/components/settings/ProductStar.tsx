@@ -39,7 +39,7 @@ export function ProductStar({ size = "sm" }: { size?: "sm" | "md" }) {
 				className="inline-flex items-center gap-1.5 text-sc-sm text-(--sc-text-secondary)"
 				data-product-star="starred"
 			>
-				<Star aria-hidden className="size-3.5 fill-current text-(--sc-warning)" />
+				<Star aria-hidden className="size-(--sc-icon-sm) fill-current text-(--sc-warning)" />
 				{t("about.starred")}
 			</span>
 		);

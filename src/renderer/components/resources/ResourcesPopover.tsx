@@ -1,10 +1,10 @@
-import { Activity, ChevronLeft, ChevronRight, Ellipsis, RefreshCw, Terminal } from "lucide-react";
+import { Activity, ChevronLeft, ChevronRight, RefreshCw, Settings, Terminal } from "lucide-react";
 import { useEffect, useState } from "react";
 import type { SpaceState } from "../../../shared/ipc-types";
 import { formatAgo, formatBytes } from "../../lib/format";
 import { useT } from "../../lib/i18n";
 import { useUiStore } from "../../stores/ui";
-import { Button, IconButton, MenuButton, Tabs } from "../common";
+import { Button, IconButton, Tabs } from "../common";
 import { CleanupSection } from "./CleanupSection";
 import { ConfirmingContext } from "./confirming";
 import { MemoryPane } from "./MemoryPane";
@@ -56,11 +56,8 @@ export default function ResourcesPopover({
 	const main = view === "memory" || view === "pty";
 	const analysis = space?.snapshot?.analysis;
 	return (
-		<div
-			className="flex max-h-[min(76vh,600px)] w-[min(calc(100vw-2.5rem),26rem)] flex-col gap-2"
-			data-resources-popover
-		>
-			<div className="flex items-center gap-1 border-b border-(--sc-border-subtle) pb-1">
+		<div className="flex max-h-[min(76vh,600px)] w-full flex-col gap-2" data-resources-popover>
+			<div className="flex items-center gap-1 border-b border-(--sc-line) pb-1">
 				{main ? (
 					<>
 						<div className="flex-1">
@@ -74,8 +71,12 @@ export default function ResourcesPopover({
 									setView(lastTab);
 								}}
 								tabs={[
-									{ id: "memory", label: t("statusBar.resources"), leading: <Activity size={14} /> },
-									{ id: "pty", label: "PTY", leading: <Terminal size={14} /> },
+									{
+										id: "memory",
+										label: t("statusBar.resources"),
+										leading: <Activity className="size-(--sc-icon-sm)" />,
+									},
+									{ id: "pty", label: "PTY", leading: <Terminal className="size-(--sc-icon-sm)" /> },
 								]}
 								variant="segmented"
 							/>
@@ -86,19 +87,14 @@ export default function ResourcesPopover({
 							icon={<RefreshCw />}
 							onClick={() => setRefresh(n => n + 1)}
 						/>
-						<MenuButton
+						<IconButton
 							size="sm"
-							align="end"
-							label={t("resources.more")}
-							icon={<Ellipsis />}
-							items={[
-								{ id: "cleanup", label: t("resources.cleanupLink"), onSelect: () => setView("cleanup") },
-								{
-									id: "automatic",
-									label: t("autoCleanup.title"),
-									onSelect: () => useUiStore.getState().openSettings("updates:setting-auto-cleanup"),
-								},
-							]}
+							label={t("autoCleanup.title")}
+							icon={<Settings />}
+							onClick={() => {
+								onClose?.();
+								useUiStore.getState().openSettings("updates:setting-auto-cleanup");
+							}}
 						/>
 					</>
 				) : (
@@ -127,8 +123,8 @@ export default function ResourcesPopover({
 					)}
 				</div>
 			</ConfirmingContext.Provider>
-			{view === "memory" && (
-				<div className="flex flex-col border-t border-(--sc-border-subtle) text-sc-xs">
+			{main && (
+				<div className="flex flex-col border-t border-(--sc-line) text-sc-xs">
 					<Button
 						size="sm"
 						variant="ghost"
@@ -138,31 +134,33 @@ export default function ResourcesPopover({
 						onClick={() => setView("cleanup")}
 					>
 						{t("resources.cleanupLink")}
-						<ChevronRight size={14} />
+						<ChevronRight className="size-(--sc-icon-sm)" />
 					</Button>
-					<div className="flex items-center gap-2 border-t border-(--sc-border-subtle) pt-1">
-						<div className="flex-1">
-							<strong>{t("resources.tab.storage")}</strong>{" "}
-							<span className="rounded bg-(--sc-surface-2) px-1 text-(--sc-text-muted)">
-								{t("resources.beta")}
-							</span>
-							<div className="text-(--sc-text-muted)">
-								{space?.scanning
-									? t("resources.storage.scanning")
-									: analysis
-										? `${formatBytes(analysis.totalBytes)} · ${formatAgo(analysis.scannedAt)}`
-										: space
-											? t("resources.notScanned")
-											: "—"}
+					{view === "memory" && (
+						<div className="flex items-center gap-2 border-t border-(--sc-line) pt-1">
+							<div className="flex-1">
+								<strong>{t("resources.tab.storage")}</strong>{" "}
+								<span className="rounded bg-(--sc-surface-elevated) px-1 text-(--sc-text-muted)">
+									{t("resources.beta")}
+								</span>
+								<div className="text-(--sc-text-muted)">
+									{space?.scanning
+										? t("resources.storage.scanning")
+										: analysis
+											? `${formatBytes(analysis.totalBytes)} · ${formatAgo(analysis.scannedAt)}`
+											: space
+												? t("resources.notScanned")
+												: "—"}
+								</div>
 							</div>
+							<Button size="sm" variant="ghost" onClick={() => storage(true)}>
+								{t("resources.scan")}
+							</Button>
+							<Button size="sm" variant="ghost" data-resources-tab="storage" onClick={() => storage(false)}>
+								{t("resources.review")}
+							</Button>
 						</div>
-						<Button size="sm" variant="ghost" onClick={() => storage(true)}>
-							{t("resources.scan")}
-						</Button>
-						<Button size="sm" variant="ghost" data-resources-tab="storage" onClick={() => storage(false)}>
-							{t("resources.review")}
-						</Button>
-					</div>
+					)}
 				</div>
 			)}
 		</div>

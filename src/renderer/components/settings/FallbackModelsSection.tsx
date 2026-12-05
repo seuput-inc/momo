@@ -29,7 +29,6 @@ import {
 	chainRows,
 	FALLBACK_CHAINS_PATH,
 	FALLBACK_ON_PATH,
-	FALLBACK_REVERT_PATH,
 	FALLBACK_TRIGGERS,
 	type FallbackTrigger,
 	isFallbackTrigger,
@@ -148,7 +147,6 @@ export function FallbackModelsSection() {
 	const triggerValue = valueAt(FALLBACK_ON_PATH, onEntry?.value ?? onEntry?.default);
 	const trigger: FallbackTrigger | null = isFallbackTrigger(triggerValue) ? triggerValue : null;
 	const triggerSource = otherLayer((saved[FALLBACK_ON_PATH] ?? onEntry?.provenance)?.layers);
-	const revertNever = valueAt(FALLBACK_REVERT_PATH, undefined) === "never";
 	const busy = saving || !sidecarReady;
 
 	const roleName = (id: string) => {
@@ -313,7 +311,6 @@ export function FallbackModelsSection() {
 					/>
 				) : undefined
 			}
-			description={`${t("fallback.desc")} ${t(revertNever ? "fallback.revert.never" : "fallback.revert.cooldown")}`}
 			id="settings-models-fallback"
 			title={t("fallback.title")}
 		>
@@ -374,14 +371,14 @@ export function FallbackModelsSection() {
 								options={triggerCards}
 								value={trigger}
 							/>
-							<p className="mt-1 text-sc-xs break-keep text-(--sc-text-muted)">
+							<p className="mt-1 text-sc-md break-keep text-(--sc-text-muted)">
 								{t("fallback.trigger.noCredential")}
 								{triggerSource &&
 									` ${t("fallback.otherLayer", { source: t(`settings.source.${triggerSource}`) })}`}
 							</p>
 						</SettingsRow>
 					)}
-					<div className="divide-y divide-(--sc-divider)" data-fallback-rows="">
+					<div className="divide-y divide-(--sc-line)" data-fallback-rows="">
 						{rows.map(({ key, chain }) => {
 							const kind = selectorKind(key);
 							const isDraft = !Object.hasOwn(chains, key);
@@ -399,7 +396,6 @@ export function FallbackModelsSection() {
 											);
 										})
 									: [];
-							const provider = providerOf(key);
 							const own = new Set([key, ...(chain ?? [])]);
 							return (
 								<div data-fallback-row={key} key={key}>
@@ -416,10 +412,6 @@ export function FallbackModelsSection() {
 												/>
 											)
 										}
-										description={kind.kind === "default" ? t("fallback.key.default.tip") : undefined}
-										icon={
-											provider ? <ProviderMark provider={{ id: provider, name: provider }} /> : <Shuffle />
-										}
 										id={`fallback-row-${key}`}
 										label={
 											kind.kind === "verbatim" ? (
@@ -432,7 +424,7 @@ export function FallbackModelsSection() {
 										}
 									>
 										{chain === null ? (
-											<p className="text-sc-xs text-(--sc-danger)">{t("fallback.unreadable")}</p>
+											<p className="text-sc-md text-(--sc-danger)">{t("fallback.unreadable")}</p>
 										) : (
 											<>
 												{chain.length > 0 && (
@@ -518,7 +510,7 @@ export function FallbackModelsSection() {
 													</ol>
 												)}
 												{chain.length === 0 && (
-													<p className="text-sc-xs text-(--sc-text-muted)">
+													<p className="text-sc-md text-(--sc-text-muted)">
 														{t(isDraft ? "fallback.draft" : "fallback.noEntries")}
 													</p>
 												)}

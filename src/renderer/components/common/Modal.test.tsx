@@ -87,20 +87,20 @@ describe("Modal", () => {
 
 	it("associates supporting copy with the dialog and retains it during exit", async () => {
 		await mount(
-			<Modal open onClose={() => {}} title="Handoff" description="Your current session stays available.">
+			<Modal open onClose={() => {}} title="Handoff">
 				<input />
 			</Modal>,
 		);
 		const dialog = document.querySelector("[role='dialog']");
-		const descriptionId = dialog?.getAttribute("aria-describedby");
-		expect(descriptionId).toBeTruthy();
-		expect(document.getElementById(descriptionId ?? "")?.textContent).toBe("Your current session stays available.");
+		const titleId = dialog?.getAttribute("aria-labelledby");
+		expect(titleId).toBeTruthy();
+		expect(document.getElementById(titleId ?? "")?.textContent).toBe("Handoff");
 		await render(
 			<Modal open={false} onClose={() => {}} title="Handoff">
 				{null}
 			</Modal>,
 		);
-		expect(document.getElementById(descriptionId ?? "")?.textContent).toBe("Your current session stays available.");
+		expect(document.getElementById(titleId ?? "")?.textContent).toBe("Handoff");
 	});
 
 	it("registers focus and Escape when an initially closed dialog opens", async () => {

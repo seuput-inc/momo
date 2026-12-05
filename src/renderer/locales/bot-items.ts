@@ -2,7 +2,6 @@
 
 export const botItemsEn: Record<string, string> = {
 	"inbox.title": "Question inbox",
-	"inbox.subtitle": "View and answer pending questions across all chats at once.",
 	"inbox.nav": "Questions",
 	"inbox.empty": "No questions to answer",
 	"inbox.time": "Asked {time} · waiting {age}",
@@ -285,7 +284,6 @@ export const botItemsEn: Record<string, string> = {
 
 export const botItemsKo: Record<string, string> = {
 	"inbox.title": "질문함",
-	"inbox.subtitle": "여러 채팅의 대기 중인 질문을 한곳에서 모아 보고 답할 수 있어요.",
 	"inbox.nav": "질문함",
 	"inbox.empty": "답할 질문이 없어요",
 	"inbox.time": "질문 시각 {time} · {age} 대기",

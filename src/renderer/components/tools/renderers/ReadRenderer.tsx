@@ -147,9 +147,11 @@ export function ReadRenderer({
 				<div className="flex flex-col gap-0.5">
 					{showsPath || conflicts > 0 ? (
 						<div className="flex items-center gap-1.5 font-mono text-omp-sm">
-							{rowShowsResource ? null : <HeadIcon size={12} className="shrink-0 text-[var(--omp-dim)]" />}
+							{rowShowsResource ? null : (
+								<HeadIcon className="size-(--sc-icon-sm) shrink-0 text-[var(--sc-text-subtle)]" />
+							)}
 							{cfgPath !== null ? (
-								<span className="min-w-0 truncate text-[var(--omp-muted)]">
+								<span className="min-w-0 truncate text-[var(--sc-text-muted)]">
 									{cfgPath || t("tools.cfg.all")}
 								</span>
 							) : showsPath ? (
@@ -174,11 +176,11 @@ export function ReadRenderer({
 					src={image.src}
 					path={details.mediaPath ?? basePath}
 					label={basename(path)}
-					className={`${PREVIEW_HEIGHT_LG} rounded-md border border-[var(--omp-border-muted)] object-contain`}
+					className={`${PREVIEW_HEIGHT_LG} rounded-(--sc-radius-md) border border-[var(--sc-line)] object-contain`}
 				/>
 			) : isError ? (
 				<div
-					className={`${PREVIEW_SCROLL_LG} whitespace-pre-wrap break-words rounded bg-[var(--omp-tool-error-bg)] px-2 py-1.5 font-mono text-omp-sm text-[var(--omp-error)]`}
+					className={`${PREVIEW_SCROLL_LG} whitespace-pre-wrap break-words rounded bg-[var(--sc-tool-error-bg)] px-2 py-1.5 font-mono text-omp-sm text-[var(--sc-danger)]`}
 				>
 					{head || t("tools.read.empty")}
 				</div>
@@ -194,13 +196,13 @@ export function ReadRenderer({
 						lineNumbers={display?.lineNumbers?.slice(0, head.split("\n").length)}
 					/>
 					{omitted > 0 && (
-						<div className="text-center font-mono text-omp-xs text-[var(--omp-dim)]">
+						<div className="text-center font-mono text-omp-xs text-[var(--sc-text-subtle)]">
 							{t("tools.read.more", { count: omitted })}
 						</div>
 					)}
 				</>
 			) : (
-				<div className="text-omp-sm italic text-[var(--omp-dim)]">
+				<div className="text-omp-sm italic text-[var(--sc-text-subtle)]">
 					{isPartial ? t("tools.read.reading") : t("tools.read.empty")}
 				</div>
 			)}

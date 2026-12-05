@@ -19,19 +19,19 @@ describe("boot-shell-geometry.json", () => {
 	it("repeats the desktop layout's stylesheet values", () => {
 		expect(geometry.topbarPx).toBe(px("tokens.css", "--sc-topbar-h"));
 		expect(geometry.composerRadiusPx).toBe(px("tokens.css", "--sc-radius-xl"));
-		expect(geometry.scrollbarPx).toBe(px("global.css", "--omp-scrollbar-size"));
+		expect(geometry.scrollbarPx).toBe(px("global.css", "--sc-scrollbar-size"));
 		// The transcript column wins the cascade: the later of the two .omp-workspace-main blocks.
-		expect(geometry.columnReadingPx).toBe(px("components.css", "--omp-column-reading", true));
+		expect(geometry.columnReadingPx).toBe(px("components.css", "--sc-column-reading", true));
 		expect(css("components.css")).toContain(
-			`--omp-column-pad: clamp(var(--sc-space-4), ${geometry.columnPadPx.share * 100}cqw, var(--sc-space-10));`,
+			`--sc-column-pad: clamp(var(--sc-space-4), ${geometry.columnPadPx.share * 100}cqw, var(--sc-space-10));`,
 		);
 		expect(geometry.columnPadPx.min).toBe(px("tokens.css", "--sc-space-4"));
 		expect(geometry.columnPadPx.max).toBe(px("tokens.css", "--sc-space-10"));
 		// The left rail beside the docked list (sidebar/SidebarRail.tsx), whose band the native shell draws too.
-		expect(geometry.railPx).toBe(px("sidebar.css", "--omp-rail-w"));
+		expect(geometry.railPx).toBe(px("sidebar.css", "--sc-rail-w"));
 		// Under Mica the sidebar is its surface colour over the backdrop at this share.
 		expect(css("global.css")).toContain(
-			`background: color-mix(in srgb, var(--sc-surface-1) ${geometry.micaSidebarShare * 100}%, transparent);`,
+			`background: color-mix(in srgb, var(--sc-surface-sidebar) ${geometry.micaSidebarShare * 100}%, transparent);`,
 		);
 	});
 

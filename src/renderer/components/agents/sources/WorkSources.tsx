@@ -19,7 +19,7 @@ export function WorkSources() {
 	const [source, setSource] = useState<Source>(lastSource);
 	return (
 		<div className="flex min-h-0 flex-1 flex-col" data-work-sources={source}>
-			<div className="flex shrink-0 items-center border-b border-(--sc-divider) px-6 pt-3 pb-2 min-[1280px]:px-10">
+			<div className="flex shrink-0 items-center border-b border-(--sc-line) px-6 pt-3 pb-2 min-[1280px]:px-10">
 				<SegmentedChoice
 					aria-label={t("workSources.label")}
 					fit="content"

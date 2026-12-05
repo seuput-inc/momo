@@ -386,7 +386,7 @@ export function AgentBackendsPanel({
 										</span>
 									</Tooltip>
 								</div>
-								<Card as="ul" className="divide-y divide-(--sc-divider)" padding="none" radius="lg">
+								<Card as="ul" className="divide-y divide-(--sc-line)" padding="none" radius="lg">
 									{tier.backends.map(summary => {
 										const key = backendKey(summary.backend);
 										return (

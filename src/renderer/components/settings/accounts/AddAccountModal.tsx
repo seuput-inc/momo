@@ -494,7 +494,7 @@ export function AddAccountModal({
 						<Spinner size="md" />
 						<div className="flex flex-col gap-1">
 							<p className="text-sc-sm font-medium text-(--sc-text)">{t("accounts.wizard.pendingTitle")}</p>
-							<p className="text-sc-xs text-(--sc-text-secondary)">
+							<p className="text-sc-md text-(--sc-text-secondary)">
 								{t("accounts.wizard.pendingDesc", { label: pendingLogin.label })}
 							</p>
 						</div>
@@ -514,7 +514,7 @@ export function AddAccountModal({
 									{t("accounts.wizard.openAuthUrl")}
 								</Button>
 								<code
-									className="max-w-full truncate rounded-md bg-(--sc-elevated) px-2 py-1 font-mono text-sc-xs text-(--sc-text-muted)"
+									className="max-w-full truncate rounded-(--sc-radius-md) bg-(--sc-surface-popover) px-2 py-1 font-mono text-sc-xs text-(--sc-text-muted)"
 									data-wizard-auth-url-text
 								>
 									{pendingLogin.authUrl}
@@ -586,24 +586,21 @@ export function AddAccountModal({
 			) : step === "category" ? (
 				<div className="flex flex-col gap-2" data-add-account-step="category">
 					<p className="text-sc-sm text-(--sc-text-secondary)">{t("accounts.wizard.chooseType")}</p>
-					<Card className="divide-y divide-(--sc-divider)" padding="none" radius="lg">
+					<Card className="divide-y divide-(--sc-line)" padding="none" radius="lg">
 						<ListRow
 							buttonProps={{ "data-wizard-category": "provider_cli" }}
-							description={t("accounts.wizard.cliDesc")}
 							leading={<Terminal aria-hidden className="text-(--sc-accent)" />}
 							onClick={() => chooseCategory("provider_cli")}
 							title={t("accounts.kind.providerCli")}
 						/>
 						<ListRow
 							buttonProps={{ "data-wizard-category": "direct_api" }}
-							description={t("accounts.wizard.apiDesc")}
 							leading={<KeyRound aria-hidden className="text-(--sc-accent)" />}
 							onClick={() => chooseCategory("direct_api")}
 							title={t("accounts.kind.directApi")}
 						/>
 						<ListRow
 							buttonProps={{ "data-wizard-category": "omp" }}
-							description={t("accounts.wizard.ompDesc")}
 							leading={<Cpu aria-hidden className="text-(--sc-accent)" />}
 							meta={
 								probe?.ompInstalled ? (
@@ -631,7 +628,7 @@ export function AddAccountModal({
 								<span className="text-sc-xs font-medium text-(--sc-text-secondary)">
 									{t("accounts.wizard.selectCli")}
 								</span>
-								<Card className="divide-y divide-(--sc-divider)" padding="none" radius="md">
+								<Card className="divide-y divide-(--sc-line)" padding="none" radius="md">
 									{CLI_BACKENDS.map(backend => {
 										const itemProbe = probe?.clis.find(item => ipcBackendsEqual(item.backend, backend));
 										const selected = ipcBackendsEqual(selectedBackend, backend);
@@ -664,7 +661,7 @@ export function AddAccountModal({
 							</div>
 
 							<div className="flex flex-col gap-1.5">
-								<label className="text-sc-xs font-medium text-(--sc-text-secondary)" htmlFor="wizard-cli-label">
+								<label className="text-sc-md font-medium text-(--sc-text-secondary)" htmlFor="wizard-cli-label">
 									{t("accounts.field.label")}
 								</label>
 								<Input
@@ -679,18 +676,18 @@ export function AddAccountModal({
 
 							<Card className="flex flex-col gap-2" padding="sm" radius="md">
 								<div className="flex items-center gap-1.5 text-sc-xs font-medium text-(--sc-text)">
-									<ShieldCheck className="size-3.5 text-(--sc-accent)" />
+									<ShieldCheck className="size-(--sc-icon-sm) text-(--sc-accent)" />
 									<span>{t("accounts.wizard.isolatedNoteTitle")}</span>
 								</div>
-								<p className="text-sc-xs text-(--sc-text-muted)">{t("accounts.wizard.isolatedNoteDesc")}</p>
+								<p className="text-sc-md text-(--sc-text-muted)">{t("accounts.wizard.isolatedNoteDesc")}</p>
 								{activeCliProbe?.installed &&
 									!activeCliProbe.hasExistingHostLogin &&
 									selectedBackend.kind === "provider_cli" &&
 									selectedBackend.provider !== "codex" && (
-										<p className="text-sc-xs text-(--sc-text-muted)">{t("accounts.wizard.systemLogin")}</p>
+										<p className="text-sc-md text-(--sc-text-muted)">{t("accounts.wizard.systemLogin")}</p>
 									)}
 								{activeCliProbe?.hasExistingHostLogin && (
-									<div className="mt-1 flex items-center justify-between gap-2 border-t border-(--sc-divider) pt-2">
+									<div className="mt-1 flex items-center justify-between gap-2 border-t border-(--sc-line) pt-2">
 										<span className="text-sc-xs text-(--sc-text-secondary)">
 											{t("accounts.wizard.existingHostDetected")}
 										</span>
@@ -718,7 +715,7 @@ export function AddAccountModal({
 										<span className="text-sc-xs font-medium text-(--sc-text-secondary)">
 											{t("accounts.wizard.selectProvider")}
 										</span>
-										<Card className="divide-y divide-(--sc-divider)" padding="none" radius="md">
+										<Card className="divide-y divide-(--sc-line)" padding="none" radius="md">
 											{API_BACKENDS.map(backend => {
 												const selected = ipcBackendsEqual(selectedBackend, backend);
 												const name = ipcBackendDisplayName(backend);
@@ -741,7 +738,7 @@ export function AddAccountModal({
 									</div>
 									<div className="flex flex-col gap-1.5">
 										<label
-											className="text-sc-xs font-medium text-(--sc-text-secondary)"
+											className="text-sc-md font-medium text-(--sc-text-secondary)"
 											htmlFor="wizard-api-label"
 										>
 											{t("accounts.field.label")}
@@ -758,7 +755,7 @@ export function AddAccountModal({
 								</>
 							)}
 							<div className="flex flex-col gap-1.5">
-								<label className="text-sc-xs font-medium text-(--sc-text-secondary)" htmlFor="wizard-api-key">
+								<label className="text-sc-md font-medium text-(--sc-text-secondary)" htmlFor="wizard-api-key">
 									{t("accounts.field.apiKey")}
 								</label>
 								<Input
@@ -774,7 +771,7 @@ export function AddAccountModal({
 							{!renew && (
 								<div className="flex flex-col gap-1.5">
 									<label
-										className="text-sc-xs font-medium text-(--sc-text-secondary)"
+										className="text-sc-md font-medium text-(--sc-text-secondary)"
 										htmlFor="wizard-api-url"
 									>
 										{needsBaseUrl ? t("accounts.field.baseUrlRequired") : t("accounts.field.baseUrlOptional")}
@@ -793,7 +790,7 @@ export function AddAccountModal({
 					{category === "omp" && (
 						<>
 							<div className="flex flex-col gap-1.5">
-								<label className="text-sc-xs font-medium text-(--sc-text-secondary)" htmlFor="wizard-omp-label">
+								<label className="text-sc-md font-medium text-(--sc-text-secondary)" htmlFor="wizard-omp-label">
 									{t("accounts.field.label")}
 								</label>
 								<Input
@@ -803,16 +800,14 @@ export function AddAccountModal({
 									value={label}
 								/>
 							</div>
-							<Card className="divide-y divide-(--sc-divider)" padding="none" radius="md">
+							<Card className="divide-y divide-(--sc-line)" padding="none" radius="md">
 								<ListRow
-									description={t("accounts.wizard.ompIsolatedDesc")}
 									onClick={() => setOmpMode("isolated")}
 									selected={ompMode === "isolated"}
 									size="sm"
 									title={t("accounts.wizard.ompIsolatedTitle")}
 								/>
 								<ListRow
-									description={t("accounts.wizard.ompExistingDesc")}
 									onClick={() => setOmpMode("existing_host")}
 									selected={ompMode === "existing_host"}
 									size="sm"

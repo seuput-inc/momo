@@ -341,14 +341,14 @@ function ThreadsTable({
 	if (threads.length === 0) return <EmptyState size="sm" title={t("debug.emptyThreads")} />;
 	return (
 		<Card className="overflow-hidden" padding="none">
-			<div className="grid grid-cols-[3rem_minmax(0,1fr)_auto] gap-2 border-b border-(--sc-divider) px-3 py-1.5 text-sc-xs font-medium text-(--sc-text-muted)">
+			<div className="grid grid-cols-[3rem_minmax(0,1fr)_auto] gap-2 border-b border-(--sc-line) px-3 py-1.5 text-sc-xs font-medium text-(--sc-text-muted)">
 				<span>{t("debug.col.id")}</span>
 				<span>{t("debug.col.name")}</span>
 				<span>{t("debug.col.state")}</span>
 			</div>
 			{threads.map(thread => (
 				<div
-					className="grid grid-cols-[3rem_minmax(0,1fr)_auto] items-center gap-2 border-t border-(--sc-divider) px-3 py-1.5"
+					className="grid grid-cols-[3rem_minmax(0,1fr)_auto] items-center gap-2 border-t border-(--sc-line) px-3 py-1.5"
 					key={thread.id}
 				>
 					<span className="font-mono text-sc-md text-(--sc-text)">{thread.id}</span>
@@ -743,7 +743,7 @@ export function DebugConsoleDialog() {
 						{t("debug.advanced")}
 					</DisclosureButton>
 					{advancedOpen ? (
-						<div className="flex flex-col gap-3 border-t border-(--sc-divider) px-3 py-3">
+						<div className="flex flex-col gap-3 border-t border-(--sc-line) px-3 py-3">
 							<div className="flex flex-wrap gap-2">
 								{PRESETS.map(preset => (
 									<Button

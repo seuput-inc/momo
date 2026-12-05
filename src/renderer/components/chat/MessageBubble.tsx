@@ -110,7 +110,7 @@ function InlineImage({ image, gallery }: { image: ImageContent; gallery: readonl
 			path=""
 			label={t("chat.attachedImage")}
 			gallery={gallery}
-			className="my-1 max-h-48 max-w-64 rounded-(--sc-radius-md) border border-(--sc-border-subtle) object-contain"
+			className="my-1 max-h-48 max-w-64 rounded-(--sc-radius-md) border border-(--sc-line) object-contain"
 		/>
 	);
 }
@@ -140,7 +140,7 @@ const FILE_PREVIEW_CHARS = 12_000;
 
 /** Calm hairline card shared by `!`/`$` executions and context summaries. */
 const CONTEXT_CARD_CLASS =
-	"omp-transcript-content min-w-0 overflow-hidden rounded-(--sc-radius-lg) border border-(--sc-code-border)";
+	"omp-transcript-content min-w-0 overflow-hidden rounded-(--sc-radius-lg) border border-(--sc-line)";
 
 function ExecutionBubble({ message }: { message: AgentMessage }) {
 	const t = useT();
@@ -164,7 +164,7 @@ function ExecutionBubble({ message }: { message: AgentMessage }) {
 	return (
 		<div className="omp-execution-turn px-6 py-4">
 			<div className={CONTEXT_CARD_CLASS}>
-				<div className="flex min-h-8 items-center gap-2 border-b border-(--sc-divider) px-3 py-1">
+				<div className="flex min-h-8 items-center gap-2 border-b border-(--sc-line) px-3 py-1">
 					<Terminal aria-hidden className="size-(--sc-icon-sm) shrink-0 text-(--sc-text-muted)" />
 					<span className="text-sc-sm font-medium text-(--sc-text)">
 						{python ? t("chat.exec.python") : t("chat.exec.shell")}
@@ -189,7 +189,7 @@ function ExecutionBubble({ message }: { message: AgentMessage }) {
 					</span>
 				</div>
 				{input && (
-					<pre className="border-b border-(--sc-divider) bg-(--sc-code-bg) px-3 py-2 font-mono text-sc-sm break-words whitespace-pre-wrap text-(--sc-text)">
+					<pre className="border-b border-(--sc-line) bg-(--sc-surface-elevated) px-3 py-2 font-mono text-sc-sm break-words whitespace-pre-wrap text-(--sc-text)">
 						{python ? input : `$ ${input}`}
 					</pre>
 				)}
@@ -237,7 +237,7 @@ function MentionedFile({ file }: { file: NonNullable<AgentMessage["files"]>[numb
 			<Collapse open={open}>
 				<pre
 					className={cx(
-						"border-t border-(--sc-divider) px-3 py-2.5 font-mono text-sc-xs break-words whitespace-pre-wrap text-(--sc-text-secondary)",
+						"border-t border-(--sc-line) px-3 py-2.5 font-mono text-sc-xs break-words whitespace-pre-wrap text-(--sc-text-secondary)",
 						PREVIEW_SCROLL_LG,
 					)}
 				>
@@ -384,7 +384,7 @@ function ContextBubble({ message }: { message: AgentMessage }) {
 	return (
 		<div className="omp-context-turn px-6 py-3">
 			<div className="omp-transcript-content flex min-w-0 flex-col gap-2">
-				<DividerRow icon={<Icon className="size-3.5" />} label={label} />
+				<DividerRow icon={<Icon className="size-(--sc-icon-sm)" />} label={label} />
 				{hasBody ? (
 					<div className="omp-context-detail">
 						{message.role === "branchSummary" ? (
@@ -666,7 +666,7 @@ export const MessageBubble = memo(function MessageBubble({
 	const reminder = parseTodoReminder(message);
 	if (reminder)
 		return (
-			<div className="omp-todo-reminder ps-(--omp-editorial-inset) pe-(--omp-editorial-edge)">
+			<div className="omp-todo-reminder ps-(--sc-editorial-inset) pe-(--sc-editorial-edge)">
 				<ul className="omp-transcript-content omp-work-notes-list" aria-label={t("todoPanel.reminder")}>
 					<li className="omp-work-notes-item">
 						<TodoReminderNote message={message} reminder={reminder} />
@@ -760,7 +760,7 @@ export const MessageBubble = memo(function MessageBubble({
 					{reaction ? (
 						<span
 							aria-label={reaction}
-							className="omp-user-reaction absolute -top-3 -left-3 flex size-7 items-center justify-center rounded-full border border-(--sc-border-subtle) bg-(--sc-elevated) text-sc-md shadow-(--sc-shadow-sm)"
+							className="omp-user-reaction absolute -top-3 -left-3 flex size-7 items-center justify-center rounded-full border border-(--sc-line) bg-(--sc-surface-popover) text-sc-md shadow-(--sc-shadow-sm)"
 							role="img"
 						>
 							{reaction}

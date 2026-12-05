@@ -217,10 +217,10 @@ export function BotInspectorHome({ bot }: { bot: Bot }) {
 }
 
 function StepMark({ step }: { step: LaunchStep }) {
-	if (step === "done") return <Check aria-hidden className="size-4 text-(--sc-success)" />;
-	if (step === "failed") return <CircleAlert aria-hidden className="size-4 text-(--sc-danger)" />;
+	if (step === "done") return <Check aria-hidden className="size-(--sc-icon-md) text-(--sc-success)" />;
+	if (step === "failed") return <CircleAlert aria-hidden className="size-(--sc-icon-md) text-(--sc-danger)" />;
 	if (step === "running") return <Spinner size="sm" />;
-	return <CircleDashed aria-hidden className="size-4 text-(--sc-text-subtle)" />;
+	return <CircleDashed aria-hidden className="size-(--sc-icon-md) text-(--sc-text-subtle)" />;
 }
 
 /**
@@ -259,8 +259,8 @@ function BotFirstScreen({ bot }: { bot: Bot }) {
 					</li>
 				))}
 			</ol>
-			{launch?.error && <p className="text-sc-xs text-(--sc-danger)">{launch.error}</p>}
-			{silent && <p className="text-sc-xs text-(--sc-text-muted)">{t("bots.first.silent")}</p>}
+			{launch?.error && <p className="text-sc-md text-(--sc-danger)">{launch.error}</p>}
+			{silent && <p className="text-sc-md text-(--sc-text-muted)">{t("bots.first.silent")}</p>}
 			{silent && !bot.device && (
 				<Button
 					className="self-start"
@@ -465,58 +465,54 @@ function Suggestions({ bot }: { bot: Bot }) {
 				{t("bots.suggestions.title")}
 			</SectionLabel>
 			{looks?.lastLookedAt ? (
-				<p className="text-sc-xs text-(--sc-text-muted)" data-bot-looked>
+				<p className="text-sc-md text-(--sc-text-muted)" data-bot-looked>
 					{t("bots.suggestions.looked", { when: formatClock(looks.lastLookedAt) })}
 				</p>
 			) : null}
-			{items.length === 0 ? (
-				<EmptyState size="row" title={on ? t("bots.suggestions.none") : t("bots.suggestions.off")} />
-			) : (
-				shown.map(item => (
-					<ListRow
-						actions={
-							<>
-								{item.link && (
-									<IconButton
-										icon={<ExternalLink />}
-										label={t("bots.suggestions.openLink")}
-										onClick={() => openExternal(item.link ?? "")}
-										size="sm"
-									/>
-								)}
+			{shown.map(item => (
+				<ListRow
+					actions={
+						<>
+							{item.link && (
 								<IconButton
-									icon={<Play />}
-									label={t("bots.suggestions.start")}
-									onClick={() => act(item, "start")}
+									icon={<ExternalLink />}
+									label={t("bots.suggestions.openLink")}
+									onClick={() => openExternal(item.link ?? "")}
 									size="sm"
 								/>
-								<IconButton
-									icon={<X />}
-									label={t("bots.suggestions.dismiss")}
-									onClick={() => act(item, "dismiss")}
-									size="sm"
-								/>
-							</>
-						}
-						actionCount={item.link ? 3 : 2}
-						actionsOnHover
-						rowProps={{ "data-bot-suggestion": item.id }}
-						description={item.why}
-						key={item.id}
-						meta={
-							item.createdAt > newSince ? (
-								<Badge data-bot-suggestion-new size="xs" variant="info">
-									{t("bots.suggestions.new")}
-								</Badge>
-							) : undefined
-						}
-						onClick={() => act(item, "start")}
-						size="sm"
-						title={item.title}
-						tooltip={t("bots.suggestions.startHint")}
-					/>
-				))
-			)}
+							)}
+							<IconButton
+								icon={<Play />}
+								label={t("bots.suggestions.start")}
+								onClick={() => act(item, "start")}
+								size="sm"
+							/>
+							<IconButton
+								icon={<X />}
+								label={t("bots.suggestions.dismiss")}
+								onClick={() => act(item, "dismiss")}
+								size="sm"
+							/>
+						</>
+					}
+					actionCount={item.link ? 3 : 2}
+					actionsOnHover
+					rowProps={{ "data-bot-suggestion": item.id }}
+					description={item.why}
+					key={item.id}
+					meta={
+						item.createdAt > newSince ? (
+							<Badge data-bot-suggestion-new size="xs" variant="info">
+								{t("bots.suggestions.new")}
+							</Badge>
+						) : undefined
+					}
+					onClick={() => act(item, "start")}
+					size="sm"
+					title={item.title}
+					tooltip={t("bots.suggestions.startHint")}
+				/>
+			))}
 			{items.length > shown.length && (
 				<Button className="self-start" onClick={() => setAll(true)} size="sm" variant="ghost">
 					{t("bots.showMore", { count: items.length - shown.length })}
@@ -548,7 +544,7 @@ function Workers({ bot }: { bot: Bot }) {
 					rowProps={{ "data-bot-worker": worker.state }}
 					description={
 						<span className="flex min-w-0 items-center gap-1">
-							{worker.branch && <GitBranch aria-hidden className="size-3 shrink-0" />}
+							{worker.branch && <GitBranch aria-hidden className="size-(--sc-icon-sm) shrink-0" />}
 							<span className="truncate">{worker.branch ?? worker.cwd}</span>
 						</span>
 					}
@@ -624,8 +620,8 @@ function Automations({ bot, inspector = false }: { bot: Bot; inspector?: boolean
 				open={inspector || undefined}
 			>
 				{inspector ? (
-					<summary className="flex min-h-7 cursor-pointer list-none items-center gap-2 rounded-md pr-8 pl-2 text-sc-xs leading-4 font-semibold text-(--sc-text-muted)">
-						<ChevronRight aria-hidden className="size-3.5 group-open/automation:rotate-90" />
+					<summary className="flex min-h-7 cursor-pointer list-none items-center gap-2 rounded-(--sc-radius-md) pr-8 pl-2 text-sc-xs leading-4 font-semibold text-(--sc-text-muted)">
+						<ChevronRight aria-hidden className="size-(--sc-icon-sm) group-open/automation:rotate-90" />
 						{t("bots.automations.title")}
 					</summary>
 				) : (
@@ -648,94 +644,90 @@ function Automations({ bot, inspector = false }: { bot: Bot; inspector?: boolean
 								{t(kind === "tidy" ? "bots.automations.tidy" : "bots.automations.lookAround")}
 							</Button>
 						))}
-				{!inspector && rows.length === 0 ? (
-					<EmptyState size="row" title={t("bots.automations.none")} />
-				) : (
-					shown.map(row => {
-						const needsHost = !hostWindow && row.schedule.needsHostActivation;
-						return (
-							<ListRow
-								actionCount={3}
-								actions={
-									<>
-										{!needsHost && (
-											<IconButton
-												icon={<Play />}
-												label={t("bots.automations.runNow")}
-												onClick={() =>
-													run({ action: "runNow", id: row.schedule.id }, t("bots.automations.queued"))
-												}
-												size="sm"
-											/>
-										)}
-										{/* Settings › Schedules is this computer's: a paired host's bot's schedules are listed here only. */}
-										{!bot.device && (
-											<IconButton
-												icon={<ExternalLink />}
-												label={t("bots.automations.open")}
-												onClick={() => useUiStore.getState().openSettings("schedules")}
-												size="sm"
-											/>
-										)}
+				{shown.map(row => {
+					const needsHost = !hostWindow && row.schedule.needsHostActivation;
+					return (
+						<ListRow
+							actionCount={3}
+							actions={
+								<>
+									{!needsHost && (
 										<IconButton
-											icon={<Trash2 />}
-											label={t("bots.automations.delete")}
-											onClick={() => setDeleting(row)}
+											icon={<Play />}
+											label={t("bots.automations.runNow")}
+											onClick={() =>
+												run({ action: "runNow", id: row.schedule.id }, t("bots.automations.queued"))
+											}
 											size="sm"
 										/>
+									)}
+									{/* Settings › Schedules is this computer's: a paired host's bot's schedules are listed here only. */}
+									{!bot.device && (
+										<IconButton
+											icon={<ExternalLink />}
+											label={t("bots.automations.open")}
+											onClick={() => useUiStore.getState().openSettings("schedules")}
+											size="sm"
+										/>
+									)}
+									<IconButton
+										icon={<Trash2 />}
+										label={t("bots.automations.delete")}
+										onClick={() => setDeleting(row)}
+										size="sm"
+									/>
+								</>
+							}
+							actionsOnHover
+							data-bot-automation={row.state}
+							description={
+								needsHost ? (
+									<>
+										<span aria-hidden>{t("bots.automations.turnOnAt", { host: hostName })}</span>
+										<span className="sr-only">{activateAtHost}</span>
 									</>
-								}
-								actionsOnHover
-								data-bot-automation={row.state}
-								description={
-									needsHost ? (
-										<>
-											<span aria-hidden>{t("bots.automations.turnOnAt", { host: hostName })}</span>
-											<span className="sr-only">{activateAtHost}</span>
-										</>
-									) : row.state === "failed" ? (
-										(row.last?.error ?? t("bots.automations.lastFailed"))
-									) : row.next ? (
-										t("bots.automations.next", { when: formatClock(row.next) })
-									) : undefined
-								}
-								descriptionLines={needsHost ? 2 : 1}
-								key={row.schedule.id}
-								leading={
-									row.state === "failed" ? (
-										<CircleAlert aria-hidden className="size-4 text-(--sc-danger)" />
-									) : row.state === "running" ? (
-										<Spinner size="sm" />
-									) : (
-										<Clock aria-hidden className="size-4 text-(--sc-text-muted)" />
-									)
-								}
-								meta={
-									<Badge
-										size="xs"
-										variant={row.state === "paused" ? "muted" : row.state === "failed" ? "error" : "default"}
-									>
-										{t(`bots.automations.state.${row.state}`)}
-									</Badge>
-								}
-								onClick={
-									needsHost
-										? undefined
-										: () => run({ action: "setEnabled", id: row.schedule.id, enabled: !row.schedule.enabled })
-								}
-								size="sm"
-								title={label(row)}
-								tooltip={
-									needsHost
-										? activateAtHost
-										: row.schedule.enabled
-											? t("bots.automations.pause")
-											: t("bots.automations.resume")
-								}
-							/>
-						);
-					})
-				)}
+								) : row.state === "failed" ? (
+									(row.last?.error ?? t("bots.automations.lastFailed"))
+								) : row.next ? (
+									t("bots.automations.next", { when: formatClock(row.next) })
+								) : undefined
+							}
+							descriptionLines={needsHost ? 2 : 1}
+							key={row.schedule.id}
+							leading={
+								row.state === "failed" ? (
+									<CircleAlert aria-hidden className="size-(--sc-icon-md) text-(--sc-danger)" />
+								) : row.state === "running" ? (
+									<Spinner size="sm" />
+								) : (
+									<Clock aria-hidden className="size-(--sc-icon-md) text-(--sc-text-muted)" />
+								)
+							}
+							meta={
+								<Badge
+									size="xs"
+									variant={row.state === "paused" ? "muted" : row.state === "failed" ? "error" : "default"}
+								>
+									{t(`bots.automations.state.${row.state}`)}
+								</Badge>
+							}
+							onClick={
+								needsHost
+									? undefined
+									: () => run({ action: "setEnabled", id: row.schedule.id, enabled: !row.schedule.enabled })
+							}
+							size="sm"
+							title={label(row)}
+							tooltip={
+								needsHost
+									? activateAtHost
+									: row.schedule.enabled
+										? t("bots.automations.pause")
+										: t("bots.automations.resume")
+							}
+						/>
+					);
+				})}
 				{inspector && (
 					<Button
 						className="h-auto w-full justify-start py-1 pr-2 pl-8 text-left text-(--sc-text-muted)"
@@ -755,7 +747,7 @@ function Automations({ bot, inspector = false }: { bot: Bot; inspector?: boolean
 				)}
 				<ConfirmDialog
 					confirmLabel={t("bots.automations.delete")}
-					message={t("bots.automations.deleteMessage", { name: deleting ? label(deleting) : "" })}
+					consequence={t("bots.automations.deleteMessage", { name: deleting ? label(deleting) : "" })}
 					onCancel={() => setDeleting(null)}
 					onConfirm={() => {
 						if (deleting) run({ action: "delete", id: deleting.schedule.id });
@@ -913,9 +905,7 @@ function TidyUp({ bot }: { bot: Bot }) {
 					size="sm"
 					title={t("bots.tidy.tidied", { stamp: run.stamp })}
 				/>
-			) : (
-				<EmptyState size="row" title={bot.tidy ? t("bots.tidy.notYet") : t("bots.tidy.off")} />
-			)}
+			) : null}
 			{reviewing && run && lines && (
 				<Modal
 					footer={
@@ -939,7 +929,7 @@ function TidyUp({ bot }: { bot: Bot }) {
 					title={t("bots.tidy.reviewTitle")}
 				>
 					<div className="flex flex-col gap-3 text-sc-sm" data-bot-tidy-review>
-						<p className="text-sc-xs text-(--sc-text-muted)">
+						<p className="text-sc-md text-(--sc-text-muted)">
 							{run.stamp} · {t("bots.tidy.changes", { count: lines.length })}
 						</p>
 						{groups.map(group => {
@@ -985,7 +975,7 @@ function TidyUp({ bot }: { bot: Bot }) {
 								</ul>
 							</div>
 						)}
-						<p className="text-sc-xs text-(--sc-text-muted)">
+						<p className="text-sc-md text-(--sc-text-muted)">
 							{undone ? t("bots.tidy.undone") : t("bots.tidy.undoNote")}
 						</p>
 					</div>

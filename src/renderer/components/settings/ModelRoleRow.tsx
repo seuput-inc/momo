@@ -6,7 +6,6 @@
  * problem (off, not signed in, a window near its limit) and a thinking level other than following the session.
  */
 
-import { CircleDashed } from "lucide-react";
 import { Fragment, useMemo } from "react";
 
 import type {
@@ -26,7 +25,6 @@ import { CompactsAt } from "./CompactsAt";
 import { JUDGE_ASSIST_SETTING_TARGET } from "./JudgeAssistRow";
 import { ModelValueSelect, modelValueGroups } from "./ModelValueSelect";
 import { roleFallback, rolePurpose } from "./model-role-text";
-import { ProviderMark } from "./providers/ProviderMark";
 import {
 	type CompactModelLabel,
 	compactModelLabel,
@@ -100,14 +98,14 @@ function effectiveLine({
 	const effective = entry.effective;
 	if (!effective) {
 		return compaction ? (
-			<p className="text-sc-xs text-(--sc-text-muted)">
+			<p className="text-sc-md text-(--sc-text-muted)">
 				<CompactsAt compact point={compaction} />
 			</p>
 		) : null;
 	}
 	if (!effective.model) {
 		return (
-			<p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sc-xs text-(--sc-text-muted)">
+			<p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sc-md text-(--sc-text-muted)">
 				{effective.unavailable ? (
 					<>
 						<Badge dot variant="warning">
@@ -204,7 +202,7 @@ function SkippedLine({
 		.join(" ");
 	let element = 0;
 	return (
-		<p className="text-sc-xs text-(--sc-text-muted)" data-role-skipped={skipped.model}>
+		<p className="text-sc-md text-(--sc-text-muted)" data-role-skipped={skipped.model}>
 			{before}
 			{parts.map(part => {
 				if (part.type === "literal") return part.value;
@@ -229,13 +227,6 @@ function SkippedLine({
 			</span>
 		</p>
 	);
-}
-
-/** The provider id of the model a role resolves to (its own pick, else what it falls back to); "" when none. */
-function roleProviderId(entry: ModelRoleEntry): string {
-	const model = entry.effective?.model ?? entry.model ?? "";
-	const slash = model.indexOf("/");
-	return slash < 0 ? "" : model.slice(0, slash);
 }
 
 /** Stock's tag (SLOW, SMOL …) when it says something the name does not; none where it only repeats the name (Plan, Advisor). */
@@ -287,7 +278,7 @@ export function ModelRoleRow({
 		entry.effective?.skipped && <SkippedLine effective={entry.effective} key="skipped" providers={providers} t={t} />,
 		entry.id === "judge" && (
 			// Quiet pointer to what Momo asks this role (Settings › Agent behavior), never a notice about the model.
-			<p className="text-sc-xs" key="judge">
+			<p className="text-sc-md" key="judge">
 				<LinkButton
 					data-judge-assist-link=""
 					onClick={() => useUiStore.getState().openSettings(JUDGE_ASSIST_SETTING_TARGET)}
@@ -297,14 +288,14 @@ export function ModelRoleRow({
 			</p>
 		),
 		entry.source === "project" && (
-			<p className="text-sc-xs text-(--sc-text-muted)" key="project">
+			<p className="text-sc-md text-(--sc-text-muted)" key="project">
 				{t("modelRoles.sourceProject")}
 			</p>
 		),
 		// The effective line already says whether the role resolves (a role can run on another role's model with an
 		// empty pool of its own); this one speaks only for a bridge that reports no resolution.
 		candidates.length === 0 && !entry.effective && (
-			<p className="text-sc-xs text-(--sc-text-muted)" key="none">
+			<p className="text-sc-md text-(--sc-text-muted)" key="none">
 				{t("modelRoles.noCandidates")}
 			</p>
 		),
@@ -327,13 +318,6 @@ export function ModelRoleRow({
 				/>
 			}
 			description={[use, fallback].filter(Boolean).join(" ") || undefined}
-			icon={
-				roleProviderId(entry) ? (
-					<ProviderMark provider={{ id: roleProviderId(entry), name: roleProviderId(entry) }} />
-				) : (
-					<CircleDashed />
-				)
-			}
 			id={`model-role-${entry.id}`}
 			label={
 				tag ? (

@@ -20,7 +20,7 @@ export function MacPermissionControl({ permission, view }: { permission: MacPerm
 		return (
 			<span data-mac-permission={permission} data-mac-permission-state="granted">
 				<Badge variant="success">
-					<Check aria-hidden size={12} />
+					<Check aria-hidden className="size-(--sc-icon-sm)" />
 					{t("macPermissions.allowed")}
 				</Badge>
 			</span>

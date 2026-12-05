@@ -162,8 +162,8 @@ button.omp-work-board-row:focus-visible {
 }
 
 .omp-work-board-chevron {
-	width: 12px;
-	height: 12px;
+	width: var(--sc-icon-sm);
+	height: var(--sc-icon-sm);
 	flex: none;
 	color: var(--sc-text-subtle);
 }
@@ -354,8 +354,8 @@ button.omp-work-board-row:hover {
 }
 
 .omp-work-board-provider svg {
-	width: 12px;
-	height: 12px;
+	width: var(--sc-icon-sm);
+	height: var(--sc-icon-sm);
 }
 
 .omp-work-board-more {

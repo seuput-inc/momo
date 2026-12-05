@@ -17,7 +17,6 @@ export function InstallSheet({
 	return (
 		<Sheet
 			closeButton={false}
-			description={t(prompt.guidance === "ios-share" ? "web.install.sheetDescIos" : "web.install.sheetDesc")}
 			footer={
 				<Button data-install-sheet-close="" onClick={onSettled} variant="primary">
 					{t("web.install.done")}
@@ -28,6 +27,9 @@ export function InstallSheet({
 			placement="bottom"
 			title={t("web.install.menu")}
 		>
+			<div className="mb-2 text-sc-sm text-(--sc-text-muted)">
+				{t(prompt.guidance === "ios-share" ? "web.install.sheetDescIos" : "web.install.sheetDesc")}
+			</div>
 			<ol
 				className="flex list-decimal flex-col gap-2 ps-5 text-sc-sm text-(--sc-text-secondary)"
 				data-host-sheet="install"

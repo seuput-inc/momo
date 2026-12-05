@@ -18,7 +18,7 @@ export function PanelToolbar({ children, className }: { children: ReactNode; cla
 	return (
 		<div
 			className={cx(
-				"flex min-h-(--sc-control-md) shrink-0 flex-wrap items-center gap-1.5 border-b border-(--sc-divider) px-2.5 py-1",
+				"flex min-h-(--sc-control-md) shrink-0 flex-wrap items-center gap-1.5 border-b border-(--sc-line) px-2.5 py-1",
 				className,
 			)}
 		>

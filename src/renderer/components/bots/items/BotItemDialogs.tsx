@@ -153,7 +153,7 @@ export function SnoozeDialog({ onSnooze, onClose }: { onSnooze: (until: number) 
 						}))}
 						value={slot === null ? "" : String(slot)}
 					/>
-					<p className="text-sc-xs text-(--sc-text-muted)">
+					<p className="text-sc-md text-(--sc-text-muted)">
 						{until === null ? t("bots.items.snooze.noSlot") : formatSnooze(until, now)}
 					</p>
 				</form>
@@ -169,7 +169,7 @@ export function SnoozeDialog({ onSnooze, onClose }: { onSnooze: (until: number) 
 						/>
 					))}
 					<ListRow
-						leading={<CalendarDays aria-hidden className="size-4 text-(--sc-text-muted)" />}
+						leading={<CalendarDays aria-hidden className="size-(--sc-icon-md) text-(--sc-text-muted)" />}
 						onClick={() => setPicking(true)}
 						size="sm"
 						title={t("bots.items.snooze.pickCustom")}

@@ -77,3 +77,13 @@ globs:
 - A session that wanted agent-desktop and fell back to the built-in `computer` prelude carries one custom message `momo-computer-use` (`parseComputerUseNotice`); `chat/ComputerUseNote.tsx` draws it as one muted event row (`cards/EventRow.tsx`, Orca's event row with details) that opens by a click or a tap to the reason (not installed, or the whole start error) and "Settings › Agent behavior › Computer use", cut at about four lines with Show more, dispatched in `MessageBubble` beside the memory and mail notes (`ComputerUseNote.test.tsx`, "computer use fallback line" in `MessageBubble.test.tsx`). Never a work-card note: only dedicated card types (`CARD_TYPES`) ride a work run.
 - A computer-use step that failed for a missing macOS permission (agent-desktop's `PERM_DENIED` in `FailedCall`, stock's "… permission is not granted" in `ComputerRenderer`/`EvalRenderer`) shows `chat/MacPermissionFix.tsx` under its error: each missing permission with **Allow…**, "Allowed. Ask the agent to try again." once the window regains focus with it granted, or a line saying to allow it on the host for a paired host's session. The same control is Settings › Agent behavior's two permission rows (control-tools.md › macOS Accessibility and Screen & System Audio Recording).
 
+
+## Workspace appearance across form factors
+
+- Desktop, compact and phone use the same six surface roles and three line roles in both schemes. Keep the title bar 36 px, the status bar 24 px and slim session rows 40 px. Windows Mica tints the rail and sidebar separately.
+- Workspace Lucide glyphs use 14, 16 or 18 px at stroke 2. The filled Stop square is 12 px. Standalone touch icon buttons have a visible minimum of 32 px; inline actions inside chips and gutters keep a 16 px box. The goal lives above the composer. Older messages reveal their actions on hover or keyboard focus.
+- Compare the populated Korean renderer fixture at 1440×900, 1000×720 and 390×844 when changing workspace geometry. At phone width the account identity and action strip can occupy separate rows.
+
+## Destination pages
+
+The desktop rail stays at 40 px while a destination is open. The session list returns to its saved state on the way back. Destination headings use the single-line, 44 px PageBand. A phone keeps the drawer, back gesture and master/detail navigation.

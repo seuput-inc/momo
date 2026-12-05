@@ -71,7 +71,9 @@ function NewTaskRow({ task, offline }: { task: NewTask; offline?: boolean }) {
 			description={
 				failed ? reason : t("newTask.progress", { step: where, n: done + 1, total: task.steps.length, elapsed })
 			}
-			leading={failed ? <AlertTriangle className="size-3.5 text-(--sc-danger)" /> : <Spinner size="sm" spin />}
+			leading={
+				failed ? <AlertTriangle className="size-(--sc-icon-sm) text-(--sc-danger)" /> : <Spinner size="sm" spin />
+			}
 			rowProps={{
 				"data-new-task": task.id,
 				"data-new-task-state": task.status,

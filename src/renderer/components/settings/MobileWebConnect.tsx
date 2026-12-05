@@ -26,7 +26,7 @@ function StepNumber({ n }: { n: number }) {
 	return (
 		<span
 			aria-hidden
-			className="mt-px flex size-5 shrink-0 items-center justify-center rounded-full bg-(--sc-surface-3) text-sc-2xs font-semibold text-(--sc-text-secondary)"
+			className="mt-px flex size-5 shrink-0 items-center justify-center rounded-full bg-(--sc-selected) text-sc-2xs font-semibold text-(--sc-text-secondary)"
 		>
 			{n}
 		</span>

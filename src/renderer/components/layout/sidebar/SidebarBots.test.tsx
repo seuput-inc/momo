@@ -184,9 +184,10 @@ describe("SidebarBots", () => {
 		expect(names()).toEqual(["a", "z"]);
 	});
 
-	it("shows one card that makes the first bot while there is none", async () => {
+	it("keeps creation in the header when the list is empty", async () => {
 		await render([]);
-		expect(container.querySelector("[data-sidebar-bots-empty]")?.textContent).toContain("Your AI teammate");
+		expect(container.querySelector("[data-bot-lane]")?.textContent).toBe("");
+		expect(container.querySelector('[data-sidebar-bots] [aria-label="New bot"]')).not.toBeNull();
 	});
 
 	it("lists a paired host's bot with its host's name, greyed and refusing changes while the host is offline", async () => {

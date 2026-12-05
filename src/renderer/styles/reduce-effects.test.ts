@@ -28,10 +28,12 @@ describe("reduce visual effects", () => {
 	it("takes every backdrop blur away and makes the floating glass and Mica solid", () => {
 		expect(rule('html[data-effects="reduced"] *')).toMatch(/backdrop-filter:\s*none\s*!important/);
 		const floating = rule('html[data-effects="reduced"] .omp-floating');
-		expect(floating).toMatch(/background:\s*var\(--sc-elevated\)/);
-		expect(rule('html[data-effects="reduced"][data-mica="true"] body')).toMatch(/background:\s*var\(--sc-bg\)/);
+		expect(floating).toMatch(/background:\s*var\(--sc-surface-popover\)/);
+		expect(rule('html[data-effects="reduced"][data-mica="true"] body')).toMatch(
+			/background:\s*var\(--sc-surface-canvas\)/,
+		);
 		expect(rule('html[data-effects="reduced"][data-mica="true"] .omp-session-sidebar')).toMatch(
-			/background:\s*var\(--sc-surface-1\)/,
+			/background:\s*var\(--sc-surface-sidebar\)/,
 		);
 		// Every blur in the stylesheets is a backdrop-filter, which the universal rule removes.
 		expect(all.match(/(?<!backdrop-)filter:\s*blur/g) ?? []).toEqual([]);

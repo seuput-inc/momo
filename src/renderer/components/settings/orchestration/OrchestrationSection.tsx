@@ -6,7 +6,7 @@
  * role / fallback / thinking / compare sections remain accessible under Advanced.
  */
 
-import { ChevronDown } from "lucide-react";
+import { ChevronDown, ChevronRight } from "lucide-react";
 import { useEffect, useId, useState } from "react";
 import { cx } from "../../../lib/format";
 import { useT } from "../../../lib/i18n";
@@ -15,7 +15,7 @@ import { hasAccountsApi, registerAccountOps } from "../../../stores/accounts";
 import { registerOrchestrationOps } from "../../../stores/orchestration";
 import { toastError } from "../../../stores/toast";
 import { useUiStore } from "../../../stores/ui";
-import { Banner, Button, SkeletonRows } from "../../common";
+import { Banner, Button, LinkButton, SkeletonRows } from "../../common";
 import { AccountTargetNotice, type AccountTargetProps, useAccountTarget } from "../accounts/account-target";
 import { FallbackModelsSection } from "../FallbackModelsSection";
 import { ModelCompareSection } from "../ModelCompareSection";
@@ -88,7 +88,11 @@ export function OrchestrationSection({ sub, device, deviceName }: AccountTargetP
 		);
 
 	return (
-		<div className="flex flex-col gap-6" data-orchestration-section="true" id="settings-orchestration">
+		<div
+			className="settings-group-stack flex flex-col gap-6"
+			data-orchestration-section="true"
+			id="settings-orchestration"
+		>
 			{accountsApiAvailable && (
 				<>
 					{error && (
@@ -109,11 +113,7 @@ export function OrchestrationSection({ sub, device, deviceName }: AccountTargetP
 						<SkeletonRows className="py-2" label={t("orchestration.loading")} widths={[60, 52, 64]} />
 					) : (
 						<>
-							<SettingsSection
-								description={t("orchestration.roles.description")}
-								id="settings-orchestration-roles"
-								title={t("orchestration.roles.title")}
-							>
+							<SettingsSection id="settings-orchestration-roles" title={t("orchestration.roles.title")}>
 								<OrchestrationRolesCard
 									accounts={accounts}
 									config={config}
@@ -123,20 +123,15 @@ export function OrchestrationSection({ sub, device, deviceName }: AccountTargetP
 							</SettingsSection>
 
 							<SettingsSection
-								description={t("orchestration.fallback.description")}
 								id="settings-orchestration-fallback"
 								title={t("orchestration.fallback.title")}
+								actions={
+									<LinkButton onClick={() => useUiStore.getState().openAccounts()}>
+										{t("orchestration.accountRotation")}{" "}
+										<ChevronRight aria-hidden className="inline size-(--sc-icon-sm)" />
+									</LinkButton>
+								}
 							>
-								{/* The label is a whole sentence: it wraps inside the column (a phone's 358 px) instead of a
-								    nowrap line running 455 px past the page. */}
-								<Button
-									className="h-auto! min-h-(--sc-control-sm) max-w-full py-1 text-left whitespace-normal!"
-									onClick={() => useUiStore.getState().openAccounts()}
-									size="sm"
-									variant="ghost"
-								>
-									{t("accounts.rotation.onLimit")}
-								</Button>
 								<OrchestrationFallbackCard
 									accounts={accounts}
 									fallback={config.fallback}
@@ -176,7 +171,6 @@ export function OrchestrationSection({ sub, device, deviceName }: AccountTargetP
 									{compareOpen ? t("settings.models.compareHide") : t("settings.models.compareShow")}
 								</Button>
 							}
-							description={t("settings.models.compareDesc")}
 							id="settings-models-compare"
 							title={t("settings.models.compare")}
 						>
@@ -210,7 +204,6 @@ export function OrchestrationSection({ sub, device, deviceName }: AccountTargetP
 									{compareOpen ? t("settings.models.compareHide") : t("settings.models.compareShow")}
 								</Button>
 							}
-							description={t("settings.models.compareDesc")}
 							id="settings-models-compare"
 							title={t("settings.models.compare")}
 						>

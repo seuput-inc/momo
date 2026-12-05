@@ -6,9 +6,9 @@
    narrowest dock (360 px), growing with the sheet. `cqw` resolves against this container. */
 .omp-transcript-editorial.omp-subagent-conversation {
 	container-type: inline-size;
-	--omp-editorial-inset: clamp(var(--sc-space-3), 4cqw, var(--sc-space-8));
-	--omp-editorial-edge: var(--omp-editorial-inset);
-	--omp-actions-reserve: 0px;
+	--sc-editorial-inset: clamp(var(--sc-space-3), 4cqw, var(--sc-space-8));
+	--sc-editorial-edge: var(--sc-editorial-inset);
+	--sc-actions-reserve: 0px;
 }
 
 /* No hover row under a turn here: copy is the header's one action for the whole transcript. */

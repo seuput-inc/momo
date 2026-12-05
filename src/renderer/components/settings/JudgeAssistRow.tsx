@@ -5,7 +5,6 @@
  * Main pushes a change to every live local session; a paired host's tab follows the host's pref.
  */
 
-import { Scale } from "lucide-react";
 import { JUDGE_ASSIST_PREF } from "../../../../resources/gui-bridge/modes/judge-assist-contracts";
 import { useT } from "../../lib/i18n";
 import { useMainPreference } from "./GeneralSection";
@@ -20,8 +19,6 @@ export function JudgeAssistRow() {
 	return (
 		<SettingsSwitchRow
 			checked={enabled}
-			description={t("settings.gui.judgeAssistDesc")}
-			icon={<Scale />}
 			id="setting-gui-judgeAssist"
 			label={t("settings.gui.judgeAssist")}
 			onCheckedChange={setEnabled}

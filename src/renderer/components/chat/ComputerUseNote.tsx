@@ -25,7 +25,7 @@ export function ComputerUseNote({ message }: { message: AgentMessage }) {
 	const line = t("chat.computerUse.fallback");
 	return (
 		<EventRow
-			className="omp-computer-use-note ps-(--omp-editorial-inset) pe-(--omp-editorial-edge) py-1"
+			className="omp-computer-use-note ps-(--sc-editorial-inset) pe-(--sc-editorial-edge) py-1"
 			data-computer-use-note={notice.reason}
 			details={
 				<>

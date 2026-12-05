@@ -19,7 +19,7 @@
 /* Every window, each in its column of the provider's set (Settings accounts list): the same window lines up down the
    list, and a window an account does not report leaves its column empty. */
 .omp-usage-gauges[data-columns] {
-	grid-template-columns: repeat(var(--omp-usage-columns), minmax(0, 1fr));
+	grid-template-columns: repeat(var(--sc-usage-columns), minmax(0, 1fr));
 }
 
 .omp-usage-gauge {
@@ -38,7 +38,7 @@
 	overflow: hidden;
 	border-radius: var(--sc-radius-sm);
 	background: transparent;
-	box-shadow: inset 0 0 0 var(--sc-hairline) var(--sc-border-subtle);
+	box-shadow: inset 0 0 0 var(--sc-hairline) var(--sc-line);
 }
 
 .omp-usage-gauge-fill {

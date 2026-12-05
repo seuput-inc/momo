@@ -10,7 +10,7 @@ import type { ReactNode } from "react";
 import { useT } from "../../lib/i18n";
 import { Skeleton } from "../common";
 import { SchemaSettingRow } from "./SchemaSettingRow";
-import { SettingsRow, SettingsSection, type SettingsSectionProps } from "./SettingsLayout";
+import { SettingsRow, SettingsSection } from "./SettingsLayout";
 import { useSettingsData } from "./settings-data";
 import { isSettingVisibleInGui } from "./settings-schema-utils";
 
@@ -22,7 +22,7 @@ import { isSettingVisibleInGui } from "./settings-schema-utils";
 export function SchemaSection({
 	paths,
 	...section
-}: Omit<SettingsSectionProps, "children"> & { paths: readonly string[] }) {
+}: Omit<import("../common/SettingsGroup").SettingsGroupProps, "children"> & { paths: readonly string[] }) {
 	const { schema, values, loadState, sidecarReady } = useSettingsData();
 	if (sidecarReady && loadState === "error") return null;
 	if (sidecarReady && loadState === "ready" && schema) {
@@ -45,13 +45,12 @@ export function SchemaField({ path, action }: { path: string; action?: ReactNode
 	const t = useT();
 	const { schema, values, onCommitted, loadState, sidecarReady } = useSettingsData();
 	const label = t(`settings.field.${path}`);
-	const description = t(`settings.field.${path}.desc`);
+
 	if (!sidecarReady || loadState !== "ready" || !schema) {
 		if (loadState === "error" && sidecarReady) return null;
 		return (
 			<SettingsRow
 				control={<Skeleton className="h-(--sc-control-md) w-full rounded-(--sc-radius-md)" />}
-				description={description}
 				id={`setting-${path}`}
 				label={label}
 			/>
@@ -60,13 +59,6 @@ export function SchemaField({ path, action }: { path: string; action?: ReactNode
 	const entry = schema.entries.find(candidate => candidate.path === path);
 	if (!entry || !isSettingVisibleInGui(entry, values)) return null;
 	return (
-		<SchemaSettingRow
-			action={action}
-			description={description}
-			entry={entry}
-			label={label}
-			onCommitted={onCommitted}
-			value={values[path]}
-		/>
+		<SchemaSettingRow action={action} entry={entry} label={label} onCommitted={onCommitted} value={values[path]} />
 	);
 }

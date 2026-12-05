@@ -25,30 +25,29 @@ export function ProjectDeleteDialog({ project, busy, onConfirm, onCancel }: Proj
 	return (
 		<ConfirmDialog
 			busy={busy}
-			message={
-				<div className="space-y-3">
-					<p>{t("sidebar.deleteProjectMessage", { name: project?.name ?? "" })}</p>
-					{saved > 0 && (
-						<label className="flex items-start gap-2" data-project-delete-sessions>
-							<Checkbox
-								checked={alsoSessions}
-								className="mt-0.5"
-								disabled={busy}
-								onChange={event => setAlsoSessions(event.target.checked)}
-							/>
-							<span>{t("sidebar.deleteProjectSessions", { count: saved })}</span>
-						</label>
-					)}
-					{!alsoSessions && (project?.open ?? 0) > 0 && (
-						<p className="text-sc-sm text-(--sc-text-muted)">{t("sidebar.deleteProjectOpenNote")}</p>
-					)}
-				</div>
-			}
+			consequence={alsoSessions && saved > 0 ? t("sidebar.deleteGroupWarning") : undefined}
 			onCancel={onCancel}
 			onConfirm={() => onConfirm(alsoSessions && saved > 0)}
 			open={project !== null}
 			title={t("sidebar.deleteProjectConfirm")}
-			warning={alsoSessions && saved > 0 ? t("sidebar.deleteGroupWarning") : undefined}
-		/>
+		>
+			<div className="space-y-3">
+				<p>{t("sidebar.deleteProjectMessage", { name: project?.name ?? "" })}</p>
+				{saved > 0 && (
+					<label className="flex items-start gap-2" data-project-delete-sessions>
+						<Checkbox
+							checked={alsoSessions}
+							className="mt-0.5"
+							disabled={busy}
+							onChange={event => setAlsoSessions(event.target.checked)}
+						/>
+						<span>{t("sidebar.deleteProjectSessions", { count: saved })}</span>
+					</label>
+				)}
+				{!alsoSessions && (project?.open ?? 0) > 0 && (
+					<p className="text-sc-sm text-(--sc-text-muted)">{t("sidebar.deleteProjectOpenNote")}</p>
+				)}
+			</div>
+		</ConfirmDialog>
 	);
 }

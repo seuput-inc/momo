@@ -44,7 +44,7 @@ function NoteLine({
 	const intents = items.flatMap(item => (item.intent ? [item.intent] : []));
 	return (
 		<div
-			className="omp-restart-jobs-note ps-(--omp-editorial-inset) pe-(--omp-editorial-edge) py-1.5"
+			className="omp-restart-jobs-note ps-(--sc-editorial-inset) pe-(--sc-editorial-edge) py-1.5"
 			data-restart-jobs={kind === "jobs" ? "" : undefined}
 			data-restart-subagents={kind === "subagents" ? "" : undefined}
 			data-restart-turn={kind === "turn" ? "" : undefined}

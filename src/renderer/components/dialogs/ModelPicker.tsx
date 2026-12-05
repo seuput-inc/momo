@@ -296,12 +296,15 @@ function LegacyOmpModelPicker() {
 					id,
 					label,
 					tooltip: label,
-					className: "w-9 justify-center [&>.truncate]:sr-only",
+
 					leading: (
 						<span aria-hidden className="relative">
-							<ProviderMark className="size-4" provider={{ id: api ? "anthropic" : id, name: label }} />
+							<ProviderMark
+								className="size-(--sc-icon-md)"
+								provider={{ id: api ? "anthropic" : id, name: label }}
+							/>
 							{(api || auth === "apikey") && (
-								<KeyRound className="absolute -right-1.5 -bottom-1 size-3 rounded-sm bg-(--sc-elevated)" />
+								<KeyRound className="absolute -right-1.5 -bottom-1 size-(--sc-icon-sm) rounded-(--sc-radius-sm) bg-(--sc-surface-popover)" />
 							)}
 						</span>
 					),
@@ -579,9 +582,10 @@ function LegacyOmpModelPicker() {
 						}}
 					/>
 				)}
-				<div className="flex shrink-0 items-center gap-1 border-b border-(--sc-divider) p-1.5">
+				<div className="flex shrink-0 items-center gap-1 border-b border-(--sc-line) p-1.5">
 					<div className="min-w-0 flex-1">
 						<SearchField
+							className="focus:border-(--sc-line-control)! focus-visible:outline-none"
 							data-dialog-nofocus={pickerSearchUsesKeyboard() ? undefined : ""}
 							listbox={{
 								id: listboxId,
@@ -848,7 +852,7 @@ function LegacyOmpModelPicker() {
 				{/* The highlighted row's facts, where the keyboard is: the rows never take focus (the field drives them). */}
 				{activeDetail && (
 					<p
-						className="line-clamp-2 border-t border-(--sc-divider) px-3 py-1.5 text-sc-xs break-words text-(--sc-text-muted) [html[data-input=touch]_&]:hidden"
+						className="line-clamp-2 border-t border-(--sc-line) px-3 py-1.5 text-sc-xs break-words text-(--sc-text-muted) [html[data-input=touch]_&]:hidden"
 						data-model-picker-detail
 						id={detailId}
 					>
@@ -858,13 +862,13 @@ function LegacyOmpModelPicker() {
 				{/* Model and effort in one place: the segmented thinking row for the model in use (two taps from the
 				    model chip). Picking a model closes the dialog, so the row is for the current one. */}
 				{supportsThinking && (
-					<div className="shrink-0 border-t border-(--sc-divider) px-3 py-2" data-model-picker-thinking>
+					<div className="shrink-0 border-t border-(--sc-line) px-3 py-2" data-model-picker-thinking>
 						<ThinkingLevelField />
 					</div>
 				)}
 				{/* Speed beside effort: only where the model in use has a faster tier (no row otherwise). */}
 				{hasSpeedModes && (
-					<div className="shrink-0 border-t border-(--sc-divider) px-3 py-2" data-model-picker-speed>
+					<div className="shrink-0 border-t border-(--sc-line) px-3 py-2" data-model-picker-speed>
 						<SpeedModeField />
 					</div>
 				)}

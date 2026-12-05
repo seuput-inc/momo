@@ -138,7 +138,7 @@ export default function ConversationNavigatorRail({
 								}
 							}}
 						>
-							<ChevronUp aria-hidden className="size-2.5" />
+							<ChevronUp aria-hidden className="size-(--sc-icon-sm)" />
 							<span aria-hidden>{start}</span>
 						</button>
 						{previewIndex === "earlier" ? (

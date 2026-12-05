@@ -27,7 +27,7 @@ import { refreshAccountModels } from "../../../stores/refresh-account-models";
 import { useTabsStore } from "../../../stores/tabs";
 import { toast, toastError } from "../../../stores/toast";
 import { useUsageOverviewStore } from "../../../stores/usage-overview";
-import { Banner, Button, Card, EmptyState, IconButton, SkeletonRows, Switch } from "../../common";
+import { Banner, Button, EmptyState, IconButton, SkeletonRows, Switch } from "../../common";
 import { AccountTargetNotice, type AccountTargetProps, useAccountTarget } from "../accounts/account-target";
 import { OwnedSchemaSettings } from "../OwnedSchemaSettings";
 import { ProvidersSection } from "../providers/ProvidersSection";
@@ -190,7 +190,7 @@ export function AccountsSection({ sub, device, deviceName }: AccountTargetProps)
 		return <AccountTargetNotice name={deviceName ?? device} error={error} retry={() => void load(true)} />;
 
 	return (
-		<div className="flex flex-col gap-6" data-accounts-section="true" id="settings-accounts">
+		<div className="settings-group-stack flex flex-col gap-6" data-accounts-section="true" id="settings-accounts">
 			{accountsApiAvailable && (
 				<SettingsSection
 					actions={
@@ -213,13 +213,12 @@ export function AccountsSection({ sub, device, deviceName }: AccountTargetProps)
 								icon={<Plus />}
 								onClick={() => setWizardOpen(true)}
 								size="sm"
-								variant="primary"
+								variant="secondary"
 							>
 								{t("accounts.add")}
 							</Button>
 						</>
 					}
-					description={t("accounts.section.description")}
 					id="settings-accounts-list"
 					title={t("accounts.section.title")}
 				>
@@ -240,25 +239,24 @@ export function AccountsSection({ sub, device, deviceName }: AccountTargetProps)
 					{loading && !loaded ? (
 						<SkeletonRows className="py-2" label={t("accounts.loading")} widths={[60, 48, 56]} />
 					) : accounts.length === 0 ? (
-						<Card padding="md" radius="lg">
+						<div>
 							<EmptyState
 								actions={
 									<Button
 										data-add-account-empty-cta
 										icon={<UserPlus />}
 										onClick={() => setWizardOpen(true)}
-										variant="primary"
+										variant="secondary"
 									>
 										{t("accounts.add")}
 									</Button>
 								}
-								description={t("accounts.empty.description")}
 								size="md"
 								title={t("accounts.empty.title")}
 							/>
-						</Card>
+						</div>
 					) : (
-						<div className="flex flex-col gap-4">
+						<div className="flex flex-col gap-3 py-2">
 							{accounts.some(account => hasMultipleAccountsForBackend(accounts, account.backend)) && (
 								<label className="flex items-center justify-between gap-2">
 									{t("accounts.rotation.onLimit")}
@@ -282,7 +280,7 @@ export function AccountsSection({ sub, device, deviceName }: AccountTargetProps)
 									<h3 className="px-1 text-sc-xs font-medium text-(--sc-text-subtle)">
 										{t(KIND_TITLE_KEY[group.kind])}
 									</h3>
-									<Card className="divide-y divide-(--sc-divider)" padding="none" radius="lg">
+									<div className="divide-y divide-(--sc-line)">
 										{group.accounts.map(account => (
 											<AccountCard
 												account={account}
@@ -300,7 +298,7 @@ export function AccountsSection({ sub, device, deviceName }: AccountTargetProps)
 												onVerify={handleVerify}
 											/>
 										))}
-									</Card>
+									</div>
 								</div>
 							))}
 						</div>

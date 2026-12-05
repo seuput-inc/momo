@@ -410,7 +410,7 @@ export function SessionPickerDialog() {
 			size="picker"
 		>
 			<div className="flex h-full flex-col">
-				<div className="flex items-center gap-2.5 border-b border-(--sc-divider) p-4">
+				<div className="flex items-center gap-2.5 border-b border-(--sc-line) p-4">
 					<div className="min-w-0 flex-1">
 						<SearchField
 							listbox={{
@@ -446,7 +446,7 @@ export function SessionPickerDialog() {
 					<Kbd shortcut="⎋" />
 				</div>
 				<div
-					className="flex flex-wrap items-center gap-1 border-b border-(--sc-divider) px-4 py-2 [--hit-gap-x:2px] [--hit-gap-y:2px]"
+					className="flex flex-wrap items-center gap-1 border-b border-(--sc-line) px-4 py-2 [--hit-gap-x:2px] [--hit-gap-y:2px]"
 					data-session-picker-chips
 				>
 					{(["needs", "working", "open"] as const).map(chip => (

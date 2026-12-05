@@ -181,10 +181,7 @@ function ItemDetail({ item, onChanged }: { item: Detail; onChanged: () => void }
 					))}
 				</section>
 			)}
-			<section
-				aria-label={t("trackers.comments")}
-				className="flex flex-col gap-3 border-t border-(--sc-divider) pt-4"
-			>
+			<section aria-label={t("trackers.comments")} className="flex flex-col gap-3 border-t border-(--sc-line) pt-4">
 				{item.comments.map(entry => (
 					<Card key={entry.id} padding="sm">
 						<div className="mb-1 text-sc-xs text-(--sc-text-muted)">
@@ -434,7 +431,7 @@ function Browser({
 			</Modal>
 			<ConfirmDialog
 				confirmLabel={t("trackers.removeConfirm")}
-				message={t("trackers.removeMessage")}
+				consequence={t("trackers.removeMessage")}
 				onCancel={() => setRemoving(null)}
 				onConfirm={() => {
 					const id = removing;
@@ -485,7 +482,7 @@ export function TrackerCenter({ provider }: { provider: TrackerProvider }) {
 		return (
 			<div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
 				<TrackerConnectCard onConnected={setState} provider={provider} />
-				<p className="px-6 text-center text-sc-xs text-(--sc-text-muted)">{t("trackers.thisComputer")}</p>
+				<p className="px-6 text-center text-sc-md text-(--sc-text-muted)">{t("trackers.thisComputer")}</p>
 			</div>
 		);
 	return <Browser onState={setState} provider={provider} state={state} />;

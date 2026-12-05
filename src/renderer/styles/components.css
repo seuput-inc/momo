@@ -18,7 +18,7 @@
 	margin-left: 0.2em;
 	vertical-align: baseline;
 	border-radius: var(--sc-radius-full);
-	background: var(--omp-streaming-cursor);
+	background: var(--sc-accent);
 	animation: omp-caret-breathe 1.2s var(--sc-ease-standard) infinite; /* motion-ok: caret loop */
 }
 
@@ -79,8 +79,8 @@
  * Pattern highlight (grep matches, code search hits)
  * ------------------------------------------------------------------------- */
 .omp-hl {
-	background: var(--omp-accent-dim);
-	color: var(--omp-accent-bright);
+	background: var(--sc-accent-soft);
+	color: var(--sc-accent-hover);
 	border-radius: 3px;
 	padding: 0 2px;
 	font-weight: 600;
@@ -91,7 +91,7 @@
  * ------------------------------------------------------------------------- */
 .hljs-comment,
 .hljs-quote {
-	color: var(--omp-syntax-comment);
+	color: var(--sc-syntax-comment);
 	font-style: italic;
 }
 .hljs-keyword,
@@ -99,43 +99,43 @@
 .hljs-meta,
 .hljs-name,
 .hljs-tag {
-	color: var(--omp-syntax-keyword);
+	color: var(--sc-syntax-keyword);
 }
 .hljs-title,
 .hljs-title.function_,
 .hljs-section {
-	color: var(--omp-syntax-function);
+	color: var(--sc-syntax-function);
 }
 .hljs-variable,
 .hljs-template-variable,
 .hljs-attr,
 .hljs-attribute {
-	color: var(--omp-syntax-variable);
+	color: var(--sc-syntax-variable);
 }
 .hljs-string,
 .hljs-regexp {
-	color: var(--omp-syntax-string);
+	color: var(--sc-syntax-string);
 }
 .hljs-number,
 .hljs-literal {
-	color: var(--omp-syntax-number);
+	color: var(--sc-syntax-number);
 }
 .hljs-type,
 .hljs-title.class_,
 .hljs-built_in {
-	color: var(--omp-syntax-type);
+	color: var(--sc-syntax-type);
 }
 .hljs-operator {
-	color: var(--omp-syntax-operator);
+	color: var(--sc-syntax-operator);
 }
 /* A ```diff fence: its + and - lines in the diff colors on their washes, as in a tool card's diff. */
 .hljs-addition {
-	color: var(--omp-diff-added);
-	background: var(--omp-diff-added-bg);
+	color: var(--sc-diff-added);
+	background: var(--sc-diff-added-bg);
 }
 .hljs-deletion {
-	color: var(--omp-diff-removed);
-	background: var(--omp-diff-removed-bg);
+	color: var(--sc-diff-removed);
+	background: var(--sc-diff-removed-bg);
 }
 /* Live thinking tail inherits the thinking body's typography — the reply
    tail's 14.5px would visibly outweigh promoted paragraphs inside the
@@ -148,12 +148,12 @@
 /* Plugin themes may retint punctuation separately (gui.theme
    syntaxPunctuation); falls back to the operator color when unset. */
 .hljs-punctuation {
-	color: var(--omp-syntax-punctuation, var(--omp-syntax-operator));
+	color: var(--sc-syntax-punctuation, var(--sc-syntax-operator));
 }
 .hljs-symbol,
 .hljs-bullet,
 .hljs-link {
-	color: var(--omp-md-link);
+	color: var(--sc-md-link);
 }
 .hljs-emphasis {
 	font-style: italic;
@@ -168,7 +168,7 @@
 .markdown-body {
 	font-size: calc(var(--gui-font-size, 15px) * 14.5 / 15);
 	line-height: 1.7;
-	color: var(--omp-text);
+	color: var(--sc-text);
 	word-break: break-word;
 	overflow-wrap: anywhere;
 }
@@ -215,7 +215,7 @@
 .markdown-body h6 {
 	font-family: var(--font-display);
 	font-weight: 650;
-	color: var(--omp-md-heading);
+	color: var(--sc-md-heading);
 	margin: 1.25em 0 0.5em;
 	line-height: 1.3;
 	letter-spacing: -0.015em;
@@ -224,7 +224,7 @@
 	font-size: 1.32em;
 	letter-spacing: -0.02em;
 	padding-bottom: 0.3em;
-	border-bottom: var(--sc-hairline) solid var(--sc-divider);
+	border-bottom: var(--sc-hairline) solid var(--sc-line);
 }
 .markdown-body h2 {
 	font-size: 1.18em;
@@ -234,16 +234,16 @@
 }
 .markdown-body h4 {
 	font-size: 1em;
-	color: var(--omp-text-secondary);
+	color: var(--sc-text-secondary);
 }
 .markdown-body h5 {
 	font-size: 0.95em;
-	color: var(--omp-text-secondary);
+	color: var(--sc-text-secondary);
 }
 .markdown-body h6 {
 	font-size: 0.9em;
 	font-weight: 600;
-	color: var(--omp-muted);
+	color: var(--sc-text-muted);
 }
 .markdown-body ul {
 	margin: 0.5em 0;
@@ -263,7 +263,7 @@
 	margin: 0.25em 0;
 }
 .markdown-body li::marker {
-	color: var(--omp-md-list-bullet);
+	color: var(--sc-md-list-bullet);
 	font-weight: 600;
 }
 /* GFM task lists: the checkbox takes the bullet's place, as on GitHub. */
@@ -287,7 +287,7 @@
 	height: 0.95em;
 	margin: 0 0.5em 0 0;
 	vertical-align: -0.12em;
-	border: 1px solid var(--sc-border-strong);
+	border: 1px solid var(--sc-line-control);
 	border-radius: var(--sc-radius-xs);
 }
 .markdown-body .task-list-item input[type="checkbox"]:checked {
@@ -305,30 +305,30 @@
 .markdown-body blockquote {
 	margin: 0.85em 0;
 	padding: 0.25em 0 0.25em 1.1em;
-	border-left: var(--sc-focus-width) solid var(--sc-border);
+	border-left: var(--sc-focus-width) solid var(--sc-line-strong);
 	border-radius: 0;
 	color: var(--sc-text-secondary);
 }
 /* GitHub alerts (`> [!NOTE]`): the state color marks only the rule and the
    label; the body stays prose. */
 .markdown-body blockquote.omp-md-alert {
-	border-left-color: var(--omp-md-alert-color);
+	border-left-color: var(--sc-md-alert-color);
 	color: var(--sc-text);
 }
 .omp-md-alert[data-alert="note"] {
-	--omp-md-alert-color: var(--sc-info);
+	--sc-md-alert-color: var(--sc-info);
 }
 .omp-md-alert[data-alert="tip"] {
-	--omp-md-alert-color: var(--sc-success);
+	--sc-md-alert-color: var(--sc-success);
 }
 .omp-md-alert[data-alert="important"] {
-	--omp-md-alert-color: var(--sc-accent);
+	--sc-md-alert-color: var(--sc-accent);
 }
 .omp-md-alert[data-alert="warning"] {
-	--omp-md-alert-color: var(--sc-warning);
+	--sc-md-alert-color: var(--sc-warning);
 }
 .omp-md-alert[data-alert="caution"] {
-	--omp-md-alert-color: var(--sc-danger);
+	--sc-md-alert-color: var(--sc-danger);
 }
 .markdown-body .omp-md-alert-title {
 	display: flex;
@@ -336,7 +336,7 @@
 	gap: 0.4em;
 	margin: 0 0 0.3em;
 	font-weight: 600;
-	color: var(--omp-md-alert-color);
+	color: var(--sc-md-alert-color);
 }
 /* In-page targets (headings, footnotes) stop clear of the pane's top edge. */
 .markdown-body [id] {
@@ -356,7 +356,7 @@
 .markdown-body section[data-footnotes] {
 	margin-top: 1.5em;
 	padding-top: 0.6em;
-	border-top: var(--sc-hairline) solid var(--sc-divider);
+	border-top: var(--sc-hairline) solid var(--sc-line);
 	font-size: 0.9em;
 	color: var(--sc-text-secondary);
 }
@@ -376,7 +376,7 @@
 	margin: 1.5em 0;
 	border: none;
 	height: var(--sc-hairline);
-	background: var(--sc-divider);
+	background: var(--sc-line);
 }
 /* Fenced code blocks render through the shared CodeBlock component (badge,
    copy, gutter), so no raw <pre> box styling lives here. This rule only guards
@@ -390,9 +390,9 @@
 }
 .markdown-body code {
 	font-family: var(--sc-font-mono);
-	font-size: var(--omp-chat-code-size, 0.85em);
+	font-size: var(--sc-chat-code-size, 0.85em);
 	background: var(--sc-inline-code-bg);
-	border: var(--sc-hairline) solid var(--sc-inline-code-border);
+	border: var(--sc-hairline) solid var(--sc-line);
 	border-radius: var(--sc-radius-xs);
 	padding: var(--sc-space-0-5) var(--sc-space-1);
 	color: var(--sc-text-secondary);
@@ -408,7 +408,7 @@
 }
 .markdown-body th,
 .markdown-body td {
-	border: var(--sc-hairline) solid var(--sc-divider);
+	border: var(--sc-hairline) solid var(--sc-line);
 	padding: 0.45em 0.75em;
 	text-align: start;
 }
@@ -417,7 +417,7 @@
 .markdown-body th {
 	background: transparent;
 	font-weight: 600;
-	color: var(--omp-text-secondary);
+	color: var(--sc-text-secondary);
 }
 /* On a phone's column a wide table scrolls sideways instead of squeezing each cell to a word per line (a seven-column
    table's notes ran 12 lines tall at 390 px). A cell of a sentence or more (markdown.tsx `TableCell`) keeps room for
@@ -440,10 +440,10 @@
 .markdown-body kbd {
 	display: inline-block;
 	padding: 0 0.4em;
-	border: 1px solid var(--sc-border-subtle);
+	border: var(--sc-hairline) solid var(--sc-line);
 	border-bottom-width: 2px;
 	border-radius: var(--sc-radius-xs);
-	background: var(--sc-surface-2);
+	background: var(--sc-surface-elevated);
 	font-size: 0.85em;
 	line-height: 1.5;
 }
@@ -458,7 +458,7 @@
 .markdown-body details {
 	margin: 0.9em 0;
 	padding-inline: var(--sc-space-3);
-	border: var(--sc-hairline) solid var(--sc-border-subtle);
+	border: var(--sc-hairline) solid var(--sc-line);
 	border-radius: var(--sc-radius-md);
 }
 .markdown-body summary {
@@ -469,7 +469,7 @@
 }
 .markdown-body details[open] > summary {
 	margin-bottom: var(--sc-space-2);
-	border-bottom: var(--sc-hairline) solid var(--sc-divider);
+	border-bottom: var(--sc-hairline) solid var(--sc-line);
 }
 .markdown-body details[open] > :last-child {
 	margin-bottom: var(--sc-space-3);
@@ -477,7 +477,7 @@
 .markdown-body img {
 	max-width: 100%;
 	border-radius: var(--sc-radius-lg);
-	border: var(--sc-hairline) solid var(--sc-border-subtle);
+	border: var(--sc-hairline) solid var(--sc-line);
 }
 /* A diagram or SVG figure sits in its own box; no second frame around the picture. */
 .markdown-body :is([data-figure], [data-svg-preview]) img {
@@ -535,7 +535,7 @@
 	align-items: baseline;
 	gap: var(--sc-space-0-5);
 	padding: 0 0.38em;
-	border: var(--sc-hairline) solid var(--sc-code-border);
+	border: var(--sc-hairline) solid var(--sc-line);
 	border-radius: var(--sc-radius-xs);
 	background: var(--sc-inline-code-bg);
 	color: var(--sc-text-secondary);
@@ -550,7 +550,7 @@
 		color var(--sc-duration-instant) var(--sc-ease-standard);
 }
 .markdown-body a[data-path-link]:hover {
-	border-color: color-mix(in srgb, var(--sc-accent) 45%, var(--sc-code-border));
+	border-color: color-mix(in srgb, var(--sc-accent) 45%, var(--sc-line));
 	background: color-mix(in srgb, var(--sc-accent) 9%, var(--sc-inline-code-bg));
 	color: var(--sc-accent);
 }
@@ -563,10 +563,10 @@
 }
 .markdown-body strong {
 	font-weight: 650;
-	color: var(--omp-text);
+	color: var(--sc-text);
 }
 .markdown-body del {
-	color: var(--omp-dim);
+	color: var(--sc-text-subtle);
 }
 
 /* A session title that changes while it is on screen (an automatic title evolving, a rename from another
@@ -633,13 +633,13 @@
 
 /* Dense list picker (model picker): one-line rows, so a narrow column fits. */
 .omp-dialog-size-picker-compact {
-	width: min(clamp(22rem, 28vw, 30rem), calc(100vw - 2rem));
+	width: min(22.5rem, calc(100vw - 2rem));
 	max-height: min(72dvh, 36rem, var(--sc-dialog-room));
 }
 
 /* A dialog placed above its anchor (the model picker over the composer) is no taller than the room above it. */
 .omp-dialog-overlay--above .omp-dialog-panel {
-	max-height: min(var(--omp-dialog-room), 36rem);
+	max-height: min(var(--sc-dialog-room), 36rem);
 }
 
 .omp-dialog-size-full {
@@ -653,7 +653,7 @@
 .omp-command-list {
 	max-height: min(60dvh, 44rem);
 	background:
-		linear-gradient(to top, var(--sc-elevated) 30%, transparent) bottom center / 100% 2.5rem no-repeat local,
+		linear-gradient(to top, var(--sc-surface-popover) 30%, transparent) bottom center / 100% 2.5rem no-repeat local,
 		linear-gradient(to top, color-mix(in srgb, var(--sc-text) 12%, transparent), transparent) bottom center / 100%
 		0.75rem no-repeat scroll;
 }
@@ -680,12 +680,12 @@
 	container: omp-workspace / size;
 }
 
-/* A question or approval card above the composer, capped by --omp-prompt-room
+/* A question or approval card above the composer, capped by --sc-prompt-room
    (ask-dock.tsx, which keeps a 240 px transcript floor). Its body scrolls so
    the answer controls and the composer stay in the pane; the dock's cards
-   yield to it (--omp-dock-room). */
+   yield to it (--sc-dock-room). */
 .omp-prompt-card {
-	max-height: min(55vh, 38rem, max(9rem, var(--omp-prompt-room, 100vh)));
+	max-height: min(55vh, 38rem, max(9rem, var(--sc-prompt-room, 100vh)));
 }
 
 /* The card's and the widgets' margins stay inside the ask dock, so the
@@ -734,7 +734,7 @@
 }
 
 .omp-session-pane--active {
-	box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--omp-accent) 62%, transparent);
+	box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--sc-accent) 62%, transparent);
 }
 
 	.omp-split-workspace .omp-session-pane {
@@ -766,35 +766,29 @@
 }
 
 .omp-workspace-main {
-	--omp-column-pad: clamp(var(--sc-space-4), 3cqw, var(--sc-space-10));
-	--omp-column-reading: 60rem;
-}
-
-/* Transcript + composer: a ~70ch reading column (Orca's 46rem), narrower
-   than the settings/management canvas. */
-.omp-workspace-main {
-	--omp-column-reading: 46rem;
+	--sc-column-pad: clamp(var(--sc-space-4), 3cqw, var(--sc-space-10));
+	--sc-column-reading: 46rem;
 }
 
 /* Work board (WorkBoard.tsx): a wide pane docks it in the right margin and shifts the transcript and composer
    columns left by its width. The pane carries `data-work-board` only while the board has a section to show,
    so an empty board takes no room. Widths mirror WORK_BOARD_WIDTH / WORK_BOARD_GAP in work-board.ts. */
 .omp-session-pane {
-	--omp-board-width: 264px;
-	--omp-board-gap: 24px;
-	--omp-board-reserve: 0px;
+	--sc-board-width: 264px;
+	--sc-board-gap: 24px;
+	--sc-board-reserve: 0px;
 }
 
 .omp-session-pane[data-work-board] {
-	--omp-board-reserve: calc(var(--omp-board-width) + var(--omp-board-gap));
+	--sc-board-reserve: calc(var(--sc-board-width) + var(--sc-board-gap));
 }
 
 .omp-session-pane[data-work-board] .omp-transcript-scroll {
-	padding-inline-end: var(--omp-board-reserve);
+	padding-inline-end: var(--sc-board-reserve);
 }
 
 .omp-session-pane[data-work-board] .omp-composer-region:not(.omp-composer-region--expanded) {
-	padding-inline-end: calc(var(--omp-scrollbar-size) + var(--omp-board-reserve));
+	padding-inline-end: calc(var(--sc-scrollbar-size) + var(--sc-board-reserve));
 }
 
 /* The docked board shows the run beside the composer, so the composer's "show the run" chip (ComposerModeExtras)
@@ -808,9 +802,14 @@
 	position: absolute;
 	z-index: var(--sc-z-raised);
 	inset-block: 0;
-	inset-inline-end: var(--omp-scrollbar-size);
-	width: var(--omp-board-width);
+	inset-inline-end: var(--sc-scrollbar-size);
+	width: var(--sc-board-width);
 	pointer-events: none;
+}
+
+.omp-work-board-slot:not(:empty) {
+	border-inline-start: var(--sc-hairline) solid var(--sc-line);
+	padding-inline-start: var(--sc-space-3);
 }
 
 /* What's new card (layout/WhatsNewCard.tsx): one in-flow row under the title bar (AppShell), so nothing is covered. */
@@ -853,20 +852,20 @@
 }
 
 .omp-transcript-editorial {
-	--omp-editorial-inset: var(--omp-column-pad);
-	--omp-editorial-edge: var(--omp-column-pad);
+	--sc-editorial-inset: var(--sc-column-pad);
+	--sc-editorial-edge: var(--sc-column-pad);
 	/* Center of the 14px step icon inside a row's 6px inline padding: where a
 	   step's disclosure rule hangs, so nested detail reads as belonging to it. */
-	--omp-step-rule-inset: calc(var(--sc-space-1-5) + var(--sc-icon-sm) / 2);
+	--sc-step-rule-inset: calc(var(--sc-space-1-5) + var(--sc-icon-sm) / 2);
 	/* Transcript rhythm (4px grid). A turn boundary — reply end to the next
 	   prompt — is reply-pad-bottom + turn-gap (28px); a prompt sits
 	   prompt-gap + reply-pad-top (16px) above its reply; steps stack tight.
 	   global.css [data-density="tight"] retunes these. */
-	--omp-turn-gap: var(--sc-space-3);
-	--omp-prompt-gap: var(--sc-space-2);
-	--omp-reply-pad-top: var(--sc-space-2);
-	--omp-reply-pad-bottom: var(--sc-space-4);
-	--omp-event-pad: var(--sc-space-2);
+	--sc-turn-gap: var(--sc-space-3);
+	--sc-prompt-gap: var(--sc-space-2);
+	--sc-reply-pad-top: var(--sc-space-2);
+	--sc-reply-pad-bottom: var(--sc-space-4);
+	--sc-event-pad: var(--sc-space-2);
 }
 
 .omp-transcript-editorial .omp-transcript-content {
@@ -909,7 +908,7 @@
 	top: var(--sc-space-6);
 	bottom: var(--sc-space-6);
 	left: 0;
-	right: calc(var(--omp-scrollbar-size) + var(--omp-board-reserve, 0px));
+	right: calc(var(--sc-scrollbar-size) + var(--sc-board-reserve, 0px));
 	display: flex;
 	flex-direction: column;
 	justify-content: center;
@@ -923,7 +922,7 @@
 	gap: clamp(2px, 0.55vh, 5px);
 	width: var(--sc-hit-min);
 	max-height: 100%;
-	margin-inline-start: calc((100% - var(--omp-column-reading)) / 2 - var(--sc-space-3) - var(--sc-hit-min));
+	margin-inline-start: calc((100% - var(--sc-column-reading)) / 2 - var(--sc-space-3) - var(--sc-hit-min));
 	opacity: 0.38;
 	pointer-events: auto;
 	transition: opacity var(--sc-duration-slow) var(--sc-ease-standard);
@@ -1068,10 +1067,10 @@
 	position: absolute;
 	left: calc(100% + var(--sc-space-2));
 	top: 50%;
-	width: min(21rem, var(--omp-column-reading));
+	width: min(21rem, var(--sc-column-reading));
 	max-height: 196px;
 	padding: var(--sc-space-2) var(--sc-space-3);
-	border: 1px solid var(--sc-border-subtle);
+	border: var(--sc-hairline) solid var(--sc-line);
 	border-radius: var(--sc-radius-lg);
 	transform: translateY(-50%);
 	pointer-events: none;
@@ -1136,7 +1135,7 @@
 	display: -webkit-box;
 	margin: var(--sc-space-1) 0 0;
 	padding-top: var(--sc-space-1);
-	border-top: var(--sc-hairline) solid var(--sc-divider);
+	border-top: var(--sc-hairline) solid var(--sc-line);
 	overflow: hidden;
 	color: var(--sc-text-muted);
 	font-size: var(--sc-font-xs);
@@ -1149,7 +1148,7 @@
 	position: relative;
 	width: 100%;
 	min-width: 0;
-	max-width: min(100%, calc(var(--omp-column-reading) + 2 * var(--omp-column-pad)));
+	max-width: min(100%, calc(var(--sc-column-reading) + 2 * var(--sc-column-pad)));
 	margin-inline: auto;
 }
 
@@ -1158,21 +1157,21 @@
 }
 
 /* Message actions (time, copy, branch) never overlay text: a user's sit beside its bubble or on a line of their
-   own, a reply's in one action row (--omp-actions-reserve) the turn reserves in its own bottom padding. The time
+   own, a reply's in one action row (--sc-actions-reserve) the turn reserves in its own bottom padding. The time
    always shows; revealing the buttons on hover or focus moves nothing. */
 .omp-transcript-editorial {
 	/* The row is its tray (.omp-message-actions-tray): buttons inside its padding and 1 px border, 30 px. The reserve is
 	   that row and the 2 px it sits off the turn's bottom, so it never reaches into the reply above it. */
-	--omp-actions-button: 24px;
-	--omp-actions-tray-pad: 2px;
-	--omp-actions-row: calc(var(--omp-actions-button) + 2 * (var(--omp-actions-tray-pad) + 1px));
-	--omp-actions-reserve: calc(var(--omp-actions-row) + var(--sc-space-0-5));
+	--sc-actions-button: 24px;
+	--sc-actions-tray-pad: 2px;
+	--sc-actions-row: calc(var(--sc-actions-button) + 2 * (var(--sc-actions-tray-pad) + 1px));
+	--sc-actions-reserve: calc(var(--sc-actions-row) + var(--sc-space-0-5));
 }
 
 /* A saved size keeps both the original UI scale and its transcript proportions. */
 :root:not([data-custom-font-size]) .omp-transcript-editorial :is(.omp-user-text, .omp-assistant-turn) {
-	--omp-chat-font-size: 13px;
-	--omp-chat-code-size: 12px;
+	--sc-chat-font-size: 13px;
+	--sc-chat-code-size: 12px;
 }
 
 /* The person's own prompt: Orca's bubble, a faint text-colored wash over the page with a hairline of the same kind
@@ -1181,13 +1180,13 @@
 /* A transcript card (chat/cards/CardFrame.tsx) takes the same fill, so cards and prompts read as one family (Orca). */
 .omp-user-bubble,
 .omp-card-frame {
-	background: color-mix(in srgb, var(--sc-text) 4%, var(--sc-bg));
+	background: color-mix(in srgb, var(--sc-text) 4%, var(--sc-surface-canvas));
 	border: 1px solid color-mix(in srgb, var(--sc-text) 7%, transparent);
 }
 
 :root[data-theme="dark"] .omp-user-bubble,
 :root[data-theme="dark"] .omp-card-frame {
-	background: color-mix(in srgb, var(--sc-text) 7%, var(--sc-bg));
+	background: color-mix(in srgb, var(--sc-text) 7%, var(--sc-surface-canvas));
 	border-color: color-mix(in srgb, var(--sc-text) 6%, transparent);
 }
 
@@ -1220,7 +1219,7 @@
 	flex-direction: column;
 	align-items: flex-end;
 	gap: var(--sc-space-0-5);
-	padding: var(--omp-turn-gap) var(--omp-editorial-edge) var(--omp-prompt-gap) var(--omp-editorial-inset) !important;
+	padding: var(--sc-turn-gap) var(--sc-editorial-edge) var(--sc-prompt-gap) var(--sc-editorial-inset) !important;
 }
 
 /* The "New" line (ChatStream `newRowKey`): centered unread hairline pill matching Orca's NativeChatNewRowsMarker. */
@@ -1228,7 +1227,7 @@
 	display: flex;
 	align-items: center;
 	gap: var(--sc-space-2);
-	padding: var(--sc-space-2) var(--omp-editorial-edge) var(--sc-space-1) var(--omp-editorial-inset);
+	padding: var(--sc-space-2) var(--sc-editorial-edge) var(--sc-space-1) var(--sc-editorial-inset);
 	pointer-events: none;
 }
 
@@ -1247,7 +1246,7 @@
 	padding: 2px var(--sc-space-2);
 	border-radius: var(--sc-radius-full);
 	border: 1px solid color-mix(in srgb, var(--sc-unread) 32%, transparent);
-	background: color-mix(in srgb, var(--sc-unread) 10%, var(--sc-bg));
+	background: color-mix(in srgb, var(--sc-unread) 10%, var(--sc-surface-canvas));
 	color: color-mix(in srgb, var(--sc-unread) 72%, var(--sc-text));
 	font-size: var(--sc-font-2xs);
 	font-weight: var(--sc-weight-semibold);
@@ -1265,7 +1264,7 @@
 
 /* Floating unread new-rows jump pill (ChatJumpPill.tsx). */
 .omp-jump-pill[data-has-unread="true"] {
-	border-color: color-mix(in srgb, var(--sc-unread) 38%, var(--sc-border-subtle));
+	border-color: color-mix(in srgb, var(--sc-unread) 38%, var(--sc-line));
 }
 
 .omp-jump-pill-dot {
@@ -1309,7 +1308,7 @@
 }
 
 .omp-transcript-editorial .omp-user-bubble .markdown-body {
-	font-size: var(--omp-chat-font-size, inherit);
+	font-size: var(--sc-chat-font-size, inherit);
 	line-height: var(--sc-leading-normal);
 	color: var(--sc-text);
 }
@@ -1334,18 +1333,18 @@
 	display: inline-flex;
 	align-items: center;
 	gap: var(--sc-space-0-5);
-	padding: var(--omp-actions-tray-pad, 2px);
+	padding: var(--sc-actions-tray-pad, 2px);
 	border-radius: var(--sc-radius-md);
-	border: 1px solid var(--sc-code-border);
-	background: color-mix(in srgb, var(--sc-elevated) 92%, transparent);
+	border: var(--sc-hairline) solid var(--sc-line);
+	background: color-mix(in srgb, var(--sc-surface-popover) 92%, transparent);
 	box-shadow: var(--sc-shadow-sm);
 }
 
 .omp-message-actions-tray > button {
-	width: var(--omp-actions-button, 24px);
-	height: var(--omp-actions-button, 24px);
-	min-width: var(--omp-actions-button, 24px);
-	min-height: var(--omp-actions-button, 24px);
+	width: var(--sc-actions-button, 24px);
+	height: var(--sc-actions-button, 24px);
+	min-width: var(--sc-actions-button, 24px);
+	min-height: var(--sc-actions-button, 24px);
 }
 
 /* On touch, flatten the tray so buttons inherit .omp-message-actions's touch gap and hit reach. */
@@ -1356,8 +1355,8 @@ html[data-input="touch"] .omp-message-actions-tray {
 .omp-context-detail {
 	padding: var(--sc-space-2) var(--sc-space-3);
 	border-radius: var(--sc-radius-lg);
-	border: 1px solid var(--sc-code-border);
-	background: var(--sc-code-bg);
+	border: var(--sc-hairline) solid var(--sc-line);
+	background: var(--sc-surface-elevated);
 	font-size: var(--sc-font-sm);
 	color: var(--sc-text-secondary);
 }
@@ -1391,8 +1390,8 @@ html[data-input="touch"] .omp-message-actions-tray {
 	height: 18px;
 	flex-shrink: 0;
 	border-radius: var(--sc-radius-xs);
-	border: 1px solid var(--sc-code-border);
-	background: var(--sc-surface-2);
+	border: var(--sc-hairline) solid var(--sc-line);
+	background: var(--sc-surface-elevated);
 	color: var(--sc-text-muted);
 }
 
@@ -1400,7 +1399,7 @@ html[data-input="touch"] .omp-message-actions-tray {
 	flex-shrink: 0;
 	padding: 0 5px;
 	border-radius: var(--sc-radius-xs);
-	background: var(--sc-surface-2);
+	background: var(--sc-surface-elevated);
 	color: var(--sc-text-muted);
 	font-size: var(--sc-font-2xs);
 }
@@ -1413,8 +1412,8 @@ html[data-input="touch"] .omp-message-actions-tray {
 	height: 16px;
 	flex-shrink: 0;
 	border-radius: var(--sc-radius-full);
-	border: 1px solid var(--sc-border-subtle);
-	background: var(--sc-surface-3);
+	border: var(--sc-hairline) solid var(--sc-line);
+	background: var(--sc-selected);
 	color: var(--sc-text-secondary);
 	font-size: var(--sc-font-2xs);
 	font-weight: var(--sc-weight-semibold);
@@ -1427,7 +1426,7 @@ html[data-input="touch"] .omp-message-actions-tray {
 	align-items: center;
 	gap: var(--sc-space-1-5);
 	padding-top: var(--sc-space-1-5);
-	border-top: var(--sc-hairline) solid var(--sc-divider);
+	border-top: var(--sc-hairline) solid var(--sc-line);
 	color: var(--sc-text-muted);
 	font-size: var(--sc-font-xs);
 }
@@ -1439,8 +1438,8 @@ html[data-input="touch"] .omp-message-actions-tray {
 	gap: var(--sc-space-1-5);
 	padding: 2px var(--sc-space-2);
 	border-radius: var(--sc-radius-full);
-	border: 1px solid var(--sc-code-border);
-	background: color-mix(in srgb, var(--sc-text) 3%, var(--sc-bg));
+	border: var(--sc-hairline) solid var(--sc-line);
+	background: color-mix(in srgb, var(--sc-text) 3%, var(--sc-surface-canvas));
 	color: var(--sc-text-muted);
 	font-size: var(--sc-font-xs);
 }
@@ -1453,7 +1452,7 @@ html[data-input="touch"] .omp-message-actions-tray {
 	padding: 2px var(--sc-space-2);
 	border-radius: var(--sc-radius-full);
 	border: 1px solid color-mix(in srgb, var(--sc-danger) 24%, transparent);
-	background: color-mix(in srgb, var(--sc-bg) 55%, transparent);
+	background: color-mix(in srgb, var(--sc-surface-canvas) 55%, transparent);
 	font-size: var(--sc-font-xs);
 	color: var(--sc-text-secondary);
 }
@@ -1470,47 +1469,17 @@ html[data-input="touch"] .omp-message-actions-tray {
 
 /* The buttons, and a clock that repeats the message before it (MessageBubble `clockRepeats`), show on hover, on focus
    and, under a finger, on a tap (sticky :hover); a new minute's clock always shows on a reply. */
-.omp-transcript-editorial .omp-message-actions > :not(time:not([data-clock-repeats])) {
+.omp-transcript-editorial .omp-message-actions {
 	opacity: 0;
 	pointer-events: none;
 	transition: opacity var(--sc-duration-fast) var(--sc-ease-standard);
 }
 
-.omp-transcript-editorial .group:hover > .omp-message-actions > :not(time:not([data-clock-repeats])),
-.omp-transcript-editorial .group:hover > * > .omp-message-actions > :not(time:not([data-clock-repeats])),
-.omp-transcript-editorial .group:focus-within > .omp-message-actions > :not(time:not([data-clock-repeats])),
-.omp-transcript-editorial .group:focus-within > * > .omp-message-actions > :not(time:not([data-clock-repeats])) {
+.omp-transcript-editorial .group:is(:hover, :focus-within) > .omp-message-actions,
+.omp-transcript-editorial .group:is(:hover, :focus-within) > * > .omp-message-actions,
+.omp-transcript-editorial .omp-message-actions[data-latest-response] {
 	opacity: 1;
 	pointer-events: auto;
-}
-
-/* The newest reply keeps its actions in view (Orca's latest response); earlier ones reveal theirs on hover. */
-.omp-transcript-editorial .omp-message-actions[data-latest-response] > * {
-	opacity: 1;
-	pointer-events: auto;
-}
-
-/* The person's own message (Orca's user row): where a pointer can hover, its time waits for hover or focus too, so a
-   sent prompt's meta takes no attention; a touch screen keeps it in view. */
-@media (hover: hover) {
-	.omp-transcript-editorial .omp-user-actions > time {
-		opacity: 0;
-		pointer-events: none;
-	}
-
-	.omp-transcript-editorial .group:hover > .omp-user-actions > time,
-	.omp-transcript-editorial .group:focus-within > .omp-user-actions > time {
-		opacity: 1;
-		pointer-events: auto;
-	}
-}
-
-/* Under a finger the prompt's clock stays, a repeated minute's too (the rule above hides only a reply's repeat). */
-@media not (hover: hover) {
-	.omp-transcript-editorial .omp-message-actions.omp-user-actions > time {
-		opacity: 1;
-		pointer-events: auto;
-	}
 }
 
 /* A toast and the update notice keep their touch padding on a touch screen; a mouse gets the tighter one (density
@@ -1527,17 +1496,17 @@ html[data-input="touch"] [data-update-notice] {
 /* Assistant turn: content first, no bubble. Its actions sit at the bottom-right
    of the turn, in the reserved row below the last line. */
 .omp-transcript-editorial .omp-assistant-turn {
-	padding: var(--omp-reply-pad-top) var(--omp-editorial-edge) max(var(--omp-reply-pad-bottom), var(--omp-actions-reserve)) var(--omp-editorial-inset) !important;
+	padding: var(--sc-reply-pad-top) var(--sc-editorial-edge) max(var(--sc-reply-pad-bottom), var(--sc-actions-reserve)) var(--sc-editorial-inset) !important;
 }
 
 .omp-transcript-editorial .omp-assistant-actions {
 	position: absolute;
-	right: var(--omp-editorial-edge);
+	right: var(--sc-editorial-edge);
 	bottom: var(--sc-space-0-5);
 }
 
 .omp-transcript-editorial .omp-assistant-turn--compact {
-	padding: var(--sc-space-0-5) var(--omp-editorial-edge) var(--sc-space-0-5) var(--omp-editorial-inset) !important;
+	padding: var(--sc-space-0-5) var(--sc-editorial-edge) var(--sc-space-0-5) var(--sc-editorial-inset) !important;
 }
 
 .omp-transcript-editorial .omp-process-group {
@@ -1549,14 +1518,15 @@ html[data-input="touch"] [data-update-notice] {
    the steps all live inside it; spacing separates them, never a rule. A run that ended with a failed check or
    command (or failed outright) edges the frame in danger. */
 .omp-execution-group {
+	background: var(--sc-surface-elevated);
 	margin: var(--sc-space-1) 0 var(--sc-space-2);
-	border: var(--sc-hairline) solid var(--sc-code-border);
+	border: var(--sc-hairline) solid var(--sc-line);
 	border-radius: var(--sc-radius-lg);
 	overflow: clip;
 }
 
 .omp-execution-group:is([data-verdict="failed"], [data-state="failed"]) {
-	border-color: color-mix(in srgb, var(--sc-danger) 38%, var(--sc-divider));
+	border-color: color-mix(in srgb, var(--sc-danger) 38%, var(--sc-line));
 }
 
 .omp-execution-group > .omp-live-step {
@@ -1616,9 +1586,9 @@ html[data-input="touch"] [data-update-notice] {
 	max-width: 100%;
 	height: var(--sc-control-sm);
 	padding: 0 var(--sc-space-2);
-	border: var(--sc-hairline) solid var(--sc-code-border);
+	border: var(--sc-hairline) solid var(--sc-line);
 	border-radius: var(--sc-radius-sm);
-	background: var(--sc-code-bg);
+	background: var(--sc-surface-elevated);
 	color: var(--sc-text-muted);
 	white-space: nowrap;
 	transition:
@@ -1627,7 +1597,7 @@ html[data-input="touch"] [data-update-notice] {
 }
 
 .omp-work-metric[data-tone="ok"] {
-	border-color: color-mix(in srgb, var(--sc-success) 24%, var(--sc-code-border));
+	border-color: color-mix(in srgb, var(--sc-success) 24%, var(--sc-line));
 }
 
 .omp-work-metric-figure {
@@ -1638,7 +1608,7 @@ html[data-input="touch"] [data-update-notice] {
 }
 
 .omp-work-metric:hover {
-	border-color: var(--sc-border-subtle);
+	border-color: var(--sc-line);
 	background: var(--sc-hover);
 	color: var(--sc-text);
 }
@@ -1716,15 +1686,15 @@ html[data-input="touch"] [data-update-notice] {
 /* The opened steps sit inside the card on a quiet code well. */
 .omp-execution-group-body {
 	margin: 0;
-	border-top: var(--sc-hairline) solid var(--sc-divider);
+	border-top: var(--sc-hairline) solid var(--sc-line);
 	padding: var(--sc-space-1-5) var(--sc-space-3) var(--sc-space-2);
-	background: var(--sc-code-bg);
+	background: var(--sc-surface-elevated);
 }
 
 /* Reduce nested border stacking inside an already-framed work card or live stage. */
 .omp-execution-group-body .omp-code-block,
 .omp-work-stage .omp-code-block {
-	border-color: var(--sc-divider);
+	border-color: var(--sc-line);
 }
 
 /* Steps inside an open group are already inset by the group. */
@@ -1744,16 +1714,16 @@ html[data-input="touch"] [data-update-notice] {
 .omp-tool-path-name {
 	display: inline-block;
 	padding: 0 var(--sc-space-1);
-	border: var(--sc-hairline) solid var(--sc-divider);
+	border: var(--sc-hairline) solid var(--sc-line);
 	border-radius: var(--sc-radius-xs);
-	background: var(--sc-surface-1);
+	background: var(--sc-surface-sidebar);
 	font-size: var(--sc-font-xs);
 	line-height: 1.45;
 }
 
 .omp-tool-header:hover .omp-tool-path-name,
 .omp-tool-header[aria-expanded="true"] .omp-tool-path-name {
-	border-color: var(--sc-code-border);
+	border-color: var(--sc-line);
 }
 
 .omp-tool-meta {
@@ -1803,7 +1773,7 @@ html[data-input="touch"] [data-update-notice] {
 	min-width: 0;
 	/* Flush with the reply text and the composer: the card has no icon column to indent for. */
 	margin: var(--sc-space-1) 0 var(--sc-space-2);
-	border: var(--sc-hairline) solid var(--sc-divider);
+	border: var(--sc-hairline) solid var(--sc-line);
 	border-radius: var(--sc-radius-lg);
 	overflow: hidden;
 }
@@ -1830,18 +1800,18 @@ html[data-input="touch"] [data-update-notice] {
 
 /* Head ─────────────────────────────────────────────────────────────── */
 .omp-work-head {
-	--omp-work-head-line: calc(var(--sc-font-md) * var(--sc-leading-snug));
+	--sc-work-head-line: calc(var(--sc-font-md) * var(--sc-leading-snug));
 	display: grid;
 	/* The narrative keeps a readable minimum; the side takes its full width only from what is left, but never less
 	   than its widest part, so a narrow card (a phone, a split pane) drops whole parts and never cuts a figure. */
-	grid-template-columns: var(--sc-icon-sm) minmax(min(10rem, 40%), 1fr) minmax(min-content, max-content);
+	grid-template-columns: var(--sc-icon-sm) minmax(min(10rem, 40%), 1fr) minmax(0, max-content);
 	align-items: start;
 	column-gap: var(--sc-space-2);
 	padding: var(--sc-space-2) var(--sc-space-3);
 }
 
 .omp-work-head > .omp-work-status {
-	margin-block-start: calc((var(--omp-work-head-line) - var(--sc-icon-sm)) / 2);
+	margin-block-start: calc((var(--sc-work-head-line) - var(--sc-icon-sm)) / 2);
 }
 
 .omp-work-head-text {
@@ -1889,7 +1859,7 @@ html[data-input="touch"] [data-update-notice] {
 	gap: var(--sc-space-1);
 	min-width: 0;
 	min-height: var(--sc-control-sm);
-	margin-block-start: calc((var(--omp-work-head-line) - var(--sc-control-sm)) / 2);
+	margin-block-start: calc((var(--sc-work-head-line) - var(--sc-control-sm)) / 2);
 	white-space: nowrap;
 }
 
@@ -2028,6 +1998,30 @@ button.omp-children-at-work-row:hover {
 	margin-inline-end: var(--sc-space-1-5);
 }
 
+/* On a narrow transcript the facts get their own line beneath the title. */
+@container omp-workspace (max-width: 48rem) {
+	.omp-work-head {
+		grid-template-columns: var(--sc-icon-sm) minmax(0, 1fr);
+	}
+	.omp-work-head-side {
+		grid-column: 2;
+		justify-content: flex-start;
+		margin: 0;
+	}
+	.omp-work-head-side > .omp-work-copy {
+		order: 1;
+		margin-inline-start: auto;
+	}
+	.omp-execution-group-header--embedded {
+		max-width: 100%;
+		margin: 0;
+	}
+	.omp-summary-line {
+		flex-wrap: nowrap;
+		justify-content: flex-start;
+	}
+}
+
 /* Goal and todo progress: quiet rows under the head, indented to the narrative. */
 .omp-work-context {
 	display: grid;
@@ -2069,7 +2063,7 @@ button.omp-children-at-work-row:hover {
 	height: 4px;
 	overflow: hidden;
 	border-radius: var(--sc-radius-full);
-	background: var(--sc-border);
+	background: var(--sc-line-strong);
 }
 
 .omp-work-todo-bar > span {
@@ -2101,7 +2095,7 @@ button.omp-children-at-work-row:hover {
 	padding-inline-start: calc(var(--sc-icon-sm) / 2 + var(--sc-space-2));
 	overflow: auto;
 	overscroll-behavior: contain;
-	border-inline-start: var(--sc-hairline) solid var(--sc-divider);
+	border-inline-start: var(--sc-hairline) solid var(--sc-line);
 }
 
 /* Status mark (head, lanes, outcome rows) ────────────────────────────── */
@@ -2119,7 +2113,6 @@ button.omp-children-at-work-row:hover {
 .omp-work-status > svg {
 	width: 100%;
 	height: 100%;
-	stroke-width: 2.5;
 }
 
 .omp-work-status:is([data-state="running"], [data-state="pending"])::before {
@@ -2191,7 +2184,7 @@ button.omp-children-at-work-row:hover {
 	padding: var(--sc-space-1) var(--sc-space-2);
 	border: var(--sc-hairline) solid transparent;
 	border-radius: var(--sc-radius-md);
-	background: var(--sc-surface-1);
+	background: var(--sc-surface-sidebar);
 	font-size: var(--sc-font-sm);
 	text-align: start;
 	transition:
@@ -2200,7 +2193,7 @@ button.omp-children-at-work-row:hover {
 }
 
 .omp-work-card-button:hover {
-	border-color: var(--sc-border-subtle);
+	border-color: var(--sc-line);
 	background: var(--sc-hover);
 }
 
@@ -2229,9 +2222,9 @@ button.omp-children-at-work-row:hover {
 .omp-work-card-role {
 	flex-shrink: 0;
 	padding: 0 5px;
-	border: var(--sc-hairline) solid var(--sc-border-subtle);
+	border: var(--sc-hairline) solid var(--sc-line);
 	border-radius: var(--sc-radius-sm);
-	background: var(--sc-elevated);
+	background: var(--sc-surface-popover);
 	color: var(--sc-text-muted);
 	font-family: var(--sc-font-mono);
 	font-size: var(--sc-font-xs);
@@ -2357,10 +2350,10 @@ button.omp-children-at-work-row:hover {
 	overflow: hidden;
 }
 .omp-work-stage {
-	--omp-work-stage: 10rem;
+	--sc-work-stage: 10rem;
 	display: flex;
 	flex-direction: column;
-	height: var(--omp-work-stage);
+	height: var(--sc-work-stage);
 	min-height: 0;
 	overflow: hidden;
 }
@@ -2440,7 +2433,7 @@ button.omp-children-at-work-row:hover {
 .omp-work-frame[data-incoming] {
 	position: relative;
 	z-index: 1;
-	background: var(--omp-work-frame-bg, var(--sc-bg));
+	background: var(--sc-surface-elevated);
 }
 .omp-work-frame[data-outgoing] {
 	pointer-events: none;
@@ -2485,7 +2478,7 @@ button.omp-children-at-work-row:hover {
 	flex-direction: column;
 	min-width: 0;
 	min-height: 0;
-	border-top: var(--sc-hairline) solid var(--sc-divider);
+	border-top: var(--sc-hairline) solid var(--sc-line);
 }
 
 .omp-live-step[data-nested="true"] > .omp-work-surface {
@@ -2668,7 +2661,7 @@ button.omp-children-at-work-row:hover {
 	min-width: 0;
 	min-height: var(--sc-control-sm);
 	flex-shrink: 0;
-	border-top: var(--sc-hairline) solid var(--sc-divider);
+	border-top: var(--sc-hairline) solid var(--sc-line);
 	padding: var(--sc-space-1) var(--sc-space-2) var(--sc-space-1-5);
 }
 
@@ -2788,10 +2781,10 @@ button.omp-children-at-work-row:hover {
    still showing several lines. */
 @container omp-workspace (max-height: 480px) {
 	.omp-work-stage {
-		--omp-work-stage: 6rem;
+		--sc-work-stage: 6rem;
 	}
 	.omp-work-head {
-		--omp-work-head-line: calc(var(--sc-font-md) * var(--sc-leading-snug));
+		--sc-work-head-line: calc(var(--sc-font-md) * var(--sc-leading-snug));
 		padding-block: var(--sc-space-0-5);
 	}
 	.omp-work-head-side,
@@ -2802,7 +2795,7 @@ button.omp-children-at-work-row:hover {
 	.omp-work-head-side {
 		margin-block-start: max(
 			calc(var(--sc-space-0-5) * -1),
-			calc((var(--omp-work-head-line) - 24px) / 2)
+			calc((var(--sc-work-head-line) - 24px) / 2)
 		);
 	}
 	.omp-work-narrative {
@@ -2914,9 +2907,9 @@ button.omp-children-at-work-row:hover {
 	width: 100%;
 	aspect-ratio: 16 / 10;
 	overflow: hidden;
-	border: var(--sc-hairline) solid var(--sc-divider);
+	border: var(--sc-hairline) solid var(--sc-line);
 	border-radius: var(--sc-radius-md);
-	background: var(--sc-code-bg);
+	background: var(--sc-surface-elevated);
 }
 
 .omp-work-image > [data-zoomable-image]:focus-visible {
@@ -2956,9 +2949,9 @@ button.omp-children-at-work-row:hover {
 	min-width: 0;
 	min-height: var(--sc-control-sm);
 	padding: var(--sc-space-1) var(--sc-space-2);
-	border: var(--sc-hairline) solid var(--sc-code-border);
+	border: var(--sc-hairline) solid var(--sc-line);
 	border-radius: var(--sc-radius-md);
-	background: var(--sc-code-bg);
+	background: var(--sc-surface-elevated);
 	color: var(--sc-text-muted);
 	font-size: var(--sc-font-xs);
 	justify-self: start;
@@ -2969,7 +2962,7 @@ button.omp-children-at-work-row:hover {
 }
 
 .omp-file-chip:hover {
-	border-color: var(--sc-border-subtle);
+	border-color: var(--sc-line);
 	background: var(--sc-hover);
 }
 
@@ -2981,7 +2974,7 @@ button.omp-children-at-work-row:hover {
 	max-width: 100%;
 	min-width: 0;
 	padding: var(--sc-space-0-5) var(--sc-space-1-5);
-	border: var(--sc-hairline) solid var(--sc-code-border);
+	border: var(--sc-hairline) solid var(--sc-line);
 	border-radius: var(--sc-radius-xs);
 	background: var(--sc-inline-code-bg);
 	color: var(--sc-text-secondary);
@@ -2997,15 +2990,15 @@ button.omp-children-at-work-row:hover {
 }
 
 .omp-file-line-chip:hover {
-	border-color: color-mix(in srgb, var(--sc-accent) 45%, var(--sc-code-border));
+	border-color: color-mix(in srgb, var(--sc-accent) 45%, var(--sc-line));
 	background: color-mix(in srgb, var(--sc-accent) 9%, var(--sc-inline-code-bg));
 	color: var(--sc-accent);
 }
 
 .omp-file-line-chip-icon {
 	flex: none;
-	width: 12px;
-	height: 12px;
+	width: var(--sc-icon-sm);
+	height: var(--sc-icon-sm);
 	color: var(--sc-text-subtle);
 }
 
@@ -3060,7 +3053,7 @@ button.omp-children-at-work-row:hover {
 	width: 100%;
 	aspect-ratio: 16 / 9;
 	overflow: hidden;
-	border: var(--sc-hairline) solid var(--sc-divider);
+	border: var(--sc-hairline) solid var(--sc-line);
 	border-radius: var(--sc-radius-md);
 }
 
@@ -3081,7 +3074,7 @@ button.omp-children-at-work-row:hover {
 
 .omp-chat-media-audio-slot {
 	justify-content: center;
-	border: var(--sc-hairline) solid var(--sc-divider);
+	border: var(--sc-hairline) solid var(--sc-line);
 	border-radius: var(--sc-radius-md);
 }
 
@@ -3147,16 +3140,16 @@ button.omp-children-at-work-row:hover {
 	width: min(15rem, 100%);
 	min-width: 0;
 	overflow: hidden;
-	border: var(--sc-hairline) solid var(--sc-border-subtle);
+	border: var(--sc-hairline) solid var(--sc-line);
 	border-radius: var(--sc-radius-lg);
-	background: var(--sc-surface-1);
+	background: var(--sc-surface-sidebar);
 	vertical-align: top;
 	transition: border-color var(--sc-duration-fast);
 }
 
 .omp-file-card:hover,
 .omp-file-card:focus-within {
-	border-color: color-mix(in oklab, var(--sc-accent) 45%, var(--sc-border-subtle));
+	border-color: color-mix(in oklab, var(--sc-accent) 45%, var(--sc-line));
 }
 
 .omp-file-card[data-shape="row"] {
@@ -3174,8 +3167,8 @@ button.omp-children-at-work-row:hover {
 	justify-content: center;
 	aspect-ratio: 16 / 10;
 	overflow: hidden;
-	border-bottom: var(--sc-hairline) solid var(--sc-divider);
-	background: var(--sc-surface-2);
+	border-bottom: var(--sc-hairline) solid var(--sc-line);
+	background: var(--sc-surface-elevated);
 }
 
 .omp-file-card-view[data-preview="pdf"],
@@ -3214,7 +3207,7 @@ button.omp-children-at-work-row:hover {
 }
 
 .omp-file-card-drawn:has(> table, > .omp-file-card-slide, > .omp-file-card-frame-box, > canvas:not([hidden]), > button) {
-	background: var(--sc-surface-2);
+	background: var(--sc-surface-elevated);
 }
 
 .omp-file-card-drawn .omp-file-card-zoom {
@@ -3267,7 +3260,7 @@ button.omp-children-at-work-row:hover {
 .omp-file-card-table td {
 	overflow: hidden;
 	padding: var(--sc-space-0-5) var(--sc-space-1);
-	border-bottom: var(--sc-hairline) solid var(--sc-divider);
+	border-bottom: var(--sc-hairline) solid var(--sc-line);
 	text-overflow: ellipsis;
 	white-space: nowrap;
 }
@@ -3296,7 +3289,7 @@ button.omp-children-at-work-row:hover {
 	width: 2.25rem;
 	height: 2.25rem;
 	border-radius: var(--sc-radius-md);
-	background: color-mix(in oklab, var(--sc-accent) 12%, var(--sc-surface-2));
+	background: color-mix(in oklab, var(--sc-accent) 12%, var(--sc-surface-elevated));
 	color: var(--sc-accent);
 }
 
@@ -3316,7 +3309,7 @@ button.omp-children-at-work-row:hover {
 }
 
 .omp-file-card[data-state="missing"] .omp-file-card-tile {
-	background: var(--sc-surface-2);
+	background: var(--sc-surface-elevated);
 	color: var(--sc-text-subtle);
 }
 
@@ -3528,7 +3521,7 @@ button.omp-children-at-work-row:hover {
 .omp-transcript-editorial .omp-context-turn,
 .omp-transcript-editorial .omp-custom-turn,
 .omp-transcript-editorial .omp-status-turn {
-	padding: var(--omp-event-pad) var(--omp-editorial-edge) var(--omp-event-pad) var(--omp-editorial-inset) !important;
+	padding: var(--sc-event-pad) var(--sc-editorial-edge) var(--sc-event-pad) var(--sc-editorial-inset) !important;
 }
 
 .omp-transcript-editorial .omp-execution-turn,
@@ -3570,7 +3563,7 @@ button.omp-children-at-work-row:hover {
    88 % of the text over the page; lib/theme-contrast.ts "chat body" holds it to the floor). */
 .omp-transcript-editorial .omp-assistant-turn .markdown-body,
 .omp-transcript-editorial .omp-assistant-turn .omp-streaming-tail {
-	font-size: var(--omp-chat-font-size, var(--sc-font-lg));
+	font-size: var(--sc-chat-font-size, var(--sc-font-lg));
 	line-height: var(--sc-leading-normal);
 	color: var(--sc-chat-text);
 }
@@ -3633,7 +3626,7 @@ button.omp-children-at-work-row:hover {
 
 /* Inline sandboxed HTML visual card (Wave A1, Orca `NativeChatInlineVisual` parity). */
 .omp-figure-header {
-	background: var(--sc-surface-1);
+	background: var(--sc-surface-sidebar);
 }
 
 .omp-figure-meta {
@@ -3646,7 +3639,7 @@ button.omp-children-at-work-row:hover {
 }
 
 .omp-inline-visual-stage {
-	background: var(--sc-surface-1);
+	background: var(--sc-surface-sidebar);
 }
 
 .omp-inline-visual-frame {
@@ -3737,7 +3730,7 @@ button.omp-children-at-work-row:hover {
 .omp-transcript-editorial .markdown-body :is(th, td) {
 	padding: 0.5em 0.9em 0.5em 0;
 	border: 0;
-	border-bottom: var(--sc-hairline) solid var(--sc-divider);
+	border-bottom: var(--sc-hairline) solid var(--sc-line);
 	vertical-align: top;
 	/* Words stay whole: the column's break-anywhere wrapping shrank cells to
 	   one syllable ("Maintai / ner"); a table too wide scrolls instead. */
@@ -3750,7 +3743,7 @@ button.omp-children-at-work-row:hover {
 }
 
 .omp-transcript-editorial .markdown-body th {
-	border-bottom-color: var(--sc-border-subtle);
+	border-bottom-color: var(--sc-line);
 	color: var(--sc-text);
 	white-space: nowrap;
 }
@@ -3767,15 +3760,15 @@ button.omp-children-at-work-row:hover {
    pixel, and a shade there drew a 1 px seam down both sides of a block that
    does not scroll. */
 .omp-transcript-editorial :is(.omp-assistant-turn, .omp-thinking-body) .markdown-body :is(.katex-display, table) {
-	--omp-scroll-cover: var(--sc-bg);
-	--omp-scroll-shade: color-mix(in srgb, var(--sc-text) 14%, transparent);
+	--sc-scroll-cover: var(--sc-surface-canvas);
+	--sc-scroll-shade: color-mix(in srgb, var(--sc-text) 14%, transparent);
 	overflow-x: auto;
 	overflow-y: hidden;
 	background:
-		linear-gradient(to right, var(--omp-scroll-cover) 30%, transparent) left center / 2.5rem 100% no-repeat local,
-		linear-gradient(to left, var(--omp-scroll-cover) 30%, transparent) right center / 2.5rem 100% no-repeat local,
-		linear-gradient(to right, transparent 1px, var(--omp-scroll-shade) 1px, transparent) left center / 0.75rem 100% no-repeat scroll,
-		linear-gradient(to left, transparent 1px, var(--omp-scroll-shade) 1px, transparent) right center / 0.75rem 100% no-repeat scroll;
+		linear-gradient(to right, var(--sc-scroll-cover) 30%, transparent) left center / 2.5rem 100% no-repeat local,
+		linear-gradient(to left, var(--sc-scroll-cover) 30%, transparent) right center / 2.5rem 100% no-repeat local,
+		linear-gradient(to right, transparent 1px, var(--sc-scroll-shade) 1px, transparent) left center / 0.75rem 100% no-repeat scroll,
+		linear-gradient(to left, transparent 1px, var(--sc-scroll-shade) 1px, transparent) right center / 0.75rem 100% no-repeat scroll;
 }
 
 /* Mouse and trackpad only (see global.css Scrollbars): touch keeps the overlay bar. */
@@ -3789,7 +3782,7 @@ button.omp-children-at-work-row:hover {
 }
 
 :where(html:not([data-input="touch"])) .omp-transcript-editorial .markdown-body :is(.katex-display, table):hover::-webkit-scrollbar-thumb {
-	background-color: var(--omp-scrollbar-thumb);
+	background-color: var(--sc-scrollbar-thumb);
 }
 
 .omp-transcript-editorial .markdown-body h1 {
@@ -3841,11 +3834,11 @@ button.omp-children-at-work-row:hover {
 
 .omp-empty-canvas,
 .omp-composer-shell {
-	width: min(100%, calc(var(--omp-column-reading) + 2 * var(--omp-column-pad)));
+	width: min(100%, calc(var(--sc-column-reading) + 2 * var(--sc-column-pad)));
 	min-width: 0;
 	max-width: 100%;
 	margin-inline: auto;
-	padding-inline: var(--omp-column-pad);
+	padding-inline: var(--sc-column-pad);
 }
 
 /* The welcome content scrolls from its heading, independently of the
@@ -3872,8 +3865,8 @@ button.omp-children-at-work-row:hover {
 	display: flex;
 	align-items: center;
 	gap: var(--sc-space-3);
-	border-color: var(--sc-code-border);
-	background: var(--sc-code-bg);
+	border-color: var(--sc-line);
+	background: var(--sc-surface-elevated);
 	text-align: start;
 	transition:
 		background-color var(--sc-duration-fast) var(--sc-ease-standard),
@@ -3881,7 +3874,7 @@ button.omp-children-at-work-row:hover {
 }
 
 .omp-starter-card:hover {
-	border-color: var(--sc-border-subtle);
+	border-color: var(--sc-line);
 	background: var(--sc-hover);
 }
 
@@ -3896,7 +3889,7 @@ button.omp-children-at-work-row:hover {
 	flex-shrink: 0;
 	align-items: center;
 	justify-content: center;
-	border: var(--sc-hairline) solid var(--sc-inline-code-border);
+	border: var(--sc-hairline) solid var(--sc-line);
 	border-radius: var(--sc-radius-md);
 	background: var(--sc-inline-code-bg);
 	color: var(--sc-text-muted);
@@ -3919,7 +3912,7 @@ button.omp-children-at-work-row:hover {
 .omp-composer-region {
 	min-width: 0;
 	max-width: 100%;
-	padding-inline: 0 var(--omp-scrollbar-size);
+	padding-inline: 0 var(--sc-scrollbar-size);
 }
 
 /* ⌃G: the composer expands in place over its session pane; the same field keeps
@@ -3931,7 +3924,7 @@ button.omp-children-at-work-row:hover {
 	display: flex;
 	flex-direction: column;
 	padding-top: var(--sc-space-4);
-	background: var(--sc-bg);
+	background: var(--sc-surface-canvas);
 }
 
 .omp-composer-region--expanded > .omp-composer-shell,
@@ -3947,7 +3940,7 @@ button.omp-children-at-work-row:hover {
    into or out of the composer never flashes a heavy modal shadow; only the
    hairline firms slightly. The accent is reserved for a file drag. */
 .omp-composer-box:has(textarea:focus) {
-	border-color: var(--sc-composer-border-focus);
+	border-color: var(--sc-line-strong);
 	box-shadow: var(--sc-shadow-sm);
 }
 
@@ -3967,7 +3960,7 @@ button.omp-children-at-work-row:hover {
 	gap: var(--sc-space-2);
 	border: 1.5px dashed var(--sc-accent);
 	border-radius: inherit;
-	background: color-mix(in srgb, var(--sc-accent) 10%, color-mix(in srgb, var(--sc-field) 82%, transparent));
+	background: color-mix(in srgb, var(--sc-accent) 10%, color-mix(in srgb, var(--sc-surface-input) 82%, transparent));
 	backdrop-filter: blur(2px);
 	color: var(--sc-accent);
 	font-size: var(--sc-font-md);
@@ -3984,15 +3977,15 @@ button.omp-children-at-work-row:hover {
 
 .omp-composer-action:disabled {
 	border-color: transparent;
-	background: var(--sc-surface-3);
+	background: var(--sc-selected);
 	color: var(--sc-text-subtle);
 	box-shadow: none;
 	opacity: 1;
 }
 
 .omp-composer-action > .omp-composer-stop-glyph {
-	width: 10px;
-	height: 10px;
+	width: var(--sc-icon-glyph-fill);
+	height: var(--sc-icon-glyph-fill);
 }
 
 /* While a turn runs and the button is Send, a small ■ inside its disc says a long press (touch) or right click still
@@ -4014,14 +4007,14 @@ button.omp-children-at-work-row:hover {
 	width: 28px;
 	height: 28px;
 	border-radius: var(--sc-radius-full);
-	border-color: var(--sc-border-subtle);
-	background: var(--sc-elevated);
+	border-color: var(--sc-line);
+	background: var(--sc-surface-popover);
 	color: var(--sc-text-secondary);
 	box-shadow: var(--sc-shadow-sm);
 }
 
 .omp-composer-attachment-remove:hover {
-	background: linear-gradient(var(--sc-hover), var(--sc-hover)), var(--sc-elevated);
+	background: linear-gradient(var(--sc-hover), var(--sc-hover)), var(--sc-surface-popover);
 	color: var(--sc-text);
 }
 
@@ -4118,17 +4111,8 @@ button.omp-children-at-work-row:hover {
 		padding-block: var(--sc-space-3);
 	}
 
-	.omp-empty-logo {
-		display: none;
-	}
-
 	.omp-empty-canvas h1 {
 		font-size: var(--sc-font-lg);
-	}
-
-	.omp-empty-head > p {
-		font-size: var(--sc-font-sm);
-		line-height: var(--sc-leading-snug);
 	}
 
 	.omp-starter-grid {
@@ -4210,11 +4194,11 @@ button.omp-children-at-work-row:hover {
 }
 
 /* The browser sizes the field to its text (use-composer-field.ts keeps only the ceiling, 40% of the pane, in
-   --omp-field-max): no measuring pass per keystroke. An empty field is one line whatever its placeholder says. */
+   --sc-field-max): no measuring pass per keystroke. An empty field is one line whatever its placeholder says. */
 .omp-composer-input[data-sizing="content"] {
 	field-sizing: content;
 	height: auto;
-	max-height: var(--omp-field-max, 40vh);
+	max-height: var(--sc-field-max, 40vh);
 }
 
 .omp-composer-input[data-sizing="content"]:placeholder-shown {
@@ -4250,7 +4234,7 @@ button.omp-children-at-work-row:hover {
 	max-width: min(100%, 52em);
 	height: var(--sc-control-sm);
 	padding-inline: var(--sc-space-3);
-	border: 1px solid var(--sc-border-subtle);
+	border: var(--sc-hairline) solid var(--sc-line);
 	border-radius: var(--sc-radius-full);
 	background: transparent;
 	color: var(--sc-text-secondary);
@@ -4587,8 +4571,8 @@ html[data-gpu="software"] :is(.omp-context-ring, .omp-context-ring > circle) {
 	flex: 1;
 }
 .omp-pane-gutter {
-	/* The diff sets --omp-gutter-digits to its longest line number; .omp-pane-diff breaks anywhere, a number never. */
-	width: max(calc(var(--sc-space-8) + var(--sc-space-1)), calc(var(--omp-gutter-digits, 3) * 1ch + var(--sc-space-2)));
+	/* The diff sets --sc-gutter-digits to its longest line number; .omp-pane-diff breaks anywhere, a number never. */
+	width: max(calc(var(--sc-space-8) + var(--sc-space-1)), calc(var(--sc-gutter-digits, 3) * 1ch + var(--sc-space-2)));
 	overflow-wrap: normal;
 	white-space: nowrap;
 }
@@ -4604,7 +4588,7 @@ html[data-gpu="software"] :is(.omp-context-ring, .omp-context-ring > circle) {
 	.omp-changes-body[data-open="true"] .omp-changes-list {
 		display: block;
 		flex: 0 0 40%;
-		border-right: var(--sc-hairline) solid var(--sc-divider);
+		border-right: var(--sc-hairline) solid var(--sc-line);
 	}
 }
 .omp-files-tree [role="treeitem"] {
@@ -4632,8 +4616,8 @@ html[data-gpu="software"] :is(.omp-context-ring, .omp-context-ring > circle) {
 	width: calc(var(--tree-depth) * var(--sc-icon-sm));
 	background: repeating-linear-gradient(
 		to right,
-		var(--sc-divider) 0,
-		var(--sc-divider) 1px,
+		var(--sc-line) 0,
+		var(--sc-line) 1px,
 		transparent 1px,
 		transparent var(--sc-icon-sm)
 	);
@@ -4653,8 +4637,8 @@ html[data-gpu="software"] :is(.omp-context-ring, .omp-context-ring > circle) {
 	z-index: 1;
 	align-items: center;
 	min-height: var(--sc-control-sm);
-	background: var(--omp-code-bg);
-	box-shadow: 0 1px 0 var(--sc-divider);
+	background: var(--sc-surface-elevated);
+	box-shadow: 0 1px 0 var(--sc-line);
 }
 .omp-bash-live .omp-bash-prompt > span:nth-child(2) {
 	white-space: pre;
@@ -4710,7 +4694,7 @@ html[data-gpu="software"] :is(.omp-context-ring, .omp-context-ring > circle) {
 	height: auto;
 	max-height: 220px;
 	object-fit: contain;
-	border-color: var(--sc-divider);
+	border-color: var(--sc-line);
 	border-radius: var(--sc-radius-sm);
 }
 
@@ -4844,12 +4828,12 @@ html[data-gpu="software"] :is(.omp-context-ring, .omp-context-ring > circle) {
 	pointer-events: auto;
 }
 .omp-starter-tour-shield[data-dimmed="true"] {
-	background: var(--omp-overlay-bg);
+	background: var(--sc-overlay);
 }
 .omp-starter-tour-hole {
 	position: fixed;
 	border-radius: var(--sc-radius-md);
-	box-shadow: 0 0 0 9999px var(--omp-overlay-bg);
+	box-shadow: 0 0 0 9999px var(--sc-overlay);
 	outline: var(--sc-focus-width) solid var(--sc-accent);
 	pointer-events: none;
 	/* A fixed spotlight moving between targets: it lays out only its own box, and a scale would stretch its ring. */
@@ -4863,9 +4847,9 @@ html[data-gpu="software"] :is(.omp-context-ring, .omp-context-ring > circle) {
 	position: fixed;
 	width: min(300px, calc(100vw - 16px));
 	padding: var(--sc-space-3) var(--sc-space-4);
-	border: var(--sc-hairline) solid var(--sc-border-subtle);
+	border: var(--sc-hairline) solid var(--sc-line);
 	border-radius: var(--sc-radius-lg);
-	background: var(--omp-modal-bg);
+	background: var(--sc-surface-popover);
 	box-shadow: var(--sc-shadow-lg);
 	pointer-events: auto;
 }
@@ -5419,11 +5403,11 @@ html[data-gpu="software"] :is(.omp-context-ring, .omp-context-ring > circle) {
 	line-height: 1;
 }
 .omp-project-artwork[data-project-artwork="image"] {
-	box-shadow: inset 0 0 0 1px var(--sc-border-subtle);
-	background-color: var(--sc-surface-1);
+	box-shadow: inset 0 0 0 1px var(--sc-line);
+	background-color: var(--sc-surface-sidebar);
 }
 .omp-project-artwork[data-project-artwork="icon"] {
-	background-color: var(--sc-surface-2);
+	background-color: var(--sc-surface-elevated);
 	color: var(--sc-text-muted);
 }
 
@@ -5443,7 +5427,7 @@ html[data-gpu="software"] :is(.omp-context-ring, .omp-context-ring > circle) {
 	height: 12px;
 	flex-shrink: 0;
 	border-radius: 9999px;
-	border: 1px solid var(--sc-border);
+	border: 1px solid var(--sc-line-strong);
 }
 .omp-menu-swatch[data-device-color] {
 	background-color: var(--device-color);
@@ -5473,7 +5457,7 @@ html[data-gpu="software"] :is(.omp-context-ring, .omp-context-ring > circle) {
 	align-items: center;
 	justify-content: center;
 	gap: 2px;
-	background-color: var(--sc-surface-3);
+	background-color: var(--sc-selected);
 	color: var(--sc-text);
 }
 .omp-swipe-action[data-tone="accent"] {
@@ -5482,7 +5466,7 @@ html[data-gpu="software"] :is(.omp-context-ring, .omp-context-ring > circle) {
 }
 .omp-swipe-track {
 	position: relative;
-	background-color: var(--omp-sidebar-bg);
+	background-color: var(--sc-surface-sidebar);
 	touch-action: pan-y;
 	transition: transform var(--sc-duration-med) var(--sc-ease-standard);
 }

@@ -644,12 +644,9 @@ describe("Sidebar menus and pinned ordering", () => {
 		const list = container.querySelector('[data-tour="sessions"]');
 		const first = list?.querySelector("[data-sidebar-bots], [data-workspace-group]");
 		expect(first?.getAttribute("data-sidebar-bots")).not.toBeNull();
-		// With no bot yet the section is one card that makes the first (Orca's SidebarBotsEmptyState).
 		const bots = container.querySelector("[data-sidebar-bots]");
-		expect(bots?.textContent).toContain("Your AI teammate");
-		expect([...(bots?.querySelectorAll("button") ?? [])].map(button => button.textContent)).toEqual(
-			expect.arrayContaining(["New bot", "Templates"]),
-		);
+		expect(bots?.querySelector('[aria-label="New bot"]')).not.toBeNull();
+		expect(bots?.textContent).toBe("Bots");
 		// Its title opens the Bots page; its chevron still folds it.
 		await fire(container.querySelector("[data-sidebar-bots-open]"), "onClick");
 		expect(useUiStore.getState().destination).toBe("bots");

@@ -48,7 +48,7 @@ export function PasteMenu({
 			aria-label={title}
 			inert={closing}
 			className={cx(
-				"absolute right-0 bottom-full left-0 z-(--sc-z-popover) mb-2 rounded-(--sc-radius-lg) border border-(--sc-border-subtle) bg-(--sc-elevated) p-3 shadow-(--sc-shadow-md) [--omp-pop-origin:bottom_center]",
+				"absolute right-0 bottom-full left-0 z-(--sc-z-popover) mb-2 rounded-(--sc-radius-lg) border border-(--sc-line) bg-(--sc-surface-popover) p-3 shadow-(--sc-shadow-md) [--sc-pop-origin:bottom_center]",
 				closing ? "omp-pop-out" : "omp-pop-in",
 			)}
 		>
@@ -56,7 +56,7 @@ export function PasteMenu({
 				<span className="text-sc-md font-medium text-(--sc-text)">{title}</span>
 				<span className="shrink-0 text-sc-sm text-(--sc-text-muted)">{t("input.paste.hint")}</span>
 			</div>
-			<pre className="mt-2 max-h-32 overflow-hidden rounded-(--sc-radius-md) border border-(--sc-divider) bg-(--sc-surface-1) px-2.5 py-2 font-mono text-sc-sm break-all whitespace-pre-wrap text-(--sc-text-secondary)">
+			<pre className="mt-2 max-h-32 overflow-hidden rounded-(--sc-radius-md) border border-(--sc-line) bg-(--sc-surface-sidebar) px-2.5 py-2 font-mono text-sc-sm break-all whitespace-pre-wrap text-(--sc-text-secondary)">
 				{preview}
 			</pre>
 			<div className="mt-3 flex flex-wrap gap-2">

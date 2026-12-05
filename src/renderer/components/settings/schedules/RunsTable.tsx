@@ -12,7 +12,7 @@ import { frequencySummary, RUN_STATUS_BADGE, runUsageText } from "../../../lib/s
 import { Badge, Card, EmptyState, IconButton } from "../../common";
 import { RunLog } from "./RunLog";
 
-const CELL = "border-b border-(--sc-divider) px-2 py-1.5 align-middle";
+const CELL = "border-b border-(--sc-line) px-2 py-1.5 align-middle";
 const HEAD = cx(CELL, "text-sc-xs font-medium whitespace-nowrap text-(--sc-text-muted)");
 
 export function RunsTable({

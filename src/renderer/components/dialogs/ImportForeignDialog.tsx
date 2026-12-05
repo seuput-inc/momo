@@ -419,7 +419,7 @@ export function ImportForeignDialog() {
 					filtered.map(session => (
 						<label
 							key={session.id}
-							className="flex cursor-pointer flex-wrap items-start gap-3 border-b border-(--sc-divider) px-3 py-2.5 last:border-0 hover:bg-(--sc-hover)"
+							className="flex cursor-pointer flex-wrap items-start gap-3 border-b border-(--sc-line) px-3 py-2.5 last:border-0 hover:bg-(--sc-hover)"
 						>
 							<Checkbox
 								disabled={!sidecarReady || importing || completed.has(`${source}:${session.id}`)}

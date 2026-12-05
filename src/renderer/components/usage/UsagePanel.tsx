@@ -192,7 +192,7 @@ function EntryRow({
 					{attention && (
 						<AlertTriangle
 							aria-hidden
-							className="absolute -right-1 -bottom-1 size-3 rounded-full bg-(--sc-elevated) text-(--sc-warning)"
+							className="absolute -right-1 -bottom-1 size-3 rounded-full bg-(--sc-surface-popover) text-(--sc-warning)"
 						/>
 					)}
 				</span>
@@ -392,7 +392,7 @@ export function UsagePanel({
 						))}
 					</ul>
 				)}
-				<div className="mt-1 flex flex-col border-t border-(--sc-divider) pt-1">
+				<div className="mt-1 flex flex-col border-t border-(--sc-line) pt-1">
 					<ListRow
 						onClick={() =>
 							go(() => {

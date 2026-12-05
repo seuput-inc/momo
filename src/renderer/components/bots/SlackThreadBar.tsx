@@ -60,7 +60,7 @@ export default function SlackThreadBar({ tabId }: { tabId: string }) {
 	return (
 		<Card className="absolute inset-x-4 top-2 z-10 flex flex-col gap-2" data-slack-thread-bar={chat.key} padding="sm">
 			<div className="flex items-center gap-2">
-				<Hash aria-hidden className="size-4 shrink-0 text-(--sc-text-muted)" />
+				<Hash aria-hidden className="size-(--sc-icon-md) shrink-0 text-(--sc-text-muted)" />
 				<div className="flex min-w-0 flex-1 flex-col">
 					<span className="text-sc-sm font-medium">{t("bots.mirror.title")}</span>
 					<span className="text-sc-xs text-(--sc-text-muted)">{t(statusKey(chat))}</span>

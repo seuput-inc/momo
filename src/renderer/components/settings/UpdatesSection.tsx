@@ -1,3 +1,4 @@
+import { SettingsGroup } from "../common/SettingsGroup";
 /**
  * Settings › Updates: one honest overview (checking / up to date / update
  * available / could not verify) over the momo desktop app, the optional
@@ -14,8 +15,8 @@
  * failure here.
  */
 
-import { Cpu, Download, FolderOpen, KeyRound, RefreshCw, RotateCcw, Server, Star, Stethoscope } from "lucide-react";
-import { type ReactNode, useCallback, useEffect, useId, useRef, useState } from "react";
+import { Download, FolderOpen, RefreshCw, RotateCcw, Stethoscope } from "lucide-react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type {
 	HostDesktopState,
 	HostUpdateAction,
@@ -45,7 +46,6 @@ import {
 	type BannerVariant,
 	BrandMark,
 	Button,
-	Card,
 	ErrorDetail,
 	IconButton,
 	Input,
@@ -228,62 +228,16 @@ function useHostOmpCheck(host: FocusedHost | undefined): {
 	return { omp: shown, checkCore };
 }
 
-/** Cohesive surface card used across Settings › Updates & about: 1px border, subtle header, internal hairlines. */
-export function UpdatesCard({
-	id,
-	title,
-	badge,
-	actions,
-	cardId,
-	children,
-	className,
-}: {
-	id?: string;
-	title?: ReactNode;
-	badge?: ReactNode;
-	actions?: ReactNode;
-	cardId?: string;
-	children: ReactNode;
-	className?: string;
-}) {
-	const headingId = useId();
-	return (
-		<section
-			aria-labelledby={title ? headingId : undefined}
-			className={cx("scroll-mt-4", className)}
-			data-updates-card={cardId}
-			id={id}
-		>
-			{(title || badge || actions) && (
-				<div className="mb-1 flex items-center justify-between gap-2 px-0.5">
-					<div className="flex min-w-0 items-center gap-2">
-						{title && (
-							<h3 className="text-sc-xs font-semibold text-(--sc-text-muted)" id={headingId}>
-								{title}
-							</h3>
-						)}
-						{badge}
-					</div>
-					{actions && <div className="flex shrink-0 items-center gap-1.5">{actions}</div>}
-				</div>
-			)}
-			<Card className="updates-card overflow-hidden" padding="none" radius="lg">
-				{children}
-			</Card>
-		</section>
-	);
-}
-
 /** Local-only advanced maintenance actions (test a local build, remove Momo from this computer). */
 export function UpdatesAdvancedFooter() {
 	const host = useFocusedHost();
 	if (host || webRuntime() !== null) return null;
 	return (
 		<SettingsAdvanced>
-			<Card className="updates-card overflow-hidden" padding="none" radius="lg">
+			<SettingsGroup>
 				<LocalBuildRow />
 				<RemoveFromComputerRow />
-			</Card>
+			</SettingsGroup>
 		</SettingsAdvanced>
 	);
 }
@@ -408,7 +362,7 @@ export function UpdatesSection() {
 		);
 
 	return (
-		<div className="updates-stack">
+		<div className="space-y-6">
 			{/* Healthy, the card badges say so: the banner speaks only for a check, a failure or what needs doing. */}
 			{overview !== "healthy" && (
 				<Banner live title={t(OVERVIEW_TITLE[overview])} variant={OVERVIEW_BANNER[overview]}>
@@ -421,8 +375,8 @@ export function UpdatesSection() {
 			)}
 
 			{/* Card 1 — Momo App & Remote Host Updates */}
-			<UpdatesCard cardId="app">
-				<div className="bg-(--sc-surface-1) px-3.5 py-2.5" data-about-brand>
+			<SettingsGroup groupId="app">
+				<div className="py-2.5" data-about-brand>
 					<div className="flex flex-wrap items-center gap-3">
 						<BrandMark size={36} variant="tile" />
 						<div className="min-w-0 flex-1">
@@ -463,9 +417,9 @@ export function UpdatesSection() {
 						<div className="flex shrink-0 items-center justify-end gap-1.5">{heroAction}</div>
 					</div>
 					{hasHeroDetail && (
-						<div className="mt-2.5 border-t border-(--sc-divider) pt-2">
+						<div className="mt-2.5 border-t border-(--sc-line) pt-2">
 							{offeredVersion && (
-								<p className="text-sc-xs break-words break-keep text-(--sc-text-muted)">
+								<p className="text-sc-md break-words break-keep text-(--sc-text-muted)">
 									{t(
 										offeredVersion.state === "downloaded" && offeredVersion.local
 											? "updates.localBuild.label"
@@ -478,7 +432,7 @@ export function UpdatesSection() {
 								</p>
 							)}
 							{status.state === "not-available" && status.unsupportedSystem && (
-								<p className="mt-1 text-sc-xs text-(--sc-text-muted)" data-macos-requirement-line>
+								<p className="mt-1 text-sc-md text-(--sc-text-muted)" data-macos-requirement-line>
 									{t("macosRequirement.description", {
 										version: status.unsupportedSystem.version,
 										macos: status.unsupportedSystem.minimumMacOS,
@@ -486,7 +440,7 @@ export function UpdatesSection() {
 								</p>
 							)}
 							{status.state === "downloaded" && status.mode === "manual" && (
-								<p className="mt-1 text-sc-xs text-(--sc-text-muted)">{t("updater.manualInstructions")}</p>
+								<p className="mt-1 text-sc-md text-(--sc-text-muted)">{t("updater.manualInstructions")}</p>
 							)}
 							{status.state === "downloaded" && (
 								<AutoInstallNotice
@@ -508,10 +462,10 @@ export function UpdatesSection() {
 						<HostDesktopRow deviceId={host.deviceId} key={host.deviceId} />
 					</HostScoped>
 				)}
-			</UpdatesCard>
+			</SettingsGroup>
 
 			{/* Card 2 — Runtime & Tools */}
-			<UpdatesCard
+			<SettingsGroup
 				badge={
 					!host && ompUpdateState?.installed ? (
 						<Badge className="font-mono" variant="muted">
@@ -519,7 +473,7 @@ export function UpdatesSection() {
 						</Badge>
 					) : undefined
 				}
-				cardId="runtime"
+				groupId="runtime"
 				title={t("updates.card.runtimeTools")}
 			>
 				{host && (
@@ -535,32 +489,30 @@ export function UpdatesSection() {
 					</HostScoped>
 				)}
 				<OmpUpdateRows badge={host ? <Badge variant="muted">{t("settings.navGroup.app")}</Badge> : undefined} />
-			</UpdatesCard>
+			</SettingsGroup>
 
 			{/* Card 3 — Storage & Auto-Cleanup */}
-			<UpdatesCard
+			<SettingsGroup
 				badge={host ? <Badge variant="muted">{t("settings.navGroup.app")}</Badge> : undefined}
-				cardId="storage"
+				groupId="storage"
 				title={t("updates.card.storageCleanup")}
 			>
 				<DiskCareRow />
 				<AutoCleanupSection />
-			</UpdatesCard>
+			</SettingsGroup>
 
 			{/* Card 4 — Diagnostics & About */}
-			<UpdatesCard cardId="diagnostics" title={t("updates.card.diagnosticsAbout")}>
+			<SettingsGroup groupId="diagnostics" title={t("updates.card.diagnosticsAbout")}>
 				<PluginDoctorRow />
 				<DiagnosticsRow />
 				<SettingsRow
 					compactControl
 					control={<ProductStar />}
-					description={t("about.repoDesc")}
 					tipOnly
-					icon={<Star />}
 					id="setting-about-star"
 					label={t("about.repo")}
 				/>
-			</UpdatesCard>
+			</SettingsGroup>
 		</div>
 	);
 }
@@ -584,7 +536,7 @@ function AutoInstallNotice({
 	if (status.restartAt !== undefined) {
 		return (
 			<p
-				className="mt-1 flex items-center gap-2 text-sc-xs text-(--sc-text-muted)"
+				className="mt-1 flex items-center gap-2 text-sc-md text-(--sc-text-muted)"
 				data-testid="auto-restart-notice"
 			>
 				<span>{t("updater.card.autoRestart", { seconds })}</span>
@@ -738,7 +690,6 @@ export function HostOmpUpdateRow({
 					{state && <OmpUpdateFailureNotice state={state} />}
 				</>
 			}
-			icon={<Cpu />}
 			label={t("updates.core.name")}
 		/>
 	);
@@ -849,7 +800,6 @@ export function HostDesktopRow({ deviceId }: { deviceId: string }) {
 			compactControl
 			control={control}
 			description={t("updates.host.description")}
-			tipOnly
 			footer={
 				<>
 					{/* Compact single-line version delta: release summaries are never repeated on host comparison rows. */}
@@ -870,15 +820,15 @@ export function HostDesktopRow({ deviceId }: { deviceId: string }) {
 						</span>
 					</p>
 					{failure ? (
-						<p className="mt-1 text-sc-xs text-(--sc-danger)" role="alert">
+						<p className="mt-1 text-sc-md text-(--sc-danger)" role="alert">
 							{failure.message}
 						</p>
 					) : status?.state === "error" ? (
-						<p className="mt-1 text-sc-xs text-(--sc-text-muted)">{status.message}</p>
+						<p className="mt-1 text-sc-md text-(--sc-text-muted)">{status.message}</p>
 					) : status?.state === "auth-required" ? (
-						<p className="mt-1 text-sc-xs text-(--sc-text-muted)">{t("updates.host.authRequired")}</p>
+						<p className="mt-1 text-sc-md text-(--sc-text-muted)">{t("updates.host.authRequired")}</p>
 					) : status?.state === "downloaded" && status.mode === "manual" ? (
-						<p className="mt-1 text-sc-xs text-(--sc-text-muted)">{t("updates.host.manualHint")}</p>
+						<p className="mt-1 text-sc-md text-(--sc-text-muted)">{t("updates.host.manualHint")}</p>
 					) : status?.state === "downloaded" ? (
 						<AutoInstallNotice
 							onLater={() => void run("postpone")}
@@ -888,7 +838,6 @@ export function HostDesktopRow({ deviceId }: { deviceId: string }) {
 					) : null}
 				</>
 			}
-			icon={<Server />}
 			id="setting-updates-host"
 			label={t("updates.host.name")}
 		/>
@@ -942,17 +891,16 @@ function PluginDoctorRow() {
 						{t("diagnostics.run")}
 					</Button>
 				}
-				description={t("diagnostics.description")}
 				tipOnly
 				footer={
 					error ? (
-						<div className="mt-2 text-sc-xs text-(--sc-danger)" role="alert">
+						<div className="mt-2 text-sc-md text-(--sc-danger)" role="alert">
 							<span className="block">{error.message}</span>
 							{error.cause !== undefined && <ErrorDetail error={error.cause} />}
 						</div>
 					) : result ? (
 						<div className="mt-2 flex flex-col gap-1" data-plugin-doctor>
-							<p className="text-sc-xs text-(--sc-text-muted)">
+							<p className="text-sc-md text-(--sc-text-muted)">
 								{problems === 0 ? t("diagnostics.allOk") : t("diagnostics.problems", { count: problems })}
 							</p>
 							<ul className="flex flex-col gap-1">
@@ -973,7 +921,6 @@ function PluginDoctorRow() {
 						</div>
 					) : null
 				}
-				icon={<Stethoscope />}
 				id="setting-diagnostics"
 				label={t("diagnostics.name")}
 			/>
@@ -1039,24 +986,23 @@ export function UpdateAuthRow({ onChanged }: { onChanged: () => Promise<void> })
 					<Badge variant={info.source ? "success" : "muted"}>{t(`updates.auth.source.${source}`)}</Badge>
 				)
 			}
-			description={t("updates.auth.description")}
 			tipOnly
 			footer={
 				<div className="mt-1 flex flex-col gap-1">
 					{info?.droppedReason && (
-						<p className="text-sc-xs text-(--sc-warning)" data-updates-auth-dropped role="status">
+						<p className="text-sc-md text-(--sc-warning)" data-updates-auth-dropped role="status">
 							{info.droppedReason === KEYCHAIN_WOULD_ASK
 								? t("updates.auth.dropped.keychain-would-ask")
 								: info.droppedReason}
 						</p>
 					)}
 					{info?.unreadable && (
-						<p className="text-sc-xs text-(--sc-warning)" data-updates-auth-unreadable role="status">
+						<p className="text-sc-md text-(--sc-warning)" data-updates-auth-unreadable role="status">
 							{t("updates.auth.unreadable")}
 						</p>
 					)}
 					{info?.canStore === false && (
-						<p className="text-sc-xs text-(--sc-text-muted)">{t("updates.auth.cannotStore")}</p>
+						<p className="text-sc-md text-(--sc-text-muted)">{t("updates.auth.cannotStore")}</p>
 					)}
 					{/* One line: the field, then save, test and remove (it wraps only in a narrow column). */}
 					<div className="flex flex-wrap items-center gap-2" data-updates-auth-actions>
@@ -1104,7 +1050,6 @@ export function UpdateAuthRow({ onChanged }: { onChanged: () => Promise<void> })
 					)}
 				</div>
 			}
-			icon={<KeyRound />}
 			label={t("updates.auth.label")}
 		/>
 	);

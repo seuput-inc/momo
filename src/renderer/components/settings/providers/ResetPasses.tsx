@@ -242,61 +242,60 @@ export function ResetPassControl({
 					role="img"
 					title={expiresText}
 				>
-					<Hourglass aria-hidden className="size-[0.85em] shrink-0" />
+					<Hourglass aria-hidden className="size-(--sc-icon-sm) shrink-0" />
 					{left >= 2 * DAY_MS ? `${Math.floor(left / DAY_MS)}d` : formatSpanCompact(left)}
 				</span>
 			)}
 			<ConfirmDialog
 				busy={busy}
 				confirmLabel={t("resetPasses.use")}
-				message={
-					<>
-						{t("resetPasses.confirmSpend", { account, provider: providerName, count: view.count })}
-						{tickets.length > 0 ? (
-							<div className="my-3 whitespace-normal" data-reset-tickets>
-								<ChoiceCards
-									aria-label={t("resetPasses.choose")}
-									className="grid-cols-1"
-									disabled={busy}
-									onChange={setPick}
-									optionAttr="data-reset-ticket"
-									options={tickets.map(ticket => ({
-										value: ticketKind(ticket),
-										icon: <Ticket aria-hidden className="size-3.5 shrink-0" />,
-										title: windowsText(ticket.clears, limits, t),
-										hint: [ticket.title, countAndExpiry(ticket.count, ticket.expiresAt, t)]
-											.filter(Boolean)
-											.join(" · "),
-										disabled: ticket.creditId === undefined,
-									}))}
-									value={chosen ? ticketKind(chosen) : null}
-								/>
-								{offered.length < tickets.length && (
-									<p className="mt-1.5 text-sc-xs text-(--sc-text-muted)" data-reset-tickets-paused>
-										{t("resetPasses.choosePaused")}
-									</p>
-								)}
-							</div>
-						) : (
-							"\n\n"
-						)}
-						{[
-							t("resetPasses.confirmResets", { windows: windowsText(spent.clears, limits, t) }),
-							// A card already carries its pass's name.
-							...(spent.title && tickets.length === 0
-								? [t("resetPasses.confirmPass", { title: spent.title })]
-								: []),
-							...(spent.early ? [t("resetPasses.confirmEarly")] : []),
-							t("resetPasses.autoRedeem"),
-						].join("\n\n")}
-					</>
-				}
+				consequence={t("resetPasses.confirmWarning")}
 				onCancel={() => setShown(undefined)}
 				onConfirm={() => void redeem()}
 				open={shown !== undefined}
 				title={t("resetPasses.confirmTitle")}
-				warning={t("resetPasses.confirmWarning")}
-			/>
+			>
+				<>
+					{t("resetPasses.confirmSpend", { account, provider: providerName, count: view.count })}
+					{tickets.length > 0 ? (
+						<div className="my-3 whitespace-normal" data-reset-tickets>
+							<ChoiceCards
+								aria-label={t("resetPasses.choose")}
+								className="grid-cols-1"
+								disabled={busy}
+								onChange={setPick}
+								optionAttr="data-reset-ticket"
+								options={tickets.map(ticket => ({
+									value: ticketKind(ticket),
+									icon: <Ticket aria-hidden className="size-(--sc-icon-sm) shrink-0" />,
+									title: windowsText(ticket.clears, limits, t),
+									hint: [ticket.title, countAndExpiry(ticket.count, ticket.expiresAt, t)]
+										.filter(Boolean)
+										.join(" · "),
+									disabled: ticket.creditId === undefined,
+								}))}
+								value={chosen ? ticketKind(chosen) : null}
+							/>
+							{offered.length < tickets.length && (
+								<p className="mt-1.5 text-sc-md text-(--sc-text-muted)" data-reset-tickets-paused>
+									{t("resetPasses.choosePaused")}
+								</p>
+							)}
+						</div>
+					) : (
+						"\n\n"
+					)}
+					{[
+						t("resetPasses.confirmResets", { windows: windowsText(spent.clears, limits, t) }),
+						// A card already carries its pass's name.
+						...(spent.title && tickets.length === 0
+							? [t("resetPasses.confirmPass", { title: spent.title })]
+							: []),
+						...(spent.early ? [t("resetPasses.confirmEarly")] : []),
+						t("resetPasses.autoRedeem"),
+					].join("\n\n")}
+				</>
+			</ConfirmDialog>
 		</span>
 	);
 }

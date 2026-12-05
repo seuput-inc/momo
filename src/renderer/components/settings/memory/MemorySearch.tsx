@@ -97,7 +97,7 @@ export function MemorySearch({ project, scope }: { project: AiMemoryProjectRef; 
 					return (
 						<li key={`${hit.workspace}/${hit.project}/${hit.path}`}>
 							<ListRow
-								description={hit.snippet || undefined}
+								secondary={hit.snippet || undefined}
 								descriptionLines={2}
 								meta={
 									<span className="flex items-center gap-2">

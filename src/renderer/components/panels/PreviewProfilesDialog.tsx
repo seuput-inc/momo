@@ -99,14 +99,13 @@ export default function PreviewProfilesDialog({ open, onClose, onOpenTab }: Prev
 	return (
 		<>
 			<Modal
-				description={t("panel.preview.profiles.intro")}
 				onClose={onClose}
 				open={open && !deleting && !review}
 				size="md"
 				title={t("panel.preview.profiles.title")}
 			>
 				<div className="flex flex-col gap-3" data-preview-profiles>
-					<div className="flex min-w-0 items-center gap-2 rounded-(--sc-radius-md) border border-(--sc-divider) p-2">
+					<div className="flex min-w-0 items-center gap-2 rounded-(--sc-radius-md) border border-(--sc-line) p-2">
 						<div className="min-w-0 flex-1">
 							<div className="text-sc-sm font-medium text-(--sc-text)">
 								{t("panel.preview.profiles.temporary")}
@@ -132,12 +131,12 @@ export default function PreviewProfilesDialog({ open, onClose, onOpenTab }: Prev
 						<ul className="flex flex-col gap-2">
 							{profiles?.map(profile => (
 								<li
-									className="flex flex-col gap-2 rounded-(--sc-radius-md) border border-(--sc-divider) p-2"
+									className="flex flex-col gap-2 rounded-(--sc-radius-md) border border-(--sc-line) p-2"
 									data-preview-profile={profile.id}
 									key={profile.id}
 								>
 									<div className="flex min-w-0 items-center gap-2">
-										<UserRound aria-hidden className="size-4 shrink-0 text-(--sc-text-muted)" />
+										<UserRound aria-hidden className="size-(--sc-icon-md) shrink-0 text-(--sc-text-muted)" />
 										<span className="min-w-0 flex-1 truncate text-sc-sm font-medium text-(--sc-text)">
 											{profile.name}
 										</span>
@@ -180,7 +179,10 @@ export default function PreviewProfilesDialog({ open, onClose, onOpenTab }: Prev
 														data-preview-extension={extension.key}
 														key={extension.key}
 													>
-														<Puzzle aria-hidden className="size-3.5 shrink-0 text-(--sc-text-muted)" />
+														<Puzzle
+															aria-hidden
+															className="size-(--sc-icon-sm) shrink-0 text-(--sc-text-muted)"
+														/>
 														<span className="min-w-0 flex-1 truncate text-sc-xs text-(--sc-text)">
 															{extension.name} {extension.version}
 														</span>
@@ -243,7 +245,7 @@ export default function PreviewProfilesDialog({ open, onClose, onOpenTab }: Prev
 			</Modal>
 			<ConfirmDialog
 				busy={busy}
-				message={t("panel.preview.profiles.deleteMessage")}
+				consequence={t("panel.preview.profiles.deleteMessage")}
 				onCancel={busy ? null : () => setDeleting(null)}
 				onConfirm={() => {
 					const target = deleting;

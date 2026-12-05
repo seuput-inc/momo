@@ -288,10 +288,10 @@ function Thread({
 				</span>
 			</DisclosureButton>
 			<Collapse open={shown}>
-				<div className="flex flex-col gap-3 border-t border-(--sc-divider) px-3 py-3">
+				<div className="flex flex-col gap-3 border-t border-(--sc-line) px-3 py-3">
 					{thread.diffHunk && (
 						<div
-							className="overflow-x-auto rounded-(--sc-radius-md) bg-(--sc-surface-1) py-1"
+							className="overflow-x-auto rounded-(--sc-radius-md) bg-(--sc-surface-sidebar) py-1"
 							data-pr-thread-code
 						>
 							<DiffView diff={hunkTail(thread.diffHunk)} filePath={thread.path} />

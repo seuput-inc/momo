@@ -164,7 +164,7 @@ function MarkdownBody({ content, outline }: { content: string; outline: boolean 
 			{outline && (
 				<nav
 					aria-label={t("fileViewer.outline")}
-					className="max-h-48 overflow-y-auto border-b border-(--sc-divider) px-2 py-1.5"
+					className="max-h-48 overflow-y-auto border-b border-(--sc-line) px-2 py-1.5"
 					data-markdown-outline
 				>
 					{headings.length === 0 ? (
@@ -359,10 +359,10 @@ function TableBody({ content, delimiter }: { content: string; delimiter: string 
 			<table className="min-w-full border-separate border-spacing-0 font-mono text-sc-sm" data-table-view>
 				<thead className="sticky top-0 z-(--sc-z-sticky)">
 					<tr>
-						<th className="sticky left-0 border-b border-(--sc-border-subtle) bg-(--sc-surface-2) px-2 py-1" />
+						<th className="sticky left-0 border-b border-(--sc-line) bg-(--sc-surface-elevated) px-2 py-1" />
 						{Array.from({ length: columns }, (_, c) => (
 							<th
-								className="border-b border-(--sc-border-subtle) bg-(--sc-surface-2) px-2 py-1 text-left font-semibold whitespace-nowrap text-(--sc-text)"
+								className="border-b border-(--sc-line) bg-(--sc-surface-elevated) px-2 py-1 text-left font-semibold whitespace-nowrap text-(--sc-text)"
 								key={c}
 								scope="col"
 							>
@@ -375,14 +375,14 @@ function TableBody({ content, delimiter }: { content: string; delimiter: string 
 					{body.map((row, r) => (
 						<tr key={r}>
 							<th
-								className="sticky left-0 border-b border-(--sc-divider) bg-(--sc-surface-2) px-2 py-0.5 text-right font-normal text-(--sc-text-muted)"
+								className="sticky left-0 border-b border-(--sc-line) bg-(--sc-surface-elevated) px-2 py-0.5 text-right font-normal text-(--sc-text-muted)"
 								scope="row"
 							>
 								{r + 1}
 							</th>
 							{Array.from({ length: columns }, (_, c) => (
 								<td
-									className="max-w-96 truncate border-b border-(--sc-divider) px-2 py-0.5 whitespace-pre text-(--sc-text)"
+									className="max-w-96 truncate border-b border-(--sc-line) px-2 py-0.5 whitespace-pre text-(--sc-text)"
 									key={c}
 									title={row[c]}
 								>

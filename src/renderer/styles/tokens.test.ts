@@ -3,7 +3,7 @@
  *
  * 1. The stylesheet palettes (theme-*.css + the aliases and derived colors in
  *    tokens.css) and the named-theme maps THEMES.light / THEMES.dark resolve
- *    to the same color for every --omp-* key, and scTokensFor() mirrors the
+ *    to the same color for every prepaint transcript key, and scTokensFor() mirrors the
  *    same --sc-* primitives — so picking "Momo Light"/"Momo Dark" by name looks
  *    exactly like following the OS.
  * 2. Contrast floors (lib/theme-contrast.ts): text ≥ 4.5:1 on every surface;
@@ -15,6 +15,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { DARK, LIGHT } from "../../../scripts/brand-svgs";
 import windowBackground from "../../shared/window-background.json" with { type: "json" };
+import { flatten } from "../lib/theme-color";
 import { CHAT_TEXT_MIX, STATUS_ON_SOFT_MIX, USAGE_ALERT_FILL, USAGE_PLAIN_FILL } from "../lib/theme-contrast";
 import { SC_TOKEN_SOURCES, type ScTokenKey, scTokensFor, THEME_TOKEN_KEYS, THEMES } from "../lib/themes";
 
@@ -85,10 +86,10 @@ function contrast(a: string, b: string): number {
 describe.each(["light", "dark"] as const)("momo %s palette", scheme => {
 	const sc = (token: string) => cssValue(scheme, `--sc-${token}`);
 
-	it("named theme map matches the stylesheet for every --omp-* token", () => {
-		const drift = THEME_TOKEN_KEYS.filter(key => cssValue(scheme, key) !== themeValue(scheme, key)).map(
-			key => `${key}: css ${cssValue(scheme, key)} ≠ THEMES ${themeValue(scheme, key)}`,
-		);
+	it("named theme matches every shared transcript token used at first paint", () => {
+		const drift = THEME_TOKEN_KEYS.filter(
+			key => (key in PALETTES[scheme] || key in SHARED) && cssValue(scheme, key) !== themeValue(scheme, key),
+		).map(key => `${key}: css ${cssValue(scheme, key)} ≠ THEMES ${themeValue(scheme, key)}`);
 		expect(drift).toEqual([]);
 	});
 
@@ -99,17 +100,36 @@ describe.each(["light", "dark"] as const)("momo %s palette", scheme => {
 		}
 	});
 
+	it("keeps the three chrome tones distinct and quiet text readable on a selected sidebar row", () => {
+		const surfaces = ["surface-canvas", "surface-rail", "surface-sidebar"].map(sc);
+		expect(new Set(surfaces).size).toBe(3);
+		const selected = flatten(sc("selected"), sc("surface-sidebar"));
+		expect(contrast(sc("text-subtle"), selected)).toBeGreaterThanOrEqual(4.5);
+		expect(contrast(sc("line-control"), sc("surface-popover"))).toBeGreaterThanOrEqual(3);
+	});
+
 	it("is the colour the Tauri host paints a window in before its page has painted", () => {
 		// tauri-shell theme.rs reads window-background.json: a window shown before a cold WebView2 start paints, and
 		// boot_paint.rs draws the boot shell natively in these colours until then.
-		expect(windowBackground[scheme]).toBe(sc("bg"));
+		expect(windowBackground[scheme]).toBe(sc("surface-canvas"));
 		const boot = windowBackground.bootShell[scheme];
-		expect([boot.surface, boot.border, boot.field]).toEqual([sc("surface-1"), sc("border-subtle"), sc("field")]);
+		expect([boot.surface, boot.border, boot.field]).toEqual([
+			sc("surface-sidebar"),
+			flatten(sc("line"), sc("surface-sidebar")),
+			sc("surface-input"),
+		]);
 		expect({ ink: boot.ink, accent: boot.accent }).toEqual(scheme === "dark" ? DARK : LIGHT);
 	});
 
 	it("keeps text at 4.5:1 on every surface", () => {
-		for (const surface of ["bg", "surface-1", "surface-2", "surface-3", "elevated", "field"]) {
+		for (const surface of [
+			"surface-canvas",
+			"surface-sidebar",
+			"surface-elevated",
+			"surface-rail",
+			"surface-popover",
+			"surface-input",
+		]) {
 			for (const text of [
 				"text",
 				"text-secondary",
@@ -130,11 +150,11 @@ describe.each(["light", "dark"] as const)("momo %s palette", scheme => {
 	});
 
 	it("keeps interactive boundaries and the focus ring at 3:1", () => {
-		for (const surface of ["bg", "surface-1", "elevated", "field"]) {
-			expect(contrast(sc("border"), sc(surface)), `border on ${surface}`).toBeGreaterThanOrEqual(3);
+		for (const surface of ["surface-canvas", "surface-sidebar", "surface-popover", "surface-input"]) {
+			expect(contrast(sc("line-control"), sc(surface)), `border on ${surface}`).toBeGreaterThanOrEqual(3);
 			expect(contrast(sc("accent"), sc(surface)), `focus ring on ${surface}`).toBeGreaterThanOrEqual(3);
 		}
-		expect(contrast(sc("text-muted"), sc("field")), "switch knob (off) on field").toBeGreaterThanOrEqual(3);
+		expect(contrast(sc("text-muted"), sc("surface-input")), "switch knob (off) on field").toBeGreaterThanOrEqual(3);
 	});
 });
 
@@ -162,8 +182,8 @@ describe("hairline and spinner clock tokens", () => {
 		const dense = /@media \(min-resolution: 2dppx\) \{\s*:root \{\s*--sc-hairline: 0\.5px;/.exec(tokens);
 		expect(dense, "a 2dppx override of --sc-hairline").not.toBeNull();
 		// Every divider rule in the component sheet uses the token, not a literal 1px.
-		expect(components).not.toMatch(/\b1px solid var\(--sc-divider\)/);
-		expect(components).toMatch(/var\(--sc-hairline\) solid var\(--sc-divider\)/);
+		expect(components).not.toMatch(/\b1px solid var\(--sc-line\)/);
+		expect(components).toMatch(/var\(--sc-hairline\) solid var\(--sc-line\)/);
 	});
 
 	it("turns every spinner on one clock", () => {
@@ -183,7 +203,7 @@ describe("status text on a soft wash", () => {
 
 	it("sets an answer's reading text at the share the contrast pairs measure", () => {
 		expect(SHARED["--sc-chat-text"]).toBe(
-			`color-mix(in srgb, var(--sc-text) ${Math.round(CHAT_TEXT_MIX * 100)}%, var(--sc-bg))`,
+			`color-mix(in srgb, var(--sc-text) ${Math.round(CHAT_TEXT_MIX * 100)}%, var(--sc-surface-canvas))`,
 		);
 	});
 

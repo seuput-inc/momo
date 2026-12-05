@@ -149,7 +149,9 @@ export function BotChats({ bot }: { bot: Bot }) {
 							actionsOnHover
 							data-bot-chat={home ? "home" : "side"}
 							key={session.path}
-							leading={home ? <House aria-hidden className="size-4 text-(--sc-accent)" /> : undefined}
+							leading={
+								home ? <House aria-hidden className="size-(--sc-icon-md) text-(--sc-accent)" /> : undefined
+							}
 							meta={<TimeAgo className="text-(--sc-text-subtle)" iso={session.modified} />}
 							onClick={() => void openBotChat(bot, session.path).catch(() => {})}
 							secondary={
@@ -167,7 +169,7 @@ export function BotChats({ bot }: { bot: Bot }) {
 			)}
 			<ConfirmDialog
 				confirmLabel={t("bots.chats.delete")}
-				message={t("bots.chats.deleteMessage", { title: deleting?.title ?? "" })}
+				consequence={t("bots.chats.deleteMessage", { title: deleting?.title ?? "" })}
 				onCancel={() => setDeleting(null)}
 				onConfirm={() => {
 					const target = deleting;

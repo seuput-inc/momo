@@ -97,12 +97,12 @@ export function WebhookPanel({
 				</dd>
 			</dl>
 			{oldUntil && (
-				<p className="text-sc-xs text-(--sc-text-muted)" data-webhook-old-key>
+				<p className="text-sc-md text-(--sc-text-muted)" data-webhook-old-key>
 					{t("schedules.webhook.oldKeyUntil", { time: formatClock(oldUntil) })}
 				</p>
 			)}
 			{signedBy && (
-				<p className="flex items-center gap-1.5 text-sc-xs text-(--sc-text-muted)" data-webhook-signed>
+				<p className="flex items-center gap-1.5 text-sc-md text-(--sc-text-muted)" data-webhook-signed>
 					<ShieldCheck aria-hidden className="size-(--sc-icon-sm)" />
 					{t("schedules.webhook.signedBy", { sender: WEBHOOK_SENDER_NAMES[signedBy] })}
 					<LinkButton onClick={() => setDialog("unsign")} tone="muted">
@@ -145,7 +145,7 @@ export function WebhookPanel({
 			</div>
 			<SectionLabel as="h4">{t("schedules.webhook.calls")}</SectionLabel>
 			{calls.length === 0 ? (
-				<p className="text-sc-xs text-(--sc-text-muted)">{t("schedules.webhook.noCalls")}</p>
+				<p className="text-sc-md text-(--sc-text-muted)">{t("schedules.webhook.noCalls")}</p>
 			) : (
 				<ul className="flex flex-col gap-1" data-webhook-calls>
 					{calls.map(call => {
@@ -195,7 +195,7 @@ export function WebhookPanel({
 			)}
 			<ConfirmDialog
 				confirmLabel={t("schedules.webhook.unsign")}
-				message={t("schedules.webhook.unsignMessage", { name: schedule.name })}
+				consequence={t("schedules.webhook.unsignMessage", { name: schedule.name })}
 				onCancel={() => setDialog(null)}
 				onConfirm={() => {
 					setDialog(null);
@@ -372,7 +372,7 @@ function SecretDialog({
 					/>
 				)}
 				{generates ? (
-					<p className="text-sc-xs text-(--sc-text-muted)">
+					<p className="text-sc-md text-(--sc-text-muted)">
 						{t("schedules.secret.generateNote", { sender: name })}
 					</p>
 				) : (

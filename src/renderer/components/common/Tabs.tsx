@@ -28,7 +28,7 @@
  * phone, where a column of sections would push the content off the first screen.
  */
 
-import { X } from "lucide-react";
+import { ChevronLeft, ChevronRight, X } from "lucide-react";
 import {
 	Fragment,
 	type KeyboardEvent,
@@ -37,7 +37,9 @@ import {
 	useEffect,
 	useRef,
 } from "react";
+import { useScrollOverflow } from "../../hooks/use-scroll-overflow";
 import { cx } from "../../lib/format";
+import { translate } from "../../lib/i18n";
 import { IconButton } from "./IconButton";
 import { Tooltip } from "./Tooltip";
 
@@ -110,7 +112,7 @@ function tabBox(variant: TabsVariant, active: boolean, compact: boolean | undefi
 		return cx(
 			"omp-pressable h-(--sc-hit-min) rounded-(--sc-radius-sm)",
 			active
-				? "bg-(--sc-elevated) text-(--sc-text) shadow-(--sc-shadow-sm)"
+				? "bg-(--sc-surface-popover) text-(--sc-text) shadow-(--sc-shadow-sm)"
 				: "text-(--sc-text-muted) hover:text-(--sc-text)",
 		);
 	}
@@ -166,6 +168,13 @@ export function Tabs({
 	 * did not carry out (it asked first and the person kept the tab) ends when focus moves out of the strip, so a later
 	 * removal of that tab never pulls focus back into it.
 	 */
+
+	const overflow = useScrollOverflow(listRef, tabs);
+	const scroll = (dir: number) => {
+		const list = listRef.current;
+		if (list) list.scrollBy({ left: dir * list.clientWidth * 0.8 });
+	};
+	const scrollable = overflow.x && !vertical && variant === "underline";
 	const closedRef = useRef<string | null>(null);
 	useEffect(() => {
 		const closed = closedRef.current;
@@ -223,23 +232,36 @@ export function Tabs({
 	const rovingStop = tabs.find(tab => !tab.disabled);
 	const selected = tabs.find(tab => tab.id === activeId);
 	return (
-		<>
+		<div
+			className={variant === "underline" && !vertical ? "relative flex min-w-0 shrink-0 items-center" : "contents"}
+		>
+			{scrollable && (
+				<IconButton
+					icon={<ChevronLeft />}
+					size="sm"
+					label={translate("tabs.scrollPrevious")}
+					onClick={() => scroll(-1)}
+				/>
+			)}
 			<div
 				{...data}
 				aria-label={ariaLabel}
 				aria-orientation={vertical ? "vertical" : undefined}
 				data-segmented={segmented || undefined}
 				className={cx(
+					variant === "underline" && !vertical && "min-w-0 flex-1",
+					scrollable &&
+						"[mask-image:linear-gradient(to_right,transparent,black_6px,black_calc(100%-10px),transparent)]",
 					"max-w-full [scrollbar-width:none] [&::-webkit-scrollbar]:hidden",
 					vertical
 						? "flex flex-col items-stretch gap-0.5 [html[data-shell=phone]_&]:flex-row [html[data-shell=phone]_&]:items-center [html[data-shell=phone]_&]:gap-1 [html[data-shell=phone]_&]:overflow-x-auto [html[data-shell=phone]_&]:py-[5px]"
 						: "items-center overflow-x-auto overflow-y-hidden",
 					!vertical &&
 						(segmented
-							? "inline-flex gap-0.5 rounded-(--sc-radius-md) bg-(--sc-surface-3) p-0.5"
+							? "inline-flex gap-0.5 rounded-(--sc-radius-md) bg-(--sc-selected) p-0.5"
 							: variant === "pills"
 								? "flex gap-1"
-								: "flex gap-1 border-b border-(--sc-divider)"),
+								: "flex gap-1 border-b border-(--sc-line)"),
 					className,
 				)}
 				onBlur={event => {
@@ -285,7 +307,7 @@ export function Tabs({
 							{tab.leading !== undefined && <span className="inline-flex shrink-0">{tab.leading}</span>}
 							<span className="min-w-0 truncate">{tab.labelContent ?? tab.label}</span>
 							{tab.badge !== undefined && (
-								<span className="ml-0.5 rounded-(--sc-radius-full) bg-(--sc-surface-3) px-1.5 text-sc-2xs tabular-nums text-(--sc-text-muted)">
+								<span className="ml-0.5 rounded-(--sc-radius-full) bg-(--sc-selected) px-1.5 text-sc-2xs tabular-nums text-(--sc-text-muted)">
 									{tab.badge}
 								</span>
 							)}
@@ -311,6 +333,14 @@ export function Tabs({
 					);
 				})}
 			</div>
+			{scrollable && (
+				<IconButton
+					icon={<ChevronRight />}
+					size="sm"
+					label={translate("tabs.scrollNext")}
+					onClick={() => scroll(1)}
+				/>
+			)}
 			{selected?.onClose && !selected.disabled && (
 				<IconButton
 					className="sr-only focus-visible:not-sr-only"
@@ -321,6 +351,6 @@ export function Tabs({
 					size="sm"
 				/>
 			)}
-		</>
+		</div>
 	);
 }

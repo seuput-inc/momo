@@ -12,7 +12,7 @@
  * owner's call, 4 Dec 2026: "부가적인 군더더기 없애").
  */
 
-import { Check, KeyRound, Plus, RefreshCw } from "lucide-react";
+import { Check, Plus, RefreshCw } from "lucide-react";
 import {
 	type KeyboardEvent as ReactKeyboardEvent,
 	useCallback,
@@ -232,9 +232,7 @@ export function CoordinatorModelPicker() {
 	const activeTab = showTabs ? viewTab?.id : undefined;
 	/** A search looks through every provider; otherwise the list is the chosen tab's. */
 	const searching = query.trim().length > 0;
-	// The chosen tab spells its provider beside the mark; the others are their marks alone (the name in their tooltip
-	// and accessible name), so any number of providers fits the picker's width without cutting a name. A Direct API tab
-	// wears a key, an OMP tab the OMP mark, over its provider's.
+	// Each provider keeps a visible name and mark on the scrollable strip.
 	const providerTabs = useMemo<TabItem[]>(
 		() =>
 			providers.map(({ id, label, account, subProvider }) => ({
@@ -249,7 +247,6 @@ export function CoordinatorModelPicker() {
 				) : undefined,
 				tooltip: label,
 				attrs: { "data-model-provider-tab": id },
-				className: id === activeTab && !searching ? undefined : "w-9 justify-center [&>.truncate]:sr-only",
 				leading: (
 					<span aria-hidden className="relative">
 						{subProvider ? (
@@ -260,18 +257,18 @@ export function CoordinatorModelPicker() {
 						) : (
 							<BackendMark backend={account.backend} className="size-4" />
 						)}
-						{account.kind === "direct_api" && (
-							<KeyRound className="absolute -right-1.5 -bottom-1 size-3 rounded-sm bg-(--sc-elevated)" />
-						)}
 						{subProvider && (
-							<span className="absolute -right-1.5 -bottom-1 flex rounded-sm bg-(--sc-elevated)" data-omp-badge>
+							<span
+								className="absolute -right-1.5 -bottom-1 flex rounded-(--sc-radius-sm) bg-(--sc-surface-popover)"
+								data-omp-badge
+							>
 								<BrandMark size={10} />
 							</span>
 						)}
 					</span>
 				),
 			})),
-		[providers, activeTab, searching],
+		[providers],
 	);
 
 	// Which account a tab's picks run on: `auto` until the person names one of its ready accounts.
@@ -521,9 +518,10 @@ export function CoordinatorModelPicker() {
 			size="picker-compact"
 		>
 			<div className="flex h-full min-h-0 flex-col" data-coordinator-model-picker="true">
-				<div className="flex shrink-0 items-center gap-1 border-b border-(--sc-divider) p-1.5">
+				<div className="flex shrink-0 items-center gap-1 border-b border-(--sc-line) p-1.5">
 					<div className="min-w-0 flex-1">
 						<SearchField
+							className="focus:border-(--sc-line-control)! focus-visible:outline-none"
 							data-dialog-nofocus={pickerSearchUsesKeyboard() ? undefined : ""}
 							controlSize="sm"
 							label={t("modelPicker.searchLabel")}
@@ -580,7 +578,7 @@ export function CoordinatorModelPicker() {
 
 				{accountTab && accountLabels && (
 					<div
-						className="flex shrink-0 items-center gap-2 border-b border-(--sc-divider) px-2 py-1"
+						className="flex shrink-0 items-center gap-2 border-b border-(--sc-line) px-2 py-1"
 						data-model-picker-account={accountTab.id}
 					>
 						<span className="shrink-0 text-sc-xs text-(--sc-text-muted)" id={`${listboxId}-account`}>
@@ -635,7 +633,7 @@ export function CoordinatorModelPicker() {
 					<InlineNotice title={t("modelPicker.retired", { model: currentSelection.modelId })} tone="warning" />
 				)}
 				{showBusyHint && (
-					<div className="shrink-0 border-b border-(--sc-divider) px-2 py-1">
+					<div className="shrink-0 border-b border-(--sc-line) px-2 py-1">
 						<InlineNotice title={t("modelPicker.busySwitchHint")} tone="warning" />
 					</div>
 				)}
@@ -765,13 +763,13 @@ export function CoordinatorModelPicker() {
 				</div>
 
 				{supportsThinking && activeAccounts.length > 0 && (
-					<div className="shrink-0 border-t border-(--sc-divider) px-3 py-2" data-model-picker-thinking>
+					<div className="shrink-0 border-t border-(--sc-line) px-3 py-2" data-model-picker-thinking>
 						<ThinkingLevelField />
 					</div>
 				)}
 				{/* Speed beside effort: only where the model in use has a faster tier (no row otherwise). */}
 				{hasSpeedModes && activeAccounts.length > 0 && (
-					<div className="shrink-0 border-t border-(--sc-divider) px-3 py-2" data-model-picker-speed>
+					<div className="shrink-0 border-t border-(--sc-line) px-3 py-2" data-model-picker-speed>
 						<SpeedModeField />
 					</div>
 				)}

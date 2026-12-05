@@ -69,7 +69,7 @@ export function FileSelectionActions({
 				{noting && notes && owner && (
 					<NoteEditor
 						context={
-							<blockquote className="max-h-32 overflow-y-auto whitespace-pre-wrap border-l-2 border-(--sc-border) pl-2 text-sc-sm text-(--sc-text-muted)">
+							<blockquote className="max-h-32 overflow-y-auto whitespace-pre-wrap border-l-2 border-(--sc-line-strong) pl-2 text-sc-sm text-(--sc-text-muted)">
 								{quoteExcerpt(noting.excerpt).replace(/^> ?/gm, "")}
 							</blockquote>
 						}

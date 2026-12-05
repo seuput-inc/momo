@@ -68,7 +68,7 @@ export function PrStateButton({ detail }: { detail: RpcPrDetail }) {
 			<ConfirmDialog
 				busy={busy}
 				confirmLabel={t("prCenter.state.close")}
-				message={t("prCenter.state.closeBody", { number: String(detail.number) })}
+				consequence={t("prCenter.state.closeBody", { number: String(detail.number) })}
 				onCancel={() => setConfirming(false)}
 				onConfirm={() => void change()}
 				open={confirming}
@@ -173,7 +173,7 @@ export function PrMergedWorktree({ detail }: { detail: RpcPrDetail }) {
 			<ConfirmDialog
 				busy={busy}
 				confirmLabel={t("prCenter.worktree.remove")}
-				message={t("prCenter.worktree.removeBody", { path: worktree.path })}
+				consequence={t("prCenter.worktree.removeBody", { path: worktree.path })}
 				onCancel={() => setConfirming(false)}
 				onConfirm={() => void remove()}
 				open={confirming}

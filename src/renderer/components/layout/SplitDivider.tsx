@@ -109,12 +109,16 @@ export function SplitDivider({
 			}}
 			onPointerCancel={finish}
 			className={cx(
-				"omp-split-divider group relative z-(--sc-z-raised) touch-none bg-(--sc-divider) focus-visible:bg-(--sc-accent)",
+				"omp-split-divider group relative z-(--sc-z-raised) touch-none bg-(--sc-line) focus-visible:bg-(--sc-accent)",
 				columns ? "cursor-col-resize" : "cursor-row-resize",
 			)}
 		>
-			<span className="pointer-events-none absolute inset-0 m-auto flex size-5 items-center justify-center rounded-full bg-(--sc-elevated) text-(--sc-text-muted) opacity-0 shadow-(--sc-shadow-sm) transition-opacity duration-(--sc-duration-fast) ease-(--sc-ease-standard) group-hover:opacity-100 group-focus-visible:opacity-100">
-				{columns ? <Columns2 className="size-3" aria-hidden /> : <Rows2 className="size-3" aria-hidden />}
+			<span className="pointer-events-none absolute inset-0 m-auto flex size-5 items-center justify-center rounded-full bg-(--sc-surface-popover) text-(--sc-text-muted) opacity-0 shadow-(--sc-shadow-sm) transition-opacity duration-(--sc-duration-fast) ease-(--sc-ease-standard) group-hover:opacity-100 group-focus-visible:opacity-100">
+				{columns ? (
+					<Columns2 className="size-(--sc-icon-sm)" aria-hidden />
+				) : (
+					<Rows2 className="size-(--sc-icon-sm)" aria-hidden />
+				)}
 			</span>
 		</div>
 	);

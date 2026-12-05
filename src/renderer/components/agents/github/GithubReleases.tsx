@@ -210,7 +210,7 @@ function ReleaseDetail({
 				)}
 			</div>
 			{release.assets.length > 0 && (
-				<section aria-label={t("github.releases.assets")} className="border-t border-(--sc-divider) pt-4">
+				<section aria-label={t("github.releases.assets")} className="border-t border-(--sc-line) pt-4">
 					<h4 className="mb-2 text-sc-sm font-semibold text-(--sc-text)">{t("github.releases.assets")}</h4>
 					<ul className="flex flex-col gap-1 text-sc-sm">
 						{release.assets.map(asset => (
@@ -243,7 +243,7 @@ function ReleaseDetail({
 			<ConfirmDialog
 				busy={busy !== null}
 				confirmLabel={t("github.releases.publish")}
-				message={t("github.releases.publishConfirm", { tag: release.tag })}
+				consequence={t("github.releases.publishConfirm", { tag: release.tag })}
 				onCancel={() => setPublishing(false)}
 				onConfirm={() =>
 					void save(

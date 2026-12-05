@@ -59,7 +59,7 @@ export function WebSessionBar() {
 	const startRename = () => setEditingName(true);
 	const ui = useUiStore.getState;
 	return (
-		<header className="omp-titlebar omp-topbar drag-region flex h-(--sc-topbar-h) min-w-0 shrink-0 items-center gap-1 px-3">
+		<header className="omp-titlebar omp-topbar drag-region border-b border-(--sc-line) bg-(--sc-surface-sidebar) flex h-(--sc-topbar-h) min-w-0 shrink-0 items-center gap-1 px-3">
 			{!sidebarVisible && (
 				<IconButton
 					className="no-drag"

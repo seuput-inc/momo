@@ -71,7 +71,6 @@ export function SaveImageSheet({
 
 	return (
 		<Sheet
-			description={t("hostUi.save.description")}
 			onClose={() => finish({ saved: false })}
 			open={open}
 			placement="bottom"

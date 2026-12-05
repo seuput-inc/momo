@@ -37,7 +37,7 @@ export function TodoReminderNote({
 				data-todo-reminder-repeat={answer ? "" : undefined}
 				onClick={() => setOpen(value => !value)}
 			>
-				<AlertTriangle size={12} aria-hidden="true" className="omp-todo-reminder-icon" />
+				<AlertTriangle aria-hidden="true" className="size-(--sc-icon-sm) omp-todo-reminder-icon" />
 				<span className="omp-work-notes-source">{t("todoPanel.reminder")}</span>
 				<span className="omp-work-notes-preview">
 					{answer ? t("todoPanel.reminderRepeat") : t("todoPanel.reminderCount", { count: reminder.count })}
@@ -75,7 +75,7 @@ export function TodoReminderNote({
 export function FoldedReminders({ repeats }: { repeats: readonly FoldedRepeat[] }) {
 	const t = useT();
 	return (
-		<div className="omp-todo-reminder ps-(--omp-editorial-inset) pe-(--omp-editorial-edge)" data-folded-reminders>
+		<div className="omp-todo-reminder ps-(--sc-editorial-inset) pe-(--sc-editorial-edge)" data-folded-reminders>
 			<ul className="omp-transcript-content omp-work-notes-list" aria-label={t("todoPanel.reminder")}>
 				{repeats.map(({ reminder, answer }, index) => {
 					const parsed = parseTodoReminder(reminder);

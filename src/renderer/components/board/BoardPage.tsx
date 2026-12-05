@@ -166,7 +166,6 @@ export function BoardPage() {
 				)
 			}
 			body="fill"
-			description={t("board.description")}
 			tabs={
 				<Tabs
 					activeId={view}
@@ -304,16 +303,14 @@ function BoardLanes({
 					return (
 						<section
 							aria-label={t(LANE_KEY[lane])}
-							className="flex min-h-0 flex-col gap-2 rounded-(--sc-radius-lg) bg-(--sc-surface-2) p-2"
+							className="flex min-h-0 flex-col gap-2 rounded-(--sc-radius-lg) bg-(--sc-surface-elevated) p-2"
 							data-board-lane={lane}
 							key={lane}
 						>
 							<SectionLabel as="h3" className="px-1 pt-1" count={listed.length}>
 								{t(LANE_KEY[lane])}
 							</SectionLabel>
-							{capped.length === 0 ? (
-								<p className="px-1 text-sc-xs text-(--sc-text-muted)">{t("board.empty")}</p>
-							) : (
+							{capped.length > 0 && (
 								<ul className="flex flex-col gap-2">
 									{capped.map(card => (
 										<BoardCardView
@@ -329,7 +326,7 @@ function BoardLanes({
 								</ul>
 							)}
 							{listed.length > capped.length && (
-								<p className="px-1 text-sc-xs text-(--sc-text-muted)" data-board-more>
+								<p className="px-1 text-sc-md text-(--sc-text-muted)" data-board-more>
 									{t("board.moreIdle", { count: listed.length - capped.length })}
 								</p>
 							)}

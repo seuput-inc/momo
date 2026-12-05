@@ -81,7 +81,7 @@ export function SessionPeekSheet({
 							</Button>
 						</form>
 					) : (
-						<p className="text-sc-xs text-(--sc-text-muted)">{t("board.peek.openToSend")}</p>
+						<p className="text-sc-md text-(--sc-text-muted)">{t("board.peek.openToSend")}</p>
 					)}
 					<Button
 						className="self-start"

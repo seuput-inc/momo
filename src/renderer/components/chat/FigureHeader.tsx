@@ -27,7 +27,7 @@ export function FigureHeader({
 				"flex items-center justify-between gap-2",
 				code
 					? "omp-code-header min-h-7.5 ps-3.5 pe-1"
-					: "omp-figure-header min-h-(--sc-control-sm) border-b border-(--sc-divider) ps-3 pe-1",
+					: "omp-figure-header min-h-(--sc-control-sm) border-b border-(--sc-line) ps-3 pe-1",
 			)}
 			data-figure-header
 		>

@@ -64,7 +64,6 @@ const PLACEMENT: Record<SheetPlacement, { overlay: string; panel: string; enter:
 export interface SheetSurfaceProps {
 	title: ReactNode;
 	titleId?: string;
-	description?: ReactNode;
 	onClose?: () => void;
 	footer?: ReactNode;
 	className?: string;
@@ -107,7 +106,6 @@ export function SheetHandle({
 export function SheetSurface({
 	title,
 	titleId,
-	description,
 	onClose,
 	footer,
 	className,
@@ -121,7 +119,7 @@ export function SheetSurface({
 	return (
 		<div
 			className={cx(
-				"flex h-full flex-col border-(--sc-dialog-border) bg-(--sc-elevated) text-(--sc-text) shadow-(--sc-shadow-lg)",
+				"flex h-full flex-col border-(--sc-line) bg-(--sc-surface-popover) text-(--sc-text) shadow-(--sc-shadow-lg)",
 				PLACEMENT[placement].surface,
 				className,
 			)}
@@ -137,7 +135,7 @@ export function SheetSurface({
 			) : (
 				<div
 					className={cx(
-						"omp-sheet-head flex shrink-0 items-start justify-between gap-3 border-b border-(--sc-divider)",
+						"omp-sheet-head flex min-h-11 shrink-0 items-center justify-between gap-3 border-b border-(--sc-line)",
 						SHELL_HEAD_PAD,
 					)}
 				>
@@ -145,7 +143,6 @@ export function SheetSurface({
 						<h2 className="text-sc-lg font-semibold tracking-(--sc-tracking-tight) break-words" id={titleId}>
 							{title}
 						</h2>
-						{description && <div className="mt-0.5 text-sc-sm text-(--sc-text-muted)">{description}</div>}
 					</div>
 					{onClose && (
 						<IconButton
@@ -153,7 +150,7 @@ export function SheetSurface({
 							icon={<X />}
 							label={t("common.close")}
 							onClick={onClose}
-							size="sm"
+							size="lg"
 							tooltip={false}
 						/>
 					)}
@@ -165,7 +162,7 @@ export function SheetSurface({
 			{footer && (
 				<div
 					className={cx(
-						"omp-sheet-foot flex shrink-0 flex-wrap items-center justify-end gap-2 border-t border-(--sc-divider)",
+						"omp-sheet-foot flex shrink-0 flex-wrap items-center justify-end gap-2 border-t border-(--sc-line)",
 						SHELL_FOOT_PAD,
 					)}
 				>

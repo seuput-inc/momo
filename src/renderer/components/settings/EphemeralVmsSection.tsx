@@ -5,7 +5,7 @@
  * check and the runner are the core's (`native/momo/crates/core/src/vms`); this page only asks. Lazy (Settings is not
  * the first screen) and absent on a paired page, which has no VM channel.
  */
-import { Box, FileCode2, FolderInput, Plus, ShieldAlert } from "lucide-react";
+import { FileCode2, FolderInput, Plus, ShieldAlert } from "lucide-react";
 import { useCallback, useId, useState } from "react";
 import {
 	VM_RECIPE_NAME_MAX,
@@ -81,7 +81,6 @@ export function EphemeralVmsSection() {
 					</Button>
 				</div>
 			}
-			description={t("settings.vms.desc")}
 			id="ephemeral-vms"
 			list
 			scope="app"
@@ -89,7 +88,6 @@ export function EphemeralVmsSection() {
 		>
 			<SettingsRow
 				description={<span data-vms-cost-note>{t("settings.vms.costNote")}</span>}
-				icon={<Box />}
 				id="setting-vms-owned"
 				label={t("settings.vms.owned", { count: state?.owned ?? 0, max: state?.maxOwned ?? 0 })}
 			/>
@@ -147,7 +145,6 @@ export function EphemeralVmsSection() {
 							? t("settings.vms.recipeOwned", { count: recipe.owned, max: recipe.maxInstances })
 							: t("settings.vms.needsApproval")
 					}
-					icon={<FileCode2 />}
 					id={`setting-vm-recipe-${recipe.id}`}
 					key={recipe.id}
 					label={recipe.name}
@@ -236,7 +233,6 @@ export function EphemeralVmsSection() {
 								t("settings.vms.attempt", { attempt: instance.generation })
 							)
 						}
-						icon={<Box />}
 						id={`setting-vm-${instance.id}`}
 						key={instance.id}
 						label={`${recipe?.name ?? instance.recipe} · ${instance.id}`}
@@ -256,7 +252,7 @@ export function EphemeralVmsSection() {
 			<ConfirmDialog
 				busy={busy}
 				confirmLabel={t("settings.vms.approve")}
-				message={reviewing ? <RecipeCommands origin={reviewing.origin} recipe={reviewing} /> : null}
+				consequence={reviewing ? <RecipeCommands origin={reviewing.origin} recipe={reviewing} /> : null}
 				onCancel={() => setReviewing(null)}
 				onConfirm={() => {
 					const target = reviewing;
@@ -271,7 +267,7 @@ export function EphemeralVmsSection() {
 			<ConfirmDialog
 				busy={busy}
 				confirmLabel={t("settings.vms.destroyConfirm")}
-				message={t("settings.vms.destroyBody")}
+				consequence={t("settings.vms.destroyBody")}
 				onCancel={() => setDestroying(null)}
 				onConfirm={() => {
 					const target = destroying;

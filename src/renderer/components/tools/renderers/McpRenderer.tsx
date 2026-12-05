@@ -49,7 +49,7 @@ export function McpRenderer({ args, result, isError, isPartial, partialResult, l
 			{(provider || Object.keys(shownArgs).length > 0) && (
 				<div className="flex flex-col gap-1">
 					{provider && (
-						<span className="w-fit rounded-(--sc-radius-sm) border border-(--sc-border) px-1 text-sc-xs text-(--sc-text-subtle)">
+						<span className="w-fit rounded-(--sc-radius-sm) border border-(--sc-line-strong) px-1 text-sc-xs text-(--sc-text-subtle)">
 							{provider}
 						</span>
 					)}
@@ -61,7 +61,7 @@ export function McpRenderer({ args, result, isError, isPartial, partialResult, l
 			{truncation && <TruncationNote notice={truncation} />}
 			{structured && Object.keys(structured).length > 0 && (
 				<details>
-					<summary className="cursor-pointer list-none text-omp-xxs font-semibold uppercase tracking-wider text-[var(--omp-dim)] transition-colors hover:text-[var(--omp-text)]">
+					<summary className="cursor-pointer list-none text-omp-xxs font-semibold uppercase tracking-wider text-[var(--sc-text-subtle)] transition-colors hover:text-[var(--sc-text)]">
 						{t("tools.mcp.structured")}
 					</summary>
 					<div className="mt-1">

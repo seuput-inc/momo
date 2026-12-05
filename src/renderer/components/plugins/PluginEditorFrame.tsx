@@ -213,10 +213,7 @@ export default function PluginEditorFrame({
 	};
 
 	const header = (
-		<div
-			className="flex shrink-0 items-center gap-2 border-b border-(--sc-divider) px-3 py-1.5"
-			data-plugin-editor=""
-		>
+		<div className="flex shrink-0 items-center gap-2 border-b border-(--sc-line) px-3 py-1.5" data-plugin-editor="">
 			<Puzzle aria-hidden className="size-(--sc-icon-sm) shrink-0 text-(--sc-text-muted)" />
 			<span className="min-w-0 truncate text-sc-xs text-(--sc-text-muted)">
 				{t("pluginUi.editor.openedWith", { title: contribution.title, plugin: contribution.plugin })}
@@ -267,7 +264,7 @@ export default function PluginEditorFrame({
 		body = (
 			<iframe
 				allow=""
-				className="h-full w-full border-0 bg-(--sc-surface-1)"
+				className="h-full w-full border-0 bg-(--sc-surface-sidebar)"
 				data-plugin-frame=""
 				onLoad={onLoad}
 				ref={frameRef}

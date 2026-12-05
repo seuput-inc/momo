@@ -136,7 +136,7 @@ export function BotRoom({ room }: { room: Room }) {
 			</div>
 			<ConfirmDialog
 				confirmLabel={t("bots.groups.deleteConfirm")}
-				message={t("bots.groups.deleteMessage")}
+				consequence={t("bots.groups.deleteMessage")}
 				onCancel={() => setDeleting(false)}
 				onConfirm={() => {
 					setDeleting(false);
@@ -217,7 +217,7 @@ function RoomChat({ room, members }: { room: Room; members: readonly Bot[] }) {
 						))}
 						{sending && (
 							<div className="text-sc-sm opacity-70" data-bot-room-sending>
-								<p className="text-sc-xs text-(--sc-text-muted)">{t("bots.items.comment.sending")}</p>
+								<p className="text-sc-md text-(--sc-text-muted)">{t("bots.items.comment.sending")}</p>
 								<MarkdownRenderer content={sending.text} userText />
 							</div>
 						)}
@@ -226,7 +226,7 @@ function RoomChat({ room, members }: { room: Room; members: readonly Bot[] }) {
 				)}
 			</div>
 			{asking.length > 0 && (
-				<div className="flex flex-col gap-1 border-t border-(--sc-border-subtle) px-4 py-2" data-bot-room-asks>
+				<div className="flex flex-col gap-1 border-t border-(--sc-line) px-4 py-2" data-bot-room-asks>
 					{asking.map(({ bot, ask }) => (
 						<div className="flex items-center gap-2 text-sc-sm" key={bot.id}>
 							<StatusDot decorative tone="attention" />
@@ -243,7 +243,7 @@ function RoomChat({ room, members }: { room: Room; members: readonly Bot[] }) {
 					))}
 				</div>
 			)}
-			<div className="border-t border-(--sc-border-subtle) px-3 py-2" data-bot-room-box>
+			<div className="border-t border-(--sc-line) px-3 py-2" data-bot-room-box>
 				<div className="flex items-end gap-2">
 					<MenuButton
 						icon={<AtSign />}
@@ -307,11 +307,11 @@ function RoomPost({
 				{bot ? (
 					<BotAvatar bot={bot} size={24} />
 				) : (
-					<span aria-hidden className="block size-6 rounded-full border border-(--sc-border-subtle)" />
+					<span aria-hidden className="block size-6 rounded-full border border-(--sc-line)" />
 				)}
 			</span>
 			<div className="min-w-0 flex-1">
-				<p className="flex items-center gap-1.5 text-sc-xs">
+				<p className="flex items-center gap-1.5 text-sc-md">
 					<span className="font-medium">{owner ? t("bots.items.activity.you") : (bot?.name ?? message.name)}</span>
 					<span className="text-(--sc-text-subtle)" title={formatClock(message.at)}>
 						{formatTimeAgo(message.at)}

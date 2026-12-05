@@ -152,7 +152,7 @@ export function AutopilotControls({ compact = false }: { compact?: boolean }) {
 			)}
 			<ConfirmDialog
 				confirmLabel={t("autopilot.abortConfirm.action")}
-				message={t(inFlight?.kind === "release" ? "autopilot.abortConfirm.release" : "autopilot.abortConfirm.push")}
+				consequence={t("autopilot.abortConfirm.warning")}
 				onCancel={() => setConfirming(false)}
 				onConfirm={() => {
 					setConfirming(false);
@@ -160,8 +160,9 @@ export function AutopilotControls({ compact = false }: { compact?: boolean }) {
 				}}
 				open={confirming}
 				title={t("autopilot.abortConfirm.title")}
-				warning={t("autopilot.abortConfirm.warning")}
-			/>
+			>
+				{t(inFlight?.kind === "release" ? "autopilot.abortConfirm.release" : "autopilot.abortConfirm.push")}
+			</ConfirmDialog>
 		</>
 	);
 }

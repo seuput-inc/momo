@@ -119,7 +119,7 @@ describe("ToastStack", () => {
 				toast({ message: "Copied the link" });
 			});
 			const stack = document.querySelector("[data-toast-stack]") as HTMLElement | null;
-			expect(stack?.style.getPropertyValue("--omp-toast-top")).toBe("123px");
+			expect(stack?.style.getPropertyValue("--sc-toast-top")).toBe("123px");
 		} finally {
 			chip.remove();
 			delete document.documentElement.dataset.shell;

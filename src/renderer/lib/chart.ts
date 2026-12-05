@@ -45,17 +45,17 @@ function token(name: ScTokenKey): string {
 
 /**
  * Categorical palette for multi-series charts (cycled): the theme's six series
- * (`--omp-chart-1…6`, each at least 3:1 on the page), falling back to the
+ * (`--sc-chart-1…6`, each at least 3:1 on the page), falling back to the
  * semantic tokens when a stylesheet-only paint has not defined them. Exact
  * duplicates are removed.
  */
 const SERIES_TOKENS = [
-	["--omp-chart-1", "--sc-accent"],
-	["--omp-chart-2", "--sc-info"],
-	["--omp-chart-3", "--sc-success"],
-	["--omp-chart-4", "--sc-warning"],
-	["--omp-chart-5", "--sc-danger"],
-	["--omp-chart-6", "--sc-text-muted"],
+	["--sc-chart-1", "--sc-accent"],
+	["--sc-chart-2", "--sc-info"],
+	["--sc-chart-3", "--sc-success"],
+	["--sc-chart-4", "--sc-warning"],
+	["--sc-chart-5", "--sc-danger"],
+	["--sc-chart-6", "--sc-text-muted"],
 ] as const;
 
 export function chartColors(): string[] {
@@ -81,7 +81,7 @@ export function chartTheme() {
 	return {
 		text: token("--sc-text"),
 		muted: token("--sc-text-muted"),
-		grid: token("--sc-divider"),
+		grid: token("--sc-line"),
 		accent: token("--sc-accent"),
 		success: token("--sc-success"),
 		warning: token("--sc-warning"),
@@ -150,7 +150,7 @@ export function baseChartOptions(): {
 		scales: {
 			x: {
 				grid: { color: theme.grid },
-				border: { color: token("--sc-border-subtle") },
+				border: { color: token("--sc-line") },
 				ticks: { color: theme.muted, maxRotation: 0, font },
 			},
 			y: {
@@ -163,10 +163,10 @@ export function baseChartOptions(): {
 		plugins: {
 			legend: { labels: { color: theme.muted, boxWidth: 8, boxHeight: 8, usePointStyle: true, font } },
 			tooltip: {
-				backgroundColor: token("--sc-elevated"),
+				backgroundColor: token("--sc-surface-popover"),
 				titleColor: theme.text,
 				bodyColor: token("--sc-text-secondary"),
-				borderColor: token("--sc-border-subtle"),
+				borderColor: token("--sc-line"),
 				borderWidth: 1,
 				padding: 8,
 				cornerRadius: 8,

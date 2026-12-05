@@ -495,7 +495,7 @@ export function PreviewPanel() {
 	return (
 		<div className="flex h-full min-h-0 min-w-0 flex-col" data-preview-panel>
 			<form
-				className="flex min-h-(--sc-space-10) min-w-0 shrink-0 items-center gap-1 border-b border-(--sc-divider) px-3 py-2"
+				className="flex min-h-(--sc-space-10) min-w-0 shrink-0 items-center gap-1 border-b border-(--sc-line) px-3 py-2"
 				onSubmit={event => {
 					event.preventDefault();
 					setTyping(false);
@@ -535,7 +535,7 @@ export function PreviewPanel() {
 						data-preview-profile-badge={state.profile.id}
 						title={t("panel.preview.profiles.badge", { name: state.profile.name })}
 					>
-						<UserRound aria-hidden className="size-3.5 shrink-0 text-(--sc-accent)" />
+						<UserRound aria-hidden className="size-(--sc-icon-sm) shrink-0 text-(--sc-accent)" />
 						<span className="truncate">{state.profile.name}</span>
 					</span>
 				)}
@@ -547,7 +547,7 @@ export function PreviewPanel() {
 					inputMode="url"
 					autoCapitalize="none"
 					spellCheck={false}
-					className="h-(--sc-control-sm) min-w-0 flex-1 rounded-(--sc-radius-sm) border border-(--sc-border) bg-(--sc-field) px-2 text-sc-sm text-(--sc-text) focus-visible:outline-(length:--sc-focus-width) focus-visible:outline-(--sc-focus-ring)"
+					className="h-(--sc-control-sm) min-w-0 flex-1 rounded-(--sc-radius-sm) border border-(--sc-line-strong) bg-(--sc-surface-input) px-2 text-sc-sm text-(--sc-text) focus-visible:outline-(length:--sc-focus-width) focus-visible:outline-(--sc-focus-ring)"
 					value={input}
 					placeholder={t("panel.preview.placeholder")}
 					onBlur={() => setTyping(false)}
@@ -648,12 +648,12 @@ export function PreviewPanel() {
 						{t("common.clear")}
 					</Button>
 				</div>
-				<ol className="max-h-[50vh] overflow-y-auto border-t border-(--sc-divider)" data-preview-problem-list>
+				<ol className="max-h-[50vh] overflow-y-auto border-t border-(--sc-line)" data-preview-problem-list>
 					{state.problems.map((problem, index) => (
 						<li
 							// Rows only append, or all drop at once, so a position names one problem while it shows.
 							key={`${index}:${problem.message.slice(0, 40)}`}
-							className="flex gap-2 border-b border-(--sc-divider) py-1.5 text-sc-xs"
+							className="flex gap-2 border-b border-(--sc-line) py-1.5 text-sc-xs"
 						>
 							{problem.level === "error" ? (
 								<XCircle aria-hidden className="mt-px size-(--sc-icon-sm) shrink-0 text-(--sc-danger)" />
@@ -678,7 +678,7 @@ export function PreviewPanel() {
 				</ol>
 			</Popover>
 			{state.tabs.length > 1 && (
-				<div className="flex min-w-0 shrink-0 items-center gap-1 border-b border-(--sc-divider) px-2 py-1">
+				<div className="flex min-w-0 shrink-0 items-center gap-1 border-b border-(--sc-line) px-2 py-1">
 					<Tabs
 						activeId={state.activeTab ?? ""}
 						ariaLabel={t("panel.preview.tabs")}
@@ -723,7 +723,7 @@ export function PreviewPanel() {
 			)}
 			{state.agent && (
 				<div
-					className="flex min-w-0 shrink-0 items-center gap-2 border-b border-(--sc-divider) bg-(--sc-accent-soft) px-3 py-1.5 text-sc-xs text-(--sc-text)"
+					className="flex min-w-0 shrink-0 items-center gap-2 border-b border-(--sc-line) bg-(--sc-accent-soft) px-3 py-1.5 text-sc-xs text-(--sc-text)"
 					data-preview-agent={
 						state.agent.reconnecting ? "reconnecting" : state.agent.attached ? "attached" : "waiting"
 					}

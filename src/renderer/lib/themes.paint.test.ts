@@ -127,8 +127,8 @@ describe("window and page chrome follow the theme", () => {
 		for (const [name, theme] of Object.entries(THEMES)) {
 			applyThemeByName(name as keyof typeof THEMES, { persist: false });
 			const style = document.documentElement.style;
-			expect(style.getPropertyValue("--sc-bg"), name).toBe(theme.tokens["--omp-bg-primary"]);
-			expect(style.getPropertyValue("--sc-surface-1"), name).toBe(theme.tokens["--omp-sidebar-bg"]);
+			expect(style.getPropertyValue("--sc-surface-canvas"), name).toBe(theme.tokens["--omp-bg-primary"]);
+			expect(style.getPropertyValue("--sc-surface-sidebar"), name).toBe(theme.tokens["--omp-sidebar-bg"]);
 			expect(style.getPropertyValue("--sc-text"), name).toBe(theme.tokens["--omp-text"]);
 		}
 	});

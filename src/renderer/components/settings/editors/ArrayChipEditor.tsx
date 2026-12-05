@@ -69,7 +69,7 @@ export function ArrayChipEditor({ values, onCommit, disabled, placeholder, order
 		<div className="flex w-full flex-wrap items-center gap-1.5" onClick={() => inputRef.current?.focus()}>
 			{values.map((value, index) => (
 				<span
-					className="inline-flex h-(--sc-control-sm) items-center gap-1 rounded-(--sc-radius-xs) bg-(--sc-surface-3) pl-2 text-sc-sm data-[disabled]:pr-2 text-(--sc-text-secondary)"
+					className="inline-flex h-(--sc-control-sm) items-center gap-1 rounded-(--sc-radius-xs) bg-(--sc-selected) pl-2 text-sc-sm data-[disabled]:pr-2 text-(--sc-text-secondary)"
 					data-disabled={disabled || undefined}
 					key={`${value}-${index}`}
 				>

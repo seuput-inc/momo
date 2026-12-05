@@ -625,7 +625,7 @@ describe("narrow-column styles", () => {
 	it("is loaded and fits the editorial insets to the panel's own width", () => {
 		expect(entry).toContain('import "./styles/subagent-view.css"');
 		expect(stylesheet).toContain("container-type: inline-size");
-		expect(stylesheet).toContain("--omp-editorial-inset: clamp(var(--sc-space-3), 4cqw, var(--sc-space-8))");
+		expect(stylesheet).toContain("--sc-editorial-inset: clamp(var(--sc-space-3), 4cqw, var(--sc-space-8))");
 	});
 
 	it("keeps long code and wide tables inside their own scrolling block", () => {

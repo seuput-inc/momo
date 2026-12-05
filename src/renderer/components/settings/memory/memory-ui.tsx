@@ -36,7 +36,7 @@ export function useMemoryAction() {
 /** The bounded frame a list/detail pair sits in on the Settings page (the phone shows one pane at a time). */
 export function MemoryFrame({ children }: { children: ReactNode }) {
 	return (
-		<div className="flex h-[min(34rem,70vh)] min-h-64 flex-col overflow-hidden rounded-(--sc-radius-md) border border-(--sc-divider)">
+		<div className="flex h-[min(34rem,70vh)] min-h-64 flex-col overflow-hidden rounded-(--sc-radius-md) border border-(--sc-line)">
 			{children}
 		</div>
 	);

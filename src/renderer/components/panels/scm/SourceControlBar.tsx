@@ -88,7 +88,7 @@ export function SourceControlBar({
 	};
 	return (
 		<>
-			<div className="flex flex-wrap items-center gap-1 border-b border-(--sc-divider) px-2 py-1.5" data-scm-bar>
+			<div className="flex flex-wrap items-center gap-1 border-b border-(--sc-line) px-2 py-1.5" data-scm-bar>
 				<BranchPicker branch={head.branch} disabled={blocked} requestName={requestName} rpc={rpc} runner={runner} />
 				<div className="ml-auto flex shrink-0 items-center gap-0.5">
 					<Button
@@ -294,10 +294,8 @@ export function SourceControlBar({
 			)}
 			<ConfirmDialog
 				confirmLabel={confirm === "undo" ? t("scm.undoCommit") : t("scm.operation.abort")}
-				message={
-					confirm === "undo"
-						? t("scm.undoCommitBody")
-						: t("scm.operation.abortBody", { operation: operationLabel })
+				consequence={
+					confirm === "undo" && head.upstream && head.ahead === 0 ? t("scm.undoCommitPushed") : undefined
 				}
 				onCancel={() => setConfirm(null)}
 				onConfirm={() => {
@@ -318,8 +316,9 @@ export function SourceControlBar({
 						? t("scm.undoCommitTitle")
 						: t("scm.operation.abortTitle", { operation: operationLabel })
 				}
-				warning={confirm === "undo" && head.upstream && head.ahead === 0 ? t("scm.undoCommitPushed") : undefined}
-			/>
+			>
+				{confirm === "undo" ? t("scm.undoCommitBody") : t("scm.operation.abortBody", { operation: operationLabel })}
+			</ConfirmDialog>
 			<Modal
 				footer={
 					<>

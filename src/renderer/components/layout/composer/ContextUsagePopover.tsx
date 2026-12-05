@@ -264,7 +264,7 @@ export function ContextUsagePopover({ variant = "ring" }: { variant?: "ring" | "
 				width: anchor.width,
 				maxHeight: `calc(100dvh - ${(anchor.bottom ?? anchor.top ?? 0) + VIEWPORT_EDGE}px)`,
 				// Grows from the ring: out of the edge that faces it.
-				"--omp-pop-origin": anchor.bottom === undefined ? "top center" : "bottom center",
+				"--sc-pop-origin": anchor.bottom === undefined ? "top center" : "bottom center",
 			} as CSSProperties)
 		: undefined;
 
@@ -338,7 +338,7 @@ export function ContextUsagePopover({ variant = "ring" }: { variant?: "ring" | "
 						className={cx(
 							sheet
 								? "px-3 pt-1 pb-1 break-keep text-(--sc-text)"
-								: "fixed z-(--sc-z-popover) overflow-y-auto rounded-(--sc-radius-xl) border border-(--sc-border-subtle) bg-(--sc-elevated) break-keep text-(--sc-text) shadow-(--sc-shadow-md)",
+								: "fixed z-(--sc-z-popover) overflow-y-auto rounded-(--sc-radius-xl) border border-(--sc-line) bg-(--sc-surface-popover) break-keep text-(--sc-text) shadow-(--sc-shadow-md)",
 							!sheet && (closing ? "omp-pop-out pointer-events-none" : "omp-pop-in"),
 						)}
 						id="omp-context-usage-popover"

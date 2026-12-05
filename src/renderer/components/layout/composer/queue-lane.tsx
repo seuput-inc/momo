@@ -63,7 +63,7 @@ export function QueueImageTiles({ images, count }: { images?: ImageContent[]; co
 				const image = images?.[index];
 				return (
 					<span
-						className="inline-flex size-5 items-center justify-center overflow-hidden rounded-(--sc-radius-xs) border border-(--sc-border-subtle) bg-(--sc-surface-2) text-(--sc-text-muted)"
+						className="inline-flex size-5 items-center justify-center overflow-hidden rounded-(--sc-radius-xs) border border-(--sc-line) bg-(--sc-surface-elevated) text-(--sc-text-muted)"
 						key={index}
 					>
 						{image ? (
@@ -73,7 +73,7 @@ export function QueueImageTiles({ images, count }: { images?: ImageContent[]; co
 								src={`data:${image.mimeType};base64,${image.data}`}
 							/>
 						) : (
-							<ImageIcon aria-hidden className="size-3" />
+							<ImageIcon aria-hidden className="size-(--sc-icon-sm)" />
 						)}
 					</span>
 				);

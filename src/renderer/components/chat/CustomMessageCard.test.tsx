@@ -104,8 +104,8 @@ describe("standalone cards", () => {
 		const skill = card("skill-prompt", { name: "release-checklist" }, "Run the checklist.");
 		const handoff = card("handoff", {}, "<handoff-context>Carry on.</handoff-context>");
 		for (const markup of [advisor, skill, handoff]) {
-			expect(markup).toContain("border-(--sc-border-subtle)");
-			expect(markup).not.toContain("--omp-custom-msg");
+			expect(markup).toContain("border-(--sc-line)");
+			expect(markup).not.toContain("--sc-custom-msg");
 			expect(markup).not.toContain("uppercase");
 			expect(markup).not.toContain("shadow");
 		}

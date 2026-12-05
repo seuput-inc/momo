@@ -49,7 +49,7 @@ function QuestionField({
 				: { variant: "info" as const, label: t("attention.question") };
 	return (
 		<fieldset
-			className="min-w-0 space-y-2 rounded-(--sc-radius-lg) border border-(--sc-code-border) bg-(--sc-code-bg) p-3"
+			className="min-w-0 space-y-2 rounded-(--sc-radius-lg) border border-(--sc-line) bg-(--sc-surface-elevated) p-3"
 			data-item-id={row.source === "item" ? row.item.id : undefined}
 			data-question-row={row.source}
 			onKeyDown={event => {
@@ -75,16 +75,16 @@ function QuestionField({
 			}}
 		>
 			<legend className="sr-only">{[row.project, row.asker, row.title].join(" · ")}</legend>
-			<div className="flex flex-wrap items-center justify-between gap-x-2.5 gap-y-1">
-				<div className="flex min-w-0 flex-1 items-center gap-2">
+			<div className="flex flex-wrap items-center justify-between gap-x-2.5 gap-y-1 max-sm:flex-col max-sm:items-start">
+				<div className="flex min-w-0 max-w-full flex-1 items-center gap-2">
 					<Badge size="xs" variant={kindBadge.variant}>
 						{kindBadge.label}
 					</Badge>
 					<h4 className="min-w-0 truncate text-sc-sm font-medium text-(--sc-text)">{row.title}</h4>
 				</div>
-				<span className="flex shrink-0 items-center gap-1.5 text-sc-xs tabular-nums text-(--sc-text-subtle)">
+				<span className="block max-w-full truncate text-sc-xs tabular-nums text-(--sc-text-subtle)">
 					<span>{row.deviceName || row.device || t("board.thisComputer")}</span>
-					<span aria-hidden>·</span>
+					<span aria-hidden> · </span>
 					<span>
 						{row.askedAt === null
 							? t("inbox.timeUnknown")
@@ -202,7 +202,7 @@ export function QuestionInbox() {
 		requestAnimationFrame(() => resultsHeading.current?.focus());
 	};
 	return (
-		<PageLayout body="fill" description={t("inbox.subtitle")} title={t("inbox.title")}>
+		<PageLayout count={rows.length} body="fill" title={t("inbox.title")}>
 			<div className="flex min-h-0 min-w-0 flex-1 flex-col" data-question-inbox ref={inbox} tabIndex={-1}>
 				<div className="min-h-0 flex-1 overflow-y-auto">
 					<div className="omp-page-body w-full max-w-4xl space-y-5 px-6 pb-6 min-[1280px]:px-10 [overflow-wrap:anywhere]">
@@ -253,7 +253,7 @@ export function QuestionInbox() {
 												{outcome !== "sent" && (
 													<TriangleAlert
 														aria-hidden="true"
-														className="mt-0.5 size-4 shrink-0 text-(--sc-attention)"
+														className="mt-0.5 size-(--sc-icon-md) shrink-0 text-(--sc-attention)"
 													/>
 												)}
 												{t(`inbox.result.${outcome}`, { limit: ITEM_TEXT_MAX })}
@@ -269,7 +269,7 @@ export function QuestionInbox() {
 							const groupCount = group.askers.reduce((sum, entry) => sum + entry.rows.length, 0);
 							return (
 								<section className="space-y-2.5" key={group.key}>
-									<div className="flex items-baseline justify-between gap-2 border-b border-(--sc-divider) pb-1.5">
+									<div className="flex items-baseline justify-between gap-2 border-b border-(--sc-line) pb-1.5">
 										<h2 className="text-sc-md font-semibold text-(--sc-text)">{group.project}</h2>
 										<span className="text-sc-xs tabular-nums text-(--sc-text-subtle)">{groupCount}</span>
 									</div>
@@ -296,11 +296,12 @@ export function QuestionInbox() {
 					</div>
 				</div>
 				{(rows.some(row => row.source === "item") || ready.length > 0) && (
-					<footer className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-(--sc-divider) px-4 pt-2 pb-[calc(var(--safe-b)+0.5rem)]">
+					<footer className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-(--sc-line) px-4 pt-2 pb-[calc(var(--safe-b)+0.5rem)]">
 						<Button data-inbox-recommend disabled={sending || !recommended.length} onClick={recommend}>
 							{t("inbox.recommend")}
 						</Button>
 						<Button
+							className="disabled:bg-(--sc-selected) disabled:text-(--sc-text-muted)"
 							data-inbox-send
 							disabled={!ready.length || sending}
 							loading={sending}

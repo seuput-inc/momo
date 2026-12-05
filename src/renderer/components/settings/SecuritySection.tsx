@@ -419,7 +419,6 @@ export function SecuritySection() {
 							</span>
 						) : undefined
 					}
-					icon={<ScanSearch />}
 					label={t("security.scan.label")}
 					status={
 						[
@@ -463,7 +462,7 @@ export function SecuritySection() {
 				) : (
 					<Card className="security-master-detail overflow-hidden" padding="none">
 						<section aria-label={t("security.currentRisk")} className="security-findings-pane min-w-0">
-							<div className="border-b border-(--sc-divider) px-3 py-3">
+							<div className="border-b border-(--sc-line) px-3 py-3">
 								<div className="flex items-center justify-between gap-3">
 									<h3 className="text-sc-md font-semibold text-(--sc-text)">{t("security.currentRisk")}</h3>
 									{selectedScan && (
@@ -500,7 +499,6 @@ export function SecuritySection() {
 							) : findings.length === 0 ? (
 								<div role="status">
 									<EmptyState
-										description={emptyState === "clear" ? t("security.empty.description") : undefined}
 										icon={
 											emptyState === "clear" ? (
 												<ShieldCheck className="text-(--sc-success)" />
@@ -563,7 +561,7 @@ export function SecuritySection() {
 									</p>
 								</>
 							)}
-							<div className={cx(findings.length > 0 && "mt-5 border-t border-(--sc-divider) pt-3")}>
+							<div className={cx(findings.length > 0 && "mt-5 border-t border-(--sc-line) pt-3")}>
 								<h3 className="mb-2 text-sc-sm font-semibold text-(--sc-text)">{t("security.recentScans")}</h3>
 								{dashboard.scans.slice(0, RECENT_SCANS).map((scan, index) => (
 									<ListRow
@@ -636,7 +634,7 @@ export function SecuritySection() {
 							<div className="mb-1 font-mono text-sc-xs text-(--sc-text-muted)">
 								{findingPath(selectedFinding)}
 							</div>
-							<pre className="max-h-32 overflow-auto rounded-(--sc-radius-md) bg-(--sc-surface-1) p-2 font-mono text-sc-xs whitespace-pre-wrap text-(--sc-text-secondary)">
+							<pre className="max-h-32 overflow-auto rounded-(--sc-radius-md) bg-(--sc-surface-sidebar) p-2 font-mono text-sc-xs whitespace-pre-wrap text-(--sc-text-secondary)">
 								{selectedFinding.evidence[0]?.excerpt ??
 									selectedFinding.evidence[0]?.explanation ??
 									selectedFinding.summary}
@@ -696,12 +694,11 @@ export function SecuritySection() {
 			<ConfirmDialog
 				busy={running}
 				confirmLabel={t("security.enableScanAction")}
-				message={t("security.enableScanBody")}
+				consequence={t("security.enableScanBody")}
 				onCancel={() => setPendingScan(false)}
 				onConfirm={() => void runScan()}
 				open={pendingScan}
 				title={t("security.enableScanTitle")}
-				warning={t("security.enableScanWarning")}
 			/>
 		</SettingsSection>
 	);

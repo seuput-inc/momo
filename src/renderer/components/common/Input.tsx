@@ -7,7 +7,7 @@
  * `aria-label`; placeholder text is an example, never the label. Inputs sit
  * on the control scale (`controlSize` sm 28 / md 32 / lg 36) so they line up
  * with Buttons and Selects in the same row. The field boundary uses
- * --sc-border (≥3:1); focus swaps it for the accent plus a soft glow and
+ * --sc-line-strong. Focus uses the accent plus a soft glow and
  * suppresses the global outline, so there is exactly one focus ring.
  * `hint` explains, `error` replaces the hint and turns the border red.
  */
@@ -30,7 +30,7 @@ import { Kbd } from "./Kbd";
 export type FieldSize = "sm" | "md" | "lg";
 
 const FIELD_BASE =
-	"w-full rounded-(--sc-radius-md) border bg-(--sc-field) text-(--sc-text) shadow-(--sc-shadow-sm) placeholder:text-(--sc-text-subtle) transition-[border-color,box-shadow] duration-(--sc-duration-fast) focus:outline-none focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-50";
+	"w-full rounded-(--sc-radius-md) border bg-(--sc-surface-input) text-(--sc-text) placeholder:text-(--sc-text-subtle) transition-[border-color,box-shadow] duration-(--sc-duration-fast) focus:outline-none focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-50";
 
 const FIELD_SIZE: Record<FieldSize, string> = {
 	sm: "h-(--sc-control-sm) px-2.5 text-sc-sm",
@@ -42,7 +42,7 @@ const FIELD_SIZE: Record<FieldSize, string> = {
 export function fieldStateClasses(error: boolean): string {
 	return error
 		? "border-(--sc-danger) focus:border-(--sc-danger) focus:shadow-[0_0_0_3px_var(--sc-danger-soft)]"
-		: "border-(--sc-border) hover:border-(--sc-border-strong) focus:border-(--sc-accent) focus:shadow-[0_0_0_3px_var(--sc-focus-glow)] disabled:hover:border-(--sc-border)";
+		: "border-(--sc-line-strong) focus:border-(--sc-accent) focus:shadow-[0_0_0_3px_var(--sc-focus-glow)]";
 }
 
 /**
@@ -293,7 +293,7 @@ export interface SearchFieldProps extends Omit<InputProps, "type" | "trailing" |
  * to close the surrounding picker.
  */
 export const SearchField = forwardRef<HTMLInputElement, SearchFieldProps>(function SearchField(
-	{ label, value, onValueChange, shortcut, onKeyDown, listbox, leadingIcon = <Search />, ...rest },
+	{ label, value, onValueChange, shortcut, onKeyDown, listbox, leadingIcon = <Search />, className, ...rest },
 	ref,
 ) {
 	const t = useT();
@@ -310,7 +310,7 @@ export const SearchField = forwardRef<HTMLInputElement, SearchFieldProps>(functi
 					}
 				: {})}
 			aria-label={label}
-			className="[&::-webkit-search-cancel-button]:appearance-none"
+			className={cx("[&::-webkit-search-cancel-button]:appearance-none", className)}
 			leadingIcon={leadingIcon}
 			onChange={event => onValueChange(event.target.value)}
 			onKeyDown={event => {
@@ -331,7 +331,7 @@ export const SearchField = forwardRef<HTMLInputElement, SearchFieldProps>(functi
 						tabIndex={-1}
 						type="button"
 					>
-						<X size={14} />
+						<X className="size-(--sc-icon-sm)" />
 					</button>
 				) : shortcut ? (
 					<Kbd className="pr-1.5" shortcut={shortcut} />

@@ -12,14 +12,14 @@ import { ToolTextPreview } from "./ToolTextPreview";
  * hydrated history falls back to the content text.
  */
 
-type GoalStatusTone = "accent" | "success" | "warning" | "muted";
+type GoalStatusTone = "accent" | "success" | "warning" | "text-muted";
 
 const STATUS_TONE: Record<string, GoalStatusTone> = {
 	active: "accent",
 	complete: "success",
 	"budget-limited": "warning",
-	paused: "muted",
-	dropped: "muted",
+	paused: "text-muted",
+	dropped: "text-muted",
 };
 
 const STATUS_LABEL_KEY: Record<string, string> = {
@@ -75,9 +75,9 @@ export function GoalRenderer({ args, result, isError, isPartial, partialResult }
 		return (
 			<div className="flex flex-col gap-1.5">
 				<div className="flex items-center gap-1.5 text-omp-sm">
-					<Target size={12} className="shrink-0 text-[var(--omp-error)]" />
-					<span className="font-semibold text-[var(--omp-text)]">{t("tools.goal.title")}</span>
-					<span className="text-[var(--omp-muted)]">{describeOp(t, op)}</span>
+					<Target className="size-(--sc-icon-sm) shrink-0 text-[var(--sc-danger)]" />
+					<span className="font-semibold text-[var(--sc-text)]">{t("tools.goal.title")}</span>
+					<span className="text-[var(--sc-text-muted)]">{describeOp(t, op)}</span>
 				</div>
 				<ToolTextPreview text={fallback || t("tools.goal.failed")} isError />
 			</div>
@@ -87,33 +87,35 @@ export function GoalRenderer({ args, result, isError, isPartial, partialResult }
 	return (
 		<div className="flex flex-col gap-1.5">
 			<div className="flex items-center gap-1.5 text-omp-sm">
-				<Target size={12} className="shrink-0" style={{ color: `var(--omp-${tone})` }} />
-				<span className="font-semibold text-[var(--omp-text)]">{t("tools.goal.title")}</span>
-				<span className="text-[var(--omp-muted)]">{describeOp(t, op)}</span>
+				<Target className="size-(--sc-icon-sm) shrink-0" style={{ color: `var(--sc-${tone})` }} />
+				<span className="font-semibold text-[var(--sc-text)]">{t("tools.goal.title")}</span>
+				<span className="text-[var(--sc-text-muted)]">{describeOp(t, op)}</span>
 				<span className="flex-1" />
 				{status && (
 					<span
 						className={cx(
 							"shrink-0 rounded px-1 py-px text-omp-xxs font-semibold",
-							tone === "muted"
-								? "bg-[var(--omp-bg-tertiary)] text-[var(--omp-muted)]" // surface-ok: tiny status pill
+							tone === "text-muted"
+								? "bg-[var(--sc-selected)] text-[var(--sc-text-muted)]" // surface-ok: tiny status pill
 								: tone === "accent"
-									? "bg-[var(--omp-accent)]/15 text-[var(--omp-accent)]"
+									? "bg-[var(--sc-accent)]/15 text-[var(--sc-accent)]"
 									: tone === "success"
-										? "bg-[var(--omp-success)]/15 text-[var(--omp-success)]"
-										: "bg-[var(--omp-warning)]/15 text-[var(--omp-warning)]",
+										? "bg-[var(--sc-success)]/15 text-[var(--sc-success)]"
+										: "bg-[var(--sc-warning)]/15 text-[var(--sc-warning)]",
 						)}
 					>
 						{STATUS_LABEL_KEY[status] ? t(STATUS_LABEL_KEY[status]) : status}
 					</span>
 				)}
 				{!status && !goal && details != null && (
-					<span className="shrink-0 text-omp-xs text-[var(--omp-dim)]">{t("tools.goal.noActive")}</span>
+					<span className="shrink-0 text-omp-xs text-[var(--sc-text-subtle)]">{t("tools.goal.noActive")}</span>
 				)}
 			</div>
-			{objective && <div className="text-omp-sm italic leading-[1.45] text-[var(--omp-muted)]">“{objective}”</div>}
+			{objective && (
+				<div className="text-omp-sm italic leading-[1.45] text-[var(--sc-text-muted)]">“{objective}”</div>
+			)}
 			{(tokensUsed != null || tokenBudget != null || timeUsedSeconds > 0) && (
-				<div className="text-omp-xs tabular-nums text-[var(--omp-dim)]">
+				<div className="text-omp-xs tabular-nums text-[var(--sc-text-subtle)]">
 					{tokensUsed != null && tokenBudget != null
 						? t("tools.goal.tokensOf", {
 								used: formatTokens(tokensUsed),
@@ -130,12 +132,12 @@ export function GoalRenderer({ args, result, isError, isPartial, partialResult }
 				</div>
 			)}
 			{report && (
-				<pre className="max-h-40 overflow-auto whitespace-pre-wrap rounded bg-[var(--omp-code-bg)] px-2 py-1.5 font-mono text-omp-sm leading-[1.45] text-[var(--omp-muted)]">
+				<pre className="max-h-40 overflow-auto whitespace-pre-wrap rounded bg-[var(--sc-surface-elevated)] px-2 py-1.5 font-mono text-omp-sm leading-[1.45] text-[var(--sc-text-muted)]">
 					{report}
 				</pre>
 			)}
 			{!objective && !report && goal == null && fallback && (
-				<pre className="max-h-40 overflow-auto whitespace-pre-wrap rounded bg-[var(--omp-code-bg)] px-2 py-1.5 font-mono text-omp-sm leading-[1.45] text-[var(--omp-tool-output)]">
+				<pre className="max-h-40 overflow-auto whitespace-pre-wrap rounded bg-[var(--sc-surface-elevated)] px-2 py-1.5 font-mono text-omp-sm leading-[1.45] text-[var(--sc-tool-output)]">
 					{fallback}
 				</pre>
 			)}

@@ -177,7 +177,7 @@ export function SessionRename({ onDone }: { onDone: () => void }) {
 			{autoTitle.error && (
 				// Under the field, over the page: the bar keeps its height.
 				<p
-					className="absolute top-full left-0 z-20 mt-1 max-w-full rounded-(--sc-radius-sm) border border-(--sc-border-subtle) bg-(--sc-elevated) px-2 py-1 text-sc-sm text-(--sc-danger) shadow-(--sc-shadow-md)"
+					className="absolute top-full left-0 z-20 mt-1 max-w-full rounded-(--sc-radius-sm) border border-(--sc-line) bg-(--sc-surface-popover) px-2 py-1 text-sc-sm text-(--sc-danger) shadow-(--sc-shadow-md)"
 					data-auto-title-error=""
 					id={autoTitleErrorId}
 					role="alert"

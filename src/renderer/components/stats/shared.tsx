@@ -154,7 +154,7 @@ export function StatTable<T>({
 		<Card className="overflow-x-auto" padding="none">
 			<table className="w-full border-collapse text-sc-sm text-(--sc-text-secondary)">
 				<thead>
-					<tr className="border-b border-(--sc-divider)">
+					<tr className="border-b border-(--sc-line)">
 						{columns.map(column => (
 							<th
 								className={cx(
@@ -180,7 +180,7 @@ export function StatTable<T>({
 					{rows.map(row => (
 						<tr
 							className={cx(
-								"border-b border-(--sc-divider) last:border-b-0",
+								"border-b border-(--sc-line) last:border-b-0",
 								onRowClick &&
 									"cursor-pointer hover:bg-(--sc-hover) focus-visible:bg-(--sc-selected) active:bg-(--sc-pressed)",
 							)}

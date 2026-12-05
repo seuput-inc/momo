@@ -459,7 +459,7 @@ export function SidebarDeviceSection({
 				}
 				badge={
 					<StatusDot
-						className="absolute -right-0.5 -bottom-0.5 ring-2 ring-(--omp-sidebar-bg)"
+						className="absolute -right-0.5 -bottom-0.5 ring-2 ring-(--sc-surface-sidebar)"
 						data-device-dot
 						decorative
 						pulse={host.state === "connecting" && !pending}
@@ -1561,7 +1561,7 @@ function DeviceSessions({
 		<>
 			<ConfirmDialog
 				busy={deleting}
-				message={
+				consequence={
 					pendingDelete
 						? t("remote.sidebar.deleteMessage", {
 								name: sessionDisplayTitle(pendingDelete, t("sidebar.untitled")),
@@ -1756,7 +1756,7 @@ function DeviceSessions({
 													{pinned && (
 														<Pin
 															aria-label={t("sidebar.pinned")}
-															className="size-3 shrink-0 text-(--sc-text-subtle)"
+															className="size-(--sc-icon-sm) shrink-0 text-(--sc-text-subtle)"
 															data-sidebar-group-pin
 														/>
 													)}

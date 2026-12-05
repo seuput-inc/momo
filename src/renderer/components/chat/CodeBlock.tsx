@@ -208,7 +208,7 @@ export function CodeBlock({
 	const across = useScrollOverflow(preRef, layout);
 	const scrollStop = (on: boolean) =>
 		on ? { "aria-label": t("codeblock.scroll"), role: "group", tabIndex: 0 } : undefined;
-	const codeType = "text-[length:var(--omp-chat-code-size,var(--sc-font-sm))] leading-(--sc-leading-normal)";
+	const codeType = "text-[length:var(--sc-chat-code-size,var(--sc-font-sm))] leading-(--sc-leading-normal)";
 	const hasHeader = Boolean(
 		showLanguage || showCopy || showWrap || runnable || htmlPreviewable || headerActions || endActions,
 	);
@@ -228,7 +228,7 @@ export function CodeBlock({
 		<div
 			className={cx(
 				"omp-code-block group/code relative overflow-hidden text-(--sc-text)",
-				!bare && "rounded-(--sc-radius-lg) border border-(--sc-code-border) bg-(--sc-code-bg)",
+				!bare && "rounded-(--sc-radius-lg) border border-(--sc-line) bg-(--sc-surface-elevated)",
 				className,
 			)}
 		>

@@ -94,9 +94,7 @@ export function dailyGrid(series: readonly TimePoint[], today: Date): DailyGrid 
 const LEVEL_MIX = [0, 30, 55, 78, 100] as const;
 
 function levelColor(level: DayCell["level"]): string {
-	return level === 0
-		? "var(--sc-surface-3)"
-		: `color-mix(in srgb, var(--sc-accent) ${LEVEL_MIX[level]}%, transparent)`;
+	return level === 0 ? "var(--sc-selected)" : `color-mix(in srgb, var(--sc-accent) ${LEVEL_MIX[level]}%, transparent)`;
 }
 
 function dayLabel(day: string): string {
@@ -150,7 +148,7 @@ export function DailyActivitySection() {
 					))}
 					{grid.cells.map(cell => (
 						<span
-							className="size-3.5 rounded-[3px]"
+							className="size-3.5 rounded-(--sc-radius-xs)"
 							data-level={cell.level}
 							key={cell.day}
 							style={{ backgroundColor: levelColor(cell.level) }}
@@ -163,7 +161,11 @@ export function DailyActivitySection() {
 					<span className="flex-1" />
 					<span>{t("stats.daily.less")}</span>
 					{([0, 1, 2, 3, 4] as const).map(level => (
-						<span className="size-2.5 rounded-[2px]" key={level} style={{ backgroundColor: levelColor(level) }} />
+						<span
+							className="size-2.5 rounded-(--sc-radius-xs)"
+							key={level}
+							style={{ backgroundColor: levelColor(level) }}
+						/>
 					))}
 					<span>{t("stats.daily.more")}</span>
 					<span className="flex-1" />
@@ -221,11 +223,11 @@ export function drawBrandMark(ctx: CanvasMarkContext, createPath: (d: string) =>
 /** The card as a 1200×630 PNG at twice that density, in the window's theme. */
 async function drawShareCard(grid: DailyGrid, text: CardText): Promise<Blob> {
 	const style = getComputedStyle(document.documentElement);
-	const bg = cssVar(style, "--sc-bg", "#ffffff");
+	const bg = cssVar(style, "--sc-surface-canvas", "#ffffff");
 	const ink = cssVar(style, "--sc-text", "#0a0a0a");
 	const muted = cssVar(style, "--sc-text-muted", "#6b6b6b");
 	const accent = cssVar(style, "--sc-accent", "#6e70ee");
-	const empty = cssVar(style, "--sc-surface-3", "#e5e5e5");
+	const empty = cssVar(style, "--sc-selected", "#e5e5e5");
 	const font = cssVar(style, "--sc-font-sans", "system-ui, sans-serif");
 	const scale = 2;
 	const canvas = new OffscreenCanvas(1200 * scale, 630 * scale);
@@ -362,7 +364,7 @@ function ShareCardDialog({ grid, onClose }: { grid: DailyGrid; onClose: () => vo
 			<div
 				className={cx(
 					"aspect-[1200/630] w-full overflow-hidden rounded-(--sc-radius-md)",
-					!card && "bg-(--sc-surface-2)",
+					!card && "bg-(--sc-surface-elevated)",
 				)}
 			>
 				{card && <img alt={t("stats.daily.cardAlt")} className="size-full" data-share-card src={card.url} />}

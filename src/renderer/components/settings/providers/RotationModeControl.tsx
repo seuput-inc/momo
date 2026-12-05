@@ -109,12 +109,12 @@ export function RotationModeControl({ device }: { device?: string }) {
 				{(saving || mode === null) && <Spinner size="sm" spin />}
 			</div>
 			{device && (
-				<p className="text-sc-xs text-(--sc-text-muted)">
+				<p className="text-sc-md text-(--sc-text-muted)">
 					{t("providers.rotation.host", { name: hostName ?? t("remote.tab.unknownDevice") })}
 				</p>
 			)}
 			{evenSupported === false && (
-				<p className="text-sc-xs text-(--sc-warning)" data-rotation-unavailable="true">
+				<p className="text-sc-md text-(--sc-warning)" data-rotation-unavailable="true">
 					{t("providers.rotation.evenUnavailable")}
 				</p>
 			)}

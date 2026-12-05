@@ -47,7 +47,8 @@ async function launch(
 	// rgb(24,24,26) under rgb(237,237,240); light theme bg 245..255). nativeTheme follows the app's theme, so the
 	// backdrop is the theme's own canvas: paint that for axe.
 	await page.addStyleTag({
-		content: 'html[data-mica="true"], html[data-mica="true"] body { background: var(--sc-bg) !important; }',
+		content:
+			'html[data-mica="true"], html[data-mica="true"] body { background: var(--sc-surface-canvas) !important; }',
 	});
 	return { app, page };
 }

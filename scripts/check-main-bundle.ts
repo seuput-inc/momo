@@ -527,7 +527,8 @@ const LIT_MARKERS = ["litHtmlVersions", "litElementVersions", "reactiveElementVe
 // Account-First multi-account & orchestration (30 Nov 2026, momo/58-integrated): Settings › Accounts, Settings ›
 // Orchestration, CoordinatorModelPicker, account/orchestration mutation ops (`stores/account-ops.ts`), and non-first-screen
 // dialogs stay lazy so the phone's first screen remains within the v0.1.1 / dev budget (2,260,334 bytes) without weakening it.
-const WEB_FIRST_SCREEN_JS_BYTES = 2_260_334;
+// The workspace token migration removed the duplicate theme-key table. Keep this first-screen saving.
+const WEB_FIRST_SCREEN_JS_BYTES = 2_247_288;
 
 // Bun's `builtinModules` also lists its own modules and stand-ins (`bun:*`, `ws`, `undici`), which the Node that
 // runs main (shipped beside the shell) does not have: a bundle importing `ws` at runtime must fail here, not pass

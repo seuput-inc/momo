@@ -30,11 +30,11 @@ const { SvgBlock } = await import("./SvgBlock");
 /** The `--sc-*` palette primitives of theme-dark.css / theme-light.css. */
 const THEMES = {
 	dark: {
-		"--sc-surface-3": "#28282d",
+		"--sc-selected": "#28282d",
 		"--sc-text": "#ededf0",
 		"--sc-text-secondary": "#c4c4cb",
 		"--sc-text-muted": "#a1a1aa",
-		"--sc-border-subtle": "#3a3a41",
+		"--sc-line": "#3a3a41",
 		"--sc-accent": "#8b8df8",
 		"--sc-success": "#5bc98c",
 		"--sc-warning": "#e2b552",
@@ -42,11 +42,11 @@ const THEMES = {
 		"--sc-info": "#79a6f6",
 	},
 	light: {
-		"--sc-surface-3": "#ececef",
+		"--sc-selected": "#ececef",
 		"--sc-text": "#1b1b1f",
 		"--sc-text-secondary": "#46464f",
 		"--sc-text-muted": "#5f5f68",
-		"--sc-border-subtle": "#dcdce2",
+		"--sc-line": "#dcdce2",
 		"--sc-accent": "#5b5bd6",
 		"--sc-success": "#18794e",
 		"--sc-warning": "#935f00",
@@ -57,10 +57,10 @@ const THEMES = {
 
 /** Figure token → the `--sc-*` primitive it must take. */
 const TOKENS: Record<string, keyof (typeof THEMES)["dark"]> = {
-	surface: "--sc-surface-3",
+	surface: "--sc-selected",
 	fg: "--sc-text",
 	muted: "--sc-text-muted",
-	border: "--sc-border-subtle",
+	border: "--sc-line",
 	accent: "--sc-accent",
 	success: "--sc-success",
 	warning: "--sc-warning",

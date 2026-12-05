@@ -29,7 +29,7 @@ export function PeekSkeleton() {
 			<Skeleton className="h-3.5 w-11/12 rounded-(--sc-radius-xs)" />
 			<Skeleton className="h-3 w-full rounded-(--sc-radius-xs)" />
 			<Skeleton className="h-3 w-2/3 rounded-(--sc-radius-xs)" />
-			<div className="mt-0.5 border-t border-(--sc-divider) pt-1.5">
+			<div className="mt-0.5 border-t border-(--sc-line) pt-1.5">
 				<Skeleton className="h-2.5 w-1/2 rounded-(--sc-radius-xs)" />
 			</div>
 		</div>

@@ -45,7 +45,7 @@ describe("Memory › Overview", () => {
 			/>,
 		);
 		expect(qa("[data-setting-desc]")).toHaveLength(0);
-		expect(qa("[data-setting-info]").length).toBeGreaterThanOrEqual(5);
+		expect(qa("[data-setting-info]").length).toBeLessThanOrEqual(3);
 		expect(text("[data-memory-terminal]")).toBe("Connected");
 	});
 

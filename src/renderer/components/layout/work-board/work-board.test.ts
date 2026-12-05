@@ -31,10 +31,10 @@ const stylesheet = readFileSync(new URL("../../../styles/components.css", import
 
 describe("work board breakpoint", () => {
 	it("mirrors the transcript column and the board's width in components.css", () => {
-		expect(stylesheet).toContain(`--omp-column-reading: ${READING_COLUMN_PX / 16}rem;`);
-		expect(stylesheet).toContain("--omp-column-pad: clamp(var(--sc-space-4), 3cqw, var(--sc-space-10));");
-		expect(stylesheet).toContain(`--omp-board-width: ${WORK_BOARD_WIDTH}px;`);
-		expect(stylesheet).toContain(`--omp-board-gap: ${WORK_BOARD_GAP}px;`);
+		expect(stylesheet).toContain(`--sc-column-reading: ${READING_COLUMN_PX / 16}rem;`);
+		expect(stylesheet).toContain("--sc-column-pad: clamp(var(--sc-space-4), 3cqw, var(--sc-space-10));");
+		expect(stylesheet).toContain(`--sc-board-width: ${WORK_BOARD_WIDTH}px;`);
+		expect(stylesheet).toContain(`--sc-board-gap: ${WORK_BOARD_GAP}px;`);
 	});
 
 	it("needs the transcript's max width plus 300px of spare margin", () => {

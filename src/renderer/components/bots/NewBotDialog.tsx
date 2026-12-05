@@ -198,7 +198,6 @@ export function NewBotDialog({ draft, onClose }: { draft?: Partial<NewBotDraft>;
 
 	return (
 		<Modal
-			description={draft?.handOver ? t("bots.new.forHandOver", { title: draft.handOver.title }) : undefined}
 			footer={
 				<>
 					{!template && !draft?.importFrom && (
@@ -238,6 +237,9 @@ export function NewBotDialog({ draft, onClose }: { draft?: Partial<NewBotDraft>;
 			size="md"
 			title={t("bots.new.title")}
 		>
+			<div className="mb-2 text-sc-sm text-(--sc-text-muted)">
+				{draft?.handOver ? t("bots.new.forHandOver", { title: draft.handOver.title }) : undefined}
+			</div>
 			<form
 				className="flex flex-col gap-3"
 				data-new-bot
@@ -369,7 +371,7 @@ export function NewBotDialog({ draft, onClose }: { draft?: Partial<NewBotDraft>;
 					</p>
 				)}
 				{device && host && !!template?.template.routines.length && (
-					<p className="text-sc-xs text-(--sc-text-muted)">
+					<p className="text-sc-md text-(--sc-text-muted)">
 						{t("bots.new.activateRoutines", { host: host.name })}
 					</p>
 				)}

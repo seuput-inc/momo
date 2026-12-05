@@ -184,7 +184,7 @@ export function AutopilotCyclesSection() {
 				<ConfirmDialog
 					busy={pending === "ship"}
 					confirmLabel={t("autopilot.revert")}
-					message={t("autopilot.revertConfirm.message", { n: reverting?.n ?? 0, title: reverting?.title ?? "" })}
+					consequence={t("autopilot.revertConfirm.warning")}
 					onCancel={() => setReverting(null)}
 					onConfirm={() => {
 						const target = reverting;
@@ -193,8 +193,9 @@ export function AutopilotCyclesSection() {
 					}}
 					open={reverting !== null}
 					title={t("autopilot.revertConfirm.title")}
-					warning={t("autopilot.revertConfirm.warning")}
-				/>
+				>
+					{t("autopilot.revertConfirm.message", { n: reverting?.n ?? 0, title: reverting?.title ?? "" })}
+				</ConfirmDialog>
 			</li>
 		</BoardSection>
 	);

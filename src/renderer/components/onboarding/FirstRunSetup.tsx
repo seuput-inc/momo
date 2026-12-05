@@ -101,7 +101,7 @@ function AccountFirstConnectStep() {
 					title={t("accounts.empty.title")}
 				/>
 			</Card>
-			<div className="mt-2 flex justify-end border-t border-(--sc-divider) pt-4">
+			<div className="mt-2 flex justify-end border-t border-(--sc-line) pt-4">
 				<Button onClick={() => setPhase("idle")} variant="secondary">
 					{t("setup.later")}
 				</Button>
@@ -331,7 +331,7 @@ function LegacyOmpConnectStep() {
 					{t("providerList.addCustom")}
 				</Button>
 			</Card>
-			<div className="mt-4 flex justify-end border-t border-(--sc-divider) pt-4">
+			<div className="mt-4 flex justify-end border-t border-(--sc-line) pt-4">
 				<Button onClick={() => setPhase("idle")} variant="secondary">
 					{t("setup.later")}
 				</Button>
@@ -517,7 +517,7 @@ function ModelStep() {
 									) : (
 										<span
 											aria-hidden
-											className="size-4 rounded-(--sc-radius-full) border border-(--sc-border)"
+											className="size-4 rounded-(--sc-radius-full) border border-(--sc-line-strong)"
 										/>
 									)
 								}
@@ -552,7 +552,7 @@ function ModelStep() {
 				</Banner>
 			)}
 
-			<div className="mt-4 flex flex-wrap items-center gap-2 border-t border-(--sc-divider) pt-4">
+			<div className="mt-4 flex flex-wrap items-center gap-2 border-t border-(--sc-line) pt-4">
 				<Button icon={<ArrowLeft />} onClick={() => setPhase("connect")} variant="ghost">
 					{t("setup.model.back")}
 				</Button>

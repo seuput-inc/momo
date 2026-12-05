@@ -410,7 +410,7 @@ export function CustomProviderForm({ editing, existing, options, onSaved, onCanc
 				)}
 			</div>
 
-			<div className="border-t border-(--sc-divider) pt-3">
+			<div className="border-t border-(--sc-line) pt-3">
 				<Button
 					aria-expanded={advancedOpen}
 					icon={advancedOpen ? <ChevronDown /> : <ChevronRight />}
@@ -599,7 +599,7 @@ export function CustomProviderForm({ editing, existing, options, onSaved, onCanc
 				</Banner>
 			)}
 
-			<div className="flex items-center justify-end gap-2 border-t border-(--sc-divider) pt-4">
+			<div className="flex items-center justify-end gap-2 border-t border-(--sc-line) pt-4">
 				<Button disabled={submitting} onClick={onCancel} variant="ghost">
 					{t("providerCfg.form.cancel")}
 				</Button>

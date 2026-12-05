@@ -1,24 +1,10 @@
-/**
- * PageLayout — the frame of a destination page in the main area (Agents,
- * Insights): page header (title, one-line description,
- * page actions), optional Tabs row, then the body. Gutters follow the spec
- * (24px, 40px from 1280px window width).
- *
- * - `body="scroll"` (default): the body scrolls inside the page; its content
- *   keeps a readable max width and starts on the same gutter as the title
- *   and tabs, so the page reads down one left edge. (Centering it left the
- *   content a few pixels off the title at every width.)
- * - `body="fill"`: the body is a full-height flex column for split views
- *   (list + detail) that manage their own scrolling.
- * The shell renders the back affordance; pages don't add one.
- */
-
 import type { ReactNode } from "react";
 import { cx } from "../../lib/format";
 
 export interface PageLayoutProps {
 	title: ReactNode;
-	description?: ReactNode;
+	count?: number;
+	meta?: ReactNode;
 	/** Page-level actions, right-aligned in the header. */
 	actions?: ReactNode;
 	/** The page's Tabs (underline), rendered under the header. */
@@ -32,9 +18,34 @@ export interface PageLayoutProps {
 
 const GUTTER = "px-6 min-[1280px]:px-10";
 
+export function PageBand({
+	title,
+	count,
+	meta,
+	actions,
+}: Pick<PageLayoutProps, "title" | "count" | "meta" | "actions">) {
+	return (
+		<header className="omp-page-header shrink-0">
+			<div className="flex h-11 min-w-0 items-center gap-2">
+				<div className="flex min-w-0 flex-1 items-center gap-2">
+					<h1 className="omp-page-title truncate text-sc-lg font-semibold tracking-(--sc-tracking-tight) text-(--sc-text)">
+						{title}
+					</h1>
+					{count !== undefined && (
+						<span className="rounded-full bg-(--sc-selected) px-1.5 text-sc-xs tabular-nums">{count}</span>
+					)}
+					{meta && <span className="truncate text-sc-xs text-(--sc-text-muted)">{meta}</span>}
+				</div>
+				{actions && <div className="flex shrink-0 items-center gap-2">{actions}</div>}
+			</div>
+		</header>
+	);
+}
+
 export function PageLayout({
 	title,
-	description,
+	count,
+	meta,
 	actions,
 	tabs,
 	body = "scroll",
@@ -43,23 +54,11 @@ export function PageLayout({
 	children,
 }: PageLayoutProps) {
 	return (
-		<div className={cx("flex min-h-0 flex-1 flex-col bg-(--sc-bg)", className)}>
-			<header className={cx("omp-page-header shrink-0 pt-6", GUTTER, !tabs && "pb-4")}>
-				<div className="flex flex-wrap items-end gap-x-6 gap-y-3">
-					<div className="min-w-0 flex-1">
-						<h1 className="omp-page-title text-sc-2xl font-semibold tracking-(--sc-tracking-tight) text-(--sc-text)">
-							{title}
-						</h1>
-						{description && (
-							<p className="omp-page-desc mt-1 max-w-3xl text-sc-sm break-keep text-(--sc-text-muted)">
-								{description}
-							</p>
-						)}
-					</div>
-					{actions && <div className="flex shrink-0 items-center gap-2">{actions}</div>}
-				</div>
-				{tabs && <div className="omp-page-tabs mt-4">{tabs}</div>}
-			</header>
+		<div className={cx("flex min-h-0 flex-1 flex-col bg-(--sc-surface-canvas)", className)}>
+			<div className={GUTTER}>
+				<PageBand title={title} count={count} meta={meta} actions={actions} />
+				{tabs && <div className="omp-page-tabs">{tabs}</div>}
+			</div>
 			<div
 				aria-label={panelLabel}
 				className={cx("min-h-0 flex-1", body === "scroll" ? "overflow-y-auto" : "flex flex-col")}

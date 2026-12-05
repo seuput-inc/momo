@@ -6,7 +6,7 @@
  * identity: the confirm says so). Main owns the lists; every action answers with the whole new list (devices,
  * blocks) or state (users).
  */
-import { Ban, Gauge, MoreHorizontal, Pencil, ShieldCheck, Smartphone, Trash2, UserRound } from "lucide-react";
+import { Ban, Gauge, MoreHorizontal, Pencil, Smartphone, Trash2, UserRound } from "lucide-react";
 import { useId, useState } from "react";
 import type { PeerView } from "../../../shared/ipc-types";
 import {
@@ -25,7 +25,7 @@ import { mobileWebCommand, mobileWebDeviceAction, mobileWebUnblock } from "../..
 import { Badge, Button, ConfirmDialog, IconButton, Input, ListRow, MenuButton, Select, Switch } from "../common";
 import { DeviceNameField } from "./DeviceNameField";
 import { PeerLimitsDialog, peerUsageLine } from "./PeerLimitsDialog";
-import { SettingsSection, SettingsSwitchRow, SettingsTipOnly } from "./SettingsLayout";
+import { SettingsSection, SettingsSwitchRow } from "./SettingsLayout";
 
 /**
  * The one "approve new devices on this computer" switch, for phones (Mobile web) and computers (Momo sharing)
@@ -36,7 +36,6 @@ export function ConfirmNewDevicesRow({ state }: { state: MobileWebState }) {
 	const t = useT();
 	return (
 		<SettingsSwitchRow
-			icon={<ShieldCheck />}
 			checked={state.confirmNewDevices}
 			description={t("mobileWeb.confirmNewDesc")}
 			tipOnly
@@ -110,8 +109,8 @@ function DeviceRow({
 						size="sm"
 					/>
 				}
-				description={
-					<span data-device-line title={line}>
+				secondary={
+					<span className="min-w-0 truncate" data-device-line title={line}>
 						{line}
 					</span>
 				}
@@ -224,7 +223,7 @@ export function MobileWebDevices({ devices }: { devices: WebDeviceInfo[] }) {
 			)}
 			<ConfirmDialog
 				confirmLabel={t("mobileWeb.devices.revoke")}
-				message={
+				consequence={
 					revoking?.blockScope === "login"
 						? t("mobileWeb.devices.revokeBodyLogin", {
 								name: revoking.name,
@@ -276,7 +275,7 @@ export function MobileWebBlocked({ blocked }: { blocked: WebBlockedInfo[] }) {
 					return (
 						<div data-web-blocked={entry.id} key={entry.id}>
 							<ListRow
-								description={<span title={line}>{line}</span>}
+								secondary={<span title={line}>{line}</span>}
 								leading={<Ban aria-hidden />}
 								title={entry.name}
 								titleText={entry.name}
@@ -321,73 +320,71 @@ export function MobileWebAllowedUsers({ state }: { state: MobileWebState }) {
 	};
 	return (
 		// The explanation sits behind the title's (i): a collection never opens with a paragraph.
-		<SettingsTipOnly value>
-			<SettingsSection description={t("mobileWeb.users.desc")} list title={t("mobileWeb.users.title")}>
-				<ul className="flex flex-col gap-px py-2" data-mobile-web-users>
-					{state.allowedUsers.map(user => {
-						const isOwn = user.trim().toLowerCase() === own;
-						return (
-							<li data-mobile-web-user={user} key={user}>
-								<ListRow
-									leading={<UserRound aria-hidden />}
-									meta={isOwn ? <Badge variant="muted">{t("mobileWeb.users.you")}</Badge> : undefined}
-									title={user}
-									titleText={user}
-									trailing={
-										isOwn ? undefined : (
-											<MenuButton
-												align="end"
-												disabled={saving}
-												icon={<MoreHorizontal />}
-												items={[
-													{
-														id: "remove",
-														label: t("remote.remove"),
-														icon: Trash2,
-														onSelect: () => void save(state.allowedUsers.filter(entry => entry !== user)),
-													},
-												]}
-												label={t("mobileWeb.users.remove", { user })}
-												size="sm"
-											/>
-										)
-									}
-								/>
-							</li>
-						);
-					})}
-				</ul>
-				<form
-					className="flex min-w-0 items-center gap-2"
-					onSubmit={event => {
-						event.preventDefault();
-						void add();
+		<SettingsSection list title={t("mobileWeb.users.title")}>
+			<ul className="flex flex-col gap-px py-2" data-mobile-web-users>
+				{state.allowedUsers.map(user => {
+					const isOwn = user.trim().toLowerCase() === own;
+					return (
+						<li data-mobile-web-user={user} key={user}>
+							<ListRow
+								leading={<UserRound aria-hidden />}
+								meta={isOwn ? <Badge variant="muted">{t("mobileWeb.users.you")}</Badge> : undefined}
+								title={user}
+								titleText={user}
+								trailing={
+									isOwn ? undefined : (
+										<MenuButton
+											align="end"
+											disabled={saving}
+											icon={<MoreHorizontal />}
+											items={[
+												{
+													id: "remove",
+													label: t("remote.remove"),
+													icon: Trash2,
+													onSelect: () => void save(state.allowedUsers.filter(entry => entry !== user)),
+												},
+											]}
+											label={t("mobileWeb.users.remove", { user })}
+											size="sm"
+										/>
+									)
+								}
+							/>
+						</li>
+					);
+				})}
+			</ul>
+			<form
+				className="flex min-w-0 items-center gap-2"
+				onSubmit={event => {
+					event.preventDefault();
+					void add();
+				}}
+			>
+				<Input
+					aria-label={t("mobileWeb.users.add")}
+					className="min-w-0 flex-1"
+					controlSize="sm"
+					data-mobile-web-user-input
+					id={inputId}
+					onChange={event => setDraft(event.target.value)}
+					onKeyDown={event => {
+						if (isImeKeyEvent(event) && event.key === "Enter") event.preventDefault();
 					}}
+					placeholder={t("mobileWeb.users.placeholder")}
+					value={draft}
+				/>
+				<Button
+					data-mobile-web-user-add
+					disabled={draft.trim() === "" || saving}
+					size="sm"
+					type="submit"
+					variant="secondary"
 				>
-					<Input
-						aria-label={t("mobileWeb.users.add")}
-						className="min-w-0 flex-1"
-						controlSize="sm"
-						data-mobile-web-user-input
-						id={inputId}
-						onChange={event => setDraft(event.target.value)}
-						onKeyDown={event => {
-							if (isImeKeyEvent(event) && event.key === "Enter") event.preventDefault();
-						}}
-						placeholder={t("mobileWeb.users.placeholder")}
-						value={draft}
-					/>
-					<Button
-						data-mobile-web-user-add
-						disabled={draft.trim() === "" || saving}
-						size="sm"
-						type="submit"
-						variant="secondary"
-					>
-						{t("mobileWeb.users.addButton")}
-					</Button>
-				</form>
-			</SettingsSection>
-		</SettingsTipOnly>
+					{t("mobileWeb.users.addButton")}
+				</Button>
+			</form>
+		</SettingsSection>
 	);
 }

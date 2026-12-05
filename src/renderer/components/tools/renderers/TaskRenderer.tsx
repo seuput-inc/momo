@@ -89,7 +89,7 @@ function AgentStats({ stats }: { stats: StatOpts }) {
 			{stats.toolCount != null && stats.toolCount > 0 && (
 				<span className="inline-flex shrink-0 items-center gap-0.5">
 					{stats.toolCount}
-					<Wrench aria-hidden className="size-3" />
+					<Wrench aria-hidden className="size-(--sc-icon-sm)" />
 				</span>
 			)}
 			{stats.requests != null && stats.requests > 0 && (
@@ -178,12 +178,12 @@ function ReviewBlock({ review }: { review: ReviewResult }) {
 	const flat = review.explanation.replace(/\s+/g, " ").trim();
 	const preview = flat.split(/[.!?]/)[0]?.trim();
 	return (
-		<div className="flex flex-col gap-1.5 rounded-(--sc-radius-md) border border-(--sc-border-subtle) bg-(--sc-surface-1) px-2.5 py-2">
+		<div className="flex flex-col gap-1.5 rounded-(--sc-radius-md) border border-(--sc-line) bg-(--sc-surface-sidebar) px-2.5 py-2">
 			<div className="flex flex-wrap items-center gap-1.5 text-sc-sm">
 				{correct ? (
-					<Check aria-hidden className="size-3.5 shrink-0 text-(--sc-success)" />
+					<Check aria-hidden className="size-(--sc-icon-sm) shrink-0 text-(--sc-success)" />
 				) : (
-					<X aria-hidden className="size-3.5 shrink-0 text-(--sc-danger)" />
+					<X aria-hidden className="size-(--sc-icon-sm) shrink-0 text-(--sc-danger)" />
 				)}
 				<span className={cx("font-medium", correct ? "text-(--sc-success)" : "text-(--sc-danger)")}>
 					{t("tools.task.patchVerdict", {
@@ -211,11 +211,11 @@ function ReviewBlock({ review }: { review: ReviewResult }) {
 				</div>
 			)}
 			{visible.length > 0 && (
-				<div className="flex flex-col gap-1 border-t border-(--sc-divider) pt-1.5">
+				<div className="flex flex-col gap-1 border-t border-(--sc-line) pt-1.5">
 					{visible.map((finding, i) => (
 						<div key={i} className="flex min-w-0 items-center gap-1.5 text-sc-xs leading-relaxed">
 							<span
-								className="shrink-0 rounded-(--sc-radius-xs) bg-(--sc-surface-2) px-1 font-mono font-semibold"
+								className="shrink-0 rounded-(--sc-radius-xs) bg-(--sc-surface-elevated) px-1 font-mono font-semibold"
 								style={{ color: PRIORITY_COLOR[finding.priority] }}
 							>
 								{finding.priority}
@@ -264,7 +264,7 @@ function asTaskDetails(value: unknown): Record<string, unknown> | undefined {
 function NestedTaskTree({ list, depth, ctx }: { list: Record<string, unknown>[]; depth: number; ctx: TreeCtx }) {
 	const t = useT();
 	return (
-		<div className="ml-1.5 flex flex-col gap-1.5 border-l border-(--sc-divider) pl-2.5">
+		<div className="ml-1.5 flex flex-col gap-1.5 border-l border-(--sc-line) pl-2.5">
 			{list.map((details, i) => {
 				if (ctx.seen.has(details)) {
 					return (
@@ -357,7 +357,7 @@ function useSubagentInspector(rawId: string, store: StoreApi<SubagentsStore>) {
 	) : undefined;
 	const panel =
 		known && inspecting ? (
-			<div className="rounded-(--sc-radius-md) border border-(--sc-border-subtle) bg-(--sc-surface-1) p-2">
+			<div className="rounded-(--sc-radius-md) border border-(--sc-line) bg-(--sc-surface-sidebar) p-2">
 				<SubagentSurface id={rawId} store={store} />
 				{tabId && (
 					<LinkButton onClick={() => useUiStore.getState().openSubagentPanel({ tabId, agentId: rawId })}>
@@ -641,7 +641,7 @@ function ResultAgentRow({ row, depth, ctx }: { row: Record<string, unknown>; dep
 
 					{aborted && asString(row.abortReason) && (
 						<div className="flex min-w-0 items-center gap-1.5 text-sc-xs">
-							<X aria-hidden className="size-3 shrink-0 text-(--sc-danger)" />
+							<X aria-hidden className="size-(--sc-icon-sm) shrink-0 text-(--sc-danger)" />
 							<span className="min-w-0 truncate text-(--sc-text-muted)" title={asString(row.abortReason)}>
 								{asString(row.abortReason)}
 							</span>
@@ -703,7 +703,7 @@ function ResultOutputPreview({ text }: { text: string }) {
 	const [expanded, setExpanded] = useState(false);
 	const { head, omitted } = headLines(text, OUTPUT_PREVIEW_LINES);
 	return (
-		<div className="rounded-(--sc-radius-md) border border-(--sc-code-border) bg-(--sc-code-bg) px-2.5 py-2">
+		<div className="rounded-(--sc-radius-md) border border-(--sc-line) bg-(--sc-surface-elevated) px-2.5 py-2">
 			<pre className="max-h-40 overflow-auto font-mono text-sc-xs leading-relaxed whitespace-pre-wrap text-(--sc-text-secondary)">
 				{expanded ? text : head}
 			</pre>
@@ -850,11 +850,11 @@ export function TaskRenderer({
 	return (
 		<div className="flex flex-col gap-2">
 			<div className="flex items-center gap-2 text-sc-sm">
-				<span className="flex size-5 shrink-0 items-center justify-center rounded-(--sc-radius-sm) border border-(--sc-border-subtle) bg-(--sc-surface-1) text-(--sc-accent)">
-					<Bot aria-hidden className="size-3.5" />
+				<span className="flex size-5 shrink-0 items-center justify-center rounded-(--sc-radius-sm) border border-(--sc-line) bg-(--sc-surface-sidebar) text-(--sc-accent)">
+					<Bot aria-hidden className="size-(--sc-icon-sm)" />
 				</span>
 				{name && <span className="truncate font-mono font-semibold text-(--sc-text)">{name}</span>}
-				<span className="shrink-0 rounded-(--sc-radius-sm) border border-(--sc-border-subtle) bg-(--sc-surface-1) px-1.5 py-px font-mono text-sc-xs font-medium text-(--sc-text-muted)">
+				<span className="shrink-0 rounded-(--sc-radius-sm) border border-(--sc-line) bg-(--sc-surface-sidebar) px-1.5 py-px font-mono text-sc-xs font-medium text-(--sc-text-muted)">
 					{agent}
 				</span>
 				<span className="ml-auto shrink-0">
@@ -865,7 +865,7 @@ export function TaskRenderer({
 			</div>
 			{description && <div className="text-sc-sm text-(--sc-text-muted)">{description}</div>}
 			{taskText && (
-				<div className="max-h-32 overflow-auto rounded-(--sc-radius-md) border border-(--sc-code-border) bg-(--sc-code-bg) px-2.5 py-2 text-sc-sm leading-relaxed whitespace-pre-wrap text-(--sc-text-secondary)">
+				<div className="max-h-32 overflow-auto rounded-(--sc-radius-md) border border-(--sc-line) bg-(--sc-surface-elevated) px-2.5 py-2 text-sc-sm leading-relaxed whitespace-pre-wrap text-(--sc-text-secondary)">
 					{taskText}
 				</div>
 			)}
@@ -891,7 +891,7 @@ export function TaskRenderer({
 			)}
 
 			{hasResults && (
-				<div className="flex flex-wrap items-center gap-x-2 gap-y-1 border-t border-(--sc-divider) pt-1.5 font-mono text-sc-xs text-(--sc-text-muted)">
+				<div className="flex flex-wrap items-center gap-x-2 gap-y-1 border-t border-(--sc-line) pt-1.5 font-mono text-sc-xs text-(--sc-text-muted)">
 					{summaryParts.map((part, i) => (
 						<span key={i} className="inline-flex items-center gap-2">
 							{i > 0 && (

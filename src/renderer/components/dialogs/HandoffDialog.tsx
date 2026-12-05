@@ -145,7 +145,6 @@ export function HandoffDialog() {
 			open={open}
 			onClose={requestClose}
 			title={t("handoff.title")}
-			description={t("handoff.desc")}
 			size="md"
 			footer={
 				<>

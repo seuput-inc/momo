@@ -111,7 +111,7 @@ describe("RepositoryChanges at scale", () => {
 
 		expect(getGitDiff).toHaveBeenCalledWith("src/f0.ts", undefined);
 		const diff = document.querySelector(".omp-pane-diff");
-		expect(diff?.getAttribute("style")).toContain("--omp-gutter-digits:4");
+		expect(diff?.getAttribute("style")).toContain("--sc-gutter-digits:4");
 		const lines = document.querySelectorAll(".omp-pane-diff [data-index]");
 		expect(lines.length).toBeGreaterThan(0);
 		expect(lines.length).toBeLessThan(200);

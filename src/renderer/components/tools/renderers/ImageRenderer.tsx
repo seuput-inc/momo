@@ -48,11 +48,11 @@ export function ImageRenderer({ args, result, isError, isPartial, partialResult 
 	return (
 		<div className="flex flex-col gap-1.5">
 			<div className="flex items-center gap-1.5 font-mono text-omp-sm">
-				<ImageIcon size={12} className="shrink-0 text-[var(--omp-thinking-xhigh)]" />
-				{path && <span className="min-w-0 flex-1 truncate text-[var(--omp-text)]">{path}</span>}
-				{!path && prompt && <span className="min-w-0 flex-1 truncate text-[var(--omp-muted)]">{prompt}</span>}
+				<ImageIcon className="size-(--sc-icon-sm) shrink-0 text-[var(--sc-thinking-xhigh)]" />
+				{path && <span className="min-w-0 flex-1 truncate text-[var(--sc-text)]">{path}</span>}
+				{!path && prompt && <span className="min-w-0 flex-1 truncate text-[var(--sc-text-muted)]">{prompt}</span>}
 				{images.length > 1 && (
-					<span className="shrink-0 tabular-nums text-[var(--omp-dim)]">
+					<span className="shrink-0 tabular-nums text-[var(--sc-text-subtle)]">
 						{t("tools.image.count", { count: images.length })}
 					</span>
 				)}
@@ -62,7 +62,7 @@ export function ImageRenderer({ args, result, isError, isPartial, partialResult 
 					{images.map(src => (
 						<ZoomableImage
 							alt={path || prompt || t("tools.image.alt")}
-							className="max-h-72 rounded-md border border-[var(--omp-border-muted)] object-contain"
+							className="max-h-72 rounded-(--sc-radius-md) border border-[var(--sc-line)] object-contain"
 							key={src}
 							src={src}
 						/>
@@ -71,9 +71,9 @@ export function ImageRenderer({ args, result, isError, isPartial, partialResult 
 			) : (
 				caption && <ToolTextPreview text={caption} isError={isError} />
 			)}
-			{info && <div className="truncate font-mono text-omp-sm text-[var(--omp-dim)]">{info}</div>}
+			{info && <div className="truncate font-mono text-omp-sm text-[var(--sc-text-subtle)]">{info}</div>}
 			{isPartial && images.length === 0 && !caption && (
-				<div className="text-omp-sm italic text-[var(--omp-accent)]">{t("tools.image.generating")}</div>
+				<div className="text-omp-sm italic text-[var(--sc-accent)]">{t("tools.image.generating")}</div>
 			)}
 		</div>
 	);

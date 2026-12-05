@@ -49,7 +49,7 @@ export default function ComposerOrchestrationPopover({
 			onClose={onClose}
 			placement="top-start"
 			ariaLabel={t("settings.section.orchestration")}
-			className="flex w-72 max-h-[min(26rem,var(--omp-popover-room,70dvh))] flex-col gap-3 overflow-y-auto"
+			className="flex w-72 max-h-[min(26rem,var(--sc-popover-room,70dvh))] flex-col gap-3 overflow-y-auto"
 		>
 			<div className="font-medium">
 				{t("settings.section.orchestration")}

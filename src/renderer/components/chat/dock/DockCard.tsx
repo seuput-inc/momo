@@ -81,7 +81,7 @@ export function DockCard({ id, icon: Icon, title, badge, actions, peek, children
 			data-dock-card={id}
 			aria-label={title}
 			className={cx(
-				"omp-dock-card shrink-0 overflow-clip rounded-(--sc-radius-lg) border border-(--sc-border-subtle) bg-(--sc-elevated)",
+				"omp-dock-card shrink-0 overflow-clip rounded-(--sc-radius-lg) border border-(--sc-line) bg-(--sc-surface-elevated)",
 				exiting ? "omp-fade-out" : "omp-fade-up",
 				hiddenForFocus && "opacity-75",
 			)}
@@ -91,17 +91,17 @@ export function DockCard({ id, icon: Icon, title, badge, actions, peek, children
 			data-dock-focused={focused || undefined}
 			data-dock-expanded={expanded || undefined}
 		>
-			<div className="sticky top-0 z-10 flex min-h-10 items-center gap-2 bg-(--sc-elevated) px-3 py-1">
+			<div className="sticky top-0 z-10 flex min-h-10 items-center gap-2 bg-(--sc-surface-elevated) px-3 py-1">
 				<DisclosureButton
 					aria-describedby={showPeek ? peekId : undefined}
 					aria-label={expanded ? t("dock.collapse") : t("dock.expand")}
 					chevron="end"
-					chevronClassName="size-3.5 text-(--sc-text-subtle)"
+					chevronClassName="size-(--sc-icon-sm) text-(--sc-text-subtle)"
 					className="min-h-8 min-w-0 flex-1 rounded-(--sc-radius-sm)"
 					onToggle={toggle}
 					open={expanded}
 				>
-					<Icon aria-hidden="true" className="shrink-0 text-(--sc-text-muted)" size={16} />
+					<Icon aria-hidden="true" className="size-(--sc-icon-md) shrink-0 text-(--sc-text-muted)" />
 					<span className="shrink-0 text-sc-md font-medium whitespace-nowrap text-(--sc-text)">{title}</span>
 					{showPeek ? (
 						<span
@@ -128,7 +128,7 @@ export function DockCard({ id, icon: Icon, title, badge, actions, peek, children
 				{!hiddenForFocus && actions && <div className="flex shrink-0 items-center gap-1">{actions}</div>}
 			</div>
 			<Collapse open={expanded}>
-				<div className="border-t border-(--sc-border-subtle)">{children}</div>
+				<div className="border-t border-(--sc-line)">{children}</div>
 			</Collapse>
 		</section>
 	);

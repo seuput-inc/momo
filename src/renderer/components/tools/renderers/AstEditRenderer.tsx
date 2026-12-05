@@ -88,8 +88,8 @@ export function ParseIssues({ details }: { details: Record<string, unknown> | un
 	const parseErrorsTotal =
 		typeof details?.parseErrorsTotal === "number" ? details.parseErrorsTotal : parseErrors.length;
 	return (
-		<div className="rounded bg-[var(--omp-code-bg)] px-2 py-1.5 font-mono text-omp-sm leading-[1.45]">
-			<div className="text-[var(--omp-warning)]">
+		<div className="rounded bg-[var(--sc-surface-elevated)] px-2 py-1.5 font-mono text-omp-sm leading-[1.45]">
+			<div className="text-[var(--sc-warning)]">
 				{parseErrorsTotal > parseErrors.length
 					? t("tools.astedit.parseIssuesCapped", { shown: parseErrors.length, total: parseErrorsTotal })
 					: t("tools.astedit.parseIssues", {
@@ -97,12 +97,12 @@ export function ParseIssues({ details }: { details: Record<string, unknown> | un
 						})}
 			</div>
 			{parseErrors.map((err, i) => (
-				<div key={i} className="whitespace-pre-wrap text-[var(--omp-warning)]">
+				<div key={i} className="whitespace-pre-wrap text-[var(--sc-warning)]">
 					- {err}
 				</div>
 			))}
 			{parseErrorsTotal > parseErrors.length && (
-				<div className="text-[var(--omp-dim)]">
+				<div className="text-[var(--sc-text-subtle)]">
 					{t("tools.astedit.parseMore", { count: parseErrorsTotal - parseErrors.length })}
 				</div>
 			)}
@@ -146,8 +146,8 @@ export function AstEditRenderer({ args, result, isError, isPartial, partialResul
 		<div className="flex flex-col gap-1.5">
 			{/* Header: pattern preview + rewrite/proposed badges */}
 			<div className="flex items-center gap-1.5 font-mono text-omp-sm">
-				<FileCode2 size={12} className="shrink-0 text-[var(--omp-md-code)]" />
-				<span className="min-w-0 flex-1 truncate text-[var(--omp-text)]" title={fullPattern || undefined}>
+				<FileCode2 className="size-(--sc-icon-sm) shrink-0 text-[var(--sc-md-code)]" />
+				<span className="min-w-0 flex-1 truncate text-[var(--sc-text)]" title={fullPattern || undefined}>
 					{pattern || t("tools.astedit.fallback")}
 				</span>
 				{ops.length > 1 && <Badge>{t("tools.astedit.rewrites", { count: ops.length })}</Badge>}
@@ -179,7 +179,10 @@ export function AstEditRenderer({ args, result, isError, isPartial, partialResul
 			{groups.length > 0 && (
 				<div className="flex max-h-72 flex-col gap-1.5 overflow-y-auto">
 					{groups.map((group, gi) => (
-						<div key={gi} className="rounded bg-[var(--omp-code-bg)] py-1 font-mono text-omp-sm leading-[1.45]">
+						<div
+							key={gi}
+							className="rounded bg-[var(--sc-surface-elevated)] py-1 font-mono text-omp-sm leading-[1.45]"
+						>
 							{group.rows.map((row, ri) => {
 								if (row.type === "header") {
 									return (
@@ -188,8 +191,8 @@ export function AstEditRenderer({ args, result, isError, isPartial, partialResul
 											className={cx(
 												"truncate px-2",
 												row.text.endsWith("/") || row.depth === 1
-													? "text-[var(--omp-accent)]"
-													: "text-[var(--omp-dim)]",
+													? "text-[var(--sc-accent)]"
+													: "text-[var(--sc-text-subtle)]",
 											)}
 										>
 											{row.text}
@@ -198,7 +201,7 @@ export function AstEditRenderer({ args, result, isError, isPartial, partialResul
 								}
 								if (row.type === "context") {
 									return (
-										<div key={ri} className="whitespace-pre-wrap px-2 text-[var(--omp-tool-output)]">
+										<div key={ri} className="whitespace-pre-wrap px-2 text-[var(--sc-tool-output)]">
 											{row.content}
 										</div>
 									);
@@ -210,8 +213,8 @@ export function AstEditRenderer({ args, result, isError, isPartial, partialResul
 										className={cx(
 											"flex gap-2 px-2",
 											added
-												? "bg-[var(--omp-diff-added)]/10 text-[var(--omp-diff-added)]"
-												: "bg-[var(--omp-diff-removed)]/10 text-[var(--omp-diff-removed)]",
+												? "bg-[var(--sc-diff-added)]/10 text-[var(--sc-diff-added)]"
+												: "bg-[var(--sc-diff-removed)]/10 text-[var(--sc-diff-removed)]",
 										)}
 									>
 										<span className="w-8 shrink-0 select-none text-right tabular-nums opacity-60">
@@ -229,17 +232,19 @@ export function AstEditRenderer({ args, result, isError, isPartial, partialResul
 
 			{/* Limit-reached note (TUI body line) */}
 			{limitReached && !isPartial && !isError && (
-				<div className="text-omp-sm text-[var(--omp-warning)]">{t("tools.astedit.limitReached")}</div>
+				<div className="text-omp-sm text-[var(--sc-warning)]">{t("tools.astedit.limitReached")}</div>
 			)}
 
 			{/* Parse issues: count label + capped bullet list + overflow note */}
 			{!isPartial && !isError && <ParseIssues details={details} />}
 
 			{/* States */}
-			{isPartial && <div className="text-omp-sm italic text-[var(--omp-dim)]">{t("tools.astedit.editing")}</div>}
+			{isPartial && (
+				<div className="text-omp-sm italic text-[var(--sc-text-subtle)]">{t("tools.astedit.editing")}</div>
+			)}
 			{isError && <ToolTextPreview text={text || t("tools.astedit.failed")} isError />}
 			{!isPartial && !isError && zeroResult && parseErrorCount === 0 && (
-				<div className="text-omp-sm italic text-[var(--omp-dim)]">{t("tools.astedit.noReplacements")}</div>
+				<div className="text-omp-sm italic text-[var(--sc-text-subtle)]">{t("tools.astedit.noReplacements")}</div>
 			)}
 		</div>
 	);

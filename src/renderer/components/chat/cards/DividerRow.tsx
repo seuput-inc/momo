@@ -26,7 +26,7 @@ export function DividerRow({
 			data-divider-row=""
 			role="separator"
 		>
-			<span aria-hidden className="h-px flex-1 bg-(--sc-border-subtle)" />
+			<span aria-hidden className="h-px flex-1 bg-(--sc-line)" />
 			<span className="flex items-center gap-1">
 				{icon ? (
 					<span aria-hidden className="flex shrink-0 items-center">
@@ -35,7 +35,7 @@ export function DividerRow({
 				) : null}
 				{children ?? label}
 			</span>
-			<span aria-hidden className="h-px flex-1 bg-(--sc-border-subtle)" />
+			<span aria-hidden className="h-px flex-1 bg-(--sc-line)" />
 		</div>
 	);
 }

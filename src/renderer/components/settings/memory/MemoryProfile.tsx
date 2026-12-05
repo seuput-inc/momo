@@ -38,12 +38,7 @@ export function MemoryProfile() {
 			<ReadError error={read.error} onRetry={read.refresh} />
 			{!profile && !read.error && <SkeletonRows label={t("common.loading")} widths={[70, 55, 62]} />}
 			{profile && (
-				<SettingsRow
-					tipOnly
-					description={t("memory.profile.info")}
-					id="setting-memory-profile"
-					label={t("memory.profile.status")}
-				>
+				<SettingsRow id="setting-memory-profile" label={t("memory.profile.status")}>
 					<span className="block text-sc-sm text-(--sc-text-secondary)" data-memory-profile-status>
 						{t(profile.enabled && profile.injected ? "memory.profile.on" : "memory.profile.off", {
 							count: profile.entries.length,
@@ -66,7 +61,7 @@ export function MemoryProfile() {
 					</h3>
 					{entries.map(entry => (
 						<div
-							className="flex min-w-0 items-center gap-2 border-b border-(--sc-divider) px-1 py-1.5 text-sc-sm"
+							className="flex min-w-0 items-center gap-2 border-b border-(--sc-line) px-1 py-1.5 text-sc-sm"
 							data-memory-profile-entry={entry.path}
 							key={entry.path}
 						>

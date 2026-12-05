@@ -277,7 +277,7 @@ describe("UpdatesSection redesigned card layout", () => {
 		setLanguageOverride("ko");
 		await mount();
 
-		const appCard = document.body.querySelector("[data-updates-card='app']");
+		const appCard = document.body.querySelector("[data-settings-group='app']");
 		expect(appCard).not.toBeNull();
 		const hero = appCard?.querySelector("[data-about-brand]");
 		expect(hero?.textContent).toContain("Momo");
@@ -295,13 +295,13 @@ describe("UpdatesSection redesigned card layout", () => {
 		setLanguageOverride("ko");
 		await mount();
 
-		expect(document.body.querySelector("[data-updates-card='app']")).not.toBeNull();
-		expect(document.body.querySelector("[data-updates-card='runtime']")).not.toBeNull();
-		expect(document.body.querySelector("[data-updates-card='storage']")).not.toBeNull();
-		expect(document.body.querySelector("[data-updates-card='diagnostics']")).not.toBeNull();
+		expect(document.body.querySelector("[data-settings-group='app']")).not.toBeNull();
+		expect(document.body.querySelector("[data-settings-group='runtime']")).not.toBeNull();
+		expect(document.body.querySelector("[data-settings-group='storage']")).not.toBeNull();
+		expect(document.body.querySelector("[data-settings-group='diagnostics']")).not.toBeNull();
 
 		// Runtime card: host omp inline metadata + keep tools updated toggle.
-		const runtimeCard = document.body.querySelector("[data-updates-card='runtime']");
+		const runtimeCard = document.body.querySelector("[data-settings-group='runtime']");
 		expect(runtimeCard?.querySelector("[data-host-omp-versions]")?.textContent).toContain("v19.4.1");
 		expect(runtimeCard?.querySelector("[data-testid='omp-tested']")?.textContent).toContain("19.2.0");
 		const toolsToggle = runtimeCard?.querySelector("#setting-gui-toolsAutoUpdate [role='switch']") as HTMLElement;
@@ -310,7 +310,7 @@ describe("UpdatesSection redesigned card layout", () => {
 		expect(prefsSet).toHaveBeenCalledWith("toolsAutoUpdate", false);
 
 		// Storage card: disk usage + clean button + auto-cleanup run now + rule switches.
-		const storageCard = document.body.querySelector("[data-updates-card='storage']");
+		const storageCard = document.body.querySelector("[data-settings-group='storage']");
 		expect(storageCard?.querySelector("[data-testid='disk-care-status']")?.textContent).toContain("5.0 GB");
 		await act(async () => (storageCard?.querySelector("[data-testid='disk-care-clean']") as HTMLElement)?.click());
 		expect(diskCareRun).toHaveBeenCalledTimes(1);
@@ -320,7 +320,7 @@ describe("UpdatesSection redesigned card layout", () => {
 		expect(storageCard?.querySelector("#auto-cleanup-unchanged")).not.toBeNull();
 
 		// Diagnostics & About card: plugin doctor, diagnostics preview/download/live log, GitHub star.
-		const diagCard = document.body.querySelector("[data-updates-card='diagnostics']");
+		const diagCard = document.body.querySelector("[data-settings-group='diagnostics']");
 		expect(diagCard?.querySelector("#setting-diagnostics")).not.toBeNull();
 		expect(diagCard?.querySelector("[data-diagnostics-toggle]")).not.toBeNull();
 		expect(diagCard?.querySelector("[data-diagnostics-live-log]")).not.toBeNull();

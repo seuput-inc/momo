@@ -88,7 +88,7 @@ export function ChoiceCards<V extends string>({
 								"flex flex-col items-start gap-1 rounded-(--sc-radius-lg) border px-2.5 py-2",
 								checked
 									? "border-(--sc-accent) bg-(--sc-selected)"
-									: "border-(--sc-border-subtle) bg-transparent enabled:hover:border-(--sc-border)",
+									: "border-(--sc-line) bg-transparent enabled:hover:border-(--sc-line-strong)",
 							),
 				)}
 				disabled={disabled || option.disabled}
@@ -108,13 +108,13 @@ export function ChoiceCards<V extends string>({
 								"relative flex h-20 overflow-hidden rounded-(--sc-radius-md) border",
 								checked
 									? "border-(--sc-accent) ring-2 ring-(--sc-accent-soft)"
-									: "border-(--sc-border-subtle) group-hover/choice:border-(--sc-border)",
+									: "border-(--sc-line) group-hover/choice:border-(--sc-line-strong)",
 							)}
 						>
 							{option.preview}
 							{checked && (
 								<span className="absolute top-1 right-1 flex size-4 items-center justify-center rounded-(--sc-radius-full) bg-(--sc-accent) text-(--sc-accent-fg)">
-									<Check className="size-3" strokeWidth={3} />
+									<Check className="size-(--sc-icon-sm)" />
 								</span>
 							)}
 						</span>

@@ -10,7 +10,7 @@ import type { UiTodoPhase } from "../../../stores/todo";
 import { buildDockModel } from "../../chat/dock/dock-summary";
 import { isLiveSubagentStatus } from "../../panels/subagent-graph";
 
-/** Width of the board and the gap between it and the transcript column (components.css `--omp-board-*`). */
+/** Width of the board and the gap between it and the transcript column (components.css `--sc-board-*`). */
 export const WORK_BOARD_WIDTH = 264;
 /** The board in a wide pane (a 1920 px window beside the sidebar): fewer titles cut, the transcript column unmoved. */
 export const WORK_BOARD_WIDE_WIDTH = 320;
@@ -20,7 +20,7 @@ export const WORK_BOARD_MIN_SPARE = 300;
 /** The margin from which the board takes its wide width. */
 export const WORK_BOARD_WIDE_SPARE = 420;
 
-/** `--omp-column-reading` (46rem, Orca's chat column) and the clamp of `--omp-column-pad` (16px … 3cqw … 40px), components.css. */
+/** `--sc-column-reading` (46rem, Orca's chat column) and the clamp of `--sc-column-pad` (16px … 3cqw … 40px), components.css. */
 export const READING_COLUMN_PX = 736;
 const COLUMN_PAD_MIN_PX = 16;
 const COLUMN_PAD_MAX_PX = 40;

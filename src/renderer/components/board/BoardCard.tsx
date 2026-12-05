@@ -95,7 +95,7 @@ export const BoardCardView = memo(function BoardCardView({
 					<p className="line-clamp-2 text-sc-xs text-(--sc-danger) break-words">{run.reason}</p>
 				)}
 			</div>
-			<div className="flex items-center gap-1.5 border-t border-(--sc-border-subtle) px-2.5 py-1 text-sc-xs text-(--sc-text-muted)">
+			<div className="flex items-center gap-1.5 border-t border-(--sc-line) px-2.5 py-1 text-sc-xs text-(--sc-text-muted)">
 				<span className="min-w-0 truncate" title={card.cwd}>
 					{project}
 				</span>

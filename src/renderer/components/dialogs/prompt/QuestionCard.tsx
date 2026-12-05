@@ -239,10 +239,9 @@ export function QuestionCard({
 						{isAnswered(step) && (
 							<Check
 								aria-label={t("extDialog.ask.stepAnswered")}
-								className="size-3 text-(--sc-success)"
+								className="size-(--sc-icon-sm) text-(--sc-success)"
 								data-ask-step-answered=""
 								role="img"
-								strokeWidth={3}
 							/>
 						)}
 						<span data-ask-step-counter>{t("extDialog.ask.stepOf", { step: step + 1, total })}</span>
@@ -293,7 +292,9 @@ export function QuestionCard({
 								// The strip cuts a long label and shows no question but the current one's.
 								tooltip: item.header ? `${item.header} · ${item.question}` : item.question,
 								attrs: { "data-ask-step": index },
-								leading: done ? <Check aria-hidden className="size-3 text-(--sc-success)" /> : undefined,
+								leading: done ? (
+									<Check aria-hidden className="size-(--sc-icon-sm) text-(--sc-success)" />
+								) : undefined,
 								trailing: done ? (
 									<span className="sr-only">{`, ${t("extDialog.ask.stepAnswered")}`}</span>
 								) : undefined,
@@ -318,7 +319,7 @@ export function QuestionCard({
 									{questionBody}
 								</p>
 							)}
-							{multi && <p className="text-sc-xs text-(--sc-text-muted)">{t("extDialog.ask.multiHint")}</p>}
+							{multi && <p className="text-sc-md text-(--sc-text-muted)">{t("extDialog.ask.multiHint")}</p>}
 						</div>
 					)}
 					<ChoiceList
@@ -340,7 +341,7 @@ export function QuestionCard({
 						.filter(option => answer.selected.has(option.label) && option.preview)
 						.map(option => (
 							<div
-								className="rounded-(--sc-radius-md) border border-(--sc-divider) bg-(--sc-surface-1) px-3 py-2 text-sc-sm"
+								className="rounded-(--sc-radius-md) border border-(--sc-line) bg-(--sc-surface-sidebar) px-3 py-2 text-sc-sm"
 								key={`preview:${option.label}`}
 							>
 								<MarkdownRenderer content={option.preview ?? ""} />

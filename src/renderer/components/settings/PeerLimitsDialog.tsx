@@ -51,7 +51,6 @@ export function PeerLimitsDialog({
 	};
 	return (
 		<Modal
-			description={t("remote.limits.desc")}
 			footer={
 				<>
 					<Button onClick={onClose} variant="ghost">
@@ -93,7 +92,7 @@ export function PeerLimitsDialog({
 					value={tokens}
 				/>
 				{peer && (
-					<p className="text-sc-xs text-(--sc-text-muted)">
+					<p className="text-sc-md text-(--sc-text-muted)">
 						{t("remote.limits.today", {
 							requests: peer.usage.requests,
 							tokens: formatTokens(peer.usage.tokens),

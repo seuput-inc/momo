@@ -58,7 +58,7 @@ export function WebhookFilterFields({
 				<FieldLabel as="span" id={`${idPrefix}-where-label`}>
 					{t("schedules.where.title")}
 				</FieldLabel>
-				<p className="text-sc-xs text-(--sc-text-muted)">{t("schedules.where.hint")}</p>
+				<p className="text-sc-md text-(--sc-text-muted)">{t("schedules.where.hint")}</p>
 				{filters.where.map((row, index) => (
 					<div className="flex flex-wrap items-center gap-1.5" data-schedule-where={index} key={index}>
 						<Input

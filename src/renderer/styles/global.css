@@ -57,38 +57,30 @@
 /* Shared semantic aliases follow every named theme and system mode. Keeping
    literal colors here would leak the default palette into custom transcripts. */
 :root {
-	--omp-transcript-rail: var(--omp-border);
-	--omp-transcript-rule: var(--omp-border-muted);
-	--omp-transcript-event: var(--omp-dim);
-	--omp-transcript-event-live: var(--omp-accent);
-	--omp-transcript-launch: var(--omp-accent);
-	--omp-transcript-user-bg: var(--omp-user-msg-bg);
-	--omp-transcript-user-border: var(--omp-user-msg-border);
-	--omp-transcript-code-bg: var(--omp-code-bg);
-	--omp-ansi-black: var(--omp-dim);
-	--omp-ansi-red: var(--omp-error);
-	--omp-ansi-green: var(--omp-success);
-	--omp-ansi-yellow: var(--omp-warning);
-	--omp-ansi-blue: var(--omp-syntax-keyword);
-	--omp-ansi-magenta: var(--omp-syntax-number);
-	--omp-ansi-cyan: var(--omp-syntax-function);
-	--omp-ansi-white: var(--omp-text-secondary);
-	--omp-ansi-bright-black: var(--omp-muted);
-	--omp-ansi-bright-red: var(--omp-error);
-	--omp-ansi-bright-green: var(--omp-success);
-	--omp-ansi-bright-yellow: var(--omp-warning);
-	--omp-ansi-bright-blue: var(--omp-syntax-keyword);
-	--omp-ansi-bright-magenta: var(--omp-syntax-number);
-	--omp-ansi-bright-cyan: var(--omp-syntax-function);
-	--omp-ansi-bright-white: var(--omp-text);
+	--sc-ansi-black: var(--sc-text-subtle);
+	--sc-ansi-red: var(--sc-danger);
+	--sc-ansi-green: var(--sc-success);
+	--sc-ansi-yellow: var(--sc-warning);
+	--sc-ansi-blue: var(--sc-syntax-keyword);
+	--sc-ansi-magenta: var(--sc-syntax-number);
+	--sc-ansi-cyan: var(--sc-syntax-function);
+	--sc-ansi-white: var(--sc-text-secondary);
+	--sc-ansi-bright-black: var(--sc-text-muted);
+	--sc-ansi-bright-red: var(--sc-danger);
+	--sc-ansi-bright-green: var(--sc-success);
+	--sc-ansi-bright-yellow: var(--sc-warning);
+	--sc-ansi-bright-blue: var(--sc-syntax-keyword);
+	--sc-ansi-bright-magenta: var(--sc-syntax-number);
+	--sc-ansi-bright-cyan: var(--sc-syntax-function);
+	--sc-ansi-bright-white: var(--sc-text);
 	/* Chart series: a named theme writes its own six inline (lib/themes.ts themeExtrasFor);
 	   these are what a stylesheet-only paint reads. */
-	--omp-chart-1: var(--sc-accent);
-	--omp-chart-2: var(--sc-info);
-	--omp-chart-3: var(--sc-success);
-	--omp-chart-4: var(--sc-warning);
-	--omp-chart-5: var(--sc-danger);
-	--omp-chart-6: var(--sc-text-muted);
+	--sc-chart-1: var(--sc-accent);
+	--sc-chart-2: var(--sc-info);
+	--sc-chart-3: var(--sc-success);
+	--sc-chart-4: var(--sc-warning);
+	--sc-chart-5: var(--sc-danger);
+	--sc-chart-6: var(--sc-text-muted);
 }
 
 *,
@@ -107,7 +99,7 @@ body,
 /* Paint the canvas on <html> too: a dark theme must not show a light frame
    behind the body while the window resizes or before React mounts. */
 :root {
-	background: var(--sc-bg);
+	background: var(--sc-surface-canvas);
 }
 
 body {
@@ -116,7 +108,7 @@ body {
 	line-height: var(--sc-leading-normal);
 	letter-spacing: var(--sc-tracking-normal);
 	color: var(--sc-text);
-	background: var(--sc-bg);
+	background: var(--sc-surface-canvas);
 	-webkit-font-smoothing: antialiased;
 	text-rendering: optimizeLegibility;
 }
@@ -142,21 +134,23 @@ body {
 
    SURFACE POLICY (enforced by scripts/lint-surfaces.mjs):
    1. Canvas      — this section only: body, workspace main, settings canvas.
-   2. Chrome      — navigation frame tokens (--omp-sidebar-bg, --omp-titlebar-bg).
-   3. Floating    — real overlays: --omp-modal-bg / --omp-overlay-bg /
-                    --omp-toast-bg, dropdown menus (--omp-bg-elevated).
-   4. States      — hover/focus/selected washes and semantic fills (error,
-                    success, warning, info, diff, tool, user/custom message,
-                    badges, buttons), code blocks (--omp-code-bg), and form
-                    fields (--omp-input-bg) keep their paint.
-   5. Content     — COLORLESS. Cards, rows, chips, panels, and page sections
-                    render transparent over the canvas and separate with
-                    hairline borders. Static bg-primary/secondary/
-                    tertiary fills on content surfaces are lint errors.
+   2. Chrome      — rail and sidebar surfaces, divided by a hairline.
+   3. Workspace   — canvas beneath the transcript and destination pages.
+   4. Content     — elevated for in-flow cards and code, input for form controls.
+   5. Floating    — popover for menus, sheets and dialogs.
    ============================================================================ */
 
 .omp-workspace-main {
-	background: var(--omp-bg-primary);
+	background: var(--sc-surface-canvas);
+}
+
+/* Keep the platform check and radio marks; the empty boundary uses the 3:1 control line. */
+.omp-choice:not(:checked, :indeterminate, :focus-visible) {
+	outline: 1px solid var(--sc-line-control);
+	outline-offset: -1px;
+}
+.omp-choice[type="radio"] {
+	border-radius: var(--sc-radius-full);
 }
 
 /* Windows 11 Mica (B79, `html[data-mica]` from lib/window-chrome.ts): the
@@ -167,8 +161,12 @@ html[data-mica="true"] body {
 	background: transparent;
 }
 
-html[data-mica="true"] :is(.omp-session-sidebar, .omp-app-rail) {
-	background: color-mix(in srgb, var(--sc-surface-1) 62%, transparent);
+html[data-mica="true"] .omp-app-rail {
+	background: color-mix(in srgb, var(--sc-surface-rail) 62%, transparent);
+}
+
+html[data-mica="true"] .omp-session-sidebar {
+	background: color-mix(in srgb, var(--sc-surface-sidebar) 62%, transparent);
 }
 
 
@@ -181,13 +179,13 @@ html[data-mica="true"] :is(.omp-session-sidebar, .omp-app-rail) {
    surfaces beside a `scrollbar-gutter: stable` scroller — the composer under
    the transcript — can reserve the same gutter and share one column edge. */
 :root {
-	--omp-scrollbar-size: 8px;
+	--sc-scrollbar-size: 8px;
 }
 
 /* Mouse and trackpad only. Any `::-webkit-scrollbar` rule that matches turns
    Chrome's overlay scrollbar into a drawn 8 px track, which a phone then shows
    beside its content (Chrome on Android, a paired phone's Run sheet); touch
-   keeps the platform's overlay bar, matching `--omp-scrollbar-size: 0` in
+   keeps the platform's overlay bar, matching `--sc-scrollbar-size: 0` in
    mobile.css. `:where` keeps the selectors' specificity at the pseudo-element. */
 :where(html:not([data-input="touch"])) ::-webkit-scrollbar {
 	width: 8px;
@@ -340,17 +338,17 @@ html[data-desktop-chrome="caption"] body > .omp-dialog-overlay {
 	min-width: 16px;
 	justify-content: center;
 	pointer-events: none;
-	box-shadow: 0 0 0 2px var(--sc-surface-1);
+	box-shadow: 0 0 0 2px var(--sc-surface-sidebar);
 }
 
 /* Its soft wash laid over the bar's colour, so the glyph under the corner never shows through the count. */
 .omp-panel-toggle-badge.omp-panel-toggle-badge {
-	background-color: var(--sc-surface-1);
+	background-color: var(--sc-surface-sidebar);
 	background-image: linear-gradient(var(--sc-attention-soft), var(--sc-attention-soft));
 }
 
 .omp-inspector [data-view-header] {
-	border-bottom: var(--sc-hairline) solid var(--sc-divider);
+	border-bottom: var(--sc-hairline) solid var(--sc-line);
 }
 
 html:not([data-input="touch"]) .omp-inspector [data-panel-views]:not([data-bot-views]) > button {
@@ -416,8 +414,8 @@ html:not([data-input="touch"]) .omp-inspector {
 		height: var(--sc-space-6);
 	}
 	& .omp-explorer > :first-child button > svg {
-		width: var(--sc-space-3);
-		height: var(--sc-space-3);
+		width: var(--sc-icon-sm);
+		height: var(--sc-icon-sm);
 	}
 }
 
@@ -428,7 +426,7 @@ html:not([data-input="touch"]) .omp-inspector {
 }
 
 .omp-inspector .omp-explorer [data-files-search-mode][aria-checked="true"] {
-	background: color-mix(in srgb, var(--sc-text) 13%, var(--sc-surface-3));
+	background: color-mix(in srgb, var(--sc-text) 13%, var(--sc-selected));
 	box-shadow: none;
 }
 
@@ -438,8 +436,8 @@ html:not([data-input="touch"]) .omp-inspector .omp-explorer [data-files-search-m
 
 .omp-inspector .omp-explorer input[type="search"] {
 	height: var(--sc-control-md);
-	background: var(--sc-surface-3);
-	border-color: var(--sc-border-subtle);
+	background: var(--sc-selected);
+	border-color: var(--sc-line);
 	font-size: var(--sc-font-xs);
 }
 
@@ -640,7 +638,7 @@ html:not([data-input="touch"]) .omp-inspector .omp-explorer [data-files-search-m
 }
 
 .omp-pop-in {
-	transform-origin: var(--omp-pop-origin, top center);
+	transform-origin: var(--sc-pop-origin, top center);
 	animation: omp-pop-in var(--sc-duration-fast) var(--sc-ease-enter) both;
 }
 
@@ -664,7 +662,7 @@ html:not([data-input="touch"]) .omp-inspector .omp-explorer [data-files-search-m
 }
 
 .omp-pop-out {
-	transform-origin: var(--omp-pop-origin, top center);
+	transform-origin: var(--sc-pop-origin, top center);
 	animation: omp-pop-out var(--sc-duration-instant) var(--sc-ease-exit) both;
 }
 
@@ -676,7 +674,7 @@ html:not([data-input="touch"]) .omp-inspector .omp-explorer [data-files-search-m
    (background-position is no compositor property) for a wait that now only a first visit sees. */
 .omp-skeleton {
 	border-radius: var(--radius-md);
-	background: var(--omp-bg-tertiary);
+	background: var(--sc-selected);
 }
 
 /* The View Transitions API's cross-fade (lib/view-transition.ts) at the interaction duration, opacity only: no slide,
@@ -776,7 +774,6 @@ html[data-gpu="software"] .omp-updating-hint {
 
 .omp-session-sidebar {
 	/* The current session must read apart from a hovered row (5% wash). */
-	--sc-sidebar-row-selected: color-mix(in srgb, var(--sc-text) 9%, transparent);
 }
 
 
@@ -794,13 +791,13 @@ html[data-gpu="software"] .omp-updating-hint {
    The hairline is an inset outline, not a shadow: a row paints only inside its box (`content-visibility`), and the
    drop line and a split pane's ring are its box-shadow. */
 :is(.omp-sidebar-session-row, .omp-sidebar-bot-row)[data-active="true"] {
-	background-color: var(--sc-sidebar-row-selected);
+	background-color: var(--sc-selected);
 	outline: 1px solid color-mix(in srgb, var(--sc-text) 10%, transparent);
 	outline-offset: -1px;
 }
 
 .omp-sidebar-session-row:not([data-active="true"]):hover {
-	background-color: color-mix(in srgb, var(--sc-text) 4%, transparent);
+	background-color: var(--sc-hover);
 }
 
 .omp-sidebar-session-row:is([data-pane-shown="true"], [data-pane-focus="true"]) {
@@ -867,11 +864,11 @@ html[data-gpu="software"] .omp-updating-hint {
    row, however light (4 %), still read as four selected rows with a ring on one; one fill is the focused one. */
 .omp-sidebar-session-row[data-pane-shown="true"] {
 	background-color: transparent;
-	box-shadow: inset 0 0 0 1px var(--sc-border-subtle);
+	box-shadow: inset 0 0 0 1px var(--sc-line);
 }
 
 .omp-sidebar-session-row[data-pane-focus="true"] {
-	box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--omp-accent) 62%, transparent);
+	box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--sc-accent) 62%, transparent);
 }
 
 /* A sidebar row whose session is being switched to (the transcript still shows the outgoing one). */
@@ -948,10 +945,6 @@ html[data-gpu="software"] .omp-updating-hint {
 		padding-bottom: 1rem;
 	}
 
-	.omp-empty-logo {
-		display: none;
-	}
-
 	.omp-starter-grid {
 		margin-top: 1rem;
 	}
@@ -1004,7 +997,7 @@ html[data-gpu="software"] .omp-updating-hint {
 		gap: var(--sc-space-1) var(--sc-space-2);
 		overflow-y: auto;
 		border-right-width: 0;
-		border-bottom: var(--sc-hairline) solid var(--sc-divider);
+		border-bottom: var(--sc-hairline) solid var(--sc-line);
 		padding-top: var(--sc-space-4);
 		padding-bottom: var(--sc-space-3);
 	}
@@ -1052,18 +1045,18 @@ html[data-gpu="software"] .omp-updating-hint {
 }
 
 .settings-column {
-	max-width: 56rem;
-	margin-inline: auto;
+	max-width: 46rem;
+	margin-inline: 0;
 	padding: var(--sc-space-4) var(--sc-space-8) var(--sc-space-12);
 }
 
 .settings-section + .settings-section,
 .settings-sections > * + .settings-section {
-	margin-top: var(--sc-space-4);
+	margin-top: var(--sc-space-6);
 }
 
-.settings-section-nested + .settings-section-nested {
-	margin-top: var(--sc-space-3);
+.settings-group-stack > .settings-section {
+	margin-top: 0;
 }
 
 /* A group none of whose rows rendered (a stock setting this omp lacks, a mode switched off) would leave
@@ -1078,7 +1071,7 @@ html[data-gpu="software"] .omp-updating-hint {
 }
 
 .settings-advanced {
-	border-top: var(--sc-hairline) solid var(--sc-divider);
+	border-top: var(--sc-hairline) solid var(--sc-line);
 	padding-top: var(--sc-space-2);
 }
 
@@ -1093,45 +1086,19 @@ html[data-gpu="software"] .omp-updating-hint {
 /* Rows inside a section (or the tab panel a section holds, Memory's) are separated by hairlines,
    never boxes. */
 :is(.settings-section-body, .settings-section-body > [role="tabpanel"]) > [data-setting-row] + [data-setting-row] {
-	border-top: var(--sc-hairline) solid var(--sc-divider);
+	border-top: var(--sc-hairline) solid var(--sc-line);
 }
 
-/* Settings › Updates & about: cohesive surface cards with 1px border, internal hairlines, and dense rows. */
-.updates-stack {
-	display: flex;
-	flex-direction: column;
-	gap: var(--sc-space-3);
+.settings-section-body {
+	border: var(--sc-hairline) solid var(--sc-line-strong);
+	border-radius: var(--sc-radius-lg);
+	background: var(--sc-surface-elevated);
+	padding-inline: var(--sc-space-4);
 }
-
-.updates-card > * + * {
-	border-top: var(--sc-hairline) solid var(--sc-divider);
-}
-
-.updates-card [data-setting-row] {
-	padding-inline: 0.875rem;
-	padding-block: 0.25rem;
-}
-
-html[data-input="touch"] .updates-card [data-setting-row] {
-	padding-block: 0.5rem;
-}
-
-.updates-card .updates-card-inset [data-setting-row] {
-	padding-inline: 0;
-	padding-block: 0.25rem;
-}
-
-.updates-card .settings-advanced {
-	border-top: 0;
-	padding-top: 0;
-}
-
-.updates-card .settings-advanced-body > :first-child {
-	margin-top: var(--sc-space-2);
-}
-
-.updates-card .settings-advanced-body > * + :not(:empty) {
-	margin-top: var(--sc-space-2);
+.settings-section-body:has(.settings-section) {
+	border: 0;
+	background: transparent;
+	padding: 0;
 }
 
 /* Deep-link and search target feedback (Orca `.settings-target-highlight` parity, compositor-only opacity fade). */
@@ -1161,7 +1128,7 @@ html[data-input="touch"] .updates-card [data-setting-row] {
 
 .settings-field-row {
 	display: grid;
-	grid-template-columns: minmax(0, 1fr) minmax(10rem, 15rem);
+	grid-template-columns: minmax(0, 1fr) min(20rem, 50%);
 	align-items: center;
 	gap: var(--sc-space-3);
 }
@@ -1178,9 +1145,6 @@ html[data-input="touch"] .updates-card [data-setting-row] {
 
 /* What a row shows under its label (the model a role runs on): under the label text, past the icon. A row that stacks
    puts the control above it, so it then lines up with that control. */
-[data-settings-row-detail] {
-	padding-inline-start: calc(var(--sc-icon-lg) + var(--sc-space-2));
-}
 
 .settings-theme-grid {
 	display: grid;
@@ -1198,10 +1162,6 @@ html[data-input="touch"] .updates-card [data-setting-row] {
 	.settings-field-row:not(.settings-field-row-compact) {
 		grid-template-columns: minmax(0, 1fr);
 		gap: var(--sc-space-2);
-	}
-
-	[data-settings-row-detail] {
-		padding-inline-start: 0;
 	}
 }
 
@@ -1235,7 +1195,7 @@ html[data-input="touch"] .updates-card [data-setting-row] {
 .skills-list-pane,
 .ssh-list-pane,
 .security-findings-pane {
-	border-right: var(--sc-hairline) solid var(--sc-divider);
+	border-right: var(--sc-hairline) solid var(--sc-line);
 }
 
 .ssh-master-detail {
@@ -1267,7 +1227,7 @@ html[data-input="touch"] .updates-card [data-setting-row] {
 	.ssh-list-pane {
 		min-height: 16rem;
 		border-right: 0;
-		border-bottom: var(--sc-hairline) solid var(--sc-divider);
+		border-bottom: var(--sc-hairline) solid var(--sc-line);
 	}
 
 	.ssh-detail-pane {
@@ -1283,18 +1243,15 @@ html[data-input="touch"] .updates-card [data-setting-row] {
 	}
 
 	.skills-list-pane {
-		height: min(17rem, 42dvh);
+		max-height: min(15rem, 35dvh);
 		border-right: 0;
-		border-bottom: var(--sc-hairline) solid var(--sc-divider);
+		border-bottom: var(--sc-hairline) solid var(--sc-line);
 	}
 
-	.skills-detail-pane {
-		min-height: 24rem;
-	}
 
 	.security-findings-pane {
 		border-right: 0;
-		border-bottom: var(--sc-hairline) solid var(--sc-divider);
+		border-bottom: var(--sc-hairline) solid var(--sc-line);
 	}
 }
 
@@ -1343,14 +1300,14 @@ html[data-input="touch"] .updates-card [data-setting-row] {
    surface. In the components layer, so a caller's own background or shadow utility still wins. */
 @layer components {
 	.omp-floating {
-		background: color-mix(in srgb, var(--sc-elevated) var(--sc-floating-mix), transparent);
+		background: color-mix(in srgb, var(--sc-surface-popover) var(--sc-floating-mix), transparent);
 		backdrop-filter: blur(24px) saturate(1.2);
 		box-shadow: var(--sc-shadow-md), inset 0 1px 0 rgb(255 255 255 / 0.12);
 	}
 
 	html[data-gpu="software"] .omp-floating,
 	html[data-effects="reduced"] .omp-floating {
-		background: var(--sc-elevated);
+		background: var(--sc-surface-popover);
 		backdrop-filter: none;
 	}
 }
@@ -1365,11 +1322,11 @@ html[data-effects="reduced"] * {
 
 html[data-effects="reduced"][data-mica="true"],
 html[data-effects="reduced"][data-mica="true"] body {
-	background: var(--sc-bg);
+	background: var(--sc-surface-canvas);
 }
 
 html[data-effects="reduced"][data-mica="true"] .omp-session-sidebar {
-	background: var(--sc-surface-1);
+	background: var(--sc-surface-sidebar);
 }
 
 /* While a theme swaps (lib/themes.ts `holdTransitions`, two frames) no transition runs, so nothing eases from the old
@@ -1384,11 +1341,11 @@ html[data-theme-switching] *::after {
 /* GUI density changes conversation spacing without scaling text or scroll
    coordinates: it retunes the transcript spacing scale (components.css). */
 [data-density="tight"] .omp-transcript-editorial {
-	--omp-turn-gap: var(--sc-space-3);
-	--omp-prompt-gap: var(--sc-space-1);
-	--omp-reply-pad-top: var(--sc-space-1);
-	--omp-reply-pad-bottom: var(--sc-space-2);
-	--omp-event-pad: var(--sc-space-1);
+	--sc-turn-gap: var(--sc-space-3);
+	--sc-prompt-gap: var(--sc-space-1);
+	--sc-reply-pad-top: var(--sc-space-1);
+	--sc-reply-pad-bottom: var(--sc-space-2);
+	--sc-event-pad: var(--sc-space-1);
 }
 [data-density="tight"] .omp-transcript-editorial .omp-user-bubble {
 	padding: 8px 12px;

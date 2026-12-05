@@ -56,7 +56,7 @@ import { useStickToBottom } from "./use-stick-to-bottom";
 import type { SubagentTranscriptState } from "./use-subagent-transcript";
 
 /** The main transcript's attached-picture size (MessageBubble's InlineImage). */
-const PICTURE_CLASS = "max-h-48 max-w-64 rounded-(--sc-radius-md) border border-(--sc-border-subtle) object-contain";
+const PICTURE_CLASS = "max-h-48 max-w-64 rounded-(--sc-radius-md) border border-(--sc-line) object-contain";
 const NO_KEYS: ReadonlySet<string> = new Set();
 /** The first read's placeholder: the shape of a few transcript lines. */
 const LOADING_WIDTHS = [62, 88, 74, 45, 80, 58] as const;
@@ -151,7 +151,7 @@ function SubagentToolMedia({
 		}
 	}
 	return parts.length ? (
-		<div className="omp-subagent-media ps-(--omp-editorial-inset) pe-(--omp-editorial-edge)">{parts}</div>
+		<div className="omp-subagent-media ps-(--sc-editorial-inset) pe-(--sc-editorial-edge)">{parts}</div>
 	) : null;
 }
 
@@ -261,14 +261,14 @@ export const SubagentTranscript = memo(function SubagentTranscript({
 								/>
 							) : (
 								/* Rows from the last good page stay on screen under the failure. */
-								<div className="px-(--omp-editorial-inset) pb-2">
+								<div className="px-(--sc-editorial-inset) pb-2">
 									<Banner live title={t("subagent.transcriptFailed")} variant="warning">
 										<span className="font-mono text-sc-xs select-text">{errorDetail(error)}</span>
 									</Banner>
 								</div>
 							))}
 						{!error && messages.length === 0 && (
-							<p className="px-(--omp-editorial-inset) py-3 text-sc-sm text-(--sc-text-muted)">
+							<p className="px-(--sc-editorial-inset) py-3 text-sc-sm text-(--sc-text-muted)">
 								{t("subagent.noEntries")}
 							</p>
 						)}
@@ -307,7 +307,7 @@ export const SubagentTranscript = memo(function SubagentTranscript({
 							);
 						})}
 						{transcript.hasMore && (
-							<div className="flex justify-center px-(--omp-editorial-inset) py-2">
+							<div className="flex justify-center px-(--sc-editorial-inset) py-2">
 								<Button
 									icon={<RefreshCw />}
 									loading={transcript.busy}

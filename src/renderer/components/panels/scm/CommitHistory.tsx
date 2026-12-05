@@ -81,7 +81,7 @@ function RefMarks({ commit }: { commit: RpcGitCommit }) {
 		<span className="flex min-w-0 shrink flex-wrap gap-1">
 			{commit.refs.map(ref => (
 				<span
-					className="truncate rounded-(--sc-radius-sm) border border-(--sc-border-subtle) px-1 text-sc-xs text-(--sc-text-secondary)"
+					className="truncate rounded-(--sc-radius-sm) border border-(--sc-line) px-1 text-sc-xs text-(--sc-text-secondary)"
 					key={ref}
 				>
 					{ref}
@@ -89,10 +89,10 @@ function RefMarks({ commit }: { commit: RpcGitCommit }) {
 			))}
 			{commit.tags.map(tag => (
 				<span
-					className="flex items-center gap-0.5 truncate rounded-(--sc-radius-sm) border border-(--sc-border-subtle) px-1 text-sc-xs text-(--sc-text-secondary)"
+					className="flex items-center gap-0.5 truncate rounded-(--sc-radius-sm) border border-(--sc-line) px-1 text-sc-xs text-(--sc-text-secondary)"
 					key={tag}
 				>
-					<Tag aria-hidden className="size-3" />
+					<Tag aria-hidden className="size-(--sc-icon-sm)" />
 					{tag}
 				</span>
 			))}
@@ -134,7 +134,7 @@ function GraphCell({ row, columns }: { row: GraphRow | undefined; columns: numbe
 					className="text-(--sc-text-secondary)"
 					cx={dot}
 					cy="50%"
-					fill={row.merge ? "var(--sc-surface-1)" : "currentColor"}
+					fill={row.merge ? "var(--sc-surface-sidebar)" : "currentColor"}
 					r={row.merge ? 4 : 3.5}
 				/>
 			</svg>
@@ -477,7 +477,7 @@ export function CommitHistory({ sourceSelector }: { sourceSelector?: ReactNode }
 			)}
 			{!selected ? (
 				<div className="min-h-0 flex-1 overflow-y-auto px-3 pb-3" ref={setListScroller}>
-					<div className="sticky top-0 z-(--sc-z-sticky) flex items-center gap-1.5 bg-(--sc-surface-1) pt-2 pb-1 [[data-sheet-panel]_&]:bg-(--sc-elevated)">
+					<div className="sticky top-0 z-(--sc-z-sticky) flex items-center gap-1.5 bg-(--sc-surface-sidebar) pt-2 pb-1 [[data-sheet-panel]_&]:bg-(--sc-surface-popover)">
 						<div className="min-w-0 flex-1">
 							<SearchField
 								controlSize="sm"
@@ -568,7 +568,7 @@ export function CommitHistory({ sourceSelector }: { sourceSelector?: ReactNode }
 				</div>
 			) : (
 				<div className="min-h-0 flex-1 overflow-y-auto" ref={setDiffScroller}>
-					<div className="sticky top-0 z-(--sc-z-sticky) flex items-center gap-1 bg-(--sc-surface-1) px-2 py-2 [[data-sheet-panel]_&]:bg-(--sc-elevated)">
+					<div className="sticky top-0 z-(--sc-z-sticky) flex items-center gap-1 bg-(--sc-surface-sidebar) px-2 py-2 [[data-sheet-panel]_&]:bg-(--sc-surface-popover)">
 						<IconButton
 							icon={<ArrowLeft />}
 							label={file ? t("scm.history.backToCommit") : t("scm.history.back")}
@@ -670,7 +670,7 @@ export function CommitHistory({ sourceSelector }: { sourceSelector?: ReactNode }
 			)}
 			<ConfirmDialog
 				confirmLabel={t("scm.history.resetHard")}
-				message={t("scm.history.resetHardBody", { sha: hardReset?.shortSha ?? "" })}
+				consequence={t("scm.discardWarning")}
 				onCancel={() => setHardReset(null)}
 				onConfirm={() => {
 					const target = hardReset;
@@ -684,8 +684,9 @@ export function CommitHistory({ sourceSelector }: { sourceSelector?: ReactNode }
 				}}
 				open={hardReset !== null}
 				title={t("scm.history.resetHardTitle")}
-				warning={t("scm.discardWarning")}
-			/>
+			>
+				{t("scm.history.resetHardBody", { sha: hardReset?.shortSha ?? "" })}
+			</ConfirmDialog>
 			<NameDialog onClose={() => setNameRequest(null)} request={nameRequest} />
 		</div>
 	);

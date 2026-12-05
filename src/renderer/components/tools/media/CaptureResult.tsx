@@ -46,7 +46,7 @@ export function CaptureResult({
 				{!livePreview && icon}
 				{action && (
 					<span
-						className={livePreview ? "truncate text-(--sc-text-muted)" : "font-semibold text-[var(--omp-text)]"}
+						className={livePreview ? "truncate text-(--sc-text-muted)" : "font-semibold text-[var(--sc-text)]"}
 						title={action}
 					>
 						{action}
@@ -58,12 +58,12 @@ export function CaptureResult({
 				<ZoomableImage
 					src={screenshot}
 					alt={screenshotAlt}
-					className={`${imageClass} rounded-md border border-[var(--omp-border-muted)] object-contain`}
+					className={`${imageClass} rounded-md border border-[var(--sc-line)] object-contain`}
 				/>
 			)}
 			{text && (!screenshot || isError) && <ToolTextPreview text={text} isError={isError} />}
 			{pendingLabel && !text && !screenshot && (
-				<div className="text-omp-sm italic text-[var(--omp-accent)]">{pendingLabel}</div>
+				<div className="text-omp-sm italic text-[var(--sc-accent)]">{pendingLabel}</div>
 			)}
 		</div>
 	);

@@ -253,7 +253,7 @@ describe("BashRenderer", () => {
 		const prompt = stylesheet.match(/\.omp-bash-live \.omp-bash-prompt \{([^}]+)\}/)?.[1] ?? "";
 		expect(prompt).toContain("position: sticky");
 		expect(prompt).toContain("top: 0");
-		expect(prompt).toContain("background: var(--omp-code-bg)");
+		expect(prompt).toContain("background: var(--sc-surface-elevated)");
 	});
 
 	it("keeps plain output as a single text node (no span explosion)", async () => {

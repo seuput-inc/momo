@@ -49,9 +49,12 @@ describe("touch targets and type", () => {
 		expect(phone).toMatch(/--sc-control-sm:\s*24px/);
 		expect(phone).toMatch(/--sc-control-md:\s*28px/);
 		expect(phone).toMatch(/--sc-control-lg:\s*32px/);
-		// Every kit button reads the button token, falling back to the control step off the phone.
-		expect(read("../components/common/IconButton.tsx")).toContain("size-[var(--sc-button-md,var(--sc-control-md))]");
-		expect(read("../components/common/Button.tsx")).toContain("h-[var(--sc-button-md,var(--sc-control-md))]");
+		// Inline chip and diff actions stay within their row. Standalone buttons use the touch floor.
+		expect(rule('html[data-input="touch"] [data-icon-button]:not([data-icon-size="inline"])')).toContain(
+			"min-block-size: 32px",
+		);
+		expect(read("../components/common/IconButton.tsx")).toContain("size-(--sc-button-md)");
+		expect(read("../components/common/Button.tsx")).toContain("h-(--sc-button-md)");
 		expect(read("../components/common/Switch.tsx")).toContain("h-[var(--sc-switch-box,var(--sc-hit-min))]");
 		// The top bar and the drawer's header keep their 36 px line (the chrome budget), their buttons as tall as it.
 		const bar = rule('html[data-shell="phone"] :is(.omp-topbar, .omp-sidebar-header)');
@@ -163,9 +166,7 @@ describe("hit areas that fill the room they have", () => {
 		);
 		expect(rule('html[data-shell="phone"]')).toMatch(/--sc-row-touch:\s*36px/);
 		// The pitch is the touch padding's: a mouse row may be denser, and has no 44 px reach (data-input="touch" only).
-		expect(read("../components/settings/SettingsLayout.tsx")).toMatch(
-			/"settings-row scroll-mt-4 [^"]*\[html\[data-input=touch\]_&\]:py-1[\s"]/,
-		);
+		expect(read("../components/common/SettingRow.tsx")).toContain("min-h-10 py-1");
 	});
 
 	it("lets a terminal key reach through the bar's padding, which its scroller holds so the reach is not clipped", () => {
@@ -178,7 +179,7 @@ describe("hit areas that fill the room they have", () => {
 		// The phone's tab bar under it keeps its reach inside its own 40 px buttons, leaving the keys their bottom edge.
 		expect(rule('html[data-shell="phone"] .omp-panel-tabbar > button')).toMatch(/--hit-gap-y:\s*0px/);
 		const bar = read("../components/panels/TerminalKeyBar.tsx");
-		expect(bar).toContain('bg-(--sc-surface-1) px-2"');
+		expect(bar).toContain('bg-(--sc-surface-sidebar) px-2"');
 		expect(bar).toContain("overflow-x-auto py-1");
 	});
 });
@@ -206,13 +207,13 @@ describe("controls close enough to take each other's taps", () => {
 		const gapY = Number(/--hit-gap-y:\s*(\d+)px/.exec(group)?.[1]);
 		expect(28 + gapY).toBeGreaterThanOrEqual(36);
 		const rail = block(".omp-app-rail");
-		expect(rail).toMatch(/--omp-rail-w: 40px/);
+		expect(rail).toMatch(/--sc-rail-w: 40px/);
 		// The rail's edge is drawn inside its width: a border on the rail would take the toolbar's, and so the reach's,
 		// last pixel. It is a border on a pseudo-element that takes no touches, which forced colours keep (a shadow they drop).
 		expect(rail).not.toMatch(/border(-right)?:/);
 		expect(rail).toMatch(/z-index: 1/);
 		const edge = block(".omp-app-rail::after");
-		expect(edge).toMatch(/border-right: var\(--sc-hairline\) solid var\(--sc-divider\)/);
+		expect(edge).toMatch(/border-right: var\(--sc-hairline\) solid var\(--sc-line\)/);
 		expect(edge).toMatch(/pointer-events: none/);
 	});
 
@@ -443,7 +444,7 @@ describe("the phone composer", () => {
 	});
 
 	it("makes the touch gutter symmetric and the pickers' option rows 44 px", () => {
-		expect(touchRoot).toMatch(/--omp-scrollbar-size:\s*0px/);
+		expect(touchRoot).toMatch(/--sc-scrollbar-size:\s*0px/);
 		expect(rule('html[data-input="touch"] .omp-composer-anchor [role="option"]')).toMatch(
 			/min-height:\s*var\(--sc-row-action\)/,
 		);

@@ -11,7 +11,7 @@ import { DisclosureButton } from "../../common";
 export type SubagentRunState = "pending" | "running" | "done" | "warning" | "failed" | "cancelled";
 
 const DOT_CLASS: Record<SubagentRunState, string> = {
-	pending: "border border-(--sc-border) bg-transparent",
+	pending: "border border-(--sc-line-strong) bg-transparent",
 	running: "bg-(--sc-accent) omp-pulse-dot",
 	done: "bg-(--sc-success)",
 	warning: "bg-(--sc-warning)",
@@ -65,7 +65,7 @@ export function SubagentRunCard({
 	return (
 		<div
 			className={cx(
-				"overflow-hidden rounded-(--sc-radius-lg) border border-(--sc-border-subtle) bg-(--sc-surface-1) text-(--sc-text)",
+				"overflow-hidden rounded-(--sc-radius-lg) border border-(--sc-line) bg-(--sc-surface-sidebar) text-(--sc-text)",
 				state === "running" && "border-(--sc-accent-border)",
 				className,
 			)}
@@ -84,7 +84,7 @@ export function SubagentRunCard({
 				</span>
 				{role && role !== "task" && (
 					<span
-						className="max-w-28 shrink-0 truncate rounded-(--sc-radius-sm) border border-(--sc-border-subtle) bg-(--sc-elevated) px-1.5 py-px font-mono text-sc-xs font-medium text-(--sc-text-muted)"
+						className="max-w-28 shrink-0 truncate rounded-(--sc-radius-sm) border border-(--sc-line) bg-(--sc-surface-popover) px-1.5 py-px font-mono text-sc-xs font-medium text-(--sc-text-muted)"
 						data-subagent-role={role}
 					>
 						{role}
@@ -121,7 +121,7 @@ export function SubagentRunCard({
 				</div>
 			) : null}
 			{hasBody && open && (
-				<div className="flex flex-col gap-1.5 border-t border-(--sc-divider) bg-(--sc-elevated) px-2.5 py-2">
+				<div className="flex flex-col gap-1.5 border-t border-(--sc-line) bg-(--sc-surface-popover) px-2.5 py-2">
 					{children}
 				</div>
 			)}

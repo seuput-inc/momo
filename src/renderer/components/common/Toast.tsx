@@ -84,7 +84,7 @@ export function ToastCard({
 	return (
 		<div
 			className={cx(
-				"flex items-start gap-2.5 rounded-(--sc-radius-lg) border border-(--sc-border-subtle) bg-(--sc-elevated) py-2 pr-2 pl-3 shadow-(--sc-shadow-notice)",
+				"flex items-start gap-2.5 rounded-(--sc-radius-lg) border border-(--sc-line) bg-(--sc-surface-popover) py-2 pr-2 pl-3 shadow-(--sc-shadow-notice)",
 				className,
 			)}
 			data-flip-key={flipKey}
@@ -128,7 +128,7 @@ export function ToastCard({
 			</div>
 			{count > 1 && (
 				<span
-					className="mt-0.5 shrink-0 rounded-(--sc-radius-full) bg-(--sc-surface-3) px-1.5 text-sc-2xs font-semibold tabular-nums text-(--sc-text-muted)"
+					className="mt-0.5 shrink-0 rounded-(--sc-radius-full) bg-(--sc-selected) px-1.5 text-sc-2xs font-semibold tabular-nums text-(--sc-text-muted)"
 					title={t("toast.repeated", { count })}
 				>
 					×{count}
@@ -265,12 +265,12 @@ export function ToastStack() {
 		<div
 			aria-live="polite"
 			className={cx(
-				"omp-toast-stack pointer-events-none fixed right-4 z-(--sc-z-toast) flex w-80 max-w-[calc(100vw-2rem)] flex-col [--omp-toast-top:7rem]",
-				atFoot ? "bottom-[calc(1rem+var(--safe-b,0px))]" : "top-(--omp-toast-top)",
+				"omp-toast-stack pointer-events-none fixed right-4 z-(--sc-z-toast) flex w-80 max-w-[calc(100vw-2rem)] flex-col [--sc-toast-top:7rem]",
+				atFoot ? "bottom-[calc(1rem+var(--safe-b,0px))]" : "top-(--sc-toast-top)",
 			)}
 			data-toast-at={atFoot ? "board-foot" : undefined}
 			data-toast-stack
-			style={stripBottom === null ? undefined : ({ "--omp-toast-top": `${stripBottom + 8}px` } as CSSProperties)}
+			style={stripBottom === null ? undefined : ({ "--sc-toast-top": `${stripBottom + 8}px` } as CSSProperties)}
 			onBlur={event => {
 				if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setFocusWithin(false);
 			}}
@@ -281,7 +281,7 @@ export function ToastStack() {
 			{/* More toasts than the window holds scroll here instead of running past its bottom edge. The 1 rem of
 			    padding around them (taken back by the margin) keeps their shadows out of the scroller's clip. */}
 			<div
-				className="omp-toast-scroll -m-4 flex max-h-[calc(100dvh_-_var(--omp-toast-top)_+_1rem_-_var(--safe-b,0px))] flex-col gap-2 overflow-y-auto overscroll-contain p-4 [scrollbar-width:thin]"
+				className="omp-toast-scroll -m-4 flex max-h-[calc(100dvh_-_var(--sc-toast-top)_+_1rem_-_var(--safe-b,0px))] flex-col gap-2 overflow-y-auto overscroll-contain p-4 [scrollbar-width:thin]"
 				data-toast-scroll
 				ref={listRef}
 			>

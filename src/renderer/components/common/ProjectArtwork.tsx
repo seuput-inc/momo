@@ -4,7 +4,7 @@
  * name's first letter on a wash of a hue picked from the name, the same on every computer and every launch). `icon`
  * draws a glyph on a neutral wash instead, for a row that works in no repository (a chat).
  * Decorative: the row names the repository in words (its tooltip, its accessible text). `size` is px, or any CSS length
- * (the sidebar's session row passes its density's `var(--omp-session-pic)`, spanning the row's two lines).
+ * (the sidebar's session row passes its density's `var(--sc-session-pic)`, spanning the row's two lines).
  */
 import { type ReactNode, useState } from "react";
 import { autoDeviceColor } from "../../lib/device-color";

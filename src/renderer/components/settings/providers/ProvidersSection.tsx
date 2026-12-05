@@ -231,7 +231,6 @@ function CustomEndpoints({
 					</Button>
 				</>
 			}
-			description={t("settings.models.customDesc")}
 			id="settings-models-custom"
 			title={t("settings.models.custom")}
 		>
@@ -512,7 +511,6 @@ export function ProvidersSection({
 						size="sm"
 					/>
 				}
-				description={t("providerList.intro")}
 				id="settings-models-accounts"
 				title={t("settings.models.providers")}
 			>
@@ -549,7 +547,7 @@ export function ProvidersSection({
 				{connected.length > 0 && (
 					<ul
 						aria-label={t("providerList.section.connected")}
-						className="flex flex-col divide-y divide-(--sc-divider)"
+						className="flex flex-col divide-y divide-(--sc-line)"
 						data-provider-list
 					>
 						{groups.map(group => (
@@ -583,7 +581,7 @@ export function ProvidersSection({
 					provider => provider.authKind === "oauth" && provider.loginAvailable && provider.authenticated,
 				) && (
 					<div
-						className="mx-2.5 my-2 border-t border-(--sc-divider) pt-3"
+						className="mx-2.5 my-2 border-t border-(--sc-line) pt-3"
 						data-models-rotation="true"
 						id="settings-models-rotation"
 					>
@@ -620,19 +618,20 @@ export function ProvidersSection({
 				<ConfirmDialog
 					busy={pendingLogout !== null && busyProvider === pendingLogout.id}
 					confirmLabel={t("providers.logoutConfirm")}
-					message={t("providers.logoutBody", { provider: pendingLogout ? shortProviderName(pendingLogout) : "" })}
+					consequence={t("providers.logoutWarning")}
 					onCancel={() => setPendingLogout(null)}
 					onConfirm={() => {
 						if (pendingLogout) void logout(pendingLogout);
 					}}
 					open={pendingLogout !== null}
 					title={t("providers.logoutTitle", { provider: pendingLogout ? shortProviderName(pendingLogout) : "" })}
-					warning={t("providers.logoutWarning")}
-				/>
+				>
+					{t("providers.logoutBody", { provider: pendingLogout ? shortProviderName(pendingLogout) : "" })}
+				</ConfirmDialog>
 				<ConfirmDialog
 					busy={pendingDelete !== null && busyProvider === pendingDelete.id}
 					confirmLabel={t("providerCfg.delete.confirm")}
-					message={t("providerCfg.delete.body", { id: pendingDelete?.id ?? "" })}
+					consequence={t("providerCfg.delete.body", { id: pendingDelete?.id ?? "" })}
 					onCancel={() => setPendingDelete(null)}
 					onConfirm={() => {
 						if (pendingDelete) void deleteConfig(pendingDelete);

@@ -122,7 +122,7 @@ export function PreviewSuggestions({
 	return (
 		<div
 			aria-label={t("panel.preview.suggestions")}
-			className="shrink-0 border-b border-(--sc-divider) p-1"
+			className="shrink-0 border-b border-(--sc-line) p-1"
 			data-preview-suggestions
 			id={listId}
 			role="listbox"

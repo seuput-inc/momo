@@ -216,7 +216,7 @@ function LookDialog({
 			>
 				{/* What the project's header shows, as it will. */}
 				<div
-					className="flex min-w-0 items-center gap-2 rounded-(--sc-radius-md) border border-(--sc-border-subtle) px-3 py-2"
+					className="flex min-w-0 items-center gap-2 rounded-(--sc-radius-md) border border-(--sc-line) px-3 py-2"
 					data-project-look-preview
 				>
 					<ProjectGlyph color={color || undefined} emoji={pickedEmoji || undefined} />

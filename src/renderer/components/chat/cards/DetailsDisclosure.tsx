@@ -37,7 +37,7 @@ export function DetailsDisclosure({
 				{trail}
 			</summary>
 			<div className="mt-1 flex items-start gap-1">
-				<pre className="max-h-64 min-w-0 flex-1 overflow-auto rounded-(--sc-radius-md) border border-(--sc-border-subtle) bg-(--sc-surface-2) p-2 font-mono text-sc-xs break-words whitespace-pre-wrap text-(--sc-text) select-text">
+				<pre className="max-h-64 min-w-0 flex-1 overflow-auto rounded-(--sc-radius-md) border border-(--sc-line) bg-(--sc-surface-elevated) p-2 font-mono text-sc-xs break-words whitespace-pre-wrap text-(--sc-text) select-text">
 					{children}
 				</pre>
 				{aside}

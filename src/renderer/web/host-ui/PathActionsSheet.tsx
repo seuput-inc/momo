@@ -81,7 +81,6 @@ export function PathActionsSheet({
 
 	return (
 		<Sheet
-			description={t("hostUi.openPath.description")}
 			onClose={() => finish({ ok: true })}
 			open={open}
 			placement="bottom"

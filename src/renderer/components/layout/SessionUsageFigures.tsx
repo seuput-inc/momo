@@ -61,7 +61,7 @@ function ExecutionDurationRow() {
 export default function SessionUsageFigures({ stats }: { stats: SessionStats }) {
 	const t = useT();
 	return (
-		<dl className="border-y border-(--sc-divider) py-1">
+		<dl className="border-y border-(--sc-line) py-1">
 			<StatRow
 				hint={stats.history ? t("sessionStatus.historyHint") : undefined}
 				label={t("sessionStatus.tokens")}

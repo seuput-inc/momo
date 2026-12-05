@@ -4,22 +4,7 @@
  * threshold fold under Advanced. Every control applies immediately.
  */
 
-import {
-	ClipboardPaste,
-	CornerDownLeft,
-	Droplets,
-	Eye,
-	Gauge,
-	ListOrdered,
-	Palette,
-	Rows3,
-	ScrollText,
-	Shrink,
-	Smile,
-	Target,
-	TextQuote,
-	Type,
-} from "lucide-react";
+import { Gauge, Shrink, Smile, Target, TextQuote } from "lucide-react";
 import { type ReactNode, useEffect, useId, useState } from "react";
 import {
 	type GuiDisplayBoolField,
@@ -33,7 +18,7 @@ import { setCodeLineNumbersPref } from "../../lib/markdown";
 import { toast } from "../../stores/toast";
 import { type TranscriptDetail, useUiStore } from "../../stores/ui";
 import { webRuntime } from "../../web/runtime";
-import { Badge, Button, Input, Select, SettingInfo } from "../common";
+import { Badge, Button, Input, Select } from "../common";
 import { DesktopPetRow } from "../pet/DesktopPetRow";
 import { SettingsAdvanced, SettingsRow, SettingsSection, SettingsSwitchRow } from "./SettingsLayout";
 import { TerminalAppearanceSection } from "./TerminalAppearanceSection";
@@ -68,7 +53,6 @@ export function DisplayPreferenceRow({ field }: { field: keyof typeof DISPLAY_IC
 	return (
 		<SettingsSwitchRow
 			checked={value}
-			description={t(`settings.display.${field}.desc`)}
 			disabled={saving}
 			extra={
 				overridden ? (
@@ -77,7 +61,6 @@ export function DisplayPreferenceRow({ field }: { field: keyof typeof DISPLAY_IC
 					</Button>
 				) : undefined
 			}
-			icon={DISPLAY_ICONS[field]}
 			id={`setting-gui-${field}`}
 			label={t(`settings.display.${field}`)}
 			onCheckedChange={next => void save(next)}
@@ -94,12 +77,11 @@ function ThisDeviceNote() {
 	if (!webRuntime()) return null;
 	return (
 		<p
-			className="mb-3 flex items-center gap-2 text-sc-xs break-keep text-(--sc-text-muted)"
+			className="mb-3 flex items-center gap-2 text-sc-md break-keep text-(--sc-text-muted)"
 			data-device-prefs-note="true"
 		>
 			<Badge variant="accent">{t("settings.appearance.thisDevice")}</Badge>
 			<span className="min-w-0 truncate">{t("settings.appearance.thisDeviceShort")}</span>
-			<SettingInfo text={t("settings.appearance.thisDeviceNote")} />
 		</p>
 	);
 }
@@ -183,36 +165,30 @@ export function AppearanceSection() {
 						</Select>
 					}
 					htmlFor={fontSizeId}
-					icon={<Type />}
 					id="setting-gui-fontSize"
 					label={t("settings.gui.fontSize")}
 				/>
 				<SettingsSwitchRow
 					checked={compactDensity}
-					description={t("settings.gui.compactDensityDesc")}
-					icon={<Rows3 />}
 					id="setting-gui-compactDensity"
 					label={t("settings.gui.compactDensity")}
 					onCheckedChange={value => applyStorePreference("compactDensity", value)}
 				/>
 				<SettingsSwitchRow
 					checked={colorBlindMode}
-					icon={<Eye />}
 					id="setting-gui-colorBlindMode"
 					label={t("settings.gui.colorBlindMode")}
 					onCheckedChange={value => applyStorePreference("colorBlindMode", value)}
 				/>
 				<SettingsSwitchRow
 					checked={reduceVisualEffects}
-					description={t("settings.gui.reduceVisualEffectsDesc")}
-					icon={<Droplets />}
 					id="setting-gui-reduceVisualEffects"
 					label={t("settings.gui.reduceVisualEffects")}
 					onCheckedChange={value => applyStorePreference("reduceVisualEffects", value)}
 				/>
 			</SettingsSection>
 
-			<SettingsSection description={t("settings.display.scope")} title={t("settings.display.title")}>
+			<SettingsSection title={t("settings.display.title")}>
 				<SettingsRow
 					control={
 						<Select
@@ -230,20 +206,13 @@ export function AppearanceSection() {
 							value={transcriptDetail}
 						/>
 					}
-					description={t(
-						transcriptDetail === "compact"
-							? "settings.gui.transcript.compactDesc"
-							: "settings.gui.transcript.fullDesc",
-					)}
 					htmlFor={transcriptId}
-					icon={<ScrollText />}
 					id="setting-gui-transcriptDetail"
 					label={t("settings.gui.transcriptDetail")}
 				/>
 				<ThinkingDisplayRow />
 				<SettingsSwitchRow
 					checked={codeLineNumbers}
-					icon={<ListOrdered />}
 					id="setting-gui-lineNumbers"
 					label={t("codeblock.lineNumbers")}
 					onCheckedChange={next =>
@@ -263,8 +232,6 @@ export function AppearanceSection() {
 				<DisplayPreferenceRow field="emojiAutocomplete" />
 				<SettingsSwitchRow
 					checked={mobileEnterSends}
-					description={t("settings.display.mobileEnterSends.desc")}
-					icon={<CornerDownLeft />}
 					id="setting-gui-mobileEnterSends"
 					label={t("settings.display.mobileEnterSends")}
 					onCheckedChange={next => void setDisplayPreference("mobileEnterSends", next)}
@@ -274,8 +241,6 @@ export function AppearanceSection() {
 				<SettingsSection title={t("settings.appearance.theme")}>
 					<SettingsSwitchRow
 						checked={followAgentTheme}
-						description={t("settings.gui.followAgentThemeDesc")}
-						icon={<Palette />}
 						id="setting-gui-followAgentTheme"
 						label={t("settings.gui.followAgentTheme")}
 						onCheckedChange={value => applyStorePreference("followAgentTheme", value)}
@@ -298,9 +263,7 @@ export function AppearanceSection() {
 								value={pasteThresholdDraft ?? String(pasteMenuThreshold)}
 							/>
 						}
-						description={t("settings.display.pasteMenuThresholdDesc")}
 						htmlFor={pasteId}
-						icon={<ClipboardPaste />}
 						id="setting-gui-pasteMenuThreshold"
 						label={t("settings.display.pasteMenuThreshold")}
 					/>

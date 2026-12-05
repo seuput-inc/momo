@@ -70,7 +70,7 @@ export function contrastPairs(theme: ThemeDefinition, text: number): ContrastPai
 			"--omp-muted",
 			"--omp-dim",
 			"--omp-accent",
-			"--omp-md-link",
+			"--sc-md-link",
 			"--omp-success",
 			"--omp-warning",
 			"--omp-error",
@@ -83,16 +83,16 @@ export function contrastPairs(theme: ThemeDefinition, text: number): ContrastPai
 
 	const code = surface(theme, "--omp-code-bg");
 	for (const key of [
-		"--omp-syntax-comment",
-		"--omp-syntax-keyword",
-		"--omp-syntax-function",
-		"--omp-syntax-variable",
-		"--omp-syntax-string",
-		"--omp-syntax-number",
-		"--omp-syntax-type",
-		"--omp-syntax-operator",
-		"--omp-syntax-punctuation",
-		"--omp-md-code",
+		"--sc-syntax-comment",
+		"--sc-syntax-keyword",
+		"--sc-syntax-function",
+		"--sc-syntax-variable",
+		"--sc-syntax-string",
+		"--sc-syntax-number",
+		"--sc-syntax-type",
+		"--sc-syntax-operator",
+		"--sc-syntax-punctuation",
+		"--sc-md-code",
 	] as const) {
 		add(key, paint(theme, key, code), code, text);
 	}
@@ -100,8 +100,8 @@ export function contrastPairs(theme: ThemeDefinition, text: number): ContrastPai
 	// Diff lines sit on their own wash over the page and over a code block.
 	for (const base of ["--omp-bg-primary", "--omp-code-bg"] as const) {
 		for (const [fg, wash] of [
-			["--omp-diff-added", "--omp-diff-added-bg"],
-			["--omp-diff-removed", "--omp-diff-removed-bg"],
+			["--sc-diff-added", "--sc-diff-added-bg"],
+			["--sc-diff-removed", "--sc-diff-removed-bg"],
 		] as const) {
 			const bg = flatten(resolveTokenColor(theme, wash), surface(theme, base));
 			add(`${fg} on ${wash} over ${base}`, paint(theme, fg, bg), bg, text);
@@ -143,10 +143,10 @@ export function contrastPairs(theme: ThemeDefinition, text: number): ContrastPai
 	);
 	add("secondary over an active option", paint(theme, "--omp-text-secondary", optionActive), optionActive, text);
 
-	// The sidebar's current session sits on a 9 % text wash (global.css `--sc-sidebar-row-selected`); there its quiet
+	// The sidebar's current session sits on a 9 % text wash (global.css `--sc-selected`); there its quiet
 	// text reads at secondary (`--sc-text-subtle` and `--sc-text-muted` are lifted to it; muted alone fell under 4.5:1 on solarized-light) and a waiting title's attention color is mixed a fifth toward
 	// the text color (`SELECTED_ATTENTION_MIX`).
-	const sidebarSelected = flatten(withAlpha(surface(theme, "--omp-text"), 0.09), surface(theme, "--omp-sidebar-bg"));
+	const sidebarSelected = paint(theme, "--omp-selected-bg", surface(theme, "--omp-sidebar-bg"));
 	add(
 		"secondary over sidebar selection",
 		paint(theme, "--omp-text-secondary", sidebarSelected),
@@ -195,7 +195,7 @@ export function contrastPairs(theme: ThemeDefinition, text: number): ContrastPai
 		}
 	}
 
-	// The terminal's 16 colors on its surface (--sc-surface-1 = the sidebar).
+	// The terminal's 16 colors on its surface (--sc-surface-sidebar = the sidebar).
 	const terminal = surface(theme, "--omp-sidebar-bg");
 	for (const [index, color] of theme.ansi.entries()) add(`ansi ${index}`, color, terminal, text);
 
@@ -217,6 +217,11 @@ export function contrastPairs(theme: ThemeDefinition, text: number): ContrastPai
 		for (const [index, color] of theme.chart.entries())
 			add(`chart ${index + 1} (${surfaceKey})`, color, bg, UI_BOUNDARY);
 	}
-	add("input border", surface(theme, "--omp-input-border"), surface(theme, "--omp-input-bg"), UI_BOUNDARY);
+	add(
+		"unfilled control boundary",
+		surface(theme, "--omp-border-strong"),
+		surface(theme, "--omp-input-bg"),
+		UI_BOUNDARY,
+	);
 	return out;
 }

@@ -47,7 +47,7 @@ export function BotLineText({ bot, line, className }: { bot: Pick<Bot, "name">; 
 			)}
 			data-bot-line={line.kind}
 		>
-			{attention && <AlertTriangle aria-hidden className="size-3 shrink-0" />}
+			{attention && <AlertTriangle aria-hidden className="size-(--sc-icon-sm) shrink-0" />}
 			<span className="min-w-0 truncate">{botLineText(line, bot, t)}</span>
 		</span>
 	);

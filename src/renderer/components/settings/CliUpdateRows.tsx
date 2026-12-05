@@ -117,13 +117,12 @@ function CliToolRow({ tool, state }: { tool: CliToolState; state: CliUpdateState
 			className="min-w-0"
 			compactControl
 			control={<CliUpdateNowButton tool={tool} />}
-			icon={<CliToolMark id={tool.id} />}
 			id={`setting-cli-tool-${tool.id}`}
 			label={CLI_TOOL_NAMES[tool.id]}
 		>
 			<div data-cli-tool={tool.id} data-phase={tool.phase}>
 				{/* One line: version, then the status; the path rides on hover. */}
-				<p className="flex min-w-0 gap-x-2 text-sc-xs text-(--sc-text-muted)" title={tool.path ?? undefined}>
+				<p className="flex min-w-0 gap-x-2 text-sc-md text-(--sc-text-muted)" title={tool.path ?? undefined}>
 					<span className="shrink-0 text-(--sc-text-secondary)" data-testid={`cli-version-${tool.id}`}>
 						{versionText(t, tool)}
 					</span>
@@ -150,7 +149,7 @@ export function CliUpdateRows() {
 				<CliToolRow key={tool.id} state={state} tool={tool} />
 			))}
 			{tools.length === 0 && (
-				<p className="px-3.5 py-2 text-sc-xs text-(--sc-text-muted)" data-testid="cli-update-none">
+				<p className="px-3.5 py-2 text-sc-md text-(--sc-text-muted)" data-testid="cli-update-none">
 					{t("cliUpdate.none")}
 				</p>
 			)}

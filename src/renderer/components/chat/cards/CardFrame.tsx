@@ -78,7 +78,7 @@ export function CardFrame({
 					) : null}
 				</div>
 			</div>
-			{footer ? <div className="shrink-0 border-t border-(--sc-border-subtle) px-3 py-2">{footer}</div> : null}
+			{footer ? <div className="shrink-0 border-t border-(--sc-line) px-3 py-2">{footer}</div> : null}
 		</div>
 	);
 }
@@ -144,7 +144,7 @@ export function CardAvatar({ children, compact = false }: { children: ReactNode;
 	return (
 		<div
 			className={cx(
-				"relative flex shrink-0 items-center justify-center rounded-full border border-(--sc-border-subtle) bg-(--sc-surface-2)",
+				"relative flex shrink-0 items-center justify-center rounded-full border border-(--sc-line) bg-(--sc-surface-elevated)",
 				compact ? "size-6" : "mt-0.5 size-8",
 			)}
 		>

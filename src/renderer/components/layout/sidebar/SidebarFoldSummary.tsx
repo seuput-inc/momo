@@ -30,7 +30,7 @@ export function SidebarFoldSummary({ summary }: { summary: FoldSummary }): React
 					aria-hidden
 					className="omp-sidebar-approval inline-flex h-4 items-center gap-0.5 rounded-full bg-(--sc-attention-soft) px-1 text-(--sc-attention-on-soft)"
 				>
-					<AlertTriangle className="size-3 shrink-0" />
+					<AlertTriangle className="size-(--sc-icon-sm) shrink-0" />
 					{summary.waiting > 1 && summary.waiting}
 				</span>
 			)}
@@ -42,7 +42,7 @@ export function SidebarFoldSummary({ summary }: { summary: FoldSummary }): React
 			)}
 			{summary.done > 0 && (
 				<span aria-hidden className="inline-flex items-center gap-0.5">
-					<Check className="size-3 text-(--sc-unread)" />
+					<Check className="size-(--sc-icon-sm) text-(--sc-unread)" />
 					{summary.done > 1 && summary.done}
 				</span>
 			)}

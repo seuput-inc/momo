@@ -16,14 +16,7 @@ import { useT } from "../../../lib/i18n";
 import { openExternal } from "../../../lib/open-external";
 import { useCliToolsStore } from "../../../stores/cli-tools";
 import { Badge, Button, IconButton, InlineNotice, LinkButton, ProgressBar } from "../../common";
-import { ProviderMark } from "../providers/ProviderMark";
 import { SettingsRow, SettingsSection, SettingsSwitchRow } from "../SettingsLayout";
-
-const MARK: Record<CliToolKind, string> = {
-	claude_code: "anthropic",
-	codex: "openai",
-	antigravity: "antigravity-cli",
-};
 
 type Translate = (key: string, params?: Record<string, string | number>) => string;
 
@@ -122,12 +115,11 @@ function ToolRow({ tool }: { tool: CliToolStatus }) {
 			className="min-w-0"
 			compactControl
 			control={<ToolAction tool={tool} />}
-			icon={<ProviderMark provider={{ id: MARK[tool.cli], name }} />}
 			id={`setting-cli-tools-${tool.cli}`}
 			label={name}
 		>
 			<div data-cli-tools-row={tool.cli} data-phase={tool.phase}>
-				<p className="flex min-w-0 flex-wrap gap-x-2 text-sc-xs text-(--sc-text-muted)">
+				<p className="flex min-w-0 flex-wrap gap-x-2 text-sc-md text-(--sc-text-muted)">
 					{version && (
 						<span className="shrink-0 text-(--sc-text-secondary)" data-testid={`cli-tools-version-${tool.cli}`}>
 							{version}
@@ -180,8 +172,6 @@ export function CliToolsBlock() {
 		>
 			<SettingsSwitchRow
 				checked={state.autoUpdate}
-				description={t("cliTools.autoDesc")}
-				icon={<RefreshCcw />}
 				id="setting-cli-tools-auto-update"
 				label={t("cliTools.auto")}
 				onCheckedChange={next => void saveGuiPreference(TOOLS_AUTO_UPDATE_PREF, next, () => setAutoUpdate(next))}

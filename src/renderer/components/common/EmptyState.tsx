@@ -82,7 +82,7 @@ export function EmptyState({
 			{...data}
 			className={cx(
 				"flex flex-col items-center justify-center text-center",
-				small ? "gap-2 px-4 py-6" : "gap-3 px-6 py-12",
+				small ? "gap-1.5 px-3 py-3" : "gap-2 px-4 py-6",
 				className,
 			)}
 			data-empty-state={size}
@@ -92,8 +92,8 @@ export function EmptyState({
 				<span
 					aria-hidden
 					className={cx(
-						"flex items-center justify-center rounded-(--sc-radius-lg) bg-(--sc-surface-3) text-(--sc-text-muted)",
-						small ? "size-8 [&>svg]:size-(--sc-icon-md)" : "size-10 [&>svg]:size-(--sc-icon-lg)",
+						"flex items-center justify-center text-(--sc-text-muted)",
+						small ? "[&>svg]:size-(--sc-icon-md)" : "[&>svg]:size-(--sc-icon-lg)",
 					)}
 				>
 					{icon}

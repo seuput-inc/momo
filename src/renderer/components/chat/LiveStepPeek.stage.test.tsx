@@ -91,8 +91,8 @@ it("opens only for real output and keeps the same fixed viewport through overlap
 	const style = stage?.getAttribute("style");
 	const stylesheet = readFileSync(new URL("../../styles/components.css", import.meta.url), "utf8");
 	const stageRule = stylesheet.match(/\.omp-work-stage \{([^}]+)\}/)?.[1] ?? "";
-	expect(stageRule).toContain("--omp-work-stage: 10rem;");
-	expect(stageRule).toContain("height: var(--omp-work-stage)");
+	expect(stageRule).toContain("--sc-work-stage: 10rem;");
+	expect(stageRule).toContain("height: var(--sc-work-stage)");
 	await act(async () =>
 		useToolsStore.setState(
 			toolEntriesState([
@@ -114,8 +114,8 @@ it("keeps one 160 px stage through every kind of step, so the card never changes
 	const stylesheet = readFileSync(new URL("../../styles/components.css", import.meta.url), "utf8");
 	const stageRule = stylesheet.match(/\.omp-work-stage \{([^}]+)\}/)?.[1] ?? "";
 	// 10rem is 160 px at the 16 px root; the stage's height is that one variable, never content.
-	expect(stageRule).toContain("--omp-work-stage: 10rem;");
-	expect(stageRule).toContain("height: var(--omp-work-stage)");
+	expect(stageRule).toContain("--sc-work-stage: 10rem;");
+	expect(stageRule).toContain("height: var(--sc-work-stage)");
 	expect(stageRule).not.toMatch(/(?:min|max)-height:\s*[1-9]/);
 	await act(async () => useToolsStore.setState(toolEntriesState([["call", entry]])));
 	await render(["call"]);

@@ -247,11 +247,11 @@ export function FeedbackDialog() {
 						</div>
 					)}
 					{pictureError && (
-						<p className="mt-1 text-sc-xs text-(--sc-danger)" role="alert">
+						<p className="mt-1 text-sc-md text-(--sc-danger)" role="alert">
 							{pictureError}
 						</p>
 					)}
-					{picture && <p className="mt-1 text-sc-xs text-(--sc-text-muted)">{t("feedback.pictureHint")}</p>}
+					{picture && <p className="mt-1 text-sc-md text-(--sc-text-muted)">{t("feedback.pictureHint")}</p>}
 					<input
 						accept="image/*"
 						className="hidden"
@@ -297,7 +297,7 @@ export function FeedbackDialog() {
 								<summary className="cursor-pointer text-sc-sm text-(--sc-text-muted) hover:text-(--sc-text-secondary)">
 									{t("feedback.errorsPreview", { count: errorTail.length })}
 								</summary>
-								<pre className="mt-1 max-h-32 overflow-auto whitespace-pre-wrap break-words rounded-(--sc-radius-md) bg-(--sc-surface-2) p-2 font-mono text-sc-xs text-(--sc-text-muted)">
+								<pre className="mt-1 max-h-32 overflow-auto whitespace-pre-wrap break-words rounded-(--sc-radius-md) bg-(--sc-surface-elevated) p-2 font-mono text-sc-xs text-(--sc-text-muted)">
 									{errorPreview || t("feedback.errorsEmpty")}
 								</pre>
 							</details>

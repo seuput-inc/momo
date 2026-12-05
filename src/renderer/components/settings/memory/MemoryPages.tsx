@@ -229,7 +229,7 @@ function PageReader({ target, onClose }: { target: MemoryPageTarget; onClose: ()
 				{!page.markdown.trimStart().startsWith(`# ${page.title}`) && (
 					<h3 className="truncate text-sc-md font-semibold text-(--sc-text)">{page.title}</h3>
 				)}
-				<p className="flex min-w-0 flex-wrap items-center gap-x-2 text-sc-xs text-(--sc-text-muted)">
+				<p className="flex min-w-0 flex-wrap items-center gap-x-2 text-sc-md text-(--sc-text-muted)">
 					<span className="min-w-0 max-w-full" data-memory-reader-path>
 						<PathText path={page.path} />
 					</span>
@@ -322,7 +322,6 @@ function PageReader({ target, onClose }: { target: MemoryPageTarget; onClose: ()
 						<Button onClick={() => setDraft(null)} size="sm" variant="secondary">
 							{t("common.cancel")}
 						</Button>
-						<SettingInfo text={t("memory.pages.edit.info")} />
 					</>
 				)}
 			</div>
@@ -344,7 +343,7 @@ function PageReader({ target, onClose }: { target: MemoryPageTarget; onClose: ()
 			<ConfirmDialog
 				busy={busy === "delete"}
 				confirmLabel={t("common.delete")}
-				message={t("memory.pages.delete.message", { title: page.title })}
+				consequence={t("memory.pages.delete.warning")}
 				onCancel={() => setConfirmDelete(false)}
 				onConfirm={() =>
 					void run(
@@ -362,8 +361,9 @@ function PageReader({ target, onClose }: { target: MemoryPageTarget; onClose: ()
 				}
 				open={confirmDelete}
 				title={t("memory.pages.delete.title")}
-				warning={t("memory.pages.delete.warning")}
-			/>
+			>
+				{t("memory.pages.delete.message", { title: page.title })}
+			</ConfirmDialog>
 		</article>
 	);
 }

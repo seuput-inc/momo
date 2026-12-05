@@ -45,7 +45,7 @@ export function ScopeBar({
 			});
 	return (
 		<>
-			<div className="flex flex-wrap items-center gap-1 border-b border-(--sc-divider) px-2 py-1" data-scope-bar>
+			<div className="flex flex-wrap items-center gap-1 border-b border-(--sc-line) px-2 py-1" data-scope-bar>
 				<Tabs
 					activeId={scope}
 					ariaLabel={t("scm.scope.label")}

@@ -100,7 +100,7 @@ function SubagentHeader({
 	}, [rpc, agent.id, t, refresh]);
 
 	return (
-		<div className="omp-subagent-header flex min-h-(--sc-space-10) shrink-0 items-center gap-2 border-b border-(--sc-divider) py-1.5 pr-1.5 pl-3">
+		<div className="omp-subagent-header flex min-h-(--sc-space-10) shrink-0 items-center gap-2 border-b border-(--sc-line) py-1.5 pr-1.5 pl-3">
 			<div
 				className="flex min-w-0 flex-1 items-center gap-2"
 				title={[agent.agent, label, model, restartCutNote(agent)].filter(Boolean).join("\n")}

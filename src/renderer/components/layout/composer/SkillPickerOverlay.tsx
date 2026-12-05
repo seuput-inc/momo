@@ -114,7 +114,7 @@ export function SkillPickerOverlay({ skills, onSelect, onManage, onClose, closin
 			aria-label={t("input.skills.title")}
 			aria-modal="false"
 			className={cx(
-				"absolute bottom-full left-0 z-(--sc-z-popover) mb-2 flex max-h-[60vh] w-[min(440px,100%)] flex-col overflow-hidden rounded-(--sc-radius-lg) border border-(--sc-border-subtle) bg-(--sc-elevated) shadow-(--sc-shadow-md) [--omp-pop-origin:bottom_left]",
+				"absolute bottom-full left-0 z-(--sc-z-popover) mb-2 flex max-h-[60vh] w-[min(440px,100%)] flex-col overflow-hidden rounded-(--sc-radius-lg) border border-(--sc-line) bg-(--sc-surface-popover) shadow-(--sc-shadow-md) [--sc-pop-origin:bottom_left]",
 				closing ? "omp-pop-out" : "omp-pop-in",
 			)}
 			data-skill-picker
@@ -122,7 +122,7 @@ export function SkillPickerOverlay({ skills, onSelect, onManage, onClose, closin
 			ref={overlayRef}
 			role={closing ? "presentation" : "dialog"}
 		>
-			<div className="border-b border-(--sc-divider) p-1.5">
+			<div className="border-b border-(--sc-line) p-1.5">
 				<SearchField
 					listbox={{ id: listId, activeId: results.length > 0 ? `${listId}-option-${selected}` : undefined }}
 					autoFocus
@@ -182,7 +182,7 @@ export function SkillPickerOverlay({ skills, onSelect, onManage, onClose, closin
 					})
 				)}
 			</div>
-			<div className="flex items-center gap-3 border-t border-(--sc-divider) px-2 py-1 text-sc-2xs text-(--sc-text-muted)">
+			<div className="flex items-center gap-3 border-t border-(--sc-line) px-2 py-1 text-sc-2xs text-(--sc-text-muted)">
 				<span className="flex shrink-0 items-center gap-1 max-sm:hidden">
 					<Kbd shortcut="↑" />
 					<Kbd shortcut="↓" />
@@ -198,7 +198,7 @@ export function SkillPickerOverlay({ skills, onSelect, onManage, onClose, closin
 					onClick={onManage}
 					tone="muted"
 				>
-					<Puzzle aria-hidden className="size-3 shrink-0" />
+					<Puzzle aria-hidden className="size-(--sc-icon-sm) shrink-0" />
 					<span className="truncate">{t("input.addMenu.manage")}</span>
 				</LinkButton>
 			</div>

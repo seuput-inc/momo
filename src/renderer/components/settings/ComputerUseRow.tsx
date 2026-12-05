@@ -6,7 +6,6 @@
  * start, so nothing is pushed to the open ones.
  */
 
-import { Monitor } from "lucide-react";
 import { useEffect, useId, useState } from "react";
 import {
 	COMPUTER_USE_PREF,
@@ -72,10 +71,8 @@ export function ComputerUseRow() {
 					value={pref ?? "agent-desktop"}
 				/>
 			}
-			description={t("settings.gui.computerUseDesc")}
 			status={note ? <span data-computer-use-installed={installed}>{note}</span> : undefined}
 			htmlFor={id}
-			icon={<Monitor />}
 			id="setting-gui-computerUse"
 			label={t("settings.gui.computerUse")}
 		/>

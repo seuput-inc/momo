@@ -5,7 +5,6 @@
  * while the panel is closed. Both default off (only a stored `true` turns one on; a phone never auto-opens) and are read when the event happens.
  */
 
-import { FileDiff, MonitorPlay } from "lucide-react";
 import { AUTO_OPEN_CHANGES_PREF, AUTO_PREVIEW_DEV_SERVER_PREF } from "../../../shared/desktop-prefs";
 import { useT } from "../../lib/i18n";
 import { useMainPreference } from "./GeneralSection";
@@ -17,8 +16,6 @@ export function AutoPreviewRow() {
 	return (
 		<SettingsSwitchRow
 			checked={on}
-			description={t("settings.gui.autoPreviewDevServerDesc")}
-			icon={<MonitorPlay />}
 			id="setting-gui-autoPreviewDevServer"
 			label={t("settings.gui.autoPreviewDevServer")}
 			onCheckedChange={setOn}
@@ -32,8 +29,6 @@ export function AutoChangesRow() {
 	return (
 		<SettingsSwitchRow
 			checked={on}
-			description={t("settings.gui.autoOpenChangesDesc")}
-			icon={<FileDiff />}
 			id="setting-gui-autoOpenChanges"
 			label={t("settings.gui.autoOpenChanges")}
 			onCheckedChange={setOn}

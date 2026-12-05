@@ -134,7 +134,7 @@ export function QuickOpenDialog() {
 			size="picker"
 		>
 			<div className="flex h-full flex-col" data-quick-open="">
-				<div className="flex items-center gap-2.5 border-b border-(--sc-divider) p-4">
+				<div className="flex items-center gap-2.5 border-b border-(--sc-line) p-4">
 					<div className="min-w-0 flex-1">
 						<SearchField
 							listbox={{
@@ -217,7 +217,7 @@ export function QuickOpenDialog() {
 					)}
 				</div>
 				{listing.state === "ready" && listing.truncated && (
-					<p className="border-t border-(--sc-divider) px-4 py-2 text-sc-xs text-(--sc-text-muted)">
+					<p className="border-t border-(--sc-line) px-4 py-2 text-sc-md text-(--sc-text-muted)">
 						{t("quickOpen.truncated", { count: listing.paths.length })}
 					</p>
 				)}

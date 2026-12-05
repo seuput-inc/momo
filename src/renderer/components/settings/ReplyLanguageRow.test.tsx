@@ -111,7 +111,10 @@ describe("ReplyLanguageRow", () => {
 		expect(text()).toContain(translate("settings.gui.replyLanguage.auto"));
 		expect(text()).toContain(translate("settings.gui.replyLanguage.chineseTraditional"));
 		expect(text()).toContain(translate("settings.gui.replyLanguage.off"));
-		expect(text()).toContain(translate("settings.gui.replyLanguageDescAuto", { language: "Japanese" }));
+		expect(field().querySelector('option[value="auto"]')?.textContent).toContain("Japanese");
+		expect(document.querySelector("[data-setting-desc]")?.textContent).toBe(
+			translate("settings.gui.replyLanguageDesc"),
+		);
 	});
 
 	it("shows a stored choice and saves a new one to prefs", async () => {
@@ -127,7 +130,7 @@ describe("ReplyLanguageRow", () => {
 		await choose("off");
 		expect(prefs.set).toHaveBeenLastCalledWith("replyLanguage", "off");
 		expect(field().value).toBe("off");
-		expect(text()).toContain(translate("settings.gui.replyLanguageDescOff"));
+		expect(text()).toContain(translate("settings.gui.replyLanguageDesc"));
 	});
 
 	it("reads an unknown stored value as automatic and never saves a value outside the list", async () => {

@@ -110,7 +110,7 @@ export function SessionUsage({ inFooter = false, statusPill }: { inFooter?: bool
 						<SessionUsageFigures stats={visibleStats} />
 					</Suspense>
 				) : (
-					<p className="border-y border-(--sc-divider) py-3 text-sc-sm text-(--sc-text-muted)">
+					<p className="border-y border-(--sc-line) py-3 text-sc-sm text-(--sc-text-muted)">
 						{t("sessionStatus.unavailable")}
 					</p>
 				)}

@@ -192,7 +192,7 @@ export function SelectionActions({
 	if (!offer || !place || actions.length === 0) return null;
 	return createPortal(
 		<div
-			className="omp-floating omp-pop-in no-drag fixed z-(--sc-z-popover) flex -translate-y-full gap-0.5 rounded-(--sc-radius-md) border border-(--sc-border-subtle) p-0.5"
+			className="omp-floating omp-pop-in no-drag fixed z-(--sc-z-popover) flex -translate-y-full gap-0.5 rounded-(--sc-radius-md) border border-(--sc-line) p-0.5"
 			data-selection-actions
 			onMouseDown={event => event.preventDefault()}
 			ref={barRef}

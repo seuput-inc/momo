@@ -120,7 +120,6 @@ export function KeymapFileActions() {
 				{t("hotkeys.file.open")}
 			</Button>
 			<Modal
-				description={opened?.file}
 				footer={
 					<>
 						<Button onClick={() => setOpened(null)} variant="ghost">
@@ -139,6 +138,7 @@ export function KeymapFileActions() {
 				open={opened !== null}
 				title={t("hotkeys.file.previewTitle")}
 			>
+				<div className="mb-2 text-sc-sm text-(--sc-text-muted)">{opened?.file}</div>
 				{opened && (
 					<div className="flex flex-col gap-3 text-sc-sm" data-keymap-file-preview>
 						{opened.changes.length === 0 ? (

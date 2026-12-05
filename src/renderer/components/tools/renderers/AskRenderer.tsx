@@ -56,18 +56,17 @@ export function AskRenderer({ args, result, isPartial, isError }: ToolRendererPr
 								<div
 									key={optionIndex}
 									className={
-										"flex items-start gap-2 rounded-md px-2 py-1 text-omp-sm " +
-										(chosen ? "bg-(--omp-selected-bg) text-(--omp-text)" : "text-(--omp-muted)")
+										"flex items-start gap-2 rounded-(--sc-radius-md) px-2 py-1 text-omp-sm " +
+										(chosen ? "bg-(--sc-selected) text-(--sc-text)" : "text-(--sc-text-muted)")
 									}
 								>
 									{chosen ? (
 										<Check
 											aria-label={t("tools.ask.selected")}
-											size={13}
-											className="mt-1 shrink-0 text-(--omp-success)"
+											className="size-(--sc-icon-sm) mt-1 shrink-0 text-(--sc-success)"
 										/>
 									) : (
-										<span className="mt-1 h-3 w-3 shrink-0 rounded-full border border-(--omp-border-muted)" />
+										<span className="mt-1 h-3 w-3 shrink-0 rounded-full border border-(--sc-line)" />
 									)}
 									<div className="min-w-0">
 										<div>
@@ -77,7 +76,7 @@ export function AskRenderer({ args, result, isPartial, isError }: ToolRendererPr
 											)}
 										</div>
 										{option.description && (
-											<div className="text-omp-xs text-(--omp-dim)">{option.description}</div>
+											<div className="text-omp-xs text-(--sc-text-subtle)">{option.description}</div>
 										)}
 									</div>
 								</div>
@@ -90,7 +89,7 @@ export function AskRenderer({ args, result, isPartial, isError }: ToolRendererPr
 					<CardFrame
 						key={asString(question.id) ?? index}
 						data-card-kind="question"
-						avatar={<MessageCircleQuestion aria-hidden size={15} />}
+						avatar={<MessageCircleQuestion aria-hidden className="size-(--sc-icon-md)" />}
 						title={text || t("tools.ask.questionFallback")}
 					>
 						{reply && !isPartial ? (
@@ -115,15 +114,17 @@ export function AskRenderer({ args, result, isPartial, isError }: ToolRendererPr
 				);
 			})}
 			{details?.chatRedirect === true && (
-				<div className="text-omp-sm text-(--omp-muted)">{t("tools.ask.chatRedirect")}</div>
+				<div className="text-omp-sm text-(--sc-text-muted)">{t("tools.ask.chatRedirect")}</div>
 			)}
 			{fallback && (
-				<div className={`whitespace-pre-wrap text-omp-sm ${isError ? "text-(--omp-error)" : "text-(--omp-muted)"}`}>
+				<div
+					className={`whitespace-pre-wrap text-omp-sm ${isError ? "text-(--sc-danger)" : "text-(--sc-text-muted)"}`}
+				>
 					{fallback}
 				</div>
 			)}
 			{isPartial && (
-				<div role="status" className="text-omp-xs text-(--omp-dim)">
+				<div role="status" className="text-omp-xs text-(--sc-text-subtle)">
 					{t("tools.ask.waiting")}
 				</div>
 			)}

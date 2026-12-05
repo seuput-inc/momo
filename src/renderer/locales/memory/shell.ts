@@ -15,8 +15,6 @@ export const en: Record<string, string> = {
 	"memory.actionFailed": "Memory action failed",
 	"memory.open": "Open Memory",
 	"memory.component.badge": "Built in",
-	"memory.component.info":
-		"Part of Momo: it comes with the app and is updated with it. There is nothing to install or update separately.",
 	"memory.component.updatedWith": "updated with Momo",
 	"memory.readFailed": "Couldn't read Memory",
 	"memory.panel.recent": "Recent pages",
@@ -42,8 +40,6 @@ export const ko: Record<string, string> = {
 	"memory.actionFailed": "메모리 작업에 실패했어요",
 	"memory.open": "메모리 열기",
 	"memory.component.badge": "내장",
-	"memory.component.info":
-		"Momo의 일부예요. 앱과 함께 오고 앱과 함께 업데이트돼요. 따로 설치하거나 업데이트할 것은 없어요.",
 	"memory.component.updatedWith": "Momo와 함께 업데이트",
 	"memory.readFailed": "메모리를 읽지 못했어요",
 	"memory.panel.recent": "최근 페이지",

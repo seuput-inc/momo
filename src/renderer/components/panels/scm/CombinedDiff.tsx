@@ -73,8 +73,8 @@ export function CombinedDiff({
 				const open = !folded.has(file.path);
 				const diff = diffs[file.path];
 				return (
-					<section className="border-b border-(--sc-divider)" data-combined-file={file.path} key={file.path}>
-						<div className="sticky top-0 z-(--sc-z-sticky) flex min-h-(--sc-control-md) items-center gap-1.5 border-b border-(--sc-divider) bg-(--sc-surface-1) px-2 py-1 [[data-sheet-panel]_&]:bg-(--sc-elevated)">
+					<section className="border-b border-(--sc-line)" data-combined-file={file.path} key={file.path}>
+						<div className="sticky top-0 z-(--sc-z-sticky) flex min-h-(--sc-control-md) items-center gap-1.5 border-b border-(--sc-line) bg-(--sc-surface-sidebar) px-2 py-1 [[data-sheet-panel]_&]:bg-(--sc-surface-popover)">
 							<DisclosureButton
 								className="min-w-0 flex-1"
 								onToggle={() =>

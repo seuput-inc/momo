@@ -8,7 +8,6 @@
  * This computer's window only: never a paired phone's page or a paired host's settings.
  */
 
-import { Trash2 } from "lucide-react";
 import { useState } from "react";
 import { useT } from "../../lib/i18n";
 import { toastError } from "../../stores/toast";
@@ -51,30 +50,28 @@ export function RemoveFromComputerRow() {
 					</Button>
 				}
 				description={t("settings.remove.desc")}
-				icon={<Trash2 />}
 				id="setting-remove-from-computer"
 				label={t("settings.remove.label")}
 			/>
 			<ConfirmDialog
 				busy={busy}
 				confirmLabel={t("settings.remove.confirm")}
-				message={
-					<div className="space-y-2">
-						<p>{t("settings.remove.goes")}</p>
-						<ul className="list-disc space-y-1 pl-5">
-							<li>{t("settings.remove.goesCli")}</li>
-							{terminalWired && <li>{t("settings.remove.goesTerminal")}</li>}
-							<li>{t("settings.remove.goesApp")}</li>
-						</ul>
-						<p>{t("settings.remove.stays")}</p>
-					</div>
-				}
+				consequence={t("settings.remove.quits")}
 				onCancel={() => setAsking(false)}
 				onConfirm={() => void remove()}
 				open={asking}
 				title={t("settings.remove.title")}
-				warning={t("settings.remove.quits")}
-			/>
+			>
+				<div className="space-y-2">
+					<p>{t("settings.remove.goes")}</p>
+					<ul className="list-disc space-y-1 pl-5">
+						<li>{t("settings.remove.goesCli")}</li>
+						{terminalWired && <li>{t("settings.remove.goesTerminal")}</li>}
+						<li>{t("settings.remove.goesApp")}</li>
+					</ul>
+					<p>{t("settings.remove.stays")}</p>
+				</div>
+			</ConfirmDialog>
 		</>
 	);
 }

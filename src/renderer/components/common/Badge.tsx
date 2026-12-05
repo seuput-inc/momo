@@ -20,7 +20,7 @@ import { cx } from "../../lib/format";
 export type BadgeVariant = "default" | "accent" | "success" | "warning" | "attention" | "error" | "info" | "muted";
 
 const VARIANT_CLASSES: Record<BadgeVariant, string> = {
-	default: "bg-(--sc-surface-3) text-(--sc-text-secondary)",
+	default: "bg-(--sc-selected) text-(--sc-text-secondary)",
 	accent: "bg-(--sc-accent-soft) text-(--sc-accent-on-soft)",
 	success: "bg-(--sc-success-soft) text-(--sc-success-on-soft)",
 	warning: "bg-(--sc-warning-soft) text-(--sc-warning-on-soft)",
@@ -70,7 +70,7 @@ export function Badge({
 		<span
 			{...rest}
 			className={cx(
-				"inline-flex items-center rounded-full text-sc-2xs font-medium whitespace-nowrap [&_svg]:size-3 [&_svg]:shrink-0",
+				"inline-flex items-center rounded-full text-sc-2xs font-medium whitespace-nowrap [&_svg]:size-(--sc-icon-sm) [&_svg]:shrink-0",
 				size === "xs" ? "h-4 gap-0.5 px-1" : "h-5 gap-1.5 px-2",
 				truncate ? "max-w-full min-w-0" : "shrink-0",
 				VARIANT_CLASSES[variant],

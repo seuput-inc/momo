@@ -64,7 +64,7 @@ export function ViewerFallbackCard({ path, title, detail }: { path: string; titl
 			{!remote && (
 				<PathLink
 					path={path}
-					className="mt-3 inline-flex min-h-(--sc-control-sm) items-center gap-1.5 rounded-(--sc-radius-md) border border-(--sc-border-subtle) px-2 py-1 text-sc-xs text-(--sc-text) hover:bg-(--sc-hover) focus-visible:outline-(length:--sc-focus-width) focus-visible:outline-(--sc-focus-ring)"
+					className="mt-3 inline-flex min-h-(--sc-control-sm) items-center gap-1.5 rounded-(--sc-radius-md) border border-(--sc-line) px-2 py-1 text-sc-xs text-(--sc-text) hover:bg-(--sc-hover) focus-visible:outline-(length:--sc-focus-width) focus-visible:outline-(--sc-focus-ring)"
 				>
 					<ExternalLinkIcon className="size-(--sc-icon-sm)" />
 					<span>{t("fileViewer.openDefault")}</span>
@@ -108,7 +108,7 @@ export function TruncatedNote({
 	const t = useT();
 	return (
 		<div
-			className="flex flex-wrap items-center gap-2 border-t border-(--sc-border-subtle) px-3 py-2 text-sc-xs text-(--sc-text-muted)"
+			className="flex flex-wrap items-center gap-2 border-t border-(--sc-line) px-3 py-2 text-sc-xs text-(--sc-text-muted)"
 			data-truncated-note
 		>
 			<span>{t("fileViewer.truncated", { shown: formatBytes(shownBytes), size: formatBytes(size) })}</span>
@@ -126,7 +126,7 @@ export function ViewerToolbar({ children, label }: { children: ReactNode; label:
 	return (
 		<div
 			aria-label={label}
-			className="flex min-h-(--sc-control-md) shrink-0 flex-wrap items-center gap-1 border-b border-(--sc-divider) px-2 py-1"
+			className="flex min-h-(--sc-control-md) shrink-0 flex-wrap items-center gap-1 border-b border-(--sc-line) px-2 py-1"
 			role="toolbar"
 		>
 			{children}

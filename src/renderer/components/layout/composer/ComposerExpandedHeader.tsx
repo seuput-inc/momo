@@ -58,7 +58,7 @@ export function ComposerExpandedHeader({ editor, onCollapse }: { editor: Externa
 	// The phone shell is the web build: there is no $EDITOR to hand the draft to.
 	const phone = useShellMode() === "phone";
 	return (
-		<div className="flex items-center gap-2 border-b border-(--sc-divider) py-1.5 pr-2 pl-4">
+		<div className="flex items-center gap-2 border-b border-(--sc-line) py-1.5 pr-2 pl-4">
 			<span className="min-w-0 flex-1 truncate text-sc-sm font-medium text-(--sc-text-secondary)">
 				{t("editor.title")}
 			</span>

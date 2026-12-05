@@ -90,51 +90,51 @@ export function ResolveRenderer({
 			: action === "apply"
 				? t("tools.resolve.applied")
 				: t("tools.resolve.discarded");
-	const tone = pending ? "accent" : isError ? "error" : action === "apply" ? "success" : "warning";
+	const tone = pending ? "accent" : isError ? "danger" : action === "apply" ? "success" : "warning";
 	const Icon = pending ? Check : isError ? X : action === "apply" ? Check : Ban;
 	const fallback = details == null ? resultBodyText(result).trim() : "";
 
 	return (
 		<div className="flex flex-col gap-1.5">
 			<div className="flex items-center gap-1.5 text-omp-sm">
-				<Icon size={12} className="shrink-0" style={{ color: `var(--omp-${tone})` }} />
-				<span className="font-semibold" style={{ color: `var(--omp-${tone})` }}>
+				<Icon className="size-(--sc-icon-sm) shrink-0" style={{ color: `var(--sc-${tone})` }} />
+				<span className="font-semibold" style={{ color: `var(--sc-${tone})` }}>
 					{verb}
 				</span>
-				{summary && <span className="min-w-0 flex-1 truncate text-[var(--omp-text)]">{summary}</span>}
+				{summary && <span className="min-w-0 flex-1 truncate text-[var(--sc-text)]">{summary}</span>}
 				{!summary && <span className="flex-1" />}
 				{source && (
 					<span
-						className="shrink-0 rounded bg-[var(--omp-bg-tertiary)] px-1 py-px font-mono text-omp-xxs text-[var(--omp-muted)]" // surface-ok: tiny source pill
+						className="shrink-0 rounded bg-[var(--sc-selected)] px-1 py-px font-mono text-omp-xxs text-[var(--sc-text-muted)]" // surface-ok: tiny source pill
 					>
 						{source}
 					</span>
 				)}
 				{ops != null && (
 					<span
-						className="shrink-0 rounded bg-[var(--omp-bg-tertiary)] px-1 py-px font-mono text-omp-xxs tabular-nums text-[var(--omp-muted)]" // surface-ok: tiny ops count pill
+						className="shrink-0 rounded bg-[var(--sc-selected)] px-1 py-px font-mono text-omp-xxs tabular-nums text-[var(--sc-text-muted)]" // surface-ok: tiny ops count pill
 					>
 						{t("tools.resolve.ops", { count: ops })}
 					</span>
 				)}
 			</div>
-			{reason && <div className="text-omp-sm italic leading-[1.45] text-[var(--omp-muted)]">{reason}</div>}
+			{reason && <div className="text-omp-sm italic leading-[1.45] text-[var(--sc-text-muted)]">{reason}</div>}
 			{files.length > 0 && (
-				<div className="rounded bg-[var(--omp-code-bg)] px-2 py-1.5 font-mono text-omp-sm leading-[1.5] text-[var(--omp-tool-output)]">
+				<div className="rounded bg-[var(--sc-surface-elevated)] px-2 py-1.5 font-mono text-omp-sm leading-[1.5] text-[var(--sc-tool-output)]">
 					{files.slice(0, MAX_LISTED_FILES).map(file => (
 						<div key={file} className="truncate">
 							{file}
 						</div>
 					))}
 					{files.length > MAX_LISTED_FILES && (
-						<div className="text-[var(--omp-dim)]">
+						<div className="text-[var(--sc-text-subtle)]">
 							{t("tools.resolve.more", { count: files.length - MAX_LISTED_FILES })}
 						</div>
 					)}
 				</div>
 			)}
 			{!reason && fallback && (
-				<pre className="max-h-40 overflow-auto whitespace-pre-wrap rounded bg-[var(--omp-code-bg)] px-2 py-1.5 font-mono text-omp-sm leading-[1.45] text-[var(--omp-tool-output)]">
+				<pre className="max-h-40 overflow-auto whitespace-pre-wrap rounded bg-[var(--sc-surface-elevated)] px-2 py-1.5 font-mono text-omp-sm leading-[1.45] text-[var(--sc-tool-output)]">
 					{fallback}
 				</pre>
 			)}

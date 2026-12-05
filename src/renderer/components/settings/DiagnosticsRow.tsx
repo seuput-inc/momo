@@ -7,7 +7,7 @@
  * plus this same text, anonymized with Option/Alt or its own item. Live log opens the Logs sheet (the app's log as it
  * is written, with search and a level filter).
  */
-import { Check, ClipboardList, Copy, Download, ScrollText } from "lucide-react";
+import { Check, Copy, Download, ScrollText } from "lucide-react";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { saveFocusedDiagnosticBundle } from "../../lib/diagnostic-bundle";
 import { copyText } from "../../lib/format";
@@ -114,9 +114,6 @@ export function DiagnosticsRow() {
 					</Button>
 				</div>
 			}
-			description={t("about.diagnosticsDesc")}
-			tipOnly
-			icon={<ClipboardList />}
 			id="setting-about-diagnostics"
 			label={t("about.diagnostics")}
 		>

@@ -288,7 +288,7 @@ export function BashRenderer({
 			{/* One framed terminal surface: the command line, then its output under a hairline. */}
 			<div
 				className={cx(
-					"omp-bash-terminal rounded-(--sc-radius-md) border border-(--sc-code-border) bg-(--sc-surface-1) font-mono text-sc-sm",
+					"omp-bash-terminal rounded-(--sc-radius-md) border border-(--sc-line) bg-(--sc-surface-sidebar) font-mono text-sc-sm",
 					// `clip`, not `hidden`: the live command line sticks to the scrolling surface above it.
 					livePreview ? "omp-bash-live overflow-clip" : "overflow-hidden",
 				)}
@@ -296,7 +296,7 @@ export function BashRenderer({
 			>
 				{/* A call whose arguments are still streaming has no command yet: no bare `$`. */}
 				{prompt ? (
-					<div className="omp-bash-prompt flex items-center gap-2 bg-(--sc-code-bg) px-2.5 py-1.5 leading-normal">
+					<div className="omp-bash-prompt flex items-center gap-2 bg-(--sc-surface-elevated) px-2.5 py-1.5 leading-normal">
 						{rowShowsCommand ? null : (
 							<>
 								<span aria-hidden className="shrink-0 select-none text-(--sc-text-subtle)">
@@ -338,8 +338,8 @@ export function BashRenderer({
 				{(hasOutput || livePreview) && !silent && (
 					<div
 						className={cx(
-							"px-2.5 py-1.5 leading-normal text-(--omp-tool-output)",
-							prompt && "border-t border-(--sc-divider)",
+							"px-2.5 py-1.5 leading-normal text-(--sc-tool-output)",
+							prompt && "border-t border-(--sc-line)",
 							PREVIEW_SCROLL_MD,
 						)}
 					>
@@ -369,7 +369,7 @@ export function BashRenderer({
 					onClick={() => useUiStore.getState().openPreview(devServer)}
 					title={serverStopped ? t("tools.bash.serverStoppedTitle", { url: devServer }) : devServer}
 				>
-					<AppWindow aria-hidden size={12} />
+					<AppWindow aria-hidden className="size-(--sc-icon-sm)" />
 					{t(serverStopped ? "tools.bash.openPreviewStopped" : "tools.bash.openPreview")}
 				</LinkButton>
 			)}

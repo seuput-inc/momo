@@ -88,7 +88,7 @@ export default function UsageProviderDetail({
 				</div>
 				<UsageRefresh />
 			</div>
-			<div className="flex flex-col gap-3 border-t border-(--sc-divider) px-2 py-3" data-usage-detail-windows>
+			<div className="flex flex-col gap-3 border-t border-(--sc-line) px-2 py-3" data-usage-detail-windows>
 				{state && (
 					<p
 						className={cx(
@@ -129,7 +129,7 @@ export default function UsageProviderDetail({
 					})
 				)}
 			</div>
-			<div className="mt-auto flex flex-col border-t border-(--sc-divider) pt-1">
+			<div className="mt-auto flex flex-col border-t border-(--sc-line) pt-1">
 				<ListRow
 					leading={<Power aria-hidden className="size-(--sc-icon-sm) text-(--sc-text-muted)" />}
 					onClick={() => useUsageOverviewStore.getState().setHidden(entry.accountId, !off)}

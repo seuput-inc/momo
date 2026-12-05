@@ -26,7 +26,7 @@ export function LineNumberGutter({ lineCount, startLine = 1, lineNumbers, classN
 		<div
 			aria-hidden
 			className={cx(
-				"sticky left-0 shrink-0 select-none whitespace-pre border-r border-(--sc-divider) bg-(--sc-surface-1) text-right font-mono text-(--sc-text-subtle)",
+				"sticky left-0 shrink-0 select-none whitespace-pre border-r border-(--sc-line) bg-(--sc-surface-sidebar) text-right font-mono text-(--sc-text-subtle)",
 				className,
 			)}
 		>

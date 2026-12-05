@@ -649,8 +649,8 @@ describe("background job that fails after its run", () => {
 		await mount(<MessageBubble message={failed} />);
 		expect(container.textContent).toContain("Background job failed");
 		expect(container.textContent).toContain("exit 3");
-		expect(markColored("--omp-error")).toBe(true);
-		expect(markColored("--omp-success")).toBe(false);
+		expect(markColored("--sc-danger")).toBe(true);
+		expect(markColored("--sc-success")).toBe(false);
 	});
 
 	it("leaves a job that succeeded green and the run complete", async () => {
@@ -660,6 +660,6 @@ describe("background job that fails after its run", () => {
 		setLanguage("en");
 		await mount(<MessageBubble message={done} />);
 		expect(container.textContent).toContain("Background job completed");
-		expect(markColored("--omp-success")).toBe(true);
+		expect(markColored("--sc-success")).toBe(true);
 	});
 });

@@ -24,8 +24,8 @@ export function BotHoverCard({ bot, facts }: { bot: Bot; facts: BotFacts }) {
 				<BotAvatar bot={bot} size={40} />
 				<div className="min-w-0">
 					<p className="truncate font-semibold text-(--sc-text)">{bot.name}</p>
-					<p className="flex items-center gap-1 text-sc-xs text-(--sc-text-muted)">
-						<Laptop aria-hidden className="size-3" />
+					<p className="flex items-center gap-1 text-sc-md text-(--sc-text-muted)">
+						<Laptop aria-hidden className="size-(--sc-icon-sm)" />
 						{t("bots.hover.here")} · {state}
 					</p>
 				</div>
@@ -35,18 +35,18 @@ export function BotHoverCard({ bot, facts }: { bot: Bot; facts: BotFacts }) {
 				<p className="line-clamp-3 text-(--sc-text)">{botLineText(facts.line, bot, t)}</p>
 			)}
 			{facts.needsYou > 0 && (
-				<div className="flex flex-col gap-1 border-t border-(--sc-border-subtle) pt-2">
+				<div className="flex flex-col gap-1 border-t border-(--sc-line) pt-2">
 					<p className="font-medium text-(--sc-attention)">
 						{t("bots.hover.needsYou", { count: facts.needsYou })}
 					</p>
 					{asks.slice(0, SHOWN_ASKS).map(item => (
 						<p className="flex items-center gap-1.5 truncate text-sc-xs text-(--sc-text)" key={item.id}>
-							<Inbox aria-hidden className="size-3 shrink-0 text-(--sc-text-muted)" />
+							<Inbox aria-hidden className="size-(--sc-icon-sm) shrink-0 text-(--sc-text-muted)" />
 							<span className="truncate">{item.title}</span>
 						</p>
 					))}
 					{asks.length > SHOWN_ASKS && (
-						<p className="text-sc-xs text-(--sc-text-muted)">
+						<p className="text-sc-md text-(--sc-text-muted)">
 							{t("bots.hover.more", { count: asks.length - SHOWN_ASKS })}
 						</p>
 					)}

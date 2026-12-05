@@ -9,7 +9,7 @@
  * Each card self-gates its visibility, so the region collapses to zero height
  * on an idle session; the stack scrolls within a capped height so the composer
  * is never pushed off-screen, and gives way to a card waiting above the composer
- * (`--omp-dock-room`, ask-dock.tsx) down to nothing. Every card sits behind its own error
+ * (`--sc-dock-room`, ask-dock.tsx) down to nothing. Every card sits behind its own error
  * boundary: a card crash must never take down the composer.
  */
 
@@ -139,7 +139,7 @@ function WorkspaceDockContent() {
 							aria-valuemax={focusMaxHeight()}
 							aria-valuemin={FOCUS_MIN_HEIGHT}
 							aria-valuenow={focusHeight ?? defaultFocusHeight()}
-							className="mx-auto h-1.5 w-16 cursor-row-resize touch-none rounded-(--sc-radius-full) bg-(--sc-border) hover:bg-(--sc-border-strong) focus-visible:outline-2 focus-visible:outline-(--sc-accent)"
+							className="mx-auto h-1.5 w-16 cursor-row-resize touch-none rounded-(--sc-radius-full) bg-(--sc-line-strong) hover:bg-(--sc-line-strong) focus-visible:outline-2 focus-visible:outline-(--sc-accent)"
 							data-testid="workspace-dock-resize"
 							onKeyDown={onHandleKeyDown}
 							onPointerDown={onHandleDown}
@@ -158,9 +158,9 @@ function WorkspaceDockContent() {
 						ref={scrollerRef}
 						// The cap is inline: an arbitrary-value class cannot hold `calc(100dvh - 300px)` (the bare dash
 						// drops the declaration). While a card waits above the composer, the cards yield to it and to the
-						// transcript floor (`--omp-dock-room`, ask-dock.tsx).
+						// transcript floor (`--sc-dock-room`, ask-dock.tsx).
 						style={{
-							maxHeight: `min(${cap}, var(--omp-dock-room, 100dvh))`,
+							maxHeight: `min(${cap}, var(--sc-dock-room, 100dvh))`,
 						}}
 					>
 						{todo.mounted && (

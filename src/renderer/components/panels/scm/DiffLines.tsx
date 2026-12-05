@@ -281,7 +281,7 @@ export function DiffLines({
 			className="omp-pane-diff font-mono text-sc-xs leading-(--sc-leading-relaxed)"
 			data-highlighted={tokens ? "true" : undefined}
 			data-language={language}
-			style={{ "--omp-gutter-digits": gutterDigits } as CSSProperties}
+			style={{ "--sc-gutter-digits": gutterDigits } as CSSProperties}
 		>
 			<VirtualRows
 				estimate={20}
@@ -326,7 +326,7 @@ export function DiffLines({
 					}
 					if (row.kind === "note") {
 						return (
-							<div className="border-y border-(--sc-divider) bg-(--sc-code-bg) px-2 font-sans">
+							<div className="border-y border-(--sc-line) bg-(--sc-surface-elevated) px-2 font-sans">
 								<NoteCard note={row.note} />
 							</div>
 						);
@@ -335,7 +335,7 @@ export function DiffLines({
 						const anchor = { kind: "diff", path, lines: row.lines } as const;
 						const place = noteLabel(t, anchor);
 						return (
-							<div className="border-y border-(--sc-divider) bg-(--sc-code-bg) font-sans">
+							<div className="border-y border-(--sc-line) bg-(--sc-surface-elevated) font-sans">
 								<NoteEditor
 									initial={draftBody}
 									label={t("reviewNotes.newLabel", { place })}

@@ -206,7 +206,7 @@ function TabPanel({
 				</div>
 			)}
 			{children}
-			{footer && <p className="text-sc-xs text-(--sc-text-muted)">{footer}</p>}
+			{footer && <p className="text-sc-md text-(--sc-text-muted)">{footer}</p>}
 		</div>
 	);
 }
@@ -255,7 +255,7 @@ export function ResourceGate<T>({
 	);
 }
 
-const LIST = "divide-y divide-(--sc-divider) border-y border-(--sc-divider)";
+const LIST = "divide-y divide-(--sc-line) border-y border-(--sc-line)";
 
 // ============================================================================
 // Plugins tab
@@ -360,7 +360,7 @@ function PluginsTab({
 								const busy = busyKey === key;
 								return (
 									<ListRow
-										description={[p.version && `v${p.version}`, p.id && p.id !== p.name ? p.id : null]
+										secondary={[p.version && `v${p.version}`, p.id && p.id !== p.name ? p.id : null]
 											.filter(Boolean)
 											.join(" · ")}
 										key={key}
@@ -442,12 +442,7 @@ function MarketplacesTab({
 						<AddMarketplaceForm onAdded={resource.reload} ready={resource.ready} />
 						{marketplaces.length === 0 ? (
 							total === 0 ? (
-								<EmptyState
-									description={t("invPanel.marketplaces.emptyHint")}
-									icon={<Store />}
-									size="row"
-									title={t("invPanel.marketplaces.empty")}
-								/>
+								<EmptyState icon={<Store />} size="row" title={t("invPanel.marketplaces.empty")} />
 							) : (
 								<EmptyState icon={<Search />} size="sm" title={t("invPanel.noMatch")} />
 							)
@@ -481,7 +476,7 @@ function TemplateRow({ template }: { template: RpcPromptTemplateInfo }) {
 				<>
 					<Badge variant="muted">{template.source}</Badge>
 					{template.argumentHint && (
-						<code className="rounded-(--sc-radius-xs) bg-(--sc-surface-3) px-1.5 py-px font-mono text-sc-xs text-(--sc-text-secondary)">
+						<code className="rounded-(--sc-radius-xs) bg-(--sc-selected) px-1.5 py-px font-mono text-sc-xs text-(--sc-text-secondary)">
 							{template.argumentHint}
 						</code>
 					)}
@@ -517,12 +512,7 @@ function TemplatesTab({
 				{() =>
 					templates.length === 0 ? (
 						total === 0 ? (
-							<EmptyState
-								description={t("invPanel.templates.emptyHint")}
-								icon={<FileText />}
-								size="row"
-								title={t("invPanel.templates.empty")}
-							/>
+							<EmptyState icon={<FileText />} size="row" title={t("invPanel.templates.empty")} />
 						) : (
 							<EmptyState icon={<Search />} size="sm" title={t("invPanel.noMatch")} />
 						)

@@ -139,7 +139,7 @@ function DefinitionDetails({
 				<ChevronRight aria-hidden className="size-3 shrink-0 group-open/details:rotate-90" />
 				{t("agentHub.defs.inspect")}
 			</summary>
-			<dl className="mt-2 grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1 rounded-(--sc-radius-md) bg-(--sc-surface-1) px-3 py-2 text-sc-xs">
+			<dl className="mt-2 grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1 rounded-(--sc-radius-md) bg-(--sc-surface-sidebar) px-3 py-2 text-sc-xs">
 				{details.map(([label, value]) => (
 					<div className="contents" key={label}>
 						<dt className="text-(--sc-text-muted)">{label}</dt>
@@ -716,7 +716,7 @@ export function AgentDefinitions() {
 					title={t("agentHub.defs.empty")}
 				/>
 			) : (
-				<ul className="divide-y divide-(--sc-divider) border-y border-(--sc-divider)">
+				<ul className="divide-y divide-(--sc-line) border-y border-(--sc-line)">
 					{filtered.map(entry => (
 						<DefinitionRow
 							busy={rpc.busy || !rpc.ready}
@@ -756,13 +756,14 @@ export function AgentDefinitions() {
 			<ConfirmDialog
 				busy={deleteBusy}
 				confirmLabel={t("agentStudio.row.delete")}
-				message={deleting?.filePath ?? ""}
+				consequence={t("agentStudio.delete.warning")}
 				onCancel={() => setDeleting(null)}
 				onConfirm={() => void confirmDelete()}
 				open={deleting !== null}
 				title={t("agentStudio.delete.title", { name: deleting?.name ?? "" })}
-				warning={t("agentStudio.delete.warning")}
-			/>
+			>
+				{deleting?.filePath ?? ""}
+			</ConfirmDialog>
 		</div>
 	);
 }

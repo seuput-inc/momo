@@ -6,7 +6,7 @@
  * series and a focus ring. Every theme, `dark` and `light` (Momo Dark / Light)
  * included, is a compact palette (theme-palettes.ts) that theme-builder.ts
  * expands. The Momo pair is also spelled out in theme-dark.css /
- * theme-light.css as `--sc-*` primitives plus `--omp-*` aliases (tokens.css), so
+ * theme-light.css as role and transcript properties, so
  * the first paint needs no script; styles/tokens.test.ts keeps the two in sync.
  * Transcript and ANSI aliases in global.css follow these tokens in every palette.
  * applyThemeByName() writes the full token map as inline custom properties on
@@ -64,128 +64,7 @@ import {
 	solarizedLight,
 } from "./theme-palettes";
 
-/** Canonical token keys, in stylesheet order. Every theme defines all of them. */
-export const THEME_TOKEN_KEYS = [
-	"--omp-accent",
-	"--omp-accent-bright",
-	"--omp-accent-dim",
-	"--omp-accent-glow",
-	"--omp-border",
-	"--omp-border-accent",
-	"--omp-border-muted",
-	"--omp-border-strong",
-	"--omp-success",
-	"--omp-success-dim",
-	"--omp-error",
-	"--omp-error-dim",
-	"--omp-warning",
-	"--omp-warning-dim",
-	"--omp-info",
-	"--omp-attention",
-	"--omp-attention-dim",
-	"--omp-unread",
-	"--omp-working",
-	"--omp-info-dim",
-	"--omp-text",
-	"--omp-text-secondary",
-	"--omp-bg-primary",
-	"--omp-bg-secondary",
-	"--omp-bg-tertiary",
-	"--omp-bg-elevated",
-	"--omp-selected-bg",
-	"--omp-user-msg-bg",
-	"--omp-user-msg-border",
-	"--omp-custom-msg-bg",
-	"--omp-code-bg",
-	"--omp-tool-pending-bg",
-	"--omp-tool-error-bg",
-	"--omp-tool-output",
-	"--omp-tool-rail-running",
-	"--omp-tool-rail-done",
-	"--omp-tool-rail-error",
-	"--omp-md-heading",
-	"--omp-md-link",
-	"--omp-md-link-url",
-	"--omp-md-code",
-	"--omp-md-code-block",
-	"--omp-md-code-block-border",
-	"--omp-md-quote",
-	"--omp-md-quote-border",
-	"--omp-md-hr",
-	"--omp-md-list-bullet",
-	"--omp-diff-added",
-	"--omp-diff-added-bg",
-	"--omp-diff-removed",
-	"--omp-diff-removed-bg",
-	"--omp-diff-context",
-	"--omp-syntax-comment",
-	"--omp-syntax-keyword",
-	"--omp-syntax-function",
-	"--omp-syntax-variable",
-	"--omp-syntax-string",
-	"--omp-syntax-number",
-	"--omp-syntax-type",
-	"--omp-syntax-operator",
-	"--omp-syntax-punctuation",
-	"--omp-thinking-off",
-	"--omp-thinking-minimal",
-	"--omp-thinking-low",
-	"--omp-thinking-medium",
-	"--omp-thinking-high",
-	"--omp-thinking-xhigh",
-	"--omp-status-bg",
-	"--omp-status-model",
-	"--omp-status-path",
-	"--omp-status-git-clean",
-	"--omp-status-git-dirty",
-	"--omp-status-context",
-	"--omp-status-spend",
-	"--omp-status-subagents",
-	"--omp-status-muted",
-	"--omp-status-dim",
-	"--omp-status-text",
-	"--omp-muted",
-	"--omp-dim",
-	"--omp-link",
-	"--omp-custom-msg-label",
-	"--omp-input-bg",
-	"--omp-input-border",
-	"--omp-input-focus-border",
-	"--omp-input-glow",
-	"--omp-btn-primary-bg",
-	"--omp-btn-primary-text",
-	"--omp-btn-secondary-bg",
-	"--omp-btn-danger-bg",
-	"--omp-btn-danger-text",
-	"--omp-badge-bg",
-	"--omp-badge-text",
-	"--omp-badge-accent",
-	"--omp-overlay-bg",
-	"--omp-modal-bg",
-	"--omp-modal-border",
-	"--omp-toast-bg",
-	"--omp-toast-text",
-	"--omp-toast-border",
-	"--omp-progress-bg",
-	"--omp-progress-fill",
-	"--omp-sidebar-bg",
-	"--omp-sidebar-item-hover",
-	"--omp-sidebar-item-active",
-	"--omp-selection-bg",
-	"--omp-scrollbar-thumb",
-	"--omp-scrollbar-track",
-	"--omp-streaming-cursor",
-	"--omp-panel-bg",
-	"--omp-panel-border",
-	"--omp-panel-header",
-	"--omp-titlebar-bg",
-	"--omp-titlebar-text",
-	"--omp-shadow-sm",
-	"--omp-shadow-md",
-	"--omp-shadow-lg",
-] as const;
-
-export type ThemeTokenKey = (typeof THEME_TOKEN_KEYS)[number];
+export type ThemeTokenKey = keyof ReturnType<typeof buildTheme>["tokens"];
 export type ThemeTokens = Record<ThemeTokenKey, string>;
 
 /**
@@ -195,20 +74,20 @@ export type ThemeTokens = Record<ThemeTokenKey, string>;
  * not listed. `--sc-accent-fg` is picked for legibility (scTokensFor).
  */
 export const SC_TOKEN_SOURCES = {
-	"--sc-bg": "--omp-bg-primary",
-	"--sc-surface-1": "--omp-sidebar-bg",
-	"--sc-surface-2": "--omp-bg-secondary",
-	"--sc-surface-3": "--omp-bg-tertiary",
-	"--sc-elevated": "--omp-bg-elevated",
-	"--sc-field": "--omp-input-bg",
+	"--sc-surface-canvas": "--omp-bg-primary",
+	"--sc-surface-sidebar": "--omp-sidebar-bg",
+	"--sc-surface-elevated": "--omp-bg-secondary",
+	"--sc-surface-rail": "--omp-bg-tertiary",
+	"--sc-surface-popover": "--omp-bg-elevated",
+	"--sc-surface-input": "--omp-input-bg",
 	"--sc-overlay": "--omp-overlay-bg",
 	"--sc-text": "--omp-text",
 	"--sc-text-secondary": "--omp-text-secondary",
 	"--sc-text-muted": "--omp-muted",
 	"--sc-text-subtle": "--omp-dim",
-	"--sc-divider": "--omp-border-muted",
-	"--sc-border-subtle": "--omp-border",
-	"--sc-border": "--omp-border-strong",
+	"--sc-line-strong": "--omp-border-muted",
+	"--sc-line": "--omp-border",
+	"--sc-line-control": "--omp-border-strong",
 	"--sc-accent": "--omp-accent",
 	"--sc-accent-hover": "--omp-accent-bright",
 	"--sc-accent-fg": "--omp-btn-primary-text",
@@ -250,6 +129,7 @@ export interface ThemeDefinition {
 
 const dark = buildTheme(momoDark);
 const light = buildTheme(momoLight);
+export const THEME_TOKEN_KEYS = Object.keys(light.tokens) as ThemeTokenKey[];
 
 const customThemes = {
 	"github-light": buildTheme(githubLight),
@@ -454,12 +334,12 @@ export async function getPersistedThemeSelection(prefs?: Readonly<Record<string,
 }
 
 /**
- * Resolves one level of `var(--omp-…)` indirection for swatch previews.
+ * Resolves one custom property reference for a theme swatch, including imported palettes.
  * Values that are not a bare var() reference are returned unchanged.
  */
 export function resolveTokenColor(theme: ThemeDefinition, key: ThemeTokenKey): string {
 	const value = theme.tokens[key];
-	const match = /^var\((--omp-[a-z-]+)\)$/.exec(value);
+	const match = /^var\((--(?:omp|sc)-[a-z0-9-]+)\)$/.exec(value);
 	if (!match) return value;
 	return theme.tokens[match[1] as ThemeTokenKey] ?? value;
 }
@@ -504,8 +384,8 @@ export function scTokensFor(theme: ThemeDefinition): Record<ScTokenKey, string> 
 }
 
 /**
- * The custom properties a theme sets beyond THEME_TOKEN_KEYS: the terminal's ANSI 16 (`--omp-ansi-*`),
- * the chart series (`--omp-chart-1…6`), the focus ring (`--sc-focus-ring`) and the floating glass's opacity
+ * The custom properties a theme sets beyond THEME_TOKEN_KEYS: the terminal's ANSI 16 (`--sc-ansi-*`),
+ * the chart series (`--sc-chart-1…6`), the focus ring (`--sc-focus-ring`) and the floating glass's opacity
  * (`--sc-floating-mix`). global.css gives the first two defaults taken from the semantic tokens, so a
  * stylesheet-only first paint still reads.
  */
@@ -534,14 +414,14 @@ export function themeExtrasFor(theme: ThemeDefinition): Record<string, string> {
  * GUI semantic — do not approximate):
  * - thinkingText, toolTitle, userMessageText, customMessageText: the GUI has
  *   no dedicated foreground tokens for these surfaces.
- * - thinkingMax: the GUI thinking ramp ends at --omp-thinking-xhigh.
+ * - thinkingMax: the GUI thinking ramp ends at --sc-thinking-xhigh.
  * - bashMode, pythonMode: TUI REPL prompt-mode accents with no GUI counterpart.
  * - statusLineStaged / statusLineDirty / statusLineUntracked /
  *   statusLineOutput / statusLineCost: TUI status-line counters the GUI
  *   footer does not tokenize.
  * - "link": an undeclared colors key some theme files carry; it is not part
  *   of the TUI theme schema (ThemeColor), so its role is unverifiable.
- *   mdLink already covers --omp-md-link.
+ *   mdLink already covers --sc-md-link.
  */
 /**
  * TUI theme overlay may retint transcript internals only. Chrome tokens
@@ -549,40 +429,40 @@ export function themeExtrasFor(theme: ThemeDefinition): Record<string, string> {
  * named GUI theme so the app identity cannot be swapped by sidecar themes.
  */
 export const TRANSCRIPT_OVERLAY_VARS: Record<string, ThemeTokenKey> = {
-	userMessageBg: "--omp-user-msg-bg",
-	customMessageBg: "--omp-custom-msg-bg",
-	customMessageLabel: "--omp-custom-msg-label",
-	toolPendingBg: "--omp-tool-pending-bg",
-	toolErrorBg: "--omp-tool-error-bg",
-	toolOutput: "--omp-tool-output",
-	mdHeading: "--omp-md-heading",
-	mdLink: "--omp-md-link",
-	mdLinkUrl: "--omp-md-link-url",
-	mdCode: "--omp-md-code",
-	mdCodeBlock: "--omp-md-code-block",
-	mdCodeBlockBorder: "--omp-md-code-block-border",
-	mdQuote: "--omp-md-quote",
-	mdQuoteBorder: "--omp-md-quote-border",
-	mdHr: "--omp-md-hr",
-	mdListBullet: "--omp-md-list-bullet",
-	toolDiffAdded: "--omp-diff-added",
-	toolDiffRemoved: "--omp-diff-removed",
-	toolDiffContext: "--omp-diff-context",
-	syntaxComment: "--omp-syntax-comment",
-	syntaxKeyword: "--omp-syntax-keyword",
-	syntaxFunction: "--omp-syntax-function",
-	syntaxVariable: "--omp-syntax-variable",
-	syntaxString: "--omp-syntax-string",
-	syntaxNumber: "--omp-syntax-number",
-	syntaxType: "--omp-syntax-type",
-	syntaxOperator: "--omp-syntax-operator",
-	syntaxPunctuation: "--omp-syntax-punctuation",
-	thinkingOff: "--omp-thinking-off",
-	thinkingMinimal: "--omp-thinking-minimal",
-	thinkingLow: "--omp-thinking-low",
-	thinkingMedium: "--omp-thinking-medium",
-	thinkingHigh: "--omp-thinking-high",
-	thinkingXhigh: "--omp-thinking-xhigh",
+	userMessageBg: "--sc-user-msg-bg",
+	customMessageBg: "--sc-custom-msg-bg",
+	customMessageLabel: "--sc-custom-msg-label",
+	toolPendingBg: "--sc-tool-pending-bg",
+	toolErrorBg: "--sc-tool-error-bg",
+	toolOutput: "--sc-tool-output",
+	mdHeading: "--sc-md-heading",
+	mdLink: "--sc-md-link",
+	mdLinkUrl: "--sc-md-link-url",
+	mdCode: "--sc-md-code",
+	mdCodeBlock: "--sc-md-code-block",
+	mdCodeBlockBorder: "--sc-md-code-block-border",
+	mdQuote: "--sc-md-quote",
+	mdQuoteBorder: "--sc-md-quote-border",
+	mdHr: "--sc-md-hr",
+	mdListBullet: "--sc-md-list-bullet",
+	toolDiffAdded: "--sc-diff-added",
+	toolDiffRemoved: "--sc-diff-removed",
+	toolDiffContext: "--sc-diff-context",
+	syntaxComment: "--sc-syntax-comment",
+	syntaxKeyword: "--sc-syntax-keyword",
+	syntaxFunction: "--sc-syntax-function",
+	syntaxVariable: "--sc-syntax-variable",
+	syntaxString: "--sc-syntax-string",
+	syntaxNumber: "--sc-syntax-number",
+	syntaxType: "--sc-syntax-type",
+	syntaxOperator: "--sc-syntax-operator",
+	syntaxPunctuation: "--sc-syntax-punctuation",
+	thinkingOff: "--sc-thinking-off",
+	thinkingMinimal: "--sc-thinking-minimal",
+	thinkingLow: "--sc-thinking-low",
+	thinkingMedium: "--sc-thinking-medium",
+	thinkingHigh: "--sc-thinking-high",
+	thinkingXhigh: "--sc-thinking-xhigh",
 };
 
 const CHROME_OVERLAY_BLOCKLIST = new Set<ThemeTokenKey>([

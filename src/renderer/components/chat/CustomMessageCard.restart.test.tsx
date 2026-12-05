@@ -77,7 +77,7 @@ describe("an async-result row of a subagent a restart cut", () => {
 		expect(container.textContent).not.toContain("SYSTEM WARNING");
 		expect(container.textContent).not.toContain("353ms");
 		expect(container.textContent).not.toMatch(/failed|실패/i);
-		expect(container.innerHTML).not.toContain("--omp-error");
+		expect(container.innerHTML).not.toContain("--sc-danger");
 	});
 
 	it("falls back to the note's intent, then to nothing, for what it was doing", async () => {
@@ -110,7 +110,7 @@ describe("an async-result row of a subagent a restart cut", () => {
 		await mount(<CustomMessageCard message={plain} />);
 		expect(container.textContent).toContain("Background job failed");
 		expect(container.textContent).toContain("353ms");
-		expect(container.innerHTML).toContain("--omp-error");
+		expect(container.innerHTML).toContain("--sc-danger");
 		await act(async () => root.unmount());
 		container.remove();
 		const broken = delivery("<error>Provider stream error</error>\n<output>\nhalf a sentence\n</output>");

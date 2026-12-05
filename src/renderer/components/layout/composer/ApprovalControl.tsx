@@ -65,7 +65,7 @@ export function FullAccessConfirmDialog({ open, onClose }: { open: boolean; onCl
 	return (
 		<ConfirmDialog
 			confirmLabel={t("input.approval.yoloConfirmAction")}
-			message={t("input.approval.yoloConfirmBody")}
+			consequence={t("input.approval.yoloConfirmWarning")}
 			onCancel={onClose}
 			onConfirm={() => {
 				onClose();
@@ -73,7 +73,8 @@ export function FullAccessConfirmDialog({ open, onClose }: { open: boolean; onCl
 			}}
 			open={open}
 			title={t("input.approval.yoloConfirmTitle")}
-			warning={t("input.approval.yoloConfirmWarning")}
-		/>
+		>
+			{t("input.approval.yoloConfirmBody")}
+		</ConfirmDialog>
 	);
 }

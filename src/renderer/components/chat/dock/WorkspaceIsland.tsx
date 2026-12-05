@@ -71,7 +71,7 @@ export function WorkspaceIsland() {
 			aria-hidden={closing || undefined}
 			aria-label={t("dock.island.label")}
 			className={cx(
-				"flex min-w-0 flex-wrap items-center gap-1 rounded-(--sc-radius-full) border border-(--sc-border-subtle) bg-(--sc-elevated) p-0.5",
+				"flex min-w-0 flex-wrap items-center gap-1 rounded-(--sc-radius-full) border border-(--sc-line) bg-(--sc-surface-elevated) p-0.5",
 				closing ? "omp-fade-out" : "omp-fade-in",
 			)}
 			data-workspace-island

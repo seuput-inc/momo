@@ -35,7 +35,7 @@ export function OptionGroup({ label, icon, count, action, sticky, className, chi
 			<div
 				className={cx(
 					"flex min-h-6 items-center gap-1.5 px-2.5 pt-2 pb-1",
-					sticky && "sticky top-0 z-(--sc-z-raised) bg-(--sc-elevated)",
+					sticky && "sticky top-0 z-(--sc-z-raised) bg-(--sc-surface-popover)",
 				)}
 				data-option-group-header=""
 			>

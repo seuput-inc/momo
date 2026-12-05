@@ -221,7 +221,7 @@ export function NotesShelf({ onOpen }: { onOpen?: (note: ReviewNote) => void }) 
 	if (notes.length === 0) return null;
 	const message = reviewNotesMessage(t, notes);
 	return (
-		<section aria-label={t("reviewNotes.title")} className="border-b border-(--sc-divider)" data-notes-shelf>
+		<section aria-label={t("reviewNotes.title")} className="border-b border-(--sc-line)" data-notes-shelf>
 			<div className="flex min-w-0 items-center gap-1 px-3 py-1">
 				<DisclosureButton
 					className="flex min-w-0 flex-1 items-center gap-1.5 text-left text-sc-xs text-(--sc-text-muted)"
@@ -278,7 +278,7 @@ export function NotesShelf({ onOpen }: { onOpen?: (note: ReviewNote) => void }) 
 			</Collapse>
 			<ConfirmDialog
 				confirmLabel={t("reviewNotes.clearConfirm")}
-				message={t("reviewNotes.clearBody", { count: notes.length })}
+				consequence={t("reviewNotes.clearBody", { count: notes.length })}
 				onCancel={() => setClearing(false)}
 				onConfirm={() => {
 					setClearing(false);

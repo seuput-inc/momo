@@ -23,19 +23,19 @@ export const CHAT_WAVE_VISUAL_HTML = `<!doctype html>
   .top { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
   .title { font-size: 13px; font-weight: 600; letter-spacing: -0.01em; color: var(--sc-text); }
   .sub { font-size: 11px; color: var(--sc-text-muted); margin-top: 2px; }
-  .tabs { display: inline-flex; gap: 4px; padding: 2px; border-radius: 7px; border: 1px solid var(--sc-divider); background: var(--sc-code-bg); }
+  .tabs { display: inline-flex; gap: 4px; padding: 2px; border-radius: 7px; border: 1px solid var(--sc-line); background: var(--sc-surface-elevated); }
   .tab {
     border: 0; background: transparent; color: var(--sc-text-muted); font: 500 11px/1 var(--sc-font-sans);
     padding: 5px 8px; border-radius: 5px; cursor: pointer;
   }
   .tab[aria-pressed="true"] {
-    background: var(--sc-elevated); color: var(--sc-text);
+    background: var(--sc-surface-popover); color: var(--sc-text);
     box-shadow: 0 1px 2px rgba(0,0,0,0.14);
   }
   .kpis { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
   .kpi {
     padding: 9px 11px; border-radius: 8px;
-    border: 1px solid var(--sc-divider); background: var(--sc-code-bg);
+    border: 1px solid var(--sc-line); background: var(--sc-surface-elevated);
   }
   .kpi-label { font-size: 11px; color: var(--sc-text-muted); }
   .kpi-val { font: 600 17px/1.25 var(--sc-font-mono); color: var(--sc-text); margin-top: 2px; }
@@ -44,7 +44,7 @@ export const CHAT_WAVE_VISUAL_HTML = `<!doctype html>
   .kpi-note { font-size: 10.5px; color: var(--sc-text-subtle); margin-top: 2px; }
   .chart {
     padding: 11px 12px; border-radius: 8px;
-    border: 1px solid var(--sc-divider); background: var(--sc-code-bg);
+    border: 1px solid var(--sc-line); background: var(--sc-surface-elevated);
     display: flex; flex-direction: column; gap: 8px;
   }
   .chart-head { display: flex; justify-content: space-between; align-items: center; font-size: 11px; color: var(--sc-text-muted); }
@@ -53,7 +53,7 @@ export const CHAT_WAVE_VISUAL_HTML = `<!doctype html>
   .row { display: grid; grid-template-columns: 164px minmax(0, 1fr) 44px; align-items: center; gap: 10px; font-size: 11.5px; }
   .row-name { color: var(--sc-text-secondary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .bars { display: flex; flex-direction: column; gap: 3px; }
-  .track { height: 6px; border-radius: 99px; background: var(--sc-surface-2); overflow: hidden; }
+  .track { height: 6px; border-radius: 99px; background: var(--sc-surface-elevated); overflow: hidden; }
   .fill-before { height: 100%; border-radius: 99px; background: var(--sc-text-subtle); opacity: 0.45; }
   .fill-after { height: 100%; border-radius: 99px; background: var(--chart-1, var(--sc-accent)); }
   .fill-after.g { background: var(--chart-2, var(--sc-success)); }

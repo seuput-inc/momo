@@ -121,7 +121,7 @@ export function ContextBreakdown({ refreshKey = 0 }: { refreshKey?: number }) {
 					<li className="col-span-4 grid grid-cols-subgrid items-center" key={row.key}>
 						<span
 							aria-hidden
-							className="size-2.5 rounded-(--sc-radius-xs) border border-(--sc-border-subtle)"
+							className="size-2.5 rounded-(--sc-radius-xs) border border-(--sc-line)"
 							style={{ backgroundColor: row.color }}
 						/>
 						<span className="truncate text-(--sc-text-secondary)">{t(`contextInspector.cat.${row.key}`)}</span>
@@ -133,7 +133,7 @@ export function ContextBreakdown({ refreshKey = 0 }: { refreshKey?: number }) {
 				))}
 			</ul>
 			<div className="flex flex-wrap items-center justify-between gap-2">
-				<p className="text-sc-xs text-(--sc-text-muted)">
+				<p className="text-sc-md text-(--sc-text-muted)">
 					{report.anchored ? t("contextReport.anchored") : t("contextReport.estimated")}
 				</p>
 				<Button icon={<ScanSearch />} onClick={() => setInspecting(true)} size="sm">

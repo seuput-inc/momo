@@ -73,7 +73,7 @@ describe("theme registry", () => {
 
 	it("keeps purple off the Momo keyword, model and custom-label roles", () => {
 		for (const name of ["dark", "light"] as const) {
-			for (const key of ["--omp-syntax-keyword", "--omp-status-model", "--omp-custom-msg-label"] as const) {
+			for (const key of ["--sc-syntax-keyword", "--sc-status-model", "--sc-custom-msg-label"] as const) {
 				const h = hue(THEMES[name].tokens[key]);
 				expect(h < 260 || h > 320, `${name} ${key} hue ${h}`).toBe(true);
 			}

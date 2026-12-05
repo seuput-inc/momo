@@ -131,7 +131,7 @@ const BUSY_PROBE_MS = 4000;
 
 /**
  * xterm's palette for the page's theme: the surface, the text, the selection and the theme's own ANSI 16
- * (`--omp-ansi-*`), under the colors imported on this device (terminal-appearance.ts).
+ * (`--sc-ansi-*`), under the colors imported on this device (terminal-appearance.ts).
  */
 export function terminalTheme(element: HTMLElement): ITheme {
 	return withPalette(appTerminalTheme(element), terminalPalette());
@@ -141,7 +141,7 @@ function appTerminalTheme(element: HTMLElement): ITheme {
 	const style = getComputedStyle(element);
 	const read = (name: string) => style.getPropertyValue(name).trim();
 	const color = (name: string) => read(`--sc-${name}`);
-	const ansi = (name: string) => read(`--omp-ansi-${name}`);
+	const ansi = (name: string) => read(`--sc-ansi-${name}`);
 	return {
 		background: color("surface-1"),
 		foreground: color("text"),
@@ -1222,8 +1222,8 @@ export function TerminalSet({ tabId, scratch = false }: { tabId: string; scratch
 			<div
 				className={cx(
 					"absolute flex min-h-0 min-w-0 flex-col",
-					edge === "left" && "border-l border-(--sc-divider)",
-					edge === "top" && "border-t border-(--sc-divider)",
+					edge === "left" && "border-l border-(--sc-line)",
+					edge === "top" && "border-t border-(--sc-line)",
 				)}
 				style={{ left: `${left}%`, top: `${top}%`, width: `${width}%`, height: `${height}%` }}
 				data-pane-focus={split && focused ? "" : undefined}
@@ -1257,10 +1257,10 @@ export function TerminalSet({ tabId, scratch = false }: { tabId: string; scratch
 	};
 	const closingSession = closing ? sessions[closing.index] : undefined;
 	return (
-		<div className="flex min-h-0 min-w-0 flex-1 flex-col bg-(--sc-surface-1)">
+		<div className="flex min-h-0 min-w-0 flex-1 flex-col bg-(--sc-surface-sidebar)">
 			<div
 				className={cx(
-					"flex min-h-(--sc-space-10) min-w-0 shrink-0 items-center border-b border-(--sc-divider) px-3 py-2",
+					"flex min-h-(--sc-space-10) min-w-0 shrink-0 items-center border-b border-(--sc-line) px-3 py-2",
 					touch ? "gap-2.5 [--hit-gap-x:10px]" : "gap-1",
 					// A phone's row of touch-sized buttons leaves the tabs no room: they take a row of their own.
 					compact && "flex-wrap",
@@ -1453,7 +1453,7 @@ export function TerminalSet({ tabId, scratch = false }: { tabId: string; scratch
 			{active?.exited && (
 				<div
 					role="status"
-					className="flex min-w-0 shrink-0 items-start justify-between gap-2 border-t border-(--sc-border) px-3 py-2 text-sc-xs text-(--sc-text-muted)"
+					className="flex min-w-0 shrink-0 items-start justify-between gap-2 border-t border-(--sc-line-strong) px-3 py-2 text-sc-xs text-(--sc-text-muted)"
 				>
 					<span className="min-w-0 flex-1 break-words">
 						{active.error || t("panel.terminal.exited", { code: active.exitCode ?? "—" })}
@@ -1471,7 +1471,7 @@ export function TerminalSet({ tabId, scratch = false }: { tabId: string; scratch
 			)}
 			<ConfirmDialog
 				confirmLabel={t("panel.terminal.closeRunning.confirm")}
-				message={t("panel.terminal.closeRunning.message", {
+				consequence={t("panel.terminal.closeRunning.message", {
 					name: closing ? (labels[closing.index] ?? "") : "",
 				})}
 				onCancel={() => setClosing(null)}

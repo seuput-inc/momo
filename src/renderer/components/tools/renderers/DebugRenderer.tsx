@@ -144,17 +144,17 @@ export function DebugRenderer({ args, result, isError, isPartial, partialResult 
 	return (
 		<div className="flex flex-col gap-1.5">
 			<div className="flex items-center gap-1.5 font-mono text-omp-sm">
-				<Bug size={12} className="shrink-0 text-[var(--omp-warning)]" />
-				<span className="font-semibold text-[var(--omp-text)]">{action}</span>
+				<Bug className="size-(--sc-icon-sm) shrink-0 text-[var(--sc-warning)]" />
+				<span className="font-semibold text-[var(--sc-text)]">{action}</span>
 				{typeof args.program === "string" && (
-					<span className="min-w-0 flex-1 truncate text-[var(--omp-dim)]">{args.program}</span>
+					<span className="min-w-0 flex-1 truncate text-[var(--sc-text-subtle)]">{args.program}</span>
 				)}
 			</div>
 
 			{snapshot && (
-				<div className="rounded bg-[var(--omp-code-bg)] px-2 py-1 font-mono text-omp-sm leading-[1.6]">
+				<div className="rounded bg-[var(--sc-surface-elevated)] px-2 py-1 font-mono text-omp-sm leading-[1.6]">
 					{snapshotLines(snapshot).map(line => (
-						<div key={line} className="truncate text-[var(--omp-tool-output)]" title={line}>
+						<div key={line} className="truncate text-[var(--sc-tool-output)]" title={line}>
 							{line}
 						</div>
 					))}
@@ -162,13 +162,13 @@ export function DebugRenderer({ args, result, isError, isPartial, partialResult 
 			)}
 
 			{frames.length > 0 && (
-				<div className="max-h-48 overflow-auto rounded bg-[var(--omp-code-bg)] px-2 py-1 font-mono text-omp-sm leading-[1.6]">
+				<div className="max-h-48 overflow-auto rounded bg-[var(--sc-surface-elevated)] px-2 py-1 font-mono text-omp-sm leading-[1.6]">
 					{frames.map((f, i) => (
-						<div key={i} className="flex gap-2 transition-colors hover:bg-[var(--omp-selected-bg)]/50">
-							<span className="w-5 shrink-0 text-right tabular-nums text-[var(--omp-dim)]">{i}</span>
-							<span className="min-w-0 flex-1 truncate text-[var(--omp-syntax-function)]">{f.name}</span>
+						<div key={i} className="flex gap-2 transition-colors hover:bg-[var(--sc-selected)]/50">
+							<span className="w-5 shrink-0 text-right tabular-nums text-[var(--sc-text-subtle)]">{i}</span>
+							<span className="min-w-0 flex-1 truncate text-[var(--sc-syntax-function)]">{f.name}</span>
 							{f.file && (
-								<span className="shrink-0 truncate text-[var(--omp-status-path)]">
+								<span className="shrink-0 truncate text-[var(--sc-status-path)]">
 									{f.file}
 									{f.line != null ? `:${f.line}` : ""}
 								</span>
@@ -179,12 +179,12 @@ export function DebugRenderer({ args, result, isError, isPartial, partialResult 
 			)}
 
 			{evaluation && typeof evaluation.result === "string" && (
-				<div className="flex gap-2 rounded bg-[var(--omp-code-bg)] px-2 py-1 font-mono text-omp-sm leading-[1.6]">
-					<span className="min-w-0 flex-1 truncate text-[var(--omp-tool-output)]" title={evaluation.result}>
+				<div className="flex gap-2 rounded bg-[var(--sc-surface-elevated)] px-2 py-1 font-mono text-omp-sm leading-[1.6]">
+					<span className="min-w-0 flex-1 truncate text-[var(--sc-tool-output)]" title={evaluation.result}>
 						= {evaluation.result}
 					</span>
 					{typeof evaluation.type === "string" && (
-						<span className="shrink-0 text-omp-xs text-[var(--omp-dim)]">{evaluation.type}</span>
+						<span className="shrink-0 text-omp-xs text-[var(--sc-text-subtle)]">{evaluation.type}</span>
 					)}
 				</div>
 			)}
@@ -192,22 +192,24 @@ export function DebugRenderer({ args, result, isError, isPartial, partialResult 
 			{variables.length > 0 && (
 				<div>
 					<DisclosureButton
-						chevronClassName="size-[11px]"
-						className="gap-1 text-omp-xs font-semibold uppercase tracking-wider text-[var(--omp-dim)] transition-colors hover:text-[var(--omp-text)]"
+						chevronClassName="size-(--sc-icon-sm)"
+						className="gap-1 text-omp-xs font-semibold uppercase tracking-wider text-[var(--sc-text-subtle)] transition-colors hover:text-[var(--sc-text)]"
 						onToggle={() => setVarsOpen(v => !v)}
 						open={varsOpen}
 					>
 						{t("tools.debug.variables")}
 					</DisclosureButton>
 					{varsOpen && (
-						<div className="mt-0.5 max-h-40 overflow-auto rounded bg-[var(--omp-code-bg)] px-2 py-1 font-mono text-omp-sm leading-[1.6]">
+						<div className="mt-0.5 max-h-40 overflow-auto rounded bg-[var(--sc-surface-elevated)] px-2 py-1 font-mono text-omp-sm leading-[1.6]">
 							{variables.map(row => (
 								<div key={row.name} className="flex gap-2">
-									<span className="shrink-0 text-[var(--omp-syntax-variable)]">{row.name}</span>
-									<span className="min-w-0 flex-1 truncate text-[var(--omp-muted)]" title={row.value}>
+									<span className="shrink-0 text-[var(--sc-syntax-variable)]">{row.name}</span>
+									<span className="min-w-0 flex-1 truncate text-[var(--sc-text-muted)]" title={row.value}>
 										{row.value}
 									</span>
-									{row.type && <span className="shrink-0 text-omp-xs text-[var(--omp-dim)]">{row.type}</span>}
+									{row.type && (
+										<span className="shrink-0 text-omp-xs text-[var(--sc-text-subtle)]">{row.type}</span>
+									)}
 								</div>
 							))}
 						</div>
@@ -216,19 +218,19 @@ export function DebugRenderer({ args, result, isError, isPartial, partialResult 
 			)}
 
 			{breakpoints.length > 0 && (
-				<div className="max-h-32 overflow-auto rounded bg-[var(--omp-code-bg)] px-2 py-1 font-mono text-omp-sm leading-[1.6]">
+				<div className="max-h-32 overflow-auto rounded bg-[var(--sc-surface-elevated)] px-2 py-1 font-mono text-omp-sm leading-[1.6]">
 					{breakpoints.map((bp, i) => (
 						<div key={i} className="flex gap-2">
 							<span
 								className="h-1.5 w-1.5 mt-1.5 shrink-0 rounded-full"
-								style={{ background: bp.verified ? "var(--omp-success)" : "var(--omp-warning)" }}
+								style={{ background: bp.verified ? "var(--sc-success)" : "var(--sc-warning)" }}
 							/>
-							<span className="text-[var(--omp-text)]">{t("tools.debug.line", { line: bp.line ?? "?" })}</span>
-							<span className="text-[var(--omp-dim)]">
+							<span className="text-[var(--sc-text)]">{t("tools.debug.line", { line: bp.line ?? "?" })}</span>
+							<span className="text-[var(--sc-text-subtle)]">
 								{bp.verified ? t("tools.debug.verified") : t("tools.debug.pending")}
 							</span>
 							{bp.condition && (
-								<span className="truncate text-[var(--omp-muted)]">
+								<span className="truncate text-[var(--sc-text-muted)]">
 									{t("tools.debug.condition", { condition: bp.condition })}
 								</span>
 							)}

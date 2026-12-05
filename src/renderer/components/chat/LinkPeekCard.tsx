@@ -41,7 +41,7 @@ function WebPeek({ url }: { url: string }) {
 		<div className="omp-link-peek-card" data-link-peek="web">
 			<div className="omp-link-peek-header">
 				<span aria-hidden className="omp-link-peek-favicon">
-					<Globe className="size-3" />
+					<Globe className="size-(--sc-icon-sm)" />
 				</span>
 				<span className="min-w-0 truncate font-medium text-(--sc-text-secondary)">{siteLabel}</span>
 				{showDistinctHost ? (
@@ -68,7 +68,7 @@ function WebPeek({ url }: { url: string }) {
 			)}
 			<div className="omp-link-peek-footer">
 				<span className="min-w-0 truncate font-mono text-sc-2xs text-(--sc-text-subtle)">{displayUrl}</span>
-				<ExternalLink aria-hidden className="ms-auto size-3 shrink-0 text-(--sc-text-subtle)" />
+				<ExternalLink aria-hidden className="ms-auto size-(--sc-icon-sm) shrink-0 text-(--sc-text-subtle)" />
 			</div>
 		</div>
 	);
@@ -106,7 +106,7 @@ function GithubPeek({ link, href }: { link: GithubItemLink; href: string }) {
 		<div className="omp-link-peek-card" data-link-peek="github">
 			<div className="omp-link-peek-header">
 				<span aria-hidden className={cx("omp-link-peek-favicon", tone)}>
-					<Icon className="size-3" />
+					<Icon className="size-(--sc-icon-sm)" />
 				</span>
 				<span className="min-w-0 truncate text-(--sc-text-secondary)">
 					{link.host ? `${link.host}/` : ""}
@@ -140,7 +140,7 @@ function GithubPeek({ link, href }: { link: GithubItemLink; href: string }) {
 							</>
 						) : null}
 						<span className="ms-auto inline-flex shrink-0 items-center gap-1 tabular-nums">
-							<MessageSquare aria-hidden className="size-3 text-(--sc-text-subtle)" />
+							<MessageSquare aria-hidden className="size-(--sc-icon-sm) text-(--sc-text-subtle)" />
 							{t("linkPeek.comments", { count: item.comments })}
 						</span>
 					</div>

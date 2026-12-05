@@ -49,10 +49,8 @@ import {
 	ErrorDetail,
 	IconButton,
 	SectionLabel,
-	SettingInfo,
 	SkeletonRows,
 	Spinner,
-	splitDescription,
 	type TabItem,
 	Tabs,
 } from "../common";
@@ -316,7 +314,6 @@ function ListFrame({ tabId, rpc, query, visible, actions, emptyAction, children 
 	const empty = loaded && total === 0;
 	const countText =
 		loaded && !empty && trimmed ? t(`extPanel.countFiltered.${tabId}`, { shown: visible, total }) : null;
-	const caption = splitDescription(t(`settings.extensions.${tabId}.description`));
 	const retry = (
 		<Button
 			disabled={!rpc.ready}
@@ -352,17 +349,7 @@ function ListFrame({ tabId, rpc, query, visible, actions, emptyAction, children 
 	return (
 		<div className="flex flex-col gap-2">
 			<div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-				{/* The tab's one-line explanation (behind an info glyph when long) leads; the actions and refresh sit at the right. */}
-				<div className="flex min-w-0 flex-1 basis-60 flex-wrap items-center gap-x-1.5 text-sc-xs text-(--sc-text-muted)">
-					{caption.inline && <span className="min-w-0">{caption.inline}</span>}
-					{caption.tip && <SettingInfo text={caption.tip} />}
-					{countText && (
-						<>
-							{caption.inline && <span aria-hidden>·</span>}
-							<span className="tabular-nums">{countText}</span>
-						</>
-					)}
-				</div>
+				{countText && <span className="text-sc-xs tabular-nums text-(--sc-text-muted)">{countText}</span>}
 				<div className="ml-auto flex shrink-0 items-center gap-2">
 					{empty && emptyAction ? null : actions}
 					<IconButton
@@ -381,7 +368,7 @@ function ListFrame({ tabId, rpc, query, visible, actions, emptyAction, children 
 				</Banner>
 			)}
 			{body}
-			<p className="text-sc-xs text-(--sc-text-muted)">{t(`extPanel.footer.${tabId}`)}</p>
+			<p className="text-sc-md text-(--sc-text-muted)">{t(`extPanel.footer.${tabId}`)}</p>
 		</div>
 	);
 }
@@ -393,7 +380,7 @@ function RowGroup({ label, count, children }: { label: ReactNode; count: number;
 			<SectionLabel className="pb-1" count={count}>
 				{label}
 			</SectionLabel>
-			<div className="divide-y divide-(--sc-divider) border-y border-(--sc-divider)">{children}</div>
+			<div className="divide-y divide-(--sc-line) border-y border-(--sc-line)">{children}</div>
 		</section>
 	);
 }
@@ -740,7 +727,7 @@ function McpTab({ rpc, query }: { rpc: LazyRpc<RpcMcpServerInfo[]>; query: strin
 				tabId="mcp"
 				visible={visible.length}
 			>
-				<div className="divide-y divide-(--sc-divider) border-y border-(--sc-divider)">
+				<div className="divide-y divide-(--sc-line) border-y border-(--sc-line)">
 					{visible.map(server => (
 						<McpServerCard
 							busy={mutation.busyKey === server.name}
@@ -769,7 +756,7 @@ function McpTab({ rpc, query }: { rpc: LazyRpc<RpcMcpServerInfo[]>; query: strin
 			/>
 			<ConfirmDialog
 				confirmLabel={t("extPanel.action.remove")}
-				message={confirmRemoveFor ? t("extPanel.mcp.removeConfirm", { name: confirmRemoveFor.name }) : ""}
+				consequence={confirmRemoveFor ? t("extPanel.mcp.removeConfirm", { name: confirmRemoveFor.name }) : ""}
 				onCancel={() => setConfirmRemoveFor(null)}
 				onConfirm={handleConfirmRemove}
 				open={confirmRemoveFor !== null}
@@ -794,7 +781,7 @@ function CommandRow({ command }: { command: AvailableCommand }) {
 						</span>
 					)}
 					{command.input?.hint && (
-						<code className="rounded-(--sc-radius-xs) bg-(--sc-surface-3) px-1.5 py-px font-mono text-sc-xs text-(--sc-text-secondary)">
+						<code className="rounded-(--sc-radius-xs) bg-(--sc-selected) px-1.5 py-px font-mono text-sc-xs text-(--sc-text-secondary)">
 							{command.input.hint}
 						</code>
 					)}

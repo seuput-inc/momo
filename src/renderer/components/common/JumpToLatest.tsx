@@ -26,7 +26,7 @@ export function JumpToLatest({ pinned, className, type, ...rest }: JumpToLatestP
 			aria-label={label}
 			data-jump-to-latest
 			className={cx(
-				"omp-floating absolute left-1/2 flex h-9 -translate-x-1/2 items-center gap-2 rounded-full border border-[var(--omp-border)] px-4 text-omp-md font-medium text-[var(--omp-text)] transition-[opacity,translate,background-color] hover:bg-(--sc-elevated)",
+				"omp-floating absolute left-1/2 flex h-9 -translate-x-1/2 items-center gap-2 rounded-full border border-[var(--sc-line)] px-4 text-omp-md font-medium text-[var(--sc-text)] transition-[opacity,translate,background-color] hover:bg-(--sc-surface-popover)",
 				// Arrives decelerating, leaves one step shorter and accelerating (it is already at the edge: nothing to see).
 				pinned
 					? "pointer-events-none translate-y-12 opacity-0 duration-(--sc-duration-instant) ease-(--sc-ease-exit)"
@@ -37,7 +37,7 @@ export function JumpToLatest({ pinned, className, type, ...rest }: JumpToLatestP
 			type={type ?? "button"}
 			{...rest}
 		>
-			<ArrowDown aria-hidden size={14} />
+			<ArrowDown aria-hidden className="size-(--sc-icon-sm)" />
 			<span className="omp-jump-label">{label}</span>
 		</button>
 	);

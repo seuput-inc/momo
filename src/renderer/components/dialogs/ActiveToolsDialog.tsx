@@ -82,7 +82,7 @@ export function ActiveToolsDialog() {
 									<SectionLabel className="mb-1.5" count={group.tools.length}>
 										{t(`activeTools.source.${group.source}`)}
 									</SectionLabel>
-									<div className="divide-y divide-(--sc-divider)">
+									<div className="divide-y divide-(--sc-line)">
 										{group.tools.map(tool => (
 											<div className="px-3 py-1.5" key={`${group.source}:${tool.name}`}>
 												<div className="font-mono text-sc-sm font-medium text-(--sc-text)">{tool.name}</div>

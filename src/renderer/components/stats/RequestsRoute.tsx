@@ -25,12 +25,14 @@ function RequestDetailSheet({ row, onClose }: { row: RequestRow | null; onClose:
 	if (row && row !== shown) setShown(row);
 	return (
 		<Sheet
-			description={shown ? new Date(shown.timestamp).toLocaleString(uiLocale()) : undefined}
 			onClose={onClose}
 			open={row !== null}
 			size="lg"
 			title={shown ? compactModelText(compactModelLabel({ provider: shown.provider, id: shown.model })) : ""}
 		>
+			<div className="mb-2 text-sc-sm text-(--sc-text-muted)">
+				{shown ? new Date(shown.timestamp).toLocaleString(uiLocale()) : undefined}
+			</div>
 			{shown && <RequestDetailBody row={shown} />}
 		</Sheet>
 	);
@@ -104,7 +106,7 @@ function RequestDetailBody({ row }: { row: RequestRow }) {
 					<span className="text-sc-xs text-(--sc-text-subtle)">{t("stats.requests.loadingDetail")}</span>
 				</div>
 			) : error ? (
-				<div className="text-sc-xs text-(--sc-danger)" role="alert">
+				<div className="text-sc-md text-(--sc-danger)" role="alert">
 					{inlineFailure(error, t("stats.requests.detailFailed")).message}
 					<ErrorDetail className="mt-0.5" error={error} />
 				</div>
@@ -223,7 +225,7 @@ export function RequestsRoute({ range }: { range: StatsRange }) {
 				<div className="flex items-center gap-1.5">
 					<Button
 						disabled={page === 0 || isLoading}
-						icon={<ChevronLeft size={11} />}
+						icon={<ChevronLeft className="size-(--sc-icon-sm)" />}
 						onClick={() => {
 							setSelected(null);
 							setCursors(previous => previous.slice(0, -1));
@@ -245,7 +247,7 @@ export function RequestsRoute({ range }: { range: StatsRange }) {
 							}
 						}}
 						size="sm"
-						trailingIcon={<ChevronRight size={11} />}
+						trailingIcon={<ChevronRight className="size-(--sc-icon-sm)" />}
 						variant="ghost"
 					>
 						{t("stats.requests.next")}

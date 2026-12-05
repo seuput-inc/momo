@@ -111,7 +111,7 @@ function Row({
 	return (
 		<div className="group/bot-card flex min-w-0 flex-col py-0.5 text-sc-sm" data-bot-card={kind}>
 			<div className="flex min-h-7 min-w-0 items-center gap-1.5 text-(--sc-text-muted)">
-				<span className="flex size-4 shrink-0 items-center justify-center [&_svg]:size-3.5">{icon}</span>
+				<span className="flex size-4 shrink-0 items-center justify-center [&_svg]:size-(--sc-icon-sm)">{icon}</span>
 				<span className="flex min-w-0 flex-1 items-center gap-1.5">{children}</span>
 				<HideButton kind={kind} />
 			</div>
@@ -137,7 +137,7 @@ function ItemChip({ bot, number, title, status }: { bot?: Bot; number: number; t
 		<Chip
 			className="max-w-64 shrink"
 			data-bot-card-item={number}
-			icon={shown ? <ItemStatusIcon status={shown} /> : <ListTodo aria-hidden className="size-3.5" />}
+			icon={shown ? <ItemStatusIcon status={shown} /> : <ListTodo aria-hidden className="size-(--sc-icon-sm)" />}
 			onClick={bot && number > 0 ? () => showBotItemInPanel(bot, item?.id ?? number) : undefined}
 			tooltip={shown ? `${label}, ${statusName(shown, t)}` : label}
 		>
@@ -211,14 +211,14 @@ export function ItemNote({ message }: { message: AgentMessage }) {
 	if (changes.length === 0) return null;
 	const shown = all ? changes : changes.slice(0, CHANGES_SHOWN);
 	return (
-		<div className="flex flex-col ps-(--omp-editorial-inset) pe-(--omp-editorial-edge)" data-bot-item-note>
+		<div className="flex flex-col ps-(--sc-editorial-inset) pe-(--sc-editorial-edge)" data-bot-item-note>
 			{shown.map(change => {
 				const { line, words } = saidParts(change.said, t);
 				return (
 					<Row
 						below={
 							words ? (
-								<div className="ms-5.5 line-clamp-4 border-s-2 border-(--sc-border-subtle) ps-2 text-(--sc-text-secondary)">
+								<div className="ms-5.5 line-clamp-4 border-s-2 border-(--sc-line) ps-2 text-(--sc-text-secondary)">
 									<MarkdownRenderer content={words} userText />
 								</div>
 							) : null
@@ -271,7 +271,7 @@ function ItemToolCard({ args, result }: { args: Record<string, unknown>; result:
 		<Row
 			below={
 				action === "comment" && text(args.text) ? (
-					<div className="ms-5.5 line-clamp-4 border-s-2 border-(--sc-border-subtle) ps-2 text-(--sc-text-secondary)">
+					<div className="ms-5.5 line-clamp-4 border-s-2 border-(--sc-line) ps-2 text-(--sc-text-secondary)">
 						<MarkdownRenderer content={text(args.text)} />
 					</div>
 				) : null
@@ -373,7 +373,7 @@ function RequestCard({
 				<>
 					{why && <p className="ms-5.5 text-sc-xs text-(--sc-danger)">{why}</p>}
 					{open && (
-						<div className="ms-5.5 border-s-2 border-(--sc-border-subtle) ps-2 text-(--sc-text-secondary)">
+						<div className="ms-5.5 border-s-2 border-(--sc-line) ps-2 text-(--sc-text-secondary)">
 							<MarkdownRenderer content={text(report ? args.text : args.message)} />
 						</div>
 					)}
@@ -488,8 +488,8 @@ function ToolAddedCard({ args, result }: { args: Record<string, unknown>; result
 				}
 				trailing={<HideButton kind="toolsAdded" />}
 				avatar={
-					<span className="flex size-7 items-center justify-center rounded-(--sc-radius-md) border border-(--sc-border-subtle) bg-(--sc-elevated) text-(--sc-text-muted)">
-						<Wrench aria-hidden className="size-3.5" />
+					<span className="flex size-7 items-center justify-center rounded-(--sc-radius-md) border border-(--sc-line) bg-(--sc-surface-popover) text-(--sc-text-muted)">
+						<Wrench aria-hidden className="size-(--sc-icon-sm)" />
 					</span>
 				}
 				status={
@@ -522,7 +522,7 @@ export function BotToolCard({
 	switch (kind) {
 		case "itemNotes":
 			return (
-				<div className="ps-(--omp-editorial-inset) pe-(--omp-editorial-edge)">
+				<div className="ps-(--sc-editorial-inset) pe-(--sc-editorial-edge)">
 					<ItemToolCard args={args} result={result} />
 				</div>
 			);
@@ -545,7 +545,7 @@ export function QuietReply({ text: words }: { text: string }) {
 	const [open, setOpen] = useState(false);
 	const body = words.replace(/\n?[^\n]*NO_REPLY[^\n]*\s*$/, "").trim();
 	return (
-		<div className="ps-(--omp-editorial-inset) pe-(--omp-editorial-edge)" data-bot-quiet-reply>
+		<div className="ps-(--sc-editorial-inset) pe-(--sc-editorial-edge)" data-bot-quiet-reply>
 			<Row icon={<Moon />} kind="quietRuns">
 				{body ? (
 					<DisclosureButton className="min-w-0" inline onToggle={() => setOpen(!open)} open={open}>
@@ -556,7 +556,7 @@ export function QuietReply({ text: words }: { text: string }) {
 				)}
 			</Row>
 			{open && body && (
-				<div className="ms-5.5 border-s-2 border-(--sc-border-subtle) ps-2 text-sc-sm text-(--sc-text-secondary)">
+				<div className="ms-5.5 border-s-2 border-(--sc-line) ps-2 text-sc-sm text-(--sc-text-secondary)">
 					<MarkdownRenderer content={body} />
 				</div>
 			)}
@@ -586,7 +586,7 @@ function RunResultNote({ name, answer }: { name: string; answer: string }) {
 	const [open, setOpen] = useState(false);
 	const first = firstLine(answer);
 	return (
-		<div className="ps-(--omp-editorial-inset) pe-(--omp-editorial-edge)" data-bot-run-result>
+		<div className="ps-(--sc-editorial-inset) pe-(--sc-editorial-edge)" data-bot-run-result>
 			<Row icon={<CalendarClock />} kind="runResults">
 				<DisclosureButton className="min-w-0" inline onToggle={() => setOpen(!open)} open={open}>
 					<span className="truncate">{t("chat.botCards.runResult", { name })}</span>
@@ -598,7 +598,7 @@ function RunResultNote({ name, answer }: { name: string; answer: string }) {
 				)}
 			</Row>
 			{open && (
-				<div className="ms-5.5 border-s-2 border-(--sc-border-subtle) ps-2 text-sc-sm text-(--sc-text-secondary)">
+				<div className="ms-5.5 border-s-2 border-(--sc-line) ps-2 text-sc-sm text-(--sc-text-secondary)">
 					<MarkdownRenderer content={answer} />
 				</div>
 			)}

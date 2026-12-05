@@ -431,7 +431,7 @@ export function ProviderLoginPanel({
 				</div>
 			)}
 			{state.link && host && (
-				<p className="text-sc-xs break-keep text-(--sc-text-muted)" data-remote-login-hint="true">
+				<p className="text-sc-md break-keep text-(--sc-text-muted)" data-remote-login-hint="true">
 					{relayed
 						? t("providerList.login.relayHint", { name: host.name ?? t("remote.tab.unknownDevice") })
 						: relay?.listening === false
@@ -472,7 +472,7 @@ export function ProviderLoginPanel({
 				</div>
 			)}
 			{fallback && (
-				<div className="flex flex-col gap-2 border-t border-(--sc-border-subtle) pt-3" data-login-paste="true">
+				<div className="flex flex-col gap-2 border-t border-(--sc-line) pt-3" data-login-paste="true">
 					{(!remote || relayed) && (
 						<Button
 							aria-controls={pasteId}
@@ -488,7 +488,7 @@ export function ProviderLoginPanel({
 					)}
 					{pasteShown && (
 						<div className="flex flex-col gap-2" id={pasteId}>
-							<p className="text-sc-xs break-keep text-(--sc-text-muted)" id={`${pasteId}-hint`}>
+							<p className="text-sc-md break-keep text-(--sc-text-muted)" id={`${pasteId}-hint`}>
 								{t(remote && !relayed ? "providerList.login.pasteHintRemote" : "providerList.login.pasteHint")}
 							</p>
 							<PromptForm

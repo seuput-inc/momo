@@ -5,7 +5,6 @@
  * on a paired host follows the host's own setting, as General's scope line says once (SettingsPage).
  */
 
-import { MessagesSquare } from "lucide-react";
 import { useEffect, useId, useState } from "react";
 import {
 	isReplyLanguagePref,
@@ -68,7 +67,7 @@ export function ReplyLanguageRow() {
 			.then(info => {
 				if (live) setDeviceTag(info.deviceLanguage);
 			})
-			// The description just leaves the detected name out.
+			// The automatic option leaves the detected name out.
 			.catch(() => {});
 		return () => {
 			live = false;
@@ -76,12 +75,6 @@ export function ReplyLanguageRow() {
 	}, [t]);
 
 	const device = deviceTag ? deviceLanguageLabel(deviceTag, lang) : null;
-	const description =
-		pref === "off"
-			? t("settings.gui.replyLanguageDescOff")
-			: pref === "auto" && device
-				? t("settings.gui.replyLanguageDescAuto", { language: device })
-				: t("settings.gui.replyLanguageDesc");
 
 	return (
 		<SettingsRow
@@ -94,7 +87,7 @@ export function ReplyLanguageRow() {
 						if (isReplyLanguagePref(next)) void saveGuiPreference(REPLY_LANGUAGE_PREF, next, () => setPref(next));
 					}}
 					options={[
-						{ value: "auto", label: t("settings.gui.replyLanguage.auto") },
+						{ value: "auto", label: [t("settings.gui.replyLanguage.auto"), device].filter(Boolean).join(" · ") },
 						...REPLY_LANGUAGE_CHOICES.map(value => ({
 							value,
 							label: t(`settings.gui.replyLanguage.${CHOICE_KEYS[value]}`),
@@ -104,10 +97,9 @@ export function ReplyLanguageRow() {
 					value={pref ?? "auto"}
 				/>
 			}
-			description={description}
+			description={t("settings.gui.replyLanguageDesc")}
 			htmlFor={id}
 			id="setting-gui-replyLanguage"
-			icon={<MessagesSquare />}
 			label={t("settings.gui.replyLanguage")}
 		/>
 	);

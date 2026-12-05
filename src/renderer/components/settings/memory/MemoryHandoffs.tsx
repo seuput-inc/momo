@@ -7,17 +7,7 @@ import { useState } from "react";
 import type { AiMemoryHandoff, AiMemoryProjectRef } from "../../../../shared/ai-memory";
 import { formatTimeAgo, oneLine } from "../../../lib/format";
 import { useT } from "../../../lib/i18n";
-import {
-	Badge,
-	Button,
-	ConfirmDialog,
-	ListRow,
-	MasterDetail,
-	SectionLabel,
-	SettingInfo,
-	SkeletonRows,
-	TimeAgo,
-} from "../../common";
+import { Badge, Button, ConfirmDialog, ListRow, MasterDetail, SectionLabel, SkeletonRows, TimeAgo } from "../../common";
 import { HOME_AGENT, MemoryFrame, MutedLine, ReadError, useMemoryAction } from "./memory-ui";
 import { projectKey, useMemoryRead } from "./use-memory-read";
 
@@ -34,9 +24,8 @@ export function MemoryHandoffs({ project }: { project: AiMemoryProjectRef }) {
 
 	const list = (
 		<div className="flex flex-col gap-0.5" data-memory-handoffs-list>
-			<p className="flex items-center gap-1 px-1 pb-3 text-sc-xs text-(--sc-text-muted)">
+			<p className="flex items-center gap-1 px-1 pb-3 text-sc-md text-(--sc-text-muted)">
 				{t("memory.handoffs.title")}
-				<SettingInfo text={t("memory.handoffs.info")} />
 			</p>
 			<ReadError error={read.error} onRetry={read.refresh} />
 			{read.data === undefined && !read.error && <SkeletonRows label={t("common.loading")} widths={[70, 55]} />}
@@ -104,7 +93,7 @@ export function MemoryHandoffs({ project }: { project: AiMemoryProjectRef }) {
 			<ConfirmDialog
 				busy={busy === "cancel"}
 				confirmLabel={t("memory.handoffs.cancel")}
-				message={t("memory.handoffs.cancel.message", { agent: chosen.agent || "?" })}
+				consequence={t("memory.handoffs.cancel.message", { agent: chosen.agent || "?" })}
 				onCancel={() => setConfirm(false)}
 				onConfirm={() =>
 					void run(

@@ -115,7 +115,7 @@ function DeleteBotDialog({ dialog, onClose }: { dialog: DeleteDialog; onClose: (
 		<ConfirmDialog
 			busy={!current || current.phase === "deleting"}
 			confirmLabel={t("bots.delete.confirm")}
-			message={
+			consequence={
 				expected ? (
 					<div className="space-y-2">
 						{current?.phase === "changed" && (

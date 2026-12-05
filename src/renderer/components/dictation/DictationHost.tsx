@@ -143,7 +143,7 @@ export function DictationHost() {
 	return createPortal(
 		<div
 			aria-label={t("voice.dictation.target")}
-			className="omp-floating omp-pop-in no-drag fixed z-(--sc-z-popover) -translate-x-1/2 rounded-(--sc-radius-lg) border border-(--sc-border-subtle) py-1"
+			className="omp-floating omp-pop-in no-drag fixed z-(--sc-z-popover) -translate-x-1/2 rounded-(--sc-radius-lg) border border-(--sc-line) py-1"
 			data-dictation-pill={target.kind}
 			// Presses on the pill keep focus where the words are going.
 			onMouseDown={event => event.preventDefault()}

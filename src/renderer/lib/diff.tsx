@@ -353,8 +353,8 @@ interface DiffViewProps {
 }
 
 const CHAT_ROW_TINT: Record<DiffLine["type"], string> = {
-	add: "bg-(--omp-diff-added-bg)",
-	remove: "bg-(--omp-diff-removed-bg)",
+	add: "bg-(--sc-diff-added-bg)",
+	remove: "bg-(--sc-diff-removed-bg)",
 	context: "",
 };
 
@@ -362,7 +362,7 @@ const CHAT_GUTTER_TINT: Record<DiffLine["type"], string> = {
 	// 8 % over the row's own tint, so the muted numbers keep 4.5:1 in both themes (measured against theme-light/-dark).
 	add: "bg-[color-mix(in_srgb,var(--sc-success)_8%,transparent)]",
 	remove: "bg-[color-mix(in_srgb,var(--sc-danger)_8%,transparent)]",
-	context: "bg-(--sc-code-bg)",
+	context: "bg-(--sc-surface-elevated)",
 };
 
 const CHAT_PREFIX_TONE: Record<DiffLine["type"], string> = {
@@ -474,7 +474,7 @@ export function DiffView({ diff, filePath, className, focusRow, variant = "panel
 		// stays put while the patch scrolls.
 		<div className="group/diff relative">
 			<CopyButton
-				className="absolute top-0 right-0 z-10 bg-(--sc-surface-1) opacity-0 focus-visible:opacity-100 group-hover/diff:opacity-100 data-copied:opacity-100 [@media(hover:none)]:opacity-100"
+				className="absolute top-0 right-0 z-10 bg-(--sc-surface-sidebar) opacity-0 focus-visible:opacity-100 group-hover/diff:opacity-100 data-copied:opacity-100 [@media(hover:none)]:opacity-100"
 				label={t("diff.copy")}
 				text={diff}
 			/>
@@ -491,7 +491,7 @@ export function DiffView({ diff, filePath, className, focusRow, variant = "panel
 							return (
 								<div
 									aria-label={t("diff.gap")}
-									className="select-none border-y border-(--sc-code-border) py-0.5 text-center text-(--sc-text-subtle)"
+									className="select-none border-y border-(--sc-line) py-0.5 text-center text-(--sc-text-subtle)"
 									key={i}
 									role="separator"
 								>

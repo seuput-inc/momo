@@ -1,13 +1,3 @@
-/**
- * Settings › Agent behavior › Smart automation: Stop idle agents after (prefs `idleStopMinutes`,
- * `shared/idle-stop.ts`): a quiet hidden session gives its omp back after this long, and its next message starts it
- * again. Main sends the window to the core at once (`memory-watch.ts` `policyChanged`). A hand-edited value outside the
- * choices stays selectable.
- *
- * After Orca's idle stop row, stablyai/orca `src/renderer/src/components/settings/chat/NativeChatIdleStopSetting.tsx`
- * at d75eb51c, MIT; re-implemented.
- */
-import { Hourglass } from "lucide-react";
 import { useEffect, useId, useState } from "react";
 import { IDLE_STOP_MINUTE_CHOICES, IDLE_STOP_NEVER, IDLE_STOP_PREF, idleStopMinutes } from "../../../shared/idle-stop";
 import { saveGuiPreference } from "../../lib/display-preferences";
@@ -59,9 +49,7 @@ export function IdleStopRow() {
 					value={String(minutes ?? idleStopMinutes(undefined))}
 				/>
 			}
-			description={t("settings.gui.idleStopDesc")}
 			htmlFor={id}
-			icon={<Hourglass />}
 			id="setting-gui-idleStop"
 			label={t("settings.gui.idleStop")}
 		/>

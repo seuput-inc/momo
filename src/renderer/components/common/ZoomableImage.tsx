@@ -293,7 +293,7 @@ export function ZoomableImage({
 				onClose={close}
 				open={open}
 				panelClassName={cx(
-					"max-w-none bg-(--sc-bg)",
+					"max-w-none bg-(--sc-surface-canvas)",
 					// `!`: the full size's own rule (100dvh − 2rem, unlayered) would otherwise outgrow a pane under the title
 					// bar and cut the viewer's bottom edge off.
 					pane ? "h-full! w-full! max-h-full!" : "h-[calc(100dvh-2rem)] w-[calc(100vw-2rem)]",
@@ -310,7 +310,7 @@ export function ZoomableImage({
 					{/* The viewer's own bar, so its close never reads as the window's. A viewer over the window clears the
 					    caption buttons (Windows, top right) and the traffic lights (macOS, top left) drawn over it. */}
 					<div
-						className="omp-image-viewer-head flex h-10 shrink-0 items-center gap-1 border-b border-(--sc-divider) bg-(--sc-elevated) px-2"
+						className="omp-image-viewer-head flex h-10 shrink-0 items-center gap-1 border-b border-(--sc-line) bg-(--sc-surface-popover) px-2"
 						data-image-viewer-head
 						style={
 							pane
@@ -385,7 +385,7 @@ export function ZoomableImage({
 						{items.length > 1 && (
 							<>
 								<IconButton
-									className="absolute top-1/2 left-2 z-10 -translate-y-1/2 bg-(--sc-elevated) disabled:opacity-40"
+									className="absolute top-1/2 left-2 z-10 -translate-y-1/2 bg-(--sc-surface-popover) disabled:opacity-40"
 									data-image-step="previous"
 									disabled={atFirst}
 									icon={<ChevronLeft />}
@@ -394,7 +394,7 @@ export function ZoomableImage({
 									size="sm"
 								/>
 								<IconButton
-									className="absolute top-1/2 right-2 z-10 -translate-y-1/2 bg-(--sc-elevated) disabled:opacity-40"
+									className="absolute top-1/2 right-2 z-10 -translate-y-1/2 bg-(--sc-surface-popover) disabled:opacity-40"
 									data-image-step="next"
 									disabled={atLast}
 									icon={<ChevronRight />}

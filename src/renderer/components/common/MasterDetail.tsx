@@ -54,7 +54,7 @@ export function MasterDetailBack({ onBack, label, title }: { onBack: () => void;
 	if (slot) return createPortal(bar, slot);
 	return (
 		<div
-			className="flex shrink-0 items-center gap-1 border-b border-(--sc-divider) px-1 py-1"
+			className="flex shrink-0 items-center gap-1 border-b border-(--sc-line) px-1 py-1"
 			data-master-detail-back-bar
 		>
 			{bar}
@@ -104,7 +104,7 @@ export function MasterDetail({ label, list, detail, open, onBack, backLabel, cla
 			    window floor the rail and the list leave a page 480 px (e2e/narrow-layout.e2e.ts). */}
 			<nav
 				aria-label={label}
-				className="flex w-[clamp(11rem,min(40%,100%_-_18rem),24rem)] shrink-0 flex-col overflow-y-auto border-r border-(--sc-divider) p-2"
+				className="flex w-[clamp(11rem,min(40%,100%_-_18rem),24rem)] shrink-0 flex-col overflow-y-auto border-r border-(--sc-line) p-2"
 			>
 				{list}
 			</nav>

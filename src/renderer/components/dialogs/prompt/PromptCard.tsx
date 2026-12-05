@@ -172,7 +172,7 @@ export function PromptCard({
 		<PromptDock>
 			{collapsed ? (
 				<div
-					className="omp-prompt-strip mb-2 flex min-w-0 items-center gap-2 rounded-(--sc-radius-lg) border border-(--sc-border-subtle) bg-(--sc-elevated) py-1 ps-3 pe-1 shadow-(--sc-shadow-sm)"
+					className="omp-prompt-strip mb-2 flex min-w-0 items-center gap-2 rounded-(--sc-radius-lg) border border-(--sc-line) bg-(--sc-surface-popover) py-1 ps-3 pe-1 shadow-(--sc-shadow-sm)"
 					data-prompt-strip
 				>
 					<Icon aria-hidden className={cx("size-(--sc-icon-sm) shrink-0 text-(--sc-accent)", iconClassName)} />
@@ -189,7 +189,7 @@ export function PromptCard({
 			<CardFrame
 				hidden={collapsed}
 				aria-label={regionLabel ?? label}
-				className="omp-pop-in omp-prompt-card mb-2 outline-none [--omp-pop-origin:bottom_center]"
+				className="omp-pop-in omp-prompt-card mb-2 outline-none [--sc-pop-origin:bottom_center]"
 				data-prompt-card
 				data-session-question={sessionQuestion}
 				onKeyDown={onKeyDown}
@@ -199,7 +199,7 @@ export function PromptCard({
 				role="region"
 				tabIndex={-1}
 				avatar={
-					<span className="flex size-6 shrink-0 items-center justify-center rounded-(--sc-radius-md) border border-(--sc-border-subtle) bg-(--sc-elevated)">
+					<span className="flex size-6 shrink-0 items-center justify-center rounded-(--sc-radius-md) border border-(--sc-line) bg-(--sc-surface-popover)">
 						<Icon aria-hidden className={cx("size-(--sc-icon-sm) shrink-0 text-(--sc-accent)", iconClassName)} />
 					</span>
 				}

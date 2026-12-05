@@ -429,7 +429,7 @@ export function GithubRepos({
 			<ConfirmDialog
 				busy={busy === "fork"}
 				confirmLabel={t("github.repos.fork")}
-				message={t("github.repos.forkConfirm", { repo: repo?.nameWithOwner ?? "" })}
+				consequence={t("github.repos.forkConfirm", { repo: repo?.nameWithOwner ?? "" })}
 				onCancel={() => setForking(false)}
 				onConfirm={() => {
 					if (!repo) return;

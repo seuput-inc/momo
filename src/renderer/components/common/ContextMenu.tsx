@@ -123,7 +123,7 @@ export function MenuSurface({
 	return (
 		<div
 			className={cx(
-				"omp-floating min-w-48 max-w-[min(20rem,calc(100vw-1rem))] max-h-[calc(100dvh-1rem)] overflow-y-auto rounded-(--sc-radius-lg) border border-(--sc-border-subtle) p-1",
+				"omp-floating min-w-48 max-w-[min(20rem,calc(100vw-1rem))] max-h-[calc(100dvh-1rem)] overflow-y-auto rounded-(--sc-radius-lg) border border-(--sc-line) p-1",
 				className,
 			)}
 			style={style}
@@ -262,7 +262,7 @@ export function ContextMenu({
 		el.style.left = `${Math.max(8, left)}px`;
 		el.style.top = `${Math.max(8, top)}px`;
 		// Grows from the corner its trigger is at: the edge the menu lines up with, on the side facing the anchor.
-		el.style.setProperty("--omp-pop-origin", `${align === "end" ? "right" : "left"} ${top < y ? "bottom" : "top"}`);
+		el.style.setProperty("--sc-pop-origin", `${align === "end" ? "right" : "left"} ${top < y ? "bottom" : "top"}`);
 	}, [x, y, above, align, side, sheet]);
 
 	const onCloseRef = useRef(onClose);
@@ -363,7 +363,7 @@ export function ContextMenu({
 			className={sheet ? "omp-action-sheet-list" : items.some(item => item.description) ? "min-w-64" : undefined}
 			style={
 				side === "right"
-					? { backgroundColor: "var(--sc-elevated)" }
+					? { backgroundColor: "var(--sc-surface-popover)" }
 					: side === "above" && !sheet
 						? { maxHeight: "min(60vh, calc(100dvh - 1rem))" }
 						: undefined
@@ -371,9 +371,7 @@ export function ContextMenu({
 		>
 			{items.map((item, index) => (
 				<Fragment key={item.id}>
-					{item.separatorBefore && index > 0 && (
-						<div className="mx-2 my-1 h-px bg-(--sc-divider)" role="separator" />
-					)}
+					{item.separatorBefore && index > 0 && <div className="mx-2 my-1 h-px bg-(--sc-line)" role="separator" />}
 					<MenuItemButton
 						active={index === activeIndex}
 						item={item}

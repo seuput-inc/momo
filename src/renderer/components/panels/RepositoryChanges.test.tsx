@@ -272,7 +272,7 @@ describe("RepositoryChanges", () => {
 		await click(queryAll("button").find(button => button.getAttribute("title") === "big.ts")!);
 		await flush();
 		// 1524 needs four digits; a three-digit gutter wrapped it onto a second line.
-		expect(document.querySelector(".omp-pane-diff")?.getAttribute("style")).toContain("--omp-gutter-digits:4");
+		expect(document.querySelector(".omp-pane-diff")?.getAttribute("style")).toContain("--sc-gutter-digits:4");
 	});
 
 	it("takes a note on a range of the new side and lists it in the shelf, ready to send", async () => {

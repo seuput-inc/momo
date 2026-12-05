@@ -226,11 +226,11 @@ function SplitDiff({ diff }: { diff: string }) {
 	const rows = useMemo(() => toSplitRows(parseDiff(diff)), [diff]);
 	return (
 		<Card
-			className="grid grid-cols-2 gap-px overflow-x-auto bg-(--sc-divider) font-mono text-sc-sm leading-(--sc-leading-normal)"
+			className="grid grid-cols-2 gap-px overflow-x-auto bg-(--sc-line) font-mono text-sc-sm leading-(--sc-leading-normal)"
 			padding="none"
 		>
 			{(["left", "right"] as const).map(side => (
-				<div className="min-w-0 bg-(--sc-code-bg)" key={side}>
+				<div className="min-w-0 bg-(--sc-surface-elevated)" key={side}>
 					{rows.map((row, index) => {
 						const line = row[side];
 						return (
@@ -466,7 +466,7 @@ function DiffTimeline({ candidates }: { candidates: DiffCandidate[] }) {
 
 	return (
 		<div className="flex min-h-0 flex-1 flex-col">
-			<div className="space-y-1.5 border-b border-(--sc-divider) px-2.5 py-2">
+			<div className="space-y-1.5 border-b border-(--sc-line) px-2.5 py-2">
 				<div className="flex flex-wrap items-center gap-2 text-sc-xs text-(--sc-text-muted)">
 					<span>
 						{t("diffPanel.summary", {
@@ -603,7 +603,7 @@ export function DiffPanel() {
 			) : (
 				<>
 					{candidates.length > 1 && (
-						<div className="border-b border-(--sc-divider) px-2.5 py-1.5">
+						<div className="border-b border-(--sc-line) px-2.5 py-1.5">
 							<Select
 								aria-label={t("diffPanel.selectFile")}
 								controlSize="sm"

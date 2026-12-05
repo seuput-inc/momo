@@ -66,7 +66,6 @@ export function AgentTemplateGallery({
 
 	return (
 		<Sheet
-			description={t("agentStudio.gallery.description")}
 			footer={
 				<>
 					<div className="mr-auto w-44">
@@ -90,7 +89,7 @@ export function AgentTemplateGallery({
 			size="md"
 			title={t("agentStudio.gallery.title")}
 		>
-			<ul className="-my-1 divide-y divide-(--sc-divider)">
+			<ul className="-my-1 divide-y divide-(--sc-line)">
 				{AGENT_TEMPLATES.map(template => {
 					const existing = byName.get(template.name);
 					return (
@@ -105,7 +104,7 @@ export function AgentTemplateGallery({
 									)}
 								</div>
 								<p className="mt-0.5 text-sc-sm text-(--sc-text-muted)">{template.summary[lang]}</p>
-								<p className="mt-1 text-sc-xs text-(--sc-text-subtle)">
+								<p className="mt-1 text-sc-md text-(--sc-text-subtle)">
 									<span className="font-mono">{template.name}</span>
 									{" · "}
 									{template.model.join(" → ")}

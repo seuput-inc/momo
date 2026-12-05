@@ -105,7 +105,6 @@ export function ProxyRow() {
 					value={draft ?? saved}
 				/>
 			}
-			description={t("settings.gui.proxyDesc")}
 			htmlFor={inputId}
 			id="setting-gui-proxy"
 			label={t("settings.gui.proxy")}
@@ -270,11 +269,7 @@ export function LaunchProfileSection() {
 	};
 
 	return (
-		<SettingsSection
-			description={t("settings.launch.description", { project: cwd })}
-			id="setting-gui-launch"
-			title={t("settings.launch.title")}
-		>
+		<SettingsSection id="setting-gui-launch" title={t("settings.launch.title")}>
 			<SettingsRow
 				id="settings-workspace-launch-systemPrompt"
 				htmlFor={ids.systemPrompt}
@@ -289,11 +284,7 @@ export function LaunchProfileSection() {
 			>
 				{textField("appendSystemPrompt", true)}
 			</SettingsRow>
-			<SettingsRow
-				id="settings-workspace-launch-addDirs"
-				description={t("settings.launch.addDirsDesc")}
-				label={t("settings.launch.addDirs")}
-			>
+			<SettingsRow id="settings-workspace-launch-addDirs" label={t("settings.launch.addDirs")}>
 				<ArrayChipEditor
 					disabled={locked}
 					onCommit={dirs => update({ addDirs: dirs })}
@@ -306,11 +297,7 @@ export function LaunchProfileSection() {
 					</Button>
 				</div>
 			</SettingsRow>
-			<SettingsRow
-				id="settings-workspace-launch-tools"
-				description={t("settings.launch.toolsDesc")}
-				label={t("settings.launch.tools")}
-			>
+			<SettingsRow id="settings-workspace-launch-tools" label={t("settings.launch.tools")}>
 				<ArrayChipEditor disabled={locked} onCommit={tools => update({ tools })} values={profile.tools ?? []} />
 			</SettingsRow>
 			<SettingsSwitchRow
@@ -323,7 +310,6 @@ export function LaunchProfileSection() {
 			/>
 			<SettingsSwitchRow
 				checked={profile.noLsp === true}
-				description={t("settings.launch.noLspDesc")}
 				disabled={locked}
 				id="settings-workspace-launch-noLsp"
 				label={t("settings.launch.noLsp")}

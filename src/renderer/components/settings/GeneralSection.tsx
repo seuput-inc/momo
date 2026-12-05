@@ -6,19 +6,7 @@
  * terminal shell and this device's network proxy. All of it is this device's.
  */
 
-import {
-	Bell,
-	Coffee,
-	ExternalLink,
-	Languages,
-	LayoutPanelLeft,
-	PanelRight,
-	Play,
-	Power,
-	RotateCcw,
-	Send,
-	Volume2,
-} from "lucide-react";
+import { Play, Send } from "lucide-react";
 import { useEffect, useId, useState } from "react";
 import { CLOSE_TO_TRAY_PREF, KEEP_AWAKE_WORKING_PREF, RESUME_INTERRUPTED_PREF } from "../../../shared/desktop-prefs";
 import type { IpcNotifyTestResult } from "../../../shared/ipc-types";
@@ -130,7 +118,6 @@ export function GeneralSection() {
 						/>
 					}
 					htmlFor={languageId}
-					icon={<Languages />}
 					id="setting-gui-language"
 					label={t("settings.gui.language")}
 				/>
@@ -140,7 +127,6 @@ export function GeneralSection() {
 			<SettingsSection title={t("settings.general.notifications")}>
 				<SettingsSwitchRow
 					checked={notifications}
-					description={t("settings.gui.notificationsDesc")}
 					// A paired page tests its own push in Settings › Mobile web; this banner is the computer's.
 					extra={
 						webRuntime() ? undefined : (
@@ -175,7 +161,6 @@ export function GeneralSection() {
 							</p>
 						)
 					}
-					icon={<Bell />}
 					id="setting-gui-notifications"
 					label={t("settings.gui.notifications")}
 					onCheckedChange={next =>
@@ -240,7 +225,6 @@ export function GeneralSection() {
 								)
 							: t("settings.gui.notificationSoundFocus")
 					}
-					icon={<Volume2 />}
 					id="setting-gui-notificationSound"
 					label={t("settings.gui.notificationSound")}
 					onCheckedChange={next =>
@@ -278,7 +262,6 @@ export function GeneralSection() {
 							</span>
 						}
 						htmlFor={volumeId}
-						icon={<Volume2 />}
 						id="setting-gui-notificationVolume"
 						label={t("settings.gui.notificationVolume")}
 					/>
@@ -288,8 +271,6 @@ export function GeneralSection() {
 			<SettingsSection title={t("settings.general.window")}>
 				<SettingsSwitchRow
 					checked={linkPreview}
-					description={t("settings.gui.linkPreviewDesc")}
-					icon={<ExternalLink />}
 					id="setting-gui-linkPreview"
 					label={t("settings.gui.linkPreview")}
 					onCheckedChange={next =>
@@ -302,8 +283,6 @@ export function GeneralSection() {
 				{PLATFORM === "windows" && (
 					<SettingsSwitchRow
 						checked={closeToTray}
-						description={t("settings.gui.closeToTrayDesc")}
-						icon={<Power />}
 						id="setting-gui-closeToTray"
 						label={t("settings.gui.closeToTray")}
 						onCheckedChange={setCloseToTray}
@@ -311,16 +290,12 @@ export function GeneralSection() {
 				)}
 				<SettingsSwitchRow
 					checked={keepAwake}
-					description={t("settings.gui.keepAwakeWorkingDesc")}
-					icon={<Coffee />}
 					id="setting-gui-keepAwakeWorking"
 					label={t("settings.gui.keepAwakeWorking")}
 					onCheckedChange={setKeepAwake}
 				/>
 				<SettingsSwitchRow
 					checked={resumeInterrupted}
-					description={t("settings.gui.resumeInterruptedDesc")}
-					icon={<RotateCcw />}
 					id="setting-gui-resumeInterrupted"
 					label={t("settings.gui.resumeInterrupted")}
 					onCheckedChange={setResumeInterrupted}
@@ -344,7 +319,6 @@ export function GeneralSection() {
 							/>
 						}
 						htmlFor={panelId}
-						icon={<LayoutPanelLeft />}
 						id="setting-gui-panelDefault"
 						label={t("settings.gui.panelDefault")}
 					/>
@@ -360,9 +334,7 @@ export function GeneralSection() {
 								value={panelSide}
 							/>
 						}
-						description={t("settings.gui.panelSideDesc")}
 						htmlFor={panelSideId}
-						icon={<PanelRight />}
 						id="setting-gui-panelSide"
 						label={t("settings.gui.panelSide")}
 					/>

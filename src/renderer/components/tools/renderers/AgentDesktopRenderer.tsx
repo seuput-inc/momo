@@ -49,15 +49,15 @@ function treeNodes(
 			id,
 			label: (
 				<span className="font-mono" data-agent-desktop-states={node.states.join(" ") || undefined}>
-					<span className="text-[var(--omp-dim)]">{node.role}</span>
-					{node.name && <span className="text-[var(--omp-success)]">{` "${node.name}"`}</span>}
-					{value !== undefined && <span className="text-[var(--omp-muted)]">{` = "${value}"`}</span>}
-					{node.ref && <span className="text-[var(--omp-accent)]">{` ${node.ref}`}</span>}
+					<span className="text-[var(--sc-text-subtle)]">{node.role}</span>
+					{node.name && <span className="text-[var(--sc-success)]">{` "${node.name}"`}</span>}
+					{value !== undefined && <span className="text-[var(--sc-text-muted)]">{` = "${value}"`}</span>}
+					{node.ref && <span className="text-[var(--sc-accent)]">{` ${node.ref}`}</span>}
 					{node.states.length > 0 && (
-						<span className="text-[var(--omp-warning)]">{` [${node.states.join(", ")}]`}</span>
+						<span className="text-[var(--sc-warning)]">{` [${node.states.join(", ")}]`}</span>
 					)}
 					{unread && (
-						<span className="text-[var(--omp-dim)] italic" data-agent-desktop-unread>
+						<span className="text-[var(--sc-text-subtle)] italic" data-agent-desktop-unread>
 							{` ${unread}`}
 						</span>
 					)}
@@ -77,7 +77,7 @@ function ElementTree({ nodes, label }: { nodes: AgentDesktopNode[]; label: strin
 	}, [nodes, t]);
 	const [expanded, setExpanded] = useState(built.open);
 	return (
-		<div aria-label={label} className="rounded bg-[var(--omp-code-bg)] text-omp-sm" role="group">
+		<div aria-label={label} className="rounded bg-[var(--sc-surface-elevated)] text-omp-sm" role="group">
 			<TreeView
 				className="max-h-72 overflow-auto"
 				expanded={expanded}
@@ -146,7 +146,7 @@ export function AgentDesktopRenderer(props: ToolRendererProps) {
 	const envelope = useMemo(() => parseAgentDesktopResult(effective), [effective]);
 	if (effective == null) {
 		return isPartial ? (
-			<div className="text-omp-sm italic text-[var(--omp-accent)]">{t("tools.agentDesktop.acting")}</div>
+			<div className="text-omp-sm italic text-[var(--sc-accent)]">{t("tools.agentDesktop.acting")}</div>
 		) : null;
 	}
 	if (!envelope) return <McpRenderer {...props} />;
@@ -157,7 +157,7 @@ export function AgentDesktopRenderer(props: ToolRendererProps) {
 		return (
 			<CaptureResult
 				livePreview={livePreview}
-				icon={<MousePointer2 size={12} className="shrink-0 text-[var(--omp-status-path)]" />}
+				icon={<MousePointer2 className="size-(--sc-icon-sm) shrink-0 text-[var(--sc-status-path)]" />}
 				action={envelope.command}
 				screenshot={images.at(-1)}
 				screenshotAlt={t("tools.agentDesktop.captureAlt")}
@@ -166,7 +166,7 @@ export function AgentDesktopRenderer(props: ToolRendererProps) {
 				isError={!envelope.ok}
 				pendingLabel={null}
 			>
-				<span className="min-w-0 flex-1 truncate text-[var(--omp-muted)]">{agentDesktopSummary(args)}</span>
+				<span className="min-w-0 flex-1 truncate text-[var(--sc-text-muted)]">{agentDesktopSummary(args)}</span>
 			</CaptureResult>
 		);
 	}
@@ -201,7 +201,7 @@ export function AgentDesktopRenderer(props: ToolRendererProps) {
 			<div className="flex min-w-0 flex-col gap-1.5" data-tool-agent-desktop="tree">
 				{(app || refs !== undefined) && (
 					<div className="flex items-center gap-1.5 font-mono text-sc-xs text-(--sc-text-muted)">
-						{app && <span className="truncate text-[var(--omp-text)]">{app}</span>}
+						{app && <span className="truncate text-[var(--sc-text)]">{app}</span>}
 						{refs !== undefined && <span>{t("tools.agentDesktop.refs", { count: refs })}</span>}
 					</div>
 				)}
@@ -231,7 +231,7 @@ export function AgentDesktopRenderer(props: ToolRendererProps) {
 	return (
 		<div className="flex min-w-0 flex-col gap-1.5" data-tool-agent-desktop="action">
 			<div className="flex items-center gap-1.5 text-sc-xs text-(--sc-text-muted)">
-				<Check aria-hidden className="size-3 shrink-0 text-(--sc-success)" />
+				<Check aria-hidden className="size-(--sc-icon-sm) shrink-0 text-(--sc-success)" />
 				<span>
 					{[t("tools.agentDesktop.done"), delivery && t(`tools.agentDesktop.delivery.${delivery}`)]
 						.filter(Boolean)

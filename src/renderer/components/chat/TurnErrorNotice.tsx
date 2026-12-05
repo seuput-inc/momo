@@ -108,7 +108,7 @@ export function TurnErrorNotice({
 	if (!refusal && description.kind === "aborted") {
 		return (
 			<p className="omp-turn-stopped omp-turn-quiet-pill mt-2">
-				<Ban aria-hidden className="size-3.5 shrink-0" />
+				<Ban aria-hidden className="size-(--sc-icon-sm) shrink-0" />
 				{t("turnError.aborted.title")}
 			</p>
 		);
@@ -123,7 +123,7 @@ export function TurnErrorNotice({
 	if (retried) {
 		return (
 			<p className="omp-turn-retried omp-turn-quiet-pill mt-2" data-turn-retried>
-				<RotateCcw aria-hidden className="size-3.5 shrink-0" />
+				<RotateCcw aria-hidden className="size-(--sc-icon-sm) shrink-0" />
 				{t("turnError.retried", { title })}
 			</p>
 		);
@@ -242,7 +242,7 @@ export function TurnErrorNotice({
 			)}
 			{retryArmed && scheduled?.limit ? (
 				<p className="omp-scheduled-retry omp-error-meta-pill tabular-nums" data-limit-wait data-scheduled-retry>
-					<Clock aria-hidden className="size-3 shrink-0" />
+					<Clock aria-hidden className="size-(--sc-icon-sm) shrink-0" />
 					{t("turnError.limitWait", {
 						time: formatClock(scheduled.at),
 						countdown: formatSpan(scheduled.at - now),
@@ -250,7 +250,7 @@ export function TurnErrorNotice({
 				</p>
 			) : retryArmed && scheduled ? (
 				<p className="omp-scheduled-retry omp-error-meta-pill tabular-nums" data-scheduled-retry>
-					<Clock aria-hidden className="size-3 shrink-0" />
+					<Clock aria-hidden className="size-(--sc-icon-sm) shrink-0" />
 					{t("turnError.scheduled.countdown", {
 						countdown: `${Math.floor(retrySeconds / 60)}:${String(retrySeconds % 60).padStart(2, "0")}`,
 					})}
@@ -262,7 +262,7 @@ export function TurnErrorNotice({
 			) : null}
 			{showReset ? (
 				<p className="omp-quota-reset omp-error-meta-pill tabular-nums" data-quota-reset>
-					<Clock aria-hidden className="size-3 shrink-0" />
+					<Clock aria-hidden className="size-(--sc-icon-sm) shrink-0" />
 					{t("turnError.resume.resetsAt", {
 						time: formatClock(resetAt),
 						countdown: formatSpan(resetAt - now),

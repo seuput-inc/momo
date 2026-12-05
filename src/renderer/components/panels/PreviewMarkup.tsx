@@ -124,7 +124,7 @@ export function PreviewMarkupDialog({
 			<p className="pb-2 text-sc-xs text-(--sc-text-muted)">{t("panel.preview.feedback.drawHint")}</p>
 			<canvas
 				aria-label={t("panel.preview.feedback.regionImage", { n })}
-				className="mx-auto block h-auto max-w-full cursor-crosshair touch-none rounded-(--sc-radius-sm) border border-(--sc-border)"
+				className="mx-auto block h-auto max-w-full cursor-crosshair touch-none rounded-(--sc-radius-sm) border border-(--sc-line-strong)"
 				data-preview-markup
 				ref={canvas}
 				role="img"

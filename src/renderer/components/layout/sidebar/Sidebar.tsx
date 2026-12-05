@@ -7,6 +7,7 @@ import {
 	BellOff,
 	type Bot,
 	CircleHelp,
+	Command,
 	Folder,
 	FolderOpen,
 	FolderPlus,
@@ -16,7 +17,6 @@ import {
 	Pin,
 	Plus,
 	RefreshCw,
-	Search,
 	Settings,
 	Trash2,
 } from "lucide-react";
@@ -339,7 +339,7 @@ function SidebarFooter({ rail }: { rail: boolean }) {
 	return (
 		<nav
 			aria-label={t("sidebar.destinations")}
-			className="flex shrink-0 flex-col gap-px border-t border-(--sc-divider) p-2"
+			className="flex shrink-0 flex-col gap-px border-t border-(--sc-line) p-2"
 			data-sidebar-destinations={rail ? undefined : ""}
 			data-sidebar-footer
 		>
@@ -2523,7 +2523,7 @@ export function Sidebar({ desktopChrome = false, rail = false }: { desktopChrome
 		const waitingBadge = waiting ? (
 			<Badge className="omp-sidebar-approval" variant="attention">
 				{/* The glyph stays when the word has no room left beside the title (it truncates, then hides). */}
-				<AlertTriangle aria-hidden className="size-3 shrink-0" />
+				<AlertTriangle aria-hidden className="size-(--sc-icon-sm) shrink-0" />
 				<span className="min-w-0 truncate" title={waitingLabel ?? undefined}>
 					{waitingLabel}
 				</span>
@@ -2816,14 +2816,14 @@ export function Sidebar({ desktopChrome = false, rail = false }: { desktopChrome
 									{pinned && (
 										<Pin
 											aria-label={t("sidebar.pinned")}
-											className="size-3 shrink-0 text-(--sc-text-subtle)"
+											className="size-(--sc-icon-sm) shrink-0 text-(--sc-text-subtle)"
 											data-sidebar-group-pin
 										/>
 									)}
 									{mutedGroups.includes(group.cwd) && (
 										<BellOff
 											aria-label={t("sidebar.muted")}
-											className="size-3 shrink-0 text-(--sc-text-subtle)"
+											className="size-(--sc-icon-sm) shrink-0 text-(--sc-text-subtle)"
 											data-sidebar-group-muted
 										>
 											<title>{t("sidebar.muted")}</title>
@@ -3109,7 +3109,7 @@ export function Sidebar({ desktopChrome = false, rail = false }: { desktopChrome
 		<IconButton
 			className="omp-sidebar-search no-drag"
 			data-command-center-entry
-			icon={<Search />}
+			icon={<Command />}
 			label={t("help.palette")}
 			onClick={() => useUiStore.getState().openCommandPalette()}
 			shortcut={actionKbd("palette", keymapOverrides)}
@@ -3122,7 +3122,7 @@ export function Sidebar({ desktopChrome = false, rail = false }: { desktopChrome
 				aria-label={t("sidebar.label")}
 				id={SESSION_LIST_ID}
 				ref={listRoot}
-				className="omp-session-sidebar relative flex h-full min-h-0 shrink-0 flex-col border-r border-(--sc-divider) bg-(--sc-surface-1)"
+				className="omp-session-sidebar relative flex h-full min-h-0 shrink-0 flex-col border-r border-(--sc-line) bg-(--sc-surface-sidebar)"
 				style={{ width: listShown }}
 			>
 				{!desktopChrome && (
@@ -3174,7 +3174,6 @@ export function Sidebar({ desktopChrome = false, rail = false }: { desktopChrome
 								value={filter}
 							/>
 						</div>
-						{desktopChrome && palette}
 						{/* How the lists sort and whether sleeping rows fold (Orca's Workspace options beside its search). */}
 						<SidebarOptions />
 						{/* Once a host is paired every device header ends in its own project button, so the search row's
@@ -3540,18 +3539,7 @@ export function Sidebar({ desktopChrome = false, rail = false }: { desktopChrome
 							? t("sidebar.deletePickedConfirm", { count: pendingDelete.sessions.length })
 							: t("sidebar.deleteConfirm")
 				}
-				message={
-					pendingDelete?.kind === "archived"
-						? t("sidebar.deleteArchivedMessage", { count: pendingDelete.sessions.length })
-						: pendingDelete?.kind === "picked"
-							? t("sidebar.deletePickedMessage", { count: pendingDelete.sessions.length })
-							: pendingDelete?.kind === "session"
-								? t("sidebar.deleteMessage", {
-										name: sessionDisplayTitle(pendingDelete.session, t("sidebar.untitled")),
-									})
-								: ""
-				}
-				warning={
+				consequence={
 					pendingDelete?.kind === "archived" || pendingDelete?.kind === "picked"
 						? t("sidebar.deleteGroupWarning")
 						: undefined
@@ -3563,7 +3551,17 @@ export function Sidebar({ desktopChrome = false, rail = false }: { desktopChrome
 					else if (pendingDelete?.kind === "session") void confirmDeleteSession(pendingDelete.session);
 				}}
 				onCancel={() => setPendingDelete(null)}
-			/>
+			>
+				{pendingDelete?.kind === "archived"
+					? t("sidebar.deleteArchivedMessage", { count: pendingDelete.sessions.length })
+					: pendingDelete?.kind === "picked"
+						? t("sidebar.deletePickedMessage", { count: pendingDelete.sessions.length })
+						: pendingDelete?.kind === "session"
+							? t("sidebar.deleteMessage", {
+									name: sessionDisplayTitle(pendingDelete.session, t("sidebar.untitled")),
+								})
+							: ""}
+			</ConfirmDialog>
 			<ProjectDeleteDialog
 				busy={deleting}
 				onCancel={() => setPendingDelete(null)}

@@ -66,7 +66,7 @@ export function SidecarBanner() {
 			<Banner
 				live
 				variant="neutral"
-				className="rounded-none border-x-0 border-t-0 px-4"
+				className="rounded-none border-x-0 border-t-0 border-(--sc-line) bg-(--sc-surface-sidebar) px-3"
 				title={t(hasAccount && local ? "sidecar.chooseAccount" : "sidecar.noAccount")}
 				actions={
 					local && (
@@ -112,7 +112,7 @@ export function SidecarBanner() {
 		<Banner
 			live
 			variant={restarting || held || slow ? "warning" : "danger"}
-			className="rounded-none border-x-0 border-t-0 px-4"
+			className="rounded-none border-x-0 border-t-0 border-(--sc-line) bg-(--sc-surface-sidebar) px-3"
 			title={
 				held
 					? t("sidecar.heldTitle")

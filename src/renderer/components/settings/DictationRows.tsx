@@ -137,7 +137,6 @@ export function DictationRows() {
 						</Button>
 					</div>
 				}
-				description={t("settings.dictation.microphoneDesc")}
 				footer={
 					level === null ? undefined : (
 						<div className="max-w-60 py-1" data-dictation-test-level>
@@ -154,12 +153,7 @@ export function DictationRows() {
 				label={t("settings.dictation.microphone")}
 			/>
 			<TranscriptionTargetRow />
-			<SettingsRow
-				description={t("settings.dictation.termsDesc")}
-				htmlFor={termsId}
-				id="setting-gui-dictationTerms"
-				label={t("settings.dictation.terms")}
-			>
+			<SettingsRow htmlFor={termsId} id="setting-gui-dictationTerms" label={t("settings.dictation.terms")}>
 				<TextArea
 					id={termsId}
 					mono
@@ -176,7 +170,6 @@ export function DictationRows() {
 			</SettingsRow>
 			<SettingsSwitchRow
 				checked={cleanup}
-				description={t("settings.dictation.cleanupDesc")}
 				id="setting-gui-dictationCleanup"
 				label={t("settings.dictation.cleanup")}
 				onCheckedChange={setCleanup}

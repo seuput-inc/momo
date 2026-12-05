@@ -5,9 +5,9 @@
  * last result or why Momo leaves it alone, and "Update now". The renderer names rows by key and never a
  * command, a path or a version to install.
  */
-import { Package, Puzzle, RefreshCw, Server, Sparkles, Store } from "lucide-react";
-import { type ReactNode, useEffect } from "react";
-import type { ExtensionKind, ExtensionRow, ExtensionUpdateState } from "../../../shared/extension-update";
+import { RefreshCw } from "lucide-react";
+import { useEffect } from "react";
+import type { ExtensionRow, ExtensionUpdateState } from "../../../shared/extension-update";
 import { isNewer } from "../../../shared/version";
 import { useT } from "../../lib/i18n";
 import { useExtensionUpdateStore } from "../../stores/extension-update";
@@ -15,14 +15,6 @@ import { Badge, IconButton, InlineNotice } from "../common";
 import { SettingsRow } from "./SettingsLayout";
 
 type Translate = (key: string, params?: Record<string, string | number>) => string;
-
-const KIND_ICON: Record<ExtensionKind, ReactNode> = {
-	"builtin-skill": <Package />,
-	marketplace: <Store />,
-	plugin: <Puzzle />,
-	skill: <Sparkles />,
-	mcp: <Server />,
-};
 
 /** A row key (`plugin:name@market:user`) as a DOM id / test id fragment. */
 export function extensionDomId(key: string): string {
@@ -116,7 +108,6 @@ function ExtensionRowView({ row, state }: { row: ExtensionRow; state: ExtensionU
 					variant="secondary"
 				/>
 			}
-			icon={KIND_ICON[row.kind]}
 			id={`setting-extension-${id}`}
 			label={name}
 			badge={
@@ -136,11 +127,11 @@ function ExtensionRowView({ row, state }: { row: ExtensionRow; state: ExtensionU
 					{metaText(t, row)}
 				</p>
 				{version && (
-					<p className="text-sc-xs text-(--sc-text-secondary)" data-testid={`extension-version-${id}`}>
+					<p className="text-sc-md text-(--sc-text-secondary)" data-testid={`extension-version-${id}`}>
 						{version}
 					</p>
 				)}
-				<p className="min-w-0 text-sc-xs break-words text-(--sc-text-muted)" data-testid={`extension-status-${id}`}>
+				<p className="min-w-0 text-sc-md break-words text-(--sc-text-muted)" data-testid={`extension-status-${id}`}>
 					{status}
 				</p>
 				{failure && <InlineNotice detail={failure.detail} title={t("extensionUpdate.retryNote")} tone="warning" />}
@@ -162,7 +153,7 @@ export function ExtensionUpdateRows() {
 			{state && builtinRows.length > 0 && (
 				<>
 					<h4
-						className="bg-(--sc-surface-1) px-3.5 py-1.5 text-sc-xs font-semibold text-(--sc-text-muted)"
+						className="bg-(--sc-surface-sidebar) px-3.5 py-1.5 text-sc-xs font-semibold text-(--sc-text-muted)"
 						data-testid="builtin-skill-update-group"
 					>
 						{t("extensionUpdate.builtinGroup")}
@@ -173,14 +164,14 @@ export function ExtensionUpdateRows() {
 				</>
 			)}
 			<h4
-				className="bg-(--sc-surface-1) px-3.5 py-1.5 text-sc-xs font-semibold text-(--sc-text-muted)"
+				className="bg-(--sc-surface-sidebar) px-3.5 py-1.5 text-sc-xs font-semibold text-(--sc-text-muted)"
 				data-testid="extension-update-group"
 			>
 				{t("extensionUpdate.group")}
 			</h4>
 			{state && extensionRows.map(row => <ExtensionRowView key={row.key} row={row} state={state} />)}
 			{state && extensionRows.length === 0 && (
-				<p className="px-3.5 py-2 text-sc-xs text-(--sc-text-muted)" data-testid="extension-update-none">
+				<p className="px-3.5 py-2 text-sc-md text-(--sc-text-muted)" data-testid="extension-update-none">
 					{t("extensionUpdate.none")}
 				</p>
 			)}

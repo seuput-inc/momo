@@ -159,7 +159,7 @@ export function RecordKvEditor({
 						)}
 					</div>
 					{collision?.row === k && (
-						<span className="pl-1 text-sc-xs text-(--sc-danger)" role="alert">
+						<span className="pl-1 text-sc-md text-(--sc-danger)" role="alert">
 							{t("settings.editors.kvDuplicateKey", { key: collision.typed })}
 						</span>
 					)}

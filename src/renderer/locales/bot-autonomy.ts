@@ -2,7 +2,6 @@
 
 export const botAutonomyEn: Record<string, string> = {
 	"bots.suggestions.looked": "Looked {when}",
-	"bots.suggestions.off": "Look around is off: turn it on to get suggestions.",
 	"bots.suggestions.openLink": "Open link",
 	"bots.suggestions.new": "New",
 	"bots.suggestions.startHint": "Start puts its ask in the bot's message box",
@@ -59,7 +58,6 @@ export const botAutonomyEn: Record<string, string> = {
 
 export const botAutonomyKo: Record<string, string> = {
 	"bots.suggestions.looked": "{when}에 둘러봄",
-	"bots.suggestions.off": "둘러보기가 꺼져 있어요. 켜면 제안을 받아요.",
 	"bots.suggestions.openLink": "링크 열기",
 	"bots.suggestions.new": "새 제안",
 	"bots.suggestions.startHint": "시작하면 요청 문장이 봇 입력창에 들어가요",

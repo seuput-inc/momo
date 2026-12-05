@@ -7,7 +7,7 @@
  * tab or session changes. Mutations are blocked while streaming — the server
  * also refuses with the "busy" code.
  */
-import { FolderGit2, FolderPlus, PackageOpen, Trash2 } from "lucide-react";
+import { FolderGit2, FolderPlus, Trash2 } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import type { RpcWorkspaceDirectoriesResult } from "../../../shared/rpc-types";
 import { useT } from "../../lib/i18n";
@@ -166,7 +166,6 @@ export function WorkspaceSection() {
 					<SettingsRow
 						compactControl
 						control={addButton}
-						icon={<FolderGit2 />}
 						id="settings-workspace-empty"
 						label={<span className="text-(--sc-text-muted)">{t("workspaceDirs.empty")}</span>}
 					/>
@@ -189,23 +188,22 @@ export function WorkspaceSection() {
 						{t("workspaceDirs.moveChoose")}
 					</Button>
 				}
-				description={t("workspaceDirs.moveDesc")}
-				icon={<PackageOpen />}
 				label={t("workspaceDirs.moveTitle")}
 			/>
 
 			<ConfirmDialog
 				busy={mutating}
 				confirmLabel={t("workspaceDirs.remove")}
-				message={<span className="font-mono">{confirmRemove ?? ""}</span>}
+				consequence={t("workspaceDirs.removeWarning")}
 				onCancel={() => setConfirmRemove(null)}
 				onConfirm={() => {
 					if (confirmRemove) void onRemove(confirmRemove);
 				}}
 				open={confirmRemove !== null}
 				title={t("workspaceDirs.removeTitle")}
-				warning={t("workspaceDirs.removeWarning")}
-			/>
+			>
+				<span className="font-mono">{confirmRemove ?? ""}</span>
+			</ConfirmDialog>
 		</SettingsSection>
 	);
 }
