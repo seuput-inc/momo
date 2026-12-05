@@ -7503,7 +7503,7 @@ export const ko: Record<string, string> = {
 	"schedules.field.model": "모델",
 	"schedules.field.modelHint": "비워 두면 코디네이터 계정과 모델을 써요.",
 	"schedules.field.autoApprove": "도구 자동 승인",
-	"schedules.field.autoApproveDesc": "선택한 런타임의 자동 승인 모드를 써요.",
+	"schedules.field.autoApproveDesc": "이 예약이 승인 요청 없이 모든 권한으로 도구를 실행하도록 허용해요.",
 	"schedules.field.enabled": "바로 켜기",
 	"schedules.problem.name": "예약 이름을 입력해 주세요.",
 	"schedules.problem.prompt": "실행할 프롬프트를 입력해 주세요.",

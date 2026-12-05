@@ -7526,7 +7526,7 @@ export const en: Record<string, string> = {
 	"schedules.field.model": "Model",
 	"schedules.field.modelHint": "Use the coordinator account and model.",
 	"schedules.field.autoApprove": "Auto-approve tools",
-	"schedules.field.autoApproveDesc": "Use the selected runtime’s automatic approval mode.",
+	"schedules.field.autoApproveDesc": "Allow this schedule to run tools with full access without asking.",
 	"schedules.field.enabled": "Turn on now",
 	"schedules.problem.name": "Give the schedule a name.",
 	"schedules.problem.prompt": "Write the prompt to run.",

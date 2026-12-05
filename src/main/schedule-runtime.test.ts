@@ -27,7 +27,12 @@ describe("headless schedules on a profile without OMP", () => {
 	});
 	const launch = scheduleRunLauncher({ select: model => accounts.scheduleSelection(model), omp, env: omp });
 
-	async function run(name: string, model: string | null) {
+	async function run(
+		name: string,
+		model: string | null,
+		thinking: Schedule["thinking"] = "auto",
+		autoApprove = false,
+	) {
 		const prompt = `scheduled prompt ${name}`;
 		const schedule: Schedule = {
 			id: name,
@@ -36,7 +41,8 @@ describe("headless schedules on a profile without OMP", () => {
 			cwd: dir,
 			model,
 			enabled: true,
-			autoApprove: false,
+			thinking,
+			autoApprove,
 			createdAt: new Date().toISOString(),
 			frequency: { kind: "interval", minutes: 10 },
 		};
@@ -67,7 +73,7 @@ describe("headless schedules on a profile without OMP", () => {
 			await chmod(shim, 0o755);
 			if (cli === "agy") continue;
 			const id = `acc_${provider}`;
-			const model = `model-${provider}`;
+			const model = cli === "claude" ? "sonnet" : `model-${provider}`;
 			await mkdir(join(dir, "accounts", id), { recursive: true });
 			stored.push({
 				id,
@@ -76,7 +82,7 @@ describe("headless schedules on a profile without OMP", () => {
 				label: cli,
 				enabled: true,
 				storageSpec: { kind: "managed_cli_home", isolated: true, relative_dir: id, env_var },
-				cachedModels: [{ id: model, name: model, provider, reasoning: false }],
+				cachedModels: [{ id: model, name: model, provider, reasoning: true, reasoningEfforts: ["high"] }],
 				status: { state: "ready" },
 				createdAtMs: 1,
 				updatedAtMs: 1,
@@ -89,7 +95,7 @@ describe("headless schedules on a profile without OMP", () => {
 				version: 1,
 				revision: 1,
 				config: {
-					defaultCoordinator: { accountId: "acc_claude_code", modelId: "model-claude_code" },
+					defaultCoordinator: { accountId: "acc_claude_code", modelId: "sonnet" },
 				},
 			}),
 		);
@@ -127,14 +133,29 @@ describe("headless schedules on a profile without OMP", () => {
 			const log = await readFile(join(dir, `${cli}.log`), "utf8");
 			expect(log).toContain(`scheduled ${cli} with `);
 			expect(log).toContain(cli === "agy" ? antigravityId : join("accounts", `acc_${backend}`));
+			if (cli === "codex") expect(log).toContain("approval=decline");
+			if (cli === "claude") expect(log).toContain("effort=default mode=default");
 			expect(omp).not.toHaveBeenCalled();
 		} finally {
 			process.stop();
 		}
 	});
 
+	it("passes the supported effort and explicit full access to Claude after a retry", async () => {
+		const process = await run("unattended", null, "high", true);
+		try {
+			const result = await process.done;
+			expect(result.code, result.error).toBe(0);
+			const log = await readFile(join(dir, "unattended.log"), "utf8");
+			expect(log).toContain("effort=high mode=bypassPermissions");
+			expect(log).not.toContain("retrying test request");
+		} finally {
+			process.stop();
+		}
+	});
+
 	it("uses the registered Direct API endpoint and key, streams its answer and stops a pending request", async () => {
-		const received: Array<{ authorization?: string; model: string; prompt: string }> = [];
+		const received: Array<{ authorization?: string; model: string; prompt: string; effort?: string }> = [];
 		const pending = Promise.withResolvers<void>();
 		const disconnected = Promise.withResolvers<void>();
 		const server = createServer(async (req, res) => {
@@ -144,9 +165,9 @@ describe("headless schedules on a profile without OMP", () => {
 			}
 			let body = "";
 			for await (const chunk of req) body += chunk;
-			const { model, messages } = JSON.parse(body);
+			const { model, messages, reasoning_effort: effort } = JSON.parse(body);
 			const prompt = messages.at(-1).content;
-			received.push({ authorization: req.headers.authorization, model, prompt });
+			received.push({ authorization: req.headers.authorization, model, prompt, effort });
 			res.writeHead(200, { "Content-Type": "text/event-stream" });
 			if (prompt === "scheduled prompt pending") {
 				res.once("close", disconnected.resolve);
@@ -187,6 +208,7 @@ describe("headless schedules on a profile without OMP", () => {
 					cwd: dir,
 					prompt: "scheduled prompt api",
 					model: selector,
+					thinking: "off",
 					autoApprove: false,
 					enabled: true,
 					frequency: { kind: "interval", minutes: 10 },
@@ -206,6 +228,7 @@ describe("headless schedules on a profile without OMP", () => {
 			}
 			expect(received[0]).toEqual({
 				authorization: "Bearer fixture-secret",
+				effort: undefined,
 				model: "schedule-model",
 				prompt: expect.stringContaining("scheduled prompt api"),
 			});

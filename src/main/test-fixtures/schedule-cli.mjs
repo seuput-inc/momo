@@ -9,12 +9,30 @@ if (args.includes("--version")) {
 const envKey = { claude: "CLAUDE_CONFIG_DIR", codex: "CODEX_HOME", agy: "ANTIGRAVITY_GEMINI_DIR" }[cli];
 const text = `scheduled ${cli} with ${process.env[envKey]}`;
 const write = frame => console.log(JSON.stringify(frame));
-if (cli === "claude") {
-	write({ type: "assistant", message: { content: [{ type: "text", text }] } });
+if (cli === "claude" && args.includes("--print") && args.includes("--input-format")) {
+	write({
+		type: "control_response",
+		response: {
+			request_id: "catalog",
+			response: {
+				models: [{ value: "sonnet", displayName: "Sonnet", supportedEffortLevels: ["high"] }],
+			},
+		},
+	});
+} else if (cli === "claude") {
+	const flag = name => (args.includes(name) ? args[args.indexOf(name) + 1] : "default");
+	write({ type: "system", subtype: "api_retry", error: "retrying test request" });
+	write({
+		type: "assistant",
+		message: {
+			content: [{ type: "text", text: `${text} effort=${flag("--effort")} mode=${flag("--permission-mode")}` }],
+		},
+	});
 	write({ type: "result", subtype: "success", is_error: false });
 } else {
+	let threadId;
 	for await (const line of createInterface({ input: process.stdin })) {
-		const { id, method, params } = JSON.parse(line);
+		const { id, method, params, result } = JSON.parse(line);
 		if (id === undefined) continue;
 		const reply = result => write({ jsonrpc: "2.0", id, result });
 		if (method === "initialize") {
@@ -48,13 +66,27 @@ if (cli === "claude") {
 				},
 			});
 		} else if (method === "turn/start") {
+			threadId = params.threadId;
+			reply({ turn: { id: "schedule-turn", status: "inProgress" } });
+			write({
+				id: 901,
+				method: "item/commandExecution/requestApproval",
+				params: {
+					threadId,
+					turnId: "schedule-turn",
+					itemId: "cmd",
+					command: "example",
+					cwd: process.cwd(),
+					availableDecisions: ["accept", "decline"],
+				},
+			});
+		} else if (id === 901 && !method) {
 			const turn = { id: "schedule-turn", status: "completed" };
-			reply({ turn });
 			write({
 				method: "item/agentMessage/delta",
-				params: { threadId: params.threadId, turnId: turn.id, itemId: "item", delta: text },
+				params: { threadId, turnId: turn.id, itemId: "item", delta: `${text} approval=${result.decision}` },
 			});
-			write({ method: "turn/completed", params: { threadId: params.threadId, turn } });
+			write({ method: "turn/completed", params: { threadId, turn } });
 		} else {
 			reply({});
 		}

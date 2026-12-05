@@ -8,9 +8,10 @@ use serde::Deserialize;
 use serde_json::json;
 use tokio::sync::oneshot;
 
+use crate::accounts::AccountModelDescriptor;
 use crate::agent::{
-    AgentAdapter, AgentEvent, ApprovalMode, BackendId, SessionSpec, SpeedMode, TokenUsage,
-    TurnInput,
+    AgentAdapter, AgentEvent, ApprovalDecision, ApprovalMode, BackendId, SessionSpec, SpeedMode,
+    TokenUsage, TurnInput,
 };
 use crate::server::{Call, Fault, Reply};
 
@@ -42,6 +43,36 @@ fn refused(message: impl ToString) -> Fault {
     Fault::new("schedule_not_dispatched", message.to_string())
 }
 
+fn configure_turn(spec: &mut SessionSpec, models: &[AccountModelDescriptor], auto_approve: bool) {
+    spec.approval_mode = if auto_approve {
+        ApprovalMode::FullAccess
+    } else {
+        ApprovalMode::Ask
+    };
+    spec.allow_session_grants = false;
+    let id = spec.model.as_deref().unwrap_or_default();
+    let variant = crate::accounts::models::effort_variant_of(models, id);
+    let model = models
+        .iter()
+        .find(|m| {
+            m.answers_to(id)
+                && (spec.sub_provider.is_none()
+                    || m.sub_provider.is_none()
+                    || spec.sub_provider == m.sub_provider)
+        })
+        .or_else(|| variant.map(|(family, _)| family));
+    if let Some((family, level)) = variant {
+        spec.model = Some(family.id.clone());
+        if spec.effort.as_deref().is_none_or(|e| e == "auto") {
+            spec.effort = Some(level.to_owned());
+        }
+    }
+    // Auto is a Momo selection. Only concrete levels advertised for this account's model go on the wire.
+    spec.effort = spec.effort.take().filter(|level| {
+        level != "auto" && model.is_some_and(|m| m.reasoning_efforts.contains(level))
+    });
+}
+
 pub(super) async fn launch(call: &Call) -> Result<Reply, Fault> {
     let p: Params = call.params()?;
     let account = crate::accounts::resolve_session_isolation(&p.account_id).map_err(refused)?;
@@ -66,12 +97,10 @@ pub(super) async fn launch(call: &Call) -> Result<Reply, Fault> {
     spec.sub_provider = p.sub_provider;
     spec.speed = p.speed;
     spec.effort = p.effort;
-    spec.approval_mode = if p.auto_approve {
-        ApprovalMode::AutoApprove
-    } else {
-        ApprovalMode::Ask
-    };
-    spec.allow_session_grants = false;
+    let registered = crate::accounts::get_registered_account(&p.account_id)
+        .filter(|a| a.enabled && a.backend == p.backend)
+        .ok_or_else(|| refused("The selected schedule account is unavailable."))?;
+    configure_turn(&mut spec, &registered.cached_models, p.auto_approve);
     let mut log = OpenOptions::new()
         .append(true)
         .create(true)
@@ -194,8 +223,29 @@ async fn turn(
                         Err(format!("The scheduled turn ended: {reason:?}"))
                     };
                 }
-                AgentEvent::ApprovalRequested { .. } if adapter.answers_approvals() => {
-                    return Err("The scheduled turn needs interactive approval.".into());
+                AgentEvent::ApprovalRequested { request_id, .. } if adapter.answers_approvals() => {
+                    adapter
+                        .respond_approval(
+                            &session,
+                            &request_id,
+                            ApprovalDecision::Deny {
+                                reason: Some("scheduled run cannot ask".into()),
+                            },
+                        )
+                        .await
+                        .map_err(|error| error.to_string())?;
+                }
+                AgentEvent::Error {
+                    code,
+                    message,
+                    retryable,
+                } if retryable || code.ends_with("_warning") || code.ends_with("_notice") => {
+                    // The run log doubles as its delivered answer, so keep diagnostics in the core log.
+                    eprintln!(
+                        "momo-core: {}: {}",
+                        session.id(),
+                        crate::redact::secret_like(&message)
+                    );
                 }
                 AgentEvent::Error { message, .. } => return Err(message),
                 _ => {}
@@ -203,9 +253,15 @@ async fn turn(
         }
     }
     .await;
-    adapter
-        .stop(&mut session)
-        .await
-        .map_err(|error| error.to_string())?;
+    if let Err(error) = adapter.stop(&mut session).await {
+        eprintln!(
+            "momo-core: couldn't stop {}: {}",
+            session.id(),
+            crate::redact::secret_like(&error.to_string())
+        );
+    }
     result
 }
+
+#[cfg(test)]
+mod tests;
