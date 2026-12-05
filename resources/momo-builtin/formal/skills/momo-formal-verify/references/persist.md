@@ -39,7 +39,7 @@ Manifest entry (paths are relative to the manifest folder; `covers` is relative 
       "mutations": "mutations.json",
       "covers": ["src/worker.ts"],
       "syncCommit": null,
-      "verifySkill": ".momo/skills/lease-verify/SKILL.md"
+      "verifySkill": ".omp/skills/lease-verify/SKILL.md"
     }
   ]
 }
@@ -80,7 +80,7 @@ Prefer a tool the repo's developers can install and run, and tell the user why y
 
 ### A.4 Write the verify skill
 
-Location: `.momo/skills/<area>-verify/SKILL.md`, or the repo's own skill convention if it has one (check for `.claude/skills/`, `.agents/skills/`, `skills/` and record the path in the manifest's `verifySkill`). **Check that git will keep it:** `git check-ignore -v <path>`. Some repositories ignore `.omp/` (in `.gitignore` or `.git/info/exclude`), and then the skill is never committed and the next agent never sees it. If the path is ignored, choose a tracked location (`.claude/skills/<area>-verify/`, `skills/<area>-verify/`), or keep the path and add it with `git add -f <path>` (the next `git add -A` skips it, so tell the user to commit it with `-f`; do not commit yourself when told not to). Start from [verify-skill.template.md](../assets/templates/verify-skill.template.md). The frontmatter is required: a skill without a `name` (matching its folder) and a `description` that says when to use it never registers, and the next agent will never see it. The description names the area and the trigger: "Use when changing `<files or functions>`, or when asked whether `<area>` still holds".
+Write `.omp/skills/<area>-verify/SKILL.md` by default. If the repository already uses `.agents/skills/` or `.claude/skills/`, follow that convention. Record the chosen path in the manifest's `verifySkill`. **Check that git will keep it:** `git check-ignore -v <path>`. Some repositories ignore `.omp/` (in `.gitignore` or `.git/info/exclude`), and then the skill is never committed and the next agent never sees it. If the path is ignored, choose a tracked location (`.agents/skills/<area>-verify/` or `.claude/skills/<area>-verify/`), or keep the path and add it with `git add -f <path>` (the next `git add -A` skips it, so tell the user to commit it with `-f`; do not commit yourself when told not to). Start from [verify-skill.template.md](../assets/templates/verify-skill.template.md). The frontmatter is required: a skill without a `name` (matching its folder) and a `description` that says when to use it never registers, and the next agent will never see it. The description names the area and the trigger: "Use when changing `<files or functions>`, or when asked whether `<area>` still holds".
 
 From the skill alone, the next agent must be able to tell whether a change touches the verified code, run the check, tell a real bug from a modeling error, and update the verification when a change is intended. It contains, under these headings:
 
@@ -148,7 +148,7 @@ Edit only the verification: models, harnesses, property files, `matrix.json`, `m
 
 ### The pass
 
-1. **Find the checks.** A verify skill has no fixed name, so find it by what it does. Start with `formal/manifest.json`: each model lists its `covers` and its `verifySkill`. Then look for project skills that run a model checker, a prover or another verifier against named code (`.momo/skills/`, the repo's own skill folders). Read each one you find, or the one the user named. For each check collect: the property, the code it covers, the bounds and assumptions, the command that runs it, and the sync commit. If no verify skill exists, stop and run section A instead. If the skill and manifest record no sync commit, use the last commit that changed the verification files (`git log -1 --format=%H -- <model dir>`) and say that you did.
+1. **Find the checks.** A verify skill has no fixed name, so find it by what it does. Start with `formal/manifest.json`: each model lists its `covers` and its `verifySkill`. Then look for project skills that run a model checker, a prover or another verifier against named code in `.omp/skills/`, `.agents/skills/`, `.claude/skills/`, `.momo/skills/`, and any other skill folders the repository documents. Read each one you find, or the one the user named. For each check collect: the property, the code it covers, the bounds and assumptions, the command that runs it, and the sync commit. If no verify skill exists, stop and run section A instead. If the skill and manifest record no sync commit, use the last commit that changed the verification files (`git log -1 --format=%H -- <model dir>`) and say that you did.
 
 2. **Run it as it is.** Run each check once before you change anything, and record the result:
    ```bash

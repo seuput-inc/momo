@@ -13,6 +13,19 @@ Momo is built mostly on macOS. This page lists what a developer (or an agent) ne
 7. Use Node 24.16 or later (`node -v`; Playwright's workers run on the Node on PATH, not on Bun). Node 24.0 to 24.15 bundles libuv 1.51, whose Windows loopback connect (`uv__tcp_connect` passes an uninitialised `OSVERSIONINFOW` to `RtlGetVersion`) now and then fails its stack-cookie check: the worker exits with `0xC0000409` (`worker process exited unexpectedly (code=3221226505)`) and the spec fails, only while the machine is busy ([nodejs/node#63620](https://github.com/nodejs/node/issues/63620), fixed in 24.16.0). `e2e/global-setup.ts` warns about an affected Node. Such a crash writes no Application Error event and no dump on the PC measured (LocalDumps needs admin); `bun scripts/win-crash-watch.ts` attaches a debugger to the workers and logs the exception code, the fast-fail code, the faulting module and a stack scan, and the matching `node_pdb.zip` from nodejs.org/dist (`v<version>/win-x64/`) turns its `node.exe+0x…` offsets into function names through dbghelp.
 8. Install [Rust](https://rustup.rs) with the MSVC toolchain (rustup offers the Visual Studio Build Tools it needs). Momo's own native code (`native/momo`, the `momo` CLI) is built by `bun run build:native`, which `bun run dev`, the tests that run the CLI and `bun run package:win` need; the pinned toolchain in `native/momo/rust-toolchain.toml` is fetched on the first build. `bun run dev` also builds the Tauri host (`bun run build:tauri`) and fetches the pinned Node (`bun run build:node`) when they are missing or stale. `bun run package:win` also packs the staged Tauri host, Node, ai-memory (`bun run build:memory`), agent-desktop (`bun run build:agent-desktop`) and the Preview browser (`bun scripts/stage-preview-browser.ts`); `electron-builder.win.yml` lists each folder.
 
+### Restore discovery in an existing clone
+
+If `.agents/rules` and `.agents/skills` were checked out as plain text files, enable Developer Mode (step 4) and run these commands in PowerShell at the repository root. They replace the two placeholder files with links to the tracked directories under `.momo/`.
+
+```powershell
+git config core.symlinks true
+Remove-Item -LiteralPath '.agents/rules', '.agents/skills'
+git checkout -- .agents
+Get-Item -LiteralPath '.agents/rules', '.agents/skills' | Select-Object Name, LinkType, Target
+```
+
+Both entries should show `SymbolicLink` and point to the corresponding directories under `../.momo/`.
+
 ## Shells
 
 - Every `package.json` script runs through Bun's own shell, so `bun run <script>` works the same in PowerShell, cmd.exe and Git Bash.

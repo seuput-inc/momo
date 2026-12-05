@@ -12,7 +12,7 @@
 			"mutations": "mutations.json",
 			"covers": ["src/worker.ts#claim", "src/worker.ts#Worker.commit", "src/worker.ts:120-168"],
 			"syncCommit": "0123456789abcdef0123456789abcdef01234567",
-			"verifySkill": ".momo/skills/lease-verify/SKILL.md"
+			"verifySkill": ".omp/skills/lease-verify/SKILL.md"
 		},
 		{
 			"id": "job-lease-deep",
@@ -24,7 +24,7 @@
 			"matrix": "matrix-deep.json",
 			"covers": ["src/worker.ts"],
 			"syncCommit": "0123456789abcdef0123456789abcdef01234567",
-			"verifySkill": ".momo/skills/lease-verify/SKILL.md"
+			"verifySkill": ".omp/skills/lease-verify/SKILL.md"
 		},
 		{
 			"id": "queue",
