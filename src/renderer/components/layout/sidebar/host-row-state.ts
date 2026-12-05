@@ -5,11 +5,25 @@
  * it, on a desktop window, a paired computer's view and a phone page alike. Pure.
  */
 import type { RemoteOpenedTab, SessionInfo } from "../../../../shared/ipc-types";
-import type { SessionSummary } from "../../../../shared/session-summary";
+import { type SessionSummary, unsavedSessionKey } from "../../../../shared/session-summary";
 import { type RowActivity, tabOfRow } from "../../../../shared/sidebar-rows";
 import { type RunFacts, type SessionRun, sessionRun } from "../../../lib/session-run";
 import type { SessionTab } from "../../../stores/tabs";
 import { type FoldSignal, type FoldSummary, foldSummary, sessionFoldSignal } from "./fold-summary";
+
+/** Resolve the running holder even while its owner ref is promoted to a saved journal. */
+export function ownerSummary(
+	summaries: ReadonlyMap<string, SessionSummary>,
+	row: SessionInfo,
+): SessionSummary | undefined {
+	const direct = summaries.get(row.path);
+	if (!row.ownerTabId) return direct;
+	for (const key of [row.path, row.viewPath, unsavedSessionKey(row.ownerTabId)]) {
+		const found = key && summaries.get(key);
+		if (found && found.tabId === row.ownerTabId) return found;
+	}
+	return [...summaries.values()].find(summary => summary.tabId === row.ownerTabId);
+}
 
 /** A row's run state (`sessionRun`) and `fold`, what a folded header counts of it. */
 export function summaryRowState(

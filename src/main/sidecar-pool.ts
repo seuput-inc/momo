@@ -1648,8 +1648,8 @@ export class SidecarPool {
 	 * transcript page is labelled for it; the first answer to an ask, the device's or a window's, wins; the window's
 	 * close ends the view (`VIEW_ENDED_EVENT`). Null when no window's own tab here holds the session.
 	 */
-	viewForDevice(sessionPath: string, origin: PromptOrigin, hostName: string): HostedTabView | null {
-		const tab = this.#call<string | null>("viewTarget", { path: sessionPath });
+	viewForDevice(sessionPath: string, origin: PromptOrigin, hostName: string, ownedTab?: string): HostedTabView | null {
+		const tab = ownedTab ?? this.#call<string | null>("viewTarget", { path: sessionPath });
 		const handle = tab ? this.#live(tab) : undefined;
 		if (!tab || !handle) return null;
 		const idOf = (candidate: HostedTabView): number => {
@@ -2303,6 +2303,20 @@ export class SidecarPool {
 	 * host and a view of a device's tab here are left out: the host, and this computer's own tabs it runs for devices,
 	 * say those.
 	 */
+	ownerLanes() {
+		return this.#call<
+			Array<{
+				tabId: string;
+				sessionPath?: string;
+				cwd: string;
+				kind: "agent" | "chat";
+				title?: string;
+				status: string;
+				backend?: IpcAgentBackendId;
+			}>
+		>("ownerLanes");
+	}
+
 	summarySources(): SummarySource[] {
 		const sources =
 			this.#call<Array<{ tabId: string; ask: "approval" | "input" | null; requests?: SummaryRequest[] }>>(

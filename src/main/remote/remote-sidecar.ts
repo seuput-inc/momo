@@ -105,6 +105,7 @@ export interface RemoteSidecarOptions {
 	 * the conversation had a resume handle to carry it. It rides `tab.open`, so the host's lane starts with it.
 	 */
 	sessionTitle?: { text: string; source: string };
+	listsRef?: (ref: string) => boolean;
 	/** Status message while the host is unreachable, in the UI language. */
 	offlineMessage: () => string;
 	/** Called once from dispose(), so the owner can drop its routing entry. */
@@ -212,6 +213,7 @@ export class RemoteSidecar extends EventEmitter implements SidecarLike {
 	#backend: IpcAgentBackendId | undefined;
 	/** The title `tab.open` hands a new host lane (`RemoteSidecarOptions.sessionTitle`), kept as the host renames it. */
 	#sessionTitle: { text: string; source: "user" | "auto" } | undefined;
+	readonly #listsRef: RemoteSidecarOptions["listsRef"];
 	readonly #offlineMessage: () => string;
 	readonly #onDispose: (() => void) | undefined;
 	readonly #deferClose: (rtab: string) => void;
@@ -284,6 +286,7 @@ export class RemoteSidecar extends EventEmitter implements SidecarLike {
 				: undefined;
 		this.#backend = options.backend;
 		this.#sessionTitle = savedTitle(options.sessionTitle?.text, options.sessionTitle?.source);
+		this.#listsRef = options.listsRef;
 		this.#offlineMessage = options.offlineMessage;
 		this.#onDispose = options.onDispose;
 		this.#deferClose = options.deferClose;
@@ -923,6 +926,14 @@ export class RemoteSidecar extends EventEmitter implements SidecarLike {
 				kind: this.#kind,
 				fresh: this.#fresh,
 				...(this.#resume ? { sessionPath: this.#resume } : {}),
+				...(this.#tabPrefix === "tab" &&
+				this.#resume &&
+				((this.#resume.endsWith(".jsonl") && this.#listsRef?.(this.#resume)) ||
+					this.#resume.startsWith("momo-live:") ||
+					this.#resume.startsWith("momo-journal:") ||
+					this.#resume.startsWith("momo-wsl:"))
+					? { sessionRef: this.#resume, ownerDeviceId: this.device }
+					: {}),
 				...(this.#pinned && (!this.#resume || this.#resume.endsWith(".jsonl")) ? { backend: this.#pinned } : {}),
 				// Only with the conversation id the handle names: any other session is a stock file there.
 				...(this.#resume && this.#native && nativeIdOf(this.#native.resumeHandle) === this.#resume

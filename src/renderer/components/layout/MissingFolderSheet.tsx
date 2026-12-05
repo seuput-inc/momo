@@ -71,7 +71,7 @@ export function MissingFolderSheet({
 		<Sheet
 			bodyClassName="flex min-h-0 flex-1 flex-col"
 			footer={
-				saved ? (
+				request.historyOnly ? undefined : saved ? (
 					<Button data-missing-folder-restore onClick={restore} variant="primary">
 						{t("missingFolder.restore")}
 					</Button>
@@ -109,7 +109,14 @@ export function MissingFolderSheet({
 			<div className="flex min-h-0 flex-1 flex-col" data-missing-folder-sheet={sessionPath}>
 				<div className="shrink-0 px-4 pt-3 pb-1">
 					<Banner variant="warning">
-						{t(saved ? "missingFolder.bannerSaved" : "missingFolder.banner", { folder })}
+						{t(
+							request.historyOnly
+								? "sessions.readOnlyHistory"
+								: saved
+									? "missingFolder.bannerSaved"
+									: "missingFolder.banner",
+							{ folder },
+						)}
 					</Banner>
 				</div>
 				<PanelErrorBoundary>

@@ -174,7 +174,14 @@ export { SidebarCustomizeHost } from "./sidebar-customize";
 
 import { openedChildCounts, openedChildRows } from "../work-board/opened-children";
 import { childFoldSignal, type FoldSignal, foldSummary, sessionFoldSignal } from "./fold-summary";
-import { looseChildHeld, remoteOpenedTab, rowActivity, rowWorking, summaryRowState } from "./host-row-state";
+import {
+	looseChildHeld,
+	ownerSummary,
+	remoteOpenedTab,
+	rowActivity,
+	rowWorking,
+	summaryRowState,
+} from "./host-row-state";
 import { NewTaskRows } from "./NewTaskRows";
 import { ProjectDeleteDialog } from "./ProjectDeleteDialog";
 import { ProjectGlyph } from "./ProjectGlyph";
@@ -604,6 +611,7 @@ export function Sidebar({ desktopChrome = false, rail = false }: { desktopChrome
 	const projectList = useProjectList();
 	const {
 		sessions: everySession,
+		ownerCatalog,
 		isLoading,
 		live: listLive,
 		error: listError,
@@ -827,6 +835,7 @@ export function Sidebar({ desktopChrome = false, rail = false }: { desktopChrome
 						null,
 				};
 			}),
+			ownerCatalog,
 			tabs: rowTabs,
 			// A session this computer runs (a paired device's tab here, another window's tab) is in use, whatever its
 			// state: its summary says so though this window holds no tab of it.
@@ -892,7 +901,7 @@ export function Sidebar({ desktopChrome = false, rail = false }: { desktopChrome
 			// whose omp has named no file yet by that tab), as the row itself reads it.
 			activity: session =>
 				rowActivity(
-					summaryByPath.get(session.path) ??
+					ownerSummary(summaryByPath, session) ??
 						hostedByKey.get(session.id) ??
 						(session.liveTabId === undefined
 							? undefined
@@ -908,6 +917,7 @@ export function Sidebar({ desktopChrome = false, rail = false }: { desktopChrome
 			reviewOfPath,
 			workerOpeners,
 			botRows,
+			ownerCatalog,
 			rowTabs,
 			hostedByKey,
 			summaryByPath,
@@ -1178,7 +1188,7 @@ export function Sidebar({ desktopChrome = false, rail = false }: { desktopChrome
 	 * device), by its file; a tab of this window whose omp has named no file yet, by that tab (`unsavedSessionKey`).
 	 */
 	const summaryFor = (session: SidebarSession) => {
-		const found = summaryByPath.get(session.path) ?? hostedByKey.get(session.id);
+		const found = ownerSummary(summaryByPath, session) ?? hostedByKey.get(session.id);
 		if (found) return found;
 		const tab = tabForSession(session);
 		return tab && !tab.sessionPath ? summaryByPath.get(unsavedSessionKey(tab.id)) : undefined;
@@ -1190,6 +1200,10 @@ export function Sidebar({ desktopChrome = false, rail = false }: { desktopChrome
 		sessionRun(session).signal?.active ?? session.status === "pending";
 
 	const openSession = (session: SidebarSession) => {
+		if (session.historyOnly) {
+			useUiStore.getState().openMissingFolder({ sessionPath: session.path, folder: session.cwd, historyOnly: true });
+			return;
+		}
 		// A session main closed after its work landed may have lost its worktree: it reopens in the checkout it came from.
 		const recordedCwd = closedCwdOf.get(session.path);
 		const reopened =
@@ -1228,11 +1242,15 @@ export function Sidebar({ desktopChrome = false, rail = false }: { desktopChrome
 			void useTabsStore.getState().switchTab(owner.id);
 			return;
 		}
-		if (how === "reroot") {
+		if (how === "reroot" && !session.sessionRef?.startsWith("momo-")) {
 			requestSessionSwitch(reopened);
 			return;
 		}
-		void openTab({ cwd: reopened.cwd, sessionPath: reopened.path, kind: reopened.kind ?? "agent" });
+		void openTab({
+			cwd: reopened.cwd,
+			sessionPath: reopened.sessionRef ?? reopened.path,
+			kind: reopened.kind ?? "agent",
+		});
 	};
 	/** Start in `target`: re-root the untouched tab, else open a new one. */
 	const goToProject = async (target: string) => {
@@ -1794,7 +1812,7 @@ export function Sidebar({ desktopChrome = false, rail = false }: { desktopChrome
 		<div
 			className={cx("omp-sidebar-session-rename grid content-center py-0.5 pr-1", indent)}
 			data-flip-key={`session:${session.path}`}
-			key={session.path}
+			key={session.sessionRef ?? session.path}
 		>
 			<SidebarRenameField
 				onCancel={() => {
@@ -2367,7 +2385,15 @@ export function Sidebar({ desktopChrome = false, rail = false }: { desktopChrome
 		const key = `session:${session.path}`;
 		// It left while the person points at the list: its place stays, empty, until the pointer leaves.
 		if (session.departed)
-			return <div aria-hidden className="py-1" data-flip-key={key} data-sidebar-gap="session" key={session.path} />;
+			return (
+				<div
+					aria-hidden
+					className="py-1"
+					data-flip-key={key}
+					data-sidebar-gap="session"
+					key={session.sessionRef ?? session.path}
+				/>
+			);
 		const {
 			run,
 			isCurrent,
@@ -2526,7 +2552,7 @@ export function Sidebar({ desktopChrome = false, rail = false }: { desktopChrome
 		// On a touch screen a swipe uncovers the row's everyday actions, taken from its own menu (session-menu.ts).
 		const swipe = touchInput ? sessionSwipeItems(rowMenuItems(session, { x: 0, y: 0 })) : {};
 		return (
-			<Fragment key={session.path}>
+			<Fragment key={session.sessionRef ?? session.path}>
 				<SwipeActions {...swipe}>
 					<ListRow
 						leading={
@@ -2918,7 +2944,7 @@ export function Sidebar({ desktopChrome = false, rail = false }: { desktopChrome
 							</Suspense>
 						) : (
 							shown.map(session => (
-								<Fragment key={session.path}>
+								<Fragment key={session.sessionRef ?? session.path}>
 									{renderSessionRow(session, true)}
 									{botTree.children.has(session.path) && (
 										<div className="pl-3" data-bot-worker-rows={session.path}>
@@ -2972,8 +2998,14 @@ export function Sidebar({ desktopChrome = false, rail = false }: { desktopChrome
 				{isLoading && !listError && allSessions.length === 0 && (
 					<SkeletonRows label={t("sidebar.loading")} widths={[72, 54, 64, 46]} />
 				)}
+				{!isLoading && !listError && ownerCatalog && !listLive && totalCount === 0 && (
+					<p className="omp-sidebar-empty-line" role="status">
+						{t("sidebar.catalogPartial")}
+					</p>
+				)}
 				{!isLoading &&
 					!listError &&
+					listLive &&
 					totalCount === 0 &&
 					(query ? (
 						<div className="omp-sidebar-empty-line" data-sidebar-empty="filter">

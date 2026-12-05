@@ -48,7 +48,7 @@ import { codedError } from "../shared/ipc-error-codes";
 import type { IpcSavedFolder, IpcSpawnTabPayload, IpcSpawnTabResult, SessionKind } from "../shared/ipc-types";
 import { isChatWorkspace } from "../shared/momo-paths";
 import { isNativeSessionId, nativeCliResume } from "../shared/native-session";
-import { isWslSessionRef, requireFileSession } from "../shared/wsl-session-ref";
+import { isIssuedWslSessionRef, isWslSessionRef, requireFileSession } from "../shared/wsl-session-ref";
 import { canonicalCwd, directoryExists } from "./canonical-cwd";
 import type { SessionIndex } from "./session-index";
 import type { SidecarPool } from "./sidecar-pool";
@@ -109,7 +109,7 @@ export interface SpawnTabRemote {
 
 export type SpawnTabDeps = {
 	sidecarPool: Pick<SidecarPool, "sessionOwner" | "acquire" | "attachViewer" | "acquireHostedView">;
-	sessionIndex: Pick<SessionIndex, "kindFor" | "recordedCwd">;
+	sessionIndex: Pick<SessionIndex, "kindFor" | "recordedCwd"> & Partial<Pick<SessionIndex, "nativeResume">>;
 	/**
 	 * The caller's cwd when its tab runs on `device` (undefined = this
 	 * machine), else null; a local spawn then falls back to the app's initial cwd.
@@ -126,7 +126,11 @@ export type SpawnTabDeps = {
 	 */
 	anyWindowViews?: boolean;
 	/** The tabs this computer runs for paired devices: a view of the one holding a session, else null. */
-	hosted?: { viewSession(sessionPath: string): SidecarLike | null };
+	hosted?: {
+		viewSession(sessionPath: string): SidecarLike | null;
+		claimCatalog?<T>(claim: () => Promise<T>): Promise<T>;
+		catalogLane?(ref: string): Promise<{ owner?: { local?: string; lane: { ownerRef: string } }; path: string }>;
+	};
 	/** Worktrees disk care saved before removing them (`disk/saved-worktrees.ts`): what a gone folder can come back from. */
 	savedWorktrees?: {
 		/** The saved record of exactly that folder, if disk care took it. */
@@ -142,9 +146,52 @@ export async function spawnTabForWindow(
 	opener?: string,
 	reservedTabId?: string,
 ): Promise<IpcSpawnTabResult | null> {
+	const ref = payload?.sessionPath;
+	if (
+		!payload.device &&
+		typeof ref === "string" &&
+		(ref.startsWith("momo-live:") || ref.startsWith("momo-journal:")) &&
+		deps.hosted?.claimCatalog
+	) {
+		return deps.hosted.claimCatalog(() => spawn(deps, win, payload, opener, reservedTabId));
+	}
+	return spawn(deps, win, payload, opener, reservedTabId);
+}
+async function spawn(
+	deps: SpawnTabDeps,
+	win: ClientWindow,
+	payload: IpcSpawnTabPayload,
+	opener?: string,
+	reservedTabId?: string,
+): Promise<IpcSpawnTabResult | null> {
 	const device = typeof payload?.device === "string" && payload.device ? payload.device : undefined;
-	const sessionPath =
-		typeof payload?.sessionPath === "string" && payload.sessionPath ? payload.sessionPath : undefined;
+	let sessionPath = typeof payload?.sessionPath === "string" && payload.sessionPath ? payload.sessionPath : undefined;
+	if (!device && sessionPath && (sessionPath.startsWith("momo-live:") || sessionPath.startsWith("momo-journal:"))) {
+		const selection = await deps.hosted?.catalogLane?.(sessionPath);
+		const lane = selection?.owner;
+		if (selection) sessionPath = selection.path;
+		if (!lane && sessionPath.startsWith("momo-live:"))
+			throw codedError("session_not_open", "This session has ended.");
+		if (lane?.local) {
+			if (deps.sidecarPool.attachViewer(win, lane.local)) return { tabId: lane.local, attached: true };
+			throw codedError("session_not_open", "This session has ended.");
+		}
+		if (lane) {
+			const view = deps.hosted?.viewSession(lane.lane.ownerRef);
+			if (!view) throw codedError("session_not_open", "This session has ended.");
+			const tabId = reservedTabId ?? nextSnowflake();
+			if (deps.sidecarPool.acquireHostedView(win, tabId, view, sessionPath)) return { tabId, attached: true };
+			view.dispose();
+			return null;
+		}
+	}
+	const closedCatalogJournal = !device && !!sessionPath?.startsWith("momo-journal:");
+	if (closedCatalogJournal && sessionPath) {
+		const journal = await deps.sessionIndex.nativeResume?.(sessionPath);
+		if (!journal) throw codedError("session_not_open", "This conversation is available as read-only history.");
+		payload = { ...payload, backend: journal.backend, resumeHandle: journal.resumeHandle };
+		sessionPath = journal.resumeHandle.nativeId;
+	}
 	const registeredGuest = sessionPath !== undefined && isWslSessionRef(sessionPath);
 	let kind: SessionKind = payload?.kind === "chat" ? "chat" : "agent";
 	let home: string | undefined;
@@ -169,7 +216,7 @@ export async function spawnTabForWindow(
 		throw codedError("invalid_agent_backend", "The resume handle does not name this conversation.");
 	if (sessionPath) {
 		// F-OWN first: a live owner wins over every other consideration.
-		const owner = deps.sidecarPool.sessionOwner(sessionPath, device);
+		const owner = closedCatalogJournal ? null : deps.sidecarPool.sessionOwner(sessionPath, device);
 		if (owner) {
 			const callerId = win.webContents.id;
 			const shared =
@@ -178,7 +225,7 @@ export async function spawnTabForWindow(
 			if (shared && deps.sidecarPool.attachViewer(win, owner.tabId)) return { tabId: owner.tabId, attached: true };
 			return { tabId: null, ownerTabId: owner.tabId, ownerWinId: owner.winId, refusal: "owned" };
 		}
-		const view = device ? null : (deps.hosted?.viewSession(sessionPath) ?? null);
+		const view = device || closedCatalogJournal ? null : (deps.hosted?.viewSession(sessionPath) ?? null);
 		if (view) {
 			// Agent and chat sessions never convert, here either.
 			if (payload?.kind !== undefined && payload.kind !== view.kind) {
@@ -199,7 +246,7 @@ export async function spawnTabForWindow(
 				return { tabId: null, refusal: "folder-missing", folder: cliResume.cwd };
 			if (kind !== "chat") home = cliResume.cwd;
 		}
-	} else if (device && sessionPath && isNativeSessionId(sessionPath)) {
+	} else if (device && sessionPath && (isNativeSessionId(sessionPath) || isIssuedWslSessionRef(sessionPath))) {
 		// No handle reopens it: the host's `tab.open` names the tab that holds it there, with its kind (the payload's,
 		// from that host's row). It has no stock file there to read a kind or folder from.
 	} else if (sessionPath) {

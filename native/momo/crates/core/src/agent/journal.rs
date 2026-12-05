@@ -949,14 +949,14 @@ impl JournalStore {
 
     /// Lists all journal IDs currently stored in `root` in deterministic sorted order.
     pub fn list_ids(&self) -> Result<Vec<String>, AgentError> {
-        if !self.root.exists() {
+        if !self.trusted_root()? {
             return Ok(Vec::new());
         }
         let mut ids = Vec::new();
         for entry in fs::read_dir(&self.root)? {
             let entry = entry?;
             let path = entry.path();
-            if path.is_file()
+            if entry.file_type()?.is_file()
                 && path.extension().and_then(|ext| ext.to_str()) == Some("jsonl")
                 && let Some(stem) = path.file_stem().and_then(|s| s.to_str())
                 && validate_journal_id(stem).is_ok()
@@ -971,23 +971,145 @@ impl JournalStore {
     /// Read only the header to identify a closed session without loading its transcript. A root that is a link out of
     /// its profile folder is refused (`trusted_root`), and so is a journal that is a link: never a file elsewhere.
     pub(crate) fn header(&self, id: &str) -> Result<Option<JournalHeader>, AgentError> {
+        let Some(mut file) = self.open_catalog_file(id)? else {
+            return Ok(None);
+        };
+        Ok(read_journal_header(&mut file, id)?)
+    }
+
+    /// Header-only journals exist before the first Direct API turn. Inspect the length of the
+    /// verified file after the first line, without parsing any conversation for the listing.
+    pub(crate) fn catalog_header(
+        &self,
+        id: &str,
+    ) -> Result<Option<(JournalHeader, u64)>, AgentError> {
+        let Some(file) = self.open_catalog_file(id)? else {
+            return Ok(None);
+        };
+        let meta = file.metadata()?;
+        let mut line = Vec::new();
+        let mut reader = BufReader::new(file);
+        (&mut reader)
+            .take(MAX_HEADER_LINE_BYTES)
+            .read_until(b'\n', &mut line)?;
+        let header = read_journal_header(line.as_slice(), id)?
+            .filter(|h| h.version == JOURNAL_FORMAT_VERSION)
+            .ok_or_else(|| {
+                untrusted_journal(
+                    &self.path_for(id).unwrap_or_default(),
+                    "has an unrecognized header",
+                )
+            })?;
+        // Our serializer writes the tag first. Read only that prefix and skip the payload.
+        loop {
+            line.clear();
+            (&mut reader).take(32).read_until(b'\n', &mut line)?;
+            if line.is_empty() {
+                return Ok(None);
+            }
+            if line.starts_with(br#"{"type":"message","#) {
+                break;
+            }
+            if line.last() != Some(&b'\n') {
+                reader.skip_until(b'\n')?;
+            }
+        }
+        let modified = meta
+            .modified()?
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis() as u64;
+        Ok(Some((header, modified)))
+    }
+
+    /// Use the same verified handle for header and transcript. A rename during the read
+    /// cannot substitute another journal between identity verification and replay.
+    pub(crate) fn catalog_history(&self, id: &str) -> Result<JournalSnapshot, AgentError> {
+        let missing = || AgentError::InvalidSpec {
+            message: "Session journal unavailable".into(),
+        };
+        let mut file = self.open_catalog_file(id)?.ok_or_else(missing)?;
+        read_journal_header(&mut file, id)?.ok_or_else(missing)?;
+        file.rewind()?;
+        let mut bytes = Vec::new();
+        file.read_to_end(&mut bytes)?;
+        Ok(parse_journal_bytes(id, &bytes)?.0)
+    }
+
+    /// Persist a displayed title on its own journal under the same lock as appends.
+    pub(crate) fn set_catalog_title(
+        &self,
+        id: &str,
+        backend: BackendId,
+        title: &str,
+    ) -> Result<(), AgentError> {
+        let path = self.path_for(id)?;
+        let lock = journal_lock_for(&path);
+        let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(file) = self.open_catalog_file(id)? else {
+            return Ok(());
+        };
+        let mut reader = BufReader::new(file);
+        let mut line = Vec::new();
+        (&mut reader)
+            .take(MAX_HEADER_LINE_BYTES)
+            .read_until(b'\n', &mut line)?;
+        let mut header = read_journal_header(line.as_slice(), id)?
+            .filter(|h| h.backend == backend)
+            .ok_or_else(|| untrusted_journal(&path, "has another owner"))?;
+        if header
+            .metadata
+            .get("sessionTitle")
+            .is_some_and(|old| old == title)
+        {
+            return Ok(());
+        }
+        header.metadata.insert("sessionTitle".into(), title.into());
+        let mut tmp = NamedTempFile::new_in(&self.root)?;
+        serde_json::to_writer(&mut tmp, &JournalEntry::Header(header))
+            .map_err(std::io::Error::other)?;
+        tmp.write_all(b"\n")?;
+        std::io::copy(&mut reader, &mut tmp)?;
+        tmp.as_file().sync_all()?;
+        tmp.persist(&path).map_err(|e| e.error)?;
+        Ok(())
+    }
+
+    fn open_catalog_file(&self, id: &str) -> Result<Option<fs::File>, AgentError> {
         let path = self.path_for(id)?;
         if !self.trusted_root()? {
             return Ok(None);
         }
-        // A link or other non-file in the root is no journal: skipped, as a file of another name is.
         let meta = match regular_journal(&path) {
             Ok(Some(meta)) => meta,
             Ok(None) | Err(AgentError::InvalidSpec { .. }) => return Ok(None),
             Err(error) => return Err(error),
         };
-        let file = match fs::File::open(&path) {
-            Ok(file) => file,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-            Err(error) => return Err(error.into()),
+        let parent = self
+            .root
+            .parent()
+            .ok_or_else(|| untrusted_journal(&path, "has no profile"))?;
+        let parent = if parent.as_os_str().is_empty() {
+            Path::new(".")
+        } else {
+            parent
+        };
+        let real = parent
+            .canonicalize()?
+            .join(
+                self.root
+                    .file_name()
+                    .ok_or_else(|| untrusted_journal(&path, "has no root"))?,
+            )
+            .join(
+                path.file_name()
+                    .ok_or_else(|| untrusted_journal(&path, "has no file name"))?,
+            );
+        let Some(file) = crate::sessions::open_checked(&real) else {
+            return Ok(None);
         };
         same_journal_file(&meta, &file.metadata()?)?;
-        Ok(read_journal_header(file, id)?)
+        Ok(Some(file))
     }
 
     /// Whether `root` exists as a real directory inside its parent (the profile folder): false when it does not exist
@@ -1111,7 +1233,7 @@ fn same_journal_file(checked: &fs::Metadata, now: &fs::Metadata) -> Result<(), A
 }
 
 /// The first line of `file` as the `JournalHeader` of `id`; `None` when it is no such header.
-fn read_journal_header(file: fs::File, id: &str) -> std::io::Result<Option<JournalHeader>> {
+fn read_journal_header(file: impl Read, id: &str) -> std::io::Result<Option<JournalHeader>> {
     let mut line = Vec::new();
     BufReader::new(file)
         .take(MAX_HEADER_LINE_BYTES)
@@ -1500,6 +1622,7 @@ enum PendingCliItem {
 /// closes the running turn (aborted) before it opens the new one, and anything the replaced turn's generation reports
 /// afterwards ([`Self::observe_event`]'s `turn_gen`) is dropped, never written into the new turn.
 pub(crate) struct CliTranscriptJournal {
+    account_id: Option<String>,
     backend: BackendId,
     cwd: PathBuf,
     model: Option<String>,
@@ -1535,6 +1658,7 @@ impl CliTranscriptJournal {
         initial_native_id: Option<&str>,
     ) -> Self {
         let mut journal = Self {
+            account_id: None,
             backend,
             cwd,
             model,
@@ -1927,6 +2051,26 @@ impl CliTranscriptJournal {
         }
     }
 
+    pub(crate) fn with_account(mut self, account: Option<String>) -> Self {
+        self.account_id = account;
+        self
+    }
+
+    fn header(&self, id: &str) -> JournalHeader {
+        let mut header = JournalHeader::new(id, self.backend);
+        header.cwd = Some(self.cwd.clone());
+        header.model = self.model.clone();
+        if let (Some(account), Some(native)) = (&self.account_id, &self.native_id)
+            && !is_pending_native_id(native)
+        {
+            header.metadata.insert("accountId".into(), account.clone());
+            header
+                .metadata
+                .insert("catalogNativeId".into(), native.clone());
+        }
+        header
+    }
+
     /// Writes the messages and lifecycle records not on disk yet, messages first: a record never lands before the
     /// messages it follows.
     pub(crate) fn flush_to_disk(&mut self) -> Result<(), AgentError> {
@@ -1936,9 +2080,7 @@ impl CliTranscriptJournal {
         if self.persisted_count >= self.history.len() && self.pending_checkpoints.is_empty() {
             return Ok(());
         }
-        let mut header = JournalHeader::new(jid, self.backend);
-        header.cwd = Some(self.cwd.clone());
-        header.model = self.model.clone();
+        let header = self.header(jid);
         store.create_if_absent(&header)?;
         while self.persisted_count < self.history.len() {
             let seq = self.next_seq;
@@ -1973,9 +2115,7 @@ impl CliTranscriptJournal {
         let (Some(store), Some(jid)) = (&self.store, &self.journal_id) else {
             return Ok(());
         };
-        let mut header = JournalHeader::new(jid, self.backend);
-        header.cwd = Some(self.cwd.clone());
-        header.model = self.model.clone();
+        let header = self.header(jid);
         store.create_if_absent(&header)?;
         let entry = JournalEntry::Checkpoint {
             seq: self.next_seq,

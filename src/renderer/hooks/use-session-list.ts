@@ -4,6 +4,7 @@ import type { SessionInfo } from "../../shared/ipc-types";
 import { type SessionListScope, sessionListFeed } from "../stores/session-list";
 
 interface SessionListResult {
+	ownerCatalog?: boolean;
 	sessions: SessionInfo[];
 	isLoading: boolean;
 	/** A live read has answered (the rows are what exists, not a last-known snapshot). */
@@ -31,8 +32,9 @@ export function useSessionList(
 ): SessionListResult {
 	const feed = sessionListFeed(scope, device);
 	useEffect(() => (read ? feed.retain() : undefined), [feed, read]);
-	const { sessions, isLoading, live, error } = useStore(feed.store);
+	const { sessions, isLoading, live, error, ownerCatalog } = useStore(feed.store);
 	return {
+		ownerCatalog,
 		sessions,
 		isLoading,
 		live,

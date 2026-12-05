@@ -11,6 +11,7 @@
 //! `{index, names}` with the settled entries relative to the root, `names: null` when anything may have changed.
 
 mod activity;
+mod catalog;
 pub(crate) mod deleted;
 mod enrich;
 pub(crate) mod ipc;
@@ -21,6 +22,7 @@ mod pace;
 mod raw;
 mod rules;
 mod search;
+pub(crate) use search::open_checked;
 mod snippet;
 pub(crate) mod source;
 mod title;
@@ -60,6 +62,7 @@ struct Index {
     /// Only paths in stock's last deduplicated list are eligible; the caller can narrow, never widen, that list.
     searchable: Option<(PathBuf, HashSet<String>)>,
     watch: Option<Watch>,
+    native: Option<Watch>,
     wsl: Option<(PathBuf, crate::server::Events)>,
 }
 
@@ -73,6 +76,7 @@ fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 pub fn register(registry: &mut Registry) {
     ipc::register(registry);
+    catalog::register(registry);
     registry.add("sessions.watch", |call| {
         Box::pin(async move { watch(&call) })
     });
@@ -187,6 +191,7 @@ async fn blocking<T: Send + 'static>(
 
 #[derive(Deserialize)]
 struct WatchParams {
+    profile: Option<PathBuf>,
     index: String,
     /// The sessions root, absolute, as main's `path.resolve` spells it.
     root: String,
@@ -243,6 +248,13 @@ fn watch(call: &Call) -> Result<Reply, Fault> {
     let mut indexes = locked(&INDEXES);
     let index = indexes.entry(params.index.clone()).or_default();
     index.wsl = wsl_root.map(|root| (root, call.events.clone()));
+    index.native = params.profile.map(|profile| {
+        let events = call.events.clone();
+        let name = params.index.clone();
+        watch::spawn(profile.join("agent-journals"), move |_| {
+            events.send("sessions.nativeChanged", &serde_json::json!({"index":name}));
+        })
+    });
     let legacy = Arc::clone(&index.legacy);
     let text = Arc::clone(&index.search);
     let events = call.events.clone();

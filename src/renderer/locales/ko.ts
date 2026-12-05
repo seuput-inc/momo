@@ -107,6 +107,7 @@ export const ko: Record<string, string> = {
 	"sessionFolder.goneTip":
 		"이 세션이 작업하던 폴더가 없어졌어요. 열면 기록을 읽기 전용으로 보여 주고, 디스크 정리가 폴더를 저장해 둔 경우 되살리기, 아니면 보관을 할 수 있어요.",
 	"sidebar.folderMissingTip": "폴더 없음: {folder}",
+	"sessions.readOnlyHistory": "읽기 전용 기록이에요. 대화를 이어갈 원래 계정이나 세션을 확인할 수 없어요.",
 	"missingFolder.banner":
 		"이 세션이 작업하던 폴더({folder})가 없어져서 거기서 이어 갈 수 없어요. 기록은 읽기만 할 수 있어요.",
 	"missingFolder.bannerSaved":
@@ -1227,6 +1228,7 @@ export const ko: Record<string, string> = {
 	"sidebar.sessions": "세션",
 	"sidebar.newSession": "새 세션",
 	"sidebar.newChat": "새 채팅",
+	"sidebar.catalogPartial": "일부 세션을 아직 확인하지 못했어요.",
 	"sidebar.emptyCode": "아직 코드 세션이 없어요",
 	"sidebar.deleteConfirm": "세션을 삭제할까요?",
 	"modelRestore.title": "세션 모델을 사용할 수 없음",

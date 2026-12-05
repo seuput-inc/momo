@@ -8,10 +8,15 @@
  */
 import { randomUUID } from "node:crypto";
 import type { SessionInfo } from "../shared/ipc-types";
-import { diffSessionList, type SessionListDelta, type VersionedSessionList } from "../shared/session-list-delta";
+import {
+	type CatalogRead,
+	diffSessionList,
+	type SessionListDelta,
+	type VersionedSessionList,
+} from "../shared/session-list-delta";
 
 export class SessionListShare {
-	readonly #read: () => Promise<SessionInfo[]>;
+	readonly #read: () => Promise<SessionInfo[] | CatalogRead>;
 	readonly #epoch = randomUUID().slice(0, 8);
 	#next = 0;
 	#copy: VersionedSessionList | null = null;
@@ -27,7 +32,7 @@ export class SessionListShare {
 	onChange: ((delta: SessionListDelta | null) => void) | null = null;
 
 	/** `read` gives the whole list in `compareSessionRows` order. */
-	constructor(read: () => Promise<SessionInfo[]>) {
+	constructor(read: () => Promise<SessionInfo[] | CatalogRead>) {
 		this.#read = read;
 	}
 
@@ -65,7 +70,7 @@ export class SessionListShare {
 	 * than the copy it replaces: a `stale()` still waits for its read, since the change that made it stale may not be
 	 * in what was applied (a delete through the host, whose own change the host publishes later).
 	 */
-	set(rows: SessionInfo[]): void {
+	set(rows: SessionInfo[] | CatalogRead): void {
 		this.#publish(rows, this.#copyGeneration);
 	}
 
@@ -79,13 +84,20 @@ export class SessionListShare {
 		this.#publish(await this.#read(), generation);
 	}
 
-	#publish(rows: SessionInfo[], generation: number): void {
+	#publish(answer: SessionInfo[] | CatalogRead, generation: number): void {
+		const { sessions: rows, sources } = Array.isArray(answer) ? { sessions: answer, sources: undefined } : answer;
 		const before = this.#copy;
 		this.#copyGeneration = Math.max(this.#copyGeneration, generation);
 		const delta = before ? diffSessionList(before.sessions, rows) : null;
-		if (before && !delta) return;
+		if (before && !delta && JSON.stringify(sources) === JSON.stringify(before.sources)) return;
 		const version = `${this.#epoch}.${++this.#next}`;
-		this.#copy = { version, sessions: rows };
-		if (before && delta) this.onChange?.({ base: before.version, version, ...delta });
+		this.#copy = { version, sessions: rows, ...(sources && { sources }) };
+		if (before)
+			this.onChange?.({
+				base: before.version,
+				version,
+				...(delta ?? { set: [], remove: [] }),
+				...(sources && { sources }),
+			});
 	}
 }

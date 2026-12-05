@@ -89,6 +89,7 @@ export interface RowOrder {
 }
 
 export interface SidebarFacts {
+	ownerCatalog?: boolean;
 	/**
 	 * The index's rows, with what their computer says beside each: `openedBySession` (the opener a record names, `null`
 	 * for none known, absent from an older host: then no agent brief is read) and `heldOnHost` (a tab the viewer cannot
@@ -253,12 +254,39 @@ export { findSessionTab, isWindowsDrivePath, normalizeSessionPathKey, type Sessi
  * on its id (stock sends the id only with a rare session_info_update). The file outranks the id: a tab whose id is late
  * never takes another tab's row.
  */
-export function tabOfRow<T extends { id: string; sessionPath?: string; sessionId?: string; ghost?: boolean }>(
+export function tabOfRow<
+	T extends {
+		id: string;
+		sessionPath?: string;
+		sessionId?: string;
+		ghost?: boolean;
+		backend?: { kind: string; provider?: string };
+	},
+>(
 	tabs: readonly T[],
-	session: { path: string; id: string; liveTabId?: string },
+	session: {
+		path: string;
+		id: string;
+		liveTabId?: string;
+		sessionRef?: string;
+		device?: string;
+		ownerTabId?: string;
+		viewPath?: string;
+		backendKind?: string;
+	},
 	options?: SessionPathMatchOptions,
 ): T | undefined {
 	return (
+		(!session.device && session.ownerTabId
+			? tabs.find(tab => !tab.ghost && tab.id === session.ownerTabId)
+			: undefined) ??
+		(session.viewPath && session.backendKind
+			? tabs.find(
+					tab =>
+						!tab.ghost && tab.sessionPath === session.viewPath && tab.backend?.provider === session.backendKind,
+				)
+			: undefined) ??
+		(session.sessionRef ? tabs.find(tab => !tab.ghost && tab.sessionPath === session.sessionRef) : undefined) ??
 		(session.liveTabId ? tabs.find(tab => !tab.ghost && tab.id === session.liveTabId) : undefined) ??
 		tabs.find(tab => !tab.ghost && sameSessionPath(tab.sessionPath, session.path, options)) ??
 		tabs.find(tab => !tab.ghost && tab.sessionId !== undefined && tab.sessionId === session.id)
@@ -452,13 +480,13 @@ export function sidebarRows(facts: SidebarFacts): SidebarRows {
 	const withContent = facts.sessions.filter(
 		session =>
 			!orphanBotRow(facts.botRows, session, facts.botsRoot) &&
-			facts.hasContent(session) &&
+			(session.catalogHistory || session.ownerStatus || facts.hasContent(session)) &&
 			!facts.nested.has(session.path),
 	);
 	const listed: RowSession[] = withContent.filter(session => !facts.archived.has(session.id));
 	const made = new Set(withContent.flatMap(session => [session.path, session.id]));
 	const live: RowSession[] = [];
-	for (const tab of facts.tabs) {
+	for (const tab of facts.ownerCatalog ? [] : facts.tabs) {
 		if (orphanBotRow(facts.botRows, { cwd: tab.cwd, path: tab.sessionPath ?? "" }, facts.botsRoot)) continue;
 		if (tab.placeholder === true || tab.unstarted === true || facts.nested.has(tab.id)) continue;
 		if ((tab.sessionId && made.has(tab.sessionId)) || (tab.sessionPath && made.has(tab.sessionPath))) continue;

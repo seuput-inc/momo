@@ -16,10 +16,10 @@ const row = (path: string, title: string | null = null, modified = "2026-10-30T0
 });
 
 /** A device's copy of host "studio", whose reads of the host wait until the test answers them. */
-function rig() {
+function rig(device = "studio") {
 	const asked: Array<(reply: unknown) => void> = [];
 	const told: IpcSessionsChanged[] = [];
-	const list = new HostSessionList("studio", {
+	const list = new HostSessionList(device, {
 		read: () => {
 			const { promise, resolve } = Promise.withResolvers<unknown>();
 			asked.push(resolve);
@@ -52,6 +52,26 @@ describe("HostSessionList", () => {
 		// Asked again with nothing changed: the copy answers.
 		expect(await list.current()).toBe(a);
 		expect(asked).toHaveLength(0);
+	});
+
+	it("keeps identical refs on two owners distinct and excludes a forwarded third owner's rows", async () => {
+		const hosts = ["host-a", "host-b"];
+		const listed = await Promise.all(
+			hosts.map(async device => {
+				const { list, answer } = rig(device);
+				const reading = list.current();
+				const same = { ...row("/same.jsonl"), sessionRef: "/same.jsonl" };
+				await answer({
+					version: "h.1",
+					sessions: [
+						{ ...same, ownerDeviceId: device },
+						{ ...same, path: "/other.jsonl", ownerDeviceId: "host-c" },
+					],
+				});
+				return (await reading).sessions.map(s => [s.ownerDeviceId, s.sessionRef]);
+			}),
+		);
+		expect(listed).toEqual(hosts.map(device => [[device, "/same.jsonl"]]));
 	});
 
 	it("applies a host change of the version it holds and hands its windows what changed, reading nothing", async () => {
@@ -96,6 +116,52 @@ describe("HostSessionList", () => {
 		list.hostChanged({ base: "h.3", version: "h.4", set: [], remove: ["/a"] });
 		expect(asked).toHaveLength(0);
 		expect((await list.current()).sessions.map(entry => entry.path)).toEqual(["/c"]);
+	});
+
+	it("resyncs once when a different host epoch is announced during the initial read", async () => {
+		const { list, asked, answer } = rig();
+		const old = list.current();
+		list.hostChanged({ base: "restarted.1", version: "restarted.2", set: [], remove: [] });
+		await answer({ version: "previous.7", sessions: [] });
+		await old;
+		const current = list.current();
+		const another = list.current();
+		expect(asked).toHaveLength(1);
+		await answer({ version: "restarted.2", sessions: [row("/new")] });
+		expect((await current).sessions.map(s => s.path)).toEqual(["/new"]);
+		expect(await another).toBe(await current);
+	});
+
+	it("propagates readiness-only changes and discards a snapshot from a lost link", async () => {
+		const { list, asked, answer } = rig();
+		const first = list.current();
+		await answer({ version: "host.1", sessions: [], sources: { stock: false, native: true, live: true } });
+		expect((await first).sources?.stock).toBe(false);
+		list.hostChanged({
+			base: "host.1",
+			version: "host.2",
+			set: [],
+			remove: [],
+			sources: { stock: true, native: true, live: true },
+		});
+		expect((await list.current()).sources?.stock).toBe(true);
+		list.stale();
+		const delayed = expect(list.current()).rejects.toThrow("connection changed");
+		list.disconnected();
+		asked.shift()?.({ version: "old.20", sessions: [row("/old")] });
+		await delayed;
+		const next = list.current();
+		await answer({ version: "new.1", sessions: [row("/new")] });
+		expect((await next).sessions.map(s => s.path)).toEqual(["/new"]);
+	});
+
+	it("restarts a paged snapshot on a changed version without splicing rows from different epochs", async () => {
+		const { list, answer } = rig();
+		const reading = list.current();
+		await answer({ version: "old.1", offset: 0, next: 1, sessions: [row("/old")] });
+		await answer({ version: "new.1", offset: 0, next: 1, sessions: [row("/a")] });
+		await answer({ version: "new.1", offset: 1, sessions: [row("/b")] });
+		expect((await reading).sessions.map(s => s.path)).toEqual(["/a", "/b"]);
 	});
 
 	it("reads an older host's list on each of its bare events, in this computer's order", async () => {

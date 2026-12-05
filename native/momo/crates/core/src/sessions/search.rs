@@ -231,7 +231,7 @@ fn is_jsonl(path: &Path) -> bool {
 }
 
 /// Open the resolved path, not the candidate alias. A link swapped into an ancestor must not redirect this read.
-fn open_checked(real: &Path) -> Option<File> {
+pub(crate) fn open_checked(real: &Path) -> Option<File> {
     let mut options = OpenOptions::new();
     options.read(true);
     #[cfg(unix)]

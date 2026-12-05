@@ -81,6 +81,29 @@ test("a device opens a session another device's tab runs on the host, and both w
 			)
 			.not.toBe("");
 
+		await test.step("the host and C see A's one host-owned session before C opens it", async () => {
+			for (const [page, device] of [
+				[b, undefined],
+				[c, hostId],
+			] as const) {
+				await expect
+					.poll(
+						() =>
+							page.evaluate(
+								async ({ device, path }) => {
+									const list = await window.omp.sessions.listShared(device);
+									return list.sessions.filter(
+										row => row.path === path && row.ownerDeviceId && row.sessionRef && row.heldOnHost,
+									).length;
+								},
+								{ device, path: sessionPath },
+							),
+						{ timeout: 30_000 },
+					)
+					.toBe(1);
+			}
+		});
+
 		// C works in a session of its own too, so closing its view of A's tab leaves it a tab (closing the last closes
 		// the window).
 		await send(c, "PC-C's own work");

@@ -29,6 +29,7 @@ import type { NativeSessionDeleteTarget } from "../../shared/native-session";
 import {
 	applySessionListDelta,
 	olderSessionListVersion,
+	sameSessionRow,
 	type VersionedSessionList,
 } from "../../shared/session-list-delta";
 import { snapshotNs, snapshots } from "../lib/snapshot-cache";
@@ -36,6 +37,7 @@ import { snapshotNs, snapshots } from "../lib/snapshot-cache";
 export type SessionListScope = "local" | "global";
 
 export interface SessionListState {
+	ownerCatalog?: boolean;
 	sessions: SessionInfo[];
 	isLoading: boolean;
 	/** A live read of the index has answered since this app started: the rows are what exists, not a last-known snapshot. */
@@ -73,27 +75,12 @@ function snapshotKey(scope: SessionListScope): string {
  * The same row as before: its journal (modified, size, title, kind) and what a paired host says of it beside the
  * journal (who opened it, whether a tab there holds it, its children's verdict), which change with no journal write.
  */
-function sameRow(prev: SessionInfo, next: SessionInfo): boolean {
-	return (
-		prev.modified === next.modified &&
-		prev.size === next.size &&
-		prev.title === next.title &&
-		prev.autoTitle === next.autoTitle &&
-		prev.kind === next.kind &&
-		prev.openedBySession === next.openedBySession &&
-		prev.restoredFamily === next.restoredFamily &&
-		prev.personClosedChild === next.personClosedChild &&
-		prev.heldOnHost === next.heldOnHost &&
-		prev.childProblem === next.childProblem
-	);
-}
-
 function reconcile(previous: SessionInfo[], fetched: SessionInfo[]): SessionInfo[] {
 	const byPath = new Map(previous.map(session => [session.path, session]));
 	let changed = previous.length !== fetched.length;
 	const next = fetched.map((session, index) => {
 		const prev = byPath.get(session.path);
-		const kept = prev && sameRow(prev, session) ? prev : session;
+		const kept = prev && sameSessionRow(prev, session) ? prev : session;
 		if (kept !== previous[index]) changed = true;
 		return kept;
 	});
@@ -146,17 +133,30 @@ function createSessionListFeed(scope: SessionListScope, device: string | undefin
 		nextWaiters = [];
 	};
 
-	const accept = (list: SessionInfo[]): void => {
+	const accept = (list: SessionInfo[], verified = true): void => {
 		loaded = true;
 		failures = 0;
 		const state = store.getState();
 		const sessions = reconcile(state.sessions, list);
-		if (sessions !== state.sessions || state.isLoading || !state.live || state.error !== null)
-			store.setState({ sessions, isLoading: false, live: true, error: null });
+		const ownerCatalog = !!copy?.sources;
+		if (
+			sessions !== state.sessions ||
+			state.isLoading ||
+			state.live !== verified ||
+			!!state.ownerCatalog !== ownerCatalog ||
+			state.error !== null
+		)
+			store.setState({
+				sessions,
+				...(ownerCatalog || state.ownerCatalog ? { ownerCatalog } : {}),
+				isLoading: false,
+				live: verified,
+				error: null,
+			});
 		if (sessions !== state.sessions || !state.error) remember();
 		// The global list holds every session, so a row of the local list's last-known copy it lacks was deleted,
 		// possibly on another device: dropped now, before that list next paints it (a phone reload, a mount).
-		if (scope === "global") {
+		if (verified && scope === "global") {
 			const live = new Set(list.map(session => session.path));
 			const cached = snapshots().read<SessionInfo[]>("sessions", ns, snapshotKey("local"))?.value;
 			if (Array.isArray(cached) && cached.some(session => !live.has(session.path)))
@@ -199,7 +199,10 @@ function createSessionListFeed(scope: SessionListScope, device: string | undefin
 						return;
 					}
 					copy = answer;
-					accept(answer.sessions);
+					accept(
+						answer.sessions,
+						answer.version !== "" && (!answer.sources || Object.values(answer.sources).every(Boolean)),
+					);
 					if (
 						announced !== null &&
 						(olderSessionListVersion(answer.version, announced) ||
@@ -259,8 +262,12 @@ function createSessionListFeed(scope: SessionListScope, device: string | undefin
 					return;
 				}
 				if (delta && copy?.version === delta.base) {
-					copy = { version: delta.version, sessions: applySessionListDelta(copy.sessions, delta) };
-					accept(copy.sessions);
+					copy = {
+						sources: delta.sources ?? copy.sources,
+						version: delta.version,
+						sessions: applySessionListDelta(copy.sessions, delta),
+					};
+					accept(copy.sessions, !copy.sources || Object.values(copy.sources).every(Boolean));
 					return;
 				}
 				if (delta && copy?.version === delta.version) return;

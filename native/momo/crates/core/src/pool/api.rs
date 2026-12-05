@@ -1606,6 +1606,32 @@ impl Ctx {
         })
     }
 
+    /// Only the lanes this host owns and the person has actually started, including an unsaved first turn.
+    pub(super) async fn owner_lanes(&self) -> R<Value> {
+        let tabs = self.with(|pool| {
+            pool.entries
+                .iter()
+                .filter(|entry| {
+                    entry.device.is_none()
+                        && !entry.hosted_view
+                        && !entry.unstarted
+                        && !entry.placeholder
+                })
+                .map(|entry| (entry.tab_id.clone(), None))
+                .collect::<Vec<_>>()
+        });
+        let facts = self.summary_facts_all(&tabs).await?;
+        Ok(Value::Array(facts.as_array().into_iter().flatten().filter_map(|f| {
+            let tab = f["tabId"].as_str()?;
+            self.with(|pool| {
+                let e = pool.entry(tab)?;
+                if e.device.is_some() || e.hosted_view || e.unstarted || e.placeholder { return None; }
+                Some(json!({"tabId":tab,"sessionPath":e.session_file,"cwd":f["cwd"],"kind":e.kind,
+                    "title":f["title"],"status":f["status"],"backend":e.backend}))
+            })
+        }).collect()))
+    }
+
     /// One summary source's facts now (null once its tab is gone); `ask` is the one `summary_sources` found.
     pub(super) async fn summary_facts(&self, tab: &str, ask: Option<&str>) -> R<Value> {
         if !self.with(|pool| pool.has(tab)) {

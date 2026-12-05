@@ -834,6 +834,7 @@ export class RemoteDevices {
 			...(backend ? { backend } : {}),
 			...(backend && backend.kind !== "omp" && resumeHandle !== undefined ? { resumeHandle } : {}),
 			...(sessionTitle ? { sessionTitle } : {}),
+			listsRef: ref => (this.#links.get(deviceId) ?? link).sessions.listsRef(ref),
 			offlineMessage: this.#deps.offlineMessage,
 			// Through the device's current link: Connect pressed again makes a new one and moves the tab onto it.
 			onDispose: () => {
@@ -1193,6 +1194,7 @@ export class RemoteDevices {
 			if (state !== "online") this.#ports.linkLost(deviceId);
 			// What the host worked on is unknown while the link is down: its rows go quiet rather than stay lit.
 			if (state !== "online") {
+				link.sessions.disconnected();
 				link.itemsEpoch++;
 				link.itemsMode = undefined;
 				link.mirrorVersion = undefined;
@@ -1284,7 +1286,7 @@ export class RemoteDevices {
 				return;
 			}
 			if (event === SESSIONS_CHANGED_EVENT) {
-				link.sessions.hostChanged(data);
+				if (this.#links.get(deviceId) === link && client.state === "online") link.sessions.hostChanged(data);
 				return;
 			}
 			if (event === MODEL_WAIT_EVENT) {

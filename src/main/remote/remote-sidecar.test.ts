@@ -62,6 +62,7 @@ function hostStatus(status: TabStatusArg["status"], extra: Partial<TabStatusArg>
 
 function setup(
 	options: {
+		listsRef?: (ref: string) => boolean;
 		keepOnHost?: () => boolean;
 		cwd?: string;
 		signInRelay?: RemoteSidecarOptions["signInRelay"];
@@ -282,6 +283,10 @@ describe("RemoteSidecar", () => {
 			fresh: true,
 			sessionPath: "/s/next.jsonl",
 		});
+		const listed = setup({ listsRef: ref => ref === "/s/next.jsonl" });
+		listed.sidecar.restart(undefined, "/s/next.jsonl");
+		await settle();
+		expect(listed.link.sent[0]?.params).toMatchObject({ ownerDeviceId: "host-b", sessionRef: "/s/next.jsonl" });
 	});
 
 	it("opens and starts the tab on the host, then re-emits the host's events verbatim", async () => {

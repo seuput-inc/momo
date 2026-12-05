@@ -6,14 +6,23 @@
  */
 import type { SessionInfo } from "./ipc-types";
 
+export interface CatalogSources {
+	stock: boolean;
+	native: boolean;
+	live: boolean;
+}
+
+export type CatalogRead = { sessions: SessionInfo[]; sources?: CatalogSources };
+
 /** The whole list at one version (`epoch.n`: a new epoch each run, so a copy from another run never matches). */
-export interface VersionedSessionList {
+export interface VersionedSessionList extends CatalogRead {
 	version: string;
 	sessions: SessionInfo[];
 }
 
 /** What changed from `base` to `version`: rows that are new or differ, and the paths no longer listed. */
 export interface SessionListDelta {
+	sources?: CatalogSources;
 	base: string;
 	version: string;
 	set: SessionInfo[];

@@ -54,6 +54,23 @@ interface Cell {
 	path: string;
 }
 
+it("takes owner catalog rows from the host and uses viewer tabs only to focus an existing view", () => {
+	const path = "/s/started";
+	const facts = world([{ folder: "app", holder: "used", origin: "person", path }]);
+	const live = {
+		...facts.sessions[0]!,
+		path: "momo-live:started",
+		ownerDeviceId: "owner",
+		sessionRef: "momo-live:started",
+		ownerStatus: "running",
+		messageCount: 0,
+		firstMessage: "",
+	};
+	const rows = sidebarRows({ ...facts, ownerCatalog: true, sessions: [live], hasContent: () => false });
+	expect([...placements(rows).keys()]).toEqual([live.path]);
+	expect(tabOfRow([{ id: "view", sessionPath: live.sessionRef }], live)?.id).toBe("view");
+});
+
 it("keeps an open conversation moved out of a deleted bot in its project", () => {
 	const old = world([{ folder: "app", holder: "used", origin: "person", path: "/s/moved" }]);
 	const rows = sidebarRows({
