@@ -657,6 +657,7 @@ export class CoreProcess {
 		const clients = place("clients");
 		const env = {
 			...process.env,
+			MOMO_SESSION_TOKEN: undefined,
 			MOMO_HUB: hub.address,
 			MOMO_HUB_TOKEN: hub.token,
 			MOMO_CLIENTS: clients.address,

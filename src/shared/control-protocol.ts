@@ -75,7 +75,15 @@ export interface SendResult {
 }
 
 export type ControlRequest =
-	| { id: number; method: "hello"; token: string; protocol: number; caller?: string; cwd?: string }
+	| {
+			id: number;
+			method: "hello";
+			token: string;
+			sessionToken?: string;
+			protocol: number;
+			caller?: string;
+			cwd?: string;
+	  }
 	/** One `momo_*` control tool call, exactly as an agent in a session makes it. */
 	| { id: number; method: "tool"; tool: string; args?: unknown }
 	| { id: number; method: "state"; session: string }

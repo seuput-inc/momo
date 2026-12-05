@@ -19,6 +19,7 @@ pub(crate) mod conn;
 mod endpoint;
 mod events;
 mod frame;
+pub(crate) mod identity;
 pub(crate) mod js;
 mod link;
 mod listen;
@@ -131,10 +132,20 @@ pub struct Activity {
 /// A process outside Momo on one connection (main's `OutsideCaller`).
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Caller {
+    #[serde(rename = "tabId", skip_serializing_if = "Option::is_none")]
+    pub tab_id: Option<String>,
     pub id: String,
     pub name: String,
     pub title: String,
     pub cwd: String,
+}
+
+impl Caller {
+    fn request_scope(&self) -> String {
+        self.tab_id
+            .as_ref()
+            .map_or_else(|| self.name.clone(), |tab| format!("tab:{tab}"))
+    }
 }
 
 /// The server's limits and beats. Main sends none of them; its tests shorten them.

@@ -401,6 +401,7 @@ describe("control socket", () => {
 				MOMO_CLI_COMMAND: "/old/momo",
 				MOMO_CONTROL_OFF: "1",
 				momo_control_off: "1",
+				momo_session_token: "inherited",
 			};
 			expect(withoutControlEnv(inherited)).toEqual({ PATH: "/bin" });
 		});

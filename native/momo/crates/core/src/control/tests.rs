@@ -403,6 +403,7 @@ async fn scenario(row: &Value) -> String {
     let frame = Frame::parse(&request.to_string()).unwrap();
     let connection = Connection {
         caller: Arc::new(Caller {
+            tab_id: None,
             id: "outside:cli#1".into(),
             name: "cli".into(),
             title: "outside process \"cli\" (self-declared)".into(),
@@ -512,6 +513,43 @@ fn placed(text: &str, dir: &str, home: &str, json_depth: usize) -> String {
 
 fn place_value(value: &Value, dir: &str, home: &str) -> Value {
     serde_json::from_str(&placed(&value.to_string(), dir, home, 1)).unwrap()
+}
+
+#[tokio::test]
+async fn revoking_a_lane_closes_an_already_authenticated_connection() {
+    use tokio::io::{AsyncBufReadExt, BufReader};
+    let main = Main::new(Tuning::default());
+    let serving = Serving {
+        link: Arc::clone(&main.link),
+        token: "install".into(),
+        home: "/home".into(),
+        caller_prefix: "".into(),
+        hello_timeout: Duration::from_secs(5),
+        max_in_flight: 1,
+        half_close: false,
+    };
+    let token = super::identity::SessionToken::issue("tab-a").unwrap();
+    let (client, server) = tokio::io::duplex(4096);
+    let (read, write) = tokio::io::split(server);
+    let (_shutdown, closed) = watch::channel(false);
+    let task = tokio::spawn(conn::serve(serving, 1, read, write, closed));
+    let (read, mut write) = tokio::io::split(client);
+    let mut lines = BufReader::new(read).lines();
+    let hello = json!({"id": 1, "method": "hello", "protocol": 1, "token": "install",
+                        "sessionToken": token.value(), "caller": "another-tab"});
+    write
+        .write_all(format!("{hello}\n").as_bytes())
+        .await
+        .unwrap();
+    let response: Value = serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
+    assert_eq!(response["result"]["caller"], "tab-a");
+    drop(token);
+    let eof = tokio::time::timeout(Duration::from_secs(5), lines.next_line())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(eof.is_none());
+    task.await.unwrap();
 }
 
 /// What a connection gets back, line for line, and what main was asked: 120 scripts through the TypeScript server
@@ -817,6 +855,7 @@ async fn a_closed_pipe_takes_no_client() {
 
 fn caller_named(name: &str, connection: u64) -> Arc<Caller> {
     Arc::new(Caller {
+        tab_id: None,
         id: format!("outside:{name}#{connection}"),
         name: name.into(),
         title: format!("outside process \"{name}\" (self-declared)"),

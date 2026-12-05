@@ -960,6 +960,7 @@ pub fn detect_direct_api(provider: DirectApiProvider) -> InstalledBackendInfo {
 /// binary on PATH never reads it as a refusal.
 pub(crate) fn clear_control_locators(cmd: &mut Command) {
     for key in [
+        crate::control::identity::ENV,
         "MOMO_CONTROL_DIR",
         "MOMO_SOCKET",
         "MOMO_CONTROL_OFF",

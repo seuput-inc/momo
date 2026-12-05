@@ -9,25 +9,31 @@ use serde_json::Value;
 
 use super::speed::SpeedMode;
 
-/// Only the local CLI and its public locators cross into an agent shell: the same three for this computer's own
-/// sessions and for the ones it runs for a paired computer or the phone page (item 216, the owner's rule).
+/// The CLI locators and, for a locally owned lane, its ephemeral local socket credential.
 pub(crate) fn control_env(source: &BTreeMap<String, String>) -> BTreeMap<String, String> {
-    ["MOMO_CLI_COMMAND", "MOMO_CONTROL_DIR", "MOMO_SOCKET"]
-        .iter()
-        .filter_map(|&key| source.get(key).map(|value| (key.to_owned(), value.clone())))
-        .collect()
+    [
+        "MOMO_CLI_COMMAND",
+        "MOMO_CONTROL_DIR",
+        "MOMO_SOCKET",
+        crate::control::identity::ENV,
+    ]
+    .iter()
+    .filter_map(|&key| source.get(key).map(|value| (key.to_owned(), value.clone())))
+    .collect()
 }
 
 #[cfg(test)]
 #[test]
-fn control_env_only_includes_public_locators() {
+fn control_env_only_includes_cli_locators_and_the_lane_credential() {
     let env = BTreeMap::from([
         ("MOMO_CLI_COMMAND".into(), "momo.exe".into()),
         ("MOMO_CONTROL_DIR".into(), "dir".into()),
         ("MOMO_HUB_TOKEN".into(), "fixture".into()),
+        (crate::control::identity::ENV.into(), "session".into()),
     ]);
     let kept = control_env(&env);
-    assert_eq!(kept.len(), 2);
+    assert_eq!(kept.len(), 3);
+    assert_eq!(kept[crate::control::identity::ENV], "session");
     assert!(!kept.contains_key("MOMO_HUB_TOKEN"));
 }
 

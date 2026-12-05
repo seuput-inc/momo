@@ -472,6 +472,8 @@ export interface SidecarOptions {
 	controlEnv?: () => Record<string, string>;
 	/** Pool's tab id, not this process's private lane id. */
 	itemWorkerTab?: string;
+	/** Pool tab id for this computer’s own CLI caller, never a peer-supplied id. */
+	localControlTab?: string;
 	itemWorkerPeer?: string;
 	itemsFile?: string;
 	/**
@@ -1640,6 +1642,7 @@ export class SidecarManager extends EventEmitter {
 					sessionPath: this.#sessionPath,
 					eventFilter: Object.keys(AGENT_EVENT_TYPES),
 					controlEnv: options.controlEnv?.(),
+					localControlTab: options.localControlTab,
 					itemWorkerTab: options.itemWorkerTab,
 					itemWorkerPeer: options.itemWorkerPeer,
 					itemsFile: options.itemsFile,

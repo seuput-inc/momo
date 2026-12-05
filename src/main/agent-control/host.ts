@@ -480,6 +480,8 @@ function isOutside(id: string): boolean {
  * as an agent with no tab: the same tools, rules and cards as an agent in a session, never fewer checks.
  */
 export interface OutsideCaller {
+	/** Set only by the core after the local lane credential is authenticated. */
+	tabId?: string;
 	/**
 	 * `outside:<name>#<connection>`: one per socket connection, so another process that claims the same name never
 	 * shares the sessions it opened or the reports addressed to it.
@@ -509,7 +511,7 @@ export class AgentControlRuntime {
 	readonly #userPrompted = new Set<string>();
 	/** Run tabs `momo_autopilot` started: they end with their run, not with the rules for opened sessions. */
 	readonly #autopilotRuns = new Set<string>();
-	/** Callers outside Momo by id (`runOutside`), kept while the app runs: their sessions' provenance. */
+	/** Callers outside Momo by id (`runSocketCaller`), kept while the app runs: their sessions' provenance. */
 	readonly #outside = new Map<string, OutsideCaller>();
 	/** Whoever hears the reports addressed to an outside caller (the control socket's event stream). */
 	readonly #outsideMail = new Set<(callerId: string, text: string) => void>();
@@ -894,13 +896,13 @@ export class AgentControlRuntime {
 
 	/** Execute one control host-tool call made by `callerTabId`'s main agent; `call` is the host tool call (service.ts `run`). */
 	async run(
-		win: ClientWindow,
+		win: ClientWindow | undefined,
 		callerTabId: string,
 		tool: AgentControlToolName,
 		args: unknown,
 		call?: { id: string; resent?: boolean; sidecar?: SidecarLike },
 	): Promise<ToolOutcome> {
-		this.#windows.set(callerTabId, win);
+		if (win) this.#windows.set(callerTabId, win);
 		// Bind the actual host-tool emitter before waiting. Neither tool arguments nor a stale tab handle name it.
 		const source = call?.sidecar;
 		const localSession =
@@ -936,15 +938,17 @@ export class AgentControlRuntime {
 	 * One control tool call by a process outside Momo (the control socket): the same service, rules and cards as
 	 * `run`, with the caller standing in for a tab (`outsideCaller`). It acts through the app's front window.
 	 */
-	async runOutside(caller: OutsideCaller, tool: string, args: unknown): Promise<ToolOutcome> {
+	async runSocketCaller(caller: OutsideCaller, tool: string, args: unknown): Promise<ToolOutcome> {
 		if (!isAgentControlTool(tool)) return { text: `There is no Momo control tool "${tool}".`, isError: true };
+		if (caller.tabId) return this.run(undefined, caller.tabId, tool, args);
 		const entered = this.#enterOutside(caller);
 		if (entered) return { text: entered, isError: true };
 		return this.control.run(caller.id, tool, args);
 	}
 
 	/** The open session `name` names for an outside caller, by the tools' own name rules (hidden refused). */
-	async resolveOutside(caller: OutsideCaller, name: string): Promise<SessionStatus> {
+	async resolveSocketCaller(caller: OutsideCaller, name: string): Promise<SessionStatus> {
+		if (caller.tabId) return this.control.openTarget(caller.tabId, name);
 		const entered = this.#enterOutside(caller);
 		if (entered) throw new Error(entered);
 		return this.control.openTarget(caller.id, name);
@@ -954,7 +958,8 @@ export class AgentControlRuntime {
 	 * What the control socket may say of `name` for an outside caller, read only (nothing opened or joined): the tab
 	 * that holds it, or why it is refused. No name: only whether the control tools are on.
 	 */
-	async lookupOutside(caller: OutsideCaller, name?: string): Promise<unknown> {
+	async lookupSocketCaller(caller: OutsideCaller, name?: string): Promise<unknown> {
+		if (caller.tabId) return this.control.lookupTarget(caller.tabId, name);
 		if (name === undefined) return this.control.lookupTarget(caller.id);
 		const entered = this.#enterOutside(caller);
 		if (entered) throw new Error(entered);
@@ -985,7 +990,8 @@ export class AgentControlRuntime {
 	}
 
 	/** The caller's connection closed: it no longer acts or hears; the sessions it opened stay open. */
-	releaseOutside(caller: OutsideCaller): void {
+	releaseSocketCaller(caller: OutsideCaller): void {
+		if (caller.tabId) return;
 		this.#outside.delete(caller.id);
 		this.#windows.delete(caller.id);
 		this.#outsideCards.delete(caller.id);
@@ -1052,8 +1058,7 @@ export class AgentControlRuntime {
 		const hidden = this.#hiddenPaths();
 		const seen = new Set<string>();
 		const tabs: HostTab[] = [];
-		for (const { win, tabs: rows, asks: open } of this.#deps.pool.controlTabs()) {
-			if (win.isDestroyed()) continue;
+		for (const { windowId, tabs: rows, asks: open } of this.#deps.pool.controlTabs()) {
 			for (const row of rows) {
 				if (seen.has(row.tabId)) continue;
 				seen.add(row.tabId);
@@ -1063,7 +1068,7 @@ export class AgentControlRuntime {
 				const opener = this.#parents.get(row.tabId)?.callerTabId ?? this.#restoredOpener(row);
 				tabs.push({
 					...this.#controlTab(row, asks, hidden),
-					window: String(win.webContents.id),
+					window: String(windowId),
 					...(opener ? { opener } : {}),
 				});
 			}

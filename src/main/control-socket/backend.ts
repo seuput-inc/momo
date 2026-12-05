@@ -15,7 +15,7 @@ const CONTROL_TOOLS_OFF =
 	"Momo control tools are turned off (Settings › Tools & extensions). Ask the user to turn them on.";
 
 export interface ControlBackend {
-	/** One control tool call, exactly as an agent in a session makes it (`AgentControlRuntime.runOutside`). */
+	/** One control tool call, exactly as an agent in a session makes it (`AgentControlRuntime.runSocketCaller`). */
 	run(caller: OutsideCaller, tool: string, args: unknown): Promise<ToolOutcome>;
 	/**
 	 * The open session `name` names, by the tools' own rules (tab id, saved id, prefix, title); a session hidden from
@@ -43,26 +43,26 @@ export interface ControlBackend {
 export function createControlBackend(
 	runtime: Pick<
 		AgentControlRuntime,
-		| "runOutside"
-		| "resolveOutside"
-		| "lookupOutside"
+		| "runSocketCaller"
+		| "resolveSocketCaller"
+		| "lookupSocketCaller"
 		| "controlTabs"
 		| "controlEnabled"
 		| "onOutsideMail"
-		| "releaseOutside"
+		| "releaseSocketCaller"
 	>,
 	pool: Pick<SidecarPool, "observeTabs">,
 	terminals?: (tabs: ControlTabSnapshot[], query: unknown) => Promise<unknown>,
 ): ControlBackend {
 	return {
-		run: (caller, tool, args) => runtime.runOutside(caller, tool, args),
-		resolve: (caller, name) => runtime.resolveOutside(caller, name),
-		lookup: (caller, name) => runtime.lookupOutside(caller, name),
+		run: (caller, tool, args) => runtime.runSocketCaller(caller, tool, args),
+		resolve: (caller, name) => runtime.resolveSocketCaller(caller, name),
+		lookup: (caller, name) => runtime.lookupSocketCaller(caller, name),
 		snapshots: () => runtime.controlTabs(),
 		// A question held while agent control decides whose it is reaches the outside only as the `ask` it may become.
 		observe: listener => pool.observeTabs(activity => activity.type !== "askHeld" && listener(activity)),
 		onOutsideMail: listener => runtime.onOutsideMail(listener),
-		release: caller => runtime.releaseOutside(caller),
+		release: caller => runtime.releaseSocketCaller(caller),
 		...(terminals
 			? {
 					terminals: async (_caller, query) => {

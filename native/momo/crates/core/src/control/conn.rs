@@ -162,6 +162,7 @@ pub fn outside_caller(hello: &Frame, connection: u64, home: &str) -> Caller {
         .filter(|cwd| js::is_absolute(cwd) && Path::new(cwd).is_dir())
         .unwrap_or_else(|| home.to_owned());
     Caller {
+        tab_id: None,
         id: format!("outside:{name}#{connection}"),
         title: format!("outside process \"{name}\" (self-declared)"),
         name,
@@ -199,6 +200,7 @@ struct Conn {
     number: u64,
     output: Arc<Output>,
     caller: Option<Arc<Caller>>,
+    lifetime: Option<watch::Receiver<()>>,
     /// Lines read but not started yet.
     queued: VecDeque<String>,
     in_flight: usize,
@@ -307,9 +309,23 @@ impl Conn {
                     caller.name, self.serving.caller_prefix, self.number
                 );
             }
+            if hello.raw("sessionToken").is_some() {
+                let Some((tab, lifetime)) = hello
+                    .text("sessionToken")
+                    .and_then(|t| super::identity::authenticate(&t))
+                else {
+                    return Some(Some(error_line(
+                        id_or_zero,
+                        "unauthorized",
+                        "Invalid or expired session token",
+                    )));
+                };
+                caller.tab_id = Some(tab);
+                self.lifetime = Some(lifetime);
+            }
             let result = match serde_json::to_string(&HelloResult {
                 protocol: 1,
-                caller: &caller.id,
+                caller: caller.tab_id.as_deref().unwrap_or(&caller.id),
             }) {
                 Ok(result) => result,
                 Err(error) => {
@@ -336,6 +352,17 @@ impl Conn {
             self.output
                 .write(error_line(id, "bad_request", "hello was already sent"));
             return None;
+        }
+        if self
+            .lifetime
+            .as_ref()
+            .is_some_and(|life| life.has_changed().is_err())
+        {
+            return Some(Some(error_line(
+                id,
+                "unauthorized",
+                "Session token expired",
+            )));
         }
         self.in_flight += 1;
         let link = Arc::clone(&self.serving.link);
@@ -394,6 +421,7 @@ pub async fn serve<R, W>(
         number,
         output: Arc::clone(&output),
         caller: None,
+        lifetime: None,
         queued: VecDeque::new(),
         in_flight: 0,
         pending: Vec::new(),
@@ -410,6 +438,12 @@ pub async fn serve<R, W>(
         tokio::select! {
             biased;
             () = closed(&mut shutdown) => break End::Destroyed,
+            () = async {
+                match &mut conn.lifetime {
+                    Some(life) => { let _ = life.changed().await; }
+                    None => std::future::pending().await,
+                }
+            } => break End::Destroyed,
             Some((id, result)) = answers.recv() => {
                 conn.in_flight -= 1;
                 output.write(match result {

@@ -193,7 +193,7 @@ function setup(
 			tabsForWindow,
 			controlTabs: () =>
 				[win, ...(otherTabs.length ? [win2] : []), ...(webTabs.length ? [webWin] : [])].map(target => ({
-					win: target,
+					windowId: target.webContents.id,
 					asks: options.requests ?? [],
 					tabs: tabsForWindow(target).map(tab => ({
 						...tab,
@@ -574,6 +574,32 @@ describe("AgentControlRuntime", () => {
 			};
 			return { ...env, sidecar, folder, delivered };
 		}
+
+		it("assigns a managed item from a socket bot and routes its worker report to its home tab", async () => {
+			const { runtime, deps, spawned, spawnOpeners, commands, tabs } = await botHost();
+			deps.outsideWindow = () => null;
+			deps.workerBackend = () => ({ kind: "omp" });
+			const backend = createControlBackend(runtime, deps.pool);
+			const bot = { id: "outside:cli#1", name: "cli", title: "cli", cwd: "/elsewhere", tabId: caller };
+			const child = { ...bot, id: "outside:cli#2", tabId: worker };
+			await backend.run(bot, T.item, { action: "add", title: "Fix it" });
+			const list = await backend.run(bot, T.item, { action: "list" });
+			const item = /\(id ([^)]+)\)/.exec(list.text)?.[1];
+			expect(item).toBeTruthy();
+			await backend.run(bot, T.open, { item, message: "Fix it" });
+			expect(spawned).toHaveLength(1);
+			expect(spawnOpeners).toEqual([caller]);
+			backend.release(bot);
+			const report = await backend.run(child, T.report, { kind: "question", text: "Which build?" });
+			expect(report.isError, report.text).toBe(false);
+			expect(commands.some(c => c.tabId === caller && c.command.type === "agent_control_mail")).toBe(true);
+			const home = tabs.find(t => t.tabId === caller)!;
+			home.cwd = "/another-project";
+			const reply = await backend.run(bot, T.bot, { action: "offer_connector", service: "slack" });
+			expect(reply.isError, reply.text).toBe(false);
+			const stranger = await backend.run(child, T.bot, { action: "offer_connector", service: "slack" });
+			expect(stranger.isError).toBe(true);
+		});
 
 		it("opens a managed item worker on the backend its check pinned, and nothing when the worker account moved on", async () => {
 			const { runtime, win, sidecar, deps, spawned, commands } = await botHost();
@@ -1028,6 +1054,23 @@ describe("AgentControlRuntime", () => {
 		});
 		return { fake, service: { command, create } };
 	}
+
+	it("schedules the authenticated tab's saved session without a front window", async () => {
+		const { fake, service } = fakeSchedules();
+		const { runtime, deps } = setup({
+			tabs: [{ tabId: "main0001", sessionPath: "/s/own.jsonl" }],
+			schedules: () => service,
+		});
+		deps.pool.windowOfTab = () => null;
+		const backend = createControlBackend(runtime, deps.pool);
+		const reply = await backend.run(
+			{ id: "outside:cli#1", name: "cli", title: "cli", cwd: "/elsewhere", tabId: "main0001" },
+			T.schedule,
+			{ action: "create", target: "self", name: "Check", prompt: "Review", every_minutes: 30 },
+		);
+		expect(reply.isError, reply.text).toBe(false);
+		expect(fake.drafts[0]?.wakeSession).toBe("/s/own.jsonl");
+	});
 
 	it("creates an agent's schedule through the Schedules service, lists it and cancels it", async () => {
 		const { fake, service } = fakeSchedules();

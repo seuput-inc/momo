@@ -505,6 +505,7 @@ export function localSidecarFactory(deps: LocalSidecarDeps): LocalSidecarFactory
 					(!handleOwner || handleOwner === activeSelection.accountId)))
 				? { resumeHandle }
 				: {}),
+			localControlTab: origin || web ? undefined : itemWorkerTab,
 			itemWorkerTab,
 			itemWorkerPeer: origin?.deviceId,
 			itemsFile: deps.itemsFile,

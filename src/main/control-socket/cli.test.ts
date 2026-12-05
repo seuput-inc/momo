@@ -6,7 +6,10 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { type SessionStatus, TOKEN_FILE } from "../../shared/control-protocol";
 import type { ToolOutcome } from "../agent-control/service";
 import { nativeBinPath } from "../native-bin";
+import { SidecarManager } from "../sidecar";
 import type { TabActivity } from "../sidecar-pool";
+import { ANSWERS_COMMANDS, writeFakeOmp } from "../test-fake-omp";
+import { testOmpAccount } from "../test-omp-account";
 import type { ControlBackend, OutsideCaller } from "./backend";
 import { controlEnv } from "./env";
 import { type ControlSocketHandle, startControlSocket } from "./index";
@@ -73,7 +76,7 @@ describe("momo CLI", () => {
 	function momo(dir: string, args: string[], options: { env?: NodeJS.ProcessEnv; stdin?: string } = {}) {
 		const env: NodeJS.ProcessEnv = { ...process.env, MOMO_CONTROL_DIR: dir, ...options.env };
 		// A test run from inside an Momo session must never reach that app.
-		for (const name of ["MOMO_CLI_COMMAND", "MOMO_SOCKET", "MOMO_CALLER"])
+		for (const name of ["MOMO_CLI_COMMAND", "MOMO_SOCKET", "MOMO_CALLER", "MOMO_SESSION_TOKEN"])
 			if (options.env?.[name] === undefined) delete env[name];
 		const { promise, resolve, reject } = Promise.withResolvers<Run>();
 		const child = spawn(env.MOMO_CLI_COMMAND ?? binary, args, {
@@ -110,6 +113,44 @@ describe("momo CLI", () => {
 		expect(legacy.code).toBe(0);
 		expect((await momo(dir, ["skills", "get", "momo"], { env })).stdout).toContain("## Tools");
 	});
+
+	it("routes the CLI from each local child to its pool tab and rejects a stale credential", async () => {
+		const { dir } = await start();
+		const accountId = await testOmpAccount();
+		const bin = await writeFakeOmp(
+			userData,
+			`import { execFileSync } from "node:child_process";
+            execFileSync(process.env.MOMO_CLI_COMMAND, ["open", "hello"], {stdio:["ignore","pipe","pipe"]});
+            console.log(JSON.stringify({type:"ready"}));
+            ${ANSWERS_COMMANDS}`,
+		);
+		for (const tabId of ["home-tab", "worker-tab"]) {
+			const lane = new SidecarManager({
+				cwd: userData,
+				localControlTab: tabId,
+				accountId,
+				omp: async () => ({
+					ok: true,
+					runtime: { bin, version: "19.2.0", run: async () => ({ code: 0, stdout: "", stderr: "" }) },
+				}),
+				controlEnv: () => ({ ...controlEnv(), MOMO_SESSION_TOKEN: "inherited-parent" }),
+			});
+			try {
+				lane.start();
+				await expect.poll(() => backend.calls.at(-1)?.caller.tabId, { timeout: 15000 }).toBe(tabId);
+			} finally {
+				lane.dispose();
+				await lane.whenExited();
+			}
+		}
+		const invalid = await momo(dir, ["open", "hello"], {
+			env: { ...controlEnv(), MOMO_SESSION_TOKEN: "inherited-parent" },
+		});
+		expect(invalid.code).not.toBe(0);
+		expect(invalid.stderr).toContain("Invalid or expired session token");
+		expect(invalid.stderr).not.toContain("inherited-parent");
+		expect(backend.calls).toHaveLength(2);
+	}, 45000);
 
 	it("runs a tool as the named caller from its folder and prints the tool's text", async () => {
 		const { dir } = await start();

@@ -917,11 +917,11 @@ pub fn run(argv: &[String], io: &mut Io) -> i32 {
         return follow(&mut conn, body, &command, io);
     }
     match argv.first().map(String::as_str) {
-        Some("open") => put(
+        Some("open") if !io.env.contains_key("MOMO_SESSION_TOKEN") => put(
             io.stderr,
             "momo: Outside CLI caller; no opener session. Use momo_session_open inside a session to record the opener.\n",
         ),
-        Some("send") => put(
+        Some("send") if !io.env.contains_key("MOMO_SESSION_TOKEN") => put(
             io.stderr,
             "momo: Outside CLI caller; no sender session. Use momo_session_send inside a session to record the sender.\n",
         ),
@@ -1199,6 +1199,20 @@ fn hello_for(command: &RunCommand, io: &Io) -> Result<(crate::endpoint::Endpoint
     if let Some(caller) = caller {
         hello.insert("caller".into(), caller.into());
     }
+    if let Some(token) = io.env.get("MOMO_SESSION_TOKEN") {
+        if ["SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY"]
+            .iter()
+            .any(|key| io.env.get(*key).is_some_and(|s| !s.is_empty()))
+            || io.env.get("MOMO_SOCKET") != Some(&endpoint.path)
+            || (io.platform == "win32" && !endpoint.path.starts_with(r"\\.\pipe\"))
+        {
+            return Err(Refused {
+                reason: "socket_denied",
+                message: "A session token requires its own local control socket".into(),
+            });
+        }
+        hello.insert("sessionToken".into(), token.clone().into());
+    }
     hello.insert("cwd".into(), io.cwd.clone().into());
     Ok((endpoint, hello))
 }
@@ -1214,7 +1228,20 @@ fn open(path: &str, hello: Frame) -> Result<Conn, Opened> {
             message: format!("Momo is not running ({e})"),
         })
     })?;
+    let session = hello.contains_key("sessionToken");
     let response = conn.request(hello);
+    if session
+        && truthy(response.get("ok"))
+        && response
+            .get("result")
+            .and_then(|v| v["caller"].as_str())
+            .is_none_or(|id| id.starts_with("outside:"))
+    {
+        return Err(Opened::Refused(Refused {
+            reason: "socket_denied",
+            message: "Momo did not authenticate the session token".into(),
+        }));
+    }
     if truthy(response.get("ok")) {
         Ok(conn)
     } else {
