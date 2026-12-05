@@ -18,6 +18,19 @@ pub fn control_dir(env: &HashMap<String, String>, platform: &str, home: &Path) -
     if let Some(explicit) = set(CONTROL_DIR_ENV) {
         return PathBuf::from(explicit);
     }
+    // Older provider sessions may predate the explicit locator. Their home has this exact layout.
+    if home.is_absolute()
+        && let Some(accounts) = home.parent().and_then(Path::parent)
+        && accounts.file_name().is_some_and(|s| s == "accounts")
+        && home
+            .parent()
+            .and_then(Path::file_name)
+            .and_then(|s| s.to_str())
+            .is_some_and(|p| matches!(p, "antigravity" | "claude_code" | "codex" | "omp"))
+        && let Some(profile) = accounts.parent()
+    {
+        return profile.join("control");
+    }
     let base = match platform {
         "darwin" => home.join("Library").join("Application Support"),
         "win32" => {
@@ -26,6 +39,93 @@ pub fn control_dir(env: &HashMap<String, String>, platform: &str, home: &Path) -
         _ => set("XDG_CONFIG_HOME").map_or_else(|| home.join(".config"), PathBuf::from),
     };
     base.join("momo").join("control")
+}
+
+/// Only the saved sidebar of a stopped, single-profile app. Live refusals, another
+/// device and multi-profile state require the app's own permission and profile checks.
+pub fn saved_projects(io: &Io) -> Option<Value> {
+    let control = control_dir(&io.env, io.platform, &io.home);
+    if control.file_name()? != "control" || !missing(&control.join(ENDPOINT_FILE)) {
+        return None;
+    }
+    let profile = control.parent()?;
+    let profiles = profile.join("profiles");
+    if !missing(&profiles) {
+        if !fs::symlink_metadata(&profiles).ok()?.is_dir() {
+            return None;
+        }
+        let registry: Value = read_json(&profiles.join("registry.json"))?;
+        let list = registry["profiles"].as_array()?;
+        if list.len() != 1 || registry["active"] != "default" || list[0]["id"] != "default" {
+            return None;
+        }
+    }
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Saved {
+        agent_control: Option<bool>,
+        sidebar_projects: Value,
+        #[serde(default)]
+        sidebar: Sidebar,
+    }
+    #[derive(Default, serde::Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Sidebar {
+        #[serde(default)]
+        group_aliases: HashMap<String, String>,
+    }
+    let prefs: Saved = read_json(&profile.join("prefs.json"))?;
+    if prefs.agent_control == Some(false) {
+        return None;
+    }
+    let projects = prefs.sidebar_projects["projects"].as_array()?;
+    let rows: Vec<_> = projects
+        .iter()
+        .filter_map(|entry| {
+            let path = entry["path"].as_str()?;
+            let name = prefs
+                .sidebar
+                .group_aliases
+                .get(path)
+                .map(String::as_str)
+                .unwrap_or_else(|| {
+                    path.split(['/', '\\'])
+                        .rfind(|s| !s.is_empty())
+                        .unwrap_or(path)
+                });
+            Some(serde_json::json!({"id":path,"name":name,"path":path}))
+        })
+        .collect();
+    Some(rows.into())
+}
+
+fn missing(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+}
+
+fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Option<T> {
+    use std::io::Read;
+    let metadata = fs::symlink_metadata(path).ok()?;
+    if !metadata.is_file() || metadata.len() > 16 * 1024 * 1024 {
+        return None;
+    }
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        options.custom_flags(0x00200000);
+    } // FILE_FLAG_OPEN_REPARSE_POINT
+    let file = options.open(path).ok()?;
+    if !file.metadata().ok()?.is_file() {
+        return None;
+    }
+    serde_json::from_reader(file.take(16 * 1024 * 1024)).ok()
 }
 
 pub struct Endpoint {

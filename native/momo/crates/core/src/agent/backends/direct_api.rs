@@ -64,6 +64,8 @@ pub struct ToolSchema {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ToolInvocation {
+    #[serde(skip)]
+    pub control_env: std::collections::BTreeMap<String, String>,
     pub call_id: String,
     pub name: String,
     pub arguments: Value,
@@ -2442,6 +2444,7 @@ impl AgentAdapter for DirectApiAdapter {
                     for call in outcome.tool_calls {
                         // A shell command a turn scope lets run still runs with its read-only environment.
                         let invocation = ToolInvocation {
+                            control_env: crate::agent::types::control_env(&runtime_bg.spec.env),
                             call_id: call.call_id.clone(),
                             name: call.name.clone(),
                             arguments: crate::agent::permission_scope::scoped_arguments(

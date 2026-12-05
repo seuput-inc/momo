@@ -309,7 +309,21 @@ impl AgentControl {
             .or_insert(0) += 1;
         let result = async {
             let app = self.app_control()?;
-            let raw = args.args.map(Value::Object);
+            let mut raw = args.args.map(Value::Object);
+            if args.action == "sidebar.projects"
+                && let Some(fields) = raw.as_mut().and_then(Value::as_object_mut)
+                && let Some(name) = fields.get("device").and_then(Value::as_str)
+            {
+                match self.device(name)? {
+                    Some(host) if host.state == super::super::types::DeviceState::Online => {
+                        fields.insert("device".into(), json!(host.id));
+                    }
+                    Some(host) => return fail(format!("{} is offline.", host.name)),
+                    None => {
+                        fields.remove("device");
+                    }
+                }
+            }
             app.run(&caller.tab_id, Some(&json!(args.action)), raw.as_ref())
                 .await
                 .map_err(fail_of)

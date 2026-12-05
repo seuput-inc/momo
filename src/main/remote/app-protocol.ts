@@ -1119,7 +1119,7 @@ const SidebarLayoutChangeSchema = z.discriminatedUnion("op", [
 /** `host.projects.command` params: the device's sidebar reads or edits the host's project list. */
 export const ProjectsCommandParams: z.ZodType<{ request: SidebarProjectsRequest }> = z.object({
 	request: z.discriminatedUnion("action", [
-		z.object({ action: z.literal("get") }),
+		z.object({ action: z.literal("get"), registeredOnly: z.boolean().optional() }),
 		z.object({ action: z.literal("add"), path: ProjectPath }),
 		z.object({ action: z.literal("remove"), path: ProjectPath }),
 		z.object({ action: z.literal("layout"), change: SidebarLayoutChangeSchema }),

@@ -680,10 +680,27 @@ const BOT_ACTIONS: &[&str] = &[
     "rename",
     "look-around",
     "hand",
+    "item list",
+    "work list",
 ];
 
 fn build_bot(p: &Parsed) -> Result<Built, String> {
-    let action = p.pos(0).unwrap_or_default();
+    let action = p.pos(0).unwrap_or("list");
+    if matches!(action, "item" | "work") {
+        action_shape(p, "bot", &["list"], &[])?;
+        if p.pos(1) != Some("list") {
+            return Err(format!("expected bot {action} list"));
+        }
+        return Ok(if action == "item" {
+            tool("momo_item", json!({"action":"list"}))
+        } else {
+            tool("momo_bot", json!({"action":"workers"}))
+        });
+    }
+    // Nested action names are represented as separate argv words.
+    if action.contains(' ') {
+        return Err("pass bot subcommands as separate words".into());
+    }
     one_of(Some(action), BOT_ACTIONS, "action")?;
     let shape = match action {
         "create" => action_shape(p, "bot", &["NAME"], &["folder", "model"]),
@@ -857,6 +874,23 @@ fn build_item(p: &Parsed) -> Result<Built, String> {
     })
 }
 
+fn build_repo(p: &Parsed) -> Result<Built, String> {
+    one_of(p.pos(0), &["list"], "action")?;
+    let mut args = json!({"rows":true});
+    if let Some(device) = p.str("on") {
+        args["device"] = json!(device);
+    }
+    Ok(tool(
+        "momo_app",
+        json!({"action":"sidebar.projects","args":args}),
+    ))
+}
+
+fn build_device(p: &Parsed) -> Result<Built, String> {
+    one_of(p.pos(0), &["list"], "action")?;
+    Ok(tool("momo_app", json!({"action":"remote.devices"})))
+}
+
 fn build_app(p: &Parsed) -> Result<Built, String> {
     let action = p.pos(0).unwrap_or_default();
     if action == "list" {
@@ -952,7 +986,7 @@ fn build_worktree(p: &Parsed) -> Result<Built, String> {
 pub const SKILLS_ACTIONS: &[&str] = &["list", "get"];
 
 fn build_skills(p: &Parsed) -> Result<Built, String> {
-    let action = p.pos(0).unwrap_or_default();
+    let action = p.pos(0).unwrap_or("list");
     one_of(Some(action), SKILLS_ACTIONS, "action")?;
     if action == "list" {
         action_shape(p, "skills", &[], &[])?;
@@ -1004,6 +1038,38 @@ const fn file(flag: &'static str, replaces: Replaces, target: &'static [&'static
 }
 
 pub static SPECS: &[Spec] = &[
+    Spec {
+        name: "device",
+        usage: "device list",
+        summary: "List paired devices and their connection state.",
+        flags: &[],
+        min: 1,
+        max: 1,
+        build: build_device,
+        scope: OutsideCli,
+        tool: "momo_app",
+        positionals: &["list"],
+        actions: &["list"],
+        aliases: &[],
+        files: &[],
+        exclusive: &[],
+    },
+    Spec {
+        name: "repo",
+        usage: "repo list [--on DEVICE]",
+        summary: "List registered projects.",
+        flags: &[("on", S)],
+        min: 1,
+        max: 1,
+        build: build_repo,
+        scope: OutsideCli,
+        tool: "momo_app",
+        positionals: &["list"],
+        actions: &["list"],
+        aliases: &[],
+        files: &[],
+        exclusive: &[],
+    },
     Spec {
         name: "sessions",
         usage: "sessions [--scope window|app|stored] [--device D] [--folder TEXT] [--status running|waiting|idle] [--mine] [--query TEXT] [--limit N]",
@@ -1387,7 +1453,7 @@ pub static SPECS: &[Spec] = &[
     },
     Spec {
         name: "bot",
-        usage: "bot ACTION [ARGS]; ACTION is create NAME [--folder F] [--model M] | list | pause BOT | resume BOT | set BOT [--model M] [--auto-approve | --no-auto-approve] [--stale-days N] [--reach DEVICE]... | rename BOT NAME | look-around BOT on|off [--every every-4h|every-2h|twice-daily|mornings] [--every-day] [--focus TEXT] | hand BOT SESSION TEXT|-|--text-file PATH|-",
+        usage: "bot [ACTION] [ARGS]; ACTION is item list | work list | create NAME [--folder F] [--model M] | list | pause BOT | resume BOT | set BOT [--model M] [--auto-approve | --no-auto-approve] [--stale-days N] [--reach DEVICE]... | rename BOT NAME | look-around BOT on|off [--every every-4h|every-2h|twice-daily|mornings] [--every-day] [--focus TEXT] | hand BOT SESSION TEXT|-|--text-file PATH|-",
         summary: "Bots: a folder whose sessions are its chats (momo_bot). --model \"\" clears it, --stale-days 0 is never.",
         flags: &[
             ("folder", S),
@@ -1401,12 +1467,12 @@ pub static SPECS: &[Spec] = &[
             ("focus", S),
             ("text-file", S),
         ],
-        min: 1,
+        min: 0,
         max: 4,
         build: build_bot,
         scope: OutsideCli,
         tool: "momo_bot",
-        positionals: &["ACTION", "[ARGS]"],
+        positionals: &["[ACTION]", "[ARGS]"],
         actions: BOT_ACTIONS,
         aliases: &[],
         files: &[file(
@@ -1520,15 +1586,15 @@ pub static SPECS: &[Spec] = &[
     },
     Spec {
         name: "skills",
-        usage: "skills list|get [TOPIC] [--reference NAME] [--references] [--full]",
+        usage: "skills [list|get] [TOPIC] [--reference NAME] [--references] [--full]",
         summary: "Momo's built-in skills and their references, as this binary ships them (works without Momo).",
         flags: &[("reference", S), ("references", B), ("full", B)],
-        min: 1,
+        min: 0,
         max: 2,
         build: build_skills,
         scope: Offline,
         tool: "",
-        positionals: &["list|get", "[TOPIC]"],
+        positionals: &["[list|get]", "[TOPIC]"],
         actions: SKILLS_ACTIONS,
         aliases: &[],
         files: &[],
@@ -1852,6 +1918,15 @@ mod tests {
     #[test]
     fn builds_each_command() {
         let table: Vec<(&[&str], Value)> = vec![
+            (&["bot"], tool("momo_bot", json!({"action":"list"}))),
+            (
+                &["bot", "item", "list"],
+                tool("momo_item", json!({"action":"list"})),
+            ),
+            (
+                &["bot", "work", "list"],
+                tool("momo_bot", json!({"action":"workers"})),
+            ),
             (&["sessions"], tool("momo_sessions", json!({}))),
             (
                 &["sessions", "--scope", "app", "--mine", "--limit", "5"],
@@ -2334,7 +2409,7 @@ mod tests {
         assert!(help_text(Some("heavy")).starts_with("momo heavy "));
         assert!(help_text(None).contains("\n  bot       Bots: "));
         assert!(help_text(None).contains("\n  item      A bot's work items"));
-        assert!(help_text(Some("bot")).starts_with("momo bot ACTION [ARGS]"));
+        assert!(help_text(Some("bot")).starts_with("momo bot [ACTION] [ARGS]"));
     }
 
     #[test]
@@ -2454,11 +2529,10 @@ mod tests {
                 Some("--answers is not valid JSON"),
             ),
             (&["open", "do it", "--mode", "plan"], Some(PLAN_REMOVED)),
-            (&["bot"], Some("bot needs ACTION")),
             (
                 &["bot", "explode"],
                 Some(
-                    "--action is one of create, list, pause, resume, set, rename, look-around, hand",
+                    "--action is one of create, list, pause, resume, set, rename, look-around, hand, item list, work list",
                 ),
             ),
             (&["bot", "hand", "Ops", "s"], Some("bot hand needs TEXT")),

@@ -6404,7 +6404,9 @@ describe("LocalHostServices host.* calls", () => {
 			removed: [],
 			worktrees: {},
 		});
-		await services.call(y.peer, "host.projects.command", { request: { action: "get" } }, y);
+		const registered = { action: "get", registeredOnly: true };
+		await services.call(y.peer, "host.projects.command", { request: registered }, y);
+		expect(machine.sidebarProjects).toHaveBeenLastCalledWith(registered);
 		await services.call(x.peer, "host.projects.command", { request: { action: "add", path: "/srv/new" } }, x);
 		await services.call(y.peer, "host.projects.command", { request: { action: "remove", path: "/srv/app" } }, y);
 		const latest = { projects: [{ path: "/srv/new", addedAt: 7 }], removed: ["/srv/app"], worktrees: {} };

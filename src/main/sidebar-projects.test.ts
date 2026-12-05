@@ -79,6 +79,25 @@ function harness(stored: unknown = undefined, extra: Partial<SidebarProjectsDeps
 const paths = (projects: SidebarProjects) => projects.state().projects.map(entry => entry.path);
 
 describe("SidebarProjects", () => {
+	it("reads registered projects without probing their folders or scanning sessions", async () => {
+		let scans = 0;
+		const h = harness(
+			{ projects: [{ path: "/work/alpha" }] },
+			{
+				sessions: async () => {
+					scans++;
+					return [];
+				},
+				exists: async () => {
+					scans++;
+					return false;
+				},
+			},
+		);
+		const state = await h.projects.command({ action: "get", registeredOnly: true });
+		expect(state.projects.map(project => project.path)).toEqual(["/work/alpha"]);
+		expect(scans).toBe(0);
+	});
 	it("never registers a fresh bot chat as a project and removes old registrations on reload", async () => {
 		const folder = "/custom/bots/모모";
 		const h = harness({ projects: [{ path: folder, addedAt: 1 }] }, { botsRoot: "/custom/bots" });
