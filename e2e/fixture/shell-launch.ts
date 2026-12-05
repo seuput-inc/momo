@@ -162,9 +162,10 @@ export function userDataFromArgs(args: readonly string[]): string | undefined {
 	return undefined;
 }
 
-/** `<checkout>/out(-<hash>)/main/index.js` → the checkout (the folder holding `package.json`). */
+/** The checkout hosting an out/ entry, its cached snapshot, or a sibling E2E copy. */
 export function appDirOfEntry(entry: string): string {
-	return path.dirname(path.dirname(path.dirname(path.resolve(entry))));
+	const parent = path.resolve(path.dirname(entry), "../..");
+	return parent.endsWith(path.join(path.sep, ".cache", "out-snapshots")) ? path.resolve(parent, "../..") : parent;
 }
 
 /** The URL of Node's inspector from the shell's stderr (`Debugger listening on ws://127.0.0.1:9229/<id>`). */
@@ -670,7 +671,7 @@ export function testMomoHome(env: NodeJS.ProcessEnv, userData: string): string {
 
 /**
  * Start the shell and connect to it, as `electron.launch` did for Electron. `args[0]` is the built app's entry
- * (`<checkout>/out(-<hash>)/main/index.js`) unless `executablePath` names a packaged app. The userData folder
+ * (the pinned build’s `main/index.js`) unless `executablePath` names a packaged app. The userData folder
  * (`--user-data-dir`, else `OMP_GUI_TEST_USER_DATA_DIR`) is required: a launch without one would work in the
  * person's real profile.
  */

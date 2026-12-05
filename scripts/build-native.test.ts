@@ -2,7 +2,11 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { expect, it } from "vitest";
-import { checkCompilerInputs, readBuildRecord, sourceSha256 } from "./build-native";
+import { checkCompilerInputs, REPO_ROOT, readBuildRecord, sourceSha256, stagedDir } from "./build-native";
+
+it("resolves the staging directory under the checkout cache", () => {
+	expect(stagedDir()).toBe(path.join(REPO_ROOT, ".cache", "momo-bin", `${process.platform}-${process.arch}`));
+});
 
 it("reuses the native release build for integration-test and shell changes, not for inputs to either binary", () => {
 	const root = fs.mkdtempSync(path.join(os.tmpdir(), "native-build-inputs-"));

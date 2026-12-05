@@ -1,12 +1,9 @@
 /**
  * Immutable copies of `out/` for Playwright. A build rewrites `out/` in place, which would change the
- * app under a run that is half way through; so every build publishes `out-<first 12 of the input hash>/`
+ * app under a run that is half way through; so every build publishes `.cache/out-snapshots/out-<first 12 of the input hash>/`
  * (a copy-on-write clone on APFS, 17 MB) and a Playwright run launches the app from that directory
  * (`OMP_GUI_E2E_OUT`, pinned once by `playwright.config.ts`). A later build writes `out/` and its own
  * snapshot and never touches one a run is using.
- *
- * A snapshot sits next to `out/`, not under /tmp, because the bundles resolve `node_modules` and
- * `../../resources` from their own location.
  *
  * Runs keep their snapshot alive by touching `<snapshot>/.used` (the lock wrapper's heartbeat, or the
  * config's own timer); a snapshot unused for `IDLE_MS` is deleted by the next publish.
@@ -19,6 +16,8 @@ import * as path from "node:path";
 
 const IDLE_MS = 30 * 60_000;
 const TOUCH_MS = 60_000;
+const snapshotPath = (root: string, hash: string) =>
+	path.join(root, ".cache", "out-snapshots", `out-${hash.slice(0, 12)}`);
 const SNAPSHOT = /^out-[0-9a-f]{12}$/;
 
 /** The input hash `bun run build` stamped on `out/`; undefined while there is no finished build. */
@@ -27,7 +26,7 @@ export function stampHash(root: string): string | undefined {
 		const stamp = JSON.parse(fs.readFileSync(path.join(root, "out", ".build-stamp.json"), "utf8")) as {
 			hash?: string;
 		};
-		return typeof stamp.hash === "string" && stamp.hash.length >= 12 ? stamp.hash : undefined;
+		return typeof stamp.hash === "string" && /^[0-9a-f]{12,}$/.test(stamp.hash) ? stamp.hash : undefined;
 	} catch {
 		return undefined;
 	}
@@ -45,7 +44,8 @@ export function touchSnapshot(dir: string): void {
 }
 
 /** Delete snapshots other than `keep` that no run touched for `idleMs`, and abandoned half copies. */
-export function pruneSnapshots(root: string, keep: string, idleMs = IDLE_MS): void {
+export function pruneSnapshots(keep: string, idleMs = IDLE_MS): void {
+	const root = path.dirname(keep);
 	for (const name of fs.readdirSync(root)) {
 		if (path.join(root, name) === keep || !(SNAPSHOT.test(name) || /^out-[0-9a-f]{12}\.tmp-/.test(name))) continue;
 		const dir = path.join(root, name);
@@ -61,8 +61,9 @@ export function pruneSnapshots(root: string, keep: string, idleMs = IDLE_MS): vo
  */
 export function publishSnapshot(root: string, hash = stampHash(root)): string | undefined {
 	if (!hash) return undefined;
-	const dest = path.join(root, `out-${hash.slice(0, 12)}`);
+	const dest = snapshotPath(root, hash);
 	if (!fs.existsSync(dest)) {
+		fs.mkdirSync(path.dirname(dest), { recursive: true });
 		const temp = `${dest}.tmp-${process.pid}`;
 		fs.rmSync(temp, { recursive: true, force: true });
 		fs.cpSync(path.join(root, "out"), temp, { recursive: true, mode: fs.constants.COPYFILE_FICLONE });
@@ -74,13 +75,14 @@ export function publishSnapshot(root: string, hash = stampHash(root)): string | 
 		);
 		try {
 			fs.renameSync(temp, dest);
-		} catch {
+		} catch (error) {
 			// Another publisher won the rename; its copy is the same bytes.
 			fs.rmSync(temp, { recursive: true, force: true });
+			if (!fs.existsSync(dest)) throw error;
 		}
 	}
 	touchSnapshot(dest);
-	pruneSnapshots(root, dest);
+	pruneSnapshots(dest);
 	return dest;
 }
 
@@ -93,7 +95,7 @@ export function publishSnapshot(root: string, hash = stampHash(root)): string | 
 export function pinSnapshot(root: string, env: NodeJS.ProcessEnv = process.env): string | undefined {
 	if (env.OMP_GUI_E2E_OUT) return env.OMP_GUI_E2E_OUT;
 	const hash = stampHash(root);
-	let dir: string | undefined = hash ? path.join(root, `out-${hash.slice(0, 12)}`) : undefined;
+	let dir: string | undefined = hash ? snapshotPath(root, hash) : undefined;
 	if (dir && fs.existsSync(dir)) touchSnapshot(dir);
 	else {
 		// No snapshot yet: the build was not `bun run build`, or one is running now (it removes the stamp
@@ -111,7 +113,7 @@ export function pinSnapshot(root: string, env: NodeJS.ProcessEnv = process.env):
 			{ cwd: root, stdio: "inherit" },
 		);
 		const published = stampHash(root);
-		dir = published ? path.join(root, `out-${published.slice(0, 12)}`) : undefined;
+		dir = published ? snapshotPath(root, published) : undefined;
 		if (dir && !fs.existsSync(dir)) dir = undefined;
 	}
 	if (dir) {

@@ -36,10 +36,12 @@ describe("out snapshots", () => {
 	it("publishes out-<12 hex of the hash>/ as a copy a later build does not change", () => {
 		built();
 		const dest = publishSnapshot(root);
-		expect(dest).toBe(path.join(root, "out-0123456789ab"));
-		expect(fs.readFileSync(path.join(root, "out-0123456789ab/main/index.js"), "utf8")).toBe("main();\n");
+		expect(dest).toBe(path.join(root, ".cache/out-snapshots/out-0123456789ab"));
+		expect(fs.readFileSync(path.join(root, ".cache/out-snapshots/out-0123456789ab/main/index.js"), "utf8")).toBe(
+			"main();\n",
+		);
 		built("fedcba9876543210fedcba9876543210", "patched();\n");
-		expect(publishSnapshot(root)).toBe(path.join(root, "out-fedcba987654"));
+		expect(publishSnapshot(root)).toBe(path.join(root, ".cache/out-snapshots/out-fedcba987654"));
 		expect(fs.readFileSync(path.join(dest ?? "", "main/index.js"), "utf8")).toBe("main();\n");
 		expect(fs.readFileSync(path.join(root, "out/main/index.js"), "utf8")).toBe("patched();\n");
 	});
@@ -51,7 +53,7 @@ describe("out snapshots", () => {
 	it("deletes a snapshot no run touched for 30 minutes, never the current one or a used one", () => {
 		built();
 		const old = publishSnapshot(root) ?? "";
-		const used = path.join(root, "out-aaaaaaaaaaaa");
+		const used = path.join(root, ".cache/out-snapshots/out-aaaaaaaaaaaa");
 		fs.mkdirSync(used);
 		fs.writeFileSync(path.join(used, ".used"), "");
 		age(path.join(old, ".used"), 31 * 60_000);
@@ -60,14 +62,14 @@ describe("out snapshots", () => {
 		expect(fs.existsSync(old)).toBe(false);
 		expect(fs.existsSync(used)).toBe(true);
 		age(path.join(current, ".used"), 31 * 60_000);
-		pruneSnapshots(root, current);
+		pruneSnapshots(current);
 		expect(fs.existsSync(current)).toBe(true);
 	});
 
 	it("pins the snapshot of the current build, or what OMP_GUI_E2E_OUT already names", () => {
 		built();
 		publishSnapshot(root);
-		expect(pinSnapshot(root, {})).toBe(path.join(root, "out-0123456789ab"));
+		expect(pinSnapshot(root, {})).toBe(path.join(root, ".cache/out-snapshots/out-0123456789ab"));
 		expect(pinSnapshot(root, { OMP_GUI_E2E_OUT: "/elsewhere/out" })).toBe("/elsewhere/out");
 	});
 });

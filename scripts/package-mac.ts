@@ -8,7 +8,7 @@
  *
  * Inputs, all gitignored and built beforehand (CI's `mac` job does it in this order): `out/` (`bun run build`),
  * `resources/momo-tauri/darwin-arm64/` (`bun scripts/build-tauri.ts`), `resources/node/darwin-arm64/`
- * (`bun run build:node`), `resources/momo-bin/`, `resources/ai-memory-bin/` and `resources/agent-desktop-bin/`
+ * (`bun run build:node`), `.cache/momo-bin/`, `resources/ai-memory-bin/` and `resources/agent-desktop-bin/`
  * (each for darwin-arm64). Historical CEF assembly is retained only for the migration regression fixture.
  *
  * Signing (scripts/mac-sign.cjs): Momo's own pinned certificate, so the designated requirement is `identifier
@@ -71,7 +71,7 @@ function fail(message: string): never {
 export const RESOURCE_COPIES: [string, string][] = [
 	["resources/gui-bridge", "gui-bridge"],
 	["resources/node/darwin-arm64", "node"],
-	["resources/momo-bin/darwin-arm64", "momo-bin"],
+	[".cache/momo-bin/darwin-arm64", "momo-bin"],
 	["resources/omp-builtin", "omp-builtin"],
 	["resources/ai-memory-bin/darwin-arm64", "ai-memory-bin"],
 	["resources/agent-desktop-bin/darwin-arm64", "agent-desktop-bin"],

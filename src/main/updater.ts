@@ -146,22 +146,8 @@ import {
 // call per check is 12 an hour, under the 60/h anonymous limit.
 const CHECK_INTERVAL_MS = 5 * 60 * 1000;
 
-/**
- * App version for the updates row. `app.getVersion()` reads the HOST
- * package.json — the Electron binary's own when unpacked (dev shows
- * "36.9.5"), so dev resolves the project's package.json from the bundle
- * location instead. Packaged builds keep app.getVersion().
- */
+/** The host reads the checkout's or packaged app's package.json, including for a pinned snapshot. */
 export function appVersion(): string {
-	if (app.isPackaged) return app.getVersion();
-	try {
-		// out/main/index.js → ../../package.json (dev bundle layout).
-		const raw = fs.readFileSync(path.join(__dirname, "../../package.json"), "utf8");
-		const parsed: unknown = JSON.parse(raw);
-		if (parsed && typeof parsed === "object" && "version" in parsed && typeof parsed.version === "string") {
-			return parsed.version;
-		}
-	} catch {}
 	return app.getVersion();
 }
 

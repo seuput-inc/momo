@@ -100,6 +100,7 @@ describe("build cache", () => {
 		]) {
 			put(`resources/${dir}/staged.bin`, "bytes\n");
 		}
+		put(".cache/momo-bin/win32-x64/momo.exe", "bytes");
 		expect(reason()).toBeUndefined();
 	});
 

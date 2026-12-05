@@ -416,22 +416,10 @@ if (process.env.OMP_GUI_HEADLESS === "1") {
 // A test launch ends with the Playwright worker that launched it, even one that died running no handler.
 exitWithLauncher(process.env, () => app.exit(0));
 
-/**
- * Unpackaged runs keep resources in the source tree. Resolve them from the
- * bundle (out/main/index.js → ../..), not app.getAppPath(): that is the
- * project root under `electron-vite dev` but `out/main` when Electron is
- * launched on the bundle directly (e2e, `electron out/main/index.js`).
- * Packaged apps ship gui-bridge beside the app (`extraResources`) because
- * omp, a separate process, loads it with `-e`.
- */
-const devResourcesDir = join(__dirname, "..", "..", "resources");
-
-// Packaged builds get the dock icon from the bundle; the dev run shows the default atom icon otherwise.
-{
-	const dockIcon = join(devResourcesDir, "icon.png");
-	if (process.platform === "darwin" && existsSync(dockIcon)) {
-		app.dock?.setIcon(nativeImage.createFromPath(dockIcon));
-	}
+// The host supplies the checkout's resources even when it runs a cached snapshot.
+if (!app.isPackaged && process.platform === "darwin") {
+	const dockIcon = join(process.resourcesPath, "icon.png");
+	if (existsSync(dockIcon)) app.dock?.setIcon(nativeImage.createFromPath(dockIcon));
 }
 
 interface MainPrefs {
@@ -822,7 +810,7 @@ const appStartup = app.whenReady().then(async () => {
 	// app) and carry the left-behind file in its environment.
 	configureNativeBin({
 		packaged: app.isPackaged,
-		resourcesPath: app.isPackaged ? process.resourcesPath : devResourcesDir,
+		resourcesPath: process.resourcesPath,
 	});
 	core().leftBehindFile = join(app.getPath("userData"), "left-behind-worktrees.json");
 	core().userDataDir = app.getPath("userData");
@@ -969,7 +957,7 @@ const appStartup = app.whenReady().then(async () => {
 		});
 	}
 
-	const bridgeDir = app.isPackaged ? join(process.resourcesPath, "gui-bridge") : join(devResourcesDir, "gui-bridge");
+	const bridgeDir = join(process.resourcesPath, "gui-bridge");
 	// Memory's own model calls (the core's `omp -p`, the judge's host) follow the Credit use switch as a tab does.
 	configureModelRuns(() => creditSpendRun(bridgeDir, creditSpendEnabled(prefsStore().get(CREDIT_SPEND_PREF))));
 	// A core's loss and why, and each hub call main gave up while the core lived, which otherwise only main's console
@@ -1041,16 +1029,14 @@ const appStartup = app.whenReady().then(async () => {
 		setTimeout(() => requestQuit("command", { detail: "remove from this computer" }), 0);
 		return { removed, app: leaves, terminal };
 	};
-	const builtinDir = app.isPackaged
-		? join(process.resourcesPath, "omp-builtin")
-		: join(devResourcesDir, "omp-builtin");
+	const builtinDir = join(process.resourcesPath, "omp-builtin");
 	// The agent-desktop the app ships (bun run build:agent-desktop); a dev run without it falls back to the managed copy.
 	// OMP_GUI_TEST_AGENT_DESKTOP_BUNDLE (unpacked runs only) points a spec at its own, so it never depends on whether
 	// the checkout ran the build.
 	const agentDesktopBundle = app.isPackaged
 		? join(process.resourcesPath, "agent-desktop-bin")
 		: process.env.OMP_GUI_TEST_AGENT_DESKTOP_BUNDLE ||
-			join(devResourcesDir, "agent-desktop-bin", `${process.platform}-${process.arch}`);
+			join(process.resourcesPath, "agent-desktop-bin", `${process.platform}-${process.arch}`);
 	const sessionKinds = new SessionKindStore(join(app.getPath("userData"), "session-kinds.json"));
 	// gui-bridge compatibility warnings: once per omp version per launch, taken by whichever window asks first.
 	const bridgeHealth = new BridgeHealth(
@@ -2271,7 +2257,7 @@ const appStartup = app.whenReady().then(async () => {
 		toolsDir,
 		bundledDir: app.isPackaged
 			? join(process.resourcesPath, "ai-memory-bin")
-			: join(devResourcesDir, "ai-memory-bin", `${process.platform}-${process.arch}`),
+			: join(process.resourcesPath, "ai-memory-bin", `${process.platform}-${process.arch}`),
 		binaryOverride: aiMemoryBinary,
 		noService: process.env.OMP_GUI_AI_MEMORY_NO_SERVICE === "1",
 		// e2e runs shorten the automatic re-runs of a failed wiring pass with the same seam as the scheduled turn retry.

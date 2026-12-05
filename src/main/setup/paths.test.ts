@@ -131,7 +131,7 @@ console.log(nativeBinPath("momo-core"));`;
 	expect(result.status, result.stderr).toBe(0);
 	const binary = process.platform === "win32" ? "momo-core.exe" : "momo-core";
 	expect(result.stdout.trim().split(/\r?\n/)).toEqual([
-		join(__dirname, "../../..", "resources", "momo-bin", `${process.platform}-${process.arch}`, binary),
+		join(__dirname, "../../..", ".cache", "momo-bin", `${process.platform}-${process.arch}`, binary),
 		join(packaged, "momo-bin", binary),
 	]);
 });

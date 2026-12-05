@@ -12,7 +12,7 @@
 #
 # Momo's own Rust (native/momo: the `momo` CLI) is built here too for every job that takes Electron,
 # because those are the jobs that test or package it: `bun run build:native` puts the binaries in the gitignored
-# resources/momo-bin/, cached by everything that decides their bytes per OS and architecture. A hit needs no
+# .cache/momo-bin/, cached by everything that decides their bytes per OS and architecture. A hit needs no
 # Rust at all and only holds the cached bytes to their record and the record to the sources (`--check`).
 #
 # Run it after actions/checkout and oven-sh/setup-bun (bun's pinned version stays in each workflow;
@@ -124,7 +124,7 @@ runs:
       if: (inputs.native || inputs.electron) == 'true'
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
-        path: resources/momo-bin
+        path: .cache/momo-bin
         key: momo-bin-${{ runner.os }}-${{ runner.arch }}-${{ steps.native-inputs.outputs.digest }}
 
     # Vitest also runs the shell policy fixture. Its sources are not inputs to the shipped core binaries.
@@ -167,12 +167,12 @@ runs:
         NATIVE_DIGEST: ${{ steps.native-inputs.outputs.digest }}
       run: |
         bun scripts/build-native.ts
-        jq -e --arg digest "$NATIVE_DIGEST" '.sourceSha256 == $digest' resources/momo-bin/*/momo.build.json
+        jq -e --arg digest "$NATIVE_DIGEST" '.sourceSha256 == $digest' .cache/momo-bin/*/momo.build.json
 
     - if: (inputs.native || inputs.electron) == 'true' && steps.native-cache.outputs.cache-hit != 'true'
       uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
-        path: resources/momo-bin
+        path: .cache/momo-bin
         key: ${{ steps.native-cache.outputs.cache-primary-key }}
 
     - name: Verify the staged native binaries for this checkout
