@@ -40,8 +40,7 @@ import { useRuntimeTabId } from "../../../stores/session-runtime-context";
 import { useTabsStore } from "../../../stores/tabs";
 import { toastError } from "../../../stores/toast";
 import { BotAvatar } from "../../bots/BotAvatar";
-import { openBotDialog } from "../../bots/bot-launch";
-import { openBotPage } from "../../bots/bot-page";
+import { openBotDialog, openBotHome } from "../../bots/bot-launch";
 import { ItemStatusIcon, statusName } from "../../bots/items/ItemStatusIcon";
 import { showBotItemInPanel } from "../../bots/items/item-place";
 import { Button, Chip, DisclosureButton, IconButton, LinkButton } from "../../common";
@@ -306,11 +305,7 @@ function OfferCard({ args }: { args: Record<string, unknown> }) {
 				footer={
 					<CardActions>
 						{made ? (
-							<Button
-								onClick={() => openBotPage(made.id, "activity", made.device)}
-								size="sm"
-								variant="secondary"
-							>
+							<Button onClick={() => openBotHome(made)} size="sm" variant="secondary">
 								{t("chat.botCards.offer.open", { name: made.name })}
 							</Button>
 						) : (
@@ -393,11 +388,7 @@ function RequestCard({
 				size={16}
 			/>
 			{bot ? (
-				<LinkButton
-					className="shrink-0 font-medium"
-					onClick={() => openBotPage(bot.id, "activity", bot.device)}
-					tone="inherit"
-				>
+				<LinkButton className="shrink-0 font-medium" onClick={() => openBotHome(bot)} tone="inherit">
 					{bot.name}
 				</LinkButton>
 			) : (

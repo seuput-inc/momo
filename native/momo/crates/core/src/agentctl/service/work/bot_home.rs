@@ -191,20 +191,31 @@ impl AgentControl {
                         crate::agent::journal::format_direct_resume_id(&id),
                     ),
                     BackendId::ProviderCli(_) => {
-                        let handles = layouts.get_or_insert_with(|| layout_handles(&profile, &bot));
-                        let Some(h) = handles.iter().find(|h| {
-                            h.backend == header.backend
-                                && AdapterRegistry::journal_id(h.backend, &h.native_id).as_ref()
-                                    == Some(&id)
-                        }) else {
+                        let matches = |native: &str| {
+                            AdapterRegistry::journal_id(header.backend, native).as_ref()
+                                == Some(&id)
+                        };
+                        if let Some(native) = header
+                            .metadata
+                            .get("catalogNativeId")
+                            .filter(|id| matches(id))
+                        {
+                            ResumeHandle::new(header.backend, native)
+                        } else if let Some(handle) = layouts
+                            .get_or_insert_with(|| layout_handles(&profile, &bot))
+                            .iter()
+                            .find(|h| h.backend == header.backend && matches(&h.native_id))
+                        {
+                            let mut recovered =
+                                ResumeHandle::new(handle.backend, &handle.native_id);
+                            if let Some(account) = handle.account_id() {
+                                recovered.set_account_id(account);
+                            }
+                            recovered
+                        } else {
                             unnamed = true;
                             continue;
-                        };
-                        let mut recovered = ResumeHandle::new(h.backend, &h.native_id);
-                        if let Some(account) = h.account_id() {
-                            recovered.set_account_id(account);
                         }
-                        recovered
                     }
                     BackendId::Omp => continue,
                 };
@@ -237,7 +248,7 @@ impl AgentControl {
             }
             if newest.is_none() && unnamed {
                 return fail(
-                    "A saved provider chat has no surviving provider session ID. Select its original chat or explicitly start a new chat.",
+                    "A saved provider chat has no surviving provider session ID. Its original provider identity is required to resume it.",
                 );
             }
             resolved = newest.map(|(_, path, h)| (path, Some(h)));

@@ -4,18 +4,18 @@
  * line), the chosen bot's page on the right (`BotPane`); one pane at a time on a phone. "New bot" offers a blank bot,
  * the templates or an import. With no bot yet: what a bot is, with New bot and Templates.
  */
-import { Bot as BotIcon, Download, LayoutTemplate, Plus, UsersRound } from "lucide-react";
+import { Bot as BotIcon, ChevronRight, Download, LayoutTemplate, Plus, UsersRound } from "lucide-react";
 import { useEffect } from "react";
 import { useT } from "../../lib/i18n";
 import { ensureBots, useBotsStore } from "../../stores/bots";
 import { useBotsView } from "../../stores/bots-view";
-import { Button, EmptyState, ListRow, MasterDetail, MenuButton, SectionLabel } from "../common";
+import { Button, EmptyState, IconButton, ListRow, MasterDetail, MenuButton, SectionLabel } from "../common";
 import { PageBand } from "../common/PageLayout";
 import { BotAvatar } from "./BotAvatar";
 import { BotLineText } from "./BotLineText";
 import { BotOwner, useOfflineBotHosts } from "./BotOwner";
 import { BotPane } from "./BotPane";
-import { openBotDialog } from "./bot-launch";
+import { openBotDialog, openBotHome } from "./bot-launch";
 import { botPageKey, useBotPage } from "./bot-page";
 import { sortBots } from "./bot-view";
 import { BotRoom } from "./rooms/BotRoom";
@@ -141,8 +141,17 @@ export function BotsPage() {
 												working={itemFacts?.working}
 											/>
 										}
-										onClick={() =>
-											useBotPage.setState({ botId: botPageKey(item.id, item.device), roomId: null })
+										onClick={() => openBotHome(item)}
+										trailing={
+											<IconButton
+												data-bots-page-detail={item.id}
+												label={t("bots.banner.open", { name: item.name })}
+												icon={<ChevronRight />}
+												size="sm"
+												onClick={() =>
+													useBotPage.setState({ botId: botPageKey(item.id, item.device), roomId: null })
+												}
+											/>
 										}
 										secondary={itemFacts ? <BotLineText bot={item} line={itemFacts.line} /> : undefined}
 										selected={room === null && item === shown}

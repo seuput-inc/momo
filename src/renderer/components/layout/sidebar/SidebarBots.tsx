@@ -244,22 +244,31 @@ export function SidebarBots({ entries, filtering }: { entries: readonly SidebarB
 				type="button"
 			>
 				<span className="min-w-0 truncate">{t("destination.bots")}</span>
-				{folded && (
-					<span className="flex min-w-0 flex-1 items-center gap-0.5 overflow-hidden" data-bot-faces>
-						{foldedFaces(sorted, facts)
-							.slice(0, 6)
-							.map(bot => (
-								<BotAvatar
-									bot={bot}
-									key={botPageKey(bot.id, bot.device)}
-									mark={botMark(bot, facts.get(botPageKey(bot.id, bot.device)))}
-									size={16}
-									working={facts.get(botPageKey(bot.id, bot.device))?.working}
-								/>
-							))}
-					</span>
-				)}
 			</button>
+			{folded && (
+				<span className="flex min-w-0 flex-1 items-center gap-0.5 overflow-hidden" data-bot-faces>
+					{foldedFaces(sorted, facts)
+						.slice(0, 6)
+						.map(bot => (
+							<IconButton
+								label={t("bots.banner.home", { name: bot.name })}
+								data-roving-item={`face:${botPageKey(bot.id, bot.device)}`}
+								tabIndex={-1}
+								size="sm"
+								onClick={() => openBotHome(bot)}
+								key={botPageKey(bot.id, bot.device)}
+								icon={
+									<BotAvatar
+										bot={bot}
+										mark={botMark(bot, facts.get(botPageKey(bot.id, bot.device)))}
+										size={16}
+										working={facts.get(botPageKey(bot.id, bot.device))?.working}
+									/>
+								}
+							/>
+						))}
+				</span>
+			)}
 			{!folded && sorted.length > 1 && (
 				<IconButton
 					className="text-(--sc-text-subtle) hover:text-(--sc-text)"

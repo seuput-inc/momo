@@ -1292,6 +1292,7 @@ export const useTabsStore = create<TabsStore>()((set, get) => ({
 				if (isTabClosed(tabId)) return null;
 				ensureTabRuntime(tabId);
 				const resolvedCwd = result.cwd ?? cwd;
+				const sessionPath = result.sessionPath ?? args?.sessionPath;
 				// A new session in a folder makes that folder a project of the sidebar (a worktree: its project), so it
 				// stays listed after the session goes. A reopened session's folder is listed already, or was removed.
 				if (
@@ -1335,11 +1336,11 @@ export const useTabsStore = create<TabsStore>()((set, get) => ({
 						status: "starting",
 						kind,
 						placeholder: args?.placeholder === true,
-						unstarted: !args?.sessionPath,
+						unstarted: !sessionPath,
 						worktree: args?.worktree,
 						device,
 						unreadDone: false,
-						sessionPath: args?.sessionPath,
+						sessionPath,
 						pendingSessionPath: args?.localBot === undefined ? args?.sessionPath : undefined,
 					};
 					return { tabs: [...state.tabs, tab] };

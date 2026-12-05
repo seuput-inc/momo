@@ -2370,7 +2370,7 @@ export interface IpcSpawnTabResult {
 	 * spawning a second sidecar for the same file (F-OWN).
 	 */
 	tabId: string | null;
-	/** The host-resolved Home when its working folder is missing. */
+	/** The Home resolved on its owning host, including when its working folder is missing. */
 	sessionPath?: string;
 	/** Resolved cwd when main selected the default workspace (Work or chat tab). */
 	cwd?: string;

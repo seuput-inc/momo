@@ -16,7 +16,7 @@ import { useProjectList } from "../../stores/sidebar-projects";
 import { useTabsStore } from "../../stores/tabs";
 import { ListRow, TimeAgo } from "../common";
 import type { RowSelectionOf } from "../layout/sidebar/row-selection";
-import { openBotChat } from "./bot-launch";
+import { openBotChat, openBotHome } from "./bot-launch";
 import { remoteBotTree } from "./bot-view";
 
 export function RemoteBotChats({ bot, selectionOf }: { bot: Bot; selectionOf: RowSelectionOf }) {
@@ -38,7 +38,9 @@ export function RemoteBotChats({ bot, selectionOf }: { bot: Bot; selectionOf: Ro
 				className="omp-sidebar-session-row"
 				leading={home ? <House aria-hidden className="size-(--sc-icon-md) text-(--sc-accent)" /> : undefined}
 				meta={<TimeAgo className="text-(--sc-text-subtle)" iso={session.modified} />}
-				onClick={() => void openBotChat(bot, session.path, undefined, session.cwd).catch(() => {})}
+				onClick={() =>
+					void (home ? openBotHome(bot) : openBotChat(bot, session.path, undefined, session.cwd)).catch(() => {})
+				}
 				rowProps={{ "data-active": active, "data-current": (active && current) || undefined }}
 				selected={active}
 				size="sm"

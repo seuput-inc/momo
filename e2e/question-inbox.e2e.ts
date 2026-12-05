@@ -310,7 +310,7 @@ for (const lang of ["en", "ko"] as const) {
 				const [desktop, phone] = pages as [Page, Page];
 				await expect(questionsCount(desktop)).toContainText("7");
 				await desktop.locator("[data-sidebar-bots-open]:visible").click();
-				await desktop.locator('[data-bots-page-row="Maple"]').click();
+				await desktop.locator('[data-bots-page-detail="Maple"]').click();
 				const botNeeds = desktop.locator("[data-bot-needs-you]");
 				for (const item of state.items.filter(item => item.bot === "Maple")) {
 					await expect(botNeeds.getByText(item.title, { exact: true })).toBeVisible();

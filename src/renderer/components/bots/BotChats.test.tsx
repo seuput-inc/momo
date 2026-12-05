@@ -177,3 +177,27 @@ describe("BotChats delete guard", () => {
 		expect(useToastStore.getState().toasts.at(-1)?.message).toBe(translate("bots.chats.running"));
 	});
 });
+
+it("keeps Home available when the bot has no indexed messages yet", async () => {
+	const fresh = { ...bot, folder: "/bots/fresh", home: null, sessions: [] };
+	const open = vi.spyOn(useTabsStore.getState(), "openTab").mockResolvedValue("home-tab");
+	try {
+		await act(async () =>
+			root.render(
+				<I18nProvider>
+					<BotChats bot={fresh} />
+				</I18nProvider>,
+			),
+		);
+		const home = document.querySelector('[data-bot-chat="home"] button');
+		expect(home).not.toBeNull();
+		await act(async () => home?.dispatchEvent(new Event("click", { bubbles: true })));
+		expect(open).toHaveBeenCalledWith({
+			cwd: fresh.folder,
+			localBot: bot.id,
+			botHome: { id: bot.id, rotate: false },
+		});
+	} finally {
+		open.mockRestore();
+	}
+});

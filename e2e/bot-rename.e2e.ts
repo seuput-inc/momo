@@ -145,7 +145,7 @@ test("a renamed bot's folder, files, routine and open chat follow its new name w
 
 	await page.locator("[data-sidebar-bots-open]:visible").first().click();
 	if ((await page.locator("[data-bot-pane]:visible").count()) === 0)
-		await page.locator("[data-bots-page-row]:visible").first().click();
+		await page.locator("[data-bots-page-detail]:visible").first().click();
 	await page.getByRole("button", { name: "Rename Rex" }).click();
 	const input = page.getByRole("textbox", { name: "Rename Rex" });
 	await input.fill("Ruby");
