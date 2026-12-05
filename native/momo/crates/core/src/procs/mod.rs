@@ -31,6 +31,8 @@ mod accounting;
 mod hidden;
 pub(crate) mod ipc;
 mod leftovers;
+#[cfg(target_os = "linux")]
+mod linux_groups;
 pub(crate) mod live_cli;
 mod pressure_record;
 pub(crate) mod workspaces;
@@ -130,6 +132,10 @@ const LEGACY_SESSION_TAG_ENV: &str = "OMP_GUI_SESSION_TAG";
 #[cfg(target_os = "macos")]
 pub(crate) fn started_session_omp(pid: u32, tag: &str) {
     hidden::started_leader(SESSION_TAG_ENV, pid, tag);
+}
+#[cfg(target_os = "linux")]
+pub(crate) fn started_session_omp(pid: u32, tag: &str) {
+    linux_groups::started(pid, tag);
 }
 /// Stock's shared workers (`STOCK_WORKER_ARG`, `src/main/session-processes.ts`): theirs, never a session's server.
 pub(crate) const STOCK_WORKER_ARG: &str = "__omp_worker_";
@@ -488,17 +494,22 @@ pub(crate) async fn stop_worker_groups(tag: &str) -> bool {
     if check_tag(tag).is_err() {
         return false;
     }
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     {
-        let groups = hidden::worker_groups(tag);
+        #[cfg(target_os = "macos")]
+        use hidden as tracking;
+        #[cfg(target_os = "linux")]
+        use linux_groups as tracking;
+        let groups = tracking::worker_groups(tag);
         let empty = || {
             groups.iter().all(|&(pid, start)| {
-                !hidden::same_group(pid, start) || crate::sys::group_empty(pid).ok() == Some(true)
+                tracking::same_group(pid, start)
+                    .is_ok_and(|same| !same || crate::sys::group_empty(pid).ok() == Some(true))
             })
         };
         for force in [false, true] {
             for &(pid, start) in &groups {
-                if hidden::same_group(pid, start) {
+                if tracking::same_group(pid, start).ok() == Some(true) {
                     crate::sys::signal_group(pid, force);
                 }
             }
@@ -533,7 +544,7 @@ pub(crate) async fn stop_worker_groups(tag: &str) -> bool {
         .await
         .is_ok()
     }
-    #[cfg(not(any(windows, target_os = "macos")))]
+    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
     {
         let _ = tag;
         false
@@ -1918,7 +1929,17 @@ mod tests {
         .await;
         assert!(rows.iter().any(|r| r.pid == child));
         assert!(!item_worker_gone(&mine).await);
-        assert!(finish_closed_worker(&mine).await);
+        // A real adapter waits on its child concurrently. Reap here too: a POSIX zombie still holds its group.
+        let reap = async {
+            while started.running(child) {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        };
+        let (cleaned, reaped) = tokio::join!(
+            finish_closed_worker(&mine),
+            tokio::time::timeout(Duration::from_secs(8), reap)
+        );
+        assert!(cleaned && reaped.is_ok());
         assert!(item_worker_gone(&mine).await);
         assert!(!item_worker_gone(&other).await);
     }

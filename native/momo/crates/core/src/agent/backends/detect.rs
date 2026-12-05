@@ -1418,7 +1418,7 @@ fn spawn_tracked_child(
     for key in ["MOMO_HUB_TOKEN", "MOMO_CLIENTS_TOKEN", "MOMO_SHELL_TOKEN"] {
         cmd.env_remove(key);
     }
-    #[cfg(any(windows, target_os = "macos"))]
+    #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
     let tag = cmd
         .as_std()
         .get_envs()
@@ -1466,7 +1466,7 @@ fn spawn_tracked_child(
                 message: format!("failed to spawn {cli_name}: {error}"),
             })?;
         let pgid = child.id();
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
         if let (Some(pid), Some(tag)) = (pgid, tag.as_deref()) {
             crate::procs::started_session_omp(pid, tag);
         }

@@ -191,7 +191,7 @@ pub fn start(
     };
     let pid = child.id();
     // What the omp starts in its group stays its session's where the system hides that program's environment.
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     if let (Some(pid), Some(tag)) = (pid, start.env.get(crate::procs::SESSION_TAG_ENV)) {
         crate::procs::started_session_omp(pid, tag);
     }

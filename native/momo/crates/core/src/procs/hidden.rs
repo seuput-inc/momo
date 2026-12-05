@@ -114,8 +114,14 @@ pub(super) fn worker_groups(tag: &str) -> Vec<(u32, u64)> {
         .collect()
 }
 
-pub(super) fn same_group(group: u32, start: u64) -> bool {
-    crate::sys::group_owner_start(group).is_none_or(|(_, _, now)| now == start)
+pub(super) fn same_group(group: u32, start: u64) -> std::io::Result<bool> {
+    match crate::sys::group_owner_start(group) {
+        Some((pid, _, now)) => Ok(pid == group && now == start),
+        None if !crate::sys::alive(group) => Ok(true),
+        None => Err(std::io::Error::other(
+            "Cannot verify the process group leader.",
+        )),
+    }
 }
 
 /// Watches `pid` (started at `started`, a process of the session `tag`) for the processes it starts, and records the

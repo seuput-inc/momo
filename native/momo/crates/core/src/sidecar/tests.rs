@@ -942,7 +942,7 @@ fn no_queue() -> Value {
 
 // ---- tests --------------------------------------------------------------------------------------------------------
 
-#[cfg(any(target_os = "macos", windows))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
 #[tokio::test]
 async fn revoked_item_lane_ends_its_worker_and_child_only_for_the_matching_generation() {
     use crate::agentctl::journal::items::{ItemRecord, Items};
