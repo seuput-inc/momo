@@ -28,7 +28,7 @@ import {
 	type WebPairingRequest,
 } from "../../shared/mobile-web";
 import { WEB_HOST_CHANNELS, type WebBlobOpenResult } from "../../shared/web-host";
-import { WEB_BUILD_META, WEB_PROTOCOL_VERSION, type WebServerFrame } from "../../shared/web-protocol";
+import { WEB_BUILD_META, WEB_PERMISSIONS, WEB_PROTOCOL_VERSION, type WebServerFrame } from "../../shared/web-protocol";
 import type { WebPushStateResponse } from "../../shared/web-push";
 import { core, stopCore } from "../core/process";
 import type { TailnetPeer } from "../tailscale/whois";
@@ -496,10 +496,11 @@ describe("connecting a device", () => {
 		expect(cookie).toMatch(/^momo=[\w-]+\.[\w-]{43};/);
 		expect(cookie).toContain("HttpOnly");
 		expect(cookie).toContain("SameSite=Strict");
-		expect(await response.json()).toMatchObject({ name: "s25u", grants: expect.arrayContaining(["workspace"]) });
+		// Every permission, `pairing-admin` too (item 216).
+		expect(await response.json()).toMatchObject({ name: "s25u", grants: [...WEB_PERMISSIONS] });
 		const [device] = host.devices.list();
 		expect(device).toMatchObject({ name: "s25u", userAgent: "Safari/1", tailscaleLogin: LOGIN, nodeId: "nPHONE1" });
-		expect(device?.grants).not.toContain("pairing-admin");
+		expect(device?.grants).toEqual([...WEB_PERMISSIONS]);
 		expect(sent(WEB_PAIRING_REQUEST)).toEqual([]);
 		expect(sent(WEB_DEVICE_CONNECTED)).toEqual([{ id: device?.deviceId, name: "s25u", tailscaleLogin: LOGIN }]);
 	});
@@ -537,7 +538,7 @@ describe("connecting a device", () => {
 		expect(host.devices.get(paired.deviceId)?.grants).toEqual(["workspace", "device-self"]);
 		const [request] = sent(WEB_PAIRING_REQUEST) as WebPairingRequest[];
 		expect(request).toMatchObject({ name: "s25u", tailscaleLogin: LOGIN, ip: PEER_IP });
-		expect(request?.grants).not.toContain("pairing-admin");
+		expect(request?.grants).toEqual([...WEB_PERMISSIONS]);
 		expect(sent(WEB_DEVICE_CONNECTED)).toEqual([]);
 	});
 
@@ -899,7 +900,7 @@ describe("WebSocket", () => {
 	it("refuses a policy-boundary channel and a missing handler with an error frame", async () => {
 		const paired = await pair();
 		const { socket, frames, arrived } = await open(paired, await ticketFor(paired));
-		socket.send(JSON.stringify({ t: "inv", id: 1, ch: WEB_DEVICES_LIST, a: [] }));
+		socket.send(JSON.stringify({ t: "inv", id: 1, ch: IPC_COMMANDS.UPDATER_LOCAL_BUILD, a: [] }));
 		socket.send(JSON.stringify({ t: "inv", id: 2, ch: IPC_COMMANDS.SESSIONS_RENAME, a: [] }));
 		await arrived(frames => frames.filter(frame => frame.t === "res").length === 2);
 		const results = frames.filter(frame => frame.t === "res");

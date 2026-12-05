@@ -1385,8 +1385,11 @@ impl Host {
             if let Err(message) = authorize(&grants, asked, policy.dir, permission, ch) {
                 return self.refuse(state, conn, id, &message);
             }
-            if ch == self.config.channels.prefs_set && writes_mobile_web(&args) {
-                let message = "Mobile web settings can only be changed on the computer";
+            if ch == self.config.channels.prefs_set
+                && writes_mobile_web(&args)
+                && !grants.iter().any(|g| g == "pairing-admin")
+            {
+                let message = "This device may not change Mobile web settings (pairing-admin)";
                 return self.refuse(state, conn, id, message);
             }
             if ch == self.config.channels.file_edit_report {
@@ -1519,13 +1522,14 @@ fn authorize(
     if asked != declared {
         return Err(format!("{ch} is not a {} channel", asked.name()));
     }
-    if permission == "pairing-admin" || !grants.iter().any(|g| g == permission) {
+    if !grants.iter().any(|g| g == permission) {
         return Err(format!("This device may not use {ch} ({permission})"));
     }
     Ok(())
 }
 
-/// `mobileWeb.*` preferences decide who may pair and reach the page: only the desktop writes them.
+/// `mobileWeb.*` preferences decide who may pair and reach the page: a device writes them only with `pairing-admin`,
+/// which every device holds by default (item 216) unless a person narrowed it.
 fn writes_mobile_web(args: &RawValue) -> bool {
     let Ok(args) = serde_json::from_str::<Vec<Box<RawValue>>>(args.get()) else {
         return false;

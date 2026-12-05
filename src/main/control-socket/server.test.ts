@@ -26,7 +26,7 @@ import {
 import { core, stopCore } from "../core/process";
 import { ControlRig, LineClient, TestBackend } from "./control-test-rig";
 import { ControlDirRefused, controlEndpoint, prepareControlDir, readOrCreateToken } from "./endpoint";
-import { controlEnvFor } from "./env";
+import { controlEnv } from "./env";
 import { startControlSocket } from "./index";
 import { ControlServer } from "./server";
 
@@ -379,21 +379,18 @@ describe("control socket", () => {
 	describe("lifecycle", () => {
 		it("tells this computer's own spawns where it listens, never through process.env, and stops once closed", async () => {
 			const starting = rig.start({ userData, backend: new TestBackend() });
-			const own = controlEnvFor(false);
+			const own = controlEnv();
 			expect(own[CONTROL_SOCKET_ENV]).toBeTruthy();
 			expect(own[CONTROL_DIR_ENV]).toBeTruthy();
 			expect(process.env[CONTROL_SOCKET_ENV]).toBeUndefined();
-			// A session or terminal run for a paired device or the phone page learns nothing of it.
-			expect(controlEnvFor(true)).toEqual({
-				MOMO_CLI_COMMAND: expect.stringMatching(/momo(?:\.exe)?$/),
-				MOMO_CONTROL_OFF: "1",
-			});
+			// Every spawn reads the same, a session or terminal run for a paired device or the phone page too (item 216).
+			expect(Object.keys(own).sort()).toEqual([CONTROL_DIR_ENV, "MOMO_CLI_COMMAND", CONTROL_SOCKET_ENV].sort());
 			const handle = await starting;
 			if (handle === null) throw new Error("did not start");
 			expect(handle.socket).toBe(own[CONTROL_SOCKET_ENV]);
 			expect(handle.dir).toBe(own[CONTROL_DIR_ENV]);
 			await handle.close();
-			expect(controlEnvFor(false)).toEqual({ MOMO_CLI_COMMAND: expect.stringMatching(/momo(?:\.exe)?$/) });
+			expect(controlEnv()).toEqual({ MOMO_CLI_COMMAND: expect.stringMatching(/momo(?:\.exe)?$/) });
 		});
 
 		it("publishes endpoint.json and removes it, and the socket, on close", async () => {
@@ -431,7 +428,7 @@ describe("control socket", () => {
 			});
 			expect(handle).toBeNull();
 			expect(lines).toHaveLength(1);
-			expect(controlEnvFor(false)).toEqual({ MOMO_CLI_COMMAND: expect.stringMatching(/momo(?:\.exe)?$/) });
+			expect(controlEnv()).toEqual({ MOMO_CLI_COMMAND: expect.stringMatching(/momo(?:\.exe)?$/) });
 		});
 	});
 

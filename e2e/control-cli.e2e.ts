@@ -55,7 +55,6 @@ function momo(...args: string[]): Promise<Run> {
 	// A test run from inside an Momo session must never reach that app.
 	delete env.MOMO_SOCKET;
 	delete env.MOMO_CALLER;
-	delete env.MOMO_CONTROL_OFF;
 	const { promise, resolve } = Promise.withResolvers<Run>();
 	execFile(
 		"/bin/sh",

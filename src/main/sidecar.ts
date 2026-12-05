@@ -465,8 +465,8 @@ export interface SidecarOptions {
 	 */
 	promptOrigin?: PromptOriginEnv;
 	/**
-	 * What this tab's omp is told about the control socket (`controlEnvFor`, src/main/control-socket/env.ts): this
-	 * computer's own tabs get its address, a tab run for a paired device or the phone page only `MOMO_CONTROL_OFF`.
+	 * What this tab's omp is told about the control socket (`controlEnv`, src/main/control-socket/env.ts): its
+	 * address, for this computer's own tabs and the ones it runs for a paired device or the phone page alike.
 	 * Read on every spawn. Absent: nothing.
 	 */
 	controlEnv?: () => Record<string, string>;

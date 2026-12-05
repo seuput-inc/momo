@@ -1,10 +1,9 @@
-import { CONTROL_DIR_ENV, CONTROL_OFF_ENV, CONTROL_SOCKET_ENV } from "../../shared/control-protocol";
+import { CONTROL_DIR_ENV, CONTROL_SOCKET_ENV } from "../../shared/control-protocol";
 import { nativeBinPath } from "../native-bin";
 
 const CONTROL_ENV = [
 	CONTROL_SOCKET_ENV,
 	CONTROL_DIR_ENV,
-	CONTROL_OFF_ENV,
 	"MOMO_CLI_COMMAND",
 	"MOMO_HUB_TOKEN",
 	"MOMO_CLIENTS_TOKEN",
@@ -19,14 +18,13 @@ export function setControlEndpoint(next: { socket: string; dir: string } | null)
 }
 
 /**
- * What a process Momo spawns is told about the control socket. Never `process.env`: every child would inherit it,
- * including the sessions this computer runs for a paired device or the phone page, which would then drive this
- * computer with its front window instead of their device's permissions and quota. `foreign` (such a session, or its
- * terminal) gets the CLI path and `MOMO_CONTROL_OFF=1`, which the CLI refuses on.
+ * What a process Momo spawns is told about the control socket. Never `process.env`: a dev run or a child that
+ * outlives this launch would hand on a stale address, so each spawn reads it here. Every session gets the same: this
+ * computer's own, and the ones it runs for a paired computer or the phone page and their terminals (item 216, the
+ * owner's rule of 5 Dec 2026: an authenticated device of the owner's drives Momo with the `momo` CLI like a local one).
  */
-export function controlEnvFor(foreign: boolean): Record<string, string> {
+export function controlEnv(): Record<string, string> {
 	const cli = { MOMO_CLI_COMMAND: nativeBinPath("momo") };
-	if (foreign) return { ...cli, [CONTROL_OFF_ENV]: "1" };
 	return endpoint ? { ...cli, [CONTROL_SOCKET_ENV]: endpoint.socket, [CONTROL_DIR_ENV]: endpoint.dir } : cli;
 }
 

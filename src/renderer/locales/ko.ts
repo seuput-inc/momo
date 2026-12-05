@@ -8593,6 +8593,7 @@ export const ko: Record<string, string> = {
 	"mobileWeb.perm.host-admin": "업데이트, 설치, 종료",
 	"mobileWeb.perm.desktop-control": "이 컴퓨터 제어 (파일·링크 열기)",
 	"mobileWeb.perm.device-self": "자기 이름과 알림",
+	"mobileWeb.perm.pairing-admin": "기기 연결·차단, 모바일 웹 설정",
 	"mobileWeb.perm.label": "{name} 기기의 {permission}",
 	"mobileWeb.grantsFailed": "권한을 바꾸지 못했어요",
 	"mobileWeb.users.title": "허용된 Tailscale 사용자",

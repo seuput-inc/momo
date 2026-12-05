@@ -957,12 +957,7 @@ pub fn detect_direct_api(provider: DirectApiProvider) -> InstalledBackendInfo {
 
 /// Host control is selected per lane, never by the shell that started Momo.
 pub(crate) fn clear_control_locators(cmd: &mut Command) {
-    for key in [
-        "MOMO_CONTROL_DIR",
-        "MOMO_SOCKET",
-        "MOMO_CONTROL_OFF",
-        "MOMO_CLI_COMMAND",
-    ] {
+    for key in ["MOMO_CONTROL_DIR", "MOMO_SOCKET", "MOMO_CLI_COMMAND"] {
         cmd.env_remove(key);
     }
 }

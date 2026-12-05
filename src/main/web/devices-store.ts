@@ -40,10 +40,10 @@ export interface WebDevice {
 	push?: WebPushSettings | undefined;
 }
 
-/** A web device never holds `pairing-admin`, whatever a caller asks for. */
+/** The known permissions a caller asks for, `pairing-admin` included (item 216), in `WEB_PERMISSIONS` order. */
 export function sanitizeGrants(grants: readonly WebPermission[]): WebPermission[] {
 	const wanted = new Set(grants);
-	return WEB_PERMISSIONS.filter(permission => permission !== "pairing-admin" && wanted.has(permission));
+	return WEB_PERMISSIONS.filter(permission => wanted.has(permission));
 }
 
 function copyPush(push: WebPushSettings): WebPushSettings {

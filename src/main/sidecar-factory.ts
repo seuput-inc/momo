@@ -31,7 +31,7 @@ import { computerUseSpawn } from "./agent-desktop";
 import { bootModelSelector } from "./boot-model";
 import type { BridgeConnectResult, BridgeHealth } from "./bridge-health";
 import { resolveBuiltinPackDir } from "./builtin-packs";
-import { controlEnvFor } from "./control-socket/env";
+import { controlEnv } from "./control-socket/env";
 import { mainT, ompFailureText } from "./i18n";
 import { detectedDefaultAgentBackend, ompAvailability } from "./omp-availability";
 import { systemOmp } from "./omp-runtime";
@@ -232,7 +232,7 @@ export function deviceLanguage(): string | undefined {
 
 /**
  * `origin`: the paired device a host tab serves (absent for this machine's own tabs). `web`: a tab the phone page
- * owns. Neither is told where this computer's control socket is (`controlEnvFor`).
+ * owns. Both are told where this computer's control socket is, as its own tabs are (`controlEnv`).
  */
 export interface RestoredTabAccountSpec {
 	accountId?: string;
@@ -589,7 +589,7 @@ export function localSidecarFactory(deps: LocalSidecarDeps): LocalSidecarFactory
 			fresh,
 			...botChat,
 			promptOrigin: origin,
-			controlEnv: () => controlEnvFor(origin !== undefined || web === true),
+			controlEnv,
 			proxyEnv: deps.proxyEnv,
 			shellEnv: shellSpawnEnv,
 			...(sessionFree ? { sessionFree, sessionOwnedText: () => mainT("omp.sessionOwned") } : {}),

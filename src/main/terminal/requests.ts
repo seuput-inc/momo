@@ -81,7 +81,7 @@ const ownerKey = (owner: TerminalOwner) => (typeof owner === "string" ? owner : 
 
 /**
  * One operation on `owner`'s terminals, a new one started in `cwd` with `env` over the worker's own (the control
- * socket's variables, `controlEnvFor`: a terminal of a tab run for another device is told control is off). `session`
+ * socket's variables, `controlEnv`, the same for a tab run for another device). `session`
  * is a window tab's session file (null: none yet), which keeps its terminals across a restart (`history.ts`).
  */
 export async function terminalRequest(

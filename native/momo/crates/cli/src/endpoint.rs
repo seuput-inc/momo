@@ -8,8 +8,7 @@ use serde_json::Value;
 
 use crate::number::js_trim;
 use crate::protocol::{
-    CONTROL_DIR_ENV, CONTROL_OFF_ENV, CONTROL_SOCKET_ENV, ENDPOINT_FILE, START_FAILURE_FILE,
-    TOKEN_FILE,
+    CONTROL_DIR_ENV, CONTROL_SOCKET_ENV, ENDPOINT_FILE, START_FAILURE_FILE, TOKEN_FILE,
 };
 use crate::run::Io;
 
@@ -159,9 +158,6 @@ pub fn owner_only(path: &Path, what: &str, uid: Option<u32>) -> Result<(), Strin
 }
 
 pub fn read_endpoint(socket: Option<&str>, io: &Io) -> Result<Endpoint, String> {
-    if io.env.get(CONTROL_OFF_ENV).is_some_and(|v| v == "1") {
-        return Err("Momo control is off in a session Momo runs for another device (a paired computer or the phone page)".into());
-    }
     let dir = control_dir(&io.env, io.platform, &io.home);
     let token_file = dir.join(TOKEN_FILE);
     let given = socket.or(io.env.get(CONTROL_SOCKET_ENV).map(String::as_str));

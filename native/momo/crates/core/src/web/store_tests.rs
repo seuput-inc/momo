@@ -28,6 +28,21 @@ fn captured() -> Value {
     serde_json::from_str(include_str!("testdata/web-stores-typescript.json")).unwrap()
 }
 
+/// `text` as this store writes back what it read: a device holding exactly the 7 defaults of before item 216 reads
+/// (and is written) as holding every permission (`devices.rs` `upgraded_grants`); nothing else changes.
+fn upgraded(document: &str) -> String {
+    let legacy = "\t\t\t\t\"desktop-control\",\n\t\t\t\t\"device-self\"\n\t\t\t],";
+    assert_eq!(
+        document.matches(legacy).count(),
+        1,
+        "the fixture's one legacy device"
+    );
+    document.replace(
+        legacy,
+        "\t\t\t\t\"desktop-control\",\n\t\t\t\t\"device-self\",\n\t\t\t\t\"pairing-admin\"\n\t\t\t],",
+    )
+}
+
 fn text(value: &Value, key: &str) -> String {
     value[key].as_str().unwrap().to_owned()
 }
@@ -94,12 +109,15 @@ mod devices_file {
         assert_eq!(book.records().len(), 3);
         assert_eq!(
             document_text(&book.document()),
-            reloaded,
+            upgraded(&reloaded),
             "tab indent, the schema's member order, nulls, escapes, 410.5, the trailing newline"
         );
         // As the stores wrote it while they ran: the same list, its members in the order they were added.
         let written = Book::parse(&parse(&text(&fixture, "devicesWritten")));
-        assert_eq!(parse(&document_text(&written.document())), parse(&reloaded));
+        assert_eq!(
+            parse(&document_text(&written.document())),
+            parse(&upgraded(&reloaded))
+        );
     }
 
     #[test]
@@ -163,17 +181,10 @@ mod devices_file {
         assert_eq!(book.get(&c).unwrap().usage, None, "null removes a member");
         assert!(book.rename(&c, "  Studio Mac\u{a0}").0);
         assert!(
-            book.set_grants(
-                &c,
-                &[
-                    "device-self".into(),
-                    "workspace".into(),
-                    "pairing-admin".into()
-                ]
-            )
-            .0
+            book.set_grants(&c, &["device-self".into(), "workspace".into()])
+                .0
         );
-        assert_eq!(document_text(&book.document()), reloaded);
+        assert_eq!(document_text(&book.document()), upgraded(&reloaded));
     }
 
     #[test]
@@ -792,12 +803,15 @@ mod devices_store {
         );
         assert!(update(&devices, json!({"limits": null})));
         assert!(devices.get(&b.device_id).unwrap().limits.is_none());
-        // Never `pairing-admin`, in what a device was made with and what a person grants later.
+        // `pairing-admin` is granted like any other permission (item 216), in `WEB_PERMISSIONS` order.
         assert!(devices.apply(Some(11), |book| book.set_grants(
             &a.device_id,
             &["pairing-admin".into(), "device-self".into()]
         )));
-        assert_eq!(devices.get(&a.device_id).unwrap().grants, ["device-self"]);
+        assert_eq!(
+            devices.get(&a.device_id).unwrap().grants,
+            ["device-self", "pairing-admin"]
+        );
     }
 
     #[test]

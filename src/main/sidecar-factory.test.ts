@@ -208,8 +208,9 @@ describe("localSidecarFactory", () => {
 				MOMO_SOCKET: "/s/control.sock",
 				MOMO_CONTROL_DIR: "/s",
 			});
-			expect(device).toEqual({ MOMO_CLI_COMMAND: expect.stringMatching(/momo(?:\.exe)?$/), MOMO_CONTROL_OFF: "1" });
-			expect(phone).toEqual({ MOMO_CLI_COMMAND: expect.stringMatching(/momo(?:\.exe)?$/), MOMO_CONTROL_OFF: "1" });
+			// A paired device's tab and the phone page's drive this computer's `momo` CLI as its own do (item 216).
+			expect(device).toEqual(own);
+			expect(phone).toEqual(own);
 			const tag = created[0]?.wslProject?.tabTag;
 			expect(tag).toHaveLength(32);
 			expect(created[1]?.wslProject).toBeUndefined();

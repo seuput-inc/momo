@@ -4,8 +4,8 @@
  * renderer. Main owns every piece of state (src/main/tailscale/ for the Tailscale side, src/main/web/ for the
  * server and the paired devices); the page only shows it and asks for changes.
  *
- * Every request here is `pairing-admin`: a web device never gets it, so a stolen cookie cannot connect another
- * device or switch the feature off. The state itself holds no secret, so a web device may read it.
+ * Every request here is `pairing-admin`, which a paired device holds by default (item 216, the owner's rule) unless a
+ * person narrowed its grants on the computer. The state itself holds no secret, so any web device may read it.
  */
 import type { PeerLimits, PeerUsageView } from "./ipc-types";
 import type { SetupFailure, SetupProgress } from "./setup";
@@ -50,7 +50,7 @@ export const WEB_PAIRING_REQUEST = "mobile-web:pairing-request";
 /** Answer a `WebPairingRequest` (`WebPairingResponse`). */
 export const WEB_PAIRING_RESPOND = "mobile-web:pairing-respond";
 
-/** Channels a web device may never call (`pairing-admin`). */
+/** Channels a web device calls only with `pairing-admin`. */
 export const MOBILE_WEB_ADMIN_CHANNELS = [
 	MOBILE_WEB_COMMAND,
 	WEB_DEVICES_LIST,

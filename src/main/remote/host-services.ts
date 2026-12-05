@@ -114,7 +114,7 @@ import type { BackgroundWorkMember } from "../background-work";
 import type { HostBots, PeerBotIntent } from "../bots";
 import type { BridgeConnectResult } from "../bridge-health";
 import type { CheckoutMember } from "../checkout-peers";
-import { controlEnvFor } from "../control-socket/env";
+import { controlEnv } from "../control-socket/env";
 import { CoreError, core } from "../core/process";
 import { deletedSessions } from "../deleted-sessions";
 import { deliverOnce } from "../delivery-ledger";
@@ -2184,8 +2184,8 @@ export class LocalHostServices implements HostServices {
 				const asked = operation as TerminalOperation;
 				if (!validPageOperation(asked) || (asked.action === "create" && asked.ssh))
 					throw new Error("Invalid terminal operation");
-				// A paired device's terminal here is never told where this computer's control socket is.
-				return terminalRequest({ deviceId: peer.deviceId, rtab }, tab.sidecar.cwd, asked, controlEnvFor(true));
+				// A paired device's terminal here is told where this computer's control socket is, as a local one is.
+				return terminalRequest({ deviceId: peer.deviceId, rtab }, tab.sidecar.cwd, asked, controlEnv());
 			}
 			case "terminal.read": {
 				const { rtab, read } = parse(TerminalReadParams, method, params);
