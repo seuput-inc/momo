@@ -104,9 +104,9 @@ function ChainEditor({
 								<Badge variant="default">{index + 1}</Badge>
 								{account && <BackendMark backend={account.backend} className="size-4 shrink-0" />}
 								<div className="min-w-0 flex-1">
-									<div className="truncate text-sc-sm font-medium text-(--sc-text)">
+									<div className="break-words text-sc-sm font-medium text-(--sc-text)">
 										{account ? account.label : ref.accountId}
-										<span className="font-normal text-(--sc-text-muted)">
+										<span className="block font-normal text-(--sc-text-muted)">
 											{" · "}
 											{model?.name ?? ref.modelId}
 										</span>

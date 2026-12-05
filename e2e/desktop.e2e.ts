@@ -204,7 +204,7 @@ test("all named themes apply with readable primary text and no stale scheme toke
 		await option.click();
 		await expect(picker).toHaveCount(0);
 		colors[label] = await page.evaluate(() =>
-			getComputedStyle(document.documentElement).getPropertyValue("--omp-bg-primary"),
+			getComputedStyle(document.documentElement).getPropertyValue("--sc-surface-canvas"),
 		);
 		await page.locator("textarea").first().fill("Theme contrast sample");
 		const send = page.getByRole("button", { name: "Send", exact: true });

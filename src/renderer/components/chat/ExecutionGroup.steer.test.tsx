@@ -3,7 +3,6 @@
  * the run's next calls start a card under it, and the turn stays one. Only the newest card may run; the strip is one
  * row; crossfade layers never outlive their fade; the edit DSL never reaches the surface.
  */
-import { readFileSync } from "node:fs";
 import { parseHTML } from "linkedom";
 import { act, type ReactNode } from "react";
 import type { Root } from "react-dom/client";
@@ -12,6 +11,7 @@ import type { AgentMessage } from "../../../shared/rpc-types";
 import { I18nProvider } from "../../lib/i18n";
 import { type SubagentNode, useSubagentsStore } from "../../stores/subagents";
 import { type ToolEntry, toolEntriesState, useToolsStore } from "../../stores/tools";
+import { readStyles } from "../../styles/stylesheet-test-source";
 import { buildHistoryRows, type HistoryRow, liveWorkTail, workTurns } from "./chat-stream-utils";
 import { resolveWorkGroup } from "./work/WorkStatus";
 import { workTurnStartedAt } from "./work/work-turn";
@@ -31,7 +31,7 @@ const { LiveStepPeek } = await import("./LiveStepPeek");
 const { WorkCrossfade } = await import("./work/WorkCrossfade");
 const { EditRenderer } = await import("../tools/renderers/EditRenderer");
 
-const stylesheet = readFileSync(new URL("../../styles/components.css", import.meta.url), "utf8");
+const stylesheet = readStyles("components");
 const rule = (selector: string) =>
 	stylesheet.match(new RegExp(`${selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")} \\{([^}]+)\\}`))?.[1] ?? "";
 

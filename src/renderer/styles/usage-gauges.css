@@ -3,17 +3,16 @@
 
 .omp-usage-gauges {
 	display: grid;
-	grid-template-columns: repeat(2, minmax(0, 1fr));
+	grid-template-columns: repeat(var(--gauge-count, 2), minmax(0, 1fr));
 	gap: var(--sc-space-2);
 }
 
 .omp-usage-gauges[data-count="1"] {
-	grid-template-columns: minmax(0, 1fr);
+	--gauge-count: 1;
 }
 
-/* The work board's third gauge: the account's model-scoped window after its two ("5H · 7D · Fable"), on the same line. */
 .omp-usage-gauges[data-count="3"] {
-	grid-template-columns: repeat(3, minmax(0, 1fr));
+	--gauge-count: 3;
 }
 
 /* Every window, each in its column of the provider's set (Settings accounts list): the same window lines up down the

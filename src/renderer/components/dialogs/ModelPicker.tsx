@@ -852,7 +852,7 @@ function LegacyOmpModelPicker() {
 				{/* The highlighted row's facts, where the keyboard is: the rows never take focus (the field drives them). */}
 				{activeDetail && (
 					<p
-						className="line-clamp-2 border-t border-(--sc-line) px-3 py-1.5 text-sc-xs break-words text-(--sc-text-muted) [html[data-input=touch]_&]:hidden"
+						className="line-clamp-2 border-t border-(--sc-line) px-3 py-1.5 text-sc-xs break-words text-(--sc-text-muted) keyboard-hint"
 						data-model-picker-detail
 						id={detailId}
 					>

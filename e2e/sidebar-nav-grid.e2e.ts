@@ -14,7 +14,7 @@ import { type Browser, chromium, devices, expect, type Page, test } from "@playw
 import { createServer, type ViteDevServer } from "vite";
 import { RAIL_PX } from "../src/shared/boot-shell-geometry";
 import { expectTouchInput, reassertTouch } from "./fixture/touch-emulation";
-import { animationsDone } from "./harness";
+import { animationsDone, hitSizes } from "./harness";
 
 const SHOTS = process.env.OMP_GUI_SIDEBAR_NAV_SHOTS;
 
@@ -261,6 +261,13 @@ for (const lang of ["en", "ko"] as const)
 		for (const cell of list) {
 			expect(cell.height, `${cell.row} is a 44 px target`).toBeGreaterThanOrEqual(44);
 			expect(cell.cut, `${cell.row}'s label is cut`).toBe(false);
+		}
+		const actions = page.locator('.omp-session-sidebar [data-icon-button]:not([data-icon-size="inline"]):visible');
+		const sizes = await hitSizes(actions);
+		expect(sizes.length).toBeGreaterThan(0);
+		for (const { label, visual, hit } of sizes) {
+			expect(Math.min(visual.width, visual.height), label).toBeGreaterThanOrEqual(32);
+			expect(Math.min(hit.width, hit.height), label).toBeGreaterThanOrEqual(44);
 		}
 		await page.context().close();
 	});

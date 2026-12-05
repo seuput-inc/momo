@@ -440,7 +440,7 @@ function AgentEditorForm({
 					<p className="text-sc-sm text-(--sc-text-muted)">{t(`agentStudio.scope.${scope}Hint`)}</p>
 					<div className="flex min-w-0 items-center gap-2">
 						<code
-							className="min-w-0 flex-1 truncate font-mono text-sc-xs text-(--sc-text-secondary)"
+							className="min-w-0 flex-1 truncate font-mono text-sc-sm text-(--sc-text-secondary)"
 							title={targetPath}
 						>
 							{targetPath}

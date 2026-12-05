@@ -233,7 +233,7 @@ function ModelEditor({ model, readonly, disabled, onUpdate, onRemove, canRemove,
 					</div>
 
 					<div className="space-y-2">
-						<span className="block text-sc-xs font-medium uppercase tracking-wide text-(--sc-text-muted)">
+						<span className="block text-sc-md font-medium uppercase tracking-wide text-(--sc-text-muted)">
 							{t("providerCfg.form.inputModalities")}
 						</span>
 						<div className="flex gap-3">
@@ -257,7 +257,7 @@ function ModelEditor({ model, readonly, disabled, onUpdate, onRemove, canRemove,
 					</div>
 
 					<div className="space-y-2">
-						<span className="block text-sc-xs font-medium uppercase tracking-wide text-(--sc-text-muted)">
+						<span className="block text-sc-md font-medium uppercase tracking-wide text-(--sc-text-muted)">
 							{t("providerCfg.form.thinkingConfig")}
 						</span>
 						<label className="flex items-center gap-2">
@@ -332,7 +332,7 @@ function ModelEditor({ model, readonly, disabled, onUpdate, onRemove, canRemove,
 					</div>
 
 					<div className="space-y-2">
-						<span className="block text-sc-xs font-medium uppercase tracking-wide text-(--sc-text-muted)">
+						<span className="block text-sc-md font-medium uppercase tracking-wide text-(--sc-text-muted)">
 							{t("providerCfg.form.costTitle")}
 						</span>
 						<span className="block text-sc-xs text-(--sc-text-muted)">{t("providerCfg.form.costHint")}</span>
@@ -358,7 +358,7 @@ function ModelEditor({ model, readonly, disabled, onUpdate, onRemove, canRemove,
 					</div>
 
 					<div className="space-y-2">
-						<span className="block text-sc-xs font-medium uppercase tracking-wide text-(--sc-text-muted)">
+						<span className="block text-sc-md font-medium uppercase tracking-wide text-(--sc-text-muted)">
 							{t("providerCfg.form.modelHeaders")}
 						</span>
 						<div className="flex flex-col gap-2">

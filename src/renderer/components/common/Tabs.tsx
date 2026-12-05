@@ -254,7 +254,7 @@ export function Tabs({
 						"[mask-image:linear-gradient(to_right,transparent,black_6px,black_calc(100%-10px),transparent)]",
 					"max-w-full [scrollbar-width:none] [&::-webkit-scrollbar]:hidden",
 					vertical
-						? "flex flex-col items-stretch gap-0.5 [html[data-shell=phone]_&]:flex-row [html[data-shell=phone]_&]:items-center [html[data-shell=phone]_&]:gap-1 [html[data-shell=phone]_&]:overflow-x-auto [html[data-shell=phone]_&]:py-[5px]"
+						? "flex flex-col items-stretch gap-0.5 vertical-tabs"
 						: "items-center overflow-x-auto overflow-y-hidden",
 					!vertical &&
 						(segmented
@@ -279,7 +279,7 @@ export function Tabs({
 					const box = cx(
 						"relative max-w-full shrink-0",
 						tabBox(variant, active, compact),
-						vertical && "w-full [html[data-shell=phone]_&]:w-auto",
+						vertical && "w-full vertical-tab",
 						tab.className,
 					);
 					const keys = [tab.keyshortcuts, tab.onClose && "Delete"].filter(Boolean).join(" ");

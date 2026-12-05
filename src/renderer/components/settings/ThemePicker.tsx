@@ -31,22 +31,22 @@ export function ThemePreview({ theme }: { theme: ThemeDefinition }) {
 			aria-hidden
 			className="flex h-full w-full overflow-hidden"
 			data-theme-preview={theme.label}
-			style={{ background: color("--omp-bg-primary") }}
+			style={{ background: color("--sc-surface-canvas") }}
 		>
 			<span
 				className="h-full w-1/5 shrink-0"
-				style={{ background: color("--omp-sidebar-bg"), borderRight: `1px solid ${color("--omp-border")}` }}
+				style={{ background: color("--sc-surface-sidebar"), borderRight: `1px solid ${color("--sc-line")}` }}
 			/>
 			<span className="flex min-w-0 flex-1 flex-col justify-center gap-1.5 px-2">
 				<span className="flex items-center gap-1.5">
-					<span className="h-1 w-1/2 rounded-(--sc-radius-full)" style={{ background: color("--omp-text") }} />
-					<span className="h-1.5 w-1/4 rounded-(--sc-radius-full)" style={{ background: color("--omp-accent") }} />
+					<span className="h-1 w-1/2 rounded-(--sc-radius-full)" style={{ background: color("--sc-text") }} />
+					<span className="h-1.5 w-1/4 rounded-(--sc-radius-full)" style={{ background: color("--sc-accent") }} />
 				</span>
-				<span className="h-1 w-2/3 rounded-(--sc-radius-full)" style={{ background: color("--omp-muted") }} />
+				<span className="h-1 w-2/3 rounded-(--sc-radius-full)" style={{ background: color("--sc-text-muted") }} />
 				{/* A line of code as syntax-colored runs: they scale with the swatch, so a half-width preview never cuts text. */}
 				<span
 					className="flex h-3 items-center gap-0.5 overflow-hidden rounded-(--sc-radius-sm) px-1"
-					style={{ background: color("--omp-code-bg") }}
+					style={{ background: color("--sc-surface-sidebar") }}
 				>
 					{(
 						[

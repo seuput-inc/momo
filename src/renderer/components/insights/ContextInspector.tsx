@@ -212,7 +212,7 @@ function InspectorBody({ data }: { data: RpcContextInspectResult }) {
 					{blocks.map((category, index) => (
 						<span
 							className={cx(
-								"aspect-square rounded-[2px] transition-opacity",
+								"aspect-square rounded-(--sc-radius-xs) transition-opacity",
 								selected !== null && category !== selected && "opacity-25",
 							)}
 							key={index}

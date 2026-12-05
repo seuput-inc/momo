@@ -1,10 +1,11 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
+import { readStyles } from "./stylesheet-test-source";
 
 // The drawer's session list sits beside the update card, the Get started guide and the usage limits footer, which
 // are outside its scroller (Sidebar.tsx). On a 390 × 844 phone with the guide open they left the list 8 px (live QA,
 // Dec 2026): the list now keeps a floor and the drawer scrolls what no longer fits.
-const css = readFileSync(new URL("./mobile.css", import.meta.url), "utf8");
+const css = readStyles("mobile", "work-board", "sidebar", "composer", "work-card");
 const sidebar = readFileSync(new URL("../components/layout/sidebar/Sidebar.tsx", import.meta.url), "utf8");
 /** Every block `selector` heads from `from` on (outside a media query too), joined. */
 const rule = (selector: string, from = 0, to = css.length): string => {

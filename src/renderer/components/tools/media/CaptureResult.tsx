@@ -58,7 +58,7 @@ export function CaptureResult({
 				<ZoomableImage
 					src={screenshot}
 					alt={screenshotAlt}
-					className={`${imageClass} rounded-md border border-[var(--sc-line)] object-contain`}
+					className={`${imageClass} rounded-(--sc-radius-md) border border-[var(--sc-line)] object-contain`}
 				/>
 			)}
 			{text && (!screenshot || isError) && <ToolTextPreview text={text} isError={isError} />}

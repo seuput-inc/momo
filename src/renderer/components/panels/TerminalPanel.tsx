@@ -147,7 +147,7 @@ function appTerminalTheme(element: HTMLElement): ITheme {
 		foreground: color("text"),
 		cursor: color("text"),
 		cursorAccent: color("surface-1"),
-		selectionBackground: read("--omp-selection-bg"),
+		selectionBackground: read("--sc-selection"),
 		black: ansi("black"),
 		red: ansi("red"),
 		green: ansi("green"),

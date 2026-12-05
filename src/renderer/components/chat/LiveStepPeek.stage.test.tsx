@@ -1,4 +1,3 @@
-import { readFileSync } from "node:fs";
 import { parseHTML } from "linkedom";
 import { act } from "react";
 import type { Root } from "react-dom/client";
@@ -7,6 +6,7 @@ import type { AgentMessage } from "../../../shared/rpc-types";
 import { I18nProvider } from "../../lib/i18n";
 import { type SubagentNode, useSubagentsStore } from "../../stores/subagents";
 import { type ToolEntry, toolEntriesState, useToolsStore } from "../../stores/tools";
+import { readStyles } from "../../styles/stylesheet-test-source";
 import { WorkCrossfade } from "./work/WorkCrossfade";
 
 const { document, window, Event, HTMLElement, Element, Node } = parseHTML("<html><body></body></html>");
@@ -89,7 +89,7 @@ it("opens only for real output and keeps the same fixed viewport through overlap
 	const stage = container.querySelector<HTMLElement>(".omp-work-stage");
 	expect(stage).not.toBeNull();
 	const style = stage?.getAttribute("style");
-	const stylesheet = readFileSync(new URL("../../styles/components.css", import.meta.url), "utf8");
+	const stylesheet = readStyles("components");
 	const stageRule = stylesheet.match(/\.omp-work-stage \{([^}]+)\}/)?.[1] ?? "";
 	expect(stageRule).toContain("--sc-work-stage: 10rem;");
 	expect(stageRule).toContain("height: var(--sc-work-stage)");
@@ -111,7 +111,7 @@ it("opens only for real output and keeps the same fixed viewport through overlap
 	expect(stage?.querySelector("[data-outgoing]")).toBeNull();
 });
 it("keeps one 160 px stage through every kind of step, so the card never changes height per step", async () => {
-	const stylesheet = readFileSync(new URL("../../styles/components.css", import.meta.url), "utf8");
+	const stylesheet = readStyles("components");
 	const stageRule = stylesheet.match(/\.omp-work-stage \{([^}]+)\}/)?.[1] ?? "";
 	// 10rem is 160 px at the 16 px root; the stage's height is that one variable, never content.
 	expect(stageRule).toContain("--sc-work-stage: 10rem;");
@@ -293,7 +293,7 @@ it("keeps short and long narrative layers in one full-width grid cell", async ()
 	expect([...container.querySelectorAll<HTMLElement>(".omp-work-frame")].every(frame => !frame.style.width)).toBe(
 		true,
 	);
-	const stylesheet = readFileSync(new URL("../../styles/components.css", import.meta.url), "utf8");
+	const stylesheet = readStyles("components");
 	const grid = stylesheet.match(/\.omp-work-crossfade \{([^}]+)\}/)?.[1] ?? "";
 	const frame = stylesheet.match(/\.omp-work-frame \{([^}]+)\}/)?.[1] ?? "";
 	expect(grid).toContain("grid-template-columns: minmax(0, 1fr)");

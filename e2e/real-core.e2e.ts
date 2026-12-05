@@ -336,7 +336,9 @@ test("system omp persists settings and sessions and serves every stats route", a
 			await segment.click();
 			await expect(segment).toHaveAttribute("aria-checked", "true");
 			backgrounds.push(
-				await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue("--omp-bg-primary")),
+				await page.evaluate(() =>
+					getComputedStyle(document.documentElement).getPropertyValue("--sc-surface-canvas"),
+				),
 			);
 			await page.screenshot({
 				path: `test-results/packaged-theme-momo-${mode}.png`,
@@ -374,7 +376,7 @@ test("system omp persists settings and sessions and serves every stats route", a
 		await freshLight.click();
 		await expect(freshLight).toHaveAttribute("aria-checked", "true");
 		const chosenBackground = await page.evaluate(() =>
-			getComputedStyle(document.documentElement).getPropertyValue("--omp-bg-primary"),
+			getComputedStyle(document.documentElement).getPropertyValue("--sc-surface-canvas"),
 		);
 		const font = freshSettings.locator("#setting-gui-fontSize select");
 		const chosenFont = await font.inputValue();
@@ -393,7 +395,7 @@ test("system omp persists settings and sessions and serves every stats route", a
 			await promise;
 		});
 		expect(
-			await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue("--omp-bg-primary")),
+			await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue("--sc-surface-canvas")),
 		).toBe(chosenBackground);
 		await expect(page.locator("body")).toHaveCSS("font-size", initialSize);
 		expect(errors).toEqual([]);

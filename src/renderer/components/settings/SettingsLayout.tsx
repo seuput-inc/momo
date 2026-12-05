@@ -37,6 +37,7 @@ export interface SettingsSwitchRowProps {
 	footer?: ReactNode;
 	/** Extra right-column content before the switch (a "reset" ghost button). */
 	extra?: ReactNode;
+	compactControl?: boolean;
 	/** The value that needs an explicit "Accept risk" before it is written, and why. */
 	risk?: { value: boolean; warning: ReactNode };
 	/** Every string description goes behind the info glyph (see `SettingsRow`). */
@@ -53,6 +54,7 @@ export function SettingsSwitchRow({
 	disabled,
 	footer,
 	extra,
+	compactControl,
 	risk,
 	tipOnly,
 }: SettingsSwitchRowProps) {
@@ -66,7 +68,7 @@ export function SettingsSwitchRow({
 	return (
 		<SettingsRow
 			badge={badge}
-			compactControl={!extra}
+			compactControl={compactControl ?? !extra}
 			control={
 				<span className="flex items-center justify-end gap-2">
 					{extra}

@@ -629,3 +629,140 @@ html[data-input="touch"] .omp-session-sidebar [data-device-group] > div:first-ch
 	pointer-events: none;
 	box-shadow: 0 0 0 2px var(--sc-surface-sidebar);
 }
+
+.omp-drawer {
+	position: fixed;
+	inset: 0;
+	z-index: var(--sc-z-drawer);
+	display: flex;
+	justify-content: flex-start;
+	background: var(--sc-overlay);
+}
+
+.omp-drawer > .omp-drawer-panel {
+	display: flex;
+	width: min(86vw, 360px);
+	height: 100%;
+	padding-top: var(--safe-t);
+	padding-bottom: var(--safe-b);
+	padding-left: var(--safe-l);
+	background: var(--sc-surface-sidebar);
+	box-shadow: var(--sc-shadow-lg);
+}
+
+.omp-drawer .omp-session-sidebar {
+	width: 100% !important;
+	border-right: 0;
+}
+
+.omp-drawer .omp-session-sidebar > [role="separator"] {
+	display: none;
+}
+
+.omp-drawer .omp-session-sidebar {
+	overflow-x: hidden;
+	overflow-y: auto;
+}
+
+.omp-drawer .omp-session-sidebar > [data-tour="sessions"] {
+	min-height: min(40dvh, 280px);
+}
+
+html[data-shell] .omp-session-sidebar {
+	--hit-gap-x: 0px;
+	--hit-gap-y: 0px;
+}
+
+html[data-shell="phone"] :is(.omp-titlebar, .omp-titlebar > div, .omp-topbar:not(.omp-titlebar), .omp-sidebar-header) {
+	--hit-gap-y: 2px;
+}
+
+html[data-shell] .omp-session-sidebar :is([data-sidebar-family], .omp-family-chip) {
+	--hit-gap-x: 4px;
+	--hit-gap-y: 0px;
+}
+
+html[data-shell] :is(.omp-session-sidebar:not(.omp-drawer .omp-session-sidebar), .omp-inspector[data-docked]) {
+	padding-top: var(--safe-t);
+	padding-bottom: var(--safe-b);
+}
+
+html[data-shell]
+	.omp-session-sidebar
+	:is(
+		[data-sidebar-row-menu],
+		[data-sidebar-group-new],
+		[data-device-group-new],
+		[data-sidebar-device-add],
+		[data-sidebar-device-color] > button,
+		[data-sidebar-device-new-chat],
+		[data-sidebar-chats] > div:first-child > button,
+		[data-sidebar-bots] > div:first-child > button,
+		.omp-sidebar-header button,
+		.omp-sidebar-controls button,
+		[data-sidebar-destinations] button,
+		[data-device-state] > div > button,
+		[data-device-group] > div:first-child > button,
+		[data-sidebar-device-header] > button,
+		[data-starter-guide] > button
+	) {
+	min-width: 36px;
+	min-height: 36px;
+}
+
+html[data-shell]
+	.omp-session-sidebar
+	:is(
+		[data-device-state] > div:first-child,
+		[data-device-group] > div:first-child,
+		[data-sidebar-device-header],
+		[data-sidebar-chats] > div:first-child,
+		[data-sidebar-bots] > div:first-child
+	) {
+	height: auto;
+	min-height: 36px;
+}
+
+html[data-shell="phone"]
+	.omp-session-sidebar
+	:is(
+		[data-device-state] > div:first-child,
+		[data-device-group] > div:first-child,
+		[data-sidebar-device-header],
+		[data-sidebar-chats] > div:first-child,
+		[data-sidebar-bots] > div:first-child
+	) {
+	min-height: 44px;
+}
+
+html[data-shell="phone"] .omp-sidebar-nav-row {
+	height: var(--sc-row-action);
+}
+
+html[data-shell="phone"][data-input] :is(.omp-session-sidebar, .omp-sidebar-session-rename) {
+	--sc-sidebar-head-h: 44px;
+}
+
+html[data-input="touch"] .omp-session-sidebar .omp-sidebar-session-row [data-sidebar-row-menu] {
+	min-width: var(--sc-touch-target);
+	min-height: 32px;
+}
+
+html[data-shell] .omp-session-sidebar .omp-sidebar-session-row .omp-family-chip {
+	--hit-gap-y: 200vmax;
+}
+
+html[data-shell] .omp-session-sidebar [data-sidebar-group-new][data-sidebar-group-new] {
+	min-width: 0;
+}
+
+html[data-input="touch"] .omp-session-sidebar .omp-sidebar-project-menu {
+	position: relative;
+	right: auto;
+	min-width: 36px;
+	min-height: 36px;
+}
+
+html[data-input="touch"] .omp-session-sidebar [data-sidebar-group-new][data-sidebar-group-new] {
+	min-width: 36px;
+}

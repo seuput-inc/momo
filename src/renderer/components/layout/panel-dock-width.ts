@@ -4,19 +4,14 @@
  * chunk loads) has the width the panel last had.
  */
 import { lastRead } from "../../lib/last-read";
-import { SESSION_MIN_WIDTH } from "./session-room";
+import { PANEL_MAX_WIDTH, PANEL_MIN_WIDTH, SESSION_MIN_WIDTH } from "./side-widths";
+
+export { PANEL_MAX_WIDTH, PANEL_MIN_WIDTH, PANEL_MIN_WIDTH_TOUCH } from "./side-widths";
 
 export const PANEL_WIDTH_PREF = "gui.panelWidth";
 /** `lib/last-read.ts` key of the width the pref last gave: the next mount paints it at its first frame. */
 export const PANEL_WIDTH_READ = "panel-width";
 const DEFAULT_WIDTH = 280;
-
-export const PANEL_MIN_WIDTH = 220;
-/** Under a finger the panel docks no narrower than Orca's touch client docks its panels (`mobile/src/storage/
- *  preferences.ts` `HOST_DOCK_MIN_WIDTH`): its touch-sized row controls left a Changes row's file name no room at 220. */
-export const PANEL_MIN_WIDTH_TOUCH = 280;
-/** Momo's own ceiling for the panel, beside the room rule (side-widths.ts): a wider panel reads no better. */
-export const PANEL_MAX_WIDTH = 840;
 
 /** The panel opens at the width it last had, not at the default for a moment until the pref's read answers. */
 export function initialPanelWidth(): number {

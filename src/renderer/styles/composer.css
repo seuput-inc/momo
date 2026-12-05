@@ -1,0 +1,1243 @@
+/* The transcript above keeps a stable scrollbar gutter; reserving the same
+   gutter here centers the composer on the transcript's reading column, so
+   both share one left edge and the prompt bubbles end on its right edge. */
+
+.omp-composer-region {
+	min-width: 0;
+	max-width: 100%;
+	padding-inline: 0 var(--sc-scrollbar-size);
+}
+
+/* ⌃G: the composer expands in place over its session pane; the same field keeps
+   completion, history and paste behavior. */
+
+.omp-composer-region--expanded {
+	position: absolute;
+	inset: 0;
+	z-index: var(--sc-z-sticky);
+	display: flex;
+	flex-direction: column;
+	padding-top: var(--sc-space-4);
+	background: var(--sc-surface-canvas);
+}
+
+.omp-composer-region--expanded > .omp-composer-shell,
+.omp-composer-region--expanded .omp-composer-anchor,
+.omp-composer-region--expanded .omp-composer-box {
+	display: flex;
+	flex: 1 1 auto;
+	flex-direction: column;
+	min-height: 0;
+}
+
+/* Composer field state (Orca parity): keep elevation calm so moving focus
+   into or out of the composer never flashes a heavy modal shadow; only the
+   hairline firms slightly. The accent is reserved for a file drag. */
+
+.omp-composer-box:has(textarea:focus) {
+	border-color: var(--sc-line-strong);
+	box-shadow: var(--sc-shadow-sm);
+}
+
+.omp-composer-box[data-drag-active] {
+	border-color: var(--sc-accent-border);
+}
+
+/* Image drop target: a translucent accent wash over the whole field while
+   files hover it; pointer-transparent so the drop still lands on the box. */
+
+.omp-composer-drop {
+	position: absolute;
+	inset: -1px;
+	z-index: var(--sc-z-raised);
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	gap: var(--sc-space-2);
+	border: 1.5px dashed var(--sc-accent);
+	border-radius: inherit;
+	background: color-mix(in srgb, var(--sc-accent) 10%, color-mix(in srgb, var(--sc-surface-input) 82%, transparent));
+	backdrop-filter: blur(2px);
+	color: var(--sc-accent);
+	font-size: var(--sc-font-md);
+	font-weight: var(--sc-weight-medium);
+	pointer-events: none;
+}
+
+/* Send / Stop: the composer's one round primary action (control-md circle).
+   A disabled Send rests as a neutral disc rather than a washed-out accent,
+   so "nothing to send yet" and "ready" read apart at a glance. */
+
+.omp-composer-action {
+	border-radius: var(--sc-radius-full);
+}
+
+.omp-composer-action:disabled {
+	border-color: transparent;
+	background: var(--sc-selected);
+	color: var(--sc-text-subtle);
+	box-shadow: none;
+	opacity: 1;
+}
+
+.omp-composer-action > .omp-composer-stop-glyph {
+	width: var(--sc-icon-glyph-fill);
+	height: var(--sc-icon-glyph-fill);
+}
+
+/* While a turn runs and the button is Send, a small ■ inside its disc says a long press (touch) or right click still
+   stops the turn. Decorative and absolutely placed: it moves nothing and takes no tap. */
+
+.omp-send-stop-hint {
+	position: absolute;
+	right: 4px;
+	bottom: 4px;
+	width: 5px;
+	height: 5px;
+	border-radius: 1px;
+	background: currentColor;
+	pointer-events: none;
+}
+
+/* Attachment remove: a 28px disc on the thumbnail's corner (36px reach), always visible so removal never hides
+   behind hover. */
+
+.omp-composer-attachment-remove {
+	width: 28px;
+	height: 28px;
+	border-radius: var(--sc-radius-full);
+	border-color: var(--sc-line);
+	background: var(--sc-surface-popover);
+	color: var(--sc-text-secondary);
+	box-shadow: var(--sc-shadow-sm);
+}
+
+.omp-composer-attachment-remove:hover {
+	background: linear-gradient(var(--sc-hover), var(--sc-hover)), var(--sc-surface-popover);
+	color: var(--sc-text);
+}
+
+.omp-composer-attachment-remove::after {
+	content: "";
+	position: absolute;
+	inset: -4px;
+}
+
+.omp-composer-attachment-remove > svg {
+	width: 14px;
+	height: 14px;
+}
+
+/* The pictures: two rows of 56px thumbnails (a row is the 28px count/Remove-all line too), then the strip scrolls
+   inside itself; on touch it is one row that scrolls sideways (mobile.css). The 12px above is the strip's own
+   padding, where the remove discs overhang. */
+
+.omp-attach-strip {
+	max-height: calc(var(--sc-space-3) + 2 * 3.5rem + var(--sc-space-3) + var(--sc-space-2));
+	overflow-y: auto;
+	overscroll-behavior: contain;
+}
+
+/* Narrow main area: the breadcrumb truncates the project before the session
+   and gives it up only when the session name itself runs out of room; the
+   status trigger keeps its icon, the status keeps its icon. */
+
+@container omp-workspace (max-width: 720px) {
+	.omp-session-status-cost {
+		display: none;
+	}
+}
+
+/* Narrow pane: "Jump to latest" collapses to its arrow alone (or unread badge + arrow when new rows wait),
+   so the pill hides a word of the text it floats over, not a heading. */
+
+@container omp-workspace (max-width: 720px) {
+	[data-jump-to-latest]:not([data-has-unread="true"]) {
+		width: 2rem;
+		justify-content: center;
+		padding-inline: 0;
+	}
+
+	[data-jump-to-latest] .omp-jump-label {
+		display: none;
+	}
+}
+
+@container omp-workspace (max-width: 600px) {
+	.omp-titlebar-project {
+		max-width: 7rem;
+	}
+}
+
+@container omp-workspace (max-width: 440px) {
+	.omp-titlebar-project,
+	.omp-titlebar-crumb-sep {
+		display: none;
+	}
+}
+
+@container omp-workspace (max-width: 520px) {
+	.omp-titlebar-status {
+		margin-inline: 0;
+		padding-inline: 0.5rem;
+	}
+
+	/* The word leaves the narrow bar, not its screen reader (the status's aria-label and tooltip say it too). */
+	.omp-titlebar-status-label {
+		position: absolute;
+		width: 1px;
+		height: 1px;
+		overflow: hidden;
+		clip-path: inset(50%);
+		white-space: nowrap;
+	}
+}
+
+@container omp-workspace (min-width: 1900px) {
+	.omp-starter-grid {
+		grid-template-columns: repeat(4, minmax(0, 1fr));
+	}
+}
+
+@container omp-workspace (max-width: 680px) {
+	.omp-starter-grid {
+		grid-template-columns: minmax(0, 1fr);
+	}
+}
+
+/* Stacked panes need the welcome actions to fit their own height, not the
+   window's height. Keep all four starters reachable without a clipped title. */
+
+@container omp-workspace (max-height: 480px) {
+	.omp-empty-canvas {
+		justify-content: flex-start;
+		padding-block: var(--sc-space-3);
+	}
+
+	.omp-empty-canvas h1 {
+		font-size: var(--sc-font-lg);
+	}
+
+	.omp-starter-grid {
+		grid-template-columns: repeat(2, minmax(0, 1fr));
+		margin-top: var(--sc-space-3);
+		gap: var(--sc-space-2);
+	}
+
+	.omp-starter-card {
+		min-height: 0;
+		padding: var(--sc-space-2);
+		gap: var(--sc-space-2);
+	}
+
+	.omp-starter-card .omp-starter-icon {
+		width: var(--sc-space-6);
+		height: var(--sc-space-6);
+	}
+
+	.omp-starter-description {
+		font-size: var(--sc-font-xs);
+	}
+}
+
+/* A quarter of a split (short and narrow): two columns of the starters' names alone. The icon and the one-line
+   description beside it squeezed each name into two lines and the description to a few words ("Explain this
+   codebase and its…"), and the second row ran under the composer. */
+
+@container omp-workspace (max-height: 480px) and (max-width: 560px) {
+	.omp-starter-card .omp-starter-icon,
+	.omp-starter-description {
+		display: none;
+	}
+
+	.omp-starter-card {
+		align-items: center;
+		word-break: keep-all;
+	}
+}
+
+/* Deeply split panes keep a readable text column instead of a column of
+   individual glyphs squeezed beside the starter icon. */
+
+@container omp-workspace (max-width: 320px) {
+	.omp-starter-grid {
+		grid-template-columns: minmax(0, 1fr);
+	}
+
+	.omp-starter-card {
+		flex-direction: column;
+		gap: var(--sc-space-2);
+		padding: var(--sc-space-2);
+	}
+
+	.omp-starter-card > span:last-child {
+		width: 100%;
+		word-break: keep-all;
+		overflow-wrap: anywhere;
+	}
+
+	.omp-starter-card > span:last-child > span:first-child {
+		font-size: var(--sc-font-sm);
+	}
+}
+
+/* A very long draft is set in the system face: the bundled Geist Variable is shaped again for the whole text on
+   every keystroke (30k characters, measured with Inter: ~16 ms of text layout per key against ~6 ms for a system face). */
+
+.omp-composer-input[data-long] {
+	font-family: "Apple SD Gothic Neo", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+	font-feature-settings: normal;
+}
+
+/* An empty composer is one line tall: a placeholder longer than the pane stays on that line instead of wrapping under
+   a scrollbar. Its end fades out rather than being cut mid-glyph (a phone's question placeholder): Chromium draws no
+   `text-overflow` ellipsis for a textarea's placeholder. The fade covers the last 1.5em only, past the caret and any
+   placeholder that fits. */
+
+.omp-composer-input:placeholder-shown {
+	overflow: hidden;
+	white-space: nowrap;
+	mask-image: linear-gradient(to right, #000 calc(100% - 1.5em), transparent);
+}
+
+/* The browser sizes the field to its text (use-composer-field.ts keeps only the ceiling, 40% of the pane, in
+   --sc-field-max): no measuring pass per keystroke. An empty field is one line whatever its placeholder says. */
+
+.omp-composer-input[data-sizing="content"] {
+	field-sizing: content;
+	height: auto;
+	max-height: var(--sc-field-max, 40vh);
+}
+
+.omp-composer-input[data-sizing="content"]:placeholder-shown {
+	max-height: 1.5rem;
+}
+
+/* Prompt suggestions: the runner-up candidates sit above the composer box, each on
+   one line. Candidates are at most 40 CJK / 60 other characters (next-prompt-core),
+   so a chip is wide enough for a whole one and two that do not share a row wrap
+   to the next instead of squeezing each other; only a pane narrower than a chip
+   truncates it, and the full text is the title / accessible name. */
+
+.omp-next-chips {
+	display: flex;
+	flex-wrap: wrap;
+	gap: var(--sc-space-2);
+	min-width: 0;
+	margin-bottom: var(--sc-space-2);
+	overflow: hidden;
+}
+
+/* The row keeps its height while the draft is typed (the transcript above never changes size on the first
+   keystroke); its chips only step out of sight and out of the tab order. */
+
+.omp-next-chips[data-away] {
+	visibility: hidden;
+}
+
+.omp-next-chip {
+	display: inline-flex;
+	align-items: center;
+	gap: var(--sc-space-2);
+	min-width: 0;
+	/* A Korean candidate of MAX_CANDIDATE_CHARS_CJK (48) shows whole beside its padding and number. */
+	max-width: min(100%, 52em);
+	height: var(--sc-control-sm);
+	padding-inline: var(--sc-space-3);
+	border: var(--sc-hairline) solid var(--sc-line);
+	border-radius: var(--sc-radius-full);
+	background: transparent;
+	color: var(--sc-text-secondary);
+	font-size: var(--sc-font-sm);
+	cursor: pointer;
+	transition:
+		background-color var(--sc-duration-fast) var(--sc-ease-standard),
+		color var(--sc-duration-fast) var(--sc-ease-standard);
+}
+
+.omp-next-chip:hover {
+	background: var(--sc-hover);
+	color: var(--sc-text);
+}
+
+.omp-next-chip:focus-visible {
+	outline: 2px solid var(--sc-accent);
+	outline-offset: 1px;
+}
+
+.omp-next-chip-text {
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.omp-next-chip kbd {
+	height: var(--sc-icon-md);
+	min-width: var(--sc-icon-md);
+	padding-inline: var(--sc-space-1);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+	.omp-next-chips {
+		animation: omp-fade-in var(--sc-duration-fast) var(--sc-ease-standard) both;
+	}
+}
+
+/* Inline ghost text: a mirror of the textarea (same box, font and wrapping) holding
+   a transparent copy of the draft, then the muted continuation. */
+
+.omp-inline-ghost {
+	position: absolute;
+	top: calc(var(--sc-space-2) + var(--sc-space-0-5));
+	right: var(--sc-space-3);
+	left: var(--sc-space-3);
+	max-height: 40vh;
+	overflow: hidden;
+	pointer-events: none;
+	white-space: pre-wrap;
+	overflow-wrap: break-word;
+	color: transparent;
+	user-select: none;
+}
+
+.omp-inline-ghost-text {
+	color: var(--sc-text-subtle);
+}
+
+.omp-inline-ghost kbd {
+	margin-inline-start: var(--sc-space-2);
+	vertical-align: middle;
+}
+
+/* ── Composer toolbar (layout/composer/ComposerToolbar.tsx) ───────────────────────────────────────────────────── */
+
+/* The toolbar sizes itself: its box (the composer box that holds it) is a container, so labels fold by the width
+   the toolbar really has — a pane split in two, a tablet, a narrow window — never by the window's width. (A container
+   cannot query itself, hence the parent.) */
+
+.omp-composer-box:has(> .omp-composer-toolbar) {
+	container: omp-toolbar / inline-size;
+}
+
+.omp-composer-send-cluster {
+	min-width: 0;
+}
+
+/* While a fallback model answers in place of the person's (`data-model-standin`), a small dot sits on the chip's mark.
+   Decorative and absolutely placed: it moves nothing; the chip's tooltip and name say it in words. */
+
+.omp-model-mark {
+	position: relative;
+	display: inline-flex;
+}
+
+.omp-composer-chip[data-model-standin] .omp-model-mark::after {
+	content: "";
+	position: absolute;
+	top: -2px;
+	right: -2px;
+	width: 6px;
+	height: 6px;
+	border-radius: var(--sc-radius-full);
+	background: var(--sc-warning);
+	pointer-events: none;
+}
+
+.omp-composer-model-label,
+.omp-composer-chip .omp-composer-control-label {
+	min-width: 0;
+}
+
+/* Harmonize Run and model pills on desktop: uniform 28px chip height, subtle secondary weight, crisp hover lift. */
+
+:where(html:not([data-shell="phone"])) .omp-composer-chip {
+	height: var(--sc-control-sm);
+	gap: var(--sc-space-1-5);
+	padding-inline: var(--sc-space-2);
+	font-size: var(--sc-font-sm);
+	font-weight: var(--sc-weight-medium);
+	color: var(--sc-text-secondary);
+}
+
+:where(html:not([data-shell="phone"])) .omp-composer-chip:hover {
+	color: var(--sc-text);
+}
+
+.omp-composer-chip .omp-composer-chevron {
+	opacity: 0.7;
+}
+
+/* The chip that names the session's state (the Run chip): an active mode paints it accent. A data attribute, not a
+   utility class: the Button's own variant classes (bg-transparent, hover:bg-…) tie with such a class and the later
+   one in the stylesheet wins (the accent never rendered). Unlayered rules beat utilities outright. */
+
+.omp-composer-chip[data-active],
+.omp-composer-chip[data-active]:hover {
+	background: var(--sc-accent-soft);
+	color: var(--sc-accent-on-soft);
+}
+
+.omp-composer-chip[data-active] .omp-composer-chevron {
+	color: var(--sc-accent);
+	opacity: 0.7;
+}
+
+/* The dictation button while it records: red, by the same mechanism. */
+
+.omp-composer-mic[data-recording],
+.omp-composer-mic[data-recording]:hover {
+	background: var(--sc-danger-soft);
+	color: var(--sc-danger);
+}
+
+/* The Run chip's status glyphs (approval shield, speed) and the count of active modes. */
+
+.omp-composer-glyphs {
+	display: inline-flex;
+	align-items: center;
+	gap: 0.125rem;
+	color: var(--sc-text-muted);
+}
+
+.omp-composer-glyphs > svg {
+	width: var(--sc-icon-sm);
+	height: var(--sc-icon-sm);
+	flex-shrink: 0;
+}
+
+/* The context ring beside Send: its arc and colour ease once to a new reading, nothing loops. Reduced motion and
+   software compositing jump straight to it. */
+
+.omp-context-ring {
+	transition: color var(--sc-duration-med) var(--sc-ease-standard);
+}
+
+.omp-context-ring > circle {
+	transition: stroke-dasharray var(--sc-duration-med) var(--sc-ease-standard);
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.omp-context-ring,
+	.omp-context-ring > circle {
+		transition: none;
+	}
+}
+
+html[data-gpu="software"] :is(.omp-context-ring, .omp-context-ring > circle) {
+	transition: none;
+}
+
+.omp-composer-count {
+	display: none;
+	font-size: var(--sc-font-xs);
+	font-weight: 600;
+	font-variant-numeric: tabular-nums;
+}
+
+/* The ladder. Labels give way in order of how much the icon alone still says, by the TOOLBAR's width:
+   740 the Run chip (a count badge keeps two modes countable), 620 the Run chip's glyphs, 360 the model's effort,
+   320 the model name (last). Once the Run chip is its icon the row holds three icons, the model chip, the ring and
+   Send (~420 px with the whole name and effort), so in between the name gives way by truncating, never all at once
+   (the owner, 4 Dec 2026: "이정도 폭에도 모델명이랑 추론강도는 보여줘도 될꺼같은데"). */
+
+:where(html:not([data-shell="phone"])) .omp-composer-model-label {
+	min-width: 3em;
+}
+
+@container omp-toolbar (max-width: 740px) {
+	.omp-composer-fold-2 {
+		padding-inline: 0.375rem;
+	}
+
+	.omp-composer-fold-2 :is(.omp-composer-control-label, .omp-composer-chevron) {
+		display: none;
+	}
+
+	.omp-composer-fold-2 .omp-composer-count {
+		display: inline;
+	}
+}
+
+@container omp-toolbar (max-width: 620px) {
+	.omp-composer-glyphs,
+	html[data-shell="phone"] .omp-composer-effort {
+		display: none;
+	}
+}
+
+@container omp-toolbar (max-width: 360px) {
+	.omp-composer-effort {
+		display: none;
+	}
+}
+
+@container omp-toolbar (max-width: 320px) {
+	.omp-composer-fold-4 {
+		padding-inline: 0.375rem;
+	}
+
+	.omp-composer-fold-4 :is(.omp-composer-model-label, .omp-composer-chevron) {
+		display: none;
+	}
+}
+
+@container omp-toolbar (max-width: 500px) {
+	/* The phone's scrolling row keeps its chip compact as before (mobile.css says when its name shows). */
+	html[data-shell="phone"] .omp-composer-fold-4 {
+		padding-inline: 0.375rem;
+	}
+
+	html[data-shell="phone"] .omp-composer-fold-4 .omp-composer-chevron {
+		display: none;
+	}
+
+	.omp-composer-toolbar {
+		gap: 0.125rem;
+		padding-inline: 0.375rem;
+	}
+
+	.omp-composer-actions {
+		margin-left: 0.125rem;
+		gap: 0.25rem;
+	}
+}
+
+/* Below this the bash/python and queue badges give their room back (wider up, they truncate): the draft's own
+   `!`/`->` prefix still says it, and the action button stays in the box. */
+
+@container omp-toolbar (max-width: 440px) {
+	.omp-composer-badge {
+		display: none;
+	}
+}
+
+/* Down to here the model's name gives way by truncating (above). A row still too narrow for its controls (a 200 %
+   zoom beside the docked sidebar leaves ~110 px) wraps instead of pushing the button past the window's edge: a row
+   that fits is unchanged, and the send cluster keeps the button last, at the right. The phone keeps its one
+   sideways-scrolling row (mobile.css). */
+
+@container omp-toolbar (max-width: 320px) {
+	:where(html:not([data-shell="phone"])) .omp-composer-toolbar,
+	:where(html:not([data-shell="phone"])) .omp-composer-send-cluster {
+		flex-wrap: wrap;
+		row-gap: 0.25rem;
+	}
+
+	:where(html:not([data-shell="phone"])) .omp-composer-send-cluster {
+		max-width: 100%;
+		justify-content: flex-end;
+		margin-inline-start: auto;
+	}
+}
+
+/* The queue pill ("3 queued", ComposerQueue.tsx) is the number alone below this workspace width: it must never cost
+   the toolbar its one row. The "Edited · now last" moment keeps the number visible there. */
+
+.omp-queue-pill-count {
+	display: none;
+}
+
+@container omp-workspace (max-width: 1100px) {
+	.omp-queue-pill-word {
+		display: none;
+	}
+
+	.omp-queue-pill-count {
+		display: inline;
+	}
+}
+
+/* Toolbar controls sit inside the composer's own focus treatment: a ring
+   flush with the control reads as one focus, not a ring inside a ring. */
+
+.omp-composer-toolbar :focus-visible {
+	outline-offset: 0;
+}
+
+@media (max-width: 640px) {
+	.omp-dialog-overlay {
+		padding: 0.5rem;
+		padding-top: min(8dvh, 3rem);
+	}
+
+	.omp-dialog-size-sm,
+	.omp-dialog-size-md,
+	.omp-dialog-size-lg,
+	.omp-dialog-size-picker,
+	.omp-dialog-size-picker-compact,
+	.omp-dialog-size-full {
+		width: calc(100vw - 1rem);
+		max-width: calc(100vw - 1rem);
+		max-height: calc(100dvh - 1rem);
+	}
+
+	.omp-dialog-size-full {
+		height: calc(100dvh - 1rem);
+	}
+}
+
+/* Inspector changes use the pane width, not the window width. */
+
+.omp-changes {
+	container-type: inline-size;
+	container-name: changes;
+}
+
+.omp-changes-body {
+	display: flex;
+	flex-direction: column;
+}
+
+.omp-changes-body[data-open="true"] .omp-changes-list {
+	display: none;
+}
+
+.omp-changes-list,
+.omp-changes-preview {
+	flex: 1;
+}
+
+.omp-pane-gutter {
+	/* The diff sets --sc-gutter-digits to its longest line number; .omp-pane-diff breaks anywhere, a number never. */
+	width: max(calc(var(--sc-space-8) + var(--sc-space-1)), calc(var(--sc-gutter-digits, 3) * 1ch + var(--sc-space-2)));
+	overflow-wrap: normal;
+	white-space: nowrap;
+}
+
+.omp-pane-diff {
+	padding-block: var(--sc-space-2);
+	tab-size: 4;
+	overflow-wrap: anywhere;
+}
+
+@container changes (min-width: 720px) {
+	.omp-changes-body {
+		flex-direction: row;
+	}
+	.omp-changes-body[data-open="true"] .omp-changes-list {
+		display: block;
+		flex: 0 0 40%;
+		border-right: var(--sc-hairline) solid var(--sc-line);
+	}
+}
+
+.omp-files-tree [role="treeitem"] {
+	min-height: var(--sc-control-sm);
+	font-size: var(--sc-font-sm);
+	border-radius: var(--sc-radius-sm);
+	color: var(--sc-text);
+}
+
+.omp-files-tree [role="treeitem"]:hover {
+	background: var(--sc-hover);
+}
+
+.omp-files-tree [role="treeitem"]:focus-visible {
+	outline: 2px solid var(--sc-focus-ring);
+	outline-offset: -2px;
+}
+
+.omp-files-tree [role="treeitem"] {
+	position: relative;
+}
+
+.omp-files-tree [role="treeitem"]::before {
+	content: "";
+	position: absolute;
+	pointer-events: none;
+	inset-block: 0;
+	left: var(--sc-space-2);
+	width: calc(var(--tree-depth) * var(--sc-icon-sm));
+	background: repeating-linear-gradient(
+		to right,
+		var(--sc-line) 0,
+		var(--sc-line) 1px,
+		transparent 1px,
+		transparent var(--sc-icon-sm)
+	);
+}
+
+/* Tool-owned live screens. Transcript renderers deliberately keep their chrome. */
+
+.omp-bash-live,
+.omp-tool-editor,
+.omp-tool-results {
+	min-width: 0;
+	line-height: var(--sc-leading-normal);
+}
+
+/* The command stays pinned at the top of the surface while its output scrolls beneath it. */
+
+.omp-bash-live .omp-bash-prompt {
+	position: sticky;
+	top: 0;
+	z-index: 1;
+	align-items: center;
+	min-height: var(--sc-control-sm);
+	background: var(--sc-surface-elevated);
+	box-shadow: 0 1px 0 var(--sc-line);
+}
+
+.omp-bash-live .omp-bash-prompt > span:nth-child(2) {
+	white-space: pre;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+
+.omp-bash-line {
+	line-height: var(--sc-leading-normal);
+}
+
+.omp-bash-live > div:nth-child(2) {
+	min-height: calc(var(--sc-font-sm) * var(--sc-leading-normal) * 4);
+	white-space: pre;
+	overflow-anchor: none;
+}
+
+.omp-bash-live > div:nth-child(2) > div {
+	white-space: pre;
+}
+
+.omp-tool-editor pre,
+.omp-tool-results pre,
+.omp-tool-results li {
+	line-height: var(--sc-leading-normal);
+	overflow-anchor: none;
+}
+
+.omp-tool-editor [class~="group/diff"] > button {
+	display: none;
+}
+
+.omp-tool-write pre {
+	background: var(--sc-success-soft);
+}
+
+.omp-tool-results button:focus-visible {
+	outline: 2px solid var(--sc-focus-ring);
+	outline-offset: 2px;
+}
+
+.omp-tool-capture,
+.omp-tool-images {
+	min-width: 0;
+}
+
+.omp-tool-caption {
+	min-height: var(--sc-control-sm);
+	overflow: hidden;
+	white-space: nowrap;
+}
+
+.omp-tool-capture > button,
+.omp-tool-images > button {
+	display: flex;
+	width: 100%;
+	justify-content: center;
+	overflow: hidden;
+}
+
+.omp-tool-capture img,
+.omp-tool-images img {
+	width: 100%;
+	height: auto;
+	max-height: 220px;
+	object-fit: contain;
+	border-color: var(--sc-line);
+	border-radius: var(--sc-radius-sm);
+}
+
+/* Embedded work notices: neutral hairlines, state color only in badges. */
+
+.omp-work-notes {
+	padding: var(--sc-space-1) var(--sc-space-3) var(--sc-space-1-5);
+}
+
+.omp-work-notes-list {
+	list-style: none;
+	margin: 0;
+	padding: 0;
+}
+
+.omp-work-notes-line {
+	display: flex;
+	align-items: center;
+	gap: var(--sc-space-2);
+	width: 100%;
+	min-width: 0;
+	padding: var(--sc-space-1) 0;
+	text-align: start;
+	color: var(--sc-text-muted);
+	font-size: var(--sc-font-sm);
+}
+
+.omp-work-notes-source,
+.omp-work-notes-age,
+.omp-work-notes-line > svg {
+	flex-shrink: 0;
+}
+
+.omp-work-notes-source {
+	max-width: 25%;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.omp-work-notes-preview {
+	flex: 1;
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.omp-work-notes-age,
+.omp-work-notes-more {
+	font-size: var(--sc-font-xs);
+}
+
+.omp-work-notes-line:focus-visible {
+	outline: 2px solid var(--sc-focus-ring);
+	outline-offset: 2px;
+}
+
+.omp-work-notes-body {
+	padding: var(--sc-space-2) 0;
+}
+
+/* A background job or process that ended in failure: only its mark turns red. */
+
+.omp-work-notes-failed {
+	color: var(--sc-danger);
+}
+
+/* Stock's todo reminder after a reload: the live card's reminder line; only its mark carries state color. */
+
+.omp-todo-reminder {
+	padding-block: var(--sc-space-1);
+}
+
+.omp-todo-reminder-icon {
+	color: var(--sc-warning);
+}
+
+.omp-todo-reminder-list {
+	margin: 0 0 var(--sc-space-1);
+	padding-inline-start: var(--sc-space-5);
+	color: var(--sc-text-secondary);
+	font-size: var(--sc-font-sm);
+	list-style: none;
+}
+
+.omp-todo-reminder-list ul {
+	margin: 0;
+	padding-inline-start: var(--sc-space-4);
+	list-style: disc;
+}
+
+.omp-todo-reminder-phase {
+	color: var(--sc-text-muted);
+}
+
+.omp-todo-reminder-answer {
+	margin: 0 0 var(--sc-space-1);
+	padding-inline-start: var(--sc-space-5);
+	color: var(--sc-text-muted);
+	font-size: var(--sc-font-sm);
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+}
+
+.omp-work-notes-item--arriving {
+	animation: omp-work-notes-fade var(--sc-duration-fast) var(--sc-ease-standard);
+}
+
+@keyframes omp-work-notes-fade {
+	from { opacity: 0; }
+	to { opacity: 1; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.omp-work-notes-item--arriving { animation: none; }
+}
+
+/* A short pane keeps the notes to one row: the notes share its width, each ending in an
+   ellipsis, instead of a strip whose scroller cut the next note mid-word. */
+
+@container omp-workspace (max-height: 480px) {
+	.omp-work-notes {
+		padding-block: 0;
+	}
+	.omp-work-notes-line {
+		padding-block: 0;
+		font-size: var(--sc-font-xs);
+	}
+	.omp-work-notes:not(:has([aria-expanded="true"])) .omp-work-notes-list {
+		display: flex;
+		gap: var(--sc-space-3);
+	}
+	.omp-work-notes:not(:has([aria-expanded="true"])) .omp-work-notes-item {
+		flex: 1 1 0;
+		min-width: 0;
+	}
+}
+
+/* Getting-started spotlight (onboarding/StarterTour.tsx). The hole's own
+   box-shadow is the scrim; the transparent shield above it takes every click
+   but the hole's (clip-path), so the real control stays usable. The accent
+   ring is the only color: the control is the state being pointed at. */
+
+.omp-starter-tour {
+	position: fixed;
+	inset: 0;
+	z-index: var(--sc-z-popover);
+	pointer-events: none;
+}
+
+.omp-starter-tour-shield {
+	position: absolute;
+	inset: 0;
+	pointer-events: auto;
+}
+
+.omp-starter-tour-shield[data-dimmed="true"] {
+	background: var(--sc-overlay);
+}
+
+.omp-starter-tour-hole {
+	position: fixed;
+	border-radius: var(--sc-radius-md);
+	box-shadow: 0 0 0 9999px var(--sc-overlay);
+	outline: var(--sc-focus-width) solid var(--sc-accent);
+	pointer-events: none;
+	/* A fixed spotlight moving between targets: it lays out only its own box, and a scale would stretch its ring. */
+	transition:
+		left var(--sc-duration-fast) var(--sc-ease-standard),
+		top var(--sc-duration-fast) var(--sc-ease-standard),
+		width var(--sc-duration-fast) var(--sc-ease-standard),
+		height var(--sc-duration-fast) var(--sc-ease-standard); /* motion-ok: fixed box, no page reflow */
+}
+
+.omp-starter-tour-card {
+	position: fixed;
+	width: min(300px, calc(100vw - 16px));
+	padding: var(--sc-space-3) var(--sc-space-4);
+	border: var(--sc-hairline) solid var(--sc-line);
+	border-radius: var(--sc-radius-lg);
+	background: var(--sc-surface-popover);
+	box-shadow: var(--sc-shadow-lg);
+	pointer-events: auto;
+}
+
+.omp-starter-tour-card[data-placement="center"] {
+	top: 50%;
+	left: 50%;
+	transform: translate(-50%, -50%);
+}
+
+html[data-input="touch"] :is([data-composer-outbox], .omp-restored-queue) > ul {
+	column-gap: 12px;
+}
+
+html[data-input="touch"] :is([data-outbox-item], [data-restored-item], .omp-attach-row > [data-strip-item]) {
+	column-gap: 20px;
+	--hit-gap-x: 20px;
+	--hit-gap-y: 20px;
+}
+
+html[data-shell] .omp-composer-region.pb-3 {
+	padding-bottom: calc(var(--spacing, 0.25rem) * 3 + var(--safe-b));
+}
+
+html[data-shell="phone"] .omp-composer-region.pt-2 {
+	padding-top: var(--sc-space-0-5);
+}
+
+html[data-shell="phone"] .omp-composer-shell > div.pb-2:has([data-testid="workspace-dock"]) {
+	gap: var(--sc-space-1);
+	padding-bottom: var(--sc-space-1);
+}
+
+html[data-shell="phone"] .omp-composer-region.pb-3 {
+	padding-bottom: calc(var(--sc-space-1) + var(--safe-b));
+}
+
+html[data-shell="phone"] .omp-composer-toolbar {
+	min-height: 44px;
+	padding: 0 var(--sc-space-1-5) var(--sc-space-0-5) var(--sc-space-1);
+}
+
+html[data-shell="phone"] :is(.omp-composer-add, .omp-composer-mic, .omp-composer-action) {
+	width: 44px;
+	height: 44px;
+}
+
+html[data-shell="phone"] .omp-composer-toolbar :is(.omp-context-usage-trigger, [data-run-settings-trigger]) {
+	min-width: 44px;
+	height: 44px;
+}
+
+html[data-shell="phone"] :is(.omp-composer-add, .omp-composer-mic, .omp-composer-action) > svg:not(.omp-composer-stop-glyph) {
+	width: var(--sc-icon-lg);
+	height: var(--sc-icon-lg);
+}
+
+html[data-shell="phone"] .omp-composer-box > div:has(> [data-composer-input]) {
+	padding: 6px var(--sc-space-3) 0;
+}
+
+html[data-shell="phone"] .omp-composer-scroll > :is(button, [role="button"], span):first-child {
+	margin-left: 2px;
+}
+
+html[data-shell="phone"] .omp-composer-scroll {
+	display: flex;
+	flex: 1 1 auto;
+	align-items: center;
+	min-width: 0;
+	overflow-x: auto;
+	overflow-y: hidden;
+	overscroll-behavior-x: contain;
+	scrollbar-width: none;
+	/* A scroller clips every reach to its padding box: 8 px of padding (taken back by the margin) lets the controls
+	   reach 44 px vertically, and the edges a little sideways. It stacks above the action button, whose 9 px reach to
+	   the left otherwise lay over the last chip's edge (the context ring lost its right-hand taps to Send). */
+	padding: 8px 4px;
+	margin: -8px -4px;
+	position: relative;
+	z-index: 1;
+}
+
+html[data-shell="phone"] .omp-composer-scroll::-webkit-scrollbar {
+	display: none;
+}
+
+html[data-shell="phone"] .omp-composer-scroll > * {
+	flex-shrink: 0;
+}
+
+html[data-shell="phone"] .omp-composer-scroll > .omp-composer-send-cluster {
+	margin-left: auto;
+}
+
+html[data-shell="phone"] .omp-composer-scroll > .omp-composer-spacer {
+	display: none;
+}
+
+html[data-shell="phone"] .omp-composer-toolbar > .omp-composer-actions {
+	flex: none;
+	margin-right: 4px;
+	/* 13 px from the scroller's end: the context ring reaches 4 px out of it and Send 9 px toward it, and the
+	   scroller stacks above. At 10 px they met inside Send's reach and its left edge went to the ring whenever a
+	   draft enabled Send (22 Oct 2026 responsive audit, 390 portrait). */
+	margin-left: 3px;
+}
+
+html[data-shell="phone"] .omp-composer-actions {
+	margin-left: 0;
+	gap: var(--sc-space-2);
+}
+
+html[data-shell="phone"] .omp-composer-region--expanded .omp-composer-box > div:has(> [data-composer-input]) {
+	flex: 1 1 auto;
+	min-height: 0;
+	padding: 8px 12px;
+}
+
+html[data-shell="phone"] .omp-composer-scroll > .omp-composer-send-cluster {
+	flex-shrink: 1;
+	min-width: auto;
+}
+
+html[data-shell="phone"] .omp-composer-send-cluster > [data-model-chip] {
+	flex-shrink: 1;
+	min-width: auto;
+	display: inline-grid;
+	grid-auto-flow: column;
+	grid-template-columns: auto;
+	grid-auto-columns: minmax(5.5em, max-content);
+	gap: 4px;
+	padding-inline: 4px;
+}
+
+html[data-shell="phone"] .omp-composer-fold-4 .omp-composer-model-label {
+	display: inline;
+	min-width: 5.5em;
+	max-width: 6em;
+}
+
+@container omp-toolbar (max-width: 340px) {
+	html[data-shell="phone"] .omp-composer-fold-4 .omp-composer-model-label {
+		display: none;
+	}
+}
+
+html[data-shell="phone"] :is(.omp-composer-glyphs, .omp-composer-speed) {
+	display: none;
+}
+
+@container omp-toolbar (max-width: 420px) {
+	.omp-composer-fold-2[data-active] .omp-composer-control-label {
+		display: none;
+	}
+}
+
+html[data-shell] .omp-composer-toolbar {
+	gap: 10px;
+	--hit-gap-x: 10px;
+	--hit-gap-y: 10px;
+}
+
+html[data-shell="phone"] :is(.omp-composer-toolbar, .omp-composer-send-cluster) {
+	--hit-gap-x: 18px;
+	--hit-gap-y: 18px;
+}
+
+html[data-shell="phone"] .omp-composer-scroll {
+	gap: 10px;
+	--hit-gap-x: 10px;
+}
+
+html[data-shell="phone"] .omp-composer-scroll .omp-composer-send-cluster {
+	gap: 8px;
+	--hit-gap-x: 8px;
+}
+
+html[data-shell="phone"] .omp-composer-scroll > [data-autopilot-chip-open] {
+	margin-inline: 2px;
+	--hit-gap-x: 14px;
+}
+
+html[data-input="touch"] .omp-composer-anchor [role="option"] {
+	min-height: var(--sc-row-action);
+	align-items: center;
+	--hit-gap-y: 0px;
+}
+
+html[data-input="touch"] .omp-attach-row {
+	column-gap: 12px;
+	row-gap: 20px;
+	--hit-gap-x: 12px;
+	--hit-gap-y: 20px;
+}
+
+html[data-shell] .omp-composer-send-cluster {
+	gap: 10px;
+}
+
+html[data-shell="phone"] .omp-restored-queue [data-restored-note] > span {
+	position: absolute;
+	width: 1px;
+	height: 1px;
+	overflow: hidden;
+	clip-path: inset(50%);
+	white-space: nowrap;
+}
+
+@container omp-toolbar (max-width: 480px) {
+	.omp-composer-model-account {
+		display: none;
+	}
+}

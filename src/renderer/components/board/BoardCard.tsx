@@ -89,19 +89,19 @@ export const BoardCardView = memo(function BoardCardView({
 				{run.ask ? (
 					<Badge variant="attention">{t(ATTENTION_LABEL_KEY[run.ask])}</Badge>
 				) : (
-					line && <p className="line-clamp-2 text-sc-xs text-(--sc-text-secondary) break-words">{line}</p>
+					line && <p className="line-clamp-2 text-sc-sm text-(--sc-text-secondary) break-words">{line}</p>
 				)}
 				{run.failed && run.reason && (
 					<p className="line-clamp-2 text-sc-xs text-(--sc-danger) break-words">{run.reason}</p>
 				)}
 			</div>
-			<div className="flex items-center gap-1.5 border-t border-(--sc-line) px-2.5 py-1 text-sc-xs text-(--sc-text-muted)">
-				<span className="min-w-0 truncate" title={card.cwd}>
+			<div className="flex flex-wrap items-center gap-1.5 border-t border-(--sc-line) px-2.5 py-1 text-sc-xs text-(--sc-text-muted)">
+				<span className="max-w-full truncate font-medium" title={card.cwd}>
 					{project}
 				</span>
 				{card.deviceName && (
-					<Badge className="shrink-0" variant="muted">
-						{card.deviceName}
+					<Badge className="min-w-0 max-w-[45%]" variant="muted">
+						<span className="truncate">{card.deviceName}</span>
 					</Badge>
 				)}
 				{card.agents > 0 && (

@@ -103,40 +103,22 @@ function collect(dir, includeStyles = false) {
 }
 
 const violations = [];
-const workspace =
-	/^(?:components\/(?:layout|chat|common|autopilot|panels|resources|stats|tools\/renderers)\/|lib\/markdown\.tsx$)/;
 const retiredRole =
 	/--sc-(?:bg|surface-[123]|elevated|field|divider|border(?:-subtle|-strong)?|(?:code|dialog|composer|inline-code)-border(?:-focus)?|sidebar-section-divider|sidebar-row-selected|composer-bg|code-bg)(?![\w-])/;
 const rawRadius = /\brounded-(?:sm|md|lg|xl|2xl|\[)/;
-// The remaining consumers outside the workspace. Removing one lowers the allowance in the same change.
-const legacyDeclaration = {
-	"styles/global.css": /^(?:(?:accent|success|error)(?:-dim)?|warning)$/,
-};
 
 for (const file of collect(ROOT, true)) {
 	const rel = relative(ROOT, file).split(sep).join("/");
 	if (/\.test\.[cm]?[jt]sx?$/.test(rel)) continue;
 	const source = readFileSync(file, "utf8");
-	const scoped = workspace.test(rel) || rel === "components/settings/accounts/AccountCard.tsx";
-	if (rel.endsWith(".css")) {
-		const seen = new Set();
-		for (const match of source.matchAll(/--omp-([a-z0-9-]+)\s*:/g)) {
-			const name = match[1];
-			if (!legacyDeclaration[rel]?.test(name) || seen.has(name)) {
-				const line = source.slice(0, match.index).split("\n").length;
-				violations.push(`${rel}:${line}  new legacy CSS declaration --omp-${name}`);
-			}
-			seen.add(name);
-		}
-	}
-	let legacy = 0;
 	for (const [index, line] of source.split("\n").entries()) {
 		if (retiredRole.test(line)) violations.push(`${rel}:${index + 1}  retired surface token`);
-		if (line.includes("(--omp-")) legacy++;
-		if (scoped && rawRadius.test(line)) violations.push(`${rel}:${index + 1}  use a radius token`);
+		if (line.includes("--omp-")) violations.push(`${rel}:${index + 1}  retired legacy CSS token`);
+		if (/\[html\[data-(?:input|shell)=/.test(line))
+			violations.push(`${rel}:${index + 1}  use a scoped responsive style`);
+		if (rawRadius.test(line)) violations.push(`${rel}:${index + 1}  use a radius token`);
 	}
-	if (legacy > 0) violations.push(`${rel}  legacy color or geometry reference (${legacy})`);
-	if (!file.endsWith(".tsx") || !((scoped && /\bsize\s*=/.test(source)) || source.includes("<PageLayout"))) continue;
+	if (!file.endsWith(".tsx") || !(/\bsize\s*=/.test(source) || source.includes("<PageLayout"))) continue;
 	const tree = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, false, ts.ScriptKind.TSX);
 	const icons = new Set(["Icon", "Glyph", "HeadIcon", "StatusIcon", "LeadingIcon"]);
 	for (const stmt of tree.statements) {
@@ -153,11 +135,7 @@ for (const file of collect(ROOT, true)) {
 			violations.push(
 				`${rel}:${tree.getLineAndCharacterOfPosition(node.getStart(tree)).line + 1}  page headers have no description slot`,
 			);
-		if (
-			scoped &&
-			(ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) &&
-			icons.has(node.tagName.getText(tree))
-		) {
+		if ((ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) && icons.has(node.tagName.getText(tree))) {
 			for (const prop of node.attributes.properties) {
 				if (!ts.isJsxAttribute(prop) || prop.name.getText(tree) !== "size" || !prop.initializer) continue;
 				const value = prop.initializer;

@@ -78,7 +78,7 @@ const QueueRow = memo(function QueueRow({
 	return (
 		<li
 			className={cx(
-				"flex min-h-9 items-start gap-2 rounded-(--sc-radius-sm) py-1 pr-0.5 pl-2 transition-colors duration-(--sc-duration-instant) hover:bg-(--sc-hover) [html[data-input=touch]_&]:min-h-11",
+				"flex min-h-9 items-start gap-2 rounded-(--sc-radius-sm) py-1 pr-0.5 pl-2 transition-colors duration-(--sc-duration-instant) hover:bg-(--sc-hover) composer-queue-entry",
 				moved && "bg-(--sc-accent-soft)",
 			)}
 			data-lane={lane}

@@ -1,11 +1,12 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
+import { readStyles } from "./stylesheet-test-source";
 
 // A finger needs 44 px of hit area, a phone UI needs dense visuals: controls keep their desktop size and type
 // steps, and `html[data-input="touch"]` in mobile.css only adds an invisible ::after that reaches
 // `--sc-touch-target`. The web build never reaches the desktop rules (they stay byte for byte).
 const read = (relative: string): string => readFileSync(new URL(relative, import.meta.url), "utf8");
-const css = read("./mobile.css");
+const css = readStyles("mobile", "work-board", "sidebar", "composer", "work-card");
 const rule = (selector: string): string => {
 	const start = css.indexOf(`\n${selector} {`);
 	if (start < 0) return "";
@@ -14,56 +15,28 @@ const rule = (selector: string): string => {
 const touchRoot = rule('html[data-input="touch"]');
 
 describe("touch targets and type", () => {
-	it("keeps the control, icon and type tokens at the desktop sizes on touch and on a tablet", () => {
-		// Only the phone shell shrinks them (the "Phone density" block); `data-input="touch"` and a tablet never do.
-		expect(touchRoot).not.toMatch(/--sc-(control|icon|font|hit)/);
-		const sizeRule = /\n[^\n{}]*\{[^}]*--sc-(control-(sm|md|lg)|hit-min|icon-|font-(2xs|xs|sm|md|lg)):[^}]*\}/g;
-		for (const [block] of css.matchAll(sizeRule)) {
-			expect(block.trimStart().startsWith('html[data-shell="phone"] {')).toBe(true);
-		}
-		expect(read("./tokens.css")).toMatch(/--sc-control-sm: 28px;/);
-		expect(read("./tokens.css")).toMatch(/--sc-hit-min: 28px;/);
-		expect(read("./tokens.css")).toMatch(/--sc-font-xs: calc\(var\(--gui-font-size, 15px\) \* 12 \/ 15\)/);
-		expect(read("./tokens.css")).toMatch(/--sc-font-sm: calc\(var\(--gui-font-size, 15px\) \* 13 \/ 15\)/);
-	});
-
-	it("sizes type through the tokens, so the phone's 12 px floor reaches it (a markdown table read 11.3 px)", () => {
-		// A size under the body's own steps derived from --gui-font-size skips the phone density block's floor.
-		for (const file of ["./components.css", "./global.css", "./mobile.css"]) {
-			for (const [, step] of read(file).matchAll(
-				/font-size:\s*calc\(var\(--gui-font-size, 15px\) \* ([\d.]+) \/ 15\)/g,
-			)) {
-				expect(Number(step), `${file}: a ${step}/15 size belongs to a --sc-font-* token`).toBeGreaterThanOrEqual(
-					14,
-				);
-			}
-		}
-		expect(read("./components.css")).toMatch(/\.markdown-body table \{[^}]*font-size:\s*var\(--sc-font-sm\)/);
-	});
-
-	it("draws the phone's buttons and switches 44 px (36 in its top bar), its rows and fields at the dense steps", () => {
-		const phone = rule('html[data-shell="phone"]');
-		// The owner's decision, 25 Nov 2026: "on the phone, draw controls at 44 px". Layout heights stay dense.
-		for (const token of ["button-sm", "button-md", "button-lg", "switch-box"])
-			expect(phone).toMatch(new RegExp(`--sc-${token}:\\s*44px`));
-		expect(phone).toMatch(/--sc-control-sm:\s*24px/);
-		expect(phone).toMatch(/--sc-control-md:\s*28px/);
-		expect(phone).toMatch(/--sc-control-lg:\s*32px/);
-		// Inline chip and diff actions stay within their row. Standalone buttons use the touch floor.
-		expect(rule('html[data-input="touch"] [data-icon-button]:not([data-icon-size="inline"])')).toContain(
-			"min-block-size: 32px",
+	it("uses one control and type scale and a 32 px standalone icon surface on touch", () => {
+		const phone = readStyles("mobile", "composer", "sidebar", "settings");
+		expect(phone).not.toMatch(
+			/html\[data-(?:input|shell)=[^{}]*\{[^{}]*--sc-(?:control-(?:sm|md|lg)|hit-min|icon-lg|font-(?:xs|sm)|button-(?:sm|md|lg))\s*:/,
 		);
-		expect(read("../components/common/IconButton.tsx")).toContain("size-(--sc-button-md)");
-		expect(read("../components/common/Button.tsx")).toContain("h-(--sc-button-md)");
-		expect(read("../components/common/Switch.tsx")).toContain("h-[var(--sc-switch-box,var(--sc-hit-min))]");
-		// The top bar and the drawer's header keep their 36 px line (the chrome budget), their buttons as tall as it.
-		const bar = rule('html[data-shell="phone"] :is(.omp-topbar, .omp-sidebar-header)');
-		for (const token of ["button-sm", "button-md", "button-lg"])
-			expect(bar).toMatch(new RegExp(`--sc-${token}:\\s*36px`));
-		expect(phone).toMatch(/--phone-type-scale:\s*0\.8667/);
-		expect(read("../lib/theme.ts")).toContain("var(--phone-type-scale, 1)");
-		expect(phone).toMatch(/--sc-font-xs:\s*12px/);
-		expect(css).toMatch(/html\[data-input="touch"\] :is\(input:[^{]*\{\s*font-size:\s*16px/);
+		const tokens = read("./tokens.css");
+		for (const [name, size] of [
+			["xs", 12],
+			["sm", 13],
+			["md", 14],
+		]) {
+			expect(tokens).toContain(`--sc-font-${name}: calc(var(--gui-font-size, 15px) * ${size} / 15)`);
+		}
+		expect(rule('html[data-input="touch"] [data-icon-button]:not([data-icon-size="inline"])')).toMatch(
+			/min-inline-size: 32px;\s*min-block-size: 32px/,
+		);
+		expect(touchRoot).toContain("--sc-touch-target: 44px");
+		expect(
+			rule(
+				'html[data-input="touch"] :is(input:not([type="checkbox"], [type="radio"], [type="range"]), textarea, select)',
+			),
+		).toContain("font-size: 16px");
 	});
 
 	it("names the 44 px hit area and dense rows as tokens", () => {
@@ -73,7 +46,7 @@ describe("touch targets and type", () => {
 	});
 
 	it("reaches the hit area with an invisible ::after on switches, chips, ⋯, icon buttons, tabs and checkboxes", () => {
-		const hit = css.slice(css.indexOf("@layer base {", css.indexOf("a finger-sized hit area")));
+		const hit = css.slice(css.indexOf("@layer base {"));
 		expect(hit).toMatch(/\[role="switch"\]/);
 		expect(hit).toMatch(/\[data-setting-info\]/);
 		expect(hit).toMatch(/label:has\(> input:is\(\[type="checkbox"\], \[type="radio"\]\)\)/);
@@ -90,7 +63,7 @@ describe("touch targets and type", () => {
 
 	it("makes no visible size 44 px: no switch width, chip height, bar button or checkbox label minimum", () => {
 		expect(css).not.toMatch(/\[role="switch"\]\s*\{[^}]*min-width/);
-		expect(css).not.toMatch(/\.omp-live-work-chip\s*\{[^}]*(height|width)/);
+		expect(css).not.toMatch(/html\[data-input="touch"\] \.omp-live-work-chip\s*\{[^}]*(height|width)/);
 		expect(css).not.toMatch(/\[data-setting-info\]\s*\{[^}]*min-(width|height)/);
 		expect(css).not.toMatch(/label:has\([^{]*\{[^}]*min-height/);
 		expect(css).not.toMatch(/:is\(\.omp-topbar[^{]*button\s*\{/);
@@ -192,7 +165,7 @@ describe("controls close enough to take each other's taps", () => {
 	};
 
 	it("keeps the flush children-at-work rows inside their own row", () => {
-		expect(read("./components.css")).toMatch(
+		expect(readStyles("components")).toMatch(
 			/:where\(html\[data-input="touch"\]\) \.omp-children-at-work > ul \{\s*--hit-gap-y:\s*0px/,
 		);
 	});
@@ -253,11 +226,9 @@ describe("controls close enough to take each other's taps", () => {
 		);
 	});
 
-	it("spaces Settings' button clusters 14 px apart on a phone, where an icon button is 24 px", () => {
-		const phone = css.slice(css.indexOf('html[data-shell="phone"]\n\t.settings-content'));
-		expect(phone.slice(0, phone.indexOf("}"))).toMatch(/column-gap:\s*14px;[^}]*--hit-gap-x:\s*14px/);
+	it("scopes touch spacing to named controls", () => {
+		expect(css).not.toMatch(/:is\(div, span, (?:li|form|h2)\)[^{}]*:has\(/);
 	});
-
 	it("lets a stacked Settings row's buttons reach 7 px up and down on a phone, under the label's info line", () => {
 		expect(
 			rule(
@@ -369,10 +340,6 @@ describe("controls close enough to take each other's taps", () => {
 		const topbar = css.lastIndexOf('\nhtml[data-shell="phone"] .omp-panel-topbar {');
 		expect(css.slice(topbar, css.indexOf("}", topbar))).toMatch(/--hit-gap-y:\s*14px/);
 		// A phone's side-panel icons draw 24 px behind a 1 px border: 14 px apart, bounded at 14, they reach 36.
-		const phonePanel = css.indexOf('html[data-shell="phone"][data-input="touch"]\n\t:is([data-sheet-kind="panel"]');
-		expect(css.slice(phonePanel, css.indexOf("}", phonePanel))).toMatch(
-			/column-gap:\s*14px;[^}]*--hit-gap-x:\s*14px;[^}]*--hit-gap-y:\s*14px/,
-		);
 		declares("../components/panels/TerminalPanel.tsx", "data-terminal-head");
 		declares("../components/panels/FilesPanel.tsx", "data-file-viewer-head");
 		declares("../components/common/EmptyState.tsx", "data-empty-actions");

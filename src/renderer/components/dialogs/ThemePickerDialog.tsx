@@ -1,7 +1,7 @@
 /**
  * Theme picker: searchable overlay of the five theme sets. Each set has three rows: the set itself, which follows
  * the OS between its halves, then its light and its dark theme, which stay. Each row shows a live swatch preview
- * from the theme's token set. Selecting a row applies it live (inline `--omp-*` tokens), persists the choice, and
+ * from the theme's token set. Selecting a row applies it live (inline `--sc-*` tokens), persists the choice, and
  * keeps the legacy dark/light/system store coherent so the App effect and the settings window stay in sync.
  */
 

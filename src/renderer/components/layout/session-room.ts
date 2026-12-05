@@ -1,15 +1,14 @@
 /**
  * The room the sessions have between the left list and the side panel, as SplitWorkspace measures it, and what a split
- * needs of it. A module of its own and no width rule's: the split view is on a phone's first screen, the width rule
- * (side-widths.ts) is not, nor is the divider and its limits (SplitDivider.tsx).
+ * needs of it. Side minima come from the same geometry used by the dock and its dividers.
  */
 import { type CSSProperties, useSyncExternalStore } from "react";
-import { SESSION_MIN_PX } from "../../../shared/boot-shell-geometry";
 import type { SplitAxis, SplitNode } from "../../../shared/split-layout";
+import { SESSION_MIN_WIDTH } from "./side-widths";
 
 /** What the sessions keep beside the sides (Orca's 320 px non-sidebar area), and what each pane of a split needs; the
  *  first paints read the same number (boot-shell-geometry.json `sessionMinPx`). */
-export const SESSION_MIN_WIDTH = SESSION_MIN_PX;
+export { SESSION_MIN_WIDTH } from "./side-widths";
 
 /** The split's divider track between two panes (SplitWorkspace `splitGrid`). */
 export const DIVIDER_SIZE = 5;

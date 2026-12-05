@@ -117,7 +117,7 @@ function SetupItemRow({ item, windows }: { item: SetupItemState; windows: boolea
 	const omp = item.id === "omp" && item.presence?.kind === "present";
 	return (
 		<div
-			className="settings-row min-w-0 py-0.5 [html[data-input=touch]_&]:py-1"
+			className="settings-row min-w-0 py-0.5 machine-setup-heading"
 			data-phase={item.phase}
 			data-setting-row="true"
 			data-setup-item={item.id}
@@ -129,7 +129,7 @@ function SetupItemRow({ item, windows }: { item: SetupItemState; windows: boolea
 				{item.phase === "present" ? (
 					version && <span className="font-mono text-sc-xs text-(--sc-text-muted)">{version}</span>
 				) : (
-					<span className="text-sc-xs text-(--sc-text-secondary)">{setupPhaseText(t, item)}</span>
+					<span className="text-sc-sm text-(--sc-text-secondary)">{setupPhaseText(t, item)}</span>
 				)}
 				{note && <span className="text-sc-xs text-(--sc-text-muted)">{note}</span>}
 				{!item.required && <Badge variant="muted">{t("machineSetup.optional")}</Badge>}

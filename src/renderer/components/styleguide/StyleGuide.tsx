@@ -797,7 +797,7 @@ export default function StyleGuide() {
 							<div className="flex items-center gap-4" key={step}>
 								<span className="w-28 font-mono text-sc-xs text-(--sc-text-muted)">--sc-space-{step}</span>
 								<span
-									className="h-3 rounded-[2px] bg-(--sc-accent)"
+									className="h-3 rounded-(--sc-radius-xs) bg-(--sc-accent)"
 									style={{ width: `var(--sc-space-${step})` }}
 								/>
 							</div>

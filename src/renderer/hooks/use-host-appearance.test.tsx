@@ -97,7 +97,7 @@ async function mount(): Promise<void> {
 }
 
 const probeText = () => document.body.querySelector("[data-probe]")?.textContent;
-const shownAccent = () => document.documentElement.style.getPropertyValue("--omp-accent");
+const shownAccent = () => document.documentElement.style.getPropertyValue("--sc-accent");
 
 beforeEach(() => {
 	for (const key of Object.keys(prefs)) delete prefs[key];
@@ -128,13 +128,13 @@ describe("useHostAppearance", () => {
 		expect(omp.hostDesktop.get).toHaveBeenCalledWith("dev-studio");
 		expect(probeText()).toBe("취소");
 		// A host still on a retired id (matcha) shows as its successor.
-		expect(shownAccent()).toBe(THEMES["solarized-light"].tokens["--omp-accent"]);
+		expect(shownAccent()).toBe(THEMES["solarized-light"].tokens["--sc-accent"]);
 		expect(omp.prefs.set).not.toHaveBeenCalled();
 
 		await act(async () => focusTab());
 		await settle();
 		expect(probeText()).toBe("Cancel");
-		expect(shownAccent()).toBe(THEMES["github-dark"].tokens["--omp-accent"]);
+		expect(shownAccent()).toBe(THEMES["github-dark"].tokens["--sc-accent"]);
 		expect(omp.prefs.set).not.toHaveBeenCalled();
 	});
 

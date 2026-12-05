@@ -3,12 +3,12 @@
  * for its fade instead of being built again, and a live terminal surface mounting with a log
  * already in it marks only lines that arrive afterwards.
  */
-import { readFileSync } from "node:fs";
 import { parseHTML } from "linkedom";
 import { act, type ReactNode, useEffect } from "react";
 import type { Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { I18nProvider } from "../../../lib/i18n";
+import { readStyles } from "../../../styles/stylesheet-test-source";
 
 const { document, window, Event, HTMLElement, Element, Node } = parseHTML("<html><body></body></html>");
 Object.assign(globalThis, { document, window, Event, HTMLElement, Element, Node, IS_REACT_ACT_ENVIRONMENT: true });
@@ -108,7 +108,7 @@ describe("live terminal lines", () => {
 	});
 
 	it("flashes arrived lines only, as an overlay's opacity, and reduced motion still stops it", () => {
-		const css = readFileSync(new URL("../../../styles/components.css", import.meta.url), "utf8");
+		const css = readStyles("components");
 		const arrival = /\n([^\n{}]*)\{[^}]*animation: omp-work-arrival/.exec(css)?.[1]?.trim();
 		expect(arrival).toBe(".omp-work-motion .omp-bash-line:where([data-arrived])::before");
 		expect(css).toMatch(/@keyframes omp-work-arrival \{\s*from \{\s*opacity: 1;\s*\}\s*to \{\s*opacity: 0;/);

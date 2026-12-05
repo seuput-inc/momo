@@ -275,7 +275,7 @@ export function QuestionInbox() {
 									</div>
 									{group.askers.map(({ key, asker, rows: questions }) => (
 										<div className="space-y-2" key={key}>
-											<h3 className="text-sc-xs font-semibold text-(--sc-text-muted)">{asker}</h3>
+											<h3 className="text-sc-sm font-semibold text-(--sc-text-muted)">{asker}</h3>
 											{questions.map(row => (
 												<QuestionField
 													drafts={drafts}

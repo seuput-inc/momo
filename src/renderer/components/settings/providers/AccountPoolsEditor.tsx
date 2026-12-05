@@ -164,7 +164,7 @@ function AgentPool({
 				<div className="flex flex-col gap-2 pr-2.5 pb-2 pl-9" id={regionId}>
 					{providerBlocks(providers, pools, agent).map(block => (
 						<fieldset className="min-w-0" key={block.id}>
-							<legend className="pb-0.5 text-sc-xs font-medium text-(--sc-text-muted)">{block.name}</legend>
+							<legend className="pb-0.5 text-sc-sm font-medium text-(--sc-text-muted)">{block.name}</legend>
 							{block.accounts.map(account =>
 								account.key === null ? (
 									<label

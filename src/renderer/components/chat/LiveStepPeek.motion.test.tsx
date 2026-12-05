@@ -1,4 +1,3 @@
-import { readFileSync } from "node:fs";
 import { parseHTML } from "linkedom";
 import { act, type ReactNode } from "react";
 import type { Root } from "react-dom/client";
@@ -9,6 +8,7 @@ import { EMPTY_TURN_METER } from "../../lib/turn-meter";
 import { useMessagesStore } from "../../stores/messages";
 import { type SubagentNode, useSubagentsStore } from "../../stores/subagents";
 import { type ToolEntry, toolEntriesState, useToolsStore } from "../../stores/tools";
+import { readStyles } from "../../styles/stylesheet-test-source";
 
 const { document, window, Event, HTMLElement, Element, Node } = parseHTML("<html><body></body></html>");
 Object.assign(globalThis, { document, window, Event, HTMLElement, Element, Node, IS_REACT_ACT_ENVIRONMENT: true });
@@ -29,7 +29,7 @@ Object.assign(HTMLElement.prototype, { focus() {} });
 // React DOM must initialize only after the linkedom browser globals exist.
 const { createRoot } = await import("react-dom/client");
 const { LiveStepPeek, WorkCardPending } = await import("./LiveStepPeek");
-const stylesheet = readFileSync(new URL("../../styles/components.css", import.meta.url), "utf8");
+const stylesheet = readStyles("components");
 const rule = (selector: string) =>
 	stylesheet.match(new RegExp(`(?:^|\\n)${selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")} \\{([^}]+)\\}`))?.[1] ?? "";
 let root: Root;

@@ -33,12 +33,7 @@
 	overflow-wrap: anywhere;
 }
 
-.omp-subagent-conversation .markdown-body pre {
-	max-width: 100%;
-	overflow-x: auto;
-}
-
-.omp-subagent-conversation .markdown-body table {
+.omp-subagent-conversation .markdown-body :is(pre, table) {
 	display: block;
 	max-width: 100%;
 	overflow-x: auto;

@@ -476,7 +476,7 @@ function TemplateRow({ template }: { template: RpcPromptTemplateInfo }) {
 				<>
 					<Badge variant="muted">{template.source}</Badge>
 					{template.argumentHint && (
-						<code className="rounded-(--sc-radius-xs) bg-(--sc-selected) px-1.5 py-px font-mono text-sc-xs text-(--sc-text-secondary)">
+						<code className="rounded-(--sc-radius-xs) bg-(--sc-selected) px-1.5 py-px font-mono text-sc-sm text-(--sc-text-secondary)">
 							{template.argumentHint}
 						</code>
 					)}

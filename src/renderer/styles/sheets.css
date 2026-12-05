@@ -1,0 +1,214 @@
+@keyframes omp-sheet-in-bottom {
+	from {
+		transform: translateY(100%);
+	}
+	to {
+		transform: translateY(0);
+	}
+}
+
+@keyframes omp-sheet-out-bottom {
+	from {
+		transform: translateY(0);
+	}
+	to {
+		transform: translateY(100%);
+	}
+}
+
+@keyframes omp-sheet-in-left {
+	from {
+		transform: translateX(-100%);
+	}
+	to {
+		transform: translateX(0);
+	}
+}
+
+@keyframes omp-sheet-out-left {
+	from {
+		transform: translateX(0);
+	}
+	to {
+		transform: translateX(-100%);
+	}
+}
+
+@keyframes omp-slide-out-right {
+	from {
+		opacity: 1;
+		transform: none;
+	}
+	to {
+		opacity: 0;
+		transform: translateX(calc(var(--sc-motion-rise) * 4));
+	}
+}
+
+.omp-sheet-in-bottom {
+	animation: omp-sheet-in-bottom var(--sc-duration-slow) var(--sc-ease-emphasized) both;
+}
+
+.omp-sheet-in-left {
+	animation: omp-sheet-in-left var(--sc-duration-slow) var(--sc-ease-emphasized) both;
+}
+
+.omp-sheet-out {
+	animation: omp-sheet-out-bottom var(--sc-duration-med) var(--sc-ease-exit) both;
+}
+
+[data-sheet-placement="left"] > .omp-sheet-out {
+	animation-name: omp-sheet-out-left;
+}
+
+.omp-slide-out-right {
+	animation: omp-slide-out-right var(--sc-duration-fast) var(--sc-ease-exit) both;
+}
+
+:is([data-sheet-placement], .omp-dialog-overlay--sheet, .omp-action-sheet-overlay).omp-fade-in {
+	animation-duration: var(--sc-duration-slow);
+}
+
+:is([data-sheet-placement], .omp-dialog-overlay--sheet, .omp-action-sheet-overlay).omp-fade-out {
+	animation-duration: var(--sc-duration-med);
+}
+
+[data-sheet-placement="right"].omp-fade-in {
+	animation-duration: var(--sc-duration-med);
+}
+
+[data-sheet-placement="right"].omp-fade-out {
+	animation-duration: var(--sc-duration-fast);
+}
+
+.omp-sheet-handle {
+	display: flex;
+	flex-shrink: 0;
+	align-items: center;
+	justify-content: center;
+	height: 28px;
+	cursor: grab;
+	touch-action: none;
+	user-select: none;
+}
+
+.omp-sheet-handle:active {
+	cursor: grabbing;
+}
+
+.omp-sheet-grip {
+	width: 36px;
+	height: 4px;
+	border-radius: var(--sc-radius-full);
+	background: var(--sc-line-strong);
+}
+
+html[data-shell="phone"] .omp-dialog-overlay {
+	inset: 0 0 var(--kb-inset) 0;
+	align-items: flex-end;
+	padding: 0 var(--safe-r) 0 var(--safe-l);
+}
+
+html[data-shell="phone"] .omp-dialog-panel.omp-dialog-panel--sheet {
+	width: 100%;
+	max-width: 100%;
+	height: auto;
+	max-height: calc(100dvh - var(--kb-inset) - var(--safe-t) - 12px);
+	padding-bottom: var(--safe-b);
+	border-bottom: 0;
+	border-radius: var(--sc-radius-xl) var(--sc-radius-xl) 0 0;
+}
+
+html[data-shell="phone"] .omp-dialog-panel--sheet:is(.omp-dialog-size-full, .omp-dialog-size-picker, .omp-dialog-size-picker-compact, .omp-dialog-size-lg) {
+	height: calc(100dvh - var(--kb-inset) - var(--safe-t) - 12px);
+}
+
+html[data-shell="phone"] .omp-dialog-panel--sheet.omp-scale-in {
+	animation: omp-sheet-in-bottom var(--sc-duration-slow) var(--sc-ease-emphasized) both;
+}
+
+html[data-shell="phone"] .omp-dialog-panel--sheet.omp-scale-out {
+	animation: omp-sheet-out-bottom var(--sc-duration-med) var(--sc-ease-exit) both;
+}
+
+html[data-shell="phone"] .omp-dialog-panel--sheet:not([data-chromeless]) > div:last-child:not(:first-child):has(button) {
+	padding-bottom: calc(var(--sc-space-3) + var(--safe-b));
+}
+
+.omp-action-sheet-overlay {
+	position: fixed;
+	inset: 0 0 var(--kb-inset) 0;
+	z-index: var(--sc-z-popover);
+	display: flex;
+	align-items: flex-end;
+	justify-content: center;
+	background: var(--sc-overlay);
+	padding-inline: var(--safe-l) var(--safe-r);
+}
+
+.omp-action-sheet {
+	width: 100%;
+	max-width: 40rem;
+	max-height: min(75dvh, calc(100dvh - var(--kb-inset) - var(--safe-t) - 1rem));
+	overflow-y: auto;
+	overscroll-behavior: contain;
+	padding: 0 var(--sc-space-2) calc(var(--sc-space-2) + var(--safe-b));
+	border: 1px solid var(--sc-line);
+	border-bottom: 0;
+	border-radius: var(--sc-radius-xl) var(--sc-radius-xl) 0 0;
+	background: var(--sc-surface-popover);
+	box-shadow: var(--sc-shadow-lg);
+}
+
+html .omp-action-sheet [data-menu-item] {
+	min-height: var(--sc-row-action);
+	font-size: var(--sc-font-lg);
+	--hit-gap-y: 0px;
+}
+
+.omp-action-sheet .omp-action-sheet-list,
+.omp-action-sheet .omp-action-sheet-surface {
+	width: 100%;
+	min-width: 0;
+	max-width: none;
+	max-height: none;
+	overflow: visible;
+	border: 0;
+	background: transparent;
+	box-shadow: none;
+}
+
+.omp-action-sheet .omp-action-sheet-surface .overflow-y-auto {
+	max-height: none;
+	overflow-y: visible;
+}
+
+html[data-shell] .omp-sheet-surface {
+	padding-bottom: var(--safe-b);
+}
+
+html[data-shell="phone"] .omp-sheet-handle {
+	height: 20px;
+}
+
+html[data-shell="phone"] :is(.omp-dialog-head, .omp-sheet-head) {
+	min-height: 0;
+	padding: var(--sc-space-2) var(--sc-space-2) var(--sc-space-2) var(--sc-space-4);
+}
+
+html[data-shell="phone"] :is(.omp-dialog-head, .omp-sheet-head) [id] {
+	font-size: var(--sc-font-lg);
+}
+
+html[data-shell="phone"] :is(.omp-dialog-foot, .omp-sheet-foot) {
+	padding: var(--sc-space-2) var(--sc-space-4);
+}
+
+html[data-shell] [data-sheet-placement="full"] .omp-sheet-foot {
+	padding-bottom: calc(var(--sc-space-2) + var(--safe-b));
+}
+
+html[data-input="touch"] :is(.omp-dialog-foot, .omp-sheet-foot) {
+	row-gap: 14px;
+	--hit-gap-y: 14px;
+}

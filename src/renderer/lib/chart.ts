@@ -24,12 +24,12 @@ import {
 } from "chart.js";
 import { useSyncExternalStore } from "react";
 import { withAlpha as hexWithAlpha } from "./theme-color";
-import { type ScTokenKey, scTokensFor, THEMES } from "./themes";
+import { THEMES, type ThemeTokenKey } from "./themes";
 
 Chart.register(CategoryScale, LinearScale, PointElement, LineElement, BarElement, ArcElement, Filler, Tooltip, Legend);
 
 /** Scheme fallbacks, used only when the theme stylesheets failed to load: Momo Light / Dark's own tokens. */
-const FALLBACK = { light: scTokensFor(THEMES.light), dark: scTokensFor(THEMES.dark) } as const;
+const FALLBACK = { light: THEMES.light.tokens, dark: THEMES.dark.tokens } as const;
 
 function scheme(): "light" | "dark" {
 	const attr = document.documentElement.getAttribute("data-theme");
@@ -39,7 +39,7 @@ function scheme(): "light" | "dark" {
 	return osLight ? "light" : "dark";
 }
 
-function token(name: ScTokenKey): string {
+function token(name: ThemeTokenKey): string {
 	return getComputedStyle(document.documentElement).getPropertyValue(name).trim() || FALLBACK[scheme()][name];
 }
 

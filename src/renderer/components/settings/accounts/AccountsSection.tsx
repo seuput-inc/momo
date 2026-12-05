@@ -277,7 +277,7 @@ export function AccountsSection({ sub, device, deviceName }: AccountTargetProps)
 							)}
 							{grouped.map(group => (
 								<div className="flex flex-col gap-1.5" data-account-group={group.kind} key={group.kind}>
-									<h3 className="px-1 text-sc-xs font-medium text-(--sc-text-subtle)">
+									<h3 className="px-1 text-sc-sm font-medium text-(--sc-text-subtle)">
 										{t(KIND_TITLE_KEY[group.kind])}
 									</h3>
 									<div className="divide-y divide-(--sc-line)">

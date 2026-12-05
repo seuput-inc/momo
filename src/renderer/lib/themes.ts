@@ -1,8 +1,8 @@
 /**
  * Named theme registry for the Momo GUI.
  *
- * Every theme defines the exact same set of `--omp-*` design tokens (see
- * THEME_TOKEN_KEYS — the canonical 122 keys), the terminal's ANSI 16, six chart
+ * Every theme defines the exact same set of `--sc-*` design tokens (see
+ * THEME_TOKEN_KEYS — the canonical palette), the terminal's ANSI 16, six chart
  * series and a focus ring. Every theme, `dark` and `light` (Momo Dark / Light)
  * included, is a compact palette (theme-palettes.ts) that theme-builder.ts
  * expands. The Momo pair is also spelled out in theme-dark.css /
@@ -10,8 +10,7 @@
  * the first paint needs no script; styles/tokens.test.ts keeps the two in sync.
  * Transcript and ANSI aliases in global.css follow these tokens in every palette.
  * applyThemeByName() writes the full token map as inline custom properties on
- * <html> (beating the `:root` stylesheet rules), mirrors it onto the `--sc-*`
- * palette (SC_TOKEN_SOURCES) so migrated surfaces follow named themes too,
+ * <html> (beating the `:root` stylesheet rules),
  * keeps `data-theme` (scheme), `data-theme-name` (theme) and the color-scheme
  * meta in sync via lib/theme's applyTheme(), and persists the selection under
  * the `themeName` pref (plus the legacy `theme` pref for backwards compat).
@@ -66,46 +65,6 @@ import {
 
 export type ThemeTokenKey = keyof ReturnType<typeof buildTheme>["tokens"];
 export type ThemeTokens = Record<ThemeTokenKey, string>;
-
-/**
- * The `--omp-*` token each `--sc-*` palette primitive takes its value from
- * when a named theme is applied. Derived washes (hover, selected, *-soft,
- * focus glow — tokens.css) follow from these through color-mix, so they are
- * not listed. `--sc-accent-fg` is picked for legibility (scTokensFor).
- */
-export const SC_TOKEN_SOURCES = {
-	"--sc-surface-canvas": "--omp-bg-primary",
-	"--sc-surface-sidebar": "--omp-sidebar-bg",
-	"--sc-surface-elevated": "--omp-bg-secondary",
-	"--sc-surface-rail": "--omp-bg-tertiary",
-	"--sc-surface-popover": "--omp-bg-elevated",
-	"--sc-surface-input": "--omp-input-bg",
-	"--sc-overlay": "--omp-overlay-bg",
-	"--sc-text": "--omp-text",
-	"--sc-text-secondary": "--omp-text-secondary",
-	"--sc-text-muted": "--omp-muted",
-	"--sc-text-subtle": "--omp-dim",
-	"--sc-line-strong": "--omp-border-muted",
-	"--sc-line": "--omp-border",
-	"--sc-line-control": "--omp-border-strong",
-	"--sc-accent": "--omp-accent",
-	"--sc-accent-hover": "--omp-accent-bright",
-	"--sc-accent-fg": "--omp-btn-primary-text",
-	"--sc-success": "--omp-success",
-	"--sc-warning": "--omp-warning",
-	"--sc-danger": "--omp-error",
-	"--sc-danger-fg": "--omp-btn-danger-text",
-	"--sc-info": "--omp-info",
-	"--sc-attention": "--omp-attention",
-	"--sc-unread": "--omp-unread",
-	"--sc-working": "--omp-working",
-	"--sc-selection": "--omp-selection-bg",
-	"--sc-shadow-sm": "--omp-shadow-sm",
-	"--sc-shadow-md": "--omp-shadow-md",
-	"--sc-shadow-lg": "--omp-shadow-lg",
-} as const satisfies Record<`--sc-${string}`, ThemeTokenKey>;
-
-export type ScTokenKey = keyof typeof SC_TOKEN_SOURCES;
 
 export interface ThemeDefinition {
 	/** Human-readable name shown in the picker. */
@@ -201,12 +160,12 @@ export function getThemeSelectionVersion(): number {
 function paintBackgrounds(selection: ThemeSelection): Partial<Record<ThemeScheme, string>> {
 	if (selection === "system") {
 		return {
-			light: THEMES[systemPair.light].tokens["--omp-bg-primary"],
-			dark: THEMES[systemPair.dark].tokens["--omp-bg-primary"],
+			light: THEMES[systemPair.light].tokens["--sc-surface-canvas"],
+			dark: THEMES[systemPair.dark].tokens["--sc-surface-canvas"],
 		};
 	}
 	const theme = THEMES[selection];
-	return { [theme.scheme]: theme.tokens["--omp-bg-primary"] };
+	return { [theme.scheme]: theme.tokens["--sc-surface-canvas"] };
 }
 
 /**
@@ -232,7 +191,6 @@ export function applyThemeByName(selection: ThemeSelection, opts: { persist?: bo
 	if (root.getAttribute("data-theme-name") !== name) holdTransitions(root);
 	const style = root.style;
 	for (const key of THEME_TOKEN_KEYS) style.setProperty(key, theme.tokens[key]);
-	for (const [key, value] of Object.entries(scTokensFor(theme))) style.setProperty(key, value);
 	for (const [key, value] of Object.entries(themeExtrasFor(theme))) style.setProperty(key, value);
 	root.setAttribute("data-theme-name", name);
 	baseThemeTokens = theme.tokens;
@@ -339,48 +297,9 @@ export async function getPersistedThemeSelection(prefs?: Readonly<Record<string,
  */
 export function resolveTokenColor(theme: ThemeDefinition, key: ThemeTokenKey): string {
 	const value = theme.tokens[key];
-	const match = /^var\((--(?:omp|sc)-[a-z0-9-]+)\)$/.exec(value);
+	const match = /^var\((--sc-[a-z0-9-]+)\)$/.exec(value);
 	if (!match) return value;
 	return theme.tokens[match[1] as ThemeTokenKey] ?? value;
-}
-
-/** WCAG relative luminance of a `#rrggbb` / `#rgb` color; null for anything else. */
-function hexLuminance(color: string): number | null {
-	const raw = color.trim();
-	const hex = /^#[0-9a-f]{3}$/i.test(raw)
-		? `#${raw[1]}${raw[1]}${raw[2]}${raw[2]}${raw[3]}${raw[3]}`
-		: /^#[0-9a-f]{6}$/i.test(raw)
-			? raw
-			: null;
-	if (!hex) return null;
-	return [0.2126, 0.7152, 0.0722].reduce((sum, weight, i) => {
-		const channel = Number.parseInt(hex.slice(1 + i * 2, 3 + i * 2), 16) / 255;
-		return sum + weight * (channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4);
-	}, 0);
-}
-
-/**
- * The `--sc-*` palette a named theme implies (SC_TOKEN_SOURCES, one level of
- * var() resolved). Legacy themes paint primary buttons in ink, so their
- * `--omp-btn-primary-text` is not guaranteed to read on the accent: the
- * accent foreground is whichever of the primary-button pair contrasts more
- * with the accent.
- */
-export function scTokensFor(theme: ThemeDefinition): Record<ScTokenKey, string> {
-	const tokens = {} as Record<ScTokenKey, string>;
-	for (const [key, source] of Object.entries(SC_TOKEN_SOURCES) as [ScTokenKey, ThemeTokenKey][]) {
-		tokens[key] = resolveTokenColor(theme, source);
-	}
-	const accent = hexLuminance(tokens["--sc-accent"]);
-	const ink = resolveTokenColor(theme, "--omp-btn-primary-text");
-	const paper = resolveTokenColor(theme, "--omp-btn-primary-bg");
-	const inkLum = hexLuminance(ink);
-	const paperLum = hexLuminance(paper);
-	if (accent !== null && inkLum !== null && paperLum !== null) {
-		const ratio = (lum: number) => (Math.max(lum, accent) + 0.05) / (Math.min(lum, accent) + 0.05);
-		tokens["--sc-accent-fg"] = ratio(paperLum) > ratio(inkLum) ? paper : ink;
-	}
-	return tokens;
 }
 
 /**
@@ -408,7 +327,7 @@ export function themeExtrasFor(theme: ThemeDefinition): Record<string, string> {
 // ============================================================================
 
 /**
- * TUI theme token → GUI `--omp-*` custom property. Only tokens with an exact
+ * TUI theme token → GUI `--sc-*` custom property. Only tokens with an exact
  * counterpart on both sides are mapped; everything else stays owned by the
  * active GUI named theme. TUI tokens deliberately left unmapped (no verified
  * GUI semantic — do not approximate):
@@ -465,12 +384,7 @@ export const TRANSCRIPT_OVERLAY_VARS: Record<string, ThemeTokenKey> = {
 	thinkingXhigh: "--sc-thinking-xhigh",
 };
 
-const CHROME_OVERLAY_BLOCKLIST = new Set<ThemeTokenKey>([
-	"--omp-accent",
-	"--omp-sidebar-bg",
-	"--omp-titlebar-bg",
-	"--omp-btn-primary-bg",
-]);
+const CHROME_OVERLAY_BLOCKLIST = new Set<ThemeTokenKey>(["--sc-accent", "--sc-surface-sidebar"]);
 
 const AGENT_THEME_SETTING_PATHS = ["theme.dark", "theme.light"] as const;
 
@@ -573,7 +487,7 @@ function overlayIntact(): boolean {
  * is rejected rather than truncated: hex (#rgb/#rgba/#rrggbb/#rrggbbaa only —
  * 5/7-digit runs are invalid CSS), functional colors with one level of paren
  * nesting (rgb()/hsl()/oklch()/…/color-mix(in oklch, oklch(…), …)), or a
- * var() reference to an existing --omp-* token. Named colors (red, …) are
+ * var() reference to an existing --sc-* token. Named colors (red, …) are
  * deliberately excluded — the shapes above are the auditable surface.
  */
 const PLUGIN_THEME_VALUE_RE =

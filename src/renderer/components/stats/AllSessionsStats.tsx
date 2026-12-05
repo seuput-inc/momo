@@ -132,7 +132,7 @@ export function AllSessionsStats() {
 					activeId={route}
 					ariaLabel={t("stats.sectionsAria")}
 					// Under lg the ten sections wrap, so a mouse reaches each; a phone keeps one row that swipes sideways.
-					className="max-lg:flex-row max-lg:flex-wrap max-lg:items-center max-lg:gap-1 lg:sticky lg:top-0 [html[data-shell=phone]_&]:flex-nowrap"
+					className="max-lg:flex-row max-lg:flex-wrap max-lg:items-center max-lg:gap-1 lg:sticky lg:top-0 stats-section-nav"
 					data-stats-nav
 					onChange={id => setRoute(id as RouteId)}
 					orientation="vertical"

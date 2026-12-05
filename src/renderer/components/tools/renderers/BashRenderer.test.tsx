@@ -1,9 +1,9 @@
-import { readFileSync } from "node:fs";
 import { parseHTML } from "linkedom";
 import { act, type ReactElement } from "react";
 import type { Root } from "react-dom/client";
 import { afterEach, describe, expect, it } from "vitest";
 import { I18nProvider } from "../../../lib/i18n";
+import { readStyles } from "../../../styles/stylesheet-test-source";
 
 const { document, window, Event, HTMLElement, Element, Node } = parseHTML("<html><body></body></html>");
 Object.assign(globalThis as Record<string, unknown>, {
@@ -249,7 +249,7 @@ describe("BashRenderer", () => {
 		const terminal = container.querySelector(".omp-bash-terminal");
 		expect(terminal?.className).toContain("overflow-clip");
 		expect(terminal?.className).not.toContain("overflow-hidden");
-		const stylesheet = readFileSync(new URL("../../../styles/components.css", import.meta.url), "utf8");
+		const stylesheet = readStyles("components");
 		const prompt = stylesheet.match(/\.omp-bash-live \.omp-bash-prompt \{([^}]+)\}/)?.[1] ?? "";
 		expect(prompt).toContain("position: sticky");
 		expect(prompt).toContain("top: 0");

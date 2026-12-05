@@ -1,7 +1,5 @@
-import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-
-const read = (relative: string): string => readFileSync(new URL(relative, import.meta.url), "utf8");
+import { readStyles } from "./stylesheet-test-source";
 
 // Tailwind 4's `rotate-90` sets the `rotate` property, not `transform`, so a chevron class that eases only
 // `transform` flips without motion when the row opens.
@@ -20,7 +18,7 @@ function transitionsOf(css: string, className: string): string[] {
 }
 
 describe("disclosure chevrons", () => {
-	const css = ["./global.css", "./components.css"].map(read).join("\n");
+	const css = readStyles("global", "components");
 	for (const className of CHEVRONS) {
 		it(`.${className} eases the rotate that rotate-90 sets`, () => {
 			const transitions = transitionsOf(css, className).filter(value => value !== "none");

@@ -603,7 +603,7 @@ export function ModelSetupDialog() {
 
 						{/* One grid for every role: a group's heading takes a row of its own, its roles then fill two or three
 						    columns as the dialog widens; the phone keeps one column. */}
-						<div className="grid grid-cols-1 gap-x-4 @2xl:grid-cols-2 @5xl:grid-cols-3 [html[data-input=touch]_&]:gap-y-0.5">
+						<div className="grid grid-cols-1 gap-x-4 @2xl:grid-cols-2 @5xl:grid-cols-3 model-setup-grid">
 							{rowGroups.map((group, index) => (
 								<section className="contents" data-model-setup-group={group.id} key={group.id}>
 									<SectionLabel className={cx("col-span-full", index > 0 && "pt-1.5")}>
@@ -725,7 +725,7 @@ function RoleRow({
 	return (
 		<li
 			className={cx(
-				"flex min-h-7 items-center gap-1.5 rounded-(--sc-radius-sm) px-1 text-sc-sm hover:bg-(--sc-hover) [html[data-input=touch]_&]:min-h-9",
+				"flex min-h-7 items-center gap-1.5 rounded-(--sc-radius-sm) px-1 text-sc-sm hover:bg-(--sc-hover) model-setup-option",
 				stock && "opacity-80",
 			)}
 			data-model-setup-role={row.role}
@@ -793,7 +793,7 @@ function ModelCheckbox({
 	return (
 		<label
 			className={cx(
-				"flex min-h-7 items-center gap-2 rounded-(--sc-radius-sm) px-1 hover:bg-(--sc-hover) [html[data-input=touch]_&]:min-h-9",
+				"flex min-h-7 items-center gap-2 rounded-(--sc-radius-sm) px-1 hover:bg-(--sc-hover) model-setup-option",
 				disabled && "opacity-60",
 			)}
 			title={view.title}

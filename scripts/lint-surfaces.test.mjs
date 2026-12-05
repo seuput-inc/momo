@@ -56,17 +56,17 @@ describe("lint-surfaces --only", () => {
 		expect(result.stderr).toContain("page headers have no description slot");
 		expect(result.stderr).toContain("use an icon scale token");
 	});
-	it("allows existing CSS aliases once and rejects duplicate or new declarations", () => {
-		const file = "src/renderer/styles/global.css";
-		write(file, ":root { --omp-accent: red; }\n");
-		expect(run("--only", file).status).toBe(0);
-		write(file, ":root { --omp-accent: red; --omp-new-alias\n: red; --omp-accent: blue; }\n");
-		const bad = run("--only", file);
-		expect(bad.status).toBe(1);
-		expect(bad.stderr).toContain("new legacy CSS declaration --omp-new-alias");
-		expect(bad.stderr).toContain("new legacy CSS declaration --omp-accent");
+	it("rejects legacy tokens and inline mobile overrides anywhere in the renderer", () => {
+		const file = "src/renderer/web/Example.tsx";
+		write(
+			file,
+			'export const page = <div className="rounded-sm [html[data-shell=phone]_&]:hidden text-(--omp-accent)" />;',
+		);
+		const result = run("--only", file);
+		expect(result.status).toBe(1);
+		for (const reason of ["radius token", "retired legacy CSS token", "scoped responsive style"])
+			expect(result.stderr).toContain(reason);
 	});
-
 	it("runs the duplicate rules on the whole tree whichever files it names", () => {
 		const rule = "export const SAME = /^same-rule-[a-z]+$/;\n";
 		write("src/main/a.ts", rule);

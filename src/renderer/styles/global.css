@@ -45,13 +45,7 @@
 	--text-omp-lg: var(--sc-font-md);
 	--text-omp-xl: calc(var(--gui-font-size, 15px) * 15.5 / 15);
 
-	/* Tailwind rounded-* steps (legacy geometry; --sc-radius-* is the spec). */
-	--radius-sm: 0.375rem;
-	--radius-md: 0.5rem;
-	--radius-lg: 0.625rem;
-	--radius-xl: 0.875rem;
-	--radius-2xl: 1.125rem;
-	--radius-3xl: 1.5rem;
+
 }
 
 /* Shared semantic aliases follow every named theme and system mode. Keeping
@@ -1358,7 +1352,7 @@ html[data-theme-switching] *::after {
    shaded per scheme so each reads as text (4.5:1) on every theme's surfaces of that
    scheme (themes.contrast.test.ts, "color-blind mode"). !important is required:
    named themes also set these vars inline on <html>, and a stylesheet rule only wins
-   with !important. Both the --sc-* palette and the legacy --omp-* names are pinned. */
+   with !important. Derived washes follow these semantic colors. */
 :root[data-colorblind="true"] {
 	--cb-accent: #005d92;
 	--cb-accent-hover: #004f7c;
@@ -1382,13 +1376,6 @@ html[data-theme-switching] *::after {
 	--sc-success: var(--cb-success) !important;
 	--sc-warning: var(--cb-warning) !important;
 	--sc-danger: var(--cb-danger) !important;
-	--omp-accent: var(--cb-accent) !important;
-	--omp-success: var(--cb-success) !important;
-	--omp-warning: var(--cb-warning) !important;
-	--omp-error: var(--cb-danger) !important;
-	--omp-accent-dim: color-mix(in srgb, var(--cb-accent) 12%, transparent) !important;
-	--omp-success-dim: color-mix(in srgb, var(--cb-success) 12%, transparent) !important;
-	--omp-error-dim: color-mix(in srgb, var(--cb-danger) 10%, transparent) !important;
 }
 
 .settings-embedded-panel.settings-plugin-detail-open {

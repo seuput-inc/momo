@@ -92,7 +92,7 @@ export function ResourceRow({
 		<span
 			className={cx(
 				"min-w-0 truncate",
-				depth === 0 ? "text-sc-sm font-medium text-(--sc-text)" : "text-sc-xs text-(--sc-text-secondary)",
+				depth === 0 ? "text-sc-sm font-medium text-(--sc-text)" : "text-sc-sm text-(--sc-text-secondary)",
 				mono && "font-mono",
 			)}
 		>

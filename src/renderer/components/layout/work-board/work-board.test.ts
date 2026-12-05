@@ -1,10 +1,10 @@
-import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import type { ExtensionUIRequest, SubagentSnapshot, TodoTask } from "../../../../shared/rpc-types";
 import type { AskKind } from "../../../lib/attention";
 import { translate } from "../../../lib/i18n";
 import { requestLabel } from "../../../lib/question-inbox";
 import type { UiTodoTask } from "../../../stores/todo";
+import { readStyles } from "../../../styles/stylesheet-test-source";
 import {
 	boardCounts,
 	goalMeta,
@@ -27,7 +27,7 @@ import {
 	workingSubagents,
 } from "./work-board";
 
-const stylesheet = readFileSync(new URL("../../../styles/components.css", import.meta.url), "utf8");
+const stylesheet = readStyles("components");
 
 describe("work board breakpoint", () => {
 	it("mirrors the transcript column and the board's width in components.css", () => {

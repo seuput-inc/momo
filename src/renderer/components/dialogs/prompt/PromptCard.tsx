@@ -234,7 +234,7 @@ export function PromptCard({
 						<div className="flex shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-2">
 							{showShortcutStrip && (
 								<span
-									className="flex shrink-0 items-center gap-2.5 text-sc-xs text-(--sc-text-muted) [html[data-input=touch]_&]:hidden"
+									className="flex shrink-0 items-center gap-2.5 text-sc-xs text-(--sc-text-muted) keyboard-hint"
 									data-prompt-shortcuts
 								>
 									<span className="inline-flex items-center gap-1">

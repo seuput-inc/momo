@@ -8,6 +8,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { RAIL_PX } from "../../../../shared/boot-shell-geometry";
 import { useUiStore } from "../../../stores/ui";
 import { fitSides } from "../side-widths";
+
 import { activateSessions, nextRailFocusIndex, railActiveItem } from "./sidebar-rail";
 
 afterEach(() => useUiStore.setState({ destination: "session", sidebarVisible: true }));
