@@ -1,5 +1,5 @@
 /**
- * A stop never cuts a short command and a relaunch never runs one twice (rules: `.omp/rules/interrupted-work.md` ›
+ * A stop never cuts a short command and a relaunch never runs one twice (rules: `.momo/rules/interrupted-work.md` ›
  * Quit during a tool, › A command runs once).
  *
  * Stock's dispose records `session_exit` (with the unfinished calls), emits `session_shutdown`, and only then aborts

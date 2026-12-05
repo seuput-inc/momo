@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import config from "../resources/omp-builtin/matt/matt-config.json" with { type: "json" };
+import config from "../resources/momo-builtin/matt/matt-config.json" with { type: "json" };
 import { withoutGitSelectors } from "../src/shared/git-env";
 import type { InterfacesPin } from "./sync-interfaces";
 import { assertMitLicense } from "./sync-ponytail";
@@ -72,7 +72,7 @@ export function syncMatt(source: string, root: string, { commit, version, curati
 	for (const skill of [...curation.kept, ...Object.keys(curation.excluded)]) {
 		if (!seen.has(skill)) throw new Error(`Curated skill missing upstream: ${skill}`);
 	}
-	const pack = join(root, "resources/omp-builtin/matt");
+	const pack = join(root, "resources/momo-builtin/matt");
 	rmSync(join(pack, "skills"), { recursive: true, force: true });
 	const hashes: Record<string, string> = {};
 	for (const [path, bytes] of files) {

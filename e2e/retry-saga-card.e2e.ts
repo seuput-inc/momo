@@ -134,7 +134,7 @@ function expectNoCard(samples: Sample[], label: string): void {
 
 let parent = "";
 test.beforeEach(async () => {
-	parent = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-retry-card-")));
+	parent = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "momo-retry-card-")));
 });
 test.afterEach(async () => {
 	await fs.rm(parent, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 }).catch(() => undefined);

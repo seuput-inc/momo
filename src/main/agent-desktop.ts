@@ -68,7 +68,7 @@ export interface ComputerUseSpawn {
 export interface ComputerUseSpawnInput extends AgentDesktopSources {
 	/** The stored pref, as read. */
 	pref: unknown;
-	/** `resources/omp-builtin`: the root is its `agent-desktop/` folder. */
+	/** `resources/momo-builtin`: the root is its `agent-desktop/` folder. */
 	builtinDir: string;
 }
 

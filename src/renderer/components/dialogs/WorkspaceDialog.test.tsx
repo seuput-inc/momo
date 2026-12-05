@@ -202,7 +202,7 @@ describe("WorkspaceDialog folder picker", () => {
 describe("WorkspaceDialog rows", () => {
 	it("keeps the tail of a long project path, where sibling projects differ", async () => {
 		seedTab();
-		const parent = "/private/var/folders/0m/4j2lsbfs0xg1gnc95z_6g_sc0000gn/T/omp-gui-shell-audit-goZQw";
+		const parent = "/private/var/folders/0m/4j2lsbfs0xg1gnc95z_6g_sc0000gn/T/momo-shell-audit-goZQw";
 		const session = (cwd: string): SessionInfo => ({
 			path: `${cwd}/s.jsonl`,
 			id: cwd,

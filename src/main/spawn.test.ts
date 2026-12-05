@@ -11,7 +11,7 @@ afterEach(async () => {
 });
 
 async function tempDir(): Promise<string> {
-	const dir = await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-spawn-"));
+	const dir = await fs.mkdtemp(path.join(os.tmpdir(), "momo-spawn-"));
 	made.push(dir);
 	return dir;
 }

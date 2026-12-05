@@ -41,7 +41,7 @@ function nextReady(sidecar: SidecarManager): Promise<void> {
 
 describe("tabs whose core ended under them", () => {
 	it("drops the dedicated opener and every captured call when the core is replaced", async () => {
-		const cwd = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-bot-loss-")));
+		const cwd = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "momo-bot-loss-")));
 		const botId = "bot-aaaaaaaaaaaa";
 		const port = 6_900_100;
 		const session = path.join(cwd, "home.jsonl");
@@ -113,7 +113,7 @@ createInterface({ input: process.stdin }).on("line", line => {
 	}, 60_000);
 
 	it("each start a new omp on its own session in the next core", async () => {
-		const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-core-loss-"));
+		const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "momo-core-loss-"));
 		const spawns = path.join(tempDir, "spawns.log");
 		const binaryPath = await writeFakeOmp(
 			tempDir,
@@ -179,7 +179,7 @@ createInterface({ input: process.stdin }).on("line", line => {
 	}, 60_000);
 
 	it("names what a recovering start still waits on when it does not come back", async () => {
-		const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-core-loss-slow-"));
+		const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "momo-core-loss-slow-"));
 		const binaryPath = await writeFakeOmp(
 			tempDir,
 			`process.stdout.write(JSON.stringify({ type: "ready", protocolVersion: 1, supportedProtocolVersions: [1] }) + "\\n");\n${ANSWERS_COMMANDS}\n`,
@@ -214,7 +214,7 @@ createInterface({ input: process.stdin }).on("line", line => {
 
 	// The Mac mini, 18 Nov 2026: the shell's proxy lookup never answered and every recovering tab sat at `starting`.
 	it("goes on without an input that never settles, and says which", async () => {
-		const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-core-loss-input-"));
+		const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "momo-core-loss-input-"));
 		const binaryPath = await writeFakeOmp(
 			tempDir,
 			`process.stdout.write(JSON.stringify({ type: "ready", protocolVersion: 1, supportedProtocolVersions: [1] }) + "\\n");\n${ANSWERS_COMMANDS}\n`,
@@ -245,7 +245,7 @@ createInterface({ input: process.stdin }).on("line", line => {
 	}, 30_000);
 
 	it("tells, and shows on the tab, when a recovering tab still has no omp at the bound", async () => {
-		const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-core-loss-stuck-"));
+		const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "momo-core-loss-stuck-"));
 		const binaryPath = await writeFakeOmp(
 			tempDir,
 			`process.stdout.write(JSON.stringify({ type: "ready", protocolVersion: 1, supportedProtocolVersions: [1] }) + "\\n");\n${ANSWERS_COMMANDS}\n`,
@@ -281,7 +281,7 @@ createInterface({ input: process.stdin }).on("line", line => {
 	}, 30_000);
 
 	it("tells too when the next omp spawns but never answers", async () => {
-		const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-core-loss-silent-"));
+		const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "momo-core-loss-silent-"));
 		const silent = path.join(tempDir, "silent");
 		// The first omp answers; every omp started once `silent` exists stays mute (no `ready`, no answer).
 		const binaryPath = await writeFakeOmp(

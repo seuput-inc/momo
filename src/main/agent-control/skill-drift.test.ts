@@ -1,5 +1,5 @@
 /**
- * The built-in `momo` skill (resources/omp-builtin/skills/momo/) teaches the host tools defined in tools.ts.
+ * The built-in `momo` skill (resources/momo-builtin/skills/momo/) teaches the host tools defined in tools.ts.
  * Renaming a tool or a parameter, or adding one, must update the skill in the same change:
  * - every tool name the skill mentions exists, and the kernel (SKILL.md) names every tool;
  * - every parameter (and `momo_session_open`'s per-session fields) appears somewhere in the skill;
@@ -11,7 +11,7 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { AGENT_CONTROL_DEFINITIONS } from "./tools";
 
-const ROOT = path.join(__dirname, "../../../resources/omp-builtin/skills/momo");
+const ROOT = path.join(__dirname, "../../../resources/momo-builtin/skills/momo");
 const kernel = readFileSync(path.join(ROOT, "SKILL.md"), "utf8");
 const references = readdirSync(path.join(ROOT, "references")).map(name =>
 	readFileSync(path.join(ROOT, "references", name), "utf8"),

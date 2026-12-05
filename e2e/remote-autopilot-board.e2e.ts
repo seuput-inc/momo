@@ -24,7 +24,7 @@ let host: RemoteInstance | undefined;
 let client: RemoteInstance | undefined;
 
 test.beforeEach(async () => {
-	parent = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-remote-ap-board-")));
+	parent = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "momo-remote-ap-board-")));
 });
 
 test.afterEach(async () => {

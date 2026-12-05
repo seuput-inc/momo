@@ -13,7 +13,7 @@ interface ReadingAnchor {
 
 test("streaming with 50k history preserves the reading anchor, supports five tasks, and recovers a draft after restart", async () => {
 	test.setTimeout(180_000);
-	const profile = await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-runtime-"));
+	const profile = await fs.mkdtemp(path.join(os.tmpdir(), "momo-runtime-"));
 	const desktop = path.join(profile, "desktop"),
 		agent = path.join(profile, "agent"),
 		project = path.join(profile, "project");

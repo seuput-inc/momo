@@ -1,5 +1,5 @@
 /**
- * Settings › Agent behavior › Smart automation: the built-in pstack pack (`resources/omp-builtin/pstack`,
+ * Settings › Agent behavior › Smart automation: the built-in pstack pack (`resources/momo-builtin/pstack`,
  * `shared/pstack.ts`; pref `pstack`, default on). Main reads it per spawn, so a change applies to tabs
  * opened or restarted afterwards.
  */

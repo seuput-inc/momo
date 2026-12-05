@@ -29,7 +29,7 @@ const VARIANTS: Variant[] = [
 ];
 
 async function launch(variant: Variant) {
-	const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-interactions-")));
+	const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "momo-interactions-")));
 	const project = path.join(root, "project");
 	const desktop = path.join(root, "desktop");
 	const agent = path.join(root, "agent");

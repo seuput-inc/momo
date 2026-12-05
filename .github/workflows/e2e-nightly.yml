@@ -17,7 +17,7 @@
 # WebView2's DevTools port and cannot attach to macOS's WKWebView (e2e/fixture/shell-launch.ts; macOS is checked by
 # the native smoke in mac-checks.yml and release.yml), so no job here takes a macOS runner.
 # A dispatch whose commit already has a green run with the same inputs cancels itself (queue-gate.yml) unless it passes
-# `-f force=true`. See .omp/rules/e2e-ci-windows.md › CI › The check queue.
+# `-f force=true`. See .momo/rules/e2e-ci-windows.md › CI › The check queue.
 name: e2e-nightly
 run-name: ${{ github.event_name == 'schedule' && 'e2e-nightly' || inputs.parity && format('parity [{0}] {1}', inputs.parity, inputs.fake-env) || inputs.specs && format('e2e [{0}]', inputs.specs) || 'e2e-nightly [full]' }}
 

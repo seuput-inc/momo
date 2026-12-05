@@ -25,7 +25,7 @@ const linksOn = (page: Page, sessionPath: string, device?: string) =>
 
 test("a paired computer reads and changes a host's session links on the host", async () => {
 	test.setTimeout(240_000);
-	const parent = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-links-remote-")));
+	const parent = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "momo-links-remote-")));
 	let host: RemoteInstance | undefined;
 	let client: RemoteInstance | undefined;
 	try {

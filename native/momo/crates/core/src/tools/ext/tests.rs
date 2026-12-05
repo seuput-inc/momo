@@ -2280,7 +2280,7 @@ fn runner_packages_ask_their_registry_through_the_first_tool_found() {
 
 fn repo_builtin_dir() -> String {
     std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../../../resources/omp-builtin")
+        .join("../../../../resources/momo-builtin")
         .to_string_lossy()
         .into_owned()
 }
@@ -2369,7 +2369,7 @@ fn auto_updates_builtin_skill_packs_without_review_gate_and_rejects_tampered_has
 
     run(async {
         let tmp = tempfile::tempdir().unwrap();
-        let builtin = tmp.path().join("omp-builtin");
+        let builtin = tmp.path().join("momo-builtin");
         for (id, version, commit) in [
             ("alpha", "1.0.0", "1111111"),
             ("beta", "2.0.0", "2222222"),
@@ -2441,7 +2441,7 @@ fn auto_updates_builtin_skill_packs_without_review_gate_and_rejects_tampered_has
         {
             let mut responses = h.fake.builtin_responses.borrow_mut();
             let base =
-                "https://raw.githubusercontent.com/seuput-inc/momo/dev/resources/omp-builtin";
+                "https://raw.githubusercontent.com/seuput-inc/momo/dev/resources/momo-builtin";
             responses.insert(
                 format!("{base}/alpha/alpha-manifest.json"),
                 Ok(serde_json::to_vec(&alpha_remote).unwrap()),
@@ -2536,7 +2536,7 @@ fn a_pass_without_stock_inventory_checks_only_builtin_packs() {
 
     run(async {
         let tmp = tempfile::tempdir().unwrap();
-        let builtin = tmp.path().join("omp-builtin");
+        let builtin = tmp.path().join("momo-builtin");
         let skill_dir = builtin.join("alpha/skills/one");
         std::fs::create_dir_all(&skill_dir).unwrap();
         let content = b"# alpha
@@ -2566,7 +2566,7 @@ fn a_pass_without_stock_inventory_checks_only_builtin_packs() {
         .unwrap();
         let builtin_str = builtin.to_string_lossy().into_owned();
         let h = harness_with_builtin(false, "darwin", None, Some(&builtin_str));
-        let manifest_url = "https://raw.githubusercontent.com/seuput-inc/momo/dev/resources/omp-builtin/alpha/alpha-manifest.json";
+        let manifest_url = "https://raw.githubusercontent.com/seuput-inc/momo/dev/resources/momo-builtin/alpha/alpha-manifest.json";
         h.fake.builtin_responses.borrow_mut().insert(
             manifest_url.to_owned(),
             Ok(serde_json::to_vec(&manifest).unwrap()),

@@ -1,6 +1,6 @@
 /**
  * Vendor ECC's omp/pi profile (affaan-m/ECC `pi/core`, MIT, Affaan Mustafa) at the commit pinned in
- * `resources/omp-builtin/ecc/ecc-config.json` into `resources/omp-builtin/ecc/`. Run after every pin bump:
+ * `resources/momo-builtin/ecc/ecc-config.json` into `resources/momo-builtin/ecc/`. Run after every pin bump:
  *
  *   bun run sync:ecc            copy + translate + regenerate (needs network, or ECC_SRC=<clone at the pin>)
  *   bun run sync:ecc -- --check pin vs the newest upstream (scripts/skill-packs.ts check ecc)
@@ -23,10 +23,10 @@ import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import config from "../resources/omp-builtin/ecc/ecc-config.json" with { type: "json" };
+import config from "../resources/momo-builtin/ecc/ecc-config.json" with { type: "json" };
 
 const ROOT = path.resolve(import.meta.dir, "..");
-const PACK = path.join(ROOT, "resources/omp-builtin/ecc");
+const PACK = path.join(ROOT, "resources/momo-builtin/ecc");
 const LICENSE_COPY = path.join(ROOT, "LICENSES/MIT-ecc.txt");
 const MANIFEST = path.join(PACK, "ecc-manifest.json");
 /** Momo-owned files: kept as they are and never regenerated. */

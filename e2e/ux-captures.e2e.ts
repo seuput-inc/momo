@@ -40,7 +40,7 @@ async function launch(
 	language: "en" | "ko",
 	theme: "light" | "dark",
 ): Promise<{ app: ElectronApplication; page: Page }> {
-	const profile = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-ux-captures-")));
+	const profile = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "momo-ux-captures-")));
 	const project = path.join(profile, "project");
 	const desktop = path.join(profile, "desktop");
 	const agent = path.join(profile, "agent");

@@ -9,7 +9,7 @@ import { exitApp, openDestination } from "./harness";
 
 test("system omp persists settings and sessions and serves every stats route", async () => {
 	test.setTimeout(180_000);
-	const profile = await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-real-core-"));
+	const profile = await fs.mkdtemp(path.join(os.tmpdir(), "momo-real-core-"));
 	const project = path.join(profile, "project");
 	const desktop = path.join(profile, "desktop");
 	const agent = path.join(profile, "agent");
@@ -417,7 +417,7 @@ test("system omp persists settings and sessions and serves every stats route", a
 // code paste stock raced against the callback never becomes a chat card.
 test("system omp's browser sign-in: loopback callback, default browser, cancel through the callback", async () => {
 	test.setTimeout(120_000);
-	const profile = await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-real-login-"));
+	const profile = await fs.mkdtemp(path.join(os.tmpdir(), "momo-real-login-"));
 	const project = path.join(profile, "project");
 	const desktop = path.join(profile, "desktop");
 	const agent = path.join(profile, "agent");

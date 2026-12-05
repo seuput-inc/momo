@@ -28,7 +28,7 @@ async function launch(
 	language: "en" | "ko",
 	theme: "light" | "dark",
 ): Promise<{ app: ElectronApplication; page: Page }> {
-	const profile = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-a11y-")));
+	const profile = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "momo-a11y-")));
 	const [project, desktop, agent] = ["project", "desktop", "agent"].map(name => path.join(profile, name));
 	await Promise.all([fs.mkdir(project), fs.mkdir(desktop), fs.mkdir(agent)]);
 	await fs.writeFile(

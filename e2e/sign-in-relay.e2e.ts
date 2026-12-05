@@ -26,7 +26,7 @@ import {
 
 test("a host's browser sign-in comes back through this computer's loopback and completes on the host", async () => {
 	test.setTimeout(300_000);
-	const parent = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-sign-in-relay-")));
+	const parent = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "momo-sign-in-relay-")));
 	let host: RemoteInstance | null = null;
 	let client: RemoteInstance | null = null;
 	try {

@@ -151,11 +151,11 @@ function buildRealisticFixture(): string {
 		"src/main/bridge-ompdesk-roles-stock.test.ts":
 			'import { ENV } from "../../resources/gui-bridge/ompdesk-role-contracts";\nexpect(ENV).toBe("OMP_GUI_OMPDESK_ROLES");\n',
 		"src/main/ompdesk-check.test.ts": 'const dir = ".ompdesk";\nconst mcp = "ompdesk-memory-recall";\n',
-		"resources/omp-builtin/skills/ompdesk/SKILL.md":
+		"resources/momo-builtin/skills/ompdesk/SKILL.md":
 			"---\nname: ompdesk\n---\nUse `ompdesk_session_open` and `<ompdesk-mail>` inside OMPdesk.\n",
-		"resources/omp-builtin/skills/ompdesk-mobile-emulator/SKILL.md":
+		"resources/momo-builtin/skills/ompdesk-mobile-emulator/SKILL.md":
 			"---\nname: ompdesk-mobile-emulator\n---\nMobile emulator for OMPdesk.\n",
-		"resources/omp-builtin/formal/skills/ompdesk-formal-verify/assets/toolchain.json": JSON.stringify(
+		"resources/momo-builtin/formal/skills/ompdesk-formal-verify/assets/toolchain.json": JSON.stringify(
 			{
 				repo: "seuput-inc/ompdesk-formal-tools",
 				cache: "~/.cache/ompdesk/formal",
@@ -225,7 +225,7 @@ describe("rebrand-momo manifest", () => {
 		expect(EXTERNAL_OMP_ADAPTER_PATHS).toContain("native/momo/crates/core/src/agent/omp_adapter.rs");
 		expect(EXTERNAL_OMP_ADAPTER_PATHS).toContain("native/momo/crates/core/src/agent/omp_contract.rs");
 		expect(EXTERNAL_OMP_ADAPTER_PATHS).toContain("resources/gui-bridge/omp/");
-		expect(EXTERNAL_OMP_ADAPTER_PATHS).toContain("resources/omp-builtin/");
+		expect(EXTERNAL_OMP_ADAPTER_PATHS).not.toContain("resources/momo-builtin/");
 		expect(PATH_DELETIONS.some(d => d.category === "omp-compat")).toBe(true);
 		expect(PATH_DELETIONS.some(d => d.category === "legacy-migration")).toBe(true);
 	});
@@ -247,7 +247,7 @@ describe("rebrand-momo apply & verify", () => {
 		expect(report.summary.structuredResets).toBe(4);
 		expect(report.summary.binaryFilesSkipped).toBe(1);
 		expect(report.summary.skippedContentPaths).toBe(2); // MIT-momobot.txt + work-verdict-corpus.json
-		expect(report.summary.externalOmpAdapterFiles).toBeGreaterThanOrEqual(5);
+		expect(report.summary.externalOmpAdapterFiles).toBe(3);
 		expect(report.summary.protectedLiteralPreservations).toBeGreaterThanOrEqual(6);
 		expect(report.summary.filesToEdit).toBeGreaterThan(15);
 
@@ -280,10 +280,12 @@ describe("rebrand-momo apply & verify", () => {
 		expect(fs.existsSync(path.join(root, "resources/gui-bridge/momo-roles.ts"))).toBe(true);
 		expect(fs.existsSync(path.join(root, "src/main/bridge-momo-roles-stock.test.ts"))).toBe(true);
 		expect(fs.existsSync(path.join(root, "src/main/momo-check.test.ts"))).toBe(true);
-		expect(fs.existsSync(path.join(root, "resources/omp-builtin/skills/momo/SKILL.md"))).toBe(true);
-		expect(fs.existsSync(path.join(root, "resources/omp-builtin/skills/momo-mobile-emulator/SKILL.md"))).toBe(true);
+		expect(fs.existsSync(path.join(root, "resources/momo-builtin/skills/momo/SKILL.md"))).toBe(true);
+		expect(fs.existsSync(path.join(root, "resources/momo-builtin/skills/momo-mobile-emulator/SKILL.md"))).toBe(true);
 		expect(
-			fs.existsSync(path.join(root, "resources/omp-builtin/formal/skills/momo-formal-verify/assets/toolchain.json")),
+			fs.existsSync(
+				path.join(root, "resources/momo-builtin/formal/skills/momo-formal-verify/assets/toolchain.json"),
+			),
 		).toBe(true);
 
 		// Structured resets applied
@@ -366,7 +368,7 @@ describe("rebrand-momo apply & verify", () => {
 
 		const toolchain = JSON.parse(
 			fs.readFileSync(
-				path.join(root, "resources/omp-builtin/formal/skills/momo-formal-verify/assets/toolchain.json"),
+				path.join(root, "resources/momo-builtin/formal/skills/momo-formal-verify/assets/toolchain.json"),
 				"utf8",
 			),
 		);
@@ -427,7 +429,7 @@ describe("rebrand-momo apply & verify", () => {
 			"src/main/ompdesk-stray-file.ts": "export const ok = true;\n",
 			"src/shared/omp-compat.ts": "export const retired = true;\n",
 			"LICENSES/MIT-momobot.txt": "MIT License\nCopyright (c) 2026 Stripped\n",
-			"resources/omp-builtin/formal/skills/momo-formal-verify/assets/toolchain.json":
+			"resources/momo-builtin/formal/skills/momo-formal-verify/assets/toolchain.json":
 				'{"repo":"seuput-inc/momo-formal-tools"}\n',
 			"src/main/omp-runtime.ts":
 				'export const broken = "@oh-my-momo/pi-coding-agent";\nexport const bad = "window.momo";\n',

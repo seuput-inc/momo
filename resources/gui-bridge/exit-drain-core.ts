@@ -1,5 +1,5 @@
 /**
- * An exit that waits for omp's own exit cleanup (rules: `.omp/rules/interrupted-work.md` › Keep awake… › One stop).
+ * An exit that waits for omp's own exit cleanup (rules: `.momo/rules/interrupted-work.md` › Keep awake… › One stop).
  *
  * Stock ends an RPC omp with `process.exit(code)` right after it disposed the session (rpc-mode.ts `disposeAndExit`:
  * its stdin closed, or an extension asked for a shutdown), and the cleanup pass the `exit` event starts is not awaited.

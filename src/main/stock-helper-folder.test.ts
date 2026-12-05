@@ -64,7 +64,7 @@ async function writeTree(root: string, files: Record<string, string>): Promise<v
 
 describe.skipIf(!existsSync(path.join(realRoot, "package.json")))("the real stock omp's folder reads", () => {
 	it("reads a folder's own setting, skill, context file and MCP server, and none of another folder's", async () => {
-		const home = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-folder-")));
+		const home = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "momo-folder-")));
 		tempDirs.push(home);
 		const projectA = path.join(home, "project-a");
 		const projectB = path.join(home, "project-b");

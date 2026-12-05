@@ -1,4 +1,4 @@
-//! The project's rules file (`AGENTS.md`, `CLAUDE.md` at the repository root, `.omp/rules/*.md`) is already in front
+//! The project's rules file (`AGENTS.md`, `CLAUDE.md` at the repository root, `.momo/rules/*.md` or `.omp/rules/*.md`) is already in front
 //! of every session, so a learned page that only repeats it is noise (was `src/main/ai-memory/rules-file.ts`).
 //!
 //! The check is local, no model call: a proposal is the rules file's when one sentence of the file holds at least
@@ -22,8 +22,8 @@ use crate::aimemory::value::js_log;
 use crate::fs::order::{is_js_space, js_trim};
 
 pub const RULES_FILES: [&str; 2] = ["AGENTS.md", "CLAUDE.md"];
-/// omp's project rules folder: a repository can keep its rules there instead of one large `AGENTS.md`.
-pub const RULES_DIR: &str = ".omp/rules";
+/// Project rules directories in read order. External omp projects use the second convention.
+const RULES_DIRS: [&str; 2] = [".momo/rules", ".omp/rules"];
 pub const RULES_FILE_BYTES: usize = 4 * 1024 * 1024;
 pub const RULES_COVERAGE: f64 = 0.6;
 pub const RULES_MIN_SHARED: usize = 3;
@@ -361,29 +361,31 @@ fn head(file: &Path) -> String {
 }
 
 /// The rules text of the repository `cwd` is in (`readRulesText`), blocking: `AGENTS.md`, `CLAUDE.md` at its root,
-/// then each `.omp/rules/*.md` in UTF-16 name order, each read up to `RULES_FILE_BYTES`, the empty ones dropped, joined
+/// then each rule from `.momo/rules` and `.omp/rules` in UTF-16 name order, each read up to `RULES_FILE_BYTES`, the empty ones dropped, joined
 /// by `\n`. Empty when there are none or `cwd` is empty.
 pub fn read_rules_text_blocking(cwd: &str) -> String {
     if cwd.is_empty() {
         return String::new();
     }
     let root = repository_root(Path::new(cwd));
-    let mut names: Vec<std::ffi::OsString> = std::fs::read_dir(root.join(RULES_DIR))
-        .map(|entries| {
-            entries
-                .filter_map(Result::ok)
-                .map(|entry| entry.file_name())
-                .filter(|name| name.to_string_lossy().ends_with(".md"))
-                .collect()
-        })
-        .unwrap_or_default();
-    names.sort_by(|a, b| {
-        a.to_string_lossy()
-            .encode_utf16()
-            .cmp(b.to_string_lossy().encode_utf16())
-    });
     let mut files: Vec<PathBuf> = RULES_FILES.iter().map(|name| root.join(name)).collect();
-    files.extend(names.iter().map(|name| root.join(RULES_DIR).join(name)));
+    for directory in RULES_DIRS {
+        let Ok(entries) = std::fs::read_dir(root.join(directory)) else {
+            continue;
+        };
+        let mut paths: Vec<_> = entries
+            .filter_map(Result::ok)
+            .filter(|entry| entry.file_name().to_string_lossy().ends_with(".md"))
+            .map(|entry| entry.path())
+            .collect();
+        paths.sort_by(|a, b| {
+            a.as_os_str()
+                .to_string_lossy()
+                .encode_utf16()
+                .cmp(b.as_os_str().to_string_lossy().encode_utf16())
+        });
+        files.extend(paths);
+    }
     files
         .iter()
         .map(|file| head(file))

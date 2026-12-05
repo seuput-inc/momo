@@ -12,7 +12,7 @@ import { exitApp, launchApp, openPanelView } from "./harness";
 // project, and no document makes a network request.
 test("file viewer renders pdf, image, csv, code, office and binary files", async () => {
 	test.setTimeout(120_000);
-	const profile = await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-viewer-"));
+	const profile = await fs.mkdtemp(path.join(os.tmpdir(), "momo-viewer-"));
 	const project = path.join(profile, "project");
 	const desktop = path.join(profile, "desktop");
 	const agent = path.join(profile, "agent");

@@ -241,7 +241,7 @@ describe("command palette coverage", () => {
 
 describe("built-in ECC prompt commands", () => {
 	it("share no name or alias with an Momo command (the composer would run the GUI one)", () => {
-		const ecc = readdirSync(path.join(__dirname, "../../../resources/omp-builtin/ecc/commands")).map(file =>
+		const ecc = readdirSync(path.join(__dirname, "../../../resources/momo-builtin/ecc/commands")).map(file =>
 			file.replace(/\.md$/, ""),
 		);
 		const gui = buildCommandMenu(ctx).flatMap(item => [item.name, ...(item.aliases ?? [])]);

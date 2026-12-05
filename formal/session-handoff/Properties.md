@@ -11,7 +11,7 @@ The definitions are the lines between the `\* FROZEN PROPERTIES` and `\* END FRO
 - Kind: invariant
 - Statement: `AtMostOneRunnable == ~(ARunnable /\ BRunnable)`
 - Meaning: at no time can both computers run the session.
-- Source: the reviewer's request; `.omp/rules/remote-devices.md` › "Handing a session to a paired computer" ("Invariant: at most one computer can run the session during an outage").
+- Source: the reviewer's request; `.momo/rules/remote-devices.md` › "Handing a session to a paired computer" ("Invariant: at most one computer can run the session during an outage").
 - Level: protocol
 - Config: `MC.cfg`, `MC_large.cfg`, `MC_live.cfg`, `MC_back.cfg`, `MC_timeout.cfg`; must fail in `MC_bug_abort_unrecorded.cfg` and `MC_bug_volatile_pending.cfg`
 - Result: not run
@@ -31,7 +31,7 @@ The definitions are the lines between the `\* FROZEN PROPERTIES` and `\* END FRO
 - Kind: liveness
 - Statement: `ExactlyOneRunnable == <>[](ARunnable # BRunnable)`
 - Meaning: once faults stop (at most `MaxFaults`), with the link fair (weak fairness on link-up, the reconcile, every handler and A's answers), exactly one computer can run the session, for good.
-- Source: `.omp/rules/remote-devices.md` › "Handing a session to a paired computer" ("exactly one after it"); the reviewer's request.
+- Source: `.momo/rules/remote-devices.md` › "Handing a session to a paired computer" ("exactly one after it"); the reviewer's request.
 - Level: protocol
 - Config: `MC_live.cfg`, `MC_back.cfg` (F1 fixed), `MC_timeout.cfg` (F2 fixed); must fail in `MC_bug_back_noclear.cfg` and `MC_bug_timeout_noretry.cfg` (the code before each fix)
 - Result: not run

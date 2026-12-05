@@ -14,7 +14,7 @@ describe("the Changes panel's watched fingerprint", () => {
 	let root: string;
 	let trace: string;
 	beforeEach(async () => {
-		dir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-fp-")));
+		dir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "momo-fp-")));
 		root = path.join(dir, "repo");
 		await initRepo(root);
 		trace = path.join(dir, "git-trace.jsonl");

@@ -104,7 +104,7 @@ export class DevicesRig {
 		fake: FakeTailnet,
 		options: { userData?: string; prefs?: Map<string, unknown> } & HostOptions = {},
 	): Promise<Computer> {
-		const dir = options.userData ?? (await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-devices-")));
+		const dir = options.userData ?? (await fs.mkdtemp(path.join(os.tmpdir(), "momo-devices-")));
 		if (!options.userData) this.#dirs.push(dir);
 		const prefs = options.prefs ?? new Map<string, unknown>();
 		if (!prefs.has("remote.deviceName")) prefs.set("remote.deviceName", name);

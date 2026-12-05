@@ -127,7 +127,7 @@ async function pairPhone(a: Page, profile: RemoteProfile, browser: Browser) {
 
 test("a session's row says the same on this computer, a paired computer and the phone", async () => {
 	test.setTimeout(2_400_000);
-	const parent = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-summary-matrix-")));
+	const parent = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "momo-summary-matrix-")));
 	let host: RemoteInstance | undefined;
 	let client: RemoteInstance | undefined;
 	let proxy: ServeProxy | undefined;

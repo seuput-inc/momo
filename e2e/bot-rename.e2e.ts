@@ -20,7 +20,7 @@ let folder: string;
 let missing: string;
 
 test.beforeEach(async () => {
-	profile = await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-bot-rename-"));
+	profile = await fs.mkdtemp(path.join(os.tmpdir(), "momo-bot-rename-"));
 	const project = path.join(profile, "project");
 	const desktop = path.join(profile, "desktop");
 	const agent = path.join(profile, "agent");

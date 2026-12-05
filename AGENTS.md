@@ -6,29 +6,29 @@ This codebase is yours: how it is built is your call, and you will keep building
 
 ## Area rules
 
-This file holds what every change needs. Each area's detailed rules (its user's rules and pinning tests) live in `.omp/rules/<name>.md`; omp lists them as domain rules and serves each as `rule://<name>`. **Before changing a file an area covers, read that area's rule in full.** A cross-reference such as "see Remote devices › Gate" names a section heading inside one of them.
+This file holds what every change needs. Each area's detailed rules (its user's rules and pinning tests) live in `.momo/rules/<name>.md`; stock omp discovers rules and skills through the `.agents/` directory links (on Windows, check out with Git symlinks enabled) and serves each rule as `rule://<name>`. **Before changing a file an area covers, read that area's rule in full.** A cross-reference such as "see Remote devices › Gate" names a section heading inside one of them.
 
-- `multi-viewer-web` (`.omp/rules/multi-viewer-web.md`): Tabs shared by several windows, the paired phone/web page (server, auth, threat model, reloads, PWA and push, Tailscale serve, phone preview and terminal, per-device prefs).
-- `no-loading-screens` (`.omp/rules/no-loading-screens.md`): The user's no-spinner rule: snapshot cache, skeletons, preload, ghost tabs, boot shell geometry.
-- `settings-layout-look` (`.omp/rules/settings-layout-look.md`): Settings layout and minimal-settings rule, figure headers, phone/tablet layout and touch targets, themes and contrast, profile and reply language, sidebar header, memory and projects.
-- `ui-parity` (`.omp/rules/ui-parity.md`): UI parity sheet: local, paired, phone.
-- `composer` (`.omp/rules/composer.md`): The composer: Stop/Esc/queue, delegation strength, working cue and age slot, toolbar and Run chip, phone composer, Run sheet, input mechanics, dictation, read-aloud, touch Enter.
-- `smart-features` (`.omp/rules/smart-features.md`): Prompt suggestions and inline completion, mojibake refusal, automatic session titles, judge-model assists.
-- `autopilot` (`.omp/rules/autopilot.md`): Autopilot runs: board, branch and target, no soft stops, start sheet and land shipping, permissions, restart, AUTOPILOT.md guide and release facts, checked cycle reports.
-- `control-tools` (`.omp/rules/control-tools.md`): The momo_* agent tools: safety and full control, app control, the control socket and `momo` CLI, the momo skill, worker contract, worktrees and review list, other windows and devices, mailbox, shared checkouts, schedules, worktree seeding and names.
-- `panels-sidebar` (`.omp/rules/panels-sidebar.md`): Composer history and stats, side panel and view sheets, sidebar families and subagent titles, split view, files the conversation names, Preview (agent browsing, visuals), SSH tools.
-- `memory` (`.omp/rules/memory.md`): ai-memory: the Memory page, client, binary build and staging, service lifecycle, coverage, learning, care, recall, sync between computers, privacy.
-- `work-board` (`.omp/rules/work-board.md`): The work board (sections, one-line rows, money, the strip where it cannot dock), children at work, the work card's checks, findings and steps.
-- `builtin-packs` (`.omp/rules/builtin-packs.md`): MCP server state and sign-in, pstack engineering mode, ECC skills, automatic skill-pack bumps.
-- `models-accounts` (`.omp/rules/models-accounts.md`): Desktop slot, account rotation, provider sign-in, featured providers, held stock defaults, model roles and model setup, idle compaction and recap, context inspector and prompt sections.
-- `machine-setup-updates` (`.omp/rules/machine-setup-updates.md`): Machine setup and installs, omp self-update, UpdateScheduler, tool CLI and extension updates, disk care, scheduled runs.
-- `remote-devices` (`.omp/rules/remote-devices.md`): Computer-to-computer sharing over Tailscale: gate, transport, link traffic, device names, per-device limit, link loss, host tabs and views.
-- `interrupted-work` (`.omp/rules/interrupted-work.md`): Interrupted turns resuming, relaunch log and stop log, fork, auto panels, batched notifications, scheduled retry, close to tray, keep awake, watchdogs, diagnostics and bundles.
-- `e2e-ci-windows` (`.omp/rules/e2e-ci-windows.md`): Playwright e2e rules and fixtures, responsive audit, CI and release workflow layout, Windows test scope and fakes.
-- `app-updater` (`.omp/rules/app-updater.md`): Momo's updater: auth, release lookup, install modes, automatic install timing, update log.
-- `waste-guards` (`.omp/rules/waste-guards.md`): Measured session waste: a bash `ready.log` that cannot match is refused, polling gets one hint per kind, the gh guard keeps one session from emptying the GitHub account's quota.
-- `native-rust` (`.omp/rules/native-rust.md`): The conversion from Electron/TypeScript to Rust: what stays TypeScript, target architecture, unit order, the `native/momo` workspace, its build, staging, packaging and CI, the ledger of what has moved.
-- `a2ui` (`.omp/rules/a2ui.md`): A2UI generative UI: the bridge's `a2ui` tool, its catalog and generated schema, the renderer's engine over `@a2ui/web_core`, the card's own chat row, the answer path through stock's form channel, the `lit` refusal.
+- `multi-viewer-web` (`.momo/rules/multi-viewer-web.md`): Tabs shared by several windows, the paired phone/web page (server, auth, threat model, reloads, PWA and push, Tailscale serve, phone preview and terminal, per-device prefs).
+- `no-loading-screens` (`.momo/rules/no-loading-screens.md`): The user's no-spinner rule: snapshot cache, skeletons, preload, ghost tabs, boot shell geometry.
+- `settings-layout-look` (`.momo/rules/settings-layout-look.md`): Settings layout and minimal-settings rule, figure headers, phone/tablet layout and touch targets, themes and contrast, profile and reply language, sidebar header, memory and projects.
+- `ui-parity` (`.momo/rules/ui-parity.md`): UI parity sheet: local, paired, phone.
+- `composer` (`.momo/rules/composer.md`): The composer: Stop/Esc/queue, delegation strength, working cue and age slot, toolbar and Run chip, phone composer, Run sheet, input mechanics, dictation, read-aloud, touch Enter.
+- `smart-features` (`.momo/rules/smart-features.md`): Prompt suggestions and inline completion, mojibake refusal, automatic session titles, judge-model assists.
+- `autopilot` (`.momo/rules/autopilot.md`): Autopilot runs: board, branch and target, no soft stops, start sheet and land shipping, permissions, restart, AUTOPILOT.md guide and release facts, checked cycle reports.
+- `control-tools` (`.momo/rules/control-tools.md`): The momo_* agent tools: safety and full control, app control, the control socket and `momo` CLI, the momo skill, worker contract, worktrees and review list, other windows and devices, mailbox, shared checkouts, schedules, worktree seeding and names.
+- `panels-sidebar` (`.momo/rules/panels-sidebar.md`): Composer history and stats, side panel and view sheets, sidebar families and subagent titles, split view, files the conversation names, Preview (agent browsing, visuals), SSH tools.
+- `memory` (`.momo/rules/memory.md`): ai-memory: the Memory page, client, binary build and staging, service lifecycle, coverage, learning, care, recall, sync between computers, privacy.
+- `work-board` (`.momo/rules/work-board.md`): The work board (sections, one-line rows, money, the strip where it cannot dock), children at work, the work card's checks, findings and steps.
+- `builtin-packs` (`.momo/rules/builtin-packs.md`): MCP server state and sign-in, pstack engineering mode, ECC skills, automatic skill-pack bumps.
+- `models-accounts` (`.momo/rules/models-accounts.md`): Desktop slot, account rotation, provider sign-in, featured providers, held stock defaults, model roles and model setup, idle compaction and recap, context inspector and prompt sections.
+- `machine-setup-updates` (`.momo/rules/machine-setup-updates.md`): Machine setup and installs, omp self-update, UpdateScheduler, tool CLI and extension updates, disk care, scheduled runs.
+- `remote-devices` (`.momo/rules/remote-devices.md`): Computer-to-computer sharing over Tailscale: gate, transport, link traffic, device names, per-device limit, link loss, host tabs and views.
+- `interrupted-work` (`.momo/rules/interrupted-work.md`): Interrupted turns resuming, relaunch log and stop log, fork, auto panels, batched notifications, scheduled retry, close to tray, keep awake, watchdogs, diagnostics and bundles.
+- `e2e-ci-windows` (`.momo/rules/e2e-ci-windows.md`): Playwright e2e rules and fixtures, responsive audit, CI and release workflow layout, Windows test scope and fakes.
+- `app-updater` (`.momo/rules/app-updater.md`): Momo's updater: auth, release lookup, install modes, automatic install timing, update log.
+- `waste-guards` (`.momo/rules/waste-guards.md`): Measured session waste: a bash `ready.log` that cannot match is refused, polling gets one hint per kind, the gh guard keeps one session from emptying the GitHub account's quota.
+- `native-rust` (`.momo/rules/native-rust.md`): The conversion from Electron/TypeScript to Rust: what stays TypeScript, target architecture, unit order, the `native/momo` workspace, its build, staging, packaging and CI, the ledger of what has moved.
+- `a2ui` (`.momo/rules/a2ui.md`): A2UI generative UI: the bridge's `a2ui` tool, its catalog and generated schema, the renderer's engine over `@a2ui/web_core`, the card's own chat row, the answer path through stock's form channel, the `lit` refusal.
 
 - New detail about an area goes into its rule file, never here. This file stays under 64 KB (`src/main/agents-md.test.ts`): every byte of it rides in front of every request of every session here.
 - A new area gets its own rule file with `description` and `globs` frontmatter and a line in the list above.

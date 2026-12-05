@@ -131,7 +131,7 @@ describe("exitWhenParentGone", () => {
 
 describe("exitWhenGone through writeFakeOmp", () => {
 	it("ends a fake omp whose source never finishes importing, once the process that wrote it is gone", async () => {
-		const dir = mkdtempSync(join(tmpdir(), "omp-gui-orphan-fake-"));
+		const dir = mkdtempSync(join(tmpdir(), "momo-orphan-fake-"));
 		let fake = 0;
 		try {
 			fake = await fakeOutlivingItsWriter(dir);

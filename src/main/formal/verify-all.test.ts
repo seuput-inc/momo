@@ -7,10 +7,10 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
 	checkDrift,
 	hasUncommitted,
-} from "../../../resources/omp-builtin/formal/skills/momo-formal-verify/scripts/lib/drift";
-import { parseManifest } from "../../../resources/omp-builtin/formal/skills/momo-formal-verify/scripts/lib/manifest";
+} from "../../../resources/momo-builtin/formal/skills/momo-formal-verify/scripts/lib/drift";
+import { parseManifest } from "../../../resources/momo-builtin/formal/skills/momo-formal-verify/scripts/lib/manifest";
 
-const SKILL = path.join(__dirname, "../../../resources/omp-builtin/formal/skills/momo-formal-verify");
+const SKILL = path.join(__dirname, "../../../resources/momo-builtin/formal/skills/momo-formal-verify");
 const temp = fs.mkdtempSync(path.join(os.tmpdir(), "formal-verify-all-"));
 afterAll(() => fs.rmSync(temp, { recursive: true, force: true }));
 

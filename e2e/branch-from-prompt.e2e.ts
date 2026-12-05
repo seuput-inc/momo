@@ -14,7 +14,7 @@ import { expect, test } from "@playwright/test";
 import { exitApp, launchApp } from "./harness";
 
 test("a branch from a prompt ends before it and puts the prompt in the new tab's composer", async () => {
-	const profile = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-branch-")));
+	const profile = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "momo-branch-")));
 	const project = path.join(profile, "project");
 	const desktop = path.join(profile, "desktop");
 	const agent = path.join(profile, "agent");

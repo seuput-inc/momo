@@ -6,7 +6,7 @@
  *   list, readable by `skill://`), no stock-named `tdd`/`teach`, and a Code session's main agent has the section;
  * - an Autopilot run leaves the full section out; Solo delegation flips its delegation paragraph;
  * - the switch off (pref `pstack`): no pack root, no pstack skills, no section;
- * - the ECC pack (`resources/omp-builtin/ecc`) rides its own switch (pref `ecc`): its root and its listed index skill
+ * - the ECC pack (`resources/momo-builtin/ecc`) rides its own switch (pref `ecc`): its root and its listed index skill
  *   with every other ECC skill hidden, gone when off. What the real omp does with that root is
  *   `src/main/ecc/ecc-stock.test.ts`.
  * The same gating on the real bridge code is `src/main/bridge-pstack.test.ts` (subagents included).
@@ -25,7 +25,7 @@ const EntryText = z.object({ text: z.string() });
 const Skills = z.object({ skills: z.array(z.object({ name: z.string(), hidden: z.boolean() })) });
 
 async function launch(prefs: Record<string, unknown>) {
-	const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-pstack-")));
+	const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "momo-pstack-")));
 	const desktop = path.join(root, "desktop");
 	const project = path.join(root, "project");
 	const agent = path.join(root, "agent");
@@ -87,7 +87,7 @@ test("on by default: the pack loads, its skills are listed, a Code session's mai
 	const { app, page, tab, record } = await launch({});
 	try {
 		const argv = await spawnArgv(record);
-		expect(argv.some(arg => arg.endsWith(path.join("omp-builtin", "pstack")))).toBe(true);
+		expect(argv.some(arg => arg.endsWith(path.join("momo-builtin", "pstack")))).toBe(true);
 
 		const skills = await skillsOf(page, tab);
 		const names = skills.map(skill => skill.name);
@@ -138,7 +138,7 @@ test("the switch off: no pack root, no pstack skills, no section", async () => {
 	const { app, page, tab, record } = await launch({ pstack: false });
 	try {
 		const argv = await spawnArgv(record);
-		expect(argv.some(arg => arg.endsWith(path.join("omp-builtin", "pstack")))).toBe(false);
+		expect(argv.some(arg => arg.endsWith(path.join("momo-builtin", "pstack")))).toBe(false);
 		const names = (await skillsOf(page, tab)).map(skill => skill.name);
 		expect(
 			names.filter(name => name.startsWith("principle-") || name.startsWith("pstack-") || name === "poteto-mode"),
@@ -171,7 +171,7 @@ test("an Autopilot run gets the condensed section, never the full one", async ()
 
 test("the ECC pack: loaded by default with only its index listed, off by its own switch whatever pstack says", async () => {
 	test.setTimeout(120_000);
-	const eccRoot = path.join("omp-builtin", "ecc");
+	const eccRoot = path.join("momo-builtin", "ecc");
 	const on = await launch({ pstack: false });
 	try {
 		expect((await spawnArgv(on.record)).some(arg => arg.endsWith(eccRoot))).toBe(true);

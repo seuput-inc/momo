@@ -103,7 +103,7 @@ afterEach(async () => {
 
 /** A process that ignores SIGTERM, started like an omp (its own process group); `argv` shows in its command line. */
 async function stubborn(argv: string[], options: { detached: boolean } = OMP_SPAWN_GROUP): Promise<ChildProcess> {
-	const dir = await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-processes-"));
+	const dir = await fs.mkdtemp(path.join(os.tmpdir(), "momo-processes-"));
 	dirs.push(dir);
 	const script = path.join(dir, "omp.ts");
 	await fs.writeFile(
@@ -120,7 +120,7 @@ async function stubborn(argv: string[], options: { detached: boolean } = OMP_SPA
 
 describe.skipIf(process.platform === "win32")("OmpProcesses", () => {
 	it("a quit's stop leaves no omp running: one that ignores SIGTERM and one that is stopped", async () => {
-		const dir = await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-processes-file-"));
+		const dir = await fs.mkdtemp(path.join(os.tmpdir(), "momo-processes-file-"));
 		dirs.push(dir);
 		const file = path.join(dir, "omp-pids.json");
 		const processes = new OmpProcesses(file, "/nowhere/gui-bridge");
@@ -147,7 +147,7 @@ describe.skipIf(process.platform === "win32")("OmpProcesses", () => {
 	}, 30_000);
 
 	it("a launch stops the omps an earlier instance left running, and leaves another program's pid alone", async () => {
-		const dir = await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-processes-reap-"));
+		const dir = await fs.mkdtemp(path.join(os.tmpdir(), "momo-processes-reap-"));
 		dirs.push(dir);
 		const bridgeDir = path.join(dir, "gui-bridge");
 		// Detached and not tracked by anyone: what a crashed app leaves behind, stuck (stopped) as on 8 Nov 2026.
@@ -184,7 +184,7 @@ describe.runIf(process.platform === "win32")("OmpProcesses on Windows", () => {
 		JSON.parse(await fs.readFile(file, "utf8")) as { omps: { pid: number; started?: number }[] };
 
 	it("a launch stops a leftover the file names with its creation time, and only that one", async () => {
-		const dir = await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-processes-reap-win-"));
+		const dir = await fs.mkdtemp(path.join(os.tmpdir(), "momo-processes-reap-win-"));
 		dirs.push(dir);
 		const file = path.join(dir, "omp-pids.json");
 		const bridge = path.join(dir, "gui-bridge");
@@ -231,7 +231,7 @@ describe.runIf(process.platform === "win32")("OmpProcesses on Windows", () => {
 	}, 60_000);
 
 	it("a launch stops the omp behind a shim that died with the app", async () => {
-		const dir = await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-processes-shim-win-"));
+		const dir = await fs.mkdtemp(path.join(os.tmpdir(), "momo-processes-shim-win-"));
 		dirs.push(dir);
 		const file = path.join(dir, "omp-pids.json");
 		const bridge = path.join(dir, "gui-bridge");
@@ -277,7 +277,7 @@ describe.runIf(process.platform === "win32")("OmpProcesses on Windows", () => {
 	}, 60_000);
 
 	it("a quit's stop leaves no omp running: one that ends with its stdin and one that does not", async () => {
-		const dir = await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-processes-quit-win-"));
+		const dir = await fs.mkdtemp(path.join(os.tmpdir(), "momo-processes-quit-win-"));
 		dirs.push(dir);
 		const file = path.join(dir, "omp-pids.json");
 		const marker = path.join(dir, "stdin-ended");
@@ -322,7 +322,7 @@ describe("OmpProcesses and the file", () => {
 	const readFile = async (file: string) =>
 		JSON.parse(await fs.readFile(file, "utf8")) as { omps: { pid: number; started?: number }[] };
 	const tempFile = async () => {
-		const dir = await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-processes-file-"));
+		const dir = await fs.mkdtemp(path.join(os.tmpdir(), "momo-processes-file-"));
 		dirs.push(dir);
 		return path.join(dir, "omp-pids.json");
 	};

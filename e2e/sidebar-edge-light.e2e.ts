@@ -33,7 +33,7 @@ async function cpu(app: ElectronApplication, ms: number): Promise<{ renderer: nu
 test("three running rows add no visible renderer or GPU cost", async () => {
 	test.skip(process.env.OMP_GUI_PERFORMANCE !== "1", "performance measurement: OMP_GUI_PERFORMANCE=1");
 	test.setTimeout(180_000);
-	const profile = await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-edge-light-"));
+	const profile = await fs.mkdtemp(path.join(os.tmpdir(), "momo-edge-light-"));
 	const [project, desktop, agent] = ["project", "desktop", "agent"].map(name => path.join(profile, name));
 	await Promise.all([project, desktop, agent].map(dir => fs.mkdir(dir as string)));
 	await fs.writeFile(

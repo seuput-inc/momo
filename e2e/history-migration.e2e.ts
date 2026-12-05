@@ -11,7 +11,7 @@ import { exitApp, launchApp } from "./harness";
 // throw ("Use `delete()` to clear values"), so the move retried on every launch
 // and the composer's ↑ history never loaded.
 test("legacy prompt history migrates once and is recalled with ↑", async () => {
-	const profile = await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-history-migration-"));
+	const profile = await fs.mkdtemp(path.join(os.tmpdir(), "momo-history-migration-"));
 	const project = path.join(profile, "project");
 	const desktop = path.join(profile, "desktop");
 	const agent = path.join(profile, "agent");

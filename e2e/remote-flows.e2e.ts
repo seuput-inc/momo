@@ -72,7 +72,7 @@ for (const language of variants(["en", "ko"] as const))
 		test(`a host's tab works on the host: terminal, files, changes, media, context (${language} ${theme})`, async () => {
 			test.setTimeout(240_000);
 			const t = (key: string, vars?: Record<string, string | number>) => translate(language, key, vars);
-			const parent = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-remote-flows-")));
+			const parent = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "momo-remote-flows-")));
 			let host: RemoteInstance | null = null;
 			let client: RemoteInstance | null = null;
 			try {
@@ -335,7 +335,7 @@ for (const language of variants(["en", "ko"] as const))
 			const hostLanguage: Language = language === "en" ? "ko" : "en";
 			const hostTheme: Theme = theme === "light" ? "dark" : "light";
 			const tb = (key: string, vars?: Record<string, string | number>) => translate(hostLanguage, key, vars);
-			const parent = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-remote-host-")));
+			const parent = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "momo-remote-host-")));
 			let host: RemoteInstance | null = null;
 			let client: RemoteInstance | null = null;
 			try {

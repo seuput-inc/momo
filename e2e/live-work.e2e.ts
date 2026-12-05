@@ -9,7 +9,7 @@ async function withLiveWorkApp(
 	body: (page: Page) => Promise<void>,
 	env: Record<string, string> = {},
 ): Promise<void> {
-	const profile = await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-steps-"));
+	const profile = await fs.mkdtemp(path.join(os.tmpdir(), "momo-steps-"));
 	const project = path.join(profile, "project");
 	const desktop = path.join(profile, "desktop");
 	const agent = path.join(profile, "agent");

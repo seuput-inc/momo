@@ -1,7 +1,7 @@
 /**
  * The Momo control host tools (contract in `src/shared/agent-control.ts`): their stock `set_host_tools`
  * definitions and the argument schemas `service.ts` parses a call with. Usage guidance for the model lives in the
- * built-in skill `resources/omp-builtin/skills/momo/SKILL.md`; each description here stays short because stock
+ * built-in skill `resources/momo-builtin/skills/momo/SKILL.md`; each description here stays short because stock
  * lists every host tool in the session's xd:// device notice.
  */
 import { z } from "zod";

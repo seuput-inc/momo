@@ -1,5 +1,5 @@
 /**
- * The check queue is managed by the workflows, not by whoever dispatches (.omp/rules/e2e-ci-windows.md › CI › The check
+ * The check queue is managed by the workflows, not by whoever dispatches (.momo/rules/e2e-ci-windows.md › CI › The check
  * queue). Three rules, each pinned where a later edit would silently lose it:
  *
  *  1. Overlapping runs cancel themselves: main has one run going and the newest waiting, any other ref its newest run.

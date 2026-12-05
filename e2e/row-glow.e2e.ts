@@ -111,7 +111,7 @@ async function expectTitlesReadable(page: Page, titles: Locator): Promise<void> 
 const WORKING_TITLES = '.omp-live-text:is([data-working="turn"], [data-working="background"])';
 
 async function launch(): Promise<{ app: ElectronApplication; page: Page; profile: string }> {
-	const profile = await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-row-glow-"));
+	const profile = await fs.mkdtemp(path.join(os.tmpdir(), "momo-row-glow-"));
 	const [project, desktop, agent] = ["project", "desktop", "agent"].map(name => path.join(profile, name));
 	await Promise.all([project, desktop, agent].map(dir => fs.mkdir(dir as string)));
 	await fs.writeFile(

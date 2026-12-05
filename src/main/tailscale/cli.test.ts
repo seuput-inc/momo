@@ -11,7 +11,7 @@ import { startTailscaleApp, TailscaleCli } from "./cli";
 import type { LocatedTailscale } from "./locate";
 import { answer, defaultTailscaleScenario, fakeTailscaleCli } from "./test-fake-tailscale";
 
-const dir = mkdtempSync(join(tmpdir(), "omp-gui-tailscale-cli-"));
+const dir = mkdtempSync(join(tmpdir(), "momo-tailscale-cli-"));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
 
 let scripts = 0;

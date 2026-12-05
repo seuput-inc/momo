@@ -36,7 +36,7 @@ test.afterEach(async () => {
 });
 
 async function launch(language: Language, theme: Theme, size: { width: number; height: number }): Promise<Page> {
-	profile = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-model-picker-")));
+	profile = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "momo-model-picker-")));
 	const project = path.join(profile, "project");
 	const desktop = path.join(profile, "desktop");
 	const agent = path.join(profile, "agent");

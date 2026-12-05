@@ -1156,7 +1156,7 @@ describe("lookups are no failure", () => {
 
 describe("a failed chain retried with its steps from the failing one on", () => {
 	const failedAdd = op(
-		"cd /repo && git add src .omp/rules && git commit -qm 'feat: x' && git push -q origin main",
+		"cd /repo && git add src .momo/rules && git commit -qm 'feat: x' && git push -q origin main",
 		1,
 		'hint: Use -f if you really want to add them.\nhint: Disable this message with "git config set advice.addIgnoredFile false"',
 	);

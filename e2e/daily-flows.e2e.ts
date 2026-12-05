@@ -74,7 +74,7 @@ interface FlowAProfile {
 }
 
 async function flowAProfile(): Promise<FlowAProfile> {
-	const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-daily-a-")));
+	const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "momo-daily-a-")));
 	const project = path.join(root, "project");
 	const desktop = path.join(root, "desktop");
 	const agent = path.join(root, "agent");
@@ -505,7 +505,7 @@ async function flowCStatus(page: Page, deviceId: string): Promise<string | undef
 
 test("daily flow c: a host's question survives a cut link, is answered on the device, and the device deletes the session", async () => {
 	test.setTimeout(300_000);
-	const parent = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-daily-c-")));
+	const parent = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "momo-daily-c-")));
 	const hostPort = await freePort();
 	const proxy = await linkProxy(hostPort);
 	let host: RemoteInstance | null = null;

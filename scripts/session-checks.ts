@@ -1,6 +1,6 @@
 /**
  * How much of the sessions' time went to checks and tests, read from stock omp's session journals: the measurement
- * behind `scripts/changed-tests.ts`, `.omp/rules/waste-guards.md` › "Measured and not guarded" and the `checks` part
+ * behind `scripts/changed-tests.ts`, `.momo/rules/waste-guards.md` › "Measured and not guarded" and the `checks` part
  * of the Pace line. Counts, durations, command lines and test runners' output only; never a person's message.
  *
  *   bun scripts/session-checks.ts [--days N] [--failures] [--json <file>]

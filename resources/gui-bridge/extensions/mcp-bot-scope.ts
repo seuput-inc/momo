@@ -70,7 +70,7 @@ export function seedBotMcpScope(raw: string | undefined): void {
 /**
  * Momo's own MCP servers, mounted from the extension roots Momo hands every session (`-e`), not host servers the
  * person configured: memory through Momo's MCP hub (the core's `aimemory/service/root.rs` `ROOT_SERVER`) and computer
- * use (`resources/omp-builtin/agent-desktop/.mcp.json`). Their own switches govern them; a bot's scope never drops
+ * use (`resources/momo-builtin/agent-desktop/.mcp.json`). Their own switches govern them; a bot's scope never drops
  * them (the memory proxy's boundary stays the hub's).
  */
 export const MOMO_OWN_MCP_SERVERS: readonly string[] = ["momo-memory", "agent-desktop"];

@@ -21,7 +21,7 @@ async function tempArchives(): Promise<string[]> {
 
 test("the session row menu saves a diagnostic bundle, anonymized with Alt", async () => {
 	test.setTimeout(180_000);
-	const profile = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-bundle-")));
+	const profile = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "momo-bundle-")));
 	const [project, desktop, agent] = ["project", "desktop", "agent"].map(name => path.join(profile, name));
 	await Promise.all([project, desktop, agent].map(dir => fs.mkdir(dir as string)));
 	await fs.writeFile(

@@ -93,7 +93,7 @@ interface LaunchOptions {
 }
 
 async function launch(name: string, prefs: Record<string, unknown>, options: LaunchOptions = {}): Promise<Launched> {
-	const root = options.reuse ?? (await fs.mkdtemp(path.join(os.tmpdir(), `omp-gui-setup-${name}-`)));
+	const root = options.reuse ?? (await fs.mkdtemp(path.join(os.tmpdir(), `momo-setup-${name}-`)));
 	const project = path.join(root, "project");
 	const desktop = path.join(root, "desktop");
 	const agent = path.join(root, "agent");

@@ -1,5 +1,5 @@
 /**
- * Background bash jobs that outlive their omp and Momo (rules: `.omp/rules/interrupted-work.md` › Background jobs
+ * Background bash jobs that outlive their omp and Momo (rules: `.momo/rules/interrupted-work.md` › Background jobs
  * survive a relaunch). Dependency-free: main imports `KEEP_CLI_ENV`.
  */
 

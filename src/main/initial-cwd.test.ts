@@ -15,7 +15,7 @@ import { startupCwd } from "./initial-cwd";
 let dir: string;
 
 beforeAll(async () => {
-	dir = await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-initial-cwd-"));
+	dir = await fs.mkdtemp(path.join(os.tmpdir(), "momo-initial-cwd-"));
 });
 
 afterEach(() => vi.unstubAllEnvs());

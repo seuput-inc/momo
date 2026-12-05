@@ -17,7 +17,7 @@ let profile: string;
 let errors: string[];
 
 test.beforeEach(async () => {
-	profile = await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-agent-close-core-"));
+	profile = await fs.mkdtemp(path.join(os.tmpdir(), "momo-agent-close-core-"));
 	const project = path.join(profile, "project");
 	const desktop = path.join(profile, "desktop");
 	const agent = path.join(profile, "agent");

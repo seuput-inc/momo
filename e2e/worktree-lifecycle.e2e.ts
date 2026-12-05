@@ -29,7 +29,7 @@ const exists = (file: string) =>
 	);
 
 async function launch(policy: string, language: "en" | "ko" = "en"): Promise<void> {
-	profile = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-wt-lifecycle-")));
+	profile = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "momo-wt-lifecycle-")));
 	project = path.join(profile, "project");
 	// Stock's own worktree folder, an older Momo's: `~/.omp/wt` of the app's Momo home.
 	worktreeRoot = path.join(profile, ".omp", "wt");

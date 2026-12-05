@@ -55,7 +55,7 @@ test("@smoke macOS: the packaged app's first launch stages the shipped ai-memory
 	);
 	test.setTimeout(330_000);
 	const info = test.info();
-	const profile = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-packaged-ai-memory-")));
+	const profile = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "momo-packaged-ai-memory-")));
 	const home = path.join(profile, "home");
 	const userData = path.join(profile, "desktop");
 	const agent = path.join(profile, "agent");

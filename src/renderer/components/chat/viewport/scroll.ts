@@ -1,5 +1,5 @@
 /**
- * How the transcript's viewport follows its tail and holds the reader's place (rows 120, 121): the live edge, the gesture rule that alone may leave or rejoin it, the scroll writes the virtualizer must hear of, the compensation of rows measured above the view, and overscan mounted over frames. `.omp/rules/multi-viewer-web.md` › A fling through the transcript.
+ * How the transcript's viewport follows its tail and holds the reader's place (rows 120, 121): the live edge, the gesture rule that alone may leave or rejoin it, the scroll writes the virtualizer must hear of, the compensation of rows measured above the view, and overscan mounted over frames. `.momo/rules/multi-viewer-web.md` › A fling through the transcript.
  */
 import { elementScroll, type VirtualItem, type Virtualizer } from "@tanstack/react-virtual";
 

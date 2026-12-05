@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import config from "../resources/omp-builtin/ponytail/ponytail-config.json" with { type: "json" };
+import config from "../resources/momo-builtin/ponytail/ponytail-config.json" with { type: "json" };
 import { withoutGitSelectors } from "../src/shared/git-env";
 
 const SKILLS = ["ponytail", "ponytail-audit", "ponytail-debt", "ponytail-gain", "ponytail-help", "ponytail-review"];
@@ -52,7 +52,7 @@ export function syncPonytail(
 	const license = blob("LICENSE");
 	assertMitLicense(license, "Ponytail");
 	const files = new Map([["LICENSE", license], ...skills.map(file => [file, blob(file)] as const)]);
-	const pack = join(root, "resources/omp-builtin/ponytail");
+	const pack = join(root, "resources/momo-builtin/ponytail");
 	const hashes: Record<string, string> = {};
 	for (const [file, bytes] of files) {
 		const dest = file === "LICENSE" ? join(root, "LICENSES/MIT-ponytail.txt") : join(pack, file);

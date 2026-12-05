@@ -25,7 +25,7 @@ const FIRST_LOADED_TURN = 216;
 
 test("a phone's flicks up a long session bring the messages before its newest page", async () => {
 	test.setTimeout(240_000);
-	const parent = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-phone-older-history-")));
+	const parent = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "momo-phone-older-history-")));
 	let app: RemoteInstance | undefined;
 	let proxy: ServeProxy | undefined;
 	let browser: Browser | undefined;

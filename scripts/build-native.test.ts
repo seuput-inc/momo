@@ -25,7 +25,7 @@ it("reuses the native release build for integration-test and shell changes, not 
 			"resources/gui-bridge/turn-scope-policy.json",
 			"resources/gui-bridge/worker-contract.json",
 			"src/shared/omp-minimum.json",
-			"resources/omp-builtin/skills/momo/references/cli.md",
+			"resources/momo-builtin/skills/momo/references/cli.md",
 			".cargo/config.toml",
 			"native/momo/Cargo.toml",
 			"native/momo/Cargo.lock",
@@ -60,7 +60,7 @@ it("refuses a link in the built-in skills, which would embed a file from elsewhe
 	const root = fs.mkdtempSync(path.join(os.tmpdir(), "native-build-skills-"));
 	const outside = fs.mkdtempSync(path.join(os.tmpdir(), "native-build-outside-"));
 	try {
-		const skills = path.join(root, "resources/omp-builtin/skills");
+		const skills = path.join(root, "resources/momo-builtin/skills");
 		fs.mkdirSync(path.join(skills, "momo"), { recursive: true });
 		fs.mkdirSync(path.join(root, "native/momo"), { recursive: true });
 		for (const name of [
@@ -84,18 +84,18 @@ it("refuses a link in the built-in skills, which would embed a file from elsewhe
 		expect(() => sourceSha256(root)).toThrow(/skills\/elsewhere is a symbolic link/);
 		fs.rmSync(path.join(skills, "elsewhere"));
 		// The skills folder itself, or a folder above it, linked out of the checkout.
-		const real = path.join(root, "resources/omp-builtin/real-skills");
+		const real = path.join(root, "resources/momo-builtin/real-skills");
 		fs.renameSync(skills, real);
 		fs.mkdirSync(path.join(outside, "momo"), { recursive: true });
 		fs.writeFileSync(path.join(outside, "momo/SKILL.md"), "secret");
 		fs.symlinkSync(outside, skills, "junction");
-		expect(() => sourceSha256(root)).toThrow(/omp-builtin\/skills is a symbolic link/);
+		expect(() => sourceSha256(root)).toThrow(/momo-builtin\/skills is a symbolic link/);
 		fs.rmSync(skills);
-		const builtin = path.join(root, "resources/omp-builtin");
+		const builtin = path.join(root, "resources/momo-builtin");
 		fs.renameSync(builtin, path.join(root, "resources/real-builtin"));
 		fs.mkdirSync(path.join(outside, "skills"), { recursive: true });
 		fs.symlinkSync(outside, builtin, "junction");
-		expect(() => sourceSha256(root)).toThrow(/resources\/omp-builtin is a symbolic link/);
+		expect(() => sourceSha256(root)).toThrow(/resources\/momo-builtin is a symbolic link/);
 		fs.rmSync(builtin);
 		fs.renameSync(path.join(root, "resources/real-builtin"), builtin);
 		fs.renameSync(real, skills);
@@ -121,7 +121,7 @@ it("refuses to stage either binary if Cargo reports a source outside the fingerp
 	try {
 		fs.mkdirSync(target, { recursive: true });
 		fs.mkdirSync(path.join(workspace, "crates/shared/src"), { recursive: true });
-		const skills = path.join(root, "resources/omp-builtin/skills");
+		const skills = path.join(root, "resources/momo-builtin/skills");
 		fs.mkdirSync(path.join(skills, "momo"), { recursive: true });
 		fs.writeFileSync(path.join(skills, "momo/SKILL.md"), "skill");
 		fs.mkdirSync(path.join(workspace, "crates/cli/tests"), { recursive: true });

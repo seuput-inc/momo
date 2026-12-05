@@ -13,7 +13,7 @@ import { type ElectronApplication, expect, type Page, test } from "@playwright/t
 import { exitApp, launchApp, readRecords } from "./harness";
 
 async function launchStalled(stalls: number): Promise<{ app: ElectronApplication; log: string }> {
-	const profile = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-migrate-stall-")));
+	const profile = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "momo-migrate-stall-")));
 	const [project, desktop, agent] = ["project", "desktop", "agent"].map(name => path.join(profile, name));
 	await Promise.all([fs.mkdir(project), fs.mkdir(desktop), fs.mkdir(agent)]);
 	await fs.writeFile(path.join(desktop, "prefs.json"), JSON.stringify({ language: "en", firstRunComplete: true }));

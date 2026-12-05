@@ -79,7 +79,7 @@ function readSurfaces(page: Page, sessionPath: string, tabId: string): Promise<S
 
 test("the title bar, the window title, the pane header and the Work tree say what the sidebar row says", async () => {
 	test.setTimeout(240_000);
-	const profile = await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-surfaces-"));
+	const profile = await fs.mkdtemp(path.join(os.tmpdir(), "momo-surfaces-"));
 	const [project, desktop, agent] = ["project", "desktop", "agent"].map(name => path.join(profile, name)) as [
 		string,
 		string,

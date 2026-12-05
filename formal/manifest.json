@@ -33,7 +33,7 @@
 				"src/renderer/web/resync-page.ts#resyncPage"
 			],
 			"syncCommit": "9a2fa9ce01622b6b931b6766aedcce5d53590570",
-			"verifySkill": ".omp/skills/shell-stream-recovery-verify/SKILL.md"
+			"verifySkill": ".momo/skills/shell-stream-recovery-verify/SKILL.md"
 		},
 		{
 			"id": "shell-exit-receipt",
@@ -94,7 +94,7 @@
 				"src/main/ipc.ts"
 			],
 			"syncCommit": "f49f9994414de5aced7373c428b80017468d15aa",
-			"verifySkill": ".omp/skills/turn-resume-verify/SKILL.md"
+			"verifySkill": ".momo/skills/turn-resume-verify/SKILL.md"
 		},
 		{
 			"id": "session-listing",
@@ -141,7 +141,7 @@
 				"src/main/session-index.ts:87"
 			],
 			"syncCommit": "d794ee70cefd06343b72cd22e72c0c40a188b58f",
-			"verifySkill": ".omp/skills/session-listing-verify/SKILL.md"
+			"verifySkill": ".momo/skills/session-listing-verify/SKILL.md"
 		},
 		{
 			"id": "web-close-reports",
@@ -166,7 +166,7 @@
 				"src/main/agent-control/host.ts:1240-1247"
 			],
 			"syncCommit": "c08ca9e738baf8368a91a765938e9cda118dfca0",
-			"verifySkill": ".omp/skills/web-close-reports-verify/SKILL.md"
+			"verifySkill": ".momo/skills/web-close-reports-verify/SKILL.md"
 		},
 		{
 			"id": "tab-session",
@@ -181,7 +181,7 @@
 				"native/momo/crates/core/src/sidecar/lane.rs"
 			],
 			"syncCommit": "d0e83f711ce8443cce494bd736fa26b980403f5c",
-			"verifySkill": ".omp/skills/tab-session-verify/SKILL.md"
+			"verifySkill": ".momo/skills/tab-session-verify/SKILL.md"
 		},
 		{
 			"id": "checkout-claims",
@@ -200,7 +200,7 @@
 				"src/main/checkout-peers.ts#CheckoutPeerCoordinator.#send"
 			],
 			"syncCommit": "190195f97c928a6a52653d897ed45987f1d639fc",
-			"verifySkill": ".omp/skills/checkout-claims-verify/SKILL.md"
+			"verifySkill": ".momo/skills/checkout-claims-verify/SKILL.md"
 		},
 		{
 			"id": "repo-lock-core",
@@ -231,7 +231,7 @@
 				"native/momo/crates/core/src/git/read.rs#blocking"
 			],
 			"syncCommit": "668a27eeb5c3b5dad5077c1ef1d74c0ad1c911c4",
-			"verifySkill": ".omp/skills/repo-lock-core-verify/SKILL.md"
+			"verifySkill": ".momo/skills/repo-lock-core-verify/SKILL.md"
 		},
 		{
 			"id": "session-processes",
@@ -246,7 +246,7 @@
 				"native/momo/crates/core/src/sidecar/lane.rs"
 			],
 			"syncCommit": "2b09c3dfbdf583027dbb69fc9693e3c0e82b27b5",
-			"verifySkill": ".omp/skills/session-processes-verify/SKILL.md"
+			"verifySkill": ".momo/skills/session-processes-verify/SKILL.md"
 		},
 		{
 			"id": "stock-lane",
@@ -260,7 +260,7 @@
 				"native/momo/crates/core/src/stock/mod.rs"
 			],
 			"syncCommit": "abc106eacae6ff1553decb6db9a74add55ba5ea2",
-			"verifySkill": ".omp/skills/stock-lane-verify/SKILL.md"
+			"verifySkill": ".momo/skills/stock-lane-verify/SKILL.md"
 		},
 		{
 			"id": "tab-list-status",

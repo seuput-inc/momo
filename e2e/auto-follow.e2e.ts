@@ -15,7 +15,7 @@ const LIVE_EDGE_PX = 200;
 const SETTLED_EDGE_PX = 24;
 
 async function withFollowApp(body: (app: ElectronApplication, page: Page) => Promise<void>): Promise<void> {
-	const profile = await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-follow-"));
+	const profile = await fs.mkdtemp(path.join(os.tmpdir(), "momo-follow-"));
 	const desktop = path.join(profile, "desktop"),
 		agent = path.join(profile, "agent"),
 		project = path.join(profile, "project");

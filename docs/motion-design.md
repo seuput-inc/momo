@@ -2,7 +2,7 @@
 
 How Momo moves, why it moves that way, and the rules that keep it so. One motion scale (`src/renderer/styles/tokens.css`), one set of CSS utilities (`src/renderer/styles/global.css`, sheets in `mobile.css`), one script side (`src/renderer/lib/motion.ts` and the hooks built on it). The rules are tests, not prose: `src/renderer/styles/motion-system.test.ts`.
 
-The owner's decisions this system keeps (each pinned by its own tests; see `.omp/rules/composer.md` › Working cue, `.omp/rules/no-loading-screens.md`, `.omp/rules/work-board.md`):
+The owner's decisions this system keeps (each pinned by its own tests; see `.momo/rules/composer.md` › Working cue, `.momo/rules/no-loading-screens.md`, `.momo/rules/work-board.md`):
 
 - Working state is a light over content already on screen: no border light, no comet. Background work is the same light at lower contrast.
 - No loading shimmer and no skeleton sweep; a spinner turns only for work happening.

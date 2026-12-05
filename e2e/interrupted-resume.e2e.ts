@@ -48,7 +48,7 @@ interface Profile {
 }
 
 async function makeProfile(language: Language, theme: Theme): Promise<Profile> {
-	const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-resume-")));
+	const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "momo-resume-")));
 	const project = path.join(root, "project");
 	const desktop = path.join(root, "desktop");
 	const agent = path.join(root, "agent");

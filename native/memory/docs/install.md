@@ -3891,7 +3891,7 @@ the regular Docker path.
 
 ## Keeping ai-memory up to date
 
-Momo's build has no `upgrade` command and fetches nothing from upstream: it is updated only with Momo releases (see `.omp/rules/memory.md`).
+Momo's build has no `upgrade` command and fetches nothing from upstream: it is updated only with Momo releases (see `.momo/rules/memory.md`).
 
 ## See also
 

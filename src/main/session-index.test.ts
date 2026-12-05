@@ -21,7 +21,7 @@ const indexes: SessionIndex[] = [];
 const previousAgent = process.env.PI_CODING_AGENT_DIR;
 
 async function makeIndex(): Promise<{ index: SessionIndex; dir: string }> {
-	const agent = await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-session-index-"));
+	const agent = await fs.mkdtemp(path.join(os.tmpdir(), "momo-session-index-"));
 	tempDirs.push(agent);
 	await fs.chmod(agent, 0o700);
 	const realAgent = path.join(os.homedir(), ".omp", "agent");
@@ -523,7 +523,7 @@ describe("SessionIndex watcher", () => {
 	const ANYTHING = "(anything)";
 
 	async function sessionsRoot(): Promise<string> {
-		const dir = await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-session-watch-"));
+		const dir = await fs.mkdtemp(path.join(os.tmpdir(), "momo-session-watch-"));
 		tempDirs.push(dir);
 		return dir;
 	}

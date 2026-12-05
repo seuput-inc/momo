@@ -14,7 +14,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 const SKILL =
 	process.env.FORMAL_SKILL_DIR ??
-	path.join(__dirname, "../../../resources/omp-builtin/formal/skills/momo-formal-verify");
+	path.join(__dirname, "../../../resources/momo-builtin/formal/skills/momo-formal-verify");
 const REAL = process.env.OMP_GUI_REAL_FORMAL === "1";
 const CACHE = process.env.MOMO_FORMAL_CACHE ?? path.join(os.tmpdir(), "formal-cache");
 const EXE = process.platform === "win32" ? ".exe" : "";

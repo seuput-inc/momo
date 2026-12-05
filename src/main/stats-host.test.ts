@@ -27,7 +27,7 @@ async function fakePackage(root: string, name: string, exports: Record<string, s
 }
 
 it("exits when stdin closes while stock's server never finishes starting", async () => {
-	const root = await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-stats-host-hang-"));
+	const root = await fs.mkdtemp(path.join(os.tmpdir(), "momo-stats-host-hang-"));
 	tempDirs.push(root);
 	await fs.writeFile(path.join(root, "package.json"), JSON.stringify({ name: "fake-agent" }));
 	const started = path.join(root, "started");

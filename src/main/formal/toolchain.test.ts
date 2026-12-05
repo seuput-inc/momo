@@ -13,21 +13,21 @@ import { afterAll, describe, expect, it } from "vitest";
 import {
 	cacheRoot,
 	platformKey,
-} from "../../../resources/omp-builtin/formal/skills/momo-formal-verify/scripts/lib/cache";
-import { Unavailable } from "../../../resources/omp-builtin/formal/skills/momo-formal-verify/scripts/lib/proc";
+} from "../../../resources/momo-builtin/formal/skills/momo-formal-verify/scripts/lib/cache";
+import { Unavailable } from "../../../resources/momo-builtin/formal/skills/momo-formal-verify/scripts/lib/proc";
 import {
 	parseJavaMajor,
 	tlaStatus,
-} from "../../../resources/omp-builtin/formal/skills/momo-formal-verify/scripts/lib/tla-env";
+} from "../../../resources/momo-builtin/formal/skills/momo-formal-verify/scripts/lib/tla-env";
 import {
 	DEFAULT_TOOLCHAIN_FILE,
 	download,
 	loadToolchain,
 	parseToolchain,
-} from "../../../resources/omp-builtin/formal/skills/momo-formal-verify/scripts/lib/toolchain";
+} from "../../../resources/momo-builtin/formal/skills/momo-formal-verify/scripts/lib/toolchain";
 import { inBun } from "./in-bun";
 
-const SKILL = path.join(__dirname, "../../../resources/omp-builtin/formal/skills/momo-formal-verify");
+const SKILL = path.join(__dirname, "../../../resources/momo-builtin/formal/skills/momo-formal-verify");
 const temp = fs.mkdtempSync(path.join(os.tmpdir(), "formal-toolchain-"));
 afterAll(() => fs.rmSync(temp, { recursive: true, force: true }));
 

@@ -19,7 +19,7 @@ The definitions are the lines between the `\* FROZEN PROPERTIES` and `\* END FRO
 - Kind: invariant
 - Statement: `KeepsSession == (proc = "booting" /\ shown # NoS /\ shown \in written) => onOmp = shown`
 - Meaning: every spawn of a tab whose session stock has written opens that session.
-- Source: `.omp/rules/interrupted-work.md` ("One conversation stays one session across a relaunch"); a10eb6877.
+- Source: `.momo/rules/interrupted-work.md` ("One conversation stays one session across a relaunch"); a10eb6877.
 - Level: protocol
 - Config: `MC.cfg`, `MC_keeps.cfg`, `MC_old.cfg` (must fail: the code before a10eb6877)
 - Result: holds (violated by the code before a10eb6877)

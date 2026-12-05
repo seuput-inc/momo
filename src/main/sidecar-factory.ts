@@ -53,7 +53,7 @@ export interface LocalSidecarDeps {
 	bridgeDir: string;
 	wslProfile?: string;
 	wslProjectRoot?: (cwd: string) => string | undefined;
-	/** Momo's own extension root (`resources/omp-builtin`). */
+	/** Momo's own extension root (`resources/momo-builtin`). */
 	builtinDir: string;
 	/** User data directory (`<userData>/builtin-skill-packs/` for auto-updated built-in skill packs). */
 	userDataDir?: string;
@@ -534,9 +534,9 @@ export function localSidecarFactory(deps: LocalSidecarDeps): LocalSidecarFactory
 				const pstack = deps.pstackPref && pstackEnabled(deps.pstackPref()) ? ["-e", pstackRoot] : [];
 				const eccRoot = resolveBuiltinPackDir(deps.builtinDir, deps.userDataDir, "ecc");
 				const ecc = deps.eccPref && eccEnabled(deps.eccPref()) ? ["-e", eccRoot] : [];
-				// The formal-verification skill (resources/omp-builtin/formal): no switch, every spawn, skill only.
+				// The formal-verification skill (resources/momo-builtin/formal): no switch, every spawn, skill only.
 				const formal = ["-e", join(deps.builtinDir, "formal")];
-				// Jakub Krehel's interface skills (resources/omp-builtin/interfaces): no switch, every spawn, skills only.
+				// Jakub Krehel's interface skills (resources/momo-builtin/interfaces): no switch, every spawn, skills only.
 				const interfaces = ["-e", resolveBuiltinPackDir(deps.builtinDir, deps.userDataDir, "interfaces")];
 				const matt = ["-e", resolveBuiltinPackDir(deps.builtinDir, deps.userDataDir, "matt")];
 				const ponytailDir = resolveBuiltinPackDir(deps.builtinDir, deps.userDataDir, "ponytail");

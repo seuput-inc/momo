@@ -54,7 +54,7 @@ async function answeredSession(page: Page, cwd: string, prompt: string): Promise
 
 test("a session handed to a paired computer lives and runs there only", async () => {
 	test.setTimeout(300_000);
-	const parent = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-handoff-")));
+	const parent = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "momo-handoff-")));
 	let host: RemoteInstance | undefined;
 	let client: RemoteInstance | undefined;
 	try {

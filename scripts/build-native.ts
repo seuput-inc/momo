@@ -94,7 +94,7 @@ function sourceFiles(root: string): string[] {
 	walk("native/momo");
 	// The `momo` CLI embeds the built-in skills (`momo skills get`, crates/cli/build.rs): the checkout's own folder (no
 	// link from the checkout down to it, and inside it), then only real files in it.
-	const skills = "resources/omp-builtin/skills";
+	const skills = "resources/momo-builtin/skills";
 	let prefix = "";
 	for (const part of skills.split("/")) {
 		prefix = prefix ? `${prefix}/${part}` : part;

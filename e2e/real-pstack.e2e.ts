@@ -15,7 +15,7 @@ import { field, realOmpProfile, spentIn } from "./real-omp";
 const RESULT_FILE = "/tmp/real-pstack.json";
 const PLAYBOOK = path.resolve(
 	import.meta.dirname,
-	"../resources/omp-builtin/pstack/skills/poteto-mode/playbooks/bug-fix.md",
+	"../resources/momo-builtin/pstack/skills/poteto-mode/playbooks/bug-fix.md",
 );
 const results: Record<string, unknown>[] = [];
 

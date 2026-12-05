@@ -67,7 +67,7 @@ async function askForm(b: Page): Promise<void> {
 
 test("an A2UI form is answered from the chat card, skipped from the dock, answered from the phone and by an older client's text", async () => {
 	test.setTimeout(300_000);
-	const parent = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-a2ui-")));
+	const parent = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "momo-a2ui-")));
 	let host: RemoteInstance | undefined;
 	let client: RemoteInstance | undefined;
 	let proxy: ServeProxy | undefined;

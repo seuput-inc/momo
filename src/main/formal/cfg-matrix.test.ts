@@ -2,9 +2,12 @@ import { describe, expect, it } from "vitest";
 import {
 	overrideConstants,
 	parseCfg,
-} from "../../../resources/omp-builtin/formal/skills/momo-formal-verify/scripts/lib/cfg";
-import { judge, parseMatrix } from "../../../resources/omp-builtin/formal/skills/momo-formal-verify/scripts/lib/matrix";
-import type { TlcResult } from "../../../resources/omp-builtin/formal/skills/momo-formal-verify/scripts/lib/tlc-parse";
+} from "../../../resources/momo-builtin/formal/skills/momo-formal-verify/scripts/lib/cfg";
+import {
+	judge,
+	parseMatrix,
+} from "../../../resources/momo-builtin/formal/skills/momo-formal-verify/scripts/lib/matrix";
+import type { TlcResult } from "../../../resources/momo-builtin/formal/skills/momo-formal-verify/scripts/lib/tlc-parse";
 
 const CFG = `\\* a comment
 CONSTANTS

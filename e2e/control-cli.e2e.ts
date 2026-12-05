@@ -22,7 +22,7 @@ let desktop: string;
 let project: string;
 
 test.beforeEach(async () => {
-	profile = await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-cli-"));
+	profile = await fs.mkdtemp(path.join(os.tmpdir(), "momo-cli-"));
 	project = path.join(profile, "project");
 	desktop = path.join(profile, "desktop");
 	const agent = path.join(profile, "agent");

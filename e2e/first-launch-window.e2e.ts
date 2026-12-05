@@ -311,7 +311,7 @@ async function withPackagedApp(
 	const override = process.env.OMP_GUI_E2E_EXE;
 	const unpacked = path.resolve("dist/win-unpacked/Momo.exe");
 	const executable = override || (existsSync(unpacked) ? unpacked : null);
-	const profile = await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-first-launch-"));
+	const profile = await fs.mkdtemp(path.join(os.tmpdir(), "momo-first-launch-"));
 	const userData = path.join(profile, "desktop");
 	const agent = path.join(profile, "agent");
 	await Promise.all([fs.mkdir(userData), fs.mkdir(agent)]);

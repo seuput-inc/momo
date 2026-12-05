@@ -26,7 +26,7 @@ let host: RemoteInstance | undefined;
 let client: RemoteInstance | undefined;
 
 test.beforeEach(async () => {
-	parent = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-agent-remote-")));
+	parent = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "momo-agent-remote-")));
 });
 
 test.afterEach(async () => {

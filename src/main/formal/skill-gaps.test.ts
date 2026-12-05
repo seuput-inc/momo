@@ -11,53 +11,53 @@ import { afterAll, describe, expect, it } from "vitest";
 import {
 	isolateProperties,
 	parseCfg,
-} from "../../../resources/omp-builtin/formal/skills/momo-formal-verify/scripts/lib/cfg";
+} from "../../../resources/momo-builtin/formal/skills/momo-formal-verify/scripts/lib/cfg";
 import {
 	formatTag,
 	indexDefinitions,
 	tagsFor,
-} from "../../../resources/omp-builtin/formal/skills/momo-formal-verify/scripts/lib/code-tags";
+} from "../../../resources/momo-builtin/formal/skills/momo-formal-verify/scripts/lib/code-tags";
 import {
 	findSymbolSpans,
 	parseCover,
 	parseHunks,
 	rangeChanges,
-} from "../../../resources/omp-builtin/formal/skills/momo-formal-verify/scripts/lib/covers";
+} from "../../../resources/momo-builtin/formal/skills/momo-formal-verify/scripts/lib/covers";
 import {
 	checkDrift,
 	hasUncommitted,
 	stampDigest,
-} from "../../../resources/omp-builtin/formal/skills/momo-formal-verify/scripts/lib/drift";
+} from "../../../resources/momo-builtin/formal/skills/momo-formal-verify/scripts/lib/drift";
 import {
 	concernDocuments,
 	normalizeFindings,
 	toFindingsTrace,
-} from "../../../resources/omp-builtin/formal/skills/momo-formal-verify/scripts/lib/findings";
+} from "../../../resources/momo-builtin/formal/skills/momo-formal-verify/scripts/lib/findings";
 import {
 	parseManifest,
 	tierOf,
-} from "../../../resources/omp-builtin/formal/skills/momo-formal-verify/scripts/lib/manifest";
+} from "../../../resources/momo-builtin/formal/skills/momo-formal-verify/scripts/lib/manifest";
 import {
 	type Checker,
 	mutationExitCode,
 	parseMutations,
 	runMutations,
-} from "../../../resources/omp-builtin/formal/skills/momo-formal-verify/scripts/lib/mutate-core";
-import { validate } from "../../../resources/omp-builtin/formal/skills/momo-formal-verify/scripts/lib/schema";
+} from "../../../resources/momo-builtin/formal/skills/momo-formal-verify/scripts/lib/mutate-core";
+import { validate } from "../../../resources/momo-builtin/formal/skills/momo-formal-verify/scripts/lib/schema";
 import {
 	parseTlcOutput,
 	reduceTrace,
-} from "../../../resources/omp-builtin/formal/skills/momo-formal-verify/scripts/lib/tlc-parse";
+} from "../../../resources/momo-builtin/formal/skills/momo-formal-verify/scripts/lib/tlc-parse";
 import {
 	DEFAULT_TIMEOUT_SEC,
 	timeoutMsFor,
-} from "../../../resources/omp-builtin/formal/skills/momo-formal-verify/scripts/tlc";
+} from "../../../resources/momo-builtin/formal/skills/momo-formal-verify/scripts/tlc";
 import {
 	type ModelResult,
 	stampModels,
-} from "../../../resources/omp-builtin/formal/skills/momo-formal-verify/scripts/verify-all";
+} from "../../../resources/momo-builtin/formal/skills/momo-formal-verify/scripts/verify-all";
 
-const SKILL = path.join(__dirname, "../../../resources/omp-builtin/formal/skills/momo-formal-verify");
+const SKILL = path.join(__dirname, "../../../resources/momo-builtin/formal/skills/momo-formal-verify");
 const schema = JSON.parse(fs.readFileSync(path.join(SKILL, "assets/findings.schema.json"), "utf8"));
 const example = JSON.parse(fs.readFileSync(path.join(SKILL, "assets/templates/findings.example.json"), "utf8"));
 const fixture = (name: string): string => fs.readFileSync(path.join(__dirname, "fixtures", name), "utf8");

@@ -15,9 +15,9 @@ import {
 	mutationExitCode,
 	parseMutations,
 	runMutations,
-} from "../../../resources/omp-builtin/formal/skills/momo-formal-verify/scripts/lib/mutate-core";
+} from "../../../resources/momo-builtin/formal/skills/momo-formal-verify/scripts/lib/mutate-core";
 
-const SKILL = path.join(__dirname, "../../../resources/omp-builtin/formal/skills/momo-formal-verify");
+const SKILL = path.join(__dirname, "../../../resources/momo-builtin/formal/skills/momo-formal-verify");
 const temp = fs.mkdtempSync(path.join(os.tmpdir(), "formal-mutate-"));
 afterAll(() => fs.rmSync(temp, { recursive: true, force: true }));
 

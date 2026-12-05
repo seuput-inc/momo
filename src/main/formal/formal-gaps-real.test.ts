@@ -8,9 +8,9 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
-import { validate } from "../../../resources/omp-builtin/formal/skills/momo-formal-verify/scripts/lib/schema";
+import { validate } from "../../../resources/momo-builtin/formal/skills/momo-formal-verify/scripts/lib/schema";
 
-const SKILL = path.join(__dirname, "../../../resources/omp-builtin/formal/skills/momo-formal-verify");
+const SKILL = path.join(__dirname, "../../../resources/momo-builtin/formal/skills/momo-formal-verify");
 const REAL = process.env.OMP_GUI_REAL_FORMAL === "1";
 const temp = fs.mkdtempSync(path.join(os.tmpdir(), "formal-gaps-real-"));
 afterAll(() => fs.rmSync(temp, { recursive: true, force: true }));

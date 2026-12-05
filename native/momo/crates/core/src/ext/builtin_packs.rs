@@ -1,4 +1,4 @@
-//! Momo's built-in default skill packs (`resources/omp-builtin/builtin-packs.json`): canonical discovery,
+//! Momo's built-in default skill packs (`resources/momo-builtin/builtin-packs.json`): canonical discovery,
 //! manifest verification, update eligibility, and atomic installation into `<userData>/builtin-skill-packs/<id>/`.
 //!
 //! Policy (#63): Momo's own built-in default skill packs are kept up to date automatically (no AI review gate
@@ -28,7 +28,7 @@ pub const MANAGED_DIR_NAME: &str = "builtin-skill-packs";
 /// Canonical manifest inside `<builtinDir>`.
 pub const REGISTRY_FILE: &str = "builtin-packs.json";
 /// Where `<builtinDir>` lives in the source repository the packs update from.
-pub const REPO_BUILTIN_DIR: &str = "resources/omp-builtin";
+pub const REPO_BUILTIN_DIR: &str = "resources/momo-builtin";
 /// Metadata written beside a managed pack so an app upgrade whose bundled commit moved supersedes it cleanly.
 const META_FILE: &str = ".momo-pack-meta.json";
 /// `<managed>/.stage-<id>.<unique>`: an install being written. Pack ids never contain `.`.
@@ -63,7 +63,7 @@ pub struct RegistryEntry {
     pub manifest: String,
     pub repo: String,
     /// Manifest entries kept outside the pack folder in the repository (`"LICENSE"` →
-    /// `"LICENSES/MIT-<id>.txt"`); every other entry lives at `resources/omp-builtin/<id>/<entry>`.
+    /// `"LICENSES/MIT-<id>.txt"`); every other entry lives at `resources/momo-builtin/<id>/<entry>`.
     #[serde(default)]
     pub repo_files: BTreeMap<String, String>,
 }

@@ -1,5 +1,5 @@
 /**
- * The agent-desktop root (`resources/omp-builtin/agent-desktop/.mcp.json`) against the installed omp's real MCP
+ * The agent-desktop root (`resources/momo-builtin/agent-desktop/.mcp.json`) against the installed omp's real MCP
  * manager, mounted with `-e` and its command from `OMP_GUI_AGENT_DESKTOP` as in a session Momo spawns:
  * - the startup check (resources/gui-bridge/modes/computer-use-core.ts `checkServer`), read once the omp has started its
  *   MCP servers. A stand-in stdio server plays agent-desktop (the real one is not needed to pin what stock reports):
@@ -106,7 +106,7 @@ async function runCheck<T = Probe>(command: string, mode: string, checkMs: numbe
 				"--no-skills",
 				"--no-rules",
 				"-e",
-				resolve("resources/omp-builtin/agent-desktop"),
+				resolve("resources/momo-builtin/agent-desktop"),
 				"-e",
 				extension,
 			],

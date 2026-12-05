@@ -23,7 +23,7 @@ let record: string;
 let errors: string[];
 
 test.beforeEach(async () => {
-	profile = await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-background-"));
+	profile = await fs.mkdtemp(path.join(os.tmpdir(), "momo-background-"));
 	const project = path.join(profile, "project");
 	const desktop = path.join(profile, "desktop");
 	const agent = path.join(profile, "agent");

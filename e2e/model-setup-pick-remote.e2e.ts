@@ -37,7 +37,7 @@ async function pick(page: Page, name: string): Promise<void> {
 
 test("a research model picked on the host is what a paired computer opens on, and back", async () => {
 	test.setTimeout(240_000);
-	const parent = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-model-setup-pick-")));
+	const parent = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "momo-model-setup-pick-")));
 	let host: RemoteInstance | null = null;
 	let client: RemoteInstance | null = null;
 	try {

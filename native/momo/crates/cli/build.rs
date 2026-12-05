@@ -1,4 +1,4 @@
-//! Embeds Momo's built-in skills (`resources/omp-builtin/skills/<topic>/SKILL.md` and `references/*.md`) so
+//! Embeds Momo's built-in skills (`resources/momo-builtin/skills/<topic>/SKILL.md` and `references/*.md`) so
 //! `momo skills get` serves the docs of exactly this binary, offline. `scripts/build-native.ts` fingerprints the same
 //! folder.
 
@@ -22,7 +22,7 @@ fn main() {
         .nth(4)
         .expect("the checkout root");
     // The checkout's own folder (no link on the way), and only real files inside it (`skill_files.rs`).
-    let root = skill_files::skills_root(checkout, &["resources", "omp-builtin", "skills"])
+    let root = skill_files::skills_root(checkout, &["resources", "momo-builtin", "skills"])
         .unwrap_or_else(|why| panic!("{why}"));
     let topics = skill_files::collect(&root).unwrap_or_else(|why| panic!("{why}"));
     println!("cargo:rerun-if-changed={}", root.display());

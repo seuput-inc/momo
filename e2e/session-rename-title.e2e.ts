@@ -28,7 +28,7 @@ async function tabOf(page: Page, tabId: string) {
 
 test("a rename of this computer's open session renames its title bar and its tab", async () => {
 	test.setTimeout(120_000);
-	const parent = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-rename-title-")));
+	const parent = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "momo-rename-title-")));
 	let app: RemoteInstance | undefined;
 	try {
 		app = await launchRemote(await makeRemoteProfile(parent, "local", { language: "en", theme: "light" }));
@@ -56,7 +56,7 @@ test("a rename of this computer's open session renames its title bar and its tab
 
 test("a paired computer's tab follows a rename made on that computer and one made on this one", async () => {
 	test.setTimeout(240_000);
-	const parent = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-rename-title-remote-")));
+	const parent = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "momo-rename-title-remote-")));
 	let host: RemoteInstance | undefined;
 	let client: RemoteInstance | undefined;
 	try {
@@ -105,7 +105,7 @@ test("a paired computer's tab follows a rename made on that computer and one mad
 
 test("a paired computer's session shows its typed name and its automatic title together, on both computers", async () => {
 	test.setTimeout(240_000);
-	const parent = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-rename-title-auto-")));
+	const parent = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "momo-rename-title-auto-")));
 	let host: RemoteInstance | undefined;
 	let client: RemoteInstance | undefined;
 	try {

@@ -51,7 +51,7 @@ async function settled(page: Page, tabId: string): Promise<Shown> {
 
 test("a host's tab shows a streamed reply, live and finished, as a local tab does", async () => {
 	test.setTimeout(240_000);
-	const parent = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-remote-stream-")));
+	const parent = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "momo-remote-stream-")));
 	let host: RemoteInstance | null = null;
 	let client: RemoteInstance | null = null;
 	try {

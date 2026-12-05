@@ -1,5 +1,5 @@
 /**
- * Guards against four measured wastes of agent sessions (rules and text: waste-guards-core.ts, `.omp/rules/waste-guards.md`).
+ * Guards against four measured wastes of agent sessions (rules and text: waste-guards-core.ts, `.momo/rules/waste-guards.md`).
  * A `bash` service start whose `ready.log` cannot match is refused before it runs (stock's public `tool_call` hook,
  * `block`). A poll (sleep then check, `gh run`, `pgrep`, `tail -f`, `read proc://`) and an `edit` the tool refused for
  * anchors or a tag the session never got each get one line, once per kind in this process, appended to the end of the

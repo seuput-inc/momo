@@ -21,7 +21,7 @@ const activeTab = async (page: Page) => (await page.evaluate(() => window.omp.ta
 
 test("device pills show another computer's settings, come back, and refuse a computer that went away", async () => {
 	test.setTimeout(300_000);
-	const parent = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-settings-switch-")));
+	const parent = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "momo-settings-switch-")));
 	let host: RemoteInstance | undefined;
 	let client: RemoteInstance | undefined;
 	let proxy: ServeProxy | undefined;

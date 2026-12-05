@@ -164,7 +164,7 @@ async function rig(
 	options: { hostEnv?: Record<string, string>; clientEnv?: Record<string, string>; hostReady?: boolean },
 	seed: (hostAgent: string, hostProfile: RemoteProfile, clientProfile: RemoteProfile) => Promise<void>,
 ): Promise<Rig> {
-	const parent = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-phone-remote-")));
+	const parent = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "momo-phone-remote-")));
 	const tailscaleDir = path.join(parent, "tailscale");
 	await fs.mkdir(tailscaleDir);
 	// This computer's Tailscale: the phone's node (Mobile web) and the host at 127.0.0.1 (computer sharing).

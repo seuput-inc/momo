@@ -32,7 +32,7 @@ let host: RemoteInstance | null = null;
 let client: RemoteInstance | null = null;
 
 test.beforeEach(async () => {
-	parent = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-send-outbox-")));
+	parent = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "momo-send-outbox-")));
 	host = null;
 	client = null;
 });

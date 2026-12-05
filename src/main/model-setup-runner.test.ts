@@ -60,7 +60,7 @@ const exists = (file: string) =>
 // default 5s per-test budget failed at random; each wait inside stays bounded by its signal.
 describe("ModelSetupRunner", { timeout: 30_000 }, () => {
 	it("returns the parsed plan, shows progress meanwhile, and closes omp's stdin", async () => {
-		const dir = await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-model-setup-"));
+		const dir = await fs.mkdtemp(path.join(os.tmpdir(), "momo-model-setup-"));
 		try {
 			const reply = {
 				type: "message_end",
@@ -135,7 +135,7 @@ describe("ModelSetupRunner", { timeout: 30_000 }, () => {
 	});
 
 	it("cancels a run that never finishes", async () => {
-		const dir = await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-model-setup-"));
+		const dir = await fs.mkdtemp(path.join(os.tmpdir(), "momo-model-setup-"));
 		try {
 			const bin = await writeFakeOmp(dir, rpcFake(dir, ""));
 			const runner = new ModelSetupRunner();
@@ -150,7 +150,7 @@ describe("ModelSetupRunner", { timeout: 30_000 }, () => {
 	});
 
 	it("cancels a run stopped before the core answered its start", async () => {
-		const dir = await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-model-setup-"));
+		const dir = await fs.mkdtemp(path.join(os.tmpdir(), "momo-model-setup-"));
 		try {
 			const bin = await writeFakeOmp(dir, rpcFake(dir, ""));
 			const runner = new ModelSetupRunner();
@@ -172,7 +172,7 @@ describe("ModelSetupRunner", { timeout: 30_000 }, () => {
 	});
 
 	it("reports a reply without a usable plan with the reply text", async () => {
-		const dir = await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-model-setup-"));
+		const dir = await fs.mkdtemp(path.join(os.tmpdir(), "momo-model-setup-"));
 		try {
 			const bin = await writeFakeOmp(
 				dir,

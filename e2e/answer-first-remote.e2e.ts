@@ -16,7 +16,7 @@ const SENDS: Record<string, true> = { prompt: true, steer: true, follow_up: true
 
 test("a message a paired computer's tab sends into a running host turn is noted as a typed steer before the steer", async () => {
 	test.setTimeout(240_000);
-	const parent = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-answer-first-remote-")));
+	const parent = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "momo-answer-first-remote-")));
 	let host: RemoteInstance | undefined;
 	let client: RemoteInstance | undefined;
 	try {

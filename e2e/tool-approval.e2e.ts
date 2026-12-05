@@ -19,7 +19,7 @@ let record: string;
 const composer = (): Locator => page.locator(".omp-composer-input").first();
 
 test.beforeEach(async () => {
-	profile = await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-approval-"));
+	profile = await fs.mkdtemp(path.join(os.tmpdir(), "momo-approval-"));
 	const project = path.join(profile, "project");
 	const desktop = path.join(profile, "desktop");
 	const agent = path.join(profile, "agent");

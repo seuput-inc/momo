@@ -5,7 +5,7 @@
  *   git no longer lists, a restart restores the journal under a new `instance`.
  * - `judgeClaim`, main's verdict on one claim in one pass: shown to the session's peers, or committed (released and
  *   retired).
- * Model: formal/checkout-claims (TLA+, every interleaving of these events with main's pass; `.omp/skills/
+ * Model: formal/checkout-claims (TLA+, every interleaving of these events with main's pass; `.momo/skills/
  * checkout-claims-verify`). Property test: src/main/checkout-claims.test.ts. Pure: no omp import, so main bundles it.
  */
 import { isInside, normalizePath } from "./autopilot-guard-core";

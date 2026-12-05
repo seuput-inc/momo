@@ -67,7 +67,7 @@ async function launch(
 	theme: Theme,
 	options: { real?: boolean } = {},
 ): Promise<{ app: ElectronApplication; page: Page; profile: string; project: string }> {
-	const profile = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-shell-audit-")));
+	const profile = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "momo-shell-audit-")));
 	const project = path.join(profile, "project");
 	const other = path.join(profile, "website");
 	const desktop = path.join(profile, "desktop");

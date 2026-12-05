@@ -39,7 +39,7 @@ async function launch(
 	env: Record<string, string> = {},
 	start: StagedStart = {},
 ): Promise<Launched> {
-	const root = await fs.mkdtemp(path.join(os.tmpdir(), `omp-gui-app-update-${name}-`));
+	const root = await fs.mkdtemp(path.join(os.tmpdir(), `momo-app-update-${name}-`));
 	const project = path.join(root, "project");
 	const desktop = path.join(root, "desktop");
 	const agent = path.join(root, "agent");

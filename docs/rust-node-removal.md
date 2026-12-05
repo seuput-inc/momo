@@ -1,6 +1,6 @@
 # Removing the packaged Node main (phase F)
 
-Plan of 24 Nov 2026 for the last step of `.omp/rules/native-rust.md` › Order 4: the packaged Tauri app starts, serves and quits with no Node process on macOS and Windows. Counts are from `docs/rust-inventory/*.tsv` at d9c634351; the slices change as rows land.
+Plan of 24 Nov 2026 for the last step of `.momo/rules/native-rust.md` › Order 4: the packaged Tauri app starts, serves and quits with no Node process on macOS and Windows. Counts are from `docs/rust-inventory/*.tsv` at d9c634351; the slices change as rows land.
 
 **Recommendation:** put the channel router at Tauri’s existing `omp_ipc` boundary. Move one **state owner and its callers** at a time, not one TypeScript file at a time. Remove `node::spawn` last. Removing it earlier would disable not just unported IPC, but also startup, second-instance delivery and quit handling.
 
@@ -252,7 +252,7 @@ Today `WindowManager` (`src/main/window.ts`) is Node's: it numbers windows, buil
 
 ### Design: the remote link moves into the core (F's remote half; not built)
 
-Asked by Main on 25 Nov 2026 (dispatch d3) after the C3 review found that the close's last step waits on `closeHostTurn`, which is `RemoteSidecar`'s. Read with `.omp/rules/remote-devices.md` and the ledger's R4-R8. This section says what moves, in which order, what stays and why, and which link-loss and per-device-limit rules each step must keep.
+Asked by Main on 25 Nov 2026 (dispatch d3) after the C3 review found that the close's last step waits on `closeHostTurn`, which is `RemoteSidecar`'s. Read with `.momo/rules/remote-devices.md` and the ledger's R4-R8. This section says what moves, in which order, what stays and why, and which link-loss and per-device-limit rules each step must keep.
 
 **1. Where the link is today.** The core already owns everything below the application stream: dialing, the handshake and trust, sealing, framing, deflate, ping and the dead timer, reconnects and wakes (R1-R3, R5), the stores of paired computers, the bytes services (R8), kept calls and multipart uploads (R6 parts). Main owns the stream itself, on both ends:
 
@@ -294,7 +294,7 @@ So C's order gains a remote branch after the event drain: core page sends → ev
 
 ### Design: slice G, machine setup and the tool updaters move into the core as one owner (built: T1, T1b, T2.1-T2.6; native-rust's ledger)
 
-Asked by Main on 25 Nov 2026 (dispatch d9) once B1 gave the core the preference files. Read with `.omp/rules/machine-setup-updates.md` (UpdateScheduler, omp self-update, tool CLI and extension updates, the nested-step fence) and the ledger. The map behind it is the scout report of the same day; the line numbers below are from `e526d8af2`.
+Asked by Main on 25 Nov 2026 (dispatch d9) once B1 gave the core the preference files. Read with `.momo/rules/machine-setup-updates.md` (UpdateScheduler, omp self-update, tool CLI and extension updates, the nested-step fence) and the ledger. The map behind it is the scout report of the same day; the line numbers below are from `e526d8af2`.
 
 **1. What it is.** Five things that share one queue and one clock:
 
@@ -345,7 +345,7 @@ Moving any one leaves a same-tick reader in main. So G is one owner in the core:
 
 ### Design: the app updater moves to the core and the shell (F's updater half; not built)
 
-Asked by Main on 25 Nov 2026 (dispatch d28), after H (c). Read with `.omp/rules/app-updater.md`, whose every rule stays. The map behind it is the scout report of the same day (`UpdaterMap`); line numbers are from `95d49fa55`.
+Asked by Main on 25 Nov 2026 (dispatch d28), after H (c). Read with `.momo/rules/app-updater.md`, whose every rule stays. The map behind it is the scout report of the same day (`UpdaterMap`); line numbers are from `95d49fa55`.
 
 **1. What it is.** `updater.ts` (1 153 lines) holds one state, `UpdateStatus` (`ipc-types.ts:788-810`), and eighteen module variables beside it (`updater.ts:124-205`). Around it: the release lookup and its OS floor (`update-provider.ts`, `update-release.ts`), the token's sources (`update-auth.ts`), the download and the macOS swap script (`updater-state.ts`), the decision log (`update-log-core.ts`), the Windows installer's start off the main thread (`nsis-updater.ts`, `installer-spawn.ts`) and the automatic install's scheduler (`app-auto-update.ts`). electron-updater does Windows' whole path (check, download, SHA-512, the cached installer in `pending/`, the install at a restart or at quit) and macOS' check and events.
 
@@ -394,7 +394,7 @@ The Windows 10 check without WinHTTP option 195 (v0.141.2, `2f727c5f6`: the shel
 
 ## 4. Open product decisions
 
-**No inspected inventory reason establishes that the desktop Node process must remain.** The existing product choice explicitly retains Tauri’s system WebView, React and installed stock omp, not the desktop Node host (`.omp/rules/native-rust.md:11–24`). Three boundaries must not be treated as implicit permission to change the product:
+**No inspected inventory reason establishes that the desktop Node process must remain.** The existing product choice explicitly retains Tauri’s system WebView, React and installed stock omp, not the desktop Node host (`.momo/rules/native-rust.md:11–24`). Three boundaries must not be treated as implicit permission to change the product:
 
 - `src/main/models-config.ts` must preserve YAML comments/layout and stock normalization (`root.tsv:321`). A lossy serializer is not an acceptable port. A product decision is needed **only if proposing to drop that guarantee**.
 - `src/main/model-release-dates.ts` must preserve existing trust roots, extra CAs, opt-in proxy handling and last-good cache (`root.tsv:310`). Switching silently to platform defaults is not equivalent. Changing network compatibility would need a decision.

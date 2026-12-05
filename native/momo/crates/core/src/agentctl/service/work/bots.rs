@@ -477,7 +477,7 @@ impl AgentControl {
                 .iter()
                 .map(|own| own.to_string_lossy().into_owned())
                 .chain(bot.skill_projects.iter().flat_map(|project| {
-                    [".omp", ".claude", ".agents"].map(|kind| {
+                    [".momo", ".omp", ".claude", ".agents"].map(|kind| {
                         Path::new(project)
                             .join(kind)
                             .join("skills")

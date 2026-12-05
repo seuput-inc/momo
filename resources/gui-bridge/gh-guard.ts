@@ -1,6 +1,6 @@
 /**
  * The `gh` every Momo session finds first on its PATH (launchers in `gh-bin/`, the folder main puts first on a tab
- * omp's PATH, `OMP_GUI_GH_GUARD`; rules in gh-guard-core.ts, `.omp/rules/waste-guards.md` › Guard 6). It runs for every
+ * omp's PATH, `OMP_GUI_GH_GUARD`; rules in gh-guard-core.ts, `.momo/rules/waste-guards.md` › Guard 6). It runs for every
  * `gh` an agent's command starts, piped or from a script: a finished run's or job's log comes from this session's scratch
  * folder after its first fetch, a wide read is refused below the quota floor, a watch refreshes at most once a minute.
  * A command the person runs (the composer's `!`, a terminal) carries no `PI_TOOL_CALL_ID` (stock sets it only for the

@@ -208,8 +208,8 @@ describe("skills the work read", () => {
 
 	it.each([
 		["/Users/me/.claude/skills/tdd/SKILL.md", "tdd"],
-		["/Applications/momo.app/Contents/Resources/omp-builtin/skills/momo/SKILL.md", "momo"],
-		[".omp/skills/review/SKILL.md", "review"],
+		["/Applications/momo.app/Contents/Resources/momo-builtin/skills/momo/SKILL.md", "momo"],
+		[".momo/skills/review/SKILL.md", "review"],
 		["skills/how/SKILL.md:1-40", "how"],
 		["/Users/me/.claude/skills/tdd/SKILL.md:raw", "tdd"],
 		["/Users/me/.claude/skills/tdd/SKILL.md:1-40:raw", "tdd"],

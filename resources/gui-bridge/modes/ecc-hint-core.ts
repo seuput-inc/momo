@@ -1,5 +1,5 @@
 /**
- * The ECC pack's project hint (the pack itself is `resources/omp-builtin/ecc/`): every ECC skill is hidden from the
+ * The ECC pack's project hint (the pack itself is `resources/momo-builtin/ecc/`): every ECC skill is hidden from the
  * skill list and only the `ecc` index is listed, which models skip (measured 20 Oct 2026: 0 of 18 coding sessions in
  * ECC's languages read the index or any ECC skill). So a session whose folder shows a language or framework the pack
  * covers gets one short section naming the skills that fit, read from the folder's top-level names and its small

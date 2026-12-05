@@ -78,7 +78,7 @@ for (const language of ["en", "ko"] as const)
 			text("sidebar.menu.emoji"),
 			text("sidebar.menu.setParent"),
 		];
-		const parent = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-session-menu-")));
+		const parent = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "momo-session-menu-")));
 		let host: RemoteInstance | null = null;
 		let client: RemoteInstance | null = null;
 		try {
