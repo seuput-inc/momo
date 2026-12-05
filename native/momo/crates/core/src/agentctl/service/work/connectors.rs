@@ -90,12 +90,21 @@ fn lock_replies(control: &AgentControl) -> std::sync::MutexGuard<'_, ConnectorRe
 impl AgentControl {
     /// The bot whose own chat `caller` is.
     fn caller_bot(&self, caller: &ControlTab) -> R<BotRecord> {
-        match self
-            .bot_of_folder(&caller.cwd)
-            .filter(|_| caller.device.is_none())
-        {
-            Some(bot) => Ok(bot),
-            None => fail("Only a bot's own chat on this computer speaks through its connectors."),
+        // A working directory is chosen by the CLI. Only a recorded local chat can speak for a bot.
+        let bots = self.bots();
+        let mut owners = bots.all().iter().filter(|bot| {
+            caller
+                .session_path
+                .as_deref()
+                .is_some_and(|path| bot.has_session(path))
+        });
+        match (
+            caller.device.is_none() && !caller.viewing,
+            owners.next(),
+            owners.next(),
+        ) {
+            (true, Some(bot), None) => Ok(bot.clone()),
+            _ => fail("Only a bot's own chat on this computer speaks through its connectors."),
         }
     }
 

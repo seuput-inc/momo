@@ -8,6 +8,7 @@ const CONTROL_ENV = [
 	// one inherited from such a terminal is dropped, so an older `momo` binary on PATH never reads it as "refuse".
 	"MOMO_CONTROL_OFF",
 	"MOMO_CLI_COMMAND",
+	"MOMO_SESSION_LEASE",
 	"MOMO_HUB_TOKEN",
 	"MOMO_CLIENTS_TOKEN",
 	"MOMO_SHELL_TOKEN",

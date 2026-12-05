@@ -517,7 +517,6 @@ fn place_value(value: &Value, dir: &str, home: &str) -> Value {
 
 #[tokio::test]
 async fn a_revoked_session_cannot_reuse_its_authenticated_mcp_connection() {
-    use std::sync::atomic::{AtomicU64, Ordering};
     use tokio::io::AsyncBufReadExt as _;
     let mut spec = crate::agent::SessionSpec::new("worker-lease-socket", ".");
     spec.hosted = true;
@@ -525,7 +524,7 @@ async fn a_revoked_session_cannot_reuse_its_authenticated_mcp_connection() {
         crate::agent::ProviderCliKind::Codex,
     ));
     spec.env.insert("MOMO_CLI_COMMAND".into(), "momo".into());
-    let epoch = Arc::new(AtomicU64::new(1));
+    let epoch = Arc::new(super::session::Epoch::new(1));
     super::session::issue(&mut spec, 1, &epoch).unwrap();
     let token = "7".repeat(64);
     let main = Main::new(Tuning::default());
@@ -540,7 +539,7 @@ async fn a_revoked_session_cannot_reuse_its_authenticated_mcp_connection() {
     };
     let (client, server) = tokio::io::duplex(65536);
     let (r, w) = tokio::io::split(server);
-    let (shutdown, closed) = watch::channel(false);
+    let (_shutdown, closed) = watch::channel(false);
     let task = tokio::spawn(conn::serve(
         serving,
         1,
@@ -557,15 +556,7 @@ async fn a_revoked_session_cannot_reuse_its_authenticated_mcp_connection() {
             true,
         ),
         (json!({"id":2,"method":"hostTools"}), true),
-        (
-            json!({"id":3,"method":"tool","tool":"momo_sessions","args":{}}),
-            false,
-        ),
-        (json!({"id":4,"method":"hostTools"}), false),
     ] {
-        if request["id"] == 3 {
-            epoch.fetch_add(1, Ordering::SeqCst);
-        }
         write
             .write_all(format!("{request}\n").as_bytes())
             .await
@@ -577,11 +568,19 @@ async fn a_revoked_session_cannot_reuse_its_authenticated_mcp_connection() {
             .unwrap();
         let answer: Value = serde_json::from_str(&line).unwrap();
         assert_eq!(answer["ok"], accepted, "{answer}");
-        if !accepted {
-            assert_eq!(answer["error"]["code"], "unauthorized");
+        if request["id"] == 1 {
+            assert_eq!(answer["result"]["caller"], "worker-lease-socket");
         }
     }
-    shutdown.send(true).unwrap();
+    epoch.send_replace(2);
+    assert!(
+        tokio::time::timeout(Duration::from_secs(3), lines.next_line())
+            .await
+            .unwrap()
+            .unwrap()
+            .is_none()
+    );
+    assert!(super::session::Lease::lookup(&spec.env[super::session::ENV]).is_none());
     task.await.unwrap();
 }
 

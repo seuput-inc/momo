@@ -370,14 +370,14 @@ async fn send(
                 "action": "send", "session": named, "message": said,
             }));
             let claim = link.requests().claim(
-                &connection.caller.name,
+                &connection.caller.request_scope(),
                 &id,
                 Action::Send,
                 &print,
                 json!({ "session": named }),
             );
             match claim {
-                Claim::Fresh => Some(Ticket::new(link, &connection.caller.name, &id)),
+                Claim::Fresh => Some(Ticket::new(link, &connection.caller.request_scope(), &id)),
                 other => {
                     let wait = wait.is_some().then_some(Resume { until, timeout });
                     return replay(link, connection, &id, Action::Send, other, wait).await;
@@ -667,13 +667,17 @@ async fn open_once(
         "device": args.get("device"),
         "reopen": args.get("reopen"),
     });
-    let claim = link
-        .requests()
-        .claim(&connection.caller.name, &id, Action::Open, &print, target);
+    let claim = link.requests().claim(
+        &connection.caller.request_scope(),
+        &id,
+        Action::Open,
+        &print,
+        target,
+    );
     if claim != Claim::Fresh {
         return replay(link, connection, &id, Action::Open, claim, None).await;
     }
-    let ticket = Ticket::new(link, &connection.caller.name, &id);
+    let ticket = Ticket::new(link, &connection.caller.request_scope(), &id);
     let answer = ticket
         .run(
             link,
@@ -1019,7 +1023,7 @@ async fn request_show(
     ];
     show.extend(caller_flag(caller));
     show.push("--json".into());
-    let shown = link.requests().show(&caller.name, &id);
+    let shown = link.requests().show(&caller.request_scope(), &id);
     let doc = match shown {
         Shown::Unavailable(why) => {
             return Err(failure(

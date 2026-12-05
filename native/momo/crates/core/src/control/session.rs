@@ -1,14 +1,13 @@
 //! The local CLI's session identity, issued only by the host that started its adapter.
 //! The socket token authenticates the local user. This additional proof identifies a particular adapter start.
 use std::collections::HashMap;
-use std::sync::{
-    Arc, LazyLock, Mutex, Weak,
-    atomic::{AtomicU64, Ordering},
-};
+use std::sync::{Arc, LazyLock, Mutex, Weak};
 
 use crate::agent::{BackendId, SessionSpec};
 use crate::agentctl::service::types::ControlTab;
 use crate::agentctl::service::{AgentControl, native_lane};
+
+pub(crate) type Epoch = tokio::sync::watch::Sender<u64>;
 
 pub(crate) const ENV: &str = "MOMO_SESSION_LEASE";
 static LEASES: LazyLock<Mutex<HashMap<String, Arc<Lease>>>> = LazyLock::new(Default::default);
@@ -16,7 +15,7 @@ static LEASES: LazyLock<Mutex<HashMap<String, Arc<Lease>>>> = LazyLock::new(Defa
 pub(crate) struct Lease {
     lane: String,
     backend: BackendId,
-    epoch: Weak<AtomicU64>,
+    epoch: Weak<Epoch>,
     generation: u64,
 }
 
@@ -24,14 +23,23 @@ impl Lease {
     pub(super) fn valid(&self) -> bool {
         self.epoch
             .upgrade()
-            .is_some_and(|epoch| epoch.load(Ordering::SeqCst) == self.generation)
+            .is_some_and(|epoch| *epoch.borrow() == self.generation)
+    }
+
+    pub(crate) fn lane(&self) -> &str {
+        &self.lane
+    }
+    pub(crate) fn lifetime(&self) -> Option<tokio::sync::watch::Receiver<u64>> {
+        let receiver = self.epoch.upgrade()?.subscribe();
+        let valid = *receiver.borrow() == self.generation;
+        valid.then_some(receiver)
     }
 
     pub(super) fn may_discover(&self) -> bool {
         self.valid() && !crate::agentctl::service::revoked_native_session(&self.lane, None)
     }
 
-    pub(super) fn lookup(proof: &str) -> Option<Arc<Self>> {
+    pub(crate) fn lookup(proof: &str) -> Option<Arc<Self>> {
         if proof.len() != 64 {
             return None;
         }
@@ -63,12 +71,13 @@ pub(crate) fn mcp_cli(spec: &SessionSpec) -> Option<&str> {
 pub(crate) fn issue(
     spec: &mut SessionSpec,
     generation: u64,
-    epoch: &Arc<AtomicU64>,
+    epoch: &Arc<Epoch>,
 ) -> std::io::Result<()> {
+    spec.env.retain(|key, _| !key.eq_ignore_ascii_case(ENV));
     if !spec.hosted || !spec.env.contains_key("MOMO_CLI_COMMAND") {
         return Ok(());
     }
-    let Some(backend) = spec.backend else {
+    let Some(backend) = spec.backend.filter(|b| b.uses_session_cli()) else {
         return Ok(());
     };
     let proof = issue_for_lane(&spec.session_id, backend, generation, epoch)?;
@@ -80,7 +89,7 @@ pub(crate) fn issue_for_lane(
     lane: &str,
     backend: BackendId,
     generation: u64,
-    epoch: &Arc<AtomicU64>,
+    epoch: &Arc<Epoch>,
 ) -> std::io::Result<String> {
     let mut bytes = [0; 32];
     crate::sys::random(&mut bytes)?;
@@ -106,14 +115,14 @@ mod tests {
             "sessionId":"lane","cwd":"/","hosted":true, "backend":{"kind":"provider_cli","provider":"codex"},
             "env":{"MOMO_CLI_COMMAND":"momo"}
         })).unwrap();
-        let epoch = Arc::new(AtomicU64::new(1));
+        let epoch = Arc::new(Epoch::new(1));
         issue(&mut spec, 1, &epoch).unwrap();
         assert!(!spec.env.contains_key(ENV));
         spec.hosted = true;
         issue(&mut spec, 1, &epoch).unwrap();
         let proof = spec.env.get(ENV).unwrap();
         let held = Lease::lookup(proof).unwrap();
-        epoch.fetch_add(1, Ordering::SeqCst);
+        epoch.send_replace(2);
         assert!(!held.valid());
         assert!(Lease::lookup(proof).is_none());
     }

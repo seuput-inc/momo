@@ -59,6 +59,7 @@ import type {
 	SessionInfo,
 } from "../../shared/ipc-types";
 import { IPC_COMMANDS } from "../../shared/ipc-types";
+import { isNativeSessionId } from "../../shared/native-session";
 import { AGENT_BRANCH_PREFIX } from "../../shared/project-origin";
 import { MAX_RPC_COMMAND_TIMEOUT_MS } from "../../shared/rpc-client";
 import {
@@ -445,6 +446,7 @@ export interface AgentControlHostDeps {
 	 * opens are tabs of it. Null while the app has no window.
 	 */
 	outsideWindow?: () => ClientWindow | null;
+	spawnWindow?: () => Promise<ClientWindow | null>;
 	/** A confirmation card for a caller outside Momo, which has no session of its own to show one in. */
 	confirmOutside?: (win: ClientWindow, caller: OutsideCaller, title: string, message: string) => Promise<boolean>;
 }
@@ -513,7 +515,7 @@ export class AgentControlRuntime {
 	readonly #userPrompted = new Set<string>();
 	/** Run tabs `momo_autopilot` started: they end with their run, not with the rules for opened sessions. */
 	readonly #autopilotRuns = new Set<string>();
-	/** Callers outside Momo by id (`runOutside`), kept while the app runs: their sessions' provenance. */
+	/** Callers outside Momo by id (`runSocketCaller`), kept while the app runs: their sessions' provenance. */
 	readonly #outside = new Map<string, OutsideCaller>();
 	/** Whoever hears the reports addressed to an outside caller (the control socket's event stream). */
 	readonly #outsideMail = new Set<(callerId: string, text: string) => void>();
@@ -711,7 +713,10 @@ export class AgentControlRuntime {
 	async wakeSession(schedule: ThreadWake, runId: string): Promise<RunProcess> {
 		let sessionPath = schedule.wakeSession;
 		let opened: string | undefined;
-		const kept = sessionPath !== undefined && (await localPathIs(sessionPath, "file"));
+		const kept =
+			sessionPath !== undefined &&
+			((isNativeSessionId(sessionPath) && !!this.#deps.pool.sessionOwner(sessionPath)) ||
+				(await localPathIs(sessionPath, "file")));
 		if (schedule.thread && !kept) {
 			opened = await this.#openThreadChat(schedule.cwd);
 			sessionPath = opened;
@@ -785,7 +790,11 @@ export class AgentControlRuntime {
 		const { pool } = this.#deps;
 		const owner = pool.sessionOwner(sessionPath);
 		const ownerWin = owner ? this.#win(owner.tabId) : undefined;
-		const tab = ownerWin ? pool.tabsForWindow(ownerWin).find(entry => entry.tabId === owner?.tabId) : undefined;
+		const tab =
+			owner &&
+			(ownerWin ? pool.tabsForWindow(ownerWin) : pool.controlTabs().flatMap(group => group.tabs)).find(
+				entry => entry.tabId === owner.tabId,
+			);
 		if (tab?.status === "asleep") void pool.startTab(tab.tabId);
 		if (tab) return tab.tabId;
 		const win = this.#deps.outsideWindow?.();
@@ -834,7 +843,10 @@ export class AgentControlRuntime {
 		const known = this.#parents.get(tabId)?.callerTabId;
 		if (known) return known;
 		const win = this.#win(tabId);
-		const info = win ? this.#deps.pool.tabsForWindow(win).find(entry => entry.tabId === tabId) : undefined;
+		const pool = this.#deps.pool;
+		const info = (win ? pool.tabsForWindow(win) : pool.controlTabs().flatMap(group => group.tabs)).find(
+			entry => entry.tabId === tabId,
+		);
 		return info ? this.#restoredOpener(info) : undefined;
 	}
 
@@ -898,13 +910,13 @@ export class AgentControlRuntime {
 
 	/** Execute one control host-tool call made by `callerTabId`'s main agent; `call` is the host tool call (service.ts `run`). */
 	async run(
-		win: ClientWindow,
+		win: ClientWindow | undefined,
 		callerTabId: string,
 		tool: AgentControlToolName,
 		args: unknown,
 		call?: { id: string; resent?: boolean; sidecar?: SidecarLike },
 	): Promise<ToolOutcome> {
-		this.#windows.set(callerTabId, win);
+		if (win) this.#windows.set(callerTabId, win);
 		// Bind the actual host-tool emitter before waiting. Neither tool arguments nor a stale tab handle name it.
 		const source = call?.sidecar;
 		const localSession =
@@ -940,13 +952,12 @@ export class AgentControlRuntime {
 	 * One control tool call by a process outside Momo (the control socket): the same service, rules and cards as
 	 * `run`, with the caller standing in for a tab (`outsideCaller`). It acts through the app's front window.
 	 */
-	async runOutside(caller: OutsideCaller, tool: string, args: unknown): Promise<ToolOutcome> {
+	async runSocketCaller(caller: OutsideCaller, tool: string, args: unknown): Promise<ToolOutcome> {
 		if (!isAgentControlTool(tool)) return { text: `There is no Momo control tool "${tool}".`, isError: true };
 		if (caller.localSession) {
 			const sidecar = this.#deps.pool.sidecarOf(caller.id);
 			const win = this.#win(caller.id);
 			if (
-				!win ||
 				!sidecar ||
 				sidecar.shared ||
 				sidecar.device ||
@@ -961,7 +972,7 @@ export class AgentControlRuntime {
 	}
 
 	/** The open session `name` names for an outside caller, by the tools' own name rules (hidden refused). */
-	async resolveOutside(caller: OutsideCaller, name: string): Promise<SessionStatus> {
+	async resolveSocketCaller(caller: OutsideCaller, name: string): Promise<SessionStatus> {
 		const entered = this.#enterOutside(caller);
 		if (entered) throw new Error(entered);
 		return this.control.openTarget(caller.id, name);
@@ -971,7 +982,7 @@ export class AgentControlRuntime {
 	 * What the control socket may say of `name` for an outside caller, read only (nothing opened or joined): the tab
 	 * that holds it, or why it is refused. No name: only whether the control tools are on.
 	 */
-	async lookupOutside(caller: OutsideCaller, name?: string): Promise<unknown> {
+	async lookupSocketCaller(caller: OutsideCaller, name?: string): Promise<unknown> {
 		if (name === undefined) return this.control.lookupTarget(caller.id);
 		const entered = this.#enterOutside(caller);
 		if (entered) throw new Error(entered);
@@ -1002,7 +1013,8 @@ export class AgentControlRuntime {
 	}
 
 	/** The caller's connection closed: it no longer acts or hears; the sessions it opened stay open. */
-	releaseOutside(caller: OutsideCaller): void {
+	releaseSocketCaller(caller: OutsideCaller): void {
+		if (caller.localSession) return;
 		this.#outside.delete(caller.id);
 		this.#windows.delete(caller.id);
 		this.#outsideCards.delete(caller.id);
@@ -1052,7 +1064,10 @@ export class AgentControlRuntime {
 
 	/** The window a tab's calls go through: the one remembered for it, else the window that owns it (any window). */
 	#win(tabId: string): ClientWindow | undefined {
-		return this.#windows.get(tabId) ?? this.#deps.pool.windowOfTab(tabId) ?? undefined;
+		const remembered = this.#windows.get(tabId);
+		if (remembered && !remembered.isDestroyed()) return remembered;
+		const owner = this.#deps.pool.windowOfTab(tabId);
+		return owner && !owner.isDestroyed() ? owner : undefined;
 	}
 
 	#sidecar(tabId: string): SidecarLike {
@@ -1073,8 +1088,7 @@ export class AgentControlRuntime {
 		const hidden = this.#hiddenPaths();
 		const seen = new Set<string>();
 		const tabs: HostTab[] = [];
-		for (const { win, tabs: rows, asks: open } of this.#deps.pool.controlTabs()) {
-			if (win.isDestroyed()) continue;
+		for (const { windowId, tabs: rows, asks: open } of this.#deps.pool.controlTabs()) {
 			for (const row of rows) {
 				if (seen.has(row.tabId)) continue;
 				seen.add(row.tabId);
@@ -1084,7 +1098,7 @@ export class AgentControlRuntime {
 				const opener = this.#parents.get(row.tabId)?.callerTabId ?? this.#restoredOpener(row);
 				tabs.push({
 					...this.#controlTab(row, asks, hidden),
-					window: String(win.webContents.id),
+					window: String(windowId),
 					...(opener ? { opener } : {}),
 				});
 			}
@@ -1189,8 +1203,13 @@ export class AgentControlRuntime {
 		callerTabId: string,
 		request: SpawnRequest,
 	): Promise<{ tabId: string; worktree?: IpcTabWorktree; prepared?: string }> {
-		const win = this.#win(callerTabId);
-		if (!win) throw new Error("This session's window is gone.");
+		let win = this.#win(callerTabId);
+		if (!win) {
+			const lane = this.#deps.pool.sidecarOf(callerTabId);
+			if (lane?.processAlive && !lane.device && !lane.shared)
+				win = this.#deps.outsideWindow?.() ?? (await this.#deps.spawnWindow?.()) ?? undefined;
+			if (!win || win.isDestroyed()) throw new Error("This session's window is gone.");
+		}
 		// A caller outside Momo runs on this computer and has no tab: its folder is where it was started.
 		const outside = this.#outside.get(callerTabId);
 		const caller = outside ? { cwd: outside.cwd, device: undefined } : this.#sidecar(callerTabId);
@@ -2079,6 +2098,20 @@ export class AgentControlRuntime {
 			} as RpcResponse;
 		const win = this.#win(tabId);
 		const sidecar = this.#deps.pool.sidecarOf(tabId);
+		if (
+			!win &&
+			(command.type === "agent_control_mail" ||
+				command.type === "agent_control_item_mail" ||
+				command.type === "agent_control_sent" ||
+				command.type === "abort") &&
+			sidecar?.backend &&
+			sidecar.backend.kind !== "omp" &&
+			!sidecar.device &&
+			!sidecar.shared &&
+			sidecar.rpcClient
+		) {
+			return sidecar.rpcClient.command(command, timeoutMs);
+		}
 		if (!win || !sidecar) return { type: "response", success: false, error: "That session is gone." } as RpcResponse;
 		return this.#deps.dispatch(win, sidecar, tabId, command, timeoutMs).catch(
 			error =>

@@ -2478,6 +2478,7 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 		// A caller outside Momo (the control socket) acts through the front window; its cards are native dialogs
 		// over it, since it has no session of its own to raise one in.
 		outsideWindow: () => windowManager.getTargetWindow(),
+		spawnWindow: () => deps.spawnWindow(),
 		confirmOutside: async (win, caller, title, message) => {
 			// The name is whatever the process called itself: the card says so instead of vouching for it.
 			const who =

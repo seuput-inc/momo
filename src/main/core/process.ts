@@ -24,6 +24,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Worker } from "node:worker_threads";
 import { redactDiagnosticsText } from "../../../resources/gui-bridge/redactor";
+import { withoutControlEnv } from "../control-socket/env";
 import { nativeBinPath } from "../native-bin";
 
 const REQUEST_TIMEOUT_MS = 30_000;
@@ -656,7 +657,7 @@ export class CoreProcess {
 		const hub = place("hub");
 		const clients = place("clients");
 		const env = {
-			...process.env,
+			...withoutControlEnv(process.env),
 			MOMO_HUB: hub.address,
 			MOMO_HUB_TOKEN: hub.token,
 			MOMO_CLIENTS: clients.address,

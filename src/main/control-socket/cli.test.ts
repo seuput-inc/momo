@@ -6,7 +6,10 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { type SessionStatus, TOKEN_FILE } from "../../shared/control-protocol";
 import type { ToolOutcome } from "../agent-control/service";
 import { nativeBinPath } from "../native-bin";
+import { SidecarManager } from "../sidecar";
 import type { TabActivity } from "../sidecar-pool";
+import { ANSWERS_COMMANDS, writeFakeOmp } from "../test-fake-omp";
+import { testOmpAccount } from "../test-omp-account";
 import type { ControlBackend, OutsideCaller } from "./backend";
 import { controlEnv } from "./env";
 import { type ControlSocketHandle, startControlSocket } from "./index";
@@ -73,7 +76,7 @@ describe("momo CLI", () => {
 	function momo(dir: string, args: string[], options: { env?: NodeJS.ProcessEnv; stdin?: string } = {}) {
 		const env: NodeJS.ProcessEnv = { ...process.env, MOMO_CONTROL_DIR: dir, ...options.env };
 		// A test run from inside an Momo session must never reach that app.
-		for (const name of ["MOMO_CLI_COMMAND", "MOMO_SOCKET", "MOMO_CALLER"])
+		for (const name of ["MOMO_CLI_COMMAND", "MOMO_SOCKET", "MOMO_CALLER", "MOMO_SESSION_LEASE"])
 			if (options.env?.[name] === undefined) delete env[name];
 		const { promise, resolve, reject } = Promise.withResolvers<Run>();
 		const child = spawn(env.MOMO_CLI_COMMAND ?? binary, args, {
@@ -110,6 +113,47 @@ describe("momo CLI", () => {
 		expect(legacy.code).toBe(0);
 		expect((await momo(dir, ["skills", "get", "momo"], { env })).stdout).toContain("## Tools");
 	});
+
+	it("gives each stock omp its own lease and rejects inherited or unregistered callers", async () => {
+		const { dir } = await start();
+		const accountId = await testOmpAccount();
+		const bin = await writeFakeOmp(
+			userData,
+			`import { execFileSync } from "node:child_process";
+            if (!process.env.MOMO_SESSION_LEASE || process.env.MOMO_SESSION_LEASE === "inherited-parent") throw Error("missing fresh lease");
+            try { execFileSync(process.env.MOMO_CLI_COMMAND, ["open", "hello"], {stdio:["ignore","pipe","pipe"]}); throw Error("unregistered caller accepted"); }
+            catch (error) { if (!error.stderr?.toString().includes("lease was revoked")) throw error; }
+            console.log(JSON.stringify({type:"ready"}));
+            ${ANSWERS_COMMANDS}`,
+		);
+		for (const label of ["home-tab", "worker-tab"]) {
+			const lane = new SidecarManager({
+				cwd: userData,
+				itemWorkerTab: label,
+				accountId,
+				omp: async () => ({
+					ok: true,
+					runtime: { bin, version: "19.2.0", run: async () => ({ code: 0, stdout: "", stderr: "" }) },
+				}),
+				controlEnv: () => ({ ...controlEnv(), MOMO_SESSION_LEASE: "inherited-parent" }),
+			});
+			try {
+				lane.start();
+				await expect.poll(() => lane.statusPayload.status, { timeout: 15000 }).toBe("ready");
+				expect(backend.calls).toHaveLength(0);
+			} finally {
+				lane.dispose();
+				await lane.whenExited();
+			}
+		}
+		const invalid = await momo(dir, ["open", "hello"], {
+			env: { ...controlEnv(), MOMO_SESSION_LEASE: "inherited-parent" },
+		});
+		expect(invalid.code).not.toBe(0);
+		expect(invalid.stderr).toContain("This session lease has expired");
+		expect(invalid.stderr).not.toContain("inherited-parent");
+		expect(backend.calls).toHaveLength(0);
+	}, 45000);
 
 	it("runs a tool as the named caller from its folder and prints the tool's text", async () => {
 		const { dir } = await start();

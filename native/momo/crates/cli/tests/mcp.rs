@@ -18,7 +18,11 @@ async fn host(
     let mut input = BufReader::new(r).lines();
     let hello: Value = serde_json::from_str(&input.next_line().await.unwrap().unwrap()).unwrap();
     assert_eq!(hello["sessionLease"], "fixture");
-    send(&mut w, json!({"id":hello["id"],"ok":true})).await;
+    send(
+        &mut w,
+        json!({"id":hello["id"],"ok":true,"result":{"caller":"worker"}}),
+    )
+    .await;
     let Some(line) = input.next_line().await.unwrap() else {
         return;
     };

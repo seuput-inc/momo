@@ -9,8 +9,7 @@ use serde_json::Value;
 
 use super::speed::SpeedMode;
 
-/// Only the local CLI and its public locators cross into an agent shell: the same three for this computer's own
-/// sessions and for the ones it runs for a paired computer or the phone page (item 216, the owner's rule).
+/// The CLI locators.
 pub(crate) fn control_env(source: &BTreeMap<String, String>) -> BTreeMap<String, String> {
     ["MOMO_CLI_COMMAND", "MOMO_CONTROL_DIR", "MOMO_SOCKET"]
         .iter()
@@ -20,14 +19,16 @@ pub(crate) fn control_env(source: &BTreeMap<String, String>) -> BTreeMap<String,
 
 #[cfg(test)]
 #[test]
-fn control_env_only_includes_public_locators() {
+fn control_env_only_includes_cli_locators_without_the_lane_credential() {
     let env = BTreeMap::from([
         ("MOMO_CLI_COMMAND".into(), "momo.exe".into()),
         ("MOMO_CONTROL_DIR".into(), "dir".into()),
         ("MOMO_HUB_TOKEN".into(), "fixture".into()),
+        (crate::control::session::ENV.into(), "session".into()),
     ]);
     let kept = control_env(&env);
     assert_eq!(kept.len(), 2);
+    assert!(!kept.contains_key(crate::control::session::ENV));
     assert!(!kept.contains_key("MOMO_HUB_TOKEN"));
 }
 
@@ -121,6 +122,18 @@ pub enum BackendId {
 }
 
 impl BackendId {
+    pub(crate) fn uses_session_cli(self) -> bool {
+        matches!(
+            self,
+            Self::DirectApi(_)
+                | Self::ProviderCli(
+                    ProviderCliKind::ClaudeCode
+                        | ProviderCliKind::Codex
+                        | ProviderCliKind::Antigravity
+                )
+        )
+    }
+
     /// The capability profile of this backend (what its adapter advertises), without building an adapter: what the
     /// pool reads to tell whether a tab of it may sleep (`idle_hibernation`).
     pub const fn capabilities(self) -> AgentCapabilities {

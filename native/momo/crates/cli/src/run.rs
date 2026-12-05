@@ -926,11 +926,11 @@ pub fn run(argv: &[String], io: &mut Io) -> i32 {
         return follow(&mut conn, body, &command, io);
     }
     match argv.first().map(String::as_str) {
-        Some("open") => put(
+        Some("open") if !io.env.contains_key("MOMO_SESSION_LEASE") => put(
             io.stderr,
             "momo: Outside CLI caller; no opener session. Use momo_session_open inside a session to record the opener.\n",
         ),
-        Some("send") => put(
+        Some("send") if !io.env.contains_key("MOMO_SESSION_LEASE") => put(
             io.stderr,
             "momo: Outside CLI caller; no sender session. Use momo_session_send inside a session to record the sender.\n",
         ),
@@ -1213,6 +1213,15 @@ fn session_hello(
     hello.insert("token".into(), endpoint.token.clone().into());
     hello.insert("protocol".into(), CONTROL_PROTOCOL_VERSION.into());
     if let Some(lease) = io.env.get("MOMO_SESSION_LEASE") {
+        if io.env.get("MOMO_SOCKET") != Some(&endpoint.path)
+            || (io.platform != "win32" && !std::path::Path::new(&endpoint.path).is_absolute())
+            || (io.platform == "win32" && !endpoint.path.starts_with(r"\\.\pipe\"))
+        {
+            return Err(Refused {
+                reason: "socket_denied",
+                message: "A session lease requires its own local control socket".into(),
+            });
+        }
         hello.insert("sessionLease".into(), lease.clone().into());
     }
     if let Some(caller) = caller {
@@ -1235,7 +1244,20 @@ fn open(path: &str, hello: Frame) -> Result<Conn, Opened> {
             message: format!("Momo is not running ({e})"),
         })
     })?;
+    let session = hello.contains_key("sessionLease");
     let response = conn.request(hello);
+    if session
+        && truthy(response.get("ok"))
+        && response
+            .get("result")
+            .and_then(|v| v["caller"].as_str())
+            .is_none_or(|id| id.starts_with("outside:"))
+    {
+        return Err(Opened::Refused(Refused {
+            reason: "socket_denied",
+            message: "Momo did not authenticate the session lease".into(),
+        }));
+    }
     if truthy(response.get("ok")) {
         Ok(conn)
     } else {

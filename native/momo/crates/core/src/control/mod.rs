@@ -140,6 +140,16 @@ pub struct Caller {
     pub cwd: String,
 }
 
+impl Caller {
+    fn request_scope(&self) -> String {
+        if self.local_session.is_some() {
+            format!("tab:{}", self.id)
+        } else {
+            self.name.clone()
+        }
+    }
+}
+
 /// The server's limits and beats. Main sends none of them; its tests shorten them.
 #[derive(Clone, Copy, Debug)]
 pub struct Tuning {

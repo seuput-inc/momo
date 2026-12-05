@@ -783,7 +783,7 @@ struct Pending {
 struct Running {
     spawn_id: u64,
     /// Dropping the spawn expires its CLI session proof, including already authenticated sockets.
-    _cli_epoch: Arc<std::sync::atomic::AtomicU64>,
+    _cli_epoch: Arc<crate::control::session::Epoch>,
     bot: Option<BotChat>,
     proc: Arc<Proc>,
     confirmed_exit: watch::Receiver<bool>,
@@ -1281,6 +1281,9 @@ impl Lane {
     }
 
     fn set_status(&mut self, status: &'static str, detail: Detail) {
+        if matches!(status, "asleep" | "exited" | "error") {
+            self.agent.revoke_start();
+        }
         self.status = status;
         self.detail = detail;
         let payload = self.detail.payload(status, &self.cwd);
@@ -2754,6 +2757,7 @@ impl Lane {
                 self.agent
                     .transcript
                     .hydrate_history(&session_scope, hydrate_messages);
+                let _ = self.agent.restore_mail();
                 let streaming = Arc::new(std::sync::atomic::AtomicBool::new(false));
                 let session_id = started.session.id().to_owned();
                 let session = Arc::new(tokio::sync::Mutex::new(started.session));
@@ -3676,6 +3680,9 @@ impl Lane {
                         }
                     }
                 }
+                start
+                    .env
+                    .retain(|k, _| !k.eq_ignore_ascii_case(crate::control::session::ENV));
                 self.host_tools = host_tools;
                 self.start_process(generation, &mut start, bridge_address, proof, None)
             }
@@ -3777,7 +3784,7 @@ impl Lane {
         }
         self.spawn_counter += 1;
         let spawn_id = self.spawn_counter;
-        let cli_epoch = Arc::new(std::sync::atomic::AtomicU64::new(spawn_id));
+        let cli_epoch = Arc::new(crate::control::session::Epoch::new(spawn_id));
         let lease_env = crate::control::session::ENV;
         start
             .env
@@ -6030,6 +6037,60 @@ mod codex_r10_lane_tests {
         assert_eq!(before_hop_2.len(), 3);
         assert_eq!(before_hop_2[0].content, "Turn A user: secret alpha");
         assert_eq!(before_hop_2[2].content, "Turn B user: follow-up beta");
+    }
+
+    #[tokio::test]
+    async fn local_cli_tokens_are_per_launch_and_remote_lanes_never_inherit_one() {
+        use crate::control::session::{ENV, Lease};
+        let (mut parent, ..) = omp_handoff_lane("bot");
+        let (mut worker, ..) = omp_handoff_lane("child");
+        let start = |lane: &mut Lane| {
+            lane.agent
+                .control_env
+                .insert("MOMO_CLI_COMMAND".into(), "momo".into());
+            lane.agent.build_start_spec(&lane.tab, "/tmp").unwrap()
+        };
+        parent.agent.backend = BackendId::ProviderCli(crate::agent::ProviderCliKind::Codex);
+        worker.agent.backend = BackendId::ProviderCli(crate::agent::ProviderCliKind::ClaudeCode);
+        let old = start(&mut parent).env[ENV].clone();
+        let held = Lease::lookup(&old).unwrap();
+        let mut lifetime = held.lifetime().unwrap();
+        assert_eq!(held.lane(), "bot");
+        worker.agent.control_env.insert(ENV.into(), old.clone());
+        let child = start(&mut worker).env[ENV].clone();
+        assert_ne!(old, child);
+        assert_eq!(Lease::lookup(&child).unwrap().lane(), "child");
+        parent.set_status("asleep", Detail::default());
+        lifetime.changed().await.unwrap();
+        assert!(Lease::lookup(&old).is_none());
+        assert_eq!(
+            Lease::lookup(&start(&mut parent).env[ENV]).unwrap().lane(),
+            "bot"
+        );
+        worker.dispose(Duration::ZERO);
+        assert!(Lease::lookup(&child).is_none());
+        for (backend, issued) in [
+            (
+                BackendId::ProviderCli(crate::agent::ProviderCliKind::Antigravity),
+                true,
+            ),
+            (
+                BackendId::DirectApi(crate::agent::DirectApiProvider::OpenAiCompatible),
+                true,
+            ),
+            (BackendId::Omp, false),
+            (
+                BackendId::ProviderCli(crate::agent::ProviderCliKind::GenericPty),
+                false,
+            ),
+        ] {
+            parent.agent.backend = backend;
+            parent
+                .agent
+                .control_env
+                .insert(ENV.into(), "inherited".into());
+            assert_eq!(start(&mut parent).env.contains_key(ENV), issued);
+        }
     }
 
     fn omp_handoff_lane(

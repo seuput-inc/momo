@@ -173,7 +173,13 @@ async fn session(
     hello: &Frame,
 ) -> Result<BufReader<impl AsyncRead + AsyncWrite + Unpin>, String> {
     let mut stream = BufReader::new(connect(path).await.map_err(|e| e.to_string())?);
-    exchange(&mut stream, 1, Value::Object(hello.clone())).await?;
+    let result = exchange(&mut stream, 1, Value::Object(hello.clone())).await?;
+    if result["caller"]
+        .as_str()
+        .is_none_or(|id| id.starts_with("outside:"))
+    {
+        return Err("Momo did not authenticate the session lease".into());
+    }
     Ok(stream)
 }
 

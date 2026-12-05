@@ -662,6 +662,7 @@ pub fn volatile_env(name: &str) -> bool {
     const EXACT: &[&str] = &[
         // A tab's process tag and the check's own nesting markers: a new value per tab or per hold.
         "MOMO_SESSION_TAG",
+        "MOMO_SESSION_LEASE",
         "MOMO_HEAVY_HELD",
         "MOMO_CHECK_RUN",
         "MOMO_BUILD_LOCK_HELD",

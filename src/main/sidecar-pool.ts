@@ -234,7 +234,7 @@ export interface ControlTabInfo extends IpcTabInfo {
 
 /** One window of {@link SidecarPool.controlTabs}: its tabs and the asks they wait on (`openRequests`). */
 export interface ControlWindowTabs {
-	win: ClientWindow;
+	windowId: number;
 	tabs: ControlTabInfo[];
 	asks: IpcOpenExtensionRequest[];
 }
@@ -1874,10 +1874,13 @@ export class SidecarPool {
 		return this.#call<{ win: number; tabs: Row[]; asks: IpcOpenExtensionRequest[] }[]>("controlTabs").flatMap(
 			({ win: id, tabs, asks }) => {
 				const win = this.#windows.get(id);
-				if (!win) return [];
+				// A tray task can keep a local lane after its window disappears. The pool owns its identity.
+				if (!win || win.isDestroyed()) {
+					tabs = tabs.filter(row => !isWebWindow(id) && !row.device && this.sidecarOf(row.tabId)?.processAlive);
+				}
 				return [
 					{
-						win,
+						windowId: id,
 						asks,
 						tabs: tabs.map(({ control: { owner, ...control }, ...info }) => ({
 							...this.#withBotChatId(info),

@@ -203,6 +203,7 @@ struct Conn {
     lease: Option<Arc<super::session::Lease>>,
     peer_pid: Option<u32>,
     peer_tags: Arc<tokio::sync::OnceCell<Option<std::collections::HashSet<String>>>>,
+    lifetime: Option<watch::Receiver<u64>>,
     /// Lines read but not started yet.
     queued: VecDeque<String>,
     in_flight: usize,
@@ -308,7 +309,8 @@ impl Conn {
                 self.lease = hello
                     .text("sessionLease")
                     .and_then(|p| super::session::Lease::lookup(&p));
-                if self.lease.is_none() {
+                self.lifetime = self.lease.as_ref().and_then(|lease| lease.lifetime());
+                if self.lifetime.is_none() {
                     return Some(Some(error_line(
                         id_or_zero,
                         "unauthorized",
@@ -325,7 +327,10 @@ impl Conn {
             }
             let result = match serde_json::to_string(&HelloResult {
                 protocol: 1,
-                caller: &caller.id,
+                caller: self
+                    .lease
+                    .as_ref()
+                    .map_or(caller.id.as_str(), |lease| lease.lane()),
             }) {
                 Ok(result) => result,
                 Err(error) => {
@@ -352,6 +357,17 @@ impl Conn {
             self.output
                 .write(error_line(id, "bad_request", "hello was already sent"));
             return None;
+        }
+        if self
+            .lifetime
+            .as_ref()
+            .is_some_and(|life| life.has_changed().unwrap_or(true))
+        {
+            return Some(Some(error_line(
+                id,
+                "unauthorized",
+                "Session lease expired",
+            )));
         }
         self.in_flight += 1;
         let link = Arc::clone(&self.serving.link);
@@ -462,6 +478,7 @@ pub async fn serve<R, W>(
         lease: None,
         peer_pid,
         peer_tags: Arc::default(),
+        lifetime: None,
         queued: VecDeque::new(),
         in_flight: 0,
         pending: Vec::new(),
@@ -478,6 +495,12 @@ pub async fn serve<R, W>(
         tokio::select! {
             biased;
             () = closed(&mut shutdown) => break End::Destroyed,
+            () = async {
+                match &mut conn.lifetime {
+                    Some(life) => { let _ = life.changed().await; }
+                    None => std::future::pending().await,
+                }
+            } => break End::Destroyed,
             Some((id, result)) = answers.recv() => {
                 conn.in_flight -= 1;
                 output.write(match result {

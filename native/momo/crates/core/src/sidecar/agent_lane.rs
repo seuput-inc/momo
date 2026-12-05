@@ -10,7 +10,7 @@ mod mail;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 
 use serde_json::{Value, json};
@@ -1483,6 +1483,8 @@ const PENDING: &str = "pending";
 
 /// Per-lane multi-backend state held alongside the legacy OMP fields.
 pub(super) struct AgentBackend {
+    mail_notes: Vec<crate::agent::journal::SessionMail>,
+    stopped_mail: Vec<String>,
     pub(super) accounts_override: Option<Arc<crate::accounts::AccountRegistry>>,
     pub backend: BackendId,
     pub account_id: Option<String>,
@@ -1520,7 +1522,7 @@ pub(super) struct AgentBackend {
     /// R7 P1-8: Per-tab monotonic adapter start epoch + async gate serializing concurrent starts
     /// and stops so racing `set_model` / `prompt` / `spawn_start` / `stop` calls can NEVER start
     /// two adapters concurrently or let a late completion overwrite the winning account.
-    start_epoch: Arc<AtomicU64>,
+    start_epoch: Arc<crate::control::session::Epoch>,
     pub(super) start_gate: Arc<AsyncMutex<()>>,
     pub start_in_flight: bool,
     /// R8 P1-6: Profile-neutral conversation turns captured across an account/backend switch.
@@ -1532,8 +1534,6 @@ pub(super) struct AgentBackend {
     /// turn's instruction channel, as omp's bridge registers it as a prompt section. A new session drops it. Kept on
     /// the resume handle (`metadata.worker`), as omp journals it, so a restart or reopen keeps the contract.
     pub worker: bool,
-    /// No-turn notes join the next user input. The sender keeps them until it sees the journal receipt.
-    pending_mail: Vec<mail::Delivery>,
     /// A worker on a backend with no instruction channel (generic PTY) whose conversation does not hold the contract
     /// yet: every prompt carries it ahead of the message until one is delivered. Kept on the handle
     /// (`metadata.workerContract`).
@@ -1594,7 +1594,8 @@ impl AgentBackend {
             .unwrap_or_default();
         let title = resume_handle.as_ref().and_then(SessionTitle::of_handle);
         Self {
-            pending_mail: Vec::new(),
+            mail_notes: Vec::new(),
+            stopped_mail: Vec::new(),
             accounts_override: None,
             backend,
             account_id: None,
@@ -1631,7 +1632,7 @@ impl AgentBackend {
             approval_prefs: None,
             approvals: HashMap::new(),
             turn_state: Arc::new(StdMutex::new(TurnGenState::default())),
-            start_epoch: Arc::new(AtomicU64::new(0)),
+            start_epoch: Arc::new(crate::control::session::Epoch::new(0)),
             start_gate: Arc::new(AsyncMutex::new(())),
             start_in_flight: false,
             handoff_history: Vec::new(),
@@ -1668,11 +1669,22 @@ impl AgentBackend {
     }
 
     pub(super) fn current_start_epoch(&self) -> u64 {
-        self.start_epoch.load(Ordering::SeqCst)
+        *self.start_epoch.borrow()
     }
 
-    fn begin_start(&mut self) -> (u64, Arc<AtomicU64>, Arc<AsyncMutex<()>>) {
-        let next = self.start_epoch.fetch_add(1, Ordering::SeqCst) + 1;
+    pub(super) fn revoke_start(&self) {
+        self.start_epoch.send_modify(|epoch| *epoch += 1);
+    }
+
+    fn begin_start(
+        &mut self,
+    ) -> (
+        u64,
+        Arc<crate::control::session::Epoch>,
+        Arc<AsyncMutex<()>>,
+    ) {
+        let next = self.current_start_epoch() + 1;
+        self.start_epoch.send_replace(next);
         self.start_in_flight = true;
         (
             next,
@@ -1963,6 +1975,9 @@ impl AgentBackend {
         let AgentEvent::TurnFinished { reason, .. } = event else {
             return;
         };
+        if !reason.delivered() {
+            let _ = self.restore_mail();
+        }
         if std::mem::take(&mut self.contract_sent) && reason.delivered() {
             self.worker_contract_pending = false;
             self.restamp_worker();
@@ -2729,6 +2744,14 @@ impl AgentBackend {
         spec
     }
 
+    /// Build a hosted spawn with a new lease for the current start, including judge boots and lazy restarts.
+    pub(super) fn build_start_spec(&self, tab: &str, cwd: &str) -> Result<SessionSpec, Fault> {
+        let mut spec = self.build_spec(tab, cwd);
+        crate::control::session::issue(&mut spec, self.current_start_epoch(), &self.start_epoch)
+            .map_err(|error| Fault::new("io", error.to_string()))?;
+        Ok(spec)
+    }
+
     /// The account's isolated environment the tab runs with.
     pub(super) fn own_isolated_env(&self) -> BTreeMap<String, String> {
         if !self.isolated_env.is_empty() {
@@ -2775,14 +2798,13 @@ impl AgentBackend {
     ) {
         let registry = self.effective_registry();
         let backend = self.backend;
-        let mut spec = self.build_spec(&tab, &cwd);
-        let resume_handle = spec.resume.clone();
         let policy_shared = Arc::clone(&self.approval_policy_shared);
         let (my_epoch, latest_epoch, start_gate) = self.begin_start();
+        let spec = self.build_start_spec(&tab, &cwd);
 
         tokio::spawn(async move {
             let _guard = start_gate.lock().await;
-            if latest_epoch.load(Ordering::SeqCst) != my_epoch {
+            if *latest_epoch.borrow() != my_epoch {
                 return;
             }
             let result = async {
@@ -2792,8 +2814,8 @@ impl AgentBackend {
                         format!("Agent backend `{backend}` is not registered"),
                     ));
                 };
-                crate::control::session::issue(&mut spec, my_epoch, &latest_epoch)
-                    .map_err(|e| Fault::new("io", e.to_string()))?;
+                let mut spec = spec?;
+                let resume_handle = spec.resume.clone();
                 let (start_mode, start_allow) = *policy_shared
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -2805,7 +2827,7 @@ impl AgentBackend {
                     _ => adapter.start(spec).await,
                 }
                 .map_err(|error| Fault::new(error.code(), error.to_string()))?;
-                if latest_epoch.load(Ordering::SeqCst) != my_epoch {
+                if *latest_epoch.borrow() != my_epoch {
                     let _ = adapter.stop(&mut session).await;
                     return Err(Fault::new("superseded", "Adapter start was superseded"));
                 }
@@ -2833,7 +2855,7 @@ impl AgentBackend {
             }
             .await;
 
-            if latest_epoch.load(Ordering::SeqCst) != my_epoch {
+            if *latest_epoch.borrow() != my_epoch {
                 if let Ok(mut stale) = result {
                     let _ = stale.adapter.stop(&mut stale.session).await;
                 }
@@ -3184,7 +3206,7 @@ impl AgentBackend {
                     let reply = reply.take();
                     tokio::spawn(async move {
                         let _guard = start_gate.lock().await;
-                        if latest_epoch.load(Ordering::SeqCst) != my_epoch {
+                        if *latest_epoch.borrow() != my_epoch {
                             let _ = inbox.send(super::lane::Msg::AgentCommandDone {
                                 generation,
                                 seq,
@@ -3215,7 +3237,7 @@ impl AgentBackend {
                                 .start(spec)
                                 .await
                                 .map_err(|error| Fault::new(error.code(), error.to_string()))?;
-                            if latest_epoch.load(Ordering::SeqCst) != my_epoch {
+                            if *latest_epoch.borrow() != my_epoch {
                                 let _ = adapter.stop(&mut session).await;
                                 return Err(Fault::new(
                                     "superseded",
@@ -3259,7 +3281,7 @@ impl AgentBackend {
                             })
                         }
                         .await;
-                        if latest_epoch.load(Ordering::SeqCst) != my_epoch {
+                        if *latest_epoch.borrow() != my_epoch {
                             if let Ok(mut stale) = started {
                                 let _ = stale.adapter.stop(&mut stale.session).await;
                             }
@@ -3340,12 +3362,13 @@ impl AgentBackend {
                         super::bot_rules::refusal(crate::agent::backend_display_name(self.backend)),
                     ));
                 }
-                let mut text = parsed
+                let text = parsed
                     .get("message")
                     .and_then(Value::as_str)
                     .unwrap_or_default()
                     .to_owned();
-                let mut attachments = parse_turn_attachments(parsed, self.backend)?;
+                let attachments = parse_turn_attachments(parsed, self.backend)?;
+                self.settle_stopped_mail(now_ms)?;
                 if text.trim().is_empty() && attachments.is_empty() {
                     return Err(Fault::new(
                         "invalid_params",
@@ -3401,13 +3424,18 @@ impl AgentBackend {
                         .resume_handle
                         .as_ref()
                         .map_or(tab, |h| h.native_id.as_str());
-                    self.transcript.record_user_message(
-                        scope,
-                        &text,
-                        &attachments,
-                        Some(turn.0),
-                        now_ms,
-                    );
+                    if !self.transcript.history.iter().any(|m| {
+                        m["customType"] == "momo.mail"
+                            && m["entryId"].as_str() == parsed["turnId"].as_str()
+                    }) {
+                        self.transcript.record_user_message(
+                            scope,
+                            &text,
+                            &attachments,
+                            Some(turn.0),
+                            now_ms,
+                        );
+                    }
                     let _ = inbox.send(super::lane::Msg::AgentEvent {
                         generation,
                         turn_gen: Some(turn.0),
@@ -3435,11 +3463,9 @@ impl AgentBackend {
                             format!("Agent backend `{}` is not registered", self.backend),
                         ));
                     };
-                    let mut spec = self.build_spec(tab, cwd);
                     let policy_shared = Arc::clone(&self.approval_policy_shared);
                     let (my_epoch, latest_epoch, start_gate) = self.begin_start();
-                    crate::control::session::issue(&mut spec, my_epoch, &latest_epoch)
-                        .map_err(|e| Fault::new("io", e.to_string()))?;
+                    let spec = self.build_start_spec(tab, cwd)?;
                     Some((
                         adapter,
                         spec,
@@ -3471,29 +3497,22 @@ impl AgentBackend {
                             .as_ref()
                             .map_or(tab, |h| h.native_id.as_str())
                             .to_owned();
-                        self.transcript.record_user_message(
-                            &session_scope,
-                            &text,
-                            &attachments,
-                            Some(turn_gen),
-                            now_ms,
-                        );
+                        if !self.transcript.history.iter().any(|m| {
+                            m["customType"] == "momo.mail"
+                                && m["entryId"].as_str() == parsed["turnId"].as_str()
+                        }) {
+                            self.transcript.record_user_message(
+                                &session_scope,
+                                &text,
+                                &attachments,
+                                Some(turn_gen),
+                                now_ms,
+                            );
+                        }
                         (turn_gen, turn_id)
                     };
                 if let Some((_, _, streaming)) = &active_triple {
                     streaming.store(true, Ordering::Relaxed);
-                }
-                let session = self.resume_handle.as_ref().map(|h| h.native_id.as_str());
-                for note in std::mem::take(&mut self.pending_mail)
-                    .into_iter()
-                    .rev()
-                    .filter(|m| Some(m.session.as_str()) == session)
-                {
-                    let mut images =
-                        parse_turn_attachments(&json!({"images":note.images}), self.backend)?;
-                    images.append(&mut attachments);
-                    attachments = images;
-                    text = format!("{}\n\n{text}", note.text);
                 }
                 let mut input = TurnInput::text(self.prompt_text(text));
                 // A bot's chat: its section goes through the backend's instruction channel every turn, so the owner's
@@ -3503,6 +3522,7 @@ impl AgentBackend {
                 input.turn_id = Some(turn_id.clone());
                 input.turn_gen = Some(turn_gen);
                 input.attachments = attachments;
+                self.include_mail_notes(&mut input);
                 input.model_override = parsed
                     .get("model")
                     .and_then(Value::as_str)
@@ -3542,7 +3562,7 @@ impl AgentBackend {
                     )) = lazy_start
                     {
                         let _guard = start_gate.lock().await;
-                        if latest_epoch.load(Ordering::SeqCst) != my_epoch {
+                        if *latest_epoch.borrow() != my_epoch {
                             Err(AgentError::Protocol {
                                 message: "Backend startup was superseded by a newer selection"
                                     .to_owned(),
@@ -3557,7 +3577,7 @@ impl AgentBackend {
                             crate::agent::backends::detect::with_host_tool_env(&mut spec.env).await;
                             match adapter.start(spec).await {
                                 Ok(mut session) => {
-                                    if latest_epoch.load(Ordering::SeqCst) != my_epoch {
+                                    if *latest_epoch.borrow() != my_epoch {
                                         let _ = adapter.stop(&mut session).await;
                                         Err(AgentError::Protocol {
                                             message:
@@ -3612,7 +3632,7 @@ impl AgentBackend {
                                     }
                                 }
                                 Err(err) => {
-                                    if latest_epoch.load(Ordering::SeqCst) == my_epoch {
+                                    if *latest_epoch.borrow() == my_epoch {
                                         let _ = inbox.send(super::lane::Msg::AgentStarted {
                                             generation,
                                             start_epoch: my_epoch,
@@ -3925,6 +3945,7 @@ impl AgentBackend {
                 ),
             )),
             "abort" | "abort_and_restore_queue" => {
+                self.stop_queued_mail(now_ms);
                 let restored = (command == "abort_and_restore_queue").then(|| {
                     let entries: Vec<_> = self
                         .judge
@@ -3999,7 +4020,7 @@ impl AgentBackend {
                 });
                 Ok(DispatchOutcome::Deferred)
             }
-            "agent_control_sent" | "agent_control_mail" | "agent_control_item_mail" => {
+            "agent_control_sent" => {
                 let handle = self.resume_handle.as_ref().ok_or_else(|| {
                     Fault::new(
                         "session_not_ready",
@@ -4007,54 +4028,20 @@ impl AgentBackend {
                     )
                 })?;
                 let history = self.effective_registry().persisted_messages(handle);
-                let answer = |data: Value| {
-                    Ok(DispatchOutcome::Immediate(json!({
-                        "id":req_id,"type":"response","command":command,"success":true,"data":data
-                    })))
-                };
-                if command == "agent_control_sent" {
-                    let marks = parsed["marks"]
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .filter_map(Value::as_str)
-                        .filter(|mark| !mark.is_empty() && mail::has_marker(&history, mark))
-                        .collect::<Vec<_>>();
-                    let instance = self
-                        .active
-                        .as_ref()
-                        .and_then(|a| a.session.try_lock().ok().map(|s| s.instance_id()));
-                    return answer(
-                        json!({"instance":format!("native:{tab}:{}",instance.unwrap_or(0)),"journaled":marks}),
-                    );
-                }
-                let delivery = mail::Delivery::read(parsed, tab, self.backend, &handle.native_id)?;
-                let journaled = mail::has_marker(&history, &delivery.marker);
-                let receipt = json!({"key":parsed["key"],"itemSession":parsed["details"]["itemSession"],"duplicate":journaled,"journaled":journaled});
-                if journaled
-                    || self
-                        .pending_mail
-                        .iter()
-                        .any(|m| m.session == delivery.session && m.marker == delivery.marker)
-                {
-                    return answer(receipt);
-                }
-                if !delivery.wake {
-                    self.pending_mail.push(delivery);
-                    return answer(receipt);
-                }
-                // A busy provider keeps its current turn. The durable sender retries the same id at idle.
-                if !self.is_streaming() && !self.active_turn_in_flight() {
-                    let mut prompt =
-                        json!({"type":"prompt","message":delivery.text,"images":delivery.images});
-                    if let Some(context) = parsed["context"].as_str() {
-                        prompt["message"] = json!(format!("{context}{}", delivery.text));
-                    }
-                    self.dispatch_request(
-                        &prompt, tab, cwd, seq, generation, now_ms, inbox, &mut None, judge,
-                    )?;
-                }
-                answer(receipt)
+                let marks = parsed["marks"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .filter(|mark| !mark.is_empty() && mail::has_marker(&history, mark))
+                    .collect::<Vec<_>>();
+                let instance = self
+                    .active
+                    .as_ref()
+                    .and_then(|a| a.session.try_lock().ok().map(|s| s.instance_id()));
+                Ok(DispatchOutcome::Immediate(
+                    json!({"id":req_id,"type":"response","command":command,"success":true,"data":{"instance":format!("native:{tab}:{}",instance.unwrap_or(0)),"journaled":marks}}),
+                ))
             }
             // The core's bot pass (`feed_bots`): this chat is a bot's. Its section goes with the next message.
             "agent_control_bot" => {
@@ -4132,6 +4119,9 @@ impl AgentBackend {
             }
             // `momo open`: another session's agent opened this chat. omp's bridge journals it and registers the worker
             // contract (`agent_control.worker`); here the contract rides the instruction channel of each turn.
+            "agent_control_mail" | "agent_control_item_mail" => {
+                self.receive_mail(parsed, tab, cwd, seq, generation, now_ms, inbox)
+            }
             "agent_control_worker" => {
                 let from = parsed
                     .get("from")
@@ -4356,9 +4346,10 @@ impl AgentBackend {
         self.handoff_history.clear();
         // Nothing of the old conversation goes with the new one: not its history (its first message would name the
         // new session, a backend would be handed it, the prompt suggestion would read it), not a prompt still queued.
+        self.mail_notes.clear();
+        self.stopped_mail.clear();
         self.transcript.clear_conversation();
         self.worker = false;
-        self.pending_mail.clear();
         self.worker_contract_pending = false;
         self.contract_sent = false;
         // The new conversation is untitled; a request still on its way names the old one and is called off.
@@ -4429,7 +4420,7 @@ impl AgentBackend {
         self.judge.admitted = None;
         self.judge.queue.clear();
         self.judge.booting = false;
-        self.start_epoch.fetch_add(1, Ordering::SeqCst);
+        self.revoke_start();
         self.start_in_flight = false;
         {
             let mut state = self
@@ -8753,6 +8744,13 @@ the task"
                 let id = self.id();
                 let caps = self.capabilities();
                 Box::pin(async move {
+                    let token = &spec.env[crate::control::session::ENV];
+                    assert_eq!(
+                        crate::control::session::Lease::lookup(token)
+                            .unwrap()
+                            .lane(),
+                        "tab-r6"
+                    );
                     seen_accounts
                         .lock()
                         .unwrap()
@@ -8813,6 +8811,9 @@ the task"
         .with_account(Some(acct_a.id.clone()), None, BTreeMap::new())
         .with_speed(SpeedMode::Fast);
         backend.registry = Some(Arc::new(reg));
+        backend
+            .control_env
+            .insert("MOMO_CLI_COMMAND".into(), "momo".into());
 
         let (inbox, mut rx) = mpsc::unbounded_channel();
         backend.spawn_start("tab-r6".into(), "/repo".into(), 1, inbox.clone());
