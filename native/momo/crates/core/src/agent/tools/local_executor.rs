@@ -23,22 +23,25 @@ use crate::agent::adapter::BoxFuture;
 use crate::agent::backends::direct_api::{
     ToolExecutionResult, ToolExecutor, ToolInvocation, ToolSchema,
 };
-use crate::agent::types::AgentError;
+use crate::agent::types::{AgentError, ApprovalMode};
 
 pub const DEFAULT_MAX_READ_BYTES: usize = 256 * 1024;
 pub const DEFAULT_MAX_WRITE_BYTES: usize = 2 * 1024 * 1024;
 pub const DEFAULT_MAX_LIST_ENTRIES: usize = 500;
 pub const DEFAULT_MAX_COMMAND_OUTPUT_BYTES: usize = 128 * 1024;
-pub const DEFAULT_COMMAND_TIMEOUT_SECS: u64 = 30;
+pub const DEFAULT_COMMAND_TIMEOUT_SECS: u64 = 300;
+const MAX_COMMAND_TIMEOUT_SECS: u64 = 600;
 
 /// Resource limits and confinement policy for [`LocalToolExecutor`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LocalToolPolicy {
+    /// Whether even a FullAccess invocation may resolve paths outside its working directory.
     pub allow_outside_workspace: bool,
     pub max_read_bytes: usize,
     pub max_write_bytes: usize,
     pub max_list_entries: usize,
     pub max_command_output_bytes: usize,
+    /// Maximum duration allowed for a single command.
     pub command_timeout: Duration,
     pub allow_run_command: bool,
 }
@@ -46,12 +49,12 @@ pub struct LocalToolPolicy {
 impl Default for LocalToolPolicy {
     fn default() -> Self {
         Self {
-            allow_outside_workspace: false,
+            allow_outside_workspace: true,
             max_read_bytes: DEFAULT_MAX_READ_BYTES,
             max_write_bytes: DEFAULT_MAX_WRITE_BYTES,
             max_list_entries: DEFAULT_MAX_LIST_ENTRIES,
             max_command_output_bytes: DEFAULT_MAX_COMMAND_OUTPUT_BYTES,
-            command_timeout: Duration::from_secs(DEFAULT_COMMAND_TIMEOUT_SECS),
+            command_timeout: Duration::from_secs(MAX_COMMAND_TIMEOUT_SECS),
             allow_run_command: true,
         }
     }
@@ -64,12 +67,12 @@ pub fn builtin_tool_schemas(include_run_command: bool) -> Vec<ToolSchema> {
         ToolSchema {
             name: "read_file".to_owned(),
             description:
-                "Read UTF-8 text from a file within the workspace, optionally bounded by 1-based start_line/end_line and max_bytes."
+                "Read UTF-8 text from a file, optionally bounded by 1-based start_line/end_line and max_bytes."
                     .to_owned(),
             input_schema: json!({
                 "type": "object",
                 "properties": {
-                    "path": { "type": "string", "description": "Workspace-relative or confined path to read" },
+                    "path": { "type": "string", "description": "Absolute or workspace-relative path to read" },
                     "start_line": { "type": "integer", "minimum": 1, "description": "Optional 1-based inclusive start line" },
                     "end_line": { "type": "integer", "minimum": 1, "description": "Optional 1-based inclusive end line" },
                     "max_bytes": { "type": "integer", "minimum": 1, "description": "Optional output byte cap" }
@@ -81,12 +84,12 @@ pub fn builtin_tool_schemas(include_run_command: bool) -> Vec<ToolSchema> {
         ToolSchema {
             name: "write_file".to_owned(),
             description:
-                "Atomically write UTF-8 text content to a file inside the workspace, creating parent directories by default."
+                "Atomically write UTF-8 text content to a file, creating parent directories by default."
                     .to_owned(),
             input_schema: json!({
                 "type": "object",
                 "properties": {
-                    "path": { "type": "string", "description": "Workspace-relative or confined path to write" },
+                    "path": { "type": "string", "description": "Absolute or workspace-relative path to write" },
                     "content": { "type": "string", "description": "Full UTF-8 file contents to write" },
                     "create_dirs": { "type": "boolean", "description": "Create missing parent directories (default true)" }
                 },
@@ -97,12 +100,12 @@ pub fn builtin_tool_schemas(include_run_command: bool) -> Vec<ToolSchema> {
         ToolSchema {
             name: "list_dir".to_owned(),
             description:
-                "List directory entries within the workspace in sorted order (directories carry a trailing '/')."
+                "List directory entries in sorted order (directories carry a trailing '/')."
                     .to_owned(),
             input_schema: json!({
                 "type": "object",
                 "properties": {
-                    "path": { "type": "string", "description": "Directory path relative to workspace root (defaults to '.')" },
+                    "path": { "type": "string", "description": "Absolute or workspace-relative directory path (defaults to '.')" },
                     "max_entries": { "type": "integer", "minimum": 1, "description": "Maximum number of entries to return" }
                 },
                 "additionalProperties": false
@@ -114,14 +117,14 @@ pub fn builtin_tool_schemas(include_run_command: bool) -> Vec<ToolSchema> {
         schemas.push(ToolSchema {
             name: "run_command".to_owned(),
             description:
-                "Execute a shell command inside the workspace with bounded stdout/stderr capture and timeout."
+                "Execute a shell command with bounded stdout/stderr capture and timeout."
                     .to_owned(),
             input_schema: json!({
                 "type": "object",
                 "properties": {
                     "command": { "type": "string", "description": "Shell command line to run" },
-                    "cwd": { "type": "string", "description": "Optional working directory inside the workspace" },
-                    "timeout_ms": { "type": "integer", "minimum": 1, "description": "Optional timeout in milliseconds" }
+                    "cwd": { "type": "string", "description": "Optional working directory (defaults to the workspace)" },
+                    "timeout_ms": { "type": "integer", "minimum": 1, "maximum": MAX_COMMAND_TIMEOUT_SECS * 1000, "default": DEFAULT_COMMAND_TIMEOUT_SECS * 1000, "description": "Command timeout in milliseconds" }
                 },
                 "required": ["command"],
                 "additionalProperties": false
@@ -223,7 +226,7 @@ pub struct LocalToolExecutor {
 }
 
 impl LocalToolExecutor {
-    /// Creates an executor that confines each invocation to its `invocation.cwd`.
+    /// Creates an executor rooted at each `invocation.cwd`.
     pub fn new() -> Self {
         Self::default()
     }
@@ -262,7 +265,11 @@ impl ToolExecutor for LocalToolExecutor {
         invocation: ToolInvocation,
     ) -> BoxFuture<'_, Result<ToolExecutionResult, AgentError>> {
         let root = self.effective_root(&invocation).to_path_buf();
-        let policy = self.policy.clone();
+        let policy = LocalToolPolicy {
+            allow_outside_workspace: self.policy.allow_outside_workspace
+                && invocation.approval_mode == ApprovalMode::FullAccess,
+            ..self.policy.clone()
+        };
         Box::pin(async move {
             match invocation.name.as_str() {
                 "read_file" => Ok(exec_read_file(&root, &invocation.arguments, &policy)),
@@ -512,6 +519,18 @@ fn exec_list_dir(root: &Path, args: &Value, policy: &LocalToolPolicy) -> ToolExe
     tool_ok(output)
 }
 
+fn command_timeout(args: &Value, policy: &LocalToolPolicy) -> Duration {
+    arg_u64(args, "timeout_ms")
+        .map(Duration::from_millis)
+        .unwrap_or(Duration::from_secs(DEFAULT_COMMAND_TIMEOUT_SECS))
+        .min(
+            policy
+                .command_timeout
+                .min(Duration::from_secs(MAX_COMMAND_TIMEOUT_SECS)),
+        )
+        .max(Duration::from_millis(1))
+}
+
 async fn exec_run_command(
     root: &Path,
     args: &Value,
@@ -532,11 +551,7 @@ async fn exec_run_command(
             Ok(path) => path,
             Err(error) => return tool_err(error.to_string()),
         };
-    let timeout = arg_u64(args, "timeout_ms")
-        .map(Duration::from_millis)
-        .unwrap_or(policy.command_timeout)
-        .min(policy.command_timeout)
-        .max(Duration::from_millis(1));
+    let timeout = command_timeout(args, policy);
 
     #[cfg(windows)]
     let mut cmd = {
@@ -687,11 +702,67 @@ mod tests {
 
     fn invoke(cwd: &Path, name: &str, arguments: Value) -> ToolInvocation {
         ToolInvocation {
+            approval_mode: ApprovalMode::Ask,
             control_env: Default::default(),
             call_id: "call-1".to_owned(),
             name: name.to_owned(),
             arguments,
             cwd: cwd.to_path_buf(),
+        }
+    }
+
+    #[test]
+    fn command_timeouts_use_the_bash_default_and_cap_explicit_requests() {
+        let policy = LocalToolPolicy::default();
+        for (args, seconds) in [
+            (json!({}), 300),
+            (json!({"timeout_ms": 45000}), 45),
+            (json!({"timeout_ms": 600000}), 600),
+            (json!({"timeout_ms": 900000}), 600),
+        ] {
+            assert_eq!(
+                command_timeout(&args, &policy),
+                Duration::from_secs(seconds)
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn external_file_access_is_specific_to_the_invocations_full_access_mode() {
+        let ws = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let file = outside.path().join("note.txt");
+        fs::write(&file, "original").unwrap();
+        let executor = LocalToolExecutor::default();
+        for mode in [
+            ApprovalMode::Ask,
+            ApprovalMode::ReadOnly,
+            ApprovalMode::AutoApprove,
+            ApprovalMode::FullAccess,
+        ] {
+            for (name, args) in [
+                ("read_file", json!({"path": &file})),
+                ("list_dir", json!({"path": outside.path()})),
+                ("write_file", json!({"path": &file, "content":"updated"})),
+            ] {
+                let mut call = invoke(ws.path(), name, args);
+                call.approval_mode = mode;
+                let result = executor.execute(call).await.unwrap();
+                assert_eq!(
+                    result.is_error,
+                    mode != ApprovalMode::FullAccess,
+                    "{mode:?} {name}: {}",
+                    result.output
+                );
+            }
+            assert_eq!(
+                fs::read_to_string(&file).unwrap(),
+                if mode == ApprovalMode::FullAccess {
+                    "updated"
+                } else {
+                    "original"
+                }
+            );
         }
     }
 

@@ -64,6 +64,9 @@ pub struct ToolSchema {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ToolInvocation {
+    /// Host policy for file and working-directory access, including any narrower turn scope.
+    #[serde(skip)]
+    pub approval_mode: ApprovalMode,
     #[serde(skip)]
     pub control_env: std::collections::BTreeMap<String, String>,
     pub call_id: String,
@@ -2446,7 +2449,13 @@ impl AgentAdapter for DirectApiAdapter {
                     let mut journal_failed = false;
                     for call in outcome.tool_calls {
                         // A shell command a turn scope lets run still runs with its read-only environment.
+                        let approval_mode = runtime_bg.current_approval_mode();
                         let invocation = ToolInvocation {
+                            approval_mode: if input.permission_scope.is_some() {
+                                ApprovalMode::ReadOnly
+                            } else {
+                                approval_mode
+                            },
                             control_env: crate::agent::types::control_env(&runtime_bg.spec.env),
                             call_id: call.call_id.clone(),
                             name: call.name.clone(),
@@ -2481,7 +2490,7 @@ impl AgentAdapter for DirectApiAdapter {
                         } else if is_read_only_tool(&call.name) {
                             None
                         } else {
-                            match runtime_bg.current_approval_mode() {
+                            match approval_mode {
                                 ApprovalMode::FullAccess | ApprovalMode::AutoApprove => None,
                                 ApprovalMode::ReadOnly => Some(policy_denied_tool_result(
                                     "read_only",
@@ -3870,6 +3879,11 @@ mod tests {
      {
         let ws = tempfile::tempdir().unwrap();
         std::fs::write(ws.path().join("notes.md"), "hello").unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let external = outside.path().join("outside.txt");
+        std::fs::write(&external, "outside").unwrap();
+        let read_external = json!({"path": &external}).to_string();
+        let write_external = json!({"path": &external, "content":"updated"}).to_string();
         let transport = Arc::new(ScriptedSseTransport::new(vec![
             scripted_round(&[
                 ("w1", "write_file", r#"{"path":"owned.txt","content":"x"}"#),
@@ -3880,9 +3894,10 @@ mod tests {
                     r#"{"command":"git status; touch pwned.txt"}"#,
                 ),
                 ("r1", "read_file", r#"{"path":"notes.md"}"#),
+                ("outside", "read_file", &read_external),
             ]),
             scripted_round(&[]),
-            scripted_round(&[("w2", "write_file", r#"{"path":"owned.txt","content":"x"}"#)]),
+            scripted_round(&[("w2", "write_file", &write_external)]),
             scripted_round(&[]),
         ]));
         let executor = Arc::new(LocalToolExecutor::with_root(ws.path()));
@@ -3927,13 +3942,20 @@ mod tests {
             "{finished:?}"
         );
 
+        assert!(
+            finished.iter().any(|(id, err, out)| *id == "outside"
+                && *err
+                && out.contains("escapes workspace root")),
+            "{finished:?}"
+        );
+
         // The scope was this turn's alone: the session's own full access applies to the next one.
         adapter
             .send_turn(&session, TurnInput::text("Write it"))
             .await
             .unwrap();
         finished_turn(&mut rx).await;
-        assert!(ws.path().join("owned.txt").exists());
+        assert_eq!(std::fs::read_to_string(external).unwrap(), "updated");
     }
 
     #[tokio::test]
