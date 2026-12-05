@@ -307,7 +307,7 @@ fn build_open(p: &Parsed) -> Result<Built, String> {
         "show",
     )?;
     let mut a = p.args(&[
-        "folder", "device", "model", "mode", "reopen", "restore", "show",
+        "folder", "device", "model", "mode", "reopen", "restore", "show", "item",
     ]);
     let request = request_id(p)?;
     let (branch, base) = (p.str("branch"), p.str("base"));
@@ -1108,9 +1108,10 @@ pub static SPECS: &[Spec] = &[
     },
     Spec {
         name: "open",
-        usage: "open [MESSAGE|-] [--prompt-file PATH|-] [--folder F] [--device D] [--model M] [--mode goal] [--worktree [--branch B] [--base REF]] [--reopen ID [--restore]] [--show background|focus|split-right|split-down] [--request-id ID | --retry-request ID]",
+        usage: "open [MESSAGE|-] [--prompt-file PATH|-] [--item NUMBER|ID] [--folder F] [--device D] [--model M] [--mode goal] [--worktree [--branch B] [--base REF]] [--reopen ID [--restore]] [--show background|focus|split-right|split-down] [--request-id ID | --retry-request ID]",
         summary: "Open a session (momo_session_open); MESSAGE `-` reads stdin.",
         flags: &[
+            ("item", S),
             ("folder", S),
             ("device", S),
             ("model", S),
@@ -1465,7 +1466,7 @@ pub static SPECS: &[Spec] = &[
     },
     Spec {
         name: "bot",
-        usage: "bot [ACTION] [ARGS]; ACTION is chat BOT [--chat home|new] | new-chat BOT | item list | work list | create NAME [--folder F] [--model M] | list | pause BOT | resume BOT | set BOT [--model M] [--auto-approve | --no-auto-approve] [--stale-days N] [--reach DEVICE]... | rename BOT NAME | look-around BOT on|off [--every every-4h|every-2h|twice-daily|mornings] [--every-day] [--focus TEXT] | hand BOT SESSION TEXT|-|--text-file PATH|-",
+        usage: "bot [ACTION] [ARGS]; ACTION is chat BOT [--chat home|new] | new-chat BOT | item ACTION [ARGS] (see momo item --help) | work list | create NAME [--folder F] [--model M] | list | pause BOT | resume BOT | set BOT [--model M] [--auto-approve | --no-auto-approve] [--stale-days N] [--reach DEVICE]... | rename BOT NAME | look-around BOT on|off [--every every-4h|every-2h|twice-daily|mornings] [--every-day] [--focus TEXT] | hand BOT SESSION TEXT|-|--text-file PATH|-",
         summary: "Bots: a folder whose sessions are its chats (momo_bot). --model \"\" clears it, --stale-days 0 is never.",
         flags: &[
             ("chat", S),
@@ -1687,6 +1688,10 @@ pub fn parse(argv: &[String]) -> Command {
         } else {
             Command::Help(rest.first().cloned())
         };
+    }
+    // The nested spelling uses the item command's complete flag, file-input and validation contract.
+    if name == "bot" && rest.first().is_some_and(|word| word == "item") {
+        return parse(rest);
     }
     let Some(spec) = spec(name) else {
         return Command::Usage(format!("unknown command \"{name}\""));
@@ -1939,6 +1944,17 @@ mod tests {
             (
                 &["bot", "work", "list"],
                 tool("momo_bot", json!({"action":"workers"})),
+            ),
+            (
+                &["bot", "item", "done", "#1", "--note", "verified"],
+                tool(
+                    "momo_item",
+                    json!({"action":"done","item":"#1","note":"verified"}),
+                ),
+            ),
+            (
+                &["open", "verify", "--item", "#1"],
+                tool("momo_session_open", json!({"message":"verify","item":"#1"})),
             ),
             (&["sessions"], tool("momo_sessions", json!({}))),
             (

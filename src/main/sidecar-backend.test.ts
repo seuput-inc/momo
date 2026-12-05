@@ -2395,6 +2395,11 @@ describe("a provider CLI tab's host-level commands", () => {
 				],
 			},
 		});
+		// The worker setup calls this before setting the model inherited from its bot.
+		await expect(rpc.command({ type: "get_available_models" })).resolves.toMatchObject({
+			success: true,
+			data: { models: [{ id: "claude-opus-5-5" }, { id: "claude-sonnet-5-5" }] },
+		});
 		expect(laneCommands()).toEqual([]);
 	});
 
