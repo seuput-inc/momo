@@ -368,6 +368,7 @@ fn targets_carry_each_account_environment_without_touching_home() {
 
 #[tokio::test]
 async fn host_refresh_reads_every_cli_account_with_no_omp_tab() {
+    const OBSERVED_AT_MS: u64 = 1_796_299_200_000; // 2026-12-03 12:00 UTC, before the fixture's quota resets.
     let dir = tempfile::tempdir().unwrap();
     let registry = profile(dir.path());
     let book = book_for_dir(dir.path());
@@ -376,7 +377,7 @@ async fn host_refresh_reads_every_cli_account_with_no_omp_tab() {
         match target.cli {
             ProviderCliKind::Antigravity => Outcome::Reading(antigravity::reading(
                 antigravity::parse_stdout(&agy_stdout()).unwrap(),
-                crate::clock::now_ms(),
+                OBSERVED_AT_MS,
             )),
             ProviderCliKind::ClaudeCode => Outcome::signed_out("signed_out"),
             _ => Outcome::failed("unreachable"),
@@ -393,7 +394,7 @@ async fn host_refresh_reads_every_cli_account_with_no_omp_tab() {
             key: SortKey::Name,
             ..Default::default()
         },
-        crate::clock::now_ms(),
+        OBSERVED_AT_MS,
     );
     let state = |id: &str| {
         overview
